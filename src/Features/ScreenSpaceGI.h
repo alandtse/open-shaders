@@ -194,7 +194,7 @@ public:
 	/** @brief Whether missed IL rays fall back to dynamic cubemaps; off while Effects 11 owns IBL or the multiplier is zero. */
 	bool UsesCubemapFallback() const;
 	bool lastUsedCubemapFallback = false;
-	std::array<uint, 3> lastFallbackIBLMode{};
+	std::array<uint, 2> lastFallbackIBLMode{};
 
 	eastl::unique_ptr<Texture2D> texNoise = nullptr;
 	eastl::unique_ptr<Texture2D> texWorkingDepth = nullptr;

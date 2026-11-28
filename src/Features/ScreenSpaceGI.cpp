@@ -1059,7 +1059,7 @@ void ScreenSpaceGI::DrawSSGI()
 		queuedResetHistory = true;
 	}
 	const auto iblData = usesFallback && globals::features::ibl.loaded ? globals::features::ibl.GetCommonBufferData() : IBL::PerFrame{};
-	const std::array<uint, 3> fallbackIBLMode{ iblData.EnableIBL, iblData.DALCMode, iblData.SkylightingAffectsEnv };
+	const std::array<uint, 2> fallbackIBLMode{ iblData.EnableIBL, iblData.DALCMode };
 	if (fallbackIBLMode != lastFallbackIBLMode) {
 		lastFallbackIBLMode = fallbackIBLMode;
 		queuedResetHistory = true;

@@ -604,7 +604,7 @@ void ScreenSpaceReflections::DrawSSR()
 	}
 	// Track effective IBL state separately in each eye instance, including Effects 11 overrides.
 	const auto iblData = globals::features::ibl.loaded ? globals::features::ibl.GetCommonBufferData() : IBL::PerFrame{};
-	const std::array<uint, 4> fallbackIBLMode{ settings.UseDynamicCubemapsAsFallback ? 1u : 0u, iblData.EnableIBL, iblData.DALCMode, iblData.SkylightingAffectsEnv };
+	const std::array<uint, 3> fallbackIBLMode{ settings.UseDynamicCubemapsAsFallback ? 1u : 0u, iblData.EnableIBL, iblData.DALCMode };
 	if (fallbackIBLMode != lastFallbackIBLMode) {
 		lastFallbackIBLMode = fallbackIBLMode;
 		QueueHistoryReset();

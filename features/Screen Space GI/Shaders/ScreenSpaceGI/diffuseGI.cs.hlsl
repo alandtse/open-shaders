@@ -239,7 +239,7 @@ float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldDir, float3 ibl
 		float3 skyColor = Color::Saturation(skySample, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
 #		if defined(SKYLIGHTING)
 		skyColor *= skylightingDiffuse;
-		if (ImageBasedLighting::SkylightingAffectsEnvironment())
+		if (SharedData::iblSettings.DALCMode == 3)
 			envColor *= skylightingDiffuse;
 #		endif
 		// Like the donor, fade from local environment plus sky to native reflections
