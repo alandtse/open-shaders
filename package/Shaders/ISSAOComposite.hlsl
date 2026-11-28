@@ -185,55 +185,59 @@ PS_OUTPUT main(PS_INPUT input)
 	bool isGeometryDepth = depth < GeometryDepthMax;
 
 #	if defined(APPLY_FOG)
-	float fogDistanceFactor = (2 * CameraNearFar.x * CameraNearFar.y) / ((CameraNearFar.y + CameraNearFar.x) - (2 * (1.01 * depth - 0.01) - 1) * (CameraNearFar.y - CameraNearFar.x));
-	float fogFactor = min(FogParam.w, pow(saturate(fogDistanceFactor * FogParam.y - FogParam.x), FogParam.z));
-	float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor));
+	if (!SharedData::PostWaterComposite) {
+		float fogDistanceFactor = (2 * CameraNearFar.x * CameraNearFar.y) / ((CameraNearFar.y + CameraNearFar.x) - (2 * (1.01 * depth - 0.01) - 1) * (CameraNearFar.y - CameraNearFar.x));
+		float fogFactor = min(FogParam.w, pow(saturate(fogDistanceFactor * FogParam.y - FogParam.x), FogParam.z));
+		float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor));
+#		if defined(IBL) || defined(EXP_HEIGHT_FOG)
+		uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(input.TexCoord.xy);
+		float2 monoUV = Stereo::ConvertFromStereoUV(input.TexCoord.xy, eyeIndex);
+		float4 positionWS = float4(2 * float2(monoUV.x, -monoUV.y + 1) - 1, nativeDepth, 1);
+		positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
+		positionWS.xyz = positionWS.xyz / positionWS.w;
+#		endif
 #		if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
-		fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
-	}
+		if (SharedData::iblSettings.EnableIBL) {
+			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, positionWS.xyz);
+		}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
-	bool exponentialHeightFogEnabled = SharedData::exponentialHeightFogSettings.enabled && !SharedData::InMapMenu;
-	uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(input.TexCoord.xy);
-	float2 monoUV = Stereo::ConvertFromStereoUV(input.TexCoord.xy, eyeIndex);
-	float4 positionWS = float4(2 * float2(monoUV.x, -monoUV.y + 1) - 1, nativeDepth, 1);
-	positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
-	positionWS.xyz = positionWS.xyz / positionWS.w;
-	float4 exponentialHeightFog = (float4)0;
-	if (exponentialHeightFogEnabled) {
+		bool exponentialHeightFogEnabled = SharedData::exponentialHeightFogSettings.enabled && !SharedData::InMapMenu;
+		float4 exponentialHeightFog = (float4)0;
+		if (exponentialHeightFogEnabled) {
 #			if defined(HORIZON_FIX)
-		// The HorizonFix plugin's far water meets the sky at its own horizon, far beyond the far
-		// plane, so the sky is fogged out to that distance to match the water it sits on.
-		if (!isGeometryDepth) {
-			float skyRayLength = length(positionWS.xyz);
-			positionWS.xyz *= max(skyRayLength, SharedData::horizonFixSettings.farWaterDistance) / max(skyRayLength, 1e-4);
-		}
+			// The HorizonFix plugin's far water meets the sky at its own horizon, far beyond the far
+			// plane, so the sky is fogged out to that distance to match the water it sits on.
+			if (!isGeometryDepth) {
+				float skyRayLength = length(positionWS.xyz);
+				positionWS.xyz *= max(skyRayLength, SharedData::horizonFixSettings.farWaterDistance) / max(skyRayLength, 1e-4);
+			}
 #			endif
-		float4 fogScreenPosition = float4(Stereo::ConvertToStereoUV(monoUV, eyeIndex) * SharedData::BufferDim.xy, nativeDepth, 1.0f);
-		exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(positionWS.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, fogScreenPosition);
-	}
-	if (isGeometryDepth || exponentialHeightFogEnabled) {
-		float fogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetVanillaFogFade(FogNearColor.w) : FogNearColor.w;
-		float linearFogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetLinearVanillaFogFade(FogNearColor.w) : fogFade;
-		float fogSourceScale = exponentialHeightFogEnabled && !isGeometryDepth ? 1.0 : linearFogFade;
-		if (exponentialHeightFogEnabled && isGeometryDepth && !ExponentialHeightFog::ShouldDisableVanillaFog()) {
-			// Apply vanilla fog first, then exp fog on top
-			composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, fogFade, fogFade);
-			composedColor.xyz = lerp(composedColor.xyz, linearFogFade * exponentialHeightFog.xyz, exponentialHeightFog.w);
-		} else if (exponentialHeightFogEnabled) {
-			// Disable vanilla fog, only apply exp height fog
-			float3 fogSource = fogSourceScale * composedColor.xyz;
-			composedColor.xyz = lerp(fogSource, linearFogFade * exponentialHeightFog.xyz, exponentialHeightFog.w);
-		} else {
-			composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, fogFade, fogFade);
+			float4 fogScreenPosition = float4(Stereo::ConvertToStereoUV(monoUV, eyeIndex) * SharedData::BufferDim.xy, nativeDepth, 1.0f);
+			exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(positionWS.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, fogScreenPosition);
 		}
-	}
+		if (isGeometryDepth || exponentialHeightFogEnabled) {
+			float fogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetVanillaFogFade(FogNearColor.w) : FogNearColor.w;
+			float linearFogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetLinearVanillaFogFade(FogNearColor.w) : fogFade;
+			float fogSourceScale = exponentialHeightFogEnabled && !isGeometryDepth ? 1.0 : linearFogFade;
+			if (exponentialHeightFogEnabled && isGeometryDepth && !ExponentialHeightFog::ShouldDisableVanillaFog()) {
+				// Apply vanilla fog first, then exp fog on top
+				composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, fogFade, fogFade);
+				composedColor.xyz = lerp(composedColor.xyz, linearFogFade * exponentialHeightFog.xyz, exponentialHeightFog.w);
+			} else if (exponentialHeightFogEnabled) {
+				// Disable vanilla fog, only apply exp height fog
+				float3 fogSource = fogSourceScale * composedColor.xyz;
+				composedColor.xyz = lerp(fogSource, linearFogFade * exponentialHeightFog.xyz, exponentialHeightFog.w);
+			} else {
+				composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, fogFade, fogFade);
+			}
+		}
 #		else
-	if (isGeometryDepth) {
-		composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, FogNearColor.w, FogNearColor.w);
-	}
+		if (isGeometryDepth) {
+			composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor, FogNearColor.w, FogNearColor.w);
+		}
 #		endif
+	}
 #	endif
 
 #	if !defined(VR)

@@ -54,6 +54,7 @@ namespace
 	constexpr float kSRGBExponent = 2.4f;
 	constexpr float kMultiplierMin = 0.0f;
 	constexpr float kMultiplierMax = 5.0f;
+	constexpr float kMinimumSunlightScale = 1e-4f;
 
 	void SanitizeSettings(LinearLighting::Settings& a_settings)
 	{
@@ -337,8 +338,12 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	}
 	auto data = PerFrameData{};
 	data.enableLinearLighting = IsLinearLightingActive();
-	data.enableACEScg = settings.enableACEScg && data.enableLinearLighting && globals::features::postProcessing.loaded;
-	data.isDirLightLinear = isDirLightLinear;
+	data.enableACEScg = IsACEScgActive();
+	if (workingSunlight) {
+		auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
+		const auto* sunLight = shadowSceneNode ? shadowSceneNode->GetRuntimeData().sunLight : nullptr;
+		data.isDirLightLinear = sunLight && IsSunlightOverridden(sunLight->light.get());
+	}
 	data.dirLightMult = dirLightMult;
 
 	Settings sanitizedSettings = settings;
@@ -378,6 +383,36 @@ bool LinearLighting::IsLinearLightingActive() const
 #endif
 
 	return true;
+}
+
+bool LinearLighting::IsACEScgActive() const
+{
+	return settings.enableACEScg && globals::features::postProcessing.loaded && IsLinearLightingActive();
+}
+
+void LinearLighting::SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color)
+{
+	if (!a_light)
+		return;
+	// Shaders gamut-transform a linear directional light, so an ACEScg input has to be stored as linear sRGB.
+	if (IsACEScgActive()) {
+		static const auto acesCgToSrgb = getWhiteAdaptedRGBMatrix("ACEScg", "sRGB").Transpose();
+		const auto linearColor = DirectX::SimpleMath::Vector3::Transform({ a_color.red, a_color.green, a_color.blue }, acesCgToSrgb);
+		a_color = { linearColor.x, linearColor.y, linearColor.z };
+	}
+	// The engine and State both multiply the sun light by this scale, which an overriding color must not receive.
+	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
+		if (const float sunlightScale = imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale; sunlightScale > kMinimumSunlightScale)
+			a_color = a_color * (1.0f / sunlightScale);
+	}
+	a_light->GetLightRuntimeData().diffuse = a_color;
+	workingSunlight = a_light;
+	workingSunlightColor = a_color;
+}
+
+bool LinearLighting::IsSunlightOverridden(const RE::NiLight* a_light) const
+{
+	return a_light && a_light == workingSunlight && a_light->GetLightRuntimeData().diffuse == workingSunlightColor;
 }
 
 void LinearLighting::OnWeatherColorsUpdated(RE::Sky* a_sky)

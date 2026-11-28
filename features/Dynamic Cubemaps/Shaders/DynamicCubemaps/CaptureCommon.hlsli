@@ -3,6 +3,7 @@
 
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -65,7 +66,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 
 	float2 sampleUV = Stereo::ConvertToStereoUV(FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv), 0);
 #if defined(REFLECTIONS)
-	bool excludeSky = false;
+	bool excludeSky = SharedData::PostWaterComposite != 0;
 #else
 	bool excludeSky = true;
 #endif
@@ -80,7 +81,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));
 	position = positionCS.xyz / positionCS.w * 0.001;
-	color = Color::SceneGammaToLinear(ColorTexture.SampleLevel(LinearSampler, sampleUV, 0).rgb);
+	color = Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.SampleLevel(LinearSampler, sampleUV, 0).rgb));
 	if (!all(isfinite(position)) || !all(isfinite(color)))
 		return false;
 	color = clamp(color, 0.0, 65504.0);

@@ -762,7 +762,7 @@ bool SceneSettingsManager::HasCurrentSceneSettingsForFeature(const std::string& 
 				(config && !config->IsPeriodActive(entry.period)) ||
 				!IsSettingAllowedForType(type, entry.featureShortName, entry.settingPath, entry.settingKey))
 				return false;
-			if (type == SceneType::TimeOfDay && (!IsNumericValue(entry.value) ||
+			if (type == SceneType::TimeOfDay && (!SceneBlend::IsBlendable(entry.value) ||
 													(!config && (entry.period < TimeOfDayPeriod::Dawn || entry.period >= TimeOfDayPeriod::Count))))
 				return false;
 			return !IsNumericValue(entry.value) || std::isfinite(entry.value.template get<double>());
@@ -1370,7 +1370,7 @@ void SceneSettingsManager::LoadWeatherData()
 	RefreshTimeOfDayModes();
 }
 
-float SceneSettingsManager::GetTimeOfDayPeriodFallbackFloat(float baseValue, const std::string& featureShortName,
+json SceneSettingsManager::GetTimeOfDayPeriodFallbackValue(const json& baseValue, const std::string& featureShortName,
 	const std::vector<std::string>& settingPath, const std::string& settingKey, int periodIndex) const
 {
 	if (periodIndex < 0 || periodIndex >= kPeriodCount)

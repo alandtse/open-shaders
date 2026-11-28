@@ -663,7 +663,7 @@ void PostProcessing::CopyToRenderTarget(
 	ID3D11Texture2D* srcTex,
 	ID3D11ShaderResourceView* srcSRV, const CopyCB& conversion)
 {
-	const bool convert = conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut;
+	const bool convert = conversion.scale != 1.f || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut;
 	if (!targetRT.texture || !srcTex || (!convert && Util::AsReal(targetRT.texture) == srcTex))
 		return;
 
@@ -840,8 +840,13 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 	bool gradingWroteAlternate = false;
 
 	// go through each fx
+	bool exposureResolved = !globals::features::linearLighting.IsLinearLightingActive() || globals::state->preExposure == 1.0f;
 	for (auto& pipe : pipeline) {
 		if (!canDraw(pipe) || pipe->DrawAfterColorGrading())
+			continue;
+		// A failed/not-yet-compiled composite cannot hand scaled radiance to
+		// display transforms. The final copy below provides the identity fallback.
+		if (!exposureResolved && pipe == pipeline[gradingIndex])
 			continue;
 		if (directTarget && pipe == pipeline[gradingIndex]) {
 			const auto gradingTarget = PostProcessFeature::TextureInfo{
@@ -852,11 +857,14 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 				Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.RTV));
 			continue;
 		}
+		auto* input = lastTexColor.tex;
 		DrawFeature(*pipe, lastTexColor);
+		if (!exposureResolved && pipe == pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)])
+			exposureResolved = lastTexColor.tex != input;
 	}
 
 	for (auto& pipe : pipeline) {
-		if (canDraw(pipe) && pipe->DrawAfterColorGrading()) {
+		if (exposureResolved && canDraw(pipe) && pipe->DrawAfterColorGrading()) {
 			DrawFeature(*pipe, lastTexColor);
 		}
 	}
@@ -873,10 +881,11 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 	const CopyCB conversion{
 		.inputGamut = lastTexColor.gamut,
 		.outputGamut = inMainLoadingMenu ? lastTexColor.gamut : (sceneOutput ? sceneGamut : displayGamut),
-		.gamma = !inMainLoadingMenu && sceneOutput && !linear ? 1.0f / kLegacySceneGamma : 1.0f
+		.gamma = !inMainLoadingMenu && sceneOutput && !linear ? 1.0f / kLegacySceneGamma : 1.0f,
+		.scale = exposureResolved ? 1.f : 1.f / globals::state->preExposure
 	};
 	if (hasInput) {
-		if (conversion.gamma != 1.0f || conversion.inputGamut != conversion.outputGamut) {
+		if (conversion.scale != 1.0f || conversion.gamma != 1.0f || conversion.inputGamut != conversion.outputGamut) {
 			DrawCopy(*texOutput, lastTexColor.tex, lastTexColor.srv, conversion);
 			postProcessingOutput = texOutput->srv.get();
 		} else {
@@ -977,7 +986,8 @@ bool PostProcessing::GetSceneExposure(SceneExposure& a_out) const
 	const auto parameters = exposure->GetExposureParameters();
 	a_out.adaptedLuminance = exposure->GetAdaptationSRV();
 	a_out.luminanceRange = parameters.LuminanceRange;
-	a_out.compensationScale = parameters.CompensationScale();
+	// Consumers read pre-exposed scene color, so the published scale removes the pre-exposure.
+	a_out.compensationScale = parameters.TargetScale() / globals::state->preExposure;
 	return true;
 }
 

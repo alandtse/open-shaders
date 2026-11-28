@@ -81,6 +81,7 @@ namespace Permutation
 		static const uint IsAurora = (1 << 10);
 		static const uint IsMoon = (1 << 11);
 		static const uint NoSkyScattering = (1 << 9);
+		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.

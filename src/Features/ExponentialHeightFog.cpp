@@ -8,18 +8,18 @@
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
+#include "Features/ViewAtmosphere.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/D3D.h"
-#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
-#include "Utils/SettingsControl.h"
 #include "Utils/UI.h"
 #if defined(ENABLE_EFFECTS11)
 #	include "Effects11.h"
@@ -52,9 +52,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	originalFogColorAmount,
 	originalFogColorOverride,
 	volumetricFogEnabled,
-	volumetricGridPixelSize,
-	volumetricGridSizeZ,
-	volumetricFogDistance,
 	volumetricFogStartDistance,
 	volumetricFogNearFadeInDistance,
 	volumetricFogExtinctionScale,
@@ -62,13 +59,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	volumetricFogAlbedo,
 	volumetricFogEmissive,
 	volumetricDirectionalScatteringIntensity,
-	volumetricShadowBias,
-	volumetricDepthDistributionScale,
 	volumetricSkyLightingIntensity,
-	volumetricHistoryWeight,
-	volumetricHistoryMissSampleCount,
-	volumetricSampleJitterMultiplier,
-	volumetricUpsampleJitterMultiplier,
 	volumetricLocalLightScatteringIntensity,
 	useVanillaFogSettings,
 	vanillaFogStrength,
@@ -76,9 +67,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	distanceHazeMaxOpacity,
 	distanceHazeStartDistance,
 	distanceHazeFadeDistance,
-	volumetricNearGridDistance,
-	volumetricFarGridPixelSize,
-	volumetricFarGridSizeZ,
 	volumetricFogNoiseScale,
 	volumetricFogNoiseThreshold,
 	volumetricFogNoiseVelocity,
@@ -148,10 +136,8 @@ namespace
 				 &Settings::vanillaFogStrength, &Settings::fogLightingInfluence,
 				 &Settings::fogDensity, &Settings::fogHeight, &Settings::fogHeightFalloff,
 				 &Settings::fogDensity2, &Settings::fogHeight2, &Settings::fogHeightFalloff2,
-				 &Settings::volumetricNearGridDistance,
-				 &Settings::volumetricFogDistance, &Settings::volumetricFogStartDistance,
+				 &Settings::volumetricFogStartDistance,
 				 &Settings::volumetricFogNearFadeInDistance, &Settings::volumetricFogExtinctionScale,
-				 &Settings::volumetricDepthDistributionScale,
 				 &Settings::mistStrength, &Settings::mistRange, &Settings::mistSize, &Settings::mistDriftSpeed, &Settings::mistWindMultiplier }) {
 			if (current.*field != previous.*field)
 				return false;
@@ -205,6 +191,8 @@ namespace
 			defines.emplace_back("LOD_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
+		if (globals::features::physicalSky.loaded)
+			defines.emplace_back("PHYSICAL_SKY", "");
 		return defines;
 	}
 }
@@ -480,16 +468,9 @@ void ExponentialHeightFog::DrawMistSettings()
 
 void ExponentialHeightFog::DrawVolumetricSettings()
 {
+	ImGui::TextWrapped("%s", T("feature.view_atmosphere.quality_location", "Grid quality and temporal sampling are configured in Atmosphere and Fog."));
 	Util::CheckboxFlag(T(TKEY("enable_volumetric_fog"), "Enable Volumetric Fog"), settings.volumetricFogEnabled);
 	ImGui::BeginDisabled(settings.volumetricFogEnabled == 0);
-	ImGui::SliderFloat(T(TKEY("volumetric_view_distance"), "Volumetric View Distance"), &settings.volumetricFogDistance, 1000.0f, 200000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderFloat(T(TKEY("volumetric_near_grid_distance"), "Near Grid Distance"), &settings.volumetricNearGridDistance, 256.0f, 50000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("volumetric_near_grid_distance_tooltip"),
-							  "Distance covered by the full-resolution near volume.\n"
-							  "A second, quarter-lattice far volume covers the remaining distance up to the Volumetric View Distance.\n"
-							  "Smaller values improve near-field resolution; larger values move the low-resolution far volume farther away."));
-	}
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::SliderFloat(T(TKEY("volumetric_start_distance"), "Volumetric Start Distance"), &settings.volumetricFogStartDistance, 0.0f, 20000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("near_fade_in_distance"), "Near Fade In Distance"), &settings.volumetricFogNearFadeInDistance, 0.0f, 20000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -500,9 +481,6 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::ColorEdit4(T(TKEY("volumetric_emissive"), "Volumetric Emissive"), (float*)&settings.volumetricFogEmissive);
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0 && settings.fogLightingInfluence <= 0.0f);
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(settings.volumetricDirectionalScatteringIntensity <= 0.0f);
-	ImGui::SliderFloat(T(TKEY("directional_shadow_bias"), "Directional Shadow Bias"), &settings.volumetricShadowBias, 0.0f, 0.05f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::EndDisabled();
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::BeginDisabled(!globals::features::lightLimitFix.loaded);
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -534,49 +512,6 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 		ImGui::TreePop();
 	}
 	ImGui::EndDisabled();
-}
-
-void ExponentialHeightFog::DrawDebugSection()
-{
-	if (SettingsControl::IsReplicating())
-		return;
-
-	Util::DebugSection section;
-	if (!section)
-		return;
-
-	uint32_t minGridPixelSize = 4;
-	uint32_t maxGridPixelSize = 64;
-	uint32_t minGridSizeZ = 16;
-	uint32_t maxGridSizeZ = 160;
-	ImGui::SliderScalar(T(TKEY("grid_pixel_size"), "Grid Pixel Size"), ImGuiDataType_U32, &settings.volumetricGridPixelSize, &minGridPixelSize, &maxGridPixelSize, "%u", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderScalar(T(TKEY("grid_depth_slices"), "Grid Depth Slices"), ImGuiDataType_U32, &settings.volumetricGridSizeZ, &minGridSizeZ, &maxGridSizeZ, "%u", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderScalar(T(TKEY("far_grid_pixel_size"), "Far Grid Pixel Size"), ImGuiDataType_U32, &settings.volumetricFarGridPixelSize, &minGridPixelSize, &maxGridPixelSize, "%u", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderScalar(T(TKEY("far_grid_depth_slices"), "Far Grid Depth Slices"), ImGuiDataType_U32, &settings.volumetricFarGridSizeZ, &minGridSizeZ, &maxGridSizeZ, "%u", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderFloat(T(TKEY("depth_distribution_scale"), "Depth Distribution Scale"), &settings.volumetricDepthDistributionScale, 1.0f, 128.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-	const bool temporalReprojection = Util::GetTemporal();
-	ImGui::BeginDisabled(!temporalReprojection);
-	ImGui::SliderFloat(T(TKEY("temporal_history_weight"), "Temporal History Weight"), &settings.volumetricHistoryWeight, 0.0f, 0.99f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::EndDisabled();
-	uint32_t minHistoryMissSampleCount = 1;
-	uint32_t maxHistoryMissSampleCount = 16;
-	ImGui::SliderScalar(T(TKEY("history_miss_samples"), "History Miss Samples"), ImGuiDataType_U32, &settings.volumetricHistoryMissSampleCount, &minHistoryMissSampleCount, &maxHistoryMissSampleCount, "%u", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(!temporalReprojection);
-	ImGui::SliderFloat(T(TKEY("sample_jitter_multiplier"), "Sample Jitter Multiplier"), &settings.volumetricSampleJitterMultiplier, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("sample_jitter_multiplier_tooltip"),
-							  "Matches UE's r.VolumetricFog.LightScatteringSampleJitterMultiplier.\n"
-							  "Adds per-voxel random offset on top of the Halton sequence.\n"
-							  "0 = UE default; nonzero values need stronger temporal filtering."));
-	}
-	ImGui::EndDisabled();
-	ImGui::SliderFloat(T(TKEY("upsample_jitter_multiplier"), "Upsample Jitter Multiplier"), &settings.volumetricUpsampleJitterMultiplier, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("upsample_jitter_multiplier_tooltip"),
-							  "Matches UE's r.VolumetricFog.UpsampleJitterMultiplier.\n"
-							  "Jitters the final 3D fog lookup in screen space to hide\n"
-							  "low-resolution froxel pixelization. 0 = UE default."));
-	}
 }
 
 void ExponentialHeightFog::SetupResources()
@@ -616,21 +551,13 @@ void ExponentialHeightFog::ClearShaderCache()
 	hasLightScatteringFarHistory = false;
 }
 
-void ExponentialHeightFog::CaptureDirectionalShadowMap()
-{
-	ID3D11ShaderResourceView* shadowMap = nullptr;
-	globals::d3d::context->PSGetShaderResources(4, 1, &shadowMap);
-	directionalShadowMap.copy_from(shadowMap);
-	if (shadowMap)
-		shadowMap->Release();
-}
-
 void ExponentialHeightFog::EnsureVolumetricResources()
 {
-	uint32_t pixelSize = std::clamp(settings.volumetricGridPixelSize, 4u, 64u);
-	const uint32_t gridZ = std::clamp(settings.volumetricGridSizeZ, 16u, 160u);
-	uint32_t farPixelSize = std::clamp(settings.volumetricFarGridPixelSize, 4u, 64u);
-	const uint32_t farGridZ = std::clamp(settings.volumetricFarGridSizeZ, 16u, 160u);
+	const auto& quality = globals::features::viewAtmosphere.settings;
+	uint32_t pixelSize = std::clamp(quality.nearPixelSize, 4u, 64u);
+	const uint32_t gridZ = std::clamp(quality.nearSlices, 16u, 160u);
+	uint32_t farPixelSize = std::clamp(quality.middlePixelSize, 4u, 64u);
+	const uint32_t farGridZ = std::clamp(quality.middleSlices, 16u, 160u);
 	auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
 
 	auto getGridSize = [&renderSize](uint32_t a_pixelSize, uint32_t a_gridZ) {
@@ -918,6 +845,12 @@ void ExponentialHeightFog::UpdateMistAnimation(const Settings& frameSettings)
 void ExponentialHeightFog::Prepass()
 {
 	CS_GPU_PASS("ExponentialHeightFog::Prepass");
+	const auto& quality = globals::features::viewAtmosphere.settings;
+	if (globals::features::viewAtmosphere.IsPrepared()) {
+		if (vBufferA || vBufferAFar)
+			ReleaseVolumetricResources();
+		return;
+	}
 	if (!settings.enabled || globals::state->isMapMenuOpen || !settings.volumetricFogEnabled || settings.volumetricFogExtinctionScale <= 0.0f) {
 		ReleaseVolumetricResources();
 		return;
@@ -925,7 +858,7 @@ void ExponentialHeightFog::Prepass()
 
 	const auto cameraData = Util::GetCameraData();
 	const float volumeStart = settings.useVanillaFogSettings ? 0.0f : std::max(settings.volumetricFogStartDistance, 0.0f);
-	if (settings.volumetricFogDistance <= std::max(cameraData.y, volumeStart) + 10.0f) {
+	if (quality.localRange <= std::max(cameraData.y, volumeStart) + 10.0f) {
 		ReleaseVolumetricResources();
 		return;
 	}
@@ -937,13 +870,16 @@ void ExponentialHeightFog::Prepass()
 		return;
 	}
 	EnsureVolumetricResources();
-	if (lastPrepassFrame == UINT32_MAX || !CanReuseFogHistory(frameSettings, previousFogSettings)) {
+	const std::array<float, 3> depthRange{ quality.nearRange, quality.localRange, quality.depthDistribution };
+	if (lastPrepassFrame == UINT32_MAX || depthRange != previousDepthRange || !CanReuseFogHistory(frameSettings, previousFogSettings)) {
 		hasLightScatteringHistory = false;
 		hasLightScatteringFarHistory = false;
 	}
 	previousFogSettings = frameSettings;
+	previousDepthRange = depthRange;
 
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
+	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
 	const bool hasLocalLightData =
 		lightLimitFix.loaded &&
@@ -953,12 +889,14 @@ void ExponentialHeightFog::Prepass()
 	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
+	auto& physicalSky = globals::features::physicalSky;
 	auto& skylighting = globals::features::skylighting;
 	const bool hasIBL = ibl.loaded &&
 	                    ibl.settings.EnableIBL != 0 &&
 	                    !ibl.IsDisabledForCurrentScene() &&
 	                    ibl.envIBLTexture &&
 	                    ibl.skyIBLTexture;
+	const bool hasPhysicalSky = physicalSky.loaded && physicalSky.texTrLut;
 	const bool hasSkylighting = skylighting.loaded && skylighting.texProbeArray;
 
 	const auto linearLightingData = globals::features::linearLighting.GetCommonBufferData();
@@ -978,9 +916,9 @@ void ExponentialHeightFog::Prepass()
 		globals::state->frameCount == lastPrepassFrame + 1u;
 
 	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(volumeStart));
-	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(settings.volumetricFogDistance));
+	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(quality.localRange));
 	const double nearEndDepth = std::min(
-		std::max(static_cast<double>(std::max(settings.volumetricNearGridDistance, 0.0f)), nearPlane + 1.0),
+		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
 		totalFarPlane);
 	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
 
@@ -1019,7 +957,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentGridSize.z),
 		nearFadeInvDistance
 	};
-	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, settings.volumetricDepthDistributionScale);
+	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, quality.depthDistribution);
 
 	cb.farGridSizeAndFlags = {
 		currentFarGridSize.x,
@@ -1037,7 +975,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentFarGridSize.z),
 		nearFadeInvDistance
 	};
-	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, settings.volumetricDepthDistributionScale);
+	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, quality.depthDistribution);
 	cb.farRange = float4{ static_cast<float>(nearEndDepth), static_cast<float>(totalFarPlane), 0.0f, 0.0f };
 
 	const uint32_t eyeCount = Util::EyeCount();
@@ -1058,13 +996,13 @@ void ExponentialHeightFog::Prepass()
 		};
 	}
 	cb.historyParameters = float4{
-		temporalHistoryValid ? std::clamp(settings.volumetricHistoryWeight, 0.0f, 0.99f) : 0.0f,
-		static_cast<float>(std::clamp(settings.volumetricHistoryMissSampleCount, 1u, 16u)),
-		temporalHistoryValidFar ? std::clamp(settings.volumetricHistoryWeight, 0.0f, 0.99f) : 0.0f,
+		temporalHistoryValid ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
+		static_cast<float>(std::clamp(quality.historyMissSamples, 1u, 16u)),
+		temporalHistoryValidFar ? std::clamp(quality.historyWeight, 0.0f, 0.99f) : 0.0f,
 		0.0f
 	};
 	cb.jitterParameters = float4{
-		temporalReprojection ? std::max(settings.volumetricSampleJitterMultiplier, 0.0f) : 0.0f,
+		temporalReprojection ? std::max(quality.sampleJitter, 0.0f) : 0.0f,
 		static_cast<float>(globals::state->frameCount % 8u),
 		static_cast<float>(mistDriftOffset[0]),
 		static_cast<float>(mistDriftOffset[1])
@@ -1096,7 +1034,18 @@ void ExponentialHeightFog::Prepass()
 		hasIBL ? ibl.skyIBLTexture->srv.get() : nullptr
 	};
 	context->CSSetShaderResources(50, 1, &skylightingSrv);
+	ID3D11ShaderResourceView* physicalSkySrvs[4]{
+		hasPhysicalSky ? physicalSky.texTrLut->srv.get() : nullptr,
+		physicalSky.loaded && physicalSky.texSvLut ? physicalSky.texSvLut->srv.get() : nullptr,
+		physicalSky.loaded && physicalSky.texApLut ? physicalSky.texApLut->srv.get() : nullptr,
+		physicalSky.loaded && physicalSky.texApShadow ? physicalSky.texApShadow->srv.get() : nullptr
+	};
+	ID3D11ShaderResourceView* physicalSkyShadowVolumeSrv = physicalSky.loaded && physicalSky.texShadowVolume ? physicalSky.texShadowVolume->srv.get() : nullptr;
+	context->CSSetShaderResources(61, 4, physicalSkySrvs);
 	context->CSSetShaderResources(76, 2, iblSrvs);
+	context->CSSetShaderResources(112, 1, &physicalSkyShadowVolumeSrv);
+	ID3D11ShaderResourceView* physicalSkyShadowMeanSrv = physicalSky.loaded && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;
+	context->CSSetShaderResources(69, 1, &physicalSkyShadowMeanSrv);
 
 	struct VolumetricPassDesc
 	{
@@ -1159,7 +1108,7 @@ void ExponentialHeightFog::Prepass()
 		{
 			ID3D11ShaderResourceView* srvs[5]{
 				p.vBuffer->srv.get(),
-				directionalShadowMap.get(),
+				directionalShadowMap,
 				p.scatteringHistory ? p.scatteringHistory->srv.get() : nullptr,
 				p.conservativeDepth->srv.get(),
 				p.hasPrevConservativeDepth && p.conservativeDepthHistory ? p.conservativeDepthHistory->srv.get() : nullptr
@@ -1199,8 +1148,8 @@ void ExponentialHeightFog::Prepass()
 	};
 
 	// From 8-pixel cells up, one thread group per cell reduces the cell's depth footprint in parallel.
-	const bool nearGroupReduce = std::clamp(settings.volumetricGridPixelSize, 4u, 64u) >= 8;
-	const bool farGroupReduce = std::clamp(settings.volumetricFarGridPixelSize, 4u, 64u) >= 8;
+	const bool nearGroupReduce = std::clamp(quality.nearPixelSize, 4u, 64u) >= 8;
+	const bool farGroupReduce = nearGroupReduce || std::clamp(quality.middlePixelSize, 4u, 64u) >= 8;
 
 	runVolumetricPass({ currentGridSize,
 		vBufferA.get(),
@@ -1250,6 +1199,8 @@ void ExponentialHeightFog::Prepass()
 	context->CSSetShaderResources(98, 1, nullSrvs);
 	if (hasLocalShadowData)
 		lightLimitFix.UnbindShadowResourcesCS();
+	context->CSSetShaderResources(112, 1, nullSrvs);
+	context->CSSetShaderResources(69, 1, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
 	context->CSSetSamplers(0, 2, nullSamplers);
 	context->CSSetConstantBuffers(0, 1, nullCb);

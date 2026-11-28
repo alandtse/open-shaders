@@ -185,6 +185,7 @@ struct PostProcessing : Feature
 		Gamut outputGamut = Gamut::Rec709;
 		float gamma = 1.0f;
 		uint resample = 0;
+		float scale = 1.0f;
 	};
 
 	template <typename T>

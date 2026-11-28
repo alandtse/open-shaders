@@ -1,6 +1,7 @@
 #include "Common/Color.hlsli"
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
 #include "Common/VRStereoEffects.hlsli"
@@ -61,7 +62,7 @@ PS_OUTPUT main(PS_INPUT input)
 	color += lensFlareColor;
 #	endif
 
-	psout.Color = color;
+	psout.Color = PreExposure::Encode(color);
 
 	return psout;
 }

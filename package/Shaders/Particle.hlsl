@@ -5,6 +5,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -53,6 +54,11 @@ namespace RainWind
 	}
 }
 #	endif
+#endif
+
+#if defined(PHYSICAL_SKY) && defined(RAIN)
+#	include "Common/ColorManagement.hlsli"
+#	include "PhysicalSky/Lightning.hlsli"
 #endif
 
 #if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
@@ -527,6 +533,11 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+			// Rain uses the luminous cloud's finite solid angle below.
+			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
+				continue;
+#		endif
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 
@@ -647,6 +658,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 		float pointLightingScale = 1.0;
 #		endif
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+		const float3 lightningPosition = posWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		[unroll] for (uint emitter = 0u; emitter < 2u; ++emitter)
+		{
+			const float3 lightningDirection = normalize(Lightning::Emitter(emitter).xyz - lightningPosition);
+			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), 1.0, lightningDirection);
+		}
+#		endif
 		AddPointLighting(posWS.xyz, eyeIndex, drop, pointLightingScale, directLighting);
 
 		psout.Color.xyz = Color::IrradianceToGamma(lerp(refractColor, reflectColor, fresnel) + directLighting);
@@ -654,6 +673,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		psout.Normal = float4(0, 1, 0, alpha);
 		if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 			psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
+		psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 		return psout;
 	}
 #	endif
@@ -684,10 +704,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirShadow;
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz, screenPosition, eyeIndex, dirShadow);
+#	if defined(PHYSICAL_SKY) && defined(RAIN)
+	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz) * (1.0 / 3.14159265));
+#	endif
 	float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1))));
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
-		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1));
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
 #	endif
 
@@ -703,6 +726,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
 
+	psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 	return psout;
 }
 #endif

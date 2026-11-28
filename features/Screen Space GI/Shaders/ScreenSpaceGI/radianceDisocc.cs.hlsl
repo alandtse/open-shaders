@@ -2,6 +2,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
 
@@ -157,7 +158,8 @@ void readHistory(
 
 	half3 radiance = 0;
 #ifdef GI
-	float3 sourceRadiance = FULLRES_LOAD(srcDiffuse, pixCoord, uv * frameScale, samplerLinearClamp).rgb;
+	// Keep GI radiance and temporal history independent of scene pre-exposure.
+	float3 sourceRadiance = PreExposure::Decode(FULLRES_LOAD(srcDiffuse, pixCoord, uv * frameScale, samplerLinearClamp).rgb);
 	radiance = ENABLE_LL ? Color::SceneGammaToLinear(sourceRadiance) * GIStrength : Color::RadianceToLinear(sourceRadiance * GIStrength);
 	radiance = filterNaN(radiance);
 	radiance = filterInf(radiance);

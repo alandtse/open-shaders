@@ -571,7 +571,6 @@ void DoF::ClearShaderCache()
 			GatherPostfilterCS, CombinerCS, PostSmoothing1CS, PostSmoothing2AndFocusingCS });
 	}
 
-	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/DoF");
 	CompileComputeShaders();
 }
 

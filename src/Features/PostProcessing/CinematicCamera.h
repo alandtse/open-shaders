@@ -7,6 +7,10 @@ namespace CinematicCamera
 	constexpr float kMotionBlurReferenceScale = 300.0f;
 	constexpr float kReferenceEV100 = 8.555816155f;
 
+	// Saturation-based ISO: Lmax = 78 / (100 * q) * 2^EV100 cd/m^2, with q = 0.65.
+	// https://google.github.io/filament/Filament.html#imagingpipeline/physicallybasedcamera/exposure
+	constexpr float kExposureCalibration = 1.2f;
+
 	enum class FilmbackPreset : int
 	{
 		FullFrame = 0,  // 36 x 24 mm
@@ -107,7 +111,6 @@ namespace CinematicCamera
 		float ShutterAngleDeg = 180.0f;
 		float ShutterTimeS = 1.0f / 48.0f;
 		float EV100 = kReferenceEV100;
-		float ExposureDeltaEV = 0.0f;
 
 		float HorizontalFOVDeg = 39.6f;
 		float VerticalFOVDeg = 27.0f;

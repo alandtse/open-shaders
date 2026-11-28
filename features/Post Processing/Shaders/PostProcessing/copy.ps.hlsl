@@ -13,6 +13,7 @@ cbuffer CopyConstants : register(b1)
 	uint outputGamut;
 	float gamma;
 	uint resample;
+	float scale;
 };
 
 float4 main(FullscreenTriangleVSOutput input) : SV_Target
@@ -26,6 +27,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 	} else {
 		color = texSrc.Load(int3(input.Position.xy, 0));
 	}
+	color.rgb *= scale;
 	if (inputGamut != outputGamut) {
 		if (inputGamut == GamutACEScg)
 			color.rgb = AP1TosRGB(color.rgb);
