@@ -736,7 +736,8 @@ float3 GetLightingColor(
 
 #		if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
-		const float3 sunTransmittance = PhysSky::SampleDirLightTr(SampDepthSampler);
+		const float3 sunTransmittance = PhysSky::SampleDirLightTr(SampDepthSampler) *
+		                                PhysSky::GetDirlightTransmittance(worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampDepthSampler, true);
 		dirColor *= sunTransmittance;
 		influencedDirColor *= sunTransmittance;
 	}
@@ -908,6 +909,9 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		float3 directionalReference = Color::EffectLightToGamma(dirColor);
 		float3 sceneReference = directionalReference + Color::EffectLightToGamma(ambientColor);
 		float3 shadowScale = 1.0 - saturate(directionalReference * (1.0 - sunlightTransmission) / max(sceneReference, EPSILON_DIVISION));
+		// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light
+		if (isSkyObject)
+			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
 		float3 reference = Color::EffectLightToGamma(isSkyObject ? color : GetWeatherEffectLighting(false)) * shadowScale;
 		color = isSkyObject ? reference : materialColor * Color::EffectLighting(reference);
 	}

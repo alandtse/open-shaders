@@ -799,7 +799,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	);
 #					if defined(SKYLIGHTING_SHADOW_VIS)
 	if (!SharedData::InInterior)
-		dirSoftShadow = SharedData::grassLightingSettings.EnableNewLightingModel ? skylightingShadowVisibility : min(skylightingShadowVisibility, dirDetailedShadow);
+		dirSoftShadow = min(skylightingShadowVisibility, dirDetailedShadow);
 #					endif
 #				endif
 
