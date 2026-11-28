@@ -66,6 +66,7 @@ add_executable(
     test_camera_reprojection.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
+    test_runtimeupscalerpolicy.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -99,6 +100,7 @@ add_executable(
     test_shadercacheclear.cpp
     test_generationclaim.cpp
     test_framelatch.cpp
+    test_revisioncache.cpp
     test_lastupload.cpp
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
