@@ -3379,7 +3379,8 @@ namespace ShadowCasterManager
 			}
 		}
 
-		if (maxRedraw > 0 && budgetRemain > 0) {
+		// A frame she moved still runs the pass: its follow loop redraws her pose past a spent budget.
+		if ((maxRedraw > 0 && budgetRemain > 0) || s_lastPlayerMotionFrame == now) {
 			std::vector<LightEntry*> pending;
 			// A demand-skipped light whose lastScore ranks above the live pool's
 			// median contradicts the demand system's verdict; logged once per episode.
