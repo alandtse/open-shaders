@@ -107,6 +107,7 @@ add_executable(
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_sun_cascade_cadence.cpp
+    test_hook_jump_chain.cpp
     test_shaderinclude.cpp
     test_settingspatch.cpp
     test_weatheridparser.cpp

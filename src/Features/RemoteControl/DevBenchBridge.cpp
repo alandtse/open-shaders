@@ -894,6 +894,7 @@ namespace
 							{ "warpsSkippedOffscreen", snap.warpsSkippedOffscreen },
 							{ "warpsSkippedNoDemand", snap.warpsSkippedNoDemand },
 							{ "sunCascadesKeptTotal", snap.sunCascadesKeptTotal },
+							{ "sunCadenceYielded", snap.sunCadenceYielded },
 							{ "convertedLights", snap.convertedLights },
 							{ "convertedStrictLights", snap.convertedStrictLights },
 							{ "cellResetsTotal", snap.cellResetsTotal },

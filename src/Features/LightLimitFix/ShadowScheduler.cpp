@@ -2022,7 +2022,7 @@ namespace ShadowCasterManager
 			if (sun) {
 				uint8_t vrFlag = globals::game::isVR ? static_cast<uint8_t>(RE::BSShaderManager::IsSunShadowUpdateDue()) + 1 : 0;
 				SetSunCullCameras(sun);
-				if (!globals::game::isVR)
+				if (!globals::game::isVR && !s_sunCadenceYielded)
 					SunCadence::Plan(sun);
 				sun->Accumulate(*GetAccumLightSlot(), 0, nullptr, vrFlag);
 
@@ -4058,6 +4058,7 @@ namespace ShadowCasterManager
 				snap.warpsSkippedOffscreen = s_warpsSkippedOffscreen.load(std::memory_order_relaxed);
 				snap.warpsSkippedNoDemand = s_warpsSkippedNoDemand.load(std::memory_order_relaxed);
 				snap.sunCascadesKeptTotal = SunCadence::s_sunCascadesKeptTotal.load(std::memory_order_relaxed);
+				snap.sunCadenceYielded = s_sunCadenceYielded;
 				snap.avgLightCostUs = s_budget.GetAverageCostUs();
 				snap.avgRedrawsPerFrame = static_cast<float>(s_redrawSum) / static_cast<float>(kRedrawHistorySize);
 				snap.staticBakesTotal = s_staticBakeTotal.load(std::memory_order_relaxed);

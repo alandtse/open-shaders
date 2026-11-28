@@ -11,6 +11,7 @@
 #include "../../Utils/UI.h"
 #include "../Upscaling.h"
 #include "../VR.h"
+#include "HookJumpChain.h"
 #include "I18n/I18n.h"
 #include "ShadowCasterInternal.h"
 
@@ -226,6 +227,29 @@ namespace ShadowCasterManager
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+
+	static bool ReadCode(std::uintptr_t a_address, void* a_out, std::size_t a_size) noexcept
+	{
+		__try {
+			std::memcpy(a_out, reinterpret_cast<const void*>(a_address), a_size);
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	/// True when the hook jumps over a_entry lead into Faster Shadows: its staggered sun cascades hooked the per-map render first
+	/// and plan the same cascades.
+	static bool FasterShadowsStaggersCascades(std::uintptr_t a_entry)
+	{
+		const auto fasterShadows = GetModuleHandleW(L"FasterShadows.dll");
+		return fasterShadows && HookJumpChain::Walk(a_entry, ReadCode, [&](std::uintptr_t a_target) {
+			HMODULE owner = nullptr;
+			return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					   reinterpret_cast<LPCWSTR>(a_target), &owner) &&
+			       owner == fasterShadows;
+		});
+	}
 
 	// The engine recomputes the shadow viewport per cascade recompute, so the
 	// tile scale is re-derived fresh each time from the bound slice, not cached.
@@ -1311,7 +1335,10 @@ namespace ShadowCasterManager
 		}
 
 		if (!globals::game::isVR) {
-			if (long rc = stl::detour_thunk<Hook_RenderCascade>(REL::RelocationID(100820, 107604)))
+			if (FasterShadowsStaggersCascades(REL::RelocationID(100820, 107604).address())) {
+				s_sunCadenceYielded = true;
+				logger::info("[SCM] Faster Shadows staggers the sun cascades; Distant Sun Shadow Redraw Interval stands aside");
+			} else if (long rc = stl::detour_thunk<Hook_RenderCascade>(REL::RelocationID(100820, 107604)))
 				logger::error("[SCM] Failed to install Hook_RenderCascade ({})", rc);
 		}
 

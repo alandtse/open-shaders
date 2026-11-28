@@ -852,6 +852,7 @@ namespace ShadowCasterManager
 		uint32_t warpsSkippedOffscreen = 0;
 		uint32_t warpsSkippedNoDemand = 0;
 		uint64_t sunCascadesKeptTotal = 0;             ///< sun cascade maps kept from an earlier frame instead of redrawn
+		bool sunCadenceYielded = false;                ///< Faster Shadows staggers the sun cascades, so none are kept here
 		uint64_t convertReEnableToleranceSkipped = 0;  ///< subset of convertReEnableSkipped taken on flicker-scale drift
 		uint32_t convertedLights = 0;                  ///< lights currently converted to normal lights
 		uint32_t convertedStrictLights = 0;            ///< of those, lights using strict portal membership

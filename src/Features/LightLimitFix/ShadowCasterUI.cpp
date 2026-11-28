@@ -1654,9 +1654,11 @@ namespace ShadowCasterManager
 											"best-lit light a small shadow tile, so blocked lights stop taking large tiles."));
 
 			if (!globals::game::isVR) {
+				ImGui::BeginDisabled(s_sunCadenceYielded);
 				ImGui::SliderInt(T(TKEY("sun_cascade_interval"), "Distant Sun Shadow Redraw Interval"), &settings.SunCascadeInterval,
 					1, Settings::kMaxSunCascadeInterval, "%d", ImGuiSliderFlags_AlwaysClamp);
-				if (ImGui::IsItemHovered())
+				ImGui::EndDisabled();
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip(T(TKEY("sun_cascade_interval_tooltip"),
 										  "Frames the farthest sun shadow cascade keeps its last map instead of\n"
 										  "redrawing it every frame; at high frame rates it may keep it a few more\n"
@@ -1665,6 +1667,8 @@ namespace ShadowCasterManager
 										  "moving object's shadow can trail it by that long. The nearer cascades\n"
 										  "always redraw. 1 redraws every cascade every frame."),
 						SunCascadeCadence::kFarMaxAgeMs);
+				if (s_sunCadenceYielded)
+					ImGui::TextDisabled("%s", T(TKEY("sun_cascade_interval_yielded"), "Faster Shadows staggers the sun cascades; this setting stands aside."));
 			}
 
 			ImGui::TreePop();

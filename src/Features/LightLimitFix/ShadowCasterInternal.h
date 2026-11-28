@@ -54,6 +54,7 @@ namespace ShadowCasterManager
 	// External conflict detection
 	extern bool s_externalConflict;
 	extern std::string s_conflictMessage;
+	extern bool s_sunCadenceYielded;  ///< Faster Shadows staggers the sun cascades: the redraw interval keeps nothing
 
 	// Per-frame slot count claimed by engine focus shadow renderer.
 	extern int s_focusShadowSlots;

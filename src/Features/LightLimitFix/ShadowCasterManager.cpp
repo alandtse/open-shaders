@@ -41,6 +41,7 @@ namespace ShadowCasterManager
 	BudgetTracker s_budget;
 
 	bool s_externalConflict = false;
+	bool s_sunCadenceYielded = false;
 	std::string s_conflictMessage;
 
 	int s_focusShadowSlots = 0;

@@ -2435,6 +2435,7 @@
     "feature.light_limit_fix.status_suppr_tooltip": "Suppressed by debug override.\nClick the Mode button to clear.",
     "feature.light_limit_fix.sun_cascade_interval": "Distant Sun Shadow Redraw Interval",
     "feature.light_limit_fix.sun_cascade_interval_tooltip": "Frames the farthest sun shadow cascade keeps its last map instead of\nredrawing it every frame; at high frame rates it may keep it a few more\nframes, up to %u ms. A kept map redraws at once when the camera moves\nor turns past a small step, or the cell or the sun changes; a distant\nmoving object's shadow can trail it by that long. The nearer cascades\nalways redraw. 1 redraws every cascade every frame.",
+    "feature.light_limit_fix.sun_cascade_interval_yielded": "Faster Shadows staggers the sun cascades; this setting stands aside.",
     "feature.light_limit_fix.sun_lit_hair": "Sun-Lit Hair",
     "feature.light_limit_fix.sun_lit_hair_tooltip": "Hair takes the directional shadow the deferred pass computed instead of the engine's forward lookup, so it is lit by the sun like the rest of the scene. Off keeps the engine's original hair shadowing, which can leave hair much darker.",
     "feature.light_limit_fix.suppressed_count": "  %zu suppressed",
