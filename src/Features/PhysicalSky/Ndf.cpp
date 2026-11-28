@@ -496,7 +496,7 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 		data.contrast = FiniteClamp(data.contrast, 0.1f, 8.f, 1.f);
 		data.bias = FiniteClamp(data.bias, -1.f, 1.f, 0.f);
 		data.responseExponent = FiniteClamp(data.responseExponent, 0.1f, 8.f, 1.f);
-		data.padding = {};
+		data.padding = float2{};
 		if (!noiseValid[i] || std::memcmp(&generatedNoise[i], &data, sizeof(data)) != 0) {
 			CS_GPU_PASS("PhysicalSky::CloudNdfNoise");
 			noiseCb->Update(data);
@@ -565,7 +565,7 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 		layer->offset.x = FiniteClamp(layer->offset.x, -10000.f, 10000.f, 0.f);
 		layer->offset.y = FiniteClamp(layer->offset.y, -10000.f, 10000.f, 0.f);
 		layer->padding0 = 0.f;
-		layer->padding1 = {};
+		layer->padding1 = float2{};
 		SanitizeRange(layer->range);
 	}
 	SanitizeRange(data.bottomTypeRange);
@@ -581,7 +581,7 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 	data.windOffset.x = FiniteClamp(data.windOffset.x, -1e7f, 1e7f, 0.f);
 	data.windOffset.y = FiniteClamp(data.windOffset.y, -1e7f, 1e7f, 0.f);
 	data.hasLocalMask = sources[6] ? 1u : 0u;
-	data.padding = {};
+	data.padding = float3{};
 	auto previousData = generatedData;
 	previousData.preview = data.preview;
 	const bool changed = !generatedValid || sources != generatedSources || textureRevision != textures.revision || std::memcmp(&previousData, &data, sizeof(data)) != 0;

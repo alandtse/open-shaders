@@ -1541,7 +1541,7 @@ void LightLimitFix::UpdateLights()
 			const bool linearLightingActive = globals::features::linearLighting.IsLinearLightingActive();
 			if (!linearLightingActive) {
 				constexpr float kInverseGameGamma = 1.0f / 1.6f;  // Color::GameGamma
-				light.color = { std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
+				light.color = float3{ std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
 			}
 			light.sizeBias = source.w * source.w;  // equivalent emitter radius squared, game units
 			// Cull only below 0.1 lux; attenuation itself stays photometric.

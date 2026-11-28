@@ -57,7 +57,7 @@ namespace
 		{
 			const float d = std::isfinite(diameter) ? std::clamp(diameter, 5.f, 50.f) : 20.f;
 			// Jendersie and d'Eon (2023), mean water-droplet diameter in micrometers.
-			coefficients = {
+			coefficients = float4{
 				std::exp(-0.0990567f / (d - 1.67154f)),
 				std::exp(-2.20679f / (d + 3.91029f) - 0.428934f),
 				std::exp(3.62489f - 8.29288f / (d + 5.52825f)),
@@ -210,7 +210,7 @@ namespace
 				}
 				row[j] = static_cast<float>(amplitude * integral.densityScale);
 			}
-			coefficients[i] = { row[0], row[1], row[2], row[3] };
+			coefficients[i] = float4{ row[0], row[1], row[2], row[3] };
 		}
 		return coefficients;
 	}
@@ -1088,7 +1088,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			if (shadowSunLight && shadowSunLight->light) {
 				if (auto* dirLight = skyrim_cast<RE::NiDirectionalLight*>(shadowSunLight->light.get())) {
 					const auto& direction = dirLight->GetWorldDirection();
-					cloudLightDir = { -direction.x, -direction.y, -direction.z };
+					cloudLightDir = float3{ -direction.x, -direction.y, -direction.z };
 					const float lengthSq = cloudLightDir.x * cloudLightDir.x + cloudLightDir.y * cloudLightDir.y + cloudLightDir.z * cloudLightDir.z;
 					if (lengthSq > 1e-6f) {
 						const float invLength = 1.0f / std::sqrt(lengthSq);
@@ -1969,7 +1969,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		volHistoryWind = volWind;
 		cloudStormManager.CommitMotion();
 		volHistoryViewProj = globals::game::frameBufferCached.GetCameraViewProj();
-		volHistoryCamera = { cameraPosition.x, cameraPosition.y, cameraPosition.z };
+		volHistoryCamera = float3{ cameraPosition.x, cameraPosition.y, cameraPosition.z };
 		volHistoryCurvatureRadius = cloudCurvatureRadius;
 		volHistoryFrameDim = state->isMapMenuOpen ? float2{} : frameDim;
 		++volFrameIndex;

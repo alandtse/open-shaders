@@ -887,7 +887,7 @@ private:
 	json pendingBaseSettingsResets = json::object();
 	bool featureResourcesReady = false;
 	bool postProcessingFallback = false;
-	inline static SharedDataCB sharedData{};
+	static SharedDataCB sharedData;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };

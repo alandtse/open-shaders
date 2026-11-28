@@ -213,7 +213,7 @@ bool ViewAtmosphere::Prepare()
 			auto& grid = next.grids[i];
 			grid.size = { std::max(1u, uint32_t(std::ceil(screen.x / (sizes[i] * gridScale[i])))), std::max(1u, uint32_t(std::ceil(screen.y / (sizes[i] * gridScale[i])))), layers[i], 0u };
 			const float scale = i == 0 ? 10.0f / Util::Units::GAME_UNIT_TO_M : ends[i];
-			grid.depth = { ends[i], ends[i + 1], scale, std::log2(1.0f + (ends[i + 1] - ends[i]) / scale) };
+			grid.depth = float4{ ends[i], ends[i + 1], scale, std::log2(1.0f + (ends[i + 1] - ends[i]) / scale) };
 		}
 		next.grids[1].offset = { next.grids[2].size.x, next.grids[0].size.y, 0, 0 };
 		next.grids[2].offset = { 0, next.grids[0].size.y, 0, 0 };
@@ -274,7 +274,7 @@ bool ViewAtmosphere::Prepare()
 	next.flags = { 1u, uint32_t(useFog), data.flags.z, 0u };
 	const bool temporal = Util::GetTemporal();
 	const float historyWeight = std::clamp(settings.historyWeight, 0.0f, 0.99f);
-	next.history = { !changed && lastFrame != UINT32_MAX && lastFrame + 1u == globals::state->frameCount && temporal ? historyWeight : 0.0f,
+	next.history = float4{ !changed && lastFrame != UINT32_MAX && lastFrame + 1u == globals::state->frameCount && temporal ? historyWeight : 0.0f,
 		temporal && historyWeight > 0.0f ? 1.0f : 0.0f,
 		temporal && historyWeight > 0.0f ? std::clamp(settings.sampleJitter, 0.0f, 1.0f) : 0.0f, 0 };
 	next.clipToWorld = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Invert();
@@ -484,14 +484,14 @@ void ViewAtmosphere::RenderReflection()
 	reflection.grids[0].size = { 32, 32, 32, 0 };
 	const float offset = 10.0f / Util::Units::GAME_UNIT_TO_M;
 	const float distance = 40000.0f / Util::Units::GAME_UNIT_TO_M;
-	reflection.grids[0].depth = { 0, distance, offset, std::log2(1.0f + distance / offset) };
+	reflection.grids[0].depth = float4{ 0, distance, offset, std::log2(1.0f + distance / offset) };
 	reflection.atlas = { 32, 32, 32, 0 };
 	reflection.flags = { 1u, uint32_t(useFog), (useIBL ? 4u : 0u) | (skylighting.loaded && skylighting.texProbeArray ? 8u : 0u) | (terrainReady ? 256u : 0u) | (cloudLayer ? 512u : 0u), 1u };
 	// History smooths camera-relative point sampling; it is only valid across consecutive updates of the same inputs.
 	const uint32_t frameCount = globals::state->frameCount;
 	const bool historyValid = reflectionFrame != UINT32_MAX && frameCount - reflectionFrame <= 1u && !globals::state->ShouldResetHistory() &&
 	                          std::memcmp(&reflectionFlags, &reflection.flags, sizeof(reflection.flags)) == 0;
-	reflection.history = { historyValid ? std::clamp(settings.historyWeight, 0.0f, 0.99f) : 0.0f, 0.0f, 0.0f, 0.0f };
+	reflection.history = float4{ historyValid ? std::clamp(settings.historyWeight, 0.0f, 0.99f) : 0.0f, 0.0f, 0.0f, 0.0f };
 	reflectionFrame = frameCount;
 	reflectionFlags = reflection.flags;
 	reflectionParameters->Update(&reflection, sizeof(reflection));

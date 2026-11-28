@@ -92,7 +92,7 @@ void from_json(const nlohmann::json& json, VoxelCloudAsset& asset)
 	asset.placement = json.value("placement", asset.placement);
 	if (json.contains("BoxCenter") && !(json.contains("placement") && json.at("placement").contains("center"))) {
 		const auto& center = json.at("BoxCenter");
-		asset.placement.center = { center.at("X").get<float>(), center.at("Y").get<float>(), center.at("Z").get<float>() };
+		asset.placement.center = float3{ center.at("X").get<float>(), center.at("Y").get<float>(), center.at("Z").get<float>() };
 	}
 	if (json.contains("BoxSize") && !(std::isfinite(asset.boxSize) && asset.boxSize > 0.f))
 		throw std::runtime_error("BoxSize must be finite and positive");
@@ -177,7 +177,7 @@ void VoxelCloudManager::Update(const SceneBlend& selection, const std::string& w
 	key = nextKey;
 	active.clear();
 	bindings.fill(nullptr);
-	altitude = {};
+	altitude = float2{};
 	if (!enabled)
 		return;
 	// Merge identical placements shared by scene endpoints. Their weights should
@@ -253,7 +253,7 @@ void VoxelCloudManager::Update(const SceneBlend& selection, const std::string& w
 		};
 		const auto half = HalfBounds(cloud);
 		if (active.empty())
-			altitude = { placement.center.z - half.z, placement.center.z + half.z };
+			altitude = float2{ placement.center.z - half.z, placement.center.z + half.z };
 		else {
 			altitude.x = std::min(altitude.x, placement.center.z - half.z);
 			altitude.y = std::max(altitude.y, placement.center.z + half.z);
@@ -284,9 +284,9 @@ void VoxelCloudManager::UpdateLighting(ID3D11ComputeShader* shader, float3 direc
 	for (auto& cloud : geometry) {
 		// The cached integral is in local UVW under a directional light. Moving
 		// the placement cannot change it; density and fade are applied at lookup.
-		cloud.centerWeight = {};
+		cloud.centerWeight = float4{};
 		cloud.parameters.y = 0.f;
-		cloud.noise = {};
+		cloud.noise = float4{};
 	}
 	const bool changed = geometry.size() != lightingGeometry.size() ||
 	                     std::memcmp(geometry.data(), lightingGeometry.data(), geometry.size() * sizeof(VoxelCloudData)) != 0;

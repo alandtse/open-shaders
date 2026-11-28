@@ -389,6 +389,8 @@ bool State::ReplacesTonemap(RE::RENDER_TARGET a_output)
 #endif
 }
 
+State::SharedDataCB State::sharedData{};
+
 void State::SetPostProcessingFallback(bool fallback)
 {
 	postProcessingFallback = fallback;

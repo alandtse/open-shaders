@@ -638,7 +638,7 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 static bool CanRunConsoleCommands()
 {
 	auto ui = RE::UI::GetSingleton();
-	auto player = RE::PlayerCharacter::GetSingleton();
+	auto player = globals::game::player;
 	return ui && !ui->menuStack.empty() && !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && player && player->GetParentCell();
 }
 
@@ -681,7 +681,7 @@ void AdvancedSettingsRenderer::ResetDevelopmentConditionsState()
 
 void AdvancedSettingsRenderer::RunDevelopmentConditions()
 {
-	auto player = RE::PlayerCharacter::GetSingleton();
+	auto player = globals::game::player;
 	if (!player || !player->GetParentCell())
 		freezeTogglesApplied = false;
 	if (!CanRunConsoleCommands())

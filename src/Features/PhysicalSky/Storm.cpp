@@ -129,7 +129,7 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 		replacementNodes.clear();
 		replacementTextures.clear();
 		key.reset();
-		altitude = {};
+		altitude = float2{};
 		return;
 	}
 	const bool worldChanged = activeWorldspace != worldspace || time < activationTime;
@@ -172,7 +172,7 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 	references.clear();
 	replacementNodes.clear();
 	replacementTextures.clear();
-	altitude = { FLT_MAX, -FLT_MAX };
+	altitude = float2{ FLT_MAX, -FLT_MAX };
 	std::vector<std::array<ID3D11ShaderResourceView*, 5>> sources;
 	for (const auto& id : nextKey.instances) {
 		const auto& instance = instances.at(id);
@@ -223,16 +223,16 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 			}
 		}
 		CloudStormData gpu;
-		gpu.centerRadiusStrength = { instance.center.x, instance.center.y, std::clamp(instance.radius, 1.f, 16000.f), std::clamp(instance.strength, 0.f, 1.f) };
-		gpu.altitudeMotion = { std::clamp(instance.altitude, -24000.f, 48000.f), std::clamp(instance.height, 1.f, 24000.f),
+		gpu.centerRadiusStrength = float4{ instance.center.x, instance.center.y, std::clamp(instance.radius, 1.f, 16000.f), std::clamp(instance.strength, 0.f, 1.f) };
+		gpu.altitudeMotion = float4{ std::clamp(instance.altitude, -24000.f, 48000.f), std::clamp(instance.height, 1.f, 24000.f),
 			std::clamp(instance.rotation, -4.f, 4.f), std::clamp(instance.updraft, -80.f, 80.f) };
-		gpu.driftDensity = { instance.mode == "Volcanic" ? std::clamp(instance.topOffset.x, -16000.f, 16000.f) : 0.f,
+		gpu.driftDensity = float4{ instance.mode == "Volcanic" ? std::clamp(instance.topOffset.x, -16000.f, 16000.f) : 0.f,
 			instance.mode == "Volcanic" ? std::clamp(instance.topOffset.y, -16000.f, 16000.f) : 0.f,
 			std::clamp(instance.density, 0.f, 4.f), std::clamp(instance.albedo, 0.f, 0.9999f) };
-		gpu.emission = { std::max(instance.emission.x, 0.f), std::max(instance.emission.y, 0.f), std::max(instance.emission.z, 0.f), std::clamp(instance.emissionHeight, 0.001f, 1.f) };
+		gpu.emission = float4{ std::max(instance.emission.x, 0.f), std::max(instance.emission.y, 0.f), std::max(instance.emission.z, 0.f), std::clamp(instance.emissionHeight, 0.001f, 1.f) };
 		const float backSize = std::clamp(instance.backHalfSize, 1.f, 16000.f);
-		gpu.animation = { 0.f, 0.f, maps ? std::max(gpu.centerRadiusStrength.z, backSize) : gpu.centerRadiusStrength.z, backSize };
-		gpu.generation = { instance.backRotation * 0.01745329252f, instance.mirrorBack ? 1.f : 0.f, std::clamp(instance.coreHeight, 0.f, 1.f), (maps ? 1.f : 0.f) + (coreMaps ? 2.f : 0.f) + (instance.mode == "Volcanic" ? 4.f : 0.f) };
+		gpu.animation = float4{ 0.f, 0.f, maps ? std::max(gpu.centerRadiusStrength.z, backSize) : gpu.centerRadiusStrength.z, backSize };
+		gpu.generation = float4{ instance.backRotation * 0.01745329252f, instance.mirrorBack ? 1.f : 0.f, std::clamp(instance.coreHeight, 0.f, 1.f), (maps ? 1.f : 0.f) + (coreMaps ? 2.f : 0.f) + (instance.mode == "Volcanic" ? 4.f : 0.f) };
 		gpu.lifecycle.x = activation.at(id);
 		wind.push_back({ .baseOffset = { gpu.driftDensity.x, gpu.driftDensity.y },
 			.influence = instance.mode == "Volcanic" ? std::clamp(instance.windInfluence, 0.f, 2.f) : 0.f });
@@ -269,7 +269,7 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 	key = std::move(nextKey);
 	lightingRevision = ~uint64_t(0);
 	if (active.empty()) {
-		altitude = {};
+		altitude = float2{};
 		return;
 	}
 	const auto count = Count();
@@ -362,8 +362,8 @@ void CloudStormManager::UpdatePlume(CloudStormData& instance, WindState& motion,
 	constexpr float sizes[] = { .11f, .17f, .24f, .32f, .36f, .40f, .45f, .50f };
 	float2 target{}, horizontal{};
 	float age = 0.f;
-	instance.plumeLower = { FLT_MAX, FLT_MAX, FLT_MAX, 0.f };
-	instance.plumeUpper = { -FLT_MAX, -FLT_MAX, -FLT_MAX, 0.f };
+	instance.plumeLower = float4{ FLT_MAX, FLT_MAX, FLT_MAX, 0.f };
+	instance.plumeUpper = float4{ -FLT_MAX, -FLT_MAX, -FLT_MAX, 0.f };
 	for (size_t i = 0; i < instance.parcels.size(); ++i) {
 		auto& parcel = instance.parcels[i];
 		const float z = instance.altitudeMotion.x + heights[i] * span;
@@ -389,7 +389,7 @@ void CloudStormManager::UpdatePlume(CloudStormData& instance, WindState& motion,
 		const float manualBlend = heights[i] * heights[i];
 		float2 centre = float2{ instance.centerRadiusStrength.x, instance.centerRadiusStrength.y } + target + motion.baseOffset * manualBlend;
 		if (i == 0)
-			centre = { instance.centerRadiusStrength.x, instance.centerRadiusStrength.y };
+			centre = float2{ instance.centerRadiusStrength.x, instance.centerRadiusStrength.y };
 		const float responseTime = std::clamp(age * .2f, 2.f, 45.f);
 		const float blend = initialize ? 1.f : -std::expm1(-dt / responseTime);
 		if (!initialize)
@@ -406,14 +406,14 @@ void CloudStormManager::UpdatePlume(CloudStormData& instance, WindState& motion,
 			if (length > limit && length > 0.f)
 				centre = float2{ previous.x, previous.y } + delta * (limit / length);
 		}
-		parcel.sphere = { centre.x, centre.y, z, r };
+		parcel.sphere = float4{ centre.x, centre.y, z, r };
 		const float dilution = i < 5 ? 1.f : std::pow(sizes[4] / sizes[i], 3.f) * std::exp(-1.5f * static_cast<float>(i - 4));
-		parcel.flow = { horizontal.x, horizontal.y, vertical, dilution };
+		parcel.flow = float4{ horizontal.x, horizontal.y, vertical, dilution };
 		// Independently orient each local roll around the trajectory. Use rigid
 		// transforms only: neither bending nor downwind spread scales the noise.
 		float3 tangent{ horizontal.x, horizontal.y, vertical };
 		if (tangent.LengthSquared() < 1e-6f)
-			tangent = { 0.f, 0.f, 1.f };
+			tangent = float3{ 0.f, 0.f, 1.f };
 		tangent.Normalize();
 		const float azimuth = static_cast<float>(i) * 2.39996323f;
 		float3 outward{ std::cos(azimuth), std::sin(azimuth), 0.f };
@@ -424,18 +424,18 @@ void CloudStormManager::UpdatePlume(CloudStormData& instance, WindState& motion,
 		}
 		float3 axis = tangent.Cross(outward);
 		if (axis.LengthSquared() < 1e-6f)
-			axis = { 0.f, 1.f, 0.f };
+			axis = float3{ 0.f, 1.f, 0.f };
 		axis.Normalize();
 		const float omega = rise / std::max(r, 1.f) * (.45f + .15f * std::sin(azimuth)) * instance.altitudeMotion.z;
 		if (initialize) {
-			parcel.rotation = { 0.f, 0.f, 0.f, 1.f };
-			parcel.noiseOffset = { -centre.x, -centre.y, -z, 0.f };
+			parcel.rotation = float4{ 0.f, 0.f, 0.f, 1.f };
+			parcel.noiseOffset = float4{ -centre.x, -centre.y, -z, 0.f };
 		} else {
 			using DirectX::SimpleMath::Quaternion;
 			Quaternion rotation{ parcel.rotation.x, parcel.rotation.y, parcel.rotation.z, parcel.rotation.w };
 			rotation *= Quaternion::CreateFromAxisAngle(axis, -omega * dt);
 			rotation.Normalize();
-			parcel.rotation = { rotation.x, rotation.y, rotation.z, rotation.w };
+			parcel.rotation = float4{ rotation.x, rotation.y, rotation.z, rotation.w };
 			const float3 velocity = float3::Transform(float3{ parcel.flow.x, parcel.flow.y, parcel.flow.z }, rotation);
 			parcel.noiseOffset.x += velocity.x * dt;
 			parcel.noiseOffset.y += velocity.y * dt;
@@ -528,8 +528,8 @@ Util::ScreenRect CloudStormManager::ScreenRect(float bottomZ, uint32_t width, ui
 		float3 upper{ storm.centerRadiusStrength.x + std::max(storm.driftDensity.x, 0.f) + extent,
 			storm.centerRadiusStrength.y + std::max(storm.driftDensity.y, 0.f) + extent, storm.altitudeMotion.x + storm.altitudeMotion.y + 270.f };
 		if ((static_cast<uint32_t>(storm.generation.w) & 4u) != 0u) {
-			lower = { storm.plumeLower.x - 270.f, storm.plumeLower.y - 270.f, storm.plumeLower.z - 270.f };
-			upper = { storm.plumeUpper.x + 270.f, storm.plumeUpper.y + 270.f, storm.plumeUpper.z + 270.f };
+			lower = float3{ storm.plumeLower.x - 270.f, storm.plumeLower.y - 270.f, storm.plumeLower.z - 270.f };
+			upper = float3{ storm.plumeUpper.x + 270.f, storm.plumeUpper.y + 270.f, storm.plumeUpper.z + 270.f };
 		} else {
 			// Match SupercellInfluenceBounds: NDF replacement includes the old
 			// weather layer, not just the new storm's visible height range.

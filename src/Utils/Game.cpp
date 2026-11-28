@@ -499,8 +499,8 @@ namespace Util
 			crossesEye |= clip.w <= 0.f;
 			if (clip.w > 0.f) {
 				const float x = clip.x / clip.w * .5f + .5f, y = .5f - clip.y / clip.w * .5f;
-				lower = { std::min(lower.x, x), std::min(lower.y, y) };
-				upper = { std::max(upper.x, x), std::max(upper.y, y) };
+				lower = float2{ std::min(lower.x, x), std::min(lower.y, y) };
+				upper = float2{ std::max(upper.x, x), std::max(upper.y, y) };
 			}
 			// Corner flags by plane; a plane that every corner is beyond rejects the box.
 			outside &= (clip.x < -clip.w * marginX ? 1u : 0u) | (clip.x > clip.w * marginX ? 2u : 0u) |

@@ -66,7 +66,7 @@ HistogramAutoExposure::ExposureParameters HistogramAutoExposure::GetExposurePara
 		} else {
 			parameters.CompensationEV = 0.0f;
 			const float meteredLuminance = exp2(cam->EV100 - 3.0f);
-			parameters.LuminanceRange = { meteredLuminance, meteredLuminance };
+			parameters.LuminanceRange = float2{ meteredLuminance, meteredLuminance };
 		}
 	}
 	return parameters;
