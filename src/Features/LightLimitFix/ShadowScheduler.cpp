@@ -565,6 +565,9 @@ namespace ShadowCasterManager
 		int bakeEpoch = -1;                      ///< classifier epoch of the latest StaticOnly bake
 		bool bakeStale = false;                  ///< a caster changed class since that bake: render full until it is rebaked
 		CasterPass accumMode = CasterPass::All;  ///< the split decision of this frame's first accumulate
+		std::vector<RE::FormID> moverRefs;       ///< references of the moving casters the last full walk met
+		bool moversUnrooted = true;              ///< that walk met a mover with no reference (or none ran yet)
+		uint32_t moversFrame = 0;                ///< frame of that walk
 		RE::NiMatrix3 lastRot{};                 ///< light rotation at the previous accumulate
 	};
 	std::unordered_map<RE::BSShadowLight*, SplitState> s_splitState;
@@ -1216,6 +1219,28 @@ namespace ShadowCasterManager
 		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light);
 	}
 
+	/// Frames a light's mover list serves its pose refreshes before a full walk must renew it.
+	constexpr uint32_t kMoverListFrames = 120;
+
+	/// A pose refresh's walk: the engine's own accumulate (BSShadowParabolicLight::Accumulate, 108626) handed each mover's 3D
+	/// through its culling-scene argument (108626 +0x123) in place of the light's room roots (+0x15E); the player always.
+	static void AccumulateMovers(RE::BSShadowLight* light, uint32_t slot, const std::vector<RE::FormID>& movers)
+	{
+		auto walk = [&](RE::NiAVObject* root) {
+			if (!root || !root->parent)
+				return;  // a 3D taken out of the scene casts nothing
+			uint32_t count = slot;
+			light->Accumulate(count, slot, root);
+		};
+		auto* player = globals::game::player;
+		walk(player ? player->Get3D(false) : nullptr);
+		for (const auto id : movers) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			if (ref && ref != player)
+				walk(ref->Get3D());
+		}
+	}
+
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
 		RE::ShadowSceneNode* ssn, int slotIndex, const RE::NiAVObject* carrier)
 	{
@@ -1470,14 +1495,31 @@ namespace ShadowCasterManager
 			}
 			if (s_lightAccumFrame.size() > 512)
 				std::erase_if(s_lightAccumFrame, [&](const auto& kv) { return kv.second.frame != accumFrame; });
+			bool narrowWalk = false;
 			if (!skipAccumulate) {
 				// Rebuild missed attachments: the engine attaches geometry once
 				// per geometry (kRenderUse latch), so a light created after scene
 				// attach otherwise casts nothing forever.
 				s_healAttached.clear();
-				s_accumRebuildAttach.store(light->geomList.empty(), std::memory_order_relaxed);
-				s_cpuAccumUs.fetch_add(TimeUs([&] { light->Accumulate(idx, idx, nullptr); }), std::memory_order_relaxed);
-				s_accumRebuildAttach.store(false, std::memory_order_relaxed);
+				s_visitMoverRefs.clear();
+				s_visitMoverUnrooted = false;
+				narrowWalk = mode == CasterPass::DynamicOnly && !repeatThisFrame && slotIndex >= 0 && slotIndex < s_lights.Size &&
+				             s_lights.Lights[slotIndex].poseRefresh && !st->moversUnrooted &&
+				             nowFrame - st->moversFrame <= kMoverListFrames;
+				if (narrowWalk) {
+					s_cpuAccumUs.fetch_add(TimeUs([&] { AccumulateMovers(light, idx, st->moverRefs); }), std::memory_order_relaxed);
+				} else {
+					s_accumRebuildAttach.store(light->geomList.empty(), std::memory_order_relaxed);
+					s_cpuAccumUs.fetch_add(TimeUs([&] { light->Accumulate(idx, idx, nullptr); }), std::memory_order_relaxed);
+					s_accumRebuildAttach.store(false, std::memory_order_relaxed);
+					st->moverRefs = s_visitMoverRefs;
+					st->moversUnrooted = s_visitMoverUnrooted;
+					st->moversFrame = nowFrame;
+					if (slotIndex >= 0 && slotIndex < s_lights.Size && s_lights.Lights[slotIndex].poseRefresh) {
+						auto& entry = s_lights.Lights[slotIndex];
+						entry.lastGeomHash = entry.pendingGeomHash;
+					}
+				}
 				s_cpuAccumN.fetch_add(1, std::memory_order_relaxed);
 				s_splitAccumByMode[static_cast<int>(mode)].fetch_add(1, std::memory_order_relaxed);
 				if (mode == CasterPass::DynamicOnly)
@@ -1487,7 +1529,7 @@ namespace ShadowCasterManager
 
 			if (!skipAccumulate)
 				st->sawDynamicLastAccum = s_visitDynamicCount.load(std::memory_order_relaxed) != 0;
-			if (split && !repeatThisFrame) {
+			if (split && !repeatThisFrame && !narrowWalk) {
 				st->pendingHash = s_visitStaticHash;
 				if (mode == CasterPass::StaticOnly && !skipAccumulate)
 					st->bakeSawStatic = s_visitStaticCount.load(std::memory_order_relaxed) != 0;
@@ -3201,8 +3243,9 @@ namespace ShadowCasterManager
 				budgetRemain -= cost;
 				--maxRedraw;
 				e->RedrawFrame = true;
+				// Its geometry hash is latched by EnableLight once the walk is full: a narrow walk draws no change to the statics.
+				e->poseRefresh = true;
 				AdmitRedraw(e, now);
-				latchGeomHash(e);
 			}
 		}
 	}
@@ -3370,6 +3413,7 @@ namespace ShadowCasterManager
 				continue;
 			}
 			e.RedrawFrame = (i == 0 && s_lights.Sun);
+			e.poseRefresh = false;
 			if (e.RedrawFrame) {
 				e.LastDrawnFrame = now;
 				maxRedraw--;

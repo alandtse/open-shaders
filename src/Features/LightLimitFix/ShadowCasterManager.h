@@ -449,6 +449,9 @@ namespace ShadowCasterManager
 		/// The light reaches the player, kept past the protection cap: its shadow follows the moving player's pose.
 		bool shadesPlayer{ false };
 
+		/// Redrawn this frame only to follow the moving player's pose: its walk takes just the movers over the cached statics.
+		bool poseRefresh{ false };
+
 		/// Consecutive frames read dirty without redraw admission (stop-motion
 		/// metric). FROZEN while skippedThisFrame, so occlusion isn't read as starvation.
 		uint16_t dirtyStallFrames{ 0 };
