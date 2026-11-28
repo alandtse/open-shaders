@@ -446,6 +446,9 @@ namespace ShadowCasterManager
 		/// The light reaches the player: ranked first and exempt from the redraw budget.
 		bool playerProtected{ false };
 
+		/// The light reaches the player, kept past the protection cap: its shadow follows the moving player's pose.
+		bool shadesPlayer{ false };
+
 		/// Consecutive frames read dirty without redraw admission (stop-motion
 		/// metric). FROZEN while skippedThisFrame, so occlusion isn't read as starvation.
 		uint16_t dirtyStallFrames{ 0 };
@@ -520,6 +523,7 @@ namespace ShadowCasterManager
 			lastRenderedPos = { 0.0f, 0.0f, 0.0f };
 			lastImportance = 0.0f;
 			playerProtected = false;
+			shadesPlayer = false;
 			lastGeomHash = 0;
 			pendingGeomHash = 0;
 			cachedPendingGeomHash = 0;

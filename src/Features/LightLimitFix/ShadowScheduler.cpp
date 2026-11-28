@@ -1212,7 +1212,7 @@ namespace ShadowCasterManager
 
 	static bool NeedsPlayerPose(const LightEntry& entry)
 	{
-		return entry.playerProtected && s_lastPlayerMotionFrame >= 0 &&
+		return entry.shadesPlayer && s_lastPlayerMotionFrame >= 0 &&
 		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light);
 	}
 
@@ -1568,6 +1568,9 @@ namespace ShadowCasterManager
 
 		/// Reaches the player: ranked ahead of every other candidate.
 		bool playerProtected{ false };
+
+		/// Reaches the player, never cleared by the protection cap.
+		bool shadesPlayer{ false };
 	};
 
 	/// Q1: independent sphere-vs-frustum test, compared against the engine's
@@ -1912,7 +1915,8 @@ namespace ShadowCasterManager
 				auto& c = candidates.emplace_back();
 				c.light = l;
 				c.sun = false;
-				c.playerProtected = ShadowsPlayer(l);
+				c.shadesPlayer = ShadowsPlayer(l);
+				c.playerProtected = c.shadesPlayer;
 				float impact = 1.0f;
 				{
 					ZoneScopedN("SCM::ScoreCandidates::LightScore");
@@ -2572,6 +2576,7 @@ namespace ShadowCasterManager
 						if (c.light == e.Light) {
 							e.lastScore = c.score;
 							e.playerProtected = c.playerProtected;
+							e.shadesPlayer = c.shadesPlayer;
 							break;
 						}
 					}
@@ -3180,20 +3185,18 @@ namespace ShadowCasterManager
 			anyCostRejected = true;
 		}
 
-		// Follow the moving player with spare budget after servicing all normally due shadows.
+		// A seated light still showing the player's last pose redraws past the budget: a stale player shadow is the flicker.
 		if (s_lastPlayerMotionFrame >= 0 && AtlasActive()) {
 			for (auto* e : pending) {
-				if (maxRedraw <= 0 || budgetRemain <= 0 || !e->playerProtected)
-					break;
 				if (e->RedrawFrame || !NeedsPlayerPose(*e))
 					continue;
 				AtlasTileTexels held{};
 				if (!GetSlotTileTexels(e->Index, held) || !held.contentValid)
 					continue;
 				const int32_t cost = s_budget.GetCost(e->Light);
-				if (cost > budgetRemain) {
-					anyCostRejected = true;
-					continue;
+				if (maxRedraw <= 0 || cost > budgetRemain) {
+					s_schedDiag.player_forced_past_budget++;
+					s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
 				}
 				budgetRemain -= cost;
 				--maxRedraw;
