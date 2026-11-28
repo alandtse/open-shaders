@@ -493,7 +493,7 @@ namespace ShadowCasterManager
 	extern bool s_visitBakeStale;
 	/// References owning the moving casters the current walk met, so a pose refresh can walk only them.
 	extern std::vector<RE::FormID> s_visitMoverRefs;
-	/// The current walk met a moving caster that belongs to no reference: that light keeps its full walk.
+	/// The current walk met a moving caster that belongs to no actor: that light keeps its full walk.
 	extern bool s_visitMoverUnrooted;
 
 	/// Per-caster movement-history record; classification memoized once per
