@@ -2922,6 +2922,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		if !defined(TRUE_PBR)
 		material.Shininess *= lerp(1.0, PackedSnow::ShininessScale, packedSnow);
 #		endif
+	} else if (input.LandBlendWeights2.z < 0.0) {
+		const float pressedGround = saturate(-input.LandBlendWeights2.z);
+		material.BaseColor *= lerp(1.0, PackedSnow::GroundAlbedoScale, pressedGround);
+		material.Roughness *= lerp(1.0, PackedSnow::GroundRoughnessScale, pressedGround);
+#		if !defined(TRUE_PBR)
+		material.Shininess *= lerp(1.0, PackedSnow::GroundShininessScale, pressedGround);
+#		endif
 	}
 #	endif
 

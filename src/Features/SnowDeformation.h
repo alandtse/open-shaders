@@ -66,6 +66,16 @@ struct SnowDeformation : Feature
 		bool SnowSlowsMovers = false;
 		float SnowSlowStrength = 0.4f;
 		bool UseSnowCover = true;
+		bool SoftGround = true;
+		// IDs: snow, mud, sand, ash, dirt, grass, gravel, stone (rigid).
+		std::array<bool, 8> SurfaceEnabled{ true, true, true, true, true, false, false, false };
+		std::array<float, 8> SurfaceDepth{ 1.0f, 1.1f, 0.9f, 1.0f, 0.75f, 0.45f, 0.35f, 0.0f };
+		std::array<float, 8> SurfaceRadius{ 1.0f, 1.05f, 1.15f, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, 8> SurfaceRim{ 1.0f, 0.7f, 1.1f, 1.0f, 0.5f, 0.25f, 0.3f, 0.0f };
+		std::array<float, 8> SurfaceLifetime{ 1.0f, 3.0f, 0.35f, 1.0f, 1.0f, 0.6f, 0.5f, 1.0f };
+		// Exact lowercase texture paths and eight-digit uppercase runtime FormIDs.
+		std::unordered_map<std::string, uint32_t> SurfaceTextureOverrides;
+		std::unordered_map<std::string, uint32_t> SurfaceFormOverrides;
 		bool DisplaceShadows = true;
 		bool SinkActors = true;
 		float BlanketHeight = 20.0f;
@@ -273,6 +283,7 @@ private:
 		float clearance = 0.0f;
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
+		uint8_t ground = 0;
 		bool trail = false;
 	};
 
@@ -389,6 +400,7 @@ private:
 		int32_t tileY = 0;
 		float bound = 0.0f;
 		bool active = false;
+		uint8_t surfaceMask = 1;
 	};
 
 	struct Level
@@ -468,6 +480,7 @@ private:
 	[[nodiscard]] float FloatRestHeight(const Contact& a_contact, float a_blanket, float a_depression) const;
 	void AppendHandStamps(std::vector<Stamp>& a_stamps);
 	[[nodiscard]] Stamp MakePressStamp(RE::TES* a_tes, const RE::NiPoint3& a_position, float a_radius, float a_landZ, float a_motionX, float a_motionY) const;
+	[[nodiscard]] uint8_t GroundKind(RE::TES* a_tes, const RE::NiPoint3& a_position) const;
 	void AppendHeatStamps(std::vector<Stamp>& a_stamps);
 	void AppendImpactStamps(std::vector<Stamp>& a_stamps);
 	void BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps);
@@ -546,6 +559,8 @@ private:
 	RE::FormID windowWorldspace = 0;
 	uint64_t fieldSerial = 0;
 	uint32_t frameStampCount = 0;
+	std::array<PackedFloat4, 8> surfaceResponse{};
+	mutable std::unordered_map<std::string, uint8_t> groundPathCache;
 	std::vector<float> stampSnow;
 	std::vector<float> stampReach;
 	std::vector<WadeEmitter> wadeEmitters;

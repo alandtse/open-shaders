@@ -153,6 +153,17 @@ namespace SnowDeformationMath
 		return std::pow(0.1f, 1.0f / std::max(a_lifetime, 1e-3f)) * (1.0f - a_refill * std::clamp(a_snowfall, 0.0f, 1.0f));
 	}
 
+	/** @brief Retention of a soft-ground impression. Lifetime is relative to the snow setting. */
+	inline float GroundKeep(float a_lifetime, float a_multiplier, float a_rainfall, bool a_sand, bool a_enabled, float a_deltaTime)
+	{
+		if (!a_enabled)
+			return 0.0f;
+		if (!(a_deltaTime > 0.0f))
+			return 1.0f;
+		const float lifetime = std::clamp(a_lifetime, 10.0f, 1800.0f) * std::clamp(a_multiplier, 0.1f, 5.0f);
+		return std::pow(KeepPerSecond(lifetime, a_sand ? 0.05f : 0.0f, a_rainfall), a_deltaTime);
+	}
+
 	/** @brief Whether a probe read a_sampleFrame exists and is at most a_maxAge frames older than a_frame. */
 	inline bool HasFreshBlanket(bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge)
 	{

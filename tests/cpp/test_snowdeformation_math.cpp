@@ -9,6 +9,16 @@
 using Catch::Approx;
 namespace Math = SnowDeformationMath;
 
+TEST_CASE("Soft ground retention respects material lifetime, rain, pause and disable", "[snow-deformation]")
+{
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 720.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 84.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 1.0f, true, true, 1.0f) < Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 1.0f, false, true, 1.0f) == Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, true, 0.0f) == 1.0f);
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, false, 1.0f) == 0.0f);
+}
+
 TEST_CASE("A capsule gets one sample per diameter of length, within bounds", "[snow-deformation]")
 {
 	REQUIRE(Math::CapsuleSampleCount(0.0f, 2.0f, 4) == 1);

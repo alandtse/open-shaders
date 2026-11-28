@@ -8,6 +8,10 @@ namespace PackedSnow
 	static const float3 AlbedoTint = float3(0.86, 0.89, 0.93);
 	static const float RoughnessScale = 0.8;
 	static const float ShininessScale = 1.3;
+	static const float GroundWetness[8] = { 0.0, 1.0, 0.45, 0.2, 0.35, 0.15, 0.1, 0.0 };
+	static const float GroundAlbedoScale = 0.72;
+	static const float GroundRoughnessScale = 0.6;
+	static const float GroundShininessScale = 1.6;
 
 	/** Packed amount from 0 to 1 for a surface offset from the unpressed snow, negative where pressed. */
 	float Amount(float offset)
