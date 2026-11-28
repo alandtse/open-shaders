@@ -390,16 +390,21 @@ bool LinearLighting::IsACEScgActive() const
 	return settings.enableACEScg && globals::features::postProcessing.loaded && IsLinearLightingActive();
 }
 
+float3 LinearLighting::ToLinearSrgb(float3 a_color) const
+{
+	if (!IsACEScgActive())
+		return a_color;
+	static const auto acesCgToSrgb = getWhiteAdaptedRGBMatrix("ACEScg", "sRGB").Transpose();
+	return DirectX::SimpleMath::Vector3::Transform(a_color, acesCgToSrgb);
+}
+
 void LinearLighting::SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color)
 {
 	if (!a_light)
 		return;
 	// Shaders gamut-transform a linear directional light, so an ACEScg input has to be stored as linear sRGB.
-	if (IsACEScgActive()) {
-		static const auto acesCgToSrgb = getWhiteAdaptedRGBMatrix("ACEScg", "sRGB").Transpose();
-		const auto linearColor = DirectX::SimpleMath::Vector3::Transform({ a_color.red, a_color.green, a_color.blue }, acesCgToSrgb);
-		a_color = { linearColor.x, linearColor.y, linearColor.z };
-	}
+	const auto linearColor = ToLinearSrgb({ a_color.red, a_color.green, a_color.blue });
+	a_color = { linearColor.x, linearColor.y, linearColor.z };
 	// The engine and State both multiply the sun light by this scale, which an overriding color must not receive.
 	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
 		if (const float sunlightScale = imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale; sunlightScale > kMinimumSunlightScale)

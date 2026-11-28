@@ -320,7 +320,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 #if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled && depth < 1 - 1e-6) {
+	if (SharedData::physSkyData.enabled && FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6) {
 		float3 workingColor = PhysSky::CompositeAerialPerspective(Color::IrradianceToGamma(color), normalize(positionWS.xyz), dispatchID.xy, length(positionWS.xyz), PhysSky::SampSv);
 		color = Color::IrradianceToLinear(workingColor);
 	}

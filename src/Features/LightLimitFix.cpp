@@ -1539,7 +1539,9 @@ void LightLimitFix::UpdateLights()
 			light.color = float3(flash.lightningColorIntensity.x, flash.lightningColorIntensity.y, flash.lightningColorIntensity.z) *
 			              luminance;
 			const bool linearLightingActive = globals::features::linearLighting.IsLinearLightingActive();
-			if (!linearLightingActive) {
+			if (linearLightingActive) {
+				light.color = globals::features::linearLighting.ToLinearSrgb(light.color);
+			} else {
 				constexpr float kInverseGameGamma = 1.0f / 1.6f;  // Color::GameGamma
 				light.color = float3{ std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
 			}

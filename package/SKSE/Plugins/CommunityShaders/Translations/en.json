@@ -3308,7 +3308,7 @@
     "feature.physical_sky.remove": "Remove",
     "feature.physical_sky.remove_current_worldspace": "Remove Current Worldspace",
     "feature.physical_sky.remove_light_absorbed_by_air_aerial_perspective_from": "Remove light absorbed by air (Aerial Perspective) from the scene.",
-    "feature.physical_sky.requires_post_processing": "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page.",
+    "feature.physical_sky.requires_post_processing": "Physical Sky requires Post Processing mode and is calibrated for Linear Lighting, which that mode turns on. Select Post Processing on the Post Processing page.",
     "feature.physical_sky.reset_cloud_noise": "Reset Noise Defaults",
     "feature.physical_sky.scatter": "Scatter",
     "feature.physical_sky.scatter_ap1": "Scatter (AP1)",

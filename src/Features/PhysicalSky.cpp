@@ -626,7 +626,7 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 
 bool PhysicalSky::IsActive() const
 {
-	// Needs Linear Lighting, which only Post Processing mode runs.
+	// Post Processing mode runs the linear pipeline Physical Sky is calibrated for.
 	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing;
 }
 
@@ -635,7 +635,7 @@ void PhysicalSky::DrawSettings()
 	const Util::LockedSection modeLock(PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing,
 		globals::features::effects11.OwnsFeature(E11Handoff::Feature::PhysicalSky) ?
 			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
+			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode and is calibrated for Linear Lighting, which that mode turns on. Select Post Processing on the Post Processing page."));
 
 	if (SceneWidgetInterceptor::IsArmed())
 		ImGui::TextWrapped("%s", T(TKEY("scene_settings_hint"), "Scene settings control sunlight, atmosphere and the cloud weather: coverage, altitude, shape, motion, lighting and cirrus. Map source, noise and rendering quality stay global and are hidden while editing a scene. Interior settings require Physical Sky to be enabled for interiors."));

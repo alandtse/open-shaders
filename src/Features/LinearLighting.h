@@ -113,6 +113,8 @@ struct LinearLighting : Feature
 	void CompileSceneGammaDecodeShader();
 	/** @brief Whether working-space colors are ACEScg. */
 	bool IsACEScgActive() const;
+	/** @brief Converts a working-gamut linear color to linear sRGB, which shaders gamut-transform. */
+	float3 ToLinearSrgb(float3 a_color) const;
 	/**
 	 * @brief Overrides the sun light with a linear color that shaders do not decode again.
 	 * @param a_light The sun light to write.
