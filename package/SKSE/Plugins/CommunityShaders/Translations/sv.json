@@ -3967,6 +3967,7 @@
     "feature.screen_space_gi.use_dynamic_cubemaps_as_fallback_tooltip": "",
     "feature.screen_space_gi.vanilla_ssao": "Vanilla-SSAO",
     "feature.screen_space_gi.vanilla_ssao_tooltip": "Aktivera Skyrims inbyggda SSAO. Funktionen är vanligtvis avstängd med SSGI för att undvika dubbel mörkläggning.",
+    "feature.screen_space_gi.vanilla_ssao_tooltip_vr": "Vanilla-SSAO stöds inte i VR.",
     "feature.screen_space_gi.view_resize": "Ändra vyns storlek",
     "feature.screen_space_gi.visual": "Visuellt",
     "feature.screen_space_reflections.brdf_bias": "BRDF-bias",

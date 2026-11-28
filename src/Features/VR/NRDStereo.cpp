@@ -151,7 +151,9 @@ namespace NRDStereo
 		const bool resetRightSSR = ssr.queuedHistoryReset.load(std::memory_order_acquire) ||
 		                           ssr.queuedEnabledChange.load(std::memory_order_acquire);
 		invalidate = false;
-		constexpr uint32_t count = 2;
+		// Run the left instance for disable-time cleanup, but skip an idle right eye.
+		const bool anyActive = (gi.loaded && gi.settings.Enabled) || (ssr.loaded && ssr.settings.Enabled);
+		const uint32_t count = anyActive ? 2u : 1u;
 		// Each feature instance owns its own permanent history, including NRD pools.
 		for (eye = 0; eye < count; ++eye) {
 			try {
@@ -229,7 +231,8 @@ namespace NRDStereo
 				const bool guides = (runGI && g->settings.EnableREBLUR) || (runSSR && s->WantsReblur());
 				if (n->loaded && (!eye || rightNRD))
 					n->PrepareGuides(guides, true);
-				globals::state->UpdateFeatureData(true);
+				if (runGI || runSSR)
+					globals::state->UpdateFeatureData(true);
 				if (runGI) {
 					g->DrawSSGI();
 					out.diffuse[eye] = g->GetDiffuseOutputTexture();
@@ -277,7 +280,7 @@ namespace NRDStereo
 			rightGI.reset();
 		if (!ssr.settings.Enabled || !ssr.loaded)
 			rightSSR.reset();
-		if (!nrd.loaded)
+		if (!nrd.loaded || !anyActive)
 			rightNRD.reset();
 		globals::state->UpdateFeatureData(true);
 		NRDRendering::UnbindEye();

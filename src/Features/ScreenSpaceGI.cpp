@@ -145,9 +145,13 @@ void ScreenSpaceGI::DrawSettings()
 		}
 		ImGui::TableNextColumn();
 		{
+			auto vanillaSSAOGuard = Util::DisableGuard(globals::game::isVR);
 			ImGui::Checkbox(T(TKEY("vanilla_ssao"), "Vanilla SSAO"), &settings.EnableVanillaSSAO);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("vanilla_ssao_tooltip"), "Enable Skyrim's built-in SSAO. Usually disabled when using SSGI to avoid double-darkening."));
+				if (globals::game::isVR)
+					ImGui::Text("%s", T(TKEY("vanilla_ssao_tooltip_vr"), "Vanilla SSAO is not supported in VR."));
+				else
+					ImGui::Text("%s", T(TKEY("vanilla_ssao_tooltip"), "Enable Skyrim's built-in SSAO. Usually disabled when using SSGI to avoid double-darkening."));
 			}
 		}
 
@@ -405,8 +409,9 @@ void ScreenSpaceGI::LoadSettings(json& o_json)
 		migrated.EnableGI = settings.EnableGI;
 		migrated.EnableVanillaSSAO = settings.EnableVanillaSSAO;
 		if (const auto resolutionMode = o_json.find("ResolutionMode"); resolutionMode != o_json.end() && resolutionMode->is_number_integer()) {
-			migrated.HalfRes = false;
-			migrated.QuarterRes = resolutionMode->get<int>() != 0;
+			const int mode = std::clamp(resolutionMode->get<int>(), 0, 2);
+			migrated.HalfRes = mode == 1;
+			migrated.QuarterRes = mode == 2;
 		}
 		settings = migrated;
 		logger::info("[SSGI] Migrated settings from the previous Screen Space GI schema; tuning values use the new defaults");

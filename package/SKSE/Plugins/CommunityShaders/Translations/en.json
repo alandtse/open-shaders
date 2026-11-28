@@ -4022,6 +4022,7 @@
     "feature.screen_space_gi.use_dynamic_cubemaps_as_fallback_tooltip": "Where indirect rays miss the screen, sample dynamic cubemaps for diffuse fallback.",
     "feature.screen_space_gi.vanilla_ssao": "Vanilla SSAO",
     "feature.screen_space_gi.vanilla_ssao_tooltip": "Enable Skyrim's built-in SSAO. Usually disabled when using SSGI to avoid double-darkening.",
+    "feature.screen_space_gi.vanilla_ssao_tooltip_vr": "Vanilla SSAO is not supported in VR.",
     "feature.screen_space_gi.view_resize": "View Resize",
     "feature.screen_space_gi.visual": "Visual",
     "feature.screen_space_reflections.brdf_bias": "BRDF Bias",

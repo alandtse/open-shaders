@@ -2605,6 +2605,7 @@
     "feature.screen_space_gi.use_dynamic_cubemaps_as_fallback_tooltip": "",
     "feature.screen_space_gi.vanilla_ssao": "Ванильный SSAO",
     "feature.screen_space_gi.vanilla_ssao_tooltip": "Включить встроенный SSAO Skyrim. Обычно отключается при использовании SSGI во избежание двойного затемнения.",
+    "feature.screen_space_gi.vanilla_ssao_tooltip_vr": "",
     "feature.screen_space_gi.view_resize": "Изменение размера вида",
     "feature.screen_space_gi.visual": "Визуальный",
     "feature.screen_space_reflections.brdf_bias": "Смещение BRDF",

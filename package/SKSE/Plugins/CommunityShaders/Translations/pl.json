@@ -2534,6 +2534,7 @@
     "feature.screen_space_gi.use_dynamic_cubemaps_as_fallback_tooltip": "",
     "feature.screen_space_gi.vanilla_ssao": "",
     "feature.screen_space_gi.vanilla_ssao_tooltip": "",
+    "feature.screen_space_gi.vanilla_ssao_tooltip_vr": "",
     "feature.screen_space_gi.view_resize": "",
     "feature.screen_space_gi.visual": "",
     "feature.screen_space_reflections.brdf_bias": "Bias BRDF",

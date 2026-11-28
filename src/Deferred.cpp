@@ -439,14 +439,16 @@ void Deferred::DeferredPasses()
 			try {
 				if (nrd.loaded)
 					nrd.PrepareGuides(giDenoises || ssrDenoises, multiBounce);
-				globals::state->UpdateFeatureData(true);
+				if (gi.loaded && gi.settings.Enabled)
+					globals::state->UpdateFeatureData(true);
 				if (gi.loaded) {
 					gi.DrawSSGI();
 					// The early diffuse composite must see this frame's availability, not the previous frame's mask.
 					nrdOutputs.diffuse[0] = gi.GetDiffuseOutputTexture();
-					globals::state->UpdateFeatureData(true);
-					if (nrdOutputs.diffuse[0])
+					if (nrdOutputs.diffuse[0]) {
+						globals::state->UpdateFeatureData(true);
 						gi.Composite();
+					}
 				}
 			} catch (const std::exception& e) {
 				logger::error("[SSGI/NRD] Deferred pass failed: {} (device status 0x{:08X})", e.what(), static_cast<uint32_t>(globals::d3d::device->GetDeviceRemovedReason()));
@@ -457,8 +459,9 @@ void Deferred::DeferredPasses()
 				ssr.QueueHistoryReset();
 			}
 			try {
-				globals::state->UpdateFeatureData(true);
 				if (ssr.loaded) {
+					if (ssr.settings.Enabled)
+						globals::state->UpdateFeatureData(true);
 					ssr.DrawSSR();
 					nrdOutputs.specular[0] = ssr.GetOutputTexture();
 				}
