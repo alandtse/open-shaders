@@ -857,10 +857,10 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 				Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.RTV));
 			continue;
 		}
-		auto* input = lastTexColor.tex;
+		auto* const texBefore = lastTexColor.tex;
 		DrawFeature(*pipe, lastTexColor);
 		if (!exposureResolved && pipe == pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)])
-			exposureResolved = lastTexColor.tex != input;
+			exposureResolved = lastTexColor.tex != texBefore;
 	}
 
 	for (auto& pipe : pipeline) {

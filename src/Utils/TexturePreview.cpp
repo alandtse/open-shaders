@@ -1,6 +1,7 @@
 #include "TexturePreview.h"
 
 #include "Globals.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "Util.h"
 
@@ -102,6 +103,7 @@ ID3D11ShaderResourceView* TexturePreview::Render(ID3D11ShaderResourceView* srv, 
 		view.texture->CreateUAV({ .Format = desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
 	}
 	constants->Update(data);
+	CS_GPU_PASS("TexturePreview::Render");
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11ComputeShader> oldShader;
 	winrt::com_ptr<ID3D11Buffer> oldCb;

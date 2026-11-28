@@ -5,6 +5,7 @@
 #include "Features/PostProcessing/RasterPass.h"
 #include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
+#include "GpuPass.h"
 #include "State.h"
 #include "Util.h"
 
@@ -397,6 +398,7 @@ void PhysicalSky::SetupVolumetricResources()
 		desc.MinLOD = 0;
 		desc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&desc, sampTileable.put()));
+		Util::SetResourceName(sampTileable.get(), "PhysicalSky::CloudTileableSampler");
 	}
 
 	// Volumetric cloud constants
@@ -467,11 +469,11 @@ void PhysicalSky::SetupVolumetricResources()
 	}
 
 	// Get main render target dimensions for TR/Lum textures
-	auto renderer = RE::BSGraphics::Renderer::GetSingleton();
+	auto renderer = globals::game::renderer;
 	auto& mainTex = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 
 	D3D11_TEXTURE2D_DESC mainDesc;
-	mainTex.texture->GetDesc(&mainDesc);
+	Util::AsReal(mainTex.texture)->GetDesc(&mainDesc);
 
 	texCloudAmbientLighting = CreateCloudTexture(512, 7, DXGI_FORMAT_R32G32B32A32_FLOAT, "PhysicalSky::CloudAmbientLighting");
 	texCloudAmbientBoundary = CreateCloudTexture(26, 15, DXGI_FORMAT_R32G32B32A32_FLOAT, "PhysicalSky::CloudAmbientBoundary");
@@ -557,6 +559,7 @@ void PhysicalSky::SetupVolumetricResources()
 		indexData.pSysMem = indices.data();
 		cloudBoundaryIndices = nullptr;
 		DX::ThrowIfFailed(device->CreateBuffer(&indexDesc, &indexData, cloudBoundaryIndices.put()));
+		Util::SetResourceName(cloudBoundaryIndices.get(), "PhysicalSky::CloudBoundaryIndices");
 
 		D3D11_BLEND_DESC blend{};
 		auto& target = blend.RenderTarget[0];
@@ -568,6 +571,7 @@ void PhysicalSky::SetupVolumetricResources()
 		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 		cloudBoundaryBlend = nullptr;
 		DX::ThrowIfFailed(device->CreateBlendState(&blend, cloudBoundaryBlend.put()));
+		Util::SetResourceName(cloudBoundaryBlend.get(), "PhysicalSky::CloudBoundaryBlend");
 		D3D11_RASTERIZER_DESC raster{};
 		raster.FillMode = D3D11_FILL_SOLID;
 		raster.CullMode = D3D11_CULL_NONE;
@@ -575,10 +579,12 @@ void PhysicalSky::SetupVolumetricResources()
 		raster.FrontCounterClockwise = TRUE;
 		cloudBoundaryRasterizer = nullptr;
 		DX::ThrowIfFailed(device->CreateRasterizerState(&raster, cloudBoundaryRasterizer.put()));
+		Util::SetResourceName(cloudBoundaryRasterizer.get(), "PhysicalSky::CloudBoundaryRasterizer");
 		D3D11_DEPTH_STENCIL_DESC depth{};
 		depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
 		cloudBoundaryDepth = nullptr;
 		DX::ThrowIfFailed(device->CreateDepthStencilState(&depth, cloudBoundaryDepth.put()));
+		Util::SetResourceName(cloudBoundaryDepth.get(), "PhysicalSky::CloudBoundaryDepth");
 	}
 	texUpperSunDepth = CreateCloudTexture(256, 256, DXGI_FORMAT_R16G16_FLOAT, "PhysicalSky::UpperSunDepth");
 	{
@@ -743,7 +749,7 @@ bool PhysicalSky::EnsureVolumetricScreenResources()
 	}
 
 	D3D11_TEXTURE2D_DESC mainDesc;
-	globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture->GetDesc(&mainDesc);
+	Util::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&mainDesc);
 	try {
 		for (const auto& target : kScreenTargets)
 			this->*target.texture = CreateCloudTexture(mainDesc.Width, mainDesc.Height, target.format, target.name);
@@ -878,9 +884,10 @@ void PhysicalSky::RenderCloudCrossSection()
 	context->CSSetShaderResources(0, 4, srvs);
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	context->CSSetShader(csCloudCrossSection.get(), nullptr, 0);
-	globals::profiler->BeginPass("PhysicalSky::CloudCrossSection");
-	context->Dispatch((kCloudCrossSectionW + 7u) >> 3, (kCloudCrossSectionH + 7u) >> 3, 1);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("PhysicalSky::CloudCrossSection");
+		context->Dispatch((kCloudCrossSectionW + 7u) >> 3, (kCloudCrossSectionH + 7u) >> 3, 1);
+	}
 
 	ID3D11ShaderResourceView* nullSrvs[4] = {};
 	ID3D11UnorderedAccessView* nullUav = nullptr;
@@ -933,9 +940,10 @@ void PhysicalSky::RenderCloudBoundary(const CloudBoundaryCB& a_data, NdfTextureS
 	context->VSSetConstantBuffers(12, 1, &perFrame);
 	context->VSSetSamplers(0, 1, &sampler);
 	context->VSSetShaderResources(0, 2, resources);
-	globals::profiler->BeginPass("PhysicalSky::CloudBoundary");
-	context->DrawIndexedInstanced(kCloudBoundaryCells * kCloudBoundaryCells * 6u, 2, 0, 0, 0);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("PhysicalSky::CloudBoundary");
+		context->DrawIndexedInstanced(kCloudBoundaryCells * kCloudBoundaryCells * 6u, 2, 0, 0, 0);
+	}
 
 	context->IASetIndexBuffer(savedIndex.get(), savedIndexFormat, savedIndexOffset);
 	cb = savedCB.get();
@@ -1017,9 +1025,10 @@ void PhysicalSky::UpdateDiskPhaseLut()
 		auto* uav = texDiskPhaseLut->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(csDiskPhaseLutGen.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::DiskPhaseLut");
-		context->Dispatch((kDiskPhaseLutSize + 63u) / 64u, 3, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::DiskPhaseLut");
+			context->Dispatch((kDiskPhaseLutSize + 63u) / 64u, 3, 1);
+		}
 		uav = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(nullptr, nullptr, 0);
@@ -1049,7 +1058,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 
 	auto state = globals::state;
 	auto context = globals::d3d::context;
-	auto renderer = RE::BSGraphics::Renderer::GetSingleton();
+	auto renderer = globals::game::renderer;
 	float3 cloudLightDir = cbData.sunDir;
 	if (auto* shaderManager = globals::game::smState) {
 		if (auto* shadowSceneNode = shaderManager->shadowSceneNode[0]) {
@@ -1276,18 +1285,18 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	if (ndfVoxelNoise)
 		context->CSSetShaderResources(76, 1, &ndfVoxelNoise);
 	std::array<ID3D11ShaderResourceView*, 12> srvs = {
-		texTrLut->srv.get(),                                                  // t1
-		texApLut->srv.get(),                                                  // t2
-		renderer->GetDepthStencilData().depthStencils[depthTarget].depthSRV,  // t3
-		baseShapeNoiseSrv.get(),                                              // t4 cloud shape noise
-		ndfTextures.height,                                                   // t5 NDF height
-		ndfTextures.modeling,                                                 // t6 NDF modeling
-		globals::deferred->GetDirectionalShadowMap(),                         // t7
-		texMsLut->srv.get(),                                                  // t8
-		renderCirrus ? cirrusTextures.weather : nullptr,                      // t9
-		renderCirrus ? cirrusTextures.patterns : nullptr,                     // t10
-		cloudProfileLutSrv.get(),                                             // t11 vertical profile
-		cloudAdjustmentLutSrv.get(),                                          // t12 profile expansion and noise warp
+		texTrLut->srv.get(),                                                                // t1
+		texApLut->srv.get(),                                                                // t2
+		Util::AsReal(renderer->GetDepthStencilData().depthStencils[depthTarget].depthSRV),  // t3
+		baseShapeNoiseSrv.get(),                                                            // t4 cloud shape noise
+		ndfTextures.height,                                                                 // t5 NDF height
+		ndfTextures.modeling,                                                               // t6 NDF modeling
+		globals::deferred->GetDirectionalShadowMap(),                                       // t7
+		texMsLut->srv.get(),                                                                // t8
+		renderCirrus ? cirrusTextures.weather : nullptr,                                    // t9
+		renderCirrus ? cirrusTextures.patterns : nullptr,                                   // t10
+		cloudProfileLutSrv.get(),                                                           // t11 vertical profile
+		cloudAdjustmentLutSrv.get(),                                                        // t12 profile expansion and noise warp
 	};
 	ID3D11ShaderResourceView* ambientShSrv = texVolCloudAmbientSH ? texVolCloudAmbientSH->srv.get() : nullptr;
 	std::array<ID3D11SamplerState*, 3> samplers = { sampTileable.get(), sampTr.get(), sampSv.get() };
@@ -1295,26 +1304,26 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	if (voxelActive && a_pass == VolumetricCloudPass::kMainViewAndCubemap)
 		voxelCloudManager.UpdateLighting(csVoxelLighting.get(), cloudData.dirlightDir);
 	if (a_pass == VolumetricCloudPass::kMainViewAndCubemap && texVolCloudAmbientSH) {
-		state->BeginPerfEvent("Volumetric Clouds: Ambient SH");
 		ID3D11ShaderResourceView* nullAmbientSrv = nullptr;
 		context->CSSetShaderResources(13, 1, &nullAmbientSrv);
-		auto* groundReflection = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS].SRV;
+		auto* groundReflection = Util::AsReal(renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS].SRV);
 		context->CSSetShaderResources(39, 1, &groundReflection);
 		auto* partialOutput = texCloudAmbientPartial->uav.get();
 		context->CSSetShaderResources(1, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(1, 1, &partialOutput, nullptr);
 		context->CSSetShader(csVolAmbientSH.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::VolumetricCloudAmbientSH");
-		context->Dispatch(8, 1, 1);
 		ID3D11UnorderedAccessView* nullUav = nullptr;
-		context->CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
-		auto* partialInput = texCloudAmbientPartial->srv.get();
-		context->CSSetShaderResources(90, 1, &partialInput);
-		auto* ambientShOutput = texVolCloudAmbientSH->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &ambientShOutput, nullptr);
-		context->CSSetShader(csCloudAmbientReduce.get(), nullptr, 0);
-		context->Dispatch(1, 1, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::VolumetricCloudAmbientSH");
+			context->Dispatch(8, 1, 1);
+			context->CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
+			auto* partialInput = texCloudAmbientPartial->srv.get();
+			context->CSSetShaderResources(90, 1, &partialInput);
+			auto* ambientShOutput = texVolCloudAmbientSH->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &ambientShOutput, nullptr);
+			context->CSSetShader(csCloudAmbientReduce.get(), nullptr, 0);
+			context->Dispatch(1, 1, 1);
+		}
 		context->CSSetShaderResources(90, 1, &nullAmbientSrv);
 		context->CSSetShaderResources(39, 1, &nullAmbientSrv);
 
@@ -1324,13 +1333,13 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			auto* ambientOutput = texCloudAmbientLighting->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &ambientOutput, nullptr);
 			context->CSSetShader(csCloudAmbientLighting.get(), nullptr, 0);
-			globals::profiler->BeginPass("PhysicalSky::CloudAmbientLighting");
-			context->Dispatch(1, 5, 1);
-			globals::profiler->EndPass();
+			{
+				CS_GPU_PASS("PhysicalSky::CloudAmbientLighting");
+				context->Dispatch(1, 5, 1);
+			}
 			context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
 		}
 		context->CSSetShader(nullptr, nullptr, 0);
-		state->EndPerfEvent();
 	}
 
 	std::array<ID3D11ShaderResourceView*, 3> outputSrvs = { texVolTr->srv.get(), texVolLum->srv.get(), texShadowVolume->srv.get() };
@@ -1345,7 +1354,6 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	if (a_pass == VolumetricCloudPass::kShadowVolume) {
 		// Shadow path: accumulate the cloud extinction column into the 3D shadow
 		// volume along the light direction.
-		state->BeginPerfEvent("Volumetric Clouds: Shadow Volume");
 		std::array<ID3D11UnorderedAccessView*, 1> uavs = { texShadowVolumeRaw->uav.get() };
 		ID3D11ShaderResourceView* nullPsShadowSrv = nullptr;
 		context->PSSetShaderResources(112, 1, &nullPsShadowSrv);
@@ -1370,28 +1378,29 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		                     cloudStormManager.VolcanicOnly() ? csVolShadowVolcanic.get() :
 		                                                        csVolShadowVolume.get();
 		context->CSSetShader(shadowShader, nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::VolumetricShadowVolume");
-		if (serialColumns) {
-			const uint32_t columnsY = horizontal ? kShadowVolD : kShadowVolH;
-			context->Dispatch((kShadowVolW + 7u) / 8u, (columnsY + 7u) / 8u, 1);
-		} else if (horizontal) {
-			context->Dispatch(kShadowVolW, kShadowVolD, 1);
-		} else {
-			constexpr uint32_t columnsPerGroup = kShadowVolW / kShadowVolD;
-			static_assert(kShadowVolW % kShadowVolD == 0);
-			context->Dispatch(kShadowVolW / columnsPerGroup, kShadowVolH, 1);
-		}
 		ID3D11UnorderedAccessView* nullUav = nullptr;
-		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-		auto* rawShadow = texShadowVolumeRaw->srv.get();
-		context->CSSetShaderResources(14, 1, &rawShadow);
-		auto* filteredShadow = texShadowVolume->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &filteredShadow, nullptr);
-		context->CSSetShader(csVolShadowResample.get(), nullptr, 0);
-		context->Dispatch((kShadowVolW + 7u) / 8u, (kShadowVolH + 7u) / 8u, (kShadowVolD + 3u) / 4u);
-		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-		context->CSSetShaderResources(14, 1, &nullPsShadowSrv);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::VolumetricShadowVolume");
+			if (serialColumns) {
+				const uint32_t columnsY = horizontal ? kShadowVolD : kShadowVolH;
+				context->Dispatch((kShadowVolW + 7u) / 8u, (columnsY + 7u) / 8u, 1);
+			} else if (horizontal) {
+				context->Dispatch(kShadowVolW, kShadowVolD, 1);
+			} else {
+				constexpr uint32_t columnsPerGroup = kShadowVolW / kShadowVolD;
+				static_assert(kShadowVolW % kShadowVolD == 0);
+				context->Dispatch(kShadowVolW / columnsPerGroup, kShadowVolH, 1);
+			}
+			context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+			auto* rawShadow = texShadowVolumeRaw->srv.get();
+			context->CSSetShaderResources(14, 1, &rawShadow);
+			auto* filteredShadow = texShadowVolume->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &filteredShadow, nullptr);
+			context->CSSetShader(csVolShadowResample.get(), nullptr, 0);
+			context->Dispatch((kShadowVolW + 7u) / 8u, (kShadowVolH + 7u) / 8u, (kShadowVolD + 3u) / 4u);
+			context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+			context->CSSetShaderResources(14, 1, &nullPsShadowSrv);
+		}
 
 		context->CSSetShaderResources(69, 1, &nullPsShadowSrv);
 		context->PSSetShaderResources(69, 1, &nullPsShadowSrv);
@@ -1400,12 +1409,12 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		auto* meanOutput = texCloudShadowMean->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &meanOutput, nullptr);
 		context->CSSetShader(voxelActive ? csCloudShadowMeanVoxel.get() : (cloudData.stormCount == 0u ? csCloudShadowMeanWeather.get() : (cloudStormManager.VolcanicOnly() ? csCloudShadowMeanVolcanic.get() : csCloudShadowMean.get())), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::CloudShadowMean");
-		context->Dispatch(1, kShadowMeanHeights, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::CloudShadowMean");
+			context->Dispatch(1, kShadowMeanHeights, 1);
+		}
 		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
 		context->CSSetShaderResources(14, 1, &nullPsShadowSrv);
-		state->EndPerfEvent();
 	}
 
 	if (a_pass == VolumetricCloudPass::kMainViewAndCubemap) {
@@ -1417,25 +1426,26 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShaderResources(105, 1, &noMiddleBounds);
 		if (cloudData.middleLayer.z > 0.f && csMiddleBounds && csMiddleBoundsReduce) {
 			if (middleBoundsDirty) {
-				globals::profiler->BeginPass("PhysicalSky::MiddleCloudBounds");
-				auto* output = middleBoundsUavs[0].get();
-				context->CSSetUnorderedAccessViews(5, 1, &output, nullptr);
-				context->CSSetShader(csMiddleBounds.get(), nullptr, 0);
-				context->Dispatch(kMiddleBoundsSize, kMiddleBoundsSize, 1);
-				ID3D11UnorderedAccessView* noOutput = nullptr;
-				context->CSSetUnorderedAccessViews(5, 1, &noOutput, nullptr);
-				context->CSSetShader(csMiddleBoundsReduce.get(), nullptr, 0);
-				for (uint32_t mip = 1; mip < kMiddleBoundsLevels; ++mip) {
-					auto* input = middleBoundsSrvs[mip - 1].get();
-					output = middleBoundsUavs[mip].get();
-					context->CSSetShaderResources(105, 1, &input);
+				{
+					CS_GPU_PASS("PhysicalSky::MiddleCloudBounds");
+					auto* output = middleBoundsUavs[0].get();
 					context->CSSetUnorderedAccessViews(5, 1, &output, nullptr);
-					const auto groups = ((kMiddleBoundsSize >> mip) + 7u) / 8u;
-					context->Dispatch(groups, groups, 1);
+					context->CSSetShader(csMiddleBounds.get(), nullptr, 0);
+					context->Dispatch(kMiddleBoundsSize, kMiddleBoundsSize, 1);
+					ID3D11UnorderedAccessView* noOutput = nullptr;
 					context->CSSetUnorderedAccessViews(5, 1, &noOutput, nullptr);
-					context->CSSetShaderResources(105, 1, &noMiddleBounds);
+					context->CSSetShader(csMiddleBoundsReduce.get(), nullptr, 0);
+					for (uint32_t mip = 1; mip < kMiddleBoundsLevels; ++mip) {
+						auto* input = middleBoundsSrvs[mip - 1].get();
+						output = middleBoundsUavs[mip].get();
+						context->CSSetShaderResources(105, 1, &input);
+						context->CSSetUnorderedAccessViews(5, 1, &output, nullptr);
+						const auto groups = ((kMiddleBoundsSize >> mip) + 7u) / 8u;
+						context->Dispatch(groups, groups, 1);
+						context->CSSetUnorderedAccessViews(5, 1, &noOutput, nullptr);
+						context->CSSetShaderResources(105, 1, &noMiddleBounds);
+					}
 				}
-				globals::profiler->EndPass();
 				middleBoundsDirty = false;
 			}
 			auto* input = texMiddleBounds->srv.get();
@@ -1447,35 +1457,35 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			auto* output = texUpperSunDepth->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 			context->CSSetShader(csUpperSunDepth.get(), nullptr, 0);
-			globals::profiler->BeginPass("PhysicalSky::UpperSunDepth");
-			context->Dispatch(32, 32, 1);
-			globals::profiler->EndPass();
+			{
+				CS_GPU_PASS("PhysicalSky::UpperSunDepth");
+				context->Dispatch(32, 32, 1);
+			}
 			context->CSSetUnorderedAccessViews(0, 1, &nullBoundsUav, nullptr);
 			auto* input = texUpperSunDepth->srv.get();
 			context->CSSetShaderResources(100, 1, &input);
 		}
 		if (!volMainHistoryValid || cloudHeightBoundsDirty) {
-			state->BeginPerfEvent("Volumetric Clouds: Height Bounds");
-			globals::profiler->BeginPass("PhysicalSky::CloudHeightBounds");
-			auto* boundsOutput = texCloudHeightBoundsTiles->uav.get();
-			context->CSSetUnorderedAccessViews(6, 1, &boundsOutput, nullptr);
-			context->CSSetShader(csCloudHeightBounds.get(), nullptr, 0);
-			context->Dispatch(16, 16, 1);
-			context->CSSetUnorderedAccessViews(6, 1, &nullBoundsUav, nullptr);
-			auto* boundsInput = texCloudHeightBoundsTiles->srv.get();
-			context->CSSetShaderResources(16, 1, &boundsInput);
-			context->CSSetShaderResources(54, 1, &boundsInput);
-			boundsOutput = texCloudHeightBounds->uav.get();
-			context->CSSetUnorderedAccessViews(6, 1, &boundsOutput, nullptr);
-			auto* weatherBoundsOutput = texCloudWeatherBounds->uav.get();
-			context->CSSetUnorderedAccessViews(5, 1, &weatherBoundsOutput, nullptr);
-			context->CSSetShader(csCloudHeightBoundsReduce.get(), nullptr, 0);
-			context->Dispatch(1, 1, 1);
-			context->CSSetUnorderedAccessViews(6, 1, &nullBoundsUav, nullptr);
-			context->CSSetUnorderedAccessViews(5, 1, &nullBoundsUav, nullptr);
-			cloudHeightBoundsDirty = false;
-			globals::profiler->EndPass();
-			state->EndPerfEvent();
+			{
+				CS_GPU_PASS("PhysicalSky::CloudHeightBounds");
+				auto* boundsOutput = texCloudHeightBoundsTiles->uav.get();
+				context->CSSetUnorderedAccessViews(6, 1, &boundsOutput, nullptr);
+				context->CSSetShader(csCloudHeightBounds.get(), nullptr, 0);
+				context->Dispatch(16, 16, 1);
+				context->CSSetUnorderedAccessViews(6, 1, &nullBoundsUav, nullptr);
+				auto* boundsInput = texCloudHeightBoundsTiles->srv.get();
+				context->CSSetShaderResources(16, 1, &boundsInput);
+				context->CSSetShaderResources(54, 1, &boundsInput);
+				boundsOutput = texCloudHeightBounds->uav.get();
+				context->CSSetUnorderedAccessViews(6, 1, &boundsOutput, nullptr);
+				auto* weatherBoundsOutput = texCloudWeatherBounds->uav.get();
+				context->CSSetUnorderedAccessViews(5, 1, &weatherBoundsOutput, nullptr);
+				context->CSSetShader(csCloudHeightBoundsReduce.get(), nullptr, 0);
+				context->Dispatch(1, 1, 1);
+				context->CSSetUnorderedAccessViews(6, 1, &nullBoundsUav, nullptr);
+				context->CSSetUnorderedAccessViews(5, 1, &nullBoundsUav, nullptr);
+				cloudHeightBoundsDirty = false;
+			}
 		}
 		auto* heightBounds = texCloudHeightBounds->srv.get();
 		context->CSSetShaderResources(16, 1, &heightBounds);
@@ -1483,104 +1493,103 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShaderResources(89, 1, &weatherBounds);
 
 		if (cloudData.ambientStrength > 0.f && (cloudData.msAlbedo > 0.f || cloudData.stormCount > 0u)) {
-			state->BeginPerfEvent("Volumetric Clouds: Ambient Transport");
-			globals::profiler->BeginPass("PhysicalSky::CloudAmbientTransport");
-			ID3D11ShaderResourceView* nullSrv = nullptr;
-			ID3D11UnorderedAccessView* nullUavs[2] = {};
-			ID3D11ShaderResourceView* nullSources[8] = {};
-			context->CSSetShaderResources(42, 8, nullSources);
-			const bool resetField = !cloudAmbientValid;
-			if (resetField) {
-				const float clear[4] = {};
-				for (auto& layout : texCloudAmbientLayout)
-					context->ClearUnorderedAccessViewFloat(layout->uav.get(), clear);
-				cloudAmbientIterations.fill(0);
-				cloudAmbientUpdateIndex = 0;
-				cloudAmbientValid = true;
-			}
-			static constexpr uint32_t schedule[] = { 0, 1, 0, 2, 0, 3 };
-			const uint32_t cascade = schedule[cloudAmbientUpdateIndex++ % std::size(schedule)];
-			const uint32_t width = cascade == 0 ? kCloudAmbientVolumeWidth : kCloudAmbientVolumeWidth / 2;
-			const uint32_t depth = width / 2;
-			CloudAmbientVolumeCB volumeData{
-				.phase = lowCloudPhase.AmbientPhase(cloudData.msAlbedo),
-				.cascade = cascade,
-				.width = width,
-				.reset = resetField ? 1u : 0u,
-				.iterations = ++cloudAmbientIterations[cascade]
-			};
-			cloudAmbientVolumeCB->Update(volumeData);
-			auto* constants = cloudAmbientVolumeCB->CB();
-			context->CSSetConstantBuffers(2, 1, &constants);
-			auto* output = texCloudAmbientBoundary->uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			context->CSSetShader(csCloudAmbientBoundary.get(), nullptr, 0);
-			context->Dispatch(1, 5, 1);
-			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			auto* boundary = texCloudAmbientBoundary->srv.get();
-			context->CSSetShaderResources(47, 1, &boundary);
+			{
+				CS_GPU_PASS("PhysicalSky::CloudAmbientTransport");
+				ID3D11ShaderResourceView* nullSrv = nullptr;
+				ID3D11UnorderedAccessView* nullUavs[2] = {};
+				ID3D11ShaderResourceView* nullSources[8] = {};
+				context->CSSetShaderResources(42, 8, nullSources);
+				const bool resetField = !cloudAmbientValid;
+				if (resetField) {
+					const float clear[4] = {};
+					for (auto& layout : texCloudAmbientLayout)
+						context->ClearUnorderedAccessViewFloat(layout->uav.get(), clear);
+					cloudAmbientIterations.fill(0);
+					cloudAmbientUpdateIndex = 0;
+					cloudAmbientValid = true;
+				}
+				static constexpr uint32_t schedule[] = { 0, 1, 0, 2, 0, 3 };
+				const uint32_t cascade = schedule[cloudAmbientUpdateIndex++ % std::size(schedule)];
+				const uint32_t width = cascade == 0 ? kCloudAmbientVolumeWidth : kCloudAmbientVolumeWidth / 2;
+				const uint32_t depth = width / 2;
+				CloudAmbientVolumeCB volumeData{
+					.phase = lowCloudPhase.AmbientPhase(cloudData.msAlbedo),
+					.cascade = cascade,
+					.width = width,
+					.reset = resetField ? 1u : 0u,
+					.iterations = ++cloudAmbientIterations[cascade]
+				};
+				cloudAmbientVolumeCB->Update(volumeData);
+				auto* constants = cloudAmbientVolumeCB->CB();
+				context->CSSetConstantBuffers(2, 1, &constants);
+				auto* output = texCloudAmbientBoundary->uav.get();
+				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				context->CSSetShader(csCloudAmbientBoundary.get(), nullptr, 0);
+				context->Dispatch(1, 5, 1);
+				context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+				auto* boundary = texCloudAmbientBoundary->srv.get();
+				context->CSSetShaderResources(47, 1, &boundary);
 
-			output = texCloudAmbientDensity->uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			context->CSSetShader(voxelActive ? csCloudAmbientDensityVoxel.get() : (cloudStormManager.VolcanicOnly() && csCloudAmbientDensityVolcanic ? csCloudAmbientDensityVolcanic.get() : csCloudAmbientDensity.get()), nullptr, 0);
-			context->Dispatch(width / 4, width / 4, depth / 4);
-			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			auto* density = texCloudAmbientDensity->srv.get();
-			context->CSSetShaderResources(41, 1, &density);
-			for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
-				auto* source = texCloudAmbientSource[i][0]->srv.get();
-				context->CSSetShaderResources(i < 3 ? 42 + i : 49, 1, &source);
+				output = texCloudAmbientDensity->uav.get();
+				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				context->CSSetShader(voxelActive ? csCloudAmbientDensityVoxel.get() : (cloudStormManager.VolcanicOnly() && csCloudAmbientDensityVolcanic ? csCloudAmbientDensityVolcanic.get() : csCloudAmbientDensity.get()), nullptr, 0);
+				context->Dispatch(width / 4, width / 4, depth / 4);
+				context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+				auto* density = texCloudAmbientDensity->srv.get();
+				context->CSSetShaderResources(41, 1, &density);
+				for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
+					auto* source = texCloudAmbientSource[i][0]->srv.get();
+					context->CSSetShaderResources(i < 3 ? 42 + i : 49, 1, &source);
+				}
+				auto* previousLayout = texCloudAmbientLayout[0]->srv.get();
+				context->CSSetShaderResources(46, 1, &previousLayout);
+				context->CSSetShaderResources(45, 1, &nullSrv);
+				output = texCloudAmbientSweep->uav.get();
+				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				context->CSSetShader(cascade == 0 ? csCloudAmbientSweep.get() : csCloudAmbientSweepFar.get(), nullptr, 0);
+				context->Dispatch(2 * width, 2 * width, 26);
+				context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+				auto* intervals = texCloudAmbientSweep->srv.get();
+				context->CSSetShaderResources(45, 1, &intervals);
+				output = texCloudAmbientSource[cascade][1]->uav.get();
+				context->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
+				context->CSSetShader(csCloudAmbientProject.get(), nullptr, 0);
+				context->Dispatch(width / 4, width / 4, depth / 4);
+				context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+				context->CSSetShaderResources(42, 8, nullSources);
+				context->CSSetShaderResources(41, 1, &nullSrv);
+				context->CopyResource(texCloudAmbientLayout[1]->resource.get(), texCloudAmbientLayout[0]->resource.get());
+				output = texCloudAmbientLayout[1]->uav.get();
+				context->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
+				context->CSSetShader(csCloudAmbientLayout.get(), nullptr, 0);
+				context->Dispatch(1, 1, 1);
+				context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+				texCloudAmbientSource[cascade][0].swap(texCloudAmbientSource[cascade][1]);
+				texCloudAmbientLayout[0].swap(texCloudAmbientLayout[1]);
+				for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
+					auto* source = texCloudAmbientSource[i][0]->srv.get();
+					context->CSSetShaderResources(i < 3 ? 42 + i : 49, 1, &source);
+				}
+				auto* layout = texCloudAmbientLayout[0]->srv.get();
+				context->CSSetShaderResources(48, 1, &layout);
+				context->CSSetShaderResources(47, 1, &boundary);
+				ID3D11UnorderedAccessView* viewOutputs[kCloudAmbientCascadeCount] = {};
+				ID3D11UnorderedAccessView* nullViewOutputs[kCloudAmbientCascadeCount] = {};
+				ID3D11ShaderResourceView* viewInputs[kCloudAmbientCascadeCount] = {};
+				context->CSSetShaderResources(50, kCloudAmbientCascadeCount, viewInputs);
+				for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
+					viewOutputs[i] = texCloudAmbientView[i]->uav.get();
+					viewInputs[i] = texCloudAmbientView[i]->srv.get();
+				}
+				context->CSSetUnorderedAccessViews(0, kCloudAmbientCascadeCount, viewOutputs, nullptr);
+				context->CSSetShader(csCloudAmbientView.get(), nullptr, 0);
+				static_assert(kCloudAmbientVolumeWidth == 32 && kCloudAmbientVolumeDepth == 16 && kCloudAmbientCascadeCount == 4);
+				constexpr uint32_t nearViewGroups = (kCloudAmbientVolumeWidth / 4) * (kCloudAmbientVolumeWidth / 4) * (kCloudAmbientVolumeDepth / 4);
+				constexpr uint32_t farViewGroups = nearViewGroups / 8;
+				context->Dispatch(nearViewGroups + (kCloudAmbientCascadeCount - 1) * farViewGroups, 1, 1);
+				context->CSSetUnorderedAccessViews(0, kCloudAmbientCascadeCount, nullViewOutputs, nullptr);
+				context->CSSetShaderResources(50, kCloudAmbientCascadeCount, viewInputs);
 			}
-			auto* previousLayout = texCloudAmbientLayout[0]->srv.get();
-			context->CSSetShaderResources(46, 1, &previousLayout);
-			context->CSSetShaderResources(45, 1, &nullSrv);
-			output = texCloudAmbientSweep->uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			context->CSSetShader(cascade == 0 ? csCloudAmbientSweep.get() : csCloudAmbientSweepFar.get(), nullptr, 0);
-			context->Dispatch(2 * width, 2 * width, 26);
-			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			auto* intervals = texCloudAmbientSweep->srv.get();
-			context->CSSetShaderResources(45, 1, &intervals);
-			output = texCloudAmbientSource[cascade][1]->uav.get();
-			context->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
-			context->CSSetShader(csCloudAmbientProject.get(), nullptr, 0);
-			context->Dispatch(width / 4, width / 4, depth / 4);
-			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			context->CSSetShaderResources(42, 8, nullSources);
-			context->CSSetShaderResources(41, 1, &nullSrv);
-			context->CopyResource(texCloudAmbientLayout[1]->resource.get(), texCloudAmbientLayout[0]->resource.get());
-			output = texCloudAmbientLayout[1]->uav.get();
-			context->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
-			context->CSSetShader(csCloudAmbientLayout.get(), nullptr, 0);
-			context->Dispatch(1, 1, 1);
-			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-			texCloudAmbientSource[cascade][0].swap(texCloudAmbientSource[cascade][1]);
-			texCloudAmbientLayout[0].swap(texCloudAmbientLayout[1]);
-			for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
-				auto* source = texCloudAmbientSource[i][0]->srv.get();
-				context->CSSetShaderResources(i < 3 ? 42 + i : 49, 1, &source);
-			}
-			auto* layout = texCloudAmbientLayout[0]->srv.get();
-			context->CSSetShaderResources(48, 1, &layout);
-			context->CSSetShaderResources(47, 1, &boundary);
-			ID3D11UnorderedAccessView* viewOutputs[kCloudAmbientCascadeCount] = {};
-			ID3D11UnorderedAccessView* nullViewOutputs[kCloudAmbientCascadeCount] = {};
-			ID3D11ShaderResourceView* viewInputs[kCloudAmbientCascadeCount] = {};
-			context->CSSetShaderResources(50, kCloudAmbientCascadeCount, viewInputs);
-			for (uint32_t i = 0; i < kCloudAmbientCascadeCount; ++i) {
-				viewOutputs[i] = texCloudAmbientView[i]->uav.get();
-				viewInputs[i] = texCloudAmbientView[i]->srv.get();
-			}
-			context->CSSetUnorderedAccessViews(0, kCloudAmbientCascadeCount, viewOutputs, nullptr);
-			context->CSSetShader(csCloudAmbientView.get(), nullptr, 0);
-			static_assert(kCloudAmbientVolumeWidth == 32 && kCloudAmbientVolumeDepth == 16 && kCloudAmbientCascadeCount == 4);
-			constexpr uint32_t nearViewGroups = (kCloudAmbientVolumeWidth / 4) * (kCloudAmbientVolumeWidth / 4) * (kCloudAmbientVolumeDepth / 4);
-			constexpr uint32_t farViewGroups = nearViewGroups / 8;
-			context->Dispatch(nearViewGroups + (kCloudAmbientCascadeCount - 1) * farViewGroups, 1, 1);
-			context->CSSetUnorderedAccessViews(0, kCloudAmbientCascadeCount, nullViewOutputs, nullptr);
-			context->CSSetShaderResources(50, kCloudAmbientCascadeCount, viewInputs);
-			globals::profiler->EndPass();
-			state->EndPerfEvent();
 		} else {
 			cloudAmbientValid = false;
 		}
@@ -1652,39 +1661,40 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			cloudDispatchCb->Update(stormRect);
 			auto* dispatchConstants = cloudDispatchCb->CB();
 			context->CSSetConstantBuffers(3, 1, &dispatchConstants);
-			globals::profiler->BeginPass("PhysicalSky::VolumetricMainView");
-			if (stormVisible) {
-				auto* tilesOutput = texStormTiles->uav.get();
-				context->CSSetUnorderedAccessViews(7, 1, &tilesOutput, nullptr);
-				context->CSSetShader(csStormTiles.get(), nullptr, 0);
-				context->Dispatch((lowW + 63u) / 64u, (lowH + 63u) / 64u, 1);
-				context->CSSetUnorderedAccessViews(7, 1, nullUavs, nullptr);
-				auto* tilesInput = texStormTiles->srv.get();
-				context->CSSetShaderResources(88, 1, &tilesInput);
-			}
-			// Ordinary pixels retain the small, storm-free shader even while a storm
-			// is visible. The two dispatches write disjoint pixels of the same outputs.
-			context->CSSetShader(cloudData.localNdfAltitude.z <= 0.f ? csVolMainWeather.get() : csVolMainWithoutStorm.get(), nullptr, 0);
-			context->Dispatch((lowW + 7u) / 8u, (lowH + 3u) / 4u, 1);
-			if (stormVisible) {
-				const bool volcanic = cloudStormManager.VolcanicOnly() && csVolMainVolcanic;
-				auto* singleConstants = volcanic && csVolMainSingleVolcanic ? cloudStormManager.SingleData() : nullptr;
-				winrt::com_ptr<ID3D11Buffer> previousConstants;
-				if (singleConstants) {
-					context->CSGetConstantBuffers(0, 1, previousConstants.put());
-					context->CSSetConstantBuffers(0, 1, &singleConstants);
+			{
+				CS_GPU_PASS("PhysicalSky::VolumetricMainView");
+				if (stormVisible) {
+					auto* tilesOutput = texStormTiles->uav.get();
+					context->CSSetUnorderedAccessViews(7, 1, &tilesOutput, nullptr);
+					context->CSSetShader(csStormTiles.get(), nullptr, 0);
+					context->Dispatch((lowW + 63u) / 64u, (lowH + 63u) / 64u, 1);
+					context->CSSetUnorderedAccessViews(7, 1, nullUavs, nullptr);
+					auto* tilesInput = texStormTiles->srv.get();
+					context->CSSetShaderResources(88, 1, &tilesInput);
 				}
-				context->CSSetShader(singleConstants ? csVolMainSingleVolcanic.get() : (volcanic ? csVolMainVolcanic.get() : csVolMainView.get()), nullptr, 0);
-				const uint32_t groupWidth = volcanic ? 16u : 8u;
-				const uint32_t groupHeight = volcanic && !singleConstants ? 4u : 8u;
-				context->Dispatch((stormRect[2] - stormRect[0] + groupWidth - 1u) / groupWidth,
-					(stormRect[3] - stormRect[1] + groupHeight - 1u) / groupHeight, 1);
-				if (singleConstants) {
-					auto* previous = previousConstants.get();
-					context->CSSetConstantBuffers(0, 1, &previous);
+				// Ordinary pixels retain the small, storm-free shader even while a storm
+				// is visible. The two dispatches write disjoint pixels of the same outputs.
+				context->CSSetShader(cloudData.localNdfAltitude.z <= 0.f ? csVolMainWeather.get() : csVolMainWithoutStorm.get(), nullptr, 0);
+				context->Dispatch((lowW + 7u) / 8u, (lowH + 3u) / 4u, 1);
+				if (stormVisible) {
+					const bool volcanic = cloudStormManager.VolcanicOnly() && csVolMainVolcanic;
+					auto* singleConstants = volcanic && csVolMainSingleVolcanic ? cloudStormManager.SingleData() : nullptr;
+					winrt::com_ptr<ID3D11Buffer> previousConstants;
+					if (singleConstants) {
+						context->CSGetConstantBuffers(0, 1, previousConstants.put());
+						context->CSSetConstantBuffers(0, 1, &singleConstants);
+					}
+					context->CSSetShader(singleConstants ? csVolMainSingleVolcanic.get() : (volcanic ? csVolMainVolcanic.get() : csVolMainView.get()), nullptr, 0);
+					const uint32_t groupWidth = volcanic ? 16u : 8u;
+					const uint32_t groupHeight = volcanic && !singleConstants ? 4u : 8u;
+					context->Dispatch((stormRect[2] - stormRect[0] + groupWidth - 1u) / groupWidth,
+						(stormRect[3] - stormRect[1] + groupHeight - 1u) / groupHeight, 1);
+					if (singleConstants) {
+						auto* previous = previousConstants.get();
+						context->CSSetConstantBuffers(0, 1, &previous);
+					}
 				}
 			}
-			globals::profiler->EndPass();
 			context->CSSetShaderResources(88, 1, nullOutputs);
 			stormMotionOutput = nullptr;
 			context->CSSetUnorderedAccessViews(6, 1, &stormMotionOutput, nullptr);
@@ -1710,10 +1720,11 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				auto* motionOutput = texVoxelTraceMotion->uav.get();
 				context->CSSetUnorderedAccessViews(6, 1, &motionOutput, nullptr);
 				context->CSSetShader(voxelCloudManager.Count() == 1 && csVoxelViewSingle ? csVoxelViewSingle.get() : csVoxelView.get(), nullptr, 0);
-				globals::profiler->BeginPass("PhysicalSky::VoxelMainView");
-				// Outside the voxel rectangle the shader copies the NDF sample.
-				context->Dispatch((lowW + 7u) / 8u, (lowH + 7u) / 8u, 1);
-				globals::profiler->EndPass();
+				{
+					CS_GPU_PASS("PhysicalSky::VoxelMainView");
+					// Outside the voxel rectangle the shader copies the NDF sample.
+					context->Dispatch((lowW + 7u) / 8u, (lowH + 7u) / 8u, 1);
+				}
 				context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 				context->CSSetUnorderedAccessViews(3, 1, &nullLightning, nullptr);
 				motionOutput = nullptr;
@@ -1744,25 +1755,26 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				context->CSSetUnorderedAccessViews(0, (uint)voxelOutputs.size(), voxelOutputs.data(), nullptr);
 				auto* motionOutput = texVoxelTraceMotion->uav.get();
 				context->CSSetUnorderedAccessViews(6, 1, &motionOutput, nullptr);
-				globals::profiler->BeginPass("PhysicalSky::UpperCloudMainView");
-				// Below the middle layer, opaque foreground can hide whole tiles.
-				// Cirrus-only and inside/above-layer views keep the direct dispatch.
-				const bool classify = cloudData.middleLayer.z > 0.f &&
-				                      cameraPosition.z - cloudData.bottomZ < cloudData.middleLayer.x && csUpperTiles && csUpperViewTiles;
-				if (classify) {
-					auto* tileOutput = texUpperTiles->uav.get();
-					context->CSSetUnorderedAccessViews(4, 1, &tileOutput, nullptr);
-					context->CSSetShader(csUpperTiles.get(), nullptr, 0);
+				{
+					CS_GPU_PASS("PhysicalSky::UpperCloudMainView");
+					// Below the middle layer, opaque foreground can hide whole tiles.
+					// Cirrus-only and inside/above-layer views keep the direct dispatch.
+					const bool classify = cloudData.middleLayer.z > 0.f &&
+					                      cameraPosition.z - cloudData.bottomZ < cloudData.middleLayer.x && csUpperTiles && csUpperViewTiles;
+					if (classify) {
+						auto* tileOutput = texUpperTiles->uav.get();
+						context->CSSetUnorderedAccessViews(4, 1, &tileOutput, nullptr);
+						context->CSSetShader(csUpperTiles.get(), nullptr, 0);
+						context->Dispatch((lowW + 7u) / 8u, (lowH + 7u) / 8u, 1);
+						tileOutput = nullptr;
+						context->CSSetUnorderedAccessViews(4, 1, &tileOutput, nullptr);
+						auto* tileInput = texUpperTiles->srv.get();
+						context->CSSetShaderResources(87, 1, &tileInput);
+					}
+					context->CSSetShader(classify ? csUpperViewTiles.get() : csUpperView.get(), nullptr, 0);
+					// All pixels use the same phase as the low-cloud trace.
 					context->Dispatch((lowW + 7u) / 8u, (lowH + 7u) / 8u, 1);
-					tileOutput = nullptr;
-					context->CSSetUnorderedAccessViews(4, 1, &tileOutput, nullptr);
-					auto* tileInput = texUpperTiles->srv.get();
-					context->CSSetShaderResources(87, 1, &tileInput);
 				}
-				context->CSSetShader(classify ? csUpperViewTiles.get() : csUpperView.get(), nullptr, 0);
-				// All pixels use the same phase as the low-cloud trace.
-				context->Dispatch((lowW + 7u) / 8u, (lowH + 7u) / 8u, 1);
-				globals::profiler->EndPass();
 				context->CSSetShaderResources(87, 1, nullOutputs);
 				context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 				context->CSSetUnorderedAccessViews(3, 1, &nullLightning, nullptr);
@@ -1802,9 +1814,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			auto* stormMotionInput = texVolStormMotion->srv.get();
 			context->CSSetShaderResources(58, 1, &stormMotionInput);
 			context->CSSetShader(csVolReproject.get(), nullptr, 0);
-			globals::profiler->BeginPass("PhysicalSky::VolumetricReproject");
-			context->Dispatch((renderW + 7u) >> 3, (renderH + 7u) >> 3, 1);
-			globals::profiler->EndPass();
+			{
+				CS_GPU_PASS("PhysicalSky::VolumetricReproject");
+				context->Dispatch((renderW + 7u) >> 3, (renderH + 7u) >> 3, 1);
+			}
 			context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 			context->CSSetShaderResources(17, (uint)historySrvs.size(), nullTemporalSrvs);
 			context->CSSetShaderResources(20, (uint)traceSrvs.size(), nullTemporalSrvs);
@@ -1827,9 +1840,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				};
 				context->CSSetUnorderedAccessViews(3, (uint)filteredUavs.size(), filteredUavs.data(), nullptr);
 				context->CSSetShader(blurRadius == 2 ? csVolFilterWide.get() : csVolFilter.get(), nullptr, 0);
-				globals::profiler->BeginPass("PhysicalSky::VolumetricFilter");
-				context->Dispatch((renderW + 7u) >> 3, (renderH + 7u) >> 3, 1);
-				globals::profiler->EndPass();
+				{
+					CS_GPU_PASS("PhysicalSky::VolumetricFilter");
+					context->Dispatch((renderW + 7u) >> 3, (renderH + 7u) >> 3, 1);
+				}
 				context->CSSetUnorderedAccessViews(3, 3, nullUavs, nullptr);
 				context->CSSetShaderResources(29, (uint)resultSrvs.size(), nullTemporalSrvs);
 			}
@@ -1849,9 +1863,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			ID3D11UnorderedAccessView* outputs[] = { texLightningChannels->uav.get(), texVolFilteredLum->uav.get() };
 			context->CSSetUnorderedAccessViews(4, 2, outputs, nullptr);
 			context->CSSetShader(csLightningComposite.get(), nullptr, 0);
-			globals::profiler->BeginPass("PhysicalSky::LightningChannels");
-			context->Dispatch((renderW + 7u) / 8u, (renderH + 7u) / 8u, 1);
-			globals::profiler->EndPass();
+			{
+				CS_GPU_PASS("PhysicalSky::LightningChannels");
+				context->Dispatch((renderW + 7u) / 8u, (renderH + 7u) / 8u, 1);
+			}
 			context->CSSetUnorderedAccessViews(4, 2, nullUavs, nullptr);
 			context->CSSetShaderResources(94, 2, nullTemporalSrvs);
 		}
@@ -1865,9 +1880,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetUnorderedAccessViews(7, 1, &stormMotionOutput, nullptr);
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
 		context->CSSetShader(voxelActive ? csVolCubemapVoxel.get() : (cloudStormManager.VolcanicOnly() && csVolCubemapVolcanic ? csVolCubemapVolcanic.get() : csVolCubemap.get()), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::VolumetricCubemap");
-		context->Dispatch(kVolCubeSize / 4u, kVolCubeSize / 4u, 6);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::VolumetricCubemap");
+			context->Dispatch(kVolCubeSize / 4u, kVolCubeSize / 4u, 6);
+		}
 		context->CSSetShaderResources(54, 1, nullTemporalSrvs);
 		stormMotionOutput = nullptr;
 		context->CSSetUnorderedAccessViews(7, 1, &stormMotionOutput, nullptr);
@@ -1888,9 +1904,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShaderResources(92, 2, lightningCubeInputs);
 		cubeLightningOutput = texLightningCubeMask->uav.get();
 		context->CSSetUnorderedAccessViews(3, 1, &cubeLightningOutput, nullptr);
-		globals::profiler->BeginPass("PhysicalSky::VolumetricCubeReproject");
-		context->Dispatch((kVolCubeSize + 7u) >> 3, (kVolCubeSize + 7u) >> 3, 6);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::VolumetricCubeReproject");
+			context->Dispatch((kVolCubeSize + 7u) >> 3, (kVolCubeSize + 7u) >> 3, 6);
+		}
 		context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 		context->CSSetShaderResources(23, (uint)cubeSrvs.size(), nullTemporalSrvs);
 		context->CSSetShaderResources(59, 1, nullTemporalSrvs);
@@ -1903,9 +1920,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			auto* output = texLightningCubeLum->uav.get();
 			context->CSSetUnorderedAccessViews(5, 1, &output, nullptr);
 			context->CSSetShader(csLightningCubeComposite.get(), nullptr, 0);
-			globals::profiler->BeginPass("PhysicalSky::LightningReflections");
-			context->Dispatch((kVolCubeSize + 7u) / 8u, (kVolCubeSize + 7u) / 8u, 6);
-			globals::profiler->EndPass();
+			{
+				CS_GPU_PASS("PhysicalSky::LightningReflections");
+				context->Dispatch((kVolCubeSize + 7u) / 8u, (kVolCubeSize + 7u) / 8u, 6);
+			}
 			context->CSSetUnorderedAccessViews(5, 1, &nullLightning, nullptr);
 		}
 		lightning.CloudFrameComplete(volMainHistoryValid && !state->isMapMenuOpen);
@@ -1968,6 +1986,7 @@ ID3D11ShaderResourceView* PhysicalSky::GetDebugCubeFaceSrv(Texture2D* a_texture)
 	winrt::com_ptr<ID3D11ShaderResourceView> srv;
 	if (FAILED(globals::d3d::device->CreateShaderResourceView(resource, &srvDesc, srv.put())))
 		return nullptr;
+	Util::SetResourceName(srv.get(), "PhysicalSky::DebugCubeFace SRV");
 
 	return debugCubeFaceSrvs.emplace(resource, std::move(srv)).first->second.get();
 }

@@ -37,6 +37,8 @@ struct PhysicalSky final : public Feature
 	// Functionality
 	inline std::string_view GetShaderDefineName() override { return "PHYSICAL_SKY"; }
 	inline bool HasShaderDefine(RE::BSShader::Type) override { return true; };
+	bool SupportsVR() override { return false; }
+	const char* GetSettingsLockReason(std::string_view featureShortName) const override;
 
 	// Settings & UI
 	void DataLoaded() override;

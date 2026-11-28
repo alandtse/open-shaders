@@ -1,5 +1,7 @@
 #include "Utils/SettingsPatch.h"
 
+#include "Utils/SceneBlend.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -195,7 +197,8 @@ namespace Util::Settings
 				it = incoming.erase(it);
 				continue;
 			}
-			EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
+			if (!SceneBlend::IsValid(it.value()))
+				EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
 			++it;
 		}
 	}
@@ -211,7 +214,7 @@ namespace Util::Settings
 				if (key.starts_with('_'))
 					continue;
 				const auto path = parent / key;
-				if (value.is_object()) {
+				if (value.is_object() && !SceneBlend::IsValid(value)) {
 					auto nested = self(self, value, path);
 					if (!nested.empty())
 						result[key] = std::move(nested);
@@ -383,7 +386,7 @@ namespace Util::Settings
 				a_out.push_back(path);
 			else if (!IsCompatibleSettingValue(a_known[it.key()], it.value()))
 				a_out.push_back(path + " (wrong type)");
-			else if (it.value().is_object())
+			else if (it.value().is_object() && !SceneBlend::IsValid(it.value()))
 				CollectUnknownSettingKeys(it.value(), a_known[it.key()], path, a_out);
 		}
 	}

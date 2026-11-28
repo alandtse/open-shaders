@@ -1,6 +1,7 @@
 #include "Features/PhysicalSky.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Util.h"
@@ -163,6 +164,7 @@ void NdfManager::SetupResources()
 	};
 	sampler = nullptr;
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, sampler.put()));
+	Util::SetResourceName(sampler.get(), "PhysicalSky::CloudNdfSampler");
 }
 
 void NdfManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
@@ -412,6 +414,7 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 		data.responseExponent = FiniteClamp(data.responseExponent, 0.1f, 8.f, 1.f);
 		data.padding = {};
 		if (!noiseValid[i] || std::memcmp(&generatedNoise[i], &data, sizeof(data)) != 0) {
+			CS_GPU_PASS("PhysicalSky::CloudNdfNoise");
 			noiseCb->Update(data);
 			auto* cb = noiseCb->CB();
 			auto* uav = noiseTextures[i]->uav.get();
@@ -511,9 +514,10 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 	context->CSSetShaderResources(0, static_cast<uint32_t>(sources.size()), sources.data());
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	context->CSSetShader(generatorProgram.get(), nullptr, 0);
-	globals::profiler->BeginPass("PhysicalSky::CloudNdf");
-	context->Dispatch((width + 7u) >> 3, (height + 7u) >> 3, 1);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("PhysicalSky::CloudNdf");
+		context->Dispatch((width + 7u) >> 3, (height + 7u) >> 3, 1);
+	}
 	ID3D11ShaderResourceView* nullSrvs[7] = {};
 	ID3D11UnorderedAccessView* nullUavs[3] = {};
 	context->CSSetShaderResources(0, 7, nullSrvs);
@@ -678,6 +682,7 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 	const auto nextKey = nlohmann::json{ settings.weather, settings.heightPower, settings.bands.displacement }.dump();
 	if (valid && key == nextKey && textureRevision == textures.revision && noiseRevision == ndf.GetWeatherNoiseRevision())
 		return false;
+	CS_GPU_PASS("PhysicalSky::MidCloudWeatherMap");
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11SamplerState> previousSampler;
 	context->CSGetSamplers(0, 1, previousSampler.put());
@@ -757,6 +762,7 @@ void CirrusMapManager::SetupResources()
 	};
 	sampler = nullptr;
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, sampler.put()));
+	Util::SetResourceName(sampler.get(), "PhysicalSky::CirrusWeatherSampler");
 }
 
 void CirrusMapManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
@@ -818,6 +824,7 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 		generatedValid = false;
 		return hadOutputs;
 	}
+	CS_GPU_PASS("PhysicalSky::CirrusWeatherMap");
 	auto* context = globals::d3d::context;
 	auto* cb = generationCb->CB();
 	auto* samp = sampler.get();

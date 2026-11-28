@@ -1,5 +1,6 @@
 #include "Features/PhysicalSky.h"
 
+#include "GpuPass.h"
 #include "Util.h"
 
 #include <numbers>
@@ -62,7 +63,9 @@ void PhysicalSky::Settings::SanitizeLightning()
 
 void SkyLightning::InstallHooks()
 {
-	stl::detour_thunk<PlayWeatherSound>(REL::RelocationID(25673, 26217));
+	// ID 25673 is missing from the VR address library, so installing it there fails the plugin load.
+	if (!globals::game::isVR)
+		stl::detour_thunk<PlayWeatherSound>(REL::RelocationID(25673, 26217));
 }
 
 void SkyLightning::SetupResources()
@@ -149,6 +152,7 @@ void SkyLightning::QuerySource(ID3D11ComputeShader* shader)
 {
 	if (!OwnsWeather() || pendingPhase != Phase::Query || !shader)
 		return;
+	CS_GPU_PASS("PhysicalSky::LightningQuery");
 	auto* context = globals::d3d::context;
 	auto* output = candidates->uav.get();
 	context->CSSetUnorderedAccessViews(4, 1, &output, nullptr);

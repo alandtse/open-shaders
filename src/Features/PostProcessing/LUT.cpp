@@ -280,6 +280,7 @@ void LUT::ClearShaderCache()
 		Util::ClearShaders<ID3D11PixelShader>({ lutPS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/LUT");
 	CompileRasterShaders();
 }
 

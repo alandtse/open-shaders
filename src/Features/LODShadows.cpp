@@ -999,7 +999,7 @@ void LODShadows::RenderBatch(bool a_refreshImmediately)
 	{
 		Util::FullscreenPassScope scope(context);
 		ID3D11ShaderResourceView* nullView = nullptr;
-		context->PSSetShaderResources(kDepthSlot, 1, &nullView);
+		context->PSSetShaderResources(kPixelDepthSlot, 1, &nullView);
 		context->CSSetShaderResources(kDepthSlot, 1, &nullView);
 		auto depth = depthViews[pendingMap.slice].get();
 		context->OMSetRenderTargets(0, nullptr, depth);
@@ -1125,7 +1125,7 @@ bool LODShadows::ReplacesTerrainShadows() const
 
 void LODShadows::Publish()
 {
-	static_assert(kDataSlot == kDepthSlot + 1);
+	static_assert(kDataSlot == kDepthSlot + 1 && kPixelDataSlot == kPixelDepthSlot + 1);
 	if (!mapBuffer)
 		return;
 	std::array<MapData, kMapCount> data{};
@@ -1157,7 +1157,7 @@ void LODShadows::Publish()
 	if (effectMapBuffer)
 		effectMapBuffer->Update(data);
 	ID3D11ShaderResourceView* views[]{ depthSRV.get(), mapBuffer->srv.get() };
-	context->PSSetShaderResources(kDepthSlot, 2, views);
+	context->PSSetShaderResources(kPixelDepthSlot, 2, views);
 	context->CSSetShaderResources(kDepthSlot, 2, views);
 	auto* bounds = rayBoundsSRV.get();
 	context->PSSetShaderResources(kRayBoundsSlot, 1, &bounds);

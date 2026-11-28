@@ -1,6 +1,7 @@
 #include "Features/PhysicalSky.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "Util.h"
 
@@ -79,6 +80,7 @@ void LocalNdfManager::SetupResources()
 	desc.MaxAnisotropy = 1;
 	sampler = nullptr;
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, sampler.put()));
+	Util::SetResourceName(sampler.get(), "PhysicalSky::LocalNdfSampler");
 	weights = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>(1u, true), 1, "PhysicalSky::LocalNdfWeights");
 	weights->CreateSRV();
 	layerWeights.assign(1, float4{});
@@ -235,6 +237,7 @@ bool LocalNdfManager::Update(const NdfSettings& settings, TextureManager& textur
 			for (uint32_t map = 0; map < maps.size(); ++map) {
 				D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ .Format = maps[map]->desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = { .FirstArraySlice = slice, .ArraySize = 1 } };
 				DX::ThrowIfFailed(globals::d3d::device->CreateUnorderedAccessView(maps[map]->resource.get(), &uav, targets[slice][map].put()));
+				Util::SetResourceName(targets[slice][map].get(), "PhysicalSky::LocalNdf %u Slice %u UAV", map, slice);
 			}
 		}
 	}
@@ -265,25 +268,26 @@ bool LocalNdfManager::Update(const NdfSettings& settings, TextureManager& textur
 	context->CSSetSamplers(0, 1, &samp);
 	context->CSSetConstantBuffers(1, 1, &buffer);
 	context->CSSetShader(program.get(), nullptr, 0);
-	globals::profiler->BeginPass("PhysicalSky::LocalNdf");
-	for (size_t index = 0; index < layers.size(); ++index) {
-		auto& layer = layers[index];
-		layer.data.rect = rect;
-		layer.data.altitude = altitude;
-		layer.data.dimension = dimension;
-		cb->Update(layer.data);
-		ID3D11ShaderResourceView* sources[] = { layer.sources[0], layer.sources[1], layer.sources[2] };
-		ID3D11UnorderedAccessView* outputViews[] = { targets[index][0].get(), targets[index][1].get(), targets[index][2].get() };
-		context->CSSetShaderResources(0, 3, sources);
-		context->CSSetUnorderedAccessViews(0, 3, outputViews, nullptr);
-		context->Dispatch((dimension + 7u) / 8u, (dimension + 7u) / 8u, 1);
-		ID3D11ShaderResourceView* emptySources[3] = {};
-		ID3D11UnorderedAccessView* emptyTargets[3] = {};
-		context->CSSetShaderResources(0, 3, emptySources);
-		context->CSSetUnorderedAccessViews(0, 3, emptyTargets, nullptr);
-		activeAssets.push_back(layer.asset);
+	{
+		CS_GPU_PASS("PhysicalSky::LocalNdf");
+		for (size_t index = 0; index < layers.size(); ++index) {
+			auto& layer = layers[index];
+			layer.data.rect = rect;
+			layer.data.altitude = altitude;
+			layer.data.dimension = dimension;
+			cb->Update(layer.data);
+			ID3D11ShaderResourceView* sources[] = { layer.sources[0], layer.sources[1], layer.sources[2] };
+			ID3D11UnorderedAccessView* outputViews[] = { targets[index][0].get(), targets[index][1].get(), targets[index][2].get() };
+			context->CSSetShaderResources(0, 3, sources);
+			context->CSSetUnorderedAccessViews(0, 3, outputViews, nullptr);
+			context->Dispatch((dimension + 7u) / 8u, (dimension + 7u) / 8u, 1);
+			ID3D11ShaderResourceView* emptySources[3] = {};
+			ID3D11UnorderedAccessView* emptyTargets[3] = {};
+			context->CSSetShaderResources(0, 3, emptySources);
+			context->CSSetUnorderedAccessViews(0, 3, emptyTargets, nullptr);
+			activeAssets.push_back(layer.asset);
+		}
 	}
-	globals::profiler->EndPass();
 	ID3D11ShaderResourceView* nullSources[3] = {};
 	ID3D11UnorderedAccessView* nullUavs[3] = {};
 	context->CSSetShaderResources(0, 3, nullSources);

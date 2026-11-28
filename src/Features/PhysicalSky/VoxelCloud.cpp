@@ -1,6 +1,7 @@
 #include "Features/PhysicalSky.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "Util.h"
 #include <DirectXTex.h>
@@ -332,9 +333,10 @@ void VoxelCloudManager::UpdateLighting(ID3D11ComputeShader* shader, float3 direc
 		auto* output = lighting->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		context->CSSetShader(shader, nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::VoxelCloudLighting");
-		context->Dispatch(64, 64, (count + 3u) / 4u);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::VoxelCloudLighting");
+			context->Dispatch(64, 64, (count + 3u) / 4u);
+		}
 		output = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		cb = nullptr;
@@ -351,7 +353,7 @@ std::array<uint32_t, 4> VoxelCloudManager::ScreenRect(float bottomZ, uint32_t wi
 {
 	if (active.empty())
 		return {};
-	if (REL::Module::IsVR())
+	if (globals::game::isVR)
 		return { 0, 0, width, height };
 	const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
 	const auto matrix = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Transpose();

@@ -14,11 +14,12 @@
 #include "Deferred.h"
 #include "Effects11.h"
 #include "Features/ViewAtmosphere.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
-#include "PostProcessing/ColorSpace.h"
 #include "SkySync.h"
 #include "TerrainShadows.h"
+#include "Utils/ColorSpace.h"
 
 #include "I18n/I18n.h"
 #include "State.h"
@@ -214,7 +215,7 @@ namespace
 	RE::TESWorldSpace* GetCurrentWorldspace()
 	{
 		auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = globals::game::player;
 		auto* cell = player ? player->GetParentCell() : nullptr;
 
 		auto* worldspace = tes ? tes->GetRuntimeData2().worldSpace : nullptr;
@@ -226,7 +227,7 @@ namespace
 
 	bool IsCurrentCellInterior()
 	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = globals::game::player;
 		auto* cell = player ? player->GetParentCell() : nullptr;
 		return cell && cell->IsInteriorCell();
 	}
@@ -522,6 +523,13 @@ void PhysicalSky::DataLoaded()
 		failedLoadedMessage = T("feature.physical_sky.sky_sync_required", "Sky Sync is required for Physical Sky to function.");
 		loaded = false;
 	}
+}
+
+const char* PhysicalSky::GetSettingsLockReason(std::string_view featureShortName) const
+{
+	if (featureShortName == "ProceduralSun" && IsRendering())
+		return T("feature.procedural_sun.managed_by_physical_sky", "Procedural Sun is disabled while Physical Sky is enabled.");
+	return nullptr;
 }
 
 void PhysicalSky::RestoreDefaultSettings()
@@ -1624,16 +1632,19 @@ void PhysicalSky::SetupResources()
 		samplerDesc.MinLOD = 0;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, sampTr.put()));
+		Util::SetResourceName(sampTr.get(), "PhysicalSky::TransmittanceSampler");
 
 		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
 		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, sampSv.put()));
+		Util::SetResourceName(sampSv.get(), "PhysicalSky::SkyViewSampler");
 
 		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
 		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
 		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, sampNoise.put()));
+		Util::SetResourceName(sampNoise.get(), "PhysicalSky::NoiseSampler");
 	}
 
 	logger::debug("Creating textures...");
@@ -1705,7 +1716,7 @@ void PhysicalSky::SetupResources()
 	{
 		D3D11_TEXTURE2D_DESC texDesc;
 		auto mainTex = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-		mainTex.texture->GetDesc(&texDesc);
+		Util::AsReal(mainTex.texture)->GetDesc(&texDesc);
 		texDesc.Format = DXGI_FORMAT_R8_UNORM;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		texDesc.MipLevels = 1;
@@ -1894,7 +1905,7 @@ void PhysicalSky::Reset()
 	std::map<std::string, WorldspaceInfo>::const_iterator worldspaceIt = settings.worldspaceWhitelist.end();
 	float zBottom = settings.fallbackZBottom;
 	auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
-	auto* player = RE::PlayerCharacter::GetSingleton();
+	auto* player = globals::game::player;
 	auto* cell = player ? player->GetParentCell() : nullptr;
 	inInterior = cell && cell->IsInteriorCell();
 	if (tes) {
@@ -2023,7 +2034,7 @@ void PhysicalSky::Reset()
 	}
 
 	RE::NiPoint3 posCam = { 0, 0, 0 };
-	if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
+	if (auto cam = globals::game::playerCamera; cam && cam->cameraRoot) {
 		posCam = cam->cameraRoot->world.translate;
 		cbData.zCameraPlanet = posCam.z - cbData.zBottom + cbData.rPlanet;
 	}
@@ -2067,7 +2078,11 @@ void PhysicalSky::Reset()
 	cbData.diskAngularRadius.w = std::lerp(bodyRadii[static_cast<size_t>(blend.source)], bodyRadii[static_cast<size_t>(blend.target)], blend.targetWeight);
 	cbData.dirLightBodyDir = { blend.direction.x, blend.direction.y, blend.direction.z };
 	cbData.dirLightDiskIndex = static_cast<uint>(blend.discBody);
-	const auto discDir = skySync.GetCelestialDirection(globals::game::sky, blend.discBody);
+	RE::NiPoint3 discDir = SkySync::ZenithDirection;
+	if (blend.discBody == SkySync::Caster::Sun)
+		discDir = Util::GetSunDirection();
+	else if (const auto* sky = globals::game::sky; sky && blend.discBody != SkySync::Caster::Zenith)
+		discDir = Util::GetMoonDirection(blend.discBody == SkySync::Caster::Masser ? sky->masser : sky->secunda);
 	cbData.dirLightDisc = { discDir.x, discDir.y, discDir.z, blend.discWeight };
 	const float solarLimit = std::min(horizonDip + localUpRange + cbData.diskAngularRadius.x, RE::NI_PI * 0.5f);
 	cbData.volCloudUseSun = sunDir.z > -std::sin(solarLimit) ? 1u : 0u;
@@ -2269,13 +2284,10 @@ void PhysicalSky::Prepass()
 
 void PhysicalSky::GenerateLuts()
 {
-	auto state = globals::state;
 	auto context = globals::d3d::context;
 
-	constexpr auto debugStr = "Physical Sky: LUT Generation";
-	state->BeginPerfEvent(debugStr);
 	{
-		TracyD3D11Zone(state->tracyCtx, debugStr);
+		CS_GPU_PASS("PhysicalSky::LutGeneration");
 
 		auto samplers = std::array{ sampTr.get(), sampSv.get(), sampNoise.get() };
 		std::array<ID3D11ShaderResourceView*, 2> srvs = {};
@@ -2288,9 +2300,10 @@ void PhysicalSky::GenerateLuts()
 		uav = texTrLut->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(csTrLutGen.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::TransmittanceLut");
-		context->Dispatch((kTrLutW + 7) >> 3, (kTrLutH + 7) >> 3, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::TransmittanceLut");
+			context->Dispatch((kTrLutW + 7) >> 3, (kTrLutH + 7) >> 3, 1);
+		}
 
 		// -> multiscatter
 		uav = texMsLut->uav.get();
@@ -2298,10 +2311,11 @@ void PhysicalSky::GenerateLuts()
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShader(csMsLutGen.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::MultiscatterLut");
-		// Each group integrates sixteen directions for four LUT texels.
-		context->Dispatch((kMsLutW + 1) >> 1, (kMsLutH + 1) >> 1, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::MultiscatterLut");
+			// Each group integrates sixteen directions for four LUT texels.
+			context->Dispatch((kMsLutW + 1) >> 1, (kMsLutH + 1) >> 1, 1);
+		}
 
 		// -> sky-view
 		uav = texSvLut->uav.get();
@@ -2309,18 +2323,20 @@ void PhysicalSky::GenerateLuts()
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShader(csSvLutGen.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::SkyViewLut");
-		context->Dispatch((kSvLutW + 7) >> 3, (kSvLutH + 7) >> 3, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::SkyViewLut");
+			context->Dispatch((kSvLutW + 7) >> 3, (kSvLutH + 7) >> 3, 1);
+		}
 
 		// -> aerial perspective
 		uav = texApLut->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(csApLutGen.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::AerialPerspectiveLut");
-		// Two rays per group; all depth intervals are evaluated in parallel.
-		context->Dispatch((kApLutW + 1) >> 1, kApLutH, 1);
-		globals::profiler->EndPass();
+		{
+			CS_GPU_PASS("PhysicalSky::AerialPerspectiveLut");
+			// Two rays per group; all depth intervals are evaluated in parallel.
+			context->Dispatch((kApLutW + 1) >> 1, kApLutH, 1);
+		}
 
 		/* ---- RESTORE ---- */
 		samplers.fill(nullptr);
@@ -2332,7 +2348,6 @@ void PhysicalSky::GenerateLuts()
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
-	state->EndPerfEvent();
 }
 
 void PhysicalSky::GenerateSkyTail()
@@ -2356,9 +2371,10 @@ void PhysicalSky::GenerateSkyTail()
 	auto* uav = texSkyTail->uav.get();
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	context->CSSetShader(csSkyTailGen.get(), nullptr, 0);
-	globals::profiler->BeginPass("PhysicalSky::SkyTail");
-	context->Dispatch((kSvLutW + 7) >> 3, (kSvLutH + 7) >> 3, 1);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("PhysicalSky::SkyTail");
+		context->Dispatch((kSvLutW + 7) >> 3, (kSvLutH + 7) >> 3, 1);
+	}
 	uav = nullptr;
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	srvs[0] = srvs[1] = nullptr;
@@ -2391,17 +2407,15 @@ void PhysicalSky::AccumShadow()
 		resolution[1] = (resolution[1] + 1u) / 2u;
 	}
 
-	constexpr auto debugStr = "Physical Sky: Shadow Accumulation";
-	state->BeginPerfEvent(debugStr);
 	{
-		TracyD3D11Zone(state->tracyCtx, debugStr);
+		CS_GPU_PASS("PhysicalSky::AccumShadow");
 
 		auto sampler = sampTr.get();
 		ID3D11ShaderResourceView* directionalShadowLights = nullptr;
 		if (auto* directionalShadowBuffer = Deferred::GetSingleton()->directionalShadowLights)
 			directionalShadowLights = directionalShadowBuffer->srv.get();
 		auto srvs = std::array{
-			globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV,
+			Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV),
 			globals::deferred->GetDirectionalShadowMap(),
 			static_cast<ID3D11ShaderResourceView*>(nullptr),
 			terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight->srv.get() : nullptr,
@@ -2416,9 +2430,7 @@ void PhysicalSky::AccumShadow()
 		context->CSSetShaderResources(98, 1, &directionalShadowLights);
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(settings.halfResApShadow ? csShadowAccumHalfRes.get() : csShadowAccum.get(), nullptr, 0);
-		globals::profiler->BeginPass("PhysicalSky::AccumShadow");
 		context->Dispatch((resolution[0] + 7u) >> 3, (resolution[1] + 7u) >> 3, 1);
-		globals::profiler->EndPass();
 
 		/* ---- RESTORE ---- */
 		sampler = nullptr;
@@ -2432,7 +2444,6 @@ void PhysicalSky::AccumShadow()
 		context->CSSetShaderResources(98, 1, &directionalShadowLights);
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
-	state->EndPerfEvent();
 }
 
 void PhysicalSky::ModifySky()

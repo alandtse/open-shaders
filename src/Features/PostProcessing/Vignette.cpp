@@ -109,6 +109,7 @@ void Vignette::ClearShaderCache()
 		Util::ClearShaders<ID3D11PixelShader>({ vignettePS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/Vignette");
 	CompileRasterShaders();
 }
 

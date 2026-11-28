@@ -13,6 +13,7 @@
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
+#include "GpuPass.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -85,10 +86,12 @@ void ViewAtmosphere::DrawSettings()
 {
 	ImGui::TextWrapped("%s", T(TKEY("ownership_hint"), "These settings control rendering quality, not the weather. Configure atmosphere and cloud appearance in Physical Sky, and fog density and lighting in Exponential Height Fog."));
 	bool enabled = settings.enabled != 0;
+	ImGui::BeginDisabled(globals::game::isVR);
 	if (ImGui::Checkbox(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), &enabled)) {
 		settings.enabled = enabled;
 		lastFrame = UINT32_MAX;
 	}
+	ImGui::EndDisabled();
 	ImGui::TextWrapped("%s", T(TKEY("shared_hint"), "The shared volume requires active Physical Sky. Otherwise aerial perspective uses its LUT and volumetric fog uses separate volumes. Quality settings below also apply to standalone volumetric fog. Reflections use a separate low-resolution atmosphere and fog cache when the shared volume is enabled."));
 	ImGui::TextUnformatted(IsReady() ? T(TKEY("status_shared"), "Active: shared atmosphere and fog volume") : T(TKEY("status_separate"), "Active: separate rendering paths"));
 
@@ -114,8 +117,11 @@ void ViewAtmosphere::DrawSettings()
 		ImGui::SliderScalar(T(TKEY("distant_slices"), "Distant Atmosphere Depth Slices"), ImGuiDataType_U32, &settings.distantSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
 	}
 	ImGui::SeparatorText(T(TKEY("sampling"), "Sampling"));
+	// Standalone fog zeroes history and jitter without temporal reprojection.
+	ImGui::BeginDisabled(!IsReady() && !Util::GetTemporal());
 	ImGui::SliderFloat(T(TKEY("history_weight"), "Temporal History Weight"), &settings.historyWeight, 0.0f, 0.99f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("sample_jitter"), "Sample Jitter"), &settings.sampleJitter, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
 	ImGui::SliderFloat(T(TKEY("shadow_bias"), "Directional Shadow Bias"), &settings.shadowBias, 0.0f, 0.05f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::TextWrapped("%s", T(TKEY("sampling_hint"), "More history reduces noise but reacts more slowly. Sample jitter moves lighting samples inside each cell. Excessive shadow bias can cause light leaks."));
 	if (!IsReady() && ImGui::TreeNode(T(TKEY("standalone_sampling"), "Standalone Fog Sampling"))) {
@@ -288,8 +294,7 @@ void ViewAtmosphere::Render()
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
 	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && lights.loaded && lights.lights && lights.lightGrid && lights.lightIndexList;
-	const bool localShadows = localLights && lights.IsLocalShadowCacheActive() && lights.localShadowBuffer && lights.localShadowCache;
-	auto [engineShadows, engineShadowCB] = PrepareLocalShadows(localLights);
+	const bool localShadows = localLights && lights.BindShadowResourcesCS();
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();
 	auto* shadowData = globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
@@ -298,7 +303,7 @@ void ViewAtmosphere::Render()
 	const auto previousShadowFlags = data.flags.z & (1u | 256u | 512u);
 	data.flags.z = (shadowView && shadowData ? 1u : 0u) | (useIBL ? 4u : 0u) |
 	               (skylighting.loaded && skylighting.texProbeArray ? 8u : 0u) | (localLights ? 32u : 0u) |
-	               (localShadows ? 64u : 0u) | (engineShadows ? 128u : 0u) | (terrainReady ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u);
+	               (localShadows ? 64u : 0u) | (terrainReady ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u);
 	if ((data.flags.z & (1u | 256u | 512u)) != previousShadowFlags)
 		data.history.x = 0.0f;
 	parameters->Update(&data, sizeof(data));
@@ -310,14 +315,12 @@ void ViewAtmosphere::Render()
 	context->CSSetConstantBuffers(12, 1, &frame);
 	auto* dispatch = dispatchCB->CB();
 	context->CSSetConstantBuffers(0, 1, &dispatch);
-	context->CSSetConstantBuffers(1, 1, &engineShadowCB);
 	ID3D11SamplerState* samplers[] = { linearSampler.get(), shadowSampler.get() };
 	context->CSSetSamplers(0, 2, samplers);
 	auto bind = [&](UINT slot, ID3D11ShaderResourceView* srv) { context->CSSetShaderResources(slot, 1, &srv); };
 	bind(0, history->srv.get());
 	bind(1, shadowView);
 	bind(2, sky.texMsLut->srv.get());
-	bind(5, engineShadows);
 	bind(25, cloudLayer ? cloudLayer->srv.get() : nullptr);
 	bind(31, environment);
 	bind(35, localLights ? lights.lights->srv.get() : nullptr);
@@ -329,37 +332,39 @@ void ViewAtmosphere::Render()
 	bind(76, useIBL ? ibl.envIBLTexture->srv.get() : nullptr);
 	bind(77, useIBL ? ibl.skyIBLTexture->srv.get() : nullptr);
 	bind(98, shadowData);
-	bind(102, localShadows ? lights.localShadowBuffer->srv.get() : nullptr);
-	bind(103, localShadows ? lights.localShadowCache->srv.get() : nullptr);
 	bind(112, sky.texShadowVolume ? sky.texShadowVolume->srv.get() : nullptr);
 	bind(69, sky.texCloudShadowMean ? sky.texCloudShadowMean->srv.get() : nullptr);
 	bind(70, CloudDiffuseTransport());
 	ID3D11UnorderedAccessView* nullUavs[2]{};
-	globals::profiler->BeginPass("ViewAtmosphere::LightScattering");
-	for (uint32_t level = 0; level < 3; ++level) {
-		dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
-		auto* uav = source->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		context->CSSetShader(injectCS.get(), nullptr, 0);
-		const auto size = data.grids[level].size;
-		context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
-		context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+	{
+		CS_GPU_PASS("ViewAtmosphere::LightScattering");
+		for (uint32_t level = 0; level < 3; ++level) {
+			dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
+			auto* uav = source->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetShader(injectCS.get(), nullptr, 0);
+			const auto size = data.grids[level].size;
+			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
+			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+		}
 	}
-	globals::profiler->EndPass();
 	bind(0, source->srv.get());
-	globals::profiler->BeginPass("ViewAtmosphere::Integration");
-	for (uint32_t level = 0; level < 3; ++level) {
-		dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
-		ID3D11UnorderedAccessView* uavs[] = { integratedLum->uav.get(), integratedTr->uav.get() };
-		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-		context->CSSetShader(integrateCS.get(), nullptr, 0);
-		const auto size = data.grids[level].size;
-		context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, 1);
-		context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+	{
+		CS_GPU_PASS("ViewAtmosphere::Integration");
+		for (uint32_t level = 0; level < 3; ++level) {
+			dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
+			ID3D11UnorderedAccessView* uavs[] = { integratedLum->uav.get(), integratedTr->uav.get() };
+			context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+			context->CSSetShader(integrateCS.get(), nullptr, 0);
+			const auto size = data.grids[level].size;
+			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, 1);
+			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+		}
 	}
-	globals::profiler->EndPass();
-	for (UINT slot : { 0u, 1u, 2u, 5u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 76u, 77u, 98u, 102u, 103u, 112u, 127u })
+	for (UINT slot : { 0u, 1u, 2u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 76u, 77u, 98u, 112u, 127u })
 		bind(slot, nullptr);
+	if (localShadows)
+		lights.UnbindShadowResourcesCS();
 	ID3D11Buffer* nullBuffers[2]{};
 	ID3D11SamplerState* nullSamplers[2]{};
 	context->CSSetConstantBuffers(0, 2, nullBuffers);
@@ -500,22 +505,24 @@ void ViewAtmosphere::RenderReflection()
 	ID3D11UnorderedAccessView* outputs[] = { reflectionSkySH->uav.get(), nullptr };
 	ID3D11UnorderedAccessView* nullOutputs[2]{};
 	bind(70, nullptr);
-	globals::profiler->BeginPass("ViewAtmosphere::ReflectionSkySH");
-	context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-	context->CSSetShader(reflectionSkyCS.get(), nullptr, 0);
-	context->Dispatch(1, 1, 1);
-	context->CSSetUnorderedAccessViews(0, 2, nullOutputs, nullptr);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("ViewAtmosphere::ReflectionSkySH");
+		context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+		context->CSSetShader(reflectionSkyCS.get(), nullptr, 0);
+		context->Dispatch(1, 1, 1);
+		context->CSSetUnorderedAccessViews(0, 2, nullOutputs, nullptr);
+	}
 	bind(77, reflectionSkySH->srv.get());
 	bind(70, CloudDiffuseTransport());
 	outputs[0] = reflectionLum->uav.get();
 	outputs[1] = reflectionTr->uav.get();
-	globals::profiler->BeginPass("ViewAtmosphere::ReflectionMedium");
-	context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-	context->CSSetShader(reflectionCS.get(), nullptr, 0);
-	context->Dispatch(16, 32, 1);
-	context->CSSetUnorderedAccessViews(0, 2, nullOutputs, nullptr);
-	globals::profiler->EndPass();
+	{
+		CS_GPU_PASS("ViewAtmosphere::ReflectionMedium");
+		context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+		context->CSSetShader(reflectionCS.get(), nullptr, 0);
+		context->Dispatch(16, 32, 1);
+		context->CSSetUnorderedAccessViews(0, 2, nullOutputs, nullptr);
+	}
 	for (UINT slot : { 2u, 25u, 50u, 60u, 61u, 62u, 63u, 67u, 69u, 70u, 76u, 77u, 112u, 114u, 115u, 127u })
 		bind(slot, nullptr);
 	sampler = nullptr;
@@ -551,7 +558,7 @@ void ViewAtmosphere::ClearShaderCache()
 
 bool ViewAtmosphere::CompositeEnabled()
 {
-	if (!loaded || !globals::deferred->postWaterHookInstalled || !globals::shaderCache->IsEnabled() ||
+	if (!loaded || globals::game::isVR || !globals::deferred->postWaterHookInstalled || !globals::shaderCache->IsEnabled() ||
 		!globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].UAV)
 		return false;
 	const auto& sky = globals::features::physicalSky;
@@ -626,24 +633,24 @@ void ViewAtmosphere::CompositeAfterWater()
 	auto* lightningChannels = sky.texLightningChannels ? sky.texLightningChannels->srv.get() : nullptr;
 	context->CSSetShaderResources(113, 1, &lightningChannels);
 	std::array<ID3D11ShaderResourceView*, 2> depths = {
-		renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV,
+		Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV),
 		sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr
 	};
 	context->CSSetShaderResources(40, 2, depths.data());
 	std::array<ID3D11SamplerState*, 5> samplers = { linearSampler.get(), nullptr, nullptr, linearSampler.get(), linearSampler.get() };
 	context->CSSetSamplers(0, 5, samplers.data());
-	context->CSSetUnorderedAccessViews(0, 1, &main.UAV, nullptr);
+	auto* mainUav = Util::AsReal(main.UAV);
+	context->CSSetUnorderedAccessViews(0, 1, &mainUav, nullptr);
 	context->CSSetShader(mediumCompositeCS.get(), nullptr, 0);
 	D3D11_TEXTURE2D_DESC desc;
-	main.texture->GetDesc(&desc);
+	Util::AsReal(main.texture)->GetDesc(&desc);
 	const auto scale = globals::game::frameBufferCached.GetDynamicResolutionParams1();
 	const uint32_t width = static_cast<uint32_t>(std::clamp(desc.Width * scale.x, 1.f, float(desc.Width)));
 	const uint32_t height = static_cast<uint32_t>(std::clamp(desc.Height * scale.y, 1.f, float(desc.Height)));
-	globals::state->BeginPerfEvent("Medium Composite");
-	globals::profiler->BeginPass("ViewAtmosphere::Composite");
-	context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1);
-	globals::profiler->EndPass();
-	globals::state->EndPerfEvent();
+	{
+		CS_GPU_PASS("ViewAtmosphere::Composite");
+		context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1);
+	}
 	ID3D11UnorderedAccessView* nullUav = nullptr;
 	context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
 	std::array<ID3D11ShaderResourceView*, 128> nullSrvs = {};
@@ -658,82 +665,4 @@ void ViewAtmosphere::CompositeAfterWater()
 		context->PSSetShaderResources(116, 1, &aux);
 	}
 	mediumCompositeFrame = globals::state->frameCount;
-}
-std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> ViewAtmosphere::PrepareLocalShadows(bool enabled)
-{
-	if (!enabled)
-		return {};
-	auto* renderer = globals::game::renderer;
-	auto* smState = globals::game::smState;
-	if (!renderer || !smState || !smState->shadowSceneNode[0])
-		return {};
-	auto* shadowSceneNode = smState->shadowSceneNode[0];
-	auto& depthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
-	if (!depthStencil.texture || !depthStencil.depthSRV)
-		return {};
-
-	D3D11_TEXTURE2D_DESC textureDesc{};
-	depthStencil.texture->GetDesc(&textureDesc);
-	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
-	depthStencil.depthSRV->GetDesc(&viewDesc);
-	if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY || textureDesc.Width != textureDesc.Height)
-		return {};
-	const uint32_t firstSlice = viewDesc.Texture2DArray.FirstArraySlice;
-	const uint32_t sliceCount = std::min(textureDesc.ArraySize, LightLimitFix::ENGINE_SHADOW_MAP_SLICES);
-	const float texel = 1.0f / static_cast<float>(std::max(textureDesc.Width >> viewDesc.Texture2DArray.MostDetailedMip, 1u));
-	std::array<RE::BSShadowLight*, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT> shadowLights{};
-	std::array<uint32_t, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT> maskClaims{};
-	std::array<uint32_t, LightLimitFix::ENGINE_SHADOW_MAP_SLICES> sliceClaims{};
-	const auto& runtimeData = shadowSceneNode->GetRuntimeData();
-	for (const auto& entry : runtimeData.activeShadowLights) {
-		auto* light = entry.get();
-		if (!light || light == runtimeData.sunShadowDirLight || !light->light || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
-			continue;
-		const auto& lightData = light->GetRuntimeData();
-		if (lightData.shadowmapDescriptors.empty())
-			continue;
-		const auto& descriptor = lightData.shadowmapDescriptors[0];
-		const uint32_t slice = descriptor.shadowmapIndex;
-		if (descriptor.renderTarget != RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS || slice >= sliceCount ||
-			slice < firstSlice || slice - firstSlice >= viewDesc.Texture2DArray.ArraySize)
-			continue;
-		shadowLights[lightData.maskIndex] = light;
-		maskClaims[lightData.maskIndex]++;
-		sliceClaims[slice]++;
-	}
-
-	std::array<LightLimitFix::LocalShadowData, LightLimitFix::SHADOW_MASK_CHANNEL_COUNT> shadows{};
-	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
-	for (uint32_t i = 0; i < shadows.size(); i++) {
-		auto* light = shadowLights[i];
-		if (!light || maskClaims[i] != 1)
-			continue;
-		const auto& lightData = light->GetRuntimeData();
-		const auto& descriptor = lightData.shadowmapDescriptors[0];
-		if (sliceClaims[descriptor.shadowmapIndex] != 1)
-			continue;
-		uint32_t type = LightLimitFix::LOCAL_SHADOW_TYPE_SPOT;
-		float falloff = LightLimitFix::LOCAL_SHADOW_DEFAULT_SPOT_FALLOFF;
-		if (light->GetIsParabolicLight()) {
-			type = light->shadowMapCount == 2 ? LightLimitFix::LOCAL_SHADOW_TYPE_OMNI : LightLimitFix::LOCAL_SHADOW_TYPE_HEMISPHERE;
-		} else if (light->GetIsFrustumLight()) {
-			const float spotFalloff = static_cast<RE::BSShadowFrustumLight*>(light)->GetShadowFrustumLightRuntimeData().falloff;
-			if (std::isfinite(spotFalloff) && spotFalloff > 0.0f)
-				falloff = spotFalloff;
-		} else {
-			continue;
-		}
-		auto& shadow = shadows[i];
-		static_assert(sizeof(shadow.ShadowProj) == sizeof(descriptor.lightTransform));
-		std::memcpy(&shadow.ShadowProj, &descriptor.lightTransform, sizeof(shadow.ShadowProj));
-		for (int column = 0; column < 4; column++)
-			shadow.ShadowProj.m[3][column] = static_cast<float>(static_cast<double>(eye.x) * shadow.ShadowProj.m[0][column] + static_cast<double>(eye.y) * shadow.ShadowProj.m[1][column] + static_cast<double>(eye.z) * shadow.ShadowProj.m[2][column] + static_cast<double>(shadow.ShadowProj.m[3][column]));
-		shadow.Params = { static_cast<float>(type), light->light->GetLightRuntimeData().radius.x, lightData.shadowBiasScale * LightLimitFix::LOCAL_SHADOW_DEPTH_BIAS, 1.0f };
-		shadow.Params2 = { falloff, 0.0f, static_cast<float>(descriptor.shadowmapIndex - firstSlice), texel };
-		shadow.Origin = { eye.x, eye.y, eye.z, 0.0f };
-	}
-	if (!engineLocalShadowCB)
-		engineLocalShadowCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<decltype(shadows)>(), "ViewAtmosphere::EngineLocalShadows");
-	engineLocalShadowCB->Update(shadows);
-	return { depthStencil.depthSRV, engineLocalShadowCB->CB() };
 }

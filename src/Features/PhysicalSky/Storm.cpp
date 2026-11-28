@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "Utils/Form.h"
 
@@ -236,15 +237,16 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 	context->CSSetConstantBuffers(1, 1, &buffer);
 	context->CSSetSamplers(0, 1, &samp);
 	context->CSSetShader(program.get(), nullptr, 0);
-	globals::profiler->BeginPass("PhysicalSky::StormNdf");
-	for (UINT i = 0; i < count; ++i) {
-		generatorCb->Update(active[i]);
-		ID3D11UnorderedAccessView* outputs[] = { targets[i][0].get(), targets[i][1].get() };
-		context->CSSetShaderResources(0, 5, sources[i].data());
-		context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-		context->Dispatch(kDimension / 8, kDimension / 8, 1);
+	{
+		CS_GPU_PASS("PhysicalSky::StormNdf");
+		for (UINT i = 0; i < count; ++i) {
+			generatorCb->Update(active[i]);
+			ID3D11UnorderedAccessView* outputs[] = { targets[i][0].get(), targets[i][1].get() };
+			context->CSSetShaderResources(0, 5, sources[i].data());
+			context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+			context->Dispatch(kDimension / 8, kDimension / 8, 1);
+		}
 	}
-	globals::profiler->EndPass();
 	ID3D11UnorderedAccessView* emptyTargets[2] = {};
 	context->CSSetUnorderedAccessViews(0, 2, emptyTargets, nullptr);
 	context->CSSetShaderResources(0, 5, empty);
@@ -439,7 +441,7 @@ bool CloudStormManager::Replaces(const RE::BSGeometry* geometry) const
 
 std::array<uint32_t, 4> CloudStormManager::ScreenRect(float bottomZ, uint32_t width, uint32_t viewHeight, float2 weatherAltitude, float curvatureRadius) const
 {
-	if (REL::Module::IsVR())
+	if (globals::game::isVR)
 		return active.empty() ? std::array<uint32_t, 4>{} : std::array<uint32_t, 4>{ 0, 0, width, viewHeight };
 	const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
 	const auto matrix = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Transpose();

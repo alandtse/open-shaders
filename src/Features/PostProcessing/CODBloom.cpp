@@ -169,6 +169,7 @@ void CODBloom::ClearShaderCache()
 		Util::ClearShaders<ID3D11PixelShader>({ thresholdPS, downsamplePS, downsampleFirstMipPS, upsamplePS, compositePS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/CODBloom");
 	CompileRasterShaders();
 }
 

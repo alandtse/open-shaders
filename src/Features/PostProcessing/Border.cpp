@@ -87,6 +87,7 @@ void Border::ClearShaderCache()
 		Util::ClearShaders<ID3D11ComputeShader>({ borderCS, borderClearMVCS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/Border");
 	CompileComputeShaders();
 }
 

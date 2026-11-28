@@ -70,7 +70,7 @@ namespace
 	constexpr uint32_t MaxShells = 32;
 	constexpr uint32_t ShellTextureSlot = 124;
 	constexpr uint32_t NormalTextureSlot = 126;
-	constexpr uint32_t DepthTextureSlot = 125;
+	constexpr uint32_t DepthTextureSlot = 107;
 	constexpr uint32_t VertexPerPassSlot = 7;
 	constexpr uint32_t PixelPerPassSlot = 10;
 	constexpr uint32_t ResolvesPerFrame = 16;

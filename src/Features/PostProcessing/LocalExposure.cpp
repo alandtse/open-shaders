@@ -272,6 +272,7 @@ void LocalExposure::ClearShaderCache()
 		Util::ClearShaders<ID3D11ComputeShader>({ setupCS, downsampleCS, blurHorizontalCS, blurVerticalCS, gridCS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/LocalExposure");
 	CompileComputeShaders();
 }
 

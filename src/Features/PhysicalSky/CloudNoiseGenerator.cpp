@@ -1,5 +1,6 @@
 #include "CloudNoiseGenerator.h"
 
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Util.h"
@@ -133,7 +134,7 @@ bool CloudNoiseGenerator::Update(const CloudNoiseSettings& settings, ID3D11Shade
 		}
 	}
 
-	globals::profiler->BeginPass("PhysicalSky::CloudNoiseGeneration");
+	CS_GPU_PASS("PhysicalSky::CloudNoiseGeneration");
 	data.firstSlice = nextSlice;
 	parameters->Update(data);
 	auto* cb = parameters->CB();
@@ -164,12 +165,14 @@ bool CloudNoiseGenerator::Update(const CloudNoiseSettings& settings, ID3D11Shade
 			srv.Texture2D.MipLevels = 1;
 			winrt::com_ptr<ID3D11ShaderResourceView> previous;
 			DX::ThrowIfFailed(device->CreateShaderResourceView(pendingAdjustment->resource.get(), &srv, previous.put()));
+			Util::SetResourceName(previous.get(), "PhysicalSky::CloudNoiseAdjustment Mip%u SRV", mip - 1u);
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
 			uav.Format = srv.Format;
 			uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 			uav.Texture2D.MipSlice = mip;
 			winrt::com_ptr<ID3D11UnorderedAccessView> target;
 			DX::ThrowIfFailed(device->CreateUnorderedAccessView(pendingAdjustment->resource.get(), &uav, target.put()));
+			Util::SetResourceName(target.get(), "PhysicalSky::CloudNoiseAdjustment Mip%u UAV", mip);
 			data.mip = mip;
 			parameters->Update(data);
 			auto* input = previous.get();
@@ -192,7 +195,6 @@ bool CloudNoiseGenerator::Update(const CloudNoiseSettings& settings, ID3D11Shade
 	cb = nullptr;
 	context->CSSetConstantBuffers(1, 1, &cb);
 	context->CSSetShader(nullptr, nullptr, 0);
-	globals::profiler->EndPass();
 	return complete;
 }
 

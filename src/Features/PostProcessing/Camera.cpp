@@ -174,6 +174,7 @@ void Camera::ClearShaderCache()
 		Util::ClearShaders<ID3D11PixelShader>({ cameraPS, finishPS });
 	}
 
+	globals::shaderCache->ClearStandaloneComputeCache(L"PostProcessing/Camera");
 	CompileRasterShaders();
 }
 
