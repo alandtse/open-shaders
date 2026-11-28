@@ -195,6 +195,7 @@ public:
 	bool UsesCubemapFallback() const;
 	bool lastUsedCubemapFallback = false;
 	std::array<uint, 2> lastFallbackIBLMode{};
+	uint32_t lastHistoryUpscaleMethod = UINT32_MAX;
 
 	eastl::unique_ptr<Texture2D> texNoise = nullptr;
 	eastl::unique_ptr<Texture2D> texWorkingDepth = nullptr;

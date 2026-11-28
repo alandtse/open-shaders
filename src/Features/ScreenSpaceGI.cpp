@@ -1064,6 +1064,12 @@ void ScreenSpaceGI::DrawSSGI()
 		lastFallbackIBLMode = fallbackIBLMode;
 		queuedResetHistory = true;
 	}
+	// Keep multi-bounce feedback in sync with NRD when the upscaler changes.
+	const auto upscaleMethod = static_cast<uint32_t>(globals::features::upscaling.GetUpscaleMethod());
+	if (upscaleMethod != lastHistoryUpscaleMethod) {
+		lastHistoryUpscaleMethod = upscaleMethod;
+		QueueHistoryReset();
+	}
 	if (queuedResetHistory.exchange(false)) {
 		resetReblurHistory = true;
 		hasMultiBounceHistory = false;
