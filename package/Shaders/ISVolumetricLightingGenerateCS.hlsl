@@ -135,12 +135,12 @@ cbuffer PerTechnique : register(b0)
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled)
-		shadowContribution *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS.xyz, PosAdjust);
+		shadowContribution *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS.xyz, PosAdjust[eyeIndex]);
 #	endif
 
 #	if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled)
-		shadowContribution *= PhysSky::GetDirlightTransmittance(positionWS.xyz + PosAdjust, ShadowmapSampler, true).x;
+		shadowContribution *= PhysSky::GetDirlightTransmittance(positionWS.xyz + PosAdjust[eyeIndex], ShadowmapSampler, true).x;
 #	endif
 
 	float vl = shadowContribution * densityContribution * phaseContribution;
