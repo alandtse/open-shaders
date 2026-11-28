@@ -1940,8 +1940,6 @@
     "feature.ibl.sky_ibl_saturation_tooltip": "Color saturation of the sky IBL.\nLower values produce more neutral ambient light; higher values produce more vivid color.",
     "feature.ibl.sky_ibl_scale": "Sky IBL Scale",
     "feature.ibl.sky_ibl_scale_tooltip": "Intensity multiplier for the sky IBL (from the game's native reflections cubemap).\nControls how strongly the sky contributes to ambient lighting.",
-    "feature.ibl.skylighting_affects_env": "Skylighting Affects Env/DALC",
-    "feature.ibl.skylighting_affects_env_tooltip": "Also attenuate environment IBL with Skylighting, independently of DALC mode. DALC + Sky (Directional) already attenuates DALC.",
     "feature.ibl.use_static_ibl": "Use Static IBL For Out-of-World Objects",
     "feature.ibl.use_static_ibl_tooltip": "Uses pre-baked static IBL cubemap textures for objects rendered outside the game world (e.g. inventory items, loading screens).",
     "feature.interior_sun.description": "Allows for the sun and moon to cast light and shadows into interior spaces.",
