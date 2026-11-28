@@ -162,6 +162,15 @@ namespace ShadowCasterManager
 		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && light->GetIsParabolicLight();
 	}
 
+	/// True for a light whose flicker moves it while Warped reprojects only a paraboloid's cached depth: its cached tile would stay at
+	/// the bake spot, so it renders full.
+	static bool FlickerUnwarped(RE::BSShadowLight* light)
+	{
+		auto* ni = light->light.get();
+		return ni && TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && !light->GetIsParabolicLight() &&
+		       FlickerMovementAmplitude(ni) > 0.0f;
+	}
+
 	/// Shared by the redraw hash and static-cache hash so both quantize a move
 	/// the same way; each passes the origin it judges from.
 	static std::uint64_t FoldLightPose(std::uint64_t h, RE::NiLight* ni, float posStep, const RE::NiPoint3& origin)
@@ -1043,6 +1052,8 @@ namespace ShadowCasterManager
 	constexpr float kWarpEdgeErrOffPx = 0.5f;
 	constexpr uint32_t kWarpOffFrames = 8;
 	constexpr float kWarpNearClampUnits = 35.0f;
+	/// The nearest an occluder is taken to stand from a flame when the gate judges a shadow edge's shift.
+	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
 	/// Flicker-tolerant match against the last-enabled snapshot.
@@ -1294,7 +1305,7 @@ namespace ShadowCasterManager
 		// BEFORE it runs -- StaticOnly on a queued rebake, else DynamicOnly.
 		{
 			// A carried light's camera faces its holder, which the bake's pose does not record: it renders full.
-			bool split = StaticAtlasReady() && !carrier;
+			bool split = StaticAtlasReady() && !carrier && !FlickerUnwarped(light);
 			const uint32_t nowFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 			SplitState* st = &s_splitState[light];
 			// A second accumulate this frame is skipped below, so it keeps the first call's split decision.
@@ -1359,7 +1370,8 @@ namespace ShadowCasterManager
 				if (mode == CasterPass::StaticOnly &&
 					s_staticBakeCount.load(std::memory_order_relaxed) >= 2u) {
 					st->bakeQueued = true;
-					if (staticValid && !st->bakeStale) {
+					// The cache stands in only while it was baked for this pose; a light beyond the tolerance renders full.
+					if (staticValid && !st->bakeStale && SplitPoseMatches(light, *st)) {
 						mode = CasterPass::DynamicOnly;
 					} else {
 						mode = CasterPass::All;
@@ -2063,10 +2075,13 @@ namespace ShadowCasterManager
 		const float d = std::max(nearestEyeDistance - radius, kWarpNearClampUnits);
 		const int eyes = Util::EyeCount();
 		const float eyeWidthPx = globals::state->screenSize.x / static_cast<float>(eyes);
+		// A shadow edge on a receiver moves by drift x (receiver - occluder) / occluder, so an occluder close to the flame multiplies
+		// the drift: the farthest receiver is taken at the light's radius and the nearest occluder at kWarpNearOccluderUnits.
+		const float leverage = std::max(1.0f, (radius - kWarpNearOccluderUnits) / kWarpNearOccluderUnits);
 		float edgeErrPx = 0.0f;
 		for (int eye = 0; eye < eyes; ++eye) {
 			const float focalPx = 0.5f * eyeWidthPx * std::abs(globals::game::frameBufferCached.GetCameraProjUnjittered(eye)._11);
-			edgeErrPx = std::max(edgeErrPx, drift * focalPx / d);
+			edgeErrPx = std::max(edgeErrPx, drift * leverage * focalPx / d);
 		}
 		auto& gate = s_warpGate[reinterpret_cast<uintptr_t>(light)];
 		if (edgeErrPx > kWarpEdgeErrOnPx) {
