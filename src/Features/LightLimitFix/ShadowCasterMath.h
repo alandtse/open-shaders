@@ -265,6 +265,15 @@ namespace ShadowCasterManager
 		return a_amplitude > 0.0f && a_x * a_x + a_y * a_y + a_z * a_z <= reach * reach;
 	}
 
+	/// True when a split shadow's bake is still close enough: the light's rest spot to the bake's while judged at rest, else the
+	/// live shadow origin to the pose the bake was drawn from.
+	template <class Point>
+	inline bool SplitBakeWithin(bool a_atRest, const Point& a_live, const Point& a_rest, const Point& a_bakePos, const Point& a_bakeRest,
+		float a_toleranceSq) noexcept
+	{
+		return (a_atRest ? a_rest.GetSquaredDistance(a_bakeRest) : a_live.GetSquaredDistance(a_bakePos)) <= a_toleranceSq;
+	}
+
 	/// Share of its brightest radius a flicker or pulse can take from an inverse-square light, whose radius follows the square
 	/// root of a fade the flicker scales down by up to the Light record's intensity amplitude.
 	inline float FlickerRadiusBand(float a_intensityAmplitude) noexcept

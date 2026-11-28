@@ -44,6 +44,7 @@ using ShadowCasterManager::ShadowFadeAlpha;
 using ShadowCasterManager::SliceCappedLightCount;
 using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
+using ShadowCasterManager::SplitBakeWithin;
 using ShadowCasterManager::StallBucket;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
@@ -199,6 +200,29 @@ TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 0.0f, 0.0f));
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 8.0f, amplitude));
 	REQUIRE_FALSE(WithinFlickerReach(40.0f, 0.0f, 0.0f, amplitude));
+}
+
+namespace
+{
+	struct TestPoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const TestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+	};
+}
+
+TEST_CASE("SplitBakeWithin judges a rest bake by its rest spot alone", "[scm]")
+{
+	constexpr float toleranceSq = 16.0f;
+	const TestPoint rest{ 100.0f, 0.0f, 50.0f };
+	const TestPoint bakedAt{ 106.0f, 0.0f, 50.0f };  // drawn at one flicker extreme
+	const TestPoint swung{ 94.0f, 0.0f, 50.0f };     // the other extreme, 12 units from the bake
+	REQUIRE(SplitBakeWithin(true, swung, rest, bakedAt, rest, toleranceSq));
+	REQUIRE_FALSE(SplitBakeWithin(false, swung, rest, bakedAt, rest, toleranceSq));
+	// The fixture itself moved: the rest spot left the bake's.
+	const TestPoint moved{ 105.0f, 0.0f, 50.0f };
+	REQUIRE_FALSE(SplitBakeWithin(true, bakedAt, moved, bakedAt, rest, toleranceSq));
+	REQUIRE(SplitBakeWithin(false, bakedAt, moved, bakedAt, rest, toleranceSq));
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
