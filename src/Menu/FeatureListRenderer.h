@@ -118,6 +118,8 @@ public:
 	 * @param feat A loaded feature.
 	 */
 	static void DrawFeatureBody(Feature* feat);
+	/** @brief Draws the selected feature in the editor's Scene Manager browser. */
+	static void DrawSceneBrowserPane(Feature* feat);
 	/** @brief Routes delayed setting information to the current feature page's action rail. */
 	static void SetSettingHint(std::string message);
 
@@ -164,15 +166,16 @@ private:
 		void operator()(const std::string&);
 		void operator()(const CategoryHeader&);
 		void operator()(Feature* feat);
+		static void DrawFeaturePane(Feature* feat, bool sceneBrowser);
 
 	private:
 		std::string& pendingFeatureSelection;
 		const Hooks* hooks;
 
 		// Helper methods for Feature rendering
-		void RenderFeatureActions(Feature* feat, bool isDisabled, bool isLoaded);
-		void RenderFeatureHeader(Feature* feat, bool isLoaded);
-		void RenderFeatureSettings(Feature* feat, bool isDisabled, bool isLoaded, bool hasFailedMessage);
+		static void RenderFeatureActions(Feature* feat, bool isDisabled, bool isLoaded, bool sceneBrowser);
+		static void RenderFeatureHeader(Feature* feat, bool isLoaded);
+		static void RenderFeatureSettings(Feature* feat, bool isDisabled, bool isLoaded, bool hasFailedMessage);
 		/** @brief Drops the feature's edits to settings its Baseline packs set. */
 		static void RenderUseBaselinesButton(Feature* feat);
 		static void RenderRestoreDefaultsButton(Feature* feat);

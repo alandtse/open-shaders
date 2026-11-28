@@ -18,11 +18,11 @@
 #include "Menu/ThemeManager.h"
 #include "State.h"
 #include "Utils/UI.h"
+#include "Utils/UIAnim.h"
 #include "Utils/UISurface.h"
 
 namespace
 {
-	using Marker = FeatureListPicker::Marker;
 	using Options = FeatureListPicker::Options;
 
 	bool IsPinned(const Options& options, const Feature* feature)
@@ -34,9 +34,12 @@ namespace
 	{
 		return !options.search || Util::FeatureMatchesSearch(feature, *options.search);
 	}
+}
 
+namespace FeatureListPicker
+{
 	/** @brief Name tinted by boot state, with the marker dot painted just past it. */
-	void DrawRow(Feature* feature, std::string& selected, const Options& options)
+	bool DrawRow(Feature* feature, bool isSelected, const Options& options)
 	{
 		const auto shortName = feature->GetShortName();
 		const auto name = feature->GetDisplayName();
@@ -48,12 +51,10 @@ namespace
 			color = feature->installed ? palette.RestartNeeded : palette.Disable;
 
 		const bool pinned = IsPinned(options, feature);
-		const bool isSelected = shortName == selected;
 		const auto& style = ImGui::GetStyle();
 		auto* drawList = ImGui::GetWindowDrawList();
 
-		if (Util::Selectable(std::format("##{}", shortName).c_str(), isSelected))
-			selected = shortName;
+		const bool clicked = Util::Selectable(std::format("##{}", shortName).c_str(), isSelected);
 
 		ImVec2 rowMin, rowMax;
 		BrowserUI::InsetRowRect(rowMin, rowMax);
@@ -84,35 +85,41 @@ namespace
 		ImGui::PushStyleColor(ImGuiCol_Text, color);
 		ImGui::RenderTextEllipsis(drawList, textPos, ImVec2(textMaxX, textPos.y + nameSize.y), textMaxX, name.c_str(), nullptr, &nameSize);
 		ImGui::PopStyleColor();
-		if (nameSize.x > textMaxX - textPos.x && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+		if (nameSize.x > textMaxX - textPos.x && Util::Anim::IsListItemHovered(ImGuiHoveredFlags_DelayNormal))
 			ImGui::SetTooltip("%s", name.c_str());
 
 		const Marker marker = options.marker ? options.marker(*feature) : Marker::None;
 		if (marker == Marker::None)
-			return;
+			return clicked;
 
 		// Painted rather than laid out: the selectable spans the row, so a following item would sit past its edge.
 		const float radius = lineHeight * ThemeManager::Constants::SCENE_INDICATOR_RADIUS_RATIO;
 		const ImVec2 center(std::min(textPos.x + nameSize.x, textMaxX) + style.ItemSpacing.x + radius, (rowMin.y + rowMax.y) * 0.5f);
 		Util::DrawIconCircle(center, radius, ImGui::GetColorU32(Util::Colors::GetInfo()), marker == Marker::Filled);
 
-		if (options.markerTooltip && ImGui::IsItemHovered() &&
+		if (options.markerTooltip && Util::Anim::IsListItemHovered() &&
 			ImGui::IsMouseHoveringRect(ImVec2(center.x - lineHeight * 0.5f, center.y - lineHeight * 0.5f),
 				ImVec2(center.x + lineHeight * 0.5f, center.y + lineHeight * 0.5f))) {
 			if (const char* tooltip = options.markerTooltip(*feature, marker))
 				ImGui::SetTooltip("%s", tooltip);
 		}
+		return clicked;
 	}
 }
 
 void FeatureListPicker::Draw(std::span<Feature* const> features, std::string& selected, const Options& options)
 {
+	const auto drawRow = [&](Feature* feature) {
+		const auto name = feature->GetShortName();
+		if (DrawRow(feature, name == selected, options))
+			selected = name;
+	};
 	if (options.search)
 		Util::SearchField("##FeatureSearch", *options.search, T("ui.search_features", "Search Features..."), ImGui::GetContentRegionAvail().x, false);
 
 	for (auto* feature : options.pinned) {
 		if (feature && MatchesSearch(options, feature))
-			DrawRow(feature, selected, options);
+			drawRow(feature);
 	}
 
 	const auto listed = [&](Feature* feature) {
@@ -122,7 +129,7 @@ void FeatureListPicker::Draw(std::span<Feature* const> features, std::string& se
 	if (!options.categories) {
 		for (auto* feature : features) {
 			if (listed(feature))
-				DrawRow(feature, selected, options);
+				drawRow(feature);
 		}
 		return;
 	}
@@ -146,6 +153,6 @@ void FeatureListPicker::Draw(std::span<Feature* const> features, std::string& se
 
 		MenuFonts::FontRoleGuard fontGuard(Menu::FontRole::Subheading);
 		for (auto* feature : grouped)
-			DrawRow(feature, selected, options);
+			drawRow(feature);
 	}
 }

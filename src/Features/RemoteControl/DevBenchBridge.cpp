@@ -79,7 +79,6 @@
 #	include <mutex>
 #	include <optional>
 #	include <stdexcept>
-#	include <thread>
 #	include <unordered_map>
 #	include <unordered_set>
 
@@ -204,6 +203,11 @@ namespace
 		return RunOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Main);
 	}
 
+	json RunOnRenderThread(std::function<json()> a_run)
+	{
+		return RunOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Render);
+	}
+
 	// ---- feature: list / get / set / reset / toggle -----------------------------------
 
 	// Build one feature entry, including restart-gated metadata so `list` answers
@@ -254,9 +258,7 @@ namespace
 		const std::string action = a_args.value("action", std::string("list"));
 
 		if (action == "list") {
-			// Marshal: FeatureEntry reads Feature::loaded and restart-gated settings bytes that
-			// main-thread toggles / settings-loads mutate.
-			return RunOnMainThread([]() {
+			return RunOnRenderThread([]() {
 				// One guard for the whole listing: FeatureEntry diffs live settings bytes against
 				// boot values, which a scene override would otherwise report as a pending restart.
 				State::SettingsLayerGuard settingsLayerGuard;
@@ -273,7 +275,7 @@ namespace
 			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
 				return json{ { "error", "missing required boolean parameter 'enabled'" } };
 			const bool enabled = a_args["enabled"].get<bool>();
-			return RunOnMainThread([shortName, action, enabled]() -> json {
+			return RunOnRenderThread([shortName, action, enabled]() -> json {
 				auto& features = Feature::GetFeatureList();
 				const auto target = std::ranges::find_if(features, [&shortName](Feature* feature) { return feature->GetShortName() == shortName; });
 				if (target == features.end())
@@ -365,12 +367,10 @@ namespace
 		if (shortName.empty())
 			return json{ { "error", "missing required parameter 'shortName'" }, { "action", action } };
 
-		// get / set / reset operate on a loaded feature. FindFeatureByShortName filters on
-		// Feature::loaded, which queued toggle tasks mutate on the main thread — so resolve the
-		// target INSIDE the main-thread path for each action, never on the listener thread.
+		// Resolve the loaded feature inside the queued action so toggles cannot stale a listener-side lookup.
 
 		if (action == "get") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -427,14 +427,14 @@ namespace
 			});
 		}
 
-		// set / reset resolve + apply on the main thread and report the real outcome: an invalid
+		// set / reset resolve + apply on the render thread and report the real outcome: an invalid
 		// shortName must NOT come back as a fake success. Synchronous (LoadSettings is fast), so
 		// the lookup race is avoided AND the caller learns whether the mutation actually applied.
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
 			json blob = a_args["settings"];
-			return RunOnMainThread([blob, shortName]() mutable -> json {
+			return RunOnRenderThread([blob, shortName]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -461,7 +461,7 @@ namespace
 			const std::string settingKey = a_args.value("key", std::string{});
 			if (!settingPath.empty() && settingKey.empty())
 				return json{ { "error", "path requires key" }, { "shortName", shortName }, { "path", settingPath } };
-			return RunOnMainThread([shortName, settingPath, settingKey]() -> json {
+			return RunOnRenderThread([shortName, settingPath, settingKey]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -1803,8 +1803,8 @@ namespace
 	json BuildMenuResult(const json& a_args)
 	{
 		const auto editorMode = a_args.find("editorMode");
-		if (editorMode != a_args.end() && (!editorMode->is_string() || (*editorMode != "browser" && *editorMode != "menu")))
-			return json{ { "error", "editorMode must be browser or menu" } };
+		if (editorMode != a_args.end() && (!editorMode->is_string() || (*editorMode != "browser" && *editorMode != "menu" && *editorMode != "sceneManager")))
+			return json{ { "error", "editorMode must be browser, menu or sceneManager" } };
 		const auto tabArg = a_args.find("tab");
 		if (tabArg != a_args.end() && (!tabArg->is_string() || tabArg->get_ref<const std::string&>().size() > kMaxTabLabelLength))
 			return json{ { "error", std::format("tab must be a string of at most {} characters", kMaxTabLabelLength) } };
@@ -1841,8 +1841,12 @@ namespace
 		Menu::GetSingleton()->RequestVisibility(req);
 		if (sidebarVisibility != a_args.end())
 			Menu::GetSingleton()->RequestSidebarVisibility(sidebarVisibility->get<bool>());
-		if (editorMode != a_args.end())
-			EditorWindow::GetSingleton()->RequestBrowserMode(*editorMode == "menu" ? EditorWindow::BrowserMode::Menu : EditorWindow::BrowserMode::Editor);
+		if (editorMode != a_args.end()) {
+			if (*editorMode == "sceneManager")
+				Menu::GetSingleton()->RequestRenderTask([] { EditorWindow::GetSingleton()->ShowSceneManagerBrowser(); });
+			else
+				EditorWindow::GetSingleton()->RequestBrowserMode(*editorMode == "menu" ? EditorWindow::BrowserMode::Menu : EditorWindow::BrowserMode::Editor);
+		}
 		return json{ { "op", op }, { "page", page }, { "tab", tab }, { "queued", true } };
 	}
 
@@ -2014,7 +2018,9 @@ namespace
 
 namespace
 {
-	/** @brief Reads the renderer state the notices are derived from. Game thread only: it walks feature settings. */
+	std::atomic<DevBenchAPI::IDevBenchInterface001*> noticeHost{ nullptr };
+
+	/** @brief Samples notice conditions alongside the renderer's other restart indicators. */
 	Util::DevBenchNotices::Conditions GatherNoticeConditions()
 	{
 		Util::DevBenchNotices::Conditions conditions;
@@ -2034,39 +2040,28 @@ namespace
 		}
 		return conditions;
 	}
-
-	/** @brief Keeps devbench's notice board in step with the renderer once a second; needs devbench 1.34.0+. */
-	void StartNoticeWatcher(DevBenchAPI::IDevBenchInterface001* a_dvb)
-	{
-		constexpr unsigned int kNoticeBuild = 13400;
-		if (a_dvb->GetBuildNumber() < kNoticeBuild) {
-			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", a_dvb->GetBuildNumber(), kNoticeBuild);
-			return;
-		}
-
-		// Detached because joining at DLL unload under the loader lock could deadlock; it only paces, the reads run on the game thread.
-		std::thread([a_dvb, reconciler = std::make_shared<Util::DevBenchNotices::Reconciler>(), inFlight = std::make_shared<std::atomic<bool>>(false)] {
-			for (;;) {
-				std::this_thread::sleep_for(std::chrono::seconds(1));
-				auto* task = SKSE::GetTaskInterface();
-				if (!task || inFlight->exchange(true))
-					continue;
-				task->AddTask([a_dvb, reconciler, inFlight] {
-					State::SettingsLayerGuard settingsLayerGuard;
-					const auto delta = reconciler->Update(Util::DevBenchNotices::Evaluate(GatherNoticeConditions()));
-					for (const auto& key : delta.clear)
-						a_dvb->ClearNotice(key.c_str());
-					for (const auto& notice : delta.post)
-						a_dvb->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
-					inFlight->store(false);
-				});
-			}
-		}).detach();
-	}
 }
 
 namespace DevBenchBridge
 {
+	void UpdateNotices()
+	{
+		auto* host = noticeHost.load(std::memory_order_acquire);
+		if (!host)
+			return;
+		static std::chrono::steady_clock::time_point nextCheck;
+		const auto now = std::chrono::steady_clock::now();
+		if (now < nextCheck)
+			return;
+		nextCheck = now + std::chrono::seconds(1);
+		static Util::DevBenchNotices::Reconciler reconciler;
+		const auto delta = reconciler.Update(Util::DevBenchNotices::Evaluate(GatherNoticeConditions()));
+		for (const auto& key : delta.clear)
+			host->ClearNotice(key.c_str());
+		for (const auto& notice : delta.post)
+			host->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
+	}
+
 	void Install()
 	{
 		auto* dvb = DevBenchAPI::GetDevBenchInterface001();
@@ -2142,7 +2137,11 @@ namespace DevBenchBridge
 			R"({"description":"Named runtime booleans guarding temporary candidate code paths (DEV_FLAG(\"tmp::name\") in C++), for screening a change on and off in one launch. Flags read false until set and reset at every launch. Action-dispatched. set: params flags (object of name -> boolean; all validated before any is applied). list (default): every flag a call site has read or set. reset: every flag false. All return {flags:{name:bool}}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["set","list","reset"]},"flags":{"type":"object","additionalProperties":{"type":"boolean"}}}}})";
 		dvb->RegisterTool("openshaders.devflags", devflagsDesc, &DevFlagsToolHandler, nullptr);
 
-		StartNoticeWatcher(dvb);
+		constexpr unsigned int kNoticeBuild = 13400;
+		if (dvb->GetBuildNumber() >= kNoticeBuild)
+			noticeHost.store(dvb, std::memory_order_release);
+		else
+			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", dvb->GetBuildNumber(), kNoticeBuild);
 	}
 
 	std::optional<Request> GetLastRequest()
@@ -2157,6 +2156,7 @@ namespace DevBenchBridge
 namespace DevBenchBridge
 {
 	void Install() {}  // inert until built with DEVBENCH_BRIDGE_ENABLED
+	void UpdateNotices() {}
 
 	std::optional<Request> GetLastRequest() { return std::nullopt; }
 }

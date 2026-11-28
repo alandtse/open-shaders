@@ -41,6 +41,9 @@ namespace FeatureListPicker
 		std::function<const char*(const Feature&, Marker)> markerTooltip;
 	};
 
+	/** @brief Draws one feature row with the picker's spacing, text inset and selection treatment. */
+	bool DrawRow(Feature* feature, bool selected, const Options& options = {});
+
 	/**
 	 * @brief Draws the list and selects a feature on click.
 	 * @param features Features to offer, besides the pinned ones.

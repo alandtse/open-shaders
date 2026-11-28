@@ -12,7 +12,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(case is ignored and so is any [Alpha]-style suffix on the visible text) to select in whichever tab bar the menu draws, same as clicking it; )"
 		R"(give page too, and a tab inside another tab is found once that one is selected (call again with the inner tab). A request that finds no such tab within 600 menu frames is dropped with a warning in the log; )"
 		R"(the call still reports queued. sidebarVisible: OPTIONAL boolean to show or hide the sidebar with its slide animation without saving settings; )"
-		R"(false suppresses hover auto-hide expansion, true restores the configured auto-hide behavior. Use op=open when changing sidebar visibility. editorMode: OPTIONAL browser|menu to switch the OS Editor panel without saving settings; )"
+		R"(false suppresses hover auto-hide expansion, true restores the configured auto-hide behavior. Use op=open when changing sidebar visibility. editorMode: OPTIONAL browser|menu|sceneManager to switch the OS Editor panel without saving settings; sceneManager opens the browser's scene feature list and selected feature pane. )"
 		R"(use op=open and page=CSEditor to open the editor first. )"
 		R"(Sidebar visibility only affects the standalone menu. Returns {op,page,tab,queued:true}; the change is applied on the render thread on the next frame (open is a no-op while first-time setup is pending).")"
 		R"(,"inputSchema":{
@@ -27,7 +27,7 @@ namespace DevBenchBridge::ToolSpecs
 		"sidebarVisible": {"type":"boolean"},
 		"editorMode": {
 			"type": "string",
-			"enum": ["browser","menu"]
+			"enum": ["browser","menu","sceneManager"]
 		}
 	}
 })"

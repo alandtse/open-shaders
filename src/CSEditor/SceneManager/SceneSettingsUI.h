@@ -16,9 +16,14 @@ namespace SceneSettingsUI
 	void DrawStandalonePage();
 	/** @brief Draws scene authoring controls above a feature page. */
 	bool DrawFeaturePageControls(Feature* feature, bool enabled);
+	/** @brief Loaded features with settings eligible for scene overrides. */
+	const std::vector<Feature*>& GetEditableFeatures();
 	bool CanEditFeaturePage(Feature* feature);
 	bool BeginFeaturePageEditing(Feature* feature);
 	bool IsFeaturePageEditing(Feature* feature);
+	/** @brief Maps a feature tab's serialized keys to its scene setting identities. */
+	SceneSettingsManager::SettingSelection ResolvePageSelection(
+		std::string_view feature, const std::optional<std::vector<std::string>>& pageKeys);
 	/** @brief Keeps the toolbar selection while discarding unsaved previews on navigation. */
 	void UpdateFeaturePage(Feature* feature);
 	void HideFeaturePageEditing();

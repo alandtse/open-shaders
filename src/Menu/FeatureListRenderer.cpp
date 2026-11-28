@@ -1338,25 +1338,42 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(const CategoryHeader&)
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 {
+	if (hooks && hooks->onFeatureShown)
+		hooks->onFeatureShown(feat);
+	DrawFeaturePane(feat, false);
+	DrawConstraintWarningDialog(pendingFeatureSelection);
+}
+
+void FeatureListRenderer::DrawSceneBrowserPane(Feature* feat)
+{
+	DrawMenuVisitor::DrawFeaturePane(feat, true);
+	std::string navigationTarget;
+	DrawConstraintWarningDialog(navigationTarget);
+	if (!navigationTarget.empty())
+		globals::menu->OpenFeaturePage(navigationTarget);
+}
+
+void FeatureListRenderer::DrawMenuVisitor::DrawFeaturePane(Feature* feat, bool sceneBrowser)
+{
 	SettingHint hint;
 	const auto previousHint = std::exchange(currentSettingHint, &hint);
 	const SKSE::stl::scope_exit restoreHint([previousHint]() noexcept { currentSettingHint = previousHint; });
-	if (hooks && hooks->onFeatureShown)
-		hooks->onFeatureShown(feat);
 	const auto featureName = feat->GetShortName();
 	const bool disabled = globals::state->IsFeatureDisabled(featureName);
-	if (feat->loaded && feat->UsesMainSettings() && !disabled && !SceneSettingsUI::IsFeaturePageEditing(feat))
-		globals::menu->WatchFeatureUndo(feat);
 	const auto& style = ImGui::GetStyle();
 	const float railWidth = BrowserUI::IconButtonSize() + style.FramePadding.x * 2.0f;
 	const bool showRail = featureName != "SceneManager";
 	ImGui::PushID(featureName.c_str());
 	if (ImGui::BeginChild("##FeatureConfigFrame", ImVec2(0, 0), true,
 			ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+		if (sceneBrowser && ImGui::IsWindowAppearing() && !SceneSettingsUI::IsFeaturePageEditing(feat))
+			SceneSettingsUI::BeginFeaturePageEditing(feat);
+		if (feat->loaded && feat->UsesMainSettings() && !disabled && !SceneSettingsUI::IsFeaturePageEditing(feat))
+			globals::menu->WatchFeatureUndo(feat);
 		const float width = std::max(ImGui::GetFontSize(), ImGui::GetContentRegionAvail().x - (showRail ? railWidth + style.ItemSpacing.x : 0.0f));
 		if (ImGui::BeginChild("##FeaturePageContent", ImVec2(width, 0), false,
 				ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground)) {
-			if (showRail)
+			if (showRail && !sceneBrowser)
 				RenderFeatureHeader(feat, feat->loaded);
 			SceneSettingsUI::DrawFeaturePageControls(feat, !disabled && feat->loaded);
 			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(style.ItemSpacing.x, 0.0f));
@@ -1379,12 +1396,11 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 		ImGui::EndChild();
 		if (showRail) {
 			ImGui::SameLine();
-			RenderFeatureActions(feat, disabled, feat->loaded);
+			RenderFeatureActions(feat, disabled, feat->loaded, sceneBrowser);
 		}
 	}
 	ImGui::EndChild();
 	ImGui::PopID();
-	DrawConstraintWarningDialog(pendingFeatureSelection);
 }
 
 void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bool loaded)
@@ -1411,7 +1427,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 		stage, drawToolbar);
 }
 
-void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, bool disabled, bool loaded)
+void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, bool disabled, bool loaded, bool sceneBrowser)
 {
 	const auto name = feat->GetShortName();
 	const auto& style = ImGui::GetStyle();
@@ -1440,9 +1456,11 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 					DrawFeatureActionHint(label);
 				}
 			};
-			if (!feat->IsAlwaysEnabled())
-				action("##Boot", Icons::TI(ICON_TI_BULB), T("menu.features.enable_at_boot", "Enable at Boot"), true, !disabled, [&] { feat->ToggleAtBootSetting(); }, FlipImpactDisplay::Of(*feat));
-			RenderFavoriteButton(feat);
+			if (!sceneBrowser) {
+				if (!feat->IsAlwaysEnabled())
+					action("##Boot", Icons::TI(ICON_TI_BULB), T("menu.features.enable_at_boot", "Enable at Boot"), true, !disabled, [&] { feat->ToggleAtBootSetting(); }, FlipImpactDisplay::Of(*feat));
+				RenderFavoriteButton(feat);
+			}
 			auto* manager = globals::sceneSettingsManager;
 			if (SceneSettingsUI::CanEditFeaturePage(feat))
 				action("##Scene", Icons::TI(ICON_TI_STACK_2), T("feature.scene_manager.name", "Scene Manager"), loaded && !disabled,
@@ -1488,9 +1506,17 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 						else
 							feat->ReapplyOverrideSettings();
 					});
-			if (feat->UsesMainSettings()) {
+			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
+				action("##ExportCS", SceneActionIcons::kExport, page ? T("cs_editor.export_cs_preset_tab", "Export to CS Preset (Tab)...") : T("cs_editor.export_cs_preset", "Export to CS Preset..."),
+					loaded && !disabled, false, [&] {
+						if (manager->HasPendingContextEdit())
+							SceneSettingsUI::WarnPendingContextEdit();
+						else
+							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
+					});
+			} else if (feat->UsesMainSettings()) {
 				action("##ExportBaseline", SceneActionIcons::kExport, page ? T("menu.features.export_base_settings_tab", "Export to Base Settings Preset (Tab)...") : T("cs_editor.baseline_export", "Export to Base Settings Preset..."),
-					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ feat->GetCurrentPageSettingKeys() } : std::nullopt); });
+					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
 		ImGui::EndChild();

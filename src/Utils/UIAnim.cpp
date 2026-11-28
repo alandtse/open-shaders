@@ -64,6 +64,14 @@ namespace Util::Anim
 		return current + (target - current) * (1.0f - std::exp(-ImGui::GetIO().DeltaTime * rate * Speed()));
 	}
 
+	float AdvanceSidebarSlide(float progress, bool expanded)
+	{
+		if (progress < 0.0f || ReducedMotion())
+			return expanded ? 1.0f : 0.0f;
+		const float step = ImGui::GetIO().DeltaTime * Speed() / Constants::SIDEBAR_SLIDE_DURATION;
+		return std::clamp(progress + (expanded ? step : -step), 0.0f, 1.0f);
+	}
+
 	float Approach(ImGuiID id, float target, float rate, float initial)
 	{
 		ImGuiStorage* storage = ImGui::GetStateStorage();
@@ -359,6 +367,7 @@ namespace Util::Anim
 		// Salts that separate one list's state keys; the list key is its window's id
 		constexpr ImGuiID kHoverIdSalt = 0x1B873593u;
 		constexpr ImGuiID kHoverFrameSalt = 0x2C4F8E15u;
+		constexpr ImGuiID kSuppressHoverFrameSalt = 0x2C4F8E16u;
 		constexpr ImGuiID kDrawnFrameSalt = 0x4E27B5D9u;
 		constexpr ImGuiID kLastDrawSalt = 0x5F6A93E1u;
 		constexpr ImGuiID kVisSalt = 0x6A09E667u;
@@ -409,7 +418,7 @@ namespace Util::Anim
 
 		const int frame = ImGui::GetFrameCount();
 		const bool disabled = (flags & ImGuiSelectableFlags_Disabled) != 0;
-		const bool hovered = !disabled && ImGui::IsItemHovered();
+		const bool hovered = !disabled && IsListItemHovered();
 		const bool held = hovered && ImGui::IsItemActive();
 		if (window->DC.LayoutType == ImGuiLayoutType_Horizontal) {
 			const auto blend = ItemBlend(id, hovered, held, selected && !disabled);
@@ -508,6 +517,17 @@ namespace Util::Anim
 		if (fullRow)
 			underlay.Background()->PopClipRect();
 		return clicked;
+	}
+
+	void SuppressListHoverForFrame()
+	{
+		ImGui::GetStateStorage()->SetInt(ImGui::GetCurrentWindow()->ID ^ kSuppressHoverFrameSalt, ImGui::GetFrameCount());
+	}
+
+	bool IsListItemHovered(ImGuiHoveredFlags flags)
+	{
+		return ImGui::IsItemHovered(flags) &&
+		       ImGui::GetStateStorage()->GetInt(ImGui::GetCurrentWindow()->ID ^ kSuppressHoverFrameSalt, -1) != ImGui::GetFrameCount();
 	}
 
 	namespace

@@ -1187,30 +1187,35 @@ void SceneSettingsUI::DrawStandalonePage()
 	SceneEntryTable::FinishPagePresetFrame();
 }
 
+const std::vector<Feature*>& SceneSettingsUI::GetEditableFeatures()
+{
+	return GetSceneFeatures(false);
+}
+
 bool SceneSettingsUI::CanEditFeaturePage(Feature* feature)
 {
-	return feature && feature->loaded && LayerListsFeature(SceneSettingsManager::SceneContextType::Location, feature->GetShortName());
+	return feature && feature->loaded && std::ranges::contains(GetEditableFeatures(), feature);
+}
+
+SceneSettingsManager::SettingSelection SceneSettingsUI::ResolvePageSelection(
+	std::string_view feature, const std::optional<std::vector<std::string>>& pageKeys)
+{
+	if (!pageKeys)
+		return std::nullopt;
+	std::set<SceneSettingsManager::SettingIdentity> selected;
+	for (const auto& setting : SceneSettingsCatalog::GetSettings()) {
+		if (setting.featureShortName != feature)
+			continue;
+		const auto path = Util::Settings::SplitCatalogPath(setting.serializedPath);
+		const auto root = path.empty() ? setting.serializedKey : std::string_view(path.front());
+		if (std::ranges::contains(*pageKeys, root))
+			selected.insert({ std::string(setting.featureShortName), SceneSettingsManager::SplitSettingPath(setting.settingPath), std::string(setting.settingKey) });
+	}
+	return selected;
 }
 
 namespace
 {
-	SceneSettingsManager::SettingSelection GetPageSelection(Feature& feature)
-	{
-		if (!feature.HasScopedDefaultSettings())
-			return std::nullopt;
-		const auto keys = feature.GetCurrentPageSettingKeys();
-		std::set<SceneSettingsManager::SettingIdentity> selected;
-		for (const auto& setting : SceneSettingsCatalog::GetSettings()) {
-			if (setting.featureShortName != feature.GetShortName())
-				continue;
-			const auto path = Util::Settings::SplitCatalogPath(setting.serializedPath);
-			const auto root = path.empty() ? setting.serializedKey : std::string_view(path.front());
-			if (std::ranges::find(keys, root) != keys.end())
-				selected.insert({ std::string(setting.featureShortName), SceneSettingsManager::SplitSettingPath(setting.settingPath), std::string(setting.settingKey) });
-		}
-		return selected;
-	}
-
 	std::optional<SceneSettingsManager::SceneContextId> GetInitialPageContext(Feature& feature)
 	{
 		using Type = SceneSettingsManager::SceneContextType;
@@ -1227,7 +1232,7 @@ bool SceneSettingsUI::BeginFeaturePageEditing(Feature* feature)
 		return false;
 	const auto name = feature->GetShortName();
 	featurePageKeys = feature->HasScopedDefaultSettings() ? std::optional{ feature->GetCurrentPageSettingKeys() } : std::nullopt;
-	featurePageSelection = GetPageSelection(*feature);
+	featurePageSelection = ResolvePageSelection(name, featurePageKeys);
 	++featurePageScopeRevision;
 	const auto context = GetInitialPageContext(*feature);
 	if (!context)

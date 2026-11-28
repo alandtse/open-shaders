@@ -591,6 +591,15 @@ void SceneFilesPanel::Draw()
 	ImGui::EndDisabled();
 }
 
+std::set<std::string> SceneFilesPanel::GetExportSelection(const Manager::EntryLayerScope& scope, bool fromPreset)
+{
+	std::set<std::string> selectedKeys;
+	for (const auto& setting : GetExportContents(fromPreset).settings)
+		if (Manager::IsInEntryScope(setting.entry, scope))
+			selectedKeys.insert(setting.key);
+	return selectedKeys;
+}
+
 bool SceneFilesPanel::HasExportSelection(const std::optional<std::set<std::string>>& selectedSettings, bool fromPreset)
 {
 	return std::ranges::any_of(GetExportContents(fromPreset).settings, [&](const auto& setting) {

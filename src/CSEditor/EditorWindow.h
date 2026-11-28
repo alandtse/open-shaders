@@ -22,6 +22,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+struct Feature;
+
 class EditorWindow
 {
 public:
@@ -50,6 +52,8 @@ public:
 	void RequestBrowserMode(BrowserMode mode) { pendingBrowserMode.store(static_cast<int>(mode), std::memory_order_relaxed); }
 	/** @brief Reveals and focuses the hosted OS Menu without closing the editor. */
 	void ShowMenuBrowser();
+	/** @brief Shows Scene Manager with its feature list expanded in the editor browser. */
+	void ShowSceneManagerBrowser();
 	/** @brief Closes after resolving unwritten external changes, then runs the requested action. */
 	void RequestClose(std::function<void()> proceed = {});
 	bool open = false;
@@ -368,12 +372,8 @@ public:
 	/** @brief Shows the "cannot open here" warning card, once per press rather than stacking repeats. */
 	void WarnOpeningBlocked();
 
-	/** @brief Shows a category in the objects window, by its stable English ID, and brings that window to the front. */
-	void SelectCategory(std::string category)
-	{
-		m_selectedCategory = std::move(category);
-		m_focusBrowser = true;
-	}
+	/** @brief Selects and remembers a browser category by its stable ID, optionally bringing the window forward. */
+	void SelectCategory(std::string_view category, bool focusBrowser = true);
 
 	/** @brief Hide the game HUD and menus (equivalent to the 'tm' console command). */
 	void HideGameMenus();
@@ -441,8 +441,10 @@ public:
 		std::string selectedCategory = "Weather";
 		/// Browser form pages show the inspector beside (or under) the list.
 		bool browserShowInspector = true;
+		bool browserInspectorIndependent = false;
 		/// Browser category sidebar collapsed to icons.
 		bool browserSidebarCompact = true;
+		bool InspectorVisible() const { return browserInspectorIndependent ? browserShowInspector : browserSidebarCompact; }
 		/// A tool's unwritten changes are discarded without asking when switching or closing.
 		bool skipToolDiscardPrompt = false;
 
@@ -564,17 +566,19 @@ private:
 
 	// Objects window (CS Editor Browser) state
 	std::string m_selectedCategory = "Weather";
+	Feature* m_sceneFeature = nullptr;
 	TimePeriodSet timePeriodSet = TimePeriodSet::Weather;
 	std::string m_previousSelectedCategory = "Weather";
 	/// Set by SelectCategory; the objects window takes focus on its next Begin.
 	bool m_focusBrowser = false;
 	/// Filters, sort, cached rows and selection of the form-list pages.
 	Browser::FormListState m_formList;
-	/// Compact state the sidebar column was last sized for; unset until the first frame sizes it.
-	std::optional<bool> m_sidebarWasCompact;
+	bool m_sceneSidebarExpanded = false;
+	float m_sidebarExpansion = -1.0f;
 	/// Width the user had dragged the expanded sidebar to, restored when it expands again.
 	float m_sidebarExpandedWidth = 0.0f;
-	void DrawBrowserSidebar(bool compact);
+	void DrawBrowserSidebar(bool compact, float addedWidth);
+	void DrawSceneFeatureList(bool compact);
 	void DrawBrowserPage();
 	static std::string ResolveEditorId(RE::TESForm* form, const WidgetVec& widgets);
 };
