@@ -23,6 +23,7 @@ namespace FeatureUndo
 			nlohmann::json values = UndoHistory::Get<nlohmann::json>(snapshot);
 			feature->LoadSettings(values);
 			globals::state->CheckFeatureSettingsChanged(feature);
+			globals::state->InvalidateEditsUnderBaselines(feature);
 		};
 		return target;
 	}

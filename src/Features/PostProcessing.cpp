@@ -1000,7 +1000,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 			CopyToRenderTarget(*alternateCopy);
 	}
 
-	if (borderDrawn && upscaling.ShouldUseFrameGenerationThisFrame() && !globals::state->permutationData.RenderToUI)
+	if (borderDrawn && upscaling.ShouldUseFrameGenerationThisFrame())
 		static_cast<Border*>(border.get())->ClearMotionVectorsForFrameGen();
 
 	return std::nullopt;

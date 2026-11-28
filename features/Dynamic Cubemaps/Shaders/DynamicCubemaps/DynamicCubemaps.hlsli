@@ -78,7 +78,7 @@ namespace DynamicCubemaps
 					envSpecular,
 					skySpecular);
 
-				float3 reflectionsSpecular = ColorManagement::SceneToLinear(fullSample) * SharedData::iblSettings.SkyIBLScale;
+				float3 reflectionsSpecular = Color::IrradianceToLinear(EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level)) * SharedData::iblSettings.SkyIBLScale;
 #			if defined(SKYLIGHTING)
 				reflectionsSpecular *= skylightingSpecular;
 #			endif

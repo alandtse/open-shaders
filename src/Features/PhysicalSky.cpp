@@ -2262,7 +2262,7 @@ void PhysicalSky::Reset()
 	RE::NiPoint3 discDir = SkySync::ZenithDirection;
 	if (blend.discBody == SkySync::Caster::Sun)
 		discDir = Util::GetSunDirection();
-	else if (const auto* sky = globals::game::sky; sky && blend.discBody != SkySync::Caster::Zenith)
+	else if (sky && blend.discBody != SkySync::Caster::Zenith)
 		discDir = Util::GetMoonDirection(blend.discBody == SkySync::Caster::Masser ? sky->masser : sky->secunda);
 	cbData.dirLightDisc = { discDir.x, discDir.y, discDir.z, blend.discWeight };
 	const float solarLimit = std::min(horizonDip + localUpRange + cbData.diskAngularRadius.x, RE::NI_PI * 0.5f);

@@ -706,6 +706,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirShadow;
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz, screenPosition, eyeIndex, dirShadow);
+	dirLightColor *= dirShadow;
 #	if defined(PHYSICAL_SKY) && defined(RAIN)
 	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz) * (1.0 / 3.14159265));
 #	endif
@@ -717,7 +718,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	const ParticleSurface unlit = (ParticleSurface)0;
-	propertyColor += dirLightColor * dirShadow;
+	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
 	AddPointLighting(positionWS.xyz, eyeIndex, unlit, 1.0, propertyColor);
 

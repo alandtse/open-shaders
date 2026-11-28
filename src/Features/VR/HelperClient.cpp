@@ -8,6 +8,7 @@
 #include <format>
 #include <imgui.h>
 
+#include "Features/PerformanceOverlay.h"
 #include "Features/VR/HelperCombo.h"
 #include "Globals.h"
 #include "ImGuiVRHelperClientSDK.h"
@@ -146,12 +147,11 @@ void VR::UpdateHelper()
 
 	const bool overlayOpenFired = g_overlayOpenCombo && g_client.Fired(g_overlayOpenCombo);
 	const bool overlayCloseFired = g_overlayCloseCombo && g_client.Fired(g_overlayCloseCombo);
-	switch (VRHelperCombo::DecideOverlayToggle(focused, g_client.IsPointerInPanel(), { overlayOpenFired, overlayCloseFired })) {
+	switch (const auto action = VRHelperCombo::DecideOverlayToggle(focused, g_client.IsPointerInPanel(), { overlayOpenFired, overlayCloseFired })) {
 	case VRHelperCombo::Action::Show:
-		menu->overlayVisible = true;
-		break;
 	case VRHelperCombo::Action::Hide:
-		menu->overlayVisible = false;
+		if (auto& overlay = globals::features::performanceOverlay; overlay.loaded)
+			overlay.SetShowInOverlay(action == VRHelperCombo::Action::Show);
 		break;
 	case VRHelperCombo::Action::None:
 		break;

@@ -629,7 +629,11 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #			if defined(CLOUD_SHADOWS)
-	if (HDRSun::IsHdrSunActive() && SharedData::physSkyData.enabled && !enableProceduralSun && !standaloneSunActive) {
+	if (HDRSun::IsHdrSunActive() && SharedData::physSkyData.enabled && !enableProceduralSun && !standaloneSunActive
+#				if defined(EFFECTS11_PROCEDURAL_SUN)
+	    && !proceduralSunActive
+#				endif
+	) {
 		float cloudMult = CloudShadows::GetCloudShadowMult(input.WorldPosition.xyz, SampBaseSampler);
 		baseColor.xyz *= cloudMult;
 		baseColor.w *= cloudMult;
