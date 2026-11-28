@@ -1,6 +1,7 @@
 #ifndef LIGHTING_COMMON_HLSLI
 #define LIGHTING_COMMON_HLSLI
 
+#include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
 
 #if defined(SKIN) && defined(CS_SKIN) && !defined(TRUE_PBR)
@@ -142,10 +143,10 @@ namespace Foliage
 }
 
 // Cheap view-dependent foliage transmission shared by PBR and vanilla foliage paths.
-float GetFoliageTransmission(float NdotL, float VdotL)
+float GetFoliageTransmission(float NdotL, float VdotL, float2 disk = float2(0.0, 1.0))
 {
 	const float wrapDenominator = (1.0f + Foliage::Constants::Wrap) * (1.0f + Foliage::Constants::Wrap);
-	float wrappedBacklight = saturate((-NdotL + Foliage::Constants::Wrap) / wrapDenominator);
+	float wrappedBacklight = LightDisk::WrappedCosine(-NdotL, Foliage::Constants::Wrap, 1.0f / wrapDenominator, disk);
 
 	float forwardScatter = saturate(-VdotL);
 	const float scatterAlpha2 = Foliage::Constants::ScatterRoughness * Foliage::Constants::ScatterRoughness;

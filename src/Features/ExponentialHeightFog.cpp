@@ -332,15 +332,20 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	ImGui::SliderFloat(T(TKEY("fog_height_falloff"), "Fog Height Falloff"), &settings.fogHeightFalloff, 0.001f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("fog_height_falloff_tooltip"), "How quickly the fog thins with height: density halves every 1000 / falloff game units above Fog Height. Higher values give a shallower, ground-hugging layer."));
 	if (ImGui::TreeNode(T(TKEY("second_fog_layer"), "Second Fog Layer"))) {
+		const auto secondLayerTip = [] {
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("second_fog_layer_tooltip"),
+									  "Adds a second stacked exponential height fog layer with its own base height, density and height falloff.\n"
+									  "The two line integrals are summed.\n"
+									  "Use it for high-altitude haze above the ground layer or a distinct low-lying ground fog."));
+			}
+		};
 		ImGui::SliderFloat(T(TKEY("fog_height_2"), "Fog Height 2"), &settings.fogHeight2, -22000.0f, 22000.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		secondLayerTip();
 		ImGui::SliderFloat(T(TKEY("fog_height_falloff_2"), "Fog Height Falloff 2"), &settings.fogHeightFalloff2, 0.001f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		secondLayerTip();
 		ImGui::SliderFloat(T(TKEY("fog_density_2"), "Fog Density 2"), &settings.fogDensity2, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("second_fog_layer_tooltip"),
-								  "Adds a second stacked exponential height fog layer with its own base height, density and height falloff.\n"
-								  "The two line integrals are summed.\n"
-								  "Use it for high-altitude haze above the ground layer or a distinct low-lying ground fog."));
-		}
+		secondLayerTip();
 		ImGui::TreePop();
 	}
 	ImGui::BeginDisabled(settings.useVanillaFogSettings == 0 && settings.volumetricFogEnabled == 0);
@@ -510,22 +515,28 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::EndDisabled();
 
 	if (ImGui::TreeNode(T(TKEY("volumetric_noise"), "Volumetric Noise"))) {
+		const auto volumetricNoiseTip = [] {
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("volumetric_noise_tooltip"),
+									  "Modulates the volumetric fog density with a 3D value noise field.\n"
+									  "Noise Scale: spatial frequency of the fog clumps (0 = disabled).\n"
+									  "Noise Threshold: soft cutoff that carves clumps out of the noise.\n"
+									  "Noise Velocity: animation drift of the noise field, scaled by time.\n"
+									  "Noise Type: Hash is the original field. PCG Quintic uses an integer lattice that stays exact far from the origin."));
+			}
+		};
 		ImGui::SliderFloat(T(TKEY("volumetric_noise_scale"), "Noise Scale"), &settings.volumetricFogNoiseScale, 0.0f, 0.01f, "%.6f", ImGuiSliderFlags_AlwaysClamp);
+		volumetricNoiseTip();
 		ImGui::SliderFloat(T(TKEY("volumetric_noise_threshold"), "Noise Threshold"), &settings.volumetricFogNoiseThreshold, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		volumetricNoiseTip();
 		ImGui::SliderFloat3(T(TKEY("volumetric_noise_velocity"), "Noise Velocity"), &settings.volumetricFogNoiseVelocity.x, -1.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		volumetricNoiseTip();
 		const char* noiseTypeLabels[kVolumetricNoiseTypeCount] = {
 			T(TKEY("volumetric_noise_type_hash"), "Hash (Default)"),
 			T(TKEY("volumetric_noise_type_pcg"), "PCG Quintic"),
 		};
 		Util::Combo(T(TKEY("volumetric_noise_type"), "Noise Type"), &settings.volumetricFogNoiseType, noiseTypeLabels);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("volumetric_noise_tooltip"),
-								  "Modulates the volumetric fog density with a 3D value noise field.\n"
-								  "Noise Scale: spatial frequency of the fog clumps (0 = disabled).\n"
-								  "Noise Threshold: soft cutoff that carves clumps out of the noise.\n"
-								  "Noise Velocity: animation drift of the noise field, scaled by time.\n"
-								  "Noise Type: Hash is the original field. PCG Quintic uses an integer lattice that stays exact far from the origin."));
-		}
+		volumetricNoiseTip();
 		ImGui::TreePop();
 	}
 	ImGui::EndDisabled();

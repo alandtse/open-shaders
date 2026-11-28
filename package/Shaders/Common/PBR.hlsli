@@ -278,8 +278,8 @@ namespace PBR
 			// commonly flagged as subsurface with a baked thickness of 1, and wind
 			// deformation invalidates any thickness assumption. Use only the current
 			// normal/light/view angles and base color.
-			float foliageTransmission = saturate(-NdotL) * BRDF::Diffuse_Lambert();
-			foliageTransmission += GetFoliageTransmission(NdotL, VdotL);
+			float foliageTransmission = LightDisk::DiffuseCosine(-NdotL, context.lightDisk) * BRDF::Diffuse_Lambert();
+			foliageTransmission += GetFoliageTransmission(NdotL, VdotL, context.lightDisk);
 			lightingOutput.transmission += material.BaseColor * foliageTransmission * detailedLightColor * scatteringThroughput;
 		}
 #endif

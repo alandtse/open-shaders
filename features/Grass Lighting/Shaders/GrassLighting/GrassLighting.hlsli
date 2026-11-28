@@ -19,9 +19,9 @@ namespace GrassLighting
 		return tint;
 	}
 
-	float GetLegacyTransmissionFactor(float NdotL, float VdotL, float amount)
+	float GetLegacyTransmissionFactor(float NdotL, float VdotL, float amount, float2 disk)
 	{
-		float backLight = saturate(-NdotL);
+		float backLight = LightDisk::DiffuseCosine(-NdotL, disk);
 		backLight = backLight * backLight * (3.0 - 2.0 * backLight);
 		float forwardScatter = saturate(-VdotL);
 		forwardScatter *= forwardScatter;
@@ -37,9 +37,9 @@ namespace GrassLighting
 				opacity, irradiance, NdotL, wrap, reflectionShadow, transmissionShadows, reflection, transmission, disk);
 		else
 		{
-			reflection = albedo * irradiance * reflectionShadow * (saturate(NdotL + wrap) / (1.0 + wrap));
+			reflection = albedo * irradiance * reflectionShadow * (LightDisk::WrappedCosine(NdotL, wrap, 1.0, disk) / (1.0 + wrap));
 			transmission = GetLegacyTransmissionTint(albedo) * irradiance * min(transmissionShadows.x, transmissionShadows.y) *
-			               GetLegacyTransmissionFactor(NdotL, VdotL, SharedData::grassLightingSettings.SubsurfaceScatteringAmount);
+			               GetLegacyTransmissionFactor(NdotL, VdotL, SharedData::grassLightingSettings.SubsurfaceScatteringAmount, disk);
 		}
 	}
 
@@ -137,27 +137,36 @@ namespace GrassLighting
 		float VdotL = dot(V, L);
 
 		float satNdotL = clamp(NdotL, EPSILON_DOT_CLAMP, 1);
+		float specularNdotL = satNdotL;
 
 		float3 F = 0;
 		float3 Fr = 0;
 		[branch] if (doSpecular)
 		{
-			const float3 H = context.halfVector;
+			const float3 specularLight = LightDisk::SpecularDirection(N, V, L, context.lightDisk);
+			const float3 H = normalize(V + specularLight);
+			specularNdotL = clamp(dot(N, specularLight), EPSILON_DOT_CLAMP, 1);
 			float satNdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 			float satNdotH = saturate(dot(N, H));
 			float satVdotH = saturate(dot(V, H));
-			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, satNdotL, satNdotV, satNdotH, satVdotH, F);
+			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, specularNdotL, satNdotV, satNdotH, satVdotH, F);
+			Fr *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
 		}
 		float3 kD = 1 - F;
 
-		float wrappedNdotL = saturate((abs(NdotL) + LegacyPBRDiffuseWrap) / (1.0 + LegacyPBRDiffuseWrap));
+		float wrappedNdotL = LightDisk::WrappedCosine(abs(NdotL), LegacyPBRDiffuseWrap, 1.0 / (1.0 + LegacyPBRDiffuseWrap), context.lightDisk);
 		lightingOutput.diffuse += material.BaseColor * detailedLightColor * wrappedNdotL * BRDF::Diffuse_Lambert() * kD;
-		lightingOutput.specular += Fr * detailedLightColor * satNdotL;
+		lightingOutput.specular += Fr * detailedLightColor * specularNdotL;
 
 		[branch] if ((PBRFlags & PBR::Flags::Subsurface) != 0)
 		{
 			float forwardScatter = exp2(saturate(-VdotL) * LegacyPBRSubsurfacePower - LegacyPBRSubsurfacePower);
-			float backScatter = saturate(satNdotL * material.Thickness + (1.0 - material.Thickness)) * 0.5;
+			if (context.lightDisk.x > 0.0) {
+				const float3 cosine = saturate(LightDisk::CosineSamples(-VdotL, context.lightDisk));
+				forwardScatter = dot(exp2((cosine - 1.0) * LegacyPBRSubsurfacePower), float3(0.25, 0.5, 0.25));
+			}
+			const float incidentCosine = max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP);
+			float backScatter = saturate(incidentCosine * material.Thickness + (1.0 - material.Thickness)) * 0.5;
 			float subsurface = lerp(backScatter, 1, forwardScatter) * (1.0 - material.Thickness);
 			lightingOutput.transmission += material.SubsurfaceColor * subsurface * softLightColor * BRDF::Diffuse_Lambert() * kD;
 		}

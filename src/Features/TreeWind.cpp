@@ -272,7 +272,7 @@ void TreeWind::BeginDraw(RE::BSRenderPass* a_pass)
 	if (!swayActive || !a_pass || !a_pass->geometry)
 		return;
 	const auto kind = TreeShapes::Classify(a_pass->geometry, a_pass->shaderProperty, settings.TreeModSupport, a_pass->geometry->world.scale);
-	drawBendWeights = kind == TreeShapes::Kind::None ? nullptr : bendWeights.Get(a_pass->geometry, kind, globals::state->frameCount, settings.TreeModSupport);
+	drawBendWeights = kind == TreeShapes::Kind::None ? nullptr : bendWeights.Get(a_pass->geometry, kind, settings.TreeModSupport);
 }
 
 void TreeWind::EndDraw()
@@ -283,6 +283,7 @@ void TreeWind::EndDraw()
 void TreeWind::SetupResources()
 {
 	canStreamWeights = (globals::d3d::device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0;
+	bendWeights.SetCanStreamWeights(canStreamWeights);
 	windOnCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOn");
 	windOffCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOff");
 }
@@ -365,11 +366,12 @@ void TreeWind::Reset()
 	data.Params.z = 0.0f;
 	windOffCB->Update(data);
 
+	bendWeights.Commit();
 	if (bendWeightsTreeModSupport != settings.TreeModSupport) {
 		bendWeights.Clear();
 		bendWeightsTreeModSupport = settings.TreeModSupport;
 	} else if (globals::state->frameCount % 300 == 0) {
-		bendWeights.Evict(globals::state->frameCount);
+		bendWeights.Evict();
 	}
 }
 
