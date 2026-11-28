@@ -11,7 +11,8 @@ struct SSGISettings
 	uint ReplaceAmbient;
 	float AOPower;
 	float ILSaturation;
-	float3 pad0;
+	uint RawDiffuse;
+	float2 pad0;
 };
 
 struct SSRSettings

@@ -55,7 +55,7 @@ Texture2D<float4> SsgiRightTexture : register(t11);
 #	endif
 
 bool IsSkinMask(float2 mask) { return mask.x > 0.0 && mask.y < 1.5; }
-float SampleSSGIAO(uint2 pixCoord)
+float LoadSSGIAO(uint2 pixCoord)
 {
 	float ao = 1.0;
 #	if defined(VR)
@@ -69,7 +69,17 @@ float SampleSSGIAO(uint2 pixCoord)
 	{
 		ao = SsgiTexture.Load(int3(int2(pixCoord), 0)).w;
 	}
-	return saturate(ao);
+	return ao;
+}
+float SampleSSGIAO(uint2 pixCoord)
+{
+	const float ao = LoadSSGIAO(pixCoord);
+	uint eyeMask = 1u;
+#	if defined(VR)
+	const uint w = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
+	eyeMask = pixCoord.x >= w ? 2u : 1u;
+#	endif
+	return (SharedData::ssgiSettings.RawDiffuse & eyeMask) != 0 && ao <= 0.0 ? 1.0 : saturate(ao);
 }
 float SampleSSGIAOSkin(uint2 pixCoord)
 {
@@ -172,7 +182,8 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 	float ssgiAo = 1.0;
 #if defined(SSGI)
 
-	if ((SharedData::ssgiSettings.Enabled & (1u << eyeIndex)) && abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6) {
+	if ((SharedData::ssgiSettings.Enabled & (1u << eyeIndex)) && abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 &&
+		((SharedData::ssgiSettings.RawDiffuse & (1u << eyeIndex)) == 0 || LoadSSGIAO(dispatchID.xy) > 0.0)) {
 		ssgiAo = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIAOSkin(dispatchID.xy) : SampleSSGIAO(dispatchID.xy);
 		if ((SharedData::ssgiSettings.ReplaceAmbient & (1u << eyeIndex)) == 0)
 			ssgiAo = pow(max(ssgiAo, EPSILON_DIVISION), SharedData::ssgiSettings.AOPower);

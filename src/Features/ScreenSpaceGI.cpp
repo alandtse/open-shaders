@@ -451,6 +451,7 @@ void ScreenSpaceGI::LoadSettings(json& o_json)
 	const bool historyInvalidated = recompileFlag ||
 	                                settings.Enabled != previous.Enabled ||
 	                                settings.NumSteps != previous.NumSteps ||
+	                                settings.Thickness != previous.Thickness ||
 	                                settings.EnableMultiBounce != previous.EnableMultiBounce ||
 	                                settings.GIStrength != previous.GIStrength ||
 	                                settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback ||
@@ -625,6 +626,7 @@ void ScreenSpaceGI::ReleaseTraceResources()
 	texHistoryGeo[0].reset();
 	texHistoryGeo[1].reset();
 	reblurInitAttempted = false;
+	reblurRecoveryFullRes = false;
 	resetReblurHistory = true;
 	hasMultiBounceHistory = hasFullResolutionMultiBounceHistory = false;
 	multiBounceHistoryUsesNRDOutput = false;
@@ -788,51 +790,61 @@ void ScreenSpaceGI::SetupNRDResources()
 	};
 
 	nrdReblur.Shutdown();
-	texNRDInput.reset();
 	texNRDOutput.reset();
-	texNRDInputSH1.reset();
 	texNRDOutputSH1.reset();
 	NRDRendering::LogMemory("before SSGI outputs", fullW, fullH);
-	texNRDInput = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDInput");
-	texNRDInput->CreateSRV(srvDesc);
-	texNRDInput->CreateUAV(uavDesc);
-
-	if (wantsReblur) {
-		texNRDOutput = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDOutput");
-		texNRDOutput->CreateSRV(srvDesc);
-		texNRDOutput->CreateUAV(uavDesc);
-	}
-
-	if (useSH) {
-		texNRDInputSH1 = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDInputSH1");
-		texNRDInputSH1->CreateSRV(srvDesc);
-		texNRDInputSH1->CreateUAV(uavDesc);
-
-		if (wantsReblur) {
-			texNRDOutputSH1 = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDOutputSH1");
-			texNRDOutputSH1->CreateSRV(srvDesc);
-			texNRDOutputSH1->CreateUAV(uavDesc);
-		}
-		const float clearColor[4] = {};
-		globals::d3d::context->ClearUnorderedAccessViewFloat(texNRDInputSH1->uav.get(), clearColor);
-		if (texNRDOutputSH1)
-			globals::d3d::context->ClearUnorderedAccessViewFloat(texNRDOutputSH1->uav.get(), clearColor);
-	} else {
+	// Keep a usable raw trace when retrying the optional denoiser.
+	if (!texNRDInput || texNRDInput->desc.Width != fullW || texNRDInput->desc.Height != fullH || modeChanged || (useSH && !texNRDInputSH1)) {
+		texNRDInput.reset();
 		texNRDInputSH1.reset();
-		texNRDOutputSH1.reset();
+		texNRDInput = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDInput");
+		texNRDInput->CreateSRV(srvDesc);
+		texNRDInput->CreateUAV(uavDesc);
+		if (useSH) {
+			texNRDInputSH1 = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDInputSH1");
+			texNRDInputSH1->CreateSRV(srvDesc);
+			texNRDInputSH1->CreateUAV(uavDesc);
+			const float clearColor[4] = {};
+			globals::d3d::context->ClearUnorderedAccessViewFloat(texNRDInputSH1->uav.get(), clearColor);
+		}
 	}
-
 	reblurInitAttempted = wantsReblur;
 	lastReblurAttemptFrame = globals::state->frameCount;
-	if (wantsReblur && !nrdReblur.Init(fullW, fullH, useSH ? nrd::Denoiser::REBLUR_DIFFUSE_SH : nrd::Denoiser::REBLUR_DIFFUSE, 0)) {
-		texNRDOutput.reset();
-		texNRDOutputSH1.reset();
+	if (wantsReblur) {
+		try {
+			texNRDOutput = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDOutput");
+			texNRDOutput->CreateSRV(srvDesc);
+			texNRDOutput->CreateUAV(uavDesc);
+			if (useSH) {
+				texNRDOutputSH1 = eastl::make_unique<Texture2D>(texDesc, "SSGI::NRDOutputSH1");
+				texNRDOutputSH1->CreateSRV(srvDesc);
+				texNRDOutputSH1->CreateUAV(uavDesc);
+				const float clearColor[4] = {};
+				globals::d3d::context->ClearUnorderedAccessViewFloat(texNRDOutputSH1->uav.get(), clearColor);
+			}
+			if (!nrdReblur.Init(fullW, fullH, useSH ? nrd::Denoiser::REBLUR_DIFFUSE_SH : nrd::Denoiser::REBLUR_DIFFUSE, 0))
+				DisableReblurForRetry();
+		} catch (const std::exception& e) {
+			logger::warn("[SSGI] Optional REBLUR allocation failed: {}", e.what());
+			DisableReblurForRetry();
+		}
 	}
 	NRDRendering::LogMemory("after SSGI outputs", fullW, fullH);
 	nrdReblurUsesSH = useSH;
 
 	if (modeChanged)
 		QueueHistoryReset();
+}
+
+void ScreenSpaceGI::DisableReblurForRetry()
+{
+	nrdReblur.Shutdown();
+	texNRDOutput.reset();
+	texNRDOutputSH1.reset();
+	reblurRecoveryFullRes = true;
+	reblurInitAttempted = true;
+	lastReblurAttemptFrame = globals::state->frameCount;
+	resetReblurHistory = true;
 }
 
 void ScreenSpaceGI::GetNRDResourceSize(uint32_t& a_width, uint32_t& a_height) const
@@ -885,7 +897,7 @@ void ScreenSpaceGI::CompileComputeShaders()
 		shaderInfos.push_back({ &compositeCompute, "composite.cs.hlsl", {} });
 	}
 
-	const bool canDenoise = CanDenoise();
+	const bool canDenoise = CanDenoise() && !reblurRecoveryFullRes;
 	tracedHalfRes = settings.HalfRes && canDenoise;
 	tracedQuarterRes = settings.QuarterRes && canDenoise;
 
@@ -1031,7 +1043,7 @@ void ScreenSpaceGI::DrawSSGI()
 		return;
 	}
 
-	if (const bool canDenoise = CanDenoise(); (settings.HalfRes && canDenoise) != tracedHalfRes || (settings.QuarterRes && canDenoise) != tracedQuarterRes) {
+	if (const bool canDenoise = CanDenoise() && !reblurRecoveryFullRes; (settings.HalfRes && canDenoise) != tracedHalfRes || (settings.QuarterRes && canDenoise) != tracedQuarterRes) {
 		recompileFlag = true;
 		queuedResetHistory = true;
 	}
@@ -1309,11 +1321,15 @@ void ScreenSpaceGI::DrawSSGI()
 		producedDenoisedHistory = nrdReblur.Dispatch();
 		denoisedThisFrame = producedDenoisedHistory;
 		resetReblurHistory = !producedDenoisedHistory;
+		if (producedDenoisedHistory)
+			reblurRecoveryFullRes = false;
+		else
+			DisableReblurForRetry();
 	}
 
-	if (trackMultiBounce) {
+	if (trackMultiBounce && ((!tracedHalfRes && !tracedQuarterRes) || producedDenoisedHistory)) {
 		hasMultiBounceHistory = true;
-		hasFullResolutionMultiBounceHistory = (!tracedHalfRes && !tracedQuarterRes) || producedDenoisedHistory;
+		hasFullResolutionMultiBounceHistory = true;
 		multiBounceHistoryUsesNRDOutput = producedDenoisedHistory;
 		lastMultiBounceHistoryFrame = globals::state->frameCount;
 		historyGeoWriteIndex ^= 1;
@@ -1436,6 +1452,11 @@ ScreenSpaceGI::SharedData ScreenSpaceGI::GetCommonBufferData()
 {
 	SharedData data{};
 	data.Enabled = loaded && settings.Enabled ? (globals::game::isVR ? NRDStereo::DiffuseMask() : (GetDiffuseOutputTexture() ? 1u : 0u)) : 0u;
+	data.RawDiffuse = denoisedThisFrame ? 0u : (data.Enabled & 1u);
+	if (globals::game::isVR) {
+		if (const auto* right = NRDStereo::RightGIDebug(); right && !right->denoisedThisFrame)
+			data.RawDiffuse |= data.Enabled & 2u;
+	}
 	data.EnableIL = settings.EnableGI ? data.Enabled : 0u;
 	data.ReplaceAmbient = UsesCubemapFallback() ? data.EnableIL : 0u;  // early composite subtracts existing ambient from target masks
 	data.AOPower = settings.AOPower;

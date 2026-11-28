@@ -185,7 +185,8 @@ public:
 		uint ReplaceAmbient;
 		float AOPower;
 		float ILSaturation;
-		float pad0[3];
+		uint RawDiffuse;
+		float pad0[2];
 	};
 
 	static_assert(sizeof(SharedData) == 32);
@@ -236,6 +237,8 @@ public:
 	bool resetReblurHistory = true;
 	bool nrdReblurUsesSH = false;
 	bool reblurInitAttempted = false;
+	bool reblurRecoveryFullRes = false;
+	void DisableReblurForRetry();
 	uint32_t lastReblurAttemptFrame = 0;
 	uint32_t seenNRDHistoryGeneration = 0;
 	// Prevent downstream passes from sampling stale GI when this frame could not

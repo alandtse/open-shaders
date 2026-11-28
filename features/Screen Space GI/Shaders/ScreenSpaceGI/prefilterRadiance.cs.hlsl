@@ -155,7 +155,7 @@ groupshared float g_scratchValid[8][8];
 	float3 rm1 = RadianceMIPFilter(radiance0, radiance1, radiance2, radiance3, valid);
 	outRadiance1[baseCoord] = rm1;
 	g_scratchRadiance[groupThreadID.x][groupThreadID.y] = rm1;
-	g_scratchValid[groupThreadID.x][groupThreadID.y] = any(valid > 0.0) ? 1.0 : 0.0;
+	g_scratchValid[groupThreadID.x][groupThreadID.y] = dot(valid, 1.0);
 
 	GroupMemoryBarrierWithGroupSync();
 
@@ -172,7 +172,7 @@ groupshared float g_scratchValid[8][8];
 		float3 rm2 = RadianceMIPFilter(inTL, inTR, inBL, inBR, mipValid);
 		outRadiance2[baseCoord / 2] = rm2;
 		g_scratchRadiance[groupThreadID.x][groupThreadID.y] = rm2;
-		g_scratchValid[groupThreadID.x][groupThreadID.y] = any(mipValid > 0.0) ? 1.0 : 0.0;
+		g_scratchValid[groupThreadID.x][groupThreadID.y] = dot(mipValid, 1.0);
 	}
 
 	GroupMemoryBarrierWithGroupSync();
@@ -190,7 +190,7 @@ groupshared float g_scratchValid[8][8];
 		float3 rm3 = RadianceMIPFilter(inTL, inTR, inBL, inBR, mipValid);
 		outRadiance3[baseCoord / 4] = rm3;
 		g_scratchRadiance[groupThreadID.x][groupThreadID.y] = rm3;
-		g_scratchValid[groupThreadID.x][groupThreadID.y] = any(mipValid > 0.0) ? 1.0 : 0.0;
+		g_scratchValid[groupThreadID.x][groupThreadID.y] = dot(mipValid, 1.0);
 	}
 
 	GroupMemoryBarrierWithGroupSync();

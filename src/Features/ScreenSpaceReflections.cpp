@@ -60,7 +60,7 @@ void ScreenSpaceReflections::RestoreDefaultSettings()
 	resetReblurHistory = true;
 	outputReady = false;
 	denoisedThisFrame = false;
-	// The SSR define is baked into the deferred composite; DrawSSR rebuilds it on the render thread.
+	// The runtime toggle changes output availability, not the deferred shader permutation.
 	if (settings.Enabled != wasEnabled)
 		queuedEnabledChange = true;
 }
@@ -286,14 +286,17 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 		settings.SpecularMult = appliedE11Overlay.specularMult;
 	}
 	recompileFlag = recompileFlag || settings.HalfRes != previous.HalfRes;
-	if (settings.Enabled != previous.Enabled && globals::deferred)
-		globals::deferred->ClearShaderCache();
 	if (recompileFlag ||
 		settings.Enabled != previous.Enabled ||
 		settings.EnableREBLUR != previous.EnableREBLUR ||
 		settings.SpecMaxSteps != previous.SpecMaxSteps ||
-		settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback)
+		settings.HitDistA != previous.HitDistA ||
+		settings.HitDistB != previous.HitDistB ||
+		settings.HitDistC != previous.HitDistC ||
+		settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback) {
 		resetReblurHistory = true;
+		QueueHistoryReset();
+	}
 	outputReady = false;
 }
 
@@ -382,6 +385,7 @@ void ScreenSpaceReflections::ReleaseTraceResources()
 	for (auto& uav : hiZDepthUAVs) uav = nullptr;
 	texHiZDepth.reset();
 	reblurInitAttempted = false;
+	reblurRecoveryFullRes = false;
 	resetReblurHistory = true;
 }
 
@@ -479,24 +483,41 @@ void ScreenSpaceReflections::SetupNRDResources(uint32_t a_width, uint32_t a_heig
 	resetReblurHistory = true;
 	outputReady = false;
 	nrdReblurSpecular.Shutdown();
-	texNRDSpecInput.reset();
 	texNRDSpecOutput.reset();
 	const bool wantsReblur = WantsReblur() && NRDRendering::Service().CanDenoise() && NRDRendering::Service().AreGuidesReady();
 	NRDRendering::LogMemory("before SSR outputs", a_width, a_height);
-	texNRDSpecInput = eastl::make_unique<Texture2D>(specDesc, "SSR::NRDInput");
-	texNRDSpecInput->CreateSRV(srvDesc);
-	texNRDSpecInput->CreateUAV(uavDesc);
+	if (!texNRDSpecInput || texNRDSpecInput->desc.Width != a_width || texNRDSpecInput->desc.Height != a_height) {
+		texNRDSpecInput.reset();
+		texNRDSpecInput = eastl::make_unique<Texture2D>(specDesc, "SSR::NRDInput");
+		texNRDSpecInput->CreateSRV(srvDesc);
+		texNRDSpecInput->CreateUAV(uavDesc);
+	}
 
 	reblurInitAttempted = wantsReblur;
 	lastReblurAttemptFrame = globals::state->frameCount;
 	if (wantsReblur) {
-		texNRDSpecOutput = eastl::make_unique<Texture2D>(specDesc, "SSR::NRDOutput");
-		texNRDSpecOutput->CreateSRV(srvDesc);
-		texNRDSpecOutput->CreateUAV(uavDesc);
-		if (!nrdReblurSpecular.Init(a_width, a_height, nrd::Denoiser::REBLUR_SPECULAR, 0))
-			texNRDSpecOutput.reset();
+		try {
+			texNRDSpecOutput = eastl::make_unique<Texture2D>(specDesc, "SSR::NRDOutput");
+			texNRDSpecOutput->CreateSRV(srvDesc);
+			texNRDSpecOutput->CreateUAV(uavDesc);
+			if (!nrdReblurSpecular.Init(a_width, a_height, nrd::Denoiser::REBLUR_SPECULAR, 0))
+				DisableReblurForRetry();
+		} catch (const std::exception& e) {
+			logger::warn("[SSR] Optional REBLUR allocation failed: {}", e.what());
+			DisableReblurForRetry();
+		}
 	}
 	NRDRendering::LogMemory("after SSR outputs", a_width, a_height);
+}
+
+void ScreenSpaceReflections::DisableReblurForRetry()
+{
+	nrdReblurSpecular.Shutdown();
+	texNRDSpecOutput.reset();
+	reblurRecoveryFullRes = true;
+	reblurInitAttempted = true;
+	lastReblurAttemptFrame = globals::state->frameCount;
+	resetReblurHistory = true;
 }
 
 bool ScreenSpaceReflections::WantsReblur() const
@@ -532,23 +553,27 @@ void ScreenSpaceReflections::CompileComputeShaders()
 		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0")))
 			depthDownsampleCompute.attach(rawPtr);
 	}
-	{
-		std::vector<std::pair<const char*, const char*>> defines;
-		tracedHalfRes = settings.HalfRes && CanDenoise();
-		if (tracedHalfRes)
-			defines.push_back({ "SSR_HALF", "" });
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.push_back({ "DYNAMIC_CUBEMAPS", "" });
-		if (globals::features::skylighting.loaded)
-			defines.push_back({ "SKYLIGHTING", "" });
-		if (globals::features::ibl.loaded)
-			defines.push_back({ "IBL", "" });
-		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "specularGI.cs.hlsl";
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0")))
-			specularGICompute.attach(rawPtr);
-	}
+	CompileSpecularTraceShader();
 
 	recompileFlag = false;
+}
+
+void ScreenSpaceReflections::CompileSpecularTraceShader()
+{
+	specularGICompute = nullptr;
+	std::vector<std::pair<const char*, const char*>> defines;
+	tracedHalfRes = settings.HalfRes && CanDenoise() && !reblurRecoveryFullRes;
+	if (tracedHalfRes)
+		defines.push_back({ "SSR_HALF", "" });
+	if (globals::features::dynamicCubemaps.loaded)
+		defines.push_back({ "DYNAMIC_CUBEMAPS", "" });
+	if (globals::features::skylighting.loaded)
+		defines.push_back({ "SKYLIGHTING", "" });
+	if (globals::features::ibl.loaded)
+		defines.push_back({ "IBL", "" });
+	auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "specularGI.cs.hlsl";
+	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0")))
+		specularGICompute.attach(rawPtr);
 }
 
 bool ScreenSpaceReflections::CanDenoise() const
@@ -649,7 +674,7 @@ void ScreenSpaceReflections::DrawSSR()
 		return;
 	}
 
-	if ((settings.HalfRes && CanDenoise()) != tracedHalfRes) {
+	if ((settings.HalfRes && CanDenoise() && !reblurRecoveryFullRes) != tracedHalfRes) {
 		recompileFlag = true;
 		resetReblurHistory = true;
 	}
@@ -672,174 +697,206 @@ void ScreenSpaceReflections::DrawSSR()
 	lastDrawnFrame = frame;
 
 	UpdateSB();
-	NRDRendering::BindEye();
+	BuildHiZ();
+	TraceSpecular();
 
+	if (CanDenoise()) {
+		denoisedThisFrame = DenoiseSpecular();
+		resetReblurHistory = !denoisedThisFrame;
+		if (denoisedThisFrame) {
+			reblurRecoveryFullRes = false;
+		} else {
+			DisableReblurForRetry();
+			if (tracedHalfRes) {
+				// The sparse trace is not a valid raw result. Reuse Hi-Z and
+				// re-trace the active rect using the full-resolution permutation.
+				CompileSpecularTraceShader();
+				if (!specularGICompute) {
+					recompileFlag = true;
+					return;
+				}
+				TraceSpecular();
+			}
+		}
+	}
+	outputReady = !tracedHalfRes || denoisedThisFrame;
+	lastOutputFrame = globals::state->frameCount;
+}
+
+void ScreenSpaceReflections::BindTraceState()
+{
 	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	auto rts = renderer->GetRuntimeData().renderTargets;
-
-	float2 size = NRDRendering::ActiveSize();
-	auto resolution = std::array{ (uint)size.x, (uint)size.y };
-	float2 dynres = { floor(size.x), floor(size.y) };
-
-	std::array<ID3D11SamplerState*, 2> samplers = { pointClampSampler.get(), linearClampSampler.get() };
+	NRDRendering::BindEye();
 	auto cb = ssrCB->CB();
-
 	context->CSSetConstantBuffers(1, 1, &cb);
 	globals::state->BindSharedDataCS(context);
-	context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
+	ID3D11SamplerState* samplers[2] = { pointClampSampler.get(), linearClampSampler.get() };
+	context->CSSetSamplers(0, 2, samplers);
+}
 
-	auto resetViews = [&]() {
+namespace
+{
+	void ClearSSRViews()
+	{
+		auto context = globals::d3d::context;
 		ID3D11ShaderResourceView* nullSRVs[8] = {};
 		ID3D11UnorderedAccessView* nullUAVs[8] = {};
 		context->CSSetShaderResources(0, 8, nullSRVs);
 		context->CSSetShaderResources(18, 2, nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-	};
-
-	// Hi-Z depth pyramid
-	{
-		CS_GPU_PASS("ScreenSpaceReflections::HiZDepth");
-
-		uint firstDownsampleMip = 0;
-		const bool canFuseFirstFiveMips = numHiZMips >= 5 &&
-		                                  (texHiZDepth->desc.Width & 15u) == 0 &&
-		                                  (texHiZDepth->desc.Height & 15u) == 0;
-		if (canFuseFirstFiveMips) {
-			// Build mip 0-4 in one pass. Each group covers a 16x16 source tile,
-			// then performs the same min-Z reduction in group-shared memory.
-			resetViews();
-			auto srv = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
-			context->CSSetShaderResources(0, 1, &srv);
-			std::array<ID3D11UnorderedAccessView*, 5> uavs;
-			for (uint i = 0; i < (uint)uavs.size(); ++i)
-				uavs[i] = hiZDepthUAVs[i].get();
-			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-			context->CSSetShader(prefilterHiZMipsCompute.get(), nullptr, 0);
-			context->Dispatch(((uint)dynres.x + 15) / 16, ((uint)dynres.y + 15) / 16, 1);
-			firstDownsampleMip = 4;
-		} else {
-			// Small or non-16-aligned render targets keep the generic path so its
-			// NPOT edge-reduction behavior remains unchanged.
-			resetViews();
-			auto srv = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
-			context->CSSetShaderResources(0, 1, &srv);
-			ID3D11UnorderedAccessView* uav = hiZDepthUAVs[0].get();
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->CSSetShader(prefilterHiZDepthCompute.get(), nullptr, 0);
-			context->Dispatch(((uint)dynres.x + 7) / 8, ((uint)dynres.y + 7) / 8, 1);
-		}
-
-		// Min-Z downsample mip chain
-		for (uint i = firstDownsampleMip; i < numHiZMips - 1; ++i) {
-			// Round up: the ray march addresses cell floor(dynamicSize / 2^mip), which is a partial cell whenever the
-			// dynamic size is not a multiple of the mip's texel size. Rounding down left that cell holding depth from
-			// whatever render scale last covered it. The shader bounds writes by the mip's real dimensions.
-			const uint shift = i + 1;
-			uint outW = std::max(1u, ((uint)size.x + (1u << shift) - 1) >> shift);
-			uint outH = std::max(1u, ((uint)size.y + (1u << shift) - 1) >> shift);
-
-			resetViews();
-			ID3D11ShaderResourceView* inSrv = hiZDepthSRVs[i].get();
-			ID3D11UnorderedAccessView* outUav = hiZDepthUAVs[i + 1].get();
-			context->CSSetShaderResources(0, 1, &inSrv);
-			context->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-			context->CSSetShader(depthDownsampleCompute.get(), nullptr, 0);
-			context->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
-		}
-
-		resetViews();
 	}
+}
 
-	// Specular GI ray march
-	{
-		CS_GPU_PASS("ScreenSpaceReflections::SpecularGI");
-
-		auto normal = rts[NORMALROUGHNESS];
-		auto main = rts[globals::deferred->forwardRenderTargets[0]];
-
-		auto& dynamicCubemaps = globals::features::dynamicCubemaps;
-		auto& ibl = globals::features::ibl;
-		auto& skylighting = globals::features::skylighting;
-
-		resetViews();
-		std::array<ID3D11ShaderResourceView*, 7> specSRVs = { nullptr };
-		specSRVs[0] = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
-		specSRVs[1] = NRDRendering::Crop(NRDRendering::Input::Normal, Util::AsReal(normal.SRV));
-		specSRVs[2] = NRDRendering::Crop(NRDRendering::Input::Main, Util::AsReal(main.SRV));
-		specSRVs[3] = texHiZDepth->srv.get();
-		specSRVs[4] = dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr;
-		specSRVs[5] = dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr;
-		specSRVs[6] = dynamicCubemaps.loaded && skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
-		ID3D11ShaderResourceView* iblViews[2] = { ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr, ibl.loaded && ibl.skyIBLTexture ? ibl.skyIBLTexture->srv.get() : nullptr };
-
-		ID3D11UnorderedAccessView* specUAV = texNRDSpecInput->uav.get();
-
-		context->CSSetShaderResources(0, (uint)specSRVs.size(), specSRVs.data());
-		context->CSSetShaderResources(76, 2, iblViews);
-		ID3D11ShaderResourceView* skyViews[2] = { skylighting.loaded && skylighting.texProbeCoverage ? skylighting.texProbeCoverage->srv.get() : nullptr, skylighting.loaded && skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr };
-		context->CSSetShaderResources(18, 2, skyViews);
-		context->CSSetUnorderedAccessViews(0, 1, &specUAV, nullptr);
-		context->CSSetShader(specularGICompute.get(), nullptr, 0);
-
-		uint specDispatchX = tracedHalfRes ? (resolution[0] + 1) / 2 : resolution[0];
-		uint specDispatchY = resolution[1];
-
-		context->Dispatch((specDispatchX + 7u) >> 3, (specDispatchY + 7u) >> 3, 1);
-
-		iblViews[0] = iblViews[1] = nullptr;
-		context->CSSetShaderResources(76, 2, iblViews);
-		resetViews();
-	}
-
-	// REBLUR denoise (specular)
-	auto& nrdSvc = NRDRendering::Service();
-	if (settings.EnableREBLUR && nrdReblurSpecular.IsValid() && nrdSvc.loaded && nrdSvc.AreGuidesReady()) {
-		CS_GPU_PASS("ScreenSpaceReflections::ReblurSpecular");
-
-		if (!nrdSvc.RefreshMotionVectors()) {
-			QueueHistoryReset();
-			NRDRendering::ClearComputeBindings();
-			return;
-		}
-		auto commonSettings = nrdSvc.GetCommonSettings();
-		commonSettings.splitScreen = settings.Reblur.SplitScreen;
-		commonSettings.enableValidation = settings.Reblur.EnableValidation;
-		if (resetReblurHistory)
-			commonSettings.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;
-		nrdReblurSpecular.SetCommonSettings(commonSettings);
-
-		nrdSvc.ApplyReblurSettings(reblurSpecularSettings, settings.Reblur,
-			tracedHalfRes ? nrd::CheckerboardMode::BLACK : nrd::CheckerboardMode::OFF);
-		reblurSpecularSettings.hitDistanceParameters.A = settings.HitDistA;
-		reblurSpecularSettings.hitDistanceParameters.B = settings.HitDistB;
-		reblurSpecularSettings.hitDistanceParameters.C = settings.HitDistC;
-		reblurSpecularSettings.specularPrepassBlurRadius = std::max(settings.SpecularPrepassBlurRadius, 0.0f);
-		reblurSpecularSettings.usePrepassOnlyForSpecularMotionEstimation = settings.UsePrepassOnlyForSpecularMotionEstimation;
-		nrdReblurSpecular.SetDenoiserSettings(&reblurSpecularSettings);
-
-		nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_MV, nrdSvc.GetMotionVectorSRV());
-		nrdReblurSpecular.SetNamedUAV(nrd::ResourceType::IN_MV, nrdSvc.GetMotionVectorUAV());
-		nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_NORMAL_ROUGHNESS, nrdSvc.GetNormalRoughnessSRV());
-		nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_VIEWZ, nrdSvc.GetViewZSRV());
-		nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, texNRDSpecInput->srv.get());
-		nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, texNRDSpecOutput->srv.get());
-		nrdReblurSpecular.SetNamedUAV(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, texNRDSpecOutput->uav.get());
-
-		denoisedThisFrame = nrdReblurSpecular.Dispatch();
-		resetReblurHistory = !denoisedThisFrame;
-	}
-
-	// cleanup
-	resetViews();
-	samplers.fill(nullptr);
-	cb = nullptr;
-
+void ScreenSpaceReflections::ClearTraceState()
+{
+	ClearSSRViews();
+	auto context = globals::d3d::context;
+	ID3D11Buffer* cb = nullptr;
+	ID3D11SamplerState* samplers[2] = {};
 	context->CSSetConstantBuffers(1, 1, &cb);
-	context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
+	context->CSSetSamplers(0, 2, samplers);
 	context->CSSetShader(nullptr, nullptr, 0);
-	outputReady = !tracedHalfRes || denoisedThisFrame;
-	lastOutputFrame = globals::state->frameCount;
+}
+
+void ScreenSpaceReflections::BuildHiZ()
+{
+	BindTraceState();
+	auto context = globals::d3d::context;
+	const auto size = NRDRendering::ActiveSize();
+	const auto dynres = size;
+	CS_GPU_PASS("ScreenSpaceReflections::HiZDepth");
+
+	uint firstDownsampleMip = 0;
+	const bool canFuseFirstFiveMips = numHiZMips >= 5 &&
+	                                  (texHiZDepth->desc.Width & 15u) == 0 &&
+	                                  (texHiZDepth->desc.Height & 15u) == 0;
+	if (canFuseFirstFiveMips) {
+		// Build mip 0-4 in one pass. Each group covers a 16x16 source tile,
+		// then performs the same min-Z reduction in group-shared memory.
+		ClearSSRViews();
+		auto srv = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
+		context->CSSetShaderResources(0, 1, &srv);
+		std::array<ID3D11UnorderedAccessView*, 5> uavs;
+		for (uint i = 0; i < (uint)uavs.size(); ++i)
+			uavs[i] = hiZDepthUAVs[i].get();
+		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
+		context->CSSetShader(prefilterHiZMipsCompute.get(), nullptr, 0);
+		context->Dispatch(((uint)dynres.x + 15) / 16, ((uint)dynres.y + 15) / 16, 1);
+		firstDownsampleMip = 4;
+	} else {
+		// Small or non-16-aligned render targets keep the generic path so its
+		// NPOT edge-reduction behavior remains unchanged.
+		ClearSSRViews();
+		auto srv = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
+		context->CSSetShaderResources(0, 1, &srv);
+		ID3D11UnorderedAccessView* uav = hiZDepthUAVs[0].get();
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(prefilterHiZDepthCompute.get(), nullptr, 0);
+		context->Dispatch(((uint)dynres.x + 7) / 8, ((uint)dynres.y + 7) / 8, 1);
+	}
+
+	// Min-Z downsample mip chain
+	for (uint i = firstDownsampleMip; i < numHiZMips - 1; ++i) {
+		// Round up: the ray march addresses cell floor(dynamicSize / 2^mip), which is a partial cell whenever the
+		// dynamic size is not a multiple of the mip's texel size. Rounding down left that cell holding depth from
+		// whatever render scale last covered it. The shader bounds writes by the mip's real dimensions.
+		const uint shift = i + 1;
+		uint outW = std::max(1u, ((uint)size.x + (1u << shift) - 1) >> shift);
+		uint outH = std::max(1u, ((uint)size.y + (1u << shift) - 1) >> shift);
+
+		ClearSSRViews();
+		ID3D11ShaderResourceView* inSrv = hiZDepthSRVs[i].get();
+		ID3D11UnorderedAccessView* outUav = hiZDepthUAVs[i + 1].get();
+		context->CSSetShaderResources(0, 1, &inSrv);
+		context->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
+		context->CSSetShader(depthDownsampleCompute.get(), nullptr, 0);
+		context->Dispatch((outW + 7) / 8, (outH + 7) / 8, 1);
+	}
+
+	ClearTraceState();
+}
+
+void ScreenSpaceReflections::TraceSpecular()
+{
+	BindTraceState();
+	auto context = globals::d3d::context;
+	auto rts = globals::game::renderer->GetRuntimeData().renderTargets;
+	const auto size = NRDRendering::ActiveSize();
+	const auto resolution = std::array{ (uint)size.x, (uint)size.y };
+	CS_GPU_PASS("ScreenSpaceReflections::SpecularGI");
+
+	auto normal = rts[NORMALROUGHNESS];
+	auto main = rts[globals::deferred->forwardRenderTargets[0]];
+
+	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
+	auto& ibl = globals::features::ibl;
+	auto& skylighting = globals::features::skylighting;
+
+	ClearSSRViews();
+	std::array<ID3D11ShaderResourceView*, 7> specSRVs = { nullptr };
+	specSRVs[0] = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
+	specSRVs[1] = NRDRendering::Crop(NRDRendering::Input::Normal, Util::AsReal(normal.SRV));
+	specSRVs[2] = NRDRendering::Crop(NRDRendering::Input::Main, Util::AsReal(main.SRV));
+	specSRVs[3] = texHiZDepth->srv.get();
+	specSRVs[4] = dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr;
+	specSRVs[5] = dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr;
+	specSRVs[6] = dynamicCubemaps.loaded && skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
+	ID3D11ShaderResourceView* iblViews[2] = { ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr, ibl.loaded && ibl.skyIBLTexture ? ibl.skyIBLTexture->srv.get() : nullptr };
+
+	ID3D11UnorderedAccessView* specUAV = texNRDSpecInput->uav.get();
+
+	context->CSSetShaderResources(0, (uint)specSRVs.size(), specSRVs.data());
+	context->CSSetShaderResources(76, 2, iblViews);
+	ID3D11ShaderResourceView* skyViews[2] = { skylighting.loaded && skylighting.texProbeCoverage ? skylighting.texProbeCoverage->srv.get() : nullptr, skylighting.loaded && skylighting.texZenithOcclusion ? skylighting.texZenithOcclusion->srv.get() : nullptr };
+	context->CSSetShaderResources(18, 2, skyViews);
+	context->CSSetUnorderedAccessViews(0, 1, &specUAV, nullptr);
+	context->CSSetShader(specularGICompute.get(), nullptr, 0);
+
+	uint specDispatchX = tracedHalfRes ? (resolution[0] + 1) / 2 : resolution[0];
+	uint specDispatchY = resolution[1];
+
+	context->Dispatch((specDispatchX + 7u) >> 3, (specDispatchY + 7u) >> 3, 1);
+
+	iblViews[0] = iblViews[1] = nullptr;
+	context->CSSetShaderResources(76, 2, iblViews);
+	ClearTraceState();
+}
+
+bool ScreenSpaceReflections::DenoiseSpecular()
+{
+	auto& nrdSvc = NRDRendering::Service();
+	CS_GPU_PASS("ScreenSpaceReflections::ReblurSpecular");
+
+	if (!nrdSvc.RefreshMotionVectors()) {
+		return false;
+	}
+	auto commonSettings = nrdSvc.GetCommonSettings();
+	commonSettings.splitScreen = settings.Reblur.SplitScreen;
+	commonSettings.enableValidation = settings.Reblur.EnableValidation;
+	if (resetReblurHistory)
+		commonSettings.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;
+	nrdReblurSpecular.SetCommonSettings(commonSettings);
+
+	nrdSvc.ApplyReblurSettings(reblurSpecularSettings, settings.Reblur,
+		tracedHalfRes ? nrd::CheckerboardMode::BLACK : nrd::CheckerboardMode::OFF);
+	reblurSpecularSettings.hitDistanceParameters.A = settings.HitDistA;
+	reblurSpecularSettings.hitDistanceParameters.B = settings.HitDistB;
+	reblurSpecularSettings.hitDistanceParameters.C = settings.HitDistC;
+	reblurSpecularSettings.specularPrepassBlurRadius = std::max(settings.SpecularPrepassBlurRadius, 0.0f);
+	reblurSpecularSettings.usePrepassOnlyForSpecularMotionEstimation = settings.UsePrepassOnlyForSpecularMotionEstimation;
+	nrdReblurSpecular.SetDenoiserSettings(&reblurSpecularSettings);
+
+	nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_MV, nrdSvc.GetMotionVectorSRV());
+	nrdReblurSpecular.SetNamedUAV(nrd::ResourceType::IN_MV, nrdSvc.GetMotionVectorUAV());
+	nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_NORMAL_ROUGHNESS, nrdSvc.GetNormalRoughnessSRV());
+	nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_VIEWZ, nrdSvc.GetViewZSRV());
+	nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, texNRDSpecInput->srv.get());
+	nrdReblurSpecular.SetNamedSRV(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, texNRDSpecOutput->srv.get());
+	nrdReblurSpecular.SetNamedUAV(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, texNRDSpecOutput->uav.get());
+
+	const bool success = nrdReblurSpecular.Dispatch();
+	ClearTraceState();
+	return success;
 }
 
 ID3D11ShaderResourceView* ScreenSpaceReflections::GetOutputTexture()

@@ -61,6 +61,13 @@ struct ScreenSpaceReflections : Feature
 	bool CanDenoise() const;
 
 	void DrawSSR();
+	void BindTraceState();
+	void ClearTraceState();
+	void BuildHiZ();
+	void TraceSpecular();
+	bool DenoiseSpecular();
+	void CompileSpecularTraceShader();
+	void DisableReblurForRetry();
 	void UpdateSB();
 
 	ID3D11ShaderResourceView* GetOutputTexture();
@@ -69,7 +76,7 @@ struct ScreenSpaceReflections : Feature
 
 	bool recompileFlag = false;
 	bool tracedHalfRes = false;
-	/// Set off the render thread when Enabled changes; DrawSSR rebuilds the deferred composite that bakes the SSR define.
+	/// Set off the render thread when Enabled changes; reset history without changing the deferred permutation.
 	std::atomic<bool> queuedEnabledChange{ false };
 	std::atomic<bool> queuedHistoryReset{ true };
 	void QueueHistoryReset() { queuedHistoryReset.store(true, std::memory_order_release); }
@@ -191,6 +198,7 @@ struct ScreenSpaceReflections : Feature
 	nrd::ReblurSettings reblurSpecularSettings{};
 	bool resetReblurHistory = true;
 	bool reblurInitAttempted = false;
+	bool reblurRecoveryFullRes = false;
 	uint32_t lastReblurAttemptFrame = 0;
 	uint32_t seenNRDHistoryGeneration = 0;
 	std::array<uint, 3> lastFallbackIBLMode{};

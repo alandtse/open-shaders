@@ -79,6 +79,10 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	if (abs(depth - FrameBuffer::FarPlaneDepth()) <= 1e-6)
 		return;
 
+	// Zero hit distance is the raw tracer's skipped-sample sentinel, not black light.
+	if ((SharedData::ssgiSettings.RawDiffuse & (1u << NRDPortEye)) != 0 && SsgiTexture[dispatchID.xy].w <= 0.0)
+		return;
+
 	float3 linAlbedo = Color::IrradianceToLinear(AlbedoTexture[dispatchID.xy] / Color::PBRLightingScale);
 	float3 ssgiIl = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIILSkin(dispatchID.xy) : SampleSSGIIL(dispatchID.xy);
 	ssgiIl = max(lerp(Color::RGBToLuminance(ssgiIl), ssgiIl, NRDPortILSaturation), 0.0);

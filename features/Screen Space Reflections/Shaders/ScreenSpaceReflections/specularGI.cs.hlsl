@@ -463,7 +463,8 @@ float SSRT_ValidateHit(float3 hit,
 	float screenConfidence = isBackfaceHit ? traceWeight : confidence;
 	float3 sampleColor = 0;
 	if (confidence > 0.0f) {
-		sampleColor = NRDPort::SceneToLinear(ScreenColorTexture.SampleLevel(LinearSampler, hit.xy * (FrameDim * RcpTexDim), 0).xyz);
+		const float2 sampleUV = clamp(hit.xy * FrameDim, 0.5, FrameDim - 0.5) * RcpTexDim;
+		sampleColor = NRDPort::SceneToLinear(ScreenColorTexture.SampleLevel(LinearSampler, sampleUV, 0).xyz);
 		sampleColor *= SharedData::ssrSettings.SpecularMult;
 	}
 

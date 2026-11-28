@@ -143,8 +143,10 @@ float2 SpatioTemporalNoise(uint2 pixCoord, uint temporalIndex)  // without TAA, 
 
 uint ComputeOccludedBitfield(float minHorizon, float maxHorizon, inout uint globalOccludedBitfield)
 {
-	uint startHorizonInt = min((uint)(saturate(minHorizon) * SSGI_MAX_RAY), SSGI_MAX_RAY);
-	uint angleHorizonInt = min((uint)ceil(saturate(maxHorizon - minHorizon) * SSGI_MAX_RAY), SSGI_MAX_RAY - startHorizonInt);
+	// A bit represents the midpoint of its angular bin; the interval is half-open.
+	uint startHorizonInt = (uint)clamp(ceil(saturate(minHorizon) * SSGI_MAX_RAY - 0.5), 0.0, (float)SSGI_MAX_RAY);
+	uint endHorizonInt = (uint)clamp(ceil(saturate(maxHorizon) * SSGI_MAX_RAY - 0.5), 0.0, (float)SSGI_MAX_RAY);
+	uint angleHorizonInt = max(endHorizonInt, startHorizonInt) - startHorizonInt;
 
 	if (angleHorizonInt == 0)
 		return 0;
@@ -272,11 +274,11 @@ void CalculateGI(
 	const float noiseStep = localNoise.y;
 	const float noiseDirection = localNoise.x;
 
-	const float3 pixCenterPos = ScreenToViewPosition(normalizedScreenPos, viewspaceZ) + viewspaceNormal * SSGI_NORMAL_BIAS * viewspaceZ;
-	const float3 viewVec = normalize(-pixCenterPos);
-
-	if (dot(viewVec, pixCenterPos) > 0)
+	const float3 receiverPos = ScreenToViewPosition(normalizedScreenPos, viewspaceZ);
+	const float3 viewVec = normalize(-receiverPos);
+	if (dot(viewspaceNormal, viewVec) < 0.0)
 		viewspaceNormal = -viewspaceNormal;
+	const float3 pixCenterPos = receiverPos + viewspaceNormal * SSGI_NORMAL_BIAS * viewspaceZ;
 
 	float normHitDist = 0;
 	float3 totalRadiance = 0;
