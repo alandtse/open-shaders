@@ -1208,6 +1208,15 @@ namespace ShadowCasterManager
 		}
 	}
 
+	static int32_t s_lastPlayerMotionFrame = -1;
+	static bool s_playerWasMoving = false;
+
+	static bool NeedsPlayerPose(const LightEntry& entry)
+	{
+		return entry.playerProtected && s_lastPlayerMotionFrame >= 0 &&
+		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light);
+	}
+
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
 		RE::ShadowSceneNode* ssn, int slotIndex, const RE::NiAVObject* carrier)
 	{
@@ -1354,9 +1363,9 @@ namespace ShadowCasterManager
 				// starves the redraw budget. Deferred bakes stay queued; with
 				// no valid seed the light renders full instead.
 				if (mode == CasterPass::StaticOnly &&
-					s_staticBakeCount.load(std::memory_order_relaxed) >= 2u) {
+					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u || (slotInRange && NeedsPlayerPose(s_lights.Lights[slotIndex])))) {
 					st->bakeQueued = true;
-					if (staticValid && !st->bakeStale) {
+					if (staticValid && !st->bakeStale && SplitPoseMatches(light, *st)) {
 						mode = CasterPass::DynamicOnly;
 					} else {
 						mode = CasterPass::All;
@@ -2305,7 +2314,7 @@ namespace ShadowCasterManager
 		RE::BSCullingProcess* globalCull = globalCullingProcesses.empty() ? nullptr : globalCullingProcesses.front();
 
 		int wantCount = 0;
-		const auto seat = [&wantCount](CandidateLight& c) {
+		const auto seat = [&wantCount](CandidateLight& c, bool inView = true) {
 			// Impact floor: a below-floor light converts to a non-shadow light
 			// (keeps diffuse via clusters, drops redraw), same path as over-budget.
 			if (c.belowFloor) {
@@ -2316,7 +2325,7 @@ namespace ShadowCasterManager
 				c.chosen = true;
 				wantCount++;
 				ResumeAfterRelease(c.light);
-			} else if (s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
+			} else if (inView && s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
 				// Kept past the count while it fades out; the newcomer finds no free slot until then.
 				c.chosen = true;
 				c.fadingOut = true;
@@ -2459,7 +2468,7 @@ namespace ShadowCasterManager
 			while (nextPastCap < pastCap.size())
 				seat(*pastCap[nextPastCap++]);
 			for (auto* held : heldOffView) {
-				seat(*held);
+				seat(*held, false);
 				// One that found no slot has no shadow left to keep, so its tile may go to the lights in view.
 				if (!held->chosen)
 					s_cameraHold.erase(held->light);
@@ -2685,8 +2694,7 @@ namespace ShadowCasterManager
 					// A tile can be parked at any light-free index; reclaim it only inside the point range.
 					if (ownerIdx >= pointFirst && ownerIdx < pointEnd && !s_lights.Lights[ownerIdx].Light) {
 						s_lights.Lights[ownerIdx].Light = c.light;
-						if (s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps)
-							s_lights.Lights[ownerIdx].FadeStartSeconds = Util::GetNowSecs();
+						s_lights.Lights[ownerIdx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 						reclaimed = true;
 					}
 				}
@@ -2718,12 +2726,11 @@ namespace ShadowCasterManager
 					s_splitState.erase(splitIt);
 				}
 				if (auto* ni = cp->light->light.get()) {
-					s_fadedOutLights.erase(ni);
+					s_lights.Lights[idx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 					ResetScoreAnchor(ni);
 					s_hashRadiusAnchor.erase(ni);
 				}
 				s_lights.Lights[idx].Light = cp->light;
-				s_lights.Lights[idx].fadeOnAdmit = s_settings.FadeShadowSwaps;
 			}
 
 			// Update sun slot (slot 0).
@@ -2883,7 +2890,7 @@ namespace ShadowCasterManager
 				cameraHoldSkips.push_back(&e);
 				continue;
 			}
-			if (e.ReleaseStartSeconds >= 0.0) {
+			if (e.ReleaseStartSeconds >= 0.0 && !NeedsPlayerPose(e)) {
 				e.skippedThisFrame = true;
 				continue;
 			}
@@ -3274,7 +3281,8 @@ namespace ShadowCasterManager
 		if (e->LastDrawnFrame < 0) {
 			const auto* ni = e->Light ? e->Light->light.get() : nullptr;
 			PruneIfOversized(s_everHadShadow, 1024);
-			if (!ni || s_everHadShadow.insert(ni).second || e->fadeOnAdmit)
+			const bool firstShadow = !ni || s_everHadShadow.insert(ni).second;
+			if ((firstShadow || e->fadeOnAdmit) && !(AtlasActive() && HasSampledShadowForOwner(ni)))
 				e->FadeStartSeconds = Util::GetNowSecs();
 		}
 		e->fadeOnAdmit = false;
@@ -3331,6 +3339,11 @@ namespace ShadowCasterManager
 				continue;
 			int32_t budgetEstimate = s_budget.GetCost(e->Light);
 			if (e->playerProtected && (maxRedraw <= 0 || budgetEstimate > budgetRemain)) {
+				AtlasTileTexels held{};
+				if (!isFirst && AtlasActive() && GetSlotTileTexels(e->Index, held) && held.contentValid) {
+					anyCostRejected |= budgetEstimate > budgetRemain;
+					continue;
+				}
 				s_schedDiag.player_forced_past_budget++;
 				s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
 			}
@@ -3353,6 +3366,29 @@ namespace ShadowCasterManager
 				continue;
 			}
 			anyCostRejected = true;
+		}
+
+		// Follow the moving player with spare budget after servicing all normally due shadows.
+		if (s_lastPlayerMotionFrame >= 0 && AtlasActive()) {
+			for (auto* e : pending) {
+				if (maxRedraw <= 0 || budgetRemain <= 0 || !e->playerProtected)
+					break;
+				if (e->RedrawFrame || !NeedsPlayerPose(*e))
+					continue;
+				AtlasTileTexels held{};
+				if (!GetSlotTileTexels(e->Index, held) || !held.contentValid)
+					continue;
+				const int32_t cost = s_budget.GetCost(e->Light);
+				if (cost > budgetRemain) {
+					anyCostRejected = true;
+					continue;
+				}
+				budgetRemain -= cost;
+				--maxRedraw;
+				e->RedrawFrame = true;
+				AdmitRedraw(e, now);
+				latchGeomHash(e);
+			}
 		}
 	}
 
@@ -3487,6 +3523,11 @@ namespace ShadowCasterManager
 		int32_t budgetRemain = static_cast<int32_t>(budget * 1000.0);
 		bool isFirst = true;
 		int32_t now = *globals::game::frameCounter;
+
+		const bool playerMoving = AtlasActive() && s_settings.ProtectPlayerShadows && globals::game::player && globals::game::player->IsMoving();
+		if (playerMoving || s_playerWasMoving)
+			s_lastPlayerMotionFrame = now;
+		s_playerWasMoving = playerMoving;
 
 		// Maintains the per-slot consecutive-absence streak, consumed by the audit's
 		// Q2 counterfactual, the real hard skip, and occlusionConfidence further down.
@@ -4268,6 +4309,8 @@ namespace ShadowCasterManager
 		// ClearLightArrays frees the lights but doesn't shrink activeShadowLights, so
 		// scoring it now touches freed memory. Load-bearing: don't remove this return.
 		if (s_pendingSessionReset.exchange(false, std::memory_order_acquire)) {
+			s_lastPlayerMotionFrame = -1;
+			s_playerWasMoving = false;
 			s_everHadShadow.clear();
 			s_fadedOutLights.clear();
 			s_lastValidFrame.clear();
@@ -4617,7 +4660,7 @@ namespace ShadowCasterManager
 							if (rendered && !compositeKeepPrior && composedContent) {
 								if (!resizeAfterComposite)
 									e.renderedScale = e.pendingScale;
-								MarkSlotTileRendered(i, compositeValid);
+								MarkSlotTileRendered(i, compositeValid, *globals::game::frameCounter);
 							}
 							if (resizeAfterComposite) {
 								// Staging a larger tile invalidates the static seed this draw was queued to use.
@@ -4652,7 +4695,7 @@ namespace ShadowCasterManager
 					// contentValid=false, so the sample side reads UNSHADOWED, never a
 					// degenerate (cleared) tile, even under high pressure.
 					if (!emptyRender)
-						MarkSlotTileRendered(i);
+						MarkSlotTileRendered(i, true, *globals::game::frameCounter);
 				}
 			}
 		}
