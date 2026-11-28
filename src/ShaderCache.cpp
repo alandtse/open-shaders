@@ -3487,6 +3487,14 @@ namespace SIE
 		       (standaloneGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire) && standaloneCompletedTasks + standaloneFailedTasks < standaloneTotalTasks);
 	}
 
+	uint32_t ShaderCache::GetStandalonePending()
+	{
+		std::scoped_lock lock(standaloneMutex);
+		if (standaloneGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
+			return 0;
+		return static_cast<uint32_t>(standaloneTotalTasks - standaloneCompletedTasks - standaloneFailedTasks);
+	}
+
 	bool ShaderCache::IsGenerationStale(std::optional<uint64_t> a_taskGeneration) const
 	{
 		return a_taskGeneration && *a_taskGeneration != compilationSet.generation.load(std::memory_order_acquire);

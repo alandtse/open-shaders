@@ -724,8 +724,32 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Color.w = input.TexCoord2.x * (baseColor.w * input.Color.w);
 #		else
 
+	float3 vertexColor = input.Color.xyz;
+	bool moonDiscOverride = false;
+#			if defined(PHYSICAL_SKY) && defined(TEX) && !defined(DITHER) && !defined(CLOUDS) && !defined(MOONMASK)
+	if (SharedData::physSkyData.enabled && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsMoon)) {
+		const float4 discRadiance = SharedData::physSkyData.moonDiscRadiance[(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSecunda) ? 1 : 0];
+		// Glare mode scales the glare-tinted texture so its mean integrates to the light's illuminance; a negative mode keeps the vanilla disc
+		moonDiscOverride = discRadiance.w >= 0.0;
+		if (discRadiance.w == 0.0)
+			vertexColor = discRadiance.rgb;
+		else if (discRadiance.w > 0.0)
+			vertexColor /= max(Color::RGBToLuminance(discRadiance.rgb * vertexColor), 1e-6);
+	}
+#			endif
+
 	psout.Color.w = input.Color.w * baseColor.w;
-	psout.Color.xyz = ComposeSkyColor(input.Color.xyz, baseColor.xyz, skyScale, composeAuthoredSky) * skyBrightnessMultiplier;
+	psout.Color.xyz = ComposeSkyColor(input.Color.xyz, baseColor.xyz, skyScale, composeAuthoredSky);
+	// The disc radiance is already linear, so only the texture and offset are decoded
+	if (moonDiscOverride)
+		psout.Color.xyz = vertexColor * (composeAuthoredSky ? Color::Sky(baseColor.xyz) : baseColor.xyz) + Color::Sky(skyScale);
+	psout.Color.xyz *= skyBrightnessMultiplier;
+
+#			if defined(PROCEDURAL_SUN) && defined(TEX)
+	// The disc intensity and HDR gain can multiply past the render target's range
+	if (standaloneSunActive)
+		psout.Color.xyz = clamp(psout.Color.xyz, 0.0f, SunDisc::MaxRadiance);
+#			endif
 
 #			if defined(EFFECTS11_PROCEDURAL_SUN)
 	[branch] if (proceduralSunActive)

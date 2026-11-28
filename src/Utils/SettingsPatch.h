@@ -57,6 +57,10 @@ namespace Util::Settings
 	/** @brief Erases one setting leaf and empty parent groups without removing metadata or array elements. */
 	bool EraseSettingPath(json& document, const json::json_pointer& pointer);
 
+	/** @brief Erases the keys of a_incoming that a_known lacks or holds with another type, appending their dotted paths to a_out. */
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out);
+
 	// Collects keys of a_incoming that a_known has no counterpart for, as dotted
 	// paths, recursing into nested groups. The settings serializers drop keys they
 	// don't recognize, so a mis-nested or misspelled key would otherwise apply

@@ -2540,7 +2540,6 @@
     "feature.perf_overlay.overlay_comparing": "Jämför %s (%zu av %zu)",
     "feature.perf_overlay.overlay_title": "Prestandaöverlägg",
     "feature.perf_overlay.pass_filter_hint": "Välj vilka funktioner som visas i diagrammet. Högerklicka på en grupp på profilsidan, eller använd en funktions kostnadschip för att göra detsamma.",
-    "feature.perf_overlay.position": "Position:",
     "feature.perf_overlay.post_fg_calculated": "Efter FG: Beräknad tidsmätning (2× före FG)",
     "feature.perf_overlay.post_fg_derived": "Efter FG: Härledd från rapporterat växlingsantal",
     "feature.perf_overlay.post_fg_fps": "FPS efter FG:",
@@ -5229,7 +5228,6 @@
     "feature.weather_picker.thunder_freq_info_8": "Obs: Creation Kit tolkar detta värde olinjärt",
     "feature.weather_picker.thunder_frequency": "Åskfrekvens: %u",
     "feature.weather_picker.time_control": "Tidsstyrning",
-    "feature.weather_picker.toggle_with": "Växla med ",
     "feature.weather_picker.tooltip_editor_id_2": "Editor-ID: %s",
     "feature.weather_picker.tooltip_flags": "Flaggor: %s",
     "feature.weather_picker.tooltip_flags_none": "Flaggor: ingen",
@@ -6910,5 +6908,14 @@
     "ui.vr.color_coding_primary": "Gul = primär handkontroll",
     "ui.vr.color_coding_secondary": "Blå = sekundär handkontroll",
     "ui.vr.primary_controller": "(Primär handkontroll)",
-    "ui.vr.secondary_controller": "(Sekundär handkontroll)"
+    "ui.vr.secondary_controller": "(Sekundär handkontroll)",
+    "feature.scene_manager.overwrites.export.toolbar_tooltip": "Skriver en eller flera funktioners inställningar till ett Baseline-förinställningspaket, som tillämpas från sidan Förinställningar. Scenlager utelämnas.\nFör en fullständig förinställning med scenlager använder du Exportera förinställning i CS-redigeraren (Ctrl+Skift+S).",
+    "feature.scene_manager.overwrites.feature": "Funktion",
+    "feature.scene_manager.overwrites.not_applied_tooltip": "Dessa anger inställningar som funktionen saknar, så de hoppas över. Klicka för att bara lista dem.",
+    "feature.scene_manager.overwrites.open_pack_tooltip": "Öppna paketmappen. Ta bort paketet från sidan Förinställningar.",
+    "feature.scene_manager.overwrites.pack": "Paket",
+    "feature.scene_manager.overwrites.settings": "Inställningar",
+    "feature.scene_manager.overwrites.status": "Status",
+    "feature.scene_manager.overwrites.status_applied": "Tillämpad",
+    "feature.weather_picker.toggle_with": "Växla med "
 }

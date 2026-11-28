@@ -290,17 +290,16 @@ void ProfilingRenderer::TextHeat(const char* fmt, float value, float maxValue)
 
 void ProfilingRenderer::RenderTimingModeToggle()
 {
-	int mode = static_cast<int>(timingMode);
-
-	ImGui::PushID("ProfilingTimingMode");
-	ImGui::RadioButton(T("menu.profiling.gpu", "GPU"), &mode, static_cast<int>(TimingMode::GPU));
-	ImGui::SameLine();
-	ImGui::RadioButton(T("menu.profiling.cpu", "CPU"), &mode, static_cast<int>(TimingMode::CPU));
-	ImGui::PopID();
-
-	const auto newMode = static_cast<TimingMode>(mode);
-	if (newMode != timingMode) {
-		timingMode = newMode;
+	// Skinny track sized to its labels, sitting straight on top of the graph
+	const std::array<Util::Segment, 2> segments{ {
+		{ .label = T("menu.profiling.gpu", "GPU") },
+		{ .label = T("menu.profiling.cpu", "CPU") },
+	} };
+	Util::SegmentedOptions options;
+	options.height = ImGui::GetFontSize() * 1.4f;
+	const int clicked = Util::SegmentedControl("##ProfilingTimingMode", segments, static_cast<int>(timingMode), options);
+	if (clicked >= 0 && static_cast<TimingMode>(clicked) != timingMode) {
+		timingMode = static_cast<TimingMode>(clicked);
 		timeSinceLastUpdate = kStatsRefreshSeconds;
 	}
 }
@@ -425,7 +424,6 @@ void ProfilingRenderer::RenderStatistics(bool showTable, bool showModeToggle)
 	if (showModeToggle) {
 		RenderTimingModeToggle();
 		cpuMode = (timingMode == TimingMode::CPU);
-		ImGui::Separator();
 	}
 	profiler.RequestCapture(cpuMode ? Profiler::CaptureMode::CPU : Profiler::CaptureMode::GPU);
 

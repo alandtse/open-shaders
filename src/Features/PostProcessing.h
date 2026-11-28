@@ -19,6 +19,11 @@
 #include "PostProcessing/PhysicalLens.h"
 #include "PostProcessing/Vignette.h"
 
+#include <chrono>
+#include <map>
+#include <optional>
+#include <tuple>
+
 struct PostProcessing : Feature
 {
 	static PostProcessing* GetSingleton()
@@ -210,21 +215,16 @@ struct PostProcessing : Feature
 	virtual void PostPostLoad() override;
 	virtual void Prepass() override;
 
-	void PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
+	/** @brief Runs the pipeline into a_output; returns the untouched scene target when ISHDR must tonemap it directly. */
+	std::optional<RE::RENDER_TARGET> PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
 	/** @brief Publishes the processed scene until the next pipeline invocation, frame reset, or resource setup. */
 	ID3D11ShaderResourceView* GetPostProcessingOutput() const override { return postProcessingOutput; }
 	void DrawBeforeUpscaling();
-	void ClearBorderMotionVectorsForFrameGen();
 	void DrawFeature(PostProcessFeature& feature, PostProcessFeature::TextureInfo& lastTexColor);
 
-	/// Copy pipeline output, converting its format, gamut and encoding as needed.
-	void CopyToRenderTarget(
-		RE::BSGraphics::RenderTargetData& targetRT,
-		Texture2D* convertTex,
-		ID3D11Texture2D* srcTex,
-		ID3D11ShaderResourceView* srcSRV, const CopyCB& conversion);
-	/// Match the pipeline resolution, decoding scene color when requested.
-	void BeginLinearProcessing(PostProcessFeature::TextureInfo& texture, bool scene = true);
+	/// Render-thread scratch for the serial color chain, sized like input. The returned
+	/// target differs from input, which must be the only chain texture still needed.
+	Texture2D* GetColorTarget(ID3D11Texture2D* input, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
 
 	/////////////////////////////////////////////////////////////////////////////////
 
@@ -238,9 +238,6 @@ struct PostProcessing : Feature
 
 	std::unique_ptr<ImageSpaceManager> imageSpaceManager = std::make_unique<ImageSpaceManager>();
 
-	eastl::unique_ptr<Texture2D> texCopyMain = nullptr;
-	eastl::unique_ptr<Texture2D> texCopyMainCopy = nullptr;
-	std::unique_ptr<Texture2D> texInput;
 	std::unique_ptr<Texture2D> texOutput;
 	std::unique_ptr<ConstantBuffer> copyCB;
 	winrt::com_ptr<ID3D11SamplerState> copySampler;
@@ -265,7 +262,6 @@ private:
 	struct PipelineResources
 	{
 		decltype(pipeline) effects;
-		std::unique_ptr<Texture2D> input;
 		std::unique_ptr<Texture2D> output;
 		D3D11_TEXTURE2D_DESC desc{};
 	} alternatePipeline;
@@ -283,4 +279,26 @@ private:
 	bool ApplyPendingSettings();
 	bool HasActivePipelineFeature() const;
 	void RestorePipelineDefaultEnablement();
+	struct RenderTargetCopy
+	{
+		ID3D11Texture2D* target;
+		PostProcessFeature::TextureInfo source;
+		Texture2D* scratch;
+		CopyCB conversion;
+	};
+
+	std::optional<RenderTargetCopy> PrepareRenderTargetCopy(
+		ID3D11Texture2D* target, PostProcessFeature::TextureInfo source, const CopyCB& conversion);
+	void CopyToRenderTarget(const RenderTargetCopy& copy);
+	/** @brief Tags the scene gamut, decoding gamma-space scene color into a scratch target when requested. */
+	bool BeginLinearProcessing(PostProcessFeature::TextureInfo& texture, bool scene = true);
+	Texture2D* GetColorTarget(ID3D11Texture2D* input, UINT width, UINT height, DXGI_FORMAT format);
+
+	/** @brief Frees pooled color targets no pass has requested for a while, e.g. after an effect is turned off or the render size changes. */
+	void ReleaseIdleColorTargets();
+
+	std::vector<std::unique_ptr<Texture2D>> colorTargets;
+	std::vector<uint32_t> colorTargetLastUse;  // frame each pooled target was last requested, parallel to colorTargets
+	uint32_t colorTargetSerial = 0;            // keeps scratch target names unique after idle ones are freed
+	std::map<std::tuple<UINT, UINT, DXGI_FORMAT, UINT>, std::chrono::steady_clock::time_point> colorTargetRetry;
 };

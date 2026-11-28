@@ -323,10 +323,14 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	ImGui::SeparatorText(T(TKEY("density_height"), "Density and Height"));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::SliderFloat(T(TKEY("fog_density"), "Fog Density"), &settings.fogDensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("fog_density_tooltip"), "Thickness of the fog at Fog Height. Higher values hide distant terrain sooner."));
 	ImGui::SliderFloat(T(TKEY("start_distance"), "Start Distance"), &settings.startDistance, 0.0f, 100000.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("start_distance_tooltip"), "Distance from the camera, in game units, before which no height fog accumulates. Keeps nearby objects clear."));
 	ImGui::EndDisabled();
 	ImGui::SliderFloat(T(TKEY("fog_height"), "Fog Height"), &settings.fogHeight, -22000.0f, 22000.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("fog_height_tooltip"), "World height, in game units, where the fog has its full Fog Density. It thins out above this height and stays at full density below it."));
 	ImGui::SliderFloat(T(TKEY("fog_height_falloff"), "Fog Height Falloff"), &settings.fogHeightFalloff, 0.001f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("fog_height_falloff_tooltip"), "How quickly the fog thins with height: density halves every 1000 / falloff game units above Fog Height. Higher values give a shallower, ground-hugging layer."));
 	if (ImGui::TreeNode(T(TKEY("second_fog_layer"), "Second Fog Layer"))) {
 		ImGui::SliderFloat(T(TKEY("fog_height_2"), "Fog Height 2"), &settings.fogHeight2, -22000.0f, 22000.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("fog_height_falloff_2"), "Fog Height Falloff 2"), &settings.fogHeightFalloff2, 0.001f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
@@ -348,8 +352,10 @@ void ExponentialHeightFog::DrawGeneralSettings()
 
 	ImGui::SeparatorText(T(TKEY("color_lighting"), "Color and Lighting"));
 	ImGui::ColorEdit4(T(TKEY("fog_inscattering_color"), "Fog Inscattering Color"), (float*)&settings.fogInscatteringColor);
+	Util::HoverTip(T(TKEY("fog_inscattering_color_tooltip"), "Base color of light scattered toward the camera by the fog. Alpha is its intensity."));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::SliderFloat(T(TKEY("original_fog_color_amount"), "Original Fog Color Amount"), &settings.originalFogColorAmount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("original_fog_color_amount_tooltip"), "How much of the weather's vanilla fog color is added to the fog color, so the fog follows weather and time of day."));
 	ImGui::ColorEdit4(T(TKEY("original_fog_color_override"), "Original Fog Color Override"), (float*)&settings.originalFogColorOverride);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("original_fog_color_override_tooltip"),
@@ -359,6 +365,7 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	ImGui::EndDisabled();
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0 && settings.fogLightingInfluence <= 0.0f);
 	ImGui::SliderFloat(T(TKEY("dir_inscattering_mul"), "Directional Light Inscattering Multiplier"), &settings.directionalInscatteringMultiplier, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("dir_inscattering_mul_tooltip"), "Strength of the sun or moon light scattered by the fog, which brightens the fog toward the light. 0 disables it."));
 	ImGui::BeginDisabled(settings.directionalInscatteringMultiplier <= 0.0f);
 	ImGui::SliderFloat(T(TKEY("dir_inscattering_anisotropy"), "Directional Light Inscattering Anisotropy"), &settings.directionalInscatteringAnisotropy, -0.99f, 0.99f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -369,6 +376,7 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	}
 	ImGui::EndDisabled();
 	ImGui::SliderFloat(T(TKEY("sunlight_attenuation"), "Sunlight Attenuation Amount"), &settings.sunlightAttenuationAmount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("sunlight_attenuation_tooltip"), "How much the fog dims sunlight reaching surfaces inside it. Low-lying objects in dense fog receive less direct light."));
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T(TKEY("vanilla_fog"), "Vanilla Fog"));
@@ -395,8 +403,10 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	}
 	ImGui::BeginDisabled(settings.useDynamicCubemaps == 0);
 	ImGui::ColorEdit4(T(TKEY("inscattering_cubemap_tint"), "Inscattering Cubemap Tint"), (float*)&settings.inscatteringTint);
+	Util::HoverTip(T(TKEY("inscattering_cubemap_tint_tooltip"), "Tint applied to the sky IBL or dynamic cubemap light added to the fog. Alpha is its intensity."));
 	ImGui::BeginDisabled(settings.inscatteringTint.w <= 0.0f);
 	ImGui::SliderFloat(T(TKEY("cubemap_mip_level"), "Cubemap Mip Level"), &settings.cubemapMipLevel, 1.0f, 8.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("cubemap_mip_level_tooltip"), "Leans the color sample toward overhead, straight up at 8. In interiors with dynamic cubemaps it also blurs the color."));
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
@@ -470,25 +480,32 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 {
 	ImGui::TextWrapped("%s", T("feature.view_atmosphere.quality_location", "Grid quality and temporal sampling are configured in Atmosphere and Fog."));
 	Util::CheckboxFlag(T(TKEY("enable_volumetric_fog"), "Enable Volumetric Fog"), settings.volumetricFogEnabled);
+	Util::HoverTip(T(TKEY("enable_volumetric_fog_tooltip"), "Renders nearby fog in a 3D volume so it is shadowed and lit by the sun, sky and local lights, giving light shafts. Beyond the volume the regular height fog continues."));
 	ImGui::BeginDisabled(settings.volumetricFogEnabled == 0);
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
 	ImGui::SliderFloat(T(TKEY("volumetric_start_distance"), "Volumetric Start Distance"), &settings.volumetricFogStartDistance, 0.0f, 20000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("near_fade_in_distance"), "Near Fade In Distance"), &settings.volumetricFogNearFadeInDistance, 0.0f, 20000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("near_fade_in_distance_tooltip"), "Distance over which volumetric fog fades in from where it begins, so it does not start as a hard wall."));
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T(TKEY("color_lighting"), "Color and Lighting"));
 	ImGui::ColorEdit4(T(TKEY("volumetric_albedo"), "Volumetric Albedo"), (float*)&settings.volumetricFogAlbedo);
+	Util::HoverTip(T(TKEY("volumetric_albedo_tooltip"), "Color and fraction of light the fog scatters rather than absorbs. Alpha scales it; darker values give a dimmer, smokier fog."));
 	ImGui::ColorEdit4(T(TKEY("volumetric_emissive"), "Volumetric Emissive"), (float*)&settings.volumetricFogEmissive);
+	Util::HoverTip(T(TKEY("volumetric_emissive_tooltip"), "Light the fog emits on its own, independent of any light source. Alpha is its intensity."));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0 && settings.fogLightingInfluence <= 0.0f);
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("directional_scattering_intensity_tooltip"), "Strength of sun and moon light scattered by the volumetric fog, which forms the shadowed light shafts."));
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::BeginDisabled(!globals::features::lightLimitFix.loaded);
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("local_light_scattering_intensity_tooltip"), "Strength of local light scattered by the volumetric fog, giving halos around torches, lamps and other light sources."));
 	ImGui::EndDisabled();
 	const bool hasScattering = settings.volumetricDirectionalScatteringIntensity > 0.0f || settings.volumetricSkyLightingIntensity > 0.0f ||
 	                           (globals::features::lightLimitFix.loaded && settings.volumetricLocalLightScatteringIntensity > 0.0f);
 	ImGui::BeginDisabled(!hasScattering);
 	ImGui::SliderFloat(T(TKEY("volumetric_scattering_distribution"), "Volumetric Scattering Distribution"), &settings.volumetricFogScatteringDistribution, -0.9f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	Util::HoverTip(T(TKEY("volumetric_scattering_distribution_tooltip"), "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even."));
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 
@@ -923,7 +940,9 @@ void ExponentialHeightFog::Prepass()
 	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
 
 	auto computeGridZParams = [](double a_nearPlane, double a_farPlane, uint32_t a_gridZ, float a_distributionScale) {
-		const double nearWithOffset = a_nearPlane + 0.095 * 100.0;
+		constexpr double kNearOffset = 0.095 * 100.0;
+		// The offset must stay inside the slab: a fog start at or past Near Grid End leaves a 1-unit near slab.
+		const double nearWithOffset = a_nearPlane + std::min(kNearOffset, 0.5 * (a_farPlane - a_nearPlane));
 		const double depthDistributionScale = std::max(static_cast<double>(a_distributionScale), static_cast<double>(a_gridZ) / 120.0);
 		const double farExp = std::exp2(std::min(static_cast<double>(a_gridZ) / depthDistributionScale, 120.0));
 		const double gridZOffset = (a_farPlane - nearWithOffset * farExp) / (a_farPlane - nearWithOffset);

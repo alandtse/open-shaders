@@ -39,6 +39,7 @@ namespace
 	using SceneContextType = SceneSettingsManager::SceneContextType;
 	using CopyCandidate = SceneSettingsManager::CopyCandidate;
 	using CopyConflictPolicy = SceneSettingsManager::CopyConflictPolicy;
+	using CopyFeatureFilter = SceneSettingsManager::CopyFeatureFilter;
 	using CopyRejection = SceneSettingsManager::CopyRejection;
 	using CopySource = SceneSettingsManager::CopySource;
 	using EntrySource = SceneSettingsManager::EntrySource;
@@ -54,6 +55,7 @@ namespace
 	constexpr float kModalWidthEm = 36.0f;
 	constexpr float kPaneHeightEm = 17.0f;
 	constexpr float kSearchWidthEm = 10.0f;
+	constexpr float kFeatureComboWidthEm = 12.0f;
 	constexpr float kPeriodDotPitchEm = 0.5f;
 	constexpr float kPeriodDotRadiusEm = 0.16f;
 	/// Large fonts would otherwise push the modal past the screen edge.
@@ -104,6 +106,8 @@ namespace
 		TintedGlyph icon;
 		std::vector<CopySource> sets;
 		size_t settingCount = 0;
+		/// The most any one set holds per feature, as settingCount is across features.
+		std::map<std::string, size_t> featureCounts;
 		std::uint32_t weatherFlags = 0;
 		bool flat = false;
 		bool authored = false;
@@ -117,6 +121,16 @@ namespace
 			const auto it = std::ranges::find(sets, period, [](const auto& set) { return set.context.period; });
 			return it == sets.end() ? nullptr : &*it;
 		}
+	};
+
+	/** @brief A feature the feature combo offers: its display name, then its short name. */
+	using FeatureOption = std::pair<std::string, std::string>;
+
+	/** @brief The scenes the list offers, and every feature they hold for the feature combo. */
+	struct SceneList
+	{
+		std::vector<SceneRow> rows;
+		std::vector<FeatureOption> features;
 	};
 
 	/** @brief Filters outlive the modal, so reopening it lands where the user left off. */
@@ -146,6 +160,7 @@ namespace
 		std::vector<Destination> destinations;
 		bool allSourcePeriods = false;
 		std::optional<bool> emptyDestinationMode;
+		CopyFeatureFilter features;
 
 		bool operator==(const CopyPlan&) const = default;
 	};
@@ -154,12 +169,15 @@ namespace
 	struct DetailRow
 	{
 		std::string feature;
+		std::string featureShortName;
 		std::string name;
 		std::string value;
 		/// The destination's current value, which Overwrite would replace.
 		std::optional<std::string> previous;
 		CopyRejection rejection = CopyRejection::None;
 		CopyOutcome outcome = CopyOutcome::Copy;
+		/// The user unticked its feature, so it is listed but neither counted nor copied.
+		bool excluded = false;
 		size_t destinationCount = 0;
 		/// Newline-joined, ready for the tooltip.
 		std::string destinationNames;
@@ -170,6 +188,8 @@ namespace
 	{
 		std::array<size_t, kOutcomes.size()> counts{};
 		std::map<CopyRejection, size_t> dropped;
+		/// Settings each unticked feature holds back, by short name.
+		std::map<std::string, size_t> excluded;
 		/// Sorted by feature, so the table can head each run of rows with its feature.
 		std::vector<DetailRow> details;
 
@@ -209,7 +229,9 @@ namespace
 		bool enterCommits = false;
 		/// The outcome chip narrowing the details table, if any.
 		std::optional<CopyOutcome> detailsFilter;
-		SceneSettingsManager::RevisionCache<std::vector<SceneRow>> rows;
+		/// The feature combo's pick and the review's unticked features; per opening, so a narrowed copy never lingers.
+		CopyFeatureFilter features;
+		SceneSettingsManager::RevisionCache<SceneList> scenes;
 		SceneSettingsManager::RevisionCache<CopySummary> summary;
 		CopyPlan summaryPlan;
 	};
@@ -476,6 +498,30 @@ namespace
 		return weather ? weather->data.flags.underlying() : 0;
 	}
 
+	/** @brief A set's or row's setting count, narrowed to the feature combo's pick. */
+	template <typename Counted>
+	size_t CountSettings(const Counted& counted)
+	{
+		if (!session.features.only)
+			return counted.settingCount;
+		const auto it = counted.featureCounts.find(*session.features.only);
+		return it == counted.featureCounts.end() ? 0 : it->second;
+	}
+
+	/** @brief Every feature the rows hold, sorted by display name. */
+	std::vector<FeatureOption> BuildFeatureOptions(const std::vector<SceneRow>& rows)
+	{
+		std::set<std::string> shortNames;
+		for (const auto& row : rows)
+			for (const auto& shortName : row.featureCounts | std::views::keys)
+				shortNames.insert(shortName);
+		auto options = shortNames | std::views::transform([](const std::string& shortName) {
+			return FeatureOption{ SceneSettingsManager::GetFeatureDisplayName(shortName), shortName };
+		}) | std::ranges::to<std::vector>();
+		std::ranges::sort(options);
+		return options;
+	}
+
 	/** @brief Groups the manager's per-period sets into one row per scene, keeping the manager's order. */
 	std::vector<SceneRow> BuildRows(const std::vector<CopySource>& sets)
 	{
@@ -493,6 +539,8 @@ namespace
 			auto& row = rows[indexIt->second];
 			row.sets.push_back(set);
 			row.settingCount = std::max(row.settingCount, set.settingCount);
+			for (const auto& [feature, count] : set.featureCounts)
+				row.featureCounts[feature] = std::max(row.featureCounts[feature], count);
 			row.authored |= set.authored;
 			row.current |= set.current;
 		}
@@ -511,6 +559,8 @@ namespace
 	/** @brief Whether a row passes the chips and the search. The authored filter is applied by the caller. */
 	bool MatchesFilters(const SceneRow& row, const std::string& query)
 	{
+		if (CountSettings(row) == 0)
+			return false;
 		if (filters.type && row.scene.type != *filters.type)
 			return false;
 		if (filters.type == SceneContextType::Weather && filters.weatherClass &&
@@ -621,13 +671,20 @@ namespace
 			session.periods.set();
 	}
 
-	/** @brief The period From copies out of: the ticked one if the row holds it, else the row's first set. */
+	/** @brief Whether From can copy out of a set: any set under "All features", else one holding the picked feature. */
+	bool IsSourceSet(const CopySource* set)
+	{
+		return set && (!session.features.only || CountSettings(*set) != 0);
+	}
+
+	/** @brief The period From copies out of: the ticked one if the row can source it, else the row's first usable set. */
 	TimeOfDayPeriod GetSourcePeriod(const SceneRow& row)
 	{
 		for (const auto period : SceneSettingsManager::kPeriods)
-			if (session.periods.test(static_cast<size_t>(period)) && row.FindSet(period))
+			if (session.periods.test(static_cast<size_t>(period)) && IsSourceSet(row.FindSet(period)))
 				return period;
-		return row.sets.front().context.period;
+		const auto it = std::ranges::find_if(row.sets, [](const CopySource& set) { return IsSourceSet(&set); });
+		return (it == row.sets.end() ? row.sets.front() : *it).context.period;
 	}
 
 	/** @brief The copy the current picks describe; no destinations when nothing is picked. */
@@ -639,10 +696,10 @@ namespace
 				return {};
 			const auto* set = row->FindSet(GetSourcePeriod(*row));
 			assert(set);
-			return { set->context, set->displayName, { { session.page, session.pageName } } };
+			return { .source = set->context, .sourceName = set->displayName, .destinations = { { session.page, session.pageName } }, .features = session.features };
 		}
 
-		CopyPlan plan{ .source = session.page, .sourceName = session.pageName, .allSourcePeriods = session.allSourcePeriods, .emptyDestinationMode = GetEmptyDestinationMode() };
+		CopyPlan plan{ .source = session.page, .sourceName = session.pageName, .allSourcePeriods = session.allSourcePeriods, .emptyDestinationMode = GetEmptyDestinationMode(), .features = session.features };
 		if (plan.allSourcePeriods)
 			plan.sourceName = GetSceneName({ .context = session.page, .displayName = session.pageName });
 		// With nothing ticked the highlighted row is the target, so a single copy needs no tick.
@@ -664,7 +721,7 @@ namespace
 		auto* manager = SceneSettingsManager::GetSingleton();
 		CopySummary summary;
 		// A setting that fares alike in several destinations is one row, so its key holds everything the row shows.
-		using RowKey = std::tuple<SceneSettingsManager::SettingIdentity, CopyOutcome, nlohmann::json, std::optional<std::string>, CopyRejection>;
+		using RowKey = std::tuple<SceneSettingsManager::SettingIdentity, CopyOutcome, nlohmann::json, bool, std::optional<std::string>, CopyRejection>;
 		std::map<RowKey, size_t> rowIndices;
 		for (const auto& destination : plan.destinations) {
 			const auto candidates = manager->GetCopyCandidates(plan.source, destination.context, session.featureShortName, session.selection,
@@ -673,28 +730,33 @@ namespace
 			for (const auto& candidate : candidates)
 				groups[SceneSettingsContextRules::GetCopyGroupKey(candidate.setting)].push_back(&candidate);
 			for (const auto& [groupKey, group] : groups) {
+				const auto& featureShortName = std::get<0>(groupKey);
+				if (plan.features.only && *plan.features.only != featureShortName)
+					continue;
+				const bool excluded = plan.features.excluded.contains(featureShortName);
 				const auto outcome = std::ranges::any_of(group, std::logical_not{}, &CopyCandidate::compatible) ?
 				                         CopyOutcome::Dropped :
 				                     std::ranges::any_of(group, std::identity{}, &CopyCandidate::conflicts) ?
 				                         CopyOutcome::AlreadySet :
 				                         CopyOutcome::Copy;
-				summary.counts[std::to_underlying(outcome)] += group.size();
+				(excluded ? summary.excluded[featureShortName] : summary.counts[std::to_underlying(outcome)]) += group.size();
 				for (const auto* candidate : group) {
-					if (outcome == CopyOutcome::Dropped)
+					if (outcome == CopyOutcome::Dropped && !excluded)
 						++summary.dropped[candidate->rejection];
 					auto previous = outcome == CopyOutcome::AlreadySet && candidate->destinationValue ?
 					                    std::optional{ FormatValue(*candidate->destinationValue) } :
 					                    std::nullopt;
 					const auto [indexIt, inserted] = rowIndices.try_emplace(
-						RowKey{ candidate->setting, outcome, candidate->value, previous, candidate->rejection }, summary.details.size());
+						RowKey{ candidate->setting, outcome, candidate->value, candidate->deleted, previous, candidate->rejection }, summary.details.size());
 					if (inserted)
-						summary.details.push_back({ .feature = SceneSettingsManager::GetFeatureDisplayName(
-														candidate->setting.featureShortName),
+						summary.details.push_back({ .feature = SceneSettingsManager::GetFeatureDisplayName(featureShortName),
+							.featureShortName = featureShortName,
 							.name = candidate->displayName,
-							.value = FormatValue(candidate->value),
+							.value = candidate->deleted ? T(TKEY("scene_page_copy_removed"), "Mod value removed") : FormatValue(candidate->value),
 							.previous = std::move(previous),
 							.rejection = candidate->rejection,
-							.outcome = outcome });
+							.outcome = outcome,
+							.excluded = excluded });
 					auto& row = summary.details[indexIt->second];
 					++row.destinationCount;
 					if (!row.destinationNames.empty())
@@ -714,7 +776,7 @@ namespace
 		const auto destinations =
 			plan.destinations | std::views::transform(&Destination::context) | std::ranges::to<std::vector>();
 		const auto result = SceneSettingsManager::GetSingleton()->CopySettingsBatch(plan.source, destinations, policy, featureShortName, selection,
-			GetSourceLayer(), plan.allSourcePeriods, plan.emptyDestinationMode);
+			GetSourceLayer(), plan.allSourcePeriods, plan.emptyDestinationMode, plan.features);
 		if (result.blockedByPendingEdit) {
 			SceneSettingsUI::WarnPendingContextEdit();
 			return false;
@@ -737,12 +799,35 @@ namespace
 		session.selection = session.pageScope;
 		session.selectedSourceSettings = false;
 		session.allSourcePeriods = false;
-		session.rows = {};
+		session.scenes = {};
 		ResetSelection();
 	}
 
-	/** @brief Search and the type chips. */
-	void DrawFilterRow()
+	/** @brief Narrows the list, the review and the copy to one feature, or lifts that. */
+	void DrawFeatureCombo(const std::vector<FeatureOption>& features)
+	{
+		const char* allLabel = T(TKEY("scene_copy_all_features"), "All features");
+		const auto preview =
+			session.features.only ? SceneSettingsManager::GetFeatureDisplayName(*session.features.only) : std::string(allLabel);
+		const float width = ImGui::GetFontSize() * kFeatureComboWidthEm;
+		BrowserUI::SameLineIfFits(width);
+		ImGui::SetNextItemWidth(width);
+		BrowserUI::SearchableFormCombo(
+			{ .label = "##feature",
+				.searchId = "SceneCopyFeatureSearch",
+				.preview = preview.c_str(),
+				.noneLabel = allLabel,
+				.noneIsCurrent = !session.features.only,
+				.noneAlwaysListed = true,
+				.noMatchText = T(TKEY("scene_copy_empty"), "Nothing matches.") },
+			features, [] { session.features.only.reset(); },
+			[](const std::string&, const std::string& shortName) { return session.features.only == shortName; },
+			[](const std::string&, const std::string& shortName) { session.features.only = shortName; });
+		Util::AddTooltip(T(TKEY("scene_copy_feature_tooltip"), "Copies only this feature's settings."));
+	}
+
+	/** @brief Search, the type chips and the feature combo. */
+	void DrawFilterRow(const std::vector<FeatureOption>& features)
 	{
 		if (std::exchange(session.focusSearch, false))
 			ImGui::SetKeyboardFocusHere();
@@ -752,6 +837,8 @@ namespace
 		session.enterCommits = ImGui::IsItemFocused();
 		ImGui::SameLine();
 		DrawFilterChips("type", filters.type, kContextTypes, DescribeContextType);
+		if (session.featureShortName.empty())
+			DrawFeatureCombo(features);
 	}
 
 	/** @brief The narrower chips the Weather and Location types offer and, in To, the authored-only toggle. */
@@ -821,7 +908,7 @@ namespace
 				continue;
 			}
 			const auto* set = row.FindSet(period);
-			Util::DrawIconCircle(center, radius, set && set->settingCount != 0 ? setColor : emptyColor, true);
+			Util::DrawIconCircle(center, radius, set && CountSettings(*set) != 0 ? setColor : emptyColor, true);
 		}
 		Util::AddTooltip(row.flat ? T(TKEY("scene_copy_dots_flat_tooltip"), "One set covers every period.") :
 									T(TKEY("scene_copy_dots_tooltip"), "Filled periods hold settings."));
@@ -865,7 +952,7 @@ namespace
 
 		ImGui::TableNextColumn();
 		ImGui::AlignTextToFramePadding();
-		Util::Text::Secondary("%zu", row.settingCount);
+		Util::Text::Secondary("%zu", CountSettings(row));
 		Util::AddTooltip(T(TKEY("scene_copy_count_tooltip"), "Settings this context holds."));
 		return doubleClicked;
 	}
@@ -965,7 +1052,7 @@ namespace
 				const auto* label = SceneSettingsContextRules::GetCopyPeriodName(period);
 				BrowserUI::SameLineIfFits(BrowserUI::MeasureChip(label, false));
 				ImGui::PushID(static_cast<int>(bit));
-				const Util::DisableGuard missingGuard(from && cursorRow && !cursorRow->FindSet(period));
+				const Util::DisableGuard missingGuard(from && cursorRow && !IsSourceSet(cursorRow->FindSet(period)));
 				const bool selected = sourcePeriod ? *sourcePeriod == period : session.periods.test(bit);
 				if (FilterChip("##period", { label }, selected)) {
 					if (from)
@@ -1043,7 +1130,7 @@ namespace
 			for (const auto& [mode, option] : { std::pair{ false, normal }, std::pair{ true, periodic } }) {
 				if (Util::RoundedSelectable(option, session.timeOfDayForEmptyDestinations == mode)) {
 					session.timeOfDayForEmptyDestinations = mode;
-					session.rows = {};
+					session.scenes = {};
 				}
 			}
 			ImGui::EndCombo();
@@ -1115,6 +1202,33 @@ namespace
 		}
 	}
 
+	/** @brief A feature's heading, ticked while the copy carries it; unticked, it says how many settings it holds back. */
+	void DrawFeatureHeading(const DetailRow& head, const CopySummary& summary)
+	{
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::PushID(head.featureShortName.c_str());
+		bool included = !head.excluded;
+		if (ImGui::Checkbox("##include", &included)) {
+			if (included)
+				session.features.excluded.erase(head.featureShortName);
+			else
+				session.features.excluded.insert(head.featureShortName);
+		}
+		Util::AddTooltip(T(TKEY("scene_copy_feature_tick_tooltip"), "Untick to leave this feature out of the copy."));
+		ImGui::PopID();
+		ImGui::SameLine();
+		ImGui::AlignTextToFramePadding();
+		BrowserUI::SectionLabel(head.feature.c_str());
+		if (!head.excluded)
+			return;
+		ImGui::TableNextColumn();
+		ImGui::AlignTextToFramePadding();
+		Util::TextUnformattedDisabled(
+			FormatCount(T(TKEY("scene_copy_feature_excluded"), "{} left out"), summary.excluded.at(head.featureShortName))
+				.c_str());
+	}
+
 	/** @brief The chip-filtered rows under a heading per feature, filling the rest of the review pane. */
 	void DrawDetails(const CopySummary& summary, size_t destinationCount)
 	{
@@ -1130,18 +1244,19 @@ namespace
 		ImGui::TableSetupScrollFreeze(0, 1);
 		ImGui::TableHeadersRow();
 
-		std::vector<const DetailRow*> rows;
-		for (const auto& row : summary.details)
-			if (!session.detailsFilter || row.outcome == *session.detailsFilter)
-				rows.push_back(&row);
-		for (const auto section : rows | std::views::chunk_by([](const DetailRow* lhs, const DetailRow* rhs) {
-				 return lhs->feature == rhs->feature;
+		const auto shown = [](const DetailRow& row) {
+			return !row.excluded && (!session.detailsFilter || row.outcome == *session.detailsFilter);
+		};
+		for (const auto section : summary.details | std::views::chunk_by([](const DetailRow& lhs, const DetailRow& rhs) {
+				 return lhs.featureShortName == rhs.featureShortName;
 			 })) {
-			ImGui::TableNextRow();
-			ImGui::TableNextColumn();
-			BrowserUI::SectionLabel(section.front()->feature.c_str());
-			for (const auto* row : section)
-				DrawDetailRow(*row, destinationCount > 1);
+			const auto& head = section.front();
+			// An unticked feature keeps its heading, the only way to tick it back.
+			if (!head.excluded && std::ranges::none_of(section, shown))
+				continue;
+			DrawFeatureHeading(head, summary);
+			for (const auto& row : section | std::views::filter(shown))
+				DrawDetailRow(row, destinationCount > 1);
 		}
 		ImGui::EndTable();
 	}
@@ -1171,7 +1286,7 @@ namespace
 		Util::HelpMarker(embedded ? T(TKEY("scene_copy_standalone_guide"),
 										"Select destinations and review the values. Copy New keeps existing User Settings. Copy and Replace updates them.") :
 									T(TKEY("scene_copy_guide"),
-										"Choose a direction, select scenes, then review the settings. Copy New keeps existing values; Copy and Replace changes them too. Only your User Settings are written."));
+										"Choose a direction, select scenes, then review the settings. The feature list copies a single feature; unticking a feature on the right leaves it out. Copy New keeps existing values; Copy and Replace changes them too. Only your User Settings are written."));
 
 		std::optional<CopyConflictPolicy> decision;
 		const auto copyCount = summary.Count(CopyOutcome::Copy);
@@ -1235,7 +1350,9 @@ namespace
 		if (ImGui::BeginChild("##CopySourceSettings", ImVec2(0.0f, height), ImGuiChildFlags_Borders)) {
 			for (size_t index = 0; index < settings.size(); ++index) {
 				const auto& setting = settings[index];
-				const auto label = std::format("{} / {}", SceneSettingsManager::GetFeatureDisplayName(setting.setting.featureShortName), setting.displayName);
+				auto label = std::format("{} / {}", SceneSettingsManager::GetFeatureDisplayName(setting.setting.featureShortName), setting.displayName);
+				if (setting.deleted)
+					label += std::format(" ({})", T(TKEY("scene_page_copy_removed"), "Mod value removed"));
 				if (!Util::StringMatchesSearch(label, query))
 					continue;
 				ImGui::PushID(static_cast<int>(index));
@@ -1281,7 +1398,7 @@ namespace
 				session.selection = session.pageScope;
 				session.sourceSettings = {};
 				session.selectedSourceSettings = false;
-				session.rows = {};
+				session.scenes = {};
 				session.summary = {};
 			}
 		}
@@ -1290,7 +1407,7 @@ namespace
 			if (session.page.period != TimeOfDayPeriod::Count && DrawAllSourcePeriods(session.allSourcePeriods)) {
 				session.sourceSettings = {};
 				session.selectedSourceSettings = false;
-				session.rows = {};
+				session.scenes = {};
 			}
 			const auto& settings = session.sourceSettings.Get(revision, GetFeatureCopySettings);
 			hasSourceSettings = !settings.empty();
@@ -1302,7 +1419,7 @@ namespace
 			if (!hasSourceSettings) {
 				Util::TextUnformattedDisabled(T("feature.scene_manager.copy.no_sources", "No sources match this filter."));
 			} else if (ImGui::CollapsingHeader(T("feature.scene_manager.column.setting", "Setting")) && DrawCopySettingChecks(settings, *session.selection)) {
-				session.rows = {};
+				session.scenes = {};
 				session.summary = {};
 			}
 		}
@@ -1314,7 +1431,7 @@ namespace
 		if (filters.direction == CopyDirection::To)
 			DrawEmptyDestinationMode();
 		// Fetched after the swap, which drops the cached rows.
-		const auto& rows = session.rows.Get(revision, [&] {
+		const auto& scenes = session.scenes.Get(revision, [&] {
 			auto contexts = filters.direction == CopyDirection::From ? manager->GetCopySources(session.page, session.featureShortName, GetSourceLayer()) :
 			                                                           manager->GetCopyDestinations(session.page, session.featureShortName,
 																		   GetSourceLayer(), session.selection, session.allSourcePeriods, GetEmptyDestinationMode());
@@ -1322,17 +1439,23 @@ namespace
 				for (auto& row : contexts) {
 					const auto candidates = manager->GetCopyCandidates(row.context, session.page, session.featureShortName, session.selection, GetSourceLayer());
 					row.settingCount = candidates.size();
+					row.featureCounts.clear();
+					for (const auto& candidate : candidates)
+						++row.featureCounts[candidate.setting.featureShortName];
 				}
 				std::erase_if(contexts, [](const auto& row) { return row.settingCount == 0; });
 			}
-			return BuildRows(contexts);
+			auto rows = BuildRows(contexts);
+			auto features = BuildFeatureOptions(rows);
+			return SceneList{ std::move(rows), std::move(features) };
 		});
+		const auto& rows = scenes.rows;
 		// Built from the search as it stood before this frame's typing, which lands next frame.
 		const std::string query = session.search;
 		const auto list = BuildVisibleList(rows, query);
 		const int cursorLine = UpdateCursor(list);
 		DrawRoute(BuildPlan(rows), rows);
-		DrawFilterRow();
+		DrawFilterRow(scenes.features);
 
 		const bool to = filters.direction == CopyDirection::To;
 		const float paneHeight = ImGui::GetFontSize() * kPaneHeightEm;

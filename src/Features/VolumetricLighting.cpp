@@ -88,8 +88,16 @@ void VolumetricLighting::DrawVolumetricLightingSettings(int32_t& quality, Textur
 		SetupVL();
 }
 
+void VolumetricLighting::ApplyIfChanged(const Settings& previous)
+{
+	// Before the first EarlyPrepass the game addresses aren't ready; that pass applies the settings itself
+	if (loaded && initialised && gVolumetricLightingSizeHigh && settings != previous)
+		SetupVL();
+}
+
 void VolumetricLighting::LoadSettings(json& o_json)
 {
+	const Settings previous = settings;
 	settings = o_json;
 	settings.ExteriorQuality = std::clamp(settings.ExteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
 	settings.InteriorQuality = std::clamp(settings.InteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
@@ -99,11 +107,7 @@ void VolumetricLighting::LoadSettings(json& o_json)
 		size->Height = std::clamp(size->Height, 32, 640);
 		size->Depth = std::clamp(size->Depth, 10, 640);
 	}
-	// Mirror the menu toggle's immediate refresh. initialised gates this: EarlyPrepass's
-	// first run always calls SetupVL itself and is what establishes inInterior, so a
-	// settings load before that has run would otherwise set up the wrong interior/exterior.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::SaveSettings(json& o_json)
@@ -113,13 +117,16 @@ void VolumetricLighting::SaveSettings(json& o_json)
 
 void VolumetricLighting::RestoreDefaultSettings()
 {
+	const Settings previous = settings;
 	settings = {};
-	if (globals::game::isVR)
+	if (globals::game::isVR) {
 		Util::ResetGameSettingsToDefaults(hiddenVRSettings);
-	// Same staleness fix as LoadSettings: without this, "Restore Defaults" doesn't
-	// take effect until the next interior/exterior transition.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+		// The reset overwrote the VR toggles, so push them even when the settings did not change.
+		if (loaded && initialised && gVolumetricLightingSizeHigh)
+			SetupVL();
+		return;
+	}
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::PostPostLoad()

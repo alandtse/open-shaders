@@ -571,11 +571,19 @@ namespace PostProcessingExtensions
 				return;
 
 			auto& postProcessing = globals::features::postProcessing;
-			if (postProcessing.loaded)
-				postProcessing.PreProcess(input, output);
+			const bool renderToUI = state->permutationData.RenderToUI;
+			const bool previousFallback = state->IsPostProcessingFallback();
+			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input, output) : std::nullopt;
 
-			if (!replacesTonemap)
-				func(a1, a2, a3, a4, a5, a6);
+			if (!replacesTonemap) {
+				state->SetPostProcessingFallback(fallback.has_value());
+				// On failure the scene is still in its original target. Refraction may
+				// have routed it through kMAIN_COPY independently of the hook input.
+				const auto source = fallback && *fallback != output ? static_cast<uint32_t>(*fallback) : a3;
+				func(a1, a2, source, a4, a5, a6);
+				if (renderToUI)
+					state->SetPostProcessingFallback(previousFallback);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

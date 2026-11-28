@@ -143,9 +143,6 @@ void SceneSelector::DrawSettings()
 
 void SceneSelector::DrawShowInOverlayToggle()
 {
-	const auto& themeSettings = Menu::GetSingleton()->GetTheme();
-	const auto& menuSettings = Menu::GetSingleton()->GetSettings();
-
 	bool showInOverlay = IsOverlayVisible();
 	if (ImGui::Checkbox(T(TKEY("show_in_overlay"), "Show in Overlay"), &showInOverlay)) {
 		WeatherDetailsWindow.ShowInOverlay = showInOverlay;
@@ -155,9 +152,6 @@ void SceneSelector::DrawShowInOverlayToggle()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("show_in_overlay_tooltip"),
 							  "Opens weather details in a separate window that stays open\neven when the main menu is closed. "));
-		ImGui::TextUnformatted(T(TKEY("toggle_with"), "Toggle with "));
-		ImGui::SameLine();
-		ImGui::TextColored(themeSettings.StatusPalette.CurrentHotkey, "%s", Util::Input::KeyIdToString(menuSettings.OverlayToggleKey).c_str());
 	}
 }
 
@@ -180,7 +174,6 @@ void SceneSelector::OpenWeatherOverlay()
 	WeatherDetailsWindow.ShowInOverlay = true;
 	WeatherDetailsWindow.Enabled = true;
 	globals::features::performanceOverlay.settings.ShowWeatherPicker = false;
-	Menu::GetSingleton()->overlayVisible = true;
 }
 
 void SceneSelector::RenderWeatherDetailsWindow(bool* open)
@@ -773,7 +766,7 @@ void SceneSelector::DrawOverlay()
 	if (!player || !player->parentCell)
 		return;
 
-	const bool overlayVisible = !EditorWindow::GetSingleton()->open && Menu::GetSingleton()->overlayVisible && IsOverlayVisible();
+	const bool overlayVisible = !EditorWindow::GetSingleton()->open && IsOverlayVisible();
 	static bool s_prevOverlayVisible = false;
 	// If ShowInOverlay is true and overlay is visible, auto-enable the window if not already enabled
 	if (overlayVisible) {

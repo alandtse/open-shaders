@@ -30,11 +30,11 @@ namespace GrassLighting
 
 	void GetDirectLighting(float3 albedo, float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 backTransmissionAlbedo,
 		float3 shineThroughAlbedo, float opacity, float3 irradiance, float NdotL, float VdotL, float wrap,
-		float reflectionShadow, float2 transmissionShadows, out float3 reflection, out float3 transmission)
+		float reflectionShadow, float2 transmissionShadows, out float3 reflection, out float3 transmission, float2 disk = float2(0.0, 1.0))
 	{
 		[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel)
 			PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo,
-				opacity, irradiance, NdotL, wrap, reflectionShadow, transmissionShadows, reflection, transmission);
+				opacity, irradiance, NdotL, wrap, reflectionShadow, transmissionShadows, reflection, transmission, disk);
 		else
 		{
 			reflection = albedo * irradiance * reflectionShadow * (saturate(NdotL + wrap) / (1.0 + wrap));
@@ -70,17 +70,18 @@ namespace GrassLighting
 		}
 	}
 
-	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float roughness, float3 F0)
+	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float roughness, float3 F0, float2 disk = float2(0.0, 1.0))
 	{
-		float3 H = normalize(V + L);
+		const float3 specularLight = LightDisk::SpecularDirection(N, V, L, disk);
+		float3 H = normalize(V + specularLight);
 #if defined(VANILLA_FRESNEL)
 		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
-			float NdotL = saturate(dot(N, L));
+			float NdotL = saturate(dot(N, specularLight));
 			float NdotV = saturate(dot(N, V));
 			float NdotH = saturate(dot(N, H));
 			float VdotH = saturate(dot(V, H));
 
-			float D = BRDF::D_GGX(roughness, NdotH);
+			float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, disk);
 			float G = BRDF::Vis_SmithJointApprox(roughness, NdotL, NdotV);
 			float3 F = BRDF::F_Schlick(F0, VdotH);
 			float3 specular = D * G * F;
@@ -90,7 +91,7 @@ namespace GrassLighting
 		float shininess = (1.0 - roughness) * 100.f;
 		// log2(0) times a zero shininess is NaN
 		float HdotN = max(saturate(dot(H, N)), 1e-6);
-		float lightColorMultiplier = exp2(shininess * log2(HdotN));
+		float lightColorMultiplier = exp2(shininess * log2(HdotN)) * LightDisk::PowerLobeNormalization(0.25 * shininess, disk);
 		return lightColor * lightColorMultiplier.xxx;
 	}
 
@@ -209,7 +210,8 @@ namespace GrassLighting
 		float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
 
 		// construct a scale-invariant frame
-		float invmax = rsqrt(max(dot(T, T), dot(B, B)));
+		float maxLengthSq = max(dot(T, T), dot(B, B));
+		float invmax = rsqrt(maxLengthSq == 0.0 ? 1.0 : maxLengthSq);
 		return float3x3(T * invmax, B * invmax, N);
 	}
 }

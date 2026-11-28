@@ -129,15 +129,20 @@ public:
 	/** Identifies the feature that owns the HDR tonemap pass for the current frame. */
 	enum class TonemapOwner
 	{
-		kVanilla,
-		kPostProcessing,
-		kEffects11
+		kVanilla = 0,                ///< Vanilla ISHDR tonemap runs unmodified.
+		kPostProcessing = 1,         ///< Post Processing pipeline drives tonemapping.
+		kEffects11 = 2,              ///< Effects11 (ENB-compatible) replaces the pass entirely.
+		kPostProcessingFallback = 3  ///< ISHDR receives raw scene color after a failed Post Processing pass.
 	};
 
 	/** Resolves and caches the tonemap owner for the current frame. */
 	TonemapOwner GetTonemapOwner();
 	/** Whether a feature replaces the vanilla tonemap that writes a_output this frame. */
 	bool ReplacesTonemap(RE::RENDER_TARGET a_output);
+
+	/// Publishes the tone pass result to ISHDR and HDR Display without changing frame ownership.
+	void SetPostProcessingFallback(bool fallback);
+	bool IsPostProcessingFallback() const { return postProcessingFallback; }
 	/** Dispatches the HDR tonemap pass when a feature replaces vanilla rendering. */
 	bool HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
 	/** Binds a_output as the sole render target (no depth-stencil) and syncs shadowState's
@@ -249,9 +254,9 @@ public:
 
 	/** @brief Core settings, as JSON pointers into the user config, that save themselves when the menu closes and
 	 *  never count as unsaved. */
-	static constexpr std::array<std::string_view, 5> SELF_SAVING_SETTINGS = {
+	static constexpr std::array<std::string_view, 6> SELF_SAVING_SETTINGS = {
 		"/Menu/RecentFeatures", "/Menu/LastSettingsSection", "/Menu/FeatureListSort", "/Menu/SkipConstraintWarning",
-		"/Menu/SkipClearCacheConfirmation"
+		"/Menu/SkipClearCacheConfirmation", "/Menu/ShowPerformanceOverlay"
 	};
 
 	/**
@@ -881,6 +886,8 @@ private:
 	json baseSettingsInvalidations = json::object();
 	json pendingBaseSettingsResets = json::object();
 	bool featureResourcesReady = false;
+	bool postProcessingFallback = false;
+	inline static SharedDataCB sharedData{};
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };

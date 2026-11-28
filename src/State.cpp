@@ -272,7 +272,7 @@ void State::Draw()
 		if (currentShader)
 			Feature::ApplyDrawHooks();
 
-		if (globals::menu->overlayVisible && globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
+		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
 			Debug();
 
 		// Active Shaders counts draws per frame whether or not the performance overlay is up
@@ -389,6 +389,17 @@ bool State::ReplacesTonemap(RE::RENDER_TARGET a_output)
 #endif
 }
 
+void State::SetPostProcessingFallback(bool fallback)
+{
+	postProcessingFallback = fallback;
+	const auto owner = static_cast<uint>(fallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
+	if (sharedData.TonemapOwner == owner)
+		return;
+
+	sharedData.TonemapOwner = owner;
+	sharedDataCB->Update(sharedData);
+}
+
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 #if defined(ENABLE_EFFECTS11)
@@ -485,6 +496,7 @@ void State::Reset()
 	lastVertexDescriptor = 0;
 	std::memset(&permutationDataPrevious, 0xFF, sizeof(PermutationCB));
 	frameCount++;
+	postProcessingFallback = false;
 	// Publish for off-thread readers (e.g. the MCP listener thread).
 	frameCountAtomic.store(frameCount, std::memory_order_relaxed);
 
@@ -1237,7 +1249,9 @@ State::SavedFeatureSettings State::ReadSavedFeatureSettings(Feature& feature) co
 	if (!settings.at(name).is_object())
 		throw std::runtime_error("Saved feature layers must be a JSON object");
 	std::vector<std::string> invalidSettings;
-	Util::Settings::EraseMismatchedSettings(settings[name], *base, "", invalidSettings);
+	// Defaults give the types: a Baseline may hold a boolean where the feature stores a number.
+	const auto* defaults = GetFeatureDefaults(name);
+	Util::Settings::EraseMismatchedSettings(settings[name], defaults ? *defaults : *base, "", invalidSettings);
 	if (!invalidSettings.empty())
 		throw std::runtime_error(std::format("Saved feature layers have an invalid value for '{}'", invalidSettings.front()));
 
@@ -2496,7 +2510,8 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 {
 	// preExposure stays 1: HLSL PreExposure is identity because the world target is gamma encoded.
 	{
-		SharedDataCB data{};
+		auto& data = sharedData;
+		data = {};
 		data.PreExposure = preExposure;
 		data.RcpPreExposure = 1.0f / preExposure;
 		data.PreviousPreExposure = previousPreExposure;
@@ -2687,7 +2702,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 		}
 
-		data.TonemapOwner = static_cast<uint>(GetTonemapOwner());
+		data.TonemapOwner = static_cast<uint>(postProcessingFallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
 
 		sharedDataCB->Update(data);
 	}

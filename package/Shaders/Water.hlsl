@@ -91,6 +91,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	include "Common/Color.hlsli"
 #	include "Common/ColorManagement.hlsli"
 #	include "Common/BRDF.hlsli"
+#	include "Common/LightDisk.hlsli"
 #	include "Common/Game.hlsli"
 
 #	define WATER
@@ -1047,7 +1048,7 @@ float3 GetLdotN(float3 normal)
 #			else
 	if (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior)
 		return 1;
-	return saturate(dot(SunDir.xyz, normal));
+	return LightDisk::DiffuseCosine(dot(SunDir.xyz, normal), LightDisk::DirectionalSource());
 #			endif
 }
 
@@ -1399,7 +1400,10 @@ PS_OUTPUT main(PS_INPUT input)
 
 #				if !defined(UNDERWATER)
 	if (SharedData::enbSettings.EnableWater) {
-		float3 dirScatter = saturate(dot(normal.xyz, SharedData::DirLightDirection.xyz) * 0.5 + 0.5) * saturate(dot(viewDirection.xyz, SharedData::DirLightDirection.xyz) * 0.5 + 0.5) * ShadowSampling::GetDirectionalLighting();
+		const float2 lightDisk = LightDisk::DirectionalSource();
+		const float normalScatter = LightDisk::WrappedCosine(dot(normal.xyz, SharedData::DirLightDirection.xyz), 1.0, 0.5, lightDisk);
+		const float viewScatter = LightDisk::WrappedCosine(dot(viewDirection.xyz, SharedData::DirLightDirection.xyz), 1.0, 0.5, lightDisk);
+		float3 dirScatter = normalScatter * viewScatter * ShadowSampling::GetDirectionalLighting();
 		diffuseOutput.refractionDiffuseColor += DeepColor.xyz * dirScatter * surfaceShadow * SharedData::enbSettings.WaterSunLightingMultiplier;
 	}
 #				endif
@@ -1445,14 +1449,6 @@ PS_OUTPUT main(PS_INPUT input)
 				continue;
 			}
 
-			// Sample the shadow instead of dropping the light outright; skip in reflection
-			// passes, where this pixel's world position is the mirrored camera's, not ours.
-			float lightShadow = 1.0;
-			if (inWorld && !inReflection && light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-				bool shadowCoverage = false;
-				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
-			}
-
 			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WPosition.xyz;
 			float lightDist = length(lightDirection);
 
@@ -1463,9 +1459,25 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 H = normalize(normalizedLightDirection - viewDirection);
 			float HdotN = saturate(dot(H, normal));
 
+			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
+			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * pow(HdotN, FresnelRI.z) * light.fade * intensityMultiplier;
+
+			// Water lights only with its narrow specular lobe, which a lamp's reflection fills on a few pixels: shadows
+			// are only read where the lobe adds something.
+			const bool lobeVisible = max(lightColor.x, max(lightColor.y, lightColor.z)) > 1e-4;
+
+			// Sample the shadow instead of dropping the light outright; skip in reflection
+			// passes, where this pixel's world position is the mirrored camera's, not ours.
+			float lightShadow = 1.0;
+			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
+			{
+				bool shadowCoverage = false;
+				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+			}
+
 			// Skip the raymarch where its result can't matter: already fully shadow-mapped,
 			// or the specular lobe has no contribution from this light at this pixel.
-			[branch] if (contactShadowSteps > 0 && lightShadow != 0.0 && HdotN > 0.0)
+			[branch] if (contactShadowSteps > 0 && lightShadow != 0.0 && lobeVisible)
 			{
 				const bool isParticleLight = (light.lightFlags & LightLimitFix::LightFlags::Particle) != 0;
 				const bool canContactShadow = isParticleLight ?
@@ -1478,9 +1490,7 @@ PS_OUTPUT main(PS_INPUT input)
 				}
 			}
 
-			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * pow(HdotN, FresnelRI.z) * light.fade;
-			specularLighting += lightColor * intensityMultiplier * lightShadow;
+			specularLighting += lightColor * lightShadow;
 		}
 	}
 	specularColor += specularLighting * 3;

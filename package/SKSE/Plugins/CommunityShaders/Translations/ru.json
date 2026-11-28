@@ -1650,7 +1650,6 @@
     "feature.perf_overlay.hide_settings_diff": "",
     "feature.perf_overlay.median_delta_b_minus_a": "",
     "feature.perf_overlay.overlay_title": "Оверлей производительности",
-    "feature.perf_overlay.position": "Позиция:",
     "feature.perf_overlay.post_fg_calculated": "Post-FG: расчётное время (2x Pre-FG)",
     "feature.perf_overlay.post_fg_derived": "",
     "feature.perf_overlay.post_fg_fps": "Post-FG FPS:",
@@ -3223,7 +3222,6 @@
     "feature.weather_picker.thunder_freq_info_8": "Примечание: Creation Kit интерпретирует это значение нелинейно",
     "feature.weather_picker.thunder_frequency": "Частота грома: %u",
     "feature.weather_picker.time_control": "",
-    "feature.weather_picker.toggle_with": "Переключить с помощью ",
     "feature.weather_picker.tooltip_editor_id_2": "Editor ID: %s",
     "feature.weather_picker.tooltip_flags": "Флаги: %s",
     "feature.weather_picker.tooltip_flags_none": "Флаги: нет",
@@ -4210,5 +4208,6 @@
     "ui.vr.color_coding_primary": "",
     "ui.vr.color_coding_secondary": "",
     "ui.vr.primary_controller": "",
-    "ui.vr.secondary_controller": ""
+    "ui.vr.secondary_controller": "",
+    "feature.weather_picker.toggle_with": "Переключить с помощью "
 }

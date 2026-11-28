@@ -444,6 +444,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 
 #	if defined(REFRACTIVE_RAIN)
 #		include "Common/BRDF.hlsli"
+#		include "Common/LightDisk.hlsli"
 
 namespace Raindrop
 {
@@ -464,23 +465,24 @@ struct ParticleSurface
 };
 
 /** @brief Light a particle sends toward the viewer from lightColor scaled by intensity, arriving along L (toward the light). */
-float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L)
+float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L, float2 disk = float2(0.0, 1.0))
 {
 #	if defined(REFRACTIVE_RAIN)
 	if (surface.isRaindrop) {
 		if (intensity <= 0.0)
 			return 0.0;
 
-		float3 H = (surface.view + L) * rsqrt(max(dot(surface.view + L, surface.view + L), Raindrop::HalfVectorEpsilon));
-		float NdotL = saturate(dot(surface.normal, L));
+		const float3 specularLight = LightDisk::SpecularDirection(surface.normal, surface.view, L, disk);
+		float3 H = (surface.view + specularLight) * rsqrt(max(dot(surface.view + specularLight, surface.view + specularLight), Raindrop::HalfVectorEpsilon));
+		float NdotL = saturate(dot(surface.normal, specularLight));
 		float NdotV = saturate(dot(surface.normal, surface.view));
 		float NdotH = saturate(dot(surface.normal, H));
 		float VdotH = saturate(dot(surface.view, H));
 		float3 specular = BRDF::D_GGX(Raindrop::Roughness, NdotH) * BRDF::Vis_SmithJointApprox(Raindrop::Roughness, NdotV, NdotL) *
-		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL;
+		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Raindrop::Roughness, disk);
 
 		// A light behind the drop is seen through it along the refracted view ray; normalized Phong lobe
-		float transmissionLobe = pow(saturate(dot(surface.refractDir, L)), Raindrop::TransmissionExponent) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
+		float transmissionLobe = LightDisk::PhongCosine(surface.refractDir, L, Raindrop::TransmissionExponent, disk) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
 		float3 transmission = transmissionLobe * (1.0 - BRDF::F_Schlick(Raindrop::WaterF0, NdotV));
 
 		return Color::IrradianceToLinear(lightColor) * intensity * (specular + transmission);
@@ -652,7 +654,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		ParticleSurface drop = { true, normalWS, V, refractDir };
 		float dirShadow;
 		float3 dirLightColor = GetDirLightColor(posWS.xyz, screenPosition, eyeIndex, dirShadow);
-		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, SharedData::DirLightDirection.xyz);
+		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, SharedData::DirLightDirection.xyz, LightDisk::DirectionalSource());
 #		if defined(EFFECTS11)
 		float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #		else

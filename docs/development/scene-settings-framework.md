@@ -325,6 +325,9 @@ Compatibility is **group-aware**: members of one logical control (a colour, a ve
 `CopyGroupKey`, and one unusable member disqualifies the whole group, so a copy can never leave half a
 colour behind.
 
+**Tombstones copy too**, but only into a destination with an `Overwrite` at the same address and no tombstone
+there yet; elsewhere there is nothing for them to suppress, so they are left out of the candidates.
+
 **Conflicts** are compatible settings the destination already holds as a `User` entry.
 `CopyConflictPolicy::SkipExisting` leaves the whole conflicting group alone, `OverwriteExisting` replaces
 the value in place (keeping the existing `originalValue`), and `Cancel` aborts the entire operation and
@@ -385,7 +388,7 @@ are **blocked** rather than clobbering it, and unknown fields on an entry are pr
       `EnableExperimentalSpecularGI`: each is a shader define, so a change recompiles every SSGI compute
       shader on the render thread and a location transition would hitch.
 - `kLocationFeatureWhitelist` and `kTimeOfDayFeatureWhitelist`: which features those scene types
-  may target.
+  may target. Weather pages use the time-of-day list.
 
 `PostProcessing` defers its load: `LoadSettings` stores the JSON and `ProcessSettings` applies it in
 `Prepass`. Its per-load path must stay cheap because a blend reloads every frame, so sub-features reconcile
@@ -460,6 +463,10 @@ The standalone Scene Manager page has **Interior**, **Time of Day**, **Locations
 **Copy Scene Settings** tabs. **Manage Settings** opens transition controls and optional resolver debug output.
 Feature-page layer controls replay the feature's own settings through the generic interceptor.
 The OS Editor has no Scene Manager category or weather scene tab; scene-navigation actions open the main menu.
+
+Performance Overlay visibility is menu state (`Menu::Settings::ShowPerformanceOverlay`), not a feature setting,
+so scenes cannot control it. Saved override entries for the old checkbox stop resolving: they are kept as
+unresolved entries, written back on save and never applied.
 
 ### Shared controls
 

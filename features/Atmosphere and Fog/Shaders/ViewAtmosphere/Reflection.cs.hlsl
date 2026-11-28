@@ -19,26 +19,40 @@ RWTexture2D<sh2> ReflectionSkySH : register(u0);
 groupshared float4 SkyR[256], SkyG[256], SkyB[256];
 groupshared float3 ClearSky[256];
 
+// A single sample per cell can sit on a small sunlit cloud for seconds, inflating the SH several times.
+static const uint SkySubsamplesPerAxis = 4;
+static const uint SkySubsampleCount = SkySubsamplesPerAxis * SkySubsamplesPerAxis;
+
 // Build the illumination input before local fog is composed into the reflection.
 // No final reflections texture or previous sky SH is read here.
 [numthreads(16, 16, 1)] void main(uint2 pixel : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
-	const float3 direction = SphericalHarmonics::GetUniformSphereSample((pixel.x + 0.5) / 16.0, (pixel.y + 0.5) / 16.0);
-	float3 radiance = PhysSky::SampleSky(direction, 0.0, LinearSampler);
-	ClearSky[lane] = radiance;
-	if (SharedData::physSkyData.enableVolumetricClouds) {
-		const float cloudT = PhysSky::TexVolCubeTr.SampleLevel(LinearSampler, direction, 0);
-		const float depth = PhysSky::TexVolCubeDepth.SampleLevel(LinearSampler, direction, 0).x * 1000.0 / GAME_UNIT_TO_M;
-		const float4 air = PhysSky::SampleAp(direction, depth, 0.0, LinearSampler);
-		// The incident field must not contain the clear-sky foreground AP source:
-		// that source is integrated with visibility by ReflectionMedium itself.
-		// In particular, a black opaque cloud must not expose unshadowed air.rgb.
-		radiance = radiance * cloudT + PhysSky::TexVolCubeLum.SampleLevel(LinearSampler, direction, 0).rgb * air.a;
+	sh2 skyR = 0.0, skyG = 0.0, skyB = 0.0;
+	float3 clearSky = 0.0;
+	[unroll] for (uint subsample = 0u; subsample < SkySubsampleCount; ++subsample)
+	{
+		const float3 direction = SphericalHarmonics::GetUniformSphereCellSample(pixel, uint2(subsample % SkySubsamplesPerAxis, subsample / SkySubsamplesPerAxis), 16u, SkySubsamplesPerAxis);
+		float3 radiance = PhysSky::SampleSky(direction, 0.0, LinearSampler);
+		clearSky += radiance;
+		if (SharedData::physSkyData.enableVolumetricClouds) {
+			const float cloudT = PhysSky::TexVolCubeTr.SampleLevel(LinearSampler, direction, 0);
+			const float depth = PhysSky::TexVolCubeDepth.SampleLevel(LinearSampler, direction, 0).x * 1000.0 / GAME_UNIT_TO_M;
+			const float4 air = PhysSky::SampleAp(direction, depth, 0.0, LinearSampler);
+			// The incident field must not contain the clear-sky foreground AP source:
+			// that source is integrated with visibility by ReflectionMedium itself.
+			// In particular, a black opaque cloud must not expose unshadowed air.rgb.
+			radiance = radiance * cloudT + PhysSky::TexVolCubeLum.SampleLevel(LinearSampler, direction, 0).rgb * air.a;
+		}
+		// Match DiffuseIBLCS's reversed cubemap projection convention.
+		const sh2 basis = SphericalHarmonics::Evaluate(-direction);
+		skyR += radiance.r * basis;
+		skyG += radiance.g * basis;
+		skyB += radiance.b * basis;
 	}
-	// Match DiffuseIBLCS's reversed cubemap projection convention.
-	const sh2 basis = SphericalHarmonics::Evaluate(-direction) * (4.0 * Math::PI / 256.0);
-	SkyR[lane] = radiance.r * basis;
-	SkyG[lane] = radiance.g * basis;
-	SkyB[lane] = radiance.b * basis;
+	const float weight = 4.0 * Math::PI / (256.0 * SkySubsampleCount);
+	SkyR[lane] = skyR * weight;
+	SkyG[lane] = skyG * weight;
+	SkyB[lane] = skyB * weight;
+	ClearSky[lane] = clearSky / SkySubsampleCount;
 	GroupMemoryBarrierWithGroupSync();
 	[unroll] for (uint stride = 128u; stride > 0u; stride >>= 1u)
 	{
@@ -74,13 +88,20 @@ groupshared float3 SegmentL[128], SegmentT[128];
 groupshared float3 AngularRayleigh[2], AngularMie[2];
 groupshared float AngularFog[2];
 
+/** @brief Direction z at the top (x) and bottom (y) edges of a medium texel row. */
+float2 RowZBounds(uint row)
+{
+	return float2(PhysSky::InvSkyViewLutUv(float2(0.0, float(row) / 32.0), 32u).z, PhysSky::InvSkyViewLutUv(float2(0.0, float(row + 1u) / 32.0), 32u).z);
+}
+
 void BuildAngularPhase(uint2 pixel, uint ray)
 {
 	const SharedData::PhysSkyData sky = SharedData::physSkyData;
 	float3 rayleigh = 0.0, mie = 0.0;
 	float fogPhase = 0.0;
-	const float top = PhysSky::InvSkyViewLutUv(float2(0.0, float(pixel.y) / 32.0), 32u).z;
-	const float bottom = PhysSky::InvSkyViewLutUv(float2(0.0, float(pixel.y + 1u) / 32.0), 32u).z;
+	const float2 rowZ = RowZBounds(pixel.y);
+	const float top = rowZ.x;
+	const float bottom = rowZ.y;
 	// Average phase over the texel's solid angle: a coarse ray must not miss or
 	// over-amplify the forward peak. This is shared by all 31 distance intervals.
 	[unroll] for (uint y = 0u; y < 4u; ++y)
@@ -108,12 +129,13 @@ void BuildAngularPhase(uint2 pixel, uint ray)
 	AngularFog[ray] = fogPhase;
 }
 
-float DirectVisibility(float3 position)
+/** @brief Sun visibility at a cell's sample point; terrainBlur widens terrain shadow edges to the cell's height. */
+float DirectVisibility(float3 position, float terrainBlur)
 {
 	float visibility = dot(PhysSky::GetDirlightTransmittance(position + FrameBuffer::CameraPosAdjust[0].xyz, LinearSampler, true), 1.0 / 3.0);
 #	ifdef TERRAIN_SHADOWS
 	if (ViewAtmosphere::Data[0].flags.z & 256u)
-		visibility *= TerrainShadows::GetTerrainShadow(position + FrameBuffer::CameraPosAdjust[0].xyz, LinearSampler);
+		visibility *= TerrainShadows::GetTerrainShadow(position + FrameBuffer::CameraPosAdjust[0].xyz, LinearSampler, terrainBlur);
 #	endif
 #	ifdef CLOUD_SHADOWS
 	if (ViewAtmosphere::Data[0].flags.z & 512u)
@@ -230,7 +252,10 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	const float stepKm = max(farDistance - nearDistance, 0.0) * GAME_UNIT_TO_M / 1000.0;
 	float3 rayleigh, mie, extinction;
 	PhysSky::GetMediumCoefficients(position, rayleigh, mie, extinction);
-	const float directVisibility = DirectVisibility(position);
+	// One point stands for the whole cell, so terrain shadow edges are spread over half its vertical extent.
+	const float2 rowZ = RowZBounds(pixel.y);
+	const float terrainBlur = 0.5 * (length(position) * abs(rowZ.x - rowZ.y) + (farDistance - nearDistance) * abs(direction.z));
+	const float directVisibility = DirectVisibility(position, terrainBlur);
 	const float3 diffuseVisibility = SkyVisibility(position, direction, 0.0) * PhysSky::GetCloudDiffuseTransmittance(position + FrameBuffer::CameraPosAdjust[0].xyz);
 	const SharedData::PhysSkyData sky = SharedData::physSkyData;
 	// Existing world shadow data follows the active directional caster only.
@@ -271,8 +296,15 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 		ReflectionTransmittance[uint3(pixel, 0)] = 1.0;
 	}
 	if (thread.x < 31u) {
-		ReflectionLuminance[uint3(pixel, thread.x + 1u)] = float4(min(lum, 65504.0), 0.0);
-		ReflectionTransmittance[uint3(pixel, thread.x + 1u)] = float4(tr, 1.0);
+		const uint3 cell = uint3(pixel, thread.x + 1u);
+		// Compositing is linear in luminance and transmittance, so blending each is a blend of the composited results.
+		const float historyWeight = ViewAtmosphere::Data[0].history.x;
+		if (historyWeight > 0.0) {
+			lum = lerp(lum, ViewAtmosphere::Luminance.Load(int4(cell, 0)).rgb, historyWeight);
+			tr = lerp(tr, ViewAtmosphere::Transmittance.Load(int4(cell, 0)).rgb, historyWeight);
+		}
+		ReflectionLuminance[cell] = float4(min(lum, 65504.0), 0.0);
+		ReflectionTransmittance[cell] = float4(tr, 1.0);
 	}
 }
 #endif

@@ -26,6 +26,7 @@
 #include "Features/Upscaling.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
 #include "Menu.h"
 #include "Menu/ProfilingRenderer.h"
 #include "State.h"
@@ -116,7 +117,6 @@ static std::tuple<float, float, float> CalculateSummaryData(float smoothedFrameT
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PerformanceOverlay::Settings,
-	ShowInOverlay,
 	ShowWeatherPicker,
 	ShowDrawCalls,
 	ShowVRAM,
@@ -155,7 +155,9 @@ void PerformanceOverlay::DrawSettings()
 	auto menu = Menu::GetSingleton();
 	const auto& themeSettings = menu->GetTheme();
 	const auto& menuSettings = menu->GetSettings();
-	ImGui::Checkbox(T(TKEY("show_in_overlay"), "Enable Performance Overlay"), &this->settings.ShowInOverlay);
+	bool showInOverlay = IsOverlayVisible();
+	if (ImGui::Checkbox(T(TKEY("show_in_overlay"), "Enable Performance Overlay"), &showInOverlay))
+		SetShowInOverlay(showInOverlay);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("show_in_overlay_tooltip"), "Opens performance overlay in a separate window that stays open\neven when the main menu is closed. "));
 		ImGui::Text("%s", T(TKEY("toggle_with"), "Toggle with "));
@@ -164,24 +166,22 @@ void PerformanceOverlay::DrawSettings()
 			Util::Input::KeyIdToString(menuSettings.OverlayToggleKey).c_str());
 	}
 
-	if (this->settings.ShowInOverlay) {
-		ImGui::Indent();
+	if (!IsOverlayVisible())
+		return;
 
-		// Display options
-		ImGui::TextUnformatted(T(TKEY("display_options"), "Display Options"));
-		ImGui::Separator();
-
+	{
+		Util::SectionCard card("##OverlayDisplay", ICON_TI_EYE, T(TKEY("display_options"), "Display Options"));
+		Util::SettingColumns columns("##OverlayDisplayColumns", 3, 9.0f);
 		ImGui::Checkbox(T(TKEY("show_fps"), "Show FPS Counter"), &this->settings.ShowFPS);
 		ImGui::Checkbox(T(TKEY("show_draw_calls"), "Show Draw Calls"), &this->settings.ShowDrawCalls);
+		columns.Next();
 		ImGui::Checkbox(T(TKEY("show_vram"), "Show VRAM Usage"), &this->settings.ShowVRAM);
 		ImGui::Checkbox(T(TKEY("show_cs_passes"), "Show OS Render Passes"), &this->settings.ShowCSPasses);
 		ImGui::Checkbox(T(TKEY("show_render_targets"), "Show Render Targets"), &this->settings.ShowRenderTargets);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("show_render_targets_tooltip"), "Draw calls and GPU time per render target the game draws into, including\nshadow maps. GPU time runs from the first draw into a target to the next draw\ninto another, idle time included, so passes issued in between count toward the\nearlier target; the frame's last target ends at Present."));
 		}
-		if (this->settings.ShowCSPasses)
-			DrawProfilerGroupFilter();
-
+		columns.Next();
 		bool isFrameGenerationActive = globals::features::upscaling.IsFrameGenerationActive();
 		if (this->settings.ShowFPS && isFrameGenerationActive) {
 			ImGui::Checkbox(T(TKEY("show_pre_fg_graph"), "Show Pre-FG Frametime Graph"), &this->settings.ShowPreFGFrameTimeGraph);
@@ -195,25 +195,33 @@ void PerformanceOverlay::DrawSettings()
 		} else if (this->settings.ShowFPS) {
 			ImGui::Checkbox(T(TKEY("show_frametime_graph"), "Show Frametime Graph"), &this->settings.ShowPreFGFrameTimeGraph);
 		}
+	}
 
-		ImGui::Spacing();
-		ImGui::Spacing();
+	// Collapsed by default: a chip per feature takes several rows
+	if (this->settings.ShowCSPasses && ImGui::CollapsingHeader(T(TKEY("pass_filter"), "Pass Filter")))
+		DrawProfilerGroupFilter();
 
-		// Appearance settings
-		ImGui::TextUnformatted(T(TKEY("appearance"), "Appearance"));
-		ImGui::Separator();
+	{
+		Util::SectionCard card("##OverlayAppearance", ICON_TI_PALETTE, T(TKEY("appearance"), "Appearance"));
+		{
+			Util::SettingColumns columns("##OverlayAppearanceColumns", 2, 14.0f);
+			Util::FitNextItemWithLabel(T(TKEY("text_size"), "Text Size"));
+			ImGui::SliderFloat(T(TKEY("text_size"), "Text Size"), &this->settings.TextSize, 0.8f, 1.2f, "%.2f");
+			Util::FitNextItemWithLabel(T(TKEY("bg_opacity"), "Background Opacity"));
+			ImGui::SliderFloat(T(TKEY("bg_opacity"), "Background Opacity"), &this->settings.BackgroundOpacity, 0.0f, 1.0f, "%.2f");
+			columns.Next();
+			Util::FitNextItemWithLabel(T(TKEY("update_interval"), "FPS Smoothing"));
+			ImGui::SliderFloat(T(TKEY("update_interval"), "FPS Smoothing"), &this->settings.UpdateInterval, 0.001f, PerformanceOverlay::Settings::kMaxUpdateInterval, "%.2f s");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("update_interval_tooltip"), "How long the FPS readout averages over. It updates every frame; higher values steady it, lower values follow changes faster. Avg and 1% low refresh at this rate too (at most 4 times a second)."));
+			Util::FitNextItemWithLabel(T(TKEY("frame_history_size"), "Frame History Size"));
+			ImGui::SliderInt(T(TKEY("frame_history_size"), "Frame History Size"), &this->settings.FrameHistorySize,
+				this->settings.kMinFrameHistorySize, this->settings.kMaxFrameHistorySize, "%d", ImGuiSliderFlags_AlwaysClamp);
+		}
 
-		ImGui::SliderFloat(T(TKEY("text_size"), "Text Size"), &this->settings.TextSize, 0.8f, 1.2f, "%.2f");
-		ImGui::SliderFloat(T(TKEY("bg_opacity"), "Background Opacity"), &this->settings.BackgroundOpacity, 0.0f, 1.0f, "%.2f");
+		// Position is part of the appearance: the buttons share a line with the border toggle
 		ImGui::Checkbox(T(TKEY("show_border"), "Show Border"), &this->settings.ShowBorder);
-		ImGui::SliderFloat(T(TKEY("update_interval"), "FPS Smoothing"), &this->settings.UpdateInterval, 0.001f, PerformanceOverlay::Settings::kMaxUpdateInterval, "%.2f seconds");
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted(T(TKEY("update_interval_tooltip"), "How long the FPS readout averages over. It updates every frame; higher values steady it, lower values follow changes faster. Avg and 1% low refresh at this rate too (at most 4 times a second)."));
-		ImGui::SliderInt(T(TKEY("frame_history_size"), "Frame History Size"), &this->settings.FrameHistorySize,
-			this->settings.kMinFrameHistorySize, this->settings.kMaxFrameHistorySize, "%d", ImGuiSliderFlags_AlwaysClamp);
-
-		ImGui::Separator();
-		ImGui::Text("%s", T(TKEY("position"), "Position:"));
+		ImGui::SameLine();
 		if (Util::Button(T(TKEY("reset_position"), "Reset Position"))) {
 			this->settings.PositionSet = false;
 		}
@@ -224,8 +232,6 @@ void PerformanceOverlay::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("restore_defaults_tooltip"), "Restores Performance Overlay settings to defaults, including graphs, appearance, and update intervals."));
 		}
-
-		ImGui::Unindent();
 	}
 }
 
@@ -250,16 +256,19 @@ void PerformanceOverlay::SetProfilerGroupShown(std::string_view group, bool show
 	globals::state->InvalidateEditsUnderBaselines(this);
 }
 
+bool PerformanceOverlay::IsOverlayVisible() const
+{
+	return globals::menu->GetSettings().ShowPerformanceOverlay;
+}
+
 void PerformanceOverlay::SetShowInOverlay(bool shown)
 {
-	if (this->settings.ShowInOverlay == shown)
+	auto& menuSettings = globals::menu->GetSettings();
+	if (menuSettings.ShowPerformanceOverlay == shown)
 		return;
-	this->settings.ShowInOverlay = shown;
-
-	// Reached from the Profiling page's card, where nothing tracks this feature's edits.
-	globals::sceneSettingsManager->CaptureExternalFeatureChanges(this, true);
-	globals::state->CheckFeatureSettingsChanged(this);
-	globals::state->InvalidateEditsUnderBaselines(this);
+	menuSettings.ShowPerformanceOverlay = shown;
+	// The hotkey works with the menu closed, so don't wait for it to close.
+	globals::state->SaveCoreSettings(::State::SELF_SAVING_SETTINGS);
 }
 
 void PerformanceOverlay::DrawProfilerGroupFilter()
@@ -271,11 +280,9 @@ void PerformanceOverlay::DrawProfilerGroupFilter()
 			groups.push_back(group);
 	}
 
-	ImGui::Indent();
 	Util::SettingHint(T(TKEY("pass_filter_hint"), "Pick which features' passes the graph shows. Right-click a group on the Profiling page, or use a feature's cost chip, to do the same."), false);
 	if (groups.empty()) {
 		ImGui::TextDisabled("%s", T("menu.profiling.no_timing_data_world", "No timing data available (enter game world)"));
-		ImGui::Unindent();
 		return;
 	}
 
@@ -312,7 +319,6 @@ void PerformanceOverlay::DrawProfilerGroupFilter()
 		if (Util::Button(T(TKEY("hide_all_passes"), "Hide All")))
 			this->settings.HiddenProfilerGroups = groups;
 	}
-	ImGui::Unindent();
 }
 
 void PerformanceOverlay::SaveSettings(json& j)
@@ -386,13 +392,10 @@ void PerformanceOverlay::DrawOverlay()
 	if (!globals::state || !menu) {
 		return;
 	}
-	if (!menu->overlayVisible) {
-		return;
-	}
 	if (!ImGui::GetCurrentContext()) {
 		return;
 	}
-	if (!this->settings.ShowInOverlay) {
+	if (!IsOverlayVisible()) {
 		return;
 	}
 
@@ -427,14 +430,15 @@ void PerformanceOverlay::DrawOverlay()
 
 	const float scale = Util::GetUIScale();
 
-	// Set initial position if not already set
-	if (!this->settings.PositionSet) {
-		const float defaultPad = Settings::kDefaultWindowPadding * scale;
-		ImGui::SetNextWindowPos(ImVec2(defaultPad, defaultPad));
-		this->settings.Position = ImVec2(defaultPad, defaultPad);
-		this->settings.PositionSet = true;
-	} else {
+	// Default placement is not a user edit: only a drag saves a position.
+	if (this->settings.PositionSet) {
+		defaultPlacement.reset();
 		ImGui::SetNextWindowPos(this->settings.Position, ImGuiCond_FirstUseEver);
+	} else if (!defaultPlacement) {
+		// Whole pixels, as ImGui truncates window positions.
+		const float defaultPad = std::floor(Settings::kDefaultWindowPadding * scale);
+		defaultPlacement = ImVec2(defaultPad, defaultPad);
+		ImGui::SetNextWindowPos(*defaultPlacement);
 	}
 
 	// Calculate the minimum width needed by the enabled content.
@@ -475,15 +479,15 @@ void PerformanceOverlay::DrawOverlay()
 	this->currentWindowWidth = ImGui::GetWindowWidth();
 	this->resetWindowSize = false;
 
-	// Remember window position for next frame
+	const ImVec2 placedPos = this->settings.PositionSet ? this->settings.Position : *defaultPlacement;
 	if (ImGui::IsWindowAppearing()) {
-		ImGui::SetWindowPos(this->settings.Position);
+		ImGui::SetWindowPos(placedPos);
 	}
 
-	// Track if window has been moved
 	ImVec2 currentPos = ImGui::GetWindowPos();
-	if (currentPos.x != this->settings.Position.x || currentPos.y != this->settings.Position.y) {
+	if (currentPos.x != placedPos.x || currentPos.y != placedPos.y) {
 		this->settings.Position = currentPos;
+		this->settings.PositionSet = true;
 	}
 
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * scale, 1.0f * scale));

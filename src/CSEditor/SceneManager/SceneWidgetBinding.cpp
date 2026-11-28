@@ -431,9 +431,6 @@ namespace
 		if (inserted) {
 			const auto featureFiles = baselines->GetFeatureFiles(std::string{ a_setting.featureShortName });
 			for (auto info = featureFiles.rbegin(); info != featureFiles.rend(); ++info) {
-				// A file naming keys the feature lacks is never applied.
-				if (!(*info)->unknownKeys.empty())
-					continue;
 				if (const auto* value = SceneSettingsInternal::GetCatalogSerializedValue((*info)->values, a_setting)) {
 					source->second = { value, (*info)->packId };
 					break;

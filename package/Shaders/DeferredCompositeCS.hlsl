@@ -258,7 +258,11 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 				envSpecular,
 				skySpecular);
 
-			finalIrradiance = envSpecular + skySpecular;
+			float3 reflectionsSpecular = Color::IrradianceToLinear(EnvReflectionsTexture.SampleLevel(LinearSampler, R, level)) * SharedData::iblSettings.SkyIBLScale;
+#		if defined(SKYLIGHTING)
+			reflectionsSpecular *= skylightingSpecular;
+#		endif
+			finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionWS.xyz);
 		}
 		else
 #	endif
