@@ -40,7 +40,19 @@ namespace NRDPort
 		ambient = max(0.0, ambient * albedo);
 		const float estimateLuminance = Color::RGBToYCoCg(ambient).x;
 		ambient = estimateLuminance > EPSILON_DIVISION ? ambient * (ambientLuminance / estimateLuminance) : ambientLuminance.xxx;
-		return max(0.0, linearScene - Color::IrradianceToLinear(ambient));
+		// Follow the native deferred AO safeguard: limit the entire ambient estimate
+		// by the available scene color rather than clipping its channels independently.
+		// Both operands must be in the linear domain used for subtraction.
+		const float3 linearAmbient = max(0.0, Color::IrradianceToLinear(ambient));
+		const float3 available = max(0.0, linearScene);
+		float maxScale = 1.0;
+		if (linearAmbient.x > available.x)
+			maxScale = min(maxScale, available.x / linearAmbient.x);
+		if (linearAmbient.y > available.y)
+			maxScale = min(maxScale, available.y / linearAmbient.y);
+		if (linearAmbient.z > available.z)
+			maxScale = min(maxScale, available.z / linearAmbient.z);
+		return max(0.0, linearScene - linearAmbient * maxScale);
 	}
 #endif
 }
