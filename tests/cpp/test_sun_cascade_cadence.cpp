@@ -216,6 +216,38 @@ TEST_CASE("With three cascades only the last waits the slider's frames", "[SunCa
 	CHECK(drawn == 10);
 }
 
+TEST_CASE("At high frame rates the far cascade may wait its age limit instead of its frames", "[SunCascadeCadence]")
+{
+	Rules rules;
+	auto view = TwoCascades();
+	view.frameMs = 5.0f;
+	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 10);
+	view.frameMs = 2.0f;
+	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 25);
+	view.frameMs = 1.0f;
+	CHECK(SunCascadeCadence::Interval(rules, view, 1) == rules.maxAgeFrames);
+	view.frameMs = 20.0f;
+	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 4);
+	CHECK(SunCascadeCadence::Interval(rules, view, 0) == 1);
+	rules.farInterval = 1;
+	view.frameMs = 5.0f;
+	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 1);
+}
+
+TEST_CASE("A kept far cascade at 200 fps draws once every ten frames", "[SunCascadeCadence]")
+{
+	Planner planner;
+	Rules rules;
+	auto view = TwoCascades();
+	view.frameMs = 5.0f;
+	Frame(planner, rules, view);
+	Frame(planner, rules, view);
+	int drawn = 0;
+	for (int i = 0; i < 40; ++i)
+		drawn += (Frame(planner, rules, view) & 2u) ? 0 : 1;
+	CHECK(drawn == 4);
+}
+
 TEST_CASE("A non-finite view keeps nothing", "[SunCascadeCadence]")
 {
 	Planner planner;

@@ -7,11 +7,14 @@
 namespace SunCascadeCadence
 {
 	inline constexpr uint32_t kMaxCascades = 3;
+	inline constexpr uint32_t kFarMaxAgeMs = 50;  ///< at high frame rates the last cascade may keep its map this long
 
 	/** @brief When a sun cascade past the first may keep last frame's map instead of redrawing. */
 	struct Rules
 	{
 		uint32_t farInterval = 4;          ///< frames the last cascade may keep its map; 1 redraws every frame
+		float farMaxAgeMs = kFarMaxAgeMs;  ///< at high frame rates the last cascade may keep its map this long instead of only its frames
+		uint32_t maxAgeFrames = 32;        ///< frames the age limit never stretches a wait past
 		float maxMove = 64.0f;             ///< game units the view may move since the cascade drew
 		float minTurnCosine = 0.99939f;    ///< cos(2 degrees) of the view's turn since then
 		float minSunCosine = 0.99999962f;  ///< cos(0.05 degrees) of the cascade's light direction since then
@@ -45,14 +48,25 @@ namespace SunCascadeCadence
 		std::array<Vec3, kMaxCascades> lightAxis{};  ///< each cascade camera's view axis
 		std::array<float, kMaxCascades> splitStarts{};
 		std::array<float, kMaxCascades> splitEnds{};
+		float frameMs = 0;  ///< the smoothed frame time; 0 when unknown
 	};
 
-	/** @brief Frames a cascade may wait: the slider's for the last cascade past the first, else 1. */
+	/** @brief A_frames, or more at high frame rates: as many frames as fit in a_maxAgeMs, at most a_cap. */
+	[[nodiscard]] inline uint32_t AgedInterval(uint32_t a_frames, float a_maxAgeMs, float a_frameMs, uint32_t a_cap) noexcept
+	{
+		if (a_frames <= 1 || !(a_maxAgeMs > 0.0f) || !(a_frameMs > 0.0f))
+			return a_frames;
+		const float fit = a_maxAgeMs / a_frameMs;
+		const uint32_t aged = fit >= static_cast<float>(a_cap) ? a_cap : static_cast<uint32_t>(fit);
+		return aged > a_frames ? aged : a_frames;
+	}
+
+	/** @brief Frames a cascade may wait: the slider's (or its age limit's) for the last cascade past the first, else 1. */
 	[[nodiscard]] inline uint32_t Interval(const Rules& a_rules, const View& a_view, uint32_t a_cascade) noexcept
 	{
-		if (a_cascade == 0 || a_rules.farInterval <= 1)
+		if (a_cascade == 0 || a_rules.farInterval <= 1 || a_cascade + 1 != a_view.count)
 			return 1;
-		return a_cascade + 1 == a_view.count ? a_rules.farInterval : 1;
+		return AgedInterval(a_rules.farInterval, a_rules.farMaxAgeMs, a_view.frameMs, a_rules.maxAgeFrames);
 	}
 
 	/** @brief The cosine of the angle between two row-major rotations; -1 when either is not finite. */

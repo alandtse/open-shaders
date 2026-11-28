@@ -36,7 +36,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(originPinnedLights counts lights currently rendering from their bake pose instead of the live pose (Pinned and Warped modes); )"
 		R"(warpsRun counts warped-mode static-tile seeds that passed the visibility gate and reprojected on the GPU, warpsSkippedOffscreen those skipped because the light's sphere is outside every eye frustum, )"
 		R"(warpsSkippedNoDemand those skipped because the light's measured screen demand stayed zero for 30 samples and warpsSkippedSubPixel those skipped because the projected edge error stayed under a pixel; )"
-		R"(sunCascadesKeptTotal counts sun cascade maps kept from an earlier frame instead of redrawn (Distant Sun Shadow Redraw Interval); )"
+		R"(sunCascadesKeptTotal counts sun cascade maps kept from an earlier frame instead of redrawn (Distant Sun Shadow Redraw Interval, or its age limit at high frame rates); )"
 		R"(convertedLights and convertedStrictLights count the lights currently converted to normal lights and how many of them use strict portal membership (the case where the re-enable also keys on rotation); )"
 		R"(passlessCasterSkipTotal counts casters dropped from the cull walk because the engine registers no shadow-map pass for them, split into effect/particle/water shader properties (passlessSkipNoShadowShader), refraction, alpha-blended lit meshes and faded (fade x material alpha below 1) meshes; flameHolderSkipTotal counts casters left out as the small part of a light's own placed fixture holding its flame; )"
 		R"(each scale counter counts once per scale-change event, )"

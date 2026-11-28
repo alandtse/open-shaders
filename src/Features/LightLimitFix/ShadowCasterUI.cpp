@@ -14,6 +14,7 @@
 #include "I18n/I18n.h"
 #include "ShadowCasterInternal.h"
 #include "ShadowMeshExclusions.h"
+#include "SunCascadeCadence.h"
 #include <imgui_internal.h>
 
 #define I18N_KEY_PREFIX "feature.light_limit_fix."
@@ -1656,12 +1657,14 @@ namespace ShadowCasterManager
 				ImGui::SliderInt(T(TKEY("sun_cascade_interval"), "Distant Sun Shadow Redraw Interval"), &settings.SunCascadeInterval,
 					1, Settings::kMaxSunCascadeInterval, "%d", ImGuiSliderFlags_AlwaysClamp);
 				if (ImGui::IsItemHovered())
-					ImGui::SetTooltip("%s", T(TKEY("sun_cascade_interval_tooltip"),
-												"Frames the farthest sun shadow cascade keeps its last map instead of\n"
-												"redrawing it every frame. A kept map redraws at once when the camera\n"
-												"moves or turns past a small step, or the cell or the sun changes; a\n"
-												"distant moving object's shadow can trail it by up to this many frames.\n"
-												"The nearer cascades always redraw. 1 redraws every cascade every frame."));
+					ImGui::SetTooltip(T(TKEY("sun_cascade_interval_tooltip"),
+										  "Frames the farthest sun shadow cascade keeps its last map instead of\n"
+										  "redrawing it every frame; at high frame rates it may keep it a few more\n"
+										  "frames, up to %u ms. A kept map redraws at once when the camera moves\n"
+										  "or turns past a small step, or the cell or the sun changes; a distant\n"
+										  "moving object's shadow can trail it by that long. The nearer cascades\n"
+										  "always redraw. 1 redraws every cascade every frame."),
+						SunCascadeCadence::kFarMaxAgeMs);
 			}
 
 			ImGui::TreePop();

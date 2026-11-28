@@ -1851,6 +1851,8 @@ namespace ShadowCasterManager
 		const RE::BSShadowLight* s_light = nullptr;
 		std::uint32_t s_thread = 0;
 		std::uint32_t s_planFrame = 0;
+		float s_frameMs = 0;
+		constexpr float kFrameMsBlend = 0.1f;  ///< share of each new frame time in the smoothed one the age limits read
 		std::atomic<std::uint64_t> s_sunCascadesKeptTotal{ 0 };
 
 		void Forget(std::uint32_t a_mask)
@@ -1883,6 +1885,12 @@ namespace ShadowCasterManager
 		{
 			auto& view = s_view;
 			view = {};
+			if (const auto* timer = RE::BSTimer::GetSingleton()) {
+				const float ms = timer->realTimeDelta * 1000.0f;
+				if (std::isfinite(ms) && ms > 0.0f)
+					s_frameMs = s_frameMs > 0.0f ? s_frameMs + (ms - s_frameMs) * kFrameMsBlend : ms;
+			}
+			view.frameMs = s_frameMs;
 			view.light = reinterpret_cast<std::uintptr_t>(a_sun);
 			if (const auto* eye = RE::Main::WorldRootCamera()) {
 				view.eye = Vec(eye->world.translate);
