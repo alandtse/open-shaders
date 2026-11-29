@@ -509,13 +509,26 @@ namespace WeatherExtensions
 	};
 
 	// kVRWorldSpaceUIPass means something unrelated on SE/AE -- do not reuse this check outside VR.
-	struct VRUIPassAmbientFix_Hook
+	struct VRWorldSpaceUI_Hook
 	{
 		static void thunk(RE::BSGraphics::BSShaderAccumulator* shaderAccumulator, uint32_t renderFlags)
 		{
+			if (shaderAccumulator->GetRuntimeData().renderMode != RE::BSShaderAccumulator::RENDER_MODE::kVRWorldSpaceUIPass)
+				return func(shaderAccumulator, renderFlags);
+
+			auto& shadow = globals::game::shadowState->GetVRRuntimeData();
+			constexpr auto menuBG = RE::RENDER_TARGETS::kMENUBG;
+			if (shadow.renderTargets[0] == menuBG && shadow.setRenderTargetMode[0] == RE::BSGraphics::SRTM_CLEAR) {
+				auto* renderer = globals::game::renderer;
+				if (auto* view = renderer->GetRuntimeData().renderTargets[menuBG].RTV) {
+					// An empty UI batch never flushes the clear before Skyrim restores its previous clear color.
+					globals::d3d::context->ClearRenderTargetView(Util::AsReal(view), renderer->GetRendererData().clearColor);
+					shadow.setRenderTargetMode[0] = RE::BSGraphics::SRTM_NO_CLEAR;
+				}
+			}
 #if defined(ENABLE_EFFECTS11)
 			auto& effects11 = globals::features::effects11;
-			if (shaderAccumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kVRWorldSpaceUIPass && effects11.loaded && effects11.enableEffect && effects11.ambientGradeCacheValid) {
+			if (effects11.loaded && effects11.enableEffect && effects11.ambientGradeCacheValid) {
 				const bool savedEnableEffect = effects11.enableEffect;
 				RE::NiColor* const specularTint = effects11.ambientSpecularTintCacheValid ? &effects11.ambientSpecularTintCache : nullptr;
 				effects11.enableEffect = false;
@@ -1545,7 +1558,7 @@ namespace Hooks
 		stl::detour_thunk<WeatherExtensions::Sky_UpdateWeather>(REL::RelocationID(25684, 26231, 25684));
 		stl::detour_thunk<WeatherExtensions::Sky_SetDirectionalAmbientColors>(REL::RelocationID(98989, 105643));
 		if (globals::game::isVR)
-			stl::write_vfunc<0x2A, WeatherExtensions::VRUIPassAmbientFix_Hook>(RE::VTABLE_BSShaderAccumulator[0]);
+			stl::write_vfunc<0x2A, WeatherExtensions::VRWorldSpaceUI_Hook>(RE::VTABLE_BSShaderAccumulator[0]);
 
 		logger::info("Hooking MenuManager::DrawInterfaceStart for menu TAA");
 		stl::detour_thunk<MenuManagerDrawInterfaceStart>(REL::RelocationID(79947, 82084));
