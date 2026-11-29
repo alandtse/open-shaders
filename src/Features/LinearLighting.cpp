@@ -29,7 +29,6 @@
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LinearLighting::Settings,
-	enableLinearLighting,
 	enableACEScg,
 	conversionSaturation,
 	ambientMult)
@@ -74,11 +73,13 @@ void LinearLighting::DrawSettings()
 													   T(TKEY("overridden_by_effects11"), "Effects 11 overrides Linear Lighting.") :
 													   T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting."));
 
-	bool enabledDisplay = settings.enableLinearLighting && !overridden;
-	if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay)) {
-		settings.enableLinearLighting = enabledDisplay;
-		weatherLightingColorsInitialized = false;
-	}
+	bool enabledDisplay = !overridden;
+	ImGui::BeginDisabled();
+	ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay);
+	ImGui::EndDisabled();
+	Util::AddTooltip(T(TKEY("follows_mode_tooltip"),
+						 "Linear Lighting is always on in Post Processing mode and off in the other modes. Physical Sky requires it."),
+		Util::kTooltipWhenDisabled);
 	Util::CheckboxFlag(T(TKEY("enable_acescg"), "Enable ACEScg Wide Gamut"), settings.enableACEScg);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enable_acescg_tooltip"),
@@ -371,9 +372,14 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	return data;
 }
 
+bool LinearLighting::IsSelectedByMode() const
+{
+	return loaded && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing;
+}
+
 bool LinearLighting::IsLinearLightingActive() const
 {
-	if (!loaded || !settings.enableLinearLighting || PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
+	if (!IsSelectedByMode() || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
 		!globals::shaderCache->IsEnabled() || globals::state->IsMainLoadingOrFlatMapOpen())
 		return false;
 

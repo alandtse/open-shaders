@@ -9,6 +9,7 @@
 #include "Utils/Input.h"
 #include "Utils/RenderTaskQueue.h"
 #include "Utils/Serialize.h"
+#include "Utils/TabLabel.h"
 #include "Utils/UISurface.h"
 #include <algorithm>
 #include <array>
@@ -234,6 +235,16 @@ public:
 	{
 		std::lock_guard<std::mutex> lock(offThreadTabMutex);
 		offThreadTab = std::move(a_label);
+	}
+
+	/** @brief Returns true and drops the pending tab request when it names @p tabName, for pages that
+	 *  select panels without a tab bar. Render thread only. */
+	bool ConsumeTabRequest(std::string_view tabName)
+	{
+		if (pendingTab.empty() || !Util::TabLabelMatches(tabName, pendingTab))
+			return false;
+		pendingTab.clear();
+		return true;
 	}
 
 	/** @brief Selects a path through nested tabs on the render thread. */

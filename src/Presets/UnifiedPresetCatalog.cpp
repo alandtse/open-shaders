@@ -1081,7 +1081,7 @@ try {
 	for (const auto& [provider, selected] : previousPayloads)
 		restore("payload", [&] { return provider->Apply(selected, false); });
 	restore("baseline settings", [&] { BaselineManager::GetSingleton()->Refresh(); return globals::state->ReapplyPresetLayers(); });
-	restore("pipeline", [&] { return PostProcessingMode::Set(previousMode, false); });
+	restore("pipeline", [&] { return PostProcessingMode::Set(previousMode); });
 	restore("live settings", [&] { globals::state->LoadFromJson(previousSettings); return true; });
 	restore("scene settings", [&] { SceneSettingsManager::GetSingleton()->ReloadOverwrites(); return true; });
 	if (formReloadAttempted)

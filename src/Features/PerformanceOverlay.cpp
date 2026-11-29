@@ -152,22 +152,10 @@ static const std::unordered_map<RE::BSShader::Type, std::string> kShaderTypeTool
 
 void PerformanceOverlay::DrawSettings()
 {
-	auto menu = Menu::GetSingleton();
-	const auto& themeSettings = menu->GetTheme();
-	const auto& menuSettings = menu->GetSettings();
-	bool showInOverlay = IsOverlayVisible();
-	if (ImGui::Checkbox(T(TKEY("show_in_overlay"), "Enable Performance Overlay"), &showInOverlay))
-		SetShowInOverlay(showInOverlay);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("show_in_overlay_tooltip"), "Opens performance overlay in a separate window that stays open\neven when the main menu is closed. "));
-		ImGui::Text("%s", T(TKEY("toggle_with"), "Toggle with "));
-		ImGui::SameLine();
-		ImGui::TextColored(themeSettings.StatusPalette.CurrentHotkey, "%s",
-			Util::Input::KeyIdToString(menuSettings.OverlayToggleKey).c_str());
-	}
-
-	if (!IsOverlayVisible())
+	if (!IsOverlayVisible()) {
+		Util::TextUnformattedDisabled(T(TKEY("overlay_off_hint"), "Turn the overlay on with the power button on its card to change its settings."));
 		return;
+	}
 
 	{
 		Util::SectionCard card("##OverlayDisplay", ICON_TI_EYE, T(TKEY("display_options"), "Display Options"));

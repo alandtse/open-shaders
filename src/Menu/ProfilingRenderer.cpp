@@ -943,7 +943,7 @@ void ProfilingRenderer::RenderOverlayGroupToggle(const std::string& group)
 void ProfilingRenderer::OpenProfilingPage(const std::string& group)
 {
 	focusGroup = group;
-	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kProfiling));
+	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kProfiling), "profiling");
 }
 
 void ProfilingRenderer::RenderOverlayGraph()

@@ -1186,7 +1186,7 @@ namespace
 		bool IsDefaultPipelineProvider() const override { return true; }
 		bool SetPipelineActive(bool active) override
 		{
-			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::PostProcessing : PostProcessingMode::Mode::Vanilla, false);
+			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::PostProcessing : PostProcessingMode::Mode::Vanilla);
 		}
 		std::string_view GetDedicatedBaselineFeature() const override { return PostProcessingPresets::kFeatureShortName; }
 		bool CanExportBaseline(std::string_view type) const override
