@@ -120,6 +120,8 @@ public:
 	 *          Called per draw because binding Masks2 as a render target drops its shader resource view.
 	 */
 	void BindForwardHairMasks();
+	/** @brief Binds this frame's eye-local SSGI outputs for a forward eye draw. */
+	void BindForwardEyeGI();
 
 	/** @brief Runs feature prepasses between StartDeferred and geometry rendering. */
 	void PrepassPasses();
@@ -156,6 +158,8 @@ public:
 	bool forwardMasks2Bound = false;
 	/** @brief Whether any loaded feature wants forward eye draws to write the material category; refreshed each StartDeferred. */
 	bool forwardMaterialCategoryRequested = false;
+	winrt::com_ptr<ID3D11ShaderResourceView> forwardEyeGI[2];
+	uint32_t forwardEyeGIFrame = UINT32_MAX;
 
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeCS;
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeInteriorCS;

@@ -785,6 +785,13 @@ Texture2D<float3> TexDeferredMasks : register(t124);   // y: directional shadow 
 Texture2D<float2> TexDeferredMasks2 : register(t125);  // y: material category
 #	endif
 
+#	if defined(EYE) && !defined(DEFERRED)
+Texture2D<float4> ForwardEyeGITexture : register(t126);
+#		if defined(VR)
+Texture2D<float4> ForwardEyeGIRightTexture : register(t127);
+#		endif
+#	endif
+
 #	if defined(SKIN) && defined(CS_SKIN)
 Texture2D<float4> TexSkinExtraSampler : register(t71);
 Texture2D<float4> TexSkinWetnessSampler : register(t74);
@@ -1105,6 +1112,9 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #	endif
 
 #	include "Common/LightingCommon.hlsli"
+#	if defined(EYE) && !defined(DEFERRED)
+#		include "NRD/NRDReblurSH.hlsli"
+#	endif
 
 #	if defined(WATER_EFFECTS)
 #		include "WaterEffects/WaterCaustics.hlsli"
@@ -3754,6 +3764,44 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #	if defined(DEFERRED)
 	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !inReflection;
+#	elif defined(EYE)
+	float4 forwardEyeGI = 0.0;
+	bool replaceAmbient = false;
+	const uint forwardEyeMask = 1u << eyeIndex;
+	[branch] if (inWorld && !inReflection && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0 &&
+		(SharedData::ssgiSettings.ReplaceAmbient & forwardEyeMask) != 0)
+	{
+		const uint2 active = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
+		uint2 localPixel = uint2(input.Position.xy);
+		uint width = active.x;
+#		if defined(VR)
+		width = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
+		localPixel.x -= eyeIndex * width;
+#		endif
+		if (localPixel.x < width && localPixel.y < active.y) {
+			uint texWidth, texHeight;
+#		if defined(VR)
+			[branch] if (eyeIndex != 0) {
+				ForwardEyeGIRightTexture.GetDimensions(texWidth, texHeight);
+				if (all(localPixel < uint2(texWidth, texHeight)))
+					forwardEyeGI = ForwardEyeGIRightTexture.Load(int3(localPixel, 0));
+			} else
+#		endif
+			{
+				ForwardEyeGITexture.GetDimensions(texWidth, texHeight);
+				if (all(localPixel < uint2(texWidth, texHeight)))
+					forwardEyeGI = ForwardEyeGITexture.Load(int3(localPixel, 0));
+			}
+			// A skipped sample or a different opaque surface behind the eye is not
+			// a valid ambient replacement. Compare view-space depth, not raw Z.
+			const float rawDepth = SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x;
+			const float eyeDepth = SharedData::GetScreenDepth(input.Position.z);
+			const float opaqueDepth = SharedData::GetScreenDepth(rawDepth);
+			replaceAmbient = all(isfinite(forwardEyeGI)) && forwardEyeGI.w > 0.0 &&
+				abs(rawDepth - FrameBuffer::FarPlaneDepth()) > 1e-6 &&
+				abs(eyeDepth - opaqueDepth) <= max(1.0, eyeDepth * 0.01);
+		}
+	}
 #	else
 	const bool replaceAmbient = false;
 #	endif
@@ -3940,7 +3988,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	color.xyz += diffuseColor * material.BaseColor;
 #	endif
 
-#	if defined(DEFERRED)
+#	if defined(DEFERRED) || defined(EYE)
 	// Preserve the earlier reflection/coat inputs, but omit diffuse ambient.
 	if (replaceAmbient)
 		directionalAmbientColor = 0;
@@ -4084,6 +4132,18 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #	if !defined(DEFERRED)
 	color.xyz = Color::IrradianceToLinear(color.xyz);
+#		if defined(EYE)
+	[branch] if (replaceAmbient)
+	{
+		const float forwardAO = saturate(forwardEyeGI.w);
+		const float3 forwardAlbedo = Color::IrradianceToLinear(outputAlbedo / Color::PBRLightingScale);
+		// Both diffuse REBLUR modes store cosine-convolved illumination in YCoCg.
+		float3 forwardIL = _NRD_YCoCgToLinear(forwardEyeGI.xyz);
+		forwardIL = max(lerp(Color::RGBToLuminance(forwardIL), forwardIL, SharedData::ssgiSettings.ILSaturation), 0.0);
+		color.xyz = (color.xyz + forwardIL * forwardAlbedo) * sqrt(MultiBounceAO(forwardAlbedo, forwardAO));
+		indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(worldNormal.xyz, viewDirection)), material.Roughness * material.Roughness, forwardAO);
+	}
+#		endif
 	color.xyz += specularColor;
 #		if defined(CAPTURE_REFLECTION_RADIANCE)
 	float3 radianceLinearColor = Color::IrradianceToLinear(radianceColor) + radianceSpecularColor;

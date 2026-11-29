@@ -285,6 +285,7 @@ namespace LightingExtensions
 			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
 			globals::deferred->BindForwardHairMasks();
+			globals::deferred->BindForwardEyeGI();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

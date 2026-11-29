@@ -44,6 +44,8 @@ namespace
 {
 	/** First of two pixel shader slots holding Masks and Masks2 for the forward hair pass; Lighting.hlsl declares the same registers. */
 	constexpr UINT kForwardHairMasksSlot = 124;
+	// Eye-local REBLUR diffuse outputs; matches Lighting.hlsl.
+	constexpr UINT kForwardEyeGISlot = 126;
 
 	WaterReflectionSchedule* GetWaterReflectionSchedule(const RE::NiAVObject* camera)
 	{
@@ -325,6 +327,12 @@ bool Deferred::AmbientSuppressionActive() const
 
 void Deferred::StartDeferred()
 {
+	// Never let a prior world pass leave eye GI bound to the pixel stage.
+	ID3D11ShaderResourceView* nullEyeGI[2]{};
+	globals::d3d::context->PSSetShaderResources(kForwardEyeGISlot, ARRAYSIZE(nullEyeGI), nullEyeGI);
+	forwardEyeGI[0] = nullptr;
+	forwardEyeGI[1] = nullptr;
+	forwardEyeGIFrame = UINT32_MAX;
 	const bool wasSuppressed = suppressNativeAmbient;
 	suppressNativeAmbient = false;
 	ambientDecisionFrame = UINT32_MAX;
@@ -632,6 +640,14 @@ void Deferred::DeferredPasses()
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
 
+	// Publish only a complete, current-frame replacement result. Keep native
+	// ambient on forward eyes during the additive path or a failed stereo pass.
+	if (completeGI && AmbientSuppressionActive() && forwardRenderTargets[0] == RE::RENDER_TARGET::kMAIN) {
+		forwardEyeGI[0].copy_from(nrdOutputs.diffuse[0]);
+		forwardEyeGI[1].copy_from(nrdOutputs.diffuse[1]);
+		forwardEyeGIFrame = globals::state->frameCount;
+	}
+
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
 
@@ -697,6 +713,26 @@ void Deferred::BindForwardHairMasks()
 	auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
 	ID3D11ShaderResourceView* views[2]{ Util::AsReal(targets[MASKS].SRV), Util::AsReal(targets[MASKS2].SRV) };
 	globals::d3d::context->PSSetShaderResources(kForwardHairMasksSlot, ARRAYSIZE(views), views);
+}
+
+void Deferred::BindForwardEyeGI()
+{
+	const auto descriptor = globals::state->modifiedPixelDescriptor;
+	const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
+	if (technique != SIE::ShaderCache::LightingShaderTechniques::Eye)
+		return;
+	ID3D11ShaderResourceView* views[2]{};
+	const bool deferredDraw = (descriptor & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred)) != 0;
+	if (!deferredPass && !deferredDraw && globals::state->inWorld && !globals::state->isMapMenuOpen &&
+		!globals::state->IsMainOrLoadingMenuOpen() && forwardEyeGIFrame == globals::state->frameCount && AmbientSuppressionActive()) {
+		auto shadowState = globals::game::shadowState;
+		GET_INSTANCE_MEMBER(renderTargets, shadowState)
+		if (renderTargets[0] == RE::RENDER_TARGET::kMAIN) {
+			views[0] = forwardEyeGI[0].get();
+			views[1] = forwardEyeGI[1].get();
+		}
+	}
+	globals::d3d::context->PSSetShaderResources(kForwardEyeGISlot, ARRAYSIZE(views), views);
 }
 
 void Deferred::SetForwardMasks2Target(bool a_bind)
