@@ -645,7 +645,9 @@ namespace ShadowCasterManager
 	uint32_t AtlasCapacityCells();
 	uint32_t CellsForScale(float scale);
 	bool EnsureSlotTile(int32_t poolSlot, float scale);
-	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete = true);
+	/// Last game frame whose dynamic casters reached the sampled tile.
+	int32_t GetSampledCasterFrame(int32_t poolSlot);
+	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, int32_t a_casterFrame = -1);
 
 	/// Sampling parameters belonging to the rendered tile depth.
 	struct ShadowBakeSnapshot
@@ -670,6 +672,8 @@ namespace ShadowCasterManager
 	/// would refill the same rect: a staged promotion is not a fit.
 	bool SlotTileFits(int32_t poolSlot, float scale);
 	int32_t FindFreeSlotByOwner(const void* a_owner);
+	/// True when this owner's depth can be sampled, including a tile awaiting reassignment.
+	bool HasSampledShadowForOwner(const void* a_owner);
 	void DumpSlotTileRegion(int32_t poolSlot, uint32_t a_stamp);
 
 	/// Slot's tile shader UV transform.

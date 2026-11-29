@@ -38,10 +38,11 @@ namespace NR
 		{
 			const auto path = directory / kRuntimeFileName;
 			std::error_code error;
+			const auto displayDirectory = Util::PathHelpers::ToUtf8(directory);
 			if (!std::filesystem::is_regular_file(path, error))
-				return ClassifyRuntime(false, std::optional<REL::Version>{}, {}, directory.string());
+				return ClassifyRuntime(false, std::optional<REL::Version>{}, {}, displayDirectory);
 			const auto digest = Util::FileDigest::Sha256FileHex(path);
-			return ClassifyRuntime(true, Util::GetDllVersion(path.wstring()), digest ? std::string_view(*digest) : std::string_view{}, directory.string());
+			return ClassifyRuntime(true, Util::GetDllVersion(path.wstring()), digest ? std::string_view(*digest) : std::string_view{}, displayDirectory);
 		}
 
 		template <class T>
@@ -197,10 +198,9 @@ namespace NR
 			// UIAlpha is the graded lane; ControlMask stays on the shipped null path so the two are
 			// never bound together, which can collapse the network contribution.
 			writer.SetResource("DLSSNR.ControlMask", nullptr);
-			if (protection.alpha) {
-				writer.SetResource("DLSSNR.UIAlpha", protection.alpha);
-				writer.SetResource("DLSSNR.Backbuffer", protection.backbuffer);
-			}
+			// The parameter block outlives an evaluate, so a skipped write would leave the last mask bound.
+			writer.SetResource("DLSSNR.UIAlpha", protection.alpha);
+			writer.SetResource("DLSSNR.Backbuffer", protection.alpha ? protection.backbuffer : nullptr);
 			writer.SetUInt("DLSSNR.UseAutoMask", tuning.useAutoMask ? 1u : 0u);
 		}
 

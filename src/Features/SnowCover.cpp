@@ -860,7 +860,7 @@ void SnowCover::OnRuntimeDisabled()
 
 void SnowCover::RegisterUxActions()
 {
-	FEATURE_COMMAND("Reload", "Reload the current Snow Cover worldspace config, textures and geometry lists without saving.", [](Feature* self, const json&) {
+	FEATURE_RENDER_COMMAND("Reload", "Reload the current Snow Cover worldspace config, textures and geometry lists without saving.", [](Feature* self, const json&) {
 		auto* feature = static_cast<SnowCover*>(self);
 		feature->lastWorldspace.clear();
 		feature->LoadGeometryLists();

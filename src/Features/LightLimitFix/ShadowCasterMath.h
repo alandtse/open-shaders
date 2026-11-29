@@ -20,6 +20,12 @@ namespace ShadowCasterManager
 	inline constexpr int32_t kUndrawnShadowFrame = -1;
 	inline constexpr int32_t kPendingCasterRefreshFrame = -2;
 
+	/// A staged draw or a static bake over existing content leaves the sampled player pose untouched.
+	inline constexpr int32_t SampledCasterFrameAfterDraw(int32_t previous, int32_t drawn, bool staged, bool hadContent) noexcept
+	{
+		return staged || (drawn < 0 && hadContent) ? previous : drawn;
+	}
+
 	/// Keeps previously drawn lights eligible while their shadow content is invalid.
 	inline constexpr int32_t FrameAfterCasterRefresh(int32_t lastDrawnFrame) noexcept
 	{
@@ -298,6 +304,14 @@ namespace ShadowCasterManager
 	inline constexpr float kTileScaleEighth = 0.125f;
 	inline constexpr float kTileScaleSixteenth = 0.0625f;
 	inline constexpr float kTileScaleFloor = kTileScaleSixteenth;
+
+	inline constexpr float kShadowDepthBiasUnit = 0.00025f;
+
+	/// The sampler divides by tile scale; only the first bias unit compensates for larger texels.
+	inline constexpr float PointShadowBiasForUpload(float authoredBias, float tileScale) noexcept
+	{
+		return std::min(authoredBias, std::max(kShadowDepthBiasUnit, authoredBias * tileScale));
+	}
 
 	// Shadow texels per unit of projected light size. sizeProxy 1.0 (a light
 	// dominating the view, or sitting on the viewer) maps past the full

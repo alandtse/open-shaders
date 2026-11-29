@@ -66,6 +66,7 @@ add_executable(
     test_camera_reprojection.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
+    test_runtimeupscalerpolicy.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -76,6 +77,7 @@ add_executable(
     test_isl_radiusmath.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
+    test_water_reflection_schedule.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp

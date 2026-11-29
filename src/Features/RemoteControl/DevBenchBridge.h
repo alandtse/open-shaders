@@ -19,6 +19,9 @@ namespace DevBenchBridge
 	// devbench is not present or the bridge was built disabled. Safe to call always.
 	void Install();
 
+	/** @brief Publishes changed renderer notices at most once a second from Present. */
+	void UpdateNotices();
+
 	/** @brief One tool call devbench routed to Community Shaders. */
 	struct Request
 	{
