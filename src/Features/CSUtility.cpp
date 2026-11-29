@@ -209,6 +209,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CSUtility::WaterSettings,
+	lodReflectionMode,
 	brightness,
 	reflectionAmount,
 	refractionAmount,
@@ -406,6 +407,8 @@ void CSUtility::DrawSettings()
 void CSUtility::SanitizeWaterSettings(WaterSettings& a_settings)
 {
 	const WaterSettings defaults{};
+	if (a_settings.lodReflectionMode > LodWaterReflection::SSR)
+		a_settings.lodReflectionMode = defaults.lodReflectionMode;
 	a_settings.brightness = Util::ClampFiniteOrDefault(a_settings.brightness, kWaterBrightnessMin, kWaterBrightnessMax, defaults.brightness);
 	a_settings.reflectionAmount = Util::ClampFiniteOrDefault(a_settings.reflectionAmount, kWaterAmountMin, kWaterAmountMax, defaults.reflectionAmount);
 	a_settings.refractionAmount = Util::ClampFiniteOrDefault(a_settings.refractionAmount, kWaterAmountMin, kWaterAmountMax, defaults.refractionAmount);
@@ -430,6 +433,12 @@ void CSUtility::DrawWaterSettings()
 
 	activeSettingsPage = SettingsPage::Water;
 	auto& water = settings.water;
+	const char* const reflectionModes[] = {
+		T(TKEY("lod_water_reflection_vanilla"), "Vanilla"),
+		T(TKEY("lod_water_reflection_dynamic_cubemap"), "Dynamic Cubemap"),
+		T(TKEY("lod_water_reflection_ssr"), "SSR")
+	};
+	Util::Combo(T(TKEY("lod_water_reflection"), "LOD Water Reflection"), &water.lodReflectionMode, reflectionModes);
 	DrawWaterSlider(T(TKEY("water_brightness"), "Brightness"), water.brightness, kWaterBrightnessMin, kWaterBrightnessMax,
 		T(TKEY("water_brightness_tooltip"), "Scales the final water surface brightness."));
 	DrawGammaOffsetSlider(T(TKEY("water_gamma_offset"), "Water Gamma Offset"), settings.waterGammaOffset);
@@ -676,6 +685,7 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.fogSaturation = std::clamp(sanitizedSettings.fogSaturation * sanitizedSettings.sceneColor.saturation, kSaturationMin, kSaturationMax);
 	data.vlSaturation = std::clamp(sanitizedSettings.vlSaturation * sanitizedSettings.sceneColor.saturation, kSaturationMin, kSaturationMax);
 	data.waterSaturation = sanitizedSettings.sceneColor.saturation;
+	data.lodWaterReflectionMode = sanitizedSettings.water.lodReflectionMode;
 	data.sceneColor = sanitizedSettings.sceneColor;
 	return data;
 }

@@ -392,7 +392,7 @@ namespace SharedData
 		float2 skyStaticColor;
 		float2 sunGlareColor;
 		float waterSaturation;
-		float padding;
+		uint lodWaterReflectionMode;
 		float2 sceneColor;
 	};
 

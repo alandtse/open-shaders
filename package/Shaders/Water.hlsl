@@ -382,6 +382,11 @@ struct PS_OUTPUT
 
 #	ifdef PSHADER
 
+#		if defined(LOD)
+static const uint LodReflectionDynamicCubemap = 1;
+static const uint LodReflectionSSR = 2;
+#		endif
+
 SamplerState ReflectionSampler : register(s0);
 SamplerState RefractionSampler : register(s1);
 SamplerState DisplacementSampler : register(s2);
@@ -929,7 +934,11 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 specularIrradianceReflections = 0.0;
 	if (skylightingSpecular > 0.0) {
 		specularIrradianceReflections = Color::IrradianceToLinear(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, 0).xyz);
-		if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky) {
+		bool useEngineCubemap = (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky;
+#				if defined(LOD)
+		useEngineCubemap = useEngineCubemap && SharedData::csUtilitySettings.lodWaterReflectionMode != LodReflectionDynamicCubemap;
+#				endif
+		if (useEngineCubemap) {
 			// Only the sky-visible lobe, without the specular floor, fades to the engine cube
 #				if defined(SKYLIGHTING)
 			float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
@@ -952,7 +961,14 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz;
 #			endif
 
-#			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
+#			if NUM_SPECULAR_LIGHTS == 0
+#				if defined(LOD)
+	[branch] if (SharedData::csUtilitySettings.lodWaterReflectionMode != LodReflectionSSR || !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections))
+	{
+		return reflectionColor * SharedData::csUtilitySettings.waterReflectionAmount;
+	}
+	distanceFactor = 1.0;
+#				endif
 	float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
 	float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
 	float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));

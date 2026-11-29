@@ -67,8 +67,16 @@ struct CSUtility : Feature
 		DepthOfFieldSettings baseline;
 	};
 
+	enum class LodWaterReflection : uint32_t
+	{
+		Vanilla,
+		DynamicCubemap,
+		SSR
+	};
+
 	struct WaterSettings
 	{
+		LodWaterReflection lodReflectionMode = LodWaterReflection::Vanilla;
 		float brightness = 1.0f;
 		float reflectionAmount = 1.0f;
 		float refractionAmount = 1.0f;
@@ -221,7 +229,7 @@ struct CSUtility : Feature
 		ColorAdjustment skyStaticColor;
 		ColorAdjustment sunGlareColor;
 		float waterSaturation;
-		float padding;
+		LodWaterReflection lodWaterReflectionMode;
 		ColorAdjustment sceneColor;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrameData);
