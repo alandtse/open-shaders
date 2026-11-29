@@ -1939,7 +1939,7 @@ namespace ShadowCasterManager
 		{
 			s_keep = s_gathered = 0;
 			const auto frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-			if (a_sun != s_light || frame != s_planFrame + 1)
+			if (a_sun != s_light || frame != s_planFrame + 1 || s_scheduleGeneration != s_planGeneration + 1)
 				Forget(~0u);
 			s_planFrame = frame;
 			s_planGeneration = s_scheduleGeneration;
@@ -1982,13 +1982,14 @@ namespace ShadowCasterManager
 			if (d >= descriptors.data() && d < descriptors.data() + descriptors.size())
 				cascade = static_cast<int>(d - descriptors.data());
 		}
-		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread || s_planGeneration != s_scheduleGeneration) {
+		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread || s_planGeneration != s_scheduleGeneration ||
+			s_pendingCellReset.load(std::memory_order_acquire)) {
 			if (d && IsSunMap(d->renderTarget))
 				Forget(~0u);
 			return a_render(a_light, a_descriptor, a_count, a_flags);
 		}
 		const auto bit = 1u << cascade;
-		if (s_keep & bit) {
+		if ((s_keep & bit) && d->renderTarget == RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM) {
 			const bool clear = d->clearRenderTarget;
 			d->clearRenderTarget = false;
 			{
@@ -4220,7 +4221,7 @@ namespace ShadowCasterManager
 			TracyPlot("cfg.ShadowLightCount", (int64_t)s_settings.ShadowLightCount);
 			TracyPlot("cfg.MaxRedrawPerFrame", (int64_t)s_settings.MaxRedrawPerFrame);
 			TracyPlot("cfg.SunCascadeInterval", (int64_t)s_settings.SunCascadeInterval);
-			TracyPlot("scm.sun.kept", (int64_t)std::popcount(SunCadence::s_keep));
+			TracyPlot("scm.sun.kept", SunCadence::s_planGeneration == s_scheduleGeneration ? (int64_t)std::popcount(SunCadence::s_keep) : 0);
 			TracyPlot("cfg.ConvertExcessToNormal", (int64_t)(s_settings.ConvertExcessToNormal ? 1 : 0));
 			TracyPlot("cfg.Enabled", (int64_t)(s_settings.Enabled ? 1 : 0));
 			TracyPlot("cfg.RedrawBudgetMs", (double)s_settings.RedrawBudgetMs);
