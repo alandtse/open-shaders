@@ -748,6 +748,8 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic)
 			pack.invalidReason = T("menu.presets.file_unreadable", "This file could not be read. Check the log before editing it.");
 			continue;
 		}
+		if (IsDefaultPackId(pack.id))
+			PresetActivation::MarkDefaultAlternative(footprint, pack.id);
 		sceneFootprints[pack.id] = footprint;
 		if (!automatic || !IsDefaultPackId(pack.id) || IsScenePackEnabled(pack.id))
 			candidates.push_back({ pack.id, std::move(footprint) });
