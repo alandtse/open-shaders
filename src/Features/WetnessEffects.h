@@ -224,9 +224,7 @@ public:
 	/** @brief Returns whether render-pass geometry needs character rain surface classification. */
 	bool ShouldClassifyCharacterRainSurfaces() const
 	{
-		const bool characterEffectsEnabled = settings.EnableWetnessEffects && settings.EnableCharacterRainSpots;
-		const bool characterWaterVisible = characterSurfaceWetness > 0.0f || settings.CharacterSpotDebug != 0u;
-		return loaded && characterEffectsEnabled && characterWaterVisible;
+		return loaded && classifyCharacterRainSurfaces;
 	}
 
 private:
@@ -246,6 +244,7 @@ private:
 	void DrawWeatherAnalysis() const;
 
 	mutable float characterSurfaceWetness = 0.0f;
+	mutable bool classifyCharacterRainSurfaces = false;
 	mutable Util::FrameLatch characterWetnessFrame;
 	mutable Util::FrameLatch rainTimerFrame;
 	bool splashesOfStormsLoaded = false;

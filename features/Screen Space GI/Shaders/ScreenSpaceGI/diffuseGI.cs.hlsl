@@ -240,11 +240,11 @@ float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldDir, float3 ibl
 		if (!SharedData::InInterior) {
 			const float3 skySample = Color::IrradianceToLinear(ReflectionCubemap.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP));
 			float3 skyColor = Color::Saturation(skySample, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
-#			if defined(SKYLIGHTING)
+#		if defined(SKYLIGHTING)
 			skyColor *= skylightingDiffuse;
 			if (SharedData::iblSettings.DALCMode == 3)
 				envColor *= skylightingDiffuse;
-#			endif
+#		endif
 			// Like the donor, fade from local environment plus sky to native reflections
 			// alone at distance. Keep this SSGI-specific rather than alter forward IBL.
 			const float fade = EnableReflectionFallback != 0 ? saturate(length(worldPos) / max(ReflectionFallbackDistance, 1.0)) : 0.0;
@@ -293,8 +293,7 @@ void CalculateGI(
 	float3 fallbackDirection = 0;
 #endif
 
-	for (uint rotation = 0; rotation < SSGI_ROTATION_COUNT; rotation++)
-	{
+	for (uint rotation = 0; rotation < SSGI_ROTATION_COUNT; rotation++) {
 		float phi = (rotation + noiseDirection) * (Math::PI / SSGI_ROTATION_COUNT);
 		float3 directionVec = 0;
 		sincos(phi, directionVec.y, directionVec.x);

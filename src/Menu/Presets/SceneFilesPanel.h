@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
+
 #include <cstddef>
 #include <optional>
 #include <set>
@@ -22,6 +24,8 @@ namespace SceneFilesPanel
 	};
 	/** @brief Counts included scene files independently of the search filter. */
 	ExportFileCounts GetExportFileCounts(const std::optional<std::set<std::string>>& selected, bool fromPreset);
+	/** @brief Returns the export keys for scene values in the given feature or tab. */
+	std::set<std::string> GetExportSelection(const SceneSettingsManager::EntryLayerScope& scope, bool fromPreset);
 	/** @brief Whether the current source has selected scene values to export. */
 	bool HasExportSelection(const std::optional<std::set<std::string>>& selected, bool fromPreset);
 	/** @brief Draws the value editor and pending confirmations once per overlay frame. */

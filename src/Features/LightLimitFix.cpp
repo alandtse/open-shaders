@@ -883,12 +883,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!accumulator)
 		return;
 
-	bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
-	// The first-person pass rebases b12's posAdjust, so its draws can't index
-	// the world-camera cluster grid. BSShaderAccumulator::firstPerson is never
-	// written on SE, so detect the camera rebase directly; VR keeps the grid.
-	const bool firstPerson = inWorld && !globals::game::isVR &&
-	                         (Util::GetEyePosition(0) - eyePositionCached[0]).SqrLength() > 1.0f;
+	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
+	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
 	if (firstPerson) {
 		// Shadow-space projections need the true world eye; b12's posAdjust is

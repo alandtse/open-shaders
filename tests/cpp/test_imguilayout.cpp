@@ -83,6 +83,33 @@ TEST_CASE("Selectable text keeps its inset when labels overflow", "[imguilayout]
 	}
 }
 
+TEST_CASE("Auto-sized tab popups fit the longest label and its highlight inset", "[imguilayout][selectable]")
+{
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	auto& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.DisplaySize = ImVec2(1024.0f, 768.0f);
+	io.Fonts->AddFontDefault();
+	REQUIRE(io.Fonts->Build());
+	constexpr float inset = 12.0f;
+	constexpr auto longest = "Weapon Throw VR";
+	for (int frame = 0; frame < 4; ++frame) {
+		ImGui::NewFrame();
+		ImGui::Begin("Tab strip");
+		if (frame == 0)
+			ImGui::OpenPopup("Overflow");
+		REQUIRE(ImGui::BeginPopup("Overflow"));
+		const float available = ImGui::GetContentRegionAvail().x;
+		for (const char* label : { "Dragons", longest, "Heavy Impacts" })
+			Util::ImGuiLayout::SelectableWithTextInset(&ImGui::Selectable, label, false, 0, {}, inset);
+		if (frame == 3)
+			CHECK(available >= ImGui::CalcTextSize(longest).x + inset);
+		ImGui::EndPopup();
+		ImGui::End();
+		ImGui::EndFrame();
+	}
+}
+
 TEST_CASE("Deactivated text inputs can apply their final resized buffer", "[imguilayout][inputtext]")
 {
 	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
