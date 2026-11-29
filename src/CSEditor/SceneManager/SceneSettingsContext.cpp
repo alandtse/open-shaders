@@ -257,7 +257,6 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 		RestoreContextUserMode(context, context.period != TimeOfDayPeriod::Count);
 		if (context.type == SceneContextType::Location)
 			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = true;
-		MarkContextUserSettingsModified(context, false);
 	}
 	ReapplyIfActive();
 	return true;
@@ -402,15 +401,16 @@ bool SceneSettingsManager::SaveContextEdit()
 	auto& edit = *contextEdit;
 	edit.saving = true;
 	const SKSE::stl::scope_exit restoreSaving([&edit]() noexcept { edit.saving = false; });
-	MarkContextUserSettingsModified(edit.context, false);
-	if (!WriteUserSettings())
-		return false;
 	const auto* target = GetCopyContextEntries(edit.context);
 	if (!target)
 		return false;
-	edit.entries.Accept(*target, [&](const SettingEntry& entry) {
+	const auto matches = [&](const SettingEntry& entry) {
 		return entry.source == EntrySource::User && entry.featureShortName == edit.feature && entry.period == edit.context.period;
-	});
+	};
+	MarkContextUserSettingsModified(edit.context, edit.entries.HasChanges(*target, matches));
+	if (!WriteUserSettings())
+		return false;
+	edit.entries.Accept(*target, matches);
 	edit.savedMode = edit.workingMode = GetContextUserMode(edit.context);
 	if (edit.context.type == SceneContextType::Location)
 		edit.savedLocationAuthored = edit.workingLocationAuthored = IsLocationTargetAuthored(edit.context.locationType, edit.context.locationFormKey);
@@ -1005,7 +1005,7 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 {
 	if (values.empty())
 		return true;
-	if (!IsValidSceneContext(context))
+	if (!contextEdit || !contextEdit->entries.IsActive() || contextEdit->context != context)
 		return false;
 	const auto rules = GetSceneContextRules(context);
 	const auto sourceEntries = GetContextEntries(context);
@@ -1013,6 +1013,8 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 	std::vector<EntryValueUpdate> updates;
 	for (const auto& [address, value] : values) {
 		const auto& [featureName, path, key] = address;
+		if (featureName != contextEdit->feature)
+			return false;
 		auto entry = std::ranges::find_if(nextEntries, [&](const SettingEntry& candidate) {
 			return candidate.source == EntrySource::User && candidate.featureShortName == featureName &&
 			       candidate.settingPath == path && candidate.settingKey == key && EntryBelongsToContext(candidate, context);
@@ -1037,15 +1039,8 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 	auto* destination = EnsureContextEntriesMut(context);
 	if (!destination)
 		return false;
-	auto previousEntries = std::move(*destination);
-	*destination = std::move(nextEntries);
-	try {
-		CommitContextUserEntryMutation(context, true);
-	} catch (...) {
-		*destination = std::move(previousEntries);
-		BumpEntryPresentationRevision();
-		throw;
-	}
+	destination->swap(nextEntries);
+	MarkEntriesLoaded();
 	return true;
 }
 
