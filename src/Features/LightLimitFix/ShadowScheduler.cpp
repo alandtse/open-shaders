@@ -1328,13 +1328,15 @@ namespace ShadowCasterManager
 			uint64_t bakedHash = 0;
 			bool staticValid = false;
 			bool staticEmpty = false;
+			// A latch earned in another flicker mode says nothing about this one's drift, so a mode change retries at once.
+			const bool latchModeChanged = st->bakePoseValid && (st->bakePinned != ShadowsFromRest() || st->bakeAtRest != StaticFromRest(light));
 			if (split && !repeatThisFrame && st->splitExcluded &&
-				SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames)) {
+				(latchModeChanged || SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames))) {
 				st->splitExcluded = false;
 				st->poseRebakes = 0;
 				st->poseWindowStart = nowFrame;
 				st->bakeQueued = true;
-				st->latchRetryFrames = SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
+				st->latchRetryFrames = latchModeChanged ? SplitLatchBackoff::kInitialRetryFrames : SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
 				s_splitLatchRetryTotal.fetch_add(1, std::memory_order_relaxed);
 			}
 			if (split && !repeatThisFrame) {
@@ -1783,11 +1785,20 @@ namespace ShadowCasterManager
 
 	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot);
 
+	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
+	/// an unwarped copy would then draw the shadow from where the flame was.
+	static bool BakeBeyondCopyTolerance(RE::BSShadowLight* light, const SplitState& st)
+	{
+		auto* ni = light->light.get();
+		return ni && ShadowOrigin(ni).GetSquaredDistance(st.bakePos) > kSplitPositionToleranceSq;
+	}
+
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
 	/// warped flicker mode, otherwise copied (rescaled for radius drift).
 	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, SplitState& st)
 	{
-		if (TolerantSplit() && GetFlickerMode() == 2 && st.bakeInvProjValid && light->GetIsParabolicLight() && WarpIsVisible(light, st, slot)) {
+		if (TolerantSplit() && GetFlickerMode() == 2 && st.bakeInvProjValid && light->GetIsParabolicLight() &&
+			(BakeBeyondCopyTolerance(light, st) || WarpIsVisible(light, st, slot))) {
 			const auto* ni = light->light.get();
 			float liveProj[16], liveInv[16];
 			if (ni && GetLightProjection(light, liveProj, liveInv) &&
@@ -2083,13 +2094,10 @@ namespace ShadowCasterManager
 		const float d = std::max(nearestEyeDistance - radius, kWarpNearClampUnits);
 		const int eyes = Util::EyeCount();
 		const float eyeWidthPx = globals::state->screenSize.x / static_cast<float>(eyes);
-		// A shadow edge on a receiver moves by drift x (receiver - occluder) / occluder, so an occluder close to the flame multiplies
-		// the drift: the farthest receiver is taken at the light's radius and the nearest occluder at kWarpNearOccluderUnits.
-		const float leverage = std::max(1.0f, (radius - kWarpNearOccluderUnits) / kWarpNearOccluderUnits);
 		float edgeErrPx = 0.0f;
 		for (int eye = 0; eye < eyes; ++eye) {
 			const float focalPx = 0.5f * eyeWidthPx * std::abs(globals::game::frameBufferCached.GetCameraProjUnjittered(eye)._11);
-			edgeErrPx = std::max(edgeErrPx, drift * leverage * focalPx / d);
+			edgeErrPx = std::max(edgeErrPx, WarpEdgeShiftPx(drift, radius, kWarpNearOccluderUnits, focalPx, d));
 		}
 		auto& gate = s_warpGate[reinterpret_cast<uintptr_t>(light)];
 		if (edgeErrPx > kWarpEdgeErrOnPx) {

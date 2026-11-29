@@ -49,6 +49,7 @@ using ShadowCasterManager::StallBucket;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
+using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
 
 namespace
@@ -237,6 +238,15 @@ TEST_CASE("SplitBakeWithin judges a rest bake by its rest spot alone", "[scm]")
 	const TestPoint moved{ 105.0f, 0.0f, 50.0f };
 	REQUIRE_FALSE(SplitBakeWithin(true, bakedAt, moved, bakedAt, rest, toleranceSq));
 	REQUIRE(SplitBakeWithin(false, bakedAt, moved, bakedAt, rest, toleranceSq));
+}
+
+TEST_CASE("WarpEdgeShiftPx scales a flame's drift by its nearest occluder's leverage", "[scm]")
+{
+	// A holder 16 units from a radius-400 flame throws its edge 24 times the drift onto the far wall.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(240.0f));
+	// A light smaller than twice the occluder distance never shrinks the drift.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 20.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(10.0f));
+	REQUIRE(WarpEdgeShiftPx(0.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == 0.0f);
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")

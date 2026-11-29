@@ -280,6 +280,14 @@ namespace ShadowCasterManager
 		return (a_atRest ? a_rest.GetSquaredDistance(a_bakeRest) : a_live.GetSquaredDistance(a_bakePos)) <= a_toleranceSq;
 	}
 
+	/// Screen pixels a cached shadow's edge moves when its flame drifts by a_drift: an edge on a receiver moves by the drift x
+	/// (receiver - occluder) / occluder, taken with the receiver at the light's radius and the occluder at a_nearOccluder.
+	inline float WarpEdgeShiftPx(float a_drift, float a_radius, float a_nearOccluder, float a_focalPx, float a_eyeDistance) noexcept
+	{
+		const float leverage = std::max(1.0f, (a_radius - a_nearOccluder) / a_nearOccluder);
+		return a_drift * leverage * a_focalPx / a_eyeDistance;
+	}
+
 	/// Share of its brightest radius a flicker or pulse can take from an inverse-square light, whose radius follows the square
 	/// root of a fade the flicker scales down by up to the Light record's intensity amplitude.
 	inline float FlickerRadiusBand(float a_intensityAmplitude) noexcept
