@@ -50,25 +50,15 @@ namespace SunCascadeCadence
 		std::array<Vec3, kMaxCascades> lightAxis{};  ///< each cascade camera's view axis
 		std::array<float, kMaxCascades> splitStarts{};
 		std::array<float, kMaxCascades> splitEnds{};
-		float frameMs = 0;  ///< the smoothed frame time; 0 when unknown
+		float frameMs = 0;  ///< real time since the last plan; 0 when unknown
 	};
 
-	/** @brief A_frames, or more at high frame rates: as many frames as fit in a_maxAgeMs, at most a_cap. */
-	[[nodiscard]] inline uint32_t AgedInterval(uint32_t a_frames, float a_maxAgeMs, float a_frameMs, uint32_t a_cap) noexcept
-	{
-		if (a_frames <= 1 || !(a_maxAgeMs > 0.0f) || !(a_frameMs > 0.0f))
-			return a_frames;
-		const float fit = a_maxAgeMs / a_frameMs;
-		const uint32_t aged = fit >= static_cast<float>(a_cap) ? a_cap : static_cast<uint32_t>(fit);
-		return aged > a_frames ? aged : a_frames;
-	}
-
-	/** @brief Frames a cascade may wait: the slider's (or its age limit's) for the last cascade past the first, else 1. */
+	/** @brief Frames a cascade may wait: the slider's for the last cascade past the first, else 1. */
 	[[nodiscard]] inline uint32_t Interval(const Rules& a_rules, const View& a_view, uint32_t a_cascade) noexcept
 	{
 		if (a_cascade == 0 || a_rules.farInterval <= 1 || a_cascade + 1 != a_view.count)
 			return 1;
-		return AgedInterval(a_rules.farInterval, a_rules.farMaxAgeMs, a_view.frameMs, a_rules.maxAgeFrames);
+		return a_rules.farInterval;
 	}
 
 	/** @brief The cosine of the angle between two row-major rotations; -1 when either is not finite. */
@@ -86,7 +76,7 @@ namespace SunCascadeCadence
 		const double dot = double(a_from.x) * a_to.x + double(a_from.y) * a_to.y + double(a_from.z) * a_to.z;
 		const double lengths = std::sqrt((double(a_from.x) * a_from.x + double(a_from.y) * a_from.y + double(a_from.z) * a_from.z) *
 										 (double(a_to.x) * a_to.x + double(a_to.y) * a_to.y + double(a_to.z) * a_to.z));
-		return lengths > 0 && dot >= a_minCosine * lengths;
+		return std::isfinite(dot) && std::isfinite(lengths) && lengths > 0 && dot >= a_minCosine * lengths;
 	}
 
 	/// Per corner of a cascade's view slice (8), how far it reaches past each side of a box (near, far, left, right, bottom, top).
@@ -164,8 +154,11 @@ namespace SunCascadeCadence
 			uint32_t keep = 0;
 			for (uint32_t i = 1; i < count; ++i) {
 				const auto interval = Interval(a_rules, a_view, i);
-				const auto& drawn = history[i];
-				if (interval <= 1 || !drawn.valid || frame - drawn.frame >= interval || !Holds(a_rules, a_view, i))
+				auto& drawn = history[i];
+				drawn.ageMs += a_view.frameMs > 0.0f ? a_view.frameMs : std::numeric_limits<float>::infinity();
+				const auto age = frame - drawn.frame;
+				const bool young = age < interval || (age < a_rules.maxAgeFrames && drawn.ageMs + a_view.frameMs <= a_rules.farMaxAgeMs);
+				if (interval <= 1 || !drawn.valid || !young || !Holds(a_rules, a_view, i))
 					continue;
 				keep |= 1u << i;
 			}
@@ -180,6 +173,7 @@ namespace SunCascadeCadence
 			auto& h = history[a_cascade];
 			h.valid = true;
 			h.frame = frame;
+			h.ageMs = 0;
 			h.eye = a_view.eye;
 			h.rotation = a_view.rotation;
 			h.frustum = a_view.frustum;
@@ -206,6 +200,7 @@ namespace SunCascadeCadence
 		{
 			bool valid = false;
 			uint64_t frame = 0;
+			float ageMs = 0;  ///< real time since the map was drawn
 			Vec3 eye{};
 			std::array<float, 9> rotation{};
 			std::array<float, 6> frustum{};

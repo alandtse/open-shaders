@@ -216,8 +216,31 @@ TEST_CASE("A cascade whose end moved outward redraws", "[SunCascadeCadence]")
 	auto view = TwoCascades();
 	Frame(planner, rules, view);
 	Frame(planner, rules, view);
-	view.shadowDistance = 20000;
 	view.splitEnds[1] = 20000;
+	CHECK((Frame(planner, rules, view) & 2u) == 0);
+}
+
+TEST_CASE("A farther shadow distance redraws the last cascade", "[SunCascadeCadence]")
+{
+	Planner planner;
+	Rules rules;
+	auto view = TwoCascades();
+	Frame(planner, rules, view);
+	Frame(planner, rules, view);
+	view.shadowDistance = 20000;
+	CHECK((Frame(planner, rules, view) & 2u) == 0);
+}
+
+TEST_CASE("A non-finite recorded sun direction never keeps", "[SunCascadeCadence]")
+{
+	Planner planner;
+	Rules rules;
+	auto view = TwoCascades();
+	Frame(planner, rules, view);
+	auto broken = view;
+	broken.lightAxis[1] = { std::numeric_limits<float>::infinity(), 0, 0 };
+	planner.Rendered(1, broken, Covering());
+	view.lightAxis[1] = { 1, 0, 0 };
 	CHECK((Frame(planner, rules, view) & 2u) == 0);
 }
 
@@ -273,20 +296,44 @@ TEST_CASE("With three cascades only the last waits the slider's frames", "[SunCa
 
 TEST_CASE("At high frame rates the far cascade may wait its age limit instead of its frames", "[SunCascadeCadence]")
 {
+	const auto drawsIn100 = [](float a_frameMs, uint32_t a_interval = 4) {
+		Planner planner;
+		Rules rules;
+		rules.farInterval = a_interval;
+		auto view = TwoCascades();
+		view.frameMs = a_frameMs;
+		Frame(planner, rules, view);
+		Frame(planner, rules, view);
+		int drawn = 0;
+		for (int i = 0; i < 100; ++i)
+			drawn += (Frame(planner, rules, view) & 2u) ? 0 : 1;
+		return drawn;
+	};
+	CHECK(drawsIn100(2.0f) == 4);    // every 25 frames
+	CHECK(drawsIn100(1.0f) == 3);    // every 32 frames, the frame cap
+	CHECK(drawsIn100(20.0f) == 25);  // the slider's 4 frames
+	CHECK(drawsIn100(0.0f) == 25);   // no frame time: the slider's frames
+	CHECK(drawsIn100(5.0f, 1) == 100);
+}
+
+TEST_CASE("A long frame ends the age limit's extra wait", "[SunCascadeCadence]")
+{
+	Planner planner;
 	Rules rules;
 	auto view = TwoCascades();
 	view.frameMs = 5.0f;
-	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 10);
-	view.frameMs = 2.0f;
-	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 25);
-	view.frameMs = 1.0f;
-	CHECK(SunCascadeCadence::Interval(rules, view, 1) == rules.maxAgeFrames);
-	view.frameMs = 20.0f;
-	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 4);
-	CHECK(SunCascadeCadence::Interval(rules, view, 0) == 1);
-	rules.farInterval = 1;
-	view.frameMs = 5.0f;
-	CHECK(SunCascadeCadence::Interval(rules, view, 1) == 1);
+	Frame(planner, rules, view);
+	Frame(planner, rules, view);
+	int redrawnAt = 0;
+	for (int age = 2; age <= 10 && !redrawnAt; ++age)
+		if (!(Frame(planner, rules, view) & 2u))
+			redrawnAt = age;
+	CHECK(redrawnAt == 10);
+	CHECK((Frame(planner, rules, view) & 2u) != 0);
+	CHECK((Frame(planner, rules, view) & 2u) != 0);
+	CHECK((Frame(planner, rules, view) & 2u) != 0);
+	view.frameMs = 40.0f;
+	CHECK((Frame(planner, rules, view) & 2u) == 0);
 }
 
 TEST_CASE("A kept far cascade at 200 fps draws once every ten frames", "[SunCascadeCadence]")

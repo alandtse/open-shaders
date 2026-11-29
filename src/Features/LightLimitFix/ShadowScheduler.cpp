@@ -1861,8 +1861,7 @@ namespace ShadowCasterManager
 		std::uint32_t s_thread = 0;
 		std::uint32_t s_planFrame = 0;
 		uint64_t s_planGeneration = static_cast<uint64_t>(-1);
-		float s_frameMs = 0;
-		constexpr float kFrameMsBlend = 0.1f;  ///< share of each new frame time in the smoothed one the age limits read
+		double s_lastPlanSecs = 0.0;
 		std::atomic<std::uint64_t> s_sunCascadesKeptTotal{ 0 };
 
 		void Forget(std::uint32_t a_mask)
@@ -1895,12 +1894,10 @@ namespace ShadowCasterManager
 		{
 			auto& view = s_view;
 			view = {};
-			if (const auto* timer = RE::BSTimer::GetSingleton()) {
-				const float ms = timer->realTimeDelta * 1000.0f;
-				if (std::isfinite(ms) && ms > 0.0f)
-					s_frameMs = s_frameMs > 0.0f ? s_frameMs + (ms - s_frameMs) * kFrameMsBlend : ms;
-			}
-			view.frameMs = s_frameMs;
+			const double now = Util::GetNowSecs();
+			if (now > 0.0 && s_lastPlanSecs > 0.0 && now > s_lastPlanSecs)
+				view.frameMs = static_cast<float>((now - s_lastPlanSecs) * 1000.0);
+			s_lastPlanSecs = now;
 			view.light = reinterpret_cast<std::uintptr_t>(a_sun);
 			if (const auto* eye = RE::Main::WorldRootCamera()) {
 				view.eye = Vec(eye->world.translate);
@@ -4221,7 +4218,7 @@ namespace ShadowCasterManager
 			TracyPlot("cfg.ShadowLightCount", (int64_t)s_settings.ShadowLightCount);
 			TracyPlot("cfg.MaxRedrawPerFrame", (int64_t)s_settings.MaxRedrawPerFrame);
 			TracyPlot("cfg.SunCascadeInterval", (int64_t)s_settings.SunCascadeInterval);
-			TracyPlot("scm.sun.kept", SunCadence::s_planGeneration == s_scheduleGeneration ? (int64_t)std::popcount(SunCadence::s_keep) : 0);
+			TracyPlot("scm.sun.planned_keeps", SunCadence::s_planGeneration == s_scheduleGeneration ? (int64_t)std::popcount(SunCadence::s_keep) : 0);
 			TracyPlot("cfg.ConvertExcessToNormal", (int64_t)(s_settings.ConvertExcessToNormal ? 1 : 0));
 			TracyPlot("cfg.Enabled", (int64_t)(s_settings.Enabled ? 1 : 0));
 			TracyPlot("cfg.RedrawBudgetMs", (double)s_settings.RedrawBudgetMs);
