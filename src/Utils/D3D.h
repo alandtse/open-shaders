@@ -62,8 +62,8 @@ namespace Util
 
 	/**
 	 * @brief Holds the engine's renderer lock, which guards the immediate context, for its scope.
-	 * Take it for any immediate-context call that can run outside the engine's frame, such as during movie
-	 * playback; it is recursive on the owning thread.
+	 * Never take it in a hook an engine job thread can reach (Present, movie draw): the render thread holds it
+	 * while waiting on those jobs, so blocking there deadlocks.
 	 */
 	class RendererLock
 	{

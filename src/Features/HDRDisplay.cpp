@@ -268,7 +268,6 @@ namespace
 	{
 		static void thunk(void* a_movie)
 		{
-			const Util::RendererLock rendererLock(*globals::game::renderer);
 			auto& hdr = globals::features::hdrDisplay;
 			if (hdr.settings.enableHDR && !hdr.framebufferRedirected && hdr.hdrTexture && hdr.hdrTexture->rtv) {
 				const float clearColor[4]{};
