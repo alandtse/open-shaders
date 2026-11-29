@@ -18,8 +18,8 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "NRD/NRDReblurSH.hlsli"
-#include "ScreenSpaceGI/common.hlsli"
 #include "NRD/OpenShadersRadiance.hlsli"
+#include "ScreenSpaceGI/common.hlsli"
 
 Texture2D<float4> srcRadiance : register(t0);
 Texture2D<float> srcWorkingDepth : register(t6);

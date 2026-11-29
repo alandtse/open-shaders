@@ -970,8 +970,8 @@ bool ScreenSpaceGI::CanSuppressNativeAmbient() const
 	const auto full = NRDRendering::FullSize();
 	const auto active = NRDRendering::ActiveSize();
 	return full.x >= 16 && full.y >= 16 && active.x >= 1 && active.y >= 1 &&
-		texWorkingDepth->desc.Width == uint32_t(full.x) && texWorkingDepth->desc.Height == uint32_t(full.y) &&
-		texNRDInput->desc.Width >= uint32_t(active.x) && texNRDInput->desc.Height >= uint32_t(active.y);
+	       texWorkingDepth->desc.Width == uint32_t(full.x) && texWorkingDepth->desc.Height == uint32_t(full.y) &&
+	       texNRDInput->desc.Width >= uint32_t(active.x) && texNRDInput->desc.Height >= uint32_t(active.y);
 }
 
 void ScreenSpaceGI::UpdateSB()

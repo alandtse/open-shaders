@@ -531,7 +531,7 @@ void Deferred::DeferredPasses()
 	// Do not arm suppression from AO-only or partially successful stereo output.
 	const auto& gi = globals::features::screenSpaceGI;
 	const bool completeGI = gi.loaded && gi.settings.Enabled && gi.settings.EnableGI && nrdOutputs.diffuse[0] &&
-		(!globals::game::isVR || nrdOutputs.diffuse[1]);
+	                        (!globals::game::isVR || nrdOutputs.diffuse[1]);
 	lastCompleteGIFrame = completeGI ? globals::state->frameCount : UINT32_MAX;
 	if (AmbientSuppressionActive() && !completeGI) {
 		lastAmbientFailureFrame = globals::state->frameCount;
