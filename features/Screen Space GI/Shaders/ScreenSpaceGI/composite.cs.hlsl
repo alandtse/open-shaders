@@ -74,6 +74,9 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	float3 linAlbedo = Color::IrradianceToLinear(AlbedoTexture[dispatchID.xy] / Color::PBRLightingScale);
 	float3 ssgiIl = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIILSkin(dispatchID.xy) : SampleSSGIIL(dispatchID.xy);
 	ssgiIl = max(lerp(Color::RGBToLuminance(ssgiIl), ssgiIl, NRDPortILSaturation), 0.0);
+	// In replacement mode Masks.z is a transmission gain, not native ambient Y.
+	if ((SharedData::ssgiSettings.ReplaceAmbient & (1u << NRDPortEye)) != 0)
+		ssgiIl *= 1.0 + clamp(MasksTexture[dispatchID.xy].z, 0.0, 8.0);
 	// Native ambient is either retained for additive GI or omitted by geometry.
 	// Only a successful per-eye GI composite mutates the main render target.
 	float4 mainColor = MainRW[dispatchID.xy + uint2(NRDPortOffsetX, 0)];

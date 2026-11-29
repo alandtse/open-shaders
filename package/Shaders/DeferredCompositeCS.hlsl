@@ -200,6 +200,7 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
 		if ((SharedData::ssgiSettings.ReplaceAmbient & (1u << eyeIndex)) != 0) {
+			// Masks.z contains the transmission gain in replacement mode, not ambient Y.
 			linDiffuseColor *= sqrt(multiBounceSSGIAo);
 		} else {
 			float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));

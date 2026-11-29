@@ -264,6 +264,18 @@ float3 GetWetnessIndirectLobeWeights(inout IndirectLobeWeights lobeWeights, floa
 
 // Only PBR materials and grass have thin surfaces.
 #if defined(TRUE_PBR) || defined(GRASS_LIGHTING)
+// Bottle-style scalar approximation: express the total diffuse/transmission
+// response as a gain on the reflection albedo used by the SSGI composite.
+// Inputs are in the G-buffer albedo domain (including PBR scale where used).
+float GetSSGITransmissionBoost(float3 reflectionAlbedo, float3 transmissionAlbedo)
+{
+	float3 reflection = max(0.0, reflectionAlbedo) / Color::PBRLightingScale;
+	float3 transmission = max(0.0, transmissionAlbedo) / Color::PBRLightingScale;
+	float reflectionY = Color::RGBToLuminance(Color::IrradianceToLinear(reflection));
+	float totalY = Color::RGBToLuminance(Color::IrradianceToLinear(reflection + transmission));
+	return clamp((totalY - reflectionY) / max(reflectionY, EPSILON_DIVISION), 0.0, 8.0);
+}
+
 // Foliage passes its own opacity to treat sky occluders as canopy. Other thin surfaces pass 1 for opaque occluders.
 float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissionWeight, float3 transmissionNormal,
 	float3 worldPosition, float vertexAO, float skyOccluderOpacity, out float3 transmittedAmbientColor

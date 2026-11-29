@@ -3752,15 +3752,29 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #	endif
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
-
-#	if defined(IBL)
-	if (ImageBasedLighting::UseForDraw()) {
-		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
-			directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
-		}
-	}
+#	if defined(DEFERRED)
+	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !inReflection;
+#	else
+	const bool replaceAmbient = false;
 #	endif
+	// Legacy environment-map specular and character rain coats can still use
+	// native irradiance independently of the diffuse ambient contribution.
+#	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE) || defined(CHARACTER_RAIN_SURFACE)
+	const bool evaluateNativeAmbient = true;
+#	else
+	const bool evaluateNativeAmbient = !replaceAmbient;
+#	endif
+	float3 directionalAmbientColor = 0;
+	[branch] if (evaluateNativeAmbient) {
+		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
+#	if defined(IBL)
+		if (ImageBasedLighting::UseForDraw()) {
+			if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
+				directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
+			}
+		}
+#	endif
+	}
 
 #	if defined(LANDSCAPE)
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
@@ -3811,7 +3825,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // defined (HAIR)
 
 #	if defined(IBL)
-	if (ImageBasedLighting::UseForDraw()) {
+	[branch] if (evaluateNativeAmbient && ImageBasedLighting::UseForDraw()) {
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -ambientNormal, skylightingDiffuse);
@@ -3925,8 +3939,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif
 
 #	if defined(DEFERRED)
-	// Keep the earlier reflection/coat inputs and native transmission intact.
-	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !inReflection)
+	// Preserve the earlier reflection/coat inputs, but omit diffuse ambient.
+	if (replaceAmbient)
 		directionalAmbientColor = 0;
 #	endif
 	color.xyz += indirectLobeWeights.diffuse * directionalAmbientColor;
@@ -3937,7 +3951,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
 		float3 transmissionWeight = side == 0 ? indirectLobeWeights.frontTransmission : indirectLobeWeights.backTransmission;
-		[branch] if (any(transmissionWeight > 0.0f))
+		[branch] if (!replaceAmbient && any(transmissionWeight > 0.0f))
 		{
 			float3 transmissionNormal = side == 0 ? ambientNormal : -ambientNormal;
 			float3 ambientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(transmissionNormal, 1.0))));
@@ -4059,7 +4073,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		float3 radianceAmbientColor = directionalAmbientColor;
 		Skylighting::ApplySkylighting(radianceColor, radianceAmbientColor, skylightingAlbedo, skylightingDiffuse);
 #		endif
-		Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
+		if (!replaceAmbient)
+			Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
+		else
+			color.xyz = max(0.0, color.xyz);
 	}
 #	endif
 
@@ -4348,6 +4365,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #		if defined(TRUE_PBR)
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor * Color::PBRLightingScale * vertexColor).x;
+	[branch] if (replaceAmbient) {
+		float3 transmissionAlbedo = (indirectLobeWeights.frontTransmission + indirectLobeWeights.backTransmission) * vertexColor * Color::PBRLightingScale;
+#			if defined(LOD_LAND_BLEND)
+		transmissionAlbedo *= 1.0 - lodLandBlendFactor;
+#			endif
+		masksZ = GetSSGITransmissionBoost(outputAlbedo, transmissionAlbedo);
+	}
 #		else
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif

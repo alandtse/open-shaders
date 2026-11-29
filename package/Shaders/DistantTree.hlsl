@@ -285,12 +285,19 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #		endif
 	float3 normal = -normalize(cross(ddx, ddy));
 
-	float3 directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
-#		if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
-	}
+#		if defined(DEFERRED)
+	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
+#		else
+	const bool replaceAmbient = false;
 #		endif
+	float3 directionalAmbientColor = 0;
+	[branch] if (!replaceAmbient) {
+		directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
+#		if defined(IBL)
+		if (SharedData::iblSettings.EnableIBL)
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+#		endif
+	}
 
 #		if defined(DEFERRED)
 #			if defined(TREE_WIND)
@@ -316,8 +323,6 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #			if defined(SNOW_COVER)
 	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, eyeIndex, TexDiffuse);
 #			endif
-	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		directionalAmbientColor = 0;
 	diffuseColor += directionalAmbientColor;
 
 	psout.Diffuse.xyz = diffuseColor * baseColor.xyz;

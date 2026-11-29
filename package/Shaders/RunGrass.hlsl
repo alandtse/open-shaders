@@ -906,13 +906,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 
 	float3 directColor = totalLighting.diffuse + totalLighting.transmission;
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
+	float3 directionalAmbientColor = 0;
+	[branch] if (!replaceAmbient) {
+		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #				if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+		if (SharedData::iblSettings.EnableIBL)
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
 #				endif
-	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		directionalAmbientColor = 0;
+	}
 	directColor += indirectLobes.diffuse * directionalAmbientColor;
 	float3 outputAlbedo = indirectLobes.diffuse;
 	directionalAmbientColor *= outputAlbedo;
@@ -920,9 +922,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO);
 	[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel && (PBRFlags & PBR::Flags::Subsurface) != 0)
 		skylightingDiffuse = PBR::GetFoliageShadowVisibility(skylightingDiffuse, material.Thickness);
-	Skylighting::ApplySkylighting(directColor, directionalAmbientColor, outputAlbedo, skylightingDiffuse);
+	if (!replaceAmbient)
+		Skylighting::ApplySkylighting(directColor, directionalAmbientColor, outputAlbedo, skylightingDiffuse);
+	else
+		directColor = max(0.0, directColor);
 	sh2 backSkylightingSH = skylightingSH;
-	[branch] if (any(indirectLobes.backTransmission > 0.0f))
+	[branch] if (!replaceAmbient && any(indirectLobes.backTransmission > 0.0f))
 	{
 		float unusedShadowVisibility;
 		backSkylightingSH = Skylighting::Sample(positionMSSkylight, -normal
@@ -937,7 +942,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
 		float3 transmissionWeight = side == 0 ? indirectLobes.frontTransmission : indirectLobes.backTransmission;
-		[branch] if (any(transmissionWeight > 0.0f))
+		[branch] if (!replaceAmbient && any(transmissionWeight > 0.0f))
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
 			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
@@ -996,7 +1001,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Albedo = float4(outputAlbedo, 1);
 	psout.Specular = float4(totalLighting.specular + wetnessDirectSpecularColor * Color::PBRLightingScale, 1);
 	psout.Reflectance = float4(indirectLobes.specular + wetnessReflectance, 1);
-	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, 0);
+	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
+	[branch] if (replaceAmbient) {
+		float albedoScale = SharedData::grassLightingSettings.EnableNewLightingModel ? Color::PBRLightingScale : 1.0;
+		masksZ = GetSSGITransmissionBoost(outputAlbedo, (indirectLobes.frontTransmission + indirectLobes.backTransmission) * albedoScale);
+	}
+	psout.Masks = float4(0, 0, masksZ, 0);
 	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 1);
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
@@ -1382,17 +1392,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	diffuseColor += lightsDiffuseColor;
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
-
+	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
+	float3 directionalAmbientColor = 0;
+	[branch] if (!replaceAmbient) {
+		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #				if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+		if (SharedData::iblSettings.EnableIBL) {
 #					if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
 #					else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
 #					endif
-	}
+		}
 #				endif
+	}
 
 	float3 reflectance = 0;
 	float3 diffuseLobeWeight = reflectionAlbedo;
@@ -1402,8 +1415,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	backTransmissionAlbedo *= 1.0 - wetnessReflectance;
 #				endif
 
-	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		directionalAmbientColor = 0;
 	directionalAmbientColor *= diffuseLobeWeight * canopyVisibility;
 	diffuseColor += directionalAmbientColor;
 
@@ -1412,14 +1423,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!SharedData::iblSettings.EnableIBL)
 #					endif
 	{
-		Skylighting::ApplySkylighting(diffuseColor, directionalAmbientColor, diffuseLobeWeight, skylightingDiffuse);
+		if (!replaceAmbient)
+			Skylighting::ApplySkylighting(diffuseColor, directionalAmbientColor, diffuseLobeWeight, skylightingDiffuse);
+		else
+			diffuseColor = max(0.0, diffuseColor);
 	}
 #				endif
 
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
 		float3 transmissionAlbedo = (side == 0 ? frontTransmissionAlbedo : backTransmissionAlbedo) * canopyVisibility;
-		[branch] if (any(transmissionAlbedo > 0.0))
+		[branch] if (!replaceAmbient && any(transmissionAlbedo > 0.0f))
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
 			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
@@ -1478,7 +1492,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(normalVS), 1.0 - outputRoughness, 1);
 
 	psout.Specular = float4(specularColor, 1);
-	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, 0);
+	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
+	[branch] if (replaceAmbient)
+		masksZ = GetSSGITransmissionBoost(diffuseLobeWeight, (frontTransmissionAlbedo + backTransmissionAlbedo) * canopyVisibility);
+	psout.Masks = float4(0, 0, masksZ, 0);
 	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 0);
 #			endif
 #			if !defined(RENDER_DEPTH)
@@ -1641,22 +1658,23 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO);
 #			endif  // SKYLIGHTING
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
-
+	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
+	float3 directionalAmbientColor = 0;
+	[branch] if (!replaceAmbient) {
+		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #			if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+		if (SharedData::iblSettings.EnableIBL) {
 #				if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
 #				else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
 #				endif
-	}
+		}
 #			endif
+	}
 
 	float3 albedo = baseColor.xyz * vertexColor;
 
-	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		directionalAmbientColor = 0;
 	diffuseColor += directionalAmbientColor;
 
 	diffuseColor *= albedo;
@@ -1667,7 +1685,10 @@ PS_OUTPUT main(PS_INPUT input)
 	if (!SharedData::iblSettings.EnableIBL)
 #				endif
 	{
-		Skylighting::ApplySkylighting(diffuseColor, directionalAmbientColor, albedo, skylightingDiffuse);
+		if (!replaceAmbient)
+			Skylighting::ApplySkylighting(diffuseColor, directionalAmbientColor, albedo, skylightingDiffuse);
+		else
+			diffuseColor = max(0.0, diffuseColor);
 	}
 #			endif
 
