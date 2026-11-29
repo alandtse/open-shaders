@@ -223,6 +223,15 @@ if(CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_WIN32)
     include(${CMAKE_SOURCE_DIR}/cmake/NRD-CrossCompile.cmake)
 endif()
 add_subdirectory(${CMAKE_SOURCE_DIR}/extern/NRD EXCLUDE_FROM_ALL)
+# NRD is linked statically; its standalone DLL version resource is not needed.
+# The upstream resource also includes version.h with incorrect filename case.
+if(CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_WIN32 AND NRD_STATIC_LIBRARY)
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/extern/NRD/Resources/NRD.rc"
+        TARGET_DIRECTORY NRD
+        PROPERTIES HEADER_FILE_ONLY TRUE
+    )
+endif()
 if(MSVC)
     target_compile_options(NRD PRIVATE /wd4834)
 endif()
