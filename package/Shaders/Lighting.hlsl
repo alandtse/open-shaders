@@ -3769,7 +3769,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	bool replaceAmbient = false;
 	const uint forwardEyeMask = 1u << eyeIndex;
 	[branch] if (inWorld && !inReflection && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0 &&
-		(SharedData::ssgiSettings.ReplaceAmbient & forwardEyeMask) != 0)
+				 (SharedData::ssgiSettings.ReplaceAmbient & forwardEyeMask) != 0)
 	{
 		const uint2 active = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
 		uint2 localPixel = uint2(input.Position.xy);
@@ -3781,11 +3781,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (localPixel.x < width && localPixel.y < active.y) {
 			uint texWidth, texHeight;
 #		if defined(VR)
-			[branch] if (eyeIndex != 0) {
+			[branch] if (eyeIndex != 0)
+			{
 				ForwardEyeGIRightTexture.GetDimensions(texWidth, texHeight);
 				if (all(localPixel < uint2(texWidth, texHeight)))
 					forwardEyeGI = ForwardEyeGIRightTexture.Load(int3(localPixel, 0));
-			} else
+			}
+			else
 #		endif
 			{
 				ForwardEyeGITexture.GetDimensions(texWidth, texHeight);
@@ -3798,8 +3800,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			const float eyeDepth = SharedData::GetScreenDepth(input.Position.z);
 			const float opaqueDepth = SharedData::GetScreenDepth(rawDepth);
 			replaceAmbient = all(isfinite(forwardEyeGI)) && forwardEyeGI.w > 0.0 &&
-				abs(rawDepth - FrameBuffer::FarPlaneDepth()) > 1e-6 &&
-				abs(eyeDepth - opaqueDepth) <= max(1.0, eyeDepth * 0.01);
+			                 abs(rawDepth - FrameBuffer::FarPlaneDepth()) > 1e-6 &&
+			                 abs(eyeDepth - opaqueDepth) <= max(1.0, eyeDepth * 0.01);
 		}
 	}
 #	else

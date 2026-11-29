@@ -388,7 +388,8 @@ void CalculateGI(
 					const float2 uv0 = clamp(sampleUV * FrameDim / scale0, 0.5, active0 - 0.5) / dim0;
 					const float2 uv1 = clamp(sampleUV * FrameDim / scale1, 0.5, active1 - 0.5) / dim1;
 					float3 sampleRadiance = max(lerp(srcRadiance.SampleLevel(samplerLinearClamp, uv0, mip0).rgb,
-						srcRadiance.SampleLevel(samplerLinearClamp, uv1, mip1).rgb, frac(radianceMip)), 0.0);
+													srcRadiance.SampleLevel(samplerLinearClamp, uv1, mip1).rgb, frac(radianceMip)),
+						0.0);
 					float sampleLuminance = _NRD_LinearToYCoCg(sampleRadiance).x;
 					if (scalarWeight > 0.0) {
 						float3 diffuseRadiance = sampleRadiance * scalarWeight * GIStrength;

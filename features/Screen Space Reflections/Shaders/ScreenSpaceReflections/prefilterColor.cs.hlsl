@@ -1,5 +1,5 @@
-#include "ScreenSpaceReflections/common.hlsli"
 #include "NRD/OpenShadersRadiance.hlsli"
+#include "ScreenSpaceReflections/common.hlsli"
 
 Texture2D<float4> ScreenColorTexture : register(t0);
 RWTexture2D<float4> OutColor0 : register(u0);
