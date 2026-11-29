@@ -13,6 +13,18 @@ namespace PackedSnow
 	static const float GroundRoughnessScale = 0.6;
 	static const float GroundShininessScale = 1.6;
 
+	// Penetration is relative to the local blanket, not the globally configured height.
+	float BlanketPenetration(float raise, float displacement)
+	{
+		return raise > 1e-3 ? saturate((raise - max(displacement, 0.0)) / raise) : 0.0;
+	}
+
+	// Keep a thin compacted surface at shallow depths; expose the base at the ground floor.
+	float Reveal(float penetration)
+	{
+		return smoothstep(0.25, 1.0, penetration);
+	}
+
 	/** Packed amount from 0 to 1 for a surface offset from the unpressed snow, negative where pressed. */
 	float Amount(float offset)
 	{

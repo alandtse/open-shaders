@@ -241,7 +241,7 @@ struct ControlPoint
 #		if defined(VR)
 	float4 ClipCull: TEXCOORD13;
 #		endif
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 #	endif
 #endif
 };
@@ -267,7 +267,7 @@ struct DomainOutput
 	float4 FogParam: COLOR1;
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 };
 #elif defined(VR) && defined(DEPTH_ONLY) && defined(SD_STOCK_DEPTH)
 struct DomainOutput

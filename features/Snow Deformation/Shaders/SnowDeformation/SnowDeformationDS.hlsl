@@ -39,6 +39,7 @@
 	output.PreviousWorldPosition.z += displacement;
 	const float amount = PackedSnow::Amount(displacement - raise);
 	output.LandBlendWeights2.z = kind == SD_SNOW ? amount : -amount * PackedSnow::GroundWetness[kind];
+	output.ModelPosition.w = kind == SD_SNOW ? PackedSnow::BlanketPenetration(raise, displacement) : 0.0;
 
 	float2 gradient = 0.0;
 	[branch] if (ActivityAt(windowPosition) > 0.0)

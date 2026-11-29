@@ -555,6 +555,9 @@ private:
 	bool snapshotValid = false;
 	RE::NiPoint3 snapshotEye;
 
+	// Render-thread state: bit 0 = Snow Cover enabled, bit 1 = deformation integration active.
+	// 0xFF means no active context has been observed yet.
+	uint8_t lastSnowCoverState = 0xFF;
 	bool windowValid = false;
 	RE::FormID windowWorldspace = 0;
 	uint64_t fieldSerial = 0;

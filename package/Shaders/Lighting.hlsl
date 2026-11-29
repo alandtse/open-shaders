@@ -139,7 +139,11 @@ struct VS_OUTPUT
 	float CullDistance: SV_CullDistance0;  // p11
 #endif
 
+#if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	float4 ModelPosition: TEXCOORD12;  // xyz: model position; w: snow blanket penetration
+#else
 	float3 ModelPosition: TEXCOORD12;
+#endif
 #if defined(FUR_SHELLS)
 	nointerpolation float FurShell: TEXCOORD13;
 	float4 FurRoot: TEXCOORD14;
@@ -538,7 +542,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
 
+#	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	vsout.ModelPosition = float4(input.Position.xyz, 0.0);  // Non-tessellated draws never reveal snow.
+#	else
 	vsout.ModelPosition = input.Position.xyz;
+#	endif
 
 #	if defined(FUR_SHELLS)
 	vsout.FurShell = furShell;
@@ -2800,6 +2808,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(SNOW_COVER)
 	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
 	float snowFactor = 0;
+#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	float snowDeformationReveal = 0.0;
+#		endif
 	[branch] if (snowActive
 #		if !defined(TREE_ANIM)
 	             && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
@@ -2880,6 +2891,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowRooftop)
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 #		endif
+#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+		// Attenuate the procedural material before either PBR or legacy blending, including normals and glints.
+		snowDeformationReveal = PackedSnow::Reveal(input.ModelPosition.w);
+		snowOcclusion *= 1.0 - snowDeformationReveal;
+#		endif
 #		if defined(TRUE_PBR)
 		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
 #		else
@@ -2916,7 +2932,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	[branch] if (input.LandBlendWeights2.z > 0.0)
 	{
-		const float packedSnow = saturate(input.LandBlendWeights2.z);
+		float packedSnow = saturate(input.LandBlendWeights2.z);
+#		if defined(SNOW_COVER)
+		// Do not tint fully exposed base material as compacted snow.
+		packedSnow *= 1.0 - snowDeformationReveal;
+#		endif
 		material.BaseColor *= lerp(1.0, PackedSnow::AlbedoTint, packedSnow);
 		material.Roughness *= lerp(1.0, PackedSnow::RoughnessScale, packedSnow);
 #		if !defined(TRUE_PBR)

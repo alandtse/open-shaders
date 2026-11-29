@@ -260,7 +260,7 @@ namespace
 		{ "POSITION", 2, 8, 0xF },
 		{ "COLOR", 0, 9, 0xF },
 		{ "COLOR", 1, 10, 0xF },
-		{ "TEXCOORD", 12, 11, 0x7 },
+		{ "TEXCOORD", 12, 11, 0xF },
 	};
 
 	constexpr ExpectedElement kDepthLayout[] = {
@@ -281,7 +281,7 @@ namespace
 		{ "COLOR", 1, 10, 0xF },
 		{ "SV_ClipDistance", 0, 11, 0x1 },
 		{ "SV_CullDistance", 0, 11, 0x2 },
-		{ "TEXCOORD", 12, 12, 0x7 },
+		{ "TEXCOORD", 12, 12, 0xF },
 	};
 
 	constexpr ExpectedElement kDepthLayoutVR[] = {
@@ -2602,6 +2602,26 @@ void SnowDeformation::UpdateField()
 
 	const bool active = IsActiveContext();
 	gatherEnabled.store(active, std::memory_order_relaxed);
+	const auto& coverFeature = globals::features::snowCover;
+	const uint8_t coverState = static_cast<uint8_t>((coverFeature.loaded && coverFeature.wsettings.EnableSnowCover ? 1u : 0u) |
+		(IsSnowCoverActive() ? 2u : 0u));
+	const bool coverChanged = active && lastSnowCoverState != 0xFF && lastSnowCoverState != coverState;
+	lastSnowCoverState = active ? coverState : static_cast<uint8_t>(0xFF);
+	if (coverChanged) {
+		// The single-layer field cannot preserve independent buried ground and snow prints.
+		ClearField();
+		if (blanketTexture) {
+			const float zeros[4] = {};
+			globals::d3d::context->ClearUnorderedAccessViewFloat(blanketTexture->uav.get(), zeros);
+		}
+		// Use the existing gather-thread reset for actor sinks, mover slow and motion history.
+		loadClearMotion.store(true, std::memory_order_relaxed);
+		std::scoped_lock lock(stampLock);
+		pendingStamps.clear();
+		measuredSinks.clear();
+		measuredDepth.clear();
+		measuredBlanket.clear();
+	}
 	if (commandClearField.exchange(false, std::memory_order_relaxed))
 		ClearField();
 	if (loadClearField.exchange(false, std::memory_order_relaxed)) {
@@ -2648,6 +2668,9 @@ void SnowDeformation::UpdateField()
 		frameStamps.swap(pendingStamps);
 		pendingStamps.clear();
 	}
+	// Do not apply stamps gathered against the old cover state or its invalidated snapshot.
+	if (coverChanged)
+		frameStamps.clear();
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
