@@ -5,6 +5,7 @@
 #include "I18n/I18n.h"
 #include "LightLimitFix.h"
 #include "LinearLighting.h"
+#include "State.h"
 #include "UnderwaterDepthOfField.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PointLightFlags.h"
@@ -435,6 +436,10 @@ void CSUtility::DrawWaterSettings()
 	DrawGammaOffsetSlider(T(TKEY("water_gamma_offset"), "Water Gamma Offset"), settings.waterGammaOffset);
 	DrawWaterSlider(T(TKEY("water_reflection_amount"), "Reflection Amount"), water.reflectionAmount, kWaterAmountMin, kWaterAmountMax,
 		T(TKEY("water_reflection_amount_tooltip"), "Scales environment, cubemap, and screen-space reflections on water."));
+	bool throttleWaterCubemap = globals::state->throttleWaterCubemap.load(std::memory_order_relaxed);
+	if (Util::CheckboxTip(T(TKEY("throttle_water_cubemap"), "Throttle Water Reflection Cubemap"), &throttleWaterCubemap,
+			T(TKEY("throttle_water_cubemap_tooltip"), "Render one cubemap face per water reflection update. All six faces refresh in six updates instead of three.")))
+		globals::state->throttleWaterCubemap.store(throttleWaterCubemap, std::memory_order_relaxed);
 	DrawWaterSlider(T(TKEY("water_refraction_amount"), "Refraction Amount"), water.refractionAmount, kWaterAmountMin, kWaterAmountMax,
 		T(TKEY("water_refraction_amount_tooltip"), "Scales the distortion applied to the scene viewed through water."));
 	DrawWaterSlider(T(TKEY("water_sun_specular_multiplier"), "Sun Specular Multiplier"), water.sunSpecularMultiplier, kWaterAmountMin, kWaterSunSpecularMax,

@@ -38,7 +38,6 @@ namespace
 		{ Ids::kShadersCache, "menu.advanced.background_compile_boot", "Background Compile on Boot" },
 		{ Ids::kShadersCache, "menu.advanced.hide_compilation_hud_vr", "Hide Compilation HUD in VR" },
 		{ Ids::kDeveloper, "menu.advanced.refraction_scale", "Refraction Scale" },
-		{ Ids::kDeveloper, "menu.advanced.throttle_water_cubemap", "Throttle Water Reflection Cubemap" },
 		{ Ids::kDeveloper, "menu.advanced.tracy_per_draw_zones", "Tracy Per-Draw Zones" },
 		{ Ids::kShadersCache, "menu.advanced.clear_shader_cache", "Clear Shader Cache" },
 		// Developer
@@ -588,11 +587,6 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T("menu.advanced.refraction_scale_tooltip", "Scales the heat-shimmer/refraction distortion around fire and other heat sources. 1.0 is unmodified vanilla strength; 0 disables it."));
 		}
-
-		bool throttleWaterCubemap = state->throttleWaterCubemap.load(std::memory_order_relaxed);
-		if (Util::CheckboxTip(T("menu.advanced.throttle_water_cubemap", "Throttle Water Reflection Cubemap"), &throttleWaterCubemap,
-				T("menu.advanced.throttle_water_cubemap_tooltip", "Update one water reflection face per frame. All six faces refresh in six frames instead of three.")))
-			state->throttleWaterCubemap.store(throttleWaterCubemap, std::memory_order_relaxed);
 
 		// Half-precision (partial precision) shader compile flag
 		bool partialPrecision = globals::state->enablePartialPrecision.load(std::memory_order_relaxed);
