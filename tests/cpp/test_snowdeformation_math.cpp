@@ -37,6 +37,33 @@ TEST_CASE("Samples run from point A to point B, a lone sample at the middle", "[
 	REQUIRE(Math::CapsuleSampleParameter(2, 3) == Approx(1.0f));
 }
 
+TEST_CASE("Contact clipping preserves grounded segments and rejects airborne or buried limbs", "[snow-deformation]")
+{
+	float first = 0.0f, last = 0.0f;
+	REQUIRE(Math::ClipContactInterval(0.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.2f));
+	REQUIRE(Math::ClipContactInterval(10.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.8f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(0.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE_FALSE(Math::ClipContactInterval(3.0f, 12.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(-50.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(std::numeric_limits<float>::quiet_NaN(), 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactInterval(-40.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.16f));
+	REQUIRE(last == Approx(0.84f));
+}
+
+TEST_CASE("Vertical capsules produce round contacts and horizontal capsules produce longer contacts", "[snow-deformation]")
+{
+	REQUIRE(Math::ContactHalfLength(3.0f, 0.0f) == Approx(3.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 2.0f) == Approx(4.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 20.0f) == Approx(13.0f));
+}
+
 TEST_CASE("A hand touches snow only between the underground limit and the snow surface", "[snow-deformation]")
 {
 	constexpr float radius = 2.0f;

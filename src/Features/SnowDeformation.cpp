@@ -580,6 +580,206 @@ namespace
 		return true;
 	}
 
+	// Actor stamps use the contacting part of the shape, not the enclosing sphere used by other features.
+	struct ActorFootprint
+	{
+		RE::NiPoint3 centre;
+		float landZ = 0.0f;
+		float halfLength = 0.0f;
+		float halfWidth = 0.0f;
+		float forwardX = 1.0f;
+		float forwardY = 0.0f;
+	};
+
+	enum class ContactProjection
+	{
+		Unsupported,
+		Airborne,
+		Pressed
+	};
+
+	bool ConvexActorShape(const RE::hkpShape* a_shape)
+	{
+		switch (a_shape->type) {
+		case RE::hkpShapeType::kSphere:
+		case RE::hkpShapeType::kBox:
+		case RE::hkpShapeType::kCylinder:
+		case RE::hkpShapeType::kConvexVertices:
+		case RE::hkpShapeType::kTriangle:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// Support along +/- a world direction: convert to body-local axes, then restore world translation.
+	bool ProjectionRange(const ShapeFrame& a_frame, float x, float y, float z, float& a_low, float& a_high)
+	{
+		const RE::hkVector4 direction{
+			a_frame.axes[0][0] * x + a_frame.axes[0][1] * y + a_frame.axes[0][2] * z,
+			a_frame.axes[1][0] * x + a_frame.axes[1][1] * y + a_frame.axes[1][2] * z,
+			a_frame.axes[2][0] * x + a_frame.axes[2][1] * y + a_frame.axes[2][2] * z, 0.0f };
+		float local[4];
+		_mm_storeu_ps(local, direction.quad);
+		const float origin = a_frame.origin[0] * x + a_frame.origin[1] * y + a_frame.origin[2] * z;
+		a_low = (origin - a_frame.shape->GetMaximumProjection(RE::hkVector4{ -local[0], -local[1], -local[2], 0.0f })) * a_frame.scale;
+		a_high = (origin + a_frame.shape->GetMaximumProjection(direction)) * a_frame.scale;
+		return std::isfinite(a_low) && std::isfinite(a_high) && a_high >= a_low && a_high - a_low <= 256.0f;
+	}
+
+	// Retain the old sphere fallback for unsupported shapes. Recover a conservative bound if the old
+	// scalar-radius helper cannot describe a supported convex shape (e.g. symmetric support values).
+	bool ActorShapeBound(RE::bhkNiCollisionObject* a_object, RE::NiPoint3& a_centre, float& a_radius)
+	{
+		if (Util::GetShapeBound(a_object, a_centre, a_radius) && IsFinite(a_centre) && a_radius > 0.0f && a_radius <= 128.0f)
+			return true;
+		ShapeFrame frame;
+		if (!LoadShapeFrame(a_object, frame) || !ConvexActorShape(frame.shape))
+			return false;
+		float x0, x1, y0, y1, z0, z1;
+		if (!ProjectionRange(frame, 1, 0, 0, x0, x1) || !ProjectionRange(frame, 0, 1, 0, y0, y1) || !ProjectionRange(frame, 0, 0, 1, z0, z1))
+			return false;
+		a_centre = RE::NiPoint3((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, (z0 + z1) * 0.5f);
+		a_radius = 0.5f * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
+		return IsFinite(a_centre) && a_radius > 0.0f && a_radius <= 128.0f;
+	}
+
+	ContactProjection ProjectActorContact(RE::TES* a_tes, RE::bhkNiCollisionObject* a_object, float a_lift, float a_maxZ, ActorFootprint& a_out)
+	{
+		ShapeFrame frame;
+		if (!LoadShapeFrame(a_object, frame))
+			return ContactProjection::Unsupported;
+		if (frame.shape->type == RE::hkpShapeType::kCapsule) {
+			const auto* capsule = static_cast<const RE::hkpCapsuleShape*>(frame.shape);
+			const float radius = capsule->radius * frame.scale;
+			RE::NiPoint3 a = frame.ToWorld(capsule->vertexA);
+			RE::NiPoint3 b = frame.ToWorld(capsule->vertexB);
+			a.z += a_lift;
+			b.z += a_lift;
+			if (!IsFinite(a) || !IsFinite(b) || !std::isfinite(radius) || radius <= 0.0f || radius > 128.0f)
+				return ContactProjection::Unsupported;
+			if (std::min(a.z, b.z) - radius > a_maxZ)
+				return ContactProjection::Airborne;
+
+			// Sample endpoints and midpoint; clip each half independently so a lifted limb doesn't print its full length.
+			const RE::NiPoint3 points[3] = { a, a + (b - a) * 0.5f, b };
+			float ground[3]{};
+			float clearance[3]{};
+			bool valid[3]{};
+			for (size_t i = 0; i < 3; ++i) {
+				if (i > 0 && points[i].x == points[i - 1].x && points[i].y == points[i - 1].y) {
+					ground[i] = ground[i - 1];
+					valid[i] = valid[i - 1];
+				} else {
+					valid[i] = a_tes->GetLandHeight(points[i], ground[i]) && std::isfinite(ground[i]);
+				}
+				clearance[i] = points[i].z - radius - ground[i];
+			}
+			float first = 0.0f, last = -1.0f;
+			for (size_t i = 0; i < 2; ++i) {
+				float low, high;
+				if (!valid[i] || !valid[i + 1] || !SnowDeformationMath::ClipContactInterval(clearance[i], clearance[i + 1], -kBelowGroundLimit, kGroundClearance, low, high))
+					continue;
+				low = (static_cast<float>(i) + low) * 0.5f;
+				high = (static_cast<float>(i) + high) * 0.5f;
+				if (last >= first && low <= last + 1e-5f)
+					last = std::max(last, high);
+				else if (last < first || high - low > last - first) {
+					first = low;
+					last = high;
+				}
+			}
+			// A single valid sample can still leave a circular contact at a cell seam.
+			int best = -1;
+			for (int i = 0; i < 3; ++i) {
+				if (valid[i] && clearance[i] >= -kBelowGroundLimit && clearance[i] <= kGroundClearance && points[i].z - radius <= a_maxZ && (best < 0 || std::abs(clearance[i]) < std::abs(clearance[best])))
+					best = i;
+			}
+			if (last < first) {
+				if (best < 0)
+					return ContactProjection::Airborne;
+				first = last = 0.5f * static_cast<float>(best);
+			}
+			RE::NiPoint3 p = a + (b - a) * first;
+			RE::NiPoint3 q = a + (b - a) * last;
+			a_out.centre = p + (q - p) * 0.5f;
+			const bool centreValid = a_tes->GetLandHeight(a_out.centre, a_out.landZ) && std::isfinite(a_out.landZ);
+			const float centreClearance = a_out.centre.z - radius - a_out.landZ;
+			if (!centreValid || centreClearance < -kBelowGroundLimit || centreClearance > kGroundClearance || a_out.centre.z - radius > a_maxZ) {
+				if (best < 0)
+					return ContactProjection::Airborne;
+				p = q = a_out.centre = points[best];
+				a_out.landZ = ground[best];
+			}
+			const float span = std::hypot(q.x - p.x, q.y - p.y);
+			a_out.halfLength = SnowDeformationMath::ContactHalfLength(radius, span);
+			a_out.halfWidth = radius;
+			if (span > 1e-3f) {
+				a_out.forwardX = (q.x - p.x) / span;
+				a_out.forwardY = (q.y - p.y) / span;
+			}
+			return a_out.halfLength <= 128.0f ? ContactProjection::Pressed : ContactProjection::Unsupported;
+		}
+
+		if (!ConvexActorShape(frame.shape))
+			return ContactProjection::Unsupported;
+		float z0, z1;
+		if (!ProjectionRange(frame, 0, 0, 1, z0, z1))
+			return ContactProjection::Unsupported;
+		const float bottom = z0 + a_lift;
+		if (bottom > a_maxZ)
+			return ContactProjection::Airborne;
+
+		// Choose a stable planar direction from the longest projected body-local axis.
+		float longest = 0.0f;
+		if (frame.shape->type != RE::hkpShapeType::kSphere) {
+			for (size_t axis = 0; axis < 3; ++axis) {
+				const float x = frame.axes[axis][0], y = frame.axes[axis][1], z = frame.axes[axis][2];
+				const float planar = std::hypot(x, y);
+				float lo, hi;
+				if (planar > 1e-3f && ProjectionRange(frame, x, y, z, lo, hi) && (hi - lo) * planar > longest) {
+					longest = (hi - lo) * planar;
+					a_out.forwardX = x / planar;
+					a_out.forwardY = y / planar;
+				}
+			}
+		}
+		const float fx = a_out.forwardX, fy = a_out.forwardY;
+		float lo, hi, sideLo, sideHi;
+		if (!ProjectionRange(frame, fx, fy, 0, lo, hi) || !ProjectionRange(frame, -fy, fx, 0, sideLo, sideHi))
+			return ContactProjection::Unsupported;
+		const float along = (lo + hi) * 0.5f, across = (sideLo + sideHi) * 0.5f;
+		a_out.centre = RE::NiPoint3(along * fx - across * fy, along * fy + across * fx, bottom);
+		a_out.halfLength = (hi - lo) * 0.5f;
+		a_out.halfWidth = (sideHi - sideLo) * 0.5f;
+		if (!IsFinite(a_out.centre) || !(a_out.halfLength > 0.0f) || !(a_out.halfWidth > 0.0f))
+			return ContactProjection::Unsupported;
+		if (a_out.halfWidth > a_out.halfLength) {
+			std::swap(a_out.halfLength, a_out.halfWidth);
+			a_out.forwardX = -fy;
+			a_out.forwardY = fx;
+		}
+		if (!a_tes->GetLandHeight(a_out.centre, a_out.landZ) || !std::isfinite(a_out.landZ))
+			return ContactProjection::Airborne;
+		const float clearance = bottom - a_out.landZ;
+		return clearance >= -kBelowGroundLimit && clearance <= kGroundClearance ? ContactProjection::Pressed : ContactProjection::Airborne;
+	}
+
+	bool IsFootCollision(const RE::bhkNiCollisionObject* a_object)
+	{
+		const auto* node = a_object ? a_object->sceneObject : nullptr;
+		const char* name = node ? node->name.c_str() : nullptr;
+		if (!name)
+			return false;
+		const std::string_view view(name);
+		const auto contains = [&](std::string_view needle) {
+			return std::search(view.begin(), view.end(), needle.begin(), needle.end(), [](char a, char b) {
+				return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+			}) != view.end();
+		};
+		return contains("foot") || contains("toe");
+	}
+
 	/** @brief Ground footprint of a collision shape in square world units: the shadow of a capsule, or the box around any other shape; 0 when unknown. */
 	float ShapeFootprintArea(RE::bhkNiCollisionObject* a_object)
 	{
@@ -1136,14 +1336,20 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 	if (const auto sunk = actorSinks.find(owner); sunk != actorSinks.end() && sunk->second.applied)
 		applied = sunk->second.sink;
 
-	auto makeStamp = [&](const RE::NiPoint3& a_centre, float a_radius, float a_landZ, float a_motionX, float a_motionY) {
+	auto makeStamp = [&](const RE::NiPoint3& a_centre, float a_radius, float a_landZ, float a_motionX, float a_motionY, bool a_boot, float a_halfWidth = 0.0f, float a_forwardX = 1.0f, float a_forwardY = 0.0f) {
 		Stamp stamp{};
 		stamp.x = a_centre.x;
 		stamp.y = a_centre.y;
 		stamp.radius = a_radius;
 		stamp.depth = depth;
 		stamp.rim = rim;
-		if (oriented) {
+		if (a_halfWidth > 0.0f) {
+			stamp.halfWidth = a_halfWidth;
+			stamp.forwardX = a_forwardX;
+			stamp.forwardY = a_forwardY;
+		}
+		// Keep the original stylized boot profile only for near-round foot shapes.
+		if (a_boot && (a_halfWidth <= 0.0f || a_radius <= a_halfWidth * 1.25f)) {
 			stamp.forwardX = forwardX;
 			stamp.forwardY = forwardY;
 			stamp.radius *= kFootLength;
@@ -1157,7 +1363,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		if (settings.SoftGround && stamp.ground == 0 && stamp.vanillaSnow == 0.0f && !IsSnowCoverActive())
 			return;
 		stamp.landZ = a_landZ;
-		stamp.normalZ = normalZ;
+		stamp.normalZ = LandNormalZ(tes, a_centre, a_landZ);
 		stamp.owner = owner;
 		a_stamps.push_back(stamp);
 	};
@@ -1239,7 +1445,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		auto a_object = shape.object.get();
 		RE::NiPoint3 centre;
 		float radius = 0.0f;
-		if (!Util::GetShapeBound(a_object, centre, radius) || !(radius > 0.0f) || radius > 128.0f)
+		if (!ActorShapeBound(a_object, centre, radius))
 			continue;
 		contactScratch.push_back({ a_object, centre, radius, a_object });
 
@@ -1258,25 +1464,34 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 	const float lift = bodyCount > 0 && std::abs(bodyOffset / bodyCount) < 0.5 * applied ? applied : 0.0f;
 	const float shapeReach = std::max(kFootReach, wadeHeight + kWadeReachMargin);
 	const size_t reserve = trail ? 1 : 0;
+	const bool booted = oriented && !a_actor->IsDead() && !a_actor->IsInRagdollState();
 	for (const auto& contact : contactScratch) {
 		if (a_stamps.size() + reserve >= kMaxStamps || a_stamps.size() - firstStamp + reserve >= kMaxStampsPerActor)
 			break;
 
 		const float bottom = contact.centre.z + lift - contact.radius;
-		if (bottom > position.z + shapeReach)
-			continue;
-
-		float shapeLandZ = 0.0f;
-		const bool landed = tes->GetLandHeight(contact.centre, shapeLandZ) && bottom >= shapeLandZ - kBelowGroundLimit;
-		const bool pressed = landed && bottom - shapeLandZ <= kGroundClearance;
-
+		ActorFootprint footprint{};
+		const auto projection = ProjectActorContact(tes, contact.object, lift, position.z + shapeReach, footprint);
+		bool pressed = projection == ContactProjection::Pressed;
+		// Unsupported shapes retain the old approximation. A valid shape that missed the ground never falls back.
+		if (projection == ContactProjection::Unsupported && bottom <= position.z + shapeReach) {
+			footprint.centre = contact.centre;
+			footprint.halfLength = contact.radius;
+			footprint.halfWidth = contact.radius;
+			pressed = tes->GetLandHeight(contact.centre, footprint.landZ) && bottom >= footprint.landZ - kBelowGroundLimit && bottom - footprint.landZ <= kGroundClearance;
+		}
 		float motionX = 0.0f;
 		float motionY = 0.0f;
-		TrackShapeMotion(contact.key, contact.centre, pressed, motionX, motionY);
+		const auto previous = shapeMotion.find(contact.key);
+		const bool wasPressed = previous != shapeMotion.end() && previous->second.frame + 1 == gatherFrame && previous->second.contact;
+		TrackShapeMotion(contact.key, pressed ? footprint.centre : contact.centre, pressed, motionX, motionY);
+		// Do not sweep between an airborne centre and a newly grounded contact point.
+		if (!wasPressed)
+			motionX = motionY = 0.0f;
 		const void* wadeKey = static_cast<const std::byte*>(contact.key) + 1;
 
 		if (pressed) {
-			makeStamp(contact.centre, contact.radius, shapeLandZ, motionX, motionY);
+			makeStamp(footprint.centre, footprint.halfLength, footprint.landZ, motionX, motionY, booted && IsFootCollision(contact.object), footprint.halfWidth, footprint.forwardX, footprint.forwardY);
 			if (wadeHeight > 0.0f) {
 				float wadeX = 0.0f;
 				float wadeY = 0.0f;
@@ -1286,8 +1501,10 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 			continue;
 		}
 
+		// Keep the existing deep-snow wading segment path and its separate motion history.
+		float shapeLandZ = 0.0f;
 		ShapeSegment segment;
-		if (landed && wadeHeight > 0.0f && GetShapeSegment(contact.object, contact.centre, segment)) {
+		if (wadeHeight > 0.0f && bottom <= position.z + shapeReach && tes->GetLandHeight(contact.centre, shapeLandZ) && bottom >= shapeLandZ - kBelowGroundLimit && GetShapeSegment(contact.object, contact.centre, segment)) {
 			segment.low.z += lift;
 			segment.high.z += lift;
 			makeWade(segment, shapeLandZ, wadeKey);
@@ -1300,7 +1517,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		float motionY = 0.0f;
 		TrackShapeMotion(a_actor, position, pressed, motionX, motionY);
 		if (pressed)
-			makeStamp(position, boundRadius(), landZ, motionX, motionY);
+			makeStamp(position, boundRadius(), landZ, motionX, motionY, booted);
 	}
 
 	if (trail && a_stamps.size() < kMaxStamps) {
