@@ -210,22 +210,24 @@ void IntegrateBitfield(
 #if defined(DYNAMIC_CUBEMAPS)
 float GetDiffuseFallbackVisibility(float3 worldPos, float3 worldNormal)
 {
+	float visibility = 1.0;
 #	if defined(SKYLIGHTING)
 	if (!SharedData::InInterior) {
 		const float fadeOutFactor = Skylighting::GetFadeOutFactor(worldPos);
 		const sh2 skylightingSH = Skylighting::Sample(worldPos, worldNormal);
-		return Skylighting::EvaluateDiffuse(skylightingSH, worldNormal, fadeOutFactor);
+		visibility = Skylighting::EvaluateDiffuse(skylightingSH, worldNormal, fadeOutFactor);
 	}
 #	endif
-	return 1.0;
+	return visibility;
 }
 
 float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldDir, float3 iblRatio, float skylightingDiffuse)
 {
+	float3 radiance = 0.0;
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 		const float3 envSample = Color::IrradianceToLinear(EnvTexture.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP));
-		float3 envColor;
+		float3 envColor = 0.0;
 		if (SharedData::iblSettings.DALCMode >= 2) {
 			const float envLum = Color::RGBToLuminance(Color::IrradianceToLinear(EnvTexture.SampleLevel(samplerLinearClamp, worldDir, 15)));
 			const float3 dalc = Color::Ambient(max(0, SharedData::GetAmbient(worldDir)));
@@ -234,25 +236,28 @@ float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldDir, float3 ibl
 		} else {
 			envColor = Color::Saturation(envSample, SharedData::iblSettings.EnvIBLSaturation) * iblRatio * SharedData::iblSettings.EnvIBLScale;
 		}
-		if (SharedData::InInterior)
-			return envColor;
-
-		const float3 skySample = Color::IrradianceToLinear(ReflectionCubemap.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP));
-		float3 skyColor = Color::Saturation(skySample, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
-#		if defined(SKYLIGHTING)
-		skyColor *= skylightingDiffuse;
-		if (SharedData::iblSettings.DALCMode == 3)
-			envColor *= skylightingDiffuse;
-#		endif
-		// Like the donor, fade from local environment plus sky to native reflections
-		// alone at distance. Keep this SSGI-specific rather than alter forward IBL.
-		const float fade = EnableReflectionFallback != 0 ? saturate(length(worldPos) / max(ReflectionFallbackDistance, 1.0)) : 0.0;
-		return lerp(envColor + skyColor, skyColor, fade);
-	}
+		radiance = envColor;
+		if (!SharedData::InInterior) {
+			const float3 skySample = Color::IrradianceToLinear(ReflectionCubemap.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP));
+			float3 skyColor = Color::Saturation(skySample, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+#			if defined(SKYLIGHTING)
+			skyColor *= skylightingDiffuse;
+			if (SharedData::iblSettings.DALCMode == 3)
+				envColor *= skylightingDiffuse;
+#			endif
+			// Like the donor, fade from local environment plus sky to native reflections
+			// alone at distance. Keep this SSGI-specific rather than alter forward IBL.
+			const float fade = EnableReflectionFallback != 0 ? saturate(length(worldPos) / max(ReflectionFallbackDistance, 1.0)) : 0.0;
+			radiance = lerp(envColor + skyColor, skyColor, fade);
+		}
+	} else
 #	endif
-	// IBL may be disabled by the current scene or Effects 11. Preserve native DALC fallback.
-	const float3 directionalAmbient = Color::Ambient(max(0, SharedData::GetAmbient(worldDir)));
-	return Color::IrradianceToLinear(directionalAmbient) * skylightingDiffuse;
+	{
+		// IBL may be disabled by the current scene or Effects 11. Preserve native DALC fallback.
+		const float3 directionalAmbient = Color::Ambient(max(0, SharedData::GetAmbient(worldDir)));
+		radiance = Color::IrradianceToLinear(directionalAmbient) * skylightingDiffuse;
+	}
+	return radiance;
 }
 #endif
 
@@ -288,7 +293,7 @@ void CalculateGI(
 	float3 fallbackDirection = 0;
 #endif
 
-	[loop] for (uint rotation = 0; rotation < SSGI_ROTATION_COUNT; rotation++)
+	for (uint rotation = 0; rotation < SSGI_ROTATION_COUNT; rotation++)
 	{
 		float phi = (rotation + noiseDirection) * (Math::PI / SSGI_ROTATION_COUNT);
 		float3 directionVec = 0;

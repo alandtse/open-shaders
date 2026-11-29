@@ -115,14 +115,17 @@ Texture2D<float4> SsrRightTexture : register(t12);
 #	endif
 void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 {
+	float4 packed = 0.0;
 #	if defined(VR)
 	uint w = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
 	if (pixel.x >= w) {
-		REBLUR_BackEnd_UnpackRadianceAndNormHitDist(SsrRightTexture[pixel - uint2(w, 0)], radiance, hit);
-		return;
-	}
+		packed = SsrRightTexture[pixel - uint2(w, 0)];
+	} else
 #	endif
-	REBLUR_BackEnd_UnpackRadianceAndNormHitDist(SsrTexture[pixel], radiance, hit);
+	{
+		packed = SsrTexture[pixel];
+	}
+	REBLUR_BackEnd_UnpackRadianceAndNormHitDist(packed, radiance, hit);
 }
 #endif
 

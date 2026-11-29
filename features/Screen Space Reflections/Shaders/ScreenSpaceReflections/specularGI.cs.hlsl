@@ -305,7 +305,7 @@ float3 SSRT_HierarchicalRaymarch(float3 origin,
 		float2 current_mip_position = current_mip_resolution * position.xy;
 		float surface_z = DepthTextureMips.Load(int3(clamp(int2(current_mip_position), int2(0, 0), int2(current_mip_extent) - 1), current_mip)).x;
 		bool skipped_tile = SSRT_AdvanceRay(origin, direction, inv_direction, current_mip_position, current_mip_resolution_inv, floor_offset, uv_offset, current_mip_extent, surface_z, position, current_t);
-		bool nextMipIsOutOfRange = skipped_tile && (current_mip >= SSRT_DEPTH_HIERARCHY_MAX_MIP);
+		bool nextMipIsOutOfRange = skipped_tile && (current_mip >= int(SSRT_DEPTH_HIERARCHY_MAX_MIP));
 		if (!nextMipIsOutOfRange) {
 			current_mip += skipped_tile ? 1 : -1;
 			current_mip_resolution *= skipped_tile ? 0.5 : 2;

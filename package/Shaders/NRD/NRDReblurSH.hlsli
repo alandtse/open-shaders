@@ -48,8 +48,9 @@ float3 _NRD_YCoCgToLinear_Corrected(float Y, float Y0, float2 CoCg)
 	return _NRD_YCoCgToLinear(float3(Y, CoCg));
 }
 
-bool _NRD_IsInvalidF(float x) { return isnan(x) || isinf(x); }
-bool _NRD_IsInvalidF3(float3 x) { return any(isnan(x)) || any(isinf(x)); }
+// Test the IEEE-754 exponent directly so FXC /O3 cannot discard the validity check.
+bool _NRD_IsInvalidF(float x) { return (asuint(x) & 0x7f800000u) == 0x7f800000u; }
+bool _NRD_IsInvalidF3(float3 x) { return any((asuint(x) & 0x7f800000u) == 0x7f800000u); }
 
 float3 _NRD_SafeNormalize(float3 v) { return v * rsqrt(dot(v, v) + 1e-9); }
 
