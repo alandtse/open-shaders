@@ -79,6 +79,7 @@ namespace Browser
 		/// Share of the page height the list keeps when the inspector sits under it.
 		static constexpr float kDefaultStackedRatio = 0.55f;
 		float stackedRatio = kDefaultStackedRatio;
+		float inspectorExpansion = -1.0f;
 
 		/// Filtered and sorted rows for the current category.
 		std::vector<FormRow> rows;

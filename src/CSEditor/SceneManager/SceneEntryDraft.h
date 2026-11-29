@@ -9,6 +9,41 @@ template <class Entry>
 class SceneEntryDraft
 {
 public:
+	/** @brief Owned values and their positions among unrelated scene entries. */
+	struct Selection
+	{
+		std::vector<Entry> values;
+		std::vector<size_t> positions;
+
+		bool operator==(const Selection& other) const { return values == other.values; }
+	};
+
+	/** @brief Selects this toolbar's entries from live scene settings. */
+	template <class Matches>
+	static Selection Capture(const std::vector<Entry>& entries, Matches matches)
+	{
+		Selection result;
+		result.values = Select(entries, matches, &result.positions);
+		return result;
+	}
+
+	/** @brief Captures the same logical values whether the preview is visible or parked. */
+	template <class Matches>
+	Selection CaptureWorking(const std::vector<Entry>& entries, Matches matches) const
+	{
+		return active ? Capture(entries, matches) : Selection{ working, workingPositions };
+	}
+
+	/** @brief Applies an undo step to this draft and updates a visible preview. */
+	template <class Matches>
+	void RestoreSelection(std::vector<Entry>& entries, const Selection& selection, Matches matches)
+	{
+		working = selection.values;
+		workingPositions = selection.positions;
+		if (active)
+			Replace(entries, working, workingPositions, matches);
+	}
+
 	/** @brief Starts with the matching entries; unrelated entries remain owned by their caller. */
 	template <class Matches>
 	void Begin(const std::vector<Entry>& entries, Matches matches)
@@ -53,6 +88,7 @@ public:
 	{
 		if (active)
 			return;
+		saved = Select(entries, matches, &savedPositions);
 		Replace(entries, working, workingPositions, matches);
 		active = true;
 	}

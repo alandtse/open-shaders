@@ -1250,7 +1250,7 @@ void SceneSettingsManager::ApplyPresetPauses()
 
 void SceneSettingsManager::ReloadOverwrites()
 {
-	DiscardContextEdit();
+	ParkContextEdit();
 	// Nothing has been discovered yet, so the first load will read the current files anyway.
 	if (!dataLoaded)
 		return;
@@ -1287,7 +1287,7 @@ void SceneSettingsManager::ReloadOverwrites()
 
 bool SceneSettingsManager::ReloadSceneSettings()
 {
-	if (HasPendingContextEdit())
+	if (HasAnyPendingContextEdit())
 		return false;
 	DiscardContextEdit();
 	if (!dataLoaded)

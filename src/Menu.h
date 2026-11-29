@@ -290,23 +290,23 @@ public:
 	 * this menu when the key is released.
 	 */
 	void ConsumeEscape() { escapeConsumed = true; }
-	/** @brief Drops menu and editor history after saved settings are reloaded. */
+	/** @brief Drops menu history after saved settings are reloaded. */
 	void ClearUndoHistory();
-	/** @brief Registers a target with the active menu or editor history before drawing its UI. */
+	/** @brief Registers a target with the OS Menu history before drawing its UI. */
 	void WatchUndoTarget(UndoHistory::Target target) { GetUndoHistory().Watch(std::move(target), ImGui::GetFrameCount()); }
-	/** @brief History owned by the active standalone menu or editor surface. */
-	UndoHistory& GetUndoHistory();
-	/** @brief Read-only history owned by the active standalone menu or editor surface. */
-	const UndoHistory& GetUndoHistory() const;
-	/** @brief Watches feature edits in the active menu or editor history. */
+	/** @brief History owned by the standalone or hosted OS Menu. */
+	UndoHistory& GetUndoHistory() { return undoHistory; }
+	/** @brief Read-only history owned by the standalone or hosted OS Menu. */
+	const UndoHistory& GetUndoHistory() const { return undoHistory; }
+	/** @brief Watches feature edits in the OS Menu history. */
 	void WatchFeatureUndo(Feature* feature);
 	/** @brief Queues an undo of the newest change, applied before the next frame draws, as Ctrl+Z does. */
 	void RequestUndo() { pendingUndo = UndoRequest::Undo; }
 	/** @brief Queues a redo of the newest undone change, as Ctrl+Y does. */
 	void RequestRedo() { pendingUndo = UndoRequest::Redo; }
-	/** @brief Whether the active menu or editor history has a change to undo. */
+	/** @brief Whether the OS Menu history has a change to undo. */
 	bool CanUndo() const { return GetUndoHistory().CanUndo(); }
-	/** @brief Whether the active menu or editor history has an undone change to redo. */
+	/** @brief Whether the OS Menu history has an undone change to redo. */
 	bool CanRedo() const { return GetUndoHistory().CanRedo(); }
 	/**
 	 * @brief Reads and clears the claim made by ConsumeEscape().
