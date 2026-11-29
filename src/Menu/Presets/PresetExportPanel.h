@@ -12,6 +12,8 @@ namespace PresetExportPanel
 
 	/// Opens the Presets page at preset authoring.
 	void Open();
+	/** @brief Opens CS Preset export with the feature or current tab's scene settings selected. */
+	void OpenCS(const std::string& featureShortName, std::optional<std::vector<std::string>> pageKeys);
 	/** @brief Draws preset contents, metadata, artwork and compatibility on the Presets page. */
 	void DrawPage();
 	/** @brief Returns whether export or its confirmation still owns input. */

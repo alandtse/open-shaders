@@ -43,7 +43,7 @@ namespace SceneEntryTable
 	/** @brief Names enabled presets supplying this scene value. */
 	std::string GetPresetSourceHint(const SceneSettingsManager::SettingEntry* entry);
 	/** @brief Starts a detached preset-edit frame for the feature toolbar. */
-	void BeginFeaturePresetFrame(const SceneSettingsManager::SceneContextId& context, std::string_view feature, std::uint64_t scopeRevision);
+	void BeginFeaturePresetFrame(const SceneSettingsManager::SceneContextId& context, const std::string& feature);
 	/** @brief Returns the current drag value for a preset entry, if any. */
 	const nlohmann::json* GetFeaturePresetDraft(const SceneSettingsManager::SettingEntry& entry);
 	/** @brief Stages an edit without modifying the live scene or User Settings. */

@@ -19,9 +19,14 @@ namespace SceneSettingsUI
 	bool CanEditFeaturePage(Feature* feature);
 	bool BeginFeaturePageEditing(Feature* feature);
 	bool IsFeaturePageEditing(Feature* feature);
-	/** @brief Keeps the toolbar selection while discarding unsaved previews on navigation. */
+	/** @brief Whether this feature's toolbar is open, including while another page is visible. */
+	bool IsFeatureToolbarOpen(std::string_view feature);
+	/** @brief Maps a feature tab's serialized keys to its scene setting identities. */
+	SceneSettingsManager::SettingSelection ResolvePageSelection(
+		std::string_view feature, const std::optional<std::vector<std::string>>& pageKeys);
+	/** @brief Restores the feature toolbar and its preview when navigating between pages. */
 	void UpdateFeaturePage(Feature* feature);
-	void HideFeaturePageEditing();
+	void HideFeaturePageEditing(std::string_view feature = {});
 	/** @brief Describes the explicit-save requirement when a retained draft blocks a reload. */
 	const char* PendingContextEditMessage();
 	/** @brief Shows the retained-draft warning without changing any selection. */

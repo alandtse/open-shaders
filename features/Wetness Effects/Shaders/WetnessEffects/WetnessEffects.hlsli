@@ -709,7 +709,8 @@ namespace WetnessEffects
 			state.glossinessSpecular *= shoreFactor;
 		}
 
-		float beadCoverage = 1.0;
+		float impactSurfaceCoverage = shouldCalculateRaindrops ? (calculateSplashes ? impactCoverage : flatnessAmount) : 0.0;
+		float beadCoverage = 1.0 - impactSurfaceCoverage;
 		[branch] if (enablePuddleEffects && flatnessAmount > 0.0 &&
 					 (state.glossinessSpecular > 0.0 || raindropInfo.w > 0.0 || any(raindropInfo.xyz != float3(0, 0, 1))))
 		{
@@ -720,7 +721,7 @@ namespace WetnessEffects
 			float heightCoverage = smoothstep(0.0, heightEdge, waterLevel - surfaceHeight.x);
 			standingWater *= lerp(1.0, heightCoverage, surfaceHeight.y);
 			float puddleCoverage = smoothstep(0.02, 0.1, standingWater);
-			beadCoverage = 1.0 - smoothstep(0.0, 0.02, standingWater);
+			beadCoverage *= 1.0 - smoothstep(0.0, 0.02, standingWater);
 			float3 rippleNormal = normalize(lerp(float3(0, 0, 1), raindropInfo.xyz, lerp(puddleFlatness, 1.0, 0.5)));
 			float3 filmNormal = lerp(shadingNormal, vertexNormal, saturate(state.glossinessSpecular) * flatnessAmount);
 			float3 waterNormal = normalize(lerp(filmNormal, float3(0, 0, 1), puddleCoverage));
