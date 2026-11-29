@@ -1980,7 +1980,8 @@ namespace ShadowCasterManager
 			if (d >= descriptors.data() && d < descriptors.data() + descriptors.size())
 				cascade = static_cast<int>(d - descriptors.data());
 		}
-		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread) {
+		const auto frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread || frame != s_planFrame) {
 			if (d && IsSunMap(d->renderTarget))
 				Forget(~0u);
 			return a_render(a_light, a_descriptor, a_count, a_flags);
