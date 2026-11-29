@@ -1241,6 +1241,26 @@ namespace ShadowCasterManager
 		}
 	}
 
+	/// True when every loaded actor within the light's reach is on the mover list its last full walk took.
+	static bool MoversCoverActorsNear(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers)
+	{
+		const auto* ni = light ? light->light.get() : nullptr;
+		auto* lists = RE::ProcessLists::GetSingleton();
+		if (!ni || !lists)
+			return false;
+		const float reach = ni->GetLightRuntimeData().radius.x + kPlayerCasterReachUnits;
+		auto* player = globals::game::player;
+		for (auto& handle : lists->highActorHandles) {
+			const auto actor = handle.get();
+			if (!actor || actor.get() == player || !actor->Is3DLoaded() ||
+				ni->world.translate.GetSquaredDistance(actor->GetPosition()) >= reach * reach)
+				continue;
+			if (std::ranges::find(movers, actor->GetFormID()) == movers.end())
+				return false;
+		}
+		return true;
+	}
+
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
 		RE::ShadowSceneNode* ssn, int slotIndex, const RE::NiAVObject* carrier)
 	{
@@ -1508,7 +1528,7 @@ namespace ShadowCasterManager
 				s_visitMoverUnrooted = false;
 				narrowWalk = mode == CasterPass::DynamicOnly && !repeatThisFrame && slotIndex >= 0 && slotIndex < s_lights.Size &&
 				             s_lights.Lights[slotIndex].poseRefresh && !st->moversUnrooted &&
-				             nowFrame - st->moversFrame <= kMoverListFrames;
+				             nowFrame - st->moversFrame <= kMoverListFrames && MoversCoverActorsNear(light, st->moverRefs);
 				if (narrowWalk) {
 					s_cpuAccumUs.fetch_add(TimeUs([&] { AccumulateMovers(light, idx, st->moverRefs); }), std::memory_order_relaxed);
 				} else {
