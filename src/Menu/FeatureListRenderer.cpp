@@ -1279,10 +1279,10 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			Util::AddTooltip(T("menu.features.pin_needs_loaded", "Only loaded features can be pinned"), Util::kTooltipWhenDisabled);
 
 		if (SceneSettingsUI::CanEditFeaturePage(feat)) {
-			const bool editing = SceneSettingsUI::IsFeaturePageEditing(feat);
+			const bool editing = SceneSettingsUI::IsFeatureToolbarOpen(featureName);
 			if (ImGui::MenuItem(T("feature.scene_manager.name", "Scene Manager"), nullptr, editing, isLoaded && !isDisabled)) {
 				if (editing)
-					SceneSettingsUI::HideFeaturePageEditing();
+					SceneSettingsUI::HideFeaturePageEditing(featureName);
 				else {
 					globals::menu->SelectFeatureMenu(featureName);
 					SceneSettingsUI::BeginFeaturePageEditing(feat);
@@ -1488,9 +1488,17 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 						else
 							feat->ReapplyOverrideSettings();
 					});
-			if (feat->UsesMainSettings()) {
+			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
+				action("##ExportCS", SceneActionIcons::kExport, page ? T("cs_editor.export_cs_preset_tab", "Export to CS Preset (Tab)...") : T("cs_editor.export_cs_preset", "Export to CS Preset..."),
+					loaded && !disabled, false, [&] {
+						if (manager->HasPendingContextEdit())
+							SceneSettingsUI::WarnPendingContextEdit();
+						else
+							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
+					});
+			} else if (feat->UsesMainSettings()) {
 				action("##ExportBaseline", SceneActionIcons::kExport, page ? T("menu.features.export_base_settings_tab", "Export to Base Settings Preset (Tab)...") : T("cs_editor.baseline_export", "Export to Base Settings Preset..."),
-					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ feat->GetCurrentPageSettingKeys() } : std::nullopt); });
+					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
 		ImGui::EndChild();

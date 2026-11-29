@@ -1436,10 +1436,8 @@ void SceneWidgetBinding::Guard::Commit(bool editingPreset)
 
 bool SceneWidgetBinding::Guard::CanUseSceneActions() const
 {
-	return state == State::Absent || !CollectOwnedEntries().empty() ||
-	       (state != State::Deleted && std::ranges::any_of(components, [](const Component& component) {
-			   return static_cast<bool>(component.preset);
-		   }));
+	return state == State::Active || state == State::Paused || state == State::Deleted ||
+	       std::ranges::any_of(components, [](const Component& component) { return static_cast<bool>(component.preset); });
 }
 
 void SceneWidgetBinding::Guard::DrawSceneActions()
@@ -1449,12 +1447,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 	const float paddingX = ImGui::GetStyle().FramePadding.x;
 	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(paddingX, (size - fontSize) * 0.5f));
 	const SKSE::stl::scope_exit restorePadding([] { ImGui::PopStyleVar(); });
-	const auto addSetting = [size] {
-		const auto* label = T("feature.scene_manager.action.add_setting", "Add Setting");
-		const float padding = std::min(ImGui::GetStyle().FramePadding.x, ImGui::CalcTextSize(" ").x);
-		const float width = std::ceil(ImGui::CalcTextSize(label).x + padding * 2.0f);
-		return Util::LabeledButton("##AddSceneSetting", {}, label, ImVec2(width, size));
-	};
 	using Manager = SceneSettingsManager;
 	auto* manager = Manager::GetSingleton();
 	auto owned = CollectOwnedEntries();
@@ -1465,11 +1457,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 			if (const auto target = component.preset)
 				presets.push_back(target);
 
-	if (state == State::Absent && presets.empty()) {
-		if (addSetting())
-			EnableOverride();
-		return;
-	}
 	const auto entries = manager->GetContextEntries(contextId);
 	const bool editsPreset = std::ranges::any_of(presets, &PresetTarget::IsApplying);
 	const bool presetBlocked = editsPreset && manager->HasPendingContextEdit();
@@ -1484,14 +1471,11 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 		const Util::DisableGuard disabled(suppressed);
 		togglePause = SceneEntryTable::DrawPauseAction(paused, size);
 	}
-	nextAction();
 
 	std::optional<Manager::RestoreSource> restore;
-	bool add = false;
 	bool remove = false;
-	if (state == State::Absent && !editsPreset) {
-		add = addSetting();
-	} else {
+	if (state != State::Absent || editsPreset) {
+		nextAction();
 		for (const auto action : SceneEntryTable::GetRestoreActions(editsPreset ? Manager::EntrySource::Overwrite : Manager::EntrySource::User)) {
 			const bool presetCanRestore = std::ranges::any_of(presets, [&](const PresetTarget& target) {
 				return target.IsApplying() && SceneEntryTable::CanRestoreSetting(*target.entry, action, SceneEntryTable::GetFeaturePresetDraft(*target.entry));
@@ -1525,8 +1509,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 				if (entries[index].paused == paused)
 					manager->TogglePauseContextEntry(contextId, index);
 		}
-	} else if (add) {
-		EnableOverride();
 	} else if (restore) {
 		for (const auto& target : presets)
 			if (target.IsApplying())

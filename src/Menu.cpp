@@ -729,7 +729,6 @@ bool Menu::LoadThemePreset(const std::string& themeName)
 			settings.SelectedThemePreset = themeName;
 			// Colours and Fonts undo steps belong to the theme they were made on
 			undoHistory.Forget("theme.");
-			EditorWindow::GetSingleton()->undoHistory.Forget("theme.");
 
 			// Schedule deferred font reload if font has changed
 			if (settings.Theme.FontName != MenuFonts::GetAtlasState().cachedFontName) {
@@ -1057,22 +1056,9 @@ void Menu::DrawSettings()
 	Util::Notifications::Draw();
 }
 
-UndoHistory& Menu::GetUndoHistory()
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
-const UndoHistory& Menu::GetUndoHistory() const
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
 void Menu::ClearUndoHistory()
 {
 	undoHistory.Forget("");
-	EditorWindow::GetSingleton()->undoHistory.Forget("");
 }
 
 void Menu::WatchFeatureUndo(Feature* feature)
@@ -1149,6 +1135,7 @@ void Menu::DrawEditorSettings(bool resetEditorLayout)
 	if (shortcuts.empty())
 		shortcuts = MenuShortcuts::BuildTable(MakeShortcutActions());
 	GoToPalette::Draw(shortcuts);
+	undoHistory.EndFrame(ImGui::GetFrameCount(), Util::InteractionEndedThisFrame());
 }
 
 /**

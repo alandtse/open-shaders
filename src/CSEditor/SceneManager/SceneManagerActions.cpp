@@ -98,7 +98,7 @@ namespace
 		if (index >= entries.size() || entries[index].source != Source::User ||
 			!SceneSettingsContextRules::EntryBelongsToContext(entries[index], context))
 			throw std::invalid_argument("index must identify a User entry in the requested period; refresh sceneSets first");
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, entries[index].featureShortName))
+		if (manager.IsParkedContextEditTarget(context, entries[index].featureShortName))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		return entries[index];
 	}
@@ -148,10 +148,10 @@ namespace
 		}
 		return { { "featurePaused", Manager::GetSingleton()->IsFeaturePaused(feature) }, { "count", count }, { "paused", paused }, { "userCount", userCount }, { "userPaused", userPaused },
 			{ "activeOverwrites", activeOverwrites }, { "sceneReady", IsSceneReady() },
-			{ "toolbarOpen", SceneSettingsUI::IsFeaturePageEditing(Feature::FindFeatureByShortName(feature)) },
+			{ "toolbarOpen", SceneSettingsUI::IsFeatureToolbarOpen(feature) },
 			{ "previewEditing", Manager::GetSingleton()->IsContextEditing(feature) },
 			{ "previewActive", Manager::GetSingleton()->IsContextEditing(feature) && Manager::GetSingleton()->IsContextEditPreviewActive() },
-			{ "previewPendingEdits", Manager::GetSingleton()->IsContextEditing(feature) && Manager::GetSingleton()->HasPendingContextEdit() } };
+			{ "previewPendingEdits", Manager::GetSingleton()->IsContextEditTarget(context, feature) } };
 	}
 
 	json BlendState(const Feature*, const json&)
@@ -208,7 +208,7 @@ namespace
 		const auto context = ParseContext(args);
 		const auto feature = RequireFeature(args)->GetShortName();
 		const bool paused = args.at("paused").get<bool>();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		const auto entries = manager.GetContextEntries(context);
 		std::vector<size_t> indices;
@@ -227,7 +227,7 @@ namespace
 		auto& manager = RequireReady();
 		const auto context = ParseContext(args);
 		const auto feature = RequireFeature(args)->GetShortName();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.AddContextSetting(context, feature, args.value("path", std::vector<std::string>{}), args.at("setting").get<std::string>()))
 			throw std::invalid_argument("Setting is unavailable, incompatible or already authored in this context");
@@ -283,7 +283,7 @@ namespace
 		auto& manager = RequireReady();
 		const auto context = ParseContext(args);
 		const auto feature = args.at("feature").get<std::string>();
-		if (!manager.IsContextEditPreviewActive() && manager.IsContextEditTarget(context, feature))
+		if (manager.IsParkedContextEditTarget(context, feature))
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.TombstoneContextSetting(context, feature,
 				args.value("path", std::vector<std::string>{}), args.at("setting").get<std::string>()))
@@ -334,7 +334,7 @@ namespace
 	void ReloadSettings(Feature*, const json&)
 	{
 		auto& manager = RequireReady();
-		if (manager.HasPendingContextEdit())
+		if (manager.HasAnyPendingContextEdit())
 			throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 		if (!manager.ReloadSceneSettings())
 			throw std::runtime_error("Scene settings could not be reloaded");
@@ -513,7 +513,7 @@ void SceneManager::RegisterUxActions()
 		"Read current scene entries and mode, including an active toolbar's unsaved preview. Args: type=interior|timeOfDay|weather|location; period=Normal|Dawn|Sunrise|Day|Sunset|Dusk|Night (Normal default, named period required for timeOfDay, only Normal for interior). Weather/location require formKey=SPID; location requires locationType=Worldspace|Region|LocationType|Location|Cell. Returns every period and ownership layer, with source, deleted tombstones, values and indices. selectedPeriod marks the requested set. Refresh indices after structural mutations, preview suspension or resume. timeOfDayEnabled selects the active weather/location set without deleting the other set.",
 		SceneSets);
 	FEATURE_QUERY("featureScenePauseState",
-		"Read one feature's counts, session-only featurePaused, and retained toolbar state. Args: feature=shortName plus sceneSets context args. count/paused cover both sources; userCount/userPaused cover editable User entries; activeOverwrites counts unpaused, nondeleted mod entries. toolbarOpen reports the visible enabled toolbar; previewEditing identifies its retained draft, previewActive its applied preview, and previewPendingEdits changes awaiting explicit Save. No settings are changed.",
+		"Read one feature's counts, session-only featurePaused, and retained toolbar state. Args: feature=shortName plus sceneSets context args. count/paused cover both sources; userCount/userPaused cover editable User entries; activeOverwrites counts unpaused, nondeleted mod entries. toolbarOpen reports the remembered per-feature toolbar state. previewEditing and previewActive identify the current preview. previewPendingEdits includes hidden edits for the requested feature and context. No settings are changed.",
 		FeaturePauseState);
 	FEATURE_QUERY("blendState",
 		"Read sceneReady, game hour, climate-derived periodFactors, and currentWeather/previousWeather FormIDs with weatherBlend. Args: none. Does not advance time or change weather.",
@@ -525,7 +525,7 @@ void SceneManager::RegisterUxActions()
 		"Preview a whole-context copy without changing settings. Args: source and destination objects using sceneSets context args. Returns setting identity, value, destinationValue, compatible, conflicts and rejection. Unpaused destination overwrites can reject candidates. Use before copySceneSettings.",
 		CopyCandidates);
 	FEATURE_RENDER_COMMAND("openFeatureSceneToolbar",
-		"Open a loaded feature's scene toolbar. Args: feature=shortName. Navigate to that feature's menu page to see it. Opens Interior indoors or the current Weather outdoors, falling back to the current Location when that layer is unsupported. Features with page-scoped actions limit scene summaries, pause, delete and copy to that page. Edits preview without persisting until saveFeatureSceneEdit. Navigating away retains the toolbar and scene selection but discards unsaved changes; returning reopens the saved context. Closing also discards unsaved changes; changing scene context asks for discard confirmation. Does not start weather/time playback.",
+		"Open a loaded feature's scene toolbar. Args: feature=shortName. Navigate to that feature's menu page to see it. Opens Interior indoors or the current Weather outdoors, falling back to the current Location when that layer is unsupported. Features with page-scoped actions limit scene summaries, pause, delete and copy to that page. Edits preview without persisting until saveFeatureSceneEdit. Each feature remembers its toolbar across tabs and navigation. Closing the toolbar or changing context retains its draft until Skyrim exits. Does not start weather/time playback.",
 		OpenFeatureToolbar);
 	FEATURE_RENDER_COMMAND("openFeatureSceneEditor",
 		"Alias for openFeatureSceneToolbar. Args: feature=shortName. Opens or resumes the retained draft on the feature's main menu page without saving it.",
@@ -540,7 +540,7 @@ void SceneManager::RegisterUxActions()
 				throw std::runtime_error(T("feature.scene_manager.edit.save_failed", "Could not save scene settings. Your unsaved changes are kept. Try Save again."));
 		});
 	FEATURE_RENDER_COMMAND("hideFeatureSceneToolbar",
-		"Close the scene toolbar, discard unsaved changes and stop its environment preview. Args: none. Explicitly saved User entries and preset pauses remain unchanged. Verify featureScenePauseState and sceneSets afterward.",
+		"Close the active feature toolbar and stop its environment preview. Args: none. Reopening it restores its selected context and unsaved edits for this game session. Verify featureScenePauseState and sceneSets afterward.",
 		[](Feature*, const json&) { SceneSettingsUI::HideFeaturePageEditing(); });
 	FEATURE_RENDER_COMMAND("setEnvironmentPreviewPlaying",
 		"Press the retained feature toolbar's Play or Stop. Args: playing=boolean, feature=shortName required for Play. Locks selected weather/time and can travel to a location. Stop restores prior controls without rewinding the hour. Does not save scene entries. Verify environmentPreviewState.",

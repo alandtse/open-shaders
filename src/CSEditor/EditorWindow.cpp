@@ -157,7 +157,7 @@ namespace
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EditorWindow::Settings::PaletteColorEntry, r, g, b, useCount, lastUsedTime, isFavorite)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EditorWindow::Settings::PaletteFavoriteColor, hasValue, r, g, b)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EditorWindow::Settings, recordMarkers, markedRecords, autoApplyChanges, useTextButtons, enableInheritFromParent, showFeatureDebug, editorUIScale, favoriteWidgets, recentWidgets, maxRecentWidgets, showViewport, selectedCategory, browserShowInspector, browserSidebarCompact, skipToolDiscardPrompt, widgetTypeSizes, paletteColors, paletteFavorites)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EditorWindow::Settings, recordMarkers, markedRecords, autoApplyChanges, useTextButtons, enableInheritFromParent, showFeatureDebug, editorUIScale, favoriteWidgets, recentWidgets, maxRecentWidgets, showViewport, selectedCategory, browserShowInspector, browserInspectorIndependent, browserSidebarCompact, skipToolDiscardPrompt, widgetTypeSizes, paletteColors, paletteFavorites)
 
 namespace
 {
@@ -325,11 +325,13 @@ namespace
 	}
 }
 
-void EditorWindow::DrawBrowserSidebar(bool compact)
+void EditorWindow::DrawBrowserSidebar(bool compact, float addedWidth)
 {
 	const auto& style = ImGui::GetStyle();
 	const float scale = Util::GetUIScale();
 	const float rowHeight = ImGui::GetFrameHeight();
+	const float expansion = Util::Anim::EaseInOut(m_sidebarExpansion);
+	const bool sliding = m_sidebarExpansion > 0.0f && m_sidebarExpansion < 1.0f;
 	const auto categories = GetBrowserCategories();
 	const char* groupNames[] = {
 		T(TKEY("browser_group_forms"), "Forms"),
@@ -347,6 +349,8 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 	};
 
 	if (ImGui::BeginChild("##CategoriesList", ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing()))) {
+		if (sliding)
+			Util::Anim::SuppressListHoverForFrame();
 		int group = -1;
 		for (const auto& category : categories) {
 			if (category.group != group) {
@@ -364,9 +368,9 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 			ImGui::PushID(category.id);
 			const bool selected = m_selectedCategory == category.id;
 			if (Util::RoundedSelectable("##category", selected, ImGuiSelectableFlags_NoPadWithHalfSpacing, ImVec2(0.0f, rowHeight)))
-				m_selectedCategory = category.id;
+				SelectCategory(category.id, false);
 
-			const bool hovered = ImGui::IsItemHovered();
+			const bool hovered = Util::Anim::IsListItemHovered();
 			const ImVec2 min = ImGui::GetItemRectMin();
 			const ImVec2 max = ImGui::GetItemRectMax();
 			const float itemHeight = max.y - min.y;
@@ -382,26 +386,27 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 			const ImU32 iconColor = selected ? ImGui::GetColorU32(ImGuiCol_Text) : ImGui::GetColorU32(Util::Colors::GetSecondary());
 			const float iconBox = ImGui::GetFontSize();
 			const float iconY = min.y + (itemHeight - iconBox) * 0.5f;
+			const float edgeInset = Util::Surface::ListHighlightTextInset();
+			const float compactInset = std::max(0.0f, (max.x - min.x - addedWidth - iconBox) * 0.5f);
+			const float iconInset = std::lerp(compactInset, edgeInset, expansion);
+			const float iconX = min.x + iconInset;
+			Icons::DrawCenteredGlyph(drawList, ImVec2(iconX, iconY), ImVec2(iconBox, iconBox), category.icon, iconColor);
 			if (compact) {
-				Icons::DrawCenteredGlyph(drawList, ImVec2(min.x + (max.x - min.x - iconBox) * 0.5f, iconY), ImVec2(iconBox, iconBox), category.icon, iconColor);
 				if (hovered)
 					ImGui::SetTooltip("%s", category.label);
 			} else {
-				const float edgeInset = Util::Surface::ListHighlightTextInset();
-				const float iconX = min.x + edgeInset;
-				Icons::DrawCenteredGlyph(drawList, ImVec2(iconX, iconY), ImVec2(iconBox, iconBox), category.icon, iconColor);
-
 				const std::string count = countFor(category.id);
 				const float countWidth = count.empty() ? 0.0f : ImGui::CalcTextSize(count.c_str()).x;
 				const float textY = min.y + (itemHeight - ImGui::GetTextLineHeight()) * 0.5f;
 				const float labelX = iconX + iconBox + style.ItemSpacing.x * 1.5f;
 				const float labelMax = max.x - edgeInset - (countWidth > 0.0f ? countWidth + style.ItemSpacing.x : 0.0f);
 				const ImVec2 labelSize = ImGui::CalcTextSize(category.label);
-				ImGui::RenderTextEllipsis(drawList, ImVec2(labelX, textY), ImVec2(labelMax, textY + labelSize.y), labelMax,
-					category.label, nullptr, &labelSize);
+				if (labelX < labelMax)
+					ImGui::RenderTextEllipsis(drawList, ImVec2(labelX, textY), ImVec2(labelMax, textY + labelSize.y), labelMax,
+						category.label, nullptr, &labelSize);
 				if (labelX + labelSize.x > labelMax && hovered)
 					ImGui::SetTooltip("%s", category.label);
-				if (!count.empty())
+				if (!count.empty() && labelX < labelMax)
 					drawList->AddText(ImVec2(max.x - edgeInset - countWidth, textY), ImGui::GetColorU32(ImGuiCol_TextDisabled), count.c_str());
 			}
 			ImGui::PopID();
@@ -411,10 +416,10 @@ void EditorWindow::DrawBrowserSidebar(bool compact)
 
 	// Collapse / expand, kept at the bottom of the column.
 	const float button = Util::IconButtonSize();
-	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - button) * (compact ? 0.5f : 1.0f));
+	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - button) * std::lerp(0.5f, 1.0f, expansion));
 	if (Util::IconButton("##SidebarCompact", Icons::TI(compact ? ICON_TI_CHEVRON_RIGHT : ICON_TI_CHEVRON_LEFT),
-			compact ? T(TKEY("sidebar_expand"), "Expand the sidebar") : T(TKEY("sidebar_collapse"), "Collapse the sidebar to icons"))) {
-		settings.browserSidebarCompact = !settings.browserSidebarCompact;
+			sliding ? nullptr : (compact ? T(TKEY("sidebar_expand"), "Expand the sidebar") : T(TKEY("sidebar_collapse"), "Collapse the sidebar to icons")))) {
+		settings.browserSidebarCompact = !compact;
 		Save();
 	}
 }
@@ -502,6 +507,7 @@ void EditorWindow::ShowObjectsWindow()
 		ImGui::End();
 		return;
 	}
+
 	SceneSettingsUI::UpdateFeaturePage(nullptr);
 
 	// Reset filter state when the user switches categories so stale column
@@ -517,30 +523,28 @@ void EditorWindow::ShowObjectsWindow()
 	const float compactWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 4.0f;
 
 	if (ImGui::BeginTable("ObjectTable", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+		const float currentWidth = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
+		if (resetLayout || m_sidebarExpandedWidth <= 0.0f)
+			m_sidebarExpandedWidth = !resetLayout && currentWidth > compactWidth * 1.5f ? currentWidth : expandedWidth;
+		else if (m_sidebarExpansion == 1.0f && currentWidth > compactWidth)
+			m_sidebarExpandedWidth = currentWidth;
+
+		const float previousExpansion = m_sidebarExpansion;
+		m_sidebarExpansion = Util::Anim::AdvanceSidebarSlide(previousExpansion, !compact);
+		const float width = std::lerp(compactWidth, m_sidebarExpandedWidth, Util::Anim::EaseInOut(m_sidebarExpansion));
 		// A NoResize fixed column is pinned to its init width each frame, overriding drags and imgui.ini.
 		ImGui::TableSetupColumn(T(TKEY("categories"), "Categories"),
-			ImGuiTableColumnFlags_WidthFixed | (compact ? ImGuiTableColumnFlags_NoResize : ImGuiTableColumnFlags_None),
-			compact ? compactWidth : expandedWidth);
+			ImGuiTableColumnFlags_WidthFixed | (m_sidebarExpansion < 1.0f ? ImGuiTableColumnFlags_NoResize : ImGuiTableColumnFlags_None),
+			width);
 		ImGui::TableSetupColumn(T(TKEY("objects"), "Objects"), ImGuiTableColumnFlags_WidthStretch);
 
 		// Widths must be set before TableNextRow: the first row locks the layout, after which they are ignored.
-		const float currentWidth = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
-		if (compact) {
-			// Remember the dragged width so expanding restores it rather than the default.
-			if (m_sidebarWasCompact != true && currentWidth > compactWidth)
-				m_sidebarExpandedWidth = currentWidth;
-		} else if (resetLayout || m_sidebarWasCompact != false) {
-			// On expand, and on the first frame, where imgui.ini may still hold the skinny compact width.
-			const bool restoreDragged = !resetLayout && m_sidebarExpandedWidth > compactWidth;
-			const bool keepSaved = !m_sidebarWasCompact.has_value() && !resetLayout && currentWidth > compactWidth * 1.5f;
-			if (!keepSaved)
-				ImGui::TableSetColumnWidth(0, restoreDragged ? m_sidebarExpandedWidth : expandedWidth);
-		}
-		m_sidebarWasCompact = compact;
+		if (m_sidebarExpansion == 1.0f && (resetLayout || previousExpansion != 1.0f))
+			ImGui::TableSetColumnWidth(0, width);
 
 		ImGui::TableNextRow();
 		ImGui::TableSetColumnIndex(0);
-		DrawBrowserSidebar(compact);
+		DrawBrowserSidebar(compact, width - compactWidth);
 
 		ImGui::TableSetColumnIndex(1);
 		if (ImGui::BeginChild("##ObjectsContent", { 0, 0 }, ImGuiChildFlags_None, kStickyHeaderFlags)) {
@@ -550,6 +554,8 @@ void EditorWindow::ShowObjectsWindow()
 		}
 		ImGui::EndChild();
 
+		if (m_sidebarExpansion < 1.0f)
+			ImGui::GetCurrentTable()->Columns[0].WidthRequest = m_sidebarExpandedWidth;
 		ImGui::EndTable();
 	}
 
@@ -899,19 +905,19 @@ void EditorWindow::RenderUI()
 	}
 
 	// Global shortcuts yield to a focused text field so typing isn't hijacked.
-	HandleHistoryShortcuts();
 	if (CanUseEditorShortcuts()) {
+		auto* browser = ImGui::FindWindowByName("###OS Editor Browser");
+		auto* focused = ImGui::GetCurrentContext()->NavWindow;
+		const bool menuFocused = browserMode == BrowserMode::Menu && browser && focused && ImGui::IsWindowChildOf(focused, browser, false, false);
+		HandleHistoryShortcuts(menuFocused);
 		if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
 			if (io.KeyShift) {
 				if (PresetExportPanel::CanExport())
 					PresetExportPanel::Open();
+			} else if (menuFocused) {
+				SaveManager::SaveAll(SaveManager::Trigger::User);
 			} else {
-				auto* browser = ImGui::FindWindowByName("###OS Editor Browser");
-				auto* focused = ImGui::GetCurrentContext()->NavWindow;
-				if (browserMode == BrowserMode::Menu && browser && focused && ImGui::IsWindowChildOf(focused, browser, false, false))
-					SaveManager::SaveAll(SaveManager::Trigger::User);
-				else
-					SaveManager::SaveEditor(SaveManager::Trigger::User);
+				SaveManager::SaveEditor(SaveManager::Trigger::User);
 			}
 		}
 	}
@@ -1055,6 +1061,11 @@ void EditorWindow::RenderUI()
 
 				if (Util::RoundedMenuItem(T(TKEY("reset_window_layout"), "Reset Window Layout"))) {
 					resetLayout = true;
+					m_sidebarExpandedWidth = 0.0f;
+					settings.browserSidebarCompact = true;
+					settings.browserInspectorIndependent = false;
+					settings.browserShowInspector = true;
+					Save();
 					globals::features::sceneSelector.ResetWindowLayout();
 #ifdef ENABLE_EFFECTS11
 					Effects11Editor::GetSingleton().RequestLayoutReset();
@@ -1755,6 +1766,8 @@ void EditorWindow::LoadSettings()
 	if (!j.empty()) {
 		try {
 			settings = j;
+			if (!j.contains("browserInspectorIndependent") && !settings.browserShowInspector)
+				settings.browserInspectorIndependent = true;
 		} catch (const nlohmann::json::exception& e) {
 			logger::warn("Failed to deserialize editor settings, using defaults: {}", e.what());
 		}
@@ -1977,6 +1990,28 @@ void EditorWindow::ShowSettingsWindow()
 static std::filesystem::path GetEditorSettingsPath(const std::string& settingsFilename)
 {
 	return Util::PathHelpers::GetCommunityShaderPath() / (settingsFilename + ".json");
+}
+
+void EditorWindow::SelectCategory(std::string_view category, bool focusBrowser)
+{
+	m_focusBrowser |= focusBrowser;
+	m_selectedCategory = category;
+	if (settings.selectedCategory == category)
+		return;
+
+	const auto path = GetEditorSettingsPath(settingsFilename);
+	std::error_code error;
+	const bool exists = std::filesystem::exists(path, error);
+	if (error) {
+		logger::warn("Could not read editor category preference from {}: {}", path.string(), error.message());
+		return;
+	}
+	auto document = exists ? Util::FileHelpers::ReadJsonObject(path, "editor settings") : std::optional{ json::object() };
+	if (!document)
+		return;
+	(*document)["selectedCategory"] = m_selectedCategory;
+	if (Util::FileHelpers::WriteJsonAtomically(path, *document, 1, "editor category preference"))
+		settings.selectedCategory = m_selectedCategory;
 }
 
 void EditorWindow::Save()
@@ -2736,15 +2771,19 @@ void EditorWindow::PerformUndo()
 			Util::Colors::GetInfo(), ThemeManager::Constants::UNDO_TOAST_SECONDS);
 }
 
-void EditorWindow::HandleHistoryShortcuts()
+void EditorWindow::HandleHistoryShortcuts(bool menuFocused)
 {
-	if (!CanUseEditorShortcuts())
-		return;
 	const auto& io = ImGui::GetIO();
-	if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
-		io.KeyShift ? PerformRedo() : PerformUndo();
-	else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
-		PerformRedo();
+	if (!io.KeyCtrl)
+		return;
+	const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+	if (!z && !ImGui::IsKeyPressed(ImGuiKey_Y, false))
+		return;
+	const bool undo = z && !io.KeyShift;
+	if (menuFocused)
+		undo ? globals::menu->RequestUndo() : globals::menu->RequestRedo();
+	else
+		undo ? PerformUndo() : PerformRedo();
 }
 
 void EditorWindow::PerformRedo()

@@ -363,11 +363,7 @@ std::string SceneSettingsManager::GetSceneContextDisplayName(const SceneContextI
 bool SceneSettingsManager::CopyTouchesPendingEdit(const SceneContextId& source, const SceneContextId& destination,
 	std::span<const CopyCandidate> candidates, CopyConflictPolicy policy) const
 {
-	if (!contextEdit || !HasPendingContextEdit())
-		return false;
-	const auto& edit = *contextEdit;
-	if ((!edit.entries.IsActive() || !IsSameSceneContext(source, edit.context)) &&
-		!IsSameSceneContext(destination, edit.context))
+	if (!HasAnyPendingContextEdit())
 		return false;
 	if (policy == CopyConflictPolicy::Cancel && std::ranges::any_of(candidates, [](const auto& candidate) {
 			return candidate.compatible && candidate.conflicts;
@@ -379,7 +375,9 @@ bool SceneSettingsManager::CopyTouchesPendingEdit(const SceneContextId& source, 
 			if (candidate.conflicts)
 				skippedGroups.insert(GetCopyGroupKey(candidate.setting));
 	return std::ranges::any_of(candidates, [&](const CopyCandidate& candidate) {
-		return candidate.compatible && candidate.setting.featureShortName == edit.feature &&
+		const auto& feature = candidate.setting.featureShortName;
+		return candidate.compatible &&
+		       (IsContextEditTarget(destination, feature) || (IsContextEditPreviewActive() && contextEdit->feature == feature && IsSameSceneContext(source, contextEdit->context) && HasPendingContextEdit())) &&
 		       !skippedGroups.contains(GetCopyGroupKey(candidate.setting));
 	});
 }
@@ -660,7 +658,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopySettingsBatch(const S
 	if ((includesType(SceneContextType::Weather) && !TryEnsureWeatherDataLoaded()) ||
 		(includesType(SceneContextType::Location) && !TryEnsureLocationDataLoaded()))
 		return total;
-	if (contextEdit && HasPendingContextEdit()) {
+	if (HasAnyPendingContextEdit()) {
 		for (const auto& destination : destinations)
 			if (CopyTouchesPendingEdit(CopySourceForDestination(source, destination, allSourcePeriods), destination,
 					GetCopyCandidates(source, destination, featureShortName, selection, sourceLayer, allSourcePeriods), conflictPolicy)) {

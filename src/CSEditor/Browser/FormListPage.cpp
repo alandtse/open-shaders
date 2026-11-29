@@ -13,6 +13,7 @@
 #include "Menu/Icons/helpers/WeatherTypeIcons.h"
 #include "Menu/MenuIcons.h"
 #include "Utils/UI.h"
+#include "Utils/UIAnim.h"
 #include "imgui_internal.h"
 
 #include <algorithm>
@@ -750,7 +751,7 @@ namespace
 				OpenWidget(editor, context.category, *row.widget);
 		}
 		DrawRowContextMenu(state, context, row);
-		if (rowHovered && context.category == kWeather && !editor.settings.browserShowInspector)
+		if (rowHovered && context.category == kWeather && !editor.settings.InspectorVisible())
 			DrawWeatherTooltip(context, row.widget);
 
 		float nameX = cellStart.x;
@@ -1310,8 +1311,9 @@ void FormListPage::Draw(Browser::FormListState& state, const Context& context)
 			"Right-click a column header to show Form ID or Status."));
 		ImGui::SameLine();
 		if (Util::IconButton("##InspectorToggle", Icons::TI(ICON_TI_LAYOUT_COLUMNS), T(TKEY("inspector_toggle_tooltip"), "Show or hide the inspector"),
-				editor.settings.browserShowInspector)) {
-			editor.settings.browserShowInspector = !editor.settings.browserShowInspector;
+				editor.settings.InspectorVisible())) {
+			editor.settings.browserShowInspector = !editor.settings.InspectorVisible();
+			editor.settings.browserInspectorIndependent = true;
 			editor.Save();
 		}
 	}
@@ -1329,11 +1331,8 @@ void FormListPage::Draw(Browser::FormListState& state, const Context& context)
 	DrawRecentRow(state, context);
 	ImGui::Spacing();
 
-	if (!editor.settings.browserShowInspector) {
-		DrawList(state, context, ImGui::GetContentRegionAvail(), active);
-		return;
-	}
-	BrowserUI::SplitPane({ .id = "##FormListSplit", .besideMinWidth = kInspectorBesideMinWidth, .detailWidth = kInspectorWidth, .defaultStackedRatio = Browser::FormListState::kDefaultStackedRatio, .resetLayout = editor.resetLayout }, state.stackedRatio, [&](const ImVec2& size) { DrawList(state, context, size, active); }, [&](const ImVec2& size) { DrawInspector(state, context, size, active); });
+	state.inspectorExpansion = Util::Anim::AdvanceSidebarSlide(state.inspectorExpansion, editor.settings.InspectorVisible());
+	BrowserUI::SplitPane({ .id = "##FormListSplit", .besideMinWidth = kInspectorBesideMinWidth, .detailWidth = kInspectorWidth, .defaultStackedRatio = Browser::FormListState::kDefaultStackedRatio, .resetLayout = editor.resetLayout, .detailReveal = Util::Anim::EaseInOut(state.inspectorExpansion) }, state.stackedRatio, [&](const ImVec2& size) { DrawList(state, context, size, active); }, [&](const ImVec2& size) { DrawInspector(state, context, size, active); });
 }
 
 #undef I18N_KEY_PREFIX

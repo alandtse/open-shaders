@@ -147,7 +147,7 @@ namespace
 	{
 		switch (link.destination) {
 		case Destination::Base:
-			SceneSettingsUI::HideFeaturePageEditing();
+			SceneSettingsUI::HideFeaturePageEditing(featureShortName);
 			globals::menu->OpenFeaturePage(featureShortName);
 			break;
 		case Destination::Page:

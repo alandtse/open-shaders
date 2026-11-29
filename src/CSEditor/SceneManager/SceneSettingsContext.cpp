@@ -201,47 +201,56 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 {
 	if (!IsValidSceneContext(context) || !Feature::FindFeatureByShortName(featureShortName))
 		return false;
-	if (contextEdit && (contextEdit->feature != featureShortName || contextEdit->context != context)) {
-		if (HasPendingContextEdit())
-			return false;
-		DiscardContextEdit();
-	}
-	if (contextEdit && contextEdit->entries.IsActive())
+	if (contextEdit && contextEdit->feature == featureShortName && contextEdit->context == context && contextEdit->entries.IsActive())
 		return true;
 	if ((context.type == SceneContextType::Weather && !TryEnsureWeatherDataLoaded()) ||
 		(context.type == SceneContextType::Location && !TryEnsureLocationDataLoaded()))
 		return false;
+	ParkContextEdit();
 	const auto savedDocument = BuildUserSettingsDocument(weatherDataLoaded, locationDataLoaded);
 	const bool locationAuthored = context.type == SceneContextType::Location &&
 	                              IsLocationTargetAuthored(context.locationType, context.locationFormKey);
 	auto* target = EnsureContextEntriesMut(context);
 	if (!target)
 		return false;
-	if (!contextEdit && context.type == SceneContextType::Location)
+	if (context.type == SceneContextType::Location)
 		GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = locationAuthored;
 	const auto matches = [&](const SettingEntry& entry) {
 		return entry.source == EntrySource::User && entry.featureShortName == featureShortName && entry.period == context.period;
 	};
-	if (!contextEdit) {
+	auto retained = parkedContextEdits.extract({ featureShortName, context });
+	if (retained.empty()) {
 		ContextEdit edit{ .context = context, .feature = featureShortName, .savedMode = GetContextUserMode(context), .workingMode = GetContextUserMode(context), .savedLocationAuthored = locationAuthored, .workingLocationAuthored = locationAuthored, .savedDocument = savedDocument };
-		const auto rules = GetSceneContextRules(context);
-		for (const auto& metadata : GetCatalogFeatureSettings(featureShortName)) {
-			auto path = SplitSettingPath(metadata.settingPath);
-			const std::string key{ metadata.settingKey };
-			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
-				edit.previewAddresses.push_back({ featureShortName, std::move(path), key });
-		}
-		EnsureBaselines(edit.previewAddresses);
 		edit.entries.Begin(*target, matches);
 		contextEdit = std::move(edit);
 	} else {
-		contextEdit->entries.Resume(*target, matches);
+		contextEdit = std::move(retained.mapped());
+		auto& edit = *contextEdit;
+		edit.savedDocument = savedDocument;
+		const auto mode = GetContextUserMode(context);
+		if (edit.savedMode == edit.workingMode)
+			edit.workingMode = mode;
+		edit.savedMode = mode;
+		if (edit.savedLocationAuthored == edit.workingLocationAuthored)
+			edit.workingLocationAuthored = locationAuthored;
+		edit.savedLocationAuthored = locationAuthored;
+		edit.entries.Resume(*target, matches);
 		if (!contextEdit->presetPauseChanges.empty())
 			ApplyPresetPauses();
 		RestoreContextUserMode(context, contextEdit->workingMode);
 		if (context.type == SceneContextType::Location)
 			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = contextEdit->workingLocationAuthored;
 		BumpEntryPresentationRevision();
+	}
+	if (contextEdit->previewAddresses.empty()) {
+		const auto rules = GetSceneContextRules(context);
+		for (const auto& metadata : GetCatalogFeatureSettings(featureShortName)) {
+			auto path = SplitSettingPath(metadata.settingPath);
+			const std::string key{ metadata.settingKey };
+			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
+				contextEdit->previewAddresses.push_back({ featureShortName, std::move(path), key });
+		}
+		EnsureBaselines(contextEdit->previewAddresses);
 	}
 	if ((context.type == SceneContextType::Weather || context.type == SceneContextType::Location) &&
 		IsSceneTimeOfDayEnabled(context) != (context.period != TimeOfDayPeriod::Count)) {
@@ -252,6 +261,71 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 	}
 	ReapplyIfActive();
 	return true;
+}
+
+SceneSettingsManager::ContextEditSnapshot SceneSettingsManager::CaptureContextEdit(const std::string& feature, const SceneContextId& context) const
+{
+	const auto retained = parkedContextEdits.find({ feature, context });
+	const auto* edit = contextEdit && contextEdit->feature == feature && contextEdit->context == context ? &*contextEdit :
+	                   retained != parkedContextEdits.end()                                              ? &retained->second :
+	                                                                                                       nullptr;
+	const auto* target = GetCopyContextEntries(context);
+	const auto matches = [&](const SettingEntry& entry) {
+		return entry.source == EntrySource::User && entry.featureShortName == feature && entry.period == context.period;
+	};
+	const bool hidden = edit && !edit->entries.IsActive();
+	ContextEditSnapshot snapshot;
+	if (target)
+		snapshot.entries = edit ? edit->entries.CaptureWorking(*target, matches) : SceneEntryDraft<SettingEntry>::Capture(*target, matches);
+	if (edit)
+		snapshot.presetPauses = edit->presetPauseChanges;
+	snapshot.mode = hidden ? edit->workingMode : GetContextUserMode(context);
+	snapshot.locationAuthored = context.type == SceneContextType::Location &&
+	                            (hidden ? edit->workingLocationAuthored : IsLocationTargetAuthored(context.locationType, context.locationFormKey));
+	return snapshot;
+}
+
+void SceneSettingsManager::RestoreContextEdit(const std::string& feature, const SceneContextId& context, const ContextEditSnapshot& snapshot)
+{
+	const auto mode = GetContextUserMode(context);
+	const bool authored = context.type == SceneContextType::Location && IsLocationTargetAuthored(context.locationType, context.locationFormKey);
+	auto* target = EnsureContextEntriesMut(context);
+	if (!target)
+		return;
+	const auto matches = [&](const SettingEntry& entry) {
+		return entry.source == EntrySource::User && entry.featureShortName == feature && entry.period == context.period;
+	};
+	if (contextEdit && contextEdit->context == context && contextEdit->feature == feature) {
+		auto& edit = *contextEdit;
+		edit.entries.RestoreSelection(*target, snapshot.entries, matches);
+		edit.presetPauseChanges = snapshot.presetPauses;
+		RestoreContextUserMode(context, snapshot.mode);
+		if (context.type == SceneContextType::Location)
+			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = snapshot.locationAuthored;
+		ApplyPresetPauses();
+		BumpEntryPresentationRevision();
+		ReapplyIfActive();
+		return;
+	}
+	auto [it, inserted] = parkedContextEdits.try_emplace({ feature, context });
+	auto& edit = it->second;
+	if (inserted) {
+		edit.context = context;
+		edit.feature = feature;
+		edit.savedMode = mode;
+		edit.savedLocationAuthored = authored;
+		edit.entries.Begin(*target, matches);
+		edit.entries.Suspend(*target, matches);
+	}
+	edit.entries.RestoreSelection(*target, snapshot.entries, matches);
+	edit.presetPauseChanges = snapshot.presetPauses;
+	edit.workingMode = snapshot.mode;
+	edit.workingLocationAuthored = snapshot.locationAuthored;
+	if (context.type == SceneContextType::Location)
+		GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = authored;
+	if (!edit.entries.HasChanges(*target, matches) && edit.presetPauseChanges.empty() && edit.workingMode == edit.savedMode &&
+		edit.workingLocationAuthored == edit.savedLocationAuthored)
+		parkedContextEdits.erase(it);
 }
 
 bool SceneSettingsManager::HasPendingContextEdit() const
@@ -275,17 +349,28 @@ bool SceneSettingsManager::IsContextEditing(std::string_view featureShortName) c
 
 bool SceneSettingsManager::IsContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const
 {
-	return contextEdit && contextEdit->feature == featureShortName && IsSameSceneContext(contextEdit->context, context) && HasPendingContextEdit();
+	return (contextEdit && contextEdit->feature == featureShortName && IsSameSceneContext(contextEdit->context, context) && HasPendingContextEdit()) ||
+	       IsParkedContextEditTarget(context, featureShortName);
+}
+
+bool SceneSettingsManager::IsParkedContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const
+{
+	return std::ranges::any_of(parkedContextEdits, [&](const auto& pair) {
+		return pair.first.first == featureShortName && IsSameSceneContext(pair.first.second, context);
+	});
 }
 
 bool SceneSettingsManager::IsContextEditModeTarget(const SceneContextId& context) const
 {
-	if (!contextEdit || !HasPendingContextEdit() ||
-		(context.type != SceneContextType::Weather && context.type != SceneContextType::Location))
+	if (context.type != SceneContextType::Weather && context.type != SceneContextType::Location)
 		return false;
-	auto selected = context;
-	selected.period = contextEdit->context.period;
-	return IsSameSceneContext(contextEdit->context, selected);
+	const auto matches = [&](const SceneContextId& target) {
+		auto selected = context;
+		selected.period = target.period;
+		return IsSameSceneContext(target, selected);
+	};
+	return (contextEdit && HasPendingContextEdit() && matches(contextEdit->context)) ||
+	       std::ranges::any_of(parkedContextEdits, [&](const auto& pair) { return matches(pair.first.second); });
 }
 
 void SceneSettingsManager::SuspendContextEdit()
@@ -333,6 +418,19 @@ bool SceneSettingsManager::SaveContextEdit()
 	ScenePresetPauses::Apply(presetPauses, edit.presetPauseChanges);
 	edit.presetPauseChanges.clear();
 	return true;
+}
+
+void SceneSettingsManager::ParkContextEdit()
+{
+	if (!contextEdit)
+		return;
+	SuspendContextEdit();
+	if (HasPendingContextEdit()) {
+		contextEdit->savedDocument = {};
+		parkedContextEdits.insert_or_assign(std::pair{ contextEdit->feature, contextEdit->context }, std::move(*contextEdit));
+	}
+	contextEdit.reset();
+	Util::EnvironmentControls::StopPreview();
 }
 
 void SceneSettingsManager::DiscardContextEdit()

@@ -178,6 +178,11 @@ void SceneSettingsManager::RemoveLocationTarget(LocationTargetType type, const s
 	if (contextEdit && contextEdit->context.type == SceneContextType::Location &&
 		contextEdit->context.locationType == type && NormalizeLocationFormKey(contextEdit->context.locationFormKey) == NormalizeLocationFormKey(formKey))
 		DiscardContextEdit();
+	std::erase_if(parkedContextEdits, [&](const auto& pair) {
+		const auto& context = pair.first.second;
+		return context.type == SceneContextType::Location && context.locationType == type &&
+		       NormalizeLocationFormKey(context.locationFormKey) == NormalizeLocationFormKey(formKey);
+	});
 	if (!TryEnsureLocationDataLoaded())
 		return;
 
