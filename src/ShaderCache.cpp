@@ -522,9 +522,14 @@ namespace SIE
 	constexpr uint64_t kManifestFlushBatchSize = 25;
 	std::atomic<uint64_t> g_manifestPendingWrites = 0;
 
-	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob = nullptr)
+	static void RecordBlobDigest(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
 	{
-		manifest.Set(key, digestHex, blob ? Util::ContentHash::HashBytes(blob->GetBufferPointer(), blob->GetBufferSize()).ToHex() : std::string{});
+		manifest.Set(key, digestHex, Util::ContentHash::HashBytes(blob->GetBufferPointer(), blob->GetBufferSize()).ToHex());
+	}
+
+	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
+	{
+		RecordBlobDigest(manifest, key, digestHex, blob);
 		if (g_manifestPendingWrites.fetch_add(1, std::memory_order_relaxed) + 1 >= kManifestFlushBatchSize) {
 			g_manifestPendingWrites.store(0, std::memory_order_relaxed);
 			manifest.Save();
@@ -2327,6 +2332,8 @@ namespace SIE
 					// Fall through to recompile from source.
 				} else if (auto intactBlob = ReadIntactBlob(diskPath); !intactBlob) {
 					logger::error("Failed to load {} shader {}::{:X}", magic_enum::enum_name(shaderClass), magic_enum::enum_name(type), descriptor);
+				} else if (!GetShaderCacheManifest().IsBytecodeAsRecorded(GetManifestKey(diskPath), intactBlob->GetBufferPointer(), intactBlob->GetBufferSize())) {
+					logger::info("Recompiling shader {}: cached bytes differ from the manifest record", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true));
 				} else if (HasDebugInfo(intactBlob.get()) != debugCompile) {
 					logger::debug("Recompiling shader {}: cached copy was compiled {} debug info", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true), debugCompile ? "without" : "with");
 				} else {
@@ -3664,7 +3671,12 @@ namespace SIE
 				return nullptr;
 			}
 			cache.IncDigestHitTasks();
-			return ReadIntactBlob(diskPath);
+			auto blob = ReadIntactBlob(diskPath);
+			if (blob && !GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize())) {
+				logger::info("Recompiling standalone shader {}: cached bytes differ from the manifest record", manifestKey);
+				return nullptr;
+			}
+			return blob;
 		}
 
 		HRESULT CompileStandaloneSource(
@@ -3785,7 +3797,7 @@ namespace SIE
 								std::scoped_lock lock(compilationSet.compilationMutex);
 								if (!IsGenerationStale(diskGeneration) && taskGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
 									if (WriteStandaloneBlob(diskPath, shaderBlob.get()) && digest)
-										RecordDigestAndMaybeFlush(GetShaderCacheManifest(), manifestKey, *digest);
+										RecordDigestAndMaybeFlush(GetShaderCacheManifest(), manifestKey, *digest, shaderBlob.get());
 								}
 							}
 						}
@@ -3859,7 +3871,7 @@ namespace SIE
 			std::scoped_lock lock(compilationSet.compilationMutex);
 			if (!IsGenerationStale(diskGeneration) && WriteStandaloneBlob(key->diskPath, shaderBlob.get())) {
 				auto& manifest = GetShaderCacheManifest();
-				manifest.Set(key->manifestKey, *digest);
+				RecordBlobDigest(manifest, key->manifestKey, *digest, shaderBlob.get());
 				manifest.Save();
 			}
 		}
