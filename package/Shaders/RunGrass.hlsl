@@ -908,7 +908,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 directColor = totalLighting.diffuse + totalLighting.transmission;
 	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
 	float3 directionalAmbientColor = 0;
-	[branch] if (!replaceAmbient) {
+	[branch] if (!replaceAmbient)
+	{
 		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #				if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL)
@@ -1002,7 +1003,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Specular = float4(totalLighting.specular + wetnessDirectSpecularColor * Color::PBRLightingScale, 1);
 	psout.Reflectance = float4(indirectLobes.specular + wetnessReflectance, 1);
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
-	[branch] if (replaceAmbient) {
+	[branch] if (replaceAmbient)
+	{
 		float albedoScale = SharedData::grassLightingSettings.EnableNewLightingModel ? Color::PBRLightingScale : 1.0;
 		masksZ = GetSSGITransmissionBoost(outputAlbedo, (indirectLobes.frontTransmission + indirectLobes.backTransmission) * albedoScale);
 	}
@@ -1394,7 +1396,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
 	float3 directionalAmbientColor = 0;
-	[branch] if (!replaceAmbient) {
+	[branch] if (!replaceAmbient)
+	{
 		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #				if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
@@ -1660,7 +1663,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	const bool replaceAmbient = SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
 	float3 directionalAmbientColor = 0;
-	[branch] if (!replaceAmbient) {
+	[branch] if (!replaceAmbient)
+	{
 		directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #			if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {

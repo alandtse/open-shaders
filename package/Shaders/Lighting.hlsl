@@ -3765,7 +3765,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	const bool evaluateNativeAmbient = !replaceAmbient;
 #	endif
 	float3 directionalAmbientColor = 0;
-	[branch] if (evaluateNativeAmbient) {
+	[branch] if (evaluateNativeAmbient)
+	{
 		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 #	if defined(IBL)
 		if (ImageBasedLighting::UseForDraw()) {
@@ -3825,7 +3826,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // defined (HAIR)
 
 #	if defined(IBL)
-	[branch] if (evaluateNativeAmbient && ImageBasedLighting::UseForDraw()) {
+	[branch] if (evaluateNativeAmbient && ImageBasedLighting::UseForDraw())
+	{
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -ambientNormal, skylightingDiffuse);
@@ -4365,7 +4367,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #		if defined(TRUE_PBR)
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor * Color::PBRLightingScale * vertexColor).x;
-	[branch] if (replaceAmbient) {
+	[branch] if (replaceAmbient)
+	{
 		float3 transmissionAlbedo = (indirectLobeWeights.frontTransmission + indirectLobeWeights.backTransmission) * vertexColor * Color::PBRLightingScale;
 #			if defined(LOD_LAND_BLEND)
 		transmissionAlbedo *= 1.0 - lodLandBlendFactor;
