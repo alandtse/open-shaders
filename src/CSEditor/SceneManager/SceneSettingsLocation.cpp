@@ -178,6 +178,11 @@ void SceneSettingsManager::RemoveLocationTarget(LocationTargetType type, const s
 	if (contextEdit && contextEdit->context.type == SceneContextType::Location &&
 		contextEdit->context.locationType == type && NormalizeLocationFormKey(contextEdit->context.locationFormKey) == NormalizeLocationFormKey(formKey))
 		DiscardContextEdit();
+	std::erase_if(parkedContextEdits, [&](const auto& pair) {
+		const auto& context = pair.first.second;
+		return context.type == SceneContextType::Location && context.locationType == type &&
+		       NormalizeLocationFormKey(context.locationFormKey) == NormalizeLocationFormKey(formKey);
+	});
 	if (!TryEnsureLocationDataLoaded())
 		return;
 
@@ -420,6 +425,14 @@ void SceneSettingsManager::SetLocationEntryTransitionSeconds(LocationTargetType 
 	if (!changed)
 		return;
 
+	if (IsContextEditPreviewActive() && std::ranges::all_of(expandedIndices, [&](size_t index) {
+			const auto& entry = locationEntries[index];
+			return PreviewOwns({ .type = SceneContextType::Location, .period = entry.period, .locationType = type, .locationFormKey = formKey }, entry.featureShortName);
+		})) {
+		MarkSceneValuesDirty();
+		resolverDirty = true;
+		return;
+	}
 	PrepareLocationUserSettingsMutation(type, formKey, false);
 	ReapplyAndSaveOrDefer(deferSave);
 }

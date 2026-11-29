@@ -1,5 +1,6 @@
 #include "Menu/Presets/PresetExportPanel.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
+#include "CSEditor/SceneManager/SceneSettingsUI.h"
 
 #include <algorithm>
 #include <array>
@@ -104,6 +105,7 @@ namespace
 	enum class RequestKind
 	{
 		NewPreset,
+		CSPreset,
 		BaseSettings
 	};
 	struct ExportRequest
@@ -1037,6 +1039,12 @@ void PresetExportPanel::OpenBaseline(const std::string& featureShortName, std::o
 	PresetsPageRenderer::OpenExport();
 }
 
+void PresetExportPanel::OpenCS(const std::string& featureShortName, std::optional<std::vector<std::string>> pageKeys)
+{
+	requestedExport = ExportRequest{ RequestKind::CSPreset, featureShortName, std::move(pageKeys) };
+	PresetsPageRenderer::OpenExport();
+}
+
 void PresetExportPanel::DrawPage()
 {
 	if (!initialized || requestedExport) {
@@ -1061,7 +1069,18 @@ void PresetExportPanel::DrawPage()
 				if (!presets.empty())
 					baselineSelections[1].values[name] = std::move(presets);
 			}
-			if (request.pageKeys) {
+			if (request.kind == RequestKind::CSPreset) {
+				const SceneSettingsManager::EntryLayerScope scope{
+					.feature = request.feature,
+					.selection = SceneSettingsUI::ResolvePageSelection(request.feature, request.pageKeys)
+				};
+				for (auto source : { ExportSource::User, ExportSource::Preset }) {
+					auto& selected = selectedScenes[static_cast<size_t>(source)];
+					selected = SceneFilesPanel::GetExportSelection(scope, source == ExportSource::Preset);
+					if (source == ExportSource::Preset && !selected->empty() && selectedScenes[static_cast<size_t>(ExportSource::User)]->empty())
+						sceneSource = source;
+				}
+			} else if (request.pageKeys) {
 				for (auto& selection : baselineSelections) {
 					selection.disableAtBoot.erase(request.feature);
 					const auto found = selection.values.find(request.feature);
@@ -1087,7 +1106,9 @@ void PresetExportPanel::DrawPage()
 			sourceReadFailed = true;
 			logger::error("[Presets] Could not read export sources: {}", error.what());
 		}
-		if (request.kind == RequestKind::BaseSettings) {
+		if (request.kind == RequestKind::CSPreset) {
+			form.type = PresetType::CS;
+		} else if (request.kind == RequestKind::BaseSettings) {
 			form.type = PresetType::Baseline;
 			form.requiredFeatures.clear();
 			if (IsBaselineCandidate(Feature::FindFeatureByShortName(request.feature)) && SelectedBaselines().values.contains(request.feature))

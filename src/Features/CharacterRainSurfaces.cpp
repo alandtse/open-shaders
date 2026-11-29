@@ -104,8 +104,21 @@ namespace CharacterRainSurfaces
 			if (!globals::features::wetnessEffects.ShouldClassifyCharacterRainSurfaces() || !a_pass)
 				return;
 
-			const std::int32_t surfaceFlags = GetSurfaceFlags(a_pass->geometry);
-			if (!(surfaceFlags & Character) || !IsCharacterRainSurfaceCompatible(a_pass))
+			auto surfaceFlags = GetSurfaceFlags(a_pass->geometry);
+			if (!(surfaceFlags & Character)) {
+				using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+				if (!a_pass->geometry || !a_pass->shaderProperty || !a_pass->shaderProperty->flags.any(Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
+					return;
+				const auto* owner = a_pass->geometry->GetUserData();
+				if (!owner || !owner->IsActor())
+					return;
+
+				// A face or outfit rebuild can replace tagged meshes without a load or equip event.
+				surfaceFlags = Character;
+				SetSurfaceFlags(a_pass->geometry, surfaceFlags);
+				QueueActor(owner->GetFormID(), kGeometryRefreshPasses);
+			}
+			if (!IsCharacterRainSurfaceCompatible(a_pass))
 				return;
 
 			descriptor |= CharacterSurfaceDescriptor;

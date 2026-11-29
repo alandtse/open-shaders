@@ -167,7 +167,8 @@ bool Flowmap::GenerateFlowmap(bool useMips)
 
 	auto dvc = globals::d3d::device;
 	auto ctx = globals::d3d::context;
-	if (!dvc || !ctx) {
+	const auto renderer = globals::game::renderer;
+	if (!dvc || !ctx || !renderer) {
 		logger::error("[Unified Water] [Flowmap] D3D device/context not available");
 		return false;
 	}
@@ -175,12 +176,6 @@ bool Flowmap::GenerateFlowmap(bool useMips)
 	winrt::com_ptr<ID3D11DeviceContext> deferredCtx;
 	if (FAILED(dvc->CreateDeferredContext(0, deferredCtx.put()))) {
 		logger::error("[Unified Water] [Flowmap] Failed to create deferred context");
-		return false;
-	}
-
-	Util::MultithreadScope guard(ctx);
-	if (!guard) {
-		logger::error("[Unified Water] [Flowmap] ID3D11Multithread not available");
 		return false;
 	}
 
@@ -338,7 +333,10 @@ bool Flowmap::GenerateFlowmap(bool useMips)
 	}
 
 	{
-		ctx->ExecuteCommandList(commandList.get(), TRUE);
+		{
+			const Util::RendererLock lock(*renderer);
+			ctx->ExecuteCommandList(commandList.get(), TRUE);
+		}
 
 		const auto filename = std::format(L"Tamriel-Flowmap.{}.{}.{}.{}.dds", width, height, offsetX, offsetY);
 		const auto path = Util::PathHelpers::GetDataPath() / "textures" / "water" / "flowmaps" / filename;

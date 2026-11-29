@@ -856,8 +856,9 @@ namespace Util
 
 		ImGui::SetCursorScreenPos(trackMin);
 		ImGui::Dummy(ImVec2(trackWidth, trackHeight));
+		const bool wheelScroll = scroll && ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f;
 		if (scroll) {
-			if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f)
+			if (wheelScroll)
 				ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * lineHeight * 2.0f);
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
@@ -865,20 +866,34 @@ namespace Util
 		if (scroll) {
 			ImGui::SameLine(0.0f, navigationGap);
 			if (showArrows) {
+				const auto targetKey = ImGui::GetID("##TabScrollTarget");
+				const auto positionKey = ImGui::GetID("##TabScrollPosition");
+				float target = (wheelScroll || revealSelection || scrollWindow->Appearing) ? -1.0f : selectionStorage->GetFloat(targetKey, -1.0f);
+				const float maximum = scrollWindow->ScrollMax.x;
+				const float from = target < 0.0f ? scrollWindow->Scroll.x : std::min(target, maximum);
+				const float position = target < 0.0f ? scrollWindow->Scroll.x : selectionStorage->GetFloat(positionKey, scrollWindow->Scroll.x);
 				ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
-				ImGui::BeginDisabled(scrollWindow->Scroll.x <= 0.0f);
+				ImGui::BeginDisabled(from <= 0.0f);
 				if (ImGui::ArrowButtonEx("##PreviousTabs", ImGuiDir_Left, ImVec2(navigationSize, trackHeight)))
-					ImGui::SetScrollX(scrollWindow, std::max(0.0f, scrollWindow->Scroll.x - viewportWidth));
+					target = std::max(0.0f, from - viewportWidth);
 				ImGui::EndDisabled();
 				AddTooltip(T("ui.tabs.previous", "Previous tabs"), kTooltipWhenDisabled);
 				ImGui::SameLine(0.0f, navigationGap);
-				ImGui::BeginDisabled(scrollWindow->Scroll.x >= scrollWindow->ScrollMax.x);
+				ImGui::BeginDisabled(from >= maximum);
 				if (ImGui::ArrowButtonEx("##NextTabs", ImGuiDir_Right, ImVec2(navigationSize, trackHeight)))
-					ImGui::SetScrollX(scrollWindow, scrollWindow->Scroll.x + viewportWidth);
+					target = std::min(maximum, from + viewportWidth);
 				ImGui::EndDisabled();
 				AddTooltip(T("ui.tabs.next", "Next tabs"), kTooltipWhenDisabled);
 				ImGui::PopItemFlag();
 				ImGui::SameLine(0.0f, navigationGap);
+				if (target >= 0.0f) {
+					const float next = Anim::Smooth(position, target, C::ANIM_GLIDE_RATE);
+					ImGui::SetScrollX(scrollWindow, next);
+					selectionStorage->SetFloat(positionKey, next);
+					if (next == target)
+						target = -1.0f;
+				}
+				selectionStorage->SetFloat(targetKey, target);
 			}
 			if (ImGui::ArrowButtonEx("##TabListButton", ImGuiDir_Down, ImVec2(navigationSize, trackHeight)))
 				ImGui::OpenPopup("##TabList");
