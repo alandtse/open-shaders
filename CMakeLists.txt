@@ -34,7 +34,7 @@ option(
 project(
     # gersemi: ignore
     CommunityShaders
-    VERSION 2.24.0
+    VERSION 2.25.0
     LANGUAGES CXX
 )
 
