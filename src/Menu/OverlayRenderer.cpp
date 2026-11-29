@@ -49,6 +49,29 @@ namespace
 	DesktopMirrorDrawData pendingDesktopMirror;
 	ImDrawData* pendingDesktopMirrorSource = nullptr;
 
+	/** @brief Standalone (feature) shader compiles, sampled once per frame by TrackFeatureShaderBatch. */
+	uint32_t s_featureShadersPending = 0;
+	/** @brief Largest pending count since the queue last drained; the cache only tracks what is left. */
+	uint32_t s_featureShaderBatchSize = 0;
+
+	/** @brief Samples the standalone compile queue; must run every frame so a drained queue resets the batch. */
+	void TrackFeatureShaderBatch()
+	{
+		s_featureShadersPending = globals::shaderCache->GetStandalonePending();
+		s_featureShaderBatchSize = s_featureShadersPending ? (std::max)(s_featureShaderBatchSize, s_featureShadersPending) : 0;
+	}
+
+	/** @brief Progress of the current standalone compile batch. */
+	void DrawFeatureShaderProgress()
+	{
+		const uint32_t completed = s_featureShaderBatchSize - s_featureShadersPending;
+		const float percent = static_cast<float>(completed) / static_cast<float>(s_featureShaderBatchSize);
+		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, s_featureShaderBatchSize, 100 * percent);
+		ImGui::TextUnformatted(T("overlay.compiling_feature_shaders", "Compiling Feature Shaders"));
+		ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
+		ImGui::TextUnformatted(T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes."));
+	}
+
 	bool IsMenuBackgroundHidden()
 	{
 		const auto* menu = Menu::GetSingleton();
@@ -174,6 +197,7 @@ void OverlayRenderer::RenderOverlay(
 	}
 	editorWindow->UpdateOpenState();
 	menu.UpdateOpenFade(io.DeltaTime);
+	TrackFeatureShaderBatch();
 
 	if (ShouldSkipRendering()) {
 		Util::CursorLoader::ReleaseNativeCursor();
@@ -268,6 +292,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 #endif
 
 	return !(shaderCache->IsCompiling() ||
+			 s_featureShadersPending ||
 			 Menu::GetSingleton()->IsOpen() ||
 			 Menu::GetSingleton()->openFade > 0.0f ||
 			 HomePageRenderer::ShouldShowFirstTimeSetup() ||
