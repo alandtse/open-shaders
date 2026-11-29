@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace SunCascadeCadence
 {
@@ -87,14 +89,14 @@ namespace SunCascadeCadence
 		return lengths > 0 && dot >= a_minCosine * lengths;
 	}
 
-	/** @brief True when the view's slice of a cascade, a_view.splitStarts to splitEnds, lies inside the box its map was drawn from. */
-	[[nodiscard]] inline bool Covers(const View& a_view, uint32_t a_cascade, const Box& a_box) noexcept
+	/** @brief How far the view's slice of a cascade reaches past each side of a box: near, far, left, right, bottom, top (negative inside). */
+	[[nodiscard]] inline std::array<double, 6> Overflow(const View& a_view, uint32_t a_cascade, const Box& a_box) noexcept
 	{
-		constexpr float kTolerance = 1e-3f;  // of the box's own size, for the fit's rounding at its edges
+		std::array<double, 6> over;
+		over.fill(-std::numeric_limits<double>::infinity());
 		const auto& r = a_view.rotation;
 		const auto& b = a_box.rotation;
 		const auto& f = a_box.frustum;
-		const float slack[3] = { (f[5] - f[4]) * kTolerance, (f[1] - f[0]) * kTolerance, (f[2] - f[3]) * kTolerance };
 		for (const float depth : { a_view.splitStarts[a_cascade], a_view.splitEnds[a_cascade] }) {
 			for (const float up : { a_view.frustum[3], a_view.frustum[2] }) {
 				for (const float right : { a_view.frustum[0], a_view.frustum[1] }) {
@@ -105,12 +107,26 @@ namespace SunCascadeCadence
 					double along[3];
 					for (int k = 0; k < 3; ++k)
 						along[k] = p[0] * b[k] + p[1] * b[3 + k] + p[2] * b[6 + k];
-					if (!(along[0] >= f[4] - slack[0] && along[0] <= f[5] + slack[0] && along[2] >= f[0] - slack[1] && along[2] <= f[1] + slack[1] &&
-							along[1] >= f[3] - slack[2] && along[1] <= f[2] + slack[2]))
-						return false;
+					const double side[6] = { f[4] - along[0], along[0] - f[5], f[0] - along[2], along[2] - f[1], f[3] - along[1], along[1] - f[2] };
+					for (int k = 0; k < 6; ++k)
+						over[k] = std::max(over[k], side[k]);
 				}
 			}
 		}
+		return over;
+	}
+
+	/** @brief True when the view's slice of a cascade lies inside the box its map was drawn from, past each side no farther than the slice
+	 *  already reached when it was drawn (a_drawnOver): the engine's own fit can leave a far corner of the slice outside its box. */
+	[[nodiscard]] inline bool Covers(const View& a_view, uint32_t a_cascade, const Box& a_box, const std::array<double, 6>& a_drawnOver) noexcept
+	{
+		constexpr double kTolerance = 1e-3;  // of the box's own size, for the fit's rounding at its edges
+		const auto& f = a_box.frustum;
+		const double size[3] = { double(f[5]) - f[4], double(f[1]) - f[0], double(f[2]) - f[3] };
+		const auto over = Overflow(a_view, a_cascade, a_box);
+		for (int k = 0; k < 6; ++k)
+			if (!(over[k] <= std::max(a_drawnOver[k], 0.0) + size[k / 2] * kTolerance))
+				return false;
 		return true;
 	}
 
@@ -165,6 +181,7 @@ namespace SunCascadeCadence
 			h.splitEnd = a_view.splitEnds[a_cascade];
 			h.shadowDistance = a_view.shadowDistance;
 			h.box = a_box;
+			h.drawnOver = Overflow(a_view, a_cascade, a_box);
 		}
 
 		void Forget(uint32_t a_mask) noexcept
@@ -187,6 +204,7 @@ namespace SunCascadeCadence
 			Vec3 lightAxis{};
 			float splitEnd = 0, shadowDistance = 0;
 			Box box{};
+			std::array<double, 6> drawnOver{};
 		};
 
 		static bool Finite(Vec3 a_v) noexcept { return std::isfinite(a_v.x) && std::isfinite(a_v.y) && std::isfinite(a_v.z); }
@@ -224,7 +242,7 @@ namespace SunCascadeCadence
 			const double dx = double(h.eye.x) - a_view.eye.x, dy = double(h.eye.y) - a_view.eye.y, dz = double(h.eye.z) - a_view.eye.z;
 			if (!(dx * dx + dy * dy + dz * dz <= double(a_rules.maxMove) * a_rules.maxMove))
 				return false;
-			return TurnCosine(h.rotation, a_view.rotation) >= a_rules.minTurnCosine && Covers(a_view, a_cascade, h.box);
+			return TurnCosine(h.rotation, a_view.rotation) >= a_rules.minTurnCosine && Covers(a_view, a_cascade, h.box, h.drawnOver);
 		}
 
 		std::array<Drawn, kMaxCascades> history{};

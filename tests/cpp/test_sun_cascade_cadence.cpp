@@ -154,6 +154,22 @@ TEST_CASE("A turn the kept map does not cover redraws even under the turn limit"
 	CHECK((Frame(planner, rules, view, fitted) & 2u) == 0);
 }
 
+TEST_CASE("A slice corner the drawn box already left out still keeps; one that moves farther out redraws", "[SunCascadeCadence]")
+{
+	Rules rules;
+	auto view = TwoCascades();
+	view.frustum = { -1, 1, 1, -1, 5, 20000 };
+	Box fitted;  // around cascade 1's slice, its left side 22 units short as the engine fits a high sun
+	fitted.rotation = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	fitted.frustum = { -10218, 10240, 10240, -10240, 2400, 10240 };
+	Planner planner;
+	Frame(planner, rules, view, fitted);
+	CHECK((Frame(planner, rules, view, fitted) & 2u) != 0);
+	CHECK((Frame(planner, rules, view, fitted) & 2u) != 0);
+	view.eye.z = -40.0f;  // the same slice 40 units farther past that side
+	CHECK((Frame(planner, rules, view, fitted) & 2u) == 0);
+}
+
 TEST_CASE("A cascade whose end moved outward redraws", "[SunCascadeCadence]")
 {
 	Planner planner;
