@@ -296,8 +296,16 @@ void Deferred::PrepassPasses()
 	Feature::ForEachLoadedFeature("PostPrepass", [](Feature* feature) { feature->PostPrepass(); }, true);
 }
 
+bool Deferred::AmbientSuppressionActive() const
+{
+	return suppressNativeAmbient && ambientDecisionFrame == globals::state->frameCount;
+}
+
 void Deferred::StartDeferred()
 {
+	const bool wasSuppressed = suppressNativeAmbient;
+	suppressNativeAmbient = false;
+	ambientDecisionFrame = UINT32_MAX;
 	sceneDepthFinal = false;
 	if (!globals::state->inWorld)
 		return;
@@ -353,6 +361,26 @@ void Deferred::StartDeferred()
 	}
 
 	PrepassPasses();
+
+	// Prepasses drain scene transitions. Refresh the effective GI settings once,
+	// then freeze replacement before the first world material writes its radiance.
+	auto& gi = globals::features::screenSpaceGI;
+	if (gi.loaded)
+		gi.RefreshE11Overlay();
+	const uint32_t frame = globals::state->frameCount;
+	const bool recentCompleteGI = lastCompleteGIFrame != UINT32_MAX && lastCompleteGIFrame == frame - 1u;
+	const bool retryAllowed = lastAmbientFailureFrame == UINT32_MAX || frame - lastAmbientFailureFrame >= 120u;
+	if (recentCompleteGI && retryAllowed && forwardRenderTargets[0] == RE::RENDER_TARGET::kMAIN &&
+		!NRDRendering::ShouldDeferAllocation() && !globals::state->isMapMenuOpen && !globals::state->ShouldResetHistory() && gi.CanSuppressNativeAmbient()) {
+		const auto* right = globals::game::isVR ? NRDStereo::RightGIDebug() : nullptr;
+		suppressNativeAmbient = !globals::game::isVR || (right && right->settings == gi.settings && right->CanSuppressNativeAmbient());
+	}
+	ambientDecisionFrame = frame;
+	if (wasSuppressed != suppressNativeAmbient) {
+		gi.QueueHistoryReset();
+		globals::features::screenSpaceReflections.QueueHistoryReset();
+	}
+	globals::state->UpdateFeatureData(true);
 
 	OverrideBlendStates();
 
@@ -428,8 +456,6 @@ void Deferred::DeferredPasses()
 		auto& ssr = globals::features::screenSpaceReflections;
 		auto& nrd = globals::features::nrd;
 		gi.outputReady = ssr.outputReady = false;
-		if (gi.loaded)
-			gi.RefreshE11Overlay();
 		if (ssr.loaded)
 			ssr.RefreshE11Overlay();
 		if (!globals::state->isMapMenuOpen && !globals::state->IsMainOrLoadingMenuOpen()) {
@@ -478,6 +504,16 @@ void Deferred::DeferredPasses()
 		}
 		globals::state->UpdateFeatureData(true);
 		NRDRendering::UnbindEye();
+	}
+
+	// Do not arm suppression from AO-only or partially successful stereo output.
+	const auto& gi = globals::features::screenSpaceGI;
+	const bool completeGI = gi.loaded && gi.settings.Enabled && gi.settings.EnableGI && nrdOutputs.diffuse[0] &&
+		(!globals::game::isVR || nrdOutputs.diffuse[1]);
+	lastCompleteGIFrame = completeGI ? globals::state->frameCount : UINT32_MAX;
+	if (AmbientSuppressionActive() && !completeGI) {
+		lastAmbientFailureFrame = globals::state->frameCount;
+		logger::warn("[SSGI] Ambient replacement did not complete; native ambient replacement is suspended for a 120-frame cooldown");
 	}
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);

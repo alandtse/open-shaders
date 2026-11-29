@@ -19,18 +19,6 @@
 #include "Common/GBuffer.hlsli"
 #include "NRD/NRDReblurSH.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
-#if defined(GI)
-#	if defined(IBL)
-#		include "IBL/IBL.hlsli"
-#	endif
-#	if defined(SKYLIGHTING)
-#		define SKYLIGHTING_PROBE_REGISTER t10
-#		define SKYLIGHTING_COVERAGE_REGISTER t18
-#		define SKYLIGHTING_ZENITH_REGISTER t19
-#		include "Skylighting/Skylighting.hlsli"
-#	endif
-#	define NRD_PORT_RECONSTRUCT_AMBIENT
-#endif
 #include "NRD/OpenShadersRadiance.hlsli"
 
 Texture2D<float4> srcRadiance : register(t0);
@@ -41,9 +29,6 @@ Texture2D<float3> srcCurrentGeo : register(t2);
 Texture2D<float2> srcMotion : register(t3);
 Texture2D<float3> srcPrevGeo : register(t4);
 Texture2D<unorm float3> srcAlbedo : register(t5);
-Texture2D<unorm float3> srcMaterialNormal : register(t7);
-Texture2D<float3> srcMasks : register(t8);
-Texture2D<float> srcSceneDepth : register(t9);
 #endif
 
 RWTexture2D<float3> outRadiance0 : register(u0);
@@ -60,12 +45,8 @@ float3 RadianceMIPFilter(float3 radiance0, float3 radiance1, float3 radiance2, f
 
 float3 LoadSourceRadiance(uint2 pixel)
 {
-	float3 radiance = NRDPort::SceneToLinear(srcRadiance[pixel].xyz);
-#ifdef GI
-	[branch] if (UseDynamicCubemap != 0)
-		radiance = NRDPort::RemoveAmbient(radiance, pixel, srcSceneDepth[pixel], srcMaterialNormal[pixel].xy, srcAlbedo[pixel], srcMasks[pixel].z);
-#endif
-	return radiance;
+	// The frozen material-side replacement decision is already reflected in Main.
+	return NRDPort::SceneToLinear(srcRadiance[pixel].xyz);
 }
 
 #ifdef GI

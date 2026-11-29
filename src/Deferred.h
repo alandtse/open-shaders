@@ -164,6 +164,12 @@ public:
 	Buffer* directionalShadowLights = nullptr;
 
 	bool deferredPass = false;
+	// One immutable replacement decision for the world G-buffer and its consumers.
+	bool AmbientSuppressionActive() const;
+	bool suppressNativeAmbient = false;
+	uint32_t ambientDecisionFrame = UINT32_MAX;
+	uint32_t lastCompleteGIFrame = UINT32_MAX;
+	uint32_t lastAmbientFailureFrame = UINT32_MAX;
 
 	/// Set once DeferredPasses copies the finished opaque depth, cleared at frame start;
 	/// Util::GetCurrentSceneDepthSRV returns that final depth while set.

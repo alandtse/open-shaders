@@ -944,10 +944,34 @@ bool ScreenSpaceGI::CanDenoise() const
 	return settings.EnableREBLUR && nrdReblur.IsValid() && NRDRendering::Service().CanDenoise() && NRDRendering::Service().AreGuidesReady();
 }
 
-bool ScreenSpaceGI::ShadersOK()
+bool ScreenSpaceGI::ShadersOK() const
 {
 	return prefilterDepthsCompute && prefilterNormalCompute && giCompute &&
 	       (!settings.EnableGI || (prefilterRadianceCompute && compositeCompute));
+}
+
+bool ScreenSpaceGI::CanSuppressNativeAmbient() const
+{
+	// Conservative preflight: require a complete, already allocated pipeline.
+	// Any new allocation or recompile is left to DrawSSGI with native ambient intact.
+	if (!loaded || !settings.Enabled || !UsesCubemapFallback() || recompileFlag || resourceFailure || !ShadersOK() ||
+		!outputReady || lastOutputFrame != globals::state->frameCount - 1u || queuedResetHistory.load(std::memory_order_acquire) ||
+		!texNoise || !ssgiCB || !linearClampSampler || !pointClampSampler ||
+		!texWorkingDepth || !texNormal || !texRadiance || !texNRDInput ||
+		nrdReblurUsesSH != settings.EnableSH || (settings.EnableSH && !texNRDInputSH1))
+		return false;
+	const auto& cubes = globals::features::dynamicCubemaps;
+	if (!cubes.envTexture || !cubes.envTexture->srv)
+		return false;
+	if ((tracedHalfRes || tracedQuarterRes) && (!settings.EnableREBLUR || !nrdReblur.IsValid()))
+		return false;
+	if (settings.EnableMultiBounce && (!texHistoryGeo[0] || !texHistoryGeo[1]))
+		return false;
+	const auto full = NRDRendering::FullSize();
+	const auto active = NRDRendering::ActiveSize();
+	return full.x >= 16 && full.y >= 16 && active.x >= 1 && active.y >= 1 &&
+		texWorkingDepth->desc.Width == uint32_t(full.x) && texWorkingDepth->desc.Height == uint32_t(full.y) &&
+		texNRDInput->desc.Width >= uint32_t(active.x) && texNRDInput->desc.Height >= uint32_t(active.y);
 }
 
 void ScreenSpaceGI::UpdateSB()
@@ -974,7 +998,7 @@ void ScreenSpaceGI::UpdateSB()
 		data.AOPower = settings.AOPower;
 		data.GIStrength = settings.GIStrength;
 		data.DiffuseCubemapMult = settings.DiffuseCubemapMult;
-		data.UseDynamicCubemap = UsesCubemapFallback() ? 1u : 0u;
+		data.UseDynamicCubemap = globals::deferred->AmbientSuppressionActive() ? 1u : 0u;
 		data.EnableReflectionFallback = settings.EnableReflectionFallback ? 1u : 0u;
 		data.ReflectionFallbackDistance = settings.ReflectionFallbackDistance;
 		const bool hasContinuousHistory = hasMultiBounceHistory &&
@@ -1070,7 +1094,7 @@ void ScreenSpaceGI::DrawSSGI()
 	// history in one frame instead of fading it over MaxAccumFrames.
 	if (globals::state->ShouldResetHistory())
 		queuedResetHistory = true;
-	const bool usesFallback = UsesCubemapFallback();
+	const bool usesFallback = globals::deferred->AmbientSuppressionActive();
 	if (usesFallback != lastUsedCubemapFallback) {
 		lastUsedCubemapFallback = usesFallback;
 		queuedResetHistory = true;
@@ -1184,26 +1208,10 @@ void ScreenSpaceGI::DrawSSGI()
 			srvs.at(3) = NRDRendering::Crop(NRDRendering::Input::Motion, Util::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV));
 			srvs.at(4) = texHistoryGeo[historyGeoWriteIndex ^ 1]->srv.get();
 		}
-		if (trackMultiBounce || usesFallback)
+		if (trackMultiBounce)
 			srvs.at(5) = NRDRendering::Crop(NRDRendering::Input::Albedo, Util::AsReal(rts[ALBEDO].SRV));
 		srvs.at(6) = texWorkingDepth->srv.get();
-		// The source main stays intact. Reconstruct ambient into the private pyramid only.
-		auto& ibl = globals::features::ibl;
-		auto& sky = globals::features::skylighting;
-		ID3D11ShaderResourceView* iblViews[2]{};
-		ID3D11ShaderResourceView* skyViews[2]{};
-		if (usesFallback) {
-			srvs.at(7) = sceneNormal;
-			srvs.at(8) = NRDRendering::Crop(NRDRendering::Input::Masks, Util::AsReal(rts[MASKS].SRV));
-			srvs.at(9) = sceneDepth;
-			srvs.at(10) = sky.loaded && sky.texProbeArray ? sky.texProbeArray->srv.get() : nullptr;
-			iblViews[0] = ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr;
-			iblViews[1] = ibl.loaded && ibl.skyIBLTexture ? ibl.skyIBLTexture->srv.get() : nullptr;
-			skyViews[0] = sky.loaded && sky.texProbeCoverage ? sky.texProbeCoverage->srv.get() : nullptr;
-			skyViews[1] = sky.loaded && sky.texZenithOcclusion ? sky.texZenithOcclusion->srv.get() : nullptr;
-		}
-		context->CSSetShaderResources(76, 2, iblViews);
-		context->CSSetShaderResources(18, 2, skyViews);
+		// Material shaders already omit replaceable ambient in replacement mode.
 		uavs.at(0) = uavRadiance[0].get();
 		uavs.at(1) = uavRadiance[1].get();
 		uavs.at(2) = uavRadiance[2].get();
@@ -1215,10 +1223,6 @@ void ScreenSpaceGI::DrawSSGI()
 		context->CSSetShader(prefilterRadianceCompute.get(), nullptr, 0);
 
 		context->Dispatch((resolution[0] + 15u) >> 4, (resolution[1] + 15u) >> 4, 1);
-		iblViews[0] = iblViews[1] = nullptr;
-		skyViews[0] = skyViews[1] = nullptr;
-		context->CSSetShaderResources(76, 2, iblViews);
-		context->CSSetShaderResources(18, 2, skyViews);
 	}
 
 	// GI → NRD input
@@ -1366,24 +1370,17 @@ void ScreenSpaceGI::Composite()
 	auto& rts = renderer->GetRuntimeData().renderTargets;
 	auto& main = rts[globals::deferred->forwardRenderTargets[0]];
 
-	std::array<ID3D11ShaderResourceView*, 7> srvs = {
+	std::array<ID3D11ShaderResourceView*, 6> srvs = {
 		NRDRendering::Crop(NRDRendering::Input::Albedo, Util::AsReal(rts[ALBEDO].SRV)),
-		NRDRendering::Crop(NRDRendering::Input::Normal, Util::AsReal(rts[NORMALROUGHNESS].SRV)),
+		nullptr,  // t1 no longer needs a material normal for ambient reconstruction
 		NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false)),
 		GetDiffuseOutputTexture(),
 		GetDiffuseSH1Texture(),
-		NRDRendering::Crop(NRDRendering::Input::Masks, Util::AsReal(rts[MASKS].SRV)),
-		globals::features::skylighting.loaded && globals::features::skylighting.texProbeArray ? globals::features::skylighting.texProbeArray->srv.get() : nullptr
+		NRDRendering::Crop(NRDRendering::Input::Masks, Util::AsReal(rts[MASKS].SRV))
 	};
 
 	context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 
-	auto& ibl = globals::features::ibl;
-	ID3D11ShaderResourceView* iblSRVs[2] = { ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr, ibl.loaded && ibl.skyIBLTexture ? ibl.skyIBLTexture->srv.get() : nullptr };
-	context->CSSetShaderResources(76, 2, iblSRVs);
-	auto& sky = globals::features::skylighting;
-	ID3D11ShaderResourceView* skySRVs[2] = { sky.loaded && sky.texProbeCoverage ? sky.texProbeCoverage->srv.get() : nullptr, sky.loaded && sky.texZenithOcclusion ? sky.texZenithOcclusion->srv.get() : nullptr };
-	context->CSSetShaderResources(18, 2, skySRVs);
 	ID3D11UnorderedAccessView* mainUAV = Util::AsReal(main.UAV);
 	context->CSSetUnorderedAccessViews(0, 1, &mainUAV, nullptr);
 
@@ -1391,17 +1388,13 @@ void ScreenSpaceGI::Composite()
 	context->CSSetShader(compositeCompute.get(), nullptr, 0);
 
 	auto active = NRDRendering::ActiveSize();
-	NRDRendering::BindEye(UsesCubemapFallback(), appliedE11Overlay.active ? userSettings.E11ILSaturation : settings.ILSaturation);
+	NRDRendering::BindEye(globals::deferred->AmbientSuppressionActive(), appliedE11Overlay.active ? userSettings.E11ILSaturation : settings.ILSaturation);
 
 	context->Dispatch((uint(active.x) + 7) / 8, (uint(active.y) + 7) / 8, 1);
 
 	srvs.fill(nullptr);
 	context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 
-	iblSRVs[0] = iblSRVs[1] = nullptr;
-	context->CSSetShaderResources(76, 2, iblSRVs);
-	skySRVs[0] = skySRVs[1] = nullptr;
-	context->CSSetShaderResources(18, 2, skySRVs);
 	mainUAV = nullptr;
 	context->CSSetUnorderedAccessViews(0, 1, &mainUAV, nullptr);
 	context->CSSetShader(nullptr, nullptr, 0);
@@ -1458,7 +1451,8 @@ ScreenSpaceGI::SharedData ScreenSpaceGI::GetCommonBufferData()
 			data.RawDiffuse |= data.Enabled & 2u;
 	}
 	data.EnableIL = settings.EnableGI ? data.Enabled : 0u;
-	data.ReplaceAmbient = UsesCubemapFallback() ? data.EnableIL : 0u;  // early composite subtracts existing ambient from target masks
+	data.SuppressNativeAmbient = globals::deferred->AmbientSuppressionActive() ? (globals::game::isVR ? 3u : 1u) : 0u;
+	data.ReplaceAmbient = data.SuppressNativeAmbient & data.EnableIL;
 	data.AOPower = settings.AOPower;
 	data.ILSaturation = appliedE11Overlay.active ? userSettings.E11ILSaturation : settings.ILSaturation;
 	return data;

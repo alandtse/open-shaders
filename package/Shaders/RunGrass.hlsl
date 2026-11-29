@@ -911,6 +911,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (SharedData::iblSettings.EnableIBL)
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
 #				endif
+	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		directionalAmbientColor = 0;
 	directColor += indirectLobes.diffuse * directionalAmbientColor;
 	float3 outputAlbedo = indirectLobes.diffuse;
 	directionalAmbientColor *= outputAlbedo;
@@ -1400,6 +1402,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	backTransmissionAlbedo *= 1.0 - wetnessReflectance;
 #				endif
 
+	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		directionalAmbientColor = 0;
 	directionalAmbientColor *= diffuseLobeWeight * canopyVisibility;
 	diffuseColor += directionalAmbientColor;
 
@@ -1651,6 +1655,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 albedo = baseColor.xyz * vertexColor;
 
+	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		directionalAmbientColor = 0;
 	diffuseColor += directionalAmbientColor;
 
 	diffuseColor *= albedo;

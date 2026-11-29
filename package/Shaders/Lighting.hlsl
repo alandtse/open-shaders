@@ -3924,6 +3924,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	color.xyz += diffuseColor * material.BaseColor;
 #	endif
 
+#	if defined(DEFERRED)
+	// Keep the earlier reflection/coat inputs and native transmission intact.
+	if (SharedData::ssgiSettings.SuppressNativeAmbient != 0 && !inReflection)
+		directionalAmbientColor = 0;
+#	endif
 	color.xyz += indirectLobeWeights.diffuse * directionalAmbientColor;
 	color.xyz += transmissionColor;
 

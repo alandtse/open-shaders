@@ -4,18 +4,6 @@
 #include "NRD/NRDReblurSH.hlsli"
 
 Texture2D<unorm float3> AlbedoTexture : register(t0);
-Texture2D<unorm float3> NormalTexture : register(t1);
-#include "Common/GBuffer.hlsli"
-#if defined(IBL)
-#	include "IBL/IBL.hlsli"
-#endif
-#if defined(SKYLIGHTING)
-#	define SKYLIGHTING_PROBE_REGISTER t6
-#	define SKYLIGHTING_COVERAGE_REGISTER t18
-#	define SKYLIGHTING_ZENITH_REGISTER t19
-#	include "Skylighting/Skylighting.hlsli"
-#endif
-#define NRD_PORT_RECONSTRUCT_AMBIENT
 #include "NRD/OpenShadersRadiance.hlsli"
 // 24/32-bit depth: TerrainBlending ON -> R32_FLOAT (no unorm),
 // OFF -> R24_UNORM_X8_TYPELESS game depth (unorm).
@@ -86,12 +74,10 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 	float3 linAlbedo = Color::IrradianceToLinear(AlbedoTexture[dispatchID.xy] / Color::PBRLightingScale);
 	float3 ssgiIl = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIILSkin(dispatchID.xy) : SampleSSGIIL(dispatchID.xy);
 	ssgiIl = max(lerp(Color::RGBToLuminance(ssgiIl), ssgiIl, NRDPortILSaturation), 0.0);
-	// Remove the same native ambient estimate that was excluded from the source pyramid.
+	// Native ambient is either retained for additive GI or omitted by geometry.
 	// Only a successful per-eye GI composite mutates the main render target.
 	float4 mainColor = MainRW[dispatchID.xy + uint2(NRDPortOffsetX, 0)];
 	float3 linDiffuseColor = NRDPort::SceneToLinear(mainColor.xyz);
-	if (NRDPortReplaceAmbient != 0)
-		linDiffuseColor = NRDPort::RemoveAmbient(linDiffuseColor, dispatchID.xy, depth, NormalTexture[dispatchID.xy].xy, AlbedoTexture[dispatchID.xy], MasksTexture[dispatchID.xy].z);
 	linDiffuseColor += ssgiIl * linAlbedo;
 	MainRW[dispatchID.xy + uint2(NRDPortOffsetX, 0)] = float4(NRDPort::LinearToScene(linDiffuseColor), mainColor.a);
 }

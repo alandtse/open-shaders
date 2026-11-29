@@ -62,7 +62,8 @@ public:
 	/** @brief Compiles all SSGI compute shaders with current resolution and feature defines. */
 	void CompileComputeShaders();
 	/** @brief Checks whether all required compute shaders and the noise texture loaded successfully. */
-	bool ShadersOK();
+	bool ShadersOK() const;
+	bool CanSuppressNativeAmbient() const;
 	bool CanDenoise() const;
 
 	/** @brief Executes the full SSGI pipeline: depth prefilter, radiance fetch, GI, and denoising. */
@@ -186,7 +187,8 @@ public:
 		float AOPower;
 		float ILSaturation;
 		uint RawDiffuse;
-		float pad0[2];
+		uint SuppressNativeAmbient;
+		uint pad0;
 	};
 
 	static_assert(sizeof(SharedData) == 32);

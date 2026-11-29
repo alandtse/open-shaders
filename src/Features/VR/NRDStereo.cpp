@@ -133,8 +133,7 @@ namespace NRDStereo
 		auto& gi = globals::features::screenSpaceGI;
 		auto& ssr = globals::features::screenSpaceReflections;
 		auto& nrd = globals::features::nrd;
-		if (gi.loaded)
-			gi.RefreshE11Overlay();
+		// GI overlay was frozen by Deferred::StartDeferred before geometry.
 		if (ssr.loaded)
 			ssr.RefreshE11Overlay();
 		if (globals::state->isMapMenuOpen || globals::state->IsMainOrLoadingMenuOpen()) {
