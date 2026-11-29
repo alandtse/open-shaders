@@ -1860,6 +1860,7 @@ namespace ShadowCasterManager
 		const RE::BSShadowLight* s_light = nullptr;
 		std::uint32_t s_thread = 0;
 		std::uint32_t s_planFrame = 0;
+		uint64_t s_planGeneration = static_cast<uint64_t>(-1);
 		float s_frameMs = 0;
 		constexpr float kFrameMsBlend = 0.1f;  ///< share of each new frame time in the smoothed one the age limits read
 		std::atomic<std::uint64_t> s_sunCascadesKeptTotal{ 0 };
@@ -1941,6 +1942,7 @@ namespace ShadowCasterManager
 			if (a_sun != s_light || frame != s_planFrame + 1)
 				Forget(~0u);
 			s_planFrame = frame;
+			s_planGeneration = s_scheduleGeneration;
 			s_light = a_sun;
 			s_thread = GetCurrentThreadId();
 			auto& descriptors = a_sun->GetRuntimeData().shadowmapDescriptors;
@@ -1980,8 +1982,7 @@ namespace ShadowCasterManager
 			if (d >= descriptors.data() && d < descriptors.data() + descriptors.size())
 				cascade = static_cast<int>(d - descriptors.data());
 		}
-		const auto frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread || frame != s_planFrame) {
+		if (cascade < 0 || static_cast<std::uint32_t>(cascade) >= s_view.count || GetCurrentThreadId() != s_thread || s_planGeneration != s_scheduleGeneration) {
 			if (d && IsSunMap(d->renderTarget))
 				Forget(~0u);
 			return a_render(a_light, a_descriptor, a_count, a_flags);
