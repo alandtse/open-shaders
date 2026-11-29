@@ -89,11 +89,15 @@ namespace SunCascadeCadence
 		return lengths > 0 && dot >= a_minCosine * lengths;
 	}
 
-	/** @brief How far the view's slice of a cascade reaches past each side of a box: near, far, left, right, bottom, top (negative inside). */
-	[[nodiscard]] inline std::array<double, 6> Overflow(const View& a_view, uint32_t a_cascade, const Box& a_box) noexcept
+	/// Per corner of a cascade's view slice (8), how far it reaches past each side of a box (near, far, left, right, bottom, top).
+	using SliceOverflow = std::array<double, 48>;
+
+	/** @brief How far each corner of the view's slice of a cascade reaches past each side of a box (negative inside); all NaN when any
+	 *  corner cannot be placed. */
+	[[nodiscard]] inline SliceOverflow Overflow(const View& a_view, uint32_t a_cascade, const Box& a_box) noexcept
 	{
-		std::array<double, 6> over;
-		over.fill(-std::numeric_limits<double>::infinity());
+		SliceOverflow over{};
+		std::size_t corner = 0;
 		const auto& r = a_view.rotation;
 		const auto& b = a_box.rotation;
 		const auto& f = a_box.frustum;
@@ -108,24 +112,30 @@ namespace SunCascadeCadence
 					for (int k = 0; k < 3; ++k)
 						along[k] = p[0] * b[k] + p[1] * b[3 + k] + p[2] * b[6 + k];
 					const double side[6] = { f[4] - along[0], along[0] - f[5], f[0] - along[2], along[2] - f[1], f[3] - along[1], along[1] - f[2] };
-					for (int k = 0; k < 6; ++k)
-						over[k] = std::max(over[k], side[k]);
+					for (int k = 0; k < 6; ++k) {
+						if (!std::isfinite(side[k])) {
+							over.fill(std::numeric_limits<double>::quiet_NaN());
+							return over;
+						}
+						over[corner * 6 + k] = side[k];
+					}
+					++corner;
 				}
 			}
 		}
 		return over;
 	}
 
-	/** @brief True when the view's slice of a cascade lies inside the box its map was drawn from, past each side no farther than the slice
-	 *  already reached when it was drawn (a_drawnOver): the engine's own fit can leave a far corner of the slice outside its box. */
-	[[nodiscard]] inline bool Covers(const View& a_view, uint32_t a_cascade, const Box& a_box, const std::array<double, 6>& a_drawnOver) noexcept
+	/** @brief True when the view's slice of a cascade lies inside the box its map was drawn from, each corner past each side no farther
+	 *  than the same corner reached when it was drawn (a_drawnOver): the engine's own fit can leave a far corner outside its box. */
+	[[nodiscard]] inline bool Covers(const View& a_view, uint32_t a_cascade, const Box& a_box, const SliceOverflow& a_drawnOver) noexcept
 	{
 		constexpr double kTolerance = 1e-3;  // of the box's own size, for the fit's rounding at its edges
 		const auto& f = a_box.frustum;
 		const double size[3] = { double(f[5]) - f[4], double(f[1]) - f[0], double(f[2]) - f[3] };
 		const auto over = Overflow(a_view, a_cascade, a_box);
-		for (int k = 0; k < 6; ++k)
-			if (!(over[k] <= std::max(a_drawnOver[k], 0.0) + size[k / 2] * kTolerance))
+		for (std::size_t i = 0; i < over.size(); ++i)
+			if (!(over[i] <= std::max(a_drawnOver[i], 0.0) + size[i % 6 / 2] * kTolerance))
 				return false;
 		return true;
 	}
@@ -204,7 +214,7 @@ namespace SunCascadeCadence
 			Vec3 lightAxis{};
 			float splitEnd = 0, shadowDistance = 0;
 			Box box{};
-			std::array<double, 6> drawnOver{};
+			SliceOverflow drawnOver{};
 		};
 
 		static bool Finite(Vec3 a_v) noexcept { return std::isfinite(a_v.x) && std::isfinite(a_v.y) && std::isfinite(a_v.z); }

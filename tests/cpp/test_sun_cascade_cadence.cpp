@@ -170,6 +170,45 @@ TEST_CASE("A slice corner the drawn box already left out still keeps; one that m
 	CHECK((Frame(planner, rules, view, fitted) & 2u) == 0);
 }
 
+TEST_CASE("A corner outside the box is judged against the same corner when drawn, not another", "[SunCascadeCadence]")
+{
+	auto view = TwoCascades();
+	view.frustum = { -1, 1, 1, -1, 5, 20000 };
+	Box fitted;  // the two far left corners 30 units past the left side, every other corner inside
+	fitted.rotation = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	fitted.frustum = { -10210, 10240, 10240, -10240, 2400, 10240 };
+	const auto now = SunCascadeCadence::Overflow(view, 1, fitted);
+	CHECK(SunCascadeCadence::Covers(view, 1, fitted, now));
+	auto drawn = now;  // drawn with those two corners inside and a near left corner 40 past the left side instead
+	std::size_t outside = 0;
+	for (std::size_t corner = 0; corner < 8; ++corner) {
+		if (now[corner * 6 + 2] > 0) {
+			drawn[corner * 6 + 2] = -1;
+			++outside;
+		}
+	}
+	CHECK(outside == 2);
+	drawn[0 * 6 + 2] = 40;
+	CHECK_FALSE(SunCascadeCadence::Covers(view, 1, fitted, drawn));
+}
+
+TEST_CASE("A non-finite slice or box keeps nothing", "[SunCascadeCadence]")
+{
+	Rules rules;
+	Planner planner;
+	auto view = TwoCascades();
+	Frame(planner, rules, view);
+	CHECK((Frame(planner, rules, view) & 2u) != 0);
+	view.splitStarts[1] = std::numeric_limits<float>::quiet_NaN();
+	CHECK((Frame(planner, rules, view) & 2u) == 0);
+
+	Planner other;
+	auto box = Covering();
+	box.rotation[0] = std::numeric_limits<float>::quiet_NaN();
+	Frame(other, rules, TwoCascades(), box);
+	CHECK((Frame(other, rules, TwoCascades(), box) & 2u) == 0);
+}
+
 TEST_CASE("A cascade whose end moved outward redraws", "[SunCascadeCadence]")
 {
 	Planner planner;
