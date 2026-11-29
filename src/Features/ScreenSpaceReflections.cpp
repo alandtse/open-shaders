@@ -384,6 +384,8 @@ void ScreenSpaceReflections::ReleaseTraceResources()
 	for (auto& srv : hiZDepthSRVs) srv = nullptr;
 	for (auto& uav : hiZDepthUAVs) uav = nullptr;
 	texHiZDepth.reset();
+	for (auto& uav : colorPyramidUAVs) uav = nullptr;
+	texColorPyramid.reset();
 	reblurInitAttempted = false;
 	reblurRecoveryFullRes = false;
 	resetReblurHistory = true;
@@ -452,6 +454,31 @@ void ScreenSpaceReflections::SetupTraceResources()
 				DX::ThrowIfFailed(device->CreateUnorderedAccessView(texHiZDepth->resource.get(), &mipUavDesc, hiZDepthUAVs[i].put()));
 				Util::SetResourceName(hiZDepthUAVs[i].get(), "SSR::HiZDepth UAV mip%u", i);
 			}
+		}
+		// Pad the half-resolution base to whole 16x16 groups. All five mip UAVs
+		// then have complete cells, including for odd eye dimensions.
+		D3D11_TEXTURE2D_DESC colorDesc{
+			.Width = ((fullW + 31u) / 32u) * 16u,
+			.Height = ((fullH + 31u) / 32u) * 16u,
+			.MipLevels = kColorPyramidMips,
+			.ArraySize = 1,
+			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+			.SampleDesc = { 1, 0 },
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+		};
+		texColorPyramid = eastl::make_unique<Texture2D>(colorDesc, "SSR::ColorPyramid");
+		texColorPyramid->CreateSRV({ .Format = colorDesc.Format,
+			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+			.Texture2D = { .MostDetailedMip = 0, .MipLevels = kColorPyramidMips } });
+		for (uint i = 0; i < kColorPyramidMips; ++i) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC desc{
+				.Format = colorDesc.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+				.Texture2D = { .MipSlice = i }
+			};
+			DX::ThrowIfFailed(device->CreateUnorderedAccessView(texColorPyramid->resource.get(), &desc, colorPyramidUAVs[i].put()));
+			Util::SetResourceName(colorPyramidUAVs[i].get(), "SSR::ColorPyramid UAV mip%u", i);
 		}
 	}
 	NRDRendering::LogMemory("after SSR Hi-Z", uint32_t(full.x), uint32_t(full.y));
@@ -535,6 +562,7 @@ void ScreenSpaceReflections::ClearShaderCache()
 	prefilterHiZDepthCompute = nullptr;
 	prefilterHiZMipsCompute = nullptr;
 	depthDownsampleCompute = nullptr;
+	prefilterColorCompute = nullptr;
 	specularGICompute = nullptr;
 	CompileComputeShaders();
 }
@@ -552,6 +580,11 @@ void ScreenSpaceReflections::CompileComputeShaders()
 		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "depthDownsample.cs.hlsl";
 		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0")))
 			depthDownsampleCompute.attach(rawPtr);
+	}
+	{
+		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "prefilterColor.cs.hlsl";
+		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0")))
+			prefilterColorCompute.attach(rawPtr);
 	}
 	CompileSpecularTraceShader();
 
@@ -583,7 +616,7 @@ bool ScreenSpaceReflections::CanDenoise() const
 
 bool ScreenSpaceReflections::ShadersOK()
 {
-	return prefilterHiZDepthCompute && prefilterHiZMipsCompute && depthDownsampleCompute && specularGICompute;
+	return prefilterHiZDepthCompute && prefilterHiZMipsCompute && depthDownsampleCompute && prefilterColorCompute && specularGICompute;
 }
 
 void ScreenSpaceReflections::UpdateSB()
@@ -682,7 +715,7 @@ void ScreenSpaceReflections::DrawSSR()
 	if (recompileFlag)
 		ClearShaderCache();
 
-	if (!(settings.Enabled && globals::features::dynamicCubemaps.loaded && ShadersOK() && texHiZDepth && texNRDSpecInput))
+	if (!(settings.Enabled && globals::features::dynamicCubemaps.loaded && ShadersOK() && texHiZDepth && texColorPyramid && texNRDSpecInput))
 		return;
 
 	if (globals::state->isMapMenuOpen)
@@ -698,6 +731,7 @@ void ScreenSpaceReflections::DrawSSR()
 
 	UpdateSB();
 	BuildHiZ();
+	BuildColorPyramid();
 	TraceSpecular();
 
 	if (CanDenoise()) {
@@ -816,6 +850,29 @@ void ScreenSpaceReflections::BuildHiZ()
 	ClearTraceState();
 }
 
+void ScreenSpaceReflections::BuildColorPyramid()
+{
+	BindTraceState();
+	auto context = globals::d3d::context;
+	CS_GPU_PASS("ScreenSpaceReflections::ColorPyramid");
+	auto main = globals::game::renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	const auto size = NRDRendering::ActiveSize();
+	ClearSSRViews();
+	auto* srv = NRDRendering::Crop(NRDRendering::Input::Main, Util::AsReal(main.SRV));
+	if (!srv) {
+		ClearTraceState();
+		throw std::runtime_error("SSR: missing scene color for prefilter");
+	}
+	context->CSSetShaderResources(0, 1, &srv);
+	std::array<ID3D11UnorderedAccessView*, kColorPyramidMips> uavs{};
+	for (uint i = 0; i < kColorPyramidMips; ++i)
+		uavs[i] = colorPyramidUAVs[i].get();
+	context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
+	context->CSSetShader(prefilterColorCompute.get(), nullptr, 0);
+	context->Dispatch(((uint)size.x + 31u) / 32u, ((uint)size.y + 31u) / 32u, 1);
+	ClearTraceState();
+}
+
 void ScreenSpaceReflections::TraceSpecular()
 {
 	BindTraceState();
@@ -833,7 +890,7 @@ void ScreenSpaceReflections::TraceSpecular()
 	auto& skylighting = globals::features::skylighting;
 
 	ClearSSRViews();
-	std::array<ID3D11ShaderResourceView*, 7> specSRVs = { nullptr };
+	std::array<ID3D11ShaderResourceView*, 8> specSRVs = { nullptr };
 	specSRVs[0] = NRDRendering::Crop(NRDRendering::Input::Depth, Util::GetCurrentSceneDepthSRV(false));
 	specSRVs[1] = NRDRendering::Crop(NRDRendering::Input::Normal, Util::AsReal(normal.SRV));
 	specSRVs[2] = NRDRendering::Crop(NRDRendering::Input::Main, Util::AsReal(main.SRV));
@@ -841,6 +898,7 @@ void ScreenSpaceReflections::TraceSpecular()
 	specSRVs[4] = dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr;
 	specSRVs[5] = dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr;
 	specSRVs[6] = dynamicCubemaps.loaded && skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
+	specSRVs[7] = texColorPyramid->srv.get();
 	ID3D11ShaderResourceView* iblViews[2] = { ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr, ibl.loaded && ibl.skyIBLTexture ? ibl.skyIBLTexture->srv.get() : nullptr };
 
 	ID3D11UnorderedAccessView* specUAV = texNRDSpecInput->uav.get();

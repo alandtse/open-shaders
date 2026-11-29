@@ -98,11 +98,14 @@ float3 ClampDenoiserRadiance(float3 radiance)
 
 static const float SSGI_NORMAL_BIAS = 0.01;
 static const uint SSGI_MAX_RAY = 32;
-static const uint SSGI_ROTATION_COUNT = 1;
-static const uint SSGI_FALLBACK_SAMPLE_COUNT = 4;
+#ifndef SSGI_SLICES
+#	define SSGI_SLICES 1
+#endif
+static const uint SSGI_ROTATION_COUNT = SSGI_SLICES;
 static const float SSGI_EXP_FACTOR = 2.0;
 static const float SSGI_FALLBACK_POWER = 1.0;
-static const float SSGI_FALLBACK_MIP = 3.0;
+static const float SSGI_FALLBACK_MIP = 5.0;
+static const float SSGI_MAX_RADIANCE_MIP = 4.0;
 static const float SSGI_SKIN_FALLBACK_AO_SCALE = 0.5;
 
 bool IsSkinPixel(uint2 pxCoord)
@@ -372,9 +375,20 @@ void CalculateGI(
 						normalSample, true,
 						scalarWeight, directionWeight);
 
-					float3 sampleRadiance = max(
-						srcRadiance.SampleLevel(samplerPointClamp, sampleUV * OUT_FRAME_SCALE, mipLevel).rgb,
-						0);
+					const float radianceMip = clamp(log2(max(2.0 * s * screenspaceRadius * rcpNumSteps, 1.0)), 0.0, SSGI_MAX_RADIANCE_MIP);
+					// Clamp each mip to its valid dynamic-resolution footprint before blending.
+					const float mip0 = floor(radianceMip);
+					const float mip1 = min(mip0 + 1.0, SSGI_MAX_RADIANCE_MIP);
+					const float scale0 = exp2(mip0);
+					const float scale1 = exp2(mip1);
+					const float2 dim0 = max(floor(TexDim / scale0), 1.0);
+					const float2 dim1 = max(floor(TexDim / scale1), 1.0);
+					const float2 active0 = min(ceil(FrameDim / scale0), dim0);
+					const float2 active1 = min(ceil(FrameDim / scale1), dim1);
+					const float2 uv0 = clamp(sampleUV * FrameDim / scale0, 0.5, active0 - 0.5) / dim0;
+					const float2 uv1 = clamp(sampleUV * FrameDim / scale1, 0.5, active1 - 0.5) / dim1;
+					float3 sampleRadiance = max(lerp(srcRadiance.SampleLevel(samplerLinearClamp, uv0, mip0).rgb,
+						srcRadiance.SampleLevel(samplerLinearClamp, uv1, mip1).rgb, frac(radianceMip)), 0.0);
 					float sampleLuminance = _NRD_LinearToYCoCg(sampleRadiance).x;
 					if (scalarWeight > 0.0) {
 						float3 diffuseRadiance = sampleRadiance * scalarWeight * GIStrength;
@@ -403,29 +417,20 @@ void CalculateGI(
 			[branch] if (SharedData::iblSettings.EnableIBL && SharedData::iblSettings.DALCMode < 2)
 				iblRatio = ImageBasedLighting::GetIBLRatio();
 #	endif
-			[unroll] for (uint j = 0; j < SSGI_FALLBACK_SAMPLE_COUNT; j++)
-			{
-				uint maskSize = SSGI_MAX_RAY / SSGI_FALLBACK_SAMPLE_COUNT;
-				uint mask = 0xFFFFFFFFu >> (SSGI_MAX_RAY - maskSize);
-				uint bitOffset = j * maskSize;
-				uint openBitfield = (~globalOccludedBitfield) & (mask << bitOffset);
-				float openWeight;
-				float3 openDirectionWeight;
-				IntegrateBitfield(
-					openBitfield,
-					projectedNormalNormalized, projectedNormalTangent,
-					projectedNormalLength, sinN, cosN,
-					float3(0, 0, 0), false,
-					openWeight, openDirectionWeight);
+			float openWeight;
+			float3 openDirectionWeight;
+			IntegrateBitfield(
+				~globalOccludedBitfield,
+				projectedNormalNormalized, projectedNormalTangent,
+				projectedNormalLength, sinN, cosN,
+				float3(0, 0, 0), false,
+				openWeight, openDirectionWeight);
 
-				if (openWeight <= 0)
-					continue;
-
-				float3 rayDir = normalize(openDirectionWeight / openWeight);
+			if (openWeight > 0.0) {
+				const float3 rayDir = dot(openDirectionWeight, openDirectionWeight) > EPSILON_LENGTH_SQ ? normalize(openDirectionWeight) : viewspaceNormal;
 				float3 worldDir = ViewToWorldVector(rayDir, FrameBuffer::CameraViewInverse[NRDPortEye]);
 				float3 fallbackSample = SampleDiffuseFallbackCubemap(worldPos, worldDir, iblRatio, skylightingDiffuse);
-				float3 contrib = fallbackSample * openWeight;
-				fallbackRadiance += contrib;
+				fallbackRadiance += fallbackSample * openWeight;
 #	ifdef SSGI_SH
 				fallbackDirection += openDirectionWeight * _NRD_LinearToYCoCg(fallbackSample).x;
 #	endif

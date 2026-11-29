@@ -64,6 +64,7 @@ struct ScreenSpaceReflections : Feature
 	void BindTraceState();
 	void ClearTraceState();
 	void BuildHiZ();
+	void BuildColorPyramid();
 	void TraceSpecular();
 	bool DenoiseSpecular();
 	void CompileSpecularTraceShader();
@@ -88,7 +89,7 @@ struct ScreenSpaceReflections : Feature
 		bool HalfRes = true;
 
 		float SpecularMult = 1.0f;
-		float MaxTraceRoughness = 0.6f;
+		float MaxTraceRoughness = 0.45f;
 		uint SpecMaxSteps = 128;
 		float SpecThickness = 5.0f;
 		float NormalBias = 0.2f;
@@ -182,6 +183,10 @@ struct ScreenSpaceReflections : Feature
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kMaxHiZMips> hiZDepthSRVs = { nullptr };
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kMaxHiZMips> hiZDepthUAVs = { nullptr };
 
+	static constexpr uint kColorPyramidMips = 5;
+	eastl::unique_ptr<Texture2D> texColorPyramid = nullptr;
+	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kColorPyramidMips> colorPyramidUAVs{};
+
 	// NRD specular textures (RGBA16F, full-res)
 	eastl::unique_ptr<Texture2D> texNRDSpecInput = nullptr;
 	eastl::unique_ptr<Texture2D> texNRDSpecOutput = nullptr;
@@ -192,6 +197,7 @@ struct ScreenSpaceReflections : Feature
 	winrt::com_ptr<ID3D11ComputeShader> prefilterHiZDepthCompute = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> prefilterHiZMipsCompute = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> depthDownsampleCompute = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> prefilterColorCompute = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> specularGICompute = nullptr;
 
 	NRDReblurIntegration nrdReblurSpecular;

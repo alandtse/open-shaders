@@ -33,6 +33,7 @@ namespace SceneSettingsPolicy
 		// Shader defines: a change recompiles every SSGI compute shader on the render thread.
 		{ "ScreenSpaceGI", "HalfRes" },
 		{ "ScreenSpaceGI", "QuarterRes" },
+		{ "ScreenSpaceGI", "SliceCount" },
 		{ "ScreenSpaceGI", "EnableSH" },
 		{ "ScreenSpaceGI", "EnableREBLUR" },
 		{ "ScreenSpaceReflections", "HalfRes" },

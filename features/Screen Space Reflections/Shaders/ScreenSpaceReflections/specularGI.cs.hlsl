@@ -24,6 +24,7 @@ Texture2D<float> DepthTexture : register(t0);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t1);
 Texture2D<float4> ScreenColorTexture : register(t2);
 Texture2D<float> DepthTextureMips : register(t3);
+Texture2D<float4> ColorPyramidTexture : register(t7);
 #if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t4);
 TextureCube<float3> EnvReflectionsTexture : register(t5);
@@ -40,6 +41,18 @@ RWTexture2D<float4> OutSpecRadianceHitDist : register(u0);
 SamplerState LinearSampler : register(s1);
 
 static const float DenoiserMaxExposedLuminance = 16.0;
+static const float ColorPyramidMaxMip = 4.0;
+
+float3 SampleColorPyramid(float2 hitPixel, float mip)
+{
+	uint width, height, levels;
+	ColorPyramidTexture.GetDimensions((uint)mip, width, height, levels);
+	const float scale = exp2(mip + 1.0);
+	const float2 dims = float2(width, height);
+	const float2 active = min(ceil(FrameDim / scale), dims);
+	const float2 sampleUV = clamp(hitPixel / scale, 0.5, active - 0.5) / dims;
+	return ColorPyramidTexture.SampleLevel(LinearSampler, sampleUV, mip).rgb;
+}
 
 float3 ClampDenoiserRadiance(float3 radiance)
 {
@@ -463,8 +476,19 @@ float SSRT_ValidateHit(float3 hit,
 	float screenConfidence = isBackfaceHit ? traceWeight : confidence;
 	float3 sampleColor = 0;
 	if (confidence > 0.0f) {
-		const float2 sampleUV = clamp(hit.xy * FrameDim, 0.5, FrameDim - 0.5) * RcpTexDim;
+		const float2 hitPixel = clamp(hit.xy * FrameDim, 0.5, FrameDim - 0.5);
+		const float2 sampleUV = hitPixel * RcpTexDim;
 		sampleColor = NRDPort::SceneToLinear(ScreenColorTexture.SampleLevel(LinearSampler, sampleUV, 0).xyz);
+		const float footprint = 1.0 + (4.0 / 3.0) * length((hit.xy - uv) * FrameDim) * roughness * roughness;
+		const float lod = log2(footprint);
+		[branch] if (lod > 0.0)
+		{
+			const float pyramidMip = clamp(lod - 1.0, 0.0, ColorPyramidMaxMip);
+			const float lowMip = floor(pyramidMip);
+			const float highMip = min(lowMip + 1.0, ColorPyramidMaxMip);
+			const float3 prefiltered = lerp(SampleColorPyramid(hitPixel, lowMip), SampleColorPyramid(hitPixel, highMip), frac(pyramidMip));
+			sampleColor = lerp(sampleColor, prefiltered, saturate(lod));
+		}
 		sampleColor *= SharedData::ssrSettings.SpecularMult;
 	}
 

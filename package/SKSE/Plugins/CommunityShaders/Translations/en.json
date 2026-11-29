@@ -4013,6 +4013,8 @@
     "feature.screen_space_gi.sh_mode": "SH Mode",
     "feature.screen_space_gi.sh_mode_tooltip": "Use Spherical Harmonics for directional GI. Higher quality but more expensive.",
     "feature.screen_space_gi.show_advanced_options": "Show Advanced Options",
+    "feature.screen_space_gi.slices_per_pixel": "Slices Per Pixel",
+    "feature.screen_space_gi.slices_per_pixel_tooltip": "Trace more directions per pixel to reduce AO and GI noise at increased trace cost.",
     "feature.screen_space_gi.standard": "Standard",
     "feature.screen_space_gi.steps_per_slice": "Steps Per Slice",
     "feature.screen_space_gi.thickness": "Thickness",
