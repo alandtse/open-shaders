@@ -251,6 +251,7 @@ bool PerformanceOverlay::IsOverlayVisible() const
 
 void PerformanceOverlay::SetShowInOverlay(bool shown)
 {
+	globals::menu->overlayVisible = shown;
 	auto& menuSettings = globals::menu->GetSettings();
 	if (menuSettings.ShowPerformanceOverlay == shown)
 		return;

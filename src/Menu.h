@@ -688,6 +688,9 @@ public:
 	/** @brief The page selected in the standalone menu. */
 	std::string_view GetSelectedMenuId() const { return selectedMenuId; }
 
+	/** @brief Session-only show state of overlay windows, set by the overlay toggle. */
+	bool overlayVisible = false;
+
 public:
 	// Move KeyEvent struct here
 	class CharEvent : public RE::InputEvent
