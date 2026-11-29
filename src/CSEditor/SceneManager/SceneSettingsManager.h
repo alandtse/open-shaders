@@ -618,10 +618,26 @@ public:
 		auto operator<=>(const SceneContextId&) const = default;
 	};
 
+	struct ContextEditSnapshot
+	{
+		SceneEntryDraft<SettingEntry>::Selection entries;
+		ScenePresetPauses::Changes presetPauses;
+		std::optional<bool> mode;
+		bool locationAuthored = false;
+		bool operator==(const ContextEditSnapshot&) const = default;
+	};
+	/** @brief Captures only the selected feature and period for toolbar undo. */
+	ContextEditSnapshot CaptureContextEdit(const std::string& feature, const SceneContextId& context) const;
+	/** @brief Restores a toolbar undo step without switching the live preview. */
+	void RestoreContextEdit(const std::string& feature, const SceneContextId& context, const ContextEditSnapshot& snapshot);
 	/** @brief Opens or resumes a retained edit of one feature in one scene context. */
 	bool BeginContextEdit(const std::string& featureShortName, const SceneContextId& context);
 	/** @brief Suspends the preview while retaining its unsaved entries. */
 	void SuspendContextEdit();
+	/** @brief Removes the active preview and retains its unsaved edits for this game session. */
+	void ParkContextEdit();
+	/** @brief Whether any open or hidden toolbar holds unsaved scene edits. */
+	bool HasAnyPendingContextEdit() const { return !parkedContextEdits.empty() || HasPendingContextEdit(); }
 	/** @brief Commits the retained entries only after their atomic write succeeds. */
 	bool SaveContextEdit();
 	/** @brief Restores saved entries and invalidates the retained draft. */
@@ -634,6 +650,8 @@ public:
 	bool IsContextEditPreviewActive() const { return contextEdit && contextEdit->entries.IsActive(); }
 	/** @brief Whether an unsaved retained draft owns this feature and period. */
 	bool IsContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const;
+	/** @brief Whether a hidden toolbar holds unsaved edits for this feature and period. */
+	bool IsParkedContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const;
 	/** @brief Whether an unsaved retained draft owns this weather or location's shared period mode. */
 	bool IsContextEditModeTarget(const SceneContextId& context) const;
 
@@ -1105,7 +1123,7 @@ public:
 	void RestoreUserSettings(const UserSettingsSnapshot& snapshot);
 
 	/** @brief Whether an edit is waiting on the deferred save, or a failed save is being retried. */
-	bool HasUnsavedChanges() const { return deferredSceneChangesPending || HasPendingContextEdit() || HasPendingPresetPauses(); }
+	bool HasUnsavedChanges() const { return deferredSceneChangesPending || HasAnyPendingContextEdit() || HasPendingPresetPauses(); }
 
 protected:
 	SceneSettingsManager();
@@ -1162,6 +1180,7 @@ private:
 		bool saving = false;
 	};
 	std::optional<ContextEdit> contextEdit;
+	std::map<std::pair<std::string, SceneContextId>, ContextEdit> parkedContextEdits;
 	/** @brief Current user-selected periodic mode; empty for an inherited or aperiodic mode. */
 	std::optional<bool> GetContextUserMode(const SceneContextId& context) const;
 	/** @brief Replaces only the user mode without writing or reapplying. */
@@ -1494,8 +1513,9 @@ private:
 	void MarkContextUserSettingsModified(const SceneContextId& context, bool replaceMalformedEntries);
 	/** @brief One presentation bump, one mark and one save for a mutation spanning a whole context.
 	 *  @param deferSave Holds the save and the resolve until the edit settles. */
-	void CommitContextUserEntryMutation(const SceneContextId& context, bool deferSave = false,
-		bool replaceMalformedEntries = true);
+	void CommitContextUserEntryMutation(const SceneContextId& context, std::string_view feature, bool deferSave = false);
+	/// Whether edits to this feature and context belong to the active in-memory draft.
+	bool PreviewOwns(const SceneContextId& context, std::string_view feature) const;
 	/// The value a fresh entry pins: the layers beneath the context, or the feature's own value where
 	/// the context stacks on nothing.
 	std::optional<json> CaptureContextValue(const SceneContextId& context, const SettingAddress& address);
