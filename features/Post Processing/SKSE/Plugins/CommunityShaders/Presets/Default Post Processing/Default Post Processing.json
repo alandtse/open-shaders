@@ -16,7 +16,6 @@
         "VolumetricLighting": false
     },
     "locationTransitionSeconds": 5.0,
-    "logo": "logo.png",
     "name": "Default Post Processing",
     "periodTransitionHours": 2.0,
     "requiredFeatures": ["ExponentialHeightFog", "PostProcessing", "Skylighting"],

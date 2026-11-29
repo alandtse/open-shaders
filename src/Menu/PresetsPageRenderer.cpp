@@ -56,7 +56,14 @@ namespace
 	constexpr const char* kManagePopup = "###ManagePresetSettings";
 	bool g_showThemes = false;
 	std::string g_selectedTheme;
-	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImU32 tint = IM_COL32_WHITE);
+	/** @brief How an image of another aspect ratio fills its box without stretching. */
+	enum class ImageFit
+	{
+		Contain,  ///< Whole image shown, centred; the leftover box area is left empty
+		Cover     ///< Box filled; the overflowing image edges are cropped
+	};
+	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding,
+		ImageFit fit = ImageFit::Contain, ImU32 tint = ImGui::GetColorU32(IM_COL32_WHITE));
 
 	ImVec4 ThemeAccent(const ThemeManager::ThemeInfo& info)
 	{
@@ -75,7 +82,7 @@ namespace
 		// The logo is stored large; the mip nearest the drawn size keeps small list icons from aliasing
 		if (logo.texture)
 			DrawRoundedImage(ImGui::GetWindowDrawList(), reinterpret_cast<ImTextureID>(Util::IconLoader::ViewForSize(logo.texture, ImVec2(size, size))),
-				ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), 0.0f, ImGui::GetColorU32(ThemeAccent(info)));
+				ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), 0.0f, ImageFit::Contain, ImGui::GetColorU32(ThemeAccent(info)));
 		else
 			Icons::DrawCenteredGlyph(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImVec2(size, size),
 				size, Icons::TI(ICON_TI_PALETTE), ImGui::GetColorU32(ThemeAccent(info)));
@@ -200,13 +207,6 @@ namespace
 		applyConfirmation.Request();
 	}
 
-	/** @brief How an image of another aspect ratio fills its box without stretching. */
-	enum class ImageFit
-	{
-		Contain,  ///< Whole image shown, centred; the leftover box area is left empty
-		Cover     ///< Box filled; the overflowing image edges are cropped
-	};
-
 	/** @brief Width over height of a 2D texture view, or 1 when it cannot be read. */
 	float TextureAspect(ID3D11ShaderResourceView* view)
 	{
@@ -221,7 +221,7 @@ namespace
 	}
 
 	/** @brief Draws an image in a rounded box at its own aspect ratio, never stretched. */
-	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImageFit fit = ImageFit::Contain, ImU32 tint = ImGui::GetColorU32(IM_COL32_WHITE))
+	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImageFit fit, ImU32 tint)
 	{
 		const float imageAspect = TextureAspect(reinterpret_cast<ID3D11ShaderResourceView*>(texture));
 		const float boxW = p1.x - p0.x;

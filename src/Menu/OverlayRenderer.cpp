@@ -407,6 +407,10 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	                      renderDocAvailable                ? themeSettings.StatusPalette.Warning :
 	                                                          themeSettings.StatusPalette.InfoColor;
 
+	// Feature compiles are routine readout, so they follow the same VR immersion setting.
+	const bool showFeatureProgress = s_featureShadersPending && !(globals::game::isVR && shaderCache->backgroundCompilation &&
+																	Menu::GetSingleton()->GetSettings().HideCompilationHUDInVR);
+
 	if (shaderCache->IsCompiling()) {
 		// VR immersion: suppress only the routine background-compile readout; the
 		// blocking-compile path and anything exceptional still show below.
@@ -431,6 +435,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			ImGui::TextUnformatted(progressTitle.c_str());
 			ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
 		}
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
 		if (shaderCache->HasFeatureSetRevertPending()) {
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s",
 				T("overlay.revert_pending",
@@ -508,6 +514,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			return;
 		}
 
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
 		DrawShaderCompilationFailures(failed, themeSettings);
 #if defined(ENABLE_EFFECTS11)
 		DrawEffects11Errors(themeSettings);
@@ -517,12 +525,15 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
 
 		EndShaderStatusCard(accent);
-	} else if (renderDocAvailable) {
+	} else if (renderDocAvailable || showFeatureProgress) {
 		if (!BeginShaderStatusCard(ImVec2(pos, pos))) {
 			EndShaderStatusCard(accent);
 			return;
 		}
-		ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
+		if (renderDocAvailable)
+			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
 		EndShaderStatusCard(accent);
 	}
 }

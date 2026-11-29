@@ -15,7 +15,6 @@
         "VolumetricLighting": false
     },
     "locationTransitionSeconds": 5.0,
-    "logo": "logo.png",
     "name": "Default Physical Sky",
     "periodTransitionHours": 2.0,
     "requiredFeatures": ["ExponentialHeightFog", "PhysicalSky", "Skylighting", "PostProcessing"],

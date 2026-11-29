@@ -92,8 +92,6 @@ public:
 		bool IsE11() const { return type ? *type == PresetType::E11 : hasEffects11; }
 		/** @brief Grouped as CS: the declared type, else whether scene files or form edits were found. */
 		bool IsCS() const { return type ? *type == PresetType::CS : hasCSPresets || hasFormEdits; }
-		/** @brief Ships Effects 11, CS Presets or form edits, so applying it replaces the previous such pack. */
-		bool HasReplaceablePayload() const { return hasEffects11 || hasCSPresets || hasFormEdits; }
 		/** @brief Grouped as Baseline: the declared type, else whether a Baseline folder was found. */
 		bool IsBaseline() const { return type ? *type == PresetType::Baseline : hasBaseline; }
 		/** @brief Grouped under the given type. */
