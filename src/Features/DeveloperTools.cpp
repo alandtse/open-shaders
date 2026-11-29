@@ -5,6 +5,7 @@
 #include "Features/DeveloperTools.h"
 
 #include "Features/RemoteControl.h"
+#include "Features/RemoteControl/DevBenchBridge.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
 #include "Globals.h"
@@ -42,6 +43,11 @@ void DeveloperTools::PostPostLoad()
 void DeveloperTools::SetupResources()
 {
 	globals::features::renderDoc.SetupResources();
+}
+
+void DeveloperTools::Reset()
+{
+	DevBenchBridge::UpdateNotices();
 }
 
 void DeveloperTools::MigrateLegacySettings(json& config) const

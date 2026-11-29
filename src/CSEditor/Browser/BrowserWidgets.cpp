@@ -592,13 +592,14 @@ namespace BrowserUI
 		if (spec.resetLayout)
 			ImGui::TableResetSettings(ImGui::GetCurrentTable());
 		const float detailWidth = spec.detailWidth * scale;
-		ImGui::TableSetupColumn("##List", ImGuiTableColumnFlags_WidthStretch,
+		const bool sliding = spec.detailReveal < 1.0f;
+		const auto resizeFlags = sliding ? ImGuiTableColumnFlags_NoResize : ImGuiTableColumnFlags_None;
+		ImGui::TableSetupColumn("##List", ImGuiTableColumnFlags_WidthStretch | resizeFlags,
 			spec.stretchDetail ? std::max(ImGui::GetFontSize(), avail.x - detailWidth) : 0.0f);
 		auto& detail = ImGui::GetCurrentTable()->Columns[1];
 		const float expandedWidth = !spec.resetLayout && detail.WidthRequest > 0.0f ? detail.WidthRequest : detailWidth;
-		const bool sliding = spec.detailReveal < 1.0f;
 		const auto detailFlags = spec.stretchDetail ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed;
-		ImGui::TableSetupColumn("##Detail", detailFlags | (sliding ? ImGuiTableColumnFlags_NoResize : 0),
+		ImGui::TableSetupColumn("##Detail", detailFlags | resizeFlags,
 			sliding ? std::max(1.0f, expandedWidth * spec.detailReveal) : detailWidth);
 		ImGui::TableNextRow();
 		ImGui::TableSetColumnIndex(0);
