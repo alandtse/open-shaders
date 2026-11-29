@@ -143,6 +143,8 @@ public:
 	/// Publishes the tone pass result to ISHDR and HDR Display without changing frame ownership.
 	void SetPostProcessingFallback(bool fallback);
 	bool IsPostProcessingFallback() const { return postProcessingFallback; }
+	/// True during the scene's post-processing; false for the engine's 3D menu pass.
+	bool inScenePostProcessing = false;
 	/** Dispatches the HDR tonemap pass when a feature replaces vanilla rendering. */
 	bool HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
 	/** Binds a_output as the sole render target (no depth-stencil) and syncs shadowState's

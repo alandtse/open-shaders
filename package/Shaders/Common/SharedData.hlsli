@@ -10,11 +10,6 @@
 
 namespace SharedData
 {
-	static const uint TonemapOwnerVanilla = 0;
-	static const uint TonemapOwnerPostProcessing = 1;
-	static const uint TonemapOwnerEffects11 = 2;
-	static const uint TonemapOwnerPostProcessingFallback = 3;
-
 	cbuffer SharedData : register(b5)
 	{
 		float4 WaterData[25];
@@ -65,6 +60,12 @@ namespace SharedData
 		WindField::TransientWindSource WindFieldTransientImpulses[WindField::TransientImpulseCapacity];
 		WindField::TransientWindSource WindFieldPreviousTransientImpulses[WindField::TransientImpulseCapacity];
 	};
+
+	// Declared after the cbuffer: DXC otherwise drops its members out of the namespace
+	static const uint TonemapOwnerVanilla = 0;
+	static const uint TonemapOwnerPostProcessing = 1;
+	static const uint TonemapOwnerEffects11 = 2;
+	static const uint TonemapOwnerPostProcessingFallback = 3;
 
 	struct GrassLightingSettings
 	{

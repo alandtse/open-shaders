@@ -4205,6 +4205,5 @@
     "ui.vr.color_coding_primary": "",
     "ui.vr.color_coding_secondary": "",
     "ui.vr.primary_controller": "",
-    "ui.vr.secondary_controller": "",
-    "feature.weather_picker.toggle_with": "Переключить с помощью "
+    "ui.vr.secondary_controller": ""
 }

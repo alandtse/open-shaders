@@ -4120,18 +4120,5 @@
     "ui.vr.color_coding_primary": "",
     "ui.vr.color_coding_secondary": "",
     "ui.vr.primary_controller": "",
-    "ui.vr.secondary_controller": "",
-    "feature.exp_height_fog.depth_distribution_scale": "",
-    "feature.exp_height_fog.directional_shadow_bias": "",
-    "feature.exp_height_fog.grid_depth_slices": "",
-    "feature.exp_height_fog.grid_pixel_size": "",
-    "feature.exp_height_fog.history_miss_samples": "",
-    "feature.exp_height_fog.sample_jitter_multiplier": "",
-    "feature.exp_height_fog.sample_jitter_multiplier_tooltip": "",
-    "feature.exp_height_fog.temporal_history_weight": "",
-    "feature.exp_height_fog.upsample_jitter_multiplier": "",
-    "feature.exp_height_fog.upsample_jitter_multiplier_tooltip": "",
-    "feature.exp_height_fog.volumetric_view_distance": "",
-    "feature.perf_overlay.position": "",
-    "feature.weather_picker.toggle_with": ""
+    "ui.vr.secondary_controller": ""
 }

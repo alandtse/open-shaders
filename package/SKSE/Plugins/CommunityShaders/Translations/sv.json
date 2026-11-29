@@ -6905,14 +6905,5 @@
     "ui.vr.color_coding_primary": "Gul = primär handkontroll",
     "ui.vr.color_coding_secondary": "Blå = sekundär handkontroll",
     "ui.vr.primary_controller": "(Primär handkontroll)",
-    "ui.vr.secondary_controller": "(Sekundär handkontroll)",
-    "feature.scene_manager.overwrites.export.toolbar_tooltip": "Skriver en eller flera funktioners inställningar till ett Baseline-förinställningspaket, som tillämpas från sidan Förinställningar. Scenlager utelämnas.\nFör en fullständig förinställning med scenlager använder du Exportera förinställning i CS-redigeraren (Ctrl+Skift+S).",
-    "feature.scene_manager.overwrites.feature": "Funktion",
-    "feature.scene_manager.overwrites.not_applied_tooltip": "Dessa anger inställningar som funktionen saknar, så de hoppas över. Klicka för att bara lista dem.",
-    "feature.scene_manager.overwrites.open_pack_tooltip": "Öppna paketmappen. Ta bort paketet från sidan Förinställningar.",
-    "feature.scene_manager.overwrites.pack": "Paket",
-    "feature.scene_manager.overwrites.settings": "Inställningar",
-    "feature.scene_manager.overwrites.status": "Status",
-    "feature.scene_manager.overwrites.status_applied": "Tillämpad",
-    "feature.weather_picker.toggle_with": "Växla med "
+    "ui.vr.secondary_controller": "(Sekundär handkontroll)"
 }

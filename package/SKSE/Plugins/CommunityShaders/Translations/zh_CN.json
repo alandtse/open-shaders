@@ -7526,15 +7526,5 @@
     "ui.vr.color_coding_primary": "黄色 = 主手柄",
     "ui.vr.color_coding_secondary": "蓝色 = 副手柄",
     "ui.vr.primary_controller": "（主手柄）",
-    "ui.vr.secondary_controller": "（副手柄）",
-    "feature.light_limit_fix.local_shadow_slots_format": "%d（{} MB）",
-    "feature.scene_manager.overwrites.export.toolbar_tooltip": "将一个或多个功能的设置保存为启动时加载的覆盖文件。",
-    "feature.scene_manager.overwrites.feature": "功能",
-    "feature.scene_manager.overwrites.not_applied_tooltip": "这些条目引用了所属功能中不存在的设置，因此被跳过。单击可仅显示这些条目。",
-    "feature.scene_manager.overwrites.open_pack_tooltip": "打开预设包文件夹。请在预设页面移除预设包。",
-    "feature.scene_manager.overwrites.pack": "预设包",
-    "feature.scene_manager.overwrites.settings": "设置",
-    "feature.scene_manager.overwrites.status": "状态",
-    "feature.scene_manager.overwrites.status_applied": "已应用",
-    "feature.weather_picker.toggle_with": "切换键："
+    "ui.vr.secondary_controller": "（副手柄）"
 }
