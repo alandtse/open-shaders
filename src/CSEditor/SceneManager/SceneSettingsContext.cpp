@@ -515,11 +515,19 @@ void SceneSettingsManager::MarkContextUserSettingsModified(const SceneContextId&
 	}
 }
 
-void SceneSettingsManager::CommitContextUserEntryMutation(const SceneContextId& context, bool deferSave,
-	bool replaceMalformedEntries)
+bool SceneSettingsManager::PreviewOwns(const SceneContextId& context, std::string_view feature) const
 {
+	return IsContextEditPreviewActive() && contextEdit->feature == feature && IsSameSceneContext(contextEdit->context, context);
+}
+
+void SceneSettingsManager::CommitContextUserEntryMutation(const SceneContextId& context, std::string_view feature, bool deferSave)
+{
+	if (PreviewOwns(context, feature)) {
+		MarkEntriesLoaded();
+		return;
+	}
 	BumpEntryPresentationRevision();
-	MarkContextUserSettingsModified(context, replaceMalformedEntries);
+	MarkContextUserSettingsModified(context, true);
 	// A deferred edit holds the resolve with the save, so a drag does not run ResolveAndApply
 	// mid-DrawSettings for every feature holding an active scene override.
 	if (deferSave)
@@ -659,7 +667,7 @@ void SceneSettingsManager::SetContextEntriesPaused(const SceneContextId& context
 	if (!changed)
 		return;
 	if (source == EntrySource::User) {
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 	} else {
 		BumpEntryPresentationRevision();
 		ReapplyIfActive();
@@ -668,7 +676,7 @@ void SceneSettingsManager::SetContextEntriesPaused(const SceneContextId& context
 
 void SceneSettingsManager::ClearContextEntries(const SceneContextId& context, std::string_view featureShortName, const SettingSelection& selection)
 {
-	if (contextEdit && contextEdit->context == context && (featureShortName.empty() || featureShortName == contextEdit->feature))
+	if (contextEdit && contextEdit->context == context && featureShortName.empty())
 		DiscardContextEdit();
 	auto* contextEntries = GetContextEntriesMut(context);
 	if (!contextEntries)
@@ -681,7 +689,7 @@ void SceneSettingsManager::ClearContextEntries(const SceneContextId& context, st
 		       (!selection || selection->contains({ entry.featureShortName, entry.settingPath, entry.settingKey }));
 	});
 	if (removed != 0)
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 }
 
 bool SceneSettingsManager::HasAnyUserEntries() const
@@ -946,7 +954,7 @@ std::optional<size_t> SceneSettingsManager::AddContextSetting(const SceneContext
 	contextEntries->push_back(
 		MakeUserEntry(featureShortName, settingPath, settingKey, std::move(*value), context.period));
 
-	CommitContextUserEntryMutation(context, deferSave);
+	CommitContextUserEntryMutation(context, featureShortName, deferSave);
 	return FindContextUserEntry(context, featureShortName, settingPath, settingKey);
 }
 
@@ -962,6 +970,14 @@ void SceneSettingsManager::UpdateContextEntryValues(const SceneContextId& contex
 	if (!ApplyEntryValueUpdates(rules.label, rules.sceneType, *contextEntries, updates, rules.requireNumeric,
 			userEntriesChanged))
 		return;
+	if (IsContextEditPreviewActive() && std::ranges::all_of(updates, [&](const auto& update) {
+			const auto& entry = (*contextEntries)[update.index];
+			return entry.source == EntrySource::User && entry.period == context.period && PreviewOwns(context, entry.featureShortName);
+		})) {
+		resolverDirty = true;
+		MarkSceneValuesDirty();
+		return;
+	}
 	if (userEntriesChanged)
 		MarkContextUserSettingsModified(context, false);
 
@@ -1061,6 +1077,13 @@ void SceneSettingsManager::RemoveContextSetting(const SceneContextId& context, s
 		return;
 	}
 
+	if (PreviewOwns(context, contextEntries[index].featureShortName) && contextEntries[index].period == context.period) {
+		auto* target = GetContextEntriesMut(context);
+		target->erase(target->begin() + static_cast<ptrdiff_t>(index));
+		MarkEntriesLoaded();
+		return;
+	}
+
 	switch (context.type) {
 	case SceneContextType::Interior:
 	case SceneContextType::TimeOfDay:
@@ -1095,7 +1118,7 @@ bool SceneSettingsManager::TombstoneContextSetting(const SceneContextId& context
 		auto& entry = (*contextEntries)[*existing];
 		entry.deleted = true;
 		entry.paused = false;
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 		return true;
 	}
 
@@ -1109,7 +1132,7 @@ bool SceneSettingsManager::TombstoneContextSetting(const SceneContextId& context
 
 	contextEntries->push_back(
 		MakeUserEntry(featureShortName, settingPath, settingKey, std::move(value), context.period, true));
-	CommitContextUserEntryMutation(context);
+	CommitContextUserEntryMutation(context, featureShortName);
 	return true;
 }
 
@@ -1124,7 +1147,7 @@ void SceneSettingsManager::ClearContextTombstone(const SceneContextId& context,
 	if (!existing || *existing >= contextEntries->size() || !(*contextEntries)[*existing].deleted)
 		return;
 	contextEntries->erase(contextEntries->begin() + static_cast<ptrdiff_t>(*existing));
-	CommitContextUserEntryMutation(context);
+	CommitContextUserEntryMutation(context, featureShortName);
 }
 
 void SceneSettingsManager::TogglePauseContextEntry(const SceneContextId& context, size_t index, bool featureToolbar)
@@ -1135,7 +1158,9 @@ void SceneSettingsManager::TogglePauseContextEntry(const SceneContextId& context
 	auto& entry = (*contextEntries)[index];
 	if (entry.source == EntrySource::User) {
 		entry.paused = !entry.paused;
-		CommitContextUserEntryMutation(context);
+		auto entryContext = context;
+		entryContext.period = entry.period;
+		CommitContextUserEntryMutation(entryContext, entry.featureShortName);
 	} else if ((featureToolbar || !HasPendingContextEdit()) && SetPresetEntryPaused(entry, !entry.paused, featureToolbar)) {
 		BumpEntryPresentationRevision();
 		ReapplyIfActive();
@@ -1160,6 +1185,11 @@ void SceneSettingsManager::RevertContextEntryToDefault(const SceneContextId& con
 	entry.value = *defaultValue;
 	entry.originalValue = entry.value;
 	// Only the value moved, so the presentation caches hold: no revision bump, unlike a mutation.
+	if (entry.period == context.period && PreviewOwns(context, entry.featureShortName)) {
+		MarkSceneValuesDirty();
+		resolverDirty = true;
+		return;
+	}
 	MarkContextUserSettingsModified(context, false);
 	CommitSceneSettingChanges();
 }

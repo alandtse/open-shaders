@@ -633,7 +633,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopySettingsToContext(con
 	if (!result.Changed() || deferCommit)
 		return result;
 
-	CommitContextUserEntryMutation(destination);
+	CommitContextUserEntryMutation(destination, featureShortName);
 	return result;
 }
 

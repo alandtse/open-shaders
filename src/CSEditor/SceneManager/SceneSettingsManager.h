@@ -1513,8 +1513,9 @@ private:
 	void MarkContextUserSettingsModified(const SceneContextId& context, bool replaceMalformedEntries);
 	/** @brief One presentation bump, one mark and one save for a mutation spanning a whole context.
 	 *  @param deferSave Holds the save and the resolve until the edit settles. */
-	void CommitContextUserEntryMutation(const SceneContextId& context, bool deferSave = false,
-		bool replaceMalformedEntries = true);
+	void CommitContextUserEntryMutation(const SceneContextId& context, std::string_view feature, bool deferSave = false);
+	/// Whether edits to this feature and context belong to the active in-memory draft.
+	bool PreviewOwns(const SceneContextId& context, std::string_view feature) const;
 	/// The value a fresh entry pins: the layers beneath the context, or the feature's own value where
 	/// the context stacks on nothing.
 	std::optional<json> CaptureContextValue(const SceneContextId& context, const SettingAddress& address);

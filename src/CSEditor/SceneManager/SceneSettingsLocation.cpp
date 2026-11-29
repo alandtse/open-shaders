@@ -425,6 +425,14 @@ void SceneSettingsManager::SetLocationEntryTransitionSeconds(LocationTargetType 
 	if (!changed)
 		return;
 
+	if (IsContextEditPreviewActive() && std::ranges::all_of(expandedIndices, [&](size_t index) {
+			const auto& entry = locationEntries[index];
+			return PreviewOwns({ .type = SceneContextType::Location, .period = entry.period, .locationType = type, .locationFormKey = formKey }, entry.featureShortName);
+		})) {
+		MarkSceneValuesDirty();
+		resolverDirty = true;
+		return;
+	}
 	PrepareLocationUserSettingsMutation(type, formKey, false);
 	ReapplyAndSaveOrDefer(deferSave);
 }
