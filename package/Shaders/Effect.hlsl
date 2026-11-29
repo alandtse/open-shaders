@@ -1351,7 +1351,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0)
 				lightColor = Color::EffectLightToGamma(PhysSky::CompositeAerialPerspectiveReflection(Color::EffectLight(lightColor), physSkyViewDir, physSkyDist, SampBaseSampler));
 			else
-				lightColor = Color::EffectLightToGamma(PhysSky::CompositeAerialPerspective(Color::EffectLight(lightColor), physSkyViewDir, input.Position.xy, screenUV, physSkyDist, SampBaseSampler));
+				lightColor = Color::EffectLightToGamma(PhysSky::CompositeAerialPerspective(Color::EffectLight(lightColor), physSkyViewDir, input.Position.xy, Stereo::ConvertToStereoUV(screenUV, eyeIndex), physSkyDist, SampBaseSampler));
 #		endif
 		}
 	}
@@ -1364,7 +1364,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	                (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0 &&
 	                (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) == 0;
 	if (composeMedium) {
-		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, SampBaseSampler);
+		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, eyeIndex, SampBaseSampler);
 #		if defined(ADDBLEND)
 #			if defined(EFFECTS11)
 		blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);

@@ -8,7 +8,7 @@
 namespace
 {
 	// The engine's SkySound is a sound handle followed by its weather and SNAM data.
-	// AE 1.6.1170 layout; the play entry is resolved for both SE and AE.
+	// Type 3 is thunder; the layout matches SE, AE and VR.
 	struct WeatherSound
 	{
 		RE::BSSoundHandle handle;
@@ -63,9 +63,7 @@ void PhysicalSky::Settings::SanitizeLightning()
 
 void SkyLightning::InstallHooks()
 {
-	// ID 25673 is missing from the VR address library, so installing it there fails the plugin load.
-	if (!globals::game::isVR)
-		stl::detour_thunk<PlayWeatherSound>(REL::RelocationID(25673, 26217));
+	stl::detour_thunk<PlayWeatherSound>(REL::RelocationID(25674, 26217));
 }
 
 void SkyLightning::SetupResources()
@@ -336,8 +334,10 @@ void SkyLightning::Update(PhysicalSky& physicalSky, const std::string& currentWo
 	const float intensity = settings.lightningIntensity;
 	// Ownership follows the configured override, not source/shader readiness.
 	// A zero rate or a missing cloud must not bring vanilla lightning back.
-	const bool overrideWeather = physicalSky.IsActive() && intensity > 0.f;
-	available &= overrideWeather && physicalSky.VolumetricCloudsEnabled() && candidates && segments && readback && PlayWeatherSound::func.address() != 0;
+	const bool detourInstalled = PlayWeatherSound::func.address() != 0;
+	// Without the sound detour a discharge would be silent while vanilla lightning is suppressed.
+	const bool overrideWeather = physicalSky.IsActive() && intensity > 0.f && detourInstalled;
+	available &= overrideWeather && physicalSky.VolumetricCloudsEnabled() && candidates && segments && readback;
 	if (!available || worldspace != currentWorldspace) {
 		Cancel();
 		channel.clear();

@@ -86,12 +86,10 @@ void ViewAtmosphere::DrawSettings()
 {
 	ImGui::TextWrapped("%s", T(TKEY("ownership_hint"), "These settings control rendering quality, not the weather. Configure atmosphere and cloud appearance in Physical Sky, and fog density and lighting in Exponential Height Fog."));
 	bool enabled = settings.enabled != 0;
-	ImGui::BeginDisabled(globals::game::isVR);
 	if (ImGui::Checkbox(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), &enabled)) {
 		settings.enabled = enabled;
 		lastFrame = UINT32_MAX;
 	}
-	ImGui::EndDisabled();
 	ImGui::TextWrapped("%s", T(TKEY("shared_hint"), "The shared volume requires active Physical Sky. Otherwise aerial perspective uses its LUT and volumetric fog uses separate volumes. Quality settings below also apply to standalone volumetric fog. Reflections use a separate low-resolution atmosphere and fog cache when the shared volume is enabled."));
 	ImGui::TextUnformatted(IsReady() ? T(TKEY("status_shared"), "Active: shared atmosphere and fog volume") : T(TKEY("status_separate"), "Active: separate rendering paths"));
 
@@ -196,7 +194,8 @@ bool ViewAtmosphere::Prepare()
 	}
 	auto& fog = globals::features::exponentialHeightFog;
 	const bool useFog = fog.IsActive();
-	const float2 screen = Util::ConvertToDynamic(float2{ float(globals::game::graphicsState->screenWidth), float(globals::game::graphicsState->screenHeight) });
+	const float2 screen = Util::ConvertToDynamic(globals::state->screenSize);
+	const uint32_t eyeCount = Util::EyeCount();
 	const uint32_t pixelSize = std::clamp(settings.nearPixelSize, 4u, 64u);
 	const uint32_t farPixelSize = std::max(pixelSize, std::clamp(settings.middlePixelSize, 4u, 64u));
 	const float maxDistance = 40000.0f / Util::Units::GAME_UNIT_TO_M;
@@ -211,7 +210,9 @@ bool ViewAtmosphere::Prepare()
 	for (;;) {
 		for (uint32_t i = 0; i < 3; ++i) {
 			auto& grid = next.grids[i];
-			grid.size = { std::max(1u, uint32_t(std::ceil(screen.x / (sizes[i] * gridScale[i])))), std::max(1u, uint32_t(std::ceil(screen.y / (sizes[i] * gridScale[i])))), layers[i], 0u };
+			const uint32_t width = std::max(1u, uint32_t(std::ceil(screen.x / (sizes[i] * gridScale[i]))));
+			// Each level splits into one contiguous half per eye; an odd width would put the seam inside a texel.
+			grid.size = { (width + eyeCount - 1u) / eyeCount * eyeCount, std::max(1u, uint32_t(std::ceil(screen.y / (sizes[i] * gridScale[i])))), layers[i], 0u };
 			const float scale = i == 0 ? 10.0f / Util::Units::GAME_UNIT_TO_M : ends[i];
 			grid.depth = float4{ ends[i], ends[i + 1], scale, std::log2(1.0f + (ends[i + 1] - ends[i]) / scale) };
 		}
@@ -277,7 +278,10 @@ bool ViewAtmosphere::Prepare()
 	next.history = float4{ !changed && lastFrame != UINT32_MAX && lastFrame + 1u == globals::state->frameCount && temporal ? historyWeight : 0.0f,
 		temporal && historyWeight > 0.0f ? 1.0f : 0.0f,
 		temporal && historyWeight > 0.0f ? std::clamp(settings.sampleJitter, 0.0f, 1.0f) : 0.0f, 0 };
-	next.clipToWorld = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Invert();
+	for (uint32_t eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++)
+		next.clipToWorld[eyeIndex] = globals::game::frameBufferCached.GetCameraViewProjUnjittered(eyeIndex).Invert();
+	if (eyeCount == 1u)
+		next.clipToWorld[1] = next.clipToWorld[0];
 	data = next;
 	prepared = true;
 	return true;
@@ -577,7 +581,7 @@ void ViewAtmosphere::ClearShaderCache()
 
 bool ViewAtmosphere::CompositeEnabled()
 {
-	if (!loaded || globals::game::isVR || !globals::deferred->postWaterHookInstalled || !globals::shaderCache->IsEnabled() ||
+	if (!loaded || !globals::deferred->postWaterHookInstalled || !globals::shaderCache->IsEnabled() ||
 		!globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].UAV)
 		return false;
 	const auto& sky = globals::features::physicalSky;

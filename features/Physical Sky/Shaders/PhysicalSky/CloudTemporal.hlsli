@@ -1,6 +1,7 @@
 #ifndef PHYSICAL_SKY_CLOUD_TEMPORAL_HLSLI
 #define PHYSICAL_SKY_CLOUD_TEMPORAL_HLSLI
 
+#include "PhysicalSky/CloudEye.hlsli"
 #include "PhysicalSky/CloudPhase.hlsli"
 
 uint2 CloudPhaseOffset()
@@ -24,10 +25,11 @@ float2 CloudScreenUv(uint2 pixel)
 	return FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((pixel + 0.5) * info.rcpFrameDim);
 }
 
-float3 CloudScreenRay(uint2 pixel)
+float3 CloudScreenRay(uint2 pixel, out uint eyeIndex)
 {
-	const float2 uv = CloudScreenUv(pixel);
-	const float4 position = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2, -2) + float2(-1, 1), 1, 1));
+	const Stereo::EyeUV eyeUv = Stereo::UnpackEyeUV(CloudScreenUv(pixel));
+	eyeIndex = eyeUv.index;
+	const float4 position = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(eyeUv.uv * float2(2, -2) + float2(-1, 1), 1, 1));
 	return normalize(position.xyz / position.w);
 }
 
@@ -36,11 +38,22 @@ float3 CloudScreenRay(uint2 pixel)
 float CloudSceneDeviceDepth(uint2 pixel, uint footprint)
 {
 	const uint2 origin = (pixel / footprint) * footprint;
-	const uint2 maximum = uint2(VolumetricCloudBuffer[0].activeFrameDim) - 1u;
+	const uint2 frameDim = uint2(VolumetricCloudBuffer[0].activeFrameDim);
+	const uint2 maximum = frameDim - 1u;
+#ifdef VR
+	const uint eyeIndex = Stereo::GetEyeIndexFromPixel(pixel, frameDim);
+#endif
 	float depth = FrameBuffer::NearPlaneDepth();
 	[unroll] for (uint y = 0u; y < footprint; ++y)
 		[unroll] for (uint x = 0u; x < footprint; ++x)
-			depth = FrameBuffer::FartherDepth(depth, TexDepth[min(origin + uint2(x, y), maximum)]);
+	{
+		const uint2 address = min(origin + uint2(x, y), maximum);
+#ifdef VR
+		depth = FrameBuffer::FartherDepth(depth, TexDepth[Stereo::ClampToEyeBounds(int2(address), eyeIndex, float2(frameDim))]);
+#else
+		depth = FrameBuffer::FartherDepth(depth, TexDepth[address]);
+#endif
+	}
 	return depth;
 }
 
@@ -49,7 +62,7 @@ float CloudHistoryBlend(float2 motion)
 	return saturate((length(motion) - 0.0001) * 2500.0) * 0.5 + 0.5;
 }
 
-float3 CloudSampleDisplacement(float3 ray, float4 metadata, float opacity, float4 stormMotion, out float uncertainty, out float projectionDepth)
+float3 CloudSampleDisplacement(float3 ray, float4 metadata, float opacity, float4 stormMotion, uint eyeIndex, out float uncertainty, out float projectionDepth)
 {
 	const VolumetricCloudData info = VolumetricCloudBuffer[0];
 	projectionDepth = metadata.x;
@@ -63,7 +76,7 @@ float3 CloudSampleDisplacement(float3 ray, float4 metadata, float opacity, float
 	float lowDepth = DecodeCloudDepth(metadata.x);
 	float2 projectionWeights = float2(1.0 - cirrusFraction, cirrusFraction);
 	if (cirrusFraction > 0.0 && cirrusFraction < 0.99) {
-		const float3 planetEye = float3(0, 0, FrameBuffer::CameraPosAdjust[0].z - info.bottomZ + info.planetRadius);
+		const float3 planetEye = float3(0, 0, FrameBuffer::CameraPosAdjust[eyeIndex].z - info.bottomZ + info.planetRadius);
 		const float2 shell = IntersectSpherePair(planetEye, ray, info.planetRadius + info.cirrusAltitude);
 		const float cirrusDepth = shell.x >= 0.0 ? shell.x : shell.y;
 		if (cirrusDepth > 0.0) {
@@ -77,12 +90,12 @@ float3 CloudSampleDisplacement(float3 ray, float4 metadata, float opacity, float
 			}
 		}
 	}
-	const float2 position = (FrameBuffer::CameraPosAdjust[0].xy + ray.xy * lowDepth - info.noiseWindOffset) * GAME_UNIT_TO_M;
+	const float2 position = (FrameBuffer::CameraPosAdjust[eyeIndex].xy + ray.xy * lowDepth - info.noiseWindOffset) * GAME_UNIT_TO_M;
 	const float2 shearChange = (info.cloudShapeShear - info.previousShapeShear) * smoothstep(0.0, 1.0, height);
 	const float2 fieldDelta = CloudPreviousFieldOffset(position, -shearChange * GAME_UNIT_TO_M, info.cloudEvolution);
 	float3 lowDisplacement = float3(info.cloudWindDelta - fieldDelta * GAME_UNITS_PER_METER,
 		info.cloudEvolutionDelta * (4.0 * height * (1.0 - height)));
-	const float localWeight = LocalNdfMotionWeight(FrameBuffer::CameraPosAdjust[0].xy + ray.xy * lowDepth, height, info);
+	const float localWeight = LocalNdfMotionWeight(FrameBuffer::CameraPosAdjust[eyeIndex].xy + ray.xy * lowDepth, height, info);
 	const float localMotionUncertainty = length(lowDisplacement) * localWeight;
 	lowDisplacement *= 1.0 - localWeight;
 	// Ownership comes from nonzero extinction integrated on this ray. A mean
@@ -92,7 +105,7 @@ float3 CloudSampleDisplacement(float3 ray, float4 metadata, float opacity, float
 	const float stormUncertainty = stormWeight * (1.0 - stormWeight) * length(stormDisplacement - lowDisplacement);
 	lowDisplacement = lerp(lowDisplacement, stormDisplacement, stormWeight);
 	const float2 currentRelativeXY = ray.xy * lowDepth;
-	const float2 previousRelativeXY = currentRelativeXY + FrameBuffer::CameraPosAdjust[0].xy - info.previousCamera.xy - lowDisplacement.xy;
+	const float2 previousRelativeXY = currentRelativeXY + FrameBuffer::CameraPosAdjust[eyeIndex].xy - info.previousCamera[eyeIndex].xy - lowDisplacement.xy;
 	const float previousRadius = info.noisePadding.x > 0.0 ? info.noisePadding.x : info.cloudCurvatureRadius;
 	const float curvatureDisplacement = (1.0 - stormWeight) *
 	                                    (dot(previousRelativeXY - currentRelativeXY, previousRelativeXY + currentRelativeXY) / info.cloudCurvatureRadius +
@@ -153,12 +166,12 @@ CloudTemporalSample ReconstructCloudSamples(float transmittances[4], float4 colo
 }
 
 CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<float4> color, Texture2D<float4> depth, Texture2D<float2> mask,
-	float2 position, int2 maximum, bool reweightEmpty)
+	float2 position, int2 minimum, int2 maximum, bool reweightEmpty)
 {
 	if (!reweightEmpty) {
 		uint2 dimensions;
 		transmittance.GetDimensions(dimensions.x, dimensions.y);
-		const float2 uv = (clamp(position, 0.0, float2(maximum)) + 0.5) / float2(dimensions);
+		const float2 uv = (clamp(position, float2(minimum), float2(maximum)) + 0.5) / float2(dimensions);
 		CloudTemporalSample result;
 		result.transmittance = transmittance.SampleLevel(TransmittanceSampler, uv, 0);
 		result.color = color.SampleLevel(TransmittanceSampler, uv, 0);
@@ -173,7 +186,7 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 	float2 masks[4];
 	[unroll] for (uint i = 0u; i < 4u; ++i)
 	{
-		const int2 pixel = clamp(base + int2(i & 1u, i >> 1u), 0, maximum);
+		const int2 pixel = clamp(base + int2(i & 1u, i >> 1u), minimum, maximum);
 		transmittances[i] = transmittance[pixel];
 		colors[i] = color[pixel];
 		metadata[i] = depth[pixel];
@@ -182,12 +195,12 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 	return ReconstructCloudSamples(transmittances, colors, metadata, masks, saturate(position - floor(position)), reweightEmpty);
 }
 
-bool CloudFootprintHasCloud(Texture2D<float4> color, float2 position, int2 maximum)
+bool CloudFootprintHasCloud(Texture2D<float4> color, float2 position, int2 minimum, int2 maximum)
 {
 	const int2 base = int2(floor(position));
 	float opacity = 0.0;
 	[unroll] for (uint i = 0u; i < 4u; ++i)
-		opacity = max(opacity, color[clamp(base + int2(i & 1u, i >> 1u), 0, maximum)].a);
+		opacity = max(opacity, color[clamp(base + int2(i & 1u, i >> 1u), minimum, maximum)].a);
 	return opacity > 0.0;
 }
 
@@ -248,16 +261,16 @@ void AccumulateCloudSurface(inout CloudSurfaceAccumulator accumulator, int2 pixe
 }
 
 bool ReconstructCloudSurface(float2 position, float sceneDepth, out CloudTemporalSample result,
-	out float2 depthRange, out float4 sampleMinimum, out float4 sampleMaximum, out float motionDepth, out float4 stormMotion)
+	out float2 depthRange, out float4 sampleMinimum, out float4 sampleMaximum, out float motionDepth, out float4 stormMotion,
+	int2 minimum, int2 maximum)
 {
 	const int2 base = int2(floor(position));
 	const float2 fraction = saturate(position - floor(position));
-	const int2 maximum = int2(VolumetricCloudBuffer[0].lowFrameDim) - 1;
 	CloudSurfaceAccumulator accumulator = (CloudSurfaceAccumulator)0;
 	accumulator.depthRange = float2(asfloat(0x7f7fffffu), 0);
 	accumulator.sampleMinimum = float4(asfloat(0x7f7fffffu).xxx, 1);
 	[unroll] for (uint i = 0u; i < 4u; ++i)
-		AccumulateCloudSurface(accumulator, clamp(base + int2(i & 1u, i >> 1u), 0, maximum), position, sceneDepth,
+		AccumulateCloudSurface(accumulator, clamp(base + int2(i & 1u, i >> 1u), minimum, maximum), position, sceneDepth,
 			((i & 1u) != 0u ? fraction.x : 1.0 - fraction.x) * (i >= 2u ? fraction.y : 1.0 - fraction.y));
 	// Sky gaps in foliage often have only foreground traces nearby, whose rays stop before the clouds behind.
 	[branch] if (!accumulator.found)
@@ -265,7 +278,7 @@ bool ReconstructCloudSurface(float2 position, float sceneDepth, out CloudTempora
 		[loop] for (int y = -CloudSurfaceSearchRadius; y <= 1 + CloudSurfaceSearchRadius; ++y)
 			[loop] for (int x = -CloudSurfaceSearchRadius; x <= 1 + CloudSurfaceSearchRadius; ++x)
 		{
-			const int2 pixel = clamp(base + int2(x, y), 0, maximum);
+			const int2 pixel = clamp(base + int2(x, y), minimum, maximum);
 			const float2 offset = float2(pixel) - position;
 			AccumulateCloudSurface(accumulator, pixel, position, sceneDepth, rcp(1.0 + dot(offset, offset)));
 		}
@@ -299,12 +312,12 @@ float3 RebaseCloudHistoryDepth(inout CloudTemporalSample history, float3 directi
 }
 
 void ResolveCloudHistoryVisibility(inout CloudTemporalSample history, CloudTemporalSample current,
-	float2 depthRange, float4 sampleMinimum, float4 sampleMaximum, float3 historyPosition, float2 currentUv, float minimumConfidence)
+	float2 depthRange, float4 sampleMinimum, float4 sampleMaximum, float3 historyPosition, float2 currentUv, uint eyeIndex, float minimumConfidence)
 {
-	const float4 clip = mul(FrameBuffer::CameraViewProj[0], float4(historyPosition, 1));
+	const float4 clip = mul(FrameBuffer::CameraViewProj[eyeIndex], float4(historyPosition, 1));
 	float confidence = 1.0;
 	if (clip.w > 0.0) {
-		const float2 historyUv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+		const float2 historyUv = Stereo::ConvertToStereoUV(clip.xy / clip.w * float2(0.5, -0.5) + 0.5, eyeIndex);
 		const float cycleDisplacement = length((historyUv - currentUv) * VolumetricCloudBuffer[0].activeFrameDim) * 16.0;
 		confidence = max(smoothstep(0.0, 0.5, cycleDisplacement), minimumConfidence);
 	}
@@ -325,15 +338,15 @@ void ResolveCloudHistoryVisibility(inout CloudTemporalSample history, CloudTempo
 	history.lightning = lerp(current.lightning, history.lightning, historyWeight);
 }
 
-float4 LoadCloudBoundary(uint2 pixel, float3 ray)
+float4 LoadCloudBoundary(uint2 pixel, float3 ray, uint eyeIndex)
 {
 	const float4 rect = VolumetricCloudBuffer[0].ndfBoundaryRect;
-	const float2 camera = FrameBuffer::CameraPosAdjust[0].xy;
+	const float2 camera = FrameBuffer::CameraPosAdjust[eyeIndex].xy;
 	const float empty = asfloat(0x7f7fffffu);
 	const float exitX = abs(ray.x) > 1e-8 ? ((ray.x > 0.0 ? rect.z : rect.x) - camera.x) / ray.x : empty;
 	const float exitY = abs(ray.y) > 1e-8 ? ((ray.y > 0.0 ? rect.w : rect.y) - camera.y) / ray.y : empty;
 	const float3 depths = TexCloudBoundary.Load(int3(pixel, 0)).xyz;
-	const float viewCosine = max(abs(mul(FrameBuffer::CameraView[0], float4(ray, 0)).z), 1e-6);
+	const float viewCosine = max(abs(mul(FrameBuffer::CameraView[eyeIndex], float4(ray, 0)).z), 1e-6);
 	return float4(depths.x != empty ? DecodeCloudDepth(depths.x) / viewCosine : 0.0,
 		DecodeCloudDepth(-depths.y) / viewCosine,
 		depths.z != empty ? DecodeCloudDepth(depths.z) / viewCosine : 0.0,
@@ -371,16 +384,17 @@ cbuffer CloudDispatch : register(b3) { uint4 StormScreenRect; };
 	if (any(tid >= uint2(info.lowFrameDim)))
 		return;
 	const uint2 pixel = CloudTracePixel(tid);
-	const float3 ray = CloudScreenRay(pixel);
+	uint eyeIndex;
+	const float3 ray = CloudScreenRay(pixel, eyeIndex);
 	// This ray belongs to the checkerboard phase pixel, not the farthest
 	// surface in its 4x4 tile. A sky neighbour must not expose clouds behind terrain.
 	const float deviceDepth = CloudSceneDeviceDepth(pixel, 1u);
 	const float linearDepth = SharedData::GetScreenDepth(deviceDepth);
 	const float sceneDistance = FrameBuffer::ToStandardDepth(deviceDepth) >= 1.0 - 1e-6 ? 0.0 :
-	                                                                                      linearDepth / max(abs(mul(FrameBuffer::CameraView[0], float4(ray, 0)).z), 1e-6);
-	const float3 eye = FrameBuffer::CameraPosAdjust[0].xyz - float3(0, 0, info.bottomZ);
+	                                                                                      linearDepth / max(abs(mul(FrameBuffer::CameraView[eyeIndex], float4(ray, 0)).z), 1e-6);
+	const float3 eye = FrameBuffer::CameraPosAdjust[eyeIndex].xyz - float3(0, 0, info.bottomZ);
 	const float2 jitter = float2(CloudTemporalMarchHash(pixel, info.cloudFrameIndex), CloudSpatialMarchHash(pixel));
-	const VolumetricCloudResult result = RenderVolumetricCloudRay(ray, eye, sceneDistance, jitter, 0.0, LoadCloudBoundary(tid, ray), 0.0);
+	const VolumetricCloudResult result = RenderVolumetricCloudRay(ray, eye, sceneDistance, jitter, 0.0, LoadCloudBoundary(tid, ray, eyeIndex), 0.0);
 	RWTexTr[tid] = result.transmittance.x;
 	RWTexLum[tid] = float4(min(result.lum, 65504.0), 1.0 - result.transmittance.x);
 	RWStormMotion[tid] = result.stormMotion;
@@ -407,13 +421,14 @@ void RenderUpperViewPixel(uint2 tid)
 	if (any(tid >= uint2(info.lowFrameDim)))
 		return;
 	const uint2 pixel = CloudTracePixel(tid);
-	const float3 direction = CloudScreenRay(pixel);
+	uint eyeIndex;
+	const float3 direction = CloudScreenRay(pixel, eyeIndex);
 	const float deviceDepth = CloudSceneDeviceDepth(pixel, 1u);
-	const float sceneDistance = FrameBuffer::ToStandardDepth(deviceDepth) >= 1.0 - 1e-6 ? 0.0 : SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView[0], float4(direction, 0)).z), 1e-6);
-	const float3 eye = FrameBuffer::CameraPosAdjust[0].xyz - float3(0, 0, info.bottomZ);
+	const float sceneDistance = FrameBuffer::ToStandardDepth(deviceDepth) >= 1.0 - 1e-6 ? 0.0 : SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView[eyeIndex], float4(direction, 0)).z), 1e-6);
+	const float3 eye = FrameBuffer::CameraPosAdjust[eyeIndex].xyz - float3(0, 0, info.bottomZ);
 	// Integrate middle segments deterministically; the checkerboard already
 	// moves the view ray. Filter noise by the screen footprint, not march length.
-	const float2 pixelFootprint = 2.0 / max(abs(float2(FrameBuffer::CameraProjUnjittered[0][0][0], FrameBuffer::CameraProjUnjittered[0][1][1])) * info.activeFrameDim, 1.0);
+	const float2 pixelFootprint = 2.0 / max(abs(float2(FrameBuffer::CameraProjUnjittered[eyeIndex][0][0], FrameBuffer::CameraProjUnjittered[eyeIndex][1][1])) * float2(CloudEyeWidth(info.activeFrameDim.x), info.activeFrameDim.y), 1.0);
 	const VolumetricCloudResult upper = RenderUpperCloudRay(direction, eye, sceneDistance, CloudSpatialMarchHash(pixel), max(pixelFootprint.x, pixelFootprint.y) * CloudTraceScale);
 	StoreUpperCloudPixel(upper, tid);
 }
@@ -431,9 +446,11 @@ void RenderUpperViewPixel(uint2 tid)
 		return;
 	const float2 uv = CloudScreenUv(pixel);
 	const float sceneDepth = EncodeCloudDepth(SharedData::GetScreenDepth(CloudSceneDeviceDepth(pixel, 1u)));
-	const uint2 tracePixel = pixel >> (CloudTraceScale + 1u);
+	uint eyeIndex = Stereo::GetEyeIndexFromPixel(pixel, uint2(info.activeFrameDim));
+	const int4 traceBounds = CloudEyeTexelBounds(pixel, uint2(info.activeFrameDim), CloudTraceStride(), CloudPhaseOffset().x * CloudTraceScale);
+	const int4 historyBounds = CloudEyeBounds(eyeIndex, uint2(info.previousFrameDim));
+	const uint2 tracePixel = uint2(clamp(int2(pixel >> (CloudTraceScale + 1u)), traceBounds.xy, traceBounds.zw));
 	const float2 currentPosition = (float2(pixel) - CloudPhaseOffset() * CloudTraceScale) * (CloudTraceScale == 1u ? 0.25 : 0.125);
-	const int2 traceMaximum = int2(info.lowFrameDim) - 1;
 	CloudTemporalSample current;
 	float2 currentDepthRange;
 	float4 currentMinimum, currentMaximum;
@@ -442,7 +459,7 @@ void RenderUpperViewPixel(uint2 tid)
 #ifdef CLOUD_FAST_RECONSTRUCTION
 	uint2 traceDimensions;
 	TexVolLowAux.GetDimensions(traceDimensions.x, traceDimensions.y);
-	const float2 traceUv = (clamp(currentPosition, 0.0, float2(traceMaximum)) + 0.5) / traceDimensions;
+	const float2 traceUv = (clamp(currentPosition, float2(traceBounds.xy), float2(traceBounds.zw)) + 0.5) / traceDimensions;
 	CloudTemporalSample spatial;
 	spatial.transmittance = TexVolLowTr.SampleLevel(TransmittanceSampler, traceUv, 0);
 	spatial.color = TexVolLowLum.SampleLevel(TransmittanceSampler, traceUv, 0);
@@ -458,10 +475,10 @@ void RenderUpperViewPixel(uint2 tid)
 	// keep the same per-tap rejection as the higher quality path.
 	[branch] if (!currentValid)
 		currentValid = ReconstructCloudSurface(currentPosition, sceneDepth, current,
-			currentDepthRange, currentMinimum, currentMaximum, motionDepth, stormMotion);
+			currentDepthRange, currentMinimum, currentMaximum, motionDepth, stormMotion, traceBounds.xy, traceBounds.zw);
 #else
 	const bool currentValid = ReconstructCloudSurface(currentPosition, sceneDepth, current,
-		currentDepthRange, currentMinimum, currentMaximum, motionDepth, stormMotion);
+		currentDepthRange, currentMinimum, currentMaximum, motionDepth, stormMotion, traceBounds.xy, traceBounds.zw);
 #endif
 	float4 motionMetadata;
 	float motionOpacity;
@@ -477,31 +494,32 @@ void RenderUpperViewPixel(uint2 tid)
 #else
 		uint2 traceDimensions;
 		TexVolLowAux.GetDimensions(traceDimensions.x, traceDimensions.y);
-		const float2 traceUv = (clamp(currentPosition, 0.0, float2(traceMaximum)) + 0.5) / traceDimensions;
+		const float2 traceUv = (clamp(currentPosition, float2(traceBounds.xy), float2(traceBounds.zw)) + 0.5) / traceDimensions;
 		motionMetadata = TexVolLowAux.SampleLevel(TransmittanceSampler, traceUv, 0);
 		motionOpacity = TexVolLowLum.SampleLevel(TransmittanceSampler, traceUv, 0).a;
 		stormMotion = TexVolLowStormMotion.SampleLevel(TransmittanceSampler, traceUv, 0);
 #endif
 	}
-	const float3 ray = CloudScreenRay(pixel);
+	const float3 ray = CloudScreenRay(pixel, eyeIndex);
 	float uncertainty, depth;
-	const float3 displacement = CloudSampleDisplacement(ray, motionMetadata, motionOpacity, stormMotion, uncertainty, depth);
-	const float viewCosine = abs(mul(FrameBuffer::CameraView[0], float4(ray, 0)).z);
+	const float3 displacement = CloudSampleDisplacement(ray, motionMetadata, motionOpacity, stormMotion, eyeIndex, uncertainty, depth);
+	const float viewCosine = abs(mul(FrameBuffer::CameraView[eyeIndex], float4(ray, 0)).z);
 #ifdef CLOUD_FAST_RECONSTRUCTION
 	const float evolutionBlend = info.noisePadding.y;
 #else
-	const float2 projectionScale = abs(float2(FrameBuffer::CameraProjUnjittered[0][0][0], FrameBuffer::CameraProjUnjittered[0][1][1])) * info.activeFrameDim * 0.5;
+	const float2 projectionScale = abs(float2(FrameBuffer::CameraProjUnjittered[eyeIndex][0][0], FrameBuffer::CameraProjUnjittered[eyeIndex][1][1])) * float2(CloudEyeWidth(info.activeFrameDim.x), info.activeFrameDim.y) * 0.5;
 	const float evolutionBlend = max(info.noisePadding.y, CloudEvolutionBlend(uncertainty, depth, max(projectionScale.x, projectionScale.y) / max(viewCosine * viewCosine, 1e-4)));
 #endif
-	const float3 cameraDelta = FrameBuffer::CameraPosAdjust[0].xyz - info.previousCamera - displacement;
+	const float3 cameraDelta = FrameBuffer::CameraPosAdjust[eyeIndex].xyz - info.previousCamera[eyeIndex].xyz - displacement;
 	const float3 previousPosition = ray * DecodeCloudDepth(depth) + cameraDelta;
-	const float4 clip = mul(info.previousViewProj, float4(previousPosition, 1));
+	const float4 clip = mul(info.previousViewProj[eyeIndex], float4(previousPosition, 1));
 	const float2 previousUv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+	const float2 historyUvStereo = Stereo::ConvertToStereoUV(previousUv, eyeIndex);
 	CloudTemporalSample result = (CloudTemporalSample)0;
 	bool useHistory = info.historyValid != 0u && all(info.previousFrameDim > 0.0) && clip.w > 0.0 && all(previousUv == saturate(previousUv));
 	if (useHistory) {
 		result = ReconstructCloud(TexVolHistoryTr, TexVolHistoryLum, TexVolHistoryAux, TexLightningHistory,
-			previousUv * info.previousFrameDim - 0.5, int2(info.previousFrameDim) - 1, false);
+			historyUvStereo * info.previousFrameDim - 0.5, historyBounds.xy, historyBounds.zw, false);
 		const float3 historyPosition = RebaseCloudHistoryDepth(result, ray, previousPosition, cameraDelta);
 		const bool tracedPhase = all(((pixel >> (CloudTraceScale - 1u)) & 3u) == CloudPhaseOffset());
 		const bool traced = tracedPhase && (CloudTraceScale == 1u || abs(TexVolLowAux[tracePixel].y - sceneDepth) <= 0.064);
@@ -517,18 +535,18 @@ void RenderUpperViewPixel(uint2 tid)
 			// A static local volume has no wind displacement. Pure camera rotation
 			// also has no depth-reprojection residual, but moves its sharp silhouette
 			// across history texels. Include that motion without including TAA jitter.
-			const float4 currentDirection = mul(FrameBuffer::CameraViewProjUnjittered[0], float4(ray, 0));
-			const float4 previousDirection = mul(FrameBuffer::CameraPreviousViewProjUnjittered[0], float4(ray, 0));
+			const float4 currentDirection = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(ray, 0));
+			const float4 previousDirection = mul(FrameBuffer::CameraPreviousViewProjUnjittered[eyeIndex], float4(ray, 0));
 			if (currentDirection.w > 0.0 && previousDirection.w > 0.0) {
-				const float2 rotationPixels = (previousDirection.xy / previousDirection.w - currentDirection.xy / currentDirection.w) * (0.5 * info.activeFrameDim);
+				const float2 rotationPixels = (previousDirection.xy / previousDirection.w - currentDirection.xy / currentDirection.w) * (0.5 * float2(CloudEyeWidth(info.activeFrameDim.x), info.activeFrameDim.y));
 				localRotationConfidence = smoothstep(0.0, 0.5, length(rotationPixels)) * saturate(stormMotion.w / max(motionOpacity, 1e-6));
 			}
 		}
 		if (useHistory && currentValid && (any(cameraDelta != 0.0) || evolutionBlend > 0.0 || localRotationConfidence > 0.0))
-			ResolveCloudHistoryVisibility(result, current, currentDepthRange, currentMinimum, currentMaximum, historyPosition, uv, max(evolutionBlend * 2.0, localRotationConfidence));
+			ResolveCloudHistoryVisibility(result, current, currentDepthRange, currentMinimum, currentMaximum, historyPosition, uv, eyeIndex, max(evolutionBlend * 2.0, localRotationConfidence));
 #endif
 		if (useHistory && traced) {
-			const float weight = max(CloudHistoryBlend(previousUv - uv), evolutionBlend * 2.0);
+			const float weight = max(CloudHistoryBlend(previousUv - Stereo::ConvertFromStereoUV(uv, eyeIndex)), evolutionBlend * 2.0);
 			result.transmittance = BlendCloudTransmittance(result.transmittance, TexVolLowTr[tracePixel], weight);
 			result.color = lerp(result.color, TexVolLowLum[tracePixel], weight);
 			result.metadata = lerp(result.metadata, TexVolLowAux[tracePixel], weight);
@@ -544,7 +562,7 @@ void RenderUpperViewPixel(uint2 tid)
 #ifdef CLOUD_FAST_RECONSTRUCTION
 			useHistory = spatial.color.a > 0.0;
 #else
-			useHistory = CloudFootprintHasCloud(TexVolLowLum, currentPosition, traceMaximum);
+			useHistory = CloudFootprintHasCloud(TexVolLowLum, currentPosition, traceBounds.xy, traceBounds.zw);
 #endif
 	}
 	if (!useHistory) {
@@ -556,7 +574,7 @@ void RenderUpperViewPixel(uint2 tid)
 #ifdef CLOUD_FAST_RECONSTRUCTION
 			result = spatial;
 #else
-			result = ReconstructCloud(TexVolLowTr, TexVolLowLum, TexVolLowAux, TexLightningTrace, currentPosition, traceMaximum, true);
+			result = ReconstructCloud(TexVolLowTr, TexVolLowLum, TexVolLowAux, TexLightningTrace, currentPosition, traceBounds.xy, traceBounds.zw, true);
 #endif
 		}
 	}
@@ -690,10 +708,10 @@ float2 CloudCubePosition(float3 direction, uint face)
 	const float3 depthDirection = CloudCubeDirection(tracePixel, tid.z, dims.x / 4u);
 	const float4 motionMetadata = TexCubeTraceAux.SampleLevel(TransmittanceSampler, depthDirection, 0);
 	float uncertainty, depth;
-	const float3 displacement = CloudSampleDisplacement(direction, motionMetadata, TexCubeTraceLum.SampleLevel(TransmittanceSampler, depthDirection, 0).a, TexCubeStormMotion.SampleLevel(TransmittanceSampler, depthDirection, 0), uncertainty, depth);
+	const float3 displacement = CloudSampleDisplacement(direction, motionMetadata, TexCubeTraceLum.SampleLevel(TransmittanceSampler, depthDirection, 0).a, TexCubeStormMotion.SampleLevel(TransmittanceSampler, depthDirection, 0), 0u, uncertainty, depth);
 	const float cubeCosine = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
 	const float evolutionBlend = max(info.noisePadding.y, CloudEvolutionBlend(uncertainty, depth, 0.5 * dims.x / (cubeCosine * cubeCosine)));
-	const float3 cameraDelta = FrameBuffer::CameraPosAdjust[0].xyz - info.previousCamera - displacement;
+	const float3 cameraDelta = FrameBuffer::CameraPosAdjust[0].xyz - info.previousCamera[0].xyz - displacement;
 	const float3 previousPosition = direction * DecodeCloudDepth(depth) + cameraDelta;
 	const float3 previousDirection = normalize(previousPosition);
 	const float3 absoluteDirection = abs(previousDirection);

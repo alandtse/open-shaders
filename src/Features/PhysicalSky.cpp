@@ -2089,7 +2089,7 @@ void PhysicalSky::Reset()
 	}
 
 	// resolution
-	float2 res{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
+	float2 res = globals::state->screenSize;
 	float2 dynres = Util::ConvertToDynamic(res);
 	dynres = float2{ floor(dynres.x), floor(dynres.y) };
 
@@ -2703,9 +2703,10 @@ void PhysicalSky::HoldWaterSampler()
 	if (!waterSamplerModified)
 		return;
 	// The renderer re-binds slots marked modified when it flushes before a draw: drop s13's so ours stays for the batch.
-	auto& samplerModifiedBits = globals::game::shadowState->GetRuntimeData().PSSamplerModifiedBits;
-	originalPSWaterSamplerModifiedBits |= samplerModifiedBits & (1u << 13);
-	samplerModifiedBits &= ~(1u << 13);
+	auto shadowState = globals::game::shadowState;
+	GET_INSTANCE_MEMBER(PSSamplerModifiedBits, shadowState)
+	originalPSWaterSamplerModifiedBits |= PSSamplerModifiedBits & (1u << 13);
+	PSSamplerModifiedBits &= ~(1u << 13);
 }
 
 void PhysicalSky::RestoreWaterSampler()
@@ -2716,7 +2717,9 @@ void PhysicalSky::RestoreWaterSampler()
 	auto sampler = originalPSWaterSampler.get();
 	context->PSSetSamplers(13, 1, &sampler);
 	originalPSWaterSampler = nullptr;
-	globals::game::shadowState->GetRuntimeData().PSSamplerModifiedBits |= originalPSWaterSamplerModifiedBits;
+	auto shadowState = globals::game::shadowState;
+	GET_INSTANCE_MEMBER(PSSamplerModifiedBits, shadowState)
+	PSSamplerModifiedBits |= originalPSWaterSamplerModifiedBits;
 	originalPSWaterSamplerModifiedBits = 0;
 }
 

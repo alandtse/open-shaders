@@ -68,7 +68,7 @@ struct VolumetricCloudData
 
 	float3 dirlightDir;
 	float bottomZ;
-	float3 previousCamera;
+	float4 previousCamera[2];
 	float planetRadius;
 
 	float lowestCloudAltitude;
@@ -123,7 +123,7 @@ struct VolumetricCloudData
 	float msTransportExtinction;
 
 	float4 cloudEvolution;
-	row_major float4x4 previousViewProj;
+	row_major float4x4 previousViewProj[2];
 
 	float4 ndfBoundaryRect;
 	float4 localNdfRect;

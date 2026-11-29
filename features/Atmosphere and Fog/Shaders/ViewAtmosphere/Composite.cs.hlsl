@@ -20,17 +20,17 @@ RWTexture2D<float4> MainRW : register(u0);
 	const uint2 activeSize = uint2(clamp(float2(size) * FrameBuffer::DynamicResolutionParams1.xy, 1.0, float2(size)));
 	if (any(pixel >= activeSize))
 		return;
-	const float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) / float2(size));
+	const Stereo::EyeUV eye = Stereo::UnpackEyeUV(FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) / float2(size)));
 	const float depth = TexMediumDepth[pixel];
 	const bool fullCloudRay = FrameBuffer::ToStandardDepth(depth) >= 1.0 - 1e-6;
-	float4 position = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2, -2) + float2(-1, 1), depth, 1));
+	float4 position = mul(FrameBuffer::CameraViewProjInverse[eye.index], float4(eye.uv * float2(2, -2) + float2(-1, 1), depth, 1));
 	position.xyz /= position.w;
 	float4 color = MainRW[pixel];
 	// The world target is still gamma encoded here under linear lighting.
 	float3 sceneColor = PreExposure::Decode(color.rgb);
 	if (ENABLE_LL)
 		sceneColor = Color::SceneGammaToLinear(sceneColor);
-	sceneColor = ViewMedium::CompositeViewMedium(sceneColor, position.xyz, uv, SampColorSampler, fullCloudRay);
+	sceneColor = ViewMedium::CompositeViewMedium(sceneColor, position.xyz, eye.uv, eye.index, SampColorSampler, fullCloudRay);
 	if (ENABLE_LL)
 		sceneColor = Color::SceneLinearToGamma(sceneColor);
 	color.rgb = PreExposure::Encode(sceneColor);

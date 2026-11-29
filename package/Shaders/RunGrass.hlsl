@@ -1723,7 +1723,7 @@ PS_OUTPUT main(PS_INPUT input)
 		if (inReflection)
 			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspectiveReflection(psout.Diffuse.xyz, physSkyViewDir, length(input.WorldPosition.xyz), SampColorSampler);
 		else
-			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspective(psout.Diffuse.xyz, physSkyViewDir, input.HPosition.xy, screenUV, length(input.WorldPosition.xyz), SampColorSampler);
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspective(psout.Diffuse.xyz, physSkyViewDir, input.HPosition.xy, Stereo::ConvertToStereoUV(screenUV, eyeIndex), length(input.WorldPosition.xyz), SampColorSampler);
 	}
 #			endif
 

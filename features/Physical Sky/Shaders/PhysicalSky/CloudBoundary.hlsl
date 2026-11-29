@@ -18,6 +18,7 @@ cbuffer CloudBoundaryParameters : register(b0)
 	float4 localRect;
 	float4 localAltitude;
 	uint traceScale;
+	uint eyeIndex;
 };
 
 Texture2D<float2> CloudHeight : register(t0);
@@ -29,6 +30,9 @@ struct BoundaryVertex
 	float4 position: SV_Position;
 	float viewDepth: TEXCOORD0;
 	nointerpolation uint lowerBoundary: TEXCOORD1;
+#ifdef VR
+	float2 eyeClip: SV_ClipDistance0;
+#endif
 };
 
 float2 FieldUv(float2 worldXY)
@@ -59,13 +63,23 @@ BoundaryVertex vertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_Inst
 		const float top = localAltitude.y > 0.0 ? max(shearAltitude.w, (localAltitude.x + localAltitude.y) / GAME_UNIT_TO_M) : shearAltitude.w;
 		altitude = instanceId == 0u ? top : bottom;
 	}
-	const float2 relativeXY = worldXY - FrameBuffer::CameraPosAdjust[0].xy;
+#ifdef VR
+	const uint eye = eyeIndex;
+#else
+	const uint eye = 0u;
+#endif
+	const float2 relativeXY = worldXY - FrameBuffer::CameraPosAdjust[eye].xy;
 	const float curvatureMargin = instanceId == 0u ? dot(gridOriginSpacing.zw, gridOriginSpacing.zw) / (4.0 * cloudCurvatureRadius) : 0.0;
 	const float height = altitude - CloudCurvatureOffset(relativeXY, cloudCurvatureRadius) + curvatureMargin;
-	const float3 relative = float3(relativeXY, bottomZ + height - FrameBuffer::CameraPosAdjust[0].z);
+	const float3 relative = float3(relativeXY, bottomZ + height - FrameBuffer::CameraPosAdjust[eye].z);
 	BoundaryVertex output;
-	output.position = mul(FrameBuffer::CameraViewProj[0], float4(relative, 1));
-	output.viewDepth = mul(FrameBuffer::CameraView[0], float4(relative, 1)).z;
+	output.position = mul(FrameBuffer::CameraViewProj[eye], float4(relative, 1));
+#ifdef VR
+	// Both eyes share one target, so each eye is clipped to its own frustum before moving to its half.
+	output.eyeClip = output.position.w + float2(output.position.x, -output.position.x);
+	output.position.x = output.position.x * 0.5 + (eye == 0u ? -0.5 : 0.5) * output.position.w;
+#endif
+	output.viewDepth = mul(FrameBuffer::CameraView[eye], float4(relative, 1)).z;
 	output.lowerBoundary = instanceId;
 	const float stride = 4.0 * traceScale;
 	const float2 phase = CloudPhaseOffset(cloudFrameIndex) * traceScale;

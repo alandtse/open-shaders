@@ -18,7 +18,7 @@ namespace ViewAtmosphere
 		uint4 atlas;
 		uint4 flags;
 		float4 history;
-		row_major float4x4 clipToWorld;
+		row_major float4x4 clipToWorld[2];
 	};
 	Texture3D<float4> Luminance : register(t125);
 	Texture3D<float4> Transmittance : register(t126);
@@ -60,16 +60,32 @@ namespace ViewAtmosphere
 		return grid.size.z * log2((1.0 + max(distance - grid.depth.x, 0.0) / grid.depth.z) * 2.0 / (1.0 + ratio)) / grid.depth.w;
 	}
 
-	float3 AtlasUv(Grid grid, float2 uv, float slice)
+	/** @brief Eye and eye-local UV at the centre of a froxel texel in a packed stereo grid. */
+	Stereo::EyeUV TexelEye(Grid grid, uint3 coord)
 	{
-		const float2 xy = clamp(uv * grid.size.xy, 0.5, float2(grid.size.xy) - 0.5) + grid.offset.xy;
+		return Stereo::UnpackEyeUV((float2(coord.xy) + 0.5) / grid.size.xy);
+	}
+
+	float3 AtlasUv(Grid grid, float2 uv, float slice, uint eyeIndex)
+	{
+		const float2 packed = Stereo::ConvertToStereoUV(uv, eyeIndex);
+		float2 minimum = float2(0.5, 0.5);
+		float2 maximum = float2(grid.size.xy) - 0.5;
+#ifdef VR
+		const uint halfWidth = max(grid.size.x, 2u) >> 1;
+		minimum.x = float(eyeIndex) * float(halfWidth) + 0.5;
+		maximum.x = float(eyeIndex + 1u) * float(halfWidth) - 0.5;
+#endif
+		const float2 xy = clamp(packed * grid.size.xy, minimum, maximum) + grid.offset.xy;
 		return float3(xy, clamp(slice + 0.5, 0.5, float(grid.size.z) + 0.5)) / Data[0].atlas.xyz;
 	}
 
 	float3 Position(Grid grid, uint3 coord, float3 offset)
 	{
-		const float2 uv = (coord.xy + offset.xy) / grid.size.xy;
-		float4 ray = mul(Data[0].clipToWorld, float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1));
+		// Resolve the eye at the texel centre: a jittered offset near the seam would otherwise flip it.
+		const uint eye = TexelEye(grid, coord).index;
+		const float2 uv = Stereo::ConvertFromStereoUV((coord.xy + offset.xy) / grid.size.xy, eye);
+		float4 ray = mul(Data[0].clipToWorld[eye], float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1));
 		return normalize(ray.xyz / ray.w) * lerp(Distance(grid, coord.z), Distance(grid, coord.z + 1u), offset.z);
 	}
 
@@ -122,7 +138,7 @@ namespace ViewAtmosphere
 		return result;
 	}
 
-	Medium Sample(float2 uv, float distance, SamplerState samp)
+	Medium Sample(float2 uv, float distance, SamplerState samp, uint eyeIndex)
 	{
 		Medium result = Identity();
 		// Not unrolled: callers inline this several times and unrolling triples each copy.
@@ -132,7 +148,7 @@ namespace ViewAtmosphere
 			if (distance <= grid.depth.x)
 				break;
 			if (distance >= grid.depth.y) {
-				const float3 uvw = AtlasUv(grid, uv, grid.size.z);
+				const float3 uvw = AtlasUv(grid, uv, grid.size.z, eyeIndex);
 				result.luminance += result.transmittance * Luminance.SampleLevel(samp, uvw, 0).rgb;
 				result.transmittance *= Transmittance.SampleLevel(samp, uvw, 0).rgb;
 				continue;
@@ -142,8 +158,8 @@ namespace ViewAtmosphere
 			const float nearDistance = Distance(grid, slice);
 			const float farDistance = Distance(grid, slice + 1.0);
 			const float fraction = saturate((end - nearDistance) / max(farDistance - nearDistance, 1e-6));
-			const float3 nearUv = AtlasUv(grid, uv, slice);
-			const float3 farUv = AtlasUv(grid, uv, slice + 1.0);
+			const float3 nearUv = AtlasUv(grid, uv, slice, eyeIndex);
+			const float3 farUv = AtlasUv(grid, uv, slice + 1.0, eyeIndex);
 			const float3 nearL = Luminance.SampleLevel(samp, nearUv, 0).rgb;
 			const float3 farL = Luminance.SampleLevel(samp, farUv, 0).rgb;
 			const float3 nearT = Transmittance.SampleLevel(samp, nearUv, 0).rgb;

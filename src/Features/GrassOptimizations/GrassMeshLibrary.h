@@ -214,12 +214,6 @@ struct ShaderMaterialDBRefCount
 
 	static void Release(T* a_ptr)
 	{
-		// The database global has no VR address-library row, so VR releases the reference directly
-		if (globals::game::isVR) {
-			RE::BSTSmartPointerIntrusiveRefCount<T>::Release(a_ptr);
-			return;
-		}
-
 		using func_t = void (*)(void*, RE::BSShaderMaterial*);
 		static REL::Relocation<func_t> release{ RELOCATION_ID(100935, 107720) };
 		static REL::Relocation<void**> database{ RELOCATION_ID(517047, 403555) };

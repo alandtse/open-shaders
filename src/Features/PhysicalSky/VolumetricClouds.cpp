@@ -931,7 +931,6 @@ void PhysicalSky::RenderCloudCrossSection()
 void PhysicalSky::RenderCloudBoundary(const CloudBoundaryCB& a_data, NdfTextureSet a_textures)
 {
 	auto* context = globals::d3d::context;
-	cloudBoundaryCB->Update(a_data);
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->CSSetShaderResources(15, 1, &nullSrv);
 	const float clear[4] = { std::numeric_limits<float>::max(), 0.f, std::numeric_limits<float>::max(), 0.f };
@@ -964,7 +963,10 @@ void PhysicalSky::RenderCloudBoundary(const CloudBoundaryCB& a_data, NdfTextureS
 	context->VSSetConstantBuffers(12, 1, &perFrame);
 	context->VSSetSamplers(0, 1, &sampler);
 	context->VSSetShaderResources(0, 2, resources);
-	{
+	for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye) {
+		CloudBoundaryCB data = a_data;
+		data.eyeIndex = eye;
+		cloudBoundaryCB->Update(data);
 		CS_GPU_PASS("PhysicalSky::CloudBoundary");
 		context->DrawIndexedInstanced(kCloudBoundaryCells * kCloudBoundaryCells * 6u, 2, 0, 0, 0);
 	}
@@ -1200,7 +1202,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 
 		.dirlightDir = cloudLightDir,
 		.bottomZ = cbData.zBottom,
-		.previousCamera = volHistoryCamera,
+		.previousCamera = { volHistoryCamera[0], volHistoryCamera[1] },
 		.planetRadius = cbData.rPlanet,
 
 		.lowestCloudAltitude = KilometersToGameUnits(volumeBottomKm),
@@ -1254,7 +1256,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 
 		.cloudEvolution = { static_cast<float>(std::fmod(volWind.phase, phasePeriod)), volWind.disturbance,
 			static_cast<float>(std::fmod(previousWind.phase, phasePeriod)), previousWind.disturbance },
-		.previousViewProj = volHistoryViewProj,
+		.previousViewProj = { volHistoryViewProj[0], volHistoryViewProj[1] },
 
 		.ndfBoundaryRect = { boundaryOrigin.x, boundaryOrigin.y, boundaryOrigin.x + boundaryExtent.x, boundaryOrigin.y + boundaryExtent.y },
 		.localNdfRect = localRect,
@@ -1974,8 +1976,11 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		volMainHistoryValid = true;
 		volHistoryWind = volWind;
 		cloudStormManager.CommitMotion();
-		volHistoryViewProj = globals::game::frameBufferCached.GetCameraViewProj();
-		volHistoryCamera = float3{ cameraPosition.x, cameraPosition.y, cameraPosition.z };
+		for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye) {
+			volHistoryViewProj[eye] = frameBuffer.GetCameraViewProj(eye);
+			const auto eyeCamera = frameBuffer.GetCameraPosAdjust(eye);
+			volHistoryCamera[eye] = float4{ eyeCamera.x, eyeCamera.y, eyeCamera.z, 0.f };
+		}
 		volHistoryCurvatureRadius = cloudCurvatureRadius;
 		volHistoryFrameDim = state->isMapMenuOpen ? float2{} : frameDim;
 		++volFrameIndex;

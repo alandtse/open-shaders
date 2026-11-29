@@ -34,16 +34,18 @@ namespace
 	/** @brief The target ImageSpaceEffectHDR::Render last wrote adapted luminance to, replaying its downsample walk. */
 	std::optional<RE::RENDER_TARGET> GetEngineAdaptedLuminanceTarget()
 	{
-		// CommonLib's GetSingleton() wrongly dereferences this global: the manager is stored inline, not behind a pointer
-		static REL::Relocation<RE::BSGraphics::RenderTargetManager*> renderTargetManager{ REL::RelocationID(524970, 411451) };
 		static REL::Relocation<int32_t*> luminanceSwap{ REL::RelocationID(528109, 415054) };
 		static const auto* multipleReferences = RE::GetINISetting("bUseMultipleLuminanceReferences:Display");
 
 		// Render walks down from kHDR_DOWNSAMPLE0 in quarter steps until it reaches finalSize
 		const uint32_t finalSize = multipleReferences && multipleReferences->GetBool() ? 2 : 1;
-		const auto& source = renderTargetManager->renderTargetData[RE::RENDER_TARGETS::kHDR_DOWNSAMPLE0];
-		uint32_t width = source.width;
-		uint32_t height = source.height;
+		// The texture is measured because CommonLib's RenderTargetProperties does not match the VR record size
+		const auto& source = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kHDR_DOWNSAMPLE0];
+		D3D11_TEXTURE2D_DESC sourceDesc;
+		if (!Util::GetTexture2DDesc(Util::AsReal(source.RTV), sourceDesc))
+			return std::nullopt;
+		uint32_t width = sourceDesc.Width;
+		uint32_t height = sourceDesc.Height;
 		int32_t target = RE::RENDER_TARGETS::kHDR_DOWNSAMPLE0;
 		while (finalSize < width || finalSize < height) {
 			width = std::max((width + 3) / 4, finalSize);
@@ -1084,10 +1086,6 @@ bool EffectManager::WillEffectRun(EffectBase& a_effect, uint32_t enableSettingID
 
 void EffectManager::PublishAdaptedLuminance(ID3D11ShaderResourceView* a_adaptation)
 {
-	// The luminance swap global has no VR address-library row, so resolving it would abort on VR
-	if (globals::game::isVR)
-		return;
-
 	static REL::Relocation<RE::ImageSpaceTexture*> luminanceHistory{ RELOCATION_ID(513464, 391302) };
 
 	const auto adapted = GetEngineAdaptedLuminanceTarget();

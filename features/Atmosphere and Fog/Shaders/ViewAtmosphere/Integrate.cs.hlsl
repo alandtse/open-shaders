@@ -18,6 +18,7 @@ cbuffer MediumDispatch : register(b0)
 	const ViewAtmosphere::Grid grid = ViewAtmosphere::Data[0].grids[MediumLevel];
 	if (any(coord >= grid.size.xy))
 		return;
+	const Stereo::EyeUV eye = ViewAtmosphere::TexelEye(grid, uint3(coord, 0u));
 	float3 light = 0.0;
 	float3 tr = 1.0;
 	IntegratedLuminance[uint3(coord, 0) + grid.offset.xyz] = 0.0;
@@ -38,17 +39,18 @@ cbuffer MediumDispatch : register(b0)
 			tau.z < 1e-3 ? step * (1.0 - 0.5 * tau.z) : (1.0 - stepTr.z) / extinction.z);
 		float3 transient = 0.0;
 		if (SharedData::physSkyData.lightningColorIntensity.w > 0.0) {
-			const float3 worldPosition = position + FrameBuffer::CameraPosAdjust[0].xyz;
+			const float3 worldPosition = position + FrameBuffer::CameraPosAdjust[eye.index].xyz;
+			const float3 skylightingPosition = position + FrameBuffer::CameraPosAdjust[eye.index].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
 			sh2 visibilitySH = Skylighting::UNIT_SH;
 			if (ViewAtmosphere::Data[0].flags.z & 8u)
-				visibilitySH = Skylighting::Sample(position, 0.0);
+				visibilitySH = Skylighting::Sample(skylightingPosition, 0.0);
 			[unroll] for (uint emitter = 0u; emitter < 2u; ++emitter)
 			{
 				const float3 direction = normalize(Lightning::Emitter(emitter).xyz - worldPosition);
 				const float cosine = dot(normalize(position), direction);
 				float visibility = SharedData::InInterior ? 0.0 : 1.0;
 				if (ViewAtmosphere::Data[0].flags.z & 8u)
-					visibility *= Skylighting::EvaluateDiffuse(visibilitySH, direction, Skylighting::GetFadeOutFactor(position));
+					visibility *= Skylighting::EvaluateDiffuse(visibilitySH, direction, Skylighting::GetFadeOutFactor(skylightingPosition));
 				transient += Lightning::IncidentFrom(emitter, worldPosition) * visibility *
 				             (rayleigh * PhysSky::Phase::Rayleigh(cosine) + mie * PhysSky::Phase::CornetteShanks(cosine, SharedData::physSkyData.aerosolPhaseG) + source.a * (1.0 / (4.0 * 3.14159265)));
 			}

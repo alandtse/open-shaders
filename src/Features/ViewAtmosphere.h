@@ -86,10 +86,10 @@ private:
 		DirectX::XMUINT4 atlas;
 		DirectX::XMUINT4 flags;
 		float4 history;
-		float4x4 clipToWorld;
+		float4x4 clipToWorld[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(Parameters);
-	static_assert(sizeof(Grid) == 48 && sizeof(Parameters) == 256);
+	static_assert(sizeof(Grid) == 48 && sizeof(Parameters) == 320);
 	TexturePreview preview;
 	Parameters data{};
 	std::unique_ptr<StructuredBuffer> parameters;

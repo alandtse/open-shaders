@@ -516,7 +516,7 @@ float3 MiddleCloudDisplacement(float3 position)
 {
 	const VolumetricCloudData info = VolumetricCloudBuffer[0];
 	const float2 relative = position.xy - FrameBuffer::CameraPosAdjust[0].xy;
-	const float2 previous = relative + FrameBuffer::CameraPosAdjust[0].xy - info.previousCamera.xy - info.cirrusWindDelta;
+	const float2 previous = relative + FrameBuffer::CameraPosAdjust[0].xy - info.previousCamera[0].xy - info.cirrusWindDelta;
 	const float previousRadius = info.noisePadding.x > 0.0 ? info.noisePadding.x : info.cloudCurvatureRadius;
 	const float curveDelta = dot(previous - relative, previous + relative) / info.cloudCurvatureRadius +
 	                         dot(previous, previous) / previousRadius * ((info.cloudCurvatureRadius - previousRadius) / info.cloudCurvatureRadius);

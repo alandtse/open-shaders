@@ -25,16 +25,16 @@ Texture2D<float> TexDepth : register(t0);
 
 RWTexture2D<unorm float> RWTexOutput : register(u0);
 
-float TraceShadow(float2 pixelCenter, float depth, float jitter)
+float TraceShadow(float2 pixelCenter, float depth, float jitter, uint eyeIndex)
 {
 	const SharedData::PhysSkyData data = SharedData::physSkyData;
-	const float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(pixelCenter * data.rcpTexDim);
+	const float2 uv = Stereo::ConvertFromStereoUV(FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(pixelCenter * data.rcpTexDim), eyeIndex);
 	const bool skyRay = FrameBuffer::ToStandardDepth(depth) >= 1.0;
 	float4 posWorld = float4(2 * float2(uv.x, -uv.y + 1) - 1, skyRay ? 0.5 : depth, 1);
-	posWorld = mul(FrameBuffer::CameraViewProjInverse[0], posWorld);
+	posWorld = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], posWorld);
 	posWorld.xyz /= posWorld.w;
 	const float distance = length(posWorld.xyz);
-	return AtmosphereShadow::TraceShadow(posWorld.xyz / max(distance, 1e-20), skyRay ? AP_MAX_DIST : distance, jitter);
+	return AtmosphereShadow::TraceShadow(posWorld.xyz / max(distance, 1e-20), skyRay ? AP_MAX_DIST : distance, jitter, eyeIndex);
 }
 
 [numthreads(8, 8, 1)] void main(uint2 tid : SV_DispatchThreadID) {
@@ -42,6 +42,7 @@ float TraceShadow(float2 pixelCenter, float depth, float jitter)
 	const uint2 pxCoords = tid * RES_MULT;
 	if (any(pxCoords >= frameDim))
 		return;
+	const uint eyeIndex = Stereo::GetEyeIndexFromPixel(pxCoords, frameDim);
 
 	const uint2 seed = Random::pcg2d(tid);
 	const float jitter = Random::R2Modified(SharedData::FrameCountAlwaysActive, seed / 4294967295.f).x;
@@ -56,7 +57,8 @@ float TraceShadow(float2 pixelCenter, float depth, float jitter)
 	const float4 linearDepths = SharedData::GetScreenDepths(depths);
 	const float minDepth = min(min(linearDepths.x, linearDepths.y), min(linearDepths.z, linearDepths.w));
 	const float maxDepth = max(max(linearDepths.x, linearDepths.y), max(linearDepths.z, linearDepths.w));
-	const bool sharedRay = maxDepth - minDepth <= minDepth * 0.01;
+	// A block that spans the stereo seam must take its own ray for each eye.
+	const bool sharedRay = Stereo::GetEyeIndexFromPixel(lastCoords, frameDim) == eyeIndex && maxDepth - minDepth <= minDepth * 0.01;
 	const uint rayCount = sharedRay ? 1u : 4u;
 	[loop] for (uint i = 0; i < rayCount; ++i)
 	{
@@ -65,7 +67,7 @@ float TraceShadow(float2 pixelCenter, float depth, float jitter)
 			continue;
 		const float2 pixelCenter = sharedRay ? (float2(pxCoords) + float2(lastCoords) + 1.0) * 0.5 : pixel + 0.5;
 		const float depth = sharedRay ? dot(depths, 0.25) : depths[i];
-		const float shadow = TraceShadow(pixelCenter, depth, jitter);
+		const float shadow = TraceShadow(pixelCenter, depth, jitter, Stereo::GetEyeIndexFromPixel(pixel, frameDim));
 		[branch] if (sharedRay)
 		{
 			[unroll] for (uint j = 0; j < 4; ++j)
@@ -81,6 +83,6 @@ float TraceShadow(float2 pixelCenter, float depth, float jitter)
 		}
 	}
 #else
-	RWTexOutput[pxCoords] = TraceShadow(pxCoords + 0.5, TexDepth[pxCoords], jitter);
+	RWTexOutput[pxCoords] = TraceShadow(pxCoords + 0.5, TexDepth[pxCoords], jitter, eyeIndex);
 #endif
 }

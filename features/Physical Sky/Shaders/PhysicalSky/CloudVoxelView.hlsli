@@ -52,12 +52,13 @@ void StoreVoxelCloudSample(uint2 tid, float4 voxelColor, float voxelDepth)
 		return;
 	}
 	const uint2 pixel = CloudTracePixel(tid);
-	const float3 direction = CloudScreenRay(pixel);
-	const float3 eye = FrameBuffer::CameraPosAdjust[0].xyz - float3(0, 0, info.bottomZ);
+	uint eyeIndex;
+	const float3 direction = CloudScreenRay(pixel, eyeIndex);
+	const float3 eye = FrameBuffer::CameraPosAdjust[eyeIndex].xyz - float3(0, 0, info.bottomZ);
 	// Depth belongs to this phase's ray, not a min/max neighbour in the tile.
 	const float deviceDepth = CloudSceneDeviceDepth(pixel, 1u);
 	const float sceneDistance = FrameBuffer::ToStandardDepth(deviceDepth) >= 1.0 - 1e-6 ? info.rayMarchRange :
-	                                                                                      SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView[0], float4(direction, 0)).z), 1e-6);
+	                                                                                      SharedData::GetScreenDepth(deviceDepth) / max(abs(mul(FrameBuffer::CameraView[eyeIndex], float4(direction, 0)).z), 1e-6);
 	const float rangeEnd = sceneDistance;
 	float cursor = 0.0;
 	float2 interval = CloudVoxelInterval(eye, direction, cursor, true);
