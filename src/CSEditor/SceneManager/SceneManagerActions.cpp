@@ -409,7 +409,7 @@ void SceneManager::RegisterUxActions()
 		"Pause or resume the Manage Settings source layer. Args: source=user|overwrite, paused=boolean, type=all|interior|timeOfDay|weather|location (all default), optional target object using sceneSets context args. Acts across all saved periods; a target period is ignored. User pause state persists; overwrite pauses preview until the editor or main menu Save. Refuses any unsaved retained scene draft and invalidates a clean retained draft. Verify sceneLayerSummary and live values afterward.",
 		([](Feature*, const json& args) {
 			auto& manager = RequireReady();
-			if (manager.HasPendingContextEdit())
+			if (manager.HasAnyPendingContextEdit())
 				throw std::invalid_argument(SceneSettingsUI::PendingContextEditMessage());
 			manager.SetEntryLayerPaused(ParseEntryLayerSource(args), args.at("paused").get<bool>(), ParseEntryLayerScope(args));
 		}));

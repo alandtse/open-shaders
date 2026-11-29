@@ -2038,6 +2038,7 @@ namespace
 			conditions.cacheAwaitingDecision = rollback.diskCacheHeld || rollback.featureSetChanged || rollback.featureSetRevertPending;
 		}
 		conditions.rejectedFeatures = FeatureIssues::GetRejectedFeatureNames();
+		State::SettingsLayerGuard settingsLayerGuard;
 		for (auto* feature : Feature::GetFeatureList()) {
 			if (feature->loaded && feature->HasAnyPendingRestart())
 				conditions.restartPendingFeatures.push_back(feature->GetDisplayName());

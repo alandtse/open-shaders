@@ -573,12 +573,23 @@ namespace BrowserUI
 		const float scale = Util::GetUIScale();
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
 
+		if (spec.resetLayout) {
+			stackedRatio = spec.defaultStackedRatio;
+			const auto id = ImGui::GetID(spec.id);
+			if (auto* table = ImGui::TableFindByID(id))
+				table->IsResetAllRequest = true;
+			if (auto* saved = ImGui::TableSettingsFindByID(id)) {
+				saved->SaveFlags = ImGuiTableFlags_None;
+				ImGui::MarkIniSettingsDirty();
+			}
+		}
+
 		if (spec.detailReveal <= 0.0f) {
 			drawList(avail);
 			return;
 		}
 		if (avail.x < spec.besideMinWidth * scale) {
-			StackedSplit(spec.id, stackedRatio, spec.defaultStackedRatio, spec.resetLayout, drawList, drawDetail, spec.detailReveal);
+			StackedSplit(spec.id, stackedRatio, spec.defaultStackedRatio, false, drawList, drawDetail, spec.detailReveal);
 			return;
 		}
 
@@ -589,8 +600,6 @@ namespace BrowserUI
 		ImGui::PopStyleVar();
 		if (!split)
 			return;
-		if (spec.resetLayout)
-			ImGui::TableResetSettings(ImGui::GetCurrentTable());
 		const float detailWidth = spec.detailWidth * scale;
 		const bool sliding = spec.detailReveal < 1.0f;
 		const auto resizeFlags = sliding ? ImGuiTableColumnFlags_NoResize : ImGuiTableColumnFlags_None;

@@ -521,7 +521,12 @@ namespace Util::Anim
 
 	void SuppressListHoverForFrame()
 	{
-		ImGui::GetStateStorage()->SetInt(ImGui::GetCurrentWindow()->ID ^ kSuppressHoverFrameSalt, ImGui::GetFrameCount());
+		auto* storage = ImGui::GetStateStorage();
+		const ImGuiID list = ImGui::GetCurrentWindow()->ID;
+		const int frame = ImGui::GetFrameCount();
+		storage->SetInt(list ^ kSuppressHoverFrameSalt, frame);
+		storage->SetInt(list ^ kHoverIdSalt, 0);
+		storage->SetInt(list ^ kLastDrawSalt, frame - 2);
 	}
 
 	bool IsListItemHovered(ImGuiHoveredFlags flags)

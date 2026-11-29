@@ -397,7 +397,8 @@ namespace
 		using Type = Manager::SceneContextType;
 		using Source = Manager::EntrySource;
 		auto* manager = Manager::GetSingleton();
-		if (manager->HasPendingContextEdit())
+		const bool pendingEdit = manager->HasAnyPendingContextEdit();
+		if (pendingEdit)
 			Util::Text::WrappedWarning("%s", SceneSettingsUI::PendingContextEditMessage());
 		const auto& style = ImGui::GetStyle();
 		const auto drawActions = [&](Source source, const Manager::EntryLayerScope& scope, const char* heading = nullptr) {
@@ -410,9 +411,9 @@ namespace
 			BrowserUI::SameLineIfFits(actionsWidth);
 			ImGui::SetCursorPosX(std::floor(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - actionsWidth)));
 			const bool canDelete = summary.total != 0;
-			SceneEntryTable::DrawLayerActions(scope, source, summary.AllPaused(), summary.total != 0, !manager->HasPendingContextEdit(), canDelete, [&] { globals::menu->GetUndoHistory().Change(SceneSettingsUI::MakeUndoTarget(), [&] {
-																																							  manager->SetEntryLayerPaused(source, !summary.AllPaused(), scope);
-																																						  }); }, [&] {
+			SceneEntryTable::DrawLayerActions(scope, source, summary.AllPaused(), summary.total != 0, !pendingEdit, canDelete, [&] { globals::menu->GetUndoHistory().Change(SceneSettingsUI::MakeUndoTarget(), [&] {
+																																		 manager->SetEntryLayerPaused(source, !summary.AllPaused(), scope);
+																																	 }); }, [&] {
 					pendingDeleteScope = scope;
 					pendingDeleteSource = source;
 					deleteSceneChangesConfirmation.title = T(TKEY("scene_page_delete_changes_title"), "Delete changes");

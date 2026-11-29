@@ -839,7 +839,7 @@ void SceneSettingsManager::RestoreSceneDefaults(const EntryLayerScope& scope)
 
 void SceneSettingsManager::SetEntryLayerPaused(EntrySource source, bool paused, const EntryLayerScope& scope)
 {
-	if (HasPendingContextEdit())
+	if (HasAnyPendingContextEdit())
 		return;
 	DiscardContextEdit();
 	bool changed = false;
@@ -871,7 +871,7 @@ SceneSettingsManager::EntryLayerFileResult SceneSettingsManager::DeleteEntryLaye
 	EntrySource source, const EntryLayerScope& scope)
 {
 	EntryLayerFileResult result;
-	if (HasPendingContextEdit()) {
+	if (HasAnyPendingContextEdit()) {
 		result.error = EntryLayerFileResult::Error::PendingEdit;
 		return result;
 	}

@@ -39,8 +39,6 @@ struct DeveloperTools : Feature
 	void Load() override;
 	void PostPostLoad() override;
 	void SetupResources() override;
-	/** @brief Updates devbench notices at the end of the render frame. */
-	void Reset() override;
 	void MigrateLegacySettings(json& config) const override;
 	std::span<const Util::Settings::RestartFieldInfo> GetRestartRequiredFields() const override;
 	const void* GetBootValue(std::string_view key) const override;

@@ -1131,7 +1131,11 @@ void Menu::DrawEditorSettings(bool resetEditorLayout)
 		OnFocusChanged();
 		focusChanged = false;
 	}
+	const auto& context = *ImGui::GetCurrentContext();
+	const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
 	FeatureListRenderer::RenderFeatureList(0.0f, editorSelectedMenuId, featureSearch, pendingFeatureSelection, categoryExpansionStates, [this]() { DrawSettingsPage(); }, [this]() { DrawSettingsPage(true); }, true, editorSidebar.visible, resetEditorLayout);
+	if (!editedBefore && context.ActiveIdHasBeenEditedThisFrame)
+		globals::state->CheckCoreSettingsChanged();
 	if (shortcuts.empty())
 		shortcuts = MenuShortcuts::BuildTable(MakeShortcutActions());
 	GoToPalette::Draw(shortcuts);

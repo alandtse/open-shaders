@@ -523,11 +523,12 @@ void EditorWindow::ShowObjectsWindow()
 	const float compactWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 4.0f;
 
 	if (ImGui::BeginTable("ObjectTable", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-		const float currentWidth = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
+		const auto* table = ImGui::GetCurrentTable();
+		const float currentWidth = table->Columns[0].WidthRequest;
 		if (resetLayout || m_sidebarExpandedWidth <= 0.0f)
-			m_sidebarExpandedWidth = !resetLayout && currentWidth > compactWidth * 1.5f ? currentWidth : expandedWidth;
-		else if (m_sidebarExpansion == 1.0f && currentWidth > compactWidth)
-			m_sidebarExpandedWidth = currentWidth;
+			m_sidebarExpandedWidth = !resetLayout && currentWidth > 0.0f ? currentWidth : expandedWidth;
+		else if (m_sidebarExpansion == 1.0f && currentWidth > 0.0f)
+			m_sidebarExpandedWidth = std::max(table->MinColumnWidth, currentWidth);
 
 		const float previousExpansion = m_sidebarExpansion;
 		m_sidebarExpansion = Util::Anim::AdvanceSidebarSlide(previousExpansion, !compact);

@@ -751,7 +751,7 @@ namespace
 				OpenWidget(editor, context.category, *row.widget);
 		}
 		DrawRowContextMenu(state, context, row);
-		if (rowHovered && context.category == kWeather && !editor.settings.InspectorVisible())
+		if (rowHovered && context.category == kWeather && !editor.settings.InspectorVisible() && state.inspectorExpansion == 0.0f)
 			DrawWeatherTooltip(context, row.widget);
 
 		float nameX = cellStart.x;
