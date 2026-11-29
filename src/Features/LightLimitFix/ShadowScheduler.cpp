@@ -1222,23 +1222,42 @@ namespace ShadowCasterManager
 	/// Frames a light's mover list serves its pose refreshes before a full walk must renew it.
 	constexpr uint32_t kMoverListFrames = 120;
 
-	/// A pose refresh's walk: the engine's own accumulate (BSShadowParabolicLight::Accumulate, 108626) handed each mover's 3D
-	/// through its culling-scene argument (108626 +0x123) in place of the light's room roots (+0x15E); the player always.
+	/// A pose refresh's walk: the engine's own accumulate (BSShadowParabolicLight::Accumulate, 108626) over the player's and
+	/// each mover's 3D in place of the light's room roots. Every engine call pays a fixed set-up and finish, so on flat the
+	/// roots ride the light's own root array through one call; VR, whose runtime data differs, takes one call per root.
 	static void AccumulateMovers(RE::BSShadowLight* light, uint32_t slot, const std::vector<RE::FormID>& movers)
 	{
-		auto walk = [&](RE::NiAVObject* root) {
-			if (!root || !root->parent)
-				return;  // a 3D taken out of the scene casts nothing
-			uint32_t count = slot;
-			light->Accumulate(count, slot, root);
+		std::vector<RE::NiAVObject*> roots;
+		auto add = [&](RE::NiAVObject* root) {
+			if (root && root->parent)
+				roots.push_back(root);  // a 3D taken out of the scene casts nothing
 		};
 		auto* player = globals::game::player;
-		walk(player ? player->Get3D(false) : nullptr);
+		add(player ? player->Get3D(false) : nullptr);
 		for (const auto id : movers) {
 			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
 			if (ref && ref != player)
-				walk(ref->Get3D());
+				add(ref->Get3D());
 		}
+		if (globals::game::isVR) {
+			for (auto* root : roots) {
+				uint32_t count = slot;
+				light->Accumulate(count, slot, root);
+			}
+			return;
+		}
+		if (roots.empty())
+			return;
+		auto& sceneRoots = light->GetRuntimeData().sceneAccumArray;
+		std::vector<RE::NiPointer<RE::NiAVObject>> saved(sceneRoots.begin(), sceneRoots.end());
+		sceneRoots.clear();
+		for (auto* root : roots)
+			sceneRoots.push_back(RE::NiPointer<RE::NiAVObject>(root));
+		uint32_t count = slot;
+		light->Accumulate(count, slot, nullptr);
+		sceneRoots.clear();
+		for (auto& root : saved)
+			sceneRoots.push_back(root);
 	}
 
 	/// True when every loaded actor within the light's reach is on the mover list its last full walk took.
