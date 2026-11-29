@@ -1597,7 +1597,6 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount;
 	advanced["Use FileWatcher"] = shaderCache->UseFileWatcher();
 	advanced["Frame Annotations"] = frameAnnotations;
-	advanced["Throttle Water Cubemap"] = throttleWaterCubemap.load(std::memory_order_relaxed);
 	advanced["Tracy Per-Draw Zones"] = TracyZones::PerDrawZonesEnabled();
 	advanced["Partial Precision"] = enablePartialPrecision.load(std::memory_order_relaxed);
 	advanced["Content Store"] = enableContentStore.load(std::memory_order_relaxed);
@@ -1719,8 +1718,6 @@ void State::LoadFromJson(nlohmann::json& settings)
 			shaderCache->SetFileWatcher(advanced["Use FileWatcher"]);
 		if (advanced.contains("Frame Annotations") && advanced["Frame Annotations"].is_boolean())
 			frameAnnotations = advanced["Frame Annotations"];
-		if (advanced.contains("Throttle Water Cubemap") && advanced["Throttle Water Cubemap"].is_boolean())
-			throttleWaterCubemap.store(advanced["Throttle Water Cubemap"].get<bool>(), std::memory_order_relaxed);
 		if (advanced.contains("Tracy Per-Draw Zones") && advanced["Tracy Per-Draw Zones"].is_boolean())
 			TracyZones::SetPerDrawZones(advanced["Tracy Per-Draw Zones"]);
 		if (advanced.contains("Partial Precision") && advanced["Partial Precision"].is_boolean())

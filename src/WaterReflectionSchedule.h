@@ -17,18 +17,18 @@ struct WaterReflectionSchedule
 
 	/** Draw one face for the native two-call update and preserve other batch sizes. */
 	template <class Render>
-	void Submit(Draw draw, bool throttle, Render&& render)
+	void Submit(Draw draw, Render&& render)
 	{
 		const bool first = !inBatch;
 		inBatch = !draw.clearScenes;
-		if (first && inBatch && throttle && IsSingleFace(draw.faceMask)) {
+		if (first && inBatch && IsSingleFace(draw.faceMask)) {
 			pending = draw;
 			return;
 		}
 		if (pending) {
 			const auto held = *pending;
 			pending.reset();
-			if (draw.clearScenes && throttle && IsSingleFace(draw.faceMask)) {
+			if (draw.clearScenes && IsSingleFace(draw.faceMask)) {
 				draw.faceMask = 1 << faceOrder[nextFace];
 				nextFace = (nextFace + 1) % faceOrder.size();
 			} else {

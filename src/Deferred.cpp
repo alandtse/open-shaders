@@ -933,7 +933,7 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 	};
 	const WaterReflectionSchedule::Draw draw{ faceMask, a3, clearScenes, a5 };
 	if (auto* schedule = GetWaterReflectionSchedule(camera)) {
-		schedule->Submit(draw, state->throttleWaterCubemap.load(std::memory_order_relaxed), render);
+		schedule->Submit(draw, render);
 	} else {
 		render(draw);
 	}

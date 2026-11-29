@@ -952,8 +952,6 @@
     "feature.cs_utility.tab_vanilla_bloom": "Vanilla Bloom",
     "feature.cs_utility.tab_vanilla_dof": "Vanilla DOF",
     "feature.cs_utility.tab_water": "Water",
-    "feature.cs_utility.throttle_water_cubemap": "Throttle Water Reflection Cubemap",
-    "feature.cs_utility.throttle_water_cubemap_tooltip": "Render one cubemap face per water reflection update. All six faces refresh in six updates instead of three.",
     "feature.cs_utility.vanilla_fog": "Vanilla Fog",
     "feature.cs_utility.volumetric_lighting": "Volumetric Lighting",
     "feature.cs_utility.volumetric_lighting_gamma_offset": "Volumetric Lighting Gamma Offset",

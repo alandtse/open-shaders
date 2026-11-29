@@ -1711,18 +1711,6 @@ namespace
 		if (action == "reapplyBaseSettings") {
 			return RunOnThread([state]() -> json { return { { "applied", state->ReapplyBaseSettings() } }; }, Util::DevBenchUx::ExecutionThread::Render);
 		}
-		if (action == "throttleWaterCubemap") {
-			const auto enabled = a_args.find("enabled");
-			if (enabled != a_args.end() && !enabled->is_boolean())
-				return json{ { "error", "enabled must be a boolean" } };
-			const auto value = enabled == a_args.end() ? std::nullopt : std::optional{ enabled->get<bool>() };
-			return RunOnThread([state, value]() -> json {
-				if (value.has_value())
-					state->throttleWaterCubemap.store(*value, std::memory_order_relaxed);
-				return { { "enabled", state->throttleWaterCubemap.load(std::memory_order_relaxed) } };
-			},
-				Util::DevBenchUx::ExecutionThread::Render);
-		}
 		if (action == "loadFeature") {
 			const auto featureName = a_args.find("shortName");
 			if (featureName == a_args.end() || !featureName->is_string() || featureName->get_ref<const std::string&>().empty())
@@ -1799,7 +1787,7 @@ namespace
 			});
 			return json{ { "action", "applyVRProfile" }, { "profile", profileName }, { "queued", true }, { "enqueued_at_frame", frame } };
 		}
-		return json{ { "error", "unknown settings action" }, { "action", action } };
+		return json{ { "error", "unknown action (save|load|loadFeature|reset|applyVRProfile)" }, { "action", action } };
 	}
 
 	void SettingsToolHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
