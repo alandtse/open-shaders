@@ -216,11 +216,12 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	}
 	const float3 lightDirection = PhysSky::GetCloudShadowLightDirection();
 	const bool useSun = SharedData::physSkyData.volCloudUseSun != 0u;
-	const float3 lightColor = useSun ? SharedData::physSkyData.sunlightColor : SharedData::DirLightColor.xyz;
+	// The sun colour is already linear; decoding it again whites out the reflection medium.
+	const float3 lightColor = useSun ? SharedData::physSkyData.sunlightColor * SharedData::csUtilitySettings.directionalLightMult : Color::DirectionalIrradiance();
 	const float angularRadius = useSun ? SharedData::physSkyData.diskAngularRadius.x : SharedData::physSkyData.diskAngularRadius.w;
 	const float3 tr = PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, PhysSky::GetMediumPlanetPosition(position), lightDirection, angularRadius);
 	const float fogTr = ExponentialHeightFog::EvaluateHeightFogLightTransmittance(position, FrameBuffer::CameraPosAdjust[0].xyz, lightDirection);
-	const float3 direct = Color::DirectionalLight(lightColor) * tr * fogTr * visibility * phase;
+	const float3 direct = lightColor * tr * fogTr * visibility * phase;
 	if (!volumetric)
 		return ColorManagement::SceneToLinear(ambient + direct * fog.directionalInscatteringMultiplier);
 	const float3 albedo = saturate(fog.volumetricFogAlbedo.rgb) * fog.volumetricFogAlbedo.a;

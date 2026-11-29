@@ -122,11 +122,11 @@ float3 GetFogLightDirection()
 float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 {
 	const float3 lightDirection = GetFogLightDirection();
-	float3 dirLightColor = ExponentialHeightFog::GetDirectionalLightColor();
+	float3 dirLightColor = Color::DirectionalIrradiance();
 #if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		if (SharedData::physSkyData.volCloudUseSun != 0u && !SharedData::InInterior && !SharedData::HideSky)
-			dirLightColor = Color::DirectionalLight(SharedData::physSkyData.sunlightColor);
+			dirLightColor = SharedData::physSkyData.sunlightColor * SharedData::csUtilitySettings.directionalLightMult;
 		const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
 		float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
 		dirLightColor *= saturate(physSkyTransmittance);

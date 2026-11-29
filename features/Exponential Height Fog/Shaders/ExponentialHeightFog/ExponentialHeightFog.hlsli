@@ -283,7 +283,7 @@ namespace ExponentialHeightFog
 
 		// Calculate directional light inscattering using Henyey-Greenstein phase function
 		if (SharedData::exponentialHeightFogSettings.directionalInscatteringMultiplier > 0) {
-			float3 dirLightColor = GetDirectionalLightColor();
+			float3 dirLightColor = Color::DirectionalIrradiance();
 #if defined(PHYSICAL_SKY) && defined(COMMON_HLSLI)
 			if (SharedData::physSkyData.enabled) {
 				float3 physSkyTransmittance = PhysSky::SampleDirLightTr(SampColorSampler);

@@ -2,6 +2,7 @@
 #define __EXPONENTIAL_HEIGHT_FOG_VOLUMETRIC_COMMON_HLSLI__
 
 #include "Common/Color.hlsli"
+#include "Common/DirectionalIrradiance.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/ValueNoise.hlsli"
@@ -10,16 +11,6 @@ namespace ExponentialHeightFog
 {
 	// Extinction is per world unit and can be much smaller than the generic division epsilon.
 	static const float kMinimumExtinction = 1e-20f;
-
-	float3 GetDirectionalLightColor()
-	{
-		if (!ENABLE_LL)
-			return SharedData::DirLightColor.xyz;
-
-		float lightScale = SharedData::linearLightingSettings.dirLightMult;
-		float3 lightColor = lightScale > 0.0f ? SharedData::DirLightColor.xyz / lightScale : 0.0f.xxx;
-		return (SharedData::linearLightingSettings.isDirLightLinear ? Color::GamutTransform(lightColor) : Color::AuthoredColor(lightColor)) * lightScale;
-	}
 
 	float HenyeyGreenstein(float cosTheta, float g)
 	{

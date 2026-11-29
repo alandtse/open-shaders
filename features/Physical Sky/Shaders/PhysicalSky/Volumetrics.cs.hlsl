@@ -19,6 +19,7 @@
 #	define CLOUD_SHADOW_REGISTER t37
 #endif
 Texture3D<float> TexShadowVolume : register(t14);
+#include "Common/DirectionalIrradiance.hlsli"
 #include "Common/FlareOcclusion.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "PhysicalSky/CloudGeometry.hlsli"
@@ -371,7 +372,7 @@ float3 GetCloudDirectionalLightColor()
 	// Top-of-atmosphere irradiance, before ground sunset dimming or attenuation.
 	if (SharedData::physSkyData.volCloudUseSun != 0)
 		return SharedData::physSkyData.sunlightColor;
-	return Color::Light(SharedData::DirLightColor.xyz);
+	return Color::DirectionalIrradiance();
 }
 
 RWTexture2D<float> RWTexTr : register(u0);
