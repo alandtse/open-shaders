@@ -970,7 +970,7 @@ void ColorGrading::LoadSettings(json& o_json)
 		auto part2 = o_json["ODRT2"].get<OpenDRTSettingsPart2>();
 		std::memcpy(&settings.odrtConfig, &part1, sizeof(OpenDRTSettingsPart1));
 		std::memcpy(
-			reinterpret_cast<char*>(&settings.odrtConfig) + sizeof(OpenDRTSettingsPart1),
+			reinterpret_cast<char*>(&settings.odrtConfig) + OpenDRTSettingsPart2Offset,
 			&part2,
 			sizeof(OpenDRTSettingsPart2));
 	} catch (const json::exception&) {
@@ -996,7 +996,7 @@ void ColorGrading::SaveSettings(json& o_json)
 	std::memcpy(&part1, &settings.odrtConfig, sizeof(part1));
 	std::memcpy(
 		&part2,
-		reinterpret_cast<const char*>(&settings.odrtConfig) + sizeof(part1),
+		reinterpret_cast<const char*>(&settings.odrtConfig) + OpenDRTSettingsPart2Offset,
 		sizeof(part2));
 	o_json["ODRT1"] = part1;
 	o_json["ODRT2"] = part2;

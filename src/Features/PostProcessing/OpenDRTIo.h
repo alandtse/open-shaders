@@ -85,6 +85,9 @@ struct OpenDRTSettingsPart2
 };
 static_assert(sizeof(OpenDRTSettingsPart1) + sizeof(OpenDRTSettingsPart2) == sizeof(OpenDRTSettings));
 
+/// Byte offset of the second serialized half inside OpenDRTSettings.
+inline constexpr size_t OpenDRTSettingsPart2Offset = sizeof(OpenDRTSettingsPart1);
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	OpenDRTSettingsPart1,
 	input_color_space,
