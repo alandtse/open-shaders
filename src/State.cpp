@@ -612,7 +612,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	if (auto* manager = SceneSettingsManager::GetSingleton()) {
 		if (a_configMode == ConfigMode::DEFAULT)
 			manager->DiscardContextEdit();
-		else if (manager->HasPendingContextEdit()) {
+		else if (manager->HasAnyPendingContextEdit()) {
 			SceneSettingsUI::WarnPendingContextEdit();
 			return;
 		}

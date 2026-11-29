@@ -26,6 +26,8 @@ namespace Util::Anim
 	float EaseOutCubic(float t);
 	/** @brief Smooth ease-in-out (smoothstep) of t in [0, 1]. */
 	float EaseInOut(float t);
+	/** @brief Advances a sidebar slide, starting at its saved position when progress is negative. */
+	float AdvanceSidebarSlide(float progress, bool expanded);
 
 	/**
 	 * @brief One frame-rate independent smoothing step of a value you keep yourself: `current` moves toward `target`
@@ -190,6 +192,10 @@ namespace Util::Anim
 	 * snaps highlights while UI animations are off.
 	 */
 	bool GlideSelectable(SelectableFn real, const char* label, bool selected, ImGuiSelectableFlags flags, const ImVec2& size);
+	/** @brief Suppresses hover feedback in the current list for this frame. */
+	void SuppressListHoverForFrame();
+	/** @brief Tests row hover for highlights and tooltips, including any suppression for this frame. */
+	bool IsListItemHovered(ImGuiHoveredFlags flags = ImGuiHoveredFlags_None);
 
 	/**
 	 * @brief Scope for rows that draw their own highlight (a custom pill, say): Selectables inside it skip the list

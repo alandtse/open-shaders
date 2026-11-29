@@ -30,6 +30,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
+#include "Features/RemoteControl/DevBenchBridge.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/ScreenshotFeature.h"
@@ -635,6 +636,7 @@ struct IDXGISwapChain_Present
 
 		globals::state->Reset();
 
+		DevBenchBridge::UpdateNotices();
 		FrameRecorder::OnPresentEnd();
 
 		NvPerf::OnPresentEnd();
