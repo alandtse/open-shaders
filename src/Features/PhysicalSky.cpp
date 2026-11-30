@@ -7,6 +7,7 @@
 #include <imgui_stdlib.h>
 #include <set>
 
+#include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneSettingsContextRules.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -1063,18 +1064,18 @@ void PhysicalSky::DrawCloudStatus()
 		redesignWarning.confirmLabel = T(TKEY("volumetric_clouds_warning_confirm"), "Enable Anyway");
 		redesignWarning.Request();
 	}
+	const float rowHeight = ImGui::GetItemRectSize().y;
+	const float rowTop = ImGui::GetItemRectMin().y;
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enable_volumetric_clouds_tooltip"), "Enable ray-marched volumetric clouds with NDF-based cloud shapes."));
-	ImGui::SameLine();
-	Util::Badge(T("feature.post_processing.experimental_badge", "Experimental"), Util::Colors::GetWarning());
+	BrowserUI::InlineBadge(T("feature.post_processing.experimental_badge", "Experimental"), Util::Colors::GetWarning(), rowHeight, rowTop);
 	if (redesignWarning.Draw())
 		settings.enableVolumetricClouds = true;
 
 	if (settings.enableVolumetricClouds) {
 		const bool ready = VolumetricCloudsEnabled() && ShadersOK();
-		ImGui::SameLine();
-		Util::Badge(ready ? T(TKEY("cloud_status_ready"), "Ready") : T(TKEY("cloud_status_unavailable"), "Not Ready"),
-			ready ? Util::Colors::GetSuccess() : Util::Colors::GetWarning());
+		BrowserUI::InlineBadge(ready ? T(TKEY("cloud_status_ready"), "Ready") : T(TKEY("cloud_status_unavailable"), "Not Ready"),
+			ready ? Util::Colors::GetSuccess() : Util::Colors::GetWarning(), rowHeight, rowTop);
 		if (ImGui::IsItemHovered())
 			Util::AddTooltip(T(TKEY("cloud_status_tooltip"),
 				"Ready means the cloud shaders and the generated shape noise are available. Not Ready usually means shaders are still compiling or a required cloud texture is missing."));
