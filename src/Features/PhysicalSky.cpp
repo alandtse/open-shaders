@@ -723,11 +723,21 @@ void PhysicalSky::SettingsGeneral()
 		static std::string newWorldspaceEditorID;
 		static float newWorldspaceZBottom = -14500.f;
 
-		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-		ImGui::InputTextWithHint(T(TKEY("editor_id"), "Editor ID"), "Tamriel", &newWorldspaceEditorID);
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-		ImGui::InputFloat(T(TKEY("z_bottom"), "Z Bottom"), &newWorldspaceZBottom, 10.f, 100.f, "%.1f");
+		const auto& style = ImGui::GetStyle();
+		const char* editorLabel = T(TKEY("editor_id"), "Editor ID");
+		const char* bottomLabel = T(TKEY("z_bottom"), "Z Bottom");
+		const char* removeLabel = T(TKEY("remove"), "Remove");
+		const float numberWidth = ImGui::CalcTextSize("-14500.0").x + 2.0f * (style.FramePadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
+		const float bottomFieldWidth = numberWidth + style.ItemInnerSpacing.x + ImGui::CalcTextSize(bottomLabel).x;
+		const float editorLabelWidth = ImGui::CalcTextSize(editorLabel).x + style.ItemInnerSpacing.x;
+		const float available = ImGui::GetContentRegionAvail().x;
+		const bool sameLine = available >= editorLabelWidth + numberWidth + style.ItemSpacing.x + bottomFieldWidth;
+		ImGui::SetNextItemWidth(std::max(ImGui::GetFrameHeight(), available - editorLabelWidth - (sameLine ? style.ItemSpacing.x + bottomFieldWidth : 0.0f)));
+		ImGui::InputTextWithHint(editorLabel, "Tamriel", &newWorldspaceEditorID);
+		if (sameLine)
+			ImGui::SameLine();
+		ImGui::SetNextItemWidth(numberWidth);
+		ImGui::InputFloat(bottomLabel, &newWorldspaceZBottom, 10.f, 100.f, "%.1f");
 		Util::HoverTip(T(TKEY("z_bottom_tooltip"), "Height of the worldspace's ground level in game units. Atmosphere and cloud altitudes are measured from it."));
 
 		const auto addOrUpdateWorldspace = [&](std::string editorID, float zBottom) {
@@ -755,10 +765,17 @@ void PhysicalSky::SettingsGeneral()
 				ImGui::Text("%s", currentWorldspaceName.c_str());
 		}
 
-		if (ImGui::BeginTable("WorldspaceWhitelist", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp, { -1, 0 })) {
-			ImGui::TableSetupColumn(T(TKEY("editor_id"), "Editor ID"));
-			ImGui::TableSetupColumn(T(TKEY("z_bottom"), "Z Bottom"), ImGuiTableColumnFlags_WidthFixed, 160.f);
-			ImGui::TableSetupColumn(T(TKEY("action"), "Action"), ImGuiTableColumnFlags_WidthFixed, 90.f);
+		const char* actionLabel = T(TKEY("action"), "Action");
+		const float actionWidth = std::max(ImGui::CalcTextSize(removeLabel).x + 2.0f * style.FramePadding.x, ImGui::CalcTextSize(actionLabel).x);
+		const float bottomWidth = std::max(numberWidth, ImGui::CalcTextSize(bottomLabel).x);
+		const float tableWidth = bottomWidth + actionWidth + ImGui::CalcTextSize(editorLabel).x + 6.0f * style.CellPadding.x;
+		const bool scroll = available < tableWidth;
+		const float tableHeight = scroll ? (ImGui::GetFrameHeight() + 2.0f * style.CellPadding.y) * (settings.worldspaceWhitelist.size() + 1) + style.ScrollbarSize : 0.0f;
+		if (ImGui::BeginTable("WorldspaceWhitelist", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | (scroll ? ImGuiTableFlags_ScrollX : 0),
+				{ -1, tableHeight }, scroll ? tableWidth : 0.0f)) {
+			ImGui::TableSetupColumn(editorLabel, ImGuiTableColumnFlags_WidthStretch);
+			ImGui::TableSetupColumn(bottomLabel, ImGuiTableColumnFlags_WidthFixed, bottomWidth);
+			ImGui::TableSetupColumn(actionLabel, ImGuiTableColumnFlags_WidthFixed, actionWidth);
 			ImGui::TableHeadersRow();
 
 			std::string removeEditorID;
@@ -774,7 +791,7 @@ void PhysicalSky::SettingsGeneral()
 				ImGui::InputFloat("##ZBottom", &info.zBottom, 10.f, 100.f, "%.1f");
 
 				ImGui::TableSetColumnIndex(2);
-				if (ImGui::Button(T(TKEY("remove"), "Remove"), { -1, 0 }))
+				if (ImGui::Button(removeLabel, { -1, 0 }))
 					removeEditorID = editorID;
 
 				ImGui::PopID();
