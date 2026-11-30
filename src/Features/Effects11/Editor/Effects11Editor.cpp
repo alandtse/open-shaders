@@ -1695,7 +1695,7 @@ void Effects11Editor::DrawLauncher()
 	auto& effectManager = EffectManager::GetSingleton();
 	if (effectManager.IsPresetLoaded() && PostProcessingMode::Get() != PostProcessingMode::Mode::Effects11) {
 		// Without a preset Effects 11 cannot be selected, so the editor stays open to explain how to get one.
-		Util::StatusBanner(ICON_TI_LOCK, T(TKEY("not_active_mode"), "Effects 11 is not the active mode, so the editor shows no changes. Select Effects 11 above to use it."), Util::Colors::GetWarning());
+		Util::StatusBanner(ICON_TI_LOCK, T(TKEY("not_active_mode"), "Effects 11 is not the active mode, so its settings have no effect. Select Effects 11 above to use them."), Util::Colors::GetWarning());
 	}
 
 	ImGui::BeginGroup();

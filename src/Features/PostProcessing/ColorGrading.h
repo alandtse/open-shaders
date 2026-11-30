@@ -150,8 +150,6 @@ struct ColorGrading : public PostProcessFeature
 	};
 	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
 
-	std::unique_ptr<Texture2D> texColor = nullptr;
-	std::unique_ptr<Texture2D> texColorAlternate;
 	std::unique_ptr<Texture3D> texLUT = nullptr;
 
 	static constexpr int LUTDim = 64;
@@ -186,6 +184,15 @@ struct ColorGrading : public PostProcessFeature
 	bool DrawToTarget(TextureInfo& color, const TextureInfo& target, ID3D11RenderTargetView* targetView,
 		ID3D11Texture2D* alternate = nullptr, ID3D11RenderTargetView* alternateView = nullptr);
 	void ResolveTonemapperFromSettings();
+	/// @brief Refreshes the active shaders if needed and checks whether grading can run.
+	bool PrepareDraw();
+	/// @brief Updates grading constants and regenerates the LUT when its inputs change.
+	void UpdateConstantsAndLUT(Gamut inputGamut);
+	/// @brief Draws one grading fullscreen pass with the current constants and LUT.
+	void DrawGradingPass(ID3D11RenderTargetView* drawTarget, ID3D11RenderTargetView* mirror,
+		ID3D11ShaderResourceView* source, float width, float height);
+	/// @brief Runs requested diagnostic captures; pass null when the output is not a capturable scratch texture.
+	void FinishDraw(const Texture2D* colorOutput);
 	void UpdateColorSpaceTransforms(bool hdrEnabled, Gamut inputGamut);
 
 	/**
@@ -194,7 +201,7 @@ struct ColorGrading : public PostProcessFeature
 	 */
 	bool WantsAutoHDR() const;
 
-	void OutputTextures();
+	void OutputTextures(const Texture2D& colorOutput);
 
 	// Debug: tonemapping curve via GPU evaluation
 	static constexpr int CurveSamples = 256;

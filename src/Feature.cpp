@@ -34,6 +34,7 @@
 #include "Features/LinearLighting.h"
 #include "Features/NRD.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -59,6 +60,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -298,6 +300,7 @@ namespace
 			&globals::features::terrainHelper,
 			&globals::features::vanillaFresnel,
 			&globals::features::volumetricLighting,
+			&globals::features::viewAtmosphere,
 			&globals::features::lodBlending,
 			&globals::features::hairSpecular,
 			&globals::features::interiorSun,
@@ -324,6 +327,7 @@ namespace
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
+			&globals::features::physicalSky,
 			&globals::features::snowCover,
 			&globals::features::snowDeformation,
 			&globals::features::skin,

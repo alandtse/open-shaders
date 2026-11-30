@@ -24,7 +24,8 @@ Pipeline per runtime (SE and VR):
      coarse feature-set match. Reject blobs without a matching compile
      configuration or readable source instead of shipping unverifiable entries.
 
-The game performs no bytecode comparison (loads any valid DXBC with
+The game rejects a blob whose bytes differ from its `bytecodeHashes` record
+but never compares against its own compile output (it loads with
 SKIP_VALIDATION), so fxc-built blobs are interchangeable with runtime
 D3DCompile output. Per-shader staleness used to rely solely on mtimes (source
 newer than cache => recompile), which this script's own compile-after-staging

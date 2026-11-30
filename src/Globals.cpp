@@ -31,6 +31,7 @@
 #include "Features/LinearLighting.h"
 #include "Features/NRD.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
@@ -60,6 +61,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -103,6 +105,7 @@ namespace globals
 		InteriorSun interiorSun{};
 		FurShells furShells{};
 		DetailMaps detailMaps{};
+		PhysicalSky physicalSky{};
 		RainRefraction rainRefraction{};
 		NRD nrd{};
 		ScreenSpaceGI screenSpaceGI{};
@@ -120,6 +123,7 @@ namespace globals
 		VanillaFresnel vanillaFresnel{};
 		VolumetricLighting volumetricLighting{};
 		VR vr{};
+		ViewAtmosphere viewAtmosphere{};
 		WaterEffects waterEffects{};
 		SceneSelector sceneSelector{};
 		PerformanceOverlay performanceOverlay{};

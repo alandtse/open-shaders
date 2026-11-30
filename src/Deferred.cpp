@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/ViewAtmosphere.h"
 
 #include <DDSTextureLoader.h>
 
@@ -12,11 +13,13 @@
 #include "Features/CSEditor.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
+#include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/NRD.h"
 #include "Features/NRD/RenderContext.h"
+#include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/Skylighting.h"
@@ -43,9 +46,10 @@ static std::optional<tracy::D3D11ZoneScope> g_deferredGeoZone;
 namespace
 {
 	/** First of two pixel shader slots holding Masks and Masks2 for the forward hair pass; Lighting.hlsl declares the same registers. */
-	constexpr UINT kForwardHairMasksSlot = 124;
-	// Eye-local REBLUR diffuse outputs; matches Lighting.hlsl.
-	constexpr UINT kForwardEyeGISlot = 126;
+	constexpr UINT kForwardHairMasksSlot = 58;
+	// Hair and Eye are mutually exclusive lighting techniques. Share their slots
+	// rather than overwrite ViewAtmosphere resources at t125-t127.
+	constexpr UINT kForwardEyeGISlot = kForwardHairMasksSlot;
 
 	WaterReflectionSchedule* GetWaterReflectionSchedule(const RE::NiAVObject* camera)
 	{
@@ -263,6 +267,7 @@ void Deferred::ReflectionsPrepasses()
 	auto state = globals::state;
 
 	state->activeReflections = true;
+	globals::features::viewAtmosphere.Unbind();
 	state->UpdateSharedData(false, false);
 
 	auto context = globals::d3d::context;
@@ -271,6 +276,7 @@ void Deferred::ReflectionsPrepasses()
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 
 	Feature::ForEachLoadedFeature("ReflectionsPrepass", [](Feature* feature) { feature->ReflectionsPrepass(); }, true);
+	globals::features::viewAtmosphere.RenderReflection();
 }
 
 void Deferred::EarlyPrepasses()
@@ -316,8 +322,10 @@ void Deferred::PrepassPasses()
 	// iterate their caches, so the clear can't race the menu/Prepass iteration.
 	Feature::DrainSceneTransitions();
 
+	globals::features::viewAtmosphere.Prepare();
 	Feature::ForEachLoadedFeature("Prepass", [](Feature* feature) { feature->Prepass(); }, true);
 	Feature::ForEachLoadedFeature("PostPrepass", [](Feature* feature) { feature->PostPrepass(); }, true);
+	globals::features::viewAtmosphere.Render();
 }
 
 bool Deferred::AmbientSuppressionActive() const
@@ -559,8 +567,10 @@ void Deferred::DeferredPasses()
 
 	auto& ibl = globals::features::ibl;
 
-	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t17 is SharedData::DepthTexture
-	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 18;
+	auto& physSky = globals::features::physicalSky;
+
+	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky
+	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
 
 	// Deferred Composite
 	{
@@ -568,7 +578,7 @@ void Deferred::DeferredPasses()
 
 		const bool skylightingReady = skylighting.loaded && skylighting.texProbeArray;
 		ID3D11ShaderResourceView* skylightingProbes = skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr;
-		ID3D11ShaderResourceView* srvs[16]{
+		ID3D11ShaderResourceView* srvs[]{
 			Util::AsReal(specular.SRV),                                                           // t0  SpecularTexture
 			Util::AsReal(albedo.SRV),                                                             // t1  AlbedoTexture
 			Util::AsReal(normalRoughness.SRV),                                                    // t2  NormalRoughnessTexture
@@ -585,22 +595,27 @@ void Deferred::DeferredPasses()
 			nrdOutputs.specular[0],                                                               // t13 SSR left
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t15 SkyIBLTexture
+			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
+			physSky.loaded ? physSky.texApShadow->srv.get() : nullptr,
+			physSky.loaded && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,
+			physSky.loaded && physSky.texVolLum ? physSky.texVolLum->srv.get() : nullptr,
+			physSky.loaded && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
 		};
 		ID3D11ShaderResourceView* skylightingCoverageSrvs[2]{
-			skylightingReady ? skylighting.texProbeCoverage->srv.get() : nullptr,    // t18 SkylightingProbeCoverage
-			skylightingReady ? skylighting.texZenithOcclusion->srv.get() : nullptr,  // t19 SkylightingZenithDepth
+			skylightingReady ? skylighting.texProbeCoverage->srv.get() : nullptr,    // t21 SkylightingProbeCoverage
+			skylightingReady ? skylighting.texZenithOcclusion->srv.get() : nullptr,  // t22 SkylightingZenithDepth
 		};
 
-		if (dynamicCubemaps.loaded)
-			context->CSSetSamplers(0, 1, &linearSampler);
+		ID3D11SamplerState* samplers[]{
+			dynamicCubemaps.loaded ? linearSampler : nullptr,
+			physSky.loaded ? physSky.sampSv.get() : nullptr,
+		};
+		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, ARRAYSIZE(skylightingCoverageSrvs), skylightingCoverageSrvs);
+		globals::features::viewAtmosphere.Bind(true);
 
-		// G-buffer fill materializes valid Eye 1 data before this point, so composite
-		// lights Eye 1 natively — no mode-texture skip (null SRV reads 0 = MODE_DISOCCLUDED).
-		ID3D11ShaderResourceView* modeSRV = nullptr;
-		context->CSSetShaderResources(16, 1, &modeSRV);
 		ID3D11ShaderResourceView* springDebugSRV = globals::features::wind.GetGrassWindSpringDebugSRV();
 		context->CSSetShaderResources(27, 1, &springDebugSRV);
 
@@ -613,9 +628,7 @@ void Deferred::DeferredPasses()
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
 		}
 
-		// Unbind mode texture SRV
 		ID3D11ShaderResourceView* nullSRV = nullptr;
-		context->CSSetShaderResources(16, 1, &nullSRV);
 		context->CSSetShaderResources(27, 1, &nullSRV);
 	}
 
@@ -628,7 +641,7 @@ void Deferred::DeferredPasses()
 
 	// Clear
 	{
-		ID3D11ShaderResourceView* views[16]{ nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+		ID3D11ShaderResourceView* views[21]{};
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
 
@@ -637,6 +650,9 @@ void Deferred::DeferredPasses()
 
 		ID3D11Buffer* buffers[1] = { nullptr };
 		context->CSSetConstantBuffers(12, 1, buffers);
+
+		ID3D11SamplerState* samplers[2]{ nullptr, nullptr };
+		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
@@ -893,6 +909,7 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 void Deferred::CopyShadowLightData()
 {
 	CS_GPU_PASS("Deferred::CopyShadowLightData");
+	directionalShadowDataFrame = UINT32_MAX;
 
 	auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
 	if (!shadowSceneNode)
@@ -918,6 +935,7 @@ void Deferred::CopyShadowLightData()
 	DX::ThrowIfFailed(context->Map(directionalShadowLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
 	memcpy(mapped.pData, &dd, sizeof(DirectionalShadowLightData));
 	context->Unmap(directionalShadowLights->resource.get(), 0);
+	directionalShadowDataFrame = globals::state->frameCount;
 
 	ID3D11ShaderResourceView* srv = directionalShadowLights->srv.get();
 	context->PSSetShaderResources(98, 1, &srv);
@@ -927,10 +945,83 @@ void Deferred::CopyShadowLightData()
 	context->PSSetShaderResources(99, 1, &cascadeSRV);
 }
 
+void Deferred::CaptureDirectionalShadowMap()
+{
+	directionalShadowMap = nullptr;
+	directionalShadowMapFrame = UINT32_MAX;
+	if (!globals::state->HasDirectionalShadows())
+		return;
+
+	winrt::com_ptr<ID3D11ShaderResourceView> shadowMap;
+	globals::d3d::context->PSGetShaderResources(4, 1, shadowMap.put());
+	if (!shadowMap)
+		return;
+
+	D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+	shadowMap->GetDesc(&desc);
+	if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY || desc.Texture2DArray.ArraySize < 2)
+		return;
+
+	directionalShadowMap = std::move(shadowMap);
+	directionalShadowMapFrame = globals::state->frameCount;
+}
+
+ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
+{
+	const auto frame = globals::state->frameCount;
+	return globals::state->HasDirectionalShadows() && directionalShadowMapFrame == frame && directionalShadowDataFrame == frame ?
+	           directionalShadowMap.get() :
+	           nullptr;
+}
+
 void Deferred::ClearShaderCache()
 {
 	mainCompositeCS.Reset();
 	mainCompositeInteriorCS.Reset();
+}
+
+void Deferred::Hooks::PostWater_SetCamera::thunk(void* graphicsState, RE::NiCamera* camera, uint32_t flags)
+{
+	func(graphicsState, camera, flags);
+	globals::features::viewAtmosphere.CompositeAfterWater();
+}
+
+void Deferred::Hooks::InstallPostWaterHook()
+{
+	const auto address = REL::RelocationID(99939, 106584).address();
+	DWORD64 imageBase = 0;
+	const auto* entry = RtlLookupFunctionEntry(address, &imageBase, nullptr);
+	if (!entry) {
+		logger::error("Deferred post-water function bounds were not found; retaining existing composition.");
+		return;
+	}
+	constexpr std::array<uint8_t, 19> pattern = { 0x48, 0x8B, 0x53, 0x10, 0x48, 0x8D, 0x0D, 0, 0, 0, 0, 0x44, 0x8B, 0xC7, 0xE8, 0, 0, 0, 0 };
+	std::uintptr_t callSite = 0;
+	for (auto p = address; p + pattern.size() <= imageBase + entry->EndAddress; ++p) {
+		const auto* bytes = reinterpret_cast<const uint8_t*>(p);
+		bool match = true;
+		for (size_t i = 0; i < pattern.size(); ++i)
+			if ((i < 7 || (i >= 11 && i < 15)) && bytes[i] != pattern[i])
+				match = false;
+		if (!match)
+			continue;
+		if (callSite) {
+			logger::error("Deferred post-water boundary is ambiguous; retaining existing composition.");
+			return;
+		}
+		callSite = p + 14;
+	}
+	if (!callSite) {
+		logger::error("Deferred post-water boundary was not found; retaining existing composition.");
+		return;
+	}
+	const auto cameraTarget = callSite + 5 + *reinterpret_cast<const int32_t*>(callSite + 1);
+	if (cameraTarget != REL::RelocationID(75694, 77503).address()) {
+		logger::error("Deferred post-water camera call was modified; retaining existing composition.");
+		return;
+	}
+	stl::write_thunk_call<PostWater_SetCamera>(callSite);
+	globals::deferred->postWaterHookInstalled = true;
 }
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
@@ -950,6 +1041,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 	if (globals::features::ibl.loaded)
 		defines.push_back({ "IBL", nullptr });
+
+	if (globals::features::physicalSky.loaded)
+		defines.push_back({ "PHYSICAL_SKY", nullptr });
 
 	if (globals::game::isVR)
 		defines.push_back({ "FRAMEBUFFER", nullptr });
@@ -1058,6 +1152,7 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 			[](Feature* feature) { return feature->OnReflectionsRenderBegin(); });
 		state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 		func(camera, draw.faceMask, draw.arg3, draw.clearScenes, draw.arg5);
+		globals::features::viewAtmosphere.Unbind();
 		state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 	};
 	const WaterReflectionSchedule::Draw draw{ faceMask, a3, clearScenes, a5 };

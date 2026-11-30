@@ -1056,41 +1056,6 @@ void ColorGrading::SetupResources()
 
 	logger::debug("Creating 2D textures...");
 	{
-		auto texDesc = owner->GetPipelineTextureDesc();
-
-		texDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-		};
-
-		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MipSlice = 0 }
-		};
-
-		texDesc.MipLevels = srvDesc.Texture2D.MipLevels = 1;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		texDesc.MiscFlags = 0;
-
-		texColor = std::make_unique<Texture2D>(texDesc, "Post Processing Color Grading Output");
-		texColor->CreateSRV(srvDesc);
-		texColor->CreateRTV(rtvDesc);
-		D3D11_TEXTURE2D_DESC engineDesc;
-		globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY].texture->GetDesc(Util::AsW32(&engineDesc));
-		texColorAlternate = nullptr;
-		if (texDesc.Width != engineDesc.Width || texDesc.Height != engineDesc.Height) {
-			auto fallbackDesc = texDesc;
-			fallbackDesc.Width = engineDesc.Width;
-			fallbackDesc.Height = engineDesc.Height;
-			texColorAlternate = std::make_unique<Texture2D>(fallbackDesc, "PostProcessing::Color Grading Fallback");
-			texColorAlternate->CreateSRV(srvDesc);
-			texColorAlternate->CreateRTV(rtvDesc);
-		}
-
 		D3D11_TEXTURE3D_DESC lutTexDesc = {
 			.Width = LUTDim,
 			.Height = LUTDim,
@@ -1232,6 +1197,8 @@ void ColorGrading::CompileShaders()
 	};
 
 	CompileComputeShadersAsync(L"Data\\Shaders\\PostProcessing\\ColorGrading", shaderInfos);
+
+	// The vertex stage computes the white balance matrix once per draw instead of per pixel.
 	const std::vector<VertexShaderCompileInfo> vertexInfos = {
 		{ &colorgradingVS, "colorgrading.hlsl", { { "TONEMAP_FUNC", tonemapFuncName } }, "VSColorGrading" },
 	};
@@ -1262,24 +1229,173 @@ void ColorGrading::Draw(TextureInfo& inout_tex)
 	DrawToTarget(inout_tex, {}, nullptr);
 }
 
-bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& target, ID3D11RenderTargetView* targetView,
-	ID3D11Texture2D* alternate, ID3D11RenderTargetView* alternateView)
+bool ColorGrading::PrepareDraw()
 {
-	auto context = globals::d3d::context;
-	const auto desc = owner->GetPipelineTextureDesc();
-	if (texColorAlternate && (texColor->desc.Width != desc.Width || texColor->desc.Height != desc.Height))
-		texColor.swap(texColorAlternate);
-
 	if (recompileFlag)
 		ReloadActiveShaders();
 
-	if (!AllShadersReady({ &colorgradingVS }) || !AllShadersReady({ &colorgradingPS }) || !AllShadersReady({ &lutgenCS }) || !owner)
+	if (!owner || !AllShadersReady({ &colorgradingVS }) || !AllShadersReady({ &colorgradingPS }) || !AllShadersReady({ &lutgenCS }))
 		return false;
-	if (settings.enableTonemap && globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing)
+	return !settings.enableTonemap || globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing;
+}
+
+void ColorGrading::UpdateConstantsAndLUT(Gamut inputGamut)
+{
+	auto context = globals::d3d::context;
+	auto& pp = globals::features::postProcessing;
+
+	RE::ImageSpaceData imageSpaceData = pp.imageSpaceManager->gameISData;
+	auto& hdr = globals::features::hdrDisplay;
+	const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
+	UpdateColorSpaceTransforms(hdrEnabled, inputGamut);
+
+	// Always compute XYZ matrices for white balance
+	{
+		auto& spaces = getAvailableColorSpaces();
+		int wsIdx = std::clamp(settings.processColorSpace, 0, static_cast<int>(spaces.size()) - 1);
+		auto storeMatrix = [](const DirectX::SimpleMath::Matrix& mat, std::array<float3, 3>& out) {
+			out = {
+				float3{ mat(0, 0), mat(0, 1), mat(0, 2) },
+				float3{ mat(1, 0), mat(1, 1), mat(1, 2) },
+				float3{ mat(2, 0), mat(2, 1), mat(2, 2) }
+			};
+		};
+		storeMatrix(getWhiteAdaptedRGBMatrix(spaces[wsIdx], "XYZ"), workingToXYZMatrix);
+		storeMatrix(getWhiteAdaptedRGBMatrix("XYZ", spaces[wsIdx]), xyzToWorkingMatrix);
+	}
+
+	ColorCB colorCBData = {
+		.asccdl = { settings.slope, settings.power, settings.cdlOffset },
+		.liftgammagain = { PackLiftGammaGainAllRGB(settings.lift, ZeroAllNeutral),
+			PackLiftGammaGainAllRGB(settings.gamma, ZeroAllNeutral),
+			PackLiftGammaGainAllRGB(settings.gain, UnitAllNeutral) },
+		.inOutGamma = settings.inOutGamma,
+		.inputLuminance = [&]() {
+			static const auto luminanceVectors = []() {
+				constexpr std::array spaces{ "sRGB", "ACEScg", "BT2020" };
+				std::array<float4, spaces.size()> vectors;
+				for (size_t i = 0; i < spaces.size(); ++i) {
+					const auto toXYZ = getRGBMatrix(spaces[i], "XYZ");
+					vectors[i] = float4{ toXYZ(1, 0), toXYZ(1, 1), toXYZ(1, 2), 0.f };
+				}
+				return vectors;
+			}();
+			return luminanceVectors[static_cast<size_t>(inputGamut)]; }(),
+		.oklchSaturation = settings.oklchSaturation,
+		.oklchColorMixer = { settings.oklchColorMixer[0], settings.oklchColorMixer[1], settings.oklchColorMixer[2], settings.oklchColorMixer[3], settings.oklchColorMixer[4], settings.oklchColorMixer[5], settings.oklchColorMixer[6] },
+		.contrast = settings.contrast,
+		.pivot = settings.pivot,
+		.exposureTemperatureTint = settings.exposureTemperatureTint,
+		.shadows = settings.shadowsGain,
+		.midtones = settings.midtonesGain,
+		.highlights = settings.highlightsGain,
+		.shadowsHighlightsRange = settings.shadowsHighlightsRange,
+		.tonemapParams = { settings.tonemapParams[0], settings.tonemapParams[1] },
+		.inputToWorking = { float4{ inputToWorkingMatrix[0].x, inputToWorkingMatrix[0].y, inputToWorkingMatrix[0].z, 0.f }, float4{ inputToWorkingMatrix[1].x, inputToWorkingMatrix[1].y, inputToWorkingMatrix[1].z, 0.f }, float4{ inputToWorkingMatrix[2].x, inputToWorkingMatrix[2].y, inputToWorkingMatrix[2].z, 0.f } },
+		.workingToTonemap = { float4{ workingToTonemapMatrix[0].x, workingToTonemapMatrix[0].y, workingToTonemapMatrix[0].z, 0.f }, float4{ workingToTonemapMatrix[1].x, workingToTonemapMatrix[1].y, workingToTonemapMatrix[1].z, 0.f }, float4{ workingToTonemapMatrix[2].x, workingToTonemapMatrix[2].y, workingToTonemapMatrix[2].z, 0.f } },
+		.tonemapToOutput = { float4{ tonemapToOutputMatrix[0].x, tonemapToOutputMatrix[0].y, tonemapToOutputMatrix[0].z, 0.f }, float4{ tonemapToOutputMatrix[1].x, tonemapToOutputMatrix[1].y, tonemapToOutputMatrix[1].z, 0.f }, float4{ tonemapToOutputMatrix[2].x, tonemapToOutputMatrix[2].y, tonemapToOutputMatrix[2].z, 0.f } },
+		.workingToXYZ = { float4{ workingToXYZMatrix[0].x, workingToXYZMatrix[0].y, workingToXYZMatrix[0].z, 0.f }, float4{ workingToXYZMatrix[1].x, workingToXYZMatrix[1].y, workingToXYZMatrix[1].z, 0.f }, float4{ workingToXYZMatrix[2].x, workingToXYZMatrix[2].y, workingToXYZMatrix[2].z, 0.f } },
+		.xyzToWorking = { float4{ xyzToWorkingMatrix[0].x, xyzToWorkingMatrix[0].y, xyzToWorkingMatrix[0].z, 0.f }, float4{ xyzToWorkingMatrix[1].x, xyzToWorkingMatrix[1].y, xyzToWorkingMatrix[1].z, 0.f }, float4{ xyzToWorkingMatrix[2].x, xyzToWorkingMatrix[2].y, xyzToWorkingMatrix[2].z, 0.f } },
+		.workingWhitePoint = [&]() {
+			const auto whitePoint = getWhitePoint("XYZ");
+			return float4{ whitePoint.x, whitePoint.y, 0.f, 0.f }; }(),
+		.shadowsOffset = settings.shadowsOffset,
+		.midtonesOffset = settings.midtonesOffset,
+		.highlightsOffset = settings.highlightsOffset,
+		.cinematic = float4{ std::lerp(1.f, imageSpaceData.baseData.cinematic.saturation, settings.gameCinematicBlend.x), std::lerp(1.f, imageSpaceData.baseData.cinematic.brightness, settings.gameCinematicBlend.y), std::lerp(1.f, imageSpaceData.baseData.cinematic.contrast, settings.gameCinematicBlend.z), imageSpaceData.baseAmount },
+		.fade = float4{ imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeR], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeG], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeB], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeAmount] * settings.gameFadeBlend },
+		.tint = float4{ imageSpaceData.baseData.tint.color.red, imageSpaceData.baseData.tint.color.green, imageSpaceData.baseData.tint.color.blue, imageSpaceData.baseData.tint.amount * settings.gameTintBlend },
+		.logType = settings.useLog ? ((1u << settings.logType) | ((settings.invertLog || settings.enableTonemap) ? (1u << 3u) : 0u)) : 0u,
+		.skipLDR = settings.skipLDR,
+		.skipLUT = settings.skipLUT,
+		.enableTonemap = settings.enableTonemap,
+		.enableColorSpaceTransform = true,
+		// Auto-populate HDR settings from HDR feature
+		.enableHDR = [&]() -> uint {
+			return hdrEnabled ? 1u : 0u;
+		}(),
+		.hdrPeakNits = [&]() -> float {
+			return hdrEnabled ? static_cast<float>(hdr.settings.hdrPeakNits) : 1000.f;
+		}(),
+		.hdrPaperWhiteNits = [&]() -> float {
+			return hdrEnabled ? static_cast<float>(hdr.settings.hdrPaperWhite) : 203.f;
+		}(),
+		.odrtConfig = settings.odrtConfig,
+	};
+	colorCB->Update(colorCBData);
+
+	// Check if curve needs update (CB changed = settings changed)
+	if (memcmp(&colorCBData, prevCurveCB.data(), sizeof(ColorCB)) != 0) {
+		curveNeedsUpdate = true;
+		memcpy(prevCurveCB.data(), &colorCBData, sizeof(ColorCB));
+	}
+
+	ID3D11Buffer* cb = colorCB->CB();
+	context->CSSetConstantBuffers(1, 1, &cb);
+
+	std::array<ID3D11SamplerState*, 1> samplers = { linearSampler.get() };
+	context->CSSetSamplers(0, 1, samplers.data());
+	ID3D11UnorderedAccessView* uav = nullptr;
+
+	const uint64_t generation = shaderGeneration.load(std::memory_order_relaxed);
+	if (!settings.skipLUT && (!lutValid || lutShader != lutgenCS.get() || lutGeneration != generation || memcmp(&colorCBData, lutKey.data(), sizeof(ColorCB)) != 0)) {
+		// LUT Gen
+		uav = texLUT->uav.get();
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(lutgenCS.get(), nullptr, 0);
+		context->Dispatch(LUTDim >> 3, LUTDim >> 3, LUTDim >> 3);
+
+		uav = nullptr;
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(nullptr, nullptr, 0);
+
+		lutValid = true;
+		lutShader = lutgenCS.get();
+		lutGeneration = generation;
+		memcpy(lutKey.data(), &colorCBData, sizeof(ColorCB));
+	}
+
+	cb = nullptr;
+	samplers.fill(nullptr);
+	context->CSSetConstantBuffers(1, 1, &cb);
+	context->CSSetSamplers(0, 1, samplers.data());
+}
+
+void ColorGrading::DrawGradingPass(ID3D11RenderTargetView* drawTarget, ID3D11RenderTargetView* mirror,
+	ID3D11ShaderResourceView* source, float width, float height)
+{
+	auto context = globals::d3d::context;
+	PostProcessingRaster::RasterPass pass(context);
+	auto* cb = colorCB->CB();
+	auto* sampler = linearSampler.get();
+	const std::array srvs{ source, texLUT ? texLUT->srv.get() : nullptr };
+	winrt::com_ptr<ID3D11Buffer> previousVertexCB;
+	context->VSGetConstantBuffers(1, 1, previousVertexCB.put());
+	const SKSE::stl::scope_exit restoreVertexCB([&] {
+		auto* previous = previousVertexCB.get();
+		context->VSSetConstantBuffers(1, 1, &previous);
+	});
+	context->VSSetConstantBuffers(1, 1, &cb);
+	context->PSSetConstantBuffers(1, 1, &cb);
+	context->PSSetSamplers(0, 1, &sampler);
+	context->PSSetShaderResources(0, settings.skipLUT ? 1u : 2u, srvs.data());
+	if (mirror)
+		pass.SetTargets({ drawTarget, mirror }, width, height);
+	else
+		pass.SetTargets({ drawTarget }, width, height);
+	pass.SetShaders(colorgradingVS.get(), mirror ? colorgradingMirrorPS.get() : colorgradingPS.get());
+	pass.Draw();
+}
+
+bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& target, ID3D11RenderTargetView* targetView,
+	ID3D11Texture2D* alternate, ID3D11RenderTargetView* alternateView)
+{
+	if (!PrepareDraw())
 		return false;
 
-	TextureInfo output{ texColor->resource.get(), texColor->srv.get(), GetDisplayGamut() };
-	auto* outputView = texColor->rtv.get();
+	constexpr auto kOutputFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	D3D11_TEXTURE2D_DESC sourceDesc{};
+	inout_tex.tex->GetDesc(&sourceDesc);
 	const auto compatibleTarget = [&](ID3D11Texture2D* texture, ID3D11RenderTargetView* view) {
 		if (!view || !texture || texture == inout_tex.tex)
 			return false;
@@ -1287,174 +1403,46 @@ bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& targe
 		D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};
 		texture->GetDesc(&textureDesc);
 		view->GetDesc(&viewDesc);
-		return textureDesc.Width == texColor->desc.Width && textureDesc.Height == texColor->desc.Height &&
-		       textureDesc.SampleDesc.Count == 1 && textureDesc.Format == texColor->desc.Format &&
-		       viewDesc.Format == texColor->desc.Format && viewDesc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D &&
+		return textureDesc.Width == sourceDesc.Width && textureDesc.Height == sourceDesc.Height &&
+		       textureDesc.SampleDesc.Count == 1 && textureDesc.Format == kOutputFormat &&
+		       viewDesc.Format == kOutputFormat && viewDesc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D &&
 		       viewDesc.Texture2D.MipSlice == 0;
 	};
+
+	TextureInfo output{ target.tex, target.srv, GetDisplayGamut() };
+	auto* outputView = targetView;
+	Texture2D* scratch = nullptr;
 	bool wroteAlternate = false;
 	if (target.srv && !saveImagesFlag && compatibleTarget(target.tex, targetView)) {
-		output = { target.tex, target.srv, output.gamut };
-		outputView = targetView;
 		wroteAlternate = alternate != target.tex && compatibleTarget(alternate, alternateView) &&
 		                 AllShadersReady({ &colorgradingMirrorPS });
+	} else {
+		scratch = owner->GetColorTarget(inout_tex.tex, kOutputFormat);
+		if (!scratch)
+			return false;
+		output = { scratch->resource.get(), scratch->srv.get(), output.gamut };
+		outputView = scratch->rtv.get();
 	}
-
-	const auto drawGrading = [&](ID3D11RenderTargetView* drawTarget, ID3D11RenderTargetView* mirror,
-								 ID3D11ShaderResourceView* source, float width, float height) {
-		PostProcessingRaster::RasterPass pass(context);
-		auto* cb = colorCB->CB();
-		auto* sampler = linearSampler.get();
-		const std::array srvs{ source, texLUT ? texLUT->srv.get() : nullptr };
-		winrt::com_ptr<ID3D11Buffer> previousVertexCB;
-		context->VSGetConstantBuffers(1, 1, previousVertexCB.put());
-		const SKSE::stl::scope_exit restoreVertexCB([&] {
-			auto* previous = previousVertexCB.get();
-			context->VSSetConstantBuffers(1, 1, &previous);
-		});
-		context->VSSetConstantBuffers(1, 1, &cb);
-		context->PSSetConstantBuffers(1, 1, &cb);
-		context->PSSetSamplers(0, 1, &sampler);
-		context->PSSetShaderResources(0, settings.skipLUT ? 1u : 2u, srvs.data());
-		if (mirror)
-			pass.SetTargets({ drawTarget, mirror }, width, height);
-		else
-			pass.SetTargets({ drawTarget }, width, height);
-		pass.SetShaders(colorgradingVS.get(), mirror ? colorgradingMirrorPS.get() : colorgradingPS.get());
-		pass.Draw();
-	};
 
 	{
 		// Debug curve readback stays outside the grading pass's profiled GPU cost.
 		CS_GPU_PASS("PostProcessing::ColorGrading");
-
-		auto& pp = globals::features::postProcessing;
-
-		RE::ImageSpaceData imageSpaceData = pp.imageSpaceManager->gameISData;
-		auto& hdr = globals::features::hdrDisplay;
-		const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
-		UpdateColorSpaceTransforms(hdrEnabled, inout_tex.gamut);
-
-		// Always compute XYZ matrices for white balance
-		{
-			auto& spaces = getAvailableColorSpaces();
-			int wsIdx = std::clamp(settings.processColorSpace, 0, static_cast<int>(spaces.size()) - 1);
-			auto storeMatrix = [](const DirectX::SimpleMath::Matrix& mat, std::array<float3, 3>& out) {
-				out = {
-					float3{ mat(0, 0), mat(0, 1), mat(0, 2) },
-					float3{ mat(1, 0), mat(1, 1), mat(1, 2) },
-					float3{ mat(2, 0), mat(2, 1), mat(2, 2) }
-				};
-			};
-			storeMatrix(getWhiteAdaptedRGBMatrix(spaces[wsIdx], "XYZ"), workingToXYZMatrix);
-			storeMatrix(getWhiteAdaptedRGBMatrix("XYZ", spaces[wsIdx]), xyzToWorkingMatrix);
-		}
-
-		ColorCB colorCBData = {
-			.asccdl = { settings.slope, settings.power, settings.cdlOffset },
-			.liftgammagain = { PackLiftGammaGainAllRGB(settings.lift, ZeroAllNeutral),
-				PackLiftGammaGainAllRGB(settings.gamma, ZeroAllNeutral),
-				PackLiftGammaGainAllRGB(settings.gain, UnitAllNeutral) },
-			.inOutGamma = settings.inOutGamma,
-			.inputLuminance = [&]() {
-				static const auto luminanceVectors = []() {
-					constexpr std::array spaces{ "sRGB", "ACEScg", "BT2020" };
-					std::array<float4, spaces.size()> vectors;
-					for (size_t i = 0; i < spaces.size(); ++i) {
-						const auto toXYZ = getRGBMatrix(spaces[i], "XYZ");
-						vectors[i] = float4{ toXYZ(1, 0), toXYZ(1, 1), toXYZ(1, 2), 0.f };
-					}
-					return vectors;
-				}();
-				return luminanceVectors[static_cast<size_t>(inout_tex.gamut)]; }(),
-			.oklchSaturation = settings.oklchSaturation,
-			.oklchColorMixer = { settings.oklchColorMixer[0], settings.oklchColorMixer[1], settings.oklchColorMixer[2], settings.oklchColorMixer[3], settings.oklchColorMixer[4], settings.oklchColorMixer[5], settings.oklchColorMixer[6] },
-			.contrast = settings.contrast,
-			.pivot = settings.pivot,
-			.exposureTemperatureTint = settings.exposureTemperatureTint,
-			.shadows = settings.shadowsGain,
-			.midtones = settings.midtonesGain,
-			.highlights = settings.highlightsGain,
-			.shadowsHighlightsRange = settings.shadowsHighlightsRange,
-			.tonemapParams = { settings.tonemapParams[0], settings.tonemapParams[1] },
-			.inputToWorking = { float4{ inputToWorkingMatrix[0].x, inputToWorkingMatrix[0].y, inputToWorkingMatrix[0].z, 0.f }, float4{ inputToWorkingMatrix[1].x, inputToWorkingMatrix[1].y, inputToWorkingMatrix[1].z, 0.f }, float4{ inputToWorkingMatrix[2].x, inputToWorkingMatrix[2].y, inputToWorkingMatrix[2].z, 0.f } },
-			.workingToTonemap = { float4{ workingToTonemapMatrix[0].x, workingToTonemapMatrix[0].y, workingToTonemapMatrix[0].z, 0.f }, float4{ workingToTonemapMatrix[1].x, workingToTonemapMatrix[1].y, workingToTonemapMatrix[1].z, 0.f }, float4{ workingToTonemapMatrix[2].x, workingToTonemapMatrix[2].y, workingToTonemapMatrix[2].z, 0.f } },
-			.tonemapToOutput = { float4{ tonemapToOutputMatrix[0].x, tonemapToOutputMatrix[0].y, tonemapToOutputMatrix[0].z, 0.f }, float4{ tonemapToOutputMatrix[1].x, tonemapToOutputMatrix[1].y, tonemapToOutputMatrix[1].z, 0.f }, float4{ tonemapToOutputMatrix[2].x, tonemapToOutputMatrix[2].y, tonemapToOutputMatrix[2].z, 0.f } },
-			.workingToXYZ = { float4{ workingToXYZMatrix[0].x, workingToXYZMatrix[0].y, workingToXYZMatrix[0].z, 0.f }, float4{ workingToXYZMatrix[1].x, workingToXYZMatrix[1].y, workingToXYZMatrix[1].z, 0.f }, float4{ workingToXYZMatrix[2].x, workingToXYZMatrix[2].y, workingToXYZMatrix[2].z, 0.f } },
-			.xyzToWorking = { float4{ xyzToWorkingMatrix[0].x, xyzToWorkingMatrix[0].y, xyzToWorkingMatrix[0].z, 0.f }, float4{ xyzToWorkingMatrix[1].x, xyzToWorkingMatrix[1].y, xyzToWorkingMatrix[1].z, 0.f }, float4{ xyzToWorkingMatrix[2].x, xyzToWorkingMatrix[2].y, xyzToWorkingMatrix[2].z, 0.f } },
-			.workingWhitePoint = [&]() {
-				const auto whitePoint = getWhitePoint("XYZ");
-				return float4{ whitePoint.x, whitePoint.y, 0.f, 0.f }; }(),
-			.shadowsOffset = settings.shadowsOffset,
-			.midtonesOffset = settings.midtonesOffset,
-			.highlightsOffset = settings.highlightsOffset,
-			.cinematic = float4{ std::lerp(1.f, imageSpaceData.baseData.cinematic.saturation, settings.gameCinematicBlend.x), std::lerp(1.f, imageSpaceData.baseData.cinematic.brightness, settings.gameCinematicBlend.y), std::lerp(1.f, imageSpaceData.baseData.cinematic.contrast, settings.gameCinematicBlend.z), imageSpaceData.baseAmount },
-			.fade = float4{ imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeR], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeG], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeB], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeAmount] * settings.gameFadeBlend },
-			.tint = float4{ imageSpaceData.baseData.tint.color.red, imageSpaceData.baseData.tint.color.green, imageSpaceData.baseData.tint.color.blue, imageSpaceData.baseData.tint.amount * settings.gameTintBlend },
-			.logType = settings.useLog ? ((1u << settings.logType) | ((settings.invertLog || settings.enableTonemap) ? (1u << 3u) : 0u)) : 0u,
-			.skipLDR = settings.skipLDR,
-			.skipLUT = settings.skipLUT,
-			.enableTonemap = settings.enableTonemap,
-			.enableColorSpaceTransform = true,
-			// Auto-populate HDR settings from HDR feature
-			.enableHDR = [&]() -> uint {
-				return hdrEnabled ? 1u : 0u;
-			}(),
-			.hdrPeakNits = [&]() -> float {
-				return hdrEnabled ? static_cast<float>(hdr.settings.hdrPeakNits) : 1000.f;
-			}(),
-			.hdrPaperWhiteNits = [&]() -> float {
-				return hdrEnabled ? static_cast<float>(hdr.settings.hdrPaperWhite) : 203.f;
-			}(),
-			.odrtConfig = settings.odrtConfig,
-		};
-		colorCB->Update(colorCBData);
-
-		// Check if curve needs update (CB changed = settings changed)
-		if (memcmp(&colorCBData, prevCurveCB.data(), sizeof(ColorCB)) != 0) {
-			curveNeedsUpdate = true;
-			memcpy(prevCurveCB.data(), &colorCBData, sizeof(ColorCB));
-		}
-
-		ID3D11Buffer* cb = colorCB->CB();
-		context->CSSetConstantBuffers(1, 1, &cb);
-
-		std::array<ID3D11SamplerState*, 1> samplers = { linearSampler.get() };
-		context->CSSetSamplers(0, 1, samplers.data());
-		ID3D11UnorderedAccessView* uav = nullptr;
-
-		const uint64_t generation = shaderGeneration.load(std::memory_order_relaxed);
-		if (!settings.skipLUT && (!lutValid || lutShader != lutgenCS.get() || lutGeneration != generation || memcmp(&colorCBData, lutKey.data(), sizeof(ColorCB)) != 0)) {
-			// LUT Gen
-			uav = texLUT->uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->CSSetShader(lutgenCS.get(), nullptr, 0);
-			context->Dispatch(LUTDim >> 3, LUTDim >> 3, LUTDim >> 3);
-
-			uav = nullptr;
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-			context->CSSetShader(nullptr, nullptr, 0);
-
-			lutValid = true;
-			lutShader = lutgenCS.get();
-			lutGeneration = generation;
-			memcpy(lutKey.data(), &colorCBData, sizeof(ColorCB));
-		}
-
-		drawGrading(outputView, wroteAlternate ? alternateView : nullptr, inout_tex.srv,
-			static_cast<float>(texColor->desc.Width), static_cast<float>(texColor->desc.Height));
-
-		cb = nullptr;
-		samplers.fill(nullptr);
-		context->CSSetConstantBuffers(1, 1, &cb);
-		context->CSSetSamplers(0, 1, samplers.data());
-
-		if (saveImagesFlag) {
-			saveImagesFlag = false;
-			OutputTextures();
-		}
-
+		UpdateConstantsAndLUT(inout_tex.gamut);
+		DrawGradingPass(outputView, wroteAlternate ? alternateView : nullptr, inout_tex.srv,
+			static_cast<float>(sourceDesc.Width), static_cast<float>(sourceDesc.Height));
 		inout_tex = output;
+	}
+
+	FinishDraw(scratch);
+	return wroteAlternate;
+}
+
+void ColorGrading::FinishDraw(const Texture2D* colorOutput)
+{
+	auto context = globals::d3d::context;
+	if (saveImagesFlag && colorOutput) {
+		saveImagesFlag = false;
+		OutputTextures(*colorOutput);
 	}
 
 	const bool curveReadbackActive =
@@ -1465,10 +1453,10 @@ bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& targe
 		curveReadbackRequested = false;
 
 	// Debug: evaluate color grading pipeline on a neutral ramp for curve preview
-	if (curveReadbackActive && curveNeedsUpdate && texCurveInput && texCurveOutput && colorgradingPS) {
+	if (curveReadbackActive && curveNeedsUpdate && texCurveInput && texCurveOutput && colorgradingVS && colorgradingPS) {
 		CS_GPU_PASS("PostProcessing::ColorGradingCurve");
 		curveNeedsUpdate = false;
-		drawGrading(texCurveOutput->rtv.get(), nullptr, texCurveInput->srv.get(), static_cast<float>(CurveSamples), 1.f);
+		DrawGradingPass(texCurveOutput->rtv.get(), nullptr, texCurveInput->srv.get(), static_cast<float>(CurveSamples), 1.f);
 
 		// Readback
 		if (curveStaging) {
@@ -1485,10 +1473,9 @@ bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& targe
 			}
 		}
 	}
-	return wroteAlternate;
 }
 
-void ColorGrading::OutputTextures()
+void ColorGrading::OutputTextures(const Texture2D& colorOutput)
 {
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;
@@ -1500,9 +1487,7 @@ void ColorGrading::OutputTextures()
 		DirectX::CaptureTexture(device, context, texLUT->resource.get(), lutImage);
 	}
 
-	if (texColor->resource) {
-		DirectX::CaptureTexture(device, context, texColor->resource.get(), colorImage);
-	}
+	DirectX::CaptureTexture(device, context, colorOutput.resource.get(), colorImage);
 
 	if (std::filesystem::create_directories(outputPath)) {
 		logger::info("Missing pp directory created: {}", outputPath);

@@ -22,7 +22,7 @@ namespace FeatureUndo
 			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 			nlohmann::json values = UndoHistory::Get<nlohmann::json>(snapshot);
 			feature->LoadSettings(values);
-			globals::state->MarkSettingsChanged();
+			globals::state->CheckFeatureSettingsChanged(feature);
 			globals::state->InvalidateEditsUnderBaselines(feature);
 		};
 		return target;

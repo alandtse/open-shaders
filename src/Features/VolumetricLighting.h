@@ -11,6 +11,8 @@ public:
 		int32_t Width = 320;
 		int32_t Height = 192;
 		int32_t Depth = 90;
+
+		bool operator==(const TextureSize&) const = default;
 	};
 
 	struct Settings
@@ -21,6 +23,8 @@ public:
 		bool InteriorEnabled = true;
 		int32_t InteriorQuality = 2;
 		TextureSize InteriorCustomSize;
+
+		bool operator==(const Settings&) const = default;
 	};
 
 	Settings settings;
@@ -124,6 +128,8 @@ public:
 	RE::BSImagespaceShader* GetOrCreateBlurVCS(RE::BSComputeShader* computeShader);
 	/** @brief Binds the screen dimensions constant buffer to compute shader slot 1. */
 	void SetDimensionsCB() const;
+	/** @brief Binds (or clears, when \p bind is false) the Physical Sky cloud shadow inputs of the generate pass. */
+	void SetGenerateResources(bool bind) const;
 	/**
 	 * @brief Calculates the thread group counts for the horizontal blur dispatch.
 	 *
@@ -164,6 +170,8 @@ private:
 
 	void DrawVolumetricLightingSettings(int32_t& quality, TextureSize& customSize, bool isInterior, bool inLocationType);
 	void SetupVL();
+	/** @brief Pushes the settings to the game if they differ from \p previous, so presets and resets apply without a manual toggle. */
+	void ApplyIfChanged(const Settings& previous);
 
 	enum class Quality : uint8_t
 	{
@@ -213,6 +221,11 @@ private:
 	static constexpr int32_t BlurThreadGroupSizeX = 256;
 	static constexpr int32_t BlurThreadGroupSizeY = 256;
 	static constexpr int32_t BlurWindow = 12;
+
+	// Registers declared by FrameBuffer.hlsli and PhysicalSky/ShadowVolume.hlsli / Common.hlsli
+	static constexpr uint32_t PerFrameSlot = 12;
+	static constexpr uint32_t CloudShadowMeanSlot = 69;
+	static constexpr uint32_t CloudShadowVolumeSlot = 112;
 
 	RE::BSImagespaceShader* generateCS = nullptr;
 	RE::BSImagespaceShader* raymarchCS = nullptr;

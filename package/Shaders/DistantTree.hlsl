@@ -8,6 +8,7 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -158,6 +159,8 @@ struct PS_OUTPUT
 #ifdef PSHADER
 SamplerState SampDiffuse : register(s0);
 
+SamplerState SampShadowMaskSampler : register(s14);
+
 Texture2D<float4> TexDiffuse : register(t0);
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
@@ -221,6 +224,10 @@ const static float DepthOffsets[16] = {
 #	if defined(EXP_HEIGHT_FOG)
 #		define SampColorSampler SampDiffuse
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#	endif
+
+#	if defined(PHYSICAL_SKY)
+#		include "PhysicalSky/Common.hlsli"
 #	endif
 
 #	define LinearSampler SampDiffuse
@@ -299,7 +306,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 		directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL)
-			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #		endif
 	}
 
@@ -324,13 +331,33 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 	}
 #			endif
 
+#			if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampShadowMaskSampler, true);
+	}
+#			endif
+
 #			if defined(SNOW_COVER)
 	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, eyeIndex, TexDiffuse);
 #			endif
+
 	diffuseColor += directionalAmbientColor;
 
 	psout.Diffuse.xyz = diffuseColor * baseColor.xyz;
 	psout.Diffuse.w = 1;
+
+#			if !defined(DEFERRED) && defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		float3 physSkyViewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
+		float2 physSkyScreenUV = FrameBuffer::ViewToUV(physSkyViewPosition, true, eyeIndex);
+		const float3 physSkyViewDir = normalize(input.WorldPosition.xyz);
+		if (inReflection)
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspectiveReflection(psout.Diffuse.xyz, physSkyViewDir, length(input.WorldPosition.xyz), SampColorSampler);
+		else
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspective(psout.Diffuse.xyz, physSkyViewDir, input.Position.xy, Stereo::ConvertToStereoUV(physSkyScreenUV, eyeIndex), length(input.WorldPosition.xyz), SampColorSampler);
+	}
+#			endif
 
 #			if defined(EXP_HEIGHT_FOG)
 	if (inReflection && SharedData::exponentialHeightFogSettings.enabled) {
@@ -362,9 +389,17 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 	}
 #			endif
 
+#			if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampShadowMaskSampler, true);
+	}
+#			endif
+
 #			if defined(SNOW_COVER)
 	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, eyeIndex, TexDiffuse);
 #			endif
+
 	diffuseColor += directionalAmbientColor;
 
 	float3 color = diffuseColor * baseColor.xyz;
@@ -380,6 +415,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #	if !defined(RENDER_DEPTH)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
 #	endif
 
 	return psout;

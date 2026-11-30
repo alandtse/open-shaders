@@ -361,7 +361,7 @@ void CSUtility::DrawLightSettings()
 	if (!Util::BeginPillTabItem(T(TKEY("tab_multipliers"), "Light")))
 		return;
 	activeSettingsPage = SettingsPage::Light;
-	const bool linearLightingEnabled = globals::features::linearLighting.settings.enableLinearLighting;
+	const bool linearLightingEnabled = globals::features::linearLighting.IsSelectedByMode();
 	DrawLightGroup(T(TKEY("scene_brightness"), "Scene Brightness"), settings.sceneBrightness, settings.sceneColor, ImGuiTreeNodeFlags_None, kSceneBrightnessMin, kSceneBrightnessMax, true,
 		T(TKEY("scene_brightness_tooltip"), "Adjusts lighting and atmosphere together. One preserves the individual controls; lower values darken the scene and higher values brighten it."));
 	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor);

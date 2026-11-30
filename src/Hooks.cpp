@@ -551,6 +551,18 @@ namespace WeatherExtensions
 
 namespace PostProcessingExtensions
 {
+	struct Main_ScenePostProcessing
+	{
+		static void thunk(RE::ImageSpaceManager* a1, uint32_t a2, RE::RENDER_TARGET a3, void* a4, bool a5)
+		{
+			auto* state = globals::state;
+			const bool previous = std::exchange(state->inScenePostProcessing, true);
+			func(a1, a2, a3, a4, a5);
+			state->inScenePostProcessing = previous;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	struct Main_HDRTonemapBlendCinematic_Render
 	{
 		// a2 is a pointer on SE/VR but an array index on AE; keep it opaque, never reinterpret_cast.
@@ -572,11 +584,19 @@ namespace PostProcessingExtensions
 				return;
 
 			auto& postProcessing = globals::features::postProcessing;
-			if (postProcessing.loaded)
-				postProcessing.PreProcess(input, output);
+			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input, output) : std::nullopt;
 
-			if (!replacesTonemap)
-				func(a1, a2, a3, a4, a5, a6);
+			if (!replacesTonemap) {
+				const bool previousFallback = state->IsPostProcessingFallback();
+				state->SetPostProcessingFallback(fallback.has_value());
+				// On failure the scene is still in its original target. Refraction may
+				// have routed it through kMAIN_COPY independently of the hook input.
+				const auto source = fallback && *fallback != output ? static_cast<uint32_t>(*fallback) : a3;
+				func(a1, a2, source, a4, a5, a6);
+				// A menu model pass must not change what later consumers read about the scene.
+				if (!state->inScenePostProcessing)
+					state->SetPostProcessingFallback(previousFallback);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1263,6 +1283,7 @@ namespace Hooks
 				auto state = globals::state;
 				auto shaderCache = globals::shaderCache;
 				auto& vl = globals::features::volumetricLighting;
+				bool isVLGenerate = false;
 
 				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
@@ -1272,6 +1293,8 @@ namespace Hooks
 							techniqueId = 0;
 							if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingGenerateCS"sv) {
 								isShader = vl.GetOrCreateGenerateCS(CurrentlyDispatchedComputeShader);
+								isVLGenerate = true;
+								vl.SetGenerateResources(true);
 							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
 								isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
 							}
@@ -1294,6 +1317,8 @@ namespace Hooks
 					}
 				}
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
+				if (isVLGenerate)
+					vl.SetGenerateResources(false);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -1581,6 +1606,7 @@ namespace Hooks
 		// Only serves Effects11's tonemap takeover (HandlePostProcessing is a no-op
 		// without it), so it's installed on VR too.
 		logger::info("Installing post-processing hooks");
+		stl::write_thunk_call<PostProcessingExtensions::Main_ScenePostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 		// AE's a2 slot here is an effects-array index, not a pointer.
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674, 99023).address() + REL::Relocate(0x1EA, 0x178, 0x20E));
 		// SE and VR both have a second matching call site; AE's equivalent isn't identified.

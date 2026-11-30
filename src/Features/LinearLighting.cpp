@@ -29,7 +29,6 @@
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LinearLighting::Settings,
-	enableLinearLighting,
 	enableACEScg,
 	conversionSaturation,
 	ambientMult)
@@ -54,6 +53,7 @@ namespace
 	constexpr float kSRGBExponent = 2.4f;
 	constexpr float kMultiplierMin = 0.0f;
 	constexpr float kMultiplierMax = 5.0f;
+	constexpr float kMinimumSunlightScale = 1e-4f;
 
 	void SanitizeSettings(LinearLighting::Settings& a_settings)
 	{
@@ -73,11 +73,13 @@ void LinearLighting::DrawSettings()
 													   T(TKEY("overridden_by_effects11"), "Effects 11 overrides Linear Lighting.") :
 													   T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting."));
 
-	bool enabledDisplay = settings.enableLinearLighting && !overridden;
-	if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay)) {
-		settings.enableLinearLighting = enabledDisplay;
-		weatherLightingColorsInitialized = false;
-	}
+	bool enabledDisplay = !overridden;
+	ImGui::BeginDisabled();
+	ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay);
+	ImGui::EndDisabled();
+	Util::AddTooltip(T(TKEY("follows_mode_tooltip"),
+						 "Linear Lighting is always on in Post Processing mode and off in the other modes. Physical Sky requires it."),
+		Util::kTooltipWhenDisabled);
 	Util::CheckboxFlag(T(TKEY("enable_acescg"), "Enable ACEScg Wide Gamut"), settings.enableACEScg);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enable_acescg_tooltip"),
@@ -337,8 +339,12 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	}
 	auto data = PerFrameData{};
 	data.enableLinearLighting = IsLinearLightingActive();
-	data.enableACEScg = settings.enableACEScg && data.enableLinearLighting && globals::features::postProcessing.loaded;
-	data.isDirLightLinear = isDirLightLinear;
+	data.enableACEScg = IsACEScgActive();
+	if (workingSunlight) {
+		auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
+		const auto* sunLight = shadowSceneNode ? shadowSceneNode->GetRuntimeData().sunLight : nullptr;
+		data.isDirLightLinear = sunLight && IsSunlightOverridden(sunLight->light.get());
+	}
 	data.dirLightMult = dirLightMult;
 
 	Settings sanitizedSettings = settings;
@@ -366,9 +372,14 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	return data;
 }
 
+bool LinearLighting::IsSelectedByMode() const
+{
+	return loaded && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing;
+}
+
 bool LinearLighting::IsLinearLightingActive() const
 {
-	if (!loaded || !settings.enableLinearLighting || PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
+	if (!IsSelectedByMode() || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
 		!globals::shaderCache->IsEnabled() || globals::state->IsMainLoadingOrFlatMapOpen())
 		return false;
 
@@ -378,6 +389,41 @@ bool LinearLighting::IsLinearLightingActive() const
 #endif
 
 	return true;
+}
+
+bool LinearLighting::IsACEScgActive() const
+{
+	return settings.enableACEScg && globals::features::postProcessing.loaded && IsLinearLightingActive();
+}
+
+float3 LinearLighting::ToLinearSrgb(float3 a_color) const
+{
+	if (!IsACEScgActive())
+		return a_color;
+	static const auto acesCgToSrgb = getWhiteAdaptedRGBMatrix("ACEScg", "sRGB").Transpose();
+	return DirectX::SimpleMath::Vector3::Transform(a_color, acesCgToSrgb);
+}
+
+void LinearLighting::SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color)
+{
+	if (!a_light)
+		return;
+	// Shaders gamut-transform a linear directional light, so an ACEScg input has to be stored as linear sRGB.
+	const auto linearColor = ToLinearSrgb({ a_color.red, a_color.green, a_color.blue });
+	a_color = { linearColor.x, linearColor.y, linearColor.z };
+	// The engine and State both multiply the sun light by this scale, which an overriding color must not receive.
+	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
+		if (const float sunlightScale = imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale; sunlightScale > kMinimumSunlightScale)
+			a_color = a_color * (1.0f / sunlightScale);
+	}
+	a_light->GetLightRuntimeData().diffuse = a_color;
+	workingSunlight = a_light;
+	workingSunlightColor = a_color;
+}
+
+bool LinearLighting::IsSunlightOverridden(const RE::NiLight* a_light) const
+{
+	return a_light && a_light == workingSunlight && a_light->GetLightRuntimeData().diffuse == workingSunlightColor;
 }
 
 void LinearLighting::OnWeatherColorsUpdated(RE::Sky* a_sky)

@@ -10,6 +10,7 @@ namespace PointLightFlags
 		PortalStrict = (1u << 0),
 		Shadow = (1u << 1),
 		Simple = (1u << 2),
+		Lightning = (1u << 5),
 
 		Initialised = (1u << 8),
 		Disabled = (1u << 9),

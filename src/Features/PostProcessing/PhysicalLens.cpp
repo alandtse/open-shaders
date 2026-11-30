@@ -293,6 +293,15 @@ void PhysicalLens::SetupResources()
 {
 	resourcesReady = false;
 	outputReady = cameraReady = waveReady = false;
+	splatIndices = nullptr;
+	indirect = nullptr;
+	indirectUAV = nullptr;
+	indirectSRV = nullptr;
+	planArguments = nullptr;
+	planArgumentsUAV = nullptr;
+	additive = nullptr;
+	twoSided = nullptr;
+	sampler = nullptr;
 	if (!IsActive())
 		return;
 	cachedPreset = -1;
@@ -660,6 +669,7 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 		desc.Usage = D3D11_USAGE_STAGING;
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		for (auto& texture : focusReadback) {
+			texture = nullptr;
 			winrt::check_hresult(globals::d3d::device->CreateTexture2D(&desc, nullptr, texture.put()));
 			Util::SetResourceName(texture.get(), "PhysicalLens::FocusReadback");
 		}
@@ -1110,7 +1120,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 	auto* exposure = owner ? owner->GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure) : nullptr;
 	auto* local = owner ? owner->GetPipelineFeature<LocalExposure>(PostProcessing::FeaturePipelineIndex::LocalExposure) : nullptr;
 	const bool hasExposure = exposure && exposure->IsActive() && exposure->GetAdaptationSRV();
-	data.exposureDecode = 1.f;
+	data.exposureDecode = 1.f / globals::state->preExposure;
 	data.autoExposure = hasExposure ? 1.f : 0.f;
 	data.manualExposure = local && local->enabled && local->GetLogLuminanceSRV() ? local->settings.Exposure : 1.f;
 	parameters->Update(data);

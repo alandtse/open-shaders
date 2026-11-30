@@ -522,9 +522,14 @@ namespace SIE
 	constexpr uint64_t kManifestFlushBatchSize = 25;
 	std::atomic<uint64_t> g_manifestPendingWrites = 0;
 
-	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob = nullptr)
+	static void RecordBlobDigest(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
 	{
-		manifest.Set(key, digestHex, blob ? Util::ContentHash::HashBytes(blob->GetBufferPointer(), blob->GetBufferSize()).ToHex() : std::string{});
+		manifest.Set(key, digestHex, Util::ContentHash::HashBytes(blob->GetBufferPointer(), blob->GetBufferSize()).ToHex());
+	}
+
+	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
+	{
+		RecordBlobDigest(manifest, key, digestHex, blob);
 		if (g_manifestPendingWrites.fetch_add(1, std::memory_order_relaxed) + 1 >= kManifestFlushBatchSize) {
 			g_manifestPendingWrites.store(0, std::memory_order_relaxed);
 			manifest.Save();
@@ -2130,7 +2135,7 @@ namespace SIE
 			bool compileFailed = false;                              ///< An identical compile already failed; skip compiling.
 		};
 
-		static std::string PreprocessSource(const std::string& source, const std::string& path, const D3D_SHADER_MACRO* defines, TrackingIncludeHandler& includes)
+		static std::string PreprocessSource(const std::string& source, const std::string& path, const D3D_SHADER_MACRO* defines, ID3DInclude& includes)
 		{
 			winrt::com_ptr<ID3DBlob> preprocessed;
 			winrt::com_ptr<ID3DBlob> errors;
@@ -2327,6 +2332,8 @@ namespace SIE
 					// Fall through to recompile from source.
 				} else if (auto intactBlob = ReadIntactBlob(diskPath); !intactBlob) {
 					logger::error("Failed to load {} shader {}::{:X}", magic_enum::enum_name(shaderClass), magic_enum::enum_name(type), descriptor);
+				} else if (!GetShaderCacheManifest().IsBytecodeAsRecorded(GetManifestKey(diskPath), intactBlob->GetBufferPointer(), intactBlob->GetBufferSize())) {
+					logger::info("Recompiling shader {}: cached bytes differ from the manifest record", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true));
 				} else if (HasDebugInfo(intactBlob.get()) != debugCompile) {
 					logger::debug("Recompiling shader {}: cached copy was compiled {} debug info", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true), debugCompile ? "without" : "with");
 				} else {
@@ -3487,6 +3494,14 @@ namespace SIE
 		       (standaloneGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire) && standaloneCompletedTasks + standaloneFailedTasks < standaloneTotalTasks);
 	}
 
+	uint32_t ShaderCache::GetStandalonePending()
+	{
+		std::scoped_lock lock(standaloneMutex);
+		if (standaloneGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
+			return 0;
+		return static_cast<uint32_t>(standaloneTotalTasks - standaloneCompletedTasks - standaloneFailedTasks);
+	}
+
 	bool ShaderCache::IsGenerationStale(std::optional<uint64_t> a_taskGeneration) const
 	{
 		return a_taskGeneration && *a_taskGeneration != compilationSet.generation.load(std::memory_order_acquire);
@@ -3664,15 +3679,22 @@ namespace SIE
 				return nullptr;
 			}
 			cache.IncDigestHitTasks();
-			return ReadIntactBlob(diskPath);
+			auto blob = ReadIntactBlob(diskPath);
+			if (blob && !GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize())) {
+				logger::info("Recompiling standalone shader {}: cached bytes differ from the manifest record", manifestKey);
+				return nullptr;
+			}
+			return blob;
 		}
 
+		/** @brief Compiles a standalone shader, or restores it from the content store so it survives cache invalidation. */
 		HRESULT CompileStandaloneSource(
 			const std::filesystem::path& srcPath,
 			const std::vector<std::pair<std::string, std::optional<std::string>>>& defines,
 			const char* entryPoint,
 			const char* profile,
 			uint32_t flags,
+			ShaderCache& cache,
 			winrt::com_ptr<ID3DBlob>& blob,
 			winrt::com_ptr<ID3DBlob>& errors)
 		{
@@ -3681,8 +3703,31 @@ namespace SIE
 			for (const auto& [name, value] : defines)
 				macros.push_back({ name.c_str(), value ? value->c_str() : nullptr });
 			macros.push_back({ nullptr, nullptr });
+
+			auto* store = GetContentStore();
+			std::optional<Util::ContentHash::Hash128> storeKey;
+			if (store) {
+				std::ifstream file(srcPath, std::ios::binary);
+				const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+				// A separate handler: CustomInclude state from preprocessing must not leak into the compile.
+				Util::CustomInclude keyInclude(srcPath);
+				const auto text = source.empty() ? std::string{} : SShaderCache::PreprocessSource(source, Util::WStringToString(srcPath.wstring()), macros.data(), keyInclude);
+				if (!text.empty()) {
+					const auto keyText = (flags & D3DCOMPILE_DEBUG) ? text : Util::CompileDedupe::StripLineDirectives(text);
+					storeKey = Util::CompileDedupe::MakeKey({ keyText, entryPoint, profile, flags, GetCompilerIdentity() });
+					if (auto stored = ReadStoredBlob(*store, *storeKey)) {
+						blob = std::move(stored);
+						cache.IncContentStoreHitTasks();
+						return S_OK;
+					}
+				}
+			}
+
 			logger::debug("Compiling {} with {}", Util::WStringToString(srcPath.wstring()), Util::DefinesToString(macros));
-			return D3DCompileFromFile(srcPath.c_str(), macros.data(), &include, entryPoint, profile, flags, 0, blob.put(), errors.put());
+			const HRESULT result = D3DCompileFromFile(srcPath.c_str(), macros.data(), &include, entryPoint, profile, flags, 0, blob.put(), errors.put());
+			if (SUCCEEDED(result) && storeKey)
+				store->Put(StoreKey(*storeKey), blob->GetBufferPointer(), blob->GetBufferSize());
+			return result;
 		}
 
 		bool WriteStandaloneBlob(const std::wstring& diskPath, ID3DBlob* blob)
@@ -3775,7 +3820,7 @@ namespace SIE
 					if (!shader) {
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
-						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, shaderBlob, errorBlob);
+						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob);
 						if (FAILED(result)) {
 							error = errorBlob ? std::string{ static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize() } : std::format("D3DCompileFromFile failed: 0x{:08X}", static_cast<uint32_t>(result));
 						} else {
@@ -3785,7 +3830,7 @@ namespace SIE
 								std::scoped_lock lock(compilationSet.compilationMutex);
 								if (!IsGenerationStale(diskGeneration) && taskGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
 									if (WriteStandaloneBlob(diskPath, shaderBlob.get()) && digest)
-										RecordDigestAndMaybeFlush(GetShaderCacheManifest(), manifestKey, *digest);
+										RecordDigestAndMaybeFlush(GetShaderCacheManifest(), manifestKey, *digest, shaderBlob.get());
 								}
 							}
 						}
@@ -3849,7 +3894,7 @@ namespace SIE
 
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
-		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, shaderBlob, shaderErrors))) {
+		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors))) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
 			return nullptr;
 		}
@@ -3859,7 +3904,7 @@ namespace SIE
 			std::scoped_lock lock(compilationSet.compilationMutex);
 			if (!IsGenerationStale(diskGeneration) && WriteStandaloneBlob(key->diskPath, shaderBlob.get())) {
 				auto& manifest = GetShaderCacheManifest();
-				manifest.Set(key->manifestKey, *digest);
+				RecordBlobDigest(manifest, key->manifestKey, *digest, shaderBlob.get());
 				manifest.Save();
 			}
 		}

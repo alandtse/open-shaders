@@ -143,21 +143,17 @@ void SceneSelector::DrawSettings()
 
 void SceneSelector::DrawShowInOverlayToggle()
 {
-	const auto& themeSettings = Menu::GetSingleton()->GetTheme();
-	const auto& menuSettings = Menu::GetSingleton()->GetSettings();
-
 	bool showInOverlay = IsOverlayVisible();
 	if (ImGui::Checkbox(T(TKEY("show_in_overlay"), "Show in Overlay"), &showInOverlay)) {
 		WeatherDetailsWindow.ShowInOverlay = showInOverlay;
 		globals::features::performanceOverlay.settings.ShowWeatherPicker = false;
 		WeatherDetailsWindow.Enabled = showInOverlay;
+		if (showInOverlay)
+			Menu::GetSingleton()->overlayVisible = true;
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("show_in_overlay_tooltip"),
 							  "Opens weather details in a separate window that stays open\neven when the main menu is closed. "));
-		ImGui::TextUnformatted(T(TKEY("toggle_with"), "Toggle with "));
-		ImGui::SameLine();
-		ImGui::TextColored(themeSettings.StatusPalette.CurrentHotkey, "%s", Util::Input::KeyIdToString(menuSettings.OverlayToggleKey).c_str());
 	}
 }
 

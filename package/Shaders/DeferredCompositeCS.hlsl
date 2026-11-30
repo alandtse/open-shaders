@@ -5,6 +5,7 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
@@ -40,8 +41,8 @@ SamplerState LinearSampler : register(s0);
 
 #if defined(SKYLIGHTING)
 #	define SKYLIGHTING_PROBE_REGISTER t8
-#	define SKYLIGHTING_COVERAGE_REGISTER t18
-#	define SKYLIGHTING_ZENITH_REGISTER t19
+#	define SKYLIGHTING_COVERAGE_REGISTER t21
+#	define SKYLIGHTING_ZENITH_REGISTER t22
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
@@ -133,6 +134,13 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 #	endif
 #endif
 
+#if defined(PHYSICAL_SKY)
+#	define PS_DEFERRED_RSRCS
+#	define PS_DEFERRED_SAMPLERS
+// t16 TexApLut, t17 TexApShadow, t18 TexVolTr, t19 TexVolLum, t20 TexShadowVolume, s1 SampSv
+#	include "PhysicalSky/Common.hlsli"
+#endif
+
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	// Bound packed stereo data to the same two complete eye rectangles as NRD.
 	uint2 active = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
@@ -157,10 +165,10 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 	float3 normalGlossiness = NormalRoughnessTexture[dispatchID.xy];
 	float3 normalVS = GBuffer::DecodeNormal(normalGlossiness.xy);
 
-	float3 diffuseColor = MainRW[dispatchID.xy].xyz;
+	float3 diffuseColor = PreExposure::Decode(MainRW[dispatchID.xy].xyz);
 	if (ENABLE_LL)
 		diffuseColor = Color::SceneGammaToLinear(diffuseColor);
-	float3 specularColor = SpecularTexture[dispatchID.xy];
+	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 	float3 albedo = AlbedoTexture[dispatchID.xy];
 
 	float depth = DepthTexture[dispatchID.xy];
@@ -231,9 +239,9 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 			{
 #		if defined(SKYLIGHTING)
 				float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
-				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse);
+				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse, positionWS.xyz);
 #		else
-				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS);
+				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS, positionWS.xyz);
 #		endif
 			}
 #	endif
@@ -313,7 +321,11 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 				envSpecular,
 				skySpecular);
 
-			finalIrradiance = envSpecular + skySpecular;
+			float3 reflectionsSpecular = Color::IrradianceToLinear(EnvReflectionsTexture.SampleLevel(LinearSampler, R, level)) * SharedData::iblSettings.SkyIBLScale;
+#		if defined(SKYLIGHTING)
+			reflectionsSpecular *= skylightingSpecular;
+#		endif
+			finalIrradiance = ImageBasedLighting::ApplyAmbientReflectionFallback(envSpecular, skySpecular, reflectionsSpecular, positionWS.xyz);
 		}
 		else
 #	endif
@@ -366,6 +378,13 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 		color += reflectance * finalIrradiance;
 	}
 
+#endif
+
+#if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled && FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6) {
+		float3 workingColor = PhysSky::CompositeAerialPerspective(Color::IrradianceToGamma(color), normalize(positionWS.xyz), dispatchID.xy, length(positionWS.xyz), PhysSky::SampSv);
+		color = Color::IrradianceToLinear(workingColor);
+	}
 #endif
 
 	color = Color::SceneLinearToGamma(color);
@@ -436,6 +455,6 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 		}
 	}
 
-	MainRW[dispatchID.xy] = float4(color, 1.0);
+	MainRW[dispatchID.xy] = float4(PreExposure::Encode(color), 1.0);
 	NormalTAAMaskSpecularMaskRW[dispatchID.xy] = float4(GBuffer::EncodeNormalVanilla(normalVS), 0.0, 0.0);
 }
