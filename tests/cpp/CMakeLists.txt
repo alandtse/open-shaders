@@ -95,6 +95,7 @@ add_executable(
     test_shaderdescriptor.cpp
     test_contenthash.cpp
     test_shadercachemanifest.cpp
+    test_shadercostestimate.cpp
     test_shadercontentstore.cpp
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
