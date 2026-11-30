@@ -1667,10 +1667,10 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		// Keep the existing deep-snow wading segment path and its separate motion history.
 		float shapeLandZ = 0.0f;
 		ShapeSegment segment;
-		const bool capsule = contactFrame.shape->type == RE::hkpShapeType::kCapsule;
-		const bool orientedConvex = !capsule && projection != ContactProjection::Unsupported && footprint.halfLength > 0.0f && footprint.halfWidth > 0.0f;
+		const bool isCapsule = contactFrame.shape->type == RE::hkpShapeType::kCapsule;
+		const bool orientedConvex = !isCapsule && projection != ContactProjection::Unsupported && footprint.halfLength > 0.0f && footprint.halfWidth > 0.0f;
 		const RE::NiPoint3 wadeCentre = orientedConvex ? footprint.centre : contact.centre;
-		if (projection != ContactProjection::Unsupported && wadeHeight > 0.0f && bottom <= position.z + shapeReach && tes->GetLandHeight(wadeCentre, shapeLandZ) && std::isfinite(shapeLandZ) && bottom >= shapeLandZ - kBelowGroundLimit && (capsule || orientedConvex) && GetShapeSegment(contact.object, wadeCentre, segment)) {
+		if (projection != ContactProjection::Unsupported && wadeHeight > 0.0f && bottom <= position.z + shapeReach && tes->GetLandHeight(wadeCentre, shapeLandZ) && std::isfinite(shapeLandZ) && bottom >= shapeLandZ - kBelowGroundLimit && (isCapsule || orientedConvex) && GetShapeSegment(contact.object, wadeCentre, segment)) {
 			segment.low.z += lift;
 			segment.high.z += lift;
 			if (orientedConvex) {
