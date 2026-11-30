@@ -10,8 +10,21 @@ cbuffer StaticStamps : register(b2)
     float4 StampRims[96];
     float4 StampCapsuleA[96]; // world centre, radius (zero for noncapsules)
     float4 StampCapsuleB[96]; // world centre, boot flag
-    float4 StampMotion[96];   // rigid translation from previous gather, valid flag
+    float4 StampMotion[96];   // translation; w=1 rigid translation, w=2 rotation
+    float4 StampPreviousA[96];
+    float4 StampPreviousB[96];
 };
+
+#define SD_ROTATION_SAMPLES 16u
+#define SD_ROTATION_FIRST_ROW 5u
+// Row 4 is the conservative world-space AABB of all accepted poses.
+// The extra rows store only individually validated rotating capsule poses.
+bool SDContactOverlaps(Texture2D<float4> contacts,uint i,float2 low,float2 high)
+{
+    if(contacts.Load(int3(i,2,0)).w<0.5) return false;
+    float4 bounds=contacts.Load(int3(i,4,0));
+    return all(bounds.zw>=low)&&all(bounds.xy<=high);
+}
 
 // Point-sampled geometry with a local plane correction. Do not interpolate two floors.
 bool SDContactPlane(Texture2D<float> depth, Texture2D<uint> classes,

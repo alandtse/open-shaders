@@ -3,13 +3,20 @@
 #include "SnowDeformation/StaticParams.hlsli"
 #include "SnowDeformation/StaticSurface.hlsli"
 #include "SnowDeformation/PackedSnow.hlsli"
+#include "SnowDeformation/StaticTile.hlsli"
 Texture2D<float> StaticDepth : register(t5);
 Texture2D<uint> StaticClass : register(t6);
 Texture2D<float4> StaticPlane : register(t7);
 Texture2D<float> StaticRaise : register(t8);
 Texture2D<float2> StaticImpression : register(t9);
+Texture2D<uint> StaticActivity : register(t10);
+#if defined(SD_STATIC_HISTORY)
+Texture2D<float> StaticPreviousRaise : register(t11);
+Texture2D<float2> StaticPreviousImpression : register(t12);
+Texture2D<uint> StaticPreviousActivity : register(t13);
+#endif
 
-float SDLookupRaise(float3 p, uint2 dims, float2 gradient)
+float SDLookupRaiseFrom(Texture2D<float> raiseTexture, float3 p, uint2 dims, float2 gradient)
 {
     float2 texel;
     if (!SDProjectPixel(p, StaticCaptureToClip, dims, texel)) return 0;
@@ -22,30 +29,43 @@ float SDLookupRaise(float3 p, uint2 dims, float2 gradient)
         if (!SDReadSurface(StaticDepth,StaticClass,pixel,dims,StaticClipToCapture,s) || s.kind!=SD_CAPTURE_STATIC) continue;
         if (SDPlaneResidual(p,s.position,gradient)>StaticTuning.z) continue;
         float w=(x?f.x:1-f.x)*(y?f.y:1-f.y);
-        sum+=StaticRaise.Load(int3(pixel,0))*w;
+        sum+=raiseTexture.Load(int3(pixel,0))*w;
         weight+=w;
     }
     return weight>1e-4?sum/weight:0;
 }
 
-float SDLookupImpression(float3 p, float2 gradient)
+float SDLookupRaise(float3 p, uint2 dims, float2 gradient)
+{
+    return SDLookupRaiseFrom(StaticRaise,p,dims,gradient);
+}
+
+float SDLookupImpressionFrom(Texture2D<float2> impression, Texture2D<uint> activity, float2 origin, float3 p, float2 gradient)
 {
     uint2 dims;
-    StaticImpression.GetDimensions(dims.x,dims.y);
+    impression.GetDimensions(dims.x,dims.y);
     float2 xy=p.xy+StaticEye.xy;
-    float2 coord=(xy-StaticOrigin.xy)/StaticTuning.w-0.5;
+    float2 coord=(xy-origin)/StaticTuning.w-0.5;
     int2 base=int2(floor(coord));
     float2 f=frac(coord);
     float total=0;
     [unroll] for(int y=0;y<2;++y) [unroll] for(int x=0;x<2;++x) {
         int2 pixel=base+int2(x,y);
         if(any(pixel<0)||any(pixel>=int2(dims))) continue;
-        float2 v=StaticImpression.Load(int3(pixel,0));
-        float2 sampleXY=StaticOrigin.xy+(float2(pixel)+0.5)*StaticTuning.w;
+        int2 worldPixel=int2(round(origin/StaticTuning.w))+pixel;
+        int2 slot=worldPixel & (SD_STATIC_FIELD_SIZE-1);
+        if(activity.Load(int3(slot/SD_STATIC_TILE_SIZE,0))==0) continue;
+        float2 v=impression.Load(int3(slot,0));
+        float2 sampleXY=origin+(float2(pixel)+0.5)*StaticTuning.w;
         if(abs(v.y-(p.z+StaticEye.z+dot(gradient,sampleXY-xy)))>StaticTuning.z) continue;
         total+=v.x*(x?f.x:1-f.x)*(y?f.y:1-f.y);
     }
     return total;
+}
+
+float SDLookupImpression(float3 p, float2 gradient)
+{
+    return SDLookupImpressionFrom(StaticImpression,StaticActivity,StaticOrigin.xy,p,gradient);
 }
 
 float SDStaticDisplace(float3 cameraRelative, out float penetration)
@@ -66,6 +86,26 @@ float SDStaticDisplace(float3 cameraRelative, out float penetration)
     penetration=PackedSnow::BlanketPenetration(raise,remaining)*taper;
     return remaining*taper;
 }
+
+#if defined(SD_STATIC_HISTORY)
+// Static geometry is stationary: use the current undeformed absolute point,
+// not the previous camera-relative POSITION2 (which uses another camera origin).
+float SDStaticPreviousDisplace(float3 cameraRelative,float currentDisplacement)
+{
+    if(StaticSnapshotEye.w<0.5) return currentDisplacement;
+    float3 p=cameraRelative+StaticDrawOffset.xyz;
+    uint2 dims;
+    StaticDepth.GetDimensions(dims.x,dims.y);
+    float3 surface;
+    float2 gradient;
+    float edge,confidence;
+    if(!SDMatchStaticSurface(StaticDepth,StaticClass,StaticPlane,p,dims,StaticCaptureToClip,StaticClipToCapture,StaticTuning.z,surface,gradient,edge,confidence)) return currentDisplacement;
+    float raise=SDLookupRaiseFrom(StaticPreviousRaise,p,dims,gradient);
+    if(raise<=1e-3) return 0;
+    float field=SDLookupImpressionFrom(StaticPreviousImpression,StaticPreviousActivity,StaticOrigin.zw,p,gradient);
+    return max(raise+field,0)*SDTaper(edge,raise)*confidence;
+}
+#endif
 
 float SDLimitLandscape(float3 cameraRelative,float displacement)
 {

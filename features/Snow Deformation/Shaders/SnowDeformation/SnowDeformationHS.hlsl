@@ -2,16 +2,22 @@
 #if defined(SD_STATIC)
 #include "SnowDeformation/StaticDraw.hlsli"
 
-// Conservative: any triangle overlapping the impression window keeps the
-// original detail budget. Smooth blankets outside that window need much less.
+// Conservative active-tile AABB test including the bilinear filtering margin.
 bool SDStaticTouchesField(float2 low,float2 high)
 {
-    uint2 dims;
-    StaticImpression.GetDimensions(dims.x,dims.y);
     float2 worldOffset=StaticDrawOffset.xy+StaticEye.xy;
-    float2 fieldLow=StaticOrigin.xy-StaticTuning.w;
-    float2 fieldHigh=StaticOrigin.xy+(float2(dims)+1)*StaticTuning.w;
-    return all(high+worldOffset>=fieldLow)&&all(low+worldOffset<=fieldHigh);
+    float tileSize=StaticTuning.w*SD_STATIC_TILE_SIZE;
+    int2 origin=SDStaticTileOrigin(StaticOrigin.xy,StaticTuning.w);
+    int2 lo=max(int2(floor((low+worldOffset-StaticTuning.w)/tileSize)),origin);
+    int2 hi=min(int2(floor((high+worldOffset+StaticTuning.w)/tileSize)),origin+SD_STATIC_TILE_COUNT-1);
+    if(any(lo>hi)) return false;
+    // Large patches keep the conservative detail budget rather than issuing
+    // an unbounded tile scan from every hull invocation.
+    if((hi.x-lo.x+1)*(hi.y-lo.y+1)>16) return true;
+    [loop] for(int y=lo.y;y<=hi.y;++y)
+        [loop] for(int x=lo.x;x<=hi.x;++x)
+            if(StaticActivity.Load(int3(SDStaticTileSlot(int2(x,y)),0))!=0) return true;
+    return false;
 }
 
 float SDStaticFineFactor(float3 a,float3 b,uint eye)
