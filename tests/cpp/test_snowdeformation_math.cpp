@@ -57,6 +57,40 @@ TEST_CASE("Contact clipping preserves grounded segments and rejects airborne or 
 	REQUIRE(last == Approx(0.84f));
 }
 
+TEST_CASE("Contact clipping resolves tiny nonzero clearance changes at the boundary", "[snow-deformation]")
+{
+	const float above = 2.000000476837158f;
+	const float below = 1.999999523162842f;
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(above, below, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.5f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(below, above, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.5f));
+}
+
+TEST_CASE("Capsule contact clipping intersects terrain clearance and reach", "[snow-deformation]")
+{
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(-40.0f, 24.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(-40.0f, 24.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(8.0f / 64.0f));
+	REQUIRE(last == Approx(24.0f / 64.0f));
+	REQUIRE(Math::ClipContactInterval(24.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(24.0f, -40.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(40.0f / 64.0f));
+	REQUIRE(last == Approx(56.0f / 64.0f));
+	REQUIRE_FALSE(Math::ClipContactReach(24.0f, 20.0f, -16.0f, first, last));
+}
+
+TEST_CASE("Texture overrides normalize case and slash direction", "[snow-deformation]")
+{
+	REQUIRE(Math::NormalizeSurfaceTexturePath("Textures/Landscape/ICE.DDS") == "textures\\landscape\\ice.dds");
+	REQUIRE(Math::NormalizeSurfaceTexturePath("textures\\landscape\\ice.dds") == "textures\\landscape\\ice.dds");
+	REQUIRE(Math::NormalizeSurfaceTexturePath("").empty());
+}
+
 TEST_CASE("Vertical capsules produce round contacts and horizontal capsules produce longer contacts", "[snow-deformation]")
 {
 	REQUIRE(Math::ContactHalfLength(3.0f, 0.0f) == Approx(3.0f));

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace SnowDeformationMath
@@ -38,17 +39,46 @@ namespace SnowDeformationMath
 	{
 		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_low) || !std::isfinite(a_high) || a_low > a_high)
 			return false;
-		const float delta = a_end - a_start;
-		if (std::abs(delta) < 1e-6f) {
+		const double delta = static_cast<double>(a_end) - a_start;
+		if (delta == 0.0) {
 			a_first = 0.0f;
 			a_last = 1.0f;
 			return a_start >= a_low && a_start <= a_high;
 		}
-		const float t0 = (a_low - a_start) / delta;
-		const float t1 = (a_high - a_start) / delta;
-		a_first = std::max(0.0f, std::min(t0, t1));
-		a_last = std::min(1.0f, std::max(t0, t1));
+		const double t0 = (static_cast<double>(a_low) - a_start) / delta;
+		const double t1 = (static_cast<double>(a_high) - a_start) / delta;
+		const double first = std::max(0.0, std::min(t0, t1));
+		const double last = std::min(1.0, std::max(t0, t1));
+		if (first > last)
+			return false;
+		a_first = static_cast<float>(first);
+		a_last = static_cast<float>(last);
+		return true;
+	}
+
+	/** @brief Intersect an existing contact interval with the absolute shape-bottom reach limit. */
+	inline bool ClipContactReach(float a_start, float a_end, float a_max, float& a_first, float& a_last)
+	{
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_max) || a_first > a_last)
+			return false;
+		if (a_start > a_max && a_end > a_max)
+			return false;
+		if (a_start > a_max || a_end > a_max) {
+			const float crossing = static_cast<float>((static_cast<double>(a_max) - a_start) / (static_cast<double>(a_end) - a_start));
+			if (a_start > a_max)
+				a_first = std::max(a_first, crossing);
+			else
+				a_last = std::min(a_last, crossing);
+		}
 		return a_first <= a_last;
+	}
+
+	/** @brief Canonical texture override key (case-insensitive Windows texture path). */
+	inline std::string NormalizeSurfaceTexturePath(std::string_view a_path)
+	{
+		std::string result(a_path);
+		std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return c == '/' ? '\\' : static_cast<char>(std::tolower(c)); });
+		return result;
 	}
 
 	/** @brief Semi-major axis of an ellipse approximating the contacting capsule's planar projection. */

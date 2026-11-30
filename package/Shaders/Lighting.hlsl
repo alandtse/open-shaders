@@ -2969,7 +2969,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 	else if (input.LandBlendWeights2.z < 0.0)
 	{
-		const float pressedGround = saturate(-input.LandBlendWeights2.z);
+		float pressedGround = saturate(-input.LandBlendWeights2.z);
+#		if defined(SNOW_COVER)
+		// Attenuate the ground response by the snow material already applied above.
+		pressedGround *= 1.0 - saturate(snowFactor);
+#		endif
 		material.BaseColor *= lerp(1.0, PackedSnow::GroundAlbedoScale, pressedGround);
 		material.Roughness *= lerp(1.0, PackedSnow::GroundRoughnessScale, pressedGround);
 #		if !defined(TRUE_PBR)

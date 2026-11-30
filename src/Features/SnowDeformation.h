@@ -552,6 +552,7 @@ private:
 	winrt::com_ptr<ID3D11Buffer> featureSnapshot;
 	bool shaderCompileFailed = false;
 	bool updateSkylighting = false;
+	bool updateSnowCover = false;
 	bool snapshotValid = false;
 	RE::NiPoint3 snapshotEye;
 
