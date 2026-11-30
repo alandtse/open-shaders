@@ -2423,7 +2423,7 @@
     "feature.linear_lighting.key_feature_2": "修正光照计算",
     "feature.linear_lighting.key_feature_3": "使PBR真正生效",
     "feature.linear_lighting.name": "线性光照",
-    "feature.linear_lighting.off_in_vanilla": "原版渲染与线性光照不兼容。",
+    "feature.linear_lighting.off_in_vanilla": "原版渲染与线性光照不兼容。请启用后处理。",
     "feature.linear_lighting.overridden_by_effects11": "Effects 11 会覆盖线性光照。",
     "feature.linear_lighting.vanilla_diffuse_saturation": "颜色转换饱和度",
     "feature.lod_blending.description": "在LOD对象与全细节对象之间提供无缝的视觉过渡，消除生硬的切换，创造平滑的视觉连续性。",

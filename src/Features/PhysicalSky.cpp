@@ -12,13 +12,11 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "CloudShadows.h"
 #include "Deferred.h"
-#include "Effects11.h"
 #include "Features/ViewAtmosphere.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "PhysicalSky/MoonTexture.h"
-#include "PostProcessingMode.h"
 #include "SkySync.h"
 #include "TerrainShadows.h"
 #include "Utils/ColorSpace.h"
@@ -626,16 +624,13 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 
 bool PhysicalSky::IsActive() const
 {
-	// Post Processing mode runs the linear pipeline Physical Sky is calibrated for.
-	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing;
+	return loaded && settings.enabled && globals::features::linearLighting.IsLinearLightingActive();
 }
 
 void PhysicalSky::DrawSettings()
 {
-	const Util::LockedSection modeLock(PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing,
-		globals::features::effects11.OwnsFeature(E11Handoff::Feature::PhysicalSky) ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
+	const Util::LockedSection modeLock(!globals::features::linearLighting.IsSelectedByMode(),
+		T(TKEY("requires_post_processing"), "Physical Sky requires both Linear Lighting and Post Processing to be enabled."));
 
 	if (SceneWidgetInterceptor::IsArmed())
 		ImGui::TextWrapped("%s", T(TKEY("scene_settings_hint"), "Scene settings control sunlight, atmosphere and the cloud weather: coverage, altitude, shape, motion, lighting and cirrus. Map source, noise and rendering quality stay global and are hidden while editing a scene. Interior settings require Physical Sky to be enabled for interiors."));
