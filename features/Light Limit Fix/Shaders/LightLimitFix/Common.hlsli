@@ -54,6 +54,7 @@ struct Light
 	uint shadowMapIndex;
 	uint nativeShadow;
 	uint nativeSourceIndex;
+	float4 nativeSpot;
 };
 
 // ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ namespace DX12
 		uint64_t runtimeIdentity = 0;  // Supplemental Full RT emitter identity.
 		uint32_t unifiedCount = 1;
 		bool nativeShadowEligible = true;
+		float4 nativeSpot{};
 	};
 
 	/** @brief Original installed NIF reference, not an embedded NIF binary. */

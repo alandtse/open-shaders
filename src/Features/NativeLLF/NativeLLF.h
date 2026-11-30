@@ -36,6 +36,7 @@ namespace NativeLLF
 	public:
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
 		LightLimitFix::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
+		void ApplyParticleType(LightLimitFix::LightData& value, const RE::NiAVObject& emitter) const;
 		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		void Reset();

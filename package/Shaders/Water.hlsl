@@ -1156,6 +1156,7 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
+#			include "Common/NativeLightShadows.hlsli"
 #		endif
 
 #		if defined(IBL)
@@ -1376,15 +1377,18 @@ PS_OUTPUT main(PS_INPUT input)
 			// Sample the shadow instead of dropping the light outright; skip in reflection
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
-			if (inWorld && !inReflection && light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+			float nativeVisibility;
+			if (inWorld && !inReflection && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+				lightShadow = nativeVisibility;
+			} else if (inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow)) {
 				bool shadowCoverage = false;
-				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+				lightShadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 			}
 
 			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WPosition.xyz;
 			float lightDist = length(lightDirection);
 
-			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 
 			float3 normalizedLightDirection = normalize(lightDirection);
 

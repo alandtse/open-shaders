@@ -25,8 +25,9 @@ uint LightSlotCount;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
-static const uint LightStride = 2u;
+static const uint LightStride = 3u;
 #include "Common/NativeShadowRT.hlsli"
+#include "Common/NativeLightCone.hlsli"
 #ifndef NATIVE_RT_QUALITY
 #	define NATIVE_RT_QUALITY 2
 #endif
@@ -198,6 +199,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		fade = fade * fade * (3.0f - 2.0f * fade);
 		const float gradualFalloff = fade;
 		float weight = emission.x * gradualFalloff / max(d2 + emission.y, 1.0f);
+		weight *= NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
 		if (weight <= 0 || !isfinite(weight))
 			continue;
 

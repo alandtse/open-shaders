@@ -562,6 +562,7 @@ float GetLODBrightness(float tier)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -855,19 +856,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
 				float3 lightVector = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightVector);
-				float attenuation = LightLimitFix::GetAttenuation(lightDist, light);
+				float attenuation = LightLimitFix::GetAttenuation(lightDist, light, lightVector);
 				if (attenuation < 1e-5)
 					continue;
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
-				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+					lightShadow = nativeVisibility;
+				} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 					bool shadowCoverage = false;
-					lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					lightShadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				}
 				float3 lightDirection = lightVector / max(lightDist, EPSILON_DIVISION);
 				lightShadow *= canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, lightDirection));
@@ -1324,7 +1328,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
-				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 				if (intensityMultiplier < 1e-5)
 					continue;
 
@@ -1334,7 +1338,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
+					shadowCoverage = true;
+				} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
 					// referenced a now-renamed Light field (shadowLightIndex -> shadowMapIndex)
@@ -1343,7 +1352,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 
@@ -1577,7 +1586,7 @@ PS_OUTPUT main(PS_INPUT input)
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
-				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 				if (intensityMultiplier < 1e-5)
 					continue;
 
@@ -1588,14 +1597,19 @@ PS_OUTPUT main(PS_INPUT input)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
+					shadowCoverage = true;
+				} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
 					float2 rotation;
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
 

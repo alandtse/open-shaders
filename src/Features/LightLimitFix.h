@@ -85,6 +85,7 @@ public:
 		uint32_t shadowMapIndex = 0;
 		uint32_t nativeShadow = DX12Native::kNoLightShadow;
 		uint32_t nativeSourceIndex = UINT32_MAX;
+		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
 	STATIC_ASSERT_ALIGNAS_16(LightData);
 

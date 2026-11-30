@@ -3528,7 +3528,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
-		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 		if (intensityMultiplier < 1e-5)
 			continue;
 
@@ -3539,17 +3539,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		float shadowComponent = 1.0;
 		bool shadowCoverage = false;
 		if (inWorld && !inReflection) {
-			[branch] if (light.lightFlags & LightLimitFix::LightFlags::Shadow)
-			{
-				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
-				lightShadow *= shadowComponent;
-			}
 			float nativeVisibility;
 			if (NativeLightVisibility(light.nativeShadow, uint2(input.Position.xy), input.Position.z, nativeVisibility)) {
-				lightShadow *= nativeVisibility;
-				shadowComponent *= nativeVisibility;
+				shadowComponent = nativeVisibility;
 				shadowCoverage = true;
+			} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+				shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 			}
+			lightShadow *= shadowComponent;
 		}
 
 #			if defined(LLFDEBUG)

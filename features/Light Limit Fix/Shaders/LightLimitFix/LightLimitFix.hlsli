@@ -824,4 +824,15 @@ namespace LightLimitFix
 		float4 positionLS = mul(shadowLightData.ShadowProj, float4(worldPositionWS, 1));
 		return positionLS.w > 0 ? GetSpotlightFalloff(positionLS) : 0.0;
 	}
+	float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint samples, float sourceRadius, out bool coverage)
+	{
+		coverage = false;
+		if (light.nativeSpot.w < 0.0f) return 1.0f;
+		float result = GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, samples, sourceRadius, coverage);
+		if (light.nativeSpot.w > 0.0f && coverage) {
+			float footprint = GetShadowLightFootprint(light.shadowMapIndex, worldPositionWS);
+			return footprint > 1e-5f ? saturate(result / footprint) : 1.0f;
+		}
+		return result;
+	}
 }

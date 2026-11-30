@@ -1,6 +1,7 @@
 #include "NativeLLF.h"
 
 #include "CSEditor/EditorWindow.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
@@ -42,6 +43,46 @@ namespace NativeLLF
 						placed = owner;
 				}
 			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
+		}
+
+		float4 MakeCone(float3 axis, float scaleSquared)
+		{
+			const float lengthSquared = axis.x * axis.x + axis.y * axis.y + axis.z * axis.z;
+			if (!std::isfinite(lengthSquared) || lengthSquared <= 1e-8f || !std::isfinite(scaleSquared) || scaleSquared <= 0.0f)
+				return {};
+			const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+			return { axis.x * inverseLength, axis.y * inverseLength, axis.z * inverseLength, scaleSquared };
+		}
+
+		float4 EmitterCone(const RE::NiAVObject& emitter, float fov)
+		{
+			// Skyrim's local forward is +Y. Particle systems lack authored light cones.
+			const auto& r = emitter.world.rotate.entry;
+			const float tangent = std::tan(fov * std::numbers::pi_v<float> / 360.0f);
+			return MakeCone({ r[0][1], r[1][1], r[2][1] }, 1.0f / (tangent * tangent));
+		}
+
+		float4 LiveSpotCone(RE::BSLight* source, RE::NiLight* light, const std::optional<AuthoredLight>& authored)
+		{
+			if (auto* spot = skyrim_cast<RE::BSShadowLight*>(source); spot && spot->GetIsFrustumLight()) {
+				std::array<float, 16> projection{}, inverse{};
+				if (ShadowCasterManager::GetLightProjection(spot, projection.data(), inverse.data()) &&
+					std::ranges::all_of(projection, [](float x) { return std::isfinite(x); })) {
+					// Engine matrices multiply a row-vector: the W column gives the forward axis.
+					const float3 axis{ projection[3], projection[7], projection[11] };
+					const float3 x{ projection[0], projection[4], projection[8] };
+					const float3 y{ projection[1], projection[5], projection[9] };
+					const auto dot = [](const float3& a, const float3& b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
+					const float forward2 = dot(axis, axis);
+					if (forward2 > 1e-8f) {
+						const float x2 = std::max(0.0f, dot(x,x) - dot(x,axis)*dot(x,axis)/forward2);
+						const float y2 = std::max(0.0f, dot(y,y) - dot(y,axis)*dot(y,axis)/forward2);
+						const auto cone = MakeCone(axis, (x2 + y2) / (2.0f * forward2));
+						if (cone.w > 0.0f) return cone;
+					}
+				}
+			}
+			return authored && authored->spot ? EmitterCone(*light, authored->coneFov) : float4{};
 		}
 
 		bool Valid(const LightLimitFix::LightData& value)
@@ -140,7 +181,32 @@ namespace NativeLLF
 		}
 		result.invRadius = result.radius > 0 ? 1.0f / result.radius : 0.0f;
 		PointLightFlags::SetPointLightTypeFlags(result.lightFlags, source);
+		if (result.lightFlags.any(F::Spot)) {
+			if (globals::features::dx12NativeScene.ForceSpotToPoint()) {
+				result.lightFlags.reset(F::Spot);
+				result.lightFlags.set(F::OmniDirectional);
+				result.nativeSpot.w = -1.0f;
+			} else {
+				result.nativeSpot = LiveSpotCone(source, light, authored);
+			}
+		}
 		return result;
+	}
+
+	void Producer::ApplyParticleType(LightLimitFix::LightData& value, const RE::NiAVObject& emitter) const
+	{
+		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
+		if (!mode) return;
+		value.lightFlags.reset(F::Spot);
+		value.lightFlags.set(F::OmniDirectional);
+		value.nativeSpot = {};
+		if (mode == 2u) {
+			value.nativeSpot = EmitterCone(emitter, 90.0f);
+			if (value.nativeSpot.w > 0.0f) {
+				value.lightFlags.reset(F::OmniDirectional);
+				value.lightFlags.set(F::Spot);
+			}
+		}
 	}
 
 	std::shared_ptr<const Frame> Producer::Get(uint32_t frame) const
@@ -198,7 +264,8 @@ namespace NativeLLF
 			const bool authoredShadow = authored ? authored->castsShadow : shadow != nullptr;
 			const int32_t slot = shadow ? ShadowCasterManager::GetShadowSlot(shadow) : -1;
 			const bool slotValid = slot >= 0 && static_cast<uint32_t>(slot) < ShadowCasterManager::GetInstalledSlotCount();
-			const bool strict = source->portalStrict || !source->portalGraph;
+			const bool strict = source->portalStrict || !source->portalGraph ||
+				(globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
 			auto raster = transport.BuildNativeLightData(source, strict, authoredShadow, slotValid ? uint32_t(slot) : 0u, slotValid);
 			const auto& p = ni->world.translate;
 			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
@@ -213,12 +280,13 @@ namespace NativeLLF
 			record.light.radius = raster.radius;
 			record.light.emitterRadius = std::sqrt(std::max(raster.sizeBias, 0.0f));
 			record.light.flags = raster.lightFlags.underlying();
+			record.light.nativeSpot = raster.nativeSpot;
 			record.spot = raster.lightFlags.any(F::Spot);
 			if (record.spot && shadow) {
 				std::array<float, 16> inverse{};
-				record.projectionValid = ShadowCasterManager::GetLightProjection(shadow, record.worldToSpot.data(), inverse.data()) &&
-					std::ranges::all_of(record.worldToSpot, [](float x) { return std::isfinite(x); });
+				(void)ShadowCasterManager::GetLightProjection(shadow, record.worldToSpot.data(), inverse.data());
 			}
+			record.projectionValid = raster.nativeSpot.w > 0.0f;
 			append(raster, std::move(record));
 		};
 		const auto& scene = node.GetRuntimeData();
@@ -235,7 +303,7 @@ namespace NativeLLF
 				continue;
 			const auto authored = ReadAuthored(*form);
 			// A prepared spotlight without a live projection is not a point-light substitute.
-			if (authored.spot)
+			if (authored.spot && !globals::features::dx12NativeScene.ForceSpotToPoint())
 				continue;
 			LightLimitFix::LightData raster{};
 			raster.color = prepared.color;
@@ -243,6 +311,8 @@ namespace NativeLLF
 			raster.fade = prepared.fade;
 			raster.radius = prepared.radius;
 			raster.lightFlags.set(F::OmniDirectional);
+			if (authored.spot) raster.nativeSpot.w = -1.0f;
+			if (globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior()) raster.lightFlags.set(F::PortalStrict);
 			if (authored.linear) raster.lightFlags.set(F::Linear);
 			if (authored.inverseSquare) {
 				raster.lightFlags.set(F::InverseSquare);
@@ -261,6 +331,7 @@ namespace NativeLLF
 			record.light.radius = raster.radius;
 			record.light.emitterRadius = std::sqrt(std::max(raster.sizeBias, 0.0f));
 			record.light.flags = raster.lightFlags.underlying();
+			record.light.nativeSpot = raster.nativeSpot;
 			append(raster, std::move(record));
 			livePlaced.insert(prepared.referenceID);
 		}
@@ -278,6 +349,9 @@ namespace NativeLLF
 			record.light.fade = particle.fade;
 			record.light.radius = particle.radius;
 			record.light.flags = particle.lightFlags.underlying();
+			record.light.nativeSpot = particle.nativeSpot;
+			record.spot = particle.lightFlags.any(F::Spot);
+			record.projectionValid = particle.nativeSpot.w > 0.0f;
 			const auto previous = next->raster.size();
 			append(particle, std::move(record));
 			if (next->raster.size() != previous) ++next->particleCount;

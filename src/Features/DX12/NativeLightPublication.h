@@ -10,7 +10,7 @@ namespace DX12Native
 {
 	inline constexpr uint32_t kDefaultLightObservationFrames = 30;
 	inline constexpr uint32_t kMaxLightObservationFrames = 120;
-	inline constexpr uint32_t kLightRecordsPerEmitter = 2;
+	inline constexpr uint32_t kLightRecordsPerEmitter = 3;
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
 	struct NativeLightSettings
@@ -90,8 +90,11 @@ namespace DX12Native
 		if constexpr (requires { light.nativeShadowEligible; }) {
 			if (!light.nativeShadowEligible) strength = 0.0f;
 		}
-		return { { { light.position.x, light.position.y, light.position.z, light.radius },
+		PackedNativeLight result = { { { light.position.x, light.position.y, light.position.z, light.radius },
 			{ strength * std::max(light.fade, 0.0f), light.emitterRadius * light.emitterRadius,
-				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) } } };
+				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) }, {} } };
+		if constexpr (requires { light.nativeSpot; })
+			result[2] = { light.nativeSpot.x, light.nativeSpot.y, light.nativeSpot.z, light.nativeSpot.w };
+		return result;
 	}
 }

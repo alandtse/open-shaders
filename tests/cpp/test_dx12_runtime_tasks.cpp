@@ -351,7 +351,7 @@ TEST_CASE("Native packed records preserve the consolidated shadow ABI", "[dx12][
 	using namespace DX12Native;
 	const ConsolidationLight light{ .referenceID = 0x12345678u, .position = { 1, 2, 3 }, .color = { 4, 4, 4 }, .radius = 200, .fade = 2, .emitterRadius = 5 };
 	const auto packed = PackNativeLight(light);
-	static_assert(sizeof(PackedNativeLight) == 32);
+	static_assert(sizeof(PackedNativeLight) == 48);
 	CHECK(packed[0][0] == 1);
 	CHECK(packed[0][3] == 200);
 	CHECK(packed[1][0] == 8);

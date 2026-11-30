@@ -2,6 +2,9 @@
 // LightLimitFix.cpp to keep the core clustering pipeline focused.
 
 #include "Features/LightLimitFix.h"
+#include "Features/NativeLLF/NativeLLF.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 
 #include "Globals.h"
 #include "ShaderCache.h"
@@ -593,10 +596,13 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 		clusteredLight = {};
 	};
 
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	const bool directionalParticles = native && globals::features::dx12NativeScene.ParticleLightMode() == 2u;
 	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 	for (const auto& particleLight : currentParticleLights) {
 		if (!particleLight.node)
 			continue;
+		if (directionalParticles) flushClusteredLight();
 
 		if (!particleLight.billboard) {
 			auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node);
@@ -669,6 +675,8 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 					}
 					color = Saturation(color, settings.ParticleLightsSaturation);
 					Feature::ApplyPointLightColorOverrides(color);
+					if (native && !clusteredLights)
+						NativeLLF::Get().ApplyParticleType(clusteredLight, *particleLight.node);
 					clusteredLight.color += color * alpha * settings.ParticleBrightness;
 
 					clusteredLight.radius += radius * particleLight.radiusMult * settings.ParticleRadius;
@@ -698,6 +706,7 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 
 			light.lightFlags.set(LightFlags::Simple);
 			light.lightFlags.set(LightFlags::Particle);
+			if (native) NativeLLF::Get().ApplyParticleType(light, *particleLight.node);
 
 			AddCachedParticleLights(lightsData, light);
 		}

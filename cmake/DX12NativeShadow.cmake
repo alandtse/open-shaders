@@ -20,6 +20,7 @@ if(NATIVE_SHADOW_DXC)
     set(_shadow_dxil "${_shadow_dir}/ShadowOffload.dxil")
     set(_shadow_contracts
         "${_shadow_offload_contract}"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )

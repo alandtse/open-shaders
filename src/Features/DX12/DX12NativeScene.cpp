@@ -37,6 +37,16 @@ void DX12NativeScene::DrawSettings()
 	if (control.UsesNativeLLF()) {
 		bool overdrive = shadowOverdrive.load();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.all_shadows", "Shadow Overdrive"), &overdrive)) shadowOverdrive.store(overdrive);
+		bool portalStrict = ForcePortalStrict();
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
+			forcePortalStrict.store(portalStrict);
+		bool spotPoint = ForceSpotToPoint();
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_spot_point", "Force spotlights to point lights"), &spotPoint))
+			forceSpotToPoint.store(spotPoint);
+		int particleMode = int(ParticleLightMode());
+		const char* particleModes[]{ T("menu.dx12.overdrive.particle_original", "Original"), T("menu.dx12.overdrive.particle_point", "Point"), T("menu.dx12.overdrive.particle_spot", "Spot") };
+		if (ImGui::Combo(T("menu.dx12.overdrive.particle_type", "Particle light type"), &particleMode, particleModes, int(std::size(particleModes))))
+			particleLightMode.store(uint32_t(particleMode));
 		bool exclude = nearExclusion.load();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
 		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_diameter", "Exclusion diameter"), &exclusionDiameter, 0.0f, 256.0f, "%.0f");
@@ -162,6 +172,9 @@ void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
 	shadowOverdrive.store(overdrive.value("ShadowOverdrive", true));
+	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
+	forceSpotToPoint.store(overdrive.value("ForceSpotToPoint", false));
+	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	characterUpdateInterval.store(std::clamp(overdrive.value("CharacterUpdateInterval", 1u), 1u, 2u), std::memory_order_relaxed);
 	nearExclusion.store(overdrive.value("NearExclusion", true));
 	exclusionDiameter = std::clamp(overdrive.value("ExclusionDiameter", 32.0f), 0.0f, 256.0f);
@@ -199,6 +212,7 @@ void DX12NativeScene::SaveSettings(json& output)
 						{ "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
 						{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
+			{ "ForcePortalStrict", ForcePortalStrict() }, { "ForceSpotToPoint", ForceSpotToPoint() }, { "ParticleLightMode", ParticleLightMode() },
 			{ "ExclusionDiameter", exclusionDiameter }, { "ShadowReach", shadowReach },
 			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
@@ -206,6 +220,9 @@ void DX12NativeScene::SaveSettings(json& output)
 void DX12NativeScene::RestoreDefaultSettings()
 {
 	shadowOverdrive.store(true);
+	forcePortalStrict.store(false);
+	forceSpotToPoint.store(false);
+	particleLightMode.store(0u);
 	characterUpdateInterval.store(1u, std::memory_order_relaxed);
 	nearExclusion.store(true);
 	exclusionDiameter = 32.0f;

@@ -235,12 +235,12 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		// One tap per cell: the fog volume's temporal history does the filtering the surface passes get from 8 taps.
-		shadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 1u, shadowCoverage);
+		shadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 1u, 0.0f, shadowCoverage);
 	}
 	return shadow;
 }
 
-float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
+float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light, float3 directionToLight)
 {
 	float distance = sqrt(max(distanceSqr, 1e-6f));
 
@@ -249,7 +249,7 @@ float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLim
 		distance = sqrt(max(distanceSqr, cellRadius * cellRadius));
 	}
 
-	return LightLimitFix::GetAttenuation(distance, light);
+	return LightLimitFix::GetAttenuation(distance, light, directionToLight);
 }
 
 float3 AccumulateLocalLightScattering(
@@ -294,7 +294,7 @@ float3 AccumulateLocalLightScattering(
 		if (distanceSqr < 1e-6f)
 			continue;
 
-		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light);
+		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light, light.positionWS[eyeIndex].xyz - positionWS);
 		if (attenuation < 1e-5f)
 			continue;
 

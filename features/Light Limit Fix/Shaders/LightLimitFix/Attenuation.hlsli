@@ -2,6 +2,7 @@
 #define __LLF_ATTENUATION_DEPENDENCY_HLSL__
 
 #include "Common/Game.hlsli"
+#include "Common/NativeLightCone.hlsli"
 
 namespace LightLimitFix
 {
@@ -26,6 +27,10 @@ namespace LightLimitFix
 		float reg = 1.0f - intensityFactor * intensityFactor;
 
 		return lerp(reg, invSq, isInvSq) * isEnabled;
+	}
+	float GetAttenuation(float distance, Light light, float3 directionToLight)
+	{
+		return GetAttenuation(distance, light) * NativeConeFalloff(light.nativeSpot, directionToLight);
 	}
 }
 
