@@ -86,9 +86,6 @@ namespace Util
 	 */
 	bool GetTexture2DDesc(ID3D11View* View, D3D11_TEXTURE2D_DESC& OutDesc);
 
-	// Attached to replacement lighting pixel shaders for generated tessellation linkage checks.
-	inline constexpr GUID kLightingInputSignature{ 0x5a62f93d, 0xd4b8, 0x4df0, { 0x91, 0x61, 0x53, 0xa1, 0x2b, 0xce, 0x17, 0x8c } };
-
 	/**
 	 * @brief Compile an HLSL shader from file and return the compiled bytecode blob.
 	 * @param FilePath Path to the HLSL source file.

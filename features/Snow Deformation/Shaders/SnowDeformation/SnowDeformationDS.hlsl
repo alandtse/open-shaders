@@ -1,6 +1,5 @@
 #include "SnowDeformation/Common.hlsli"
 #include "SnowDeformation/PackedSnow.hlsli"
-#include "SnowDeformation/StaticDraw.hlsli"
 
 #define SD_INTERPOLATE(member) output.member = patch[0].member * bary.x + patch[1].member * bary.y + patch[2].member * bary.z
 
@@ -13,10 +12,7 @@
 	precise float raise = BlanketAt(windowPosition);
 	precise float field = SampleField(windowPosition);
 	const uint kind = FieldKind(windowPosition, field);
-	precise float originalDisplacement = SnowSurface(raise, field, kind);
-    precise float displacement = SDLimitLandscape(ToCameraRelative(clipPosition, eye), originalDisplacement);
-    // A geometric cap is not an impression and must not reveal the underlying material.
-    raise = max(raise - max(originalDisplacement - displacement, 0), 0);
+	precise float displacement = SnowSurface(raise, field, kind);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)

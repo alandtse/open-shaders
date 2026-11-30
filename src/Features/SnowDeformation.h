@@ -4,9 +4,6 @@
 #include "Feature.h"
 #include "Utils/BodyCapsules.h"
 
-#include <d3dcompiler.h>
-#include <map>
-
 struct SnowDeformation : Feature
 {
 	virtual inline std::string GetName() override { return "Snow Deformation"; }
@@ -36,8 +33,6 @@ struct SnowDeformation : Feature
 	static constexpr float kTileSize = kCellSize * static_cast<float>(kTileTexels);
 	static constexpr float kCoarseTileSize = kTileSize * kCoarseScale;
 	static constexpr uint32_t kMaxStamps = 96;
-	static constexpr uint32_t kMaxCandidates = 384;
-	static constexpr uint32_t kConvexSupportSamples = 26;
 	static constexpr uint32_t kMaxStampsPerActor = 12;
 	static constexpr uint32_t kMaxTileEntries = kSlots * kSlots;
 	static constexpr int32_t kBlanketTexels = 128;
@@ -260,7 +255,6 @@ private:
 	{
 		winrt::com_ptr<ID3D11HullShader> hs;
 		winrt::com_ptr<ID3D11DomainShader> ds;
-		winrt::com_ptr<ID3DBlob> domainBytecode;
 		bool failed = false;
 	};
 
@@ -271,13 +265,6 @@ private:
 		Invalid
 	};
 
-	// Structured-buffer elements need a matching byte stride, not 16-byte CPU alignment.
-	struct StaticConvexData
-	{
-		PackedFloat4 origin{}, rotation{}, previousOrigin{}, previousRotation{};
-		std::array<PackedFloat4,kConvexSupportSamples> points{};
-	};
-	static_assert(sizeof(StaticConvexData) == 16 * (4 + kConvexSupportSamples));
 	struct Stamp
 	{
 		double x = 0.0;
@@ -298,13 +285,6 @@ private:
 		uint8_t kind = 0;
 		uint8_t ground = 0;
 		bool trail = false;
-		float supportZ = 0.0f;
-		bool staticContact = false;
-		bool staticOnly = false;
-		bool landscapeCandidate = false;
-		uint32_t candidateIndex = 0;
-		PackedFloat4 capsuleA{}, capsuleB{}, staticMotion{}, previousCapsuleA{}, previousCapsuleB{};
-		StaticConvexData convex{};
 	};
 
 	struct ActorSink
@@ -329,7 +309,6 @@ private:
 	struct ProbeFrame
 	{
 		std::vector<RE::FormID> owners;
-		std::vector<std::pair<size_t, WadeEmitter>> wades;
 		bool pending = false;
 	};
 
@@ -478,8 +457,6 @@ private:
 		uint32_t decalDraws = 0;
 		uint32_t skippedDraws = 0;
 		uint32_t layoutRejects = 0;
-		uint32_t staticEligibleDraws = 0, staticDepthDraws = 0, staticLightingDraws = 0;
-		uint32_t staticNoPlan = 0, staticVariantRejects = 0, staticDescriptorRejects = 0;
 		bool snowCover = false;
 		float snowfall = 0.0f;
 	};
@@ -525,139 +502,8 @@ private:
 	Layout ValidateBoundVertexShader(DrawKind a_kind);
 	bool PrepareCamera(DrawKind a_kind, bool a_clamped);
 	void BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
-	bool BeginStaticDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
-	bool StaticEligible(RE::BSGeometry* a_geometry) const;
-	void CaptureStaticSurface();
-	void UpdateStaticField(const RE::NiPoint3& a_position, float a_decay, bool a_cover, bool a_skylighting);
-	void ResetStaticField();
-	struct StaticCapture
-	{
-		std::array<std::unique_ptr<Texture2D>, 3> depth;
-		std::unique_ptr<Texture2D> classification;
-		bool classified = false;
-		REX::W32::XMFLOAT4X4 projection{};
-		RE::NiPoint3 eye{};
-		RE::NiPoint3 centre{};
-		RE::FormID worldspace = 0;
-		bool ready = false;
-	};
-	struct StaticCapturePass
-	{
-		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty*, RE::BSGeometry*, uint32_t, RE::BSGraphics::BSShaderAccumulator*);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-	std::array<StaticCapture, 2> staticCaptures;
-	uint32_t staticCaptureIndex = 0;
-	std::atomic<uint32_t> staticCaptureMode{ 0 };
-	bool staticClassifiedDisabled = false;
-	bool staticClassifiedFailed = false;
-	uint32_t staticClassifiedDraws = 0;
-	const RE::BSRenderPass* staticCaptureDrawPass = nullptr;
-	struct ClassifiedShaders { winrt::com_ptr<ID3D11VertexShader> vs; winrt::com_ptr<ID3D11PixelShader> ps; };
-	std::array<ClassifiedShaders, 4> staticClassifiedShaders;
-	std::unique_ptr<ConstantBuffer> staticClassifiedConstants;
-	struct ClassifiedDrawState
-	{
-		std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets{};
-		winrt::com_ptr<ID3D11DepthStencilView> depth;
-		winrt::com_ptr<ID3D11VertexShader> vs;
-		winrt::com_ptr<ID3D11PixelShader> ps;
-		winrt::com_ptr<ID3D11BlendState> blend;
-		winrt::com_ptr<ID3D11Buffer> constants;
-		FLOAT blendFactor[4]{};
-		UINT sampleMask = 0;
-		bool bound = false;
-	} staticClassifiedState;
-	std::unique_ptr<Texture2D> staticCaptureValidation;
-	winrt::com_ptr<ID3D11Texture2D> staticCaptureReadback;
-	bool staticValidationPending = false;
-	void ApplyClassifiedCaptureDraw();
-	void RestoreClassifiedCaptureDraw();
-	std::atomic<bool> staticCaptureDirty{ true };
-	struct StaticCellSink : RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
-	{
-		RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent*, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
-	} staticCellSink;
-	uint64_t staticCaptureFrame = 0;
-	bool staticCapturePending = false;
-	const char* staticFieldStatus = "Not updated";
-	uint32_t staticCaptureCallbacks = 0, staticCaptureAttempts = 0, staticCaptureCompleted = 0;
-	std::atomic<uint32_t> staticCaptureVisited{0}, staticCaptureSubmitted{0}, staticCaptureEligible{0}, staticPlansCollected{0};
-	std::atomic<uint32_t> actorProjectedContacts{0}, actorWadeContacts{0}, actorStaticCandidates{0}, actorUnsupportedShapes{0}, actorNoShapes{0}, actorNoRootLand{0};
-	bool staticReady = false;
-	bool staticFailed = false;
-	bool staticDraw = false;
-	std::atomic<bool> staticGatherReady = false;
-	std::unique_ptr<Texture2D> staticSelection, staticRawRaise, staticClass, staticPlane, staticPlaneScratch, staticHistoryDepth, staticHistoryClass, staticHistoryPlane, staticRaise, staticPreviousRaise, staticContacts;
-	std::array<std::unique_ptr<Texture2D>, 2> staticField, staticTileActivity;
-	std::unique_ptr<StructuredBuffer> staticTileList, staticConvexBuffer;
-	winrt::com_ptr<ID3D11Buffer> staticDispatchArgs;
-	winrt::com_ptr<ID3D11UnorderedAccessView> staticDispatchArgsUAV;
-	uint32_t staticFieldIndex = 0;
-	std::array<int32_t, 2> staticFieldOrigin{};
-	bool staticFieldValid = false;
-	bool staticHistoryValid = false;
-	bool staticHistoryChangedCapture = false;
-	bool staticHistorySameRaise = false;
-	bool staticRaiseValid = false;
-	uint64_t staticRaiseFrame = 0;
-	RE::NiPoint3 staticRaisePlayer{}, staticRaiseCamera{};
-	float staticRaiseHeight = 0;
-	bool staticRaiseProbes = false;
-	uint64_t staticRaiseSettingsKey = 0;
-	std::unique_ptr<Texture2D> staticLinks, staticSummary, staticPreviousRaw;
-	winrt::com_ptr<ID3D11ComputeShader> staticLinksCS, staticSummaryCS, staticRawSummaryCS;
-	REX::W32::XMFLOAT4X4 staticHistoryProjection{};
-	RE::NiPoint3 staticHistoryEye{};
-	bool staticSelectionValid = false;
-	uint64_t staticSnapshotFrame = 0;
-	std::array<int32_t, 2> staticPreviousOrigin{};
-	std::unique_ptr<ConstantBuffer> staticConstants, staticStampConstants, staticDrawConstants;
-	winrt::com_ptr<ID3D11ComputeShader> staticClassCS, staticClassifiedCS, staticPlaneCS, staticEdgeCS, staticContactCS, staticSelectionCS, staticCoverageEdgeCS, staticRaiseCS, staticFieldCS, staticTileCS;
-	std::unordered_map<uint64_t, DecalShaders> staticShaders;
-	struct StaticPixelLayout { winrt::com_ptr<ID3D11PixelShader> shader; bool valid; };
-	std::map<std::pair<ID3D11DomainShader*, ID3D11PixelShader*>, StaticPixelLayout> staticPixelLayouts;
-	std::unordered_set<const RE::BSGeometry*> staticPrepassRouted;
-	struct StaticLayoutSeen
-	{
-		const RE::BSShaderProperty* property;
-		const RE::BSShaderMaterial* material;
-		uint64_t flags;
-		uint64_t frame;
-	};
-	std::unordered_map<const RE::BSGeometry*, StaticLayoutSeen> staticLightingSeen;
-	// Render-list collection may be threaded. Collect descriptors only; compile
-	// and inspect shader bytecode on the render thread before deformation.
-	struct StaticPassPlan {
-		uint64_t frame = 0;
-		const RE::BSShaderProperty* property = nullptr;
-		const RE::BSShaderMaterial* material = nullptr;
-		uint64_t flags = 0;
-		std::vector<std::pair<RE::BSShader*, uint32_t>> descriptors;
-	};
-	std::mutex staticPassLock;
-	std::unordered_map<const RE::BSGeometry*, StaticPassPlan> staticPassPlans;
-	struct StaticFrameRoute {
-		uint64_t frame = 0;
-		const RE::BSShaderProperty* property = nullptr;
-		const RE::BSShaderMaterial* material = nullptr;
-		uint64_t flags = 0;
-		bool valid = false;
-		std::vector<std::pair<uint32_t,uint32_t>> descriptors;
-	};
-	std::unordered_map<const RE::BSGeometry*, StaticFrameRoute> staticFrameRoutes;
-	std::map<std::pair<RE::BSShader*,uint32_t>,std::array<std::pair<uint32_t,uint32_t>,2>> staticFrameVariants;
-	struct StaticLightingPasses {
-		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty*, RE::BSGeometry*, uint32_t, RE::BSGraphics::BSShaderAccumulator*);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-	bool ValidateStaticPreflight(RE::BSRenderPass*, bool);
-	bool CachedStaticPixelCompatible(const DecalShaders&, ID3D11PixelShader*);
-	void BindStaticDrawResources();
-	void UpdateStaticDrawConstants();
 	bool BeginDecalDraw(RE::BSRenderPass* a_pass);
-	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound, bool a_static = false, bool a_lighting = false);
-	const DecalShaders* DecalShadersForSource(const RE::BSGraphics::VertexShader* a_source, bool a_static, bool a_lighting);
+	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound);
 	bool IsDrawVertexShaderValid() const;
 	bool IsLightingBlocked(const RE::BSGeometry* a_geometry) const;
 	void BlockLighting(const RE::BSGeometry* a_geometry);
@@ -732,10 +578,7 @@ private:
 	std::vector<Stamp> gatherStamps;
 	std::vector<Stamp> frameStamps;
 	std::unordered_map<const void*, TrackedShape> shapeMotion;
-	struct StaticShapeHistory { PackedFloat4 a, b; RE::FormID owner; uint64_t frame; const RE::hkpShape* shape; };
-	std::unordered_map<const void*, StaticShapeHistory> staticShapeHistory;
-	struct StaticConvexHistory { StaticConvexData data; RE::FormID owner; uint64_t frame; const RE::hkpShape* shape; };
-	std::unordered_map<const void*, StaticConvexHistory> staticConvexHistory;
+	std::atomic<uint32_t> actorProjectedContacts{0}, actorWadeContacts{0}, actorUnsupportedShapes{0}, actorNoShapes{0}, actorNoRootLand{0};
 	std::unordered_map<RE::FormID, bool> bootedRaces;
 	struct RaceTraits
 	{

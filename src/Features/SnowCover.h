@@ -283,7 +283,6 @@ public:
 	std::optional<float> GetSnowMapMaximum(float u0, float v0, float u1, float v1) const { return snowMap.Maximum(u0, v0, u1, v1); }
 
 private:
-	friend struct SnowDeformation;
 	std::atomic<bool> active{ false };
 	bool resourcesReady = false;
 	bool texturesLoaded = false;

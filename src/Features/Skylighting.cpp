@@ -8,7 +8,6 @@
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/MathUtils.h"
-#include "Utils/PrecipitationCapture.h"
 #include "Utils/SphericalHarmonics.h"
 
 #include <cmath>
@@ -603,8 +602,7 @@ void Skylighting::PostPostLoad()
 	stl::write_vfunc<0x2D, BSLightingShaderProperty_GetPrecipitationOcclusionMapRenderPassesImpl>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 	stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
-	Util::PrecipitationCapture::occlusionCallback = &Main_Precipitation_RenderOcclusion::thunk;
-	Util::PrecipitationCapture::Install();
+	stl::write_thunk_call<Main_Precipitation_RenderOcclusion>(REL::RelocationID(35560, 36559).address() + REL::Relocate<std::uintptr_t>(0x3A1, REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0)) ? 0x3BF : 0x3A1, 0x2FA));
 
 	if (globals::game::isVR)
 		stl::write_thunk_call<SetViewFrustumVR>(REL::RelocationID(25643, 26185).address() + REL::Relocate(0x5D9, 0x59D, 0x5DC));
@@ -629,6 +627,12 @@ void Skylighting::RegisterUxActions()
 }
 
 //////////////////////////////////////////////////////////////
+
+struct BSParticleShaderRainEmitter
+{
+	void* vftable_BSParticleShaderRainEmitter_0;
+	char _pad_8[4056];
+};
 
 enum class ShaderTechnique
 {
@@ -706,7 +710,7 @@ RE::BSShaderProperty::RenderPassArray* Skylighting::BSLightingShaderProperty_Get
 	[[maybe_unused]] RE::BSGraphics::BSShaderAccumulator* accumulator)
 {
 	auto& skylighting = globals::features::skylighting;
-	if (Util::PrecipitationCapture::currentPurpose == Util::PrecipitationCapture::Purpose::SnowSurface || !skylighting.settings.EnableSkylighting)
+	if (!skylighting.settings.EnableSkylighting)
 		return func(property, geometry, renderMode, accumulator);
 
 	auto batch = accumulator->GetRuntimeData().batchRenderer;
@@ -844,7 +848,7 @@ void Skylighting::RenderOcclusion()
 	if (!shaderCache->IsEnabled()) {
 		if (!interior) {
 			CS_GPU_PASS("Skylighting::PrecipitationMask");
-			Util::PrecipitationCapture::RenderHook::func();
+			Main_Precipitation_RenderOcclusion::func();
 		}
 		return;
 	}
@@ -894,17 +898,28 @@ void Skylighting::RenderOcclusion()
 	zenithFrame = frameCount % ZENITH_INTERVAL == 0;
 
 	auto& precipitationTarget = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPRECIPITATION_OCCLUSION_MAP];
+	const RE::BSGraphics::DepthStencilData originalTarget = precipitationTarget;
 	static float& precipitationCubeSize = RE::Precipitation::GetCubeSize();
 	static RE::NiPoint3& precipitationDirection = *reinterpret_cast<RE::NiPoint3*>(REL::RelocationID(515509, 401648).address());
-	Util::PrecipitationCapture::Scope capture(*precipitation, precipitationTarget, precipitationCubeSize,
-		precipitationDirection, Util::PrecipitationCapture::Purpose::Skylighting);
+	const float originalCubeSize = precipitationCubeSize;
+	const float originalLastCubeSize = precipitation->lastCubeSize;
+	const RE::NiPoint3 originalDirection = precipitationDirection;
 	const bool originalOcclusionState = inOcclusion;
+	bool projectionChanged = false;
 
 	const SKSE::stl::scope_exit restoreEngineState([&]() noexcept {
 		while (rasterCullOverrideDepth > 0)
 			EndInteriorOcclusionGeometry();
 		forceInteriorOcclusionTwoSided = false;
 		inOcclusion = originalOcclusionState;
+		precipitationCubeSize = originalCubeSize;
+		precipitation->lastCubeSize = originalLastCubeSize;
+		precipitationDirection = originalDirection;
+		precipitationTarget = originalTarget;
+		if (projectionChanged) {
+			ZoneScopedN("Skylighting - Restore Projection");
+			precipitation->UpdateProjection(precipitation->occlusionData.camera);
+		}
 	});
 
 	auto* occlusionTarget = zenithFrame ? texZenithOcclusion : texOcclusion;
@@ -913,9 +928,13 @@ void Skylighting::RenderOcclusion()
 		ID3D11ShaderResourceView* nullSrv = nullptr;
 		globals::d3d::context->PSSetShaderResources(52, 1, &nullSrv);
 	}
-	capture.Bind(*occlusionTarget, zenithFrame ? ZENITH_OCCLUSION_EXTENT : occlusionDistance);
+	precipitationTarget.depthSRV = Util::AsW32(occlusionTarget->srv.get());
+	precipitationTarget.texture = Util::AsW32(occlusionTarget->resource.get());
+	precipitationTarget.views[0] = Util::AsW32(occlusionTarget->dsv.get());
 	inOcclusion = true;
 	forceInteriorOcclusionTwoSided = interior;
+	precipitationCubeSize = zenithFrame ? ZENITH_OCCLUSION_EXTENT : occlusionDistance;
+	precipitation->lastCubeSize = precipitationCubeSize;
 
 	float3 direction = { 0.0f, 0.0f, -1.0f };
 	if (!zenithFrame) {
@@ -937,17 +956,22 @@ void Skylighting::RenderOcclusion()
 		direction = -float3{ diskPoint.x, diskPoint.y, std::sqrt(std::max(0.0f, 1.0f - diskPoint.LengthSquared())) };
 		direction.Normalize();
 	}
-	capture.SetDirection({ direction.x, direction.y, direction.z });
+	precipitationDirection = { direction.x, direction.y, direction.z };
 
 	{
 		ZoneScopedN("Skylighting - Setup Projection");
-		capture.SetupProjection();
+		precipitation->UpdateProjection(precipitation->occlusionData.camera);
+		projectionChanged = true;
+		precipitation->SetupMask();
 	}
 
-	const auto projection = [&]() {
+	BSParticleShaderRainEmitter syntheticRain{};
+	{
 		CS_GPU_PASS("Skylighting::OcclusionMask");
-		return capture.RenderMask();
-	}();
+		precipitation->RenderMask(reinterpret_cast<RE::BSParticleShaderRainEmitter*>(&syntheticRain));
+	}
+
+	const auto& projection = reinterpret_cast<RE::BSParticleShaderRainEmitter*>(&syntheticRain)->occlusionProjection;
 	if (zenithFrame) {
 		ZenithTransform = projection;
 		zenithEyePending = true;
