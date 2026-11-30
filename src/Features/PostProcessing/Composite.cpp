@@ -98,7 +98,7 @@ void Composite::Draw(TextureInfo& inout_tex)
 	Draw(inout_tex, nullptr, {});
 }
 
-Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion)
+Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct)
 {
 	if (!owner)
 		return Output::Composite;
@@ -167,13 +167,24 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 			return Output::Composite;
 	}
 
+	const DirectTarget* gameTarget = nullptr;
+	if (output != Output::Composite) {
+		for (const auto& candidate : direct) {
+			if (candidate.texture != inout_tex.tex &&
+				PostProcessingRaster::IsDirectTarget(candidate.texture, candidate.view, target->desc.Width, target->desc.Height, target->desc.Format)) {
+				gameTarget = &candidate;
+				break;
+			}
+		}
+	}
+
 	const bool applyLUT = output == Output::Graded;
 	const bool convertOutput = output == Output::Converted;
 	auto context = globals::d3d::context;
 	// Declared before the pass so grading diagnostics stay outside its profiled GPU cost.
 	const SKSE::stl::scope_exit finishGrading([&] {
 		if (applyLUT)
-			grading->FinishDraw(target);
+			grading->FinishDraw(gameTarget ? nullptr : target);
 	});
 
 	CS_GPU_PASS_INDEXED(static_cast<size_t>(output), "PostProcessing::Composite", "PostProcessing::CompositeAndColorGrading", "PostProcessing::CompositeAndConvertToTarget");
@@ -289,7 +300,7 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 			context->PSSetConstantBuffers(0, 1, &conversion.constants);
 		}
 		context->PSSetShaderResources(0, srvCount, srvs.data());
-		pass.SetTargets({ target->rtv.get() }, (float)width, (float)height);
+		pass.SetTargets({ gameTarget ? gameTarget->view : target->rtv.get() }, (float)width, (float)height);
 		pass.SetShaders(owner->GetFullscreenVS(), shader);
 		pass.Draw();
 
@@ -298,6 +309,10 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 		context->PSSetShaderResources(0, srvCount, srvs.data());
 	}
 
-	inout_tex = { target->resource.get(), target->srv.get(), applyLUT ? grading->GetDisplayGamut() : inout_tex.gamut };
+	const auto outputGamut = applyLUT ? grading->GetDisplayGamut() : inout_tex.gamut;
+	if (gameTarget)
+		inout_tex = { gameTarget->texture, gameTarget->srv, outputGamut };
+	else
+		inout_tex = { target->resource.get(), target->srv.get(), outputGamut };
 	return output;
 }
