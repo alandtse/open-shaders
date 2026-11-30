@@ -1070,8 +1070,9 @@ std::shared_ptr<const DX12Native::ShadowMaskFrame> DX12NativeScene::GetShadowMas
 void DX12NativeScene::RetireNativeVisibility()
 {
 	if (!boundCurrent || !backend) return;
-	ID3D11ShaderResourceView* empty[4]{};
-	backend->d3d11Context->PSSetShaderResources(57, 4, empty);
+	ID3D11ShaderResourceView* empty[3]{};
+	backend->d3d11Context->PSSetShaderResources(57, 3, empty);
+	backend->d3d11Context->PSSetShaderResources(62, 1, empty);
 	const auto value = nativeVisibilityConsumed.Next();
 	const auto hr = backend->d3d11Context->Signal(nativeVisibilityConsumed.fence11.get(), value);
 	auto held = std::make_pair(std::move(boundCurrent), std::move(boundPrevious));
@@ -1128,7 +1129,9 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		boundPrevious && boundPrevious->lightVisibility ? boundPrevious->lightVisibility->srv : nullptr,
 		boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr,
 		boundPrevious && boundPrevious->raster && boundPrevious->raster->depth ? boundPrevious->raster->depth->srv : nullptr };
-	backend->d3d11Context->PSSetShaderResources(57, 4, views);
+	// Preserve Terrain Shadows (t60) and LOD Shadows (t61).
+	backend->d3d11Context->PSSetShaderResources(57, 3, views);
+	backend->d3d11Context->PSSetShaderResources(62, 1, &views[3]);
 }
 
 uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const

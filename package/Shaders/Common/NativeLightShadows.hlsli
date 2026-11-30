@@ -4,7 +4,8 @@
 Texture2DArray<uint> NativeLightShadowWords : register(t57);
 Texture2DArray<uint> PreviousNativeLightShadowWords : register(t58);
 Texture2D<float> NativeLightReceiverDepth : register(t59);
-Texture2D<float> PreviousNativeLightReceiverDepth : register(t60);
+// t60: Terrain Shadows; t61: LOD Shadows ray bounds.
+Texture2D<float> PreviousNativeLightReceiverDepth : register(t62);
 
 bool NativeDepthCompatible(Texture2D<float> receiverDepth, uint2 pixel, float depth)
 {
