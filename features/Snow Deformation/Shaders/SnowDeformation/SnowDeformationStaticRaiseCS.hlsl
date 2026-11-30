@@ -11,6 +11,7 @@ Texture2D<float> CaptureDepth : register(t0);
 Texture2D<uint> CaptureClass : register(t1);
 Texture2D<float4> SurfacePlane : register(t2);
 Texture2D<float> SnowMap : register(t3);
+Texture2D<float4> Classified : register(t7);
 SamplerState LinearSampler : register(s0);
 RWTexture2D<float> Raise : register(u0);
 [numthreads(8,8,1)]
@@ -29,7 +30,20 @@ void main(uint3 id : SV_DispatchThreadID)
     float normalZ = rsqrt(1 + dot(plane.xy,plane.xy));
     float dist = length(relative);
     float2 uv = p.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
-    float environment = (p.z - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMap.SampleLevel(LinearSampler,uv,0)-0.5)*SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
+    float skyVisibility=1.0;
+#if defined(SKYLIGHTING)
+    if(StaticDrawOffset.w>0.5) {
+        sh2 sky=Skylighting::Sample(relative,float3(0,0,1));
+        skyVisibility=saturate(SphericalHarmonics::Unproject(sky,float3(0,0,1)));
+    }
+#endif
+    float rooftopLift=0;
+    if(StaticDrawOffset.x>0.5) {
+        float modelHeight=Classified.Load(int3(id.xy,0)).y;
+        float height=max(SharedData::snowCoverSettings.RooftopHeight,1e-3);
+        rooftopLift=SharedData::snowCoverSettings.RooftopSnow*smoothstep(SharedData::snowCoverSettings.RooftopExposure,1.0,skyVisibility)*smoothstep(0.5*height,height,modelHeight);
+    }
+    float environment = (p.z + rooftopLift - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMap.SampleLevel(LinearSampler,uv,0)-0.5)*SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
     float weatherStart = SharedData::snowCoverSettings.WeatherFadeStart;
     float weatherEnd = max(weatherStart+1,SharedData::snowCoverSettings.WeatherFadeEnd);
     float wobble = 1000*sin(p.z*0.001+cos(p.x*p.y*0.001));
@@ -43,10 +57,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float objectStart = SharedData::snowCoverSettings.ObjectFadeStart;
     amount *= 1-smoothstep(objectStart,max(objectStart+1,SharedData::snowCoverSettings.ObjectFadeEnd),dist)*SharedData::snowCoverSettings.ObjectFadeAmount;
 #if defined(SKYLIGHTING)
-    if (StaticDrawOffset.w > 0.5 && amount > 0) {
-        sh2 sky = Skylighting::Sample(relative, float3(0,0,1));
-        amount *= smoothstep(0,0.75,saturate(SphericalHarmonics::Unproject(sky,float3(0,0,1))));
-    }
+    if (StaticDrawOffset.w > 0.5) amount *= smoothstep(0,0.75,skyVisibility);
 #endif
     float melt=0;
     [loop] for(uint i=0;i<min(SharedData::snowCoverSettings.FireMeltCount,8u);++i) {

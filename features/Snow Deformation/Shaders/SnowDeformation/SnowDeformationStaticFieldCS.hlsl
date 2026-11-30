@@ -12,7 +12,9 @@ Texture2D<float4> Contacts : register(t5);
 Texture2D<uint> PreviousActivity : register(t6);
 StructuredBuffer<uint> TileList : register(t7);
 RWTexture2D<uint> Activity : register(u1);
-groupshared uint Hits[3];
+Texture2D<uint> Selection : register(t8);
+#define SD_HIT_WORDS 12u
+groupshared uint Hits[SD_HIT_WORDS];
 [numthreads(8,8,1)]
 void main(uint3 thread:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex)
 {
@@ -23,19 +25,21 @@ void main(uint3 thread:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_Group
     int2 inTile = int2(block * 8 + thread.xy);
     int2 pixel = slot * SD_STATIC_TILE_SIZE + inTile;
     float2 world = (float2(tile * SD_STATIC_TILE_SIZE + inTile) + 0.5) * StaticTuning.w;
-    if(index<3) Hits[index]=0;
+    if(index<SD_HIT_WORDS) Hits[index]=0;
     GroupMemoryBarrierWithGroupSync();
     float2 low=float2(tile * SD_STATIC_TILE_SIZE + int2(block * 8))*StaticTuning.w;
     float2 high=low+8*StaticTuning.w;
     for(uint i=index;i<(uint)StampControl.x;i+=64) {
-        if(SDContactOverlaps(Contacts,i,low,high)) InterlockedOr(Hits[i>>5],1u<<(i&31));
+        if((Selection.Load(int3(i,0,0)) & 2u) != 0 && SDContactOverlaps(Contacts,i,low,high)) InterlockedOr(Hits[i>>5],1u<<(i&31));
     }
     GroupMemoryBarrierWithGroupSync();
     Result[pixel]=0;
     float2 old=0;
     if (StaticSnapshotEye.w>0.5 && SDStaticTileInWindow(tile,SDStaticTileOrigin(StaticOrigin.zw,StaticTuning.w)) && PreviousActivity.Load(int3(slot,0))!=0)
         old=Previous.Load(int3(pixel,0));
-    if(abs(old.x)<0.001&&(Hits[0]|Hits[1]|Hits[2])==0) return;
+    uint combined=0;
+    [unroll] for(uint word=0;word<SD_HIT_WORDS;++word) combined|=Hits[word];
+    if(abs(old.x)<0.001&&combined==0) return;
     float2 local=world-StaticEye.xy;
     uint2 dims;
     CaptureDepth.GetDimensions(dims.x,dims.y);
@@ -53,7 +57,7 @@ void main(uint3 thread:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_Group
     float height=0;
     if(abs(old.y-z)<=StaticTuning.z) height=old.x*StaticPlayer.w;
     float target=0;
-    [unroll] for(uint word=0;word<3;++word) {
+    [unroll] for(uint word=0;word<SD_HIT_WORDS;++word) {
         uint hits=Hits[word];
         [loop] while(hits) {
             uint i=word*32+firstbitlow(hits); hits&=hits-1;

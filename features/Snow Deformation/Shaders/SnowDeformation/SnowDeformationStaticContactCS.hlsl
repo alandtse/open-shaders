@@ -2,7 +2,108 @@
 Texture2D<float> CaptureDepth : register(t0);
 Texture2D<uint> CaptureClass : register(t1);
 Texture2D<float4> SurfacePlane : register(t2);
+Texture2D<float> Raise : register(t3);
 RWTexture2D<float4> Contacts : register(u0);
+#define SD_CONVEX_SAMPLES 26u
+struct ConvexData {
+    float4 origin,rotation,previousOrigin,previousRotation;
+    float4 points[SD_CONVEX_SAMPLES];
+};
+StructuredBuffer<ConvexData> Convex : register(t4);
+
+float3 RotateConvex(float3 p,float4 q)
+{
+    return p+2*cross(q.xyz,cross(q.xyz,p)+q.w*p);
+}
+float4 InterpolateRotation(float4 a,float4 b,float t)
+{
+    float d=dot(a,b);
+    if(d<0) { b=-b; d=-d; }
+    float angle=acos(saturate(d));
+    if(angle<1e-3) return normalize(lerp(a,b,t));
+    return (sin((1-t)*angle)*a+sin(t*angle)*b)/sin(angle);
+}
+
+bool ConvexSurfacePath(float3 a,float2 ga,float3 b,float2 gb)
+{
+    if(!SDContactCompatible(a,ga,b,gb)) return false;
+    uint steps=max(1u,(uint)ceil(length(b.xy-a.xy)/2.0));
+    if(steps>128) return false;
+    float3 previous=a; float2 gradient=ga;
+    [loop] for(uint i=1;i<=steps;++i) {
+        float2 xy=lerp(a.xy,b.xy,float(i)/steps);
+        float z; float2 g; uint kind;
+        if(!SDContactPlane(CaptureDepth,CaptureClass,SurfacePlane,xy,z,g,kind) || !SDContactCompatible(previous,gradient,float3(xy,z),g)) return false;
+        previous=float3(xy,z); gradient=g;
+    }
+    return true;
+}
+
+// Find the supporting face of the sampled convex hull against the local plane.
+// Only physically contacting points on one continuous surface shape the imprint.
+bool ResolveConvex(uint candidate,float3 origin,float4 rotation,inout float4 point,inout float4 shape,out float3 support,out float2 gradient)
+{
+    support=0; gradient=0;
+    float3 world[SD_CONVEX_SAMPLES], contacts[SD_CONVEX_SAMPLES];
+    float2 gradients[SD_CONVEX_SAMPLES];
+    uint count=min((uint)Convex[candidate].origin.w,SD_CONVEX_SAMPLES);
+    [loop] for(uint i=0;i<count;++i) world[i]=origin+RotateConvex(Convex[candidate].points[i].xyz,rotation);
+    uint valid=0;
+    [loop] for(uint j=0;j<count;++j) {
+        float3 p=world[j]; float z; float2 g; uint kind;
+        if(!SDContactPlane(CaptureDepth,CaptureClass,SurfacePlane,p.xy,z,g,kind)) continue;
+        float nz=rsqrt(1+dot(g,g));
+        float clearance=(p.z-z)*nz;
+        if(clearance < -4 || clearance > 2) continue;
+        float lowest=clearance;
+        [loop] for(uint k=0;k<count;++k) lowest=min(lowest,(world[k].z-z-dot(g,world[k].xy-p.xy))*nz);
+        if(clearance>lowest+2.0) continue;
+        float2 xy=p.xy+clearance*nz*g;
+        float expected=z+dot(g,xy-p.xy);
+        float2 corrected;
+        if(!SDContactPlane(CaptureDepth,CaptureClass,SurfacePlane,xy,z,corrected,kind)||abs(z-expected)>StaticTuning.x) continue;
+        contacts[valid]=float3(xy,z); gradients[valid++]=corrected;
+    }
+    if(valid==0) return false;
+    // Prefer the largest mutually compatible support group, not the lowest
+    // point of an unrelated step or an underside sharing the same XY.
+    uint best=0,bestCount=0;
+    [loop] for(uint a=0;a<valid;++a) {
+        uint matches=0;
+        [loop] for(uint b=0;b<valid;++b) if(SDContactCompatible(contacts[a],gradients[a],contacts[b],gradients[b])) ++matches;
+        if(matches>bestCount) { best=a; bestCount=matches; }
+    }
+    uint mask=0;
+    float longest=0;
+    float2 forward=float2(1,0);
+    [loop] for(uint n=0;n<valid;++n) if(ConvexSurfacePath(contacts[best],gradients[best],contacts[n],gradients[n])) mask|=1u<<n;
+    if(mask==0) return false;
+    [loop] for(uint a=0;a<valid;++a) if((mask&(1u<<a))!=0) {
+        [loop] for(uint b=a+1;b<valid;++b) if((mask&(1u<<b))!=0) {
+            float2 delta=contacts[b].xy-contacts[a].xy;
+            float len=dot(delta,delta);
+            if(len>longest) { longest=len; forward=delta*rsqrt(len); }
+        }
+    }
+    float2 right=float2(-forward.y,forward.x);
+    float2 low=1e20,high=-1e20;
+    [loop] for(uint n=0;n<valid;++n) if((mask&(1u<<n))!=0) {
+        float2 delta=contacts[n].xy-contacts[best].xy;
+        float2 xy=float2(dot(delta,forward),dot(delta,right));
+        low=min(low,xy); high=max(high,xy);
+    }
+    float2 centre=(low+high)*0.5;
+    float2 xy=contacts[best].xy+forward*centre.x+right*centre.y;
+    float z; uint kind;
+    if(!SDContactPlane(CaptureDepth,CaptureClass,SurfacePlane,xy,z,gradient,kind)||!ConvexSurfacePath(contacts[best],gradients[best],float3(xy,z),gradient)) return false;
+    support=float3(xy,z);
+    // A point/edge contact still needs a small footprint; a supported face
+    // gets its actual oriented extent rather than the full bounding radius.
+    float2 halfExtent=clamp((high-low)*0.5+1.0,1.0,128.0);
+    point.w=halfExtent.x; shape.z=halfExtent.y; shape.xy=forward;
+    return true;
+}
+
 
 bool CapsuleContact(float3 axis,float radius,out float3 support,out float2 gradient)
 {
@@ -100,6 +201,28 @@ bool ResolveCapsule(float3 a,float3 b,float radius,float bootFlag,float4 baseSha
         return true;
 }
 
+bool StaticSnowAt(float2 xy,float3 support,float2 gradient)
+{
+    float z; float2 g; uint kind;
+    if (!SDContactPlane(CaptureDepth,CaptureClass,SurfacePlane,xy,z,g,kind) || kind!=SD_CAPTURE_STATIC || !SDContactCompatible(support,gradient,float3(xy,z),g)) return false;
+    uint2 dims; CaptureDepth.GetDimensions(dims.x,dims.y);
+    float2 texel;
+    if(!SDProjectPixel(float3(xy,z)-StaticEye.xyz,StaticCaptureToClip,dims,texel)) return false;
+    return Raise.Load(int3(int2(round(texel)),0))>1e-3;
+}
+bool FootprintHasStaticSnow(float4 point,float4 shape,float2 gradient)
+{
+    if(StaticSnowAt(point.xy,point.xyz,gradient)) return true;
+    float2 f=shape.z>0 && dot(shape.xy,shape.xy)>1e-6?normalize(shape.xy):float2(1,0);
+    float2 side=float2(-f.y,f.x);
+    [unroll] for(uint j=0;j<8;++j) {
+        float angle=j*0.7853981634;
+        float2 xy=point.xy+0.8*(f*cos(angle)*point.w+side*sin(angle)*(shape.z>0?shape.z:point.w));
+        if(StaticSnowAt(xy,point.xyz,gradient)) return true;
+    }
+    return false;
+}
+
 float4 ContactBounds(float4 p,float4 shape,float2 motion)
 {
     float extent=max(p.w,shape.z)*1.5;
@@ -118,19 +241,22 @@ float3 RotateAxis(float3 a,float3 b,float angle,float t)
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x;
-    if(id.y!=0 || i>=96) return;
+    if(id.y!=0 || i>=SD_MAX_CANDIDATES) return;
     Contacts[uint2(i,0)]=0;
     Contacts[uint2(i,1)]=0;
     Contacts[uint2(i,2)]=0;
     Contacts[uint2(i,3)]=0;
     Contacts[uint2(i,4)]=0;
-    if(i>=(uint)StampControl.x) return;
+    if(i>=(uint)StampControl.x || StampMetadata[i].z<0.5) return;
     float4 footprintPoint=StampPoints[i], shape=StampShapes[i];
     float3 support=0;
     float2 gradient=0;
     float2 motion=0;
     float radius=StampCapsuleA[i].w;
-    if(radius>0) {
+    bool convex=Convex[i].origin.w>0;
+    if(convex) {
+        if(!ResolveConvex(i,Convex[i].origin.xyz,Convex[i].rotation,footprintPoint,shape,support,gradient)) return;
+    } else if(radius>0) {
         float3 a=StampCapsuleA[i].xyz,b=StampCapsuleB[i].xyz;
         float3 axisContact;
         if(!ResolveCapsule(a,b,radius,StampCapsuleB[i].w,StampShapes[i],footprintPoint,shape,support,gradient,axisContact)) return;
@@ -141,12 +267,40 @@ void main(uint3 id:SV_DispatchThreadID)
         support=float3(footprintPoint.xy,z);
     }
     footprintPoint.xyz=support;
+    if(!FootprintHasStaticSnow(footprintPoint,shape,gradient)) return;
     Contacts[uint2(i,0)]=footprintPoint;
     Contacts[uint2(i,1)]=shape;
     Contacts[uint2(i,2)]=float4(StampRims[i].x,gradient,1);
     float4 bounds=ContactBounds(footprintPoint,shape,motion);
     uint samples=0;
-    if(radius>0 && StampMotion[i].w==2.0) {
+    if(convex && Convex[i].previousOrigin.w>0) {
+        float3 a=Convex[i].origin.xyz,b=Convex[i].previousOrigin.xyz;
+        float4 qa=Convex[i].rotation,qb=Convex[i].previousRotation;
+        float extent=0;
+        [loop] for(uint n=0;n<min((uint)Convex[i].origin.w,SD_CONVEX_SAMPLES);++n) extent=max(extent,length(Convex[i].points[n].xyz));
+        float angle=2*acos(saturate(abs(dot(qa,qb))));
+        uint steps=max(1u,(uint)ceil((length(b-a)+extent*angle)/max(0.25,min(2.0,extent*0.25))));
+        if(steps<=SD_ROTATION_SAMPLES) {
+            float3 lastSupport=support; float2 lastGradient=gradient;
+            float4 sweepBounds=bounds; bool valid=true;
+            [loop] for(uint j=1;j<=steps;++j) {
+                float t=float(j)/steps;
+                float4 posePoint=StampPoints[i],poseShape=StampShapes[i];
+                float3 poseSupport; float2 poseGradient;
+                if(!ResolveConvex(i,lerp(a,b,t),InterpolateRotation(qa,qb,t),posePoint,poseShape,poseSupport,poseGradient) ||
+                   !ConvexSurfacePath(lastSupport,lastGradient,poseSupport,poseGradient) || length(poseSupport-lastSupport)>max(4.0,extent)) { valid=false; break; }
+                posePoint.xyz=poseSupport;
+                uint row=SD_ROTATION_FIRST_ROW+(j-1)*3;
+                Contacts[uint2(i,row)]=posePoint;
+                Contacts[uint2(i,row+1)]=poseShape;
+                Contacts[uint2(i,row+2)]=float4(StampRims[i].x,poseGradient,1);
+                float4 poseBounds=ContactBounds(posePoint,poseShape,0);
+                sweepBounds=float4(min(sweepBounds.xy,poseBounds.xy),max(sweepBounds.zw,poseBounds.zw));
+                lastSupport=poseSupport; lastGradient=poseGradient;
+            }
+            if(valid) { samples=steps; bounds=sweepBounds; }
+        }
+    } else if(radius>0 && StampMotion[i].w==2.0) {
         float3 a=StampCapsuleA[i].xyz,b=StampCapsuleB[i].xyz;
         float3 oldA=StampPreviousA[i].xyz,oldB=StampPreviousB[i].xyz;
         float3 currentCentre=(a+b)*0.5,oldCentre=(oldA+oldB)*0.5;

@@ -1,7 +1,7 @@
 #ifndef __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 #define __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 
-#define MAX_STAMPS 96
+#define MAX_STAMPS 384
 #define TILE_TEXELS 64
 #define FIELD_TEXELS 2048
 #define BLANKET_TEXELS 128
@@ -25,6 +25,8 @@ cbuffer UpdateParams : register(b0)
 	float4 StampMotion[MAX_STAMPS];
 	float4 StampSurface[MAX_STAMPS];
 	float4 StampBounds[MAX_STAMPS];
+	float4 Selection;
+	float4 StampCandidate[MAX_STAMPS];
 };
 
 #endif

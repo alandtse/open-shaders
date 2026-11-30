@@ -10,5 +10,8 @@ cbuffer StaticParams : register(b1)
     float4 StaticSnapshotEye; // xyz shared-data camera origin, w previous field valid
     float4 StaticDrawOffset; // camera origin minus capture eye
     float4 StaticTuning; // residual, normal threshold, match tolerance, cell size
+    float4x4 StaticPreviousClipToCapture;
+    float4x4 StaticPreviousCaptureToClip;
+    float4 StaticPreviousEye;
 };
 #endif

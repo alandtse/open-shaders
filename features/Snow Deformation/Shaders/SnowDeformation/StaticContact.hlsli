@@ -5,16 +5,18 @@
 cbuffer StaticStamps : register(b2)
 {
     float4 StampControl;
-    float4 StampPoints[96];
-    float4 StampShapes[96];
-    float4 StampRims[96];
-    float4 StampCapsuleA[96]; // world centre, radius (zero for noncapsules)
-    float4 StampCapsuleB[96]; // world centre, boot flag
-    float4 StampMotion[96];   // translation; w=1 rigid translation, w=2 rotation
-    float4 StampPreviousA[96];
-    float4 StampPreviousB[96];
+    float4 StampMetadata[384]; // owner bits, landscape valid, static candidate, reserved
+    float4 StampPoints[384];
+    float4 StampShapes[384];
+    float4 StampRims[384];
+    float4 StampCapsuleA[384]; // world centre, radius (zero for noncapsules)
+    float4 StampCapsuleB[384]; // world centre, boot flag
+    float4 StampMotion[384];   // translation; w=1 rigid translation, w=2 rotation
+    float4 StampPreviousA[384];
+    float4 StampPreviousB[384];
 };
 
+#define SD_MAX_CANDIDATES 384u
 #define SD_ROTATION_SAMPLES 16u
 #define SD_ROTATION_FIRST_ROW 5u
 // Row 4 is the conservative world-space AABB of all accepted poses.

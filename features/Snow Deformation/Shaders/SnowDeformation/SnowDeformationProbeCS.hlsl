@@ -5,6 +5,7 @@
 Texture2D<float> Field : register(t0);
 SamplerState FieldSampler : register(s0);
 RWBuffer<float> Depths : register(u0);
+Texture2D<uint> StampSelection : register(t7);
 
 float FieldAt(float2 windowPosition)
 {
@@ -19,6 +20,7 @@ float FieldAt(float2 windowPosition)
 	if (i >= min((uint)Control.y, (uint)MAX_STAMPS))
 		return;
 
+	if (Selection.x > 0.5 && (StampSelection.Load(int3((uint)StampCandidate[i].x, 0, 0)) & 1u) == 0) { Depths[i] = -1; Depths[MAX_STAMPS+i] = 0; return; }
 	const float4 stamp = Stamps[i];
 	const float4 shape = StampShape[i];
 	const float halfLength = max(stamp.z, 1e-3);

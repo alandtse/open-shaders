@@ -3,7 +3,8 @@
 #include "SnowDeformation/UpdateParams.hlsli"
 #include "SnowDeformation/Surface.hlsli"
 
-#define STAMP_WORDS 3
+#define STAMP_WORDS (MAX_STAMPS / 32)
+Texture2D<uint> StampSelection : register(t7);
 #define FLAG_FRESH 1
 #define FLAG_CLEAR 2
 #define FLAG_SEED 4
@@ -108,6 +109,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	const float2 groupHigh = groupLow + 10.0 * cellSize;
 	const uint count = clear ? 0 : min((uint)Control.y, (uint)MAX_STAMPS);
 	for (uint candidate = groupIndex; candidate < count; candidate += 64) {
+		if (Selection.x > 0.5 && (StampSelection.Load(int3((uint)StampCandidate[candidate].x, 0, 0)) & 1u) == 0) continue;
 		const float4 bounds = StampBounds[candidate];
 		if (all(groupHigh >= bounds.xy) && all(groupLow <= bounds.zw))
 			InterlockedOr(gsHits[candidate >> 5], 1u << (candidate & 31));

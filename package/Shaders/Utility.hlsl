@@ -45,6 +45,9 @@ struct VS_INPUT
 struct VS_OUTPUT
 {
 	float4 PositionCS: SV_POSITION0;
+#if defined(SD_STATIC_CAPTURE)
+	float SnowModelHeight: TEXCOORD15;
+#endif
 
 #if !(defined(RENDER_DEPTH) && defined(RENDER_SHADOWMASK_ANY)) && SHADOWFILTER != 2
 #	if (defined(ALPHA_TEST) && ((!defined(RENDER_DEPTH) && !defined(RENDER_SHADOWMAP)) || defined(RENDER_SHADOWMAP_PB))) || defined(RENDER_NORMAL) || defined(DEBUG_SHADOWSPLIT) || defined(RENDER_BASE_TEXTURE)
@@ -372,6 +375,9 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.ClipDistance.x = VRout.ClipDistance;
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
+#if defined(SD_STATIC_CAPTURE)
+	vsout.SnowModelHeight = input.PositionMS.z;
+#endif
 	return vsout;
 }
 #endif
@@ -384,6 +390,12 @@ struct PS_OUTPUT
 };
 
 #ifdef PSHADER
+#if defined(SD_STATIC_CAPTURE)
+cbuffer SnowCaptureInfo : register(b9)
+{
+	float4 SnowCaptureClass; // x surface class; y architectural rooftop eligibility
+};
+#endif
 
 SamplerState SampBaseSampler : register(s0);
 SamplerState SampNormalSampler : register(s1);
@@ -891,6 +903,11 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Color = float4(1, 1, 1, 1);
 #	endif
 
+#if defined(SD_STATIC_CAPTURE)
+	// Depth and metadata are written by the same surviving fragment, including
+	// Utility's original alpha tests. Keep depth for independent validation.
+	psout.Color = float4(SnowCaptureClass.x, SnowCaptureClass.y > 0.5 ? input.SnowModelHeight : -1e20, input.PositionCS.z, 1.0);
+#endif
 	return psout;
 }
 
