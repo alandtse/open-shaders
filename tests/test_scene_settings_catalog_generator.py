@@ -1575,8 +1575,9 @@ void Synthetic::DrawGeneral() {
         self.assertIn("SceneControllable", noise["flags"])
 
     def test_debug_section_settings_use_debug_display_path(self):
+        # Use an existing persisted debug control, independent of the SSGI backend.
         debug = self.entries_by_id[
-            ("ScreenSpaceGI", "", "DebugUseUnjitteredCameraReconstruction")]
+            ("WetnessEffects", "", "CharacterSpotDebug")]
         self.assertEqual(debug["displayPath"], "Debug")
         self.assertIn("SceneControllable", debug["flags"])
 
