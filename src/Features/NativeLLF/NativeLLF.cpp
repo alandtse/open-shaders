@@ -6,6 +6,7 @@
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Globals.h"
+#include "ShaderCache.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
 #include "Utils/Game.h"
@@ -218,9 +219,134 @@ namespace NativeLLF
 	void Producer::Reset()
 	{
 		publication.store(nullptr, std::memory_order_release);
+		spatial = {};
 		std::scoped_lock lock(metadataMutex);
 		metadata.clear();
 		metadataFrame = 0;
+	}
+
+	void Producer::Consolidate(Frame& frame, LightLimitFix& transport)
+	{
+		const auto settings = globals::features::dx12NativeScene.NativeLLFSpatialSettings();
+		const auto interval = globals::features::dx12NativeScene.NativeLLFObservationInterval();
+		if ((!settings.unify && !settings.exclude) || frame.sources.empty()) return;
+		const auto grid = globals::features::dx12Resources.GetGrid();
+		if (!grid || !globals::shaderCache) return;
+		const auto gate = globals::shaderCache->GetRuntimeTaskGate();
+		if (!gate) return;
+		std::vector<bool> removed(frame.sources.size(), false);
+		for (size_t cohort = 0; cohort < spatial.size(); ++cohort) {
+			SpatialPolicy::Signature signature;
+			signature.scope = grid->requested.front().scope;
+			signature.revision = grid->geometryRevision;
+			signature.frame = frame.frame;
+			signature.settings = settings;
+			std::vector<size_t> prepared, runtime;
+			for (size_t i = 0; i < frame.sources.size(); ++i) {
+				const auto& source = frame.sources[i];
+				const auto& raster = frame.raster[i];
+				// Never merge authored shadow lights, special attenuation or room-restricted lights.
+				if (source.authoredShadow || source.spot || raster.nativeSpot.w != 0.0f ||
+					raster.lightFlags.any(F::InverseSquare, F::PortalStrict) ||
+					bool(raster.lightFlags.any(F::Linear)) != bool(cohort) ||
+					(!source.light.runtimeIdentity && !source.light.referenceID)) continue;
+				(source.light.runtimeIdentity ? runtime : prepared).push_back(i);
+			}
+			const auto key = [&](size_t i) {
+				const auto& light = frame.sources[i].light;
+				return light.runtimeIdentity ? light.runtimeIdentity : uint64_t(light.referenceID);
+			};
+			std::ranges::sort(prepared, {}, key);
+			std::ranges::sort(runtime, {}, key);
+			const auto fill = [&](auto& target, const auto& indices) {
+				for (size_t i : indices) {
+					const auto& light = frame.sources[i].light;
+					target.push_back({ { light.position.x, light.position.y, light.position.z }, light.referenceID, light.runtimeIdentity });
+				}
+			};
+			fill(signature.prepared, prepared);
+			fill(signature.runtime, runtime);
+			if (runtime.empty()) continue;
+			if (!spatial[cohort]) spatial[cohort] = std::make_shared<SpatialState>();
+			const auto state = spatial[cohort];
+			const auto ready = state->latest.load(std::memory_order_acquire);
+			if (!ready || !SpatialPolicy::CanReuseGrouping(ready->signature, signature, interval)) {
+				if (!state->busy.exchange(true, std::memory_order_acq_rel)) {
+					if (!gate->TrySubmit([state, signature = std::move(signature)]() mutable {
+						try {
+							auto result = std::make_shared<SpatialPolicy::Publication>();
+							result->signature = std::move(signature);
+							SpatialPolicy::BuildGrouping(*result);
+							state->latest.store(std::move(result), std::memory_order_release);
+						} catch (...) {
+							logger::warn("[NativeLLF] Spatial light grouping failed");
+						}
+						state->busy.store(false, std::memory_order_release);
+					})) state->busy.store(false, std::memory_order_release);
+				}
+				continue;
+			}
+			const auto& grouping = ready->grouping;
+			std::vector<bool> retained(runtime.size(), false);
+			const auto merge = [&](size_t anchor, const std::vector<size_t>& members, bool moveOrigin) {
+				auto& light = frame.sources[anchor].light;
+				auto& raster = frame.raster[anchor];
+				double r = 0, g = 0, b = 0, x = 0, y = 0, z = 0, weightSum = 0;
+				const auto add = [&](const DX12::PreparedLight& value) {
+					const double red = std::max(0.0f, value.color.x) * value.fade;
+					const double green = std::max(0.0f, value.color.y) * value.fade;
+					const double blue = std::max(0.0f, value.color.z) * value.fade;
+					const double weight = .2126 * red + .7152 * green + .0722 * blue;
+					r += red; g += green; b += blue; weightSum += weight;
+					x += weight * value.position.x; y += weight * value.position.y; z += weight * value.position.z;
+					if (moveOrigin) {
+						light.radius = std::max(light.radius, value.radius);
+						light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
+					}
+				};
+				add(light);
+				uint32_t count = 1;
+				for (size_t ordinal : members) {
+					const auto index = runtime[ordinal];
+					if (index == anchor) continue;
+					add(frame.sources[index].light);
+					removed[index] = true;
+					++count;
+				}
+				if (count == 1) return;
+				const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
+				light.color = { toFloat(r), toFloat(g), toFloat(b) };
+				light.fade = 1.0f;
+				light.unifiedCount = count;
+				if (moveOrigin && weightSum > 0) light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
+				raster.color = light.color;
+				raster.fade = light.fade;
+				raster.radius = light.radius;
+				raster.invRadius = 1.0f / light.radius;
+				transport.SetLightPosition(raster, { light.position.x, light.position.y, light.position.z });
+			};
+			for (size_t i = 0; i < grouping.preparedRuntime.size(); ++i)
+				if (!grouping.preparedRuntime[i].empty()) merge(prepared[i], grouping.preparedRuntime[i], false);
+			for (const auto& members : grouping.runtimeGroups) {
+				if (members.empty()) continue;
+				retained[members.front()] = true;
+				merge(runtime[members.front()], members, true);
+			}
+			for (size_t i = 0; i < runtime.size(); ++i)
+				if (!retained[i]) removed[runtime[i]] = true;
+		}
+		// Compact the two consumer arrays in lockstep. Particle entries were never grouped.
+		size_t out = 0;
+		for (size_t i = 0; i < frame.sources.size(); ++i) {
+			if (removed[i]) continue;
+			if (out != i) {
+				frame.sources[out] = std::move(frame.sources[i]);
+				frame.raster[out] = frame.raster[i];
+			}
+			++out;
+		}
+		frame.sources.resize(out);
+		frame.raster.resize(out);
 	}
 
 	std::shared_ptr<const Frame> Producer::Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity)
@@ -356,6 +482,7 @@ namespace NativeLLF
 			append(particle, std::move(record));
 			if (next->raster.size() != previous) ++next->particleCount;
 		}
+		Consolidate(*next, transport);
 		publication.store(next, std::memory_order_release);
 		return next;
 	}

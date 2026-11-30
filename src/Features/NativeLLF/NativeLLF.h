@@ -3,6 +3,7 @@
 #include "Features/DX12/DX12Resources.h"
 #include "Features/LightLimitFix.h"
 #include "NativeLightMetadataPolicy.h"
+#include "NativeLightSpatialPolicy.h"
 
 #include <array>
 #include <atomic>
@@ -41,6 +42,13 @@ namespace NativeLLF
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		void Reset();
 	private:
+		struct SpatialState
+		{
+			std::atomic<std::shared_ptr<const SpatialPolicy::Publication>> latest;
+			std::atomic<bool> busy{ false };
+		};
+		std::array<std::shared_ptr<SpatialState>, 2> spatial;
+		void Consolidate(Frame& frame, LightLimitFix& transport);
 		struct MetadataEntry
 		{
 			RE::NiPointer<RE::NiLight> identity;
