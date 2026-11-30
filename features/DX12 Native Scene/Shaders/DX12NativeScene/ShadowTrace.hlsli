@@ -44,7 +44,7 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	receiverDistance = 0;
 	if (any(packed >= PhysicalSize))
 		return false;
-	const uint2 logical = uint2(QualityMode == kShadowQualityOffloading ? packed.x :
+	const uint2 logical = uint2(QualityMode != kShadowQualityQuality ? packed.x :
 																		  ShadowLogicalX(packed.x, packed.y, FrameIndex & 1u),
 		packed.y);
 	const uint2 logicalSize = uint2(ShadowLogicalExtent(Size.x, QualityMode), ShadowLogicalExtent(Size.y, QualityMode));

@@ -27,11 +27,11 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
     )
     set(_shadow_outputs "${_shadow_dxil}")
-    foreach(_quality IN ITEMS Quality Performance)
+    foreach(_quality IN ITEMS Quality Raw)
         if(_quality STREQUAL "Quality")
             set(_quality_id 1)
         else()
-            set(_quality_id 3)
+            set(_quality_id 4)
         endif()
         set(_rt_dxil "${_shadow_dir}/ShadowRT${_quality}.dxil")
         add_custom_command(

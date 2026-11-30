@@ -17,7 +17,7 @@ namespace DX12Native
 	/** @brief Only consecutive, compatible RT frames may share screen-space samples. */
 	constexpr uint32_t ShadowHistoryCount(const ShadowHistoryStamp& previous, const ShadowHistoryStamp& current)
 	{
-		if (current.quality == kShadowQualityOffloading || !previous.samples ||
+		if (current.quality != kShadowQualityQuality || !previous.samples ||
 			uint32_t(current.frame - previous.frame) != 1u ||
 			previous.width != current.width || previous.height != current.height ||
 			previous.quality != current.quality || previous.scope != current.scope ||

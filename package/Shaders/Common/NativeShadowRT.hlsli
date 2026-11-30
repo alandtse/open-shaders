@@ -13,7 +13,7 @@ namespace DX12Native
 #endif
 
 	RT_CONST uint kShadowQualityQuality = 1u;
-	RT_CONST uint kShadowQualityPerformance = 3u;
+	RT_CONST uint kShadowQualityRaw = 4u;
 	RT_CONST uint kShadowQualityOffloading = 2u;
 	RT_CONST float kRayTracedReach = 1.25f;
 	RT_CONST float kRayTracedFade = 0.36f;
@@ -24,11 +24,11 @@ namespace DX12Native
 
 	RT_FUNC uint SanitizeRTQuality(uint quality)
 	{
-		return quality == kShadowQualityPerformance ? kShadowQualityPerformance : kShadowQualityQuality;
+		return quality == kShadowQualityRaw ? kShadowQualityRaw : kShadowQualityQuality;
 	}
 	RT_FUNC uint ShadowVariant(uint quality)
 	{
-		return quality == kShadowQualityOffloading ? 0u : (quality == kShadowQualityPerformance ? 2u : 1u);
+		return quality == kShadowQualityOffloading ? 0u : (quality == kShadowQualityRaw ? 2u : 1u);
 	}
 	RT_FUNC uint ShadowTraceVariant(uint quality, bool captureSlices)
 	{
@@ -45,7 +45,7 @@ namespace DX12Native
 	}
 	RT_FUNC uint ShadowScale(uint quality)
 	{
-		return quality == kShadowQualityQuality ? 1u : 2u;
+		return quality == kShadowQualityOffloading ? 2u : 1u;
 	}
 	RT_FUNC uint ShadowLogicalExtent(uint extent, uint quality)
 	{
@@ -53,7 +53,7 @@ namespace DX12Native
 	}
 	RT_FUNC uint ShadowPhysicalWidth(uint logicalWidth, uint quality)
 	{
-		return quality == kShadowQualityOffloading ? logicalWidth : NativeShadowOffloadExtent(logicalWidth);
+		return quality == kShadowQualityQuality ? NativeShadowOffloadExtent(logicalWidth) : logicalWidth;
 	}
 	RT_FUNC uint ShadowLogicalX(uint packedX, uint y, uint phase)
 	{
@@ -67,24 +67,24 @@ namespace DX12Native
 	}
 	RT_FUNC uint ShadowTemporalFrames(uint quality)
 	{
-		return quality == kShadowQualityPerformance ? 4u : (quality == kShadowQualityQuality ? 2u : 1u);
+		return quality == kShadowQualityQuality ? 2u : 1u;
 	}
 	RT_FUNC uint ShadowReconstructionRadius(uint quality)
 	{
-		return quality == kShadowQualityPerformance ? 2u : 1u;
+		return quality == kShadowQualityRaw ? 0u : 1u;
 	}
 	RT_FUNC bool ShadowFilterDirectSamples(uint quality)
 	{
-		return quality == kShadowQualityPerformance;
+		return false;
 	}
 	RT_FUNC bool ShadowClampHistory(uint quality)
 	{
-		return quality == kShadowQualityPerformance;
+		return false;
 	}
 	RT_FUNC float ShadowEmitterMultiplier(uint quality)
 	{
 		return quality == kShadowQualityOffloading ? kOffloadingEmitterMultiplier :
-		                                             (quality == kShadowQualityPerformance ? 0.15f : 0.65f);
+		                                             0.65f;
 	}
 #ifdef __cplusplus
 }

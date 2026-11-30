@@ -3,13 +3,8 @@
 
 Texture2D<float2> ShadowMask : register(t0);
 Texture2D<float> RasterDepth : register(t1);
-#if NATIVE_RT_QUALITY == 3
-Texture2D<float4> PreviousVisibility : register(t2);
-RWTexture2D<float4> VisibilityHistory : register(u2);
-#else
-Texture2D<float2> PreviousVisibility : register(t2);
-RWTexture2D<float2> VisibilityHistory : register(u2);
-#endif
+Texture2D<float> PreviousVisibility : register(t2);
+RWTexture2D<float> VisibilityHistory : register(u2);
 RWTexture2D<float4> Scene : register(u0);
 RWTexture2D<float2> ReconstructedMask : register(u1);
 
@@ -31,9 +26,9 @@ static const uint QualityMode = NATIVE_RT_QUALITY;
 float2 LoadLogical(int2 logical)
 {
 	if (any(logical < 0) || any(logical >= int2(LogicalSize)) ||
-		((uint(logical.x) ^ uint(logical.y) ^ CheckerboardOrigin) & 1u) != 0u)
+		(QualityMode == kShadowQualityQuality && ((uint(logical.x) ^ uint(logical.y) ^ CheckerboardOrigin) & 1u) != 0u))
 		return float2(1, 0);
-	return ShadowMask[uint2(uint(logical.x) / 2u, uint(logical.y))];
+	return ShadowMask[uint2(QualityMode == kShadowQualityQuality ? uint(logical.x) / 2u : uint(logical.x), uint(logical.y))];
 }
 uint2 RenderPixel(uint2 logical)
 {
@@ -49,11 +44,7 @@ bool ValidReceiver(float2 sample, float distance, float tolerance)
 void PublishInvalid(uint2 pixel)
 {
 	if (WriteHistory != 0u) {
-#if NATIVE_RT_QUALITY == 3
-		VisibilityHistory[pixel] = float4(-1.0f, -1.0f, -1.0f, -1.0f);
-#else
-		VisibilityHistory[pixel] = float2(-1.0f, -1.0f);
-#endif
+		VisibilityHistory[pixel] = -1.0f;
 	}
 	if (PublishReconstructedMask != 0u)
 		ReconstructedMask[pixel] = float2(1, 0);
@@ -89,9 +80,13 @@ void PublishMask(uint2 pixel, float2 sample)
 	const int2 logical = int2(id.xy / ShadowScale(QualityMode));
 	const float2 center = LoadLogical(logical);
 	float visibility = 1.0f;
-	float neighborhoodMin = 1.0f, neighborhoodMax = 0.0f;
 	if (!ShadowFilterDirectSamples(QualityMode) && all(id.xy == RenderPixel(uint2(logical))) && ValidReceiver(center, distance, tolerance)) {
 		visibility = saturate(center.x);
+	} else if (QualityMode == kShadowQualityRaw) {
+		PublishInvalid(id.xy);
+		if ((Flags & kCompositeDebugView) != 0u)
+			Scene[id.xy] = kCompositeDebugUnmatched;
+		return;
 	} else {
 		const int radius = int(ShadowReconstructionRadius(QualityMode));
 		float weighted = 0.0f, total = 0.0f;
@@ -107,8 +102,6 @@ void PublishMask(uint2 pixel, float2 sample)
 				const float weight = rcp(1.0f + dot(delta, delta));
 				const float value = saturate(sample.x);
 				weighted += value * weight;
-				neighborhoodMin = min(neighborhoodMin, value);
-				neighborhoodMax = max(neighborhoodMax, value);
 				total += weight;
 			}
 		}
@@ -121,31 +114,19 @@ void PublishMask(uint2 pixel, float2 sample)
 		visibility = weighted / total;
 	}
 	const float currentVisibility = visibility;
-	float4 previous = float4(-1.0f, -1.0f, -1.0f, -1.0f);
+	float previous = -1.0f;
 	if (HistoryCount != 0u) {
-#if NATIVE_RT_QUALITY == 3
 		previous = PreviousVisibility[id.xy];
-#else
-		previous.xy = PreviousVisibility[id.xy];
-#endif
 	}
 	float sum = currentVisibility;
 	uint count = 1u;
-	// History stores raw spatially reconstructed visibility, never the temporal result.
-	[unroll] for (uint i = 0u; i < ShadowTemporalFrames(QualityMode) - 1u; ++i)
-	{
-		if (i >= HistoryCount || previous[i] < 0.0f)
-			break;
-		sum += ShadowClampHistory(QualityMode) ? clamp(previous[i], neighborhoodMin, neighborhoodMax) : previous[i];
+	// Keep only the immediately preceding unblended visibility sample.
+	if (QualityMode == kShadowQualityQuality && HistoryCount != 0u && previous >= 0.0f) {
+		sum += previous;
 		++count;
 	}
-	if (WriteHistory != 0u) {
-#if NATIVE_RT_QUALITY == 3
-		VisibilityHistory[id.xy] = float4(currentVisibility, previous.xy, -1.0f);
-#else
-		VisibilityHistory[id.xy] = float2(currentVisibility, previous.x);
-#endif
-	}
+	if (WriteHistory != 0u)
+		VisibilityHistory[id.xy] = currentVisibility;
 	visibility = sum / float(count);
 	PublishMask(id.xy, float2(visibility, distance));
 	if ((Flags & kCompositeDebugView) != 0u) {

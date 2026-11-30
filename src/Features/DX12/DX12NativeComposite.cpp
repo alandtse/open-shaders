@@ -29,8 +29,7 @@ namespace DX12Native
 		constexpr uint32_t kShadowConstantDwords = 38;
 		constexpr uint32_t kRTConstantDwords = 39;
 		constexpr uint32_t kRTHistoryConstants = 2;
-		constexpr DXGI_FORMAT kQualityHistoryFormat = DXGI_FORMAT_R16G16_FLOAT;
-		constexpr DXGI_FORMAT kPerformanceHistoryFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		constexpr DXGI_FORMAT kQualityHistoryFormat = DXGI_FORMAT_R16_FLOAT;
 		constexpr uint32_t kOffloadDescriptors = 4, kRTDescriptors = 6;
 		constexpr DXGI_FORMAT kReconstructedMaskFormat = DXGI_FORMAT_R32G32_FLOAT;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
@@ -45,7 +44,7 @@ namespace DX12Native
 		if (state.failedDevice.get() == device)
 			return false;
 		try {
-			constexpr const char* names[]{ "CompositeOffload.dxil", "CompositeRTQuality.dxil", "CompositeRTPerformance.dxil" };
+			constexpr const char* names[]{ "CompositeOffload.dxil", "CompositeRTQuality.dxil", "CompositeRTRaw.dxil" };
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "NativeComposite" / names[variant], kMaxShadowBytecodeBytes);
 			CD3DX12_DESCRIPTOR_RANGE ranges[2];
 			const uint32_t descriptorCount = variant == 0u ? 2u : 3u;
@@ -150,10 +149,11 @@ namespace DX12Native
 		}
 
 		const bool rtPath = applyShadow && variant != 0u;
-		const auto historyFormat = quality == kShadowQualityPerformance ? kPerformanceHistoryFormat : kQualityHistoryFormat;
+		const bool useHistory = rtPath && quality == kShadowQualityQuality;
+		const auto historyFormat = kQualityHistoryFormat;
 		ShadowHistoryStamp historyStamp{};
 		uint32_t historyCount = 0;
-		if (rtPath) {
+		if (useHistory) {
 			historyStamp = { shadow->frame, width, height, quality,
 				shadow->scene ? shadow->scene->scope : 0u,
 				shadow->nativeLights ? shadow->nativeLights->cell : 0u,
@@ -296,9 +296,9 @@ namespace DX12Native
 			}
 			if (slot->historyOutput && (slot->historyOutput->device != device12 ||
 										   slot->historyOutput->stamp.width != width || slot->historyOutput->stamp.height != height ||
-										   slot->historyOutput->stamp.quality != quality || !rtPath))
+										   slot->historyOutput->stamp.quality != quality || !useHistory))
 				slot->historyOutput.reset();
-			if (rtPath && !slot->historyOutput) {
+			if (useHistory && !slot->historyOutput) {
 				try {
 					const auto historyDesc = CD3DX12_RESOURCE_DESC::Tex2D(historyFormat,
 						width, height, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -326,7 +326,7 @@ namespace DX12Native
 						logger::warn("[NativeComposite] RT history unavailable; using spatial reconstruction");
 				}
 			}
-			const bool writeHistory = rtPath && bool(slot->historyOutput);
+			const bool writeHistory = useHistory && bool(slot->historyOutput);
 			if (!writeHistory) {
 				historyCount = 0;
 				latestHistory.reset();

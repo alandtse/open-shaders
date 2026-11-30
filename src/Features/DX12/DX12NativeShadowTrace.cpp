@@ -70,8 +70,8 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const bool slices = variant >= kShadowVariantCount;
 		auto& root = roots[slices];
-		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTQuality.dxil", "ShadowRTPerformance.dxil",
-			"ShadowRTQualitySlices.dxil", "ShadowRTPerformanceSlices.dxil" };
+		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTQuality.dxil", "ShadowRTRaw.dxil",
+			"ShadowRTQualitySlices.dxil", "ShadowRTRawSlices.dxil" };
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / names[variant], kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};

@@ -12,11 +12,11 @@ if(NATIVE_SHADOW_DXC)
     set(_rt_composite_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/Native Composite/Shaders/NativeComposite/CompositeRT.hlsl6"
     )
-    foreach(_quality IN ITEMS Quality Performance)
+    foreach(_quality IN ITEMS Quality Raw)
         if(_quality STREQUAL "Quality")
             set(_quality_id 1)
         else()
-            set(_quality_id 3)
+            set(_quality_id 4)
         endif()
         set(_rt_dxil "${_native_composite_dir}/CompositeRT${_quality}.dxil")
         add_custom_command(

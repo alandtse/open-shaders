@@ -15,7 +15,7 @@ DX12::ControlMode DX12Control::GetMode() const
 	// Check the existing developer gate only for the diagnostic mode.
 	if (mode == static_cast<int>(ControlMode::RasterComparison) &&
 		(!globals::state || !globals::state->IsDeveloperMode())) {
-		const int fallback = static_cast<int>(ControlMode::ShadowOffload);
+		const int fallback = static_cast<int>(ControlMode::FullRT);
 		if (selectedMode.compare_exchange_strong(mode, fallback, std::memory_order_relaxed))
 			mode = fallback;
 	}
@@ -26,11 +26,10 @@ void DX12Control::DrawSimpleSettings(bool developerMode)
 {
 	using DX12::ControlMode;
 	const char* modes[] = {
-		T("menu.dx12.mode.shadow_offload", "Shadow offload"),
-		T("menu.dx12.mode.ray_traced_static_shadows", "Ray-Traced Static Shadows"),
+		T("menu.dx12.mode.shadow_offloading", "Shadow Offloading"),
 		T("menu.dx12.mode.raster_comparison", "Raster comparison")
 	};
-	constexpr ControlMode modeIDs[]{ ControlMode::ShadowOffload, ControlMode::FullRT, ControlMode::RasterComparison };
+	constexpr ControlMode modeIDs[]{ ControlMode::FullRT, ControlMode::RasterComparison };
 	const auto selected = DX12::SanitizeControlMode(static_cast<int>(GetMode()), developerMode);
 	int index = static_cast<int>(std::find(std::begin(modeIDs), std::end(modeIDs), selected) - std::begin(modeIDs));
 	settings.Mode = static_cast<int>(selected);
