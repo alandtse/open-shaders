@@ -280,6 +280,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.ClipDistance.x = VRout.ClipDistance;
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
+#	if defined(PHYSICAL_SKY) && defined(TEX) && defined(CLOUDS)
+	if (SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds &&
+		(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		vsout.Position = float4(2, 0, 0, 1);
+#	endif
 	return vsout;
 }
 #endif
