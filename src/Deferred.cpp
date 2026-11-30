@@ -478,6 +478,15 @@ void Deferred::DeferredPasses()
 
 	auto& skylighting = globals::features::skylighting;
 
+	// Finish native diffuse lighting and capture the cubemap before either eye
+	// adds screen-space GI. SSR still traces the diffuse-composited scene.
+	auto& sss = globals::features::subsurfaceScattering;
+	if (sss.loaded)
+		sss.DrawSSS();
+	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
+	if (dynamicCubemaps.loaded)
+		dynamicCubemaps.UpdateCubemap();
+
 	NRDStereo::FrameOutputs nrdOutputs{};
 	if (globals::game::isVR) {
 		nrdOutputs = NRDStereo::Run();
@@ -547,14 +556,6 @@ void Deferred::DeferredPasses()
 	}
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
-
-	auto& sss = globals::features::subsurfaceScattering;
-	if (sss.loaded)
-		sss.DrawSSS();
-
-	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
-	if (dynamicCubemaps.loaded)
-		dynamicCubemaps.UpdateCubemap();
 
 	auto& ibl = globals::features::ibl;
 

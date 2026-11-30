@@ -1020,6 +1020,10 @@ void ScreenSpaceGI::UpdateSB()
 		data.ReflectionFallbackDistance = settings.ReflectionFallbackDistance;
 		const bool hasContinuousHistory = hasMultiBounceHistory &&
 		                                  globals::state->frameCount == lastMultiBounceHistoryFrame + 1;
+		const auto jitter = globals::features::upscaling.jitter;
+		const float2 rasterJitterUV{ -jitter.x / dynres.x, -jitter.y / dynres.y };
+		if (hasContinuousHistory)
+			data.HistoryJitterDeltaUV = lastMultiBounceRasterJitterUV - rasterJitterUV;
 		const bool trackMultiBounce = settings.EnableGI && settings.EnableMultiBounce;
 		const bool injectMultiBounce = trackMultiBounce && hasContinuousHistory && hasFullResolutionMultiBounceHistory;
 		// 0: disabled, 1: populate history, 2: populate and inject valid history.
@@ -1353,6 +1357,8 @@ void ScreenSpaceGI::DrawSSGI()
 		hasFullResolutionMultiBounceHistory = true;
 		multiBounceHistoryUsesNRDOutput = producedDenoisedHistory;
 		lastMultiBounceHistoryFrame = globals::state->frameCount;
+		const auto jitter = globals::features::upscaling.jitter;
+		lastMultiBounceRasterJitterUV = float2{ -jitter.x / size.x, -jitter.y / size.y };
 		historyGeoWriteIndex ^= 1;
 	} else {
 		hasMultiBounceHistory = false;

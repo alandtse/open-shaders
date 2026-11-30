@@ -47,7 +47,7 @@ cbuffer SSGICB : register(b1)
 	uint MultiBounceMode;
 	uint EnableReflectionFallback;
 	float ReflectionFallbackDistance;
-	uint2 reflectionFallbackPadding;
+	float2 HistoryJitterDeltaUV;
 };
 
 SamplerState samplerPointClamp : register(s0);

@@ -55,22 +55,17 @@ Texture2D<float4> SsgiRightTexture : register(t11);
 #	endif
 
 bool IsSkinMask(float2 mask) { return mask.x > 0.0 && mask.y < 1.5; }
-float LoadSSGIAO(uint2 pixCoord)
+float4 LoadSSGIPacked(uint2 pixCoord)
 {
-	float ao = 1.0;
 #	if defined(VR)
 	const uint w = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
-	[branch] if (pixCoord.x >= w)
-	{
-		ao = SsgiRightTexture.Load(int3(int2(pixCoord - uint2(w, 0u)), 0)).w;
-	}
-	else
+	if (pixCoord.x >= w)
+		return SsgiRightTexture.Load(int3(int2(pixCoord - uint2(w, 0u)), 0));
 #	endif
-	{
-		ao = SsgiTexture.Load(int3(int2(pixCoord), 0)).w;
-	}
-	return ao;
+	return SsgiTexture.Load(int3(int2(pixCoord), 0));
 }
+float LoadSSGIAO(uint2 pixCoord) { return LoadSSGIPacked(pixCoord).w; }
+#	include "NRD/DiffuseComposite.hlsli"
 float SampleSSGIAO(uint2 pixCoord)
 {
 	const float ao = LoadSSGIAO(pixCoord);
@@ -199,6 +194,22 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 		float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
+		// SSR consumed Main with indirect light included. Recover the native
+		// diffuse signal here using exactly the same IL filter as the early pass.
+		float3 indirect = 0.0;
+		if ((SharedData::ssgiSettings.EnableIL & (1u << eyeIndex)) != 0) {
+			int2 minCoord = 0;
+			int2 maxCoord = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy) - 1;
+#	if defined(VR)
+			const uint w = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
+			minCoord.x = int(eyeIndex * w);
+			maxCoord.x = minCoord.x + int(w) - 1;
+#	endif
+			indirect = NRDDiffuseContribution(dispatchID.xy, minCoord, maxCoord, 1u << eyeIndex, SharedData::ssgiSettings.ILSaturation);
+			linDiffuseColor = max(0.0, linDiffuseColor - indirect);
+			diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
+		}
+
 		if ((SharedData::ssgiSettings.ReplaceAmbient & (1u << eyeIndex)) != 0) {
 			// Masks.z contains the transmission gain in replacement mode, not ambient Y.
 			linDiffuseColor *= sqrt(multiBounceSSGIAo);
@@ -242,6 +253,7 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 				linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
 			}
 		}
+		linDiffuseColor += indirect;
 	}
 #endif
 

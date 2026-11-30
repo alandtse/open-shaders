@@ -175,7 +175,7 @@ public:
 		uint MultiBounceMode;
 		uint EnableReflectionFallback;
 		float ReflectionFallbackDistance;
-		uint reflectionFallbackPadding[2];
+		float2 HistoryJitterDeltaUV;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SSGICB);
 	eastl::unique_ptr<ConstantBuffer> ssgiCB;
@@ -212,6 +212,7 @@ public:
 	bool hasFullResolutionMultiBounceHistory = false;
 	bool multiBounceHistoryUsesNRDOutput = false;
 	uint32_t lastMultiBounceHistoryFrame = 0;
+	float2 lastMultiBounceRasterJitterUV{};
 	eastl::unique_ptr<Texture2D> texRadiance = nullptr;
 	winrt::com_ptr<ID3D11UnorderedAccessView> uavRadiance[5] = { nullptr };
 	eastl::unique_ptr<Texture2D> texNormal = nullptr;

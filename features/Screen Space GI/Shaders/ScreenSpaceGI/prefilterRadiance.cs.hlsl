@@ -60,7 +60,8 @@ float3 LoadSsgiMultiBounce(uint2 pixCoord)
 		return 0;
 
 	float2 uv = (pixCoord + 0.5) * RCP_OUT_FRAME_DIM;
-	float2 previousScreenUV = uv + srcMotion[pixCoord];
+	// Motion is unjittered, but the history is stored in raster coordinates.
+	float2 previousScreenUV = uv + srcMotion[pixCoord] + HistoryJitterDeltaUV;
 	if (any(previousScreenUV <= 0.0) || any(previousScreenUV >= 1.0))
 		return 0;
 
