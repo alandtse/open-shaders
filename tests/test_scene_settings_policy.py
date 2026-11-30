@@ -148,6 +148,13 @@ class SceneSettingsPolicyTests(unittest.TestCase):
                     self.assertTrue(any(is_prefix(prefix, address)
                                         for address in self.addresses))
 
+    def test_ssgi_slice_count_is_not_scene_controllable(self):
+        # A slider may be catalogued as editable while runtime scene policy denies overrides.
+        address = normalize_path(("ScreenSpaceGI", "SliceCount"))
+        self.assertIn(address, self.addresses)
+        self.assertTrue(any(is_prefix(normalize_path(path), address)
+                            for path in self.blacklist))
+
     def test_location_whitelist_prefixes_resolve_and_restrict(self):
         for feature in self.location_features:
             normalized_feature = normalize_address_token(feature)

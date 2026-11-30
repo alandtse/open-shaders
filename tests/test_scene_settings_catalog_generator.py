@@ -1490,12 +1490,6 @@ void Synthetic::DrawGeneral() {
                 self.assertIn("Hidden", entry["flags"])
                 self.assertNotIn("SceneControllable", entry["flags"])
 
-    def test_ssgi_slice_count_is_not_scene_controllable(self):
-        entry = self.entries_by_id[("ScreenSpaceGI", "", "SliceCount")]
-        self.assertIn("Persisted", entry["flags"])
-        self.assertIn("Hidden", entry["flags"])
-        self.assertNotIn("SceneControllable", entry["flags"])
-
     def test_custom_ui_setting_is_scene_controllable_text(self):
         lut_path = self.entries_by_id[("PostProcessing", "LUT/settings", "LutPath")]
         self.assertEqual(lut_path["type"], "String")
