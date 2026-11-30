@@ -82,7 +82,7 @@ namespace TestConstants
 	float cloudDensities[4] = { 0.0f, 0.1f, 0.5f, 0.9f };
 	[unroll] for (int i = 0; i < 4; i++)
 	{
-		float opticalDepth = CloudRelight::GetOpticalDepth(cloudDensities[i]);
+		float opticalDepth = VanillaCloudLighting::GetOpticalDepth(cloudDensities[i]);
 		ASSERT(IsTrue, abs(CloudRelight::GetBodyScatter(opticalDepth) - cloudDensities[i]) < TestConstants::EXACT_TOLERANCE);
 	}
 }
@@ -90,9 +90,9 @@ namespace TestConstants
 	/// @tags cloud-relight, optical-depth
 	[numthreads(1, 1, 1)] void TestDirectSingleScatter()
 {
-	ASSERT(IsTrue, abs(CloudRelight::GetDirectSingleScatter(CloudRelight::GetOpticalDepth(0.1f)) - 0.087620f) < TestConstants::APPROX_TOLERANCE);
-	ASSERT(IsTrue, abs(CloudRelight::GetDirectSingleScatter(CloudRelight::GetOpticalDepth(0.5f)) - 0.370933f) < TestConstants::APPROX_TOLERANCE);
-	ASSERT(IsTrue, abs(CloudRelight::GetDirectSingleScatter(CloudRelight::GetOpticalDepth(0.9f)) - 0.368518f) < TestConstants::APPROX_TOLERANCE);
+	ASSERT(IsTrue, abs(VanillaCloudLighting::GetDirectSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.1f)) - 0.087620f) < TestConstants::APPROX_TOLERANCE);
+	ASSERT(IsTrue, abs(VanillaCloudLighting::GetDirectSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.5f)) - 0.370933f) < TestConstants::APPROX_TOLERANCE);
+	ASSERT(IsTrue, abs(VanillaCloudLighting::GetDirectSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.9f)) - 0.368518f) < TestConstants::APPROX_TOLERANCE);
 }
 
 /// @tags cloud-relight, phase-function
@@ -105,10 +105,10 @@ namespace TestConstants
 	/// @tags cloud-relight, optical-depth
 	[numthreads(1, 1, 1)] void TestSilverSingleScatterDensityWindow()
 {
-	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(CloudRelight::GetOpticalDepth(0.08f), 0.08f, 0.0f)) < TestConstants::EXACT_TOLERANCE);
-	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(CloudRelight::GetOpticalDepth(0.2f), 0.2f, 0.0f) - 0.100706f) < TestConstants::APPROX_TOLERANCE);
-	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(CloudRelight::GetOpticalDepth(0.5f), 0.5f, 0.0f) - 0.456788f) < TestConstants::APPROX_TOLERANCE);
-	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(CloudRelight::GetOpticalDepth(0.85f), 0.85f, 0.0f)) < TestConstants::EXACT_TOLERANCE);
+	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.08f), 0.08f, 0.0f)) < TestConstants::EXACT_TOLERANCE);
+	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.2f), 0.2f, 0.0f) - 0.100706f) < TestConstants::APPROX_TOLERANCE);
+	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.5f), 0.5f, 0.0f) - 0.456788f) < TestConstants::APPROX_TOLERANCE);
+	ASSERT(IsTrue, abs(CloudRelight::GetSilverSingleScatter(VanillaCloudLighting::GetOpticalDepth(0.85f), 0.85f, 0.0f)) < TestConstants::EXACT_TOLERANCE);
 }
 
 /// @tags cloud-relight, phase-function, regression
@@ -119,7 +119,7 @@ namespace TestConstants
 		float density = densities[i];
 		ASSERT(IsTrue, CloudRelight::GetBroadSilverDensityWeight(density, -1.0f) == float(density == 0.0f));
 		ASSERT(IsTrue, CloudRelight::GetBroadSilverDensityWeight(density, 1.0f) == float(density < 1.0f));
-		ASSERT(IsTrue, CloudRelight::GetSilverSingleScatter(CloudRelight::GetOpticalDepth(density), density, -1.0f) == 0.0f);
+		ASSERT(IsTrue, CloudRelight::GetSilverSingleScatter(VanillaCloudLighting::GetOpticalDepth(density), density, -1.0f) == 0.0f);
 	}
 }
 
@@ -129,7 +129,7 @@ namespace TestConstants
 	float spreads[5] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
 	for (int i = 0; i <= 100; i++) {
 		float density = float(i) / 100.0f;
-		float opticalDepth = CloudRelight::GetOpticalDepth(density);
+		float opticalDepth = VanillaCloudLighting::GetOpticalDepth(density);
 		float previousBroad = 0.0f;
 		float previousSharp = 0.0f;
 		[unroll] for (int j = 0; j < 5; j++)

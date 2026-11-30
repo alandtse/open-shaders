@@ -12,6 +12,7 @@
 
 #if defined(CLOUD_SHADOWS)
 #	include "CloudShadows/CloudShadows.hlsli"
+#	include "Common/VanillaCloudLighting.hlsli"
 #endif
 
 #if defined(IBL)
@@ -483,38 +484,24 @@ Texture2D<float4> TexSkyTail : register(t66);
 		float3 cloudColor = baseColor.rgb * data.cloudOriginalMix;
 
 		if (baseColor.a > 0.0) {
-			float rayStep = 1.0 / 32.0;
-			float rayPos = rayStep * 0.5;
 			float4 rayShadow = 0.0;
-
-			float3 PoissonDisc[] = {
-				float3(0.460921f, 0.615192f, 0.887539f),
-				float3(0.757347f, 0.911008f, 0.189581f),
-				float3(0.548753f, 0.145482f, 0.0548723f),
-				float3(0.90051f, 0.157048f, 0.623493f)
-			};
 
 			[unroll] for (int i = 0; i < 4; i++)
 			{
-				float3 raySample = normalize(lerp(viewDir, SharedData::DirLightDirection.xyz, rayPos));
-
-				raySample += (PoissonDisc[i] * 2.0 - 1.0) * 0.01;
+				float3 raySample = VanillaCloudLighting::GetShadowRaySample(viewDir, dirLightDir, i);
 
 				if (raySample.z < 0.0)
 					rayShadow[i % 4] += -raySample.z;  // World shadow
 				else
 					rayShadow[i % 4] = max(rayShadow[i % 4], CloudShadows::CloudSelfShadowTexture.SampleLevel(sampCube, raySample, 0).x);
-
-				rayPos += rayStep;
 			}
 
 			float directVisibility = 1.0 - saturate(dot(rayShadow, 0.25));
 
-			float cloudOpticalDepth = -log(max(1.0 - baseColor.a, 1e-3));
+			float cloudOpticalDepth = VanillaCloudLighting::GetOpticalDepth(baseColor.a);
 			float forwardMiePhase = max(0.0, discPhase.w - DISK_PHASE_ISOTROPIC.w);
-			float silverEdgeMask = smoothstep(0.08, 0.35, baseColor.a) * (1.0 - smoothstep(0.45, 0.85, baseColor.a));
-			float silverSingleScatter = 1.35 * silverEdgeMask * (1.0 - exp(-cloudOpticalDepth)) * exp(-0.5 * cloudOpticalDepth);
-			float directSingleScatter = 0.9 * cloudOpticalDepth * exp(-0.75 * cloudOpticalDepth);
+			float silverSingleScatter = VanillaCloudLighting::GetSilverSingleScatter(cloudOpticalDepth, baseColor.a, baseColor.a);
+			float directSingleScatter = VanillaCloudLighting::GetDirectSingleScatter(cloudOpticalDepth);
 			cloudColor += baseColor.xyz * dirLightColor * forwardMiePhase * silverSingleScatter * directVisibility * data.silverLiningMix * data.cloudRelightMix;
 
 #			if defined(IBL)
