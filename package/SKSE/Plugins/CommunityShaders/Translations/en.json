@@ -5242,6 +5242,8 @@
     "feature.snow_deformation.blanket_height": "Snow Blanket Height",
     "feature.snow_deformation.blanket_height_tooltip": "Raises snowy ground by this many units so footprints become trenches down to the real ground. Ground under roofs and trees stays low. 0 turns it off.",
     "feature.snow_deformation.clear_prints": "Clear Prints",
+    "feature.snow_deformation.debug_actor_contacts": "Actor shape diagnostics (cumulative: projected / wade)",
+    "feature.snow_deformation.debug_actor_unavailable": "Actor unavailable (unsupported shapes / no shapes / no root land)",
     "feature.snow_deformation.debug_blanket": "Snow blanket (land texels ready)",
     "feature.snow_deformation.debug_blocked": "Landscape pieces recently blocked after a mismatch",
     "feature.snow_deformation.debug_draws": "Displaced draws (depth / lighting / shadow / decal)",

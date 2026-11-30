@@ -4091,8 +4091,8 @@ void SnowDeformation::DrawDebugSection()
 	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors, deepestSink);
 	ImGui::Text("%s: %s (%u / %d)", T(TKEY("debug_blanket"), "Snow blanket (land texels ready)"), blanketActive ? T("common.yes", "Yes") : T("common.no", "No"), blanketReady,
 		kBlanketTexels * kBlanketTexels);
-	ImGui::Text("Actor shape diagnostics (cumulative): projected %u, wade %u", actorProjectedContacts.load(std::memory_order_relaxed), actorWadeContacts.load(std::memory_order_relaxed));
-	ImGui::Text("Actor unavailable: unsupported shapes %u, no shapes %u, no root land %u", actorUnsupportedShapes.load(std::memory_order_relaxed), actorNoShapes.load(std::memory_order_relaxed), actorNoRootLand.load(std::memory_order_relaxed));
+	ImGui::Text("%s: %u / %u", T(TKEY("debug_actor_contacts"), "Actor shape diagnostics (cumulative: projected / wade)"), actorProjectedContacts.load(std::memory_order_relaxed), actorWadeContacts.load(std::memory_order_relaxed));
+	ImGui::Text("%s: %u / %u / %u", T(TKEY("debug_actor_unavailable"), "Actor unavailable (unsupported shapes / no shapes / no root land)"), actorUnsupportedShapes.load(std::memory_order_relaxed), actorNoShapes.load(std::memory_order_relaxed), actorNoRootLand.load(std::memory_order_relaxed));
 	if (ImGui::Button(T(TKEY("clear_prints"), "Clear Prints")))
 		ClearField();
 }
