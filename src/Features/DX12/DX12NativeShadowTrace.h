@@ -16,6 +16,7 @@
 namespace DX12Native
 {
 	struct NativeLightPublication;
+	struct CharacterCasterFrame;
 	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
@@ -32,12 +33,14 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
+		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
 	/** @brief Quarter-resolution raw visibility and receiver distance; the composite reconstructs the full view. */
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
+		std::shared_ptr<const CharacterCasterFrame> characters;
 		std::shared_ptr<const RasterFrame> raster;
 		std::shared_ptr<const NativeLightPublication> nativeLights;
 		winrt::com_ptr<ID3D12Resource> mask, cameraUpload, lightUpload;

@@ -2,6 +2,7 @@
 
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
+#include "DX12NativeCharacterCasters.h"
 #include "DX12NativeLightWorker.h"
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
@@ -97,6 +98,8 @@ private:
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;
+	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
+	std::atomic<uint32_t> characterUpdateInterval{ 1u };
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent, boundPrevious;
 	std::vector<uint32_t> boundSlots;

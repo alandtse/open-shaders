@@ -1,4 +1,5 @@
 #include "DX12NativeShadowTrace.h"
+#include "DX12NativeCharacterCasters.h"
 #include "DX12GpuRetirement.h"
 #include "DX12NativeLightWorker.h"
 #include "Utils/D3D.h"
@@ -27,7 +28,7 @@ namespace DX12Native
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
-			uint32_t overdrive;
+			uint32_t overdrive, characterCasters;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -80,7 +81,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, slices ? 2u : 1u, 0, 0, 0 };
-		D3D12_ROOT_PARAMETER params[5]{};
+		D3D12_ROOT_PARAMETER params[6]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -91,6 +92,8 @@ namespace DX12Native
 		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
+		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -133,6 +136,7 @@ namespace DX12Native
 			if (slot && slot.use_count() == 1 && slot->readyValue != UINT64_MAX && slot->readyValue <= finished) {
 				slot->raster.reset();
 				slot->scene.reset();
+				slot->characters.reset();
 				slot->nativeLights.reset();
 			}
 		}
@@ -299,6 +303,7 @@ namespace DX12Native
 			// Retain the arguments locally for a combined-mask retry if the optional producer fails.
 			slot->raster = raster;
 			slot->scene = scene;
+			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
 			slot->nativeLights = controls.nativeLights;
 			slot->uploadedLights = uploadLights;
 			slot->frame = frame;
@@ -316,7 +321,7 @@ namespace DX12Native
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
 				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
@@ -385,6 +390,7 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(2, gpu);
 			command->SetComputeRootShaderResourceView(3, (slot->uploadedLights ? slot->lightUpload : slot->nativeLights->buffer)->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
 				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
@@ -428,6 +434,8 @@ namespace DX12Native
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
+			if (slot->characters)
+				DX::ThrowIfFailed(requested.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;
@@ -464,6 +472,7 @@ namespace DX12Native
 					attempted->readyValue = 0;
 					attempted->raster.reset();
 					attempted->scene.reset();
+					attempted->characters.reset();
 					attempted->nativeLights.reset();
 					// A recorded but unsubmitted fresh resource still has its initial state.
 					// Drop this slot rather than reuse it with the submitted-state assumption.

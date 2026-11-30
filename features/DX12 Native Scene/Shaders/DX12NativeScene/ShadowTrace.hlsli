@@ -1,6 +1,7 @@
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
+RaytracingAccelerationStructure CharacterScene : register(t3);
 RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
 // Same packed checkerboard coordinates as RawMask. Receiver distance in RawMask
@@ -20,6 +21,7 @@ uint LightSlotCount;
 	float ShadowReach;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
+	uint CharacterCastersEnabled;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
@@ -223,7 +225,14 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 			query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
 			while (query.Proceed()) {}
 			// Fade the occlusion itself, not just its light weight.
-			if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+			bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+			if (!hit && CharacterCastersEnabled != 0u) {
+				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> characterQuery;
+				characterQuery.TraceRayInline(CharacterScene, RAY_FLAG_NONE, 0xFF, ray);
+				while (characterQuery.Proceed()) {}
+				hit = characterQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+			}
+			if (hit)
 				visibility = 1.0f - gradualFalloff;
 		}
 #ifdef NATIVE_LIGHT_SLICES

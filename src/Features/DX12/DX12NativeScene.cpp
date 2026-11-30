@@ -36,11 +36,14 @@ void DX12NativeScene::DrawSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		bool overdrive = shadowOverdrive.load();
-		if (ImGui::Checkbox("Shadow Overdrive", &overdrive)) shadowOverdrive.store(overdrive);
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.all_shadows", "Shadow Overdrive"), &overdrive)) shadowOverdrive.store(overdrive);
 		bool exclude = nearExclusion.load();
-		if (ImGui::Checkbox("Near geometry exclusion", &exclude)) nearExclusion.store(exclude);
-		ImGui::SliderFloat("Exclusion diameter", &exclusionDiameter, 0.0f, 256.0f, "%.0f");
-		ImGui::SliderFloat("Vanilla shadow reach", &shadowReach, 1.0f, 3.0f, "%.2f");
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
+		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_diameter", "Exclusion diameter"), &exclusionDiameter, 0.0f, 256.0f, "%.0f");
+		ImGui::SliderFloat(T("menu.dx12.overdrive.shadow_reach", "Vanilla shadow reach multiplier"), &shadowReach, 1.0f, 3.0f, "%.2f");
+		bool alternate = characterUpdateInterval.load(std::memory_order_relaxed) == 2u;
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.character_alternate", "Alternate-frame character updates"), &alternate))
+			characterUpdateInterval.store(alternate ? 2u : 1u, std::memory_order_relaxed);
 	}
 	if (control.IsFullRTMode()) {
 		const char* qualities[]{ T("menu.dx12.scene.rt_quality", "Quality"), T("menu.dx12.scene.rt_raw", "Raw") };
@@ -159,6 +162,7 @@ void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
 	shadowOverdrive.store(overdrive.value("ShadowOverdrive", true));
+	characterUpdateInterval.store(std::clamp(overdrive.value("CharacterUpdateInterval", 1u), 1u, 2u), std::memory_order_relaxed);
 	nearExclusion.store(overdrive.value("NearExclusion", true));
 	exclusionDiameter = std::clamp(overdrive.value("ExclusionDiameter", 32.0f), 0.0f, 256.0f);
 	shadowReach = std::clamp(overdrive.value("ShadowReach", 1.2f), 1.0f, 3.0f);
@@ -195,12 +199,14 @@ void DX12NativeScene::SaveSettings(json& output)
 						{ "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
 						{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
-			{ "ExclusionDiameter", exclusionDiameter }, { "ShadowReach", shadowReach } } } };
+			{ "ExclusionDiameter", exclusionDiameter }, { "ShadowReach", shadowReach },
+			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
 	shadowOverdrive.store(true);
+	characterUpdateInterval.store(1u, std::memory_order_relaxed);
 	nearExclusion.store(true);
 	exclusionDiameter = 32.0f;
 	shadowReach = 1.2f;
@@ -744,6 +750,14 @@ void DX12NativeScene::OnOpaqueRasterReady()
 			return;
 	}
 
+	std::shared_ptr<const DX12Native::CharacterCasterFrame> characters;
+	if (overdrive) {
+		if (!characterCasters)
+			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+		characterCasters->Publish(*backend, frame, built->scope, characterUpdateInterval.load(std::memory_order_relaxed));
+		characters = characterCasters->Get(frame, built->scope);
+	}
+
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
@@ -762,7 +776,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.captureLightVisibility = overdrive || (fullRT && globals::state->IsDeveloperMode() && lightVisibilityExperiment.load(std::memory_order_relaxed)),
 		.reach = overdrive ? shadowReach : 0.0f,
 		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionDiameter * 0.5f : 0.0f) : 16.0f,
-		.overdrive = overdrive
+		.overdrive = overdrive,
+		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*backend, raster.Get(frame), built, submittedLights, frame, controls);
 	if (overdrive) BindNativeVisibility(frame);
@@ -806,8 +821,20 @@ void DX12NativeScene::ObserveSCMRigidCaster(RE::BSGeometry& geometry, bool requi
 	// placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const RE::TESForm* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
-	if (!ancestryRead || (reference && (reference->IsDynamicForm() || reference->IsActor())))
+	if (!ancestryRead)
 		return;
+	if (reference && (reference->IsDynamicForm() || reference->IsActor())) {
+		// Actor-owned rigid attachments are already captured with the skinned pose.
+		if (!reference->IsActor() && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
+			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
+			if (scope) {
+				if (!characterCasters)
+					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+				characterCasters->ObserveRigidMover(geometry, globals::game::graphicsState->GetFrameCount(), scope);
+			}
+		}
+		return;
+	}
 	const auto* file = reference ? reference->GetFile(0) : nullptr;
 	auto desc = runtime.vertexDesc;
 	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
@@ -861,6 +888,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	if (!loadingResetPending.exchange(false, std::memory_order_acq_rel))
 		return;
 	RetireNativeVisibility();
+	if (characterCasters) characterCasters->Reset();
 	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
 	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
 	if (nativeSessionStarted) {
@@ -883,6 +911,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 void DX12NativeScene::OnRuntimeDisabled()
 {
 	RetireNativeVisibility();
+	characterCasters.reset();
 	loadingResetPending.store(false, std::memory_order_release);
 	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
 	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
@@ -948,7 +977,7 @@ json DX12NativeScene::GetStatus() const
 	json status = { { "active", globals::features::dx12Control.IsActive() },
 		{ "shadowOffloadMode", globals::features::dx12Control.IsShadowOffloadMode() },
 		{ "frameNativeMode", magic_enum::enum_name(GetFrameNativeMode()) },
-		{ "perLightVisibility", false } };
+		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
 		json active = json::array();
 		json predictive = json::object();
@@ -986,6 +1015,14 @@ json DX12NativeScene::GetStatus() const
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
 		{ "movingOrigins", movingOriginCount.load(std::memory_order_relaxed) },
 		{ "producedVisibilitySlices", shadows.LastVisibilityCount() } };
+	if (characterCasters) {
+		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
+		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
+		status["characterCasters"] = { { "submitted", bool(casters) }, { "parts", casters ? casters->parts : 0u },
+			{ "triangles", casters ? casters->triangles : 0u }, { "rigidInstances", casters ? casters->rigidInstances : 0u },
+			{ "updateInterval", characterUpdateInterval.load(std::memory_order_relaxed) },
+			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
+	}
 	status["composite"] = { { "lastShadowResult", magic_enum::enum_name(DX12Native::lastCompositeShadowResult.load(std::memory_order_relaxed)) } };
 	return status;
 }
