@@ -95,11 +95,11 @@ bool ABTestingManager::Enable()
 
 	testInterval = std::clamp(testInterval, kMinLiveIntervalSeconds, kMaxLiveIntervalSeconds);
 	auto* state = globals::state;
-	auto& performanceOverlay = globals::features::performanceOverlay;
+	auto& menuSettings = globals::menu->GetSettings();
 
 	logger::info("Starting A/B testing with current settings as Variant B (TEST), interval {} seconds.", testInterval);
 
-	bool overlayWasEnabled = performanceOverlay.settings.ShowInOverlay;
+	bool overlayWasEnabled = menuSettings.ShowPerformanceOverlay;
 
 	// Save current settings as TEST variant (Variant B) in memory
 	testConfigSnapshot = nlohmann::json::object();
@@ -114,7 +114,7 @@ bool ABTestingManager::Enable()
 
 	if (userConfigSnapshot == testConfigSnapshot) {
 		state->LoadFromJson(testConfigSnapshot);
-		performanceOverlay.settings.ShowInOverlay = overlayWasEnabled;
+		menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 		liveNotice = T(TKEY("live_no_changes"), "No unsaved changes. Change a setting, or queue changes to benchmark them.");
 		logger::info("[A/B] Live test not started: {}", liveNotice);
 		return false;
@@ -124,7 +124,7 @@ bool ABTestingManager::Enable()
 	BeginRun();
 
 	// Restore overlay enabled state after config operations
-	performanceOverlay.settings.ShowInOverlay = overlayWasEnabled;
+	menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 	liveNotice.clear();
 
 	logger::info("A/B Testing enabled - starting with Variant B (TEST). Both variants cached in memory for unbiased swapping.");
@@ -139,10 +139,10 @@ void ABTestingManager::Disable()
 	}
 	if (abTestingEnabled) {
 		auto* state = globals::state;
-		auto& performanceOverlay = globals::features::performanceOverlay;
+		auto& menuSettings = globals::menu->GetSettings();
 
 		// Preserve overlay enabled state
-		bool overlayWasEnabled = performanceOverlay.settings.ShowInOverlay;
+		bool overlayWasEnabled = menuSettings.ShowPerformanceOverlay;
 
 		logger::info("Disabling A/B testing. Restoring to Variant B (TEST) config from memory.");
 
@@ -157,7 +157,7 @@ void ABTestingManager::Disable()
 		aggregator.OnTestEnd();
 		ReleaseProfiler();
 
-		performanceOverlay.settings.ShowInOverlay = overlayWasEnabled;
+		menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 
 		const auto& intervals = aggregator.GetHeadlineIntervals();
 		if (!intervals.empty()) {
@@ -180,7 +180,7 @@ void ABTestingManager::Update()
 		return;
 
 	auto* state = globals::state;
-	auto& performanceOverlay = globals::features::performanceOverlay;
+	auto& menuSettings = globals::menu->GetSettings();
 
 	// Check if it's time to swap
 	LARGE_INTEGER currentTime;
@@ -195,7 +195,7 @@ void ABTestingManager::Update()
 	}
 
 	if (remaining < 0.0f) {
-		bool overlayWasEnabled = performanceOverlay.settings.ShowInOverlay;
+		bool overlayWasEnabled = menuSettings.ShowPerformanceOverlay;
 
 		// Swap between variants
 		usingTestConfig = !usingTestConfig;
@@ -220,7 +220,7 @@ void ABTestingManager::Update()
 			}
 		}
 
-		performanceOverlay.settings.ShowInOverlay = overlayWasEnabled;
+		menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 		QueryPerformanceCounter(&lastTestSwitch);
 
 		// Notify the A/B test aggregator of the variant switch
@@ -464,6 +464,8 @@ void ABTestingManager::BeginComparison(size_t index)
 {
 	auto* state = globals::state;
 	const auto& request = queue[index];
+	auto& menuSettings = globals::menu->GetSettings();
+	const bool overlayWasShown = menuSettings.ShowPerformanceOverlay;
 
 	state->LoadFromJson(queueOriginal);
 	const auto restartNeeded = RestartNeededBy(ChangeClosure(request));
@@ -478,6 +480,7 @@ void ABTestingManager::BeginComparison(size_t index)
 		state->SaveToJson(testConfigSnapshot);
 	}
 	state->LoadFromJson(queueOriginal);
+	menuSettings.ShowPerformanceOverlay = overlayWasShown;
 
 	const bool unchanged = testConfigSnapshot == userConfigSnapshot;
 	if (unchanged || !restartNeeded.empty()) {
@@ -520,7 +523,10 @@ void ABTestingManager::EndComparisons(bool finished)
 	if (abTestingEnabled)
 		aggregator.OnTestEnd();
 	auto original = queueOriginal;
+	auto& menuSettings = globals::menu->GetSettings();
+	const bool overlayWasShown = menuSettings.ShowPerformanceOverlay;
 	globals::state->LoadFromJson(original);
+	menuSettings.ShowPerformanceOverlay = overlayWasShown;
 	abTestingEnabled = false;
 	queueActive = false;
 	testInterval = std::clamp(liveTestInterval, kMinLiveIntervalSeconds, kMaxLiveIntervalSeconds);
@@ -604,9 +610,7 @@ void ABTestingManager::ClearQueue()
 /** The overlay shows the comparison in progress and its results, so it is forced visible rather than left to its toggle. */
 void ABTestingManager::RevealOverlay()
 {
-	globals::features::performanceOverlay.settings.ShowInOverlay = true;
-	if (auto* menu = Menu::GetSingleton())
-		menu->overlayVisible = true;
+	globals::features::performanceOverlay.SetShowInOverlay(true);
 }
 
 bool ABTestingManager::Enqueue(ABQueuedComparison item)

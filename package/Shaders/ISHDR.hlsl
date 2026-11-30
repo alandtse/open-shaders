@@ -3,6 +3,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 
 typedef VS_OUTPUT PS_INPUT;
@@ -196,7 +197,14 @@ PS_OUTPUT main(PS_INPUT input)
 		isHDR = false;
 
 #		if defined(POSTPROCESS)
-	if (SharedData::postProcessingSettings.DisableVanillaTonemapping) {
+	// Post Processing owns the frame, so the vanilla bloom may have been skipped.
+	const bool postProcessingFallback = SharedData::TonemapOwner == SharedData::TonemapOwnerPostProcessingFallback;
+#		else
+	const bool postProcessingFallback = false;
+#		endif
+
+#		if defined(POSTPROCESS)
+	if (SharedData::postProcessingSettings.DisableVanillaTonemapping && !postProcessingFallback) {
 		if (!isHDR && menuSceneEncoding <= MENU_SCENE_ISHDR_BYPASS_THRESHOLD) {
 			inputColor = Color::LinearToSrgb(inputColor);
 		}
@@ -207,22 +215,27 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #		endif
 
+	if (postProcessingFallback)
+		inputColor = PreExposure::Decode(inputColor);
+
 	if (ENABLE_ACEScg)
 		inputColor = AP1TosRGB(inputColor);
 
 	float3 bloomColor = 0;
-	if (Flags.x > 0.5) {
+	if (!postProcessingFallback) {
+		if (Flags.x > 0.5) {
 #		if defined(CS_UTILITY)
-		bloomColor = SampleVanillaBloomEnhanced(uv);
+			bloomColor = SampleVanillaBloomEnhanced(uv);
 #		else
-		bloomColor = ImageTex.Sample(ImageSampler, uv).xyz;
+			bloomColor = ImageTex.Sample(ImageSampler, uv).xyz;
 #		endif
-	} else {
+		} else {
 #		if defined(CS_UTILITY)
-		bloomColor = SampleVanillaBloomEnhanced(input.TexCoord.xy);
+			bloomColor = SampleVanillaBloomEnhanced(input.TexCoord.xy);
 #		else
-		bloomColor = ImageTex.Sample(ImageSampler, input.TexCoord.xy).xyz;
+			bloomColor = ImageTex.Sample(ImageSampler, input.TexCoord.xy).xyz;
 #		endif
+		}
 	}
 
 #		if defined(CS_UTILITY)

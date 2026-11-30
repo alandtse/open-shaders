@@ -15,7 +15,7 @@ namespace PostProcessingMode
 
 	/** @brief Enables the chosen pipeline and disables the other.
 	 *  @return False, changing nothing, when the mode's pipeline cannot run (not loaded, or Effects 11 without a preset). */
-	bool Set(Mode mode, bool enableLinearLighting = true);
+	bool Set(Mode mode);
 
 	/** @brief Reads the saved mode from the "General" section, defaulting to what is installed (Effects 11 with a preset, else Post Processing, else Vanilla);
 	 *  a preset pack applied after the last save overrides it with the pipeline the pack chose. Applied fully by ApplyPending(). */

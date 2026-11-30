@@ -53,6 +53,7 @@ float4 Skin::GetWetness(RE::BSGeometry* geometry)
 		const uint32_t actorFormID = userData->formID;
 		const uint currentFrame = globals::state->frameCount;
 
+		// Drop actors not seen since the last frame; clearing everything would reset the wetness fade of actors still in view.
 		if (actorWetnessMap.size() > 1024) {
 			std::erase_if(actorWetnessMap, [currentFrame](const auto& entry) {
 				return currentFrame - entry.second.frameCount > 1;

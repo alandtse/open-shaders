@@ -1,9 +1,10 @@
 #pragma once
 
 /**
- * @brief Renders the "Performance" page with Presets, Overlay, and Profiling tabs. Presets
- * aggregates feature performance controls, while Overlay embeds the performance
- * overlay's settings. Profiling shows CPU and GPU statistics.
+ * @brief Renders the "Performance" page: a status card per panel (Presets, Benchmark, Performance
+ * Overlay, Pass Timings) over the selected one. Presets aggregates feature performance controls,
+ * Benchmark queues A/B measurements, Performance Overlay embeds that feature's settings behind the
+ * card's power button, and Pass Timings shows CPU and GPU statistics.
  *
  * The page owns no settings state. Controls bind directly to their owning feature,
  * and VR-specific preset sections are included only when running in VR mode.
