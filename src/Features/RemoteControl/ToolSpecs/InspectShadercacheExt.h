@@ -5,7 +5,7 @@ namespace DevBenchBridge::ToolSpecs
 	/** Devbench descriptor JSON for inspect extension shadercache. {brand} is expanded at registration. */
 	inline constexpr const char* kInspectShadercacheExt =
 		R"({"description":")"
-		R"({brand} shader-cache status -> {compiling,completedTasks,totalTasks,failedTasks,currentFailedCount,recentFailures,diskHitTasks,digestHitTasks,digestMissTasks,contentStoreHitTasks,digestComputeCount,)"
+		R"({brand} shader-cache status -> {compiling,standalonePending (on-demand standalone compiles still pending; compiling includes them),completedTasks,totalTasks,failedTasks,currentFailedCount,recentFailures,diskHitTasks,digestHitTasks,digestMissTasks,contentStoreHitTasks,digestComputeCount,)"
 		R"(digestComputeTimeUs,frame_count,diskCacheHeld,featureSetChanged,featureSetRevertPending,featureSetCacheBackedUp,previousDiskCacheAvailable,cacheMismatches,)"
 		R"(previousCacheMismatches}. Poll completedTasks against a pre-deploy snapshot to know a hot-reloaded shader finished; )"
 		R"(watch failedTasks/currentFailedCount for failed compiles. recentFailures is the last 32 compile failures this session, each {key,path,error,epoch,frame} -- key is GetShaderString's cache key (shader class + merged feature #defines, identifying WHICH feature's shader broke without a separate lookup; )"

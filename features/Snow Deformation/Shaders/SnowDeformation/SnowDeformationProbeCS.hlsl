@@ -1,6 +1,6 @@
 #include "SnowDeformation/BlanketRaise.hlsli"
-#include "SnowDeformation/UpdateParams.hlsli"
 #include "SnowDeformation/Surface.hlsli"
+#include "SnowDeformation/UpdateParams.hlsli"
 
 Texture2D<float> Field : register(t0);
 SamplerState FieldSampler : register(s0);

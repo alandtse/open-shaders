@@ -39,20 +39,6 @@ namespace
 		return RE::BSVolumetricLightingRenderData::GetCurrentRenderData();
 	}
 
-	/** @brief Angular half-size of a sky billboard as seen from the viewer, as tan(angle); a_fallback when it has no usable bound. */
-	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback)
-	{
-		if (!a_billboard)
-			return a_fallback;
-
-		const auto& bound = a_billboard->worldBound;
-		const float distance = bound.center.GetDistance(a_viewer);
-		if (bound.radius <= 0.0f || distance <= bound.radius)
-			return a_fallback;
-
-		return bound.radius * 0.70710678f / distance;
-	}
-
 	/** @brief Largest radiance the main render target can hold; the procedural sun is encoded below it for alpha blending. */
 	float GetMainTargetRadianceLimit()
 	{
@@ -296,11 +282,11 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	if (sky && sky->root) {
 		const auto& viewer = sky->root->world.translate;
 		if (sky->sun && sky->sun->sunBase)
-			a_data.SunBillboardTan = GetBillboardHalfTan(sky->sun->sunBase.get(), viewer, a_data.SunBillboardTan);
+			a_data.SunBillboardTan = Util::GetBillboardHalfTan(sky->sun->sunBase.get(), viewer, a_data.SunBillboardTan);
 		if (sky->masser && sky->masser->moonMesh)
-			a_data.MasserBillboardTan = GetBillboardHalfTan(sky->masser->moonMesh.get(), viewer, 0.0f);
+			a_data.MasserBillboardTan = Util::GetBillboardHalfTan(sky->masser->moonMesh.get(), viewer, 0.0f);
 		if (sky->secunda && sky->secunda->moonMesh)
-			a_data.SecundaBillboardTan = GetBillboardHalfTan(sky->secunda->moonMesh.get(), viewer, 0.0f);
+			a_data.SecundaBillboardTan = Util::GetBillboardHalfTan(sky->secunda->moonMesh.get(), viewer, 0.0f);
 	}
 }
 
@@ -1875,7 +1861,7 @@ namespace
 		bool IsPipelineActive() const override { return globals::state->GetTonemapOwner() == State::TonemapOwner::kEffects11; }
 		bool SetPipelineActive(bool active) override
 		{
-			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::Effects11 : PostProcessingMode::Mode::Vanilla, false);
+			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::Effects11 : PostProcessingMode::Mode::Vanilla);
 		}
 		std::filesystem::path GetActiveRoot() const override { return PresetManager::GetSingleton().GetActivePresetRoot(); }
 		bool ExportTo(const std::filesystem::path& root, json& manifest, bool saveCurrent) override

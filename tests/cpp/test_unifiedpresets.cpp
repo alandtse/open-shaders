@@ -1096,3 +1096,18 @@ TEST_CASE("Climate period midpoints preview the selected phase", "[presets]")
 		}
 	}
 }
+
+TEST_CASE("Shipped default presets are never composed together", "[presets]")
+{
+	PresetActivation::Candidate sky{ "Default Physical Sky", { { "base/PostProcessing", 1 } } };
+	PresetActivation::Candidate post{ "Default Post Processing", { { "scene/PostProcessing", 2 } } };
+	const PresetActivation::Candidate addon{ "Addon", { { "scene/Other", 3 } } };
+	const std::vector<std::string> enabled{ sky.id, post.id, addon.id };
+	PresetActivation::MarkDefaultAlternative(sky.settings, sky.id);
+	PresetActivation::MarkDefaultAlternative(post.settings, post.id);
+
+	const auto selection = PresetActivation::Select({ sky, post, addon }, enabled, {}, false);
+
+	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
+	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
+}

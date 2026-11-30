@@ -5,6 +5,7 @@
 #include <deque>
 #include <efsw/efsw.hpp>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -340,6 +341,9 @@ namespace SIE
 		friend class ShaderCache;
 
 	public:
+		/** @brief Standalone compile work; returns a priority to be queued again at, or nothing when done. */
+		using AuxWork = std::function<std::optional<int>()>;
+
 		LARGE_INTEGER lastReset;
 		std::atomic<int64_t> lastResetQpc{ 0 };  // Lock-free mirror of lastReset.QuadPart for GetLastResetQpc().
 		LARGE_INTEGER lastCalculation;
@@ -356,11 +360,10 @@ namespace SIE
 			completionTime.store(0, std::memory_order_relaxed);
 		}
 
-		/** @brief Blocks until a dispatch slot and some work (a queued permutation-matrix
-		 *  task, or -- only once the matrix is empty -- a queued aux closure) are both
-		 *  available, or the stop token is signalled. The matrix always wins admission
-		 *  over aux when both are ready, preserving LPT priority ordering. */
-		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
+		/** @brief Blocks until a dispatch slot and some work are both available, or the stop token
+		 *  is signalled. Matrix tasks and aux work are taken highest priority first, a tie going to
+		 *  the matrix, and demanded matrix tasks go before both. */
+		std::optional<std::variant<ShaderCompilationTask, AuxWork>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
 		/** @brief Enqueues a task for compilation. */
 		void Add(const ShaderCompilationTask& task);
 		/** @brief Marks a task as finished and records its timing metrics. */
@@ -368,11 +371,10 @@ namespace SIE
 		/** @brief Frees a dispatch slot and wakes TryTakeNext(). Call even on a stale-generation
 		 *  task -- it still held a real slot, and nothing else wakes a waiter blocked on it. */
 		void ReleaseDispatchSlot();
-		/** @brief Queues a compile closure that isn't a ShaderCompilationTask (currently:
-		 *  standalone compute-shader compiles from PostProcessFeature::CompileComputeShadersAsync)
-		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix,
-		 *  instead of being submitted to compilationPool independently of it. Wakes TryTakeNext(). */
-		void EnqueueAux(std::function<void()> work);
+		/** @brief Queues compile work that isn't a ShaderCompilationTask (standalone shaders) in the
+		 *  same priority order and dispatchedTasksInFlight budget as the permutation matrix. Work that
+		 *  returns a priority is queued again at it. Wakes TryTakeNext(). */
+		void EnqueueAux(int priority, AuxWork work);
 		/** @brief Latches the compilation-phase clock at the moment a real (non-disk-hit)
 		 *  compile begins, so ETA and the "started" log reflect the actual first compile
 		 *  rather than when it finishes. Logs once per phase. */
@@ -523,7 +525,7 @@ namespace SIE
 		std::set<ShaderCompilationTask, TaskPriorityLess> demandedTasks;
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
 		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
-		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TryTakeNext
+		std::multimap<int, AuxWork, std::greater<>> pendingAuxTasks;       // see EnqueueAux/TryTakeNext
 		std::condition_variable_any conditionVariable;
 	};
 
@@ -541,6 +543,12 @@ namespace SIE
 
 	namespace SShaderCache
 	{
+		/** @brief Extracts the technique field (bits 24-29) from a shader descriptor. */
+		constexpr uint32_t GetTechnique(uint32_t a_descriptor)
+		{
+			return 0x3F & (a_descriptor >> 24);
+		}
+
 		struct VertexShaderDeleter
 		{
 			void operator()(RE::BSGraphics::VertexShader* shader) const noexcept
@@ -928,6 +936,8 @@ namespace SIE
 			return { recentCompileFailures.begin(), recentCompileFailures.end() };
 		}
 		uint64_t GetTotalTasks();
+		/** @brief Standalone compiles queued or running in the current standalone generation. */
+		uint32_t GetStandalonePending();
 		uint64_t GetDiskHitTasks();
 		uint64_t GetDigestComputeCount();
 		int64_t GetDigestComputeTimeUs();
@@ -1061,10 +1071,19 @@ namespace SIE
 			MTLandLODBlend = 19,
 		};
 
-		/** @brief The technique a Lighting descriptor selects. */
+		/** @brief Lighting pass enum of the first technique (None, no flags). */
+		static constexpr uint32_t LightingTechniqueStart = 0x4800002D;
+
+		/** @brief Decodes the lighting technique from a Lighting shader descriptor. */
 		static constexpr LightingShaderTechniques GetLightingTechnique(uint32_t a_descriptor)
 		{
-			return static_cast<LightingShaderTechniques>((a_descriptor >> 24) & 0x3F);
+			return static_cast<LightingShaderTechniques>(SShaderCache::GetTechnique(a_descriptor));
+		}
+
+		/** @brief Decodes the lighting technique from a Lighting shader pass enum. */
+		static constexpr LightingShaderTechniques GetLightingPassTechnique(uint32_t a_passEnum)
+		{
+			return GetLightingTechnique(a_passEnum - LightingTechniqueStart);
 		}
 
 		enum class LightingShaderFlags : uint32_t

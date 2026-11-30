@@ -81,9 +81,16 @@ namespace Util::ShaderCacheManifest
 			std::lock_guard lock(mutex);
 			if (!entries.contains(relativePath) && !contentKeys.contains(relativePath))
 				return false;
-			if (const auto it = bytecodeHashes.find(relativePath); it != bytecodeHashes.end())
-				return ContentHash::HashBytes(data, size).ToHex() == it->second;
+			if (const auto matches = CompareBytecode(relativePath, data, size))
+				return *matches;
 			return IsSavedBeforeManifest(path.parent_path() / relativePath, legacyCutoff);
+		}
+
+		/// False only when a bytecode hash is on record and these bytes differ from it.
+		bool IsBytecodeAsRecorded(const std::string& relativePath, const void* data, size_t size) const
+		{
+			std::lock_guard lock(mutex);
+			return CompareBytecode(relativePath, data, size).value_or(true);
 		}
 
 		/// True when no digest is on record, so no cached blob can be validated against its source.
@@ -197,6 +204,15 @@ namespace Util::ShaderCacheManifest
 		}
 
 	private:
+		/// Empty when no bytecode hash is on record. The caller holds the mutex.
+		std::optional<bool> CompareBytecode(const std::string& relativePath, const void* data, size_t size) const
+		{
+			const auto it = bytecodeHashes.find(relativePath);
+			if (it == bytecodeHashes.end())
+				return std::nullopt;
+			return ContentHash::HashBytes(data, size).ToHex() == it->second;
+		}
+
 		mutable std::mutex mutex;
 		std::filesystem::path path;
 		std::filesystem::file_time_type legacyCutoff = std::filesystem::file_time_type::min();

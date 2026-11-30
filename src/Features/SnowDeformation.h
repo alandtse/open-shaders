@@ -578,7 +578,7 @@ private:
 	std::vector<Stamp> gatherStamps;
 	std::vector<Stamp> frameStamps;
 	std::unordered_map<const void*, TrackedShape> shapeMotion;
-	std::atomic<uint32_t> actorProjectedContacts{0}, actorWadeContacts{0}, actorUnsupportedShapes{0}, actorNoShapes{0}, actorNoRootLand{0};
+	std::atomic<uint32_t> actorProjectedContacts{ 0 }, actorWadeContacts{ 0 }, actorUnsupportedShapes{ 0 }, actorNoShapes{ 0 }, actorNoRootLand{ 0 };
 	std::unordered_map<RE::FormID, bool> bootedRaces;
 	struct RaceTraits
 	{

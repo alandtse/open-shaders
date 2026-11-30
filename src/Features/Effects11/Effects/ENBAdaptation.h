@@ -15,6 +15,9 @@ public:
 	/** @brief Releases the sun mask shader so it recompiles on the next frame it is needed. */
 	void ClearShaderCache();
 
+	/** @brief The adaptation texture the latest Execute wrote, or nullptr if it did not write one. */
+	ID3D11ShaderResourceView* GetOutputSRV() const;
+
 	TextureManager::Texture textureCurrent;
 	TextureManager::Texture textureSunMasked;
 
@@ -25,6 +28,7 @@ private:
 	TextureManager::Texture* adaptationTextures[2] = {};
 	uint32_t historyIndex = 0;
 	bool historyValid = false;
+	bool outputWritten = false;
 	struct alignas(16) SunMaskCB
 	{
 		Matrix CameraViewProj;

@@ -378,7 +378,12 @@ ID3D11ComputeShader* TerrainShadows::GetShadowUpdateProgram()
 bool TerrainShadows::IsHeightMapReady()
 {
 	auto worldspace = GetLandWorldspace();
-	return worldspace && cachedHeightmap && cachedHeightmap->worldspace == worldspace->GetFormEditorID();
+	return worldspace && texHeightMap && cachedHeightmap && cachedHeightmap->worldspace == worldspace->GetFormEditorID();
+}
+
+bool TerrainShadows::IsShadowMapReady()
+{
+	return loaded && settings.EnableTerrainShadow && IsHeightMapReady() && texShadowHeight && !needPrecompute && shadowHeightValid;
 }
 
 TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
@@ -386,7 +391,7 @@ TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 	bool isHeightmapReady = IsHeightMapReady();
 
 	PerFrame data = {
-		.EnableTerrainShadow = settings.EnableTerrainShadow && isHeightmapReady && shadowHeightValid,
+		.EnableTerrainShadow = IsShadowMapReady(),
 	};
 
 	if (isHeightmapReady) {

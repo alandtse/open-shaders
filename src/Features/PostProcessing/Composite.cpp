@@ -1,6 +1,8 @@
 #include "Composite.h"
 
 #include "CODBloom.h"
+#include "ColorGrading.h"
+#include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
 #include "GpuPass.h"
 #include "HistogramAutoExposure.h"
@@ -27,36 +29,11 @@ void Composite::UpdateAutoEnabled()
 	auto* exposure = owner->GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure);
 	auto* localExposure = owner->GetPipelineFeature<LocalExposure>(PostProcessing::FeaturePipelineIndex::LocalExposure);
 
-	enabled = (bloom && bloom->enabled) || (flare && flare->enabled) || (glare && glare->enabled) || (physicalLens && physicalLens->IsActive()) || (exposure && exposure->IsActive()) || (localExposure && localExposure->enabled);
+	enabled = globals::state->preExposure != 1.0f || (bloom && bloom->enabled) || (flare && flare->enabled) || (glare && glare->enabled) || (physicalLens && physicalLens->IsActive()) || (exposure && exposure->IsActive()) || (localExposure && localExposure->enabled);
 }
 
 void Composite::SetupResources()
 {
-	{
-		auto texDesc = owner->GetPipelineTextureDesc();
-		texDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-		};
-
-		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MipSlice = 0 }
-		};
-
-		texDesc.MipLevels = srvDesc.Texture2D.MipLevels = 1;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		texDesc.MiscFlags = 0;
-
-		texOutput = eastl::make_unique<Texture2D>(texDesc, "Post Processing Composite Output");
-		texOutput->CreateSRV(srvDesc);
-		texOutput->CreateRTV(rtvDesc);
-	}
-
 	compositeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CompositeCB>(), "PostProcessing::Composite::Constants");
 	CompileRasterShaders();
 }
@@ -79,16 +56,17 @@ void Composite::ClearShaderCache()
 	CompileRasterShaders();
 }
 
-void Composite::CompileRasterShaders(uint firstFlags, uint endFlags)
+void Composite::CompileRasterShaders(uint firstFlags, uint endFlags, Output output)
 {
 	std::vector<PixelShaderCompileInfo> shaderInfos;
 
 	for (uint flags = firstFlags; flags < endFlags; flags++) {
+		const uint index = ShaderIndex(flags, output);
 		{
 			std::lock_guard lock(shaderMutex);
-			if (shaderRequested[flags])
+			if (shaderRequested[index])
 				continue;
-			shaderRequested[flags] = true;
+			shaderRequested[index] = true;
 		}
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (flags & BLOOM)
@@ -103,8 +81,12 @@ void Composite::CompileRasterShaders(uint firstFlags, uint endFlags)
 			defines.push_back({ "HAS_LOCAL_EXPOSURE", "" });
 		if (flags & PHYSICAL_LENS)
 			defines.push_back({ "HAS_PHYSICAL_LENS", "" });
+		if (output == Output::Graded)
+			defines.push_back({ "COMPOSITE_APPLY_LUT", "" });
+		if (output == Output::Converted)
+			defines.push_back({ "COMPOSITE_CONVERT_OUTPUT", "" });
 
-		shaderInfos.push_back({ &compositeShaders[flags], "composite.ps.hlsl", std::move(defines), "PSComposite" });
+		shaderInfos.push_back({ &compositeShaders[index], "composite.ps.hlsl", std::move(defines), "PSComposite" });
 	}
 
 	if (!shaderInfos.empty())
@@ -113,8 +95,13 @@ void Composite::CompileRasterShaders(uint firstFlags, uint endFlags)
 
 void Composite::Draw(TextureInfo& inout_tex)
 {
+	Draw(inout_tex, nullptr, {}, {});
+}
+
+Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct)
+{
 	if (!owner)
-		return;
+		return Output::Composite;
 
 	auto* bloom = owner->GetPipelineFeature<CODBloom>(PostProcessing::FeaturePipelineIndex::CODBloom);
 	auto* flare = owner->GetPipelineFeature<LensFlare>(PostProcessing::FeaturePipelineIndex::LensFlare);
@@ -134,8 +121,6 @@ void Composite::Draw(TextureInfo& inout_tex)
 	bool hasPhysical = hasPhysicalFlare || hasPhysicalLens || hasPhysicalWave;
 
 	uint flags = (hasBloom ? BLOOM : 0) | (hasFlare ? FLARE : 0) | (hasGlare ? GLARE : 0) | (hasExposure ? EXPOSURE : 0) | (hasLocalExposure ? LOCAL_EXPOSURE : 0) | (hasPhysical ? PHYSICAL_LENS : 0);
-	if (flags == NONE)
-		return;
 
 	if (hasPhysical) {
 		CompileRasterShaders(flags, flags + 1);
@@ -145,22 +130,68 @@ void Composite::Draw(TextureInfo& inout_tex)
 			flags &= ~PHYSICAL_LENS;
 		}
 	}
-	if (flags == NONE)
-		return;
+	if (flags == NONE && globals::state->preExposure == 1.0f)
+		return Output::Composite;
 	if (!AllShadersReady({ &compositeShaders[flags] }))
-		return;
+		return Output::Composite;
 
 	if (!owner->GetFullscreenVS())
-		return;
+		return Output::Composite;
 	if (hasPhysical && !emptyWaveCB) {
 		emptyWaveCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PhysicalLensImaging::DiffractionParameters>(), "Composite::InactiveDiffraction");
 		emptyWaveCB->Update(PhysicalLensImaging::DiffractionParameters{});
 	}
 
-	CS_GPU_PASS("PostProcessing::Composite");
-	auto context = globals::d3d::context;
+	// When the transforms run separately, preserve exposed HDR values in FP32.
+	const bool linear = globals::features::linearLighting.IsLinearLightingActive();
+	Output output = Output::Composite;
+	Texture2D* target = nullptr;
+	if (linear && grading && !grading->settings.skipLUT) {
+		CompileRasterShaders(flags, flags + 1, Output::Graded);
+		if (AllShadersReady({ &compositeShaders[ShaderIndex(flags, Output::Graded)] }) && grading->PrepareDraw()) {
+			target = owner->GetColorTarget(inout_tex.tex, DXGI_FORMAT_R16G16B16A16_FLOAT);
+			if (target)
+				output = Output::Graded;
+		}
+	} else if (linear && conversion.format != DXGI_FORMAT_UNKNOWN && conversion.constants) {
+		CompileRasterShaders(flags, flags + 1, Output::Converted);
+		if (AllShadersReady({ &compositeShaders[ShaderIndex(flags, Output::Converted)] })) {
+			target = owner->GetColorTarget(inout_tex.tex, conversion.format);
+			if (target)
+				output = Output::Converted;
+		}
+	}
+	if (!target) {
+		target = owner->GetColorTarget(inout_tex.tex, linear ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT);
+		if (!target)
+			return Output::Composite;
+	}
 
-	ID3D11PixelShader* shader = compositeShaders[flags].get();
+	const DirectTarget* gameTarget = nullptr;
+	if (output != Output::Composite) {
+		for (const auto& candidate : direct) {
+			if (candidate.texture != inout_tex.tex &&
+				PostProcessingRaster::IsDirectTarget(candidate.texture, candidate.view, target->desc.Width, target->desc.Height, target->desc.Format)) {
+				gameTarget = &candidate;
+				break;
+			}
+		}
+	}
+
+	const bool applyLUT = output == Output::Graded;
+	const bool convertOutput = output == Output::Converted;
+	auto context = globals::d3d::context;
+	// Declared before the pass so grading diagnostics stay outside its profiled GPU cost.
+	const SKSE::stl::scope_exit finishGrading([&] {
+		if (applyLUT)
+			grading->FinishDraw(gameTarget ? nullptr : target);
+	});
+
+	CS_GPU_PASS_INDEXED(static_cast<size_t>(output), "PostProcessing::Composite", "PostProcessing::CompositeAndColorGrading", "PostProcessing::CompositeAndConvertToTarget");
+	if (applyLUT)
+		grading->UpdateConstantsAndLUT(inout_tex.gamut);
+
+	ID3D11PixelShader* shader = compositeShaders[ShaderIndex(flags, output)].get();
 
 	// Bind resources:
 	//   t0 = main color (inout_tex)
@@ -174,16 +205,20 @@ void Composite::Draw(TextureInfo& inout_tex)
 	//   t8 = half-resolution physical lens ghosts (independent of t2)
 	//   t9 = spectral image mapping and transmission
 	//   t10-t14 = diffraction core, ownership, sources, tile masks, PSF
+	//   t15/b0/s2 = fused color grading LUT, constants and sampler
+	//   b0 = final output conversion constants on the conversion variant
 	//   b4 = physical diffraction sampling (zeroed when inactive)
 	//   rtv0 = output
 	//   b1 = auto exposure constant buffer (if exposure enabled)
 	//   b2 = local exposure constant buffer (if local exposure enabled)
 	//   b3 = final bloom/flare sampling parameters
 	//   s0 = linear clamp (local exposure and flare), s1 = linear border (bloom)
-	std::array<ID3D11ShaderResourceView*, 15> srvs = { nullptr };
-	const uint srvCount = hasPhysical ? (uint)srvs.size() : 8;
+	std::array<ID3D11ShaderResourceView*, 16> srvs = {};
+	const uint srvCount = applyLUT ? 16 : (hasPhysical ? 15 : 8);
 
 	srvs[0] = inout_tex.srv;
+	if (applyLUT)
+		srvs[15] = grading->texLUT->srv.get();
 	if (hasPhysicalWave || hasPhysicalFlare) {
 		auto wave = physicalLens->GetDiffractionSRVs();
 		std::copy(wave.begin(), wave.end(), srvs.begin() + 10);
@@ -214,8 +249,8 @@ void Composite::Draw(TextureInfo& inout_tex)
 		srvs[7] = localExposure->GetBlurredLuminanceSRV();
 	}
 
-	uint width = texOutput->desc.Width;
-	uint height = texOutput->desc.Height;
+	uint width = target->desc.Width;
+	uint height = target->desc.Height;
 
 	CompositeCB cbData = {};
 	cbData.OutputSize[0] = (float)width;
@@ -239,7 +274,7 @@ void Composite::Draw(TextureInfo& inout_tex)
 	};
 
 	{
-		PostProcessingRaster::RasterPass pass(context, srvCount);
+		PostProcessingRaster::RasterPass pass(context, srvCount, applyLUT ? 3 : 2);
 
 		if (hasExposure) {
 			ID3D11Buffer* cb = exposure->GetConstantBuffer();
@@ -256,8 +291,16 @@ void Composite::Draw(TextureInfo& inout_tex)
 			context->PSSetConstantBuffers(4, 1, &cb);
 		}
 		context->PSSetSamplers(0, (uint)samplers.size(), samplers.data());
+		if (applyLUT) {
+			cb = grading->colorCB->CB();
+			context->PSSetConstantBuffers(0, 1, &cb);
+			ID3D11SamplerState* sampler = grading->linearSampler.get();
+			context->PSSetSamplers(2, 1, &sampler);
+		} else if (convertOutput) {
+			context->PSSetConstantBuffers(0, 1, &conversion.constants);
+		}
 		context->PSSetShaderResources(0, srvCount, srvs.data());
-		pass.SetTargets({ texOutput->rtv.get() }, (float)width, (float)height);
+		pass.SetTargets({ gameTarget ? gameTarget->view : target->rtv.get() }, (float)width, (float)height);
 		pass.SetShaders(owner->GetFullscreenVS(), shader);
 		pass.Draw();
 
@@ -266,5 +309,10 @@ void Composite::Draw(TextureInfo& inout_tex)
 		context->PSSetShaderResources(0, srvCount, srvs.data());
 	}
 
-	inout_tex = { texOutput->resource.get(), texOutput->srv.get() };
+	const auto outputGamut = applyLUT ? grading->GetDisplayGamut() : inout_tex.gamut;
+	if (gameTarget)
+		inout_tex = { gameTarget->texture, gameTarget->srv, outputGamut };
+	else
+		inout_tex = { target->resource.get(), target->srv.get(), outputGamut };
+	return output;
 }

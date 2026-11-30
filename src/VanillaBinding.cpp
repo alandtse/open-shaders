@@ -27,16 +27,23 @@ namespace VanillaBinding
 		if (!a_pass || !a_pass->shaderProperty)
 			return;
 
+		auto* state = globals::state;
+		auto* context = globals::d3d::context;
+		// The Sky vertex shader uses the per-draw Sun, Moon and Secunda flags for billboard sizing.
+		auto* permutationBuffer = state->permutationCB->CB();
+		context->VSSetConstantBuffers(4, 1, &permutationBuffer);
+
 		const auto* skyProperty = static_cast<const RE::BSSkyShaderProperty*>(a_pass->shaderProperty);
 		if (skyProperty->uiSkyObjectType != RE::BSSkyShaderProperty::SkyObject::SO_SUN_GLARE)
 			return;
 
-		auto* state = globals::state;
-		auto* context = globals::d3d::context;
-		ID3D11Buffer* buffers[] = { state->permutationCB->CB(), state->sharedDataCB->CB() };
-		context->VSSetConstantBuffers(4, static_cast<UINT>(std::size(buffers)), buffers);
-		// The sky draws with the z-prepass copy as its DSV, which would null an SRV of it; kMAIN holds the same depth
-		auto* depthSRV = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
+		auto* sharedBuffer = state->sharedDataCB->CB();
+		context->VSSetConstantBuffers(5, 1, &sharedBuffer);
+		// The glare's DSV is kMAIN in third person and the z-prepass copy in first person; D3D nulls an SRV of the bound DSV, so read the other
+		auto* shadowState = globals::game::shadowState;
+		const uint32_t boundDepth = globals::game::isVR ? shadowState->GetVRRuntimeData().depthStencil : shadowState->GetRuntimeData().depthStencil;
+		const auto readDepth = boundDepth == RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN ? RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY : RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN;
+		auto* depthSRV = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[readDepth].depthSRV);
 		context->VSSetShaderResources(17, 1, &depthSRV);
 	}
 

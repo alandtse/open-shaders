@@ -614,7 +614,8 @@ namespace
 		const RE::hkVector4 direction{
 			a_frame.axes[0][0] * x + a_frame.axes[0][1] * y + a_frame.axes[0][2] * z,
 			a_frame.axes[1][0] * x + a_frame.axes[1][1] * y + a_frame.axes[1][2] * z,
-			a_frame.axes[2][0] * x + a_frame.axes[2][1] * y + a_frame.axes[2][2] * z, 0.0f };
+			a_frame.axes[2][0] * x + a_frame.axes[2][1] * y + a_frame.axes[2][2] * z, 0.0f
+		};
 		float local[4];
 		_mm_storeu_ps(local, direction.quad);
 		const float origin = a_frame.origin[0] * x + a_frame.origin[1] * y + a_frame.origin[2] * z;
@@ -1892,19 +1893,27 @@ uint8_t SnowDeformation::GroundKind(RE::TES* a_tes, const RE::NiPoint3& a_positi
 	};
 	const auto fromMaterial = [](RE::MATERIAL_ID id) -> uint8_t {
 		switch (id) {
-		case RE::MATERIAL_ID::kMud: return 1;
-		case RE::MATERIAL_ID::kSand: return 2;
-		case RE::MATERIAL_ID::kAsh: return 3;
-		case RE::MATERIAL_ID::kDirt: return 4;
-		case RE::MATERIAL_ID::kGrass: return 5;
+		case RE::MATERIAL_ID::kMud:
+			return 1;
+		case RE::MATERIAL_ID::kSand:
+			return 2;
+		case RE::MATERIAL_ID::kAsh:
+			return 3;
+		case RE::MATERIAL_ID::kDirt:
+			return 4;
+		case RE::MATERIAL_ID::kGrass:
+			return 5;
 		case RE::MATERIAL_ID::kGravel:
-		case RE::MATERIAL_ID::kStoneBroken: return 6;
+		case RE::MATERIAL_ID::kStoneBroken:
+			return 6;
 		case RE::MATERIAL_ID::kStone:
 		case RE::MATERIAL_ID::kStoneHeavy:
 		case RE::MATERIAL_ID::kStoneStairs:
 		case RE::MATERIAL_ID::kIce:
-		case RE::MATERIAL_ID::kIceForm: return 7;
-		default: return 0;
+		case RE::MATERIAL_ID::kIceForm:
+			return 7;
+		default:
+			return 0;
 		}
 	};
 	std::string path;
@@ -1946,13 +1955,20 @@ uint8_t SnowDeformation::GroundKind(RE::TES* a_tes, const RE::NiPoint3& a_positi
 	const auto classify = [&path]() -> uint8_t {
 		const auto leaf = path.substr(path.find_last_of("\\/") + 1);
 		const auto has = [&leaf](std::string_view part) { return leaf.find(part) != std::string::npos; };
-		if (has("snow") || has("ice")) return 0;
-		if (leaf.starts_with("ash") || has("volcanicash") || has("ashland")) return 3;
-		if (has("mud") || has("coastoceanfloor") || has("frozenmarshlichen")) return 1;
-		if (has("sand") || has("coastbeach01") || has("coastbeach02")) return 2;
-		if (has("gravel")) return 6;
-		if (has("dirt") || has("forestfloor")) return 4;
-		if (has("grass")) return 5;
+		if (has("snow") || has("ice"))
+			return 0;
+		if (leaf.starts_with("ash") || has("volcanicash") || has("ashland"))
+			return 3;
+		if (has("mud") || has("coastoceanfloor") || has("frozenmarshlichen"))
+			return 1;
+		if (has("sand") || has("coastbeach01") || has("coastbeach02"))
+			return 2;
+		if (has("gravel"))
+			return 6;
+		if (has("dirt") || has("forestfloor"))
+			return 4;
+		if (has("grass"))
+			return 5;
 		return 0;
 	};
 	const uint8_t kind = classify();
@@ -2781,7 +2797,7 @@ void SnowDeformation::UpdateField()
 	gatherEnabled.store(active, std::memory_order_relaxed);
 	const auto& coverFeature = globals::features::snowCover;
 	const uint8_t coverState = static_cast<uint8_t>((coverFeature.loaded && coverFeature.wsettings.EnableSnowCover ? 1u : 0u) |
-		(IsSnowCoverActive() ? 2u : 0u));
+													(IsSnowCoverActive() ? 2u : 0u));
 	const bool coverChanged = active && lastSnowCoverState != 0xFF && lastSnowCoverState != coverState;
 	lastSnowCoverState = active ? coverState : static_cast<uint8_t>(0xFF);
 	if (coverChanged) {
@@ -2866,7 +2882,7 @@ void SnowDeformation::UpdateField()
 		rainfall = sky->lastWeather ? std::lerp(rains(sky->lastWeather), current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f)) : current;
 	}
 	surfaceResponse[0] = { 1.0f, 1.0f, 1.0f, snowDecay };
-	float decay = snowDecay; // Conservative upper bound for tile retirement.
+	float decay = snowDecay;  // Conservative upper bound for tile retirement.
 	for (size_t i = 1; i < surfaceResponse.size(); ++i) {
 		const bool enabled = settings.SoftGround && i < 7 && settings.SurfaceEnabled[i] && settings.SurfaceDepth[i] > 0.0f;
 		const float keep = SnowDeformationMath::GroundKeep(settings.Lifetime, settings.SurfaceLifetime[i], rainfall, i == 2, enabled, deltaTime);

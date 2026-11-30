@@ -30,6 +30,12 @@ namespace PresetActivation
 		return false;
 	}
 
+	/** @brief Marks a shipped default pack as an alternative to the others, so only one of them is composed. */
+	inline void MarkDefaultAlternative(Footprint& footprint, const std::string& id)
+	{
+		footprint["exclusive/default-pack"] = id;
+	}
+
 	/** @brief Gives the most recently confirmed conflict winner first choice on subsequent startups. */
 	inline void RecordConflictChoice(nlohmann::json& state, const std::string& id)
 	{
