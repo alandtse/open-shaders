@@ -607,7 +607,7 @@ struct PhysicalSky final : public Feature
 	eastl::unique_ptr<ConstantBuffer> cloudAmbientVolumeCB = nullptr;
 	uint32_t volFrameIndex = 0;
 	bool volMainHistoryValid = false;
-	bool volCubemapTraced = false;  ///< The last main-view cloud pass traced the reflection cubemap.
+	ID3D11ComputeShader* volCubemapShader = nullptr;  ///< Last main-view cubemap trace, if any; never dereferenced.
 	bool cloudHeightBoundsDirty = true;
 	bool cloudWeatherChanged = false;
 	bool volHistoryUnifiedMedium = false;

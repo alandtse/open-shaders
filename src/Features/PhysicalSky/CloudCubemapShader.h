@@ -16,4 +16,14 @@ namespace PhysicalSkyShaders
 			return a_volcanic;
 		return a_full;
 	}
+
+	/**
+	 * @brief Whether the cube history misses content a_selected traces: it starts tracing after
+	 * a_previous skipped, or moves to a_voxel from a shader that traced no voxel clouds.
+	 */
+	template <class T>
+	bool CloudCubemapHistoryStale(const T* a_previous, const T* a_selected, const T* a_voxel)
+	{
+		return a_selected && a_selected != a_previous && (!a_previous || a_selected == a_voxel);
+	}
 }

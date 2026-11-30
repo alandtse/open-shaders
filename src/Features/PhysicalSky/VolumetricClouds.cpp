@@ -1186,10 +1186,9 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		if (csVolCubemapUpper)
 			cubemapShader = PhysicalSkyShaders::SelectCloudCubemapShader(voxelActive, cloudStormManager.VolcanicOnly(),
 				csVolCubemapVoxel.get(), csVolCubemapVolcanic.get(), csVolCubemap.get());
-		// The cube history holds no trace from the skipped frames.
-		if (cubemapShader && !volCubemapTraced)
+		if (PhysicalSkyShaders::CloudCubemapHistoryStale(volCubemapShader, cubemapShader, csVolCubemapVoxel.get()))
 			volMainHistoryValid = false;
-		volCubemapTraced = cubemapShader != nullptr;
+		volCubemapShader = cubemapShader;
 	}
 
 	const uint32_t traceScale = settings.cloudHalfResTrace ? 2u : 1u;

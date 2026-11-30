@@ -33,3 +33,18 @@ TEST_CASE("Cloud cubemap shader is absent until one that fits has compiled", "[p
 	CHECK(SelectCloudCubemapShader(false, false, &voxel, &volcanic, missing) == nullptr);
 	CHECK(SelectCloudCubemapShader(true, false, missing, &volcanic, missing) == nullptr);
 }
+
+TEST_CASE("Cloud cubemap history goes stale when the trace starts or gains voxels", "[physicalsky]")
+{
+	using PhysicalSkyShaders::CloudCubemapHistoryStale;
+	int voxel = 0, volcanic = 0, full = 0;
+	int* const missing = nullptr;
+
+	CHECK(CloudCubemapHistoryStale(missing, &full, &voxel));
+	CHECK(CloudCubemapHistoryStale(&full, &voxel, &voxel));
+	CHECK_FALSE(CloudCubemapHistoryStale(&voxel, &voxel, &voxel));
+	CHECK_FALSE(CloudCubemapHistoryStale(&full, &volcanic, &voxel));
+	CHECK_FALSE(CloudCubemapHistoryStale(&voxel, &full, &voxel));
+	CHECK_FALSE(CloudCubemapHistoryStale(&full, missing, &voxel));
+	CHECK_FALSE(CloudCubemapHistoryStale(&full, &full, missing));
+}
