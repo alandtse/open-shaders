@@ -141,6 +141,24 @@ TEST_CASE("Shipped bytecode hashes survive unrelated writes and validate the byt
 	CHECK_FALSE(manifest.MatchesRecordedBlob("1.pso", "DXBC", 4));
 }
 
+TEST_CASE("Only a recorded bytecode hash can reject a cached blob", "[ShaderCacheManifest]")
+{
+	TempDir dir;
+	const auto path = dir.path / "Manifest.json";
+	Manifest manifest;
+	manifest.Load(path);
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	manifest.Set("1.pso", "digest");
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	manifest.Set("1.pso", "digest", Util::ContentHash::HashString("DXBC").ToHex());
+	REQUIRE(manifest.Save());
+	manifest.Load(path);
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	CHECK_FALSE(manifest.IsBytecodeAsRecorded("1.pso", "replacement", 11));
+	manifest.Set("1.pso", "digest");
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "replacement", 11));
+}
+
 TEST_CASE("A later Set overwrites an earlier one for the same path", "[ShaderCacheManifest]")
 {
 	TempDir dir;

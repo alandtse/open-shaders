@@ -12,10 +12,14 @@
 #include "Fonts.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
 #include "Menu.h"
+#include "Profiler.h"
 #include "ProfilingRenderer.h"
 #include "State.h"
+#include "Utils/Input.h"
 #include "Utils/UI.h"
+#include "Utils/UIAnim.h"
 
 #define I18N_KEY_PREFIX "menu.performance."
 
@@ -349,50 +353,195 @@ static void RenderPresets(Feature* host)
 	}
 }
 
+namespace
+{
+	/** @brief The Performance page's panels, one card each. */
+	enum class Panel : std::uint8_t
+	{
+		Presets,
+		Benchmark,
+		Overlay,
+		PassTimings,
+		Count
+	};
+	constexpr size_t kPanelCount = static_cast<size_t>(Panel::Count);
+	constexpr float kPanelCardMinimumFontWidth = 12.0f;
+	/** Approach speed per second of the Pass Timings card's totals (Util::Anim::Approach). */
+	constexpr float kTimingSmoothRate = 4.0f;
+
+	Panel selectedPanel = Panel::Presets;
+
+	/** @brief Selects the panel named by a section link or by a requested tab label. */
+	void ApplyPanelRequests()
+	{
+		auto& menu = *globals::menu;
+		const std::array<std::vector<const char*>, kPanelCount> names{ {
+			{ T(TKEY("tab_presets"), "Presets") },
+			{ "BenchmarkTab", T(TKEY("tab_benchmark"), "Benchmark") },
+			{ T(TKEY("tab_overlay"), "Overlay"), T("menu.profiling.overlay_tab", "Performance Overlay") },
+			{ T("menu.features.profiling", "Profiling"), T("menu.profiling.timings_tab", "Pass Timings") },
+		} };
+		for (size_t i = 0; i < kPanelCount; ++i)
+			for (const char* name : names[i])
+				if (menu.ConsumeTabRequest(name))
+					selectedPanel = static_cast<Panel>(i);
+		if (menu.ConsumeSectionAnchor("performance-presets"))
+			selectedPanel = Panel::Presets;
+		if (menu.ConsumeSectionAnchor("profiling"))
+			selectedPanel = Panel::PassTimings;
+	}
+
+	/** @brief Draws a status card per panel and applies the clicks on them. */
+	void DrawPanelCards()
+	{
+		const auto& palette = globals::menu->GetTheme().StatusPalette;
+		auto& overlay = globals::features::performanceOverlay;
+		auto& profiler = *globals::profiler;
+		auto* benchmark = ABTestingManager::GetSingleton();
+		std::array<Util::OptionCardContent, kPanelCount> cards{};
+
+		auto& presetsCard = cards[static_cast<size_t>(Panel::Presets)];
+		presetsCard.icon = ICON_TI_ADJUSTMENTS_HORIZONTAL;
+		presetsCard.title = T(TKEY("tab_presets"), "Presets");
+		presetsCard.description = T(TKEY("presets_blurb"), "Performance, balanced and quality settings across features.");
+		presetsCard.status = PerformanceRenderer::GetCurrentProfileName();
+		presetsCard.statusColor = palette.InfoColor;
+
+		auto& benchmarkCard = cards[static_cast<size_t>(Panel::Benchmark)];
+		benchmarkCard.icon = ICON_TI_FLASK;
+		benchmarkCard.title = T(TKEY("tab_benchmark"), "Benchmark");
+		benchmarkCard.description = T(TKEY("tab_benchmark_tooltip"), "Measures what a change costs on your scene.");
+		const size_t queued = benchmark->GetQueue().size();
+		const std::string queuedStatus = std::vformat(T(TKEY("benchmark_queued"), "{} queued"), std::make_format_args(queued));
+		if (benchmark->IsEnabled()) {
+			benchmarkCard.status = T(TKEY("benchmark_running"), "Running");
+			benchmarkCard.statusColor = palette.SuccessColor;
+			if (queued > 0) {
+				benchmarkCard.status2 = queuedStatus.c_str();
+				benchmarkCard.status2Color = palette.InfoColor;
+			}
+		} else {
+			benchmarkCard.status = queuedStatus.c_str();
+			benchmarkCard.statusColor = queued > 0 ? palette.InfoColor : palette.Disable;
+		}
+
+		auto& overlayCard = cards[static_cast<size_t>(Panel::Overlay)];
+		overlayCard.icon = ICON_TI_EYE;
+		overlayCard.title = T("menu.profiling.overlay_tab", "Performance Overlay");
+		overlayCard.description = T("menu.profiling.overlay_blurb", "FPS, frame time graphs, draw calls, VRAM and A/B testing in an in-game window.");
+		std::string overlayAction;
+		if (!overlay.loaded) {
+			overlayCard.unavailable = true;
+			if (globals::state->IsFeatureDisabled(overlay.GetShortName())) {
+				overlayCard.status = T("menu.profiling.overlay_disabled_at_boot", "Disabled at boot");
+				overlayCard.statusColor = palette.Disable;
+			} else if (overlay.installed) {
+				overlayCard.status = T("menu.profiling.overlay_restart", "Restart to enable");
+				overlayCard.statusColor = palette.RestartNeeded;
+			} else {
+				overlayCard.status = T("menu.profiling.overlay_not_installed", "Not installed");
+				overlayCard.statusColor = palette.Disable;
+			}
+		} else {
+			const bool on = overlay.IsOverlayVisible();
+			const auto hotkey = Util::Input::KeyIdToString(globals::menu->GetSettings().OverlayToggleKey);
+			overlayAction = std::vformat(on ? T("menu.profiling.overlay_turn_off", "Turn off ({})") : T("menu.profiling.overlay_turn_on", "Turn on ({})"), std::make_format_args(hotkey));
+			overlayCard.status = on ? T("menu.profiling.overlay_showing", "Showing") : T("menu.profiling.overlay_off", "Off");
+			overlayCard.statusColor = on ? palette.SuccessColor : palette.Disable;
+			overlayCard.cornerIcon = ICON_TI_POWER;
+			overlayCard.cornerActive = on;
+			overlayCard.cornerTooltip = overlayAction.c_str();
+		}
+
+		auto& timingsCard = cards[static_cast<size_t>(Panel::PassTimings)];
+		timingsCard.icon = ICON_TI_CLOCK;
+		timingsCard.title = T("menu.profiling.timings_tab", "Pass Timings");
+		timingsCard.description = T("menu.profiling.timings_blurb", "GPU and CPU time of every {brand} render pass.");
+		std::string timingsGpu;
+		std::string timingsCpu;
+		if (!profiler.IsUserEnabled()) {
+			timingsCard.status = T("menu.profiling.disabled", "Profiling is disabled");
+			timingsCard.statusColor = palette.Disable;
+		} else if (benchmark->IsEnabled()) {
+			// No capture request here: timestamp queries would add cost to both measured variants
+			timingsCard.status = T(TKEY("timings_paused"), "Paused during benchmark");
+			timingsCard.statusColor = palette.Disable;
+		} else {
+			// Timed while the page is open, whichever panel is shown, so this card stays current
+			profiler.RequestCapture(Profiler::CaptureMode::Both);
+			if (profiler.GetResults().empty()) {
+				timingsCard.status = T("menu.profiling.timings_no_data", "No data yet (enter the game world)");
+				timingsCard.statusColor = palette.Disable;
+			} else {
+				const float gpuSmooth = Util::Anim::Approach(ImGui::GetID("##TimingsGpu"), profiler.GetTotalTimeMs(), kTimingSmoothRate);
+				const float cpuSmooth = Util::Anim::Approach(ImGui::GetID("##TimingsCpu"), profiler.GetCpuTotalTimeMs(), kTimingSmoothRate);
+				const auto gpuMs = std::format("{:.1f}", gpuSmooth);
+				const auto cpuMs = std::format("{:.1f}", cpuSmooth);
+				timingsGpu = std::vformat(T("menu.profiling.timings_gpu_total", "{} ms GPU"), std::make_format_args(gpuMs));
+				timingsCpu = std::vformat(T("menu.profiling.timings_cpu_total", "{} ms CPU"), std::make_format_args(cpuMs));
+				timingsCard.status = timingsGpu.c_str();
+				timingsCard.statusColor = palette.SuccessColor;
+				timingsCard.status2 = timingsCpu.c_str();
+				timingsCard.status2Color = palette.InfoColor;
+			}
+		}
+
+		const bool wide = ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * kPanelCardMinimumFontWidth * kPanelCount;
+		const int columns = static_cast<int>(wide ? kPanelCount : kPanelCount / 2);
+		if (!ImGui::BeginTable("##PerformancePanelCards", columns, ImGuiTableFlags_SizingStretchSame))
+			return;
+		const float cellWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().CellPadding.x * 2.0f * columns) / columns;
+		float height = 0.0f;
+		for (const auto& card : cards)
+			height = std::max(height, Util::OptionCardHeight(card, cellWidth));
+		for (size_t i = 0; i < cards.size(); ++i) {
+			ImGui::TableNextColumn();
+			ImGui::PushID(static_cast<int>(i));
+			const auto panel = static_cast<Panel>(i);
+			const auto click = Util::OptionCard("##PanelCard", cards[i], selectedPanel == panel, ImVec2(0.0f, height));
+			if (click != Util::OptionCardClick::None)
+				selectedPanel = panel;
+			if (click == Util::OptionCardClick::Action && panel == Panel::Overlay)
+				overlay.SetShowInOverlay(!overlay.IsOverlayVisible());
+			if (panel == Panel::Benchmark)
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("%s", T(TKEY("tab_benchmark_queue_tooltip"), "A number is how many changes are queued for the next run. The queue is not saved; running it or Clear all empties it."));
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+}
+
 void PerformanceRenderer::Render(Feature* host)
 {
-	const bool openProfiling = globals::menu->ConsumeSectionAnchor("profiling");
-	const bool openPresets = globals::menu->ConsumeSectionAnchor("performance-presets");
-	if (Util::BeginPillTabBar("##PerformanceTabs")) {
-		if (MenuFonts::BeginTabItemWithFont(T(TKEY("tab_presets"), "Presets"), Menu::FontRole::Subheading, openPresets ? ImGuiTabItemFlags_SetSelected : 0)) {
-			if (ImGui::BeginChild("##PerformancePresetsContent", ImVec2(0, 0), false))
-				RenderPresets(host);
-			ImGui::EndChild();
-			Util::EndPillTabItem();
-		}
+	ApplyPanelRequests();
+	DrawPanelCards();
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
 
-		const std::string benchmarkTabLabel = T(TKEY("tab_benchmark"), "Benchmark");
-		const size_t benchmarkQueued = ABTestingManager::GetSingleton()->GetQueue().size();
-		const std::string benchmarkTab = benchmarkQueued > 0 ?
-		                                     std::format("{} ({})###BenchmarkTab", benchmarkTabLabel, benchmarkQueued) :
-		                                     std::format("{}###BenchmarkTab", benchmarkTabLabel);
-		const bool benchmarkTabOpen = MenuFonts::BeginTabItemWithFont(benchmarkTab.c_str(), Menu::FontRole::Subheading);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("tab_benchmark_tooltip"), "Measures what a change costs on your scene."));
-			ImGui::Text("%s", T(TKEY("tab_benchmark_queue_tooltip"), "A number is how many changes are queued for the next run. The queue is not saved; running it or Clear all empties it."));
-		}
-		if (benchmarkTabOpen) {
-			if (ImGui::BeginChild("##PerformanceBenchmarkContent", ImVec2(0, 0), false))
-				ABTestingManager::GetSingleton()->DrawBenchmarkTab();
-			ImGui::EndChild();
-			Util::EndPillTabItem();
-		}
-
-		if (MenuFonts::BeginTabItemWithFont(T(TKEY("tab_overlay"), "Overlay"), Menu::FontRole::Subheading)) {
-			if (ImGui::BeginChild("##PerformanceOverlayContent", ImVec2(0, 0), false))
-				globals::features::performanceOverlay.DrawSettings();
-			ImGui::EndChild();
-			Util::EndPillTabItem();
-		}
-
-		if (MenuFonts::BeginTabItemWithFont(T("menu.features.profiling", "Profiling"), Menu::FontRole::Subheading, openProfiling ? ImGuiTabItemFlags_SetSelected : 0)) {
-			if (ImGui::BeginChild("##PerformanceProfilingContent", ImVec2(0, 0), false))
-				ProfilingRenderer::RenderStatistics();
-			ImGui::EndChild();
-			Util::EndPillTabItem();
-		}
-
-		Util::EndPillTabBar();
+	switch (selectedPanel) {
+	case Panel::Benchmark:
+		if (ImGui::BeginChild("##PerformanceBenchmarkContent", ImVec2(0, 0), false))
+			ABTestingManager::GetSingleton()->DrawBenchmarkTab();
+		ImGui::EndChild();
+		break;
+	case Panel::Overlay:
+		if (ImGui::BeginChild("##PerformanceOverlayContent", ImVec2(0, 0), false))
+			globals::features::performanceOverlay.DrawSettings();
+		ImGui::EndChild();
+		break;
+	case Panel::PassTimings:
+		if (ImGui::BeginChild("##PerformanceProfilingContent", ImVec2(0, 0), false))
+			ProfilingRenderer::RenderStatistics();
+		ImGui::EndChild();
+		break;
+	case Panel::Presets:
+	default:
+		if (ImGui::BeginChild("##PerformancePresetsContent", ImVec2(0, 0), false))
+			RenderPresets(host);
+		ImGui::EndChild();
+		break;
 	}
 }
 

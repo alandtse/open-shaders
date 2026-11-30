@@ -4,8 +4,11 @@
 #include <DirectXTex.h>
 #include <cassert>
 
+#include "Deferred.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "LinearLighting.h"
+#include "PhysicalSky.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -256,7 +259,7 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	auto context = globals::d3d::context;
 
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
-	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	auto& main = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
 
 	ID3D11ShaderResourceView* srvs[2] = { Util::AsReal(depth.depthSRV), Util::AsReal(main.SRV) };
 	context->CSSetShaderResources(0, 2, srvs);
