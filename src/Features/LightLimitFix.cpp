@@ -1,4 +1,6 @@
 #include "LightLimitFix.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/NativeLLF/NativeLLF.h"
 #include "CSEditor/EditorWindow.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
@@ -236,6 +238,12 @@ bool LightLimitFix::MatchesPerformanceProfile(PerfProfile profile) const
 	constexpr float kEpsilon = 1e-4f;
 	return std::abs(settings.ShadowSettings.ShadowImpactFloor - preset.floor) <= kEpsilon &&
 	       std::abs(settings.ShadowSettings.CasterCullAngularMin - preset.cull) <= kEpsilon;
+}
+
+std::string LightLimitFix::GetDisplayName()
+{
+	return globals::features::dx12Control.UsesNativeLLF() ?
+		T("feature.native_llf.name", "Native LLF") : T("feature.light_limit_fix.name", "Light Limit Fix");
 }
 
 void LightLimitFix::DrawSettings()
@@ -755,6 +763,8 @@ void LightLimitFix::Reset()
 
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
+	if (opening && globals::features::dx12Control.UsesNativeLLF())
+		NativeLLF::Get().Reset();
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
@@ -1154,8 +1164,11 @@ RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh
 {
 	const auto niLight = func(ligh, refr, root, forceDynamic, useLightRadius, affectRequesterOnly);
 
-	if (ligh && root && niLight)
+	if (ligh && root && niLight) {
 		SetExtLightData(niLight, ligh);
+		if (globals::features::dx12Control.UsesNativeLLF())
+			NativeLLF::Get().ObserveLightCreation(niLight, *ligh);
+	}
 
 	return niLight;
 }
@@ -1183,6 +1196,8 @@ void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIG
 
 LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::NiLight* niLight) const
 {
+	if (globals::features::dx12Control.UsesNativeLLF())
+		return NativeLLF::Get().BuildLight(bsLight, niLight);
 	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 
 	if (runtimeData->flags.none(LightFlags::Initialised)) {
@@ -1306,6 +1321,77 @@ void LightLimitFix::CompileComputeShaders()
 	shadowDepthPyramidCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDepthPyramidCS.hlsl", clusterDefines, "cs_5_0");
 }
 
+std::shared_ptr<const NativeLLF::Frame> LightLimitFix::PrepareNativeLightFrame(uint32_t frame)
+{
+	const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
+	if (!node || frame == UINT32_MAX) {
+		NativeLLF::Get().Reset();
+		return {};
+	}
+	for (int eyeIndex = 0; eyeIndex < eyeCount; ++eyeIndex) {
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+		eyePositionCached[eyeIndex] = { eye.x, eye.y, eye.z };
+	}
+	RefreshJsonPlacedLightCacheFrame();
+	return NativeLLF::Get().Collect(*this, *node, frame, MAX_LIGHTS);
+}
+
+LightLimitFix::LightData LightLimitFix::BuildNativeLightData(RE::BSLight* source, bool portalStrict,
+	bool authoredShadow, uint32_t slot, bool slotValid)
+{
+	auto* ni = source->light.get();
+	auto light = ProcessLight(source, ni);
+	Feature::ApplyPointLightColorOverrides(light.color);
+	SetPointLightTypeFlags(light, source);
+	light.fade *= source->lodDimmer;
+	if (portalStrict) {
+		const auto addRoom = [&](RE::NiNode* node) {
+			if (!node)
+				return;
+			auto it = roomNodes.find(node);
+			if (it == roomNodes.end()) {
+				if (roomNodes.size() >= 128)
+					return;
+				const auto index = static_cast<uint8_t>(roomNodes.size());
+				roomNodes.insert_or_assign(node, index);
+				light.roomFlags.SetBit(index, 1);
+			} else {
+				light.roomFlags.SetBit(it->second, 1);
+			}
+		};
+		for (const auto& room : source->rooms)
+			if (room) addRoom(static_cast<RE::NiNode*>(room));
+		for (const auto& portal : source->portals)
+			if (portal && portal->portalSharedNode) addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
+		light.lightFlags.set(LightFlags::PortalStrict);
+	}
+	ApplyJsonPlacedLightIntensityScale(light, source, ni, portalStrict, Util::IsInterior());
+	if (authoredShadow && slotValid) {
+		light.shadowMapIndex = slot;
+		light.lightFlags.set(LightFlags::Shadow);
+	}
+	SetLightPosition(light, ni->world.translate);
+	ApplyLightDebugOverrides(light, source);
+	return light;
+}
+
+void LightLimitFix::UploadLightInventory(std::span<const LightData> inventory)
+{
+	lightCount = std::min(static_cast<uint32_t>(inventory.size()), MAX_LIGHTS);
+	clusteredLightCount.store(lightCount, std::memory_order_relaxed);
+	{
+		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::UploadLightsCPU");
+		auto* context = globals::d3d::context;
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+		const size_t bytes = sizeof(LightData) * lightCount;
+		if (bytes)
+			memcpy_s(mapped.pData, bytes, inventory.data(), bytes);
+		context->Unmap(lights->resource.get(), 0);
+	}
+	UpdateStructure();
+}
+
 void LightLimitFix::UpdateLights()
 {
 	ZoneScopedN("LLF::UpdateLights");
@@ -1341,6 +1427,18 @@ void LightLimitFix::UpdateLights()
 	auto shadowSceneNode = smState->shadowSceneNode[0];
 	if (!shadowSceneNode) {
 		clearAndUpdate();
+		return;
+	}
+
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
+		const auto inventory = PrepareNativeLightFrame(frame);
+		if (!inventory) {
+			clearAndUpdate();
+			return;
+		}
+		bufferedParticleLightCount.store(inventory->particleCount, std::memory_order_relaxed);
+		UploadLightInventory(inventory->raster);
 		return;
 	}
 
@@ -1528,20 +1626,7 @@ void LightLimitFix::UpdateLights()
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
 	}
 
-	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
-	clusteredLightCount.store(lightCount, std::memory_order_relaxed);
-
-	{
-		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::UploadLightsCPU");
-		D3D11_MAPPED_SUBRESOURCE mapped;
-		DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		size_t bytes = sizeof(LightData) * lightCount;
-		if (bytes > 0)
-			memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
-		context->Unmap(lights->resource.get(), 0);
-	}
-
-	UpdateStructure();
+	UploadLightInventory(std::span<const LightData>(lightsData.data(), lightsData.size()));
 }
 
 void LightLimitFix::UpdateStructure()

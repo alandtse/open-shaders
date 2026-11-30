@@ -1,0 +1,56 @@
+#pragma once
+
+#include "Features/DX12/DX12Resources.h"
+#include "Features/LightLimitFix.h"
+#include "NativeLightMetadataPolicy.h"
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace NativeLLF
+{
+	/** @brief World-space emitter and the metadata needed to evaluate its shadow. */
+	struct Source
+	{
+		DX12::PreparedLight light;
+		std::array<float, 16> worldToSpot{};
+		bool authoredShadow = false, spot = false, projectionValid = false;
+	};
+
+	/** @brief Immutable frame; both consumer arrays have identical ordering. */
+	struct Frame
+	{
+		uint32_t frame = 0, cell = 0, particleCount = 0;
+		std::vector<LightLimitFix::LightData> raster;
+		std::vector<Source> sources;
+	};
+
+	/** @brief Native light authority. The LLF facade supplies the existing DX11 delivery ABI. */
+	class Producer
+	{
+	public:
+		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
+		LightLimitFix::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
+		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
+		std::shared_ptr<const Frame> Get(uint32_t frame) const;
+		void Reset();
+	private:
+		struct MetadataEntry
+		{
+			RE::NiPointer<RE::NiLight> identity;
+			Policy::AuthoredLight authored;
+			uint32_t lastSeen = 0;
+		};
+		std::optional<Policy::AuthoredLight> FindMetadata(RE::NiLight* light);
+		std::mutex metadataMutex;
+		std::unordered_map<const RE::NiLight*, MetadataEntry> metadata;
+		uint32_t metadataFrame = 0;
+		std::atomic<std::shared_ptr<const Frame>> publication;
+	};
+	Producer& Get();
+}

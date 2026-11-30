@@ -1,6 +1,8 @@
 #include "DX12NativeScene.h"
 
 #include "../LightLimitFix/ShadowCasterMath.h"
+#include "../LightLimitFix.h"
+#include "../NativeLLF/NativeLLF.h"
 #include "../Upscaling.h"
 #include "DX12Control.h"
 #include "DX12Resources.h"
@@ -622,6 +624,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	// Only capture the depth and camera used by the independent shadow layer.
 	const auto mode = GetFrameNativeMode();
 	const bool fullRT = mode == DX12::SCMNativeMode::FullRT;
+	const bool overdrive = globals::features::dx12Control.UsesNativeLLF();
 	if (mode != DX12::SCMNativeMode::ShadowOffload && !fullRT)
 		return;
 
@@ -634,7 +637,10 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
 	std::shared_ptr<const DX12Native::NativeLightPublication> fullInventory;
-	if (fullRT) {
+	std::shared_ptr<const NativeLLF::Frame> nativeFrame;
+	if (overdrive)
+		nativeFrame = globals::features::lightLimitFix.PrepareNativeLightFrame(frame);
+	if (fullRT && !overdrive) {
 		if (!backend) {
 			std::string reason;
 			backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
@@ -645,14 +651,19 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	}
 	const auto built = acceleration.GetScene();
 	const auto lights = shadowLights.load(std::memory_order_acquire);
-	if (!built || !built->acceleration || (fullRT ? !fullInventory : !lights) ||
+	if (!built || !built->acceleration || (fullRT ? (overdrive ? !nativeFrame : !fullInventory) : !lights) ||
 		built->scope != shadowLightScope.load(std::memory_order_acquire))
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoScene);
 
 	// Admit only matched runtime emitters that the SCM policy can account for.
 	// Iterate the immutable prepared selection to preserve its deterministic order.
 	std::vector<DX12::PreparedLight> liveLights;
-	if (!fullRT) {
+	if (overdrive) {
+		liveLights.reserve(nativeFrame->sources.size());
+		for (const auto& source : nativeFrame->sources)
+			if (!source.spot)
+				liveLights.push_back(source.light);
+	} else if (!fullRT) {
 		std::scoped_lock lock(runtimeLightMutex);
 		if (runtimeLightFrame != frame || runtimeLightSamples.empty())
 			return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
@@ -669,7 +680,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 				liveLights.push_back(*it->second);
 		}
 	}
-	std::span<const DX12::PreparedLight> submittedLights = fullRT ?
+	std::span<const DX12::PreparedLight> submittedLights = fullRT && !overdrive ?
 	                                                           std::span<const DX12::PreparedLight>(fullInventory->lights) :
 	                                                           std::span<const DX12::PreparedLight>(liveLights);
 	uint32_t moving = 0;
@@ -721,7 +732,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.viewportHeight = viewportHeight,
 		.quality = fullRT ? fullRTQuality : DX12Native::kShadowQualityOffloading,
 		.captureDebugLights = WantsLightPreview(mode),
-		.debugPreparedCount = fullRT ? fullInventory->preparedCount : 0u,
+		.debugPreparedCount = fullInventory ? fullInventory->preparedCount : 0u,
 		.nativeLights = fullInventory,
 		.uploadLights = moving != 0,
 		.captureLightVisibility = fullRT && globals::state->IsDeveloperMode() && lightVisibilityExperiment.load(std::memory_order_relaxed)

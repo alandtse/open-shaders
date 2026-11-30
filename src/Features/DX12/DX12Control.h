@@ -25,7 +25,10 @@ struct DX12Control final : Feature
 	/** @brief Whether native work may be submitted this frame. */
 	bool IsActive() const { return loaded && bootActive.load(std::memory_order_acquire); }
 	bool IsShadowOffloadMode() const { return GetMode() == DX12::ControlMode::ShadowOffload; }
-	bool IsFullRTMode() const { return GetMode() == DX12::ControlMode::FullRT; }
+	bool IsFullRTMode() const { return GetMode() == DX12::ControlMode::FullRT || IsOverdriveMode(); }
+	bool IsOverdriveMode() const { return GetMode() == DX12::ControlMode::Overdrive; }
+	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
+	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
 	void DrawSettings() override;
 	void RegisterUxActions() override;
 	void LoadSettings(json& input) override;
@@ -36,6 +39,9 @@ struct DX12Control final : Feature
 private:
 	std::atomic<bool> bootActive{ false };
 	bool bootCaptured = false;
+	std::atomic<bool> nativeLLFOwnership{ false };
+	mutable std::atomic<int> activeMode{ Settings{}.Mode };
+	void RequestMode(DX12::ControlMode mode);
 	DX12::ControlMode GetMode() const;
 	void DrawSimpleSettings(bool developerMode);
 	mutable std::atomic<int> selectedMode{ Settings{}.Mode };

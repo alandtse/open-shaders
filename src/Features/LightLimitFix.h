@@ -11,6 +11,10 @@
 #include <atomic>
 #include <mutex>
 #include <shared_mutex>
+#include <memory>
+#include <span>
+
+namespace NativeLLF { struct Frame; }
 
 struct LightLimitFix : OverlayFeature
 {
@@ -36,7 +40,7 @@ private:
 public:
 	static constexpr float kSoftShadowScaleMax = 2.0f;
 	virtual inline std::string GetName() override { return "Light Limit Fix"; }
-	virtual std::string GetDisplayName() override { return T("feature.light_limit_fix.name", "Light Limit Fix"); }
+	virtual std::string GetDisplayName() override;
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
@@ -447,6 +451,10 @@ public:
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
+	/** @brief DX11 transport for the boot-selected NativeLLF producer. */
+	std::shared_ptr<const NativeLLF::Frame> PrepareNativeLightFrame(uint32_t frame);
+	LightData BuildNativeLightData(RE::BSLight* source, bool portalStrict, bool authoredShadow, uint32_t slot, bool slotValid);
+	void UploadLightInventory(std::span<const LightData> inventory);
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
 	virtual void EarlyPrepass() override;
