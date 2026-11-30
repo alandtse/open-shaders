@@ -81,7 +81,10 @@ struct DX12NativeScene final : OverlayFeature
 	void OnRuntimeDisabled() override;
 
 	/** @brief Raw mode-sized shadow output, independently fenced for Native Composite. */
-	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const { return shadows.Get(frame); }
+	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const;
+	void BindNativeVisibility(uint32_t frame);
+	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
+	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
 private:
 	/** @brief Gates native scene work; never disables DX11 baseline shadows. */
@@ -94,6 +97,13 @@ private:
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;
+	SharedFence nativeVisibilityConsumed;
+	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent, boundPrevious;
+	std::vector<uint32_t> boundSlots;
+	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
+	void RetireNativeVisibility();
+	std::atomic<bool> shadowOverdrive{ true }, nearExclusion{ true };
+	float exclusionDiameter = 32.0f, shadowReach = 1.2f;
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<std::shared_ptr<const std::vector<DX12::PreparedLight>>> shadowLights;
 	std::atomic<uint32_t> shadowLightScope{ 0 };

@@ -182,7 +182,7 @@ TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds arr
 	CHECK(ShadowVisibilityCount(4096u, true) == kMaxLightVisibilitySlots);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
-	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots);
+	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
 }
 
 namespace

@@ -1,5 +1,6 @@
 #include "LightLimitFix.h"
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/NativeLLF/NativeLLF.h"
 #include "CSEditor/EditorWindow.h"
 #include "Features/LightLimitFix/Common.h"
@@ -984,6 +985,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 				}
 			}
 
+			if (inWorld && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState)
+				light.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlotForSource(globals::game::graphicsState->GetFrameCount(), niLight);
 			strictLightDataTemp.StrictLights[outIndex++] = light;
 		}
 		strictLightDataTemp.NumStrictLights = outIndex;
@@ -1438,7 +1441,14 @@ void LightLimitFix::UpdateLights()
 			return;
 		}
 		bufferedParticleLightCount.store(inventory->particleCount, std::memory_order_relaxed);
-		UploadLightInventory(inventory->raster);
+		auto& scene = globals::features::dx12NativeScene;
+		scene.BindNativeVisibility(frame);
+		auto raster = inventory->raster;
+		for (uint32_t i = 0; i < raster.size(); ++i) {
+			raster[i].nativeSourceIndex = i;
+			raster[i].nativeShadow = scene.NativeShadowSlot(frame, i);
+		}
+		UploadLightInventory(raster);
 		return;
 	}
 

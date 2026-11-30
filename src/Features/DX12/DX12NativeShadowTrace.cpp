@@ -26,6 +26,8 @@ namespace DX12Native
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
+			float reach, nearExclusionRadius;
+			uint32_t overdrive;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -50,6 +52,7 @@ namespace DX12Native
 	ShadowMaskTrace::~ShadowMaskTrace()
 	{
 		current.reset();
+		previous.reset();
 		for (auto& slot : slots) {
 			if (!slot)
 				continue;
@@ -115,8 +118,12 @@ namespace DX12Native
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
 	{
-		if (current && current->frame != frame)
+		if (current && current->frame != frame) {
+			previous = uint32_t(frame - current->frame) == 1u && current->quality == kShadowQualityQuality && current->lightVisibility ? std::move(current) : nullptr;
 			current.reset();
+		} else if (previous && uint32_t(frame - previous->frame) != 1u) {
+			previous.reset();
+		}
 		if (!completion)
 			return;
 		const uint64_t finished = completion->GetCompletedValue();
@@ -150,7 +157,7 @@ namespace DX12Native
 		const bool uploadLights = !controls.nativeLights || controls.uploadLights;
 		const auto& pipeline = pipelines[variant];
 		if (initializationFailed[variant]) {
-			if (slices)
+			if (slices && !controls.overdrive)
 				return fallback();
 			return ReportSkipped(Outcome::InitializationFailed);
 		}
@@ -215,11 +222,12 @@ namespace DX12Native
 				if (!allocation || allocation == UINT64_MAX)
 					throw std::runtime_error("Native shadowmask allocation unsupported");
 				if (slices) {
-					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R8_UNORM };
+					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
-					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
+					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
+						!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_BITWISE_OPS) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 						throw std::runtime_error("Native light visibility format unavailable");
-					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R8_UNORM, maskWidth, maskHeight,
+					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
 					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
 					if (!sliceBytes || sliceBytes == UINT64_MAX || allocation > UINT64_MAX - sliceBytes)
@@ -250,7 +258,7 @@ namespace DX12Native
 					sliceDesc.Height = maskHeight;
 					sliceDesc.MipLevels = 1;
 					sliceDesc.ArraySize = lightCapacity;
-					sliceDesc.Format = DXGI_FORMAT_R8_UNORM;
+					sliceDesc.Format = DXGI_FORMAT_R32_UINT;
 					sliceDesc.SampleDesc.Count = 1;
 					sliceDesc.Usage = D3D11_USAGE_DEFAULT;
 					sliceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -307,7 +315,8 @@ namespace DX12Native
 				slot->raster->camera.CameraProjInverse,
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
-				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount
+				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
@@ -357,7 +366,7 @@ namespace DX12Native
 			if (slices) {
 				cpu.ptr += step;
 				D3D12_UNORDERED_ACCESS_VIEW_DESC lightUav{};
-				lightUav.Format = DXGI_FORMAT_R8_UNORM;
+				lightUav.Format = DXGI_FORMAT_R32_UINT;
 				lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				lightUav.Texture2DArray.ArraySize = lightCapacity;
 				clearCpu = slot->clearDescriptors->GetCPUDescriptorHandleForHeapStart();
@@ -392,8 +401,8 @@ namespace DX12Native
 				command->ResourceBarrier(1, &start);
 				auto lightGpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
 				lightGpu.ptr += 2ull * step;
-				constexpr float lit[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
-				command->ClearUnorderedAccessViewFloat(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
+				constexpr UINT lit[4]{};
+				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
 				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
 				command->ResourceBarrier(1, &cleared);
 			}
@@ -469,7 +478,7 @@ namespace DX12Native
 				failureLogged = true;
 				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
 			}
-			if (slices)
+			if (slices && !controls.overdrive)
 				fallback();
 		}
 	}

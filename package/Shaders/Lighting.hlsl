@@ -1276,6 +1276,7 @@ bool UseSkylightingShadowVisibility()
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	if defined(IBL)
@@ -3542,6 +3543,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			{
 				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				lightShadow *= shadowComponent;
+			}
+			float nativeVisibility;
+			if (NativeLightVisibility(light.nativeShadow, uint2(input.Position.xy), input.Position.z, nativeVisibility)) {
+				lightShadow *= nativeVisibility;
+				shadowComponent *= nativeVisibility;
+				shadowCoverage = true;
 			}
 		}
 

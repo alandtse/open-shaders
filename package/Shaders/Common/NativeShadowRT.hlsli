@@ -19,7 +19,7 @@ namespace DX12Native
 	RT_CONST float kRayTracedFade = 0.36f;
 	RT_CONST float kRayTracedBlend = 0.55f;
 	RT_CONST uint kShadowVariantCount = 3u;
-	RT_CONST uint kMaxLightVisibilitySlots = 64u;
+	RT_CONST uint kMaxLightVisibilitySlots = 2048u;
 	RT_CONST uint kShadowTracePipelineCount = kShadowVariantCount + 2u;
 
 	RT_FUNC uint SanitizeRTQuality(uint quality)
@@ -40,8 +40,9 @@ namespace DX12Native
 	}
 	RT_FUNC uint ShadowVisibilityCapacity(uint count)
 	{
-		// WrappedResource selects an array view only for more than one slice.
-		return count == 1u ? 2u : count;
+		// One R32_UINT word stores 32 binary emitter-visibility values.
+		const uint words = (count + 31u) / 32u;
+		return words == 1u ? 2u : words;
 	}
 	RT_FUNC uint ShadowScale(uint quality)
 	{

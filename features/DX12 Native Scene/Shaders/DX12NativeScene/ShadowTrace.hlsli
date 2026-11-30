@@ -5,7 +5,7 @@ RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
 // Same packed checkerboard coordinates as RawMask. Receiver distance in RawMask
 // distinguishes invalid samples; do not invent visibility for the unsampled partner.
-RWTexture2DArray<unorm float> LightMask : register(u1);
+RWTexture2DArray<uint> LightMask : register(u1);
 #endif
 cbuffer ShadowInputs : register(b0)
 {
@@ -16,9 +16,10 @@ cbuffer ShadowInputs : register(b0)
 	uint LightCount;
 	uint FrameIndex;
 	uint2 PhysicalSize;
-#ifdef NATIVE_LIGHT_SLICES
-	uint LightSlotCount;
-#endif
+uint LightSlotCount;
+	float ShadowReach;
+	float NearExclusionRadius;
+	uint NativeOverdrive;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
@@ -28,7 +29,7 @@ static const uint LightStride = 2u;
 #	define NATIVE_RT_QUALITY 2
 #endif
 static const uint QualityMode = NATIVE_RT_QUALITY;
-static const float Reach = QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach;
+float GetReach() { return ShadowReach > 0.0f ? ShadowReach : (QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach); }
 static const float FadeRange = QualityMode == kShadowQualityOffloading ? kOffloadingFadeRange : kRayTracedFade;
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
@@ -136,7 +137,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
 		{
 			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * Reach, MinDistance) * 1.00001f;
+			const float radius = max(light.w * GetReach(), MinDistance) * 1.00001f;
 			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
 			const float distanceSquared = dot(delta, delta);
 			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
@@ -182,7 +183,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		if (d2 <= MinDistance * MinDistance || !isfinite(d2))
 			continue;
 		// Native reach is shadow-only; multiplier 1.0 preserves the light's vanilla radius.
-		const float radius = max(light.w * Reach, MinDistance);
+		const float radius = max(light.w * GetReach(), MinDistance);
 		if (d2 > radius * radius)
 			continue;
 		float d = sqrt(d2);
@@ -208,8 +209,8 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float3 rayDirection = sampledDelta / rayDistance;
 		float tMax = min(rayDistance - MinDistance, MaxDistance);
 		const float3 perpendicular = cross(delta, rayDirection);
-		const float discriminant = kOffloadingNearRadius * kOffloadingNearRadius - dot(perpendicular, perpendicular);
-		if (discriminant >= 0.0f)
+		const float discriminant = NearExclusionRadius * NearExclusionRadius - dot(perpendicular, perpendicular);
+		if (NearExclusionRadius > 0.0f && discriminant >= 0.0f)
 			tMax = min(tMax, dot(delta, rayDirection) - sqrt(discriminant) - MinDistance);
 		float visibility = 1.0f;
 		if (tMax > MinDistance) {
@@ -227,7 +228,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		}
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
-			LightMask[uint3(packed, lightIndex)] = visibility;
+			InterlockedOr(LightMask[uint3(packed, lightIndex / 32u)], 1u << (lightIndex & 31u));
 #endif
 		total += weight;
 		visible += weight * visibility;

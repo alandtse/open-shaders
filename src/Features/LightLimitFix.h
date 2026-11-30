@@ -1,4 +1,5 @@
 #pragma once
+#include "../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 
 #include "Buffer.h"
 #include "Features/LightLimitFix/ParticleLights.h"
@@ -82,7 +83,8 @@ public:
 		uint128_t roomFlags = uint32_t(0);
 		stl::enumeration<LightFlags> lightFlags;
 		uint32_t shadowMapIndex = 0;
-		float2 pad0;
+		uint32_t nativeShadow = DX12Native::kNoLightShadow;
+		uint32_t nativeSourceIndex = UINT32_MAX;
 	};
 	STATIC_ASSERT_ALIGNAS_16(LightData);
 

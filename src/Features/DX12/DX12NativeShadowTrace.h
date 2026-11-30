@@ -29,6 +29,9 @@ namespace DX12Native
 		std::shared_ptr<const NativeLightPublication> nativeLights;
 		bool uploadLights = false;
 		bool captureLightVisibility = false;
+		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
+		float nearExclusionRadius = kOffloadingNearRadius;
+		bool overdrive = false;
 	};
 
 	/** @brief Quarter-resolution raw visibility and receiver distance; the composite reconstructs the full view. */
@@ -52,8 +55,8 @@ namespace DX12Native
 		bool lightRecordsUploaded = false;
 		bool uploadedLights = false;
 		uint32_t pipelineVariant = 0;
-		// Producer-only experimental publication. A DX11 consumer must retain the
-		// frame through its own completion fence before these slices can be bound.
+		// Packed R32_UINT occlusion words, one bit per inventory index.
+		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D12DescriptorHeap> clearDescriptors;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
@@ -98,9 +101,18 @@ namespace DX12Native
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
+		std::shared_ptr<const ShadowMaskFrame> GetPrevious(uint32_t frame) const
+		{
+			const auto now = Get(frame);
+			return now && previous && uint32_t(frame - previous->frame) == 1u && previous->lightVisibility &&
+				now->quality == kShadowQualityQuality && previous->quality == now->quality &&
+				previous->width == now->width && previous->height == now->height && previous->scene && now->scene &&
+				previous->scene->scope == now->scene->scope ? previous : nullptr;
+		}
 		void Reset()
 		{
 			current.reset();
+			previous.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed.fill(false);
 			failureLogged = false;
@@ -114,7 +126,7 @@ namespace DX12Native
 		std::array<winrt::com_ptr<ID3D12RootSignature>, 2> roots;
 		std::array<winrt::com_ptr<ID3D12PipelineState>, kShadowTracePipelineCount> pipelines;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
-		std::shared_ptr<ShadowMaskFrame> current;
+		std::shared_ptr<ShadowMaskFrame> current, previous;
 		uint64_t nextFence = 0;
 		VideoMemoryBudget videoBudget;
 		std::array<bool, kShadowTracePipelineCount> initializationFailed{};
