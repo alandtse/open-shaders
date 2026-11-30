@@ -767,7 +767,8 @@ namespace
 			const RE::hkVector4 direction{
 				(frame.axes[0][0] * x + frame.axes[0][1] * y - frame.axes[0][2]) / length,
 				(frame.axes[1][0] * x + frame.axes[1][1] * y - frame.axes[1][2]) / length,
-				(frame.axes[2][0] * x + frame.axes[2][1] * y - frame.axes[2][2]) / length, 0.0f };
+				(frame.axes[2][0] * x + frame.axes[2][1] * y - frame.axes[2][2]) / length, 0.0f
+			};
 			return frame.shape->GetMaximumProjection(direction) * length;
 		};
 		const float supportX = (downwardSupport(step, 0.0f) - downwardSupport(-step, 0.0f)) / (2.0f * step);
