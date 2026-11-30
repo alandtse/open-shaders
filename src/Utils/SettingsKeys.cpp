@@ -1,5 +1,7 @@
 #include "Utils/SettingsPatch.h"
 
+#include "Utils/SceneBlend.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -195,7 +197,8 @@ namespace Util::Settings
 				it = incoming.erase(it);
 				continue;
 			}
-			EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
+			if (!SceneBlend::IsValid(it.value()))
+				EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
 			++it;
 		}
 	}
@@ -211,7 +214,7 @@ namespace Util::Settings
 				if (key.starts_with('_'))
 					continue;
 				const auto path = parent / key;
-				if (value.is_object()) {
+				if (value.is_object() && !SceneBlend::IsValid(value)) {
 					auto nested = self(self, value, path);
 					if (!nested.empty())
 						result[key] = std::move(nested);
@@ -370,21 +373,39 @@ namespace Util::Settings
 		return edits;
 	}
 
-	void CollectUnknownSettingKeys(const json& a_incoming, const json& a_known,
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out)
 	{
 		if (!a_incoming.is_object())
 			return;
-		for (auto it = a_incoming.begin(); it != a_incoming.end(); ++it) {
-			if (it.key().starts_with('_'))
+		for (auto it = a_incoming.begin(); it != a_incoming.end();) {
+			if (it.key().starts_with('_')) {
+				++it;
 				continue;
+			}
 			const std::string path = a_prefix.empty() ? it.key() : a_prefix + "." + it.key();
-			if (!a_known.is_object() || !a_known.contains(it.key()))
+			if (!a_known.is_object() || !a_known.contains(it.key())) {
 				a_out.push_back(path);
-			else if (!IsCompatibleSettingValue(a_known[it.key()], it.value()))
+				it = a_incoming.erase(it);
+				continue;
+			}
+			const auto& known = a_known[it.key()];
+			if (!IsCompatibleSettingValue(known, it.value())) {
 				a_out.push_back(path + " (wrong type)");
-			else if (it.value().is_object())
-				CollectUnknownSettingKeys(it.value(), a_known[it.key()], path, a_out);
+				it = a_incoming.erase(it);
+				continue;
+			}
+			// A null known value accepts any shape, so there is nothing to prune its children against.
+			if (it.value().is_object() && !known.is_null() && !SceneBlend::IsValid(it.value()))
+				PruneUnknownSettingKeys(it.value(), known, path, a_out);
+			++it;
 		}
+	}
+
+	void CollectUnknownSettingKeys(const json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out)
+	{
+		auto scratch = a_incoming;
+		PruneUnknownSettingKeys(scratch, a_known, a_prefix, a_out);
 	}
 }

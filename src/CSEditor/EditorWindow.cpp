@@ -8,6 +8,7 @@
 #	include "Features/Effects11/Editor/Effects11Editor.h"
 #endif
 #include "Features/HDRDisplay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/SceneSelector.h"
 #include "Features/Skin.h"
 #include "Features/Upscaling.h"
@@ -835,6 +836,36 @@ void EditorWindow::ShowWidgetWindow()
 	}
 }
 
+void EditorWindow::ShowCloudWeatherWindow()
+{
+	if (!showCloudWeatherMaps)
+		return;
+	const auto layoutCond = resetLayout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+	const auto& display = ImGui::GetIO().DisplaySize;
+	const float em = ImGui::GetFontSize();
+	ImGui::SetNextWindowSize({ std::min(34.f * em, display.x * 0.8f), std::min(42.f * em, display.y * 0.8f) }, layoutCond);
+	ImGui::SetNextWindowPos({ display.x * 0.7f, display.y * 0.5f }, layoutCond, { 0.5f, 0.5f });
+	if (cloudWeatherPreviewTab >= 0) {
+		ImGui::SetNextWindowCollapsed(false);
+		ImGui::SetNextWindowFocus();
+	}
+	const auto title = std::format("{}###CloudWeatherMaps", T(TKEY("cloud_weather_maps"), "Cloud Weather Maps"));
+	if (ImGui::Begin(title.c_str(), &showCloudWeatherMaps)) {
+		if (ImGui::BeginTabBar("CloudLayers")) {
+			for (int layer = 0; layer < 2; ++layer) {
+				const auto* label = layer == 0 ? T("feature.physical_sky.composition", "Low Clouds") : T("feature.physical_sky.middle_clouds", "Middle Clouds (As / Ac)");
+				if (ImGui::BeginTabItem(label, nullptr, cloudWeatherPreviewTab == layer ? ImGuiTabItemFlags_SetSelected : 0)) {
+					globals::features::physicalSky.DrawCloudWeatherPreview(layer == 1, true);
+					ImGui::EndTabItem();
+				}
+			}
+			cloudWeatherPreviewTab = -1;
+			ImGui::EndTabBar();
+		}
+	}
+	ImGui::End();
+}
+
 void EditorWindow::DrawEditorWindows(float scale, float actionBarBottom)
 {
 	const float pad = ThemeManager::Constants::OVERLAY_WINDOW_POSITION * scale;
@@ -876,6 +907,7 @@ void EditorWindow::DrawEditorWindows(float scale, float actionBarBottom)
 	}
 
 	ShowWidgetWindow();
+	ShowCloudWeatherWindow();
 
 	// Show palette window
 	PaletteWindow::GetSingleton()->Draw();
@@ -1057,6 +1089,7 @@ void EditorWindow::RenderUI()
 				if (ImGui::Checkbox(T(TKEY("palette"), "Palette"), &PaletteWindow::GetSingleton()->open)) {
 				}
 				ImGui::Checkbox(T(TKEY("weather_picker"), "Weather Picker"), &WeatherPickerWindow::GetSingleton()->open);
+				ImGui::Checkbox(T(TKEY("cloud_weather_maps"), "Cloud Weather Maps"), &showCloudWeatherMaps);
 				ImGui::Checkbox(T(TKEY("weather_debug"), "Weather Debug"), &showWeatherDebug);
 				Util::AddTooltip(T(TKEY("weather_debug_tooltip"), "Current and last weather details, plus rain & wetness analysis from other features"));
 
@@ -1447,19 +1480,17 @@ bool EditorWindow::SetupResources()
 	PaletteWindow::GetSingleton()->Load();
 	InvalidateJsonAttachmentCache();
 
-	Util::FormEditorIDIndex editorIDs;
-
 	// Populate all widget collections using WidgetFactory templates
 	// Cache simple form widgets for form picker performance
-	WidgetFactory::PopulateSimpleWidgets<RE::BGSArtObject>(artObjectWidgets, editorIDs);
-	WidgetFactory::PopulateSimpleWidgets<RE::TESEffectShader>(effectShaderWidgets, editorIDs);
-	WidgetFactory::PopulateWidgets<ImageSpaceWidget, RE::TESImageSpace>(imageSpaceWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<VolumetricLightingWidget, RE::BGSVolumetricLighting>(volumetricLightingWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<PrecipitationWidget, RE::BGSShaderParticleGeometryData>(precipitationWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<LensFlareWidget, RE::BGSLensFlare>(lensFlareWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<ReferenceEffectWidget, RE::BGSReferenceEffect>(referenceEffectWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<LightingTemplateWidget, RE::BGSLightingTemplate>(lightingTemplateWidgets, editorIDs, false);
-	WidgetFactory::PopulateWidgets<WeatherWidget, RE::TESWeather>(weatherWidgets, editorIDs, false);
+	WidgetFactory::PopulateSimpleWidgets<RE::BGSArtObject>(artObjectWidgets);
+	WidgetFactory::PopulateSimpleWidgets<RE::TESEffectShader>(effectShaderWidgets);
+	WidgetFactory::PopulateWidgets<ImageSpaceWidget, RE::TESImageSpace>(imageSpaceWidgets, false);
+	WidgetFactory::PopulateWidgets<VolumetricLightingWidget, RE::BGSVolumetricLighting>(volumetricLightingWidgets, false);
+	WidgetFactory::PopulateWidgets<PrecipitationWidget, RE::BGSShaderParticleGeometryData>(precipitationWidgets, false);
+	WidgetFactory::PopulateWidgets<LensFlareWidget, RE::BGSLensFlare>(lensFlareWidgets, false);
+	WidgetFactory::PopulateWidgets<ReferenceEffectWidget, RE::BGSReferenceEffect>(referenceEffectWidgets, false);
+	WidgetFactory::PopulateWidgets<LightingTemplateWidget, RE::BGSLightingTemplate>(lightingTemplateWidgets, false);
+	WidgetFactory::PopulateWidgets<WeatherWidget, RE::TESWeather>(weatherWidgets, false);
 	widgetResourcesInitialized = true;
 	auto keys = FormEditSources::ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
 	const auto& pack = FormEditSources::GetPackFormKeys();
@@ -1644,6 +1675,9 @@ void EditorWindow::UpdateOpenState()
 				std::vformat(T(TKEY("weather_still_locked"), "Weather is still locked: {}"), std::make_format_args(weatherName)),
 				Util::Colors::GetWarning(), kLongNotificationDuration);
 		}
+		// A preview's pause ends with the preview, so only the user's is worth a warning.
+		if (IsTimePaused() && !Util::EnvironmentControls::IsTimePausedByPreview())
+			ShowNotification(T(TKEY("time_still_paused"), "Time is still paused"), Util::Colors::GetWarning(), kLongNotificationDuration);
 		delete tempTexture;
 		tempTexture = nullptr;
 		for (auto& widget : weatherWidgets)

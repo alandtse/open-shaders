@@ -73,31 +73,6 @@ void Vignette::SetupResources()
 		vignetteCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VignetteCB>(), "Post Processing Vignette CB");
 	}
 
-	logger::debug("Creating 2D textures...");
-	{
-		auto texDesc = owner->GetPipelineTextureDesc();
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-		};
-
-		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MipSlice = 0 }
-		};
-
-		texDesc.MipLevels = srvDesc.Texture2D.MipLevels = 1;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-		texDesc.MiscFlags = 0;
-
-		texOutput = eastl::make_unique<Texture2D>(texDesc, "Post Processing Vignette Output");
-		texOutput->CreateSRV(srvDesc);
-		texOutput->CreateRTV(rtvDesc);
-	}
-
 	CompileRasterShaders();
 }
 
@@ -127,6 +102,10 @@ void Vignette::Draw(TextureInfo& inout_tex)
 	if (!owner || !owner->GetFullscreenVS())
 		return;
 	if (!AllShadersReady({ &vignettePS }))
+		return;
+
+	auto* texOutput = owner->GetColorTarget(inout_tex.tex);
+	if (!texOutput)
 		return;
 
 	CS_GPU_PASS("PostProcessing::Vignette");

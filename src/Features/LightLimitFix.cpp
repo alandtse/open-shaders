@@ -7,6 +7,7 @@
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
+#include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -1523,6 +1524,37 @@ void LightLimitFix::UpdateLights()
 		const auto particleBufferStart = lightsData.size();
 		ProcessQueuedParticleLights(lightsData);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
+	}
+
+	const auto& flash = globals::features::physicalSky.cbData;
+	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
+		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
+			const auto source = i == 0 ? flash.lightningPositionRadius : flash.lightningChannelEmitter;
+			if (source.w <= 0.f)
+				continue;
+			LightData light{};
+			const float luminance = (i == 0 ? flash.lightningPhotometry.x : flash.lightningPhotometry.y) * flash.lightningColorIntensity.w;
+			if (luminance <= 0.f)
+				continue;
+			light.color = float3(flash.lightningColorIntensity.x, flash.lightningColorIntensity.y, flash.lightningColorIntensity.z) *
+			              luminance;
+			const bool linearLightingActive = globals::features::linearLighting.IsLinearLightingActive();
+			if (linearLightingActive) {
+				light.color = globals::features::linearLighting.ToLinearSrgb(light.color);
+			} else {
+				constexpr float kInverseGameGamma = 1.0f / 1.6f;  // Color::GameGamma
+				light.color = float3{ std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
+			}
+			light.sizeBias = source.w * source.w;  // equivalent emitter radius squared, game units
+			// Cull only below 0.1 lux; attenuation itself stays photometric.
+			light.radius = source.w * std::sqrt(std::max(std::numbers::pi_v<float> * luminance / 0.1f - 1.f, 1.f));
+			light.invRadius = 1.f / light.radius;
+			light.lightFlags.set(LightFlags::PortalStrict, LightFlags::Lightning);
+			if (linearLightingActive)
+				light.lightFlags.set(LightFlags::Linear);
+			SetLightPosition(light, { source.x, source.y, source.z });
+			lightsData.push_back(light);
+		}
 	}
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);

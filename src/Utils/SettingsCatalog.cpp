@@ -1,6 +1,7 @@
 #include "SettingsCatalog.h"
 
 #include "I18n/I18n.h"
+#include "SceneBlend.h"
 #include "Utils/Format.h"
 #include "Utils/StringUtils.h"
 
@@ -124,7 +125,7 @@ namespace Util::Settings
 					continue;
 				auto path = parent / key;
 				auto label = JoinLabelParts({ context, NormalizeDisplayPart(key) });
-				if (value.is_object()) {
+				if (value.is_object() && !SceneBlend::IsValid(value)) {
 					self(self, value, path, label);
 				} else {
 					if (const auto found = labels.find(path.to_string()); found != labels.end() && !found->second.empty())

@@ -9,6 +9,8 @@
 
 #define I18N_KEY_PREFIX "feature.sky_sync."
 
+#include "PhysicalSky.h"
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
 	Enabled,
@@ -235,17 +237,15 @@ void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 		return;
 	}
 
-	auto lightFactor = [&](bool dimmed) { return dimmed ? shadowFader.intensityFactor * currentDim : shadowFader.intensityFactor; };
-
 	auto& dirLight = sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	// Lightning strikes from overhead rather than the caster, so only the light under the flash is dimmed
 	const float flash = GetDirectionalFlash(sky);
 	const RE::NiColor flashLight{ std::min(flash, dirLight.red), std::min(flash, dirLight.green), std::min(flash, dirLight.blue) };
-	dirLight = (dirLight - flashLight) * lightFactor(settings.DimSunlightUnderHorizon) * shadowFader.casterFade + flashLight;
+	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) + flashLight;
 	directionalFlashActive = flashLight.red > 0.0f || flashLight.green > 0.0f || flashLight.blue > 0.0f;
 
 	if (gVolumetricLighting)
-		gVolumetricLighting->intensity *= lightFactor(settings.DimVolumetricLighting) * shadowFader.casterFade;
+		gVolumetricLighting->intensity *= GetLightFactor(settings.DimVolumetricLighting);
 }
 
 std::optional<float3> SkySync::GetCelestialLightWeights() const
@@ -309,6 +309,8 @@ void SkySync::ApplyMoonlightColors(RE::Sky* sky)
 
 float SkySync::GetDirectionalFlash(const RE::Sky* sky)
 {
+	if (globals::features::physicalSky.lightning.OwnsWeather())
+		return 0.f;
 	// Sky::SetColor caps the added flash at 1
 	return !sky->lastWeather && gWeatherFlashDirectional ? std::min(gWeatherFlashDirectional->GetFloat() * sky->flash, 1.0f) : 0.0f;
 }
@@ -363,7 +365,10 @@ RE::BSVolumetricLightingRenderData SkySync::BlendNightVolumetricLighting(const R
 
 void SkySync::Sky_Update::thunk(RE::Sky* sky, float deltaTime)
 {
+	auto& lightning = globals::features::physicalSky.lightning;
+	lightning.SuppressVanilla(sky);
 	func(sky, deltaTime);
+	lightning.SuppressVanilla(sky);
 	auto& skySync = globals::features::skySync;
 	skySync.PreparePendingTransitions();
 	if (skySync.Update(sky))
@@ -426,8 +431,10 @@ bool SkySync::Update(const RE::Sky* sky)
 		UpdateWorldspaceDisabled();
 	}
 
+	auto& physicalSky = globals::features::physicalSky;
+	bool physicalSkyInteriorOverride = physicalSky.IsActive() && physicalSky.settings.forceEnableAllInteriorCells;
 	// Exterior worldspaces run unless listed as disabled; interior cells require the sunlight-shadows flag.
-	if (worldspaceDisabled || (cell && cell->IsInteriorCell() && !cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows)))) {
+	if (worldspaceDisabled || (cell && cell->IsInteriorCell() && !cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows)) && !physicalSkyInteriorOverride)) {
 		// Vanilla drives the sun in a disabled worldspace, so a pending transition has nothing to wait for
 		return worldspaceDisabled && std::exchange(immediateTransitionReady, false);
 	}
@@ -475,8 +482,28 @@ bool SkySync::Update(const RE::Sky* sky)
 	UpdateMoonlightFade(fadeAdvance / SecondsPerGameHour, transitionCompleted);
 	// At night follow the light's own direction, so the dim stays continuous while it swings between moons
 	currentDim = sunBelowHorizon ? moonlightFade * GetHorizonDim(GetHeightAboveHorizon(shadowFader.dimDir)) : GetHorizonDim(sunHeight);
+	ApplyLightColor(sky);
 
 	return transitionCompleted || casterSettled;
+}
+
+void SkySync::ApplyLightColor(const RE::Sky* sky) const
+{
+	// Without an override the sun light keeps the weather sunlight, already cleared for this frame in Sky_Update
+	if (!workingLightColors)
+		return;
+
+	const auto [source, target] = GetLightBodies();
+	auto bodyLight = [&](Caster body) {
+		const int idx = static_cast<int>(body);
+		// Only a moon's fade alpha: Physical Sky bakes in its phase, and its horizon dim comes through currentDim.
+		// A set sun gives none, as currentDim follows the swing to the moon rather than the sun's own elevation.
+		const float bodyScale = body == Caster::Sun ? (sunBelowHorizon ? 0.0f : 1.0f) : colors[idx].w;
+		return (*workingLightColors)[idx] * bodyScale;
+	};
+	const float sourceShare = shadowFader.sourceShare;
+	const RE::NiColor color = bodyLight(source) * sourceShare + bodyLight(target) * (1.0f - sourceShare);
+	globals::features::linearLighting.SetSunlightColor(sky->sun->light.get(), color * GetLightFactor(settings.DimSunlightUnderHorizon));
 }
 
 float SkySync::GetHeightAboveHorizon(const RE::NiPoint3& dir) const
@@ -788,6 +815,26 @@ SkySync::Caster SkySync::GetMoonLightCaster(const RE::Sky* sky) const
 	return moon == sky->secunda ? Caster::Secunda : Caster::Masser;
 }
 
+SkySync::DirectionalLightBlend SkySync::GetDirectionalLightBlend() const
+{
+	const auto [source, target] = active ? GetLightBodies() : std::pair{ Caster::Sun, Caster::Sun };
+	assert(source != Caster::Zenith && target != Caster::Zenith);
+	const float targetWeight = active ? 1.0f - shadowFader.sourceShare : 1.0f;
+	// A hidden moon has no direction, so the blend leans entirely on the other body
+	RE::NiPoint3 direction = rawDirections[static_cast<size_t>(source)] * (1.0f - targetWeight) + rawDirections[static_cast<size_t>(target)] * targetWeight;
+	direction.Unitize();
+	return { source, target, targetWeight, direction, targetWeight < 0.5f ? source : target, std::abs(2.0f * targetWeight - 1.0f) };
+}
+
+std::pair<SkySync::Caster, SkySync::Caster> SkySync::GetLightBodies() const
+{
+	// The zenith has no light of its own: casterFade fades the body at the other end
+	const Caster source = shadowFader.source == Caster::Zenith ? shadowFader.target : shadowFader.source;
+	if (source == Caster::Zenith)
+		return { Caster::Sun, Caster::Sun };
+	return { source, shadowFader.target == Caster::Zenith ? source : shadowFader.target };
+}
+
 inline void SkySync::SetSunPosition(const RE::Sun* sun, const RE::NiPoint3& dir, const float distance)
 {
 	const auto position = dir * distance;
@@ -805,6 +852,7 @@ void SkySync::ShadowFader::Reset()
 	immediateTransitionRemaining = 0.0f;
 	transitioning = false;
 	intensityFactor = startIntensityFactor = 1.0f;
+	sourceShare = 0.0f;
 	casterFade = startCasterFade = 1.0f;
 }
 
@@ -847,7 +895,8 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 		source = target;
 		target = best;
 		startDir = currentDir;
-		startIntensityFactor = intensityFactor;
+		// The zenith casts no light, so there is nothing to fade out while leaving it
+		startIntensityFactor = source == Caster::Zenith ? 0.0f : intensityFactor;
 		startCasterFade = casterFade;
 		startCelestialDir = celestialDir;
 		startLightWeights = lightWeights;
@@ -868,6 +917,7 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 		celestialDir = celestialTargetDir;
 		lightWeights = targetLightWeights;
 		intensityFactor = 1.0f;
+		sourceShare = 0.0f;
 		casterFade = targetCasterFade;
 		immediateTransitionRemaining = 0.0f;
 		SetLighting(sky, currentDir);
@@ -918,6 +968,7 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 	// Fade out as the direction leaves the old caster and back in as it reaches the new one
 	const float fadeOut = startIntensityFactor * ComputeAlignmentFactor(currentDir, startDir);
 	intensityFactor = std::max(fadeOut, ComputeAlignmentFactor(currentDir, targetDir));
+	sourceShare = 1.0f - t;
 	casterFade = std::lerp(startCasterFade, targetCasterFade, t);
 	SetLighting(sky, currentDir);
 }

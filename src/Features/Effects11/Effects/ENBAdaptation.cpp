@@ -18,6 +18,8 @@ namespace
 
 void ENBAdaptation::Execute()
 {
+	outputWritten = false;
+
 	auto& textureManager = TextureManager::GetSingleton();
 
 	auto* currentSRV = textureManager.GetDownsampleTextureBlurry();
@@ -48,14 +50,21 @@ void ENBAdaptation::Execute()
 	auto* drawTechnique = effect->GetTechniqueByName("Draw");
 	if (!drawTechnique || !drawTechnique->IsValid())
 		return;
-	ExecuteTechnique("Draw", *textureAdaptation);
+	if (!ExecuteTechnique("Draw", *textureAdaptation))
+		return;
 	historyIndex ^= 1;
 	historyValid = true;
+	outputWritten = true;
 }
 
 ID3D11ShaderResourceView* ENBAdaptation::GetHistorySRV() const
 {
 	return IsCompiled() && adaptationTextures[historyIndex] ? adaptationTextures[historyIndex]->srv.get() : nullptr;
+}
+
+ID3D11ShaderResourceView* ENBAdaptation::GetOutputSRV() const
+{
+	return outputWritten ? GetHistorySRV() : nullptr;
 }
 
 bool ENBAdaptation::EnsureSunMaskResources()

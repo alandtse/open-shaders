@@ -12,6 +12,9 @@ struct ID3D11PixelShader;
 
 namespace PostProcessingRaster
 {
+	/** True when a_view is mip 0 of a single-sample texture with exactly this size and format. */
+	bool IsDirectTarget(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, UINT a_width, UINT a_height, DXGI_FORMAT a_format);
+
 	/** Restores the D3D11 state changed by fullscreen post-processing raster passes. */
 	struct RasterPass
 	{
@@ -19,7 +22,7 @@ namespace PostProcessingRaster
 		 * Saves the touched state and binds fullscreen-triangle state with shared pixel constants.
 		 * @param a_psSRVCount  Accepted for call-site compatibility; every pixel shader resource slot is saved and cleared.
 		 */
-		explicit RasterPass(ID3D11DeviceContext* a_context, UINT a_psSRVCount = 8);
+		explicit RasterPass(ID3D11DeviceContext* a_context, UINT a_psSRVCount = 8, UINT a_psSamplerCount = 2);
 
 		/** Restores saved pipeline state and releases its references. */
 		~RasterPass() = default;

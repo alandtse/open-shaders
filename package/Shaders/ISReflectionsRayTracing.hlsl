@@ -3,6 +3,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -214,7 +215,7 @@ float4 GetReflectionColor(
 					if (SharedData::InInterior || SharedData::HideSky)
 						return 0.0;
 					float3 reflectionDirectionWS = FrameBuffer::ViewToWorld(reflectionDirection, false, eyeIndex);
-					return float4(SkyReflectionTex.SampleLevel(ColorSampler, reflectionDirectionWS, 0).xyz, fadeFactor * fovWeight);
+					return float4(PreExposure::Encode(SkyReflectionTex.SampleLevel(ColorSampler, reflectionDirectionWS, 0).xyz), fadeFactor * fovWeight);
 				}
 
 				// Resolve final UV in the eye that owns the hit
@@ -248,7 +249,7 @@ float4 GetReflectionColor(
 				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
 					alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy, finalEyeIndex), 0).xyz, 1.0);
 
-				float3 reflectionColor = color + SSRParams.z * alpha.xyz * alpha.w;
+				float3 reflectionColor = color + SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
 				return float4(reflectionColor, fadeFactor * fovWeight);
 			}
 

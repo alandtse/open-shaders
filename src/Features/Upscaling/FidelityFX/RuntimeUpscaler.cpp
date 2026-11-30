@@ -1261,7 +1261,7 @@ bool FidelityFX::DispatchRuntimeUpscalerSingle(uint32_t a_contextIndex, ID3D11Re
 			dispatchParameters.enableSharpening = true;
 			dispatchParameters.sharpness = a_sharpness;
 			dispatchParameters.frameTimeDelta = *globals::game::deltaTime * 1000.f;
-			dispatchParameters.preExposure = 1.0f;
+			dispatchParameters.preExposure = globals::state->preExposure;
 			// Our repo has no ShouldResetHistoryThisFrame(); mirror Upscale()'s existing
 			// menu-reset predicate (menus produce no fresh motion vectors/depth).
 			dispatchParameters.reset = state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid;
@@ -1529,7 +1529,7 @@ bool FidelityFX::UpscaleRegion(uint32_t a_contextIndex, ID3D11Resource* a_color,
 	if (runtimeFallbackReset)
 		runtimeFallbackResetDispatchesRemaining--;
 	dispatchParameters.reset = (state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid) || runtimeFallbackReset;
-	dispatchParameters.preExposure = 1.0f;
+	dispatchParameters.preExposure = globals::state->preExposure;
 	dispatchParameters.flags = 0;
 
 	bool hostDispatchOk = false;
