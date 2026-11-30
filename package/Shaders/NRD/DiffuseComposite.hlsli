@@ -13,8 +13,10 @@ float3 NRDSampleDiffuseIL(uint2 pixel, int2 minCoord, int2 maxCoord, bool raw)
 	const float centerDepth = SharedData::GetScreenDepth(DepthTexture[pixel]);
 	float3 il = 0.0;
 	float totalWeight = 0.0;
-	[unroll] for (int y = -6; y <= 6; y += 3) {
-		[unroll] for (int x = -6; x <= 6; x += 3) {
+	[unroll] for (int y = -6; y <= 6; y += 3)
+	{
+		[unroll] for (int x = -6; x <= 6; x += 3)
+		{
 			const int2 tap = clamp(int2(pixel) + int2(x, y), minCoord, maxCoord);
 			if (!NRDIsSkinMask(MasksTexture[tap].xy))
 				continue;

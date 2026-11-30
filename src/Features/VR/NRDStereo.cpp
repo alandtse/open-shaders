@@ -4,9 +4,9 @@
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Globals.h"
+#include "GpuPass.h"
 #include "State.h"
 #include "Util.h"
-#include "GpuPass.h"
 
 namespace NRDStereo
 {
