@@ -6,6 +6,7 @@
 #include "Globals.h"
 #include "State.h"
 #include "Util.h"
+#include "GpuPass.h"
 
 namespace NRDStereo
 {
@@ -82,14 +83,18 @@ namespace NRDStereo
 				cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 				auto* device = globals::d3d::device;
 				DX::ThrowIfFailed(device->CreateTexture2D(&cd, nullptr, c.texture.put()));
+				Util::SetResourceName(c.texture.get(), "NRDStereo::CropDepthTexture");
 				DX::ThrowIfFailed(device->CreateShaderResourceView(c.texture.get(), nullptr, c.srv.put()));
+				Util::SetResourceName(c.srv.get(), "NRDStereo::CropDepthSRV");
 				DX::ThrowIfFailed(device->CreateUnorderedAccessView(c.texture.get(), nullptr, c.uav.put()));
+				Util::SetResourceName(c.uav.get(), "NRDStereo::CropDepthUAV");
 				c.desc = cd;
 			}
 			if (!cropDepthCS)
 				cropDepthCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\NRDCropEyeDepth.cs.hlsl", {}, "cs_5_0")));
 			if (!cropDepthCS)
 				throw std::runtime_error("NRD: stereo depth crop shader failed");
+			CS_GPU_PASS("NRDStereo::CropDepth");
 			auto* ctx = globals::d3d::context;
 			BindEye();
 			ID3D11UnorderedAccessView* uav = c.uav.get();
@@ -116,7 +121,9 @@ namespace NRDStereo
 			d.MiscFlags = 0;
 			view.Texture2D.MipLevels = 1;
 			DX::ThrowIfFailed(globals::d3d::device->CreateTexture2D(&d, nullptr, c.texture.put()));
+			Util::SetResourceName(c.texture.get(), "NRDStereo::CropInputTexture");
 			DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(c.texture.get(), &view, c.srv.put()));
+			Util::SetResourceName(c.srv.get(), "NRDStereo::CropInputSRV");
 			c.desc = d;
 			c.viewFormat = view.Format;
 		}

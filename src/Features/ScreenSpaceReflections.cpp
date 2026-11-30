@@ -261,7 +261,17 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 {
 	const auto previous = settings;
 	const Settings defaults{};
-	settings = o_json;
+	// Clamp in the JSON numeric domain before the unsigned settings conversion.
+	json validated = o_json;
+	if (auto it = validated.find("SpecMaxSteps"); it != validated.end()) {
+		if (it->is_number()) {
+			const double steps = it->get<double>();
+			*it = std::isfinite(steps) ? static_cast<uint32_t>(std::clamp(steps, 1.0, 256.0)) : defaults.SpecMaxSteps;
+		} else {
+			*it = defaults.SpecMaxSteps;
+		}
+	}
+	settings = validated;
 	if (globals::game::isVR && !o_json.contains("Enabled"))
 		settings.Enabled = false;
 	settings.SpecMaxSteps = std::clamp(settings.SpecMaxSteps, 1u, 256u);
@@ -289,6 +299,7 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 	if (recompileFlag ||
 		settings.Enabled != previous.Enabled ||
 		settings.EnableREBLUR != previous.EnableREBLUR ||
+		settings.MaxTraceRoughness != previous.MaxTraceRoughness ||
 		settings.SpecMaxSteps != previous.SpecMaxSteps ||
 		settings.HitDistA != previous.HitDistA ||
 		settings.HitDistB != previous.HitDistB ||

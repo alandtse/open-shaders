@@ -131,6 +131,7 @@ void ScreenSpaceGI::DrawSettings()
 			if (ImGui::Checkbox(T(TKEY("indirect_lighting"), "Indirect Lighting (IL)"), &settings.EnableGI)) {
 				recompileFlag = true;
 				QueueHistoryReset();
+				globals::features::screenSpaceReflections.QueueHistoryReset();
 			}
 		}
 		ImGui::TableNextColumn();
@@ -226,8 +227,11 @@ void ScreenSpaceGI::DrawSettings()
 
 		{
 			auto aoGuard = Util::DisableGuard(e11Managed);
-			if (ImGui::SliderFloat(T(TKEY("ao_power"), "AO Power"), &settings.AOPower, 0.f, 6.f, "%.2f"))
+			if (ImGui::SliderFloat(T(TKEY("ao_power"), "AO Power"), &settings.AOPower, 0.f, 6.f, "%.2f")) {
 				resetReblurHistory = true;
+				if (UsesCubemapFallback())
+					QueueHistoryReset();
+			}
 		}
 
 		{
@@ -467,12 +471,15 @@ void ScreenSpaceGI::LoadSettings(json& o_json)
 	                                settings.NumSteps != previous.NumSteps ||
 	                                settings.Thickness != previous.Thickness ||
 	                                settings.EnableMultiBounce != previous.EnableMultiBounce ||
+	                                (UsesCubemapFallback() && settings.AOPower != previous.AOPower) ||
 	                                settings.GIStrength != previous.GIStrength ||
 	                                settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback ||
 	                                settings.DiffuseCubemapMult != previous.DiffuseCubemapMult ||
 	                                settings.EnableReflectionFallback != previous.EnableReflectionFallback ||
 	                                settings.ReflectionFallbackDistance != previous.ReflectionFallbackDistance ||
 	                                settings.EnableREBLUR != previous.EnableREBLUR;
+	if (settings.EnableGI != previous.EnableGI || settings.Enabled != previous.Enabled)
+		globals::features::screenSpaceReflections.QueueHistoryReset();
 	outputReady = false;
 	denoisedThisFrame = false;
 	if (historyInvalidated) {
