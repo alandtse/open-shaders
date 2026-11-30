@@ -95,6 +95,15 @@ namespace PostProcessingMode
 		return postProcessing.loaded && !postProcessing.bypass ? Mode::PostProcessing : Mode::Vanilla;
 	}
 
+	bool IsEffects11Rendering()
+	{
+#if defined(ENABLE_EFFECTS11)
+		return globals::features::effects11.loaded && globals::features::effects11.enableEffect;
+#else
+		return false;
+#endif
+	}
+
 	bool Set(Mode mode)
 	{
 		if (!IsAvailable(mode))
