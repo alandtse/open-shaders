@@ -14,9 +14,12 @@
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
 	#if defined(SD_STATIC)
     float penetration;
-    precise float displacement = SDStaticDisplace(ToCameraRelative(clipPosition, eye), penetration);
+    SDStaticDrawSample drawSample;
+    bool matched;
+    precise float3 cameraRelative=ToCameraRelative(clipPosition,eye);
+    precise float displacement = SDStaticDisplace(cameraRelative, penetration, drawSample, matched);
 # if defined(SD_STATIC_HISTORY)
-    precise float previousDisplacement = SDStaticPreviousDisplace(ToCameraRelative(clipPosition, eye), displacement);
+    precise float previousDisplacement = SDStaticPreviousDisplace(cameraRelative, displacement, drawSample, matched);
 # endif
 #else
     precise float displacement = SampleDisplacement(windowPosition, BlanketAt(windowPosition));

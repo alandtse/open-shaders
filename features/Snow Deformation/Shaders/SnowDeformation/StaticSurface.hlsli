@@ -9,6 +9,9 @@
 #define SD_CAPTURE_STATIC 2u
 #define SD_CAPTURE_BLOCKER 3u
 
+static const int2 SDStaticDirections[8]={int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),int2(1,1),int2(-1,1),int2(1,-1),int2(-1,-1)};
+#define SD_STATIC_SUMMARY_TILE 16
+
 struct StaticSurfaceSample
 {
     float3 position;

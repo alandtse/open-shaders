@@ -1,36 +1,59 @@
 #include "SnowDeformation/StaticSurface.hlsli"
 #include "SnowDeformation/StaticParams.hlsli"
-Texture2D<float> CaptureDepth : register(t0);
-Texture2D<uint> CaptureClass : register(t1);
+Texture2D<uint> Links : register(t0);
 Texture2D<float4> Previous : register(t2);
 RWTexture2D<float4> Result : register(u0);
+
+// Four exact Jacobi steps per dispatch. The four-texel halo ensures that
+// the central 8x8 result never depends on another group's writes.
+groupshared float DistA[256];
+groupshared float DistB[256];
+groupshared float Step[256];
+groupshared uint Mask[256];
 [numthreads(8,8,1)]
-void main(uint3 id:SV_DispatchThreadID)
+void main(uint3 thread:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex)
 {
-    uint2 dims;
-    CaptureDepth.GetDimensions(dims.x,dims.y);
-    if(any(id.xy>=dims)) return;
-    int2 pixel=int2(id.xy);
-    float4 plane=Previous.Load(int3(pixel,0));
-    Result[pixel]=plane;
-    if(plane.w<0.5||plane.z<=0) return;
-    StaticSurfaceSample centre;
-    if(!SDReadSurface(CaptureDepth,CaptureClass,pixel,dims,StaticClipToCapture,centre)) return;
+    uint2 dims; Previous.GetDimensions(dims.x,dims.y);
+    int2 origin=int2(gid.xy*8)-4;
     float2 dx=mul(StaticClipToCapture,float4(2.0/dims.x,0,0,0)).xy;
     float2 dy=mul(StaticClipToCapture,float4(0,-2.0/dims.y,0,0)).xy;
-    float stepSize=min(SDSurfaceDistance(dx,plane.xy),SDSurfaceDistance(dy,plane.xy));
-    // Chebyshev lower estimate: diagonal steps cost the minimum axial step.
-    // Growing from a one-step seed also bounds the uncertified search radius.
-    float nearest=min(128.0,plane.z+stepSize);
-    static const int2 dirs[8]={int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),int2(1,1),int2(1,-1),int2(-1,1),int2(-1,-1)};
-    [unroll] for(uint i=0;i<8;++i) {
-        int2 q=pixel+dirs[i];
-        StaticSurfaceSample neighbor;
-        if(!SDReadSurface(CaptureDepth,CaptureClass,q,dims,StaticClipToCapture,neighbor)||!SDCaptureSupportsSnow(neighbor.kind)) { nearest=0; break; }
-        float4 other=Previous.Load(int3(q,0));
-        if(other.w<0.5 || SDPlaneResidual(centre.position,neighbor.position,plane.xy)>StaticTuning.x || SDPlaneResidual(neighbor.position,centre.position,other.xy)>StaticTuning.x) { nearest=0; break; }
-        float otherStep=min(SDSurfaceDistance(dx,other.xy),SDSurfaceDistance(dy,other.xy));
-        nearest=min(nearest,other.z+min(stepSize,otherStep));
+    [unroll] for(uint n=0;n<4;++n) {
+        uint j=index+n*64;
+        int2 p=origin+int2(j%16,j/16);
+        float4 plane=0;
+        uint mask=0;
+        if(all(p>=0)&&all(p<int2(dims))) {
+            plane=Previous.Load(int3(p,0));
+            mask=Links.Load(int3(p,0))&255u;
+        }
+        DistA[j]=plane.w>=0.5?plane.z:0;
+        Step[j]=min(SDSurfaceDistance(dx,plane.xy),SDSurfaceDistance(dy,plane.xy));
+        Mask[j]=mask;
     }
-    Result[pixel]=float4(plane.xy,nearest,plane.w);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for(uint iteration=0;iteration<4;++iteration) {
+        [unroll] for(uint n=0;n<4;++n) {
+            uint j=index+n*64;
+            int2 xy=int2(j%16,j/16);
+            int margin=int(iteration)+1;
+            if(any(xy<margin)||any(xy>=16-margin)) continue;
+            float old=(iteration&1)?DistB[j]:DistA[j];
+            float distance=0;
+            if(old>0 && Mask[j]==255u) {
+                distance=min(128.0,old+Step[j]);
+                [unroll] for(uint i=0;i<8;++i) {
+                    int k=int(j)+SDStaticDirections[i].x+16*SDStaticDirections[i].y;
+                    float other=(iteration&1)?DistB[k]:DistA[k];
+                    distance=min(distance,other+min(Step[j],Step[k]));
+                }
+            }
+            if(iteration&1) DistA[j]=distance; else DistB[j]=distance;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint2 pixel=gid.xy*8+thread.xy;
+    if(any(pixel>=dims)) return;
+    float4 plane=Previous.Load(int3(pixel,0));
+    plane.z=DistA[(thread.y+4)*16+thread.x+4];
+    Result[pixel]=plane;
 }

@@ -590,6 +590,15 @@ private:
 	bool staticFieldValid = false;
 	bool staticHistoryValid = false;
 	bool staticHistoryChangedCapture = false;
+	bool staticHistorySameRaise = false;
+	bool staticRaiseValid = false;
+	uint64_t staticRaiseFrame = 0;
+	RE::NiPoint3 staticRaisePlayer{}, staticRaiseCamera{};
+	float staticRaiseHeight = 0;
+	bool staticRaiseProbes = false;
+	uint64_t staticRaiseSettingsKey = 0;
+	std::unique_ptr<Texture2D> staticLinks, staticSummary, staticPreviousRaw;
+	winrt::com_ptr<ID3D11ComputeShader> staticLinksCS, staticSummaryCS, staticRawSummaryCS;
 	REX::W32::XMFLOAT4X4 staticHistoryProjection{};
 	RE::NiPoint3 staticHistoryEye{};
 	bool staticSelectionValid = false;
@@ -629,11 +638,13 @@ private:
 		std::vector<std::pair<uint32_t,uint32_t>> descriptors;
 	};
 	std::unordered_map<const RE::BSGeometry*, StaticFrameRoute> staticFrameRoutes;
+	std::map<std::pair<RE::BSShader*,uint32_t>,std::array<std::pair<uint32_t,uint32_t>,2>> staticFrameVariants;
 	struct StaticLightingPasses {
 		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty*, RE::BSGeometry*, uint32_t, RE::BSGraphics::BSShaderAccumulator*);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 	bool ValidateStaticPreflight(RE::BSRenderPass*, bool);
+	bool CachedStaticPixelCompatible(const DecalShaders&, ID3D11PixelShader*);
 	void BindStaticDrawResources();
 	void UpdateStaticDrawConstants();
 	bool BeginDecalDraw(RE::BSRenderPass* a_pass);

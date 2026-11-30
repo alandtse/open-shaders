@@ -28,22 +28,20 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 p = s.position + StaticEye.xyz;
     float3 relative = p - StaticSnapshotEye.xyz;
     float normalZ = rsqrt(1 + dot(plane.xy,plane.xy));
+    float2 fromPlayer=abs(p.xy-StaticPlayer.xy);
+    float fade=1-saturate((max(fromPlayer.x,fromPlayer.y)-3072.0)/896.0);
+    float inclination=smoothstep(SharedData::snowCoverSettings.minAngle,SharedData::snowCoverSettings.maxAngle,normalZ);
+    if(fade<=0 || inclination<=0) return;
     float dist = length(relative);
     float2 uv = p.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
-    float skyVisibility=1.0;
-#if defined(SKYLIGHTING)
-    if(StaticDrawOffset.w>0.5) {
-        sh2 sky=Skylighting::Sample(relative,float3(0,0,1));
-        skyVisibility=saturate(SphericalHarmonics::Unproject(sky,float3(0,0,1)));
-    }
-#endif
-    float rooftopLift=0;
+    // Upper bound on rooftop contribution before the expensive sky probe.
+    float rooftopMax=0;
     if(StaticDrawOffset.x>0.5) {
         float modelHeight=Classified.Load(int3(id.xy,0)).y;
         float height=max(SharedData::snowCoverSettings.RooftopHeight,1e-3);
-        rooftopLift=SharedData::snowCoverSettings.RooftopSnow*smoothstep(SharedData::snowCoverSettings.RooftopExposure,1.0,skyVisibility)*smoothstep(0.5*height,height,modelHeight);
+        rooftopMax=SharedData::snowCoverSettings.RooftopSnow*smoothstep(0.5*height,height,modelHeight);
     }
-    float environment = (p.z + rooftopLift - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMap.SampleLevel(LinearSampler,uv,0)-0.5)*SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
+    float environment = (p.z - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMap.SampleLevel(LinearSampler,uv,0)-0.5)*SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
     float weatherStart = SharedData::snowCoverSettings.WeatherFadeStart;
     float weatherEnd = max(weatherStart+1,SharedData::snowCoverSettings.WeatherFadeEnd);
     float wobble = 1000*sin(p.z*0.001+cos(p.x*p.y*0.001));
@@ -53,9 +51,20 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 waterCell = (int2)round(relative.xy/4096.0+2.5-cellFraction);
     float waterHeight = -2147483648.0;
     if (all(waterCell>=0)&&all(waterCell<5)) waterHeight = SharedData::WaterData[waterCell.x+waterCell.y*5].w;
-    float amount = max(saturate(max(environment,weather))-smoothstep(-64.0,8.0,waterHeight-relative.z),0)*smoothstep(SharedData::snowCoverSettings.minAngle,SharedData::snowCoverSettings.maxAngle,normalZ);
+    float waterFade=smoothstep(-64.0,8.0,waterHeight-relative.z);
+    float blend=max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
     float objectStart = SharedData::snowCoverSettings.ObjectFadeStart;
-    amount *= 1-smoothstep(objectStart,max(objectStart+1,SharedData::snowCoverSettings.ObjectFadeEnd),dist)*SharedData::snowCoverSettings.ObjectFadeAmount;
+    float objectFade=1-smoothstep(objectStart,max(objectStart+1,SharedData::snowCoverSettings.ObjectFadeEnd),dist)*SharedData::snowCoverSettings.ObjectFadeAmount;
+    if(objectFade<=0 || saturate(max(environment+max(rooftopMax,0)/blend,weather))<=waterFade) return;
+    float skyVisibility=1.0;
+#if defined(SKYLIGHTING)
+    if(StaticDrawOffset.w>0.5) {
+        sh2 sky=Skylighting::Sample(relative,float3(0,0,1));
+        skyVisibility=saturate(SphericalHarmonics::Unproject(sky,float3(0,0,1)));
+    }
+#endif
+    float rooftopLift=rooftopMax*smoothstep(SharedData::snowCoverSettings.RooftopExposure,1.0,skyVisibility);
+    float amount=max(saturate(max(environment+rooftopLift/blend,weather))-waterFade,0)*inclination*objectFade;
 #if defined(SKYLIGHTING)
     if (StaticDrawOffset.w > 0.5) amount *= smoothstep(0,0.75,skyVisibility);
 #endif
@@ -67,6 +76,5 @@ void main(uint3 id : SV_DispatchThreadID)
         melt=max(melt,1-smoothstep(r*r*0.25,r*r,dot(d,d)));
     }
     amount *= 1-melt*SharedData::snowCoverSettings.FireMeltStrength;
-    float2 fromPlayer=abs(p.xy-StaticPlayer.xy);
-    Raise[id.xy]=saturate(amount)*StaticPlayer.z*(1-saturate((max(fromPlayer.x,fromPlayer.y)-3072.0)/896.0));
+    Raise[id.xy]=saturate(amount)*StaticPlayer.z*fade;
 }
