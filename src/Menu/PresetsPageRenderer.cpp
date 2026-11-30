@@ -571,10 +571,17 @@ void PresetsPageRenderer::RenderList()
 	const char* activeLabel = T("menu.presets.active", "Active");
 	const char* inactiveLabel = T("common.inactive", "Inactive");
 	const char* invalidLabel = T("menu.presets.invalid", "Invalid");
+	float bodyHeight;
+	float metaHeight;
+	{
+		MenuFonts::FontRoleGuard sub(Menu::FontRole::Subtext);
+		metaHeight = ImGui::GetTextLineHeight();
+	}
 	float maxBadgesWidth = 0.0f;
 	float maxStatusWidth = 0.0f;
 	{
 		MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
+		bodyHeight = ImGui::GetTextLineHeight();
 		maxStatusWidth = std::max({ ImGui::CalcTextSize(activeLabel).x, ImGui::CalcTextSize(inactiveLabel).x, ImGui::CalcTextSize(invalidLabel).x });
 		for (size_t idx : indices) {
 			const auto& pack = catalog.GetPacks()[idx];
@@ -583,9 +590,10 @@ void PresetsPageRenderer::RenderList()
 	}
 	const bool badgesBesideName = textWidth - rowInset - maxBadgesWidth - statusGap - maxStatusWidth >= ImGui::GetFontSize() * kMinRowNameFontSizes;
 	const bool statusBesideBadges = badgesBesideName || maxBadgesWidth + statusGap + maxStatusWidth <= textWidth;
-	const float textLines = badgesBesideName ? 2.0f : statusBesideBadges ? 3.0f :
-	                                                                       4.0f;
-	const float rowHeight = std::max({ logoSize, ImGui::GetTextLineHeightWithSpacing() * textLines, controlsHeight }) + rowPad * 2.0f;
+	const float bodyLines = badgesBesideName ? 1.0f : statusBesideBadges ? 2.0f :
+	                                                                       3.0f;
+	const float textHeight = (bodyHeight + rowGap) * bodyLines + metaHeight;
+	const float rowHeight = std::max({ logoSize, textHeight, controlsHeight }) + rowPad * 2.0f;
 	std::string moveId;
 	bool moveRaise = false;
 
@@ -645,8 +653,8 @@ void PresetsPageRenderer::RenderList()
 					ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, isActive ? 1.0f : ImGui::GetStyle().DisabledAlpha)));
 		}
 
-		ImGui::SameLine(0.0f, rowInset);
-		ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, rowOrigin.y + rowPad));
+		const float textTop = rowOrigin.y + (rowHeight - textHeight) * 0.5f;
+		ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + logoSize + 2.0f * rowInset, textTop));
 		ImGui::BeginGroup();
 		{
 			MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
@@ -655,13 +663,14 @@ void PresetsPageRenderer::RenderList()
 			BrowserUI::EllipsizedText(pack.name.c_str(), badgesBesideName ? textWidth - trailingWidth : textWidth,
 				ImGui::GetStyleColorVec4(ImGuiCol_Text));
 
-			if (badgesBesideName)
-				ImGui::SameLine(0.0f, rowInset);
+			if (badgesBesideName) {
+				const ImVec2 titleMax = ImGui::GetItemRectMax();
+				ImGui::SetCursorScreenPos(ImVec2(titleMax.x + rowInset, textTop));
+			}
 			DrawBackendBadges(pack.IsE11(), pack.IsCS(), pack.IsBaseline(), true, !isActive);
 			const float statusRight = rowOrigin.x + rowWidth - rowInset - (reorderable ? controlsWidth : 0.0f);
-			if (statusBesideBadges)
-				ImGui::SameLine(0.0f, statusGap);
-			ImGui::SetCursorScreenPos(ImVec2(statusRight - stateWidth, ImGui::GetCursorScreenPos().y));
+			const float statusY = statusBesideBadges ? ImGui::GetItemRectMin().y : ImGui::GetCursorScreenPos().y;
+			ImGui::SetCursorScreenPos(ImVec2(statusRight - stateWidth, statusY));
 			ImGui::TextColored(!pack.valid ? theme.StatusPalette.Error : isActive ? theme.StatusPalette.SuccessColor :
 																					ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
 				"%s", stateLabel);
