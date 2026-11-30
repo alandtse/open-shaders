@@ -1855,10 +1855,11 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 			for (auto* feature : Feature::GetFeatureList()) {
 				const auto name = feature->GetName();
 				const auto base = featureSettingsBases.find(name);
-				if (!feature->loaded || !feature->HasPersonalSettings() || base == featureSettingsBases.end())
+				if (!feature->HasPersonalSettings() || base == featureSettingsBases.end())
 					continue;
 				const auto saved = userFeatureEdits.find(name);
-				settings[name] = Util::Settings::BuildUserOverride(settings[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+				const auto& edits = saved != userFeatureEdits.end() ? *saved : json::object();
+				settings[name] = feature->loaded ? Util::Settings::BuildUserOverride(settings[name], *base, edits) : edits;
 				if (settings[name].empty())
 					settings.erase(name);
 				PresetState::MarkNormalizedFeatureEdits(presetState, name);

@@ -688,7 +688,7 @@ void CSUtility::OnWeatherColorsUpdated(RE::Sky* a_sky)
 
 	const Settings defaults{};
 	a_sky->skyColor[RE::TESWeather::ColorTypes::kEffectLighting] *= Util::ClampFiniteOrDefault(settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.effectBrightness);
-	if (PostProcessingMode::Get() != PostProcessingMode::Mode::Effects11)
+	if (!PostProcessingMode::IsEffects11Rendering())
 		a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
 }
 
