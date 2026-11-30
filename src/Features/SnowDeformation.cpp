@@ -1,5 +1,6 @@
 #include "SnowDeformation.h"
 #include "Utils/DebugSection.h"
+#include "Utils/PrecipitationCapture.h"
 
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -383,9 +384,11 @@ namespace
 		return true;
 	}
 
-	bool GenerateDecalLayout(const std::vector<ParsedElement>& a_elements, std::string& a_layout, std::string& a_outLayout, std::string& a_fields, std::string& a_world, std::string& a_worldPosition, bool& a_hasDistances)
+	bool GenerateDecalLayout(const std::vector<ParsedElement>& a_elements, std::string& a_layout, std::string& a_outLayout, std::string& a_fields, std::string& a_world, std::string& a_worldPosition, bool& a_hasDistances, bool a_static = false, bool a_lighting = false)
 	{
 		bool position = false;
+		bool hasPenetration = false;
+		bool hasDisplacement = false;
 		for (size_t i = 0; i < a_elements.size(); ++i) {
 			const auto& element = a_elements[i];
 			const int components = std::popcount(static_cast<unsigned>(element.mask));
@@ -414,12 +417,20 @@ namespace
 				continue;
 			}
 			a_fields += std::format("{}({});", element.type == 3 ? "SD_INTERPOLATE" : "SD_COPY", field);
+			if (a_static && a_lighting && element.type == 3 && components == 4 && _stricmp(element.name.c_str(), "TEXCOORD") == 0 && element.index == 12) {
+				a_world += std::format("output.{}.w = penetration;", field);
+				hasPenetration = true;
+			}
+			if (a_static && a_lighting && element.type == 3 && components == 1 && _stricmp(element.name.c_str(), "TEXCOORD") == 0 && element.index == 16) {
+				a_world += std::format("output.{} = displacement;", field);
+				hasDisplacement = true;
+			}
 			if (element.type == 3 && components >= 3 && _stricmp(element.name.c_str(), "POSITION") == 0 && (element.index == 1 || element.index == 2))
 				a_world += std::format("output.{}.z += displacement;", field);
 			if (element.type == 3 && components >= 3 && _stricmp(element.name.c_str(), "POSITION") == 0 && element.index == 1)
 				a_worldPosition = field;
 		}
-		return position;
+		return position && (!a_static || !a_lighting || (hasPenetration && hasDisplacement && !a_worldPosition.empty()));
 	}
 
 	bool IsLandscapeGeometry(RE::BSGeometry* a_geometry)
@@ -585,6 +596,7 @@ namespace
 	{
 		RE::NiPoint3 centre;
 		float landZ = 0.0f;
+		float supportZ = 0.0f;
 		float halfLength = 0.0f;
 		float halfWidth = 0.0f;
 		float forwardX = 1.0f;
@@ -711,6 +723,7 @@ namespace
 				p = q = a_out.centre = points[best];
 				a_out.landZ = ground[best];
 			}
+			a_out.supportZ = a_out.centre.z - radius;
 			const float span = std::hypot(q.x - p.x, q.y - p.y);
 			a_out.halfLength = SnowDeformationMath::ContactHalfLength(radius, span);
 			a_out.halfWidth = radius;
@@ -750,6 +763,7 @@ namespace
 			return ContactProjection::Unsupported;
 		const float along = (lo + hi) * 0.5f, across = (sideLo + sideHi) * 0.5f;
 		a_out.centre = RE::NiPoint3(along * fx - across * fy, along * fy + across * fx, bottom);
+		a_out.supportZ = bottom;
 		a_out.halfLength = (hi - lo) * 0.5f;
 		a_out.halfWidth = (sideHi - sideLo) * 0.5f;
 		if (!IsFinite(a_out.centre) || !(a_out.halfLength > 0.0f) || !(a_out.halfWidth > 0.0f))
@@ -1163,6 +1177,13 @@ void SnowDeformation::ClearShaderCache()
 	lightingLayouts.clear();
 	depthLayouts.clear();
 	decalShaders.clear();
+	staticShaders.clear();
+	staticClassCS = nullptr;
+	staticPlaneCS = nullptr;
+	staticRaiseCS = nullptr;
+	staticFieldCS = nullptr;
+	staticFailed = false;
+	ResetStaticField();
 	lightingRejected.clear();
 	lightingLayoutSeen = false;
 }
@@ -1253,6 +1274,7 @@ void SnowDeformation::ClearLevel(Level& a_level)
 
 void SnowDeformation::ClearField()
 {
+	ResetStaticField();
 	for (auto& level : levels)
 		ClearLevel(level);
 	windowValid = false;
@@ -1336,7 +1358,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 	if (const auto sunk = actorSinks.find(owner); sunk != actorSinks.end() && sunk->second.applied)
 		applied = sunk->second.sink;
 
-	auto makeStamp = [&](const RE::NiPoint3& a_centre, float a_radius, float a_landZ, float a_motionX, float a_motionY, bool a_boot, float a_halfWidth = 0.0f, float a_forwardX = 1.0f, float a_forwardY = 0.0f) {
+	auto makeStamp = [&](const RE::NiPoint3& a_centre, float a_radius, float a_landZ, float a_motionX, float a_motionY, bool a_boot, float a_halfWidth = 0.0f, float a_forwardX = 1.0f, float a_forwardY = 0.0f, float a_supportZ = 0.0f, bool a_staticOnly = false, bool a_staticContact = false) {
 		Stamp stamp{};
 		stamp.x = a_centre.x;
 		stamp.y = a_centre.y;
@@ -1365,6 +1387,9 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		stamp.landZ = a_landZ;
 		stamp.normalZ = LandNormalZ(tes, a_centre, a_landZ);
 		stamp.owner = owner;
+		stamp.supportZ = a_supportZ;
+		stamp.staticContact = a_staticContact;
+		stamp.staticOnly = a_staticOnly;
 		a_stamps.push_back(stamp);
 	};
 
@@ -1465,6 +1490,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 	const float shapeReach = std::max(kFootReach, wadeHeight + kWadeReachMargin);
 	const size_t reserve = trail ? 1 : 0;
 	const bool booted = oriented && !a_actor->IsDead() && !a_actor->IsInRagdollState();
+	const bool routeStatic = staticGatherReady.load(std::memory_order_relaxed);
 	for (const auto& contact : contactScratch) {
 		if (a_stamps.size() + reserve >= kMaxStamps || a_stamps.size() - firstStamp + reserve >= kMaxStampsPerActor)
 			break;
@@ -1476,6 +1502,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		// Unsupported shapes retain the old approximation. A valid shape that missed the ground never falls back.
 		if (projection == ContactProjection::Unsupported && bottom <= position.z + shapeReach) {
 			footprint.centre = contact.centre;
+			footprint.supportZ = bottom;
 			footprint.halfLength = contact.radius;
 			footprint.halfWidth = contact.radius;
 			pressed = tes->GetLandHeight(contact.centre, footprint.landZ) && bottom >= footprint.landZ - kBelowGroundLimit && bottom - footprint.landZ <= kGroundClearance;
@@ -1491,7 +1518,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		const void* wadeKey = static_cast<const std::byte*>(contact.key) + 1;
 
 		if (pressed) {
-			makeStamp(footprint.centre, footprint.halfLength, footprint.landZ, motionX, motionY, booted && IsFootCollision(contact.object), footprint.halfWidth, footprint.forwardX, footprint.forwardY);
+			makeStamp(footprint.centre, footprint.halfLength, footprint.landZ, motionX, motionY, booted && IsFootCollision(contact.object), footprint.halfWidth, footprint.forwardX, footprint.forwardY, footprint.supportZ, false, routeStatic);
 			if (wadeHeight > 0.0f) {
 				float wadeX = 0.0f;
 				float wadeY = 0.0f;
@@ -1507,7 +1534,45 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		if (wadeHeight > 0.0f && bottom <= position.z + shapeReach && tes->GetLandHeight(contact.centre, shapeLandZ) && bottom >= shapeLandZ - kBelowGroundLimit && GetShapeSegment(contact.object, contact.centre, segment)) {
 			segment.low.z += lift;
 			segment.high.z += lift;
+			const size_t beforeWade = a_stamps.size();
 			makeWade(segment, shapeLandZ, wadeKey);
+			if (a_stamps.size() > beforeWade) {
+				a_stamps.back().staticContact = routeStatic;
+				a_stamps.back().supportZ = segment.low.z - segment.radius;
+				continue;
+			}
+		}
+		if (routeStatic && bottom <= position.z + shapeReach) {
+			ShapeFrame frame;
+			RE::NiPoint3 support = contact.centre;
+			float radius = contact.radius;
+			support.z = bottom;
+			if (LoadShapeFrame(contact.object, frame)) {
+				if (frame.shape->type == RE::hkpShapeType::kCapsule) {
+					const auto* capsule = static_cast<const RE::hkpCapsuleShape*>(frame.shape);
+					const auto a = frame.ToWorld(capsule->vertexA);
+					const auto b = frame.ToWorld(capsule->vertexB);
+					radius = capsule->radius * frame.scale;
+					support = a.z <= b.z ? a : b;
+					support.z += lift - radius;
+				} else if (ConvexActorShape(frame.shape)) {
+					if (footprint.halfLength > 0.0f && footprint.halfWidth > 0.0f) {
+						support = footprint.centre;
+						support.z = footprint.supportZ;
+						radius = footprint.halfLength;
+					} else {
+						float lowZ, highZ;
+						if (ProjectionRange(frame, 0, 0, 1, lowZ, highZ))
+							support.z = lowZ + lift;
+					}
+				}
+			}
+			float baseZ = 0.0f;
+			if (IsFinite(support) && radius > 0.0f && radius <= 128.0f && tes->GetLandHeight(support, baseZ) && support.z > baseZ + kGroundClearance) {
+				const bool elliptical = frame.shape && frame.shape->type != RE::hkpShapeType::kCapsule && footprint.halfWidth > 0.0f;
+				makeStamp(support, radius, baseZ, 0.0f, 0.0f, booted && IsFootCollision(contact.object), elliptical ? footprint.halfWidth : 0.0f, footprint.forwardX, footprint.forwardY, support.z, true, true);
+				continue;
+			}
 		}
 	}
 
@@ -1517,7 +1582,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		float motionY = 0.0f;
 		TrackShapeMotion(a_actor, position, pressed, motionX, motionY);
 		if (pressed)
-			makeStamp(position, boundRadius(), landZ, motionX, motionY, booted);
+			makeStamp(position, boundRadius(), landZ, motionX, motionY, booted, 0.0f, 1.0f, 0.0f, position.z, false, routeStatic);
 	}
 
 	if (trail && a_stamps.size() < kMaxStamps) {
@@ -2915,6 +2980,8 @@ void SnowDeformation::UpdateField()
 	}
 
 	const bool snowCover = IsSnowCoverActive();
+	const auto& staticSky = globals::features::skylighting;
+	UpdateStaticField(position, snowDecay, snowCover && snapshotValid, updateSkylighting && staticSky.loaded && staticSky.texProbeArray && staticSky.texProbeArray->srv);
 	probeOwners.clear();
 	probeStampsPresent = false;
 	stampSnow.clear();
@@ -2923,6 +2990,8 @@ void SnowDeformation::UpdateField()
 	uint32_t kept = 0;
 	for (size_t s = 0; s < frameStamps.size() && kept < kMaxStamps; ++s) {
 		auto stamp = frameStamps[s];
+		if (stamp.staticOnly)
+			continue;
 		if (stamp.kind != kKindPress || !settings.SoftGround || surfaceResponse[stamp.ground].x <= 0.0f)
 			stamp.ground = 0;
 		if ((stamp.kind == kKindWade || stamp.kind == kKindProbe) && !blanketActive)
@@ -3461,6 +3530,7 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 	params.SlotParams1[2] = kWindowTiles;
 	params.SlotParams1[3] = static_cast<int32_t>(kSlots - 1);
 	drawConstants->Update(params);
+	UpdateStaticDrawConstants();
 
 	boundCamera = key;
 	return true;
@@ -3470,7 +3540,9 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 {
 	if (drawActive)
 		EndLandscapeDraw();
-	if (shaderCompileFailed || !windowValid)
+	if (Util::PrecipitationCapture::currentPurpose == Util::PrecipitationCapture::Purpose::SnowSurface || shaderCompileFailed || !windowValid)
+		return;
+	if (!IsLandscapePass(a_pass) && BeginStaticDraw(a_pass, a_kind))
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;
@@ -3596,7 +3668,7 @@ bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 	return true;
 }
 
-const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11VertexShader* a_bound)
+const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11VertexShader* a_bound, bool a_static, bool a_lighting)
 {
 	const RE::BSGraphics::VertexShader* source = nullptr;
 	auto vanilla = *globals::game::currentVertexShader;
@@ -3613,15 +3685,16 @@ const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11Vert
 	uint64_t checksum[2] = {};
 	std::memcpy(checksum, source->rawBytecode + 4, sizeof(checksum));
 	const uint64_t key = checksum[0] ^ (checksum[1] * 0x9E3779B97F4A7C15ull);
-	auto found = decalShaders.find(key);
-	if (found != decalShaders.end())
+	auto& shaderMap = a_static ? staticShaders : decalShaders;
+	auto found = shaderMap.find(key);
+	if (found != shaderMap.end())
 		return found->second.failed ? nullptr : &found->second;
 
-	auto& entry = decalShaders[key];
+	auto& entry = shaderMap[key];
 	std::vector<ParsedElement> elements;
 	std::string layout, outLayout, fields, world, worldPosition;
 	bool hasDistances = false;
-	if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, outLayout, fields, world, worldPosition, hasDistances) || (globals::game::isVR && worldPosition.empty())) {
+	if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, outLayout, fields, world, worldPosition, hasDistances, a_static, a_lighting) || (globals::game::isVR && worldPosition.empty())) {
 		entry.failed = true;
 		logger::info("[SnowDeformation] Decal vertex shader {:X} has no usable output layout; its decals stay undisplaced", source->id);
 		return nullptr;
@@ -3635,6 +3708,8 @@ const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11Vert
 		defines.push_back({ "SD_CLIPCULL", "1" });
 	if (globals::game::isVR)
 		defines.push_back({ "VR", "" });
+	if (a_static)
+		defines.push_back({ "SD_STATIC", "1" });
 	entry.hs.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines, "hs_5_0")));
 	entry.ds.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines, "ds_5_0")));
 	entry.failed = !entry.hs || !entry.ds;
@@ -3692,10 +3767,14 @@ void SnowDeformation::ApplyDrawState()
 		EndLandscapeDraw();
 		return;
 	}
-	if (activeKind == DrawKind::Depth)
-		prepassRouted.insert(activeGeometry);
+	if (activeKind == DrawKind::Depth) {
+		if (staticDraw)
+			staticPrepassRouted.insert(activeGeometry);
+		else
+			prepassRouted.insert(activeGeometry);
+	}
 
-	if (globals::game::isVR && activeKind != DrawKind::Lighting && activeKind != DrawKind::Decal) {
+	if (!staticDraw && globals::game::isVR && activeKind != DrawKind::Lighting && activeKind != DrawKind::Decal) {
 		// Terrain Blending re-draws terrain with the engine's own vertex shader, whose outputs sit in a different register order.
 		ID3D11VertexShader* bound = nullptr;
 		context->VSGetShader(&bound, nullptr, nullptr);
@@ -3728,6 +3807,7 @@ void SnowDeformation::ApplyDrawState()
 	context->DSSetConstantBuffers(0, 1, &constants);
 	context->DSSetShaderResources(0, 5, domainResources);
 	context->DSSetSamplers(0, 1, &sampler);
+	BindStaticDrawResources();
 	context->HSSetShader(activeHS, nullptr, 0);
 	context->DSSetShader(activeDS, nullptr, 0);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
@@ -3739,6 +3819,7 @@ void SnowDeformation::EndLandscapeDraw()
 	if (!drawActive)
 		return;
 	drawActive = false;
+	staticDraw = false;
 	activeGeometry = nullptr;
 	activeHS = nullptr;
 	activeDS = nullptr;
@@ -3754,6 +3835,10 @@ void SnowDeformation::EndLandscapeDraw()
 	context->DSSetShader(nullptr, nullptr, 0);
 	context->HSSetShaderResources(0, 5, nullViews);
 	context->DSSetShaderResources(0, 5, nullViews);
+	context->HSSetShaderResources(5, 5, nullViews);
+	context->DSSetShaderResources(5, 5, nullViews);
+	context->HSSetConstantBuffers(1, 1, nullBuffers);
+	context->DSSetConstantBuffers(1, 1, nullBuffers);
 	context->HSSetConstantBuffers(0, 1, nullBuffers);
 	context->DSSetConstantBuffers(0, 1, nullBuffers);
 	if (globals::game::isVR) {
@@ -3771,6 +3856,7 @@ void SnowDeformation::UpdateFieldOnce()
 		return;
 	fieldUpdated = true;
 	++frameIndex;
+	std::erase_if(staticLightingSeen, [this](const auto& entry) { return frameIndex > entry.second.frame + 1; });
 	UpdateField();
 }
 
@@ -3811,6 +3897,11 @@ void SnowDeformation::Prepass()
 	snapshotValid = snapshot(state->sharedDataCB->CB(), sharedSnapshot, "SnowDeformation::SharedDataSnapshot") &&
 	                snapshot(state->featureDataCB->CB(), featureSnapshot, "SnowDeformation::FeatureDataSnapshot");
 	snapshotEye = Util::GetEyePosition(0);
+	if (staticCapturePending && !staticCaptures[1 - staticCaptureIndex].ready) {
+		auto& capture = staticCaptures[1 - staticCaptureIndex];
+		capture.eye = snapshotEye;
+		capture.ready = snapshotValid;
+	}
 }
 
 void SnowDeformation::GameLoaded()
@@ -3856,6 +3947,7 @@ void SnowDeformation::Hooks::Main_RenderDepth::thunk(bool a1, bool a2)
 	auto& singleton = globals::features::snowDeformation;
 	singleton.EndLandscapeDraw();
 	singleton.prepassRouted.clear();
+	singleton.staticPrepassRouted.clear();
 	singleton.prepassRejected.clear();
 	singleton.mainCamera.valid = false;
 	singleton.inZPrepass = true;
@@ -4009,6 +4101,9 @@ void SnowDeformation::Hooks::Install()
 void SnowDeformation::PostPostLoad()
 {
 	Hooks::Install();
+	stl::write_vfunc<0x2D, StaticCapturePass>(RE::VTABLE_BSLightingShaderProperty[0]);
+	Util::PrecipitationCapture::surfaceCallback = +[] { globals::features::snowDeformation.CaptureStaticSurface(); };
+	Util::PrecipitationCapture::Install();
 }
 
 void SnowDeformation::DataLoaded()
@@ -4115,6 +4210,12 @@ void SnowDeformation::DrawDebugSection()
 	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors, deepestSink);
 	ImGui::Text("%s: %s (%u / %d)", T(TKEY("debug_blanket"), "Snow blanket (land texels ready)"), blanketActive ? T("common.yes", "Yes") : T("common.no", "No"), blanketReady,
 		kBlanketTexels * kBlanketTexels);
+	ImGui::Text("Static snow: %s", staticFailed ? "Unavailable" : (staticReady ? "Ready" : "Waiting"));
+	if (staticReady) {
+		BUFFER_VIEWER_NODE_TITLE(staticCaptures[staticCaptureIndex].depth[0], "Static zenith depth", 0.25f)
+		BUFFER_VIEWER_NODE_TITLE(staticRaise, "Static blanket raise", 0.25f)
+		BUFFER_VIEWER_NODE_TITLE(staticPlane, "Static surface plane", 0.25f)
+	}
 	if (ImGui::Button(T(TKEY("clear_prints"), "Clear Prints")))
 		ClearField();
 }
@@ -4161,6 +4262,8 @@ json SnowDeformation::GetDiagnostics()
 		{ "Snowfall", debugShown.snowfall },
 		{ "LandscapeLayoutSeen", lightingLayoutSeen },
 		{ "BlanketActive", blanketActive },
+		{ "StaticReady", staticReady },
+		{ "StaticFailed", staticFailed },
 		{ "BlanketReadyTexels", blanketReady },
 		{ "SunkActors", sunkActors },
 		{ "DeepestSink", deepestSink }
@@ -4200,3 +4303,396 @@ void SnowDeformation::RestoreDefaultSettings()
 }
 
 #undef I18N_KEY_PREFIX
+
+namespace
+{
+	constexpr uint32_t kStaticFieldSize = 1024;
+	constexpr float kStaticFieldCell = 2.0f;
+	constexpr float kStaticCaptureExtent = 4096.0f;
+	constexpr uint64_t kStaticCaptureInterval = 60;
+	constexpr float kStaticCaptureMove = 128.0f;
+	constexpr float kStaticResidual = 2.0f;
+	constexpr float kStaticMatch = 1.5f;
+
+	struct alignas(16) StaticParams
+	{
+		REX::W32::XMFLOAT4X4 inverse, projection;
+		PackedFloat4 eye, player, origin, snapshot, drawOffset, tuning;
+	};
+	struct alignas(16) StaticStampParams
+	{
+		PackedFloat4 control;
+		PackedFloat4 points[SnowDeformation::kMaxStamps];
+		PackedFloat4 shapes[SnowDeformation::kMaxStamps];
+		PackedFloat4 rims[SnowDeformation::kMaxStamps];
+	};
+	static_assert(sizeof(StaticParams) == 224);
+	static_assert(sizeof(StaticStampParams) == (1 + 3 * SnowDeformation::kMaxStamps) * 16);
+
+	std::unique_ptr<Texture2D> MakeStaticTexture(uint32_t a_width, uint32_t a_height, DXGI_FORMAT a_format, const char* a_name)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = a_width;
+		desc.Height = a_height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = a_format;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		auto result = std::make_unique<Texture2D>(desc, a_name);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = a_format;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srv.Texture2D.MipLevels = 1;
+		result->CreateSRV(srv);
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+		uav.Format = a_format;
+		uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+		result->CreateUAV(uav);
+		return result;
+	}
+
+	bool StaticGeometry(RE::BSGeometry* a_geometry)
+	{
+		if (!a_geometry || !a_geometry->AsTriShape() || a_geometry->GetGeometryRuntimeData().skinInstance || a_geometry->HasAnimation())
+			return false;
+		auto* ref = a_geometry->GetUserData();
+		auto* base = ref ? ref->GetBaseObject() : nullptr;
+		return base && base->GetFormType() == RE::FormType::Static && !ref->IsActor() && !ref->CanBeMoved() && !base->IsBoundAnimObject();
+	}
+}
+
+bool SnowDeformation::StaticEligible(RE::BSGeometry* a_geometry) const
+{
+	if (!StaticGeometry(a_geometry))
+		return false;
+	const auto& cover = globals::features::snowCover;
+	const char* name = a_geometry->name.c_str();
+	if (cover.blacklist.contains(name ? std::string_view(name) : std::string_view{}))
+		return false;
+	auto* property = a_geometry->GetGeometryRuntimeData().shaderProperty.get();
+	if (!property)
+		return false;
+	using F = RE::BSShaderProperty::EShaderPropertyFlag;
+	const auto alpha = static_cast<RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get());
+	return property->flags.any(F::kZBufferWrite) && property->flags.none(F::kTreeAnim, F::kSkinned, F::kRefraction, F::kTempRefraction, F::kEyeReflect, F::kDecal, F::kDynamicDecal, F::kLODLandscape, F::kLODObjects, F::kHDLODObjects) && !alpha;
+}
+
+RE::BSShaderProperty::RenderPassArray* SnowDeformation::StaticCapturePass::thunk(RE::BSLightingShaderProperty* a_property, RE::BSGeometry* a_geometry, uint32_t a_mode, RE::BSGraphics::BSShaderAccumulator* a_accumulator)
+{
+	if (Util::PrecipitationCapture::currentPurpose != Util::PrecipitationCapture::Purpose::SnowSurface)
+		return func(a_property, a_geometry, a_mode, a_accumulator);
+	auto& self = globals::features::snowDeformation;
+	auto* passes = &a_property->occlusionPasses;
+	passes->Clear();
+	using F = RE::BSShaderProperty::EShaderPropertyFlag;
+	using U = RE::BSUtilityShader::Flags;
+	const bool terrain = IsLandscapeGeometry(a_geometry);
+	if (!a_property->flags.any(F::kZBufferWrite) || a_property->flags.any(F::kSkinned, F::kTreeAnim, F::kLODLandscape, F::kLODObjects, F::kHDLODObjects, F::kRefraction, F::kTempRefraction, F::kDecal, F::kDynamicDecal) || (!terrain && !StaticGeometry(a_geometry)))
+		return passes;
+	const uint32_t mode = self.staticCaptureMode.load(std::memory_order_acquire);
+	if ((mode == 1 && !self.StaticEligible(a_geometry)) || (mode == 2 && !terrain))
+		return passes;
+	const auto alpha = static_cast<RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get());
+	if (alpha && !alpha->GetAlphaTesting())
+		return passes;
+	auto batch = a_accumulator->GetRuntimeData().batchRenderer;
+	batch->geometryGroups[14]->flags &= ~1;
+	stl::enumeration<U> technique;
+	technique.set(U::RenderDepth);
+	if (a_property->flags.any(F::kVertexColors)) technique.set(U::Vc);
+	if (alpha && alpha->GetAlphaTesting()) { technique.set(U::Texture); technique.set(U::AlphaTest); }
+	constexpr uint32_t utilityGeneralStart = 0x2B;
+	passes->EmplacePass(globals::game::utilityShader, a_property, a_geometry, technique.underlying() + utilityGeneralStart);
+	return passes;
+}
+
+void SnowDeformation::ResetStaticField()
+{
+	staticReady = false;
+	staticCapturePending = false;
+	staticGatherReady.store(false, std::memory_order_relaxed);
+	staticFieldValid = false;
+	staticCaptureFrame = 0;
+	for (auto& capture : staticCaptures) capture.ready = false;
+	staticPrepassRouted.clear();
+	staticLightingSeen.clear();
+}
+
+void SnowDeformation::CaptureStaticSurface()
+{
+	if (staticFailed || staticCapturePending || !IsActiveContext() || !IsSnowCoverActive() || settings.BlanketHeight <= 0.0f || globals::state->isMapMenuOpen || globals::game::isVR)
+		return;
+	auto* sky = globals::game::sky;
+	auto* renderer = globals::game::renderer;
+	auto* player = globals::game::player;
+	if (!sky || !sky->precip || !renderer || !player || !player->GetWorldspace()) return;
+	const auto position = player->GetPosition();
+	const auto world = player->GetWorldspace()->GetFormID();
+	const auto& active = staticCaptures[staticCaptureIndex];
+	if (active.ready && active.worldspace == world && std::max(std::abs(active.centre.x-position.x), std::abs(active.centre.y-position.y)) < kStaticCaptureMove && globals::state->frameCount - staticCaptureFrame < kStaticCaptureInterval)
+		return;
+	CS_GPU_PASS("SnowDeformation::StaticCapture");
+	auto& next = staticCaptures[1-staticCaptureIndex];
+	next.ready = false;
+	auto& target = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPRECIPITATION_OCCLUSION_MAP];
+	if (!target.texture || !target.depthSRV || !target.views[0]) return;
+	try {
+		D3D11_TEXTURE2D_DESC desc{};
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+		target.texture->GetDesc(Util::AsW32(&desc));
+		target.depthSRV->GetDesc(Util::AsW32(&srv));
+		target.views[0]->GetDesc(Util::AsW32(&dsv));
+		if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.Width == 0 || desc.Height == 0) return;
+		constexpr const char* names[] = { "SnowDeformation::StaticAllDepth", "SnowDeformation::StaticEligibleDepth", "SnowDeformation::StaticLandDepth" };
+		for (size_t i=0;i<next.depth.size();++i) {
+			if (!next.depth[i] || next.depth[i]->desc.Width != desc.Width || next.depth[i]->desc.Height != desc.Height || next.depth[i]->desc.Format != desc.Format) {
+				auto texture = std::make_unique<Texture2D>(desc,names[i]);
+				texture->CreateSRV(srv);
+				texture->CreateDSV(dsv);
+				next.depth[i] = std::move(texture);
+			}
+		}
+		static float& cube = RE::Precipitation::GetCubeSize();
+		static auto& direction = *reinterpret_cast<RE::NiPoint3*>(REL::RelocationID(515509,401648).address());
+		Util::PrecipitationCapture::Scope scope(*sky->precip,target,cube,direction,Util::PrecipitationCapture::Purpose::SnowSurface);
+		scope.SetDirection({0,0,-1});
+		for (uint32_t mode=0; mode<next.depth.size(); ++mode) {
+			staticCaptureMode.store(mode, std::memory_order_release);
+			scope.Bind(*next.depth[mode],kStaticCaptureExtent);
+			scope.SetupProjection();
+			const auto projection = scope.RenderMask();
+			if (mode==0) next.projection=projection;
+			else if (std::memcmp(&projection, &next.projection, sizeof(projection)) != 0) {
+				staticFailed = true;
+				ResetStaticField();
+				logger::warn("[SnowDeformation] Static capture projections differ; retaining ordinary Snow Cover");
+				return;
+			}
+		}
+		next.centre=position;
+		next.worldspace=world;
+		staticCapturePending=true;
+		staticCaptureFrame=globals::state->frameCount;
+	} catch (const std::exception& e) {
+		staticFailed=true;
+		ResetStaticField();
+		logger::error("[SnowDeformation] Static capture unavailable: {}",e.what());
+	}
+}
+
+void SnowDeformation::UpdateStaticField(const RE::NiPoint3& a_position, float a_decay, bool a_cover, bool a_skylighting)
+{
+	staticReady=false;
+	staticGatherReady.store(false,std::memory_order_relaxed);
+	if (!IsSnowCoverActive() || settings.BlanketHeight <= 0 || globals::game::isVR) {
+		ResetStaticField();
+		return;
+	}
+	if (staticFailed || !a_cover) return;
+	bool changed=false;
+	if (staticCapturePending && staticCaptures[1-staticCaptureIndex].ready) {
+		staticCaptureIndex=1-staticCaptureIndex;
+		staticCapturePending=false;
+		changed=true;
+	}
+	auto& capture=staticCaptures[staticCaptureIndex];
+	if (!capture.ready || capture.worldspace!=windowWorldspace || !capture.depth[0] || std::max(std::abs(capture.centre.x-a_position.x),std::abs(capture.centre.y-a_position.y))>512.0f) return;
+	try {
+		const auto width=capture.depth[0]->desc.Width, height=capture.depth[0]->desc.Height;
+		if (!staticClass || staticClass->desc.Width!=width || staticClass->desc.Height!=height) {
+			staticClass=MakeStaticTexture(width,height,DXGI_FORMAT_R32_UINT,"SnowDeformation::StaticClass");
+			staticPlane=MakeStaticTexture(width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,"SnowDeformation::StaticPlane");
+			staticRaise=MakeStaticTexture(width,height,DXGI_FORMAT_R32_FLOAT,"SnowDeformation::StaticRaise");
+			changed=true;
+		}
+		if (!staticField[0] || !staticField[1]) {
+			staticField[0]=MakeStaticTexture(kStaticFieldSize,kStaticFieldSize,DXGI_FORMAT_R32G32_FLOAT,"SnowDeformation::StaticFieldA");
+			staticField[1]=MakeStaticTexture(kStaticFieldSize,kStaticFieldSize,DXGI_FORMAT_R32G32_FLOAT,"SnowDeformation::StaticFieldB");
+			staticFieldValid=false;
+		}
+		if (!staticConstants) {
+			staticConstants=std::make_unique<ConstantBuffer>(ConstantBufferDesc<StaticParams>(),"SnowDeformation::StaticParams");
+			staticDrawConstants=std::make_unique<ConstantBuffer>(ConstantBufferDesc<StaticParams>(),"SnowDeformation::StaticDrawParams");
+			staticStampConstants=std::make_unique<ConstantBuffer>(ConstantBufferDesc<StaticStampParams>(),"SnowDeformation::StaticStamps");
+		}
+		const auto compile=[](winrt::com_ptr<ID3D11ComputeShader>& shader,const wchar_t* path,const std::vector<std::pair<const char*,const char*>>& defines={}) {
+			if (!shader) shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path,defines,"cs_5_0")));
+			return bool(shader);
+		};
+		std::vector<std::pair<const char*,const char*>> defines;
+		if (updateSkylighting) defines.push_back({"SKYLIGHTING","1"});
+		if (!compile(staticClassCS,L"Data\\Shaders\\SnowDeformation\\SnowDeformationStaticClassCS.hlsl") || !compile(staticPlaneCS,L"Data\\Shaders\\SnowDeformation\\SnowDeformationStaticSurfaceCS.hlsl") || !compile(staticRaiseCS,L"Data\\Shaders\\SnowDeformation\\SnowDeformationStaticRaiseCS.hlsl",defines) || !compile(staticFieldCS,L"Data\\Shaders\\SnowDeformation\\SnowDeformationStaticFieldCS.hlsl")) {
+			staticFailed=true;
+			ResetStaticField();
+			return;
+		}
+		StaticParams params{};
+		params.projection=capture.projection;
+		DirectX::XMFLOAT4X4 projection{}, inverse{};
+		std::memcpy(&projection,&capture.projection,sizeof(projection));
+		DirectX::XMVECTOR determinant;
+		DirectX::XMStoreFloat4x4(&inverse,DirectX::XMMatrixInverse(&determinant,DirectX::XMLoadFloat4x4(&projection)));
+		if (!std::isfinite(DirectX::XMVectorGetX(determinant)) || std::abs(DirectX::XMVectorGetX(determinant))<1e-20f) return;
+		std::memcpy(&params.inverse,&inverse,sizeof(inverse));
+		params.eye={capture.eye.x,capture.eye.y,capture.eye.z,1};
+		params.player={a_position.x,a_position.y,std::clamp(settings.BlanketHeight,0.0f,kMaxBlanketHeight),a_decay};
+		const std::array<int32_t,2> origin={static_cast<int32_t>(std::floor(a_position.x/kStaticFieldCell))-static_cast<int32_t>(kStaticFieldSize/2),static_cast<int32_t>(std::floor(a_position.y/kStaticFieldCell))-static_cast<int32_t>(kStaticFieldSize/2)};
+		params.origin={origin[0]*kStaticFieldCell,origin[1]*kStaticFieldCell,staticFieldOrigin[0]*kStaticFieldCell,staticFieldOrigin[1]*kStaticFieldCell};
+		params.snapshot={snapshotEye.x,snapshotEye.y,snapshotEye.z,staticFieldValid?1.0f:0.0f};
+		auto& sky=globals::features::skylighting;
+		const bool probes=a_skylighting && sky.texProbeCoverage && sky.texZenithOcclusion;
+		params.drawOffset.w=probes?1.0f:0.0f;
+		params.tuning={kStaticResidual,0.05f,kStaticMatch,kStaticFieldCell};
+		staticConstants->Update(params);
+		StaticStampParams stamps{};
+		uint32_t count=0;
+		for (const auto& stamp:frameStamps) {
+			if (count>=kMaxStamps) break;
+			if (!stamp.staticContact || (stamp.kind!=kKindPress && stamp.kind!=kKindWade)) continue;
+			stamps.points[count]={static_cast<float>(stamp.x),static_cast<float>(stamp.y),stamp.supportZ,stamp.radius};
+			stamps.shapes[count]={stamp.forwardX,stamp.forwardY,stamp.halfWidth,stamp.depth};
+			stamps.rims[count]={stamp.rim,0,0,0};
+			++count;
+		}
+		stamps.control.x=static_cast<float>(count);
+		staticStampConstants->Update(stamps);
+		CS_GPU_PASS("SnowDeformation::StaticField");
+		auto* context=globals::d3d::context;
+		ID3D11Buffer* buffers[2]={staticConstants->CB(),staticStampConstants->CB()};
+		ID3D11Buffer* shared[2]={sharedSnapshot.get(),featureSnapshot.get()};
+		ID3D11Buffer* live[2]={globals::state->sharedDataCB->CB(),globals::state->featureDataCB->CB()};
+		ID3D11SamplerState* sampler=linearSampler.get();
+		context->CSSetConstantBuffers(1,2,buffers);
+		context->CSSetConstantBuffers(5,2,shared);
+		context->CSSetSamplers(0,1,&sampler);
+		const auto dispatch=[&](ID3D11ComputeShader* shader,ID3D11ShaderResourceView** srvs,uint32_t n,Texture2D& out,uint32_t w,uint32_t h) {
+			context->CSSetShaderResources(0,n,srvs);
+			auto* uav=out.uav.get();
+			context->CSSetUnorderedAccessViews(0,1,&uav,nullptr);
+			context->CSSetShader(shader,nullptr,0);
+			context->Dispatch((w+7)/8,(h+7)/8,1);
+			ID3D11ShaderResourceView* nulls[7]={};
+			uav=nullptr;
+			context->CSSetShaderResources(0,7,nulls);
+			context->CSSetUnorderedAccessViews(0,1,&uav,nullptr);
+		};
+		if (changed) {
+			ID3D11ShaderResourceView* depth[3]={capture.depth[0]->srv.get(),capture.depth[1]->srv.get(),capture.depth[2]->srv.get()};
+			dispatch(staticClassCS.get(),depth,3,*staticClass,width,height);
+			ID3D11ShaderResourceView* classes[2]={depth[0],staticClass->srv.get()};
+			dispatch(staticPlaneCS.get(),classes,2,*staticPlane,width,height);
+		}
+		ID3D11ShaderResourceView* raiseInputs[7]={capture.depth[0]->srv.get(),staticClass->srv.get(),staticPlane->srv.get(),globals::features::snowCover.views[6].get(),probes?sky.texProbeArray->srv.get():nullptr,probes?sky.texProbeCoverage->srv.get():nullptr,probes?sky.texZenithOcclusion->srv.get():nullptr};
+		dispatch(staticRaiseCS.get(),raiseInputs,7,*staticRaise,width,height);
+		ID3D11ShaderResourceView* fieldInputs[5]={raiseInputs[0],raiseInputs[1],raiseInputs[2],staticRaise->srv.get(),staticField[staticFieldIndex]->srv.get()};
+		dispatch(staticFieldCS.get(),fieldInputs,5,*staticField[1-staticFieldIndex],kStaticFieldSize,kStaticFieldSize);
+		ID3D11Buffer* nullBuffers[2]={};
+		context->CSSetConstantBuffers(1,2,nullBuffers);
+		context->CSSetConstantBuffers(5,2,live);
+		context->CSSetShader(nullptr,nullptr,0);
+		staticFieldIndex=1-staticFieldIndex;
+		staticFieldOrigin=origin;
+		staticFieldValid=true;
+		staticReady=true;
+		++fieldSerial;
+		staticGatherReady.store(true,std::memory_order_relaxed);
+	} catch (const std::exception& e) {
+		staticFailed=true;
+		ResetStaticField();
+		logger::error("[SnowDeformation] Static field unavailable: {}",e.what());
+	}
+}
+
+bool SnowDeformation::BeginStaticDraw(RE::BSRenderPass* a_pass, DrawKind a_kind)
+{
+	if (!staticReady || !IsSnowCoverActive() || !a_pass || !a_pass->geometry || !StaticEligible(a_pass->geometry) || IsReflectionPass() || globals::state->isMapMenuOpen || IsLightingBlocked(a_pass->geometry))
+		return false;
+	const auto& bound = a_pass->geometry->worldBound;
+	const auto& centre = staticCaptures[staticCaptureIndex].centre;
+	if (std::max(std::abs(bound.center.x - centre.x), std::abs(bound.center.y - centre.y)) > kBlanketFadeEnd + bound.radius)
+		return false;
+	auto* state = globals::state;
+	if (!state->currentShader)
+		return false;
+	const bool lighting = a_kind == DrawKind::Lighting;
+	if (lighting) {
+		if (state->currentShader->shaderType.get() != RE::BSShader::Type::Lighting)
+			return false;
+	} else {
+		const auto seen = staticLightingSeen.find(a_pass->geometry);
+		if (seen == staticLightingSeen.end() || seen->second.property != a_pass->shaderProperty || frameIndex > seen->second.frame + 1 || state->currentShader->shaderType.get() != RE::BSShader::Type::Utility)
+			return false;
+		if (a_kind == DrawKind::Depth) {
+			if (!inZPrepass || !IsCameraDepthTechnique(state->modifiedVertexDescriptor))
+				return false;
+		} else if (a_kind == DrawKind::Shadow) {
+			if (!settings.DisplaceShadows || !IsShadowTechnique(state->modifiedVertexDescriptor))
+				return false;
+		} else
+			return false;
+	}
+	winrt::com_ptr<ID3D11VertexShader> boundShader;
+	globals::d3d::context->VSGetShader(boundShader.put(), nullptr, nullptr);
+	const auto* shaders = boundShader ? DecalShadersFor(boundShader.get(), true, lighting) : nullptr;
+	if (!shaders) {
+		if (lighting)
+			staticLightingSeen.erase(a_pass->geometry);
+		return false;
+	}
+	if (lighting) {
+		staticLightingSeen[a_pass->geometry] = { a_pass->shaderProperty, frameIndex };
+		if (!staticPrepassRouted.contains(a_pass->geometry) || prepassRejected.contains(a_pass->geometry))
+			return false;
+	}
+	const bool clamped = a_kind == DrawKind::Shadow && (state->modifiedVertexDescriptor & static_cast<uint32_t>(RE::BSUtilityShader::Flags::RenderShadowmapClamped)) != 0;
+	if (!PrepareCamera(a_kind, clamped))
+		return false;
+	allowedShaderCount = 1;
+	allowedShaders[0] = boundShader.get();
+	activeHS = shaders->hs.get();
+	activeDS = shaders->ds.get();
+	activeKind = a_kind;
+	activeGeometry = a_pass->geometry;
+	staticDraw = true;
+	drawActive = true;
+	return true;
+}
+
+void SnowDeformation::UpdateStaticDrawConstants()
+{
+	if (!staticReady)
+		return;
+	const auto& capture=staticCaptures[staticCaptureIndex];
+	StaticParams params{};
+	params.projection=capture.projection;
+	DirectX::XMFLOAT4X4 projection{}, inverse{};
+	std::memcpy(&projection,&capture.projection,sizeof(projection));
+	DirectX::XMStoreFloat4x4(&inverse,DirectX::XMMatrixInverse(nullptr,DirectX::XMLoadFloat4x4(&projection)));
+	std::memcpy(&params.inverse,&inverse,sizeof(inverse));
+	params.eye={capture.eye.x,capture.eye.y,capture.eye.z,1};
+	params.origin={staticFieldOrigin[0]*kStaticFieldCell,staticFieldOrigin[1]*kStaticFieldCell,0,0};
+	const auto& pos=globals::game::frameBufferCached.GetCameraPosAdjust();
+	params.drawOffset={pos.x-capture.eye.x,pos.y-capture.eye.y,pos.z-capture.eye.z,0};
+	params.tuning={kStaticResidual,0.05f,kStaticMatch,kStaticFieldCell};
+	staticDrawConstants->Update(params);
+}
+
+void SnowDeformation::BindStaticDrawResources()
+{
+	if (!staticReady) {
+		ID3D11Buffer* nullBuffer = nullptr;
+		ID3D11ShaderResourceView* nullViews[5] = {};
+		globals::d3d::context->DSSetConstantBuffers(1, 1, &nullBuffer);
+		globals::d3d::context->DSSetShaderResources(5, 5, nullViews);
+		return;
+	}
+	const auto& capture = staticCaptures[staticCaptureIndex];
+	auto* context=globals::d3d::context;
+	auto* cb=staticDrawConstants->CB();
+	ID3D11ShaderResourceView* views[5]={capture.depth[0]->srv.get(),staticClass->srv.get(),staticPlane->srv.get(),staticRaise->srv.get(),staticField[staticFieldIndex]->srv.get()};
+	context->DSSetConstantBuffers(1,1,&cb);
+	context->DSSetShaderResources(5,5,views);
+}

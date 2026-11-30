@@ -1,0 +1,79 @@
+#include "SnowDeformation/StaticParams.hlsli"
+#include "SnowDeformation/StaticSurface.hlsli"
+Texture2D<float> CaptureDepth : register(t0);
+Texture2D<uint> CaptureClass : register(t1);
+Texture2D<float4> SurfacePlane : register(t2);
+Texture2D<float> Raise : register(t3);
+Texture2D<float2> Previous : register(t4);
+RWTexture2D<float2> Result : register(u0);
+cbuffer StaticStamps : register(b2)
+{
+    float4 StampControl;
+    float4 StampPoints[96]; // xy, support z, half length
+    float4 StampShapes[96]; // direction, half width, depth
+    float4 StampRims[96]; // rim, unused
+};
+groupshared uint Hits[3];
+[numthreads(8,8,1)]
+void main(uint3 id:SV_DispatchThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex)
+{
+    uint2 size;
+    Result.GetDimensions(size.x,size.y);
+    if(index<3) Hits[index]=0;
+    GroupMemoryBarrierWithGroupSync();
+    float2 low=StaticOrigin.xy+float2(gid.xy*8)*StaticTuning.w;
+    float2 high=low+8*StaticTuning.w;
+    for(uint i=index;i<(uint)StampControl.x;i+=64) {
+        float4 p=StampPoints[i];
+        float r=max(p.w,StampShapes[i].z)*1.5;
+        if(all(p.xy+r>=low)&&all(p.xy-r<=high)) InterlockedOr(Hits[i>>5],1u<<(i&31));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(any(id.xy>=size)) return;
+    Result[id.xy]=0;
+    float2 world=StaticOrigin.xy+(float2(id.xy)+0.5)*StaticTuning.w;
+    int2 oldPixel=int2(floor((world-StaticOrigin.zw)/StaticTuning.w));
+    float2 old=0;
+    if(StaticSnapshotEye.w>0.5&&all(oldPixel>=0)&&all(oldPixel<int2(size))) old=Previous.Load(int3(oldPixel,0));
+    if(abs(old.x)<0.001&&(Hits[0]|Hits[1]|Hits[2])==0) return;
+    float2 local=world-StaticEye.xy;
+    uint2 dims;
+    CaptureDepth.GetDimensions(dims.x,dims.y);
+    float4 clip=mul(StaticCaptureToClip,float4(local,0,1));
+    if(abs(clip.w)<1e-6) return;
+    float2 uv=float2(clip.x,-clip.y)/clip.w*0.5+0.5;
+    if(any(uv<0)||any(uv>=1)) return;
+    int2 pixel=int2(uv*dims);
+    StaticSurfaceSample s;
+    if(!SDReadSurface(CaptureDepth,CaptureClass,pixel,dims,StaticClipToCapture,s)||s.kind!=SD_CAPTURE_STATIC) return;
+    float4 plane=SurfacePlane.Load(int3(pixel,0));
+    float raise=Raise.Load(int3(pixel,0));
+    if(plane.w<0.5||raise<=1e-3) return;
+    float z=s.position.z+dot(plane.xy,local-s.position.xy)+StaticEye.z;
+    float height=0;
+    if(abs(old.y-z)<=StaticTuning.z) height=old.x*StaticPlayer.w;
+    float target=0;
+    [unroll] for(uint word=0;word<3;++word) {
+        uint hits=Hits[word];
+        [loop] while(hits) {
+            uint i=word*32+firstbitlow(hits); hits&=hits-1;
+            float4 p=StampPoints[i], shape=StampShapes[i];
+            float clearance=p.z-z;
+            if(clearance < -4.0 || clearance > 2.0) continue;
+            float2 d=world-p.xy;
+            float2 forward=shape.z>0?normalize(shape.xy):float2(1,0);
+            float r=max(p.w,1e-3);
+            float w=shape.z>0?shape.z:r;
+            float distance=length(float2(dot(d,forward)/r,dot(d,float2(-forward.y,forward.x))/w))*r;
+            float press=1-smoothstep(0.55*r,r,distance);
+            float rimSpan=max(r*0.2,1e-3);
+            float u=(distance-r)/(distance>=r?2*rimSpan:0.5*rimSpan);
+            float bump=saturate(1-u*u);
+            float profile=StampRims[i].x*bump*bump-press*(raise+shape.w);
+            if(abs(profile)>abs(target)) target=profile;
+        }
+    }
+    if(target<0) height=min(height,target);
+    else if(height>=0) height=max(height,target);
+    Result[id.xy]=float2(clamp(height,-raise,16.0),z);
+}

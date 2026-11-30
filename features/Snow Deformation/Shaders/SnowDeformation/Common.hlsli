@@ -305,7 +305,7 @@ float3 ControlPointWorld(ControlPoint controlPoint)
 {
 #if defined(SD_WORLD_POSITION)
 	return controlPoint.SD_WORLD_POSITION.xyz;
-#elif !defined(DEPTH_ONLY)
+#elif !defined(DEPTH_ONLY) && !defined(SD_LAYOUT)
 	return controlPoint.WorldPosition.xyz;
 #else
 	return 0.0;

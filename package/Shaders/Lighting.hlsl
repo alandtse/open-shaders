@@ -71,6 +71,10 @@ float GetFurWet()
 #	endif
 #endif
 
+#if defined(SNOW_COVER) && defined(SNOW_DEFORMATION) && !defined(LANDSCAPE) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(TREE_ANIM) && !defined(FUR_SHELLS)
+#	define SD_STATIC_PAYLOAD
+#endif
+
 #if defined(VSHADER)
 struct VS_INPUT
 {
@@ -139,8 +143,11 @@ struct VS_OUTPUT
 	float CullDistance: SV_CullDistance0;  // p11
 #endif
 
-#if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+#if (defined(LANDSCAPE) && defined(SNOW_DEFORMATION)) || defined(SD_STATIC_PAYLOAD)
 	float4 ModelPosition: TEXCOORD12;  // xyz: model position; w: snow blanket penetration
+#	if defined(SD_STATIC_PAYLOAD)
+	float SnowDisplacement: TEXCOORD16;
+#	endif
 #else
 	float3 ModelPosition: TEXCOORD12;
 #endif
@@ -542,8 +549,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
 
-#	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+#	if (defined(LANDSCAPE) && defined(SNOW_DEFORMATION)) || defined(SD_STATIC_PAYLOAD)
 	vsout.ModelPosition = float4(input.Position.xyz, 0.0);  // Non-tessellated draws never reveal snow.
+#		if defined(SD_STATIC_PAYLOAD)
+	vsout.SnowDisplacement = 0.0;
+#		endif
 #	else
 	vsout.ModelPosition = input.Position.xyz;
 #	endif
@@ -1142,7 +1152,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #		include "Common/LandscapeSeams.hlsli"
 #	endif
 
-#	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+#	if (defined(LANDSCAPE) && defined(SNOW_DEFORMATION)) || defined(SD_STATIC_PAYLOAD)
 #		include "SnowDeformation/PackedSnow.hlsli"
 #	endif
 
@@ -2808,7 +2818,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(SNOW_COVER)
 	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
 	float snowFactor = 0;
-#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+#		if (defined(LANDSCAPE) && defined(SNOW_DEFORMATION)) || defined(SD_STATIC_PAYLOAD)
 	float snowDeformationReveal = 0.0;
 #		endif
 	[branch] if (snowActive
@@ -2843,6 +2853,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 
 		float3 adjustedWorldPos = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		float originalSnowZ = input.WorldPosition.z;
+#		if defined(SD_STATIC_PAYLOAD)
+		adjustedWorldPos.z -= input.SnowDisplacement;
+		originalSnowZ -= input.SnowDisplacement;
+#		endif
 #		if defined(TRUE_PBR)
 #			if defined(TREE_ANIM)
 		float disp = 0;
@@ -2859,6 +2874,19 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		float disp = snowHeightSampled ? (sh0 - 0.5) : 0;
 #		else
 		float disp = 0;
+#		endif
+#		if defined(SD_STATIC_PAYLOAD) && defined(SKYLIGHTING)
+		if (input.SnowDisplacement > 0.0) {
+			float3 originalSkyPos = positionMSSkylight - float3(0,0,input.SnowDisplacement);
+#			if defined(SKYLIGHTING_SHADOW_VIS)
+			float unusedSnowShadowVisibility;
+			sh2 originalSnowSky = Skylighting::Sample(originalSkyPos, worldNormal, unusedSnowShadowVisibility, false);
+#			else
+			sh2 originalSnowSky = Skylighting::Sample(originalSkyPos, worldNormal);
+#			endif
+			snowSkyVisibility = SphericalHarmonics::Unproject(originalSnowSky, float3(0, 0, 1));
+			snowOcclusion = smoothstep(0, SnowCover::SkyVisibilityThreshold, snowSkyVisibility);
+		}
 #		endif
 		float3 snowNormal = worldNormal;
 #		if defined(TREE_ANIM)
@@ -2891,15 +2919,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowRooftop)
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 #		endif
-#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+#		if (defined(LANDSCAPE) && defined(SNOW_DEFORMATION)) || defined(SD_STATIC_PAYLOAD)
 		// Attenuate the procedural material before either PBR or legacy blending, including normals and glints.
 		snowDeformationReveal = PackedSnow::Reveal(input.ModelPosition.w);
 		snowOcclusion *= 1.0 - snowDeformationReveal;
 #		endif
 #		if defined(TRUE_PBR)
-		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, originalSnowZ - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
 #		else
-		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, originalSnowZ - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
 #		endif
 		if (snowFactor > 0) {
 #		if defined(MODELSPACENORMALS) && !defined(SKINNED)
@@ -2949,6 +2977,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		if !defined(TRUE_PBR)
 		material.Shininess *= lerp(1.0, PackedSnow::GroundShininessScale, pressedGround);
 #		endif
+	}
+#	endif
+
+#	if defined(SD_STATIC_PAYLOAD)
+	float3 originalSurfacePosition = input.WorldPosition.xyz - float3(0, 0, input.SnowDisplacement);
+	float3 baseFace = cross(ddx_fine(originalSurfacePosition), ddy_fine(originalSurfacePosition));
+	float3 raisedFace = cross(ddx_fine(input.WorldPosition.xyz), ddy_fine(input.WorldPosition.xyz));
+	if (dot(baseFace - raisedFace, baseFace - raisedFace) > 1e-12 && dot(baseFace, baseFace) > 1e-12 && dot(raisedFace, raisedFace) > 1e-12) {
+		float signFace = dot(baseFace, worldNormal) < 0 ? -1.0 : 1.0;
+		worldNormal = normalize(worldNormal + signFace * (normalize(raisedFace) - normalize(baseFace)));
 	}
 #	endif
 

@@ -1,0 +1,61 @@
+#include "SnowDeformation/StaticSurface.hlsli"
+#include "SnowDeformation/StaticParams.hlsli"
+#include "Common/SharedData.hlsli"
+#if defined(SKYLIGHTING)
+#define SKYLIGHTING_PROBE_REGISTER t4
+#define SKYLIGHTING_COVERAGE_REGISTER t5
+#define SKYLIGHTING_ZENITH_REGISTER t6
+#include "Skylighting/Skylighting.hlsli"
+#endif
+Texture2D<float> CaptureDepth : register(t0);
+Texture2D<uint> CaptureClass : register(t1);
+Texture2D<float4> SurfacePlane : register(t2);
+Texture2D<float> SnowMap : register(t3);
+SamplerState LinearSampler : register(s0);
+RWTexture2D<float> Raise : register(u0);
+[numthreads(8,8,1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint2 dims;
+    CaptureDepth.GetDimensions(dims.x, dims.y);
+    if (any(id.xy >= dims)) return;
+    Raise[id.xy] = 0;
+    StaticSurfaceSample s;
+    if (!SDReadSurface(CaptureDepth,CaptureClass,int2(id.xy),dims,StaticClipToCapture,s) || s.kind != SD_CAPTURE_STATIC) return;
+    float4 plane = SurfacePlane.Load(int3(id.xy,0));
+    if (plane.w < 0.5) return;
+    float3 p = s.position + StaticEye.xyz;
+    float3 relative = p - StaticSnapshotEye.xyz;
+    float normalZ = rsqrt(1 + dot(plane.xy,plane.xy));
+    float dist = length(relative);
+    float2 uv = p.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
+    float environment = (p.z - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMap.SampleLevel(LinearSampler,uv,0)-0.5)*SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness,1.0);
+    float weatherStart = SharedData::snowCoverSettings.WeatherFadeStart;
+    float weatherEnd = max(weatherStart+1,SharedData::snowCoverSettings.WeatherFadeEnd);
+    float wobble = 1000*sin(p.z*0.001+cos(p.x*p.y*0.001));
+    float weather = SharedData::snowCoverSettings.TimeSnowing;
+    weather = clamp((1-smoothstep(weatherStart,max(weatherStart+1,weatherEnd+wobble),dist))*weather*weather*weather*max(500.0,SharedData::snowCoverSettings.SnowingDensity)/500.0*max(SharedData::snowCoverSettings.minAngle,normalZ),-1,1);
+    float2 cellFraction = frac(p.xy/4096.0+64.0);
+    int2 waterCell = (int2)round(relative.xy/4096.0+2.5-cellFraction);
+    float waterHeight = -2147483648.0;
+    if (all(waterCell>=0)&&all(waterCell<5)) waterHeight = SharedData::WaterData[waterCell.x+waterCell.y*5].w;
+    float amount = max(saturate(max(environment,weather))-smoothstep(-64.0,8.0,waterHeight-relative.z),0)*smoothstep(SharedData::snowCoverSettings.minAngle,SharedData::snowCoverSettings.maxAngle,normalZ);
+    float objectStart = SharedData::snowCoverSettings.ObjectFadeStart;
+    amount *= 1-smoothstep(objectStart,max(objectStart+1,SharedData::snowCoverSettings.ObjectFadeEnd),dist)*SharedData::snowCoverSettings.ObjectFadeAmount;
+#if defined(SKYLIGHTING)
+    if (StaticDrawOffset.w > 0.5 && amount > 0) {
+        sh2 sky = Skylighting::Sample(relative, float3(0,0,1));
+        amount *= smoothstep(0,0.75,saturate(SphericalHarmonics::Unproject(sky,float3(0,0,1))));
+    }
+#endif
+    float melt=0;
+    [loop] for(uint i=0;i<min(SharedData::snowCoverSettings.FireMeltCount,8u);++i) {
+        float4 fire=SharedData::snowCoverSettings.FireMeltSpheres[i];
+        float r=fire.w*SharedData::snowCoverSettings.FireMeltRadiusScale;
+        float3 d=p-fire.xyz;
+        melt=max(melt,1-smoothstep(r*r*0.25,r*r,dot(d,d)));
+    }
+    amount *= 1-melt*SharedData::snowCoverSettings.FireMeltStrength;
+    float2 fromPlayer=abs(p.xy-StaticPlayer.xy);
+    Raise[id.xy]=saturate(amount)*StaticPlayer.z*(1-saturate((max(fromPlayer.x,fromPlayer.y)-3072.0)/896.0));
+}

@@ -1,4 +1,7 @@
 #include "SnowDeformation/Common.hlsli"
+#if defined(SD_STATIC)
+#include "SnowDeformation/StaticDraw.hlsli"
+#endif
 
 #define SD_INTERPOLATE(member) output.member = patch[0].member * bary.x + patch[1].member * bary.y + patch[2].member * bary.z
 #define SD_COPY(member) output.member = patch[0].member
@@ -9,7 +12,12 @@
 	uint eye = PatchEye(constants);
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
-	precise float displacement = SampleDisplacement(windowPosition, BlanketAt(windowPosition));
+	#if defined(SD_STATIC)
+    float penetration;
+    precise float displacement = SDStaticDisplace(ToCameraRelative(clipPosition, eye), penetration);
+#else
+    precise float displacement = SampleDisplacement(windowPosition, BlanketAt(windowPosition));
+#endif
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)

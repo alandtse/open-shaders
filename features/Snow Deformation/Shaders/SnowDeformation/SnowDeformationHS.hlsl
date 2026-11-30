@@ -2,14 +2,18 @@
 
 float EdgeFactor(float3 a, float3 b, uint eye)
 {
-	[flatten] if (a.x > b.x || (a.x == b.x && a.y > b.y))
+	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
 	{
 		float3 swap = a;
 		a = b;
 		b = swap;
 	}
 
-	precise float2 windowA = ToWindow(a, eye);
+	#if defined(SD_STATIC)
+    float distance = length((a+b)*0.5-EYE_VALUE(EyePosition,eye).xyz);
+    return clamp(length(b-a)*min(TessParams.y,DetailParams.x*DetailParams.y/max(distance,1.0)),1.0,TessParams.x);
+#else
+    precise float2 windowA = ToWindow(a, eye);
 	precise float2 windowB = ToWindow(b, eye);
 	precise float2 windowQuarter = lerp(windowA, windowB, 0.25);
 	precise float2 windowHalf = lerp(windowA, windowB, 0.5);
@@ -30,6 +34,7 @@ float EdgeFactor(float3 a, float3 b, uint eye)
 		factor = lerp(blanketFactor, fineFactor, saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	return factor;
+#endif
 }
 
 bool IsPatchCulled(float4 p0, float4 p1, float4 p2, uint eye)

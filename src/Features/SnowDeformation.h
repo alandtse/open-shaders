@@ -285,6 +285,9 @@ private:
 		uint8_t kind = 0;
 		uint8_t ground = 0;
 		bool trail = false;
+		float supportZ = 0.0f;
+		bool staticContact = false;
+		bool staticOnly = false;
 	};
 
 	struct ActorSink
@@ -502,8 +505,49 @@ private:
 	Layout ValidateBoundVertexShader(DrawKind a_kind);
 	bool PrepareCamera(DrawKind a_kind, bool a_clamped);
 	void BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
+	bool BeginStaticDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
+	bool StaticEligible(RE::BSGeometry* a_geometry) const;
+	void CaptureStaticSurface();
+	void UpdateStaticField(const RE::NiPoint3& a_position, float a_decay, bool a_cover, bool a_skylighting);
+	void ResetStaticField();
+	struct StaticCapture
+	{
+		std::array<std::unique_ptr<Texture2D>, 3> depth;
+		REX::W32::XMFLOAT4X4 projection{};
+		RE::NiPoint3 eye{};
+		RE::NiPoint3 centre{};
+		RE::FormID worldspace = 0;
+		bool ready = false;
+	};
+	struct StaticCapturePass
+	{
+		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty*, RE::BSGeometry*, uint32_t, RE::BSGraphics::BSShaderAccumulator*);
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	std::array<StaticCapture, 2> staticCaptures;
+	uint32_t staticCaptureIndex = 0;
+	std::atomic<uint32_t> staticCaptureMode{ 0 };
+	uint64_t staticCaptureFrame = 0;
+	bool staticCapturePending = false;
+	bool staticReady = false;
+	bool staticFailed = false;
+	bool staticDraw = false;
+	std::atomic<bool> staticGatherReady = false;
+	std::unique_ptr<Texture2D> staticClass, staticPlane, staticRaise;
+	std::array<std::unique_ptr<Texture2D>, 2> staticField;
+	uint32_t staticFieldIndex = 0;
+	std::array<int32_t, 2> staticFieldOrigin{};
+	bool staticFieldValid = false;
+	std::unique_ptr<ConstantBuffer> staticConstants, staticStampConstants, staticDrawConstants;
+	winrt::com_ptr<ID3D11ComputeShader> staticClassCS, staticPlaneCS, staticRaiseCS, staticFieldCS;
+	std::unordered_map<uint64_t, DecalShaders> staticShaders;
+	std::unordered_set<const RE::BSGeometry*> staticPrepassRouted;
+	struct StaticLayoutSeen { const RE::BSShaderProperty* property; uint64_t frame; };
+	std::unordered_map<const RE::BSGeometry*, StaticLayoutSeen> staticLightingSeen;
+	void BindStaticDrawResources();
+	void UpdateStaticDrawConstants();
 	bool BeginDecalDraw(RE::BSRenderPass* a_pass);
-	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound);
+	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound, bool a_static = false, bool a_lighting = false);
 	bool IsDrawVertexShaderValid() const;
 	bool IsLightingBlocked(const RE::BSGeometry* a_geometry) const;
 	void BlockLighting(const RE::BSGeometry* a_geometry);
