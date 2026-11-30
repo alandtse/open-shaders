@@ -296,7 +296,12 @@ void CalculateGI(
 	float3 fallbackDirection = 0;
 #endif
 
+#if SSGI_SLICES == 1
+	{
+		const uint rotation = 0;
+#else
 	for (uint rotation = 0; rotation < SSGI_ROTATION_COUNT; rotation++) {
+#endif
 		float phi = (rotation + noiseDirection) * (Math::PI / SSGI_ROTATION_COUNT);
 		float3 directionVec = 0;
 		sincos(phi, directionVec.y, directionVec.x);
