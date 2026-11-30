@@ -77,6 +77,7 @@ add_executable(
     test_isl_radiusmath.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
+    test_atmospherelutcache.cpp
     test_water_reflection_schedule.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
