@@ -92,5 +92,5 @@ struct Composite : public PostProcessFeature
 
 	virtual void Draw(TextureInfo&) override;
 	/// @brief Applies a requested output transform in the composite draw when the fused variant is ready.
-	Output Draw(TextureInfo&, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct = {});
+	Output Draw(TextureInfo&, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct);
 };

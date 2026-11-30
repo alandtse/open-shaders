@@ -95,7 +95,7 @@ void Composite::CompileRasterShaders(uint firstFlags, uint endFlags, Output outp
 
 void Composite::Draw(TextureInfo& inout_tex)
 {
-	Draw(inout_tex, nullptr, {});
+	Draw(inout_tex, nullptr, {}, {});
 }
 
 Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading, ConversionTarget conversion, const DirectTargets& direct)
