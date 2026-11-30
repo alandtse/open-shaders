@@ -851,6 +851,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
 		if (lightCount) {
 			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
@@ -863,7 +864,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 					lightShadow = nativeVisibility;
 				} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
@@ -1320,6 +1321,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (lightCount) {
 			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
 
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
@@ -1339,7 +1341,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;
@@ -1578,6 +1580,7 @@ PS_OUTPUT main(PS_INPUT input)
 		if (lightCount) {
 			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
 
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
@@ -1598,7 +1601,7 @@ PS_OUTPUT main(PS_INPUT input)
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;

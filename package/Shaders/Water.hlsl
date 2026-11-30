@@ -1366,6 +1366,7 @@ PS_OUTPUT main(PS_INPUT input)
 			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
 		}
 
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
@@ -1378,7 +1379,7 @@ PS_OUTPUT main(PS_INPUT input)
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
 			float nativeVisibility;
-			if (inWorld && !inReflection && NativeLightVisibility(light.nativeShadow, uint2(input.HPosition.xy), input.HPosition.z, nativeVisibility)) {
+			if (inWorld && !inReflection && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 				lightShadow = nativeVisibility;
 			} else if (inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow)) {
 				bool shadowCoverage = false;

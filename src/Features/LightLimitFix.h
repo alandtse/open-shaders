@@ -44,6 +44,7 @@ public:
 	virtual std::string GetDisplayName() override;
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
+	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */

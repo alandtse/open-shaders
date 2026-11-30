@@ -241,6 +241,13 @@ bool LightLimitFix::MatchesPerformanceProfile(PerfProfile profile) const
 	       std::abs(settings.ShadowSettings.CasterCullAngularMin - preset.cull) <= kEpsilon;
 }
 
+std::vector<std::pair<std::string_view, std::string_view>> LightLimitFix::GetShaderDefineOptions()
+{
+    if (globals::features::dx12Control.UsesNativeLLF())
+        return { { "NATIVE_LLF", "1" } };
+    return {};
+}
+
 std::string LightLimitFix::GetDisplayName()
 {
 	return globals::features::dx12Control.UsesNativeLLF() ?

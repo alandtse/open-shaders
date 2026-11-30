@@ -3512,6 +3512,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #			endif
 
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !inReflection);
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -3540,7 +3541,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		bool shadowCoverage = false;
 		if (inWorld && !inReflection) {
 			float nativeVisibility;
-			if (NativeLightVisibility(light.nativeShadow, uint2(input.Position.xy), input.Position.z, nativeVisibility)) {
+			if (NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 				shadowComponent = nativeVisibility;
 				shadowCoverage = true;
 			} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
