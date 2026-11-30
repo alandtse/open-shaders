@@ -294,7 +294,7 @@ PS_OUTPUT ShadeDistantTree(PS_INPUT input, bool sampleDistantShadow)
 #		if defined(DEFERRED)
 	[branch]
 #		endif
-	if (!replaceAmbient)
+		if (!replaceAmbient)
 	{
 		directionalAmbientColor = max(0, Color::Ambient(SharedData::GetAmbient(normal)));
 #		if defined(IBL)

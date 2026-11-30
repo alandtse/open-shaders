@@ -3818,7 +3818,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(DEFERRED) && !defined(ENVMAP) && !defined(MULTI_LAYER_PARALLAX) && !defined(EYE) && !defined(CHARACTER_RAIN_SURFACE)
 	[branch]
 #	endif
-	if (evaluateNativeAmbient)
+		if (evaluateNativeAmbient)
 	{
 		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 #	if defined(IBL)
