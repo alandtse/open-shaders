@@ -478,6 +478,8 @@ private:
 		uint32_t decalDraws = 0;
 		uint32_t skippedDraws = 0;
 		uint32_t layoutRejects = 0;
+		uint32_t staticEligibleDraws = 0, staticDepthDraws = 0, staticLightingDraws = 0;
+		uint32_t staticNoPlan = 0, staticVariantRejects = 0, staticDescriptorRejects = 0;
 		bool snowCover = false;
 		float snowfall = 0.0f;
 	};
@@ -578,6 +580,10 @@ private:
 	} staticCellSink;
 	uint64_t staticCaptureFrame = 0;
 	bool staticCapturePending = false;
+	const char* staticFieldStatus = "Not updated";
+	uint32_t staticCaptureCallbacks = 0, staticCaptureAttempts = 0, staticCaptureCompleted = 0;
+	std::atomic<uint32_t> staticCaptureVisited{0}, staticCaptureSubmitted{0}, staticCaptureEligible{0}, staticPlansCollected{0};
+	std::atomic<uint32_t> actorProjectedContacts{0}, actorWadeContacts{0}, actorStaticCandidates{0}, actorUnsupportedShapes{0}, actorNoShapes{0}, actorNoRootLand{0};
 	bool staticReady = false;
 	bool staticFailed = false;
 	bool staticDraw = false;
