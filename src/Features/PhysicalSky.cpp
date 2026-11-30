@@ -1927,7 +1927,8 @@ void PhysicalSky::UpdateShaders()
 {
 	if (recompileRequested.exchange(false)) {
 		shaders.Cancel();
-		baseShadersQueued = volumetricShadersQueued = false;
+		baseShadersQueued = volumetricShadersQueued = voxelCubemapShaderQueued = false;
+		csVolCubemapVoxel = nullptr;
 		diskPhaseValid = false;
 		atmosphereLutCache.Invalidate();
 	}
@@ -1939,6 +1940,10 @@ void PhysicalSky::UpdateShaders()
 	if (!volumetricShadersQueued && IsActive() && settings.enableVolumetricClouds) {
 		CompileVolumetricShaders();
 		volumetricShadersQueued = true;
+	}
+	if (volumetricShadersQueued && !voxelCubemapShaderQueued && voxelCloudManager.Count()) {
+		CompileVoxelCubemapShader();
+		voxelCubemapShaderQueued = true;
 	}
 }
 
@@ -1987,14 +1992,14 @@ bool PhysicalSky::ShadersOK()
 	                           (vsCloudBoundary && psCloudBoundary && texCloudBoundary && cloudBoundaryCB && cloudBoundaryIndices && cloudBoundaryBlend && cloudBoundaryRasterizer && cloudBoundaryDepth &&
 								   csCloudHeightBounds && csCloudHeightBoundsReduce && texCloudHeightBounds && texCloudHeightBoundsTiles && texCloudWeatherBounds &&
 								   ambientShadersOk && cloudAmbientVolumeCB && reconstructionShadersOk &&
-								   csVolMainView && csUpperView && csUpperSunDepth && texUpperSunDepth && csVolMainWithoutStorm && csVolMainSingleVolcanic && csStormTiles && texStormTiles && csVolCubeReproject && csVolShadowVolume && csVolShadowResample && texShadowVolumeRaw && texShadowVolumeHistory && csCloudShadowMean && csCloudShadowMeanVolcanic && texCloudShadowMean && csVolCubemap && csVolAmbientSH && csCloudAmbientReduce && texVolCloudAmbientSH && texCloudAmbientPartial &&
+								   csVolMainView && csUpperView && csUpperSunDepth && texUpperSunDepth && csVolMainWithoutStorm && csVolMainSingleVolcanic && csStormTiles && texStormTiles && csVolCubeReproject && csVolShadowVolume && csVolShadowResample && texShadowVolumeRaw && texShadowVolumeHistory && csCloudShadowMean && csCloudShadowMeanVolcanic && texCloudShadowMean && csVolAmbientSH && csCloudAmbientReduce && texVolCloudAmbientSH && texCloudAmbientPartial &&
 								   texVolTr && texVolLum && texVolAux && texVolLowTr && texVolLowLum && texVolLowAux &&
 								   texVolFilteredTr && texVolFilteredLum && texVolFilteredAux &&
 								   texVolHistoryTr && texVolHistoryLum && texVolHistoryAux && texVolCubeTr && texVolCubeLum &&
 								   texVolCubeAux && texVolCubeHistoryTr && texVolCubeHistoryLum && texVolCubeHistoryAux &&
 								   texVolCubeTraceTr && texVolCubeTraceLum && texVolCubeTraceAux &&
 								   texShadowVolume && baseShapeNoiseSrv && cloudProfileLutSrv && cloudAdjustmentLutSrv && ndfReady && cirrusMapsReady);
-	const bool voxelShadersOk = !voxelCloudManager.Count() || (cloudDispatchCb && csVoxelView && csVoxelLighting && csVolCubemapVoxel && csVolShadowVoxel && csCloudShadowMeanVoxel &&
+	const bool voxelShadersOk = !voxelCloudManager.Count() || (cloudDispatchCb && csVoxelView && csVoxelLighting && csVolShadowVoxel && csCloudShadowMeanVoxel &&
 																  texVoxelTraceTr && texVoxelTraceLum && texVoxelTraceAux && texVoxelTraceMotion && texVoxelTraceLightning);
 	return baseShadersOk && volumetricShadersOk && voxelShadersOk;
 }

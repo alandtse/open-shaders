@@ -596,6 +596,7 @@ struct PhysicalSky final : public Feature
 	eastl::unique_ptr<ConstantBuffer> cloudAmbientVolumeCB = nullptr;
 	uint32_t volFrameIndex = 0;
 	bool volMainHistoryValid = false;
+	bool volCubemapTraced = false;  ///< The last main-view cloud pass traced the reflection cubemap.
 	bool cloudHeightBoundsDirty = true;
 	bool cloudWeatherChanged = false;
 	bool volHistoryUnifiedMedium = false;
@@ -692,9 +693,12 @@ struct PhysicalSky final : public Feature
 	bool volumetricNeutralCleared = false;  ///< Disabled-cloud targets already hold neutral values.
 	/** @brief Queues every volumetric cloud shader, including the cloud managers'. */
 	void CompileVolumetricShaders();
+	/** @brief Queues the voxel cloud reflection shader, a compile of several minutes. */
+	void CompileVoxelCubemapShader();
 	Util::AsyncShaderSet shaders;  ///< Every Physical Sky shader; compiled off the render thread.
 	bool baseShadersQueued = false;
 	bool volumetricShadersQueued = false;
+	bool voxelCubemapShaderQueued = false;         ///< Queued only once a voxel cloud exists.
 	std::atomic_bool recompileRequested{ false };  ///< Set by ClearShaderCache, which the file watcher calls off the render thread.
 	void RenderCloudBoundary(const CloudBoundaryCB& a_data, NdfTextureSet a_textures);
 	void LoadCloudTextures();
