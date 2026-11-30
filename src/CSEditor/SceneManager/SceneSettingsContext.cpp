@@ -609,8 +609,11 @@ SceneSettingsManager::ContextEntrySummary SceneSettingsManager::GetFeatureSceneS
 	};
 	switch (type) {
 	case SceneContextType::Interior:
-	case SceneContextType::TimeOfDay:
 		collect({ .type = type });
+		break;
+	case SceneContextType::TimeOfDay:
+		// A concrete period opens the shared entry list, which collect scans across all periods.
+		collect({ .type = type, .period = TimeOfDayPeriod::Dawn });
 		break;
 	case SceneContextType::Weather:
 		for (const auto& [weatherId, _] : weatherSceneConfigs)
