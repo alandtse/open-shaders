@@ -191,9 +191,10 @@ namespace ShadowCasterManager
 	/// each caster's worldBound+identity); unchanged hash means the cached slot is current.
 	/// Also counts skinned casters on the same walk: pose animation never
 	/// moves worldBound, so the hash alone cannot see them.
-	static std::uint64_t ComputeShadowGeomHash(RE::BSShadowLight* light, float posStep, uint32_t& skinnedOut)
+	static std::uint64_t ComputeShadowGeomHash(RE::BSShadowLight* light, float posStep, uint32_t& skinnedOut, std::uint64_t& sceneOut)
 	{
 		skinnedOut = 0;
+		sceneOut = 0x9e3779b97f4a7c15ull;
 		if (!light)
 			return 0;
 		auto* ni = light->light.get();
@@ -231,7 +232,8 @@ namespace ShadowCasterManager
 			auto* ts = nip.get();
 			if (!ts)
 				continue;
-			if (ts->GetGeometryRuntimeData().skinInstance)
+			const bool skinned = ts->GetGeometryRuntimeData().skinInstance != nullptr;
+			if (skinned)
 				skinnedOut++;
 			const auto raw = reinterpret_cast<std::uintptr_t>(ts);
 			h = HashCombine(h, static_cast<std::uint32_t>(raw));
@@ -241,6 +243,16 @@ namespace ShadowCasterManager
 			h = HashCombineFloat(h, QuantizeFloat(wb.center.y, kPosStep));
 			h = HashCombineFloat(h, QuantizeFloat(wb.center.z, kPosStep));
 			h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
+			if (const auto* owner = ts->GetUserData(); owner && owner->IsActor())
+				continue;
+			sceneOut = HashCombine(sceneOut, static_cast<std::uint32_t>(raw));
+			sceneOut = HashCombine(sceneOut, static_cast<std::uint32_t>(raw >> 32));
+			if (!skinned) {
+				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.x, kPosStep));
+				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.y, kPosStep));
+				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.z, kPosStep));
+				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.radius, kRadiusStep));
+			}
 		}
 
 		return h;
@@ -568,6 +580,8 @@ namespace ShadowCasterManager
 		std::vector<RE::FormID> moverRefs;       ///< references of the moving casters the last full walk met
 		bool moversUnrooted = true;              ///< that walk met a mover with no reference (or none ran yet)
 		uint32_t moversFrame = 0;                ///< frame of that walk
+		std::uint64_t sceneGeomHash = 0;         ///< cachedSceneGeomHash when that walk ran
+		std::vector<std::pair<RE::FormID, RE::NiPoint3>> nearAtWalk;  ///< actors within reach at that walk, and where
 		RE::NiMatrix3 lastRot{};                 ///< light rotation at the previous accumulate
 	};
 	std::unordered_map<RE::BSShadowLight*, SplitState> s_splitState;
@@ -1260,8 +1274,12 @@ namespace ShadowCasterManager
 			sceneRoots.push_back(root);
 	}
 
-	/// True when every loaded actor within the light's reach is on the mover list its last full walk took.
-	static bool MoversCoverActorsNear(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers)
+	/// How far an actor that cast nothing at the last full walk may stand from where it stood then and still cast nothing.
+	constexpr float kStillActorUnits = 16.0f;
+
+	/// Calls a_fn(actor) for every loaded actor but the player within the light's reach; false once a_fn returns false.
+	template <class Fn>
+	static bool ForActorsNear(RE::BSShadowLight* light, Fn&& a_fn)
 	{
 		const auto* ni = light ? light->light.get() : nullptr;
 		auto* lists = RE::ProcessLists::GetSingleton();
@@ -1274,10 +1292,23 @@ namespace ShadowCasterManager
 			if (!actor || actor.get() == player || !actor->Is3DLoaded() ||
 				ni->world.translate.GetSquaredDistance(actor->GetPosition()) >= reach * reach)
 				continue;
-			if (std::ranges::find(movers, actor->GetFormID()) == movers.end())
+			if (!a_fn(actor.get()))
 				return false;
 		}
 		return true;
+	}
+
+	/// True when every actor within the light's reach either cast at its last full walk or stands where it stood then.
+	static bool MoversCoverActorsNear(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers,
+		const std::vector<std::pair<RE::FormID, RE::NiPoint3>>& nearAtWalk)
+	{
+		return ForActorsNear(light, [&](RE::Actor* actor) {
+			const auto id = actor->GetFormID();
+			if (std::ranges::find(movers, id) != movers.end())
+				return true;
+			const auto it = std::ranges::find(nearAtWalk, id, &std::pair<RE::FormID, RE::NiPoint3>::first);
+			return it != nearAtWalk.end() && it->second.GetSquaredDistance(actor->GetPosition()) <= kStillActorUnits * kStillActorUnits;
+		});
 	}
 
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
@@ -1546,8 +1577,9 @@ namespace ShadowCasterManager
 				s_visitMoverRefs.clear();
 				s_visitMoverUnrooted = false;
 				narrowWalk = mode == CasterPass::DynamicOnly && !repeatThisFrame && slotIndex >= 0 && slotIndex < s_lights.Size &&
-				             s_lights.Lights[slotIndex].poseRefresh && !st->moversUnrooted &&
-				             nowFrame - st->moversFrame <= kMoverListFrames && MoversCoverActorsNear(light, st->moverRefs);
+				             NeedsPlayerPose(s_lights.Lights[slotIndex]) && s_lights.Lights[slotIndex].cachedSceneGeomHash == st->sceneGeomHash &&
+				             !st->moversUnrooted && nowFrame - st->moversFrame <= kMoverListFrames &&
+				             MoversCoverActorsNear(light, st->moverRefs, st->nearAtWalk);
 				if (narrowWalk) {
 					s_cpuAccumUs.fetch_add(TimeUs([&] { AccumulateMovers(light, idx, st->moverRefs); }), std::memory_order_relaxed);
 				} else {
@@ -1557,6 +1589,13 @@ namespace ShadowCasterManager
 					st->moverRefs = s_visitMoverRefs;
 					st->moversUnrooted = s_visitMoverUnrooted;
 					st->moversFrame = nowFrame;
+					if (slotIndex >= 0 && slotIndex < s_lights.Size)
+						st->sceneGeomHash = s_lights.Lights[slotIndex].cachedSceneGeomHash;
+					st->nearAtWalk.clear();
+					ForActorsNear(light, [&](RE::Actor* actor) {
+						st->nearAtWalk.emplace_back(actor->GetFormID(), actor->GetPosition());
+						return true;
+					});
 					if (slotIndex >= 0 && slotIndex < s_lights.Size && s_lights.Lights[slotIndex].poseRefresh) {
 						auto& entry = s_lights.Lights[slotIndex];
 						entry.lastGeomHash = entry.pendingGeomHash;
@@ -3027,7 +3066,7 @@ namespace ShadowCasterManager
 			                          (now - e->lastHashComputeFrame) >= kGeomHashRehashInterval;
 			if (dueForRehash) {
 				ZoneScopedN("SCM::Score::GeomHash");
-				e->cachedPendingGeomHash = ComputeShadowGeomHash(e->Light, posStep, e->cachedSkinnedCasters);
+				e->cachedPendingGeomHash = ComputeShadowGeomHash(e->Light, posStep, e->cachedSkinnedCasters, e->cachedSceneGeomHash);
 				e->lastHashComputeFrame = now;
 				e->lastHashGeomListSize = geomSize;
 			}

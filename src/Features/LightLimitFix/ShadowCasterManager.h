@@ -483,6 +483,8 @@ namespace ShadowCasterManager
 		uint32_t lastHashGeomListSize{ 0 };
 		/// Skinned casters counted by the same cached geomList walk.
 		uint32_t cachedSkinnedCasters{ 0 };
+		/// The same walk's hash of the casters no actor carries: unchanged means only actors moved.
+		std::uint64_t cachedSceneGeomHash{ 0 };
 
 		/// Tile scale slot content was rasterized at.
 		float renderedScale{ 1.0f };
@@ -533,6 +535,7 @@ namespace ShadowCasterManager
 			lastHashComputeFrame = -1;
 			lastHashGeomListSize = 0;
 			cachedSkinnedCasters = 0;
+			cachedSceneGeomHash = 0;
 			renderedScale = 1.0f;
 			pendingScale = 1.0f;
 			countedScaleEvent = 0.0f;

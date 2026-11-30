@@ -377,8 +377,8 @@ namespace ShadowCasterManager
 
 	static void NoteMover(const RE::TESObjectREFR* a_owner)
 	{
-		// The pose refresh walks actors only: any other mover (a swaying fixture, a thrown object) keeps the light's full walk.
-		if (!a_owner || !a_owner->IsActor()) {
+		// The pose refresh walks the movers' references: a mover with none keeps the light's full walk.
+		if (!a_owner) {
 			s_visitMoverUnrooted = true;
 			return;
 		}
