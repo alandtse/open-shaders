@@ -2,6 +2,7 @@
 
 #include "I18n/I18n.h"
 #include "InteriorSun.h"
+#include "PhysicalSky.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/Game.h"
@@ -88,8 +89,16 @@ void VolumetricLighting::DrawVolumetricLightingSettings(int32_t& quality, Textur
 		SetupVL();
 }
 
+void VolumetricLighting::ApplyIfChanged(const Settings& previous)
+{
+	// Before the first EarlyPrepass the game addresses aren't ready; that pass applies the settings itself
+	if (loaded && initialised && gVolumetricLightingSizeHigh && settings != previous)
+		SetupVL();
+}
+
 void VolumetricLighting::LoadSettings(json& o_json)
 {
+	const Settings previous = settings;
 	settings = o_json;
 	settings.ExteriorQuality = std::clamp(settings.ExteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
 	settings.InteriorQuality = std::clamp(settings.InteriorQuality, 0, static_cast<int32_t>(Quality::Count) - 1);
@@ -99,11 +108,7 @@ void VolumetricLighting::LoadSettings(json& o_json)
 		size->Height = std::clamp(size->Height, 32, 640);
 		size->Depth = std::clamp(size->Depth, 10, 640);
 	}
-	// Mirror the menu toggle's immediate refresh. initialised gates this: EarlyPrepass's
-	// first run always calls SetupVL itself and is what establishes inInterior, so a
-	// settings load before that has run would otherwise set up the wrong interior/exterior.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::SaveSettings(json& o_json)
@@ -113,13 +118,16 @@ void VolumetricLighting::SaveSettings(json& o_json)
 
 void VolumetricLighting::RestoreDefaultSettings()
 {
+	const Settings previous = settings;
 	settings = {};
-	if (globals::game::isVR)
+	if (globals::game::isVR) {
 		Util::ResetGameSettingsToDefaults(hiddenVRSettings);
-	// Same staleness fix as LoadSettings: without this, "Restore Defaults" doesn't
-	// take effect until the next interior/exterior transition.
-	if (loaded && initialised && gVolumetricLightingSizeHigh)
-		SetupVL();
+		// The reset overwrote the VR toggles, so push them even when the settings did not change.
+		if (loaded && initialised && gVolumetricLightingSizeHigh)
+			SetupVL();
+		return;
+	}
+	ApplyIfChanged(previous);
 }
 
 void VolumetricLighting::PostPostLoad()
@@ -279,6 +287,25 @@ void VolumetricLighting::SetDimensionsCB() const
 {
 	auto cb = vlDataCB->CB();
 	globals::d3d::context->CSSetConstantBuffers(1, 1, &cb);
+}
+
+void VolumetricLighting::SetGenerateResources(const bool bind) const
+{
+	const auto& physicalSky = globals::features::physicalSky;
+	if (!physicalSky.loaded)
+		return;
+
+	auto* context = globals::d3d::context;
+	// The game binds no per-frame buffer for this dispatch, but the shadow volume lookup reads the camera position from it
+	if (bind) {
+		ID3D11Buffer* perFrame = *globals::game::perFrame.get();
+		context->CSSetConstantBuffers(PerFrameSlot, 1, &perFrame);
+	}
+	// Last frame's volume, since Physical Sky renders it after this pass; cleared after so its UAV bind doesn't conflict
+	ID3D11ShaderResourceView* shadowVolume = bind && physicalSky.texShadowVolume ? physicalSky.texShadowVolume->srv.get() : nullptr;
+	ID3D11ShaderResourceView* shadowMean = bind && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;
+	context->CSSetShaderResources(CloudShadowVolumeSlot, 1, &shadowVolume);
+	context->CSSetShaderResources(CloudShadowMeanSlot, 1, &shadowMean);
 }
 
 void VolumetricLighting::SetGroupCountsHCS(uint32_t& threadGroupCountX, uint32_t& threadGroupCountY) const

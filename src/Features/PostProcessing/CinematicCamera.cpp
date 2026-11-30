@@ -219,7 +219,6 @@ namespace CinematicCamera
 		s.ShutterAngleDeg = exp.ShutterAngleDeg;
 		s.ShutterTimeS = exp.ShutterAngleDeg / (360.0f * exp.FrameRate);
 		s.EV100 = std::log2(lens.FNumber * lens.FNumber / s.ShutterTimeS) - std::log2(exp.ISO / 100.0f);
-		s.ExposureDeltaEV = kReferenceEV100 - s.EV100;
 
 		s.Valid = std::isfinite(s.HorizontalFOVDeg) && std::isfinite(s.EV100) &&
 		          std::isfinite(s.EffectiveSensorWidthMM) && s.EffectiveSensorWidthMM > 0.0f &&

@@ -39,6 +39,8 @@ namespace Compatibility
 				"superseded by Sky Reflection and Light Limit Fix" },
 			{ L"Data/SKSE/Plugins/intellightent-ng.dll" },
 			{ L"Data/SKSE/Plugins/DynamicWetness.dll" },
+			{ L"Data/SKSE/Plugins/DripSim.dll" },
+			{ L"Data/SKSE/Plugins/DripSimRain.dll" },
 			{ L"Data/SKSE/Plugins/SkyrimDiag.dll",
 				T("compatibility.tullius_ctd_logger", "Tullius CTD Logger can freeze Skyrim for over a second while writing a diagnostic dump during gameplay") },
 			{ L"Data/SKSE/Plugins/ShadowFixes.dll", "superseded by the built-in shadow engine fixes" },
