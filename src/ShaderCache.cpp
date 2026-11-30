@@ -33,6 +33,7 @@
 #include "Utils/ShaderCacheManifest.h"
 #include "Utils/ShaderCompileFlags.h"
 #include "Utils/ShaderContentStore.h"
+#include "Utils/ShaderCostEstimate.h"
 #include "Utils/StandaloneShaderCacheKey.h"
 #include "Utils/StringUtils.h"
 
@@ -3687,6 +3688,25 @@ namespace SIE
 			return blob;
 		}
 
+		std::vector<D3D_SHADER_MACRO> ToMacros(const std::vector<std::pair<std::string, std::optional<std::string>>>& defines)
+		{
+			std::vector<D3D_SHADER_MACRO> macros;
+			for (const auto& [name, value] : defines)
+				macros.push_back({ name.c_str(), value ? value->c_str() : nullptr });
+			macros.push_back({ nullptr, nullptr });
+			return macros;
+		}
+
+		/** @brief Preprocessed text of a standalone shader, empty when it cannot be read or preprocessed. */
+		std::string PreprocessStandalone(const std::filesystem::path& srcPath, const D3D_SHADER_MACRO* macros)
+		{
+			std::ifstream file(srcPath, std::ios::binary);
+			const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+			// A separate handler: CustomInclude state from preprocessing must not leak into the compile.
+			Util::CustomInclude include(srcPath);
+			return source.empty() ? std::string{} : SShaderCache::PreprocessSource(source, Util::WStringToString(srcPath.wstring()), macros, include);
+		}
+
 		/** @brief Compiles a standalone shader, or restores it from the content store so it survives cache invalidation. */
 		HRESULT CompileStandaloneSource(
 			const std::filesystem::path& srcPath,
@@ -3699,19 +3719,12 @@ namespace SIE
 			winrt::com_ptr<ID3DBlob>& errors)
 		{
 			Util::CustomInclude include(srcPath);
-			std::vector<D3D_SHADER_MACRO> macros;
-			for (const auto& [name, value] : defines)
-				macros.push_back({ name.c_str(), value ? value->c_str() : nullptr });
-			macros.push_back({ nullptr, nullptr });
+			const auto macros = ToMacros(defines);
 
 			auto* store = GetContentStore();
 			std::optional<Util::ContentHash::Hash128> storeKey;
 			if (store) {
-				std::ifstream file(srcPath, std::ios::binary);
-				const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-				// A separate handler: CustomInclude state from preprocessing must not leak into the compile.
-				Util::CustomInclude keyInclude(srcPath);
-				const auto text = source.empty() ? std::string{} : SShaderCache::PreprocessSource(source, Util::WStringToString(srcPath.wstring()), macros.data(), keyInclude);
+				const auto text = PreprocessStandalone(srcPath, macros.data());
 				if (!text.empty()) {
 					const auto keyText = (flags & D3DCOMPILE_DEBUG) ? text : Util::CompileDedupe::StripLineDirectives(text);
 					storeKey = Util::CompileDedupe::MakeKey({ keyText, entryPoint, profile, flags, GetCompilerIdentity() });
@@ -3776,11 +3789,10 @@ namespace SIE
 		}
 		winrt::com_ptr<ID3D11Device> device;
 		device.copy_from(globals::d3d::device);
-		compilationSet.EnqueueAux([this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines),
-									  shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey,
-									  device = std::move(device), onReady = std::move(onReady)]() mutable {
+		// Ranked ahead of every compile: the first pass only loads a cached blob or estimates the cost.
+		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, device = std::move(device), onReady = std::move(onReady), ranked = false]() mutable -> std::optional<int> {
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
-				return;
+				return std::nullopt;
 			winrt::com_ptr<ID3D11DeviceChild> shader;
 			std::string error;
 			const auto createShader = [&](ID3DBlob* blob) {
@@ -3809,15 +3821,23 @@ namespace SIE
 				if (!device || !std::filesystem::exists(srcPath)) {
 					error = !device ? "Direct3D device unavailable" : "Shader source does not exist";
 				} else {
-					const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
-					if (digest) {
-						if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
-							createShader(cached.get());
-							if (shader)
-								++compilationSet.diskHitTasks;
+					if (!ranked) {
+						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
+						if (digest) {
+							if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
+								createShader(cached.get());
+								if (shader)
+									++compilationSet.diskHitTasks;
+							}
+						}
+						if (!shader) {
+							ranked = true;
+							return Util::ShaderCostEstimate::Priority(PreprocessStandalone(srcPath, ToMacros(ownedDefines).data()), entryPoint);
 						}
 					}
 					if (!shader) {
+						// Taken next to the compile: the source can change while the task is queued.
+						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
 						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob);
@@ -3840,7 +3860,7 @@ namespace SIE
 				error = e.what();
 			}
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
-				return;
+				return std::nullopt;
 			const bool succeeded = static_cast<bool>(shader);
 			if (!succeeded) {
 				logger::warn("Standalone {} shader compilation failed for {}:{}:\n{}", profile, srcPathStr, entryPoint, error);
@@ -3851,7 +3871,7 @@ namespace SIE
 			{
 				std::scoped_lock lock(standaloneMutex);
 				if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire) || standaloneGeneration != taskGeneration)
-					return;
+					return std::nullopt;
 				if (succeeded)
 					++standaloneCompletedTasks;
 				else
@@ -3865,6 +3885,7 @@ namespace SIE
 				if (!IsGenerationStale(diskGeneration))
 					GetShaderCacheManifest().Save();
 			}
+			return std::nullopt;
 		});
 	}
 
@@ -5589,7 +5610,8 @@ namespace SIE
 				} else {
 					compilationPool.detach_task([this, work = std::move(work)]() mutable {
 						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
-						work();
+						if (const auto priority = work())
+							compilationSet.EnqueueAux(*priority, std::move(work));
 					});
 				}
 			},
@@ -5810,7 +5832,7 @@ namespace SIE
 		return priority;
 	}
 
-	std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> CompilationSet::TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken)
+	std::optional<std::variant<ShaderCompilationTask, CompilationSet::AuxWork>> CompilationSet::TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken)
 	{
 		std::unique_lock lock(compilationMutex);
 		if (!conditionVariable.wait(
@@ -5832,9 +5854,10 @@ namespace SIE
 			lastCalculation = lastReset;
 		}
 
-		// Matrix tasks are checked before aux so queued shader work always wins
-		// admission over standalone compute-shader work when both are ready.
-		if (!availableTasks.empty() || !demandedTasks.empty()) {
+		// Matrix and standalone work share one priority order; demanded matrix shaders go before both.
+		const bool takeAux = !pendingAuxTasks.empty() && demandedTasks.empty() &&
+		                     (availableTasks.empty() || pendingAuxTasks.begin()->first > availableTasks.rbegin()->GetPriority());
+		if (!takeAux && (!availableTasks.empty() || !demandedTasks.empty())) {
 			// Startup policy: keep dispatching the hardest queued work first.
 			// This preserves the existing priority score while preventing light tasks
 			// from bypassing queued heavy shaders and stretching the tail.
@@ -5850,14 +5873,13 @@ namespace SIE
 
 			tasksInProgress.insert(task);
 			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
-			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<0>, task);
+			return std::variant<ShaderCompilationTask, AuxWork>(std::in_place_index<0>, task);
 		}
 
-		if (!pendingAuxTasks.empty()) {
-			auto work = std::move(pendingAuxTasks.front());
-			pendingAuxTasks.pop_front();
+		if (takeAux) {
+			auto work = std::move(pendingAuxTasks.extract(pendingAuxTasks.begin()).mapped());
 			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
-			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<1>, std::move(work));
+			return std::variant<ShaderCompilationTask, AuxWork>(std::in_place_index<1>, std::move(work));
 		}
 
 		return std::nullopt;
@@ -5873,11 +5895,11 @@ namespace SIE
 		conditionVariable.notify_one();
 	}
 
-	void CompilationSet::EnqueueAux(std::function<void()> work)
+	void CompilationSet::EnqueueAux(int priority, AuxWork work)
 	{
 		{
 			std::scoped_lock lock(compilationMutex);
-			pendingAuxTasks.push_back(std::move(work));
+			pendingAuxTasks.emplace(priority, std::move(work));
 		}
 		conditionVariable.notify_one();
 	}
