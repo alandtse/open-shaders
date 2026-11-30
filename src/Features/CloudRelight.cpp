@@ -31,8 +31,6 @@ void CloudRelight::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enable))
 		settings.enabled = enable;
 
-	ImGui::SeparatorText(T(TKEY("cloud_relighting"), "Cloud Relighting"));
-
 	ImGui::SliderFloat(T(TKEY("vanilla_mix"), "Vanilla Mix"), &settings.cloudOriginalMix, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("vanilla_mix_tooltip"), "Multiplier on the original vanilla cloud color before relighting is applied."));
@@ -40,8 +38,6 @@ void CloudRelight::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("relight_mix"), "Relight Mix"), &settings.cloudRelightMix, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("relight_mix_tooltip"), "Multiplier on the directional light contribution added to clouds."));
-
-	ImGui::SeparatorText(T(TKEY("silver_lining"), "Silver Lining"));
 
 	ImGui::SliderFloat(T(TKEY("silver_lining_accent"), "Silver Lining Accent"), &settings.silverLiningMix, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
