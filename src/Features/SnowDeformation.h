@@ -271,11 +271,13 @@ private:
 		Invalid
 	};
 
-	struct alignas(16) StaticConvexData
+	// Structured-buffer elements need a matching byte stride, not 16-byte CPU alignment.
+	struct StaticConvexData
 	{
 		PackedFloat4 origin{}, rotation{}, previousOrigin{}, previousRotation{};
 		std::array<PackedFloat4,kConvexSupportSamples> points{};
 	};
+	static_assert(sizeof(StaticConvexData) == 16 * (4 + kConvexSupportSamples));
 	struct Stamp
 	{
 		double x = 0.0;
