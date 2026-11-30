@@ -41,7 +41,7 @@ bool ConvexSurfacePath(float3 a,float2 ga,float3 b,float2 gb)
 
 // Find the supporting face of the sampled convex hull against the local plane.
 // Only physically contacting points on one continuous surface shape the imprint.
-bool ResolveConvex(uint candidate,float3 origin,float4 rotation,inout float4 point,inout float4 shape,out float3 support,out float2 gradient)
+bool ResolveConvex(uint candidate,float3 origin,float4 rotation,inout float4 footprintPoint,inout float4 shape,out float3 support,out float2 gradient)
 {
     support=0; gradient=0;
     float3 world[SD_CONVEX_SAMPLES], contacts[SD_CONVEX_SAMPLES];
@@ -100,7 +100,7 @@ bool ResolveConvex(uint candidate,float3 origin,float4 rotation,inout float4 poi
     // A point/edge contact still needs a small footprint; a supported face
     // gets its actual oriented extent rather than the full bounding radius.
     float2 halfExtent=clamp((high-low)*0.5+1.0,1.0,128.0);
-    point.w=halfExtent.x; shape.z=halfExtent.y; shape.xy=forward;
+    footprintPoint.w=halfExtent.x; shape.z=halfExtent.y; shape.xy=forward;
     return true;
 }
 
@@ -210,15 +210,15 @@ bool StaticSnowAt(float2 xy,float3 support,float2 gradient)
     if(!SDProjectPixel(float3(xy,z)-StaticEye.xyz,StaticCaptureToClip,dims,texel)) return false;
     return Raise.Load(int3(int2(round(texel)),0))>1e-3;
 }
-bool FootprintHasStaticSnow(float4 point,float4 shape,float2 gradient)
+bool FootprintHasStaticSnow(float4 footprintPoint,float4 shape,float2 gradient)
 {
-    if(StaticSnowAt(point.xy,point.xyz,gradient)) return true;
+    if(StaticSnowAt(footprintPoint.xy,footprintPoint.xyz,gradient)) return true;
     float2 f=shape.z>0 && dot(shape.xy,shape.xy)>1e-6?normalize(shape.xy):float2(1,0);
     float2 side=float2(-f.y,f.x);
     [unroll] for(uint j=0;j<8;++j) {
         float angle=j*0.7853981634;
-        float2 xy=point.xy+0.8*(f*cos(angle)*point.w+side*sin(angle)*(shape.z>0?shape.z:point.w));
-        if(StaticSnowAt(xy,point.xyz,gradient)) return true;
+        float2 xy=footprintPoint.xy+0.8*(f*cos(angle)*footprintPoint.w+side*sin(angle)*(shape.z>0?shape.z:footprintPoint.w));
+        if(StaticSnowAt(xy,footprintPoint.xyz,gradient)) return true;
     }
     return false;
 }
