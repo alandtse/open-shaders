@@ -76,10 +76,16 @@ namespace DX12Native
 	}
 	RT_FUNC bool ShadowFilterDirectSamples(uint quality)
 	{
+#ifdef __cplusplus
+		(void)quality;
+#endif
 		return false;
 	}
 	RT_FUNC bool ShadowClampHistory(uint quality)
 	{
+#ifdef __cplusplus
+		(void)quality;
+#endif
 		return false;
 	}
 	RT_FUNC float ShadowEmitterMultiplier(uint quality)
