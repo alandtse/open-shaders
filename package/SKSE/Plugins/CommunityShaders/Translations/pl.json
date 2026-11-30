@@ -513,6 +513,7 @@
     "feature.cloud_relight.key_feature_1": "Mieszanie koloru chmur Vanilla z kolorem po ponownym oświetleniu",
     "feature.cloud_relight.key_feature_2": "Oświetlenie fazowe srebrnej obwódki i rozpraszania do przodu",
     "feature.cloud_relight.key_feature_3": "Kierunkowe samocieniowanie chmur przez aktywne słońce lub księżyc",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight jest wyłączone, gdy funkcja Physical Sky jest włączona.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Mieszanie ponownego oświetlenia",
     "feature.cloud_relight.relight_mix_tooltip": "Mnożnik udziału światła kierunkowego dodawanego do chmur.",

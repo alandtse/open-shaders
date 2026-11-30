@@ -570,7 +570,11 @@ void PhysicalSky::DataLoaded()
 
 const char* PhysicalSky::GetSettingsLockReason(std::string_view featureShortName) const
 {
-	if (featureShortName == "ProceduralSun" && IsRendering())
+	if (!IsRendering())
+		return nullptr;
+	if (featureShortName == "CloudRelight")
+		return T("feature.cloud_relight.managed_by_physical_sky", "Cloud Relight is disabled while Physical Sky is enabled.");
+	if (featureShortName == "ProceduralSun")
 		return T("feature.procedural_sun.managed_by_physical_sky", "Procedural Sun is disabled while Physical Sky is enabled.");
 	return nullptr;
 }
