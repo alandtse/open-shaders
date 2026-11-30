@@ -625,6 +625,10 @@ void PhysicalSky::SetupVolumetricResources()
 	texLightningCubeHistory = createCube(kVolCubeSize, DXGI_FORMAT_R16G16_FLOAT, "PhysicalSky::LightningCubeHistory");
 	texLightningCubeLum = createCube(kVolCubeSize, DXGI_FORMAT_R16G16B16A16_FLOAT, "PhysicalSky::LightningCubeRadiance");
 	texVolCubeStormMotion = createCube(kVolCubeSize / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, "PhysicalSky::VolCubeStormMotion");
+	constexpr UINT kCubeTraceTexels = (kVolCubeSize / 4u) * (kVolCubeSize / 4u) * 6u;
+	cloudReflectionLower = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<CloudReflectionLayer>(kCubeTraceTexels, true, false),
+		kCubeTraceTexels, "PhysicalSky::CloudReflectionLower");
+	cloudReflectionLower->CreateUAV();
 	for (auto* texture : { texLightningTrace.get(), texLightningCubeTrace.get(), texLightningCubeMask.get(), texLightningCubeHistory.get(), texLightningCubeLum.get() })
 		context->ClearUnorderedAccessViewFloat(texture->uav.get(), kClearLuminance);
 	lightning.SetupResources();
@@ -853,6 +857,7 @@ void PhysicalSky::CompileVolumetricShaders()
 		ShaderInfo{ &csCloudShadowMeanVolcanic, "Volumetrics.cs.hlsl", { { "VOLCANIC_STORMS_ONLY", "" } }, "buildCloudShadowMean" },
 		ShaderInfo{ &csCloudShadowMeanVoxel, "Volumetrics.cs.hlsl", { { "CLOUD_VOXELS", "" } }, "buildCloudShadowMean" },
 		ShaderInfo{ &csVolCubemap, "Volumetrics.cs.hlsl", { { "CLOUD_REFLECTION", "" } }, "renderCubemap" },
+		ShaderInfo{ &csVolCubemapUpper, "Volumetrics.cs.hlsl", { { "CLOUD_REFLECTION", "" } }, "renderCubemapUpper" },
 		ShaderInfo{ &csCloudCrossSection, "CloudCrossSection.cs.hlsl", {} },
 		ShaderInfo{ &csLightningQuery, "Volumetrics.cs.hlsl", { { "CLOUD_VOXELS", "" } }, "findLightningSource" },
 		ShaderInfo{ &csLightningComposite, "Volumetrics.cs.hlsl", { { "CLOUD_VOXELS", "" } }, "compositeLightning" },
@@ -1178,8 +1183,9 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	}
 	ID3D11ComputeShader* cubemapShader = nullptr;
 	if (a_pass == VolumetricCloudPass::kMainViewAndCubemap) {
-		cubemapShader = PhysicalSkyShaders::SelectCloudCubemapShader(voxelActive, cloudStormManager.VolcanicOnly(),
-			csVolCubemapVoxel.get(), csVolCubemapVolcanic.get(), csVolCubemap.get());
+		if (csVolCubemapUpper)
+			cubemapShader = PhysicalSkyShaders::SelectCloudCubemapShader(voxelActive, cloudStormManager.VolcanicOnly(),
+				csVolCubemapVoxel.get(), csVolCubemapVolcanic.get(), csVolCubemap.get());
 		// The cube history holds no trace from the skipped frames.
 		if (cubemapShader && !volCubemapTraced)
 			volMainHistoryValid = false;
@@ -1943,11 +1949,17 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			auto* stormMotionOutput = texVolCubeStormMotion->uav.get();
 			context->CSSetUnorderedAccessViews(7, 1, &stormMotionOutput, nullptr);
 			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
+			auto* lowerLayer = cloudReflectionLower->UAV();
+			context->CSSetUnorderedAccessViews(4, 1, &lowerLayer, nullptr);
 			context->CSSetShader(cubemapShader, nullptr, 0);
 			{
 				CS_GPU_PASS("PhysicalSky::VolumetricCubemap");
 				context->Dispatch(kVolCubeSize / 4u, kVolCubeSize / 4u, 6);
+				context->CSSetShader(csVolCubemapUpper.get(), nullptr, 0);
+				context->Dispatch(kVolCubeSize / 4u, kVolCubeSize / 4u, 6);
 			}
+			lowerLayer = nullptr;
+			context->CSSetUnorderedAccessViews(4, 1, &lowerLayer, nullptr);
 			context->CSSetShaderResources(54, 1, nullTemporalSrvs);
 			stormMotionOutput = nullptr;
 			context->CSSetUnorderedAccessViews(7, 1, &stormMotionOutput, nullptr);
