@@ -108,15 +108,18 @@ PostProcessFeature* PostProcessing::GetOpenEffectWithDebug() const
 
 void PostProcessing::DrawSettings()
 {
+	PostProcessingMode::DrawSelector();
+	ImGui::Spacing();
+	if (!IsPipelineReady()) {
+		Util::SettingHint(T("feature.post_processing.pipeline_unavailable", "Post Processing settings are available once the rendering pipeline has initialized."), false);
+		return;
+	}
+
 	json before;
 	// Unbound widgets (buttons, popup combos) bypass the interceptor, so a diff is their only edit signal.
 	const bool watchEdits = !SettingsControl::IsReplicating() && InputMayEditSettings();
 	if (watchEdits)
 		SaveSettings(before);
-
-	PostProcessingMode::DrawSelector();
-
-	ImGui::Spacing();
 
 	// The pipeline only runs in its own mode, so its controls would do nothing in the others.
 	const auto mode = PostProcessingMode::Get();
