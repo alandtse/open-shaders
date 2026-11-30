@@ -1,6 +1,6 @@
 #ifndef NATIVE_LIGHT_SHADOWS_HLSLI
 #define NATIVE_LIGHT_SHADOWS_HLSLI
-#include "NativeLightShadowSlot.hlsli"
+#include "Common/NativeLightShadowSlot.hlsli"
 Texture2DArray<uint> NativeLightShadowWords : register(t57);
 Texture2DArray<uint> PreviousNativeLightShadowWords : register(t58);
 Texture2D<float> NativeLightReceiverDepth : register(t59);
