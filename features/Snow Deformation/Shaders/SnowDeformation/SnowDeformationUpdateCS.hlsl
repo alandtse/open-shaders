@@ -1,7 +1,7 @@
 #include "SnowDeformation/BlanketRaise.hlsli"
 #include "SnowDeformation/Coverage.hlsli"
-#include "SnowDeformation/UpdateParams.hlsli"
 #include "SnowDeformation/Surface.hlsli"
+#include "SnowDeformation/UpdateParams.hlsli"
 
 #define STAMP_WORDS 3
 #define FLAG_FRESH 1
@@ -222,8 +222,9 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		}
 		const float snowProfile = (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
 		const float groundProfile = ground == SD_SNOW ? 0.0 :
-			(groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[ground] * rimNoise, 0.0) -
-			 stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[ground] * churn, 0.0)) * (1.0 - saturate(snow));
+		                                                (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[ground] * rimNoise, 0.0) -
+															stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[ground] * churn, 0.0)) *
+		                                                    (1.0 - saturate(snow));
 		const float profile = snowProfile + groundProfile;
 		if (abs(profile) > abs(target)) {
 			target = profile;
