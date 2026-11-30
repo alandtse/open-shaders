@@ -5,6 +5,7 @@
 #include "I18n/I18n.h"
 #include "LightLimitFix.h"
 #include "LinearLighting.h"
+#include "PostProcessingMode.h"
 #include "UnderwaterDepthOfField.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PointLightFlags.h"
@@ -687,7 +688,8 @@ void CSUtility::OnWeatherColorsUpdated(RE::Sky* a_sky)
 
 	const Settings defaults{};
 	a_sky->skyColor[RE::TESWeather::ColorTypes::kEffectLighting] *= Util::ClampFiniteOrDefault(settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.effectBrightness);
-	a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
+	if (PostProcessingMode::Get() != PostProcessingMode::Mode::Effects11)
+		a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
 }
 
 void CSUtility::UpdateVanillaPointLightData(RE::BSRenderPass* a_pass, uint32_t a_lightCount)

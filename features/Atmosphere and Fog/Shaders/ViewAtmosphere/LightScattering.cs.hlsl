@@ -174,9 +174,12 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 		const float3 historyUv = ViewAtmosphere::AtlasUv(grid, uv, clamp(slice, 0.0, float(grid.size.z - 1u)), eye.index);
 		const float4 old = MediumHistory.SampleLevel(LinearSampler, historyUv, 0);
 		const float extinctionChange = abs(old.a - source.a) / max(max(old.a, source.a), 1e-6);
+		const float oldLuminance = Color::RGBToLuminance(old.rgb);
+		const float newLuminance = Color::RGBToLuminance(source.rgb);
+		const float radianceAgreement = min(oldLuminance, newLuminance) / max(max(oldLuminance, newLuminance), FLT_MIN);
 		const float historyWeight = info.history.x * saturate(1.0 - extinctionChange * 4.0);
 		if (all(isfinite(old)))
-			source = lerp(source, old, historyWeight);
+			source = lerp(source, old, historyWeight * float4(radianceAgreement.xxx, 1.0));
 	}
 	MediumSource[coord + grid.offset.xyz] = min(source, 65504.0);
 }

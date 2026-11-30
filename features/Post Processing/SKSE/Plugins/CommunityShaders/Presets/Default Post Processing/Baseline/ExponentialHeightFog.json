@@ -19,6 +19,7 @@
     "sunlightAttenuationAmount": 1.0,
     "useDynamicCubemaps": 1,
     "useSkyIBL": 1,
+    "useVanillaFogSettings": 0,
     "volumetricDirectionalScatteringIntensity": 1.0,
     "volumetricFogAlbedo": [1.0, 1.0, 1.0, 1.0],
     "volumetricFogEmissive": [0.0, 0.0, 0.0, 0.0],

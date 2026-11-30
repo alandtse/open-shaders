@@ -1186,13 +1186,13 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	// Create selectable item with semantic color
 	const float edgeInset = std::max(ImGui::GetStyle().FramePadding.x, ThemeManager::Constants::ANIM_SELECTED_BAR_WIDTH * Util::GetUIScale());
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + edgeInset);
+	const float rowTop = ImGui::GetCursorScreenPos().y;
+	const float rowHeight = ImGui::GetTextLineHeight();
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
 	if (Util::Selectable(fmt::format("{} ###{}", feat->GetDisplayName(), featureName).c_str(), selectedMenuRef == listId, ImGuiSelectableFlags_SpanAllColumns)) {
 		selectedMenuRef = listId;
 	}
 	ImGui::PopStyleColor();
-	const float rowTop = ImGui::GetItemRectMin().y;
-	const float rowHeight = ImGui::GetItemRectSize().y;
 	RenderRowContextMenu(feat);
 
 	if (showVersions && globals::menu->GetSettings().FeatureListSort == Menu::FeatureSortMode::Alphabetical) {

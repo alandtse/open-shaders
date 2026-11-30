@@ -81,7 +81,7 @@ public:
 		float volumetricFogScatteringDistribution = 0.2f;
 		float volumetricFogExtinctionScale = 1.0f;
 		float volumetricLocalLightScatteringIntensity = 1.0f;
-		uint useVanillaFogSettings = 1;
+		uint useVanillaFogSettings = 0;
 		float vanillaFogMaxOpacity = 1.0f;
 		float vanillaFogDensity = 0.0f;
 		float vanillaFogNear = 0.0f;

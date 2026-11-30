@@ -536,7 +536,11 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 
 #		if defined(CR_CLOUDS)
-	if (SharedData::cloudRelightSettings.enabled) {
+	bool relightClouds = SharedData::cloudRelightSettings.enabled;
+#			if defined(PS_CLOUDS)
+	relightClouds = relightClouds && !SharedData::physSkyData.enabled;
+#			endif
+	if (relightClouds) {
 		if (composeAuthoredSky)
 			baseColor.xyz = Color::DecodeAuthoredColor(baseColor.xyz);
 		float3 viewDir = normalize(input.WorldPosition.xyz);

@@ -5,6 +5,7 @@
 #include "Common/Color.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/VanillaCloudLighting.hlsli"
 
 #if defined(CLOUD_SHADOWS)
 #	include "CloudShadows/CloudShadows.hlsli"
@@ -12,29 +13,9 @@
 
 namespace CloudRelight
 {
-	static const float kMinimumTransmittance = 1e-3;
-	static const float kSilverScatterScale = 1.35;
-	static const float kEdgeFadeInStart = 0.08;
-	static const float kEdgeFadeInEnd = 0.35;
-	static const float kEdgeFadeOutStart = 0.45;
-	static const float kEdgeFadeOutEnd = 0.85;
-	static const float kSilverExtinction = 0.5;
-
-	float GetOpticalDepth(float cloudDensity)
-	{
-		return -log(max(1.0 - saturate(cloudDensity), kMinimumTransmittance));
-	}
-
 	float GetBodyScatter(float opticalDepth)
 	{
 		return 1.0 - exp(-opticalDepth);
-	}
-
-	float GetDirectSingleScatter(float opticalDepth)
-	{
-		static const float kDirectScatterScale = 0.9;
-		static const float kDirectExtinction = 0.75;
-		return kDirectScatterScale * opticalDepth * exp(-kDirectExtinction * opticalDepth);
 	}
 
 	float GetSilverDensity(float cloudDensity, float spread)
@@ -57,10 +38,7 @@ namespace CloudRelight
 	float GetSilverSingleScatter(float opticalDepth, float cloudDensity, float spread)
 	{
 		float silverDensity = GetSilverDensity(cloudDensity, spread);
-		float edgeMask =
-			smoothstep(kEdgeFadeInStart, kEdgeFadeInEnd, cloudDensity) *
-			(1.0 - smoothstep(kEdgeFadeOutStart, kEdgeFadeOutEnd, silverDensity));
-		return kSilverScatterScale * edgeMask * (1.0 - exp(-opticalDepth)) * exp(-kSilverExtinction * opticalDepth);
+		return VanillaCloudLighting::GetSilverSingleScatter(opticalDepth, cloudDensity, silverDensity);
 	}
 
 	float GetInnerShadowOpacity(float capturedOpacity)
@@ -104,22 +82,12 @@ namespace CloudRelight
 #if defined(CLOUD_SHADOWS)
 	float GetInnerShadow(float3 viewDir, float3 dirLightDir, float cloudDensity, SamplerState textureSampler)
 	{
-		static const float kRayStep = 1.0 / 32.0;
-		float rayPos = kRayStep * 0.5;
 		float4 raySelfShadow = 0.0;
 		float4 rayCompletedShadow = 0.0;
 
-		static const float3 kPoissonDisc[4] = {
-			float3(0.460921f, 0.615192f, 0.887539f),
-			float3(0.757347f, 0.911008f, 0.189581f),
-			float3(0.548753f, 0.145482f, 0.0548723f),
-			float3(0.90051f, 0.157048f, 0.623493f)
-		};
-
 		[unroll] for (int i = 0; i < 4; i++)
 		{
-			float3 raySample = normalize(lerp(viewDir, dirLightDir, rayPos));
-			raySample += (kPoissonDisc[i] * 2.0 - 1.0) * 0.01;
+			float3 raySample = VanillaCloudLighting::GetShadowRaySample(viewDir, dirLightDir, i);
 
 			if (raySample.z < 0.0) {
 				raySelfShadow[i] += -raySample.z;
@@ -130,8 +98,6 @@ namespace CloudRelight
 				raySelfShadow[i] = max(raySelfShadow[i], GetInnerShadowOpacity(selfShadowOpacity));
 				rayCompletedShadow[i] = max(rayCompletedShadow[i], GetInnerShadowOpacity(completedShadowOpacity));
 			}
-
-			rayPos += kRayStep;
 		}
 
 		float selfShadowLight = 1.0 - saturate(dot(raySelfShadow, 0.25));
@@ -197,9 +163,9 @@ namespace CloudRelight
 		float3 dirLightColor =
 			Color::DirectionalLight(SharedData::DirLightColor.rgb / max(linearLightingDirLightMultiplier, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * linearLightingDirLightMultiplier * Color::VanillaNormalization();
 		float isotropicPhase = 0.25 * Math::INV_PI;
-		float opticalDepth = GetOpticalDepth(baseColor.a);
+		float opticalDepth = VanillaCloudLighting::GetOpticalDepth(baseColor.a);
 		float bodyScatter = GetBodyScatter(opticalDepth);
-		float directSingleScatter = GetDirectSingleScatter(opticalDepth);
+		float directSingleScatter = VanillaCloudLighting::GetDirectSingleScatter(opticalDepth);
 		float broadSilverDensityWeight = GetBroadSilverDensityWeight(baseColor.a, data.silverLiningSpread);
 		float silverSingleScatter = GetSilverSingleScatter(opticalDepth, baseColor.a, data.silverLiningSpread);
 		float bodyRelighting = bodyScatter * isotropicPhase * Math::TAU;
