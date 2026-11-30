@@ -920,17 +920,34 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		}
 	}
 
+	Composite::DirectTargets compositeTargets;
+	const bool fusedOutputIsFinal = fusedGrading ?
+	                                    !fusedGrading->saveImagesFlag && outputGamutFor(displayGamut) == displayGamut :
+	                                    fusedConversion.constants != nullptr;
+	if (directTarget && fusedOutputIsFinal && gameTexMain.texture && gameTexMainAlt.texture) {
+		D3D11_TEXTURE2D_DESC mainDesc, altDesc;
+		gameTexMain.texture->GetDesc(Util::AsW32(&mainDesc));
+		gameTexMainAlt.texture->GetDesc(Util::AsW32(&altDesc));
+		// Matching targets make both later writebacks plain copies, which cannot fail after the draw.
+		if (mainDesc.Width == altDesc.Width && mainDesc.Height == altDesc.Height && mainDesc.Format == altDesc.Format &&
+			mainDesc.SampleDesc.Count == 1 && altDesc.SampleDesc.Count == 1) {
+			compositeTargets = { { { Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV), Util::AsReal(gameTexMain.RTV) },
+				{ Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.SRV), Util::AsReal(gameTexMainAlt.RTV) } } };
+		}
+	}
+
 	bool colorGraded = false;
 	bool borderDrawn = false;
 	bool outputConverted = false;
-	bool gradingWroteAlternate = false;
+	bool wroteAlternate = false;
 	bool exposureResolved = !linear || globals::state->preExposure == 1.0f;
 	for (auto& pipe : pipeline) {
 		if (!canDraw(pipe) || pipe->DrawAfterColorGrading())
 			continue;
 		auto* const texBefore = lastTexColor.tex;
 		if (pipe == composite) {
-			const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion);
+			const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion, compositeTargets);
+			wroteAlternate = lastTexColor.tex == compositeTargets[1].texture;
 			exposureResolved |= lastTexColor.tex != texBefore;
 			colorGraded = output == Composite::Output::Graded;
 			outputConverted = output == Composite::Output::Converted;
@@ -944,7 +961,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 				const auto gradingTarget = PostProcessFeature::TextureInfo{
 					Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV)
 				};
-				gradingWroteAlternate = static_cast<ColorGrading&>(*pipe).DrawToTarget(
+				wroteAlternate = static_cast<ColorGrading&>(*pipe).DrawToTarget(
 					lastTexColor, gradingTarget, Util::AsReal(gameTexMain.RTV),
 					Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.RTV));
 			} else {
@@ -989,7 +1006,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		if (!mainCopy)
 			return sceneTarget;
 		std::optional<RenderTargetCopy> alternateCopy;
-		if (!gradingWroteAlternate || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut) {
+		if (!wroteAlternate || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut) {
 			alternateCopy = PrepareRenderTargetCopy(Util::AsReal(gameTexMainAlt.texture),
 				{ Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV) }, CopyCB{});
 			if (!alternateCopy)
