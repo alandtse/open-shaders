@@ -6,13 +6,8 @@ Texture2D<float4> SurfacePlane : register(t2);
 Texture2D<float> Raise : register(t3);
 Texture2D<float2> Previous : register(t4);
 RWTexture2D<float2> Result : register(u0);
-cbuffer StaticStamps : register(b2)
-{
-    float4 StampControl;
-    float4 StampPoints[96]; // xy, support z, half length
-    float4 StampShapes[96]; // direction, half width, depth
-    float4 StampRims[96]; // rim, unused
-};
+Texture2D<float4> Contacts : register(t5);
+#include "SnowDeformation/StaticContact.hlsli"
 groupshared uint Hits[3];
 [numthreads(8,8,1)]
 void main(uint3 id:SV_DispatchThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex)
@@ -24,9 +19,11 @@ void main(uint3 id:SV_DispatchThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupI
     float2 low=StaticOrigin.xy+float2(gid.xy*8)*StaticTuning.w;
     float2 high=low+8*StaticTuning.w;
     for(uint i=index;i<(uint)StampControl.x;i+=64) {
-        float4 p=StampPoints[i];
-        float r=max(p.w,StampShapes[i].z)*1.5;
-        if(all(p.xy+r>=low)&&all(p.xy-r<=high)) InterlockedOr(Hits[i>>5],1u<<(i&31));
+        float4 p=Contacts.Load(int3(i,0,0));
+        if(Contacts.Load(int3(i,2,0)).w<0.5) continue;
+        float2 motion=Contacts.Load(int3(i,3,0)).xy;
+        float r=max(p.w,Contacts.Load(int3(i,1,0)).z)*1.5;
+        if(all(max(p.xy,p.xy-motion)+r>=low)&&all(min(p.xy,p.xy-motion)-r<=high)) InterlockedOr(Hits[i>>5],1u<<(i&31));
     }
     GroupMemoryBarrierWithGroupSync();
     if(any(id.xy>=size)) return;
@@ -57,10 +54,14 @@ void main(uint3 id:SV_DispatchThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupI
         uint hits=Hits[word];
         [loop] while(hits) {
             uint i=word*32+firstbitlow(hits); hits&=hits-1;
-            float4 p=StampPoints[i], shape=StampShapes[i];
-            float clearance=p.z-z;
-            if(clearance < -4.0 || clearance > 2.0) continue;
+            float4 p=Contacts.Load(int3(i,0,0)), shape=Contacts.Load(int3(i,1,0));
+            float4 rimGradient=Contacts.Load(int3(i,2,0));
+            // A stamp's supporting plane may be sloped, but may not tunnel onto another floor.
+            if(abs(p.z+dot(rimGradient.yz,world-p.xy)-z)>StaticTuning.x) continue;
+            float2 motion=Contacts.Load(int3(i,3,0)).xy;
             float2 d=world-p.xy;
+            float along=dot(motion,motion)>1e-4?saturate(dot(d+motion,motion)/dot(motion,motion)):1.0;
+            d+=motion*(1-along);
             float2 forward=shape.z>0?normalize(shape.xy):float2(1,0);
             float r=max(p.w,1e-3);
             float w=shape.z>0?shape.z:r;
@@ -69,7 +70,7 @@ void main(uint3 id:SV_DispatchThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupI
             float rimSpan=max(r*0.2,1e-3);
             float u=(distance-r)/(distance>=r?2*rimSpan:0.5*rimSpan);
             float bump=saturate(1-u*u);
-            float profile=StampRims[i].x*bump*bump-press*(raise+shape.w);
+            float profile=rimGradient.x*bump*bump-press*(raise+shape.w);
             if(abs(profile)>abs(target)) target=profile;
         }
     }

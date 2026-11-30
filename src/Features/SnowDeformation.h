@@ -4,6 +4,9 @@
 #include "Feature.h"
 #include "Utils/BodyCapsules.h"
 
+#include <d3dcompiler.h>
+#include <map>
+
 struct SnowDeformation : Feature
 {
 	virtual inline std::string GetName() override { return "Snow Deformation"; }
@@ -255,6 +258,7 @@ private:
 	{
 		winrt::com_ptr<ID3D11HullShader> hs;
 		winrt::com_ptr<ID3D11DomainShader> ds;
+		winrt::com_ptr<ID3DBlob> domainBytecode;
 		bool failed = false;
 	};
 
@@ -288,6 +292,7 @@ private:
 		float supportZ = 0.0f;
 		bool staticContact = false;
 		bool staticOnly = false;
+		PackedFloat4 capsuleA{}, capsuleB{}, staticMotion{};
 	};
 
 	struct ActorSink
@@ -527,20 +532,28 @@ private:
 	std::array<StaticCapture, 2> staticCaptures;
 	uint32_t staticCaptureIndex = 0;
 	std::atomic<uint32_t> staticCaptureMode{ 0 };
+	std::atomic<bool> staticCaptureDirty{ true };
+	struct StaticCellSink : RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
+	{
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent*, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
+	} staticCellSink;
 	uint64_t staticCaptureFrame = 0;
 	bool staticCapturePending = false;
 	bool staticReady = false;
 	bool staticFailed = false;
 	bool staticDraw = false;
 	std::atomic<bool> staticGatherReady = false;
-	std::unique_ptr<Texture2D> staticClass, staticPlane, staticRaise;
+	std::unique_ptr<Texture2D> staticClass, staticPlane, staticPlaneScratch, staticRaise, staticContacts;
 	std::array<std::unique_ptr<Texture2D>, 2> staticField;
 	uint32_t staticFieldIndex = 0;
 	std::array<int32_t, 2> staticFieldOrigin{};
 	bool staticFieldValid = false;
+	float staticFieldMaxHeight = 0.0f;
 	std::unique_ptr<ConstantBuffer> staticConstants, staticStampConstants, staticDrawConstants;
-	winrt::com_ptr<ID3D11ComputeShader> staticClassCS, staticPlaneCS, staticRaiseCS, staticFieldCS;
+	winrt::com_ptr<ID3D11ComputeShader> staticClassCS, staticPlaneCS, staticEdgeCS, staticContactCS, staticRaiseCS, staticFieldCS;
 	std::unordered_map<uint64_t, DecalShaders> staticShaders;
+	struct StaticPixelLayout { winrt::com_ptr<ID3D11PixelShader> shader; bool valid; };
+	std::map<std::pair<ID3D11DomainShader*, ID3D11PixelShader*>, StaticPixelLayout> staticPixelLayouts;
 	std::unordered_set<const RE::BSGeometry*> staticPrepassRouted;
 	struct StaticLayoutSeen { const RE::BSShaderProperty* property; uint64_t frame; };
 	std::unordered_map<const RE::BSGeometry*, StaticLayoutSeen> staticLightingSeen;
@@ -622,6 +635,8 @@ private:
 	std::vector<Stamp> gatherStamps;
 	std::vector<Stamp> frameStamps;
 	std::unordered_map<const void*, TrackedShape> shapeMotion;
+	struct StaticShapeHistory { PackedFloat4 a, b; RE::FormID owner; uint64_t frame; };
+	std::unordered_map<const void*, StaticShapeHistory> staticShapeHistory;
 	std::unordered_map<RE::FormID, bool> bootedRaces;
 	struct RaceTraits
 	{

@@ -9,7 +9,6 @@ RWTexture2D<float4> SurfacePlane : register(u0);
 #define MaxResidual StaticTuning.x
 #define MinNormalZ StaticTuning.y
 #define MaxSearchDistance 128.0
-#define MaxSearchSteps 128u
 
 // Run on capture changes, not per tessellated vertex. The search is deliberately
 // conservative: a missing/blocked neighbor or incompatible slope is a boundary.
@@ -40,34 +39,19 @@ void main(uint3 id : SV_DispatchThreadID)
     const float2 dy = py.xy;
     if (!all(isfinite(dx)) || !all(isfinite(dy)) || min(length(dx), length(dy)) < 1e-4)
         return;
-    const float safety = 0.5 * max(SDSurfaceDistance(dx + dy, gradient), SDSurfaceDistance(dx - dy, gradient));
+    // Seed a zero-distance boundary at any incompatible immediate neighbor.
+    // Interior pixels start at one conservative surface step. The relaxation
+    // pass expands the certified radius without repeatedly scanning long rays.
     static const int2 dirs[8] = { int2(1,0), int2(-1,0), int2(0,1), int2(0,-1),
         int2(1,1), int2(1,-1), int2(-1,1), int2(-1,-1) };
-    float nearest = MaxSearchDistance;
-    [loop] for (uint direction = 0; direction < 8; ++direction) {
-        const int2 step = dirs[direction];
-        const float2 stepXY = dx * step.x + dy * step.y;
-        const float stepDistance = SDSurfaceDistance(stepXY, gradient);
-        float lastDistance = 0.0;
-        bool complete = false;
-        [loop] for (uint i = 1; i <= min(MaxSearchSteps, 128u); ++i) {
-            const float distance = stepDistance * i;
-            if (distance > nearest + stepDistance || distance > MaxSearchDistance + stepDistance) {
-                complete = true;
-                break;
-            }
-            StaticSurfaceSample s;
-            if (!SDReadSurface(CaptureDepth, CaptureClass, pixel + step * int(i), dims, ClipToCapture, s) ||
-                !SDCaptureSupportsSnow(s.kind) || SDPlaneResidual(centre.position, s.position, gradient) > MaxResidual) {
-                nearest = min(nearest, max(0.0, distance - 0.5 * stepDistance - safety));
-                complete = true;
-                break;
-            }
-            lastDistance = distance;
+    float nearest = min(SDSurfaceDistance(dx,gradient),SDSurfaceDistance(dy,gradient));
+    [unroll] for (uint direction = 0; direction < 8; ++direction) {
+        StaticSurfaceSample neighbor;
+        if (!SDReadSurface(CaptureDepth,CaptureClass,pixel+dirs[direction],dims,ClipToCapture,neighbor) ||
+            !SDCaptureSupportsSnow(neighbor.kind) || SDPlaneResidual(centre.position,neighbor.position,gradient)>MaxResidual) {
+            nearest=0;
+            break;
         }
-        // A capped search must not claim that the unchecked region is clear.
-        if (!complete)
-            nearest = min(nearest, max(0.0, lastDistance - safety));
     }
-    SurfacePlane[id.xy] = float4(gradient, nearest, 1.0);
+    SurfacePlane[id.xy]=float4(gradient,nearest,1);
 }

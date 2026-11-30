@@ -1,4 +1,25 @@
 #include "SnowDeformation/Common.hlsli"
+#if defined(SD_STATIC)
+#include "SnowDeformation/StaticDraw.hlsli"
+
+// Conservative: any triangle overlapping the impression window keeps the
+// original detail budget. Smooth blankets outside that window need much less.
+bool SDStaticTouchesField(float2 low,float2 high)
+{
+    uint2 dims;
+    StaticImpression.GetDimensions(dims.x,dims.y);
+    float2 worldOffset=StaticDrawOffset.xy+StaticEye.xy;
+    float2 fieldLow=StaticOrigin.xy-StaticTuning.w;
+    float2 fieldHigh=StaticOrigin.xy+(float2(dims)+1)*StaticTuning.w;
+    return all(high+worldOffset>=fieldLow)&&all(low+worldOffset<=fieldHigh);
+}
+
+float SDStaticFineFactor(float3 a,float3 b,uint eye)
+{
+    float distance=length((a+b)*0.5-EYE_VALUE(EyePosition,eye).xyz);
+    return clamp(length(b-a)*min(TessParams.y,DetailParams.x*DetailParams.y/max(distance,1.0)),1.0,TessParams.x);
+}
+#endif
 
 float EdgeFactor(float3 a, float3 b, uint eye)
 {
@@ -10,8 +31,26 @@ float EdgeFactor(float3 a, float3 b, uint eye)
 	}
 
 	#if defined(SD_STATIC)
-    float distance = length((a+b)*0.5-EYE_VALUE(EyePosition,eye).xyz);
-    return clamp(length(b-a)*min(TessParams.y,DetailParams.x*DetailParams.y/max(distance,1.0)),1.0,TessParams.x);
+    const float fine=SDStaticFineFactor(a,b,eye);
+    if(SDStaticTouchesField(min(a.xy,b.xy),max(a.xy,b.xy))) return fine;
+    uint2 dims; StaticDepth.GetDimensions(dims.x,dims.y);
+    float2 dx=mul(StaticClipToCapture,float4(2.0/dims.x,0,0,0)).xy;
+    float2 dy=mul(StaticClipToCapture,float4(0,-2.0/dims.y,0,0)).xy;
+    float spacing=max(min(length(dx),length(dy))*0.5,0.01);
+    // Never undersample a long edge just because its endpoints look smooth.
+    uint steps=max(1u,(uint)ceil(length(b.xy-a.xy)/spacing));
+    if(steps>8) return fine;
+    float maxRaise=0;
+    [loop] for(uint i=0;i<=steps;++i) {
+        float3 p=lerp(a,b,float(i)/steps)+StaticDrawOffset.xyz;
+        float3 surface; float2 gradient; float edge,confidence;
+        if(!SDMatchStaticSurface(StaticDepth,StaticClass,StaticPlane,p,dims,StaticCaptureToClip,StaticClipToCapture,StaticTuning.z,surface,gradient,edge,confidence)) return fine;
+        float raise=SDLookupRaise(p,dims,gradient);
+        if(confidence<0.999 || (raise>0.001 && edge<1.5*raise+spacing)) return fine;
+        maxRaise=max(maxRaise,raise);
+    }
+    if(maxRaise<=0.001) return 1.0;
+    return max(1.0,fine*0.25);
 #else
     precise float2 windowA = ToWindow(a, eye);
 	precise float2 windowB = ToWindow(b, eye);
@@ -83,6 +122,10 @@ PatchConstants PatchConstantFunction(InputPatch<ControlPoint, 3> patch)
 		output.Edges[1] = EdgeFactor(p2, p0, eye);
 		output.Edges[2] = EdgeFactor(p0, p1, eye);
 		output.Inside = max(output.Edges[0], max(output.Edges[1], output.Edges[2]));
+#if defined(SD_STATIC)
+        if(SDStaticTouchesField(min(p0.xy,min(p1.xy,p2.xy)),max(p0.xy,max(p1.xy,p2.xy))))
+            output.Inside=max(output.Inside,max(SDStaticFineFactor(p0,p1,eye),max(SDStaticFineFactor(p1,p2,eye),SDStaticFineFactor(p2,p0,eye))));
+#endif
 	}
 	return output;
 }

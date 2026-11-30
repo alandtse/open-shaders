@@ -4806,6 +4806,11 @@ namespace SIE
 					newShader->shader->Release();
 				}
 			} else {
+				if (shader.shaderType.get() == RE::BSShader::Type::Lighting) {
+					winrt::com_ptr<ID3DBlob> signature;
+					if (SUCCEEDED(D3DGetInputSignatureBlob(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), signature.put())))
+						Util::AsReal(newShader->shader)->SetPrivateData(Util::kLightingInputSignature, static_cast<UINT>(signature->GetBufferSize()), signature->GetBufferPointer());
+				}
 				std::lock_guard lockGuard(pixelShadersMutex);
 				// Clear() takes this same mutex to wipe pixelShaders, so a mismatch here means
 				// inserting now would resurrect state Clear() already removed.
