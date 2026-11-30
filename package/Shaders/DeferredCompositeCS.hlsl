@@ -58,12 +58,17 @@ Texture2D<float4> SsgiRightTexture : register(t11);
 bool IsSkinMask(float2 mask) { return mask.x > 0.0 && mask.y < 1.5; }
 float4 LoadSSGIPacked(uint2 pixCoord)
 {
+	float4 packed = 0.0;
 #	if defined(VR)
 	const uint w = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
-	if (pixCoord.x >= w)
-		return SsgiRightTexture.Load(int3(int2(pixCoord - uint2(w, 0u)), 0));
+	if (pixCoord.x >= w) {
+		packed = SsgiRightTexture.Load(int3(int2(pixCoord - uint2(w, 0u)), 0));
+	} else
 #	endif
-	return SsgiTexture.Load(int3(int2(pixCoord), 0));
+	{
+		packed = SsgiTexture.Load(int3(int2(pixCoord), 0));
+	}
+	return packed;
 }
 float LoadSSGIAO(uint2 pixCoord) { return LoadSSGIPacked(pixCoord).w; }
 #	include "NRD/DiffuseComposite.hlsli"
