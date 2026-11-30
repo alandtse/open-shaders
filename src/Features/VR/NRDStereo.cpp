@@ -21,6 +21,8 @@ namespace NRDStereo
 		std::unique_ptr<NRD> rightNRD;
 		std::unique_ptr<ScreenSpaceGI> rightGI;
 		std::unique_ptr<ScreenSpaceReflections> rightSSR;
+		uint32_t lastRightGISetupFailure = UINT32_MAX;
+		uint32_t lastRightSSRSetupFailure = UINT32_MAX;
 		struct CropTexture
 		{
 			winrt::com_ptr<ID3D11Texture2D> texture;
@@ -174,16 +176,24 @@ namespace NRDStereo
 						if (refreshRight)
 							n->ClearShaderCache();
 					}
-					if (gi.loaded && gi.settings.Enabled && !rightGI) {
-						auto pending = std::make_unique<ScreenSpaceGI>();
-						pending->loaded = true;
-						pending->settings = gi.settings;
-						pending->userSettings = gi.userSettings;
-						pending->appliedE11Overlay = gi.appliedE11Overlay;
-						pending->SetupResources();
-						if (!pending->texNoise || !pending->ssgiCB || !pending->linearClampSampler || !pending->pointClampSampler)
-							throw std::runtime_error("NRD: right-eye GI setup incomplete");
-						rightGI = std::move(pending);
+					if (gi.loaded && gi.settings.Enabled && !rightGI &&
+						(lastRightGISetupFailure == UINT32_MAX || outputFrame - lastRightGISetupFailure >= 120u)) {
+						try {
+							auto pending = std::make_unique<ScreenSpaceGI>();
+							pending->loaded = true;
+							pending->settings = gi.settings;
+							pending->userSettings = gi.userSettings;
+							pending->appliedE11Overlay = gi.appliedE11Overlay;
+							pending->SetupResources();
+							if (!pending->texNoise || !pending->ssgiCB || !pending->linearClampSampler || !pending->pointClampSampler)
+								throw std::runtime_error("NRD: right-eye GI setup incomplete");
+							rightGI = std::move(pending);
+							lastRightGISetupFailure = UINT32_MAX;
+						} catch (const std::exception& e) {
+							logger::error("NRD: right-eye GI setup failed: {}", e.what());
+							NRDRendering::ClearComputeBindings();
+							lastRightGISetupFailure = outputFrame;
+						}
 					}
 					if (rightGI) {
 						g = rightGI.get();
@@ -198,7 +208,8 @@ namespace NRDStereo
 					}
 					if (rightGI && resetRightGI)
 						g->QueueHistoryReset();
-					if (ssr.loaded && ssr.settings.Enabled && !rightSSR) {
+					if (ssr.loaded && ssr.settings.Enabled && !rightSSR &&
+						(lastRightSSRSetupFailure == UINT32_MAX || outputFrame - lastRightSSRSetupFailure >= 120u)) {
 						try {
 							auto pending = std::make_unique<ScreenSpaceReflections>();
 							pending->loaded = true;
@@ -206,8 +217,12 @@ namespace NRDStereo
 							pending->userSettings = ssr.userSettings;
 							pending->appliedE11Overlay = ssr.appliedE11Overlay;
 							pending->SetupResources();
+							if (!pending->ssrCB || !pending->linearClampSampler || !pending->pointClampSampler)
+								throw std::runtime_error("NRD: right-eye SSR setup incomplete");
 							rightSSR = std::move(pending);
+							lastRightSSRSetupFailure = UINT32_MAX;
 						} catch (const std::exception& e) {
+							lastRightSSRSetupFailure = outputFrame;
 							logger::error("NRD: right-eye SSR setup failed: {}", e.what());
 						}
 					}

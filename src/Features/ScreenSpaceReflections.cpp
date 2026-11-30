@@ -347,14 +347,15 @@ void ScreenSpaceReflections::SetupResources()
 	ReleaseTraceResources();
 	resetReblurHistory = true;
 	outputReady = false;
+	ssrCB.reset();
+	linearClampSampler = nullptr;
+	pointClampSampler = nullptr;
 
-	logger::debug("ScreenSpaceReflections: creating buffers");
-	{
+	try {
+		logger::debug("ScreenSpaceReflections: creating buffers");
 		ssrCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<SSRCB>(), "SSR::CB");
-	}
 
-	logger::debug("ScreenSpaceReflections: creating samplers");
-	{
+		logger::debug("ScreenSpaceReflections: creating samplers");
 		D3D11_SAMPLER_DESC samplerDesc = {
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
 			.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -370,9 +371,14 @@ void ScreenSpaceReflections::SetupResources()
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointClampSampler.put()));
 		Util::SetResourceName(pointClampSampler.get(), "SSR::PointClampSampler");
+		CompileComputeShaders();
+	} catch (const std::exception& e) {
+		logger::error("[SSR] Setup failed: {}", e.what());
+		ssrCB.reset();
+		linearClampSampler = nullptr;
+		pointClampSampler = nullptr;
+		ReleaseTraceResources();
 	}
-
-	CompileComputeShaders();
 }
 
 void ScreenSpaceReflections::ReleaseTraceResources()
@@ -735,7 +741,13 @@ void ScreenSpaceReflections::DrawSSR()
 	TraceSpecular();
 
 	if (CanDenoise()) {
-		denoisedThisFrame = DenoiseSpecular();
+		try {
+			denoisedThisFrame = DenoiseSpecular();
+		} catch (const std::exception& e) {
+			logger::warn("[SSR] Optional REBLUR dispatch failed: {}", e.what());
+			NRDRendering::ClearComputeBindings();
+			denoisedThisFrame = false;
+		}
 		resetReblurHistory = !denoisedThisFrame;
 		if (denoisedThisFrame) {
 			reblurRecoveryFullRes = false;

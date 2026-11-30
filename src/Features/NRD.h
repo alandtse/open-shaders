@@ -157,6 +157,7 @@ struct NRD : Feature
 
 	winrt::com_ptr<ID3D11ComputeShader> prepareNRDGuidesCompute = nullptr;
 	bool guideShaderFailed = false;
+	uint32_t lastGuideShaderAttemptFrame = 0;
 	bool guideResourcesFailed = false;
 	uint32_t lastFailedAllocationFrame = 0;
 };

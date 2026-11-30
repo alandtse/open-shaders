@@ -134,14 +134,23 @@ void SampleSSRTracedSpecular(uint2 pixel, out float3 radiance, out float hit)
 #endif
 
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
-	// Early exit if dispatch thread is outside screen bounds
-	if (any(dispatchID.xy >= uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy)))
+	// Bound packed stereo data to the same two complete eye rectangles as NRD.
+	uint2 active = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
+#if defined(VR)
+	const uint eyeWidth = uint(SharedData::BufferDim.x * FrameBuffer::DynamicResolutionParams1.x * 0.5);
+	active.x = 2u * eyeWidth;
+#endif
+	if (any(dispatchID.xy >= active))
 		return;
 
 	float2 uv = float2(dispatchID.xy + 0.5) * SharedData::BufferDim.zw;
 	uv *= FrameBuffer::DynamicResolutionParams2.xy;  // adjust for dynamic res
 
+#if defined(VR)
+	uint eyeIndex = dispatchID.x >= eyeWidth ? 1u : 0u;
+#else
 	uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(uv);
+#endif
 
 	uv = Stereo::ConvertFromStereoUV(uv, eyeIndex);
 

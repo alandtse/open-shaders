@@ -219,6 +219,7 @@ void NRD::ClearShaderCache()
 
 void NRD::CompileComputeShaders()
 {
+	lastGuideShaderAttemptFrame = globals::state->frameCount;
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	auto path = std::filesystem::path("Data\\Shaders\\NRD") / "prepareNRDGuides.cs.hlsl";
@@ -238,6 +239,14 @@ void NRD::PrepareGuides(bool a_requested, bool a_fullExtent)
 		resourceExtent[0] = resourceExtent[1] = 0;
 		hasCommonFrameHistory = false;
 		return;
+	}
+	if (!prepareNRDGuidesCompute && globals::state->frameCount - lastGuideShaderAttemptFrame >= 120u) {
+		try {
+			CompileComputeShaders();
+		} catch (const std::exception& e) {
+			guideShaderFailed = true;
+			logger::warn("[NRD] Guide shader retry failed: {}", e.what());
+		}
 	}
 	if (!prepareNRDGuidesCompute || (guideResourcesFailed && globals::state->frameCount - lastFailedAllocationFrame < 120u))
 		return;

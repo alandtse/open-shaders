@@ -746,21 +746,38 @@ void ScreenSpaceGI::EnsureMultiBounceResources(bool requested)
 		texHistoryGeo[0].reset();
 		texHistoryGeo[1].reset();
 		hasMultiBounceHistory = hasFullResolutionMultiBounceHistory = false;
+		multiBounceHistoryUsesNRDOutput = false;
+		multiBounceAllocationFailed = false;
 		return;
 	}
 	if (texHistoryGeo[0] && texHistoryGeo[1])
+		return;
+	const auto frame = globals::state->frameCount;
+	if (multiBounceAllocationFailed && frame - lastMultiBounceAllocationFailureFrame < 120u)
+		return;
+	if (NRDRendering::ShouldDeferAllocation())
 		return;
 	auto desc = texRadiance->desc;
 	desc.MipLevels = 1;
 	desc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{ .Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } };
 	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } };
-	for (uint i = 0; i < 2; ++i) {
-		texHistoryGeo[i] = eastl::make_unique<Texture2D>(desc, i == 0 ? "SSGI::HistoryGeo0" : "SSGI::HistoryGeo1");
-		texHistoryGeo[i]->CreateSRV(srvDesc);
-		texHistoryGeo[i]->CreateUAV(uavDesc);
+	try {
+		for (uint i = 0; i < 2; ++i) {
+			texHistoryGeo[i] = eastl::make_unique<Texture2D>(desc, i == 0 ? "SSGI::HistoryGeo0" : "SSGI::HistoryGeo1");
+			texHistoryGeo[i]->CreateSRV(srvDesc);
+			texHistoryGeo[i]->CreateUAV(uavDesc);
+		}
+		multiBounceAllocationFailed = false;
+	} catch (const std::exception& e) {
+		logger::warn("[SSGI] Optional multi-bounce history allocation failed: {}", e.what());
+		texHistoryGeo[0].reset();
+		texHistoryGeo[1].reset();
+		multiBounceAllocationFailed = true;
+		lastMultiBounceAllocationFailureFrame = frame;
 	}
 	hasMultiBounceHistory = hasFullResolutionMultiBounceHistory = false;
+	multiBounceHistoryUsesNRDOutput = false;
 	historyGeoWriteIndex = 0;
 }
 
@@ -982,8 +999,7 @@ bool ScreenSpaceGI::CanSuppressNativeAmbient() const
 		return false;
 	if ((tracedHalfRes || tracedQuarterRes) && (!settings.EnableREBLUR || !nrdReblur.IsValid()))
 		return false;
-	if (settings.EnableMultiBounce && (!texHistoryGeo[0] || !texHistoryGeo[1]))
-		return false;
+	// Multi-bounce is optional; its absence must not disable base GI.
 	const auto full = NRDRendering::FullSize();
 	const auto active = NRDRendering::ActiveSize();
 	return full.x >= 16 && full.y >= 16 && active.x >= 1 && active.y >= 1 &&
@@ -1024,7 +1040,7 @@ void ScreenSpaceGI::UpdateSB()
 		const float2 rasterJitterUV{ -jitter.x / dynres.x, -jitter.y / dynres.y };
 		if (hasContinuousHistory)
 			data.HistoryJitterDeltaUV = lastMultiBounceRasterJitterUV - rasterJitterUV;
-		const bool trackMultiBounce = settings.EnableGI && settings.EnableMultiBounce;
+		const bool trackMultiBounce = settings.EnableGI && settings.EnableMultiBounce && texHistoryGeo[0] && texHistoryGeo[1];
 		const bool injectMultiBounce = trackMultiBounce && hasContinuousHistory && hasFullResolutionMultiBounceHistory;
 		// 0: disabled, 1: populate history, 2: populate and inject valid history.
 		data.MultiBounceMode = injectMultiBounce ? 2u : (trackMultiBounce ? 1u : 0u);
@@ -1068,12 +1084,12 @@ void ScreenSpaceGI::DrawSSGI()
 	if (resourceFailure && globals::state->frameCount - lastFailedAllocationFrame < 120u)
 		return;
 	const bool useSH = settings.EnableGI && settings.EnableSH;
-	const bool trackMultiBounce = settings.EnableGI && settings.EnableMultiBounce;
+	const bool wantsMultiBounce = settings.EnableGI && settings.EnableMultiBounce;
 	const bool wantsReblur = settings.EnableREBLUR && NRDRendering::Service().CanDenoise() && NRDRendering::Service().AreGuidesReady();
 	try {
 		if (needTraceResources)
 			SetupTraceResources();
-		EnsureMultiBounceResources(trackMultiBounce);
+		EnsureMultiBounceResources(wantsMultiBounce);
 		uint32_t nrdWidth = 0, nrdHeight = 0;
 		GetNRDResourceSize(nrdWidth, nrdHeight);
 		if (nrdReblurUsesSH != useSH || !texNRDInput || texNRDInput->desc.Width != nrdWidth || texNRDInput->desc.Height != nrdHeight || wantsReblur != reblurInitAttempted ||
@@ -1088,6 +1104,7 @@ void ScreenSpaceGI::DrawSSGI()
 		return;
 	}
 
+	const bool trackMultiBounce = wantsMultiBounce && texHistoryGeo[0] && texHistoryGeo[1];
 	if (const bool canDenoise = CanDenoise() && !reblurRecoveryFullRes; (settings.HalfRes && canDenoise) != tracedHalfRes || (settings.QuarterRes && canDenoise) != tracedQuarterRes) {
 		recompileFlag = true;
 		queuedResetHistory = true;
@@ -1224,7 +1241,8 @@ void ScreenSpaceGI::DrawSSGI()
 		resetViews();
 		srvs.at(0) = NRDRendering::Crop(NRDRendering::Input::Main, Util::AsReal(rts[deferred->forwardRenderTargets[0]].SRV));
 		if (trackMultiBounce) {
-			srvs.at(1) = (multiBounceHistoryUsesNRDOutput ? texNRDOutput : texNRDInput)->srv.get();
+			const auto& history = multiBounceHistoryUsesNRDOutput ? texNRDOutput : texNRDInput;
+			srvs.at(1) = history ? history->srv.get() : nullptr;
 			srvs.at(2) = texHistoryGeo[historyGeoWriteIndex]->srv.get();
 			srvs.at(3) = NRDRendering::Crop(NRDRendering::Input::Motion, Util::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV));
 			srvs.at(4) = texHistoryGeo[historyGeoWriteIndex ^ 1]->srv.get();

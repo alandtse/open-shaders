@@ -207,6 +207,8 @@ public:
 	// Full-resolution geometry history is ping-ponged so radiance prefiltering can
 	// read the previous frame while the normal pass writes the current frame.
 	eastl::unique_ptr<Texture2D> texHistoryGeo[2] = { nullptr, nullptr };
+	bool multiBounceAllocationFailed = false;
+	uint32_t lastMultiBounceAllocationFailureFrame = 0;
 	uint historyGeoWriteIndex = 0;
 	bool hasMultiBounceHistory = false;
 	bool hasFullResolutionMultiBounceHistory = false;
