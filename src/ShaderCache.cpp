@@ -3790,7 +3790,7 @@ namespace SIE
 		winrt::com_ptr<ID3D11Device> device;
 		device.copy_from(globals::d3d::device);
 		// Ranked ahead of every compile: the first pass only loads a cached blob or estimates the cost.
-		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, device = std::move(device), onReady = std::move(onReady), digest = std::optional<std::string>{}, ranked = false]() mutable -> std::optional<int> {
+		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, device = std::move(device), onReady = std::move(onReady), ranked = false]() mutable -> std::optional<int> {
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
 				return std::nullopt;
 			winrt::com_ptr<ID3D11DeviceChild> shader;
@@ -3822,7 +3822,7 @@ namespace SIE
 					error = !device ? "Direct3D device unavailable" : "Shader source does not exist";
 				} else {
 					if (!ranked) {
-						digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
+						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						if (digest) {
 							if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
 								createShader(cached.get());
@@ -3836,6 +3836,8 @@ namespace SIE
 						}
 					}
 					if (!shader) {
+						// Taken next to the compile: the source can change while the task is queued.
+						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
 						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob);
