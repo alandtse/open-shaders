@@ -1783,7 +1783,7 @@ namespace ShadowCasterManager
 		return pin && GetFlickerMode() == 1;
 	}
 
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot);
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy);
 
 	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
 	/// an unwarped copy would then draw the shadow from where the flame was.
@@ -1798,7 +1798,7 @@ namespace ShadowCasterManager
 	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, SplitState& st)
 	{
 		if (TolerantSplit() && GetFlickerMode() == 2 && st.bakeInvProjValid && light->GetIsParabolicLight() &&
-			(BakeBeyondCopyTolerance(light, st) || WarpIsVisible(light, st, slot))) {
+			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
 			const auto* ni = light->light.get();
 			float liveProj[16], liveInv[16];
 			if (ni && GetLightProjection(light, liveProj, liveInv) &&
@@ -2065,8 +2065,8 @@ namespace ShadowCasterManager
 	}
 
 	/// True when reprojecting the cached static tile would move the light's shadow edge by
-	/// more than a pixel on screen; otherwise the plain copy is visually indistinguishable.
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot)
+	/// more than a pixel on screen (always, past the copy tolerance), and the tile is seen.
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy)
 	{
 		if (!s_settings.WarpVisibilityGate)
 			return true;
@@ -2100,7 +2100,7 @@ namespace ShadowCasterManager
 			edgeErrPx = std::max(edgeErrPx, WarpEdgeShiftPx(drift, radius, kWarpNearOccluderUnits, focalPx, d));
 		}
 		auto& gate = s_warpGate[reinterpret_cast<uintptr_t>(light)];
-		if (edgeErrPx > kWarpEdgeErrOnPx) {
+		if (beyondCopy || edgeErrPx > kWarpEdgeErrOnPx) {
 			gate.active = true;
 			gate.belowStreak = 0;
 		} else if (edgeErrPx < kWarpEdgeErrOffPx) {
