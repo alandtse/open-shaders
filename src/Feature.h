@@ -202,10 +202,10 @@ public:
 
 	/**
 	 * Whether the feature is disabled at boot by default (before any user override).
-	 * Alpha and Beta features start disabled on first install; users can still enable
+	 * Alpha and Beta features without EnableAtBoot start disabled on first install; users can still enable
 	 * them via the "Disable at Boot" menu.
 	 */
-	virtual bool IsDisabledByDefault() const { return GetReleaseStage() != ReleaseStage::Release; }
+	virtual bool IsDisabledByDefault() const { return FeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName()); }
 	virtual bool IsAlwaysEnabled() const { return false; }
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */

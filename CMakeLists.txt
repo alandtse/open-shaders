@@ -484,6 +484,10 @@ foreach(FEATURE_PATH ${FEATURE_CONFIG_FILES})
     elseif(_STAGE_IS_BETA)
         list(APPEND FEATURE_BETA_NAMES "\t\t\"${FEATURE}\"sv")
     endif()
+    feature_ini_default_disabled("${CONFIG_VALUE}" "${_STAGE_IS_ALPHA}" "${_STAGE_IS_BETA}" _DISABLED_AT_BOOT)
+    if(_DISABLED_AT_BOOT)
+        list(APPEND FEATURE_DEFAULT_DISABLED_NAMES "\t\t\"${FEATURE}\"sv")
+    endif()
 
     # Detect the Unreleased flag, which gates UI visibility independently of the
     # release stage above. Same line anchoring and CMAKE_MATCH_2 guard.
@@ -522,6 +526,12 @@ string(REPLACE ";" ",\n" FEATURE_VERSIONS "${FEATURE_VERSIONS}")
 string(REPLACE ";" ",\n" FEATURE_CORE_NAMES "${FEATURE_CORE_NAMES}")
 string(REPLACE ";" ",\n" FEATURE_ALPHA_NAMES "${FEATURE_ALPHA_NAMES}")
 string(REPLACE ";" ",\n" FEATURE_BETA_NAMES "${FEATURE_BETA_NAMES}")
+string(
+    REPLACE ";"
+    ",\n"
+    FEATURE_DEFAULT_DISABLED_NAMES
+    "${FEATURE_DEFAULT_DISABLED_NAMES}"
+)
 string(REPLACE ";" ",\n" FEATURE_UNRELEASED_NAMES "${FEATURE_UNRELEASED_NAMES}")
 
 configure_file(
