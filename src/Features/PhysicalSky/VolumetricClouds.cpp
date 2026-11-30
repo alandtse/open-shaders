@@ -2,6 +2,7 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/IBL.h"
 #include "Features/PostProcessing/RasterPass.h"
 #include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
@@ -1342,7 +1343,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 	if (a_pass == VolumetricCloudPass::kMainViewAndCubemap && texVolCloudAmbientSH) {
 		ID3D11ShaderResourceView* nullAmbientSrv = nullptr;
 		context->CSSetShaderResources(13, 1, &nullAmbientSrv);
-		auto* groundReflection = Util::AsReal(renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS].SRV);
+		auto* groundReflection = globals::features::ibl.RequestSkyRadiance();
 		context->CSSetShaderResources(39, 1, &groundReflection);
 		auto* partialOutput = texCloudAmbientPartial->uav.get();
 		context->CSSetShaderResources(1, (uint)srvs.size(), srvs.data());
