@@ -675,18 +675,18 @@ namespace
 				}
 				clearance[i] = points[i].z - radius - ground[i];
 			}
-			float first = 0.0f, last = -1.0f;
+			float first = 0.0f, lastContact = -1.0f;
 			for (size_t i = 0; i < 2; ++i) {
 				float low, high;
 				if (!valid[i] || !valid[i + 1] || !SnowDeformationMath::ClipContactInterval(clearance[i], clearance[i + 1], -kBelowGroundLimit, kGroundClearance, low, high))
 					continue;
 				low = (static_cast<float>(i) + low) * 0.5f;
 				high = (static_cast<float>(i) + high) * 0.5f;
-				if (last >= first && low <= last + 1e-5f)
-					last = std::max(last, high);
-				else if (last < first || high - low > last - first) {
+				if (lastContact >= first && low <= lastContact + 1e-5f)
+					lastContact = std::max(lastContact, high);
+				else if (lastContact < first || high - low > lastContact - first) {
 					first = low;
-					last = high;
+					lastContact = high;
 				}
 			}
 			// A single valid sample can still leave a circular contact at a cell seam.
@@ -695,13 +695,13 @@ namespace
 				if (valid[i] && clearance[i] >= -kBelowGroundLimit && clearance[i] <= kGroundClearance && points[i].z - radius <= a_maxZ && (best < 0 || std::abs(clearance[i]) < std::abs(clearance[best])))
 					best = i;
 			}
-			if (last < first) {
+			if (lastContact < first) {
 				if (best < 0)
 					return ContactProjection::Airborne;
-				first = last = 0.5f * static_cast<float>(best);
+				first = lastContact = 0.5f * static_cast<float>(best);
 			}
 			RE::NiPoint3 p = a + (b - a) * first;
-			RE::NiPoint3 q = a + (b - a) * last;
+			RE::NiPoint3 q = a + (b - a) * lastContact;
 			a_out.centre = p + (q - p) * 0.5f;
 			const bool centreValid = a_tes->GetLandHeight(a_out.centre, a_out.landZ) && std::isfinite(a_out.landZ);
 			const float centreClearance = a_out.centre.z - radius - a_out.landZ;
