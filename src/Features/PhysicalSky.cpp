@@ -1851,6 +1851,7 @@ void PhysicalSky::SetupResources()
 		texMsLut = eastl::make_unique<Texture2D>(tex2dDesc);
 		texMsLut->CreateSRV(srvDesc);
 		texMsLut->CreateUAV(uavDesc);
+		atmosphereLutCache.Invalidate();
 
 		tex2dDesc.Width = kSvLutW;
 		tex2dDesc.Height = kSvLutH;
@@ -1946,6 +1947,7 @@ void PhysicalSky::UpdateShaders()
 		shaders.Cancel();
 		baseShadersQueued = volumetricShadersQueued = false;
 		diskPhaseValid = false;
+		atmosphereLutCache.Invalidate();
 	}
 	shaders.Publish();
 	if (!baseShadersQueued) {
@@ -2498,30 +2500,35 @@ void PhysicalSky::GenerateLuts()
 		/* ---- DISPATCH ---- */
 		context->CSSetSamplers(0, (int)samplers.size(), samplers.data());
 
-		// -> transmittance
-		uav = texTrLut->uav.get();
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		context->CSSetShader(csTrLutGen.get(), nullptr, 0);
-		{
-			CS_GPU_PASS("PhysicalSky::TransmittanceLut");
-			context->Dispatch((kTrLutW + 7) >> 3, (kTrLutH + 7) >> 3, 1);
-		}
+		if (atmosphereLutCache.Update(PhysicalSkyLut::MakeAtmosphereLutKey(cbData))) {
+			// Cached LUTs never self-heal, so bind the constants instead of relying on an earlier pass.
+			globals::state->BindSharedDataCS(context);
 
-		// -> multiscatter
-		uav = texMsLut->uav.get();
-		srvs.at(0) = texTrLut->srv.get();
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
-		context->CSSetShader(csMsLutGen.get(), nullptr, 0);
-		{
-			CS_GPU_PASS("PhysicalSky::MultiscatterLut");
-			// Each group integrates sixteen directions for four LUT texels.
-			context->Dispatch((kMsLutW + 1) >> 1, (kMsLutH + 1) >> 1, 1);
+			// -> transmittance
+			uav = texTrLut->uav.get();
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetShader(csTrLutGen.get(), nullptr, 0);
+			{
+				CS_GPU_PASS("PhysicalSky::TransmittanceLut");
+				context->Dispatch((kTrLutW + 7) >> 3, (kTrLutH + 7) >> 3, 1);
+			}
+
+			// -> multiscatter
+			uav = texMsLut->uav.get();
+			srvs.at(0) = texTrLut->srv.get();
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
+			context->CSSetShader(csMsLutGen.get(), nullptr, 0);
+			{
+				CS_GPU_PASS("PhysicalSky::MultiscatterLut");
+				// Each group integrates sixteen directions for four LUT texels.
+				context->Dispatch((kMsLutW + 1) >> 1, (kMsLutH + 1) >> 1, 1);
+			}
 		}
 
 		// -> sky-view
 		uav = texSvLut->uav.get();
-		srvs.at(1) = texMsLut->srv.get();
+		srvs = { texTrLut->srv.get(), texMsLut->srv.get() };
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShader(csSvLutGen.get(), nullptr, 0);

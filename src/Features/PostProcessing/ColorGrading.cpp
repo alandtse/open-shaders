@@ -1397,16 +1397,8 @@ bool ColorGrading::DrawToTarget(TextureInfo& inout_tex, const TextureInfo& targe
 	D3D11_TEXTURE2D_DESC sourceDesc{};
 	inout_tex.tex->GetDesc(&sourceDesc);
 	const auto compatibleTarget = [&](ID3D11Texture2D* texture, ID3D11RenderTargetView* view) {
-		if (!view || !texture || texture == inout_tex.tex)
-			return false;
-		D3D11_TEXTURE2D_DESC textureDesc{};
-		D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};
-		texture->GetDesc(&textureDesc);
-		view->GetDesc(&viewDesc);
-		return textureDesc.Width == sourceDesc.Width && textureDesc.Height == sourceDesc.Height &&
-		       textureDesc.SampleDesc.Count == 1 && textureDesc.Format == kOutputFormat &&
-		       viewDesc.Format == kOutputFormat && viewDesc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D &&
-		       viewDesc.Texture2D.MipSlice == 0;
+		return texture != inout_tex.tex &&
+		       PostProcessingRaster::IsDirectTarget(texture, view, sourceDesc.Width, sourceDesc.Height, kOutputFormat);
 	};
 
 	TextureInfo output{ target.tex, target.srv, GetDisplayGamut() };
