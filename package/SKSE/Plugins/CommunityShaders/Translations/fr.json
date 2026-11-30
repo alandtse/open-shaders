@@ -363,7 +363,7 @@
     "cs_editor.scene_override_unavailable": "Ce réglage n’est pas pris en charge pour ce type de scène.",
     "cs_editor.scene_override_unbound": "Ce paramètre ne peut pas faire partie d’une scène.",
     "cs_editor.scene_page_delete_changes_title": "Supprimer les modifications",
-    "cs_editor.scene_picker_current_hint": "Violet : Scène actuelle du jeu.",
+    "cs_editor.scene_picker_current_hint": "Gras : scène actuelle en jeu.",
     "cs_editor.scene_picker_preset_hint": "Orange : Contient des paramètres d’un préréglage actif.",
     "cs_editor.scene_picker_user_hint": "Vert : Contient vos paramètres de scène enregistrés.",
     "cs_editor.scene_replica_edit_failed": "Les paramètres de scène n'ont pas pu être modifiés. Les paramètres d'origine de la fonctionnalité seront restaurés.",

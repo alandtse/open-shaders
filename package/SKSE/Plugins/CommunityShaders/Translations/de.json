@@ -362,7 +362,7 @@
     "cs_editor.scene_override_unavailable": "Diese Einstellung wird für diesen Szenentyp nicht unterstützt.",
     "cs_editor.scene_override_unbound": "Diese Einstellung kann nicht Teil einer Szene sein.",
     "cs_editor.scene_page_delete_changes_title": "Änderungen löschen",
-    "cs_editor.scene_picker_current_hint": "Violett: Aktuelle Szene im Spiel.",
+    "cs_editor.scene_picker_current_hint": "Fett: Aktuelle Szene im Spiel.",
     "cs_editor.scene_picker_preset_hint": "Orange: Enthält Einstellungen aus einem aktiven Preset.",
     "cs_editor.scene_picker_user_hint": "Grün: Enthält deine gespeicherten Szeneneinstellungen.",
     "cs_editor.scene_replica_edit_failed": "Die Szeneneinstellungen konnten nicht bearbeitet werden. Die ursprünglichen Einstellungen der Funktion werden wiederhergestellt.",

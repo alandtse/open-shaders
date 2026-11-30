@@ -362,7 +362,7 @@
     "cs_editor.scene_override_unavailable": "Deze instelling wordt niet ondersteund voor dit scènetype.",
     "cs_editor.scene_override_unbound": "Deze instelling kan geen deel uitmaken van een scène.",
     "cs_editor.scene_page_delete_changes_title": "Wijzigingen verwijderen",
-    "cs_editor.scene_picker_current_hint": "Paars: Huidige scène in het spel.",
+    "cs_editor.scene_picker_current_hint": "Vet: Huidige scène in het spel.",
     "cs_editor.scene_picker_preset_hint": "Oranje: Bevat instellingen van een actieve voorinstelling.",
     "cs_editor.scene_picker_user_hint": "Groen: Bevat je opgeslagen scène-instellingen.",
     "cs_editor.scene_replica_edit_failed": "De scène-instellingen konden niet worden bewerkt. De oorspronkelijke instellingen van de functie worden hersteld.",

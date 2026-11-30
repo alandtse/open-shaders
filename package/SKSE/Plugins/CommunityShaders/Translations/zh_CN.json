@@ -558,7 +558,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "重新应用此页面上的所有覆盖。",
     "cs_editor.scene_page_transition": "过渡",
     "cs_editor.scene_page_transition_tooltip": "地点改变时，此页面上的每个数值淡入淡出所需的秒数。\n单个设置可以通过自身的过渡字段覆盖此数值。",
-    "cs_editor.scene_picker_current_hint": "紫色：游戏中的当前场景。",
+    "cs_editor.scene_picker_current_hint": "粗体：游戏中的当前场景。",
     "cs_editor.scene_picker_preset_hint": "橙色：包含已启用预设中的设置。",
     "cs_editor.scene_picker_user_hint": "绿色：包含你已保存的场景设置。",
     "cs_editor.scene_replica_edit_failed": "无法编辑场景设置。将恢复此功能的原始设置。",

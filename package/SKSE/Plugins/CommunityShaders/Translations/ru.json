@@ -363,7 +363,7 @@
     "cs_editor.scene_override_unavailable": "Этот параметр не поддерживается для данного типа сцены.",
     "cs_editor.scene_override_unbound": "Эта настройка не может быть частью сцены.",
     "cs_editor.scene_page_delete_changes_title": "Удалить изменения",
-    "cs_editor.scene_picker_current_hint": "Фиолетовый: Текущая сцена в игре.",
+    "cs_editor.scene_picker_current_hint": "Полужирный: текущая сцена в игре.",
     "cs_editor.scene_picker_preset_hint": "Оранжевый: Содержит настройки активного пресета.",
     "cs_editor.scene_picker_user_hint": "Зелёный: Содержит ваши сохранённые настройки сцены.",
     "cs_editor.scene_replica_edit_failed": "Не удалось изменить настройки сцены. Будут восстановлены исходные настройки функции.",
