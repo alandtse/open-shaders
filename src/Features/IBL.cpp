@@ -321,11 +321,24 @@ void IBL::ReflectionsPrepass()
 	}
 }
 
+ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
+{
+	lastRadianceRequestFrame = globals::state->frameCount;
+	if (validFaces == kAllCubeFaces)
+		return reflectionRadiance->srv.get();
+	if (globals::features::lodShadows.ReplacesTerrainShadows())
+		return nullptr;
+	const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
+	return Util::AsReal(reflections.SRV);
+}
+
 bool IBL::UsesReflectionRadiance() const
 {
 	return loaded && reflectionRadiance && globals::shaderCache->IsEnabled() &&
 	       (globals::game::isVR || globals::features::lodShadows.loaded) &&
-	       !IsDisabledForCurrentScene() && !Util::IsInterior() && (settings.EnableIBL || IsManagedByENB());
+	       !IsDisabledForCurrentScene() && !Util::IsInterior() &&
+	       (settings.EnableIBL || IsManagedByENB() ||
+			   (lastRadianceRequestFrame && globals::state->frameCount - *lastRadianceRequestFrame <= 1u));
 }
 
 std::function<void()> IBL::OnReflectionsRenderBegin()
@@ -357,6 +370,7 @@ std::function<void()> IBL::OnReflectionsRenderBegin()
 void IBL::OnSceneTransitionReset(bool)
 {
 	validFaces = 0;
+	lastRadianceRequestFrame.reset();
 }
 
 json IBL::GetDiagnostics()
