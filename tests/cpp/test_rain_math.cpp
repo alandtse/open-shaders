@@ -1,0 +1,129 @@
+#include "Utils/RainMath.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <limits>
+
+TEST_CASE("Wetness Effects distinguishes rain and storms at high particle densities", "[rain]")
+{
+	using Util::Rain::IntensityFromDensity;
+	const float natRain = IntensityFromDensity(6.0f, false);
+	const float natStorm = IntensityFromDensity(8.0f, true);
+	CHECK(natRain == Catch::Approx(0.61714f));
+	CHECK(natStorm == Catch::Approx(0.88889f));
+	CHECK(natStorm * natStorm > 2.0f * natRain * natRain);
+	CHECK(IntensityFromDensity(8.0f, false) > natRain);
+	CHECK(IntensityFromDensity(6.0f, true) > natRain);
+	CHECK(IntensityFromDensity(2.0f, true) > IntensityFromDensity(1.0f, false));
+	CHECK(IntensityFromDensity(0.0f, true) == 0.0f);
+	CHECK(IntensityFromDensity(-1.0f, false) == 0.0f);
+	CHECK(IntensityFromDensity(std::numeric_limits<float>::infinity(), true) == 0.0f);
+}
+
+TEST_CASE("Rain detection accepts modded weather without the rainy flag", "[rain]")
+{
+	using namespace Util::Rain;
+	using Kind = PrecipitationKind;
+	const auto namedRain = DetectWeather({ .authoredDensity = 6.0f, .hasParticleData = true, .name = WeatherHints("Mod_Cold_RaIn") });
+	const auto namedStorm = DetectWeather({ .authoredDensity = 8.0f, .hasParticleData = true, .name = WeatherHints("MOD_Coastal_Storm") });
+	CHECK(namedRain.intensity == Catch::Approx(0.61714f));
+	CHECK_FALSE(namedRain.storm);
+	CHECK(namedStorm.storm);
+	CHECK(namedStorm.intensity > namedRain.intensity);
+	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f }).intensity == namedRain.intensity);
+	CHECK(DetectWeather({ .authored = Kind::Rain, .thunder = true }).storm);
+	CHECK(DetectWeather({ .rainFlag = true, .hasParticleData = true }).intensity > 0.0f);
+	CHECK_FALSE(WeatherHints("HighlandTerrainFog").rain);
+	CHECK(WeatherHints("HighlandTerrainRain").rain);
+	CHECK_FALSE(WeatherHints("Stormcloak_Rain").storm);
+	CHECK(WeatherHints("Stormcloak_Thunder-Storm").storm);
+}
+
+TEST_CASE("Rain detection checks for liquid precipitation before applying wetness", "[rain]")
+{
+	using namespace Util::Rain;
+	using Kind = PrecipitationKind;
+	CHECK(DetectWeather({}).intensity == 0.0f);
+	CHECK(DetectWeather({ .rainFlag = true, .name = WeatherHints("OvercastRain") }).intensity == 0.0f);
+	CHECK(DetectWeather({ .thunder = true, .name = WeatherHints("DryStorm") }).intensity == 0.0f);
+	CHECK(DetectWeather({ .authored = Kind::Other, .rainFlag = true, .name = WeatherHints("AshStorm") }).intensity == 0.0f);
+	CHECK(DetectWeather({ .authored = Kind::Other, .rainFlag = true, .name = WeatherHints("StormBlowingGrass") }).intensity == 0.0f);
+	CHECK(DetectWeather({ .live = Kind::Other, .authored = Kind::Rain, .rainFlag = true }).intensity == 0.0f);
+	CHECK(DetectWeather({ .snowFlag = true, .hasParticleData = true, .name = WeatherHints("WinterStorm") }).intensity == 0.0f);
+	for (const auto name : { "Snow_Storm", "AshStorm", "SandStorm", "DustStorm", "Storm_MeteorShower", "Storm_Blizzard" })
+		CHECK(DetectWeather({ .hasParticleData = true, .name = WeatherHints(name) }).intensity == 0.0f);
+}
+
+TEST_CASE("Storm detection ignores default lightning timing without thunder sounds", "[rain]")
+{
+	using namespace Util::Rain;
+	using Kind = PrecipitationKind;
+	CHECK_FALSE(HasThunderTiming(0, 255, 255));
+	CHECK_FALSE(HasThunderTiming(0, 0, 255));
+	CHECK_FALSE(HasThunderTiming(102, 128, 0));
+	CHECK(HasThunderTiming(102, 128, 255));
+	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f,
+		.thunder = HasThunderTiming(0, 255, 255), .name = WeatherHints("RainVT") });
+	CHECK_FALSE(rain.storm);
+	CHECK(SurfaceTargets(rain.intensity, rain.storm).puddles == Catch::Approx(0.38087f).margin(0.0001f));
+	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .name = WeatherHints("StormTU") });
+	CHECK(storm.storm);
+	CHECK(SurfaceTargets(storm.intensity, storm.storm).puddles == 1.0f);
+}
+
+TEST_CASE("Rain detection falls back to live density for scripted rain", "[rain]")
+{
+	using namespace Util::Rain;
+	using Kind = PrecipitationKind;
+	const auto fallback = DetectWeather({ .live = Kind::Rain });
+	CHECK(fallback.intensity == Catch::Approx(0.36f));
+	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = -1.0f }).intensity == fallback.intensity);
+	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = 0.0f }).intensity == 0.0f);
+	const auto scriptedRain = DetectWeather({ .live = Kind::Rain, .liveDensity = 2.0f, .authoredDensity = 0.0f });
+	CHECK(scriptedRain.intensity > fallback.intensity);
+	const auto transitioning = DetectWeather({ .live = Kind::Rain, .authored = Kind::Rain,
+		.liveDensity = 0.25f, .authoredDensity = 3.0f });
+	CHECK(transitioning.intensity == IntensityFromDensity(3.0f, false));
+}
+
+TEST_CASE("Rain begins at the game's signed precipitation fade threshold", "[rain]")
+{
+	using Util::Rain::FadeInThreshold;
+	CHECK(FadeInThreshold(-103) == Catch::Approx(152.0f / 255.0f));
+	CHECK(FadeInThreshold(0) == 1.0f);
+}
+
+TEST_CASE("Ordinary rain wets surfaces less than storms and fills fewer puddles", "[rain]")
+{
+	using namespace Util::Rain;
+	const auto rain = SurfaceTargets(IntensityFromDensity(6.0f, false), false);
+	const auto storm = SurfaceTargets(IntensityFromDensity(8.0f, true), true);
+	CHECK(rain.wetness == Catch::Approx(0.61714f));
+	CHECK(rain.puddles == Catch::Approx(0.38087f).margin(0.0001f));
+	CHECK(storm.wetness == 1.0f);
+	CHECK(storm.puddles == 1.0f);
+	CHECK(SurfaceTargets(0.0f, true).wetness == 0.0f);
+}
+
+TEST_CASE("Wetness crossfades between rainy weathers and retains puddles while drying", "[rain]")
+{
+	using namespace Util::Rain;
+	const SurfaceWetness rain{ 0.62f, 0.38f };
+	const SurfaceWetness storm{ 1.0f, 1.0f };
+	const auto building = BlendSurfaceWetness(rain, storm, 0.5f, -103, 103);
+	CHECK(building.wetness == Catch::Approx(0.81f));
+	CHECK(building.puddles == Catch::Approx(0.69f));
+	const auto fading = BlendSurfaceWetness(storm, rain, 0.5f, -103, 103);
+	CHECK(fading.wetness == Catch::Approx(0.81f));
+	CHECK(fading.puddles > building.puddles);
+	CHECK(BlendSurfaceWetness(storm, rain, 1.0f, -103, 103).puddles == rain.puddles);
+	CHECK(BlendSurfaceWetness({}, storm, 0.5f, -103, 103).wetness == 0.0f);
+	const auto wetting = BlendSurfaceWetness({}, storm, 0.8f, -103, 103);
+	CHECK(wetting.wetness > 0.0f);
+	CHECK(wetting.puddles < wetting.wetness);
+	const auto drying = BlendSurfaceWetness(storm, {}, 0.7f, -103, 103);
+	CHECK(drying.wetness < 1.0f);
+	CHECK(drying.puddles > drying.wetness);
+	CHECK(BlendSurfaceWetness(storm, {}, 1.0f, -103, 103).puddles == 0.0f);
+}
