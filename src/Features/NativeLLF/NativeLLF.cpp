@@ -238,6 +238,39 @@ namespace NativeLLF
 		return result && result->frame == frame ? result : nullptr;
 	}
 
+	void Producer::AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const
+	{
+		const auto frame = GetLatest();
+		if (!frame || !frame->particleDetectionEnabled || !frame->particleCount)
+			return;
+
+		const float3 weights{ ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue };
+		for (const auto& source : frame->sources) {
+			const auto& light = source.light;
+			if ((light.flags & PointLightFlags::ToMask(F::Particle)) == 0)
+				continue;
+			const float3 direction{ target.x - light.position.x, target.y - light.position.y, target.z - light.position.z };
+			const float distanceSquared = direction.Dot(direction);
+			float falloff = ISLMath::ParticleFalloff(distanceSquared, light.radius);
+			if (source.spot) {
+				if (!source.projectionValid || distanceSquared <= 1e-8f)
+					continue;
+				const float3 axis{ light.nativeSpot.x, light.nativeSpot.y, light.nativeSpot.z };
+				const float cosine = axis.Dot(direction) / std::sqrt(distanceSquared);
+				if (cosine <= 0.0f)
+					continue;
+				const float cosineSquared = std::min(cosine * cosine, 1.0f);
+				falloff *= std::clamp(1.0f - (1.0f - cosineSquared) * light.nativeSpot.w /
+				                                std::max(cosineSquared, 1e-6f), 0.0f, 1.0f);
+			}
+			const float contribution = light.color.Dot(weights) * light.fade * falloff;
+			if (std::isfinite(contribution) && contribution > 0.0f) {
+				luminance += contribution;
+				++hits;
+			}
+		}
+	}
+
 	void Producer::Reset()
 	{
 		publication.store(nullptr, std::memory_order_release);
@@ -514,6 +547,7 @@ namespace NativeLLF
 		}
 		auto next = std::make_shared<Frame>();
 		next->frame = frame;
+		next->particleDetectionEnabled = transport.settings.EnableParticleLightsDetection;
 		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
 		next->sources.reserve(capacity);

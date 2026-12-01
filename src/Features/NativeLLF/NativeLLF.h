@@ -31,6 +31,7 @@ namespace NativeLLF
 		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
+		bool particleDetectionEnabled = false;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
 		std::array<RE::NiPoint3, 2> eyePositions{};
@@ -50,6 +51,8 @@ namespace NativeLLF
 		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
+		/** @brief Accumulate gameplay luminance from the latest published native particle emitters. */
+		void AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const;
 		void Reset();
 	private:
 		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);

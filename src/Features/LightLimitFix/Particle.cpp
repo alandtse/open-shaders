@@ -2,6 +2,7 @@
 // LightLimitFix.cpp to keep the core clustering pipeline focused.
 
 #include "Features/LightLimitFix.h"
+#include "RadiusMath.h"
 #include "Features/NativeLLF/NativeLLF.h"
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
@@ -285,11 +286,7 @@ float LightLimitFix::CalculateLightDistance(float3 a_lightPosition, float a_radi
 
 float LightLimitFix::CalculateLuminance(CachedParticleLight& light, RE::NiPoint3& point)
 {
-	// NPC detection uses the same fourth-power distance window as the particle shader.
-	const float distanceSq = (light.position - point).SqrLength();
-	const float window = std::clamp(1.0f - distanceSq / (light.radius * light.radius), 0.0f, 1.0f);
-	const float squared = window * window;
-	return light.grey * squared * squared;
+	return light.grey * ISLMath::ParticleFalloff((light.position - point).SqrLength(), light.radius);
 }
 
 void LightLimitFix::AddParticleLightLuminance(RE::NiPoint3& targetPosition, int& numHits, float& lightLevel)
@@ -522,7 +519,7 @@ bool LightLimitFix::AddParticleLight(RE::BSRenderPass* a_pass, ParticleLightRefe
 	}
 
 	if (a_reference.hasGradientConfig) {
-		auto grey = float3(config.colorMult.red, config.colorMult.green, config.colorMult.blue).Dot(float3(0.3f, 0.59f, 0.11f));
+		auto grey = float3(config.colorMult.red, config.colorMult.green, config.colorMult.blue).Dot(float3(ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue));
 		color.red *= grey * a_reference.gradientConfig.color.red;
 		color.green *= grey * a_reference.gradientConfig.color.green;
 		color.blue *= grey * a_reference.gradientConfig.color.blue;
@@ -570,7 +567,7 @@ void LightLimitFix::AddCachedParticleLights(eastl::vector<LightData>& lightsData
 
 	static float& lightFadeStart = RE::Sky::GetLightLODStartFadeSquared();
 	static float& lightFadeEnd = RE::Sky::GetLightLODEndFadeSquared();
-	const float3 luminanceWeights = float3(0.3f, 0.59f, 0.11f);
+	const float3 luminanceWeights = float3(ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue);
 
 	if (settings.MaxParticleDistance > 0.0f) {
 		const float maxDistSq = settings.MaxParticleDistance * settings.MaxParticleDistance;
@@ -598,7 +595,7 @@ void LightLimitFix::AddCachedParticleLights(eastl::vector<LightData>& lightsData
 		light.invRadius = 1.f / light.radius;
 		lightsData.push_back(light);
 
-		if (cachedParticleLights.size() < MAX_LIGHTS) {
+		if (!globals::features::dx12Control.UsesNativeLLF() && cachedParticleLights.size() < MAX_LIGHTS) {
 			CachedParticleLight cachedParticleLight{};
 			cachedParticleLight.grey = float3(light.color.x, light.color.y, light.color.z).Dot(luminanceWeights) * luminanceScale;
 			cachedParticleLight.radius = light.radius;
@@ -614,8 +611,12 @@ void LightLimitFix::AddCachedParticleLights(eastl::vector<LightData>& lightsData
 
 void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lightsData)
 {
-	std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-	cachedParticleLights.clear();
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	std::unique_lock lock{ cachedParticleLightsMutex, std::defer_lock };
+	if (!native) {
+		lock.lock();
+		cachedParticleLights.clear();
+	}
 
 	LightData clusteredLight{};
 	uint32_t clusteredLights = 0;
@@ -645,7 +646,6 @@ void LightLimitFix::ProcessQueuedParticleLights(eastl::vector<LightData>& lights
 		clusteredLight = {};
 	};
 
-	const bool native = globals::features::dx12Control.UsesNativeLLF();
 	const bool directionalParticles = native && globals::features::dx12NativeScene.ParticleLightMode() == 2u;
 	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 	for (const auto& particleLight : currentParticleLights) {
@@ -774,6 +774,11 @@ float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
 	int32_t shadowBitMask)
 {
 	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
-	globals::features::lightLimitFix.AddParticleLightLuminance(targetPosition, numHits, ret);
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		if (globals::shaderCache->IsEnabled())
+			NativeLLF::Get().AddParticleLuminance(targetPosition, numHits, ret);
+	} else {
+		globals::features::lightLimitFix.AddParticleLightLuminance(targetPosition, numHits, ret);
+	}
 	return ret;
 }
