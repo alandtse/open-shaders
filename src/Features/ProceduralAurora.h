@@ -34,7 +34,7 @@ public:
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		float Brightness = 0.75f;
 		float Speed = 0.6f;  // real auroras drift slowly; storms speed up on their own
 		float RayDetail = 0.85f;
