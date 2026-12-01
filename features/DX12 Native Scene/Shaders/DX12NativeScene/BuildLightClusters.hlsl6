@@ -43,16 +43,23 @@ float3 ViewRay(float2 uv)
 	const float3 lower = min(min(ray0 * z.x, ray1 * z.x), min(ray0 * z.y, ray1 * z.y));
 	const float3 upper = max(max(ray0 * z.x, ray1 * z.x), max(ray0 * z.y, ray1 * z.y));
 
-	const uint offset = cluster * (kClusterLightLimit + 1);
+	const uint offset = cluster * kClusterStorageWords;
 	uint visible = 0;
-	for (uint light = 0; light < LightCount; ++light) {
-		const float4 sphere = ViewSpheres[light];
-		const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
-		if (dot(delta, delta) <= sphere.w) {
-			ClusterWords[NativeClusterTexel(offset + 1 + visible)] = light;
-			if (++visible == kClusterLightLimit)
-				break;
+	for (uint word = 0; word < kClusterMaskWords; ++word) {
+		uint mask = 0;
+		for (uint light = word * 32; light < min(LightCount, (word + 1) * 32); ++light) {
+			const float4 sphere = ViewSpheres[light];
+			const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
+			if (dot(delta, delta) <= sphere.w) {
+				uint ordinal = visible + countbits(mask);
+				if (ordinal < kClusterDirectIndices)
+					ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
+				mask |= 1u << (light & 31);
+			}
 		}
+		visible += countbits(mask);
+		ClusterWords[NativeClusterTexel(offset + 1 + 2 * word)] = mask;
+		ClusterWords[NativeClusterTexel(offset + 2 + 2 * word)] = visible;
 	}
 	ClusterWords[NativeClusterTexel(offset)] = visible;
 }

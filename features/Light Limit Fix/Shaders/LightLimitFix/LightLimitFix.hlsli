@@ -30,14 +30,14 @@ namespace LightLimitFix
 
 	LightGrid GetLightGrid(uint cluster)
 	{
-		const uint offset = cluster * (kClusterLightLimit + 1);
-		LightGrid grid = { offset + 1, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
+		const uint offset = cluster * kClusterStorageWords;
+		LightGrid grid = { cluster * kClusterLightLimit, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
 		return grid;
 	}
 
 	uint GetLightIndex(uint index)
 	{
-		return nativeClusterWords.Load(int3(NativeClusterTexel(index), 0));
+		return NativeClusterLightIndex(nativeClusterWords, index / kClusterLightLimit, index % kClusterLightLimit);
 	}
 #else
 	StructuredBuffer<uint> lightList : register(t36);

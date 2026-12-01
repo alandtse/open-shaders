@@ -143,7 +143,7 @@ Texture2DArray<uint> NativeFogVisibility : register(t38);
 float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint3 coord, uint ordinal)
 {
 #if defined(NATIVE_LLF)
-	const uint wordsPerFroxel = (MAX_CLUSTER_LIGHTS + 31u) / 32u;
+	const uint wordsPerFroxel = (SharedData::lightLimitFixSettings.ClusteredLightCount + 31u) / 32u;
 	const uint word = (coord.x + VolumetricFogGridSize.x * (coord.y + VolumetricFogGridSize.y * coord.z)) * wordsPerFroxel + (ordinal >> 5);
 	const uint visibility = NativeFogVisibility.Load(int4(LightLimitFix::NativeFroxelTexel(word), 0));
 	return (visibility & (1u << (ordinal & 31u))) == 0u ? 1.0f : 0.0f;
@@ -191,7 +191,11 @@ float3 AccumulateLocalLightScattering(
 		return 0.0f.xxx;
 
 	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
+	#ifdef NATIVE_LLF
+	uint lightCount = grid.lightCount;
+#else
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
+#endif
 
 	uint cornerEyeIndex;
 	float cornerViewDepth;

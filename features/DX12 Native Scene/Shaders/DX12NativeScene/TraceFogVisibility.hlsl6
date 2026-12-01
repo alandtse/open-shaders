@@ -22,6 +22,7 @@ cbuffer FogFrame : register(b0)
 	float CameraNear;
 	float CameraFar;
 	uint LightCount;
+	uint WordsPerFroxel;
 };
 
 static const uint kLightStride = 4;
@@ -50,13 +51,14 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 	const float3 world = mul(ViewInverse, float4(viewRay * viewDepth, 1)).xyz + EyePosition.xyz;
 	const uint z = uint(log(max(viewDepth, CameraNear) / CameraNear) * ClusterSize.z / log(CameraFar / CameraNear));
 	const uint3 tile = uint3(uint2(uv * ClusterSize.xy), z);
-	uint words[kWordsPerFroxel] = { 0, 0, 0, 0 };
+	uint words[kWordsPerFroxel];
+	for (uint word = 0; word < WordsPerFroxel; ++word) words[word] = 0;
 	if (all(tile < ClusterSize)) {
 		const uint cluster = tile.x + ClusterSize.x * (tile.y + ClusterSize.y * tile.z);
-		const uint clusterOffset = cluster * (kClusterLightLimit + 1);
+		const uint clusterOffset = cluster * kClusterStorageWords;
 		const uint count = min(ClusterWords.Load(int3(NativeClusterTexel(clusterOffset), 0)), kClusterLightLimit);
 		for (uint ordinal = 0; ordinal < count; ++ordinal) {
-			const uint light = ClusterWords.Load(int3(NativeClusterTexel(clusterOffset + 1 + ordinal), 0));
+			const uint light = NativeClusterLightIndex(ClusterWords, cluster, ordinal);
 			if (light >= LightCount || Lights[light * kLightStride + 1].x <= 0.0)
 				continue;
 			const float4 emitter = Lights[light * kLightStride];
@@ -71,7 +73,7 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 		}
 	}
 
-	const uint offset = kWordsPerFroxel * (coord.x + GridSize.x * (coord.y + GridSize.y * coord.z));
-	for (uint i = 0; i < kWordsPerFroxel; ++i)
+	const uint offset = WordsPerFroxel * (coord.x + GridSize.x * (coord.y + GridSize.y * coord.z));
+	for (uint i = 0; i < WordsPerFroxel; ++i)
 		Visibility[NativeFroxelTexel(offset + i)] = words[i];
 }

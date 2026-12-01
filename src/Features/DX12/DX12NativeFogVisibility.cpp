@@ -21,7 +21,6 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint32_t kFroxelWords = (kClusterLightLimit + 31) / 32;
 		struct Constants
 		{
 			float4x4 projectionInverse, viewInverse;
@@ -29,7 +28,7 @@ namespace DX12Native
 			uint32_t grid[3], distanceSlices;
 			uint32_t cluster[3], hasCharacters;
 			float nearPlane, farPlane;
-			uint32_t lightCount;
+			uint32_t lightCount, wordsPerFroxel;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 	}
@@ -125,7 +124,7 @@ namespace DX12Native
 
 	ID3D11ShaderResourceView* FogVisibility::Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
 		std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
-		const uint32_t* clusterSize, float nearPlane, float farPlane)
+		const uint32_t* clusterSize, uint32_t inventoryCount, float nearPlane, float farPlane)
 	{
 		CS_GPU_PASS("NativeLLF::FogVisibility");
 		End();
@@ -134,7 +133,10 @@ namespace DX12Native
 			!grid.width || !grid.height || !grid.depth || grid.width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
 			grid.height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || grid.depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
 			return nullptr;
-		const uint64_t words = kFroxelWords * uint64_t(grid.width) * grid.height * grid.depth;
+		if (!inventoryCount || inventoryCount > kClusterLightLimit)
+			return nullptr;
+		const uint32_t wordsPerFroxel = (inventoryCount + 31) / 32;
+		const uint64_t words = wordsPerFroxel * uint64_t(grid.width) * grid.height * grid.depth;
 		const auto rows = (words + kClusterTextureWidth - 1) / kClusterTextureWidth;
 		if (words > UINT32_MAX)
 			return nullptr;
@@ -173,7 +175,7 @@ namespace DX12Native
 			const Constants constants{ camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust, grid.slices,
 				{ grid.width, grid.height, grid.depth }, grid.distanceSlices ? 1u : 0u,
 				{ clusterSize[0], clusterSize[1], clusterSize[2] }, hasCharacters ? 1u : 0u,
-				nearPlane, farPlane, uint32_t(frame.visibilityLights.size()) };
+				nearPlane, farPlane, uint32_t(frame.visibilityLights.size()), wordsPerFroxel };
 			const D3D12_RANGE noRead{ 0, 0 };
 			void* mapped = nullptr;
 			DX::ThrowIfFailed(slot->upload->Map(0, &noRead, &mapped));

@@ -801,7 +801,7 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 	const auto common = ClusteredLighting::GetActiveFrameData();
 	return common.ClusteredLightCount ?
 		fogVisibility.Begin(*backend, grid, shadows.Get(frame), lightClusters.GetResource(frame),
-			common.ClusterSize, *globals::game::cameraNear, *globals::game::cameraFar) : nullptr;
+			common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar) : nullptr;
 }
 
 void DX12NativeScene::RetireNativeVisibility()

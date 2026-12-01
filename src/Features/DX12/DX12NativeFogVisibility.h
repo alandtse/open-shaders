@@ -26,7 +26,7 @@ namespace DX12Native
 		~FogVisibility();
 		ID3D11ShaderResourceView* Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
 			std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
-			const uint32_t* clusterSize, float nearPlane, float farPlane);
+			const uint32_t* clusterSize, uint32_t inventoryCount, float nearPlane, float farPlane);
 		void End();
 		/** @brief Release finished DX12 input references independently of the DX11 consumer. */
 		void RetireCompletedInputs();

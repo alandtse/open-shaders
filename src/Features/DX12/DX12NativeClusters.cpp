@@ -145,7 +145,7 @@ namespace DX12Native
 			return true;
 		RetireCurrent();
 		const uint64_t clusterCount = uint64_t(size[0]) * size[1] * size[2];
-		const uint64_t wordCount = clusterCount * (kClusterLightLimit + 1);
+		const uint64_t wordCount = clusterCount * kClusterStorageWords;
 		const uint64_t height = (wordCount + kClusterTextureWidth - 1) / kClusterTextureWidth;
 		if (!clusterCount || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || lights.size() > ClusteredLighting::kMaxLights ||
 			!std::isfinite(nearPlane) || !std::isfinite(farPlane) || nearPlane <= 0.0f || nearPlane >= farPlane) {
