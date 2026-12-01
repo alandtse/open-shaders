@@ -48,11 +48,11 @@ namespace SnowDeformationMath
 		const double t0 = (static_cast<double>(a_low) - a_start) / delta;
 		const double t1 = (static_cast<double>(a_high) - a_start) / delta;
 		const double first = std::max(0.0, std::min(t0, t1));
-		const double last = std::min(1.0, std::max(t0, t1));
-		if (first > last)
+		const double intervalEnd = std::min(1.0, std::max(t0, t1));
+		if (first > intervalEnd)
 			return false;
 		a_first = static_cast<float>(first);
-		a_last = static_cast<float>(last);
+		a_last = static_cast<float>(intervalEnd);
 		return true;
 	}
 
