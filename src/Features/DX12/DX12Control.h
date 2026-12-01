@@ -11,7 +11,6 @@ struct DX12Control final : Feature
 	struct Settings
 	{
 		bool Enabled = true;
-		int Mode = static_cast<int>(DX12::ControlMode::Overdrive);
 	};
 
 	std::string GetName() override { return "DX12"; }

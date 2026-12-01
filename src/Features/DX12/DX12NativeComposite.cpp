@@ -1,7 +1,7 @@
 #include "DX12NativeComposite.h"
 #include "DX12Control.h"
 #include "DX12GpuRetirement.h"
-#include "DX12NativeLightWorker.h"
+#include "NativeLightPublication.h"
 #include "State.h"
 #include "Utils/TracyZones.h"
 

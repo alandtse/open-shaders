@@ -1,7 +1,7 @@
 #include "DX12NativeShadowTrace.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12GpuRetirement.h"
-#include "DX12NativeLightWorker.h"
+#include "NativeLightPublication.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 
@@ -134,7 +134,6 @@ namespace DX12Native
 			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
-				slot->nativeLights.reset();
 			}
 		}
 	}
@@ -155,7 +154,6 @@ namespace DX12Native
 			combined.captureLightVisibility = false;
 			Dispatch(requested, raster, scene, lights, frame, combined);
 		};
-		const bool uploadLights = !controls.nativeLights || controls.uploadLights;
 		const auto& pipeline = pipelines[variant];
 		if (initializationFailed[variant]) {
 			if (slices && !controls.overdrive)
@@ -169,8 +167,6 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
-		if (controls.nativeLights && (!controls.nativeLights->buffer || controls.nativeLights->scope != scene->scope))
-			return ReportSkipped(Outcome::NoLights);
 		if (lights.empty()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
@@ -278,8 +274,7 @@ namespace DX12Native
 					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
 				}
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-				if (uploadLights)
-					replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 					D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(replacement->allocator.put())));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
@@ -287,7 +282,7 @@ namespace DX12Native
 					pipeline.get(), IID_PPV_ARGS(replacement->commands.put())));
 				slot = std::move(replacement);
 			} else {
-				if (uploadLights && (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes)) {
+				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
 					slot->lightRecordsUploaded = false;
 					slot->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				}
@@ -301,8 +296,6 @@ namespace DX12Native
 			slot->raster = raster;
 			slot->scene = scene;
 			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
-			slot->nativeLights = controls.nativeLights;
-			slot->uploadedLights = uploadLights;
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;
@@ -322,7 +315,7 @@ namespace DX12Native
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
-			if (slot->uploadedLights) {
+			{
 				auto& records = slot->lightRecords;
 				const size_t recordCount = size_t(lightCount) * kRecords;
 				bool changed = !slot->lightRecordsUploaded || records.size() != recordCount;
@@ -385,7 +378,7 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(2, gpu);
-			command->SetComputeRootShaderResourceView(3, (slot->uploadedLights ? slot->lightUpload : slot->nativeLights->buffer)->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
@@ -470,7 +463,6 @@ namespace DX12Native
 					attempted->raster.reset();
 					attempted->scene.reset();
 					attempted->characters.reset();
-					attempted->nativeLights.reset();
 					// A recorded but unsubmitted fresh resource still has its initial state.
 					// Drop this slot rather than reuse it with the submitted-state assumption.
 					if (slices) {

@@ -130,7 +130,7 @@ namespace DX12Native
 		CS_GPU_PASS("NativeLLF::FogVisibility");
 		End();
 		if (!surface || !surface->raster || !surface->scene || !surface->scene->acceleration || !surface->lightUpload ||
-			!surface->uploadedLights || surface->visibilityLights.empty() || !clusters ||
+			surface->visibilityLights.empty() || !clusters ||
 			!grid.width || !grid.height || !grid.depth || grid.width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
 			grid.height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || grid.depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
 			return nullptr;

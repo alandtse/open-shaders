@@ -15,7 +15,6 @@
 
 namespace DX12Native
 {
-	struct NativeLightPublication;
 	struct CharacterCasterFrame;
 	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
@@ -27,8 +26,6 @@ namespace DX12Native
 		uint32_t quality = kShadowQualityOffloading;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
-		std::shared_ptr<const NativeLightPublication> nativeLights;
-		bool uploadLights = false;
 		bool captureLightVisibility = false;
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
@@ -42,7 +39,6 @@ namespace DX12Native
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		std::shared_ptr<const RasterFrame> raster;
-		std::shared_ptr<const NativeLightPublication> nativeLights;
 		winrt::com_ptr<ID3D12Resource> mask, cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
@@ -56,7 +52,6 @@ namespace DX12Native
 		uint32_t debugPreparedCount = 0;
 		std::vector<std::array<float, 4>> lightRecords;
 		bool lightRecordsUploaded = false;
-		bool uploadedLights = false;
 		uint32_t pipelineVariant = 0;
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
