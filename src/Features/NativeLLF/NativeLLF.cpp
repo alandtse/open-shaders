@@ -234,6 +234,7 @@ namespace NativeLLF
 		const auto settings = scene.NativeLLFSpatialSettings();
 		const auto interval = scene.NativeLLFObservationInterval();
 		const bool allShadows = scene.ShadowOverdriveEnabled();
+		const bool canTrace = scene.GetFrameNativeMode() == DX12::SCMNativeMode::FullRT && scene.GetPublishedScene();
 		frame.inputCount = uint32_t(frame.sources.size());
 		std::vector<size_t> representative(frame.sources.size());
 		std::iota(representative.begin(), representative.end(), size_t{ 0 });
@@ -273,7 +274,8 @@ namespace NativeLLF
 					compatibility.eligible = light.nativeShadowEligible;
 					// Moving a directional emitter changes its cone. Keep it
 					// independent, including spotlights without a valid projection.
-					compatibility.mergeable = !source.spot && raster.nativeSpot.w <= 0.0f;
+					compatibility.mergeable = !source.spot && raster.nativeSpot.w <= 0.0f &&
+						(canTrace || (!source.authoredShadow && !raster.lightFlags.any(F::Shadow)));
 					compatibility.pointType = raster.nativeSpot.w;
 					if (raster.lightFlags.any(F::PortalStrict)) {
 						static_assert(sizeof(compatibility.rooms) == sizeof(raster.roomFlags));
@@ -414,9 +416,9 @@ namespace NativeLLF
 		std::unordered_set<const RE::NiLight*> seen;
 		std::unordered_set<uint32_t> livePlaced;
 		const auto preparedLights = globals::features::dx12Resources.GetPreparedLights();
-		std::unordered_set<uint32_t> preparedIDs;
+		std::unordered_map<uint32_t, const DX12::PreparedLight*> preparedByID;
 		for (const auto& light : preparedLights)
-			if (light.referenceID) preparedIDs.insert(light.referenceID);
+			if (light.referenceID) preparedByID.try_emplace(light.referenceID, &light);
 		const auto append = [&](const LightLimitFix::LightData& raster, Source source) {
 			if (next->raster.size() >= capacity || !Valid(raster))
 				return;
@@ -448,7 +450,7 @@ namespace NativeLLF
 				return;
 			Source record{};
 			record.authoredShadow = authoredShadow;
-			record.prepared = placed && preparedIDs.contains(placed);
+			record.prepared = placed && preparedByID.contains(placed);
 			record.light.referenceID = placed ? placed : owner;
 			record.light.runtimeIdentity = reinterpret_cast<uintptr_t>(ni);
 			record.light.position = { p.x, p.y, p.z };
@@ -469,6 +471,28 @@ namespace NativeLLF
 		const auto& scene = node.GetRuntimeData();
 		for (const auto& light : scene.activeShadowLights) collect(light.get());
 		for (const auto& light : scene.activeLights) collect(light.get());
+		// A placed reference may create several live emitters. Only one can
+		// represent the prepared anchor; otherwise all attached emitters would
+		// be protected from exclusion and runtime unification.
+		std::unordered_map<uint32_t, size_t> liveAnchors;
+		for (size_t i = 0; i < next->sources.size(); ++i) {
+			auto& source = next->sources[i];
+			if (!source.prepared) continue;
+			const auto id = source.light.referenceID;
+			const auto [it, inserted] = liveAnchors.try_emplace(id, i);
+			if (inserted) continue;
+			auto& old = next->sources[it->second];
+			const auto& position = preparedByID.at(id)->position;
+			using DX12Native::FullShadowDetail::DistanceSquared;
+			const double distance = DistanceSquared(source.light.position, position);
+			const double previous = DistanceSquared(old.light.position, position);
+			if (distance < previous || (distance == previous && source.light.runtimeIdentity < old.light.runtimeIdentity)) {
+				old.prepared = false;
+				it->second = i;
+			} else {
+				source.prepared = false;
+			}
+		}
 		// A prepared emitter must never duplicate a live or disabled placed source.
 		for (const auto& prepared : preparedLights) {
 			if (next->raster.size() >= capacity || !prepared.referenceID || livePlaced.contains(prepared.referenceID))

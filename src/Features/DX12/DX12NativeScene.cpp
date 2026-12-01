@@ -1064,6 +1064,13 @@ json DX12NativeScene::GetStatus() const
 			{ "updateInterval", characterUpdateInterval.load(std::memory_order_relaxed) },
 			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
 	}
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		if (const auto inventory = NativeLLF::Get().GetLatest())
+			status["nativeLLF"] = { { "frame", inventory->frame }, { "input", inventory->inputCount },
+				{ "published", inventory->sources.size() }, { "prepared", inventory->preparedCount },
+				{ "unified", inventory->unifiedCount }, { "excluded", inventory->excludedCount },
+				{ "groupingPublications", inventory->groupingPublications } };
+	}
 	status["composite"] = { { "lastShadowResult", magic_enum::enum_name(DX12Native::lastCompositeShadowResult.load(std::memory_order_relaxed)) } };
 	return status;
 }
