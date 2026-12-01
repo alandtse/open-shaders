@@ -26,6 +26,7 @@ struct LinearLighting : Feature
 
 	struct Settings
 	{
+		uint enableLinearLighting = true;
 		uint enableACEScg = false;
 		float conversionSaturation = 0.92f;
 
@@ -106,7 +107,7 @@ struct LinearLighting : Feature
 
 	/** @brief Populates and returns the per-frame constant buffer data with gamma and multiplier settings. */
 	PerFrameData GetCommonBufferData();
-	/** @brief Whether the selected rendering pipeline runs Linear Lighting: on with Post Processing, off otherwise. */
+	/** @brief Whether Linear Lighting is enabled for the selected rendering pipeline. */
 	bool IsSelectedByMode() const;
 	/** @brief Returns whether the engine and shaders should currently use linear lighting data. */
 	bool IsLinearLightingActive() const;
