@@ -8,6 +8,7 @@
 #include "Effects11/Overlays/PresetOverlays.h"
 #include "Effects11/PresetManager.h"
 #include "Effects11/SettingManager.h"
+#include "Effects11/SettingsOwnership.h"
 #include "Effects11/WeatherManager.h"
 
 #include "CloudShadows.h"
@@ -21,6 +22,7 @@
 #include "Presets/PresetProvider.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ProceduralAurora.h"
+#include "RainRefraction.h"
 #include "ShaderCache.h"
 #include "SkySync.h"
 #include "State.h"
@@ -305,9 +307,28 @@ void Effects11::Initialize()
 
 const char* Effects11::GetSettingsLockReason(std::string_view featureShortName) const
 {
-	if (featureShortName == "ProceduralSun" && enableEffect && SettingManager::GetSingleton().GetValue<bool>("EnableProceduralSun", "EFFECT"))
+	using E11Handoff::Feature;
+	const auto mode = PostProcessingMode::Get();
+	const bool isPipeline = mode == PostProcessingMode::Mode::Effects11;
+	const E11Handoff::Ownership ownership{
+		.imageBasedLighting = globals::features::ibl.IsManagedByENB(),
+		.cloudShadows = OwnsFeature(Feature::CloudShadows),
+		.heightFog = OwnsFeature(Feature::HeightFog),
+		.proceduralAurora = OwnsFeature(Feature::ProceduralAurora),
+		.physicalSky = OwnsFeature(Feature::PhysicalSky) && mode != PostProcessingMode::Mode::PostProcessing,
+		.linearLighting = isPipeline,
+		.postProcessing = isPipeline,
+		.proceduralSun = enableEffect && SettingManager::GetSingleton().GetValue<bool>("EnableProceduralSun", "EFFECT"),
+		.rainRefraction = globals::features::rainRefraction.IsManagedByENB()
+	};
+	switch (E11Handoff::FindSettingsLock(featureShortName, ownership)) {
+	case E11Handoff::SettingsLock::Managed:
 		return T("common.settings_managed_by_enb", "This setting is managed by Effects 11.");
-	return nullptr;
+	case E11Handoff::SettingsLock::LinearLighting:
+		return T("feature.linear_lighting.overridden_by_effects11", "Effects 11 overrides Linear Lighting.");
+	default:
+		return nullptr;
+	}
 }
 
 void Effects11::LoadSettings(json& o_json)

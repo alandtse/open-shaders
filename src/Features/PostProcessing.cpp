@@ -123,10 +123,9 @@ void PostProcessing::DrawSettings()
 
 	// The pipeline only runs in its own mode, so its controls would do nothing in the others.
 	const auto mode = PostProcessingMode::Get();
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing,
-		mode == PostProcessingMode::Mode::Effects11 ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-			T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
+		lockReason ? lockReason : T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
 
 	// Draws a read-only checkbox for a forced-on sub-feature and returns true. Otherwise callers bind
 	// `&feat->enabled` themselves: the scene catalog generator only recognises that form as a scene toggle.

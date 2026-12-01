@@ -116,6 +116,7 @@ add_executable(
     test_undohistory.cpp
     test_effectsourcecompatibility.cpp
     test_effects11_settings.cpp
+    test_effects11_ownership.cpp
     test_versiongate.cpp
     test_presetinclude.cpp
     test_unifiedpresets.cpp
