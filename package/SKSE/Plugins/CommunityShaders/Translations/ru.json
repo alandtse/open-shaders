@@ -741,6 +741,7 @@
     "feature.cloud_relight.key_feature_1": "Смешивание стандартного цвета облаков и цвета после повторного освещения",
     "feature.cloud_relight.key_feature_2": "Фазовое освещение серебряной каймы и рассеяния вперёд",
     "feature.cloud_relight.key_feature_3": "Направленное самозатенение облаков от активного солнца или луны",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight отключается, пока включена функция Physical Sky.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Смешивание повторного освещения",
     "feature.cloud_relight.relight_mix_tooltip": "Множитель вклада направленного света, добавляемого к облакам.",

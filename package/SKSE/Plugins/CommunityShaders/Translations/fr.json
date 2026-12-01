@@ -741,6 +741,7 @@
     "feature.cloud_relight.key_feature_1": "Mélange de la couleur Vanilla des nuages et de leur couleur rééclairée",
     "feature.cloud_relight.key_feature_2": "Éclairage de phase des contours argentés et de la diffusion vers l’avant",
     "feature.cloud_relight.key_feature_3": "Auto-ombrage directionnel des nuages par le soleil ou la lune actifs",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight est désactivé lorsque Physical Sky est activé.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Dosage du rééclairage",
     "feature.cloud_relight.relight_mix_tooltip": "Multiplicateur de la contribution de lumière directionnelle ajoutée aux nuages.",

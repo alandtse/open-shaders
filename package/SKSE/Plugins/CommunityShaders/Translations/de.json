@@ -741,6 +741,7 @@
     "feature.cloud_relight.key_feature_1": "Mischung aus Vanilla-Wolkenfarbe und neu beleuchteter Wolkenfarbe",
     "feature.cloud_relight.key_feature_2": "Phasenbeleuchtung für Silberränder und Vorwärtsstreuung",
     "feature.cloud_relight.key_feature_3": "Gerichtete Wolken-Eigenschatten durch die aktive Sonne oder den aktiven Mond",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight ist deaktiviert, solange Physical Sky aktiviert ist.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Neubeleuchtungsmischung",
     "feature.cloud_relight.relight_mix_tooltip": "Multiplikator für den gerichteten Lichtanteil, der den Wolken hinzugefügt wird.",

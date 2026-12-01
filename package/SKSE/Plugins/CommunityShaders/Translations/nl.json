@@ -741,6 +741,7 @@
     "feature.cloud_relight.key_feature_1": "Menging van Vanilla-wolkenkleur en herbelichte wolkenkleur",
     "feature.cloud_relight.key_feature_2": "Faseverlichting voor zilveren randen en voorwaartse verstrooiing",
     "feature.cloud_relight.key_feature_3": "Gerichte zelfschaduwing van wolken door de actieve zon of maan",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight is uitgeschakeld zolang Physical Sky is ingeschakeld.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Herbelichtingsmix",
     "feature.cloud_relight.relight_mix_tooltip": "Vermenigvuldiger voor de bijdrage van gericht licht die aan wolken wordt toegevoegd.",

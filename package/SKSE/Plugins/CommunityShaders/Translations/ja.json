@@ -741,6 +741,7 @@
     "feature.cloud_relight.key_feature_1": "バニラの雲色と再照明された雲色のブレンド",
     "feature.cloud_relight.key_feature_2": "シルバーライニングと前方散乱の位相照明",
     "feature.cloud_relight.key_feature_3": "アクティブな太陽または月による雲の指向性セルフシャドウ",
+    "feature.cloud_relight.managed_by_physical_sky": "Physical Sky が有効な間は Cloud Relight が無効になります。",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "再照明ミックス",
     "feature.cloud_relight.relight_mix_tooltip": "雲に追加される指向性光の寄与の倍率です。",

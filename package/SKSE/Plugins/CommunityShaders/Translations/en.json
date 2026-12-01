@@ -745,6 +745,7 @@
     "feature.cloud_relight.key_feature_1": "Vanilla cloud color and relit cloud color blending",
     "feature.cloud_relight.key_feature_2": "Silver-lining and forward-scattering phase lighting",
     "feature.cloud_relight.key_feature_3": "Directional cloud self-shadowing from the active sun or moon",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight is disabled while Physical Sky is enabled.",
     "feature.cloud_relight.name": "Cloud Relight",
     "feature.cloud_relight.relight_mix": "Relight Mix",
     "feature.cloud_relight.relight_mix_tooltip": "Multiplier on the directional light contribution added to clouds.",

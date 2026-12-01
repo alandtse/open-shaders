@@ -743,6 +743,7 @@
     "feature.cloud_relight.key_feature_1": "Blandning av vanliga och återbelysta molnfärger",
     "feature.cloud_relight.key_feature_2": "Fasbelysning med silverkanter och framåtspridning",
     "feature.cloud_relight.key_feature_3": "Riktade egna molnskuggor från den aktiva solen eller månen",
+    "feature.cloud_relight.managed_by_physical_sky": "Cloud Relight är inaktiverat medan Physical Sky är aktiverat.",
     "feature.cloud_relight.name": "Återbelysning av moln",
     "feature.cloud_relight.relight_mix": "Återbelysningsblandning",
     "feature.cloud_relight.relight_mix_tooltip": "Multiplikator för det riktade ljusets bidrag till molnen.",
