@@ -82,7 +82,7 @@ The workflow `git merge --abort`s, posts the conflicted file list to the workflo
 
 ### Conflict Resolution Guidelines
 
-> **Open Shaders prerelease invariant:** every Alpha and Beta feature remains disabled by default, regardless of core status. Do not take upstream's core-only behavior in `src/Feature.h`, and keep the default-disabled profile in `tools/build-shader-cache.py` aligned with it.
+> Alpha and Beta features start disabled by default unless their feature INI sets `EnableAtBoot = True`. Core status is independent of this choice. Keep the prebuilt shader cache profile aligned with the runtime boot defaults during upstream syncs.
 
 1. **Resolve conflicts favoring the fork's side by default** (this fork is the VR maintainer) — see [Commit structure](#commit-structure-for-a-conflicted-sync) for the per-hunk process this now runs through. This is a _strategy default for hunks git can't merge automatically_, distinct from `.gitattributes`' `merge=ours` driver (see Mechanism, above), which protects specific whole files that never reach a hunk-level decision at all. Typical hunk conflicts are unlisted CI workflows or feature `.ini` `[Info]` versions, where keeping ours is almost always right; still check per rule 8 whether upstream's side also fixes something real. (Whole-file `merge=ours` would be the wrong tool here even for a fork-feeling file like a version-bumped `.ini` — it would silently drop any new key upstream adds alongside that bump, which is exactly the class of loss this document exists to prevent.)
 2. If upstream ships a VR removal, revert it and keep VR.

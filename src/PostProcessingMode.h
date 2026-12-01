@@ -13,6 +13,9 @@ namespace PostProcessingMode
 	/** @brief Effects 11 when UseEffect is on with a loaded preset, else Post Processing unless bypassed, else the game's own. */
 	Mode Get();
 
+	/** @brief Whether the Effects 11 shader settings are active for scene rendering. */
+	bool IsEffects11Rendering();
+
 	/** @brief Enables the chosen pipeline and disables the other.
 	 *  @return False, changing nothing, when the mode's pipeline cannot run (not loaded, or Effects 11 without a preset). */
 	bool Set(Mode mode);
