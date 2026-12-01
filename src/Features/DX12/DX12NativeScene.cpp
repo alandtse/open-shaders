@@ -722,7 +722,7 @@ void DX12NativeScene::AuditCasterCoverage(RE::BSGeometry& geometry) const
 json DX12NativeScene::GetStatus() const
 {
 	json status = { { "active", globals::features::dx12Control.IsActive() },
-		{ "shadowOffloadMode", globals::features::dx12Control.IsShadowOffloadMode() },
+		{ "clusters", lightClusters.GetStatus() },
 		{ "frameNativeMode", magic_enum::enum_name(GetFrameNativeMode()) },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {

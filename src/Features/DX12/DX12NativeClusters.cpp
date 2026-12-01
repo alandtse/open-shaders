@@ -127,6 +127,16 @@ namespace DX12Native
 		return current && current->frame == frame ? current->texture->resource.get() : nullptr;
 	}
 
+	json NativeClusters::GetStatus() const
+	{
+		return { { "publications", publications.load(std::memory_order_relaxed) },
+			{ "busySlots", busy.load(std::memory_order_relaxed) },
+			{ "budgetDenied", budgetDenied.load(std::memory_order_relaxed) },
+			{ "invalidInputs", invalidInputs.load(std::memory_order_relaxed) },
+			{ "dispatchFailures", dispatchFailures.load(std::memory_order_relaxed) },
+			{ "deviceRemovals", deviceRemovals.load(std::memory_order_relaxed) } };
+	}
+
 	bool NativeClusters::Publish(const GraphicsBackend& requested, uint32_t frame,
 		std::span<const ClusteredLighting::LightData> lights, const uint32_t (&size)[3], float nearPlane, float farPlane)
 	{
@@ -138,8 +148,10 @@ namespace DX12Native
 		const uint64_t wordCount = clusterCount * (kClusterLightLimit + 1);
 		const uint64_t height = (wordCount + kClusterTextureWidth - 1) / kClusterTextureWidth;
 		if (!clusterCount || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || lights.size() > ClusteredLighting::kMaxLights ||
-			!std::isfinite(nearPlane) || !std::isfinite(farPlane) || nearPlane <= 0.0f || nearPlane >= farPlane)
+			!std::isfinite(nearPlane) || !std::isfinite(farPlane) || nearPlane <= 0.0f || nearPlane >= farPlane) {
+			invalidInputs.fetch_add(1, std::memory_order_relaxed);
 			return false;
+		}
 
 		try {
 			if (!pipeline)
@@ -153,8 +165,14 @@ namespace DX12Native
 				return !slot || (GpuFenceRetired(ready.fence12.get(), slot->produced) &&
 					GpuFenceRetired(consumed.fence12.get(), slot->read));
 			});
-			if (available == slots.end() || GpuDeviceRemoved(backend.d3d12Device.get()))
+			if (GpuDeviceRemoved(backend.d3d12Device.get())) {
+				deviceRemovals.fetch_add(1, std::memory_order_relaxed);
 				return false;
+			}
+			if (available == slots.end()) {
+				busy.fetch_add(1, std::memory_order_relaxed);
+				return false;
+			}
 
 			auto* device = backend.d3d12Device.get();
 			auto& slot = *available;
@@ -166,8 +184,10 @@ namespace DX12Native
 				for (const auto& retained : slots)
 					if (retained) tracked += retained->allocationBytes;
 				const auto budget = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
-				if (!allocation || allocation > budget || tracked > budget - allocation)
+				if (!allocation || allocation > budget || tracked > budget - allocation) {
+					budgetDenied.fetch_add(1, std::memory_order_relaxed);
 					return false;
+				}
 				auto next = std::make_shared<Slot>();
 				next->height = uint32_t(height);
 				next->allocationBytes = allocation;
@@ -236,6 +256,7 @@ namespace DX12Native
 			DX::ThrowIfFailed(backend.d3d11Context->Wait(ready.fence11.get(), value));
 			slot->frame = frame;
 			current = slot.get();
+			publications.fetch_add(1, std::memory_order_relaxed);
 			failureLogged = false;
 			return true;
 		} catch (const winrt::hresult_error& error) {
@@ -251,6 +272,7 @@ namespace DX12Native
 				logger::warn("[NativeLLF] Cluster dispatch failed");
 			failureLogged = true;
 		}
+		dispatchFailures.fetch_add(1, std::memory_order_relaxed);
 		return false;
 	}
 }

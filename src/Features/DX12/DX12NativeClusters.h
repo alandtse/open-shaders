@@ -5,6 +5,7 @@
 #include "Utils/ClusteredLightData.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <span>
 
@@ -26,7 +27,11 @@ namespace DX12Native
 		/** @brief Retire in-flight storage without blocking the render thread. */
 		void Reset();
 
+		/** @brief Report cumulative publication outcomes to the runtime status consumer. */
+		json GetStatus() const;
+
 	private:
+		std::atomic<uint64_t> publications{}, busy{}, budgetDenied{}, invalidInputs{}, dispatchFailures{}, deviceRemovals{};
 		struct Slot;
 		void Initialize(const GraphicsBackend& backend);
 		void RetireCurrent();
