@@ -2455,8 +2455,7 @@ namespace SIE
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
 			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
-			if (invokesCompiler)
-				logger::info("[FXC trace] compiler returned {} hr=0x{:08X}", traceName, static_cast<uint32_t>(compileResult));
+
 			const auto& capturedIncludes = fromSnapshot ? preprocessHandler.includes : includeHandler.includes;
 			// If the include handler captured any includes, register them so the watcher
 			// can invalidate dependents even if this compilation fails. Do NOT clear
