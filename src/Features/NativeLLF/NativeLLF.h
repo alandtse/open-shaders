@@ -3,6 +3,7 @@
 #include "Features/DX12/DX12Resources.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/ParticleLightPipeline.h"
+#include "Utils/PlacedLightIntensity.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 
@@ -13,8 +14,6 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
-
-struct LightLimitFix;
 
 namespace NativeLLF
 {
@@ -47,8 +46,8 @@ namespace NativeLLF
 	public:
 		/** @brief Select the native particle acquisition pipeline. */
 		void InstallParticleInput();
-		/** @brief Import the current particle controls for native emitter acquisition. */
-		void ConfigureParticleInput(const ParticleLighting::Settings& controls);
+		/** @brief Import current particle and placed-emitter controls. */
+		void ConfigureInputs(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
 		/** @brief Promote the native emitter queue for the next render frame. */
 		void AdvanceParticleInput();
 		uint32_t ParticleEmitterCount() const { return particleInput.EmitterCount(); }
@@ -66,7 +65,9 @@ namespace NativeLLF
 		void Reset();
 	private:
 		ParticleLighting::Pipeline particleInput;
-		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
+		Util::PlacedLightIntensity placedIntensity;
+		Util::PlacedLightSettings placedSettings;
+		std::shared_ptr<const Frame> Collect(RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
 		std::optional<SpatialPolicy::Publication> spatial;
 		uint64_t groupingPublications = 0;
 		struct StationaryGroup
@@ -76,7 +77,7 @@ namespace NativeLLF
 			DX12::PreparedLight value;
 		};
 		std::unordered_map<uint64_t, StationaryGroup> stationaryGroups;
-		ClusteredLighting::LightData BuildSceneLight(Frame& frame, LightLimitFix& placement, RE::BSLight* source, bool portalStrict);
+		ClusteredLighting::LightData BuildSceneLight(Frame& frame, RE::BSLight* source, bool portalStrict);
 		void Consolidate(Frame& frame, uint32_t capacity);
 		struct MetadataEntry
 		{

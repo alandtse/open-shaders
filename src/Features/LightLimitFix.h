@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Utils/ParticleLightPipeline.h"
+#include "Utils/PlacedLightIntensity.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
 #include "Utils/LazyShader.h"
@@ -167,9 +168,7 @@ public:
 	std::atomic<uint32_t> clusteredLightCount{ 0 };
 	std::atomic<uint32_t> bufferedParticleLightCount{ 0 };
 
-	// JSON-placed light cache (rebuilt per frame); paired with the light runtime metadata.
-	eastl::hash_map<RE::NiLight*, bool> jsonPlacedLightCache;
-	Util::FrameChecker jsonPlacedLightCacheFrameChecker;
+	Util::PlacedLightIntensity placedIntensity;
 
 	ConstantBuffer* strictLightDataCB = nullptr;
 
@@ -364,14 +363,6 @@ public:
 	 * @param a_cached Whether to use the cached eye position or recompute it.
 	 */
 	void SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached = true);
-	void RefreshJsonPlacedLightCacheFrame();
-	bool IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight);
-	void ApplyJsonPlacedLightIntensityScale(
-		LightData& a_light,
-		RE::BSLight* a_bsLight,
-		RE::NiLight* a_niLight,
-		bool a_isPortalStrict,
-		bool a_isInterior);
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
@@ -399,7 +390,7 @@ public:
 	 */
 	static inline bool IsGlobalLight(RE::BSLight* a_light);
 
-	struct Settings : ParticleLighting::Settings
+	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{
 		bool EnableContactShadows = false;
 		// Max raymarch steps at zero depth; linearly ramps to 0 at MaxDistance.
@@ -435,10 +426,6 @@ public:
 		/// Widens a point light's shadow edge with the distance between caster and receiver, sized by the light's own size; 0 keeps every edge hard.
 		float SoftShadowScale = 0.0f;
 
-		// JSON-placed light intensity (uses the light runtime metadata).
-		float JsonPlacedLightIntensity = 1.0f;
-		bool JsonPlacedLightsInteriorsOnly = false;
-		bool JsonPlacedLightsPortalStrictOnly = false;
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;

@@ -2,7 +2,6 @@
 
 #include "CSEditor/EditorWindow.h"
 #include "Features/DX12/DX12NativeScene.h"
-#include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -198,9 +197,10 @@ namespace NativeLLF
 		particleInput.Install();
 	}
 
-	void Producer::ConfigureParticleInput(const ParticleLighting::Settings& controls)
+	void Producer::ConfigureInputs(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed)
 	{
-		particleInput.Configure(controls);
+		particleInput.Configure(particles);
+		placedSettings = placed;
 	}
 
 	void Producer::AdvanceParticleInput()
@@ -393,6 +393,7 @@ namespace NativeLLF
 	{
 		publication.store(nullptr, std::memory_order_release);
 		particleInput.ClearEmitters();
+		placedIntensity.Clear();
 		spatial.reset();
 		stationaryGroups.clear();
 		groupingPublications = 0;
@@ -603,7 +604,7 @@ namespace NativeLLF
 		frame.groupingPublications = groupingPublications;
 	}
 
-	ClusteredLighting::LightData Producer::BuildSceneLight(Frame& frame, LightLimitFix& placement, RE::BSLight* source, bool portalStrict)
+	ClusteredLighting::LightData Producer::BuildSceneLight(Frame& frame, RE::BSLight* source, bool portalStrict)
 	{
 		auto* ni = source->light.get();
 		auto light = BuildLight(source, ni);
@@ -630,7 +631,7 @@ namespace NativeLLF
 				if (portal && portal->portalSharedNode) addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
 			light.lightFlags.set(F::PortalStrict);
 		}
-		placement.ApplyJsonPlacedLightIntensityScale(light, source, ni, portalStrict, Util::IsInterior());
+		placedIntensity.Apply(light, placedSettings, source, ni, portalStrict, Util::IsInterior());
 		SetLightPosition(frame, light, ni->world.translate);
 		return light;
 	}
@@ -645,19 +646,12 @@ namespace NativeLLF
 		if (auto existing = Get(frame))
 			return existing;
 
-		auto& particleInput = globals::features::lightLimitFix;
-		for (int eyeIndex = 0; eyeIndex < particleInput.eyeCount; ++eyeIndex) {
-			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
-			particleInput.eyePositionCached[eyeIndex] = { eye.x, eye.y, eye.z };
-		}
-		particleInput.RefreshJsonPlacedLightCacheFrame();
-		return Collect(particleInput, *node, frame, ClusteredLighting::kMaxLights);
+		placedIntensity.Refresh();
+		return Collect(*node, frame, ClusteredLighting::kMaxLights);
 	}
 
-	std::shared_ptr<const Frame> Producer::Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity)
+	std::shared_ptr<const Frame> Producer::Collect(RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity)
 	{
-		if (auto existing = Get(frame))
-			return existing;
 		{
 			std::scoped_lock lock(metadataMutex);
 			++metadataFrame;
@@ -670,8 +664,11 @@ namespace NativeLLF
 		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
 		next->sources.reserve(capacity);
-		for (int eyeIndex = 0; eyeIndex < transport.eyeCount; ++eyeIndex)
-			next->eyePositions[eyeIndex] = transport.eyePositionCached[eyeIndex];
+		const int eyeCount = static_cast<int>(Util::EyeCount());
+		for (int eyeIndex = 0; eyeIndex < eyeCount; ++eyeIndex) {
+			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+			next->eyePositions[eyeIndex] = { eye.x, eye.y, eye.z };
+		}
 		std::unordered_set<const RE::NiLight*> seen;
 		std::unordered_set<uint32_t> livePlaced;
 		const auto preparedLights = globals::features::dx12Resources.GetPreparedLights();
@@ -699,7 +696,7 @@ namespace NativeLLF
 			const auto authored = FindMetadata(ni);
 			const bool strict = source->portalStrict || !source->portalGraph ||
 				(globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
-			auto raster = BuildSceneLight(*next, transport, source, strict);
+			auto raster = BuildSceneLight(*next, source, strict);
 			const auto& p = ni->world.translate;
 			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
 				return;
@@ -803,7 +800,7 @@ namespace NativeLLF
 		}
 		// Existing particle recognition is a shared engine input, not a second scene walk.
 		eastl::vector<ClusteredLighting::LightData> particles;
-		particleInput.Collect(particles, next->eyePositions.data(), transport.eyeCount,
+		particleInput.Collect(particles, next->eyePositions.data(), eyeCount,
 			[](ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) {
 				Get().ApplyParticleType(value, emitter);
 			}, globals::features::dx12NativeScene.ParticleLightMode() == 2u);
