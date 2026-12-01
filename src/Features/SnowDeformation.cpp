@@ -1996,8 +1996,8 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			const uint64_t now = gatherFrame.load(std::memory_order_relaxed);
 			// A readback belongs to the support at submission, not the current item position.
 			const bool sampled = sample != measuredBlanket.end() && sample->second.support == support.key &&
-				SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
-					sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
+			                     SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
+									 sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
 			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
 			if (blanket > 0.0f)
 				depression = std::clamp(sample->second.depression, 0.0f, blanket);
@@ -2873,7 +2873,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		// Keep that bit whenever snow is possible; ground-only presses cannot write it.
 		const float snowReach = reach + std::max(std::abs(stamp.motionX), std::abs(stamp.motionY));
 		if (!stamp.groundOnly && (stamp.vanillaSnow > 0.0f || stampCarve > 0.0f ||
-			(a_gateSnowCover && SnowCoverUpperBound(stamp, snowReach) > 0.0f)))
+									 (a_gateSnowCover && SnowCoverUpperBound(stamp, snowReach) > 0.0f)))
 			stampMask |= 1u;
 
 		const int32_t tx0 = std::max(FloorDiv(lowX, level.tileSize), -kWindowTiles);
