@@ -314,6 +314,7 @@ namespace DX12Native
 			slot->maskHeight = maskHeight;
 			slot->quality = quality;
 			slot->emitterRadiusMultiplier = controls.emitterRadiusMultiplier;
+			slot->nearExclusionRadius = controls.nearExclusionRadius;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLights.clear();
 			if (slices)

@@ -26,7 +26,7 @@ uint LightSlotCount;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
-static const uint LightStride = 3u;
+static const uint LightStride = 4u;
 #include "Common/NativeShadowRT.hlsli"
 #include "Common/NativeLightCone.hlsli"
 #ifndef NATIVE_RT_QUALITY
@@ -216,9 +216,13 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float rayDistance = length(sampledDelta);
 		const float3 rayDirection = sampledDelta / rayDistance;
 		float tMax = min(rayDistance - MinDistance, MaxDistance);
+		// In Overdrive, a consolidated emitter represents all absorbed lights.
+		// Scale the actual exclusion sphere radius linearly with that count.
+		const float exclusionRadius = NativeOverdrive != 0u ?
+			NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) : NearExclusionRadius;
 		const float3 perpendicular = cross(delta, rayDirection);
-		const float discriminant = NearExclusionRadius * NearExclusionRadius - dot(perpendicular, perpendicular);
-		if (NearExclusionRadius > 0.0f && discriminant >= 0.0f)
+		const float discriminant = exclusionRadius * exclusionRadius - dot(perpendicular, perpendicular);
+		if (exclusionRadius > 0.0f && discriminant >= 0.0f)
 			tMax = min(tMax, dot(delta, rayDirection) - sqrt(discriminant) - MinDistance);
 		float visibility = 1.0f;
 		if (tMax > MinDistance) {

@@ -113,7 +113,7 @@ private:
 	std::atomic<bool> shadowOverdrive{ true }, nearExclusion{ true };
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
-	float exclusionDiameter = 32.0f, shadowReach = 1.2f;
+	float exclusionRadiusPerLight = 16.0f, shadowReach = 1.2f;
 	bool stochasticEmitterSampling = true;
 	float emitterRadiusMultiplier = 0.65f;
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.

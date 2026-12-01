@@ -351,13 +351,17 @@ TEST_CASE("Native packed records preserve the consolidated shadow ABI", "[dx12][
 	using namespace DX12Native;
 	const ConsolidationLight light{ .referenceID = 0x12345678u, .position = { 1, 2, 3 }, .color = { 4, 4, 4 }, .radius = 200, .fade = 2, .emitterRadius = 5 };
 	const auto packed = PackNativeLight(light);
-	static_assert(sizeof(PackedNativeLight) == 48);
+	static_assert(sizeof(PackedNativeLight) == 64);
 	CHECK(packed[0][0] == 1);
 	CHECK(packed[0][3] == 200);
 	CHECK(packed[1][0] == 8);
 	CHECK(packed[1][1] == 25);
 	CHECK(packed[1][2] == 5);
 	CHECK(std::bit_cast<uint32_t>(packed[1][3]) == light.referenceID);
+	CHECK(packed[3][0] == 1.0f);
+	auto cluster = light;
+	cluster.unifiedCount = 10;
+	CHECK(PackNativeLight(cluster)[3][0] == 10.0f);
 }
 
 TEST_CASE("Loading destination uses the established spatial priority groups", "[dx12][runtime-task]")

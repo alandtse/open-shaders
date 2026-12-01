@@ -46,7 +46,7 @@ void DX12NativeScene::DrawSettings()
 			particleLightMode.store(uint32_t(particleMode));
 		bool exclude = nearExclusion.load();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
-		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_diameter", "Exclusion diameter"), &exclusionDiameter, 0.0f, 256.0f, "%.0f");
+		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_radius_per_light", "Exclusion radius per light (units)"), &exclusionRadiusPerLight, 0.0f, 128.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T("menu.dx12.overdrive.shadow_reach", "Vanilla shadow reach multiplier"), &shadowReach, 1.0f, 3.0f, "%.2f");
 		bool samplingChanged = ImGui::Checkbox(T("menu.dx12.overdrive.stochastic_sampling", "Stochastic emitter sampling"), &stochasticEmitterSampling);
 		ImGui::BeginDisabled(!stochasticEmitterSampling);
@@ -193,7 +193,9 @@ void DX12NativeScene::LoadSettings(json& input)
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	characterUpdateInterval.store(std::clamp(overdrive.value("CharacterUpdateInterval", 1u), 1u, 2u), std::memory_order_relaxed);
 	nearExclusion.store(overdrive.value("NearExclusion", true));
-	exclusionDiameter = std::clamp(overdrive.value("ExclusionDiameter", 32.0f), 0.0f, 256.0f);
+	// Convert saved diameter settings once; the new control is a radius.
+	const float savedExclusion = overdrive.value("ExclusionRadiusPerLight", overdrive.value("ExclusionDiameter", 32.0f) * 0.5f);
+	exclusionRadiusPerLight = std::isfinite(savedExclusion) ? std::clamp(savedExclusion, 0.0f, 128.0f) : 16.0f;
 	shadowReach = std::clamp(overdrive.value("ShadowReach", 1.2f), 1.0f, 3.0f);
 	stochasticEmitterSampling = overdrive.value("StochasticEmitterSampling", true);
 	const float savedEmitterRadius = overdrive.value("EmitterRadiusMultiplier", 0.65f);
@@ -232,7 +234,7 @@ void DX12NativeScene::SaveSettings(json& output)
 						{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
 			{ "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() },
-			{ "ExclusionDiameter", exclusionDiameter }, { "ShadowReach", shadowReach },
+			{ "ExclusionRadiusPerLight", exclusionRadiusPerLight }, { "ShadowReach", shadowReach },
 			{ "StochasticEmitterSampling", stochasticEmitterSampling }, { "EmitterRadiusMultiplier", emitterRadiusMultiplier },
 			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
@@ -244,7 +246,7 @@ void DX12NativeScene::RestoreDefaultSettings()
 	particleLightMode.store(0u);
 	characterUpdateInterval.store(1u, std::memory_order_relaxed);
 	nearExclusion.store(true);
-	exclusionDiameter = 32.0f;
+	exclusionRadiusPerLight = 16.0f;
 	shadowReach = 1.2f;
 	stochasticEmitterSampling = true;
 	emitterRadiusMultiplier = 0.65f;
@@ -810,7 +812,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.uploadLights = moving != 0,
 		.captureLightVisibility = overdrive || (fullRT && globals::state->IsDeveloperMode() && lightVisibilityExperiment.load(std::memory_order_relaxed)),
 		.reach = overdrive ? shadowReach : 0.0f,
-		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionDiameter * 0.5f : 0.0f) : 16.0f,
+		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionRadiusPerLight : 0.0f) : 16.0f,
 		.overdrive = overdrive,
 		.emitterRadiusMultiplier = overdrive ? (stochasticEmitterSampling ? emitterRadiusMultiplier : 0.0f) : -1.0f,
 		.characters = std::move(characters)
@@ -1138,7 +1140,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 				if (it != previousIndices.end()) {
 					const auto& old = boundPrevious->visibilityLights[it->second];
 					const float dx = old.position.x - light.position.x, dy = old.position.y - light.position.y, dz = old.position.z - light.position.z;
-					if (old.nativeShadowEligible && old.radius == light.radius && old.nativeSpot.x == light.nativeSpot.x && old.nativeSpot.y == light.nativeSpot.y && old.nativeSpot.z == light.nativeSpot.z && old.nativeSpot.w == light.nativeSpot.w && dx*dx + dy*dy + dz*dz < 0.0625f) previous = it->second;
+					if (old.nativeShadowEligible && old.radius == light.radius && old.unifiedCount == light.unifiedCount && old.nativeSpot.x == light.nativeSpot.x && old.nativeSpot.y == light.nativeSpot.y && old.nativeSpot.z == light.nativeSpot.z && old.nativeSpot.w == light.nativeSpot.w && dx*dx + dy*dy + dz*dz < 0.0625f) previous = it->second;
 				}
 			}
 			const uint32_t flags = traced->quality == kShadowQualityQuality ? kLightShadowCheckerboard | ((frame & 1u) ? kLightShadowPhase : 0u) : 0u;

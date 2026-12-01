@@ -54,6 +54,7 @@ namespace DX12Native
 		uint32_t maskWidth = 0, maskHeight = 0;
 		uint32_t quality = kShadowQualityOffloading;
 		float emitterRadiusMultiplier = -1.0f;
+		float nearExclusionRadius = kOffloadingNearRadius;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		std::vector<std::array<float, 4>> lightRecords;
@@ -112,7 +113,8 @@ namespace DX12Native
 			return now && previous && uint32_t(frame - previous->frame) == 1u && previous->lightVisibility &&
 				now->quality == kShadowQualityQuality && previous->quality == now->quality &&
 				previous->width == now->width && previous->height == now->height &&
-				previous->emitterRadiusMultiplier == now->emitterRadiusMultiplier && previous->scene && now->scene &&
+				previous->emitterRadiusMultiplier == now->emitterRadiusMultiplier &&
+				previous->nearExclusionRadius == now->nearExclusionRadius && previous->scene && now->scene &&
 				previous->scene->scope == now->scene->scope ? previous : nullptr;
 		}
 		void Reset()

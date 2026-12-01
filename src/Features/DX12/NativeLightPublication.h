@@ -10,7 +10,7 @@ namespace DX12Native
 {
 	inline constexpr uint32_t kDefaultLightObservationFrames = 30;
 	inline constexpr uint32_t kMaxLightObservationFrames = 120;
-	inline constexpr uint32_t kLightRecordsPerEmitter = 3;
+	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
 	struct NativeLightSettings
@@ -83,7 +83,7 @@ namespace DX12Native
 		});
 	}
 
-	/** @brief Exact existing RayQuery t2 ABI, independent of frame and quality. */
+	/** @brief RayQuery t2 ABI: position, emission, cone and represented emitter count. */
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)
 	{
@@ -95,7 +95,8 @@ namespace DX12Native
 		}
 		PackedNativeLight result = { { { light.position.x, light.position.y, light.position.z, light.radius },
 			{ strength * std::max(light.fade, 0.0f), light.emitterRadius * light.emitterRadius,
-				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) }, {} } };
+				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) }, {},
+			{ float(std::max(1u, light.unifiedCount)), 0.0f, 0.0f, 0.0f } } };
 		if constexpr (requires { light.nativeSpot; })
 			result[2] = { light.nativeSpot.x, light.nativeSpot.y, light.nativeSpot.z, light.nativeSpot.w };
 		return result;

@@ -6006,7 +6006,7 @@
     "menu.dx12.overdrive.all_shadows": "Shadow Overdrive",
     "menu.dx12.overdrive.character_alternate": "Alternate-frame character updates",
     "menu.dx12.overdrive.emitter_radius": "Emitter radius multiplier",
-    "menu.dx12.overdrive.exclusion_diameter": "Exclusion diameter",
+    "menu.dx12.overdrive.exclusion_radius_per_light": "Exclusion radius per light (units)",
     "menu.dx12.overdrive.force_portal_strict": "Force portal strict",
     "menu.dx12.overdrive.near_exclusion": "Near geometry exclusion",
     "menu.dx12.overdrive.particle_original": "Original",
