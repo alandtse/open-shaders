@@ -105,6 +105,24 @@ namespace NativeLLF
 			}
 		}
 
+		float ConeFalloff(const Source& source, const float3& direction, float distanceSquared)
+		{
+			if (!source.spot)
+				return 1.0f;
+			if (!source.projectionValid || distanceSquared <= 1e-8f)
+				return 0.0f;
+
+			const auto& cone = source.light.nativeSpot;
+			const float3 axis{ cone.x, cone.y, cone.z };
+			const float cosine = axis.Dot(direction) / std::sqrt(distanceSquared);
+			if (cosine <= 0.0f)
+				return 0.0f;
+
+			const float cosineSquared = std::min(cosine * cosine, 1.0f);
+			return std::clamp(1.0f - (1.0f - cosineSquared) * cone.w /
+			                               std::max(cosineSquared, 1e-6f), 0.0f, 1.0f);
+		}
+
 		bool Valid(const ClusteredLighting::LightData& value)
 		{
 			return !value.lightFlags.any(F::Disabled) && std::isfinite(value.radius) && value.radius > 1e-4f &&
@@ -238,6 +256,46 @@ namespace NativeLLF
 		return result && result->frame == frame ? result : nullptr;
 	}
 
+	std::optional<float> Producer::GetPointLuminance(const RE::NiLight* light, const RE::NiLight* reference, const RE::NiPoint3& target) const
+	{
+		if (light == reference)
+			return 0.0f;
+		const auto frame = GetLatest();
+		if (!frame)
+			return std::nullopt;
+
+		const auto identity = reinterpret_cast<uintptr_t>(light);
+		const auto entry = frame->sourceIndices.find(identity);
+		if (entry == frame->sourceIndices.end())
+			return std::nullopt;
+		const uint32_t index = entry->second;
+		if (index >= frame->sources.size())
+			return 0.0f;
+
+		const auto& source = frame->sources[index];
+		const auto& emitter = source.light;
+		const auto referenceEntry = frame->sourceIndices.find(reinterpret_cast<uintptr_t>(reference));
+		if (emitter.runtimeIdentity != identity ||
+			(referenceEntry != frame->sourceIndices.end() && referenceEntry->second == index))
+			return 0.0f;
+
+		const float3 direction{ target.x - emitter.position.x, target.y - emitter.position.y, target.z - emitter.position.z };
+		const float distanceSquared = direction.Dot(direction);
+		const float cone = ConeFalloff(source, direction, distanceSquared);
+		const auto& data = frame->raster[index];
+		float attenuation;
+		if (data.lightFlags.any(F::InverseSquare)) {
+			const float fade = std::clamp((data.radius - std::sqrt(distanceSquared)) * data.fadeZone, 0.0f, 1.0f);
+			attenuation = ISLMath::ScaledUnitsSq * fade * fade * (3.0f - 2.0f * fade) /
+			              std::max(distanceSquared + data.sizeBias, 1e-6f);
+		} else {
+			attenuation = std::clamp(1.0f - distanceSquared * data.invRadius * data.invRadius, 0.0f, 1.0f);
+		}
+		const float meanColor = (emitter.color.x + emitter.color.y + emitter.color.z) * (1.0f / 3.0f);
+		const float luminance = meanColor * emitter.fade * attenuation * cone;
+		return std::isfinite(luminance) ? std::max(luminance, 0.0f) : 0.0f;
+	}
+
 	void Producer::AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const
 	{
 		const auto frame = GetLatest();
@@ -251,18 +309,8 @@ namespace NativeLLF
 				continue;
 			const float3 direction{ target.x - light.position.x, target.y - light.position.y, target.z - light.position.z };
 			const float distanceSquared = direction.Dot(direction);
-			float falloff = ISLMath::ParticleFalloff(distanceSquared, light.radius);
-			if (source.spot) {
-				if (!source.projectionValid || distanceSquared <= 1e-8f)
-					continue;
-				const float3 axis{ light.nativeSpot.x, light.nativeSpot.y, light.nativeSpot.z };
-				const float cosine = axis.Dot(direction) / std::sqrt(distanceSquared);
-				if (cosine <= 0.0f)
-					continue;
-				const float cosineSquared = std::min(cosine * cosine, 1.0f);
-				falloff *= std::clamp(1.0f - (1.0f - cosineSquared) * light.nativeSpot.w /
-				                                std::max(cosineSquared, 1e-6f), 0.0f, 1.0f);
-			}
+			const float falloff = ISLMath::ParticleFalloff(distanceSquared, light.radius) *
+			                      ConeFalloff(source, direction, distanceSquared);
 			const float contribution = light.color.Dot(weights) * light.fade * falloff;
 			if (std::isfinite(contribution) && contribution > 0.0f) {
 				luminance += contribution;
@@ -477,8 +525,8 @@ namespace NativeLLF
 		frame.preparedCount = uint32_t(sources.size());
 		append(runtime);
 		for (size_t i = 0; i < representative.size(); ++i)
-			if (originalIdentities[i] && representative[i] != SIZE_MAX && outputIndex[representative[i]] != UINT32_MAX)
-				frame.sourceIndices.emplace(originalIdentities[i], outputIndex[representative[i]]);
+			if (originalIdentities[i] && representative[i] != SIZE_MAX)
+				frame.sourceIndices.insert_or_assign(originalIdentities[i], outputIndex[representative[i]]);
 		frame.sources = std::move(sources);
 		frame.raster = std::move(raster);
 		frame.groupingPublications = groupingPublications;
@@ -571,6 +619,7 @@ namespace NativeLLF
 			auto* ni = source->light.get();
 			if (!seen.insert(ni).second)
 				return;
+			next->sourceIndices.try_emplace(reinterpret_cast<uintptr_t>(ni), UINT32_MAX);
 			uint32_t owner = 0, placed = 0;
 			ReadOwner(ni, owner, placed);
 			if (placed) livePlaced.insert(placed);

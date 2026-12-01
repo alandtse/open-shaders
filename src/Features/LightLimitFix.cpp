@@ -1281,6 +1281,16 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 	if (!niLight)
 		return func(bsLight, targetPosition, refLight);
 
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		if (bsLight->pointLight && targetPosition) {
+			if (const auto luminance = NativeLLF::Get().GetPointLuminance(niLight, refLight, *targetPosition)) {
+				bsLight->luminance = *luminance;
+				return *luminance;
+			}
+		}
+		return func(bsLight, targetPosition, refLight);
+	}
+
 	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 
 	if (refLight == niLight || runtimeData->flags.any(LightFlags::Disabled))

@@ -51,6 +51,8 @@ namespace NativeLLF
 		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
+		/** @brief Evaluate a published point or spot emitter for the engine's gameplay light query. */
+		std::optional<float> GetPointLuminance(const RE::NiLight* light, const RE::NiLight* reference, const RE::NiPoint3& target) const;
 		/** @brief Accumulate gameplay luminance from the latest published native particle emitters. */
 		void AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const;
 		void Reset();
