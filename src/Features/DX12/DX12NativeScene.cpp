@@ -96,11 +96,6 @@ void DX12NativeScene::DrawDevSettings()
 				ImGui::Text("%s", std::format("Unified: {} | Excluded: {} | Grouping publications: {}",
 					frame->unifiedCount, frame->excludedCount, frame->groupingPublications).c_str());
 			}
-		} else {
-			std::scoped_lock lock(runtimeLightMutex);
-			const auto stats = lightWorker.GetStats();
-			ImGui::Text("%s", std::format("Light tasks: {} | Publications: {} | Unchanged: {} | Deferred: {} | Busy: {}",
-				stats.tasks, stats.publications, stats.unchanged, stats.deferred, stats.busy).c_str());
 		}
 	}
 	auto& enabled = control.IsFullRTMode() ? debugRTLights : debugOffloadLights;
@@ -180,8 +175,6 @@ void DX12NativeScene::LoadSettings(json& input)
 	preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(exclude), std::memory_order_relaxed);
 	additivePreparedEmission.store(profile.value("AdditivePreparedEmission", true), std::memory_order_relaxed);
 	lightObservationFrames.store(std::clamp(profile.value("LightObservationFrames", DX12Native::kDefaultLightObservationFrames), 1u, DX12Native::kMaxLightObservationFrames), std::memory_order_relaxed);
-	std::scoped_lock lock(runtimeLightMutex);
-	ResetFullLightInventory();
 }
 
 void DX12NativeScene::SaveSettings(json& output)
@@ -206,8 +199,6 @@ void DX12NativeScene::RestoreDefaultSettings()
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
 	additivePreparedEmission.store(true, std::memory_order_relaxed);
 	lightObservationFrames.store(DX12Native::kDefaultLightObservationFrames, std::memory_order_relaxed);
-	std::scoped_lock lock(runtimeLightMutex);
-	ResetFullLightInventory();
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
@@ -407,7 +398,7 @@ void DX12NativeScene::PreShadowMaps()
 		const bool previousExact = frameExactShadowLights.exchange(exact, std::memory_order_acq_rel);
 		if (previous != mode || previousExact != exact) {
 			std::scoped_lock lock(runtimeLightMutex);
-			ResetFullLightInventory();
+
 			runtimeLightFrame = UINT32_MAX;
 			runtimeLightSamples.clear();
 		}
@@ -417,8 +408,6 @@ void DX12NativeScene::PreShadowMaps()
 	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
 		shadowLightScope.store(0, std::memory_order_release);
 		shadowLights.store(nullptr, std::memory_order_release);
-		std::scoped_lock lock(runtimeLightMutex);
-		ResetFullLightInventory();
 		return;
 	}
 	shadowLightScope.store(grid->requested.front().scope, std::memory_order_release);
@@ -469,144 +458,6 @@ namespace
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 		}
 	}
-}
-
-void DX12NativeScene::ResetFullLightInventory()
-{
-	lightWorker.Reset();
-	fullRuntimeLights.clear();
-	fullRequestedGrid.reset();
-	fullRuntimeSnapshot.reset();
-	fullRequestedRuntime.reset();
-	fullRuntimeScope = 0;
-	fullRuntimeCell = 0;
-	fullLightVisit = 0;
-	fullObserved = false;
-}
-
-bool DX12NativeScene::ObserveFullRuntimeLights()
-{
-	ZoneScopedN("DX12::Lights::Observe");
-	const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-	if (!node) {
-		if (!fullRuntimeSnapshot)
-			fullRuntimeSnapshot = std::make_shared<const std::vector<DX12Native::NativeRuntimeEmitter>>();
-		return false;
-	}
-	bool dirty = !fullRuntimeSnapshot;
-	const uint64_t visit = ++fullLightVisit;
-	const bool preserveExact = frameExactShadowLights.load(std::memory_order_relaxed);
-	const auto collect = [&](RE::BSLight* light, bool shadowLight) {
-		if (!light || !light->pointLight || !light->light)
-			return;
-		auto* ni = light->light.get();
-		auto [it, inserted] = fullRuntimeLights.try_emplace(ni);
-		auto& cached = it->second;
-		if (cached.seen == visit)
-			return;
-		cached.seen = visit;
-		if (inserted) {
-			cached.source = light->light;
-			const auto flags = PointLightFlags::GetVanillaPointLightFlags(light, ni);
-			cached.supported = !(flags & PointLightFlags::ToMask(PointLightFlags::Flags::Spot));
-			cached.value.runtimeIdentity = reinterpret_cast<std::uintptr_t>(ni);
-			ReadFullLightOwner(ni, cached.value.referenceID, cached.placedReference);
-		}
-		if (!cached.supported)
-			return;
-		const bool visible = !ni->GetFlags().any(RE::NiAVObject::Flag::kHidden);
-		if (visible && !cached.sampled) {
-			const auto& rt = ni->GetLightRuntimeData();
-			const auto& position = ni->world.translate;
-			cached.sampled = std::isfinite(rt.radius.x) && rt.radius.x > 0.0f &&
-			                 std::isfinite(rt.fade) && rt.fade > 0.0f &&
-			                 std::isfinite(rt.diffuse.red) && std::isfinite(rt.diffuse.green) && std::isfinite(rt.diffuse.blue) &&
-			                 std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
-			if (cached.sampled) {
-				auto& value = cached.value;
-				value.position = float3{ position.x, position.y, position.z };
-				value.radius = rt.radius.x;
-				value.color = float3{ rt.diffuse.red, rt.diffuse.green, rt.diffuse.blue };
-				value.fade = rt.fade;
-				ReadFullLightRestPosition(ni, cached.placedReference, value.position);
-			}
-		}
-		const bool active = visible && cached.sampled;
-		dirty |= cached.active != active || cached.shadowLight != shadowLight;
-		cached.active = active;
-		cached.shadowLight = shadowLight;
-	};
-	if (node) {
-		const auto& scene = node->GetRuntimeData();
-		if (preserveExact)
-			for (const auto& light : scene.activeShadowLights)
-				collect(light.get(), true);
-		for (const auto& light : scene.activeLights)
-			collect(light.get(), false);
-		if (!preserveExact)
-			for (const auto& light : scene.activeShadowLights)
-				collect(light.get(), false);
-	}
-	std::erase_if(fullRuntimeLights, [&](const auto& entry) {
-		if (entry.second.seen == visit)
-			return false;
-		dirty |= entry.second.active;
-		return true;
-	});
-	if (dirty) {
-		auto snapshot = std::make_shared<std::vector<DX12Native::NativeRuntimeEmitter>>();
-		snapshot->reserve(fullRuntimeLights.size());
-		for (const auto& [identity, cached] : fullRuntimeLights)
-			if (cached.active)
-				snapshot->push_back({ cached.value, cached.placedReference, cached.shadowLight });
-		fullRuntimeSnapshot = std::move(snapshot);
-	}
-	return true;
-}
-
-std::shared_ptr<const DX12Native::NativeLightPublication> DX12NativeScene::CollectFullRTLights(uint32_t frame)
-{
-	std::scoped_lock lock(runtimeLightMutex);
-	const auto grid = globals::features::dx12Resources.GetGrid();
-	const auto* cell = Util::GetPlayerCell();
-	const uint32_t cellID = cell ? cell->GetFormID() : 0;
-	const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
-	if (!grid || !scope || !cellID || grid->requested.front().scope != scope)
-		return {};
-	if (fullRuntimeScope != scope || fullRuntimeCell != cellID) {
-		ResetFullLightInventory();
-		fullRuntimeScope = scope;
-		fullRuntimeCell = cellID;
-	}
-	if (!fullObserved || DX12Native::NativeLightObservationDue(frame, fullLastObservation,
-							 lightObservationFrames.load(std::memory_order_relaxed))) {
-		fullObserved = ObserveFullRuntimeLights();
-		fullLastObservation = frame;
-	}
-	if (!fullRuntimeSnapshot)
-		return lightWorker.GetReady();
-	const DX12Native::NativeLightSettings settings{
-		runtimeUnificationRadius.load(std::memory_order_relaxed),
-		preparedExclusionRadius.load(std::memory_order_relaxed),
-		additivePreparedEmission.load(std::memory_order_relaxed),
-		frameExactShadowLights.load(std::memory_order_relaxed)
-	};
-	const bool gridChanged = !fullRequestedGrid ||
-	                         (fullRequestedGrid != grid && (fullRequestedGrid->resident != grid->resident ||
-															   fullRequestedGrid->predictiveResident != grid->predictiveResident));
-	const bool dirty = gridChanged || fullRequestedRuntime != fullRuntimeSnapshot ||
-	                   fullRequestedSettings != settings || (lightWorker.NeedsRetry() && DX12Native::NativeLightObservationDue(frame, fullLastRequestFrame, lightObservationFrames.load(std::memory_order_relaxed)));
-	// Promote the completed replacement before admitting another GPU upload.
-	auto ready = lightWorker.GetReady();
-	if (dirty && backend && lightWorker.Request(*backend, grid, fullRuntimeSnapshot, settings, cellID)) {
-		fullRequestedGrid = grid;
-		fullRequestedRuntime = fullRuntimeSnapshot;
-		fullRequestedSettings = settings;
-		fullLastRequestFrame = frame;
-	} else if (!gridChanged) {
-		fullRequestedGrid = grid;
-	}
-	return ready;
 }
 
 // Only opaque identities and frame-local origin values are submitted to native tracing.
@@ -811,7 +662,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 			std::scoped_lock lock(runtimeLightMutex);
 			runtimeLightFrame = UINT32_MAX;
 			runtimeLightSamples.clear();
-			ResetFullLightInventory();
+
 		}
 		globals::features::upscaling.nativeComposite.ResetShadowHistory();
 		raster.Reset();
@@ -841,7 +692,7 @@ void DX12NativeScene::OnRuntimeDisabled()
 		std::scoped_lock lock(runtimeLightMutex);
 		runtimeLightFrame = UINT32_MAX;
 		runtimeLightSamples.clear();
-		ResetFullLightInventory();
+
 	}
 	globals::features::upscaling.nativeComposite.ResetShadowHistory();
 	raster.Reset();

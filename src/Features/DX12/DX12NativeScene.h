@@ -136,15 +136,6 @@ private:
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<bool> additivePreparedEmission{ true };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
-	std::shared_ptr<const DX12Native::NativeLightPublication> CollectFullRTLights(uint32_t frame);
-	bool ObserveFullRuntimeLights();
-	DX12Native::NativeLightWorker lightWorker;
-	std::shared_ptr<const DX12::Grid> fullRequestedGrid;
-	std::shared_ptr<const std::vector<DX12Native::NativeRuntimeEmitter>> fullRuntimeSnapshot, fullRequestedRuntime;
-	DX12Native::NativeLightSettings fullRequestedSettings;
-	uint32_t fullRuntimeCell = 0, fullLastObservation = 0, fullLastRequestFrame = 0;
-	bool fullObserved = false;
-	void ResetFullLightInventory();
 	struct RuntimeLightSample
 	{
 		const RE::NiLight* source = nullptr;  // Identity of the SCM light actually observed.
@@ -164,17 +155,4 @@ private:
 	mutable std::mutex runtimeLightMutex;
 	uint32_t runtimeLightFrame = UINT32_MAX;
 	std::vector<RuntimeLightSample> runtimeLightSamples;
-	// Full-shadow membership is independent of SCM selection. Keep emitter identity alive
-	// only while the source belongs to the active world light lists.
-	struct FullRuntimeLight
-	{
-		RE::NiPointer<RE::NiLight> source;
-		DX12::PreparedLight value;
-		uint32_t placedReference = 0;
-		uint64_t seen = 0;
-		bool supported = false, sampled = false, active = false, shadowLight = false;
-	};
-	std::unordered_map<const RE::NiLight*, FullRuntimeLight> fullRuntimeLights;
-	uint32_t fullRuntimeScope = 0;
-	uint64_t fullLightVisit = 0;
 };
