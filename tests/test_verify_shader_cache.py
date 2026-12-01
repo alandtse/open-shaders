@@ -75,6 +75,14 @@ class ArtifactTests(unittest.TestCase):
         self.add_feature("RuntimeOnlyFeature", "RUNTIME_ONLY_FEATURE", has_shader=False)
         self.assertNotIn("RUNTIME_ONLY_FEATURE", builder.static_feature_defines(self.root).get("Sky", set()))
 
+    def test_prerelease_feature_can_load_at_boot(self):
+        ini = self.root / "features/FutureFeature/Shaders/Features/FutureFeature.ini"
+        ini.write_text(ini.read_text().replace("Beta = True", "Beta = True\nEnableAtBoot = True"))
+        strip, include, disabled = builder.profile_strip_defines(self.root, "aio")
+        self.assertNotIn("FutureFeature", disabled)
+        self.assertNotIn("FUTURE_FEATURE", strip)
+        self.assertIn("FutureFeature", include)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
     def test_valid_artifact_and_dynamic_disabled_profile(self):
         self.assertEqual(self.verify()["entries"], 1)

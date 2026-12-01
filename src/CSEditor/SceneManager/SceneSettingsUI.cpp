@@ -22,6 +22,7 @@
 #include "IconsTabler.h"
 #include "Menu.h"
 #include "Menu/FeatureListRenderer.h"
+#include "Menu/Fonts.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/Icons/helpers/SceneActionIcons.h"
 #include "Menu/Presets/PresetExportPanel.h"
@@ -48,13 +49,16 @@ namespace
 	constexpr float kManageModalWidthEm = 38.0f;
 	constexpr float kCopyModalWidthEm = 48.0f;
 	constexpr float kTargetManageWidthEm = 24.0f;
-	constexpr ImVec4 kCurrentSceneColor(0.77f, 0.60f, 0.95f, 1.0f);
 	std::string featurePageName;
 	std::optional<SceneSettingsManager::SceneContextId> featurePageContext;
 	bool featureToolbarOpen = false;
 	bool featureSaveFailed = false;
-	std::optional<std::pair<std::string, SceneSettingsManager::SceneContextId>> requestedFeatureContext;
-	Util::ConfirmationPopup featureContextConfirmation;
+	struct FeatureToolbar
+	{
+		SceneSettingsManager::SceneContextId context;
+		bool open;
+	};
+	std::map<std::string, FeatureToolbar, std::less<>> featureToolbars;
 	Util::ConfirmationPopup featureDeleteConfirmation;
 	Util::DeferredModal manageSettingsModal;
 	bool targetManagementRequested = false;
@@ -134,16 +138,15 @@ namespace
 		return target.editorId.empty() ? target.formKey : target.editorId;
 	}
 
-	bool StartFeatureContext(const std::string& name, const SceneSettingsManager::SceneContextId& context, bool discardPendingEdit = false)
+	bool StartFeatureContext(const std::string& name, const SceneSettingsManager::SceneContextId& context)
 	{
 		const bool retargetPreview = featurePageName == name && featureToolbarOpen && Util::EnvironmentControls::IsPreviewActive();
 		auto* manager = SceneSettingsManager::GetSingleton();
-		if (discardPendingEdit)
-			manager->DiscardContextEdit();
 		if (!manager->BeginContextEdit(name, context))
 			return false;
 		if (!retargetPreview)
 			Util::EnvironmentControls::StopPreview();
+		featureToolbars.insert_or_assign(name, FeatureToolbar{ context, true });
 		featurePageName = name;
 		featurePageContext = context;
 		featureToolbarOpen = true;
@@ -158,30 +161,7 @@ namespace
 		if (featurePageName == name && featurePageContext == context && featureToolbarOpen &&
 			SceneSettingsManager::GetSingleton()->IsContextEditing(name))
 			return;
-		if (SceneSettingsManager::GetSingleton()->HasPendingContextEdit()) {
-			requestedFeatureContext = { name, context };
-			featureContextConfirmation.title = T("feature.scene_manager.edit.discard_title", "Discard Unsaved Scene Settings?");
-			featureContextConfirmation.message = T("feature.scene_manager.edit.discard_scene_message",
-				"Unsaved scene settings will be discarded. Switch to the selected scene?");
-			featureContextConfirmation.confirmLabel = T("feature.scene_manager.edit.discard_switch_confirm", "Discard and Switch");
-			featureContextConfirmation.cancelLabel = T("feature.scene_manager.action.cancel", "Cancel");
-			featureContextConfirmation.Request();
-			return;
-		}
 		StartFeatureContext(name, context);
-	}
-
-	void DrawFeatureContextConfirmation(const std::string& name)
-	{
-		if (!requestedFeatureContext || requestedFeatureContext->first != name)
-			return;
-		if (featureContextConfirmation.Draw()) {
-			++featurePageScopeRevision;
-			StartFeatureContext(name, requestedFeatureContext->second, true);
-			requestedFeatureContext.reset();
-		} else if (!featureContextConfirmation.IsOpen()) {
-			requestedFeatureContext.reset();
-		}
 	}
 
 	std::optional<SceneSettingsManager::SceneContextId> InitialFeatureContext(
@@ -248,10 +228,8 @@ namespace
 								  T("feature.scene_manager.edit.configured_only.tooltip", "Only show scenes with saved settings for this feature."));
 	}
 
-	ImVec4 GetScenePickerTextColor(bool current, SceneSettingMarker marker)
+	ImVec4 GetScenePickerTextColor(SceneSettingMarker marker)
 	{
-		if (current)
-			return kCurrentSceneColor;
 		if (marker == SceneSettingMarker::Overwrite)
 			return Util::Colors::GetWarning();
 		if (marker == SceneSettingMarker::Settings)
@@ -263,17 +241,24 @@ namespace
 	{
 		if (!ImGui::IsItemHovered(Util::kTooltipWhenDisabled))
 			return;
+		std::string hint;
 		if (current)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_current_hint"), "Purple: Current scene in the game."));
-		else if (marker == SceneSettingMarker::Overwrite)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_preset_hint"), "Orange: Contains settings from an enabled preset."));
-		else if (marker == SceneSettingMarker::Settings)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_user_hint"), "Green: Contains your saved scene settings."));
+			hint = T(TKEY("scene_picker_current_hint"), "Bold: Current scene in game.");
+		if (marker != SceneSettingMarker::None) {
+			if (!hint.empty())
+				hint += '\n';
+			hint += marker == SceneSettingMarker::Overwrite ?
+			            T(TKEY("scene_picker_preset_hint"), "Orange: Contains settings from an enabled preset.") :
+			            T(TKEY("scene_picker_user_hint"), "Green: Contains your saved scene settings.");
+		}
+		if (!hint.empty())
+			FeatureListRenderer::SetSettingHint(std::move(hint));
 	}
 
 	bool BeginScenePickerCombo(const char* id, const char* label, bool current, SceneSettingMarker marker)
 	{
-		Util::ComboPreviewAction preview{ .previewColor = ImGui::GetColorU32(GetScenePickerTextColor(current, marker)) };
+		Util::ComboPreviewAction preview{ .previewColor = ImGui::GetColorU32(GetScenePickerTextColor(marker)),
+			.previewFont = current ? MenuFonts::GetSectionHeadingFont() : nullptr };
 		const bool open = Util::BeginComboWithAction(id, label, preview);
 		if (!open)
 			ReportScenePickerHint(current, marker);
@@ -293,6 +278,7 @@ namespace
 		using Type = SceneSettingsManager::SceneContextType;
 		if (context.type == Type::Interior)
 			return 0.0f;
+		MenuFonts::ImFontGuard font(MenuFonts::GetSectionHeadingFont());
 		float width = 0.0f;
 		const auto measure = [&](const char* label) {
 			width = std::max(width, ImGui::CalcTextSize(label).x);
@@ -349,7 +335,8 @@ namespace
 				candidate.period = period;
 				const auto marker = GetFeatureSceneMarker(name, candidate);
 				ImGui::PushID(static_cast<int>(period));
-				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(period == currentPeriod, marker));
+				MenuFonts::ImFontGuard font(period == currentPeriod ? MenuFonts::GetSectionHeadingFont() : nullptr);
+				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(marker));
 				if (Util::RoundedSelectable(label, context.period == period))
 					RequestFeatureContext(name, candidate);
 				ReportScenePickerHint(period == currentPeriod, marker);
@@ -417,7 +404,8 @@ namespace
 		using Type = Manager::SceneContextType;
 		using Source = Manager::EntrySource;
 		auto* manager = Manager::GetSingleton();
-		if (manager->HasPendingContextEdit())
+		const bool pendingEdit = manager->HasAnyPendingContextEdit();
+		if (pendingEdit)
 			Util::Text::WrappedWarning("%s", SceneSettingsUI::PendingContextEditMessage());
 		const auto& style = ImGui::GetStyle();
 		const auto drawActions = [&](Source source, const Manager::EntryLayerScope& scope, const char* heading = nullptr) {
@@ -430,9 +418,9 @@ namespace
 			BrowserUI::SameLineIfFits(actionsWidth);
 			ImGui::SetCursorPosX(std::floor(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - actionsWidth)));
 			const bool canDelete = summary.total != 0;
-			SceneEntryTable::DrawLayerActions(scope, source, summary.AllPaused(), summary.total != 0, !manager->HasPendingContextEdit(), canDelete, [&] { globals::menu->GetUndoHistory().Change(SceneSettingsUI::MakeUndoTarget(), [&] {
-																																							  manager->SetEntryLayerPaused(source, !summary.AllPaused(), scope);
-																																						  }); }, [&] {
+			SceneEntryTable::DrawLayerActions(scope, source, summary.AllPaused(), summary.total != 0, !pendingEdit, canDelete, [&] { globals::menu->GetUndoHistory().Change(SceneSettingsUI::MakeUndoTarget(), [&] {
+																																		 manager->SetEntryLayerPaused(source, !summary.AllPaused(), scope);
+																																	 }); }, [&] {
 					pendingDeleteScope = scope;
 					pendingDeleteSource = source;
 					deleteSceneChangesConfirmation.title = T(TKEY("scene_page_delete_changes_title"), "Delete changes");
@@ -547,10 +535,16 @@ UndoHistory::Target SceneSettingsUI::MakeUndoTarget()
 	return target;
 }
 
-/** @brief Registers scene edits with the active menu or editor history. */
-static void WatchSceneSettingsForUndo()
+static UndoHistory::Target MakeToolbarUndoTarget(const std::string& feature, const SceneSettingsManager::SceneContextId& context)
 {
-	globals::menu->WatchUndoTarget(SceneSettingsUI::MakeUndoTarget());
+	using Snapshot = SceneSettingsManager::ContextEditSnapshot;
+	return {
+		.key = std::format("scene.toolbar/{}/{}/{}/{}/{}/{}", feature, static_cast<int>(context.type), static_cast<int>(context.period),
+			context.weatherId, static_cast<int>(context.locationType), context.locationFormKey),
+		.label = T(TKEY("scene_undo_label"), "Scene Manager"),
+		.capture = [feature, context] { return UndoHistory::Capture(SceneSettingsManager::GetSingleton()->CaptureContextEdit(feature, context)); },
+		.restore = [feature, context](const UndoHistory::Snapshot& snapshot) { SceneSettingsManager::GetSingleton()->RestoreContextEdit(feature, context, UndoHistory::Get<Snapshot>(snapshot)); },
+	};
 }
 
 void SceneSettingsUI::OpenSceneContext(const SceneSettingsManager::SceneContextId& context,
@@ -745,8 +739,10 @@ namespace
 		const float height = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * kSceneTargetComboVisibleItems + style.WindowPadding.y * 2.0f;
 		// BeginComboPopup raises the minimum to the opener width before applying the size callback.
 		ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, height), [](ImGuiSizeCallbackData* data) { data->DesiredSize.x = *static_cast<const float*>(data->UserData); }, &width);
-		if (showStatus)
-			action.previewColor = ImGui::GetColorU32(GetScenePickerTextColor(current, marker));
+		if (showStatus) {
+			action.previewColor = ImGui::GetColorU32(GetScenePickerTextColor(marker));
+			action.previewFont = current ? MenuFonts::GetSectionHeadingFont() : nullptr;
+		}
 		const bool open = Util::BeginSearchableCombo(id, preview, ImGuiComboFlags_None, nullptr, kSceneTargetComboVisibleItems, scroll, &action);
 		if (showStatus && !open)
 			ReportScenePickerHint(current, marker);
@@ -807,16 +803,19 @@ namespace
 		if (!feature.empty()) {
 			const auto marker = featureOnly ? GetFeatureSceneMarker(feature, context, false) : presentation.marker;
 			ReportScenePickerHint(current, marker);
-			color = ImGui::GetColorU32(GetScenePickerTextColor(current, marker));
+			color = ImGui::GetColorU32(GetScenePickerTextColor(marker));
 		}
 		const auto& label = presentation.label;
 		const float textX = ImGui::GetItemRectMin().x + Util::Surface::ListHighlightTextInset() + ImGui::GetStyle().ItemInnerSpacing.x;
 		const ImVec4 clip(textX, start.y, canManage ? buttonX - ImGui::GetStyle().ItemSpacing.x : right,
 			start.y + ImGui::GetTextLineHeight());
-		ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(textX, start.y),
-			color, label.c_str(), nullptr, 0.0f, &clip);
-		if (ImGui::CalcTextSize(label.c_str()).x > clip.z - clip.x)
-			Util::AddTooltip(label.c_str());
+		{
+			MenuFonts::ImFontGuard font(current && !feature.empty() ? MenuFonts::GetSectionHeadingFont() : nullptr);
+			ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(textX, start.y),
+				color, label.c_str(), nullptr, 0.0f, &clip);
+			if (ImGui::CalcTextSize(label.c_str()).x > clip.z - clip.x)
+				Util::AddTooltip(label.c_str());
+		}
 		if (canManage) {
 			ImGui::SameLine();
 			ImGui::SetCursorScreenPos(ImVec2(buttonX, start.y));
@@ -1091,7 +1090,7 @@ namespace
 void SceneSettingsUI::DrawStandalonePage()
 {
 	auto* manager = SceneSettingsManager::GetSingleton();
-	WatchSceneSettingsForUndo();
+	globals::menu->WatchUndoTarget(MakeUndoTarget());
 	const auto* manageLabel = T("feature.scene_manager.action.manage_settings", "Manage Scene Settings");
 	if (Util::Button(manageLabel)) {
 		SceneEntryTable::EndPresetEditing();
@@ -1192,25 +1191,25 @@ bool SceneSettingsUI::CanEditFeaturePage(Feature* feature)
 	return feature && feature->loaded && LayerListsFeature(SceneSettingsManager::SceneContextType::Location, feature->GetShortName());
 }
 
+SceneSettingsManager::SettingSelection SceneSettingsUI::ResolvePageSelection(
+	std::string_view feature, const std::optional<std::vector<std::string>>& pageKeys)
+{
+	if (!pageKeys)
+		return std::nullopt;
+	std::set<SceneSettingsManager::SettingIdentity> selected;
+	for (const auto& setting : SceneSettingsCatalog::GetSettings()) {
+		if (setting.featureShortName != feature)
+			continue;
+		const auto path = Util::Settings::SplitCatalogPath(setting.serializedPath);
+		const auto root = path.empty() ? setting.serializedKey : std::string_view(path.front());
+		if (std::ranges::contains(*pageKeys, root))
+			selected.insert({ std::string(setting.featureShortName), SceneSettingsManager::SplitSettingPath(setting.settingPath), std::string(setting.settingKey) });
+	}
+	return selected;
+}
+
 namespace
 {
-	SceneSettingsManager::SettingSelection GetPageSelection(Feature& feature)
-	{
-		if (!feature.HasScopedDefaultSettings())
-			return std::nullopt;
-		const auto keys = feature.GetCurrentPageSettingKeys();
-		std::set<SceneSettingsManager::SettingIdentity> selected;
-		for (const auto& setting : SceneSettingsCatalog::GetSettings()) {
-			if (setting.featureShortName != feature.GetShortName())
-				continue;
-			const auto path = Util::Settings::SplitCatalogPath(setting.serializedPath);
-			const auto root = path.empty() ? setting.serializedKey : std::string_view(path.front());
-			if (std::ranges::find(keys, root) != keys.end())
-				selected.insert({ std::string(setting.featureShortName), SceneSettingsManager::SplitSettingPath(setting.settingPath), std::string(setting.settingKey) });
-		}
-		return selected;
-	}
-
 	std::optional<SceneSettingsManager::SceneContextId> GetInitialPageContext(Feature& feature)
 	{
 		using Type = SceneSettingsManager::SceneContextType;
@@ -1227,9 +1226,10 @@ bool SceneSettingsUI::BeginFeaturePageEditing(Feature* feature)
 		return false;
 	const auto name = feature->GetShortName();
 	featurePageKeys = feature->HasScopedDefaultSettings() ? std::optional{ feature->GetCurrentPageSettingKeys() } : std::nullopt;
-	featurePageSelection = GetPageSelection(*feature);
+	featurePageSelection = ResolvePageSelection(name, featurePageKeys);
 	++featurePageScopeRevision;
-	const auto context = GetInitialPageContext(*feature);
+	const auto remembered = featureToolbars.find(name);
+	const auto context = remembered == featureToolbars.end() ? GetInitialPageContext(*feature) : std::optional{ remembered->second.context };
 	if (!context)
 		return false;
 	RequestFeatureContext(name, *context);
@@ -1241,31 +1241,51 @@ bool SceneSettingsUI::IsFeaturePageEditing(Feature* feature)
 	return feature && featureToolbarOpen && featurePageContext && featurePageName == feature->GetShortName();
 }
 
+bool SceneSettingsUI::IsFeatureToolbarOpen(std::string_view feature)
+{
+	const auto found = featureToolbars.find(feature);
+	return found != featureToolbars.end() && found->second.open;
+}
+
 void SceneSettingsUI::UpdateFeaturePage(Feature* feature)
 {
 	if (feature != &globals::features::sceneManager)
 		SceneEntryTable::EndPresetEditing();
 	auto* manager = SceneSettingsManager::GetSingleton();
-	if (!IsFeaturePageEditing(feature)) {
-		if (manager->IsContextEditing(featurePageName))
-			manager->DiscardContextEdit();
-		return;
+	if (!feature || featurePageName != feature->GetShortName()) {
+		if (featureToolbarOpen) {
+			manager->ParkContextEdit();
+			featureToolbarOpen = false;
+		}
+		featurePageName = feature ? feature->GetShortName() : "";
+		if (!feature)
+			return;
+		if (IsFeatureToolbarOpen(featurePageName))
+			BeginFeaturePageEditing(feature);
 	}
+	if (!IsFeaturePageEditing(feature))
+		return;
 	const auto keys = feature->HasScopedDefaultSettings() ? std::optional{ feature->GetCurrentPageSettingKeys() } : std::nullopt;
 	if (keys != featurePageKeys) {
-		HideFeaturePageEditing();
-		BeginFeaturePageEditing(feature);
+		featurePageKeys = keys;
+		featurePageSelection = ResolvePageSelection(featurePageName, keys);
+		++featurePageScopeRevision;
 	}
-	if (!manager->IsContextEditPreviewActive() || !manager->IsContextEditing(featurePageName))
+	if (!manager->IsContextEditing(featurePageName) || !manager->IsContextEditPreviewActive())
 		manager->BeginContextEdit(featurePageName, *featurePageContext);
 }
 
-void SceneSettingsUI::HideFeaturePageEditing()
+void SceneSettingsUI::HideFeaturePageEditing(std::string_view feature)
 {
+	if (feature.empty())
+		feature = featurePageName;
+	if (const auto found = featureToolbars.find(feature); found != featureToolbars.end())
+		found->second.open = false;
+	if (feature != featurePageName || !featureToolbarOpen)
+		return;
 	++featurePageScopeRevision;
 	featureToolbarOpen = false;
-	SceneSettingsManager::GetSingleton()->DiscardContextEdit();
-	Util::EnvironmentControls::StopPreview();
+	SceneSettingsManager::GetSingleton()->ParkContextEdit();
 }
 
 const char* SceneSettingsUI::PendingContextEditMessage()
@@ -1357,10 +1377,9 @@ bool SceneSettingsUI::DrawFeaturePageControls(Feature* feature, bool enabled)
 	if (!CanEditFeaturePage(feature))
 		return false;
 	const auto name = feature->GetShortName();
-	DrawFeatureContextConfirmation(name);
 	if (!enabled || !IsFeaturePageEditing(feature))
 		return false;
-	WatchSceneSettingsForUndo();
+	globals::menu->WatchUndoTarget(MakeToolbarUndoTarget(name, *featurePageContext));
 	auto* manager = SceneSettingsManager::GetSingleton();
 	using ContextType = SceneSettingsManager::SceneContextType;
 	constexpr std::array types{ ContextType::Interior, ContextType::TimeOfDay, ContextType::Weather, ContextType::Location };
@@ -1410,7 +1429,7 @@ bool SceneSettingsUI::DrawFeaturePageControls(Feature* feature, bool enabled)
 			for (int index = 0; index < IM_ARRAYSIZE(labels); ++index) {
 				auto context = InitialFeatureContext(types[index], name);
 				const Util::DisableGuard disabled(!context);
-				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(false, typeMarkers[index]));
+				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(typeMarkers[index]));
 				if (Util::RoundedSelectable(labels[index], selected == index) && context)
 					RequestFeatureContext(name, *context);
 				ImGui::PopStyleColor();
@@ -1440,7 +1459,7 @@ bool SceneSettingsUI::DrawFeaturePageControls(Feature* feature, bool enabled)
 				BrowserUI::SameLineIfFits(actionWidth);
 		};
 		const auto scene = *featurePageContext;
-		SceneEntryTable::BeginFeaturePresetFrame(scene, name, featurePageScopeRevision);
+		SceneEntryTable::BeginFeaturePresetFrame(scene, name);
 		nextAction(0);
 		const bool playing = Util::EnvironmentControls::IsPreviewActive();
 		{
@@ -1512,7 +1531,7 @@ void SceneSettingsUI::DrawFeaturePageBody(Feature* feature)
 		return;
 	const auto name = feature->GetShortName();
 	const auto context = *featurePageContext;
-	SceneEntryTable::BeginFeaturePresetFrame(context, name, featurePageScopeRevision);
+	SceneEntryTable::BeginFeaturePresetFrame(context, name);
 	SceneFeatureReplica::Draw(name, context);
 	SceneEntryTable::FinishFeaturePresetFrame();
 	auto* manager = SceneSettingsManager::GetSingleton();

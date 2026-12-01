@@ -89,6 +89,9 @@ namespace FeatureIssues
 	 */
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues();
 
+	/** @brief Returns a thread-safe snapshot of the display names of rejected features. */
+	std::vector<std::string> GetRejectedFeatureNames();
+
 	/**
 	 * Clear the list of feature issues (useful after cleanup operations)
 	 */

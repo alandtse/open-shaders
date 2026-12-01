@@ -18,12 +18,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 void CloudShadows::DrawSettings()
 {
-#if defined(ENABLE_EFFECTS11)
-	const bool managedByEffects11 = globals::features::effects11.OwnsFeature(E11Handoff::Feature::CloudShadows);
-	const Util::LockedSection enbLock(managedByEffects11,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByEffects11);
-#endif
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	ImGui::SliderFloat(T(TKEY("opacity"), "Opacity"), &settings.Opacity, 0.0f, 4.0f, "%.1f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -88,6 +85,7 @@ void CloudShadows::CheckResourcesSide(int side)
 		context->ClearRenderTargetView(cloudShadowLayerRTVs[0][side], black);
 	}
 	renderedLayersMask[side] = 0;
+	occlusionChanged = true;
 }
 
 void CloudShadows::PropagateToCompletion(int side)
@@ -130,6 +128,7 @@ void CloudShadows::PropagateToCompletion(int side)
 			texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get(), subresource, 0, 0, 0,
 			texCloudShadowLayers[fromLayer]->resource.get(), subresource, nullptr);
 	}
+	occlusionChanged = true;
 }
 
 void CloudShadows::SkyShaderHacks()
@@ -200,6 +199,8 @@ void CloudShadows::SkyShaderHacks()
 		context->PSSetShaderResources(17, 1, &cubemapDepthSRV);
 
 		renderedLayersMask[side] |= 1u << layer;
+		captureWindow.Record(globals::state->frameCount);
+		occlusionChanged = true;
 	}
 
 	for (int i = 0; i < 3; ++i) {
@@ -267,17 +268,25 @@ void CloudShadows::ReflectionsPrepass()
 				for (auto* rtv : cloudShadowLayerRTVs[kMaxCloudLayers - 1])
 					context->ClearRenderTargetView(rtv, black);
 				occlusionClearedWithoutClouds = true;
+				occlusionChanged = true;
 			}
 		} else {
 			occlusionClearedWithoutClouds = false;
 		}
 
-		context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
+		if (std::exchange(occlusionChanged, false))
+			context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
 
-		ID3D11ShaderResourceView* srv = texCubemapCloudOccCopy->srv.get();
-		context->PSSetShaderResources(25, 1, &srv);
-		context->CSSetShaderResources(25, 1, &srv);
+		BindOcclusion();
 	}
+}
+
+void CloudShadows::BindOcclusion()
+{
+	ID3D11ShaderResourceView* srv = captureWindow.IsCurrent(globals::state->frameCount) ? texCubemapCloudOccCopy->srv.get() : nullptr;
+	auto context = globals::d3d::context;
+	context->PSSetShaderResources(25, 1, &srv);
+	context->CSSetShaderResources(25, 1, &srv);
 }
 
 void CloudShadows::EarlyPrepass()
@@ -287,6 +296,14 @@ void CloudShadows::EarlyPrepass()
 		previouslyRenderedSide = -1;
 	}
 	globalRenderedMask = 0;
+
+	// Draws outside the reflections pass read t25 too
+	if (captureWindow.IsCurrent(globals::state->frameCount) && std::exchange(occlusionChanged, false)) {
+		CS_GPU_PASS("CloudShadows::OcclusionCopy");
+		globals::d3d::context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
+	}
+
+	BindOcclusion();
 }
 
 void CloudShadows::SetupResources()

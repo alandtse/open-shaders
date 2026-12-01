@@ -24,7 +24,8 @@ Pipeline per runtime (SE and VR):
      coarse feature-set match. Reject blobs without a matching compile
      configuration or readable source instead of shipping unverifiable entries.
 
-The game performs no bytecode comparison (loads any valid DXBC with
+The game rejects a blob whose bytes differ from its `bytecodeHashes` record
+but never compares against its own compile output (it loads with
 SKIP_VALIDATION), so fxc-built blobs are interchangeable with runtime
 D3DCompile output. Per-shader staleness used to rely solely on mtimes (source
 newer than cache => recompile), which this script's own compile-after-staging
@@ -175,18 +176,16 @@ def unsupported_runtime_features(source_root: Path, runtime: str) -> set:
 
 
 def default_disabled_features(source_root: Path) -> set:
-    """Feature short names with IsDisabledByDefault() == true (any stage other than
-    Release), mirroring Feature::GetReleaseStage()/CMakeLists.txt's Alpha/Beta .ini
-    parse. Delegates to tools/feature_version_audit.py's stage_from_content, the
-    canonical Python-side implementation of that same line-anchored match, rather
-    than re-deriving it (the two must never drift independently)."""
+    """Match the runtime boot defaults from each feature's stage and EnableAtBoot flag."""
     sys.path.insert(0, str(Path(__file__).parent))
     from feature_version_audit import STAGE_RELEASE, stage_from_content
 
     out = set()
     for ini_path in sorted((source_root / "features").glob("*/Shaders/Features/*.ini")):
         content = ini_path.read_text(encoding="utf-8-sig", errors="replace")
-        if stage_from_content(content) != STAGE_RELEASE:
+        if stage_from_content(content) != STAGE_RELEASE and not re.search(
+            r"^[ \t]*EnableAtBoot[ \t]*=[ \t]*(?:true|1|yes|on)(?=[ \t\r\n;#]|$)", content, re.I | re.M
+        ):
             out.add(ini_path.stem)
     return out
 
@@ -252,30 +251,27 @@ def check_aio_partition(source_root: Path, cmake_list_file: Path) -> int:
     return 1
 
 def check_default_disabled(source_root: Path, feature_versions_header: Path) -> int:
-    """Fail if this script's default-disabled (Alpha/Beta) feature set disagrees with
+    """Fail if this script's default-disabled feature set disagrees with
     the CMake-generated FeatureVersions.h (feature_versions_header: build/*/cmake/
     FeatureVersions.h from a configured build). Keeps the Python ini parse
     (default_disabled_features, via feature_version_audit.stage_from_content) from
-    drifting from Feature::GetReleaseStage()'s C++ arrays -- a drift here means the
+    drifting from Feature::IsDisabledByDefault()'s C++ set -- a drift here means the
     prebuilt cache's Info.ini/stripped defines disagree with what a default install
     actually loads, holding the whole disk cache on every fresh boot (see
     src/Utils/CacheInvalidation.h's HasMissingFeature)."""
     text = feature_versions_header.read_text(encoding="utf-8", errors="replace")
-    cpp_set = set()
-    for array_name in ("FEATURE_ALPHA_NAMES", "FEATURE_BETA_NAMES"):
-        m = re.search(rf"{array_name}\s*\{{(.*?)\}}", text, re.DOTALL)
-        if not m:
-            print(f"ERROR: could not find {array_name} in {feature_versions_header} "
-                  "-- header missing or malformed, refusing to compare against an "
-                  "unparsed C++ side.", file=sys.stderr)
-            return 1
-        cpp_set.update(re.findall(r'"(\w+)"sv', m.group(1)))
+    m = re.search(r"FEATURE_DEFAULT_DISABLED_NAMES\s*\{(.*?)\}", text, re.DOTALL)
+    if not m:
+        print(f"ERROR: could not find FEATURE_DEFAULT_DISABLED_NAMES in {feature_versions_header}",
+              file=sys.stderr)
+        return 1
+    cpp_set = set(re.findall(r'"(\w+)"sv', m.group(1)))
     py_set = default_disabled_features(source_root)
     if cpp_set == py_set:
         print(f"Default-disabled feature set consistent ({len(py_set)} features).")
         return 0
     print("ERROR: default-disabled feature set mismatch between CMake's generated "
-          "FeatureVersions.h (Feature::GetReleaseStage() Alpha/Beta arrays) and "
+          "FeatureVersions.h (FEATURE_DEFAULT_DISABLED_NAMES) and "
           "tools/build-shader-cache.py's default_disabled_features(). Reconcile the two "
           "so the prebuilt cache's Info.ini matches what a default install loads.", file=sys.stderr)
     if cpp_set - py_set:
@@ -298,7 +294,7 @@ def check_default_disabled_stage_list(source_root: Path, stage_list_file: Path) 
         print(f"Default-disabled feature set consistent ({len(py_set)} features).")
         return 0
     print("ERROR: default-disabled feature set mismatch between CMake's "
-          "cmake/FeatureStaging.cmake (Feature::GetReleaseStage() Alpha/Beta parse) and "
+          "cmake/FeatureStaging.cmake and "
           "tools/build-shader-cache.py's default_disabled_features(). Reconcile the two "
           "so the prebuilt cache's Info.ini matches what a default install loads.", file=sys.stderr)
     if cmake_set - py_set:
@@ -314,10 +310,9 @@ _IS_DISABLED_BY_DEFAULT_RE = re.compile(
 
 def check_is_disabled_by_default_formula(source_root: Path) -> int:
     """Fail if src/Feature.h's IsDisabledByDefault() no longer matches the fork's
-    AIO-bundling invariant (Alpha/Beta features start disabled regardless of
-    IsCore()), or if any other file under src/ overrides it. Neither this script's
+    generated boot defaults, or if any other file under src/ overrides it. Neither this script's
     default_disabled_features() nor check_default_disabled()'s FeatureVersions.h
-    comparison reads this method body -- both only compare Alpha/Beta *name sets*,
+    comparison reads this method body -- both only compare default-disabled name sets,
     which stay in sync even if the boolean formula itself regains an IsCore() gate
     (a real risk on every upstream sync, since upstream's own formula has one)."""
     feature_h = source_root / "src" / "Feature.h"
@@ -328,14 +323,13 @@ def check_is_disabled_by_default_formula(source_root: Path) -> int:
               f"in {feature_h} -- signature changed, update this guard's regex.", file=sys.stderr)
         return 1
     body = re.sub(r"\s+", "", m.group(1))
-    expected_body = "returnGetReleaseStage()!=ReleaseStage::Release;"
+    expected_body = "returnFeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName());"
     if body != expected_body:
         if "IsCore()" in body:
             print("ERROR: Feature::IsDisabledByDefault() gates on IsCore(). This fork ships "
                   "ONLY an AIO bundle (no per-feature opt-in), so gating default-disable on "
                   "IsCore() silently re-enables every non-core Alpha/Beta feature by default. "
-                  "The formula must be `GetReleaseStage() != ReleaseStage::Release` with no "
-                  "IsCore() gate.",
+                  "Use the generated default-disabled set.",
                   file=sys.stderr)
         else:
             print(f"ERROR: Feature::IsDisabledByDefault() body changed unexpectedly: {body!r}, "
@@ -909,11 +903,13 @@ def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: s
 
 def write_shader_cache_manifest(cache_dir: Path, shader_root: Path, runtime: str, config: Path) -> None:
     """Write the runtime manifest for the inputs that produced these blobs."""
-    from hlslkit.shader_digest import SCHEMA_VERSION
+    from hlslkit.shader_digest import SCHEMA_VERSION, hash_bytes, to_hex
 
     entries = shader_cache_manifest_entries(cache_dir, shader_root, runtime, config)
+    bytecode_hashes = {path: to_hex(hash_bytes((cache_dir / path).read_bytes())) for path in entries}
     (cache_dir / "Manifest.json").write_text(
-        json.dumps({"schemaVersion": SCHEMA_VERSION, "entries": entries}, sort_keys=True), encoding="utf-8")
+        json.dumps({"schemaVersion": SCHEMA_VERSION, "entries": entries, "bytecodeHashes": bytecode_hashes},
+                   sort_keys=True), encoding="utf-8")
     print(f"{runtime}: wrote {len(entries)} entries to cache manifest -> {cache_dir / 'Manifest.json'}")
 
 
@@ -1021,7 +1017,7 @@ def main() -> int:
     ap.add_argument("--check-aio-partition", metavar="CMAKE_LIST",
         help="verify this script's AIO partition matches CMake's emitted aio-features.txt, then exit")
     ap.add_argument("--check-default-disabled", metavar="FEATURE_VERSIONS_H",
-        help="verify this script's default-disabled (Alpha/Beta) set matches a configured build's generated FeatureVersions.h, then exit")
+        help="verify this script's default-disabled set matches a configured build's generated FeatureVersions.h, then exit")
     ap.add_argument("--check-default-disabled-stage-list", metavar="STAGE_LIST",
         help="cheaper sibling of --check-default-disabled: compares against a plain name list from "
              "cmake/emit-default-disabled-features.cmake (no configured build needed), then exit")

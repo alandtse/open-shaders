@@ -306,7 +306,7 @@ namespace LightLimitFix
 	{
 		llfCoverage = 0.0;
 		nativeContactWeight = 1.0;
-		DirectionalShadowLightData shadowLightData = DirectionalShadowLights[0];
+		const float2 endSplitDistances = DirectionalShadowLights[0].EndSplitDistances;
 
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(worldPosition, eyeIndex));
 		// Blend from LLF PCF deep in cascade 1 toward lit as we approach
@@ -321,27 +321,27 @@ namespace LightLimitFix
 		// HMD-tracked artifact in VR. Switching to linear `shadowMapDepth`
 		// and reversing the blend direction makes the handoff a smooth
 		// world-anchored transition at the cascade boundary.
-		float fadeFactor = smoothstep(shadowLightData.EndSplitDistances.y * ShadowCoverage::NativeFadeStartFraction,
-			shadowLightData.EndSplitDistances.y, shadowMapDepth);
+		float fadeFactor = smoothstep(endSplitDistances.y * ShadowCoverage::NativeFadeStartFraction,
+			endSplitDistances.y, shadowMapDepth);
 		if (ShadowSampling::HasDistantShadows())
 			nativeContactWeight = 1.0 - fadeFactor;
 
 		// Past cascade 1 there is no LLF cascade data.
-		if (shadowMapDepth > shadowLightData.EndSplitDistances.y) {
+		if (shadowMapDepth > endSplitDistances.y) {
 			return 1.0;
 		}
 
 		llfCoverage = 1.0 - fadeFactor;
 
 		// Compute cascade blend factor
-		float cascadeSelect = smoothstep(shadowLightData.StartSplitDistances.y, shadowLightData.EndSplitDistances.x, shadowMapDepth);
+		float cascadeSelect = smoothstep(DirectionalShadowLights[0].StartSplitDistances.y, endSplitDistances.x, shadowMapDepth);
 
 		// Determine which cascade(s) to sample
 		uint primaryCascade = cascadeSelect;
 		bool needsBlending = (cascadeSelect > 0.0) && (cascadeSelect < 1.0);
 
 		// Transform ray to light space for primary cascade
-		float3 positionLS = mul(shadowLightData.ShadowProj[primaryCascade], float4(worldPositionWS, 1)).xyz;
+		float3 positionLS = mul(DirectionalShadowLights[0].ShadowProj[primaryCascade], float4(worldPositionWS, 1)).xyz;
 		positionLS.z -= DirectionalBias;
 
 		// Sample primary cascade
@@ -361,7 +361,7 @@ namespace LightLimitFix
 		{
 			uint secondaryCascade = 1 - primaryCascade;
 
-			positionLS = mul(shadowLightData.ShadowProj[secondaryCascade], float4(worldPositionWS, 1)).xyz;
+			positionLS = mul(DirectionalShadowLights[0].ShadowProj[secondaryCascade], float4(worldPositionWS, 1)).xyz;
 			positionLS.z -= DirectionalBias;
 
 			float shadowBlend = 0.0;
@@ -393,12 +393,13 @@ namespace LightLimitFix
 		// - focusClip.w > EPSILON_DIVISION avoids div-by-zero NaN when the focus
 		//   matrix hasn't been populated yet (first frame of a scene load
 		//   before the engine's RenderShadowmaps has run the focus loop).
+		const uint focusShadowCount = DirectionalShadowLights[0].FocusShadowCount;
 		[unroll] for (uint fi = 0; fi < 4; fi++)
 		{
-			[branch] if (fi >= shadowLightData.FocusShadowCount) break;
+			[branch] if (fi >= focusShadowCount) break;
 			const uint focusSlice = 4 + fi;  // kFocusShadowBaseSlotIndex
 			[branch] if (focusSlice >= SharedData::lightLimitFixSettings.ShadowMapSlots) break;
-			float4 focusClip = mul(shadowLightData.FocusShadowProj[fi], float4(worldPositionWS, 1));
+			float4 focusClip = mul(DirectionalShadowLights[0].FocusShadowProj[fi], float4(worldPositionWS, 1));
 			[branch] if (focusClip.w <= EPSILON_DIVISION) continue;
 			focusClip.xyz /= focusClip.w;
 			float2 focusUV = focusClip.xy * 0.5 + 0.5;
@@ -638,6 +639,23 @@ namespace LightLimitFix
 		return clamped;
 	}
 
+	float SampleParaboloidShadowTaps(uint shadowIndex, float2 sampleUV, float depth, float2x2 rotationMatrix, bool isDualParaboloid, float tileScale, float4 atlasRect, float pcfRadius, float2 clampLo, float2 clampHi, bool lowerHalf, float rimRadius, bool useAtlas)
+	{
+		float shadow = 0.0;
+
+		// See GetSpotlightShadow: dynamic loop instead of unrolling the
+		// branchy tap body 8x.
+		[loop] for (int i = 0; i < 8; i++)
+		{
+			float2 offset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * pcfRadius;
+			float2 uv = ClampToParaboloid(sampleUV + offset, lowerHalf, isDualParaboloid, rimRadius);
+
+			shadow += SampleShadowTap(shadowIndex, uv, depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
+		}
+
+		return shadow;
+	}
+
 	// PCF sample around a paraboloid UV.
 	//   isDualParaboloid = true  : the slice contains two stacked paraboloids
 	//                              (omni: upper in y∈[0,0.5], lower in y∈[0.5,1]).
@@ -653,18 +671,10 @@ namespace LightLimitFix
 		const bool lowerHalf = isDualParaboloid && sampleUV.y >= 0.5;
 		const float rimRadius = GetParaboloidRimRadius(useAtlas, atlasRect, tileScale, isDualParaboloid);
 		[branch] if (sampleCount <= 1) return SampleShadowTapBilinear(shadowIndex, ClampToParaboloid(sampleUV, lowerHalf, isDualParaboloid, rimRadius), depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
-		float shadow = 0.0;
-
-		// See GetSpotlightShadow: dynamic loop instead of unrolling the
-		// branchy tap body 8x.
-		[loop] for (int i = 0; i < 8; i++)
-		{
-			float2 offset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * pcfRadius;
-			float2 uv = ClampToParaboloid(sampleUV + offset, lowerHalf, isDualParaboloid, rimRadius);
-
-			shadow += SampleShadowTap(shadowIndex, uv, depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
-		}
-
+		float shadow;
+		[branch] if (useAtlas)
+			shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, true);
+		else shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, false);
 		return shadow / 8.0;
 	}
 

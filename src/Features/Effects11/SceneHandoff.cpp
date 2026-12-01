@@ -11,13 +11,6 @@ namespace E11Handoff
 {
 	namespace
 	{
-		constexpr std::array<std::string_view, static_cast<size_t>(Feature::Count)> kShortNames{
-			"ImageBasedLighting",
-			"CloudShadows",
-			"ExponentialHeightFog",
-			"ProceduralAurora"
-		};
-
 		/** @brief An Effects 11 setting a feature replaces; an empty key covers its whole category. */
 		struct E11Setting
 		{
@@ -47,12 +40,6 @@ namespace E11Handoff
 			return globals::features::effects11.IsHandedOff(feature) &&
 			       (feature != Feature::ProceduralAurora || globals::features::proceduralAurora.IsActive());
 		}
-	}
-
-	std::string_view GetShortName(Feature feature)
-	{
-		assert(feature < Feature::Count);
-		return kShortNames[static_cast<size_t>(feature)];
 	}
 
 	std::optional<Feature> FromShortName(std::string_view shortName)

@@ -25,15 +25,15 @@ namespace ShadowCasterManager
 	{
 		struct SlotTile
 		{
-			AtlasAllocator::Tile tile;         ///< SAMPLED rect (content lives here)
-			AtlasAllocator::Tile pending;      ///< promotion target; rasters land here, swapped in once rendered
-			uint32_t escalateFrame = 0;        ///< frame a short-changed slot may retry escalation
-			uint32_t renderFrame = 0;          ///< frame stamp of the last raster into the tile
-			bool valid = false;                ///< content rendered at least once
-			bool nativeStaticOmitted = false;  ///< sampled depth omits native static casters
-			uint64_t staticHash = 0;           ///< static-caster hash baked into the static tile
-			bool staticValid = false;          ///< static tile holds baked content
-			bool staticEmpty = false;          ///< baked tile captured zero casters
+			int32_t casterFrame = -1;
+			AtlasAllocator::Tile tile;     ///< SAMPLED rect (content lives here)
+			AtlasAllocator::Tile pending;  ///< promotion target; rasters land here, swapped in once rendered
+			uint32_t escalateFrame = 0;    ///< frame a short-changed slot may retry escalation
+			uint32_t renderFrame = 0;      ///< frame stamp of the last raster into the tile
+			bool valid = false;            ///< content rendered at least once
+			uint64_t staticHash = 0;       ///< static-caster hash baked into the static tile
+			bool staticValid = false;      ///< static tile holds baked content
+			bool staticEmpty = false;      ///< baked tile captured zero casters
 			bool staticCompositePending = false;
 			const void* owner = nullptr;  ///< light whose depths the content holds
 			uint32_t orphanSince = 0;     ///< frame the owning light left the slot (0 = occupied)
@@ -886,7 +886,15 @@ namespace ShadowCasterManager
 		return true;
 	}
 
-	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, bool a_nativeStaticOmitted)
+	int32_t GetSampledCasterFrame(int32_t poolSlot)
+	{
+		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
+			return -1;
+		const auto& slot = s_atlas.slots[poolSlot];
+		return slot.tile.valid && slot.valid ? slot.casterFrame : -1;
+	}
+
+	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, int32_t a_casterFrame)
 	{
 		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
 			return;
@@ -901,6 +909,7 @@ namespace ShadowCasterManager
 			slot.pending = {};
 		}
 		if (slot.tile.valid) {
+			slot.casterFrame = SampledCasterFrameAfterDraw(slot.casterFrame, a_casterFrame, slot.pending.valid, slot.valid);
 			if (a_swapComplete)
 				slot.staticCompositePending = false;
 			// Refresh the bake snapshot only when this mark actually rewrote the
@@ -1079,6 +1088,13 @@ namespace ShadowCasterManager
 				return static_cast<int32_t>(i);
 		}
 		return -1;
+	}
+
+	bool HasSampledShadowForOwner(const void* a_owner)
+	{
+		return s_atlas.ready && a_owner && std::ranges::any_of(s_atlas.slots, [a_owner](const SlotTile& slot) {
+			return slot.owner == a_owner && slot.tile.valid && slot.valid;
+		});
 	}
 
 	bool GetSlotTileTexels(int32_t poolSlot, AtlasTileTexels& out)

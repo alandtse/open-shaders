@@ -35,7 +35,7 @@ cbuffer BorderCB : register(b1)
 			OutputTexture[DTid.xy] = float4(borderColor, 1.0);
 			uint2 motionDimensions;
 			MotionTexture.GetDimensions(motionDimensions.x, motionDimensions.y);
-			// Frame generation clears reduced-resolution motion vectors before upscaling.
+			// Reduced-resolution motion vectors belong to the render area; frame generation clears its own copy of them.
 			if (all(motionDimensions == dimensions))
 				MotionTexture[DTid.xy] = float4(0.0, 0.0, 0.0, 1.0);
 		} else {

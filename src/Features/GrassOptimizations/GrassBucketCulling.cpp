@@ -718,6 +718,14 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	params.hiZMipCount = (float)globals::hiZPyramid->GetMipCount();
 	cullParamsCB->Update(params);
 
+	static constexpr UINT firstDeformationSlot = 100;
+	ID3D11ShaderResourceView* savedDeformationSRVs[11]{};
+	ctx->CSGetShaderResources(firstDeformationSlot, ARRAYSIZE(savedDeformationSRVs), savedDeformationSRVs);
+	const SKSE::stl::scope_exit restoreDeformationSRVs([&]() noexcept {
+		ctx->CSSetShaderResources(firstDeformationSlot, ARRAYSIZE(savedDeformationSRVs), savedDeformationSRVs);
+		Util::SafeReleaseArray(savedDeformationSRVs);
+	});
+
 	// These fields must be updated before culling, regardless of SetupGeometry hook order.
 	if (globals::features::grassCollision.loaded) {
 		globals::features::grassCollision.Update();
@@ -765,8 +773,6 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	ctx->CSSetUnorderedAccessViews(0, (UINT)std::size(nullUAVs), nullUAVs, nullptr);
 	ID3D11ShaderResourceView* nullSRVs[5] = {};
 	ctx->CSSetShaderResources(0, (UINT)std::size(nullSRVs), nullSRVs);
-	ID3D11ShaderResourceView* nullDeformationSRVs[11] = {};
-	ctx->CSSetShaderResources(100, ARRAYSIZE(nullDeformationSRVs), nullDeformationSRVs);
 	// Shared b5/b6 must stay bound for subsequent compute passes.
 	ID3D11Buffer* nullDeformationBuffers[2] = {};
 	ctx->CSSetConstantBuffers(3, ARRAYSIZE(nullDeformationBuffers), nullDeformationBuffers);

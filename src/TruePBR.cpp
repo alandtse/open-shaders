@@ -10,6 +10,7 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
+#include "Utils/EditorIDCache.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.true_pbr."
@@ -953,10 +954,9 @@ struct BSLightingShaderProperty_GetRenderPasses
 		auto currentPass = renderPasses->head;
 		while (currentPass != nullptr) {
 			if (currentPass->shader->shaderType == RE::BSShader::Type::Lighting) {
-				constexpr uint32_t LightingTechniqueStart = 0x4800002D;
-				auto lightingTechnique = currentPass->passEnum - LightingTechniqueStart;
+				auto lightingTechnique = currentPass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
 				auto lightingFlags = lightingTechnique & ~(~0u << 24);
-				auto lightingType = SIE::ShaderCache::GetLightingTechnique(lightingTechnique);
+				auto lightingType = SIE::ShaderCache::GetLightingPassTechnique(currentPass->passEnum);
 				lightingFlags &= ~(static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) | static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred));
 				if (isPbr) {
 					lightingFlags |= static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr);
@@ -978,7 +978,7 @@ struct BSLightingShaderProperty_GetRenderPasses
 					lightingFlags |= static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::ShadowDir) | static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::DefShadow);
 
 				lightingTechnique = (static_cast<uint32_t>(lightingType) << 24) | lightingFlags;
-				currentPass->passEnum = lightingTechnique + LightingTechniqueStart;
+				currentPass->passEnum = lightingTechnique + SIE::ShaderCache::LightingTechniqueStart;
 			}
 			currentPass = currentPass->next;
 		}
@@ -1012,6 +1012,12 @@ struct BSLightingShaderProperty_GetRenderPasses_LocalMap
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
+
+static bool HasDisplacementTexture(const BSLightingShaderMaterialPBR* material)
+{
+	return material->displacementTexture != nullptr &&
+	       material->displacementTexture != globals::game::graphicsState->GetRuntimeData().defaultTextureBlack;
+}
 
 /** @brief True when slot 4 green is explicitly enabled and its texture is available. */
 static bool HasFuzzRoughnessTexture(const BSLightingShaderMaterialPBR* material)
@@ -1270,8 +1276,7 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				shaderFlags.set(PBRShaderFlags::HasEmissive);
 			}
 
-			const bool hasDisplacement = pbrMaterial->displacementTexture != nullptr && pbrMaterial->displacementTexture != graphicsState->GetRuntimeData().defaultTextureBlack;
-			if (hasDisplacement) {
+			if (HasDisplacementTexture(pbrMaterial)) {
 				shadowState->SetPSTexture(4, pbrMaterial->displacementTexture->rendererTexture);
 				shadowState->SetPSTextureAddressMode(4, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 				shadowState->SetPSTextureFilterMode(4, RE::BSGraphics::TextureFilterMode::kAnisotropic);
@@ -1326,13 +1331,6 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 		}
 
 		if (lightingFlags & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::CharacterLight)) {
-			const auto& characterLightTexture = RE::ImageSpaceTexture::GetCharacterLightTexture();
-
-			if (characterLightTexture.renderTarget >= RE::RENDER_TARGET::kFRAMEBUFFER) {
-				shadowState->SetPSTexture(11, renderer->GetRuntimeData().renderTargets[characterLightTexture.renderTarget]);
-				shadowState->SetPSTextureAddressMode(11, RE::BSGraphics::TextureAddressMode::kClampSClampT);
-			}
-
 			std::array<float, 4> characterLightParams{};  // in C++, arrays will be zero-initialized
 			if (smState->characterLightEnabled) {
 				std::copy_n(smState->characterLightParams, 4, characterLightParams.data());
@@ -1617,6 +1615,9 @@ void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material)
 		shadowState->SetPSTextureAddressMode(6, clampMode);
 		shadowState->SetPSTextureFilterMode(6, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 	}
+	if (HasDisplacementTexture(material)) {
+		shadowState->SetPSTexture(7, material->displacementTexture->rendererTexture);
+	}
 }
 
 TruePBR::GrassPBRConstants TruePBR::GetGrassPBRConstants(const BSLightingShaderMaterialPBR* material)
@@ -1643,6 +1644,9 @@ TruePBR::GrassPBRConstants TruePBR::GetGrassPBRConstants(const BSLightingShaderM
 	if (HasGrassEmissive(material)) {
 		shaderFlags.set(PBRShaderFlags::HasEmissive);
 	}
+	if (HasDisplacementTexture(material)) {
+		shaderFlags.set(PBRShaderFlags::HasDisplacement);
+	}
 
 	const auto& subsurfaceColor = material->GetSubsurfaceColor();
 	const auto& fuzzColor = material->GetFuzzColor();
@@ -1655,7 +1659,7 @@ TruePBR::GrassPBRConstants TruePBR::GetGrassPBRConstants(const BSLightingShaderM
 		{ hasFuzz ? fuzzColor.red : 0.0f, hasFuzz ? fuzzColor.green : 0.0f,
 			hasFuzz ? fuzzColor.blue : 0.0f, hasFuzz ? material->GetFuzzWeight() : 0.0f },
 		{ material->GetSubsurfaceBalance(), thinSurfaceParams[0], thinSurfaceParams[1], thinSurfaceParams[2] },
-		{ material->GetFuzzRoughness(), 0.f, 0.f, 0.f }
+		{ material->GetFuzzRoughness(), material->GetDisplacementScale(), 0.f, 0.f }
 	};
 }
 
@@ -1663,23 +1667,7 @@ struct TESForm_GetFormEditorID
 {
 	static const char* thunk(const RE::TESForm* form)
 	{
-		auto* singleton = &globals::features::truePBR;
-		auto it = singleton->editorIDs.find(form->GetFormID());
-		if (it == singleton->editorIDs.cend()) {
-			return "";
-		}
-		return it->second.c_str();
-	}
-	static inline REL::Relocation<decltype(thunk)> func;
-};
-
-struct TESForm_SetFormEditorID
-{
-	static bool thunk(RE::TESForm* form, const char* editorId)
-	{
-		auto* singleton = &globals::features::truePBR;
-		singleton->editorIDs[form->GetFormID()] = editorId;
-		return func(form, editorId);
+		return Util::EditorIDCache::Find(form->GetFormID());
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
@@ -2027,15 +2015,10 @@ void TruePBR::PostPostLoad()
 
 	logger::info("[TruePBR] Hooking TESLandTexture");
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESLandTexture[0]);
-	stl::write_vfunc<0x33, TESForm_SetFormEditorID>(RE::VTABLE_TESLandTexture[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSTextureSet[0]);
-	stl::write_vfunc<0x33, TESForm_SetFormEditorID>(RE::VTABLE_BGSTextureSet[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSMaterialObject[0]);
-	stl::write_vfunc<0x33, TESForm_SetFormEditorID>(RE::VTABLE_BGSMaterialObject[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSLightingTemplate[0]);
-	stl::write_vfunc<0x33, TESForm_SetFormEditorID>(RE::VTABLE_BGSLightingTemplate[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESWeather[0]);
-	stl::write_vfunc<0x33, TESForm_SetFormEditorID>(RE::VTABLE_TESWeather[0]);
 
 	logger::info("[TruePBR] Hooking BSTempEffectSimpleDecal");
 	stl::detour_thunk<BSTempEffectSimpleDecal_SetupGeometry>(REL::RelocationID(29253, 30108));

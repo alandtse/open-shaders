@@ -21,6 +21,7 @@
 #include "../../ReverseZ.h"
 #include "../../Upscaling.h"
 #include "../DX12SwapChain.h"
+#include "../RuntimeUpscalerPolicy.h"
 #include "Utils/SehGuard.h"
 
 extern ffxFunctions ffxModule;
@@ -500,6 +501,18 @@ void FidelityFX::ProbeRuntimeUpscalerUpgrade(uint32_t a_displayWidth, uint32_t a
 		return;
 	}
 
+	auto& swapChain = globals::features::upscaling.dx12SwapChain;
+	const bool createdByProbe = !swapChain.d3d12Device;
+	QueryAndConfirmRuntimeUpgrade(a_displayWidth, a_displayHeight);
+	if (RuntimeUpscalerPolicy::ReleaseProbeDevice(createdByProbe, runtimeUpscalerQuarantined, ShouldUseRuntimeUpscalerForFSR())) {
+		ReleaseRuntimeUpscalerResourcesForRelatch();
+		runtimeFence.Reset();
+		swapChain.ReleaseD3D12Device();
+	}
+}
+
+void FidelityFX::QueryAndConfirmRuntimeUpgrade(uint32_t a_displayWidth, uint32_t a_displayHeight)
+{
 	try {
 		if (!EnsureRuntimeUpscalerInterop()) {
 			runtimeUpgradeUnavailableReason = "Runtime upgrade requires working DX11/DX12 interoperability on the active device.";
@@ -535,7 +548,7 @@ bool FidelityFX::IsRuntimeUpgradeAvailable() const
 
 bool FidelityFX::ShouldUseRuntimeUpscalerForFSR() const
 {
-	return IsRuntimeUpscalerPresent();
+	return RuntimeUpscalerPolicy::UseRuntimeProvider(IsRuntimeUpscalerPresent(), IsAmdAdapterDetected(), IsRuntimeUpgradeSelected());
 }
 
 bool FidelityFX::RuntimeUpscalerReadsComposite()
@@ -550,12 +563,15 @@ bool FidelityFX::CanUseRuntimeUpscalerPath()
 	return true;
 }
 
+bool FidelityFX::IsRuntimeUpgradeSelected() const
+{
+	return globals::features::upscaling.bootSnapshot.Boot(&Upscaling::Settings::fsr4RuntimeEnable) &&
+	       IsRuntimeUpgradeAvailable();
+}
+
 bool FidelityFX::ShouldRequestRuntimeUpgrade() const
 {
-	auto& upscaling = globals::features::upscaling;
-	return upscaling.bootSnapshot.Boot(&Upscaling::Settings::fsr4RuntimeEnable) &&
-	       !runtimeUpgradeFailureLatched &&
-	       IsRuntimeUpgradeAvailable();
+	return !runtimeUpgradeFailureLatched && IsRuntimeUpgradeSelected();
 }
 
 bool FidelityFX::EnsureRuntimeUpscalerInterop()
@@ -1247,9 +1263,9 @@ bool FidelityFX::DispatchRuntimeUpscalerSingle(uint32_t a_contextIndex, ID3D11Re
 			dispatchParameters.enableSharpening = true;
 			dispatchParameters.sharpness = a_sharpness;
 			dispatchParameters.frameTimeDelta = *globals::game::deltaTime * 1000.f;
-			dispatchParameters.preExposure = 1.0f;
-			// Preserve the baseline menu-camera reset and independent provider
-			// fallback reset below; no diagnostic preview history exists.
+			dispatchParameters.preExposure = globals::state->preExposure;
+			// Our repo has no ShouldResetHistoryThisFrame(); mirror Upscale()'s existing
+			// menu-reset predicate (menus produce no fresh motion vectors/depth).
 			dispatchParameters.reset = state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid;
 			dispatchParameters.cameraNear = *globals::game::cameraNear;
 			dispatchParameters.cameraFar = *globals::game::cameraFar;
@@ -1519,7 +1535,7 @@ bool FidelityFX::UpscaleRegion(uint32_t a_contextIndex, ID3D11Resource* a_color,
 	if (runtimeFallbackReset)
 		runtimeFallbackResetDispatchesRemaining--;
 	dispatchParameters.reset = (state->IsMainOrLoadingMenuOpen() && !upscaling.menuCameraMVsValid) || runtimeFallbackReset;
-	dispatchParameters.preExposure = 1.0f;
+	dispatchParameters.preExposure = globals::state->preExposure;
 	dispatchParameters.flags = 0;
 
 	bool hostDispatchOk = false;

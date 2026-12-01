@@ -19,51 +19,6 @@
 
 namespace Util
 {
-	std::string DescribeCurrentD3DException()
-	{
-		try {
-			throw;
-		} catch (const winrt::hresult_error& error) {
-			return std::format("HRESULT 0x{:08X}: {}", static_cast<uint32_t>(error.code()), winrt::to_string(error.message()));
-		} catch (const std::exception& error) {
-			return error.what();
-		} catch (...) {
-			return "unknown exception";
-		}
-	}
-
-	namespace
-	{
-		std::mutex multithreadScopeMutex;
-		int multithreadScopeHolders = 0;
-		BOOL multithreadScopePriorProtection = FALSE;
-	}
-
-	MultithreadScope::MultithreadScope(ID3D11DeviceContext* context)
-	{
-		if (!context || FAILED(context->QueryInterface(multithread.put()))) {
-			multithread = nullptr;
-			return;
-		}
-		{
-			std::lock_guard lock(multithreadScopeMutex);
-			const BOOL prior = multithread->SetMultithreadProtected(TRUE);
-			if (multithreadScopeHolders++ == 0)
-				multithreadScopePriorProtection = prior;
-		}
-		multithread->Enter();
-	}
-
-	MultithreadScope::~MultithreadScope()
-	{
-		if (!multithread)
-			return;
-		multithread->Leave();
-		std::lock_guard lock(multithreadScopeMutex);
-		if (--multithreadScopeHolders == 0)
-			multithread->SetMultithreadProtected(multithreadScopePriorProtection);
-	}
-
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit)
 	{
 		auto renderer = globals::game::renderer;
@@ -497,8 +452,11 @@ namespace Util
 		namespace fs = std::filesystem;
 
 		DirectX::ScratchImage cpuImage;
-		if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
-			return hr;
+		{
+			const RendererLock lock(*globals::game::renderer);
+			if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
+				return hr;
+		}
 
 		const auto parent = path.parent_path();
 		std::error_code ec;

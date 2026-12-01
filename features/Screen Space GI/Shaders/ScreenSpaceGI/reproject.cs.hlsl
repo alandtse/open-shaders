@@ -28,11 +28,17 @@ RWTexture2D<float> outAo : register(u0);
 RWTexture2D<float4> outIlY : register(u1);
 RWTexture2D<float2> outIlCoCg : register(u2);
 #	endif
+#	if !defined(HALF_RES) && !defined(QUARTER_RES)
+RWTexture2D<unorm float> outAoResolved : register(u3);
+#	endif
 
 // Writes all output channels from the source buffers (passthrough / no-transfer path).
 void Passthrough(uint2 dtid)
 {
 	outAo[dtid] = srcAo[dtid];
+#	if !defined(HALF_RES) && !defined(QUARTER_RES)
+	outAoResolved[dtid] = ResolveAO(srcAo[dtid]);
+#	endif
 #	ifdef GI
 	outIlY[dtid] = srcIlY[dtid];
 	outIlCoCg[dtid] = srcIlCoCg[dtid];
@@ -53,6 +59,9 @@ void Passthrough(uint2 dtid)
 		Passthrough(dtid);
 #	ifdef DEBUG_DISOCCLUSION
 		outAo[dtid] = 1.0;  // reference eye: never disoccluded
+#		if !defined(HALF_RES) && !defined(QUARTER_RES)
+		outAoResolved[dtid] = ResolveAO(1.0);
+#		endif
 #	endif
 		return;
 	}
@@ -63,6 +72,9 @@ void Passthrough(uint2 dtid)
 	if (cleanlyReprojected) {
 		// Surfaces agree: GI is view-independent, transfer eye 0's value exactly.
 		outAo[dtid] = srcAo[otherPx];
+#	if !defined(HALF_RES) && !defined(QUARTER_RES)
+		outAoResolved[dtid] = ResolveAO(srcAo[otherPx]);
+#	endif
 #	ifdef GI
 		outIlY[dtid] = srcIlY[otherPx];
 		outIlCoCg[dtid] = srcIlCoCg[otherPx];
@@ -77,6 +89,9 @@ void Passthrough(uint2 dtid)
 	// spherical-harmonics coefficients, not a plain color -- forcing them to a debug
 	// value would corrupt the composite instead of visualizing coverage.
 	outAo[dtid] = cleanlyReprojected ? 1.0 : 0.0;
+#		if !defined(HALF_RES) && !defined(QUARTER_RES)
+	outAoResolved[dtid] = ResolveAO(cleanlyReprojected ? 1.0 : 0.0);
+#		endif
 #	endif
 }
 

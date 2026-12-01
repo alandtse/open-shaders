@@ -669,6 +669,38 @@ TEST_CASE("Scene drafts suspend and resume only their owned entries", "[presets]
 	REQUIRE(entries[0].at("value") == 10);
 }
 
+TEST_CASE("Hidden toolbar undo and resume preserve other scene edits", "[presets][scene-draft]")
+{
+	using Entry = std::pair<int, int>;
+	std::vector<Entry> entries{ { 1, 10 }, { 2, 20 } };
+	const auto first = [](const Entry& entry) { return entry.first == 1; };
+	const auto second = [](const Entry& entry) { return entry.first == 2; };
+	SceneEntryDraft<Entry> a;
+	SceneEntryDraft<Entry> b;
+	a.Begin(entries, first);
+	const auto before = a.CaptureWorking(entries, first);
+	entries.front().second = 11;
+	a.Suspend(entries, first);
+	const auto after = a.CaptureWorking(entries, first);
+
+	b.Begin(entries, second);
+	entries.back().second = 21;
+	a.RestoreSelection(entries, before, first);
+	REQUIRE_FALSE(a.HasChanges(entries, first));
+	REQUIRE(entries.back().second == 21);
+	a.RestoreSelection(entries, after, first);
+	REQUIRE(entries.front().second == 10);
+	b.Accept(entries, second);
+	b.Suspend(entries, second);
+
+	entries.front().second = 12;
+	a.Resume(entries, first);
+	REQUIRE(entries.front().second == 11);
+	REQUIRE(entries.back().second == 21);
+	a.Suspend(entries, first);
+	REQUIRE(entries.front().second == 12);
+}
+
 TEST_CASE("Scene drafts retain unsaved additions and deletions until accepted", "[presets][scene-draft]")
 {
 	using Entry = nlohmann::json;
@@ -1063,4 +1095,19 @@ TEST_CASE("Climate period midpoints preview the selected phase", "[presets]")
 			REQUIRE(factors[index] == Catch::Approx(1.0f));
 		}
 	}
+}
+
+TEST_CASE("Shipped default presets are never composed together", "[presets]")
+{
+	PresetActivation::Candidate sky{ "Default Physical Sky", { { "base/PostProcessing", 1 } } };
+	PresetActivation::Candidate post{ "Default Post Processing", { { "scene/PostProcessing", 2 } } };
+	const PresetActivation::Candidate addon{ "Addon", { { "scene/Other", 3 } } };
+	const std::vector<std::string> enabled{ sky.id, post.id, addon.id };
+	PresetActivation::MarkDefaultAlternative(sky.settings, sky.id);
+	PresetActivation::MarkDefaultAlternative(post.settings, post.id);
+
+	const auto selection = PresetActivation::Select({ sky, post, addon }, enabled, {}, false);
+
+	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
+	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
 }

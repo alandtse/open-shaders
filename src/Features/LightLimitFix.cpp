@@ -10,6 +10,7 @@
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
+#include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -901,12 +902,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!accumulator)
 		return;
 
-	bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
-	// The first-person pass rebases b12's posAdjust, so its draws can't index
-	// the world-camera cluster grid. BSShaderAccumulator::firstPerson is never
-	// written on SE, so detect the camera rebase directly; VR keeps the grid.
-	const bool firstPerson = inWorld && !globals::game::isVR &&
-	                         (Util::GetEyePosition(0) - eyePositionCached[0]).SqrLength() > 1.0f;
+	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
+	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
 	if (firstPerson) {
 		// Shadow-space projections need the true world eye; b12's posAdjust is
@@ -1643,7 +1641,51 @@ void LightLimitFix::UpdateLights()
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
 	}
 
-	UploadLightInventory(std::span<const LightData>(lightsData.data(), lightsData.size()));
+	const auto& flash = globals::features::physicalSky.cbData;
+	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
+		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
+			const auto source = i == 0 ? flash.lightningPositionRadius : flash.lightningChannelEmitter;
+			if (source.w <= 0.f)
+				continue;
+			LightData light{};
+			const float luminance = (i == 0 ? flash.lightningPhotometry.x : flash.lightningPhotometry.y) * flash.lightningColorIntensity.w;
+			if (luminance <= 0.f)
+				continue;
+			light.color = float3(flash.lightningColorIntensity.x, flash.lightningColorIntensity.y, flash.lightningColorIntensity.z) *
+			              luminance;
+			const bool linearLightingActive = globals::features::linearLighting.IsLinearLightingActive();
+			if (linearLightingActive) {
+				light.color = globals::features::linearLighting.ToLinearSrgb(light.color);
+			} else {
+				constexpr float kInverseGameGamma = 1.0f / 1.6f;  // Color::GameGamma
+				light.color = float3{ std::pow(light.color.x, kInverseGameGamma), std::pow(light.color.y, kInverseGameGamma), std::pow(light.color.z, kInverseGameGamma) };
+			}
+			light.sizeBias = source.w * source.w;  // equivalent emitter radius squared, game units
+			// Cull only below 0.1 lux; attenuation itself stays photometric.
+			light.radius = source.w * std::sqrt(std::max(std::numbers::pi_v<float> * luminance / 0.1f - 1.f, 1.f));
+			light.invRadius = 1.f / light.radius;
+			light.lightFlags.set(LightFlags::PortalStrict, LightFlags::Lightning);
+			if (linearLightingActive)
+				light.lightFlags.set(LightFlags::Linear);
+			SetLightPosition(light, { source.x, source.y, source.z });
+			lightsData.push_back(light);
+		}
+	}
+
+	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
+	clusteredLightCount.store(lightCount, std::memory_order_relaxed);
+
+	{
+		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::UploadLightsCPU");
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+		size_t bytes = sizeof(LightData) * lightCount;
+		if (bytes > 0)
+			memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
+		context->Unmap(lights->resource.get(), 0);
+	}
+
+	UpdateStructure();
 }
 
 void LightLimitFix::UpdateStructure()

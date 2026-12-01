@@ -101,7 +101,7 @@ namespace TestConstants
 	float3 H = float3(0, 1, 0);  // Half vector along Y (perpendicular to T)
 	float shininess = 50.0f;
 
-	float3 spec = Hair::D_KajiyaKay(T, H, shininess);
+	float3 spec = Hair::D_KajiyaKay(T, H, shininess, 0.0f);
 
 	// Perpendicular H to T should give maximum specular (sinTH = 1)
 	ASSERT(IsTrue, spec.x > 0.0f);
@@ -119,8 +119,8 @@ namespace TestConstants
 	float3 H = normalize(float3(0, 1, 0.5));
 
 	// Higher shininess should give sharper highlights
-	float3 spec_low = Hair::D_KajiyaKay(T, H, 10.0f);
-	float3 spec_high = Hair::D_KajiyaKay(T, H, 100.0f);
+	float3 spec_low = Hair::D_KajiyaKay(T, H, 10.0f, 0.0f);
+	float3 spec_high = Hair::D_KajiyaKay(T, H, 100.0f, 0.0f);
 
 	// Both should be positive
 	ASSERT(IsTrue, spec_low.x > 0.0f);
@@ -138,12 +138,12 @@ namespace TestConstants
 
 	// H parallel to T (TH = 1) -> dirAtten = saturate(1+1) = 1, but sinTH = 0
 	float3 H_parallel = T;
-	float3 spec_parallel = Hair::D_KajiyaKay(T, H_parallel, shininess);
+	float3 spec_parallel = Hair::D_KajiyaKay(T, H_parallel, shininess, 0.0f);
 	ASSERT(IsTrue, spec_parallel.x < TestConstants::EXACT_TOLERANCE);  // sinTH = 0
 
 	// H anti-parallel to T (TH = -1) -> dirAtten = saturate(-1+1) = 0
 	float3 H_anti = -T;
-	float3 spec_anti = Hair::D_KajiyaKay(T, H_anti, shininess);
+	float3 spec_anti = Hair::D_KajiyaKay(T, H_anti, shininess, 0.0f);
 	ASSERT(IsTrue, spec_anti.x < TestConstants::EXACT_TOLERANCE);
 }
 
@@ -314,17 +314,17 @@ namespace TestConstants
 
 	// Very high shininess
 	float3 H = float3(0, 1, 0);
-	float3 spec_high = Hair::D_KajiyaKay(T, H, 1000.0f);
+	float3 spec_high = Hair::D_KajiyaKay(T, H, 1000.0f, 0.0f);
 	ASSERT(IsTrue, !isnan(spec_high.x) && !isinf(spec_high.x));
 	ASSERT(IsTrue, spec_high.x >= 0.0f);
 
 	// Very low shininess
-	float3 spec_low = Hair::D_KajiyaKay(T, H, 1.0f);
+	float3 spec_low = Hair::D_KajiyaKay(T, H, 1.0f, 0.0f);
 	ASSERT(IsTrue, !isnan(spec_low.x) && !isinf(spec_low.x));
 	ASSERT(IsTrue, spec_low.x >= 0.0f);
 
 	// Normalized vectors (edge case: exactly parallel)
-	float3 spec_para = Hair::D_KajiyaKay(T, T, 50.0f);
+	float3 spec_para = Hair::D_KajiyaKay(T, T, 50.0f, 0.0f);
 	ASSERT(IsTrue, !isnan(spec_para.x));
 }
 
@@ -417,7 +417,7 @@ namespace TestConstants
 
 	for (int i = 0; i < 4; i++) {
 		float3 H = angles[i];
-		float3 spec = Hair::D_KajiyaKay(T, H, shininess);
+		float3 spec = Hair::D_KajiyaKay(T, H, shininess, 0.0f);
 
 		// Should be bounded (NDF normalized)
 		ASSERT(IsTrue, spec.x >= 0.0f);

@@ -79,6 +79,8 @@ public:
 		bool DisableInInteriors = true;
 		bool DisableInWorldMap = true;
 		bool DisableInLoadingScreen = true;
+		uint EnableReflectionFallback = 1;
+		float ReflectionFallbackDistance = 1024.0f;
 	} settings;
 
 	struct alignas(16) PerFrame
@@ -93,8 +95,12 @@ public:
 		float SkyIBLSaturation;
 		float FogAmount;
 		uint DALCMode;
+		uint EnableReflectionFallback;
+		float ReflectionFallbackDistance;
 		uint ENBSkyFalloff;
 		float pad0;
+		float pad1;
+		float pad2;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -107,6 +113,8 @@ public:
 	bool IsDisabledForCurrentScene() const;
 	/** @brief Returns whether exterior reflections supply a separate sky irradiance source. */
 	bool UsesReflectionRadiance() const;
+	/** @brief Requests exterior sky-lighting radiance and returns the best available ground probe for this frame. */
+	ID3D11ShaderResourceView* RequestSkyRadiance();
 	/** @brief Returns true when Effects 11 owns IBL (not handed off to CS) with its own image based lighting enabled, overriding these settings. */
 	bool IsManagedByENB() const;
 	/** @brief Returns the diffuse IBL spherical harmonics compute shader, compiling it on first use. */
@@ -122,6 +130,7 @@ private:
 	std::array<uint, 2> captureColorSpace{};
 	UINT clearedFaces = 0;
 	UINT validFaces = 0;
+	std::optional<uint32_t> lastRadianceRequestFrame;
 	bool capturingRadiance = false;
 	bool captureFailed = false;
 	bool captureTargetBound = false;

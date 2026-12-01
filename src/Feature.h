@@ -34,7 +34,7 @@ struct Feature
 		std::string id;                       ///< Stable per feature; keys the recent picks
 		std::string label;                    ///< Shown as the result title
 		std::string description;              ///< Extra searchable text
-		std::function<void()> focusCallback;  ///< Runs after the feature opens, to bring this setting into view
+		std::function<void()> focusCallback;  ///< Runs when the palette queues the feature page, before it draws; set state for the next draw rather than assume the page is open
 	};
 	/** @brief Override to list settings the Go To palette should find; none by default. */
 	virtual std::vector<SettingSearchEntry> GetSettingsSearchEntries() { return {}; }
@@ -202,10 +202,10 @@ public:
 
 	/**
 	 * Whether the feature is disabled at boot by default (before any user override).
-	 * Alpha and Beta features start disabled on first install; users can still enable
+	 * Alpha and Beta features without EnableAtBoot start disabled on first install; users can still enable
 	 * them via the "Disable at Boot" menu.
 	 */
-	virtual bool IsDisabledByDefault() const { return GetReleaseStage() != ReleaseStage::Release; }
+	virtual bool IsDisabledByDefault() const { return FeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName()); }
 	virtual bool IsAlwaysEnabled() const { return false; }
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
@@ -222,8 +222,17 @@ public:
 	virtual const char* GetUnavailableMessage() const { return nullptr; }
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view) const { return nullptr; }
-	/** @brief Finds an active provider that owns the target feature's settings. */
-	static const char* FindSettingsLockReason(std::string_view featureShortName);
+	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
+	struct SettingsLock
+	{
+		Feature* owner = nullptr;
+		const char* reason = nullptr;
+		explicit operator bool() const { return reason != nullptr; }
+	};
+	/** @brief Finds the active provider that owns the target feature's settings, with its reason. */
+	static SettingsLock FindSettingsLock(std::string_view featureShortName);
+	/** @brief The reason from FindSettingsLock, or null. */
+	static const char* FindSettingsLockReason(std::string_view featureShortName) { return FindSettingsLock(featureShortName).reason; }
 
 	/**
 	 * @brief Whether the feature gets its own entry in the menu's feature list.

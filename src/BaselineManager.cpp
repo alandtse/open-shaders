@@ -186,18 +186,19 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 
 	size_t appliedCount = 0;
 
+	// Each file is pruned against the shape the feature started with, not one earlier files have merged into.
+	const json canonicalShape = featureJson;
 	auto it = featureFileMap.find(featureName);
 	if (it != featureFileMap.end()) {
 		for (size_t index : it->second) {
 			auto& file = files[index];
-			if (!RejectsUnknownKeys(file, featureJson)) {
-				try {
-					Util::Settings::MergeSettings(featureJson, file.values);
-					appliedCount++;
-				} catch (const std::exception& e) {
-					logger::info("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
-					ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
-				}
+			PruneUnknownKeys(file, canonicalShape);
+			try {
+				Util::Settings::MergeSettings(featureJson, file.values);
+				appliedCount++;
+			} catch (const std::exception& e) {
+				logger::info("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
+				ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
 			}
 		}
 	}
@@ -214,10 +215,11 @@ json BaselineManager::BuildCustomizationSources()
 		const auto* defaults = feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 		if (!defaults)
 			return;
+		auto recognized = values;
 		std::vector<std::string> unknown;
-		Util::Settings::CollectUnknownSettingKeys(values, *defaults, "", unknown);
-		if (unknown.empty())
-			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), values } });
+		Util::Settings::PruneUnknownSettingKeys(recognized, *defaults, "", unknown);
+		if (!recognized.empty())
+			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), recognized } });
 	};
 	for (const auto& pack : catalog.GetPacks()) {
 		if (!pack.valid)
@@ -268,8 +270,10 @@ json BaselineManager::BuildFeatureBaseline(const std::string& featureName, const
 		return result;
 	for (const auto index : found->second) {
 		auto& file = files[index];
-		if ((packId.empty() || file.packId == packId) && !RejectsUnknownKeys(file, known))
-			Util::Settings::MergeSettings(result, file.values);
+		if (!packId.empty() && file.packId != packId)
+			continue;
+		PruneUnknownKeys(file, known);
+		Util::Settings::MergeSettings(result, file.values);
 	}
 	return result;
 }
@@ -303,7 +307,7 @@ bool BaselineManager::HasSettings(const std::string& featureName, std::span<cons
 	if (!discovered)
 		return false;
 	return std::ranges::any_of(files, [&](const auto& file) {
-		return (featureName.empty() || file.featureName == featureName) && file.enabled && file.unknownKeys.empty() &&
+		return (featureName.empty() || file.featureName == featureName) && file.enabled &&
 		       !file.values.empty() && IsApplicable(file) && (keys.empty() || std::ranges::any_of(keys, [&](const auto& key) { return file.values.contains(key); }));
 	});
 }
@@ -580,26 +584,25 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 	}
 }
 
-bool BaselineManager::RejectsUnknownKeys(BaselineFile& file, const json& featureJson)
+void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJson)
 {
-	// The merge would carry unknown keys through silently; an empty target has no shape, so keep the last verdict.
-	if (featureJson.is_object() && !featureJson.empty()) {
-		const bool alreadyReported = !file.unknownKeys.empty();
-		file.unknownKeys.clear();
-		Util::Settings::CollectUnknownSettingKeys(file.values, featureJson, "", file.unknownKeys);
-		if (!file.unknownKeys.empty() && !alreadyReported) {
-			std::string keys;
-			for (const auto& key : file.unknownKeys)
-				keys += (keys.empty() ? "" : ", ") + key;
-			logger::warn("Skipped Baseline file from {} to {}: unrecognized keys {}", file.packId, file.featureName, keys);
-			ReportFailure(file.packId, file.featureName, "Unrecognized settings keys: " + keys, Util::PathHelpers::FromUtf8(file.filePath));
-		}
-	}
-	return !file.unknownKeys.empty();
+	// The merge would carry unknown keys through silently; an empty target has no shape to prune against.
+	if (!featureJson.is_object() || featureJson.empty())
+		return;
+	std::vector<std::string> pruned;
+	Util::Settings::PruneUnknownSettingKeys(file.values, featureJson, "", pruned);
+	if (pruned.empty())
+		return;
+	std::string keys;
+	for (const auto& key : pruned)
+		keys += (keys.empty() ? "" : ", ") + key;
+	logger::warn("Ignored unrecognized keys in Baseline file from {} to {}: {}", file.packId, file.featureName, keys);
+	ReportFailure(file.packId, file.featureName, "Unrecognized settings keys: " + keys, Util::PathHelpers::FromUtf8(file.filePath), kLoadedWithIgnoredKeys);
+	file.unknownKeys.insert(file.unknownKeys.end(), pruned.begin(), pruned.end());
 }
 
 void BaselineManager::ReportFailure(const std::string& packId, const std::string& featureName, const std::string& errorMessage,
-	const std::filesystem::path& filePath)
+	const std::filesystem::path& filePath, std::string_view outcome)
 {
 	FeatureIssues::FeatureFileInfo fileInfo;
 	fileInfo.featureName = featureName;
@@ -615,9 +618,12 @@ void BaselineManager::ReportFailure(const std::string& packId, const std::string
 		fileInfo.timestampDisplay = ec ? "Unknown" : FeatureIssues::FormatFileTimestamp(fileInfo.latestTimestamp);
 	}
 
-	const auto fullErrorMessage = std::vformat(T("menu.issues.baseline_file_failed",
-												   "Base Settings file for feature '{}' from preset pack '{}' failed to load: {}"),
-		std::make_format_args(featureName, packId, errorMessage));
+	const auto* messageFormat = outcome == kLoadedWithIgnoredKeys ?
+	                                T("menu.issues.baseline_file_partial",
+										"Base Settings file for feature '{}' from preset pack '{}' loaded with some settings ignored: {}") :
+	                                T("menu.issues.baseline_file_failed",
+										"Base Settings file for feature '{}' from preset pack '{}' failed to load: {}");
+	const auto fullErrorMessage = std::vformat(messageFormat, std::make_format_args(featureName, packId, errorMessage));
 
 	FeatureIssues::AddFeatureIssue(
 		packId + "_" + featureName,  // Combined name as shortName

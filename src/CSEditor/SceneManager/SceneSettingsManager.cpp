@@ -762,7 +762,7 @@ bool SceneSettingsManager::HasCurrentSceneSettingsForFeature(const std::string& 
 				(config && !config->IsPeriodActive(entry.period)) ||
 				!IsSettingAllowedForType(type, entry.featureShortName, entry.settingPath, entry.settingKey))
 				return false;
-			if (type == SceneType::TimeOfDay && (!IsNumericValue(entry.value) ||
+			if (type == SceneType::TimeOfDay && (!SceneBlend::IsBlendable(entry.value) ||
 													(!config && (entry.period < TimeOfDayPeriod::Dawn || entry.period >= TimeOfDayPeriod::Count))))
 				return false;
 			return !IsNumericValue(entry.value) || std::isfinite(entry.value.template get<double>());
@@ -1001,7 +1001,7 @@ std::optional<SceneSettingsManager::SceneContextId> SceneSettingsManager::FindSu
 
 	// Narrowest first, mirroring the resolve order in reverse.
 	std::vector<SceneContextId> candidates;
-	const auto& locationTargets = GetCurrentLocationTargets();
+	const auto& locationTargets = GetCurrentLocationTargetKeys();
 	for (auto target = locationTargets.rbegin(); target != locationTargets.rend(); ++target)
 		candidates.push_back(withActiveSet(
 			{ .type = SceneContextType::Location, .locationType = target->type, .locationFormKey = target->formKey }));
@@ -1250,7 +1250,7 @@ void SceneSettingsManager::ApplyPresetPauses()
 
 void SceneSettingsManager::ReloadOverwrites()
 {
-	DiscardContextEdit();
+	ParkContextEdit();
 	// Nothing has been discovered yet, so the first load will read the current files anyway.
 	if (!dataLoaded)
 		return;
@@ -1287,7 +1287,7 @@ void SceneSettingsManager::ReloadOverwrites()
 
 bool SceneSettingsManager::ReloadSceneSettings()
 {
-	if (HasPendingContextEdit())
+	if (HasAnyPendingContextEdit())
 		return false;
 	DiscardContextEdit();
 	if (!dataLoaded)
@@ -1315,7 +1315,7 @@ bool SceneSettingsManager::ReloadSceneSettings()
 
 void SceneSettingsManager::OnDataLoaded()
 {
-	// Loading location JSON here races render-thread discovery.
+	// The render thread's next Update loads location data; loading it here as well races that thread.
 	gameDataReady.store(true, std::memory_order_release);
 }
 
@@ -1370,7 +1370,7 @@ void SceneSettingsManager::LoadWeatherData()
 	RefreshTimeOfDayModes();
 }
 
-float SceneSettingsManager::GetTimeOfDayPeriodFallbackFloat(float baseValue, const std::string& featureShortName,
+json SceneSettingsManager::GetTimeOfDayPeriodFallbackValue(const json& baseValue, const std::string& featureShortName,
 	const std::vector<std::string>& settingPath, const std::string& settingKey, int periodIndex) const
 {
 	if (periodIndex < 0 || periodIndex >= kPeriodCount)

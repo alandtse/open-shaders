@@ -14,6 +14,7 @@
 #include "BaselineManager.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
+#include "CSEditor/SceneManager/SceneLayerHeader.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -1186,14 +1187,34 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	// Create selectable item with semantic color
 	const float edgeInset = std::max(ImGui::GetStyle().FramePadding.x, ThemeManager::Constants::ANIM_SELECTED_BAR_WIDTH * Util::GetUIScale());
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + edgeInset);
+	const float rowTop = ImGui::GetCursorScreenPos().y;
+	const float rowHeight = ImGui::GetTextLineHeight();
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
 	if (Util::Selectable(fmt::format("{} ###{}", feat->GetDisplayName(), featureName).c_str(), selectedMenuRef == listId, ImGuiSelectableFlags_SpanAllColumns)) {
 		selectedMenuRef = listId;
 	}
 	ImGui::PopStyleColor();
-	const float rowTop = ImGui::GetItemRectMin().y;
-	const float rowHeight = ImGui::GetItemRectSize().y;
 	RenderRowContextMenu(feat);
+
+	// Drawn first, so a long name cannot push the lock past the edge of the list.
+	if (const auto lock = isLoaded ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
+		{
+			const float height = ImGui::GetTextLineHeight();
+			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
+			Icons::FontGuard lockFont(glyph, ThemeManager::Constants::FEATURE_ROW_PIN_SCALE);
+			const ImVec2 lockBox(ImGui::CalcTextSize(glyph.utf8).x, height);
+			ImGui::SameLine(0.0f, 0.0f);
+			const ImVec2 origin(ImGui::GetCursorScreenPos().x, rowTop + (rowHeight - height) * 0.5f);
+			ImGui::SetCursorScreenPos(origin);
+			ImGui::Dummy(lockBox);
+			ImGui::GetWindowDrawList()->AddText(Icons::GetCenteredGlyphPos(origin, lockBox, glyph.utf8),
+				ImGui::GetColorU32(Util::Colors::GetWarning()), glyph.utf8);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(I18n::GetSingleton()->Format("menu.features.controlled_by", { { "owner", lock.owner->GetDisplayName() } }, "Controlled by {owner}").c_str());
+			ImGui::TextUnformatted(lock.reason);
+		}
+	}
 
 	if (showVersions && globals::menu->GetSettings().FeatureListSort == Menu::FeatureSortMode::Alphabetical) {
 		if (const auto icon = Util::GetCategoryIcon(feat->GetCategory())) {
@@ -1279,10 +1300,10 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			Util::AddTooltip(T("menu.features.pin_needs_loaded", "Only loaded features can be pinned"), Util::kTooltipWhenDisabled);
 
 		if (SceneSettingsUI::CanEditFeaturePage(feat)) {
-			const bool editing = SceneSettingsUI::IsFeaturePageEditing(feat);
+			const bool editing = SceneSettingsUI::IsFeatureToolbarOpen(featureName);
 			if (ImGui::MenuItem(T("feature.scene_manager.name", "Scene Manager"), nullptr, editing, isLoaded && !isDisabled)) {
 				if (editing)
-					SceneSettingsUI::HideFeaturePageEditing();
+					SceneSettingsUI::HideFeaturePageEditing(featureName);
 				else {
 					globals::menu->SelectFeatureMenu(featureName);
 					SceneSettingsUI::BeginFeaturePageEditing(feat);
@@ -1488,9 +1509,17 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 						else
 							feat->ReapplyOverrideSettings();
 					});
-			if (feat->UsesMainSettings()) {
+			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
+				action("##ExportCS", SceneActionIcons::kExport, page ? T("cs_editor.export_cs_preset_tab", "Export to CS Preset (Tab)...") : T("cs_editor.export_cs_preset", "Export to CS Preset..."),
+					loaded && !disabled, false, [&] {
+						if (manager->HasPendingContextEdit())
+							SceneSettingsUI::WarnPendingContextEdit();
+						else
+							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
+					});
+			} else if (feat->UsesMainSettings()) {
 				action("##ExportBaseline", SceneActionIcons::kExport, page ? T("menu.features.export_base_settings_tab", "Export to Base Settings Preset (Tab)...") : T("cs_editor.baseline_export", "Export to Base Settings Preset..."),
-					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ feat->GetCurrentPageSettingKeys() } : std::nullopt); });
+					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
 		ImGui::EndChild();
@@ -1540,16 +1569,19 @@ void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 		if (feat->UsesMainSettings()) {
 			auto* state = globals::state;
 			const bool edited = !editedBefore && context.ActiveIdHasBeenEditedThisFrame;
-			if (edited)
-				state->MarkSettingsChanged();
-			if (Util::InteractionEndedThisFrame()) {
+			const bool interactionEnded = Util::InteractionEndedThisFrame();
+			if (interactionEnded) {
 				// Those buttons also bypass the interceptor, so the scene layer's cached apply document must
 				// take their values before anything replays it.
 				globals::sceneSettingsManager->CaptureExternalFeatureChanges(feat);
-				if (!edited)
-					state->CheckFeatureSettingsChanged(feat);
-				state->InvalidateEditsUnderBaselines(feat);
 			}
+			// Diffed only once an edit settles (a release, or a middle-click reset that never activates), so an edit back to the saved value clears it.
+			if (interactionEnded || (edited && !context.ActiveId))
+				state->CheckFeatureSettingsChanged(feat);
+			else if (edited)
+				state->MarkSettingsChanged();
+			if (interactionEnded)
+				state->InvalidateEditsUnderBaselines(feat);
 		}
 	}
 	const ImVec2 cursorPosAfter = ImGui::GetCursorPos();
@@ -1592,6 +1624,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 		ImGui::PopTextWrapPos();
 	} else {
 		if (isLoaded) {
+			SceneLayerHeader::DrawPresetHandoff(feat->GetShortName());
 			if (SceneSettingsUI::IsFeaturePageEditing(feat))
 				SceneSettingsUI::DrawFeaturePageBody(feat);
 			else
