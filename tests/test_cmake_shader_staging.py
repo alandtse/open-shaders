@@ -115,6 +115,26 @@ class ShaderStagingConfigure(unittest.TestCase):
         self.assertIn("Shaders/Features/Alpha.ini", copies)
         self.assertFalse([c for c in copies if "/Tests/" in c])
 
+    def test_nrd_core_shaders_are_staged(self):
+        shutil.copytree(ROOT / "features/NRD", self.src / "features/NRD")
+        shutil.copytree(ROOT / "package/Shaders/NRD", self.src / "package/Shaders/NRD")
+        self.configure()
+        copies = self.copies()
+        self.assertIn("Shaders/NRD/prepareNRDGuides.cs.hlsl", copies)
+        self.assertIn("Shaders/VR/NRDCropEyeDepth.cs.hlsl", copies)
+        self.assertIn("Shaders/NRD/Eye.hlsli", copies)
+        self.assertIn("Shaders/NRD/NRDReblurSH.hlsli", copies)
+        self.assertIn("Shaders/Features/NRD.ini", copies)
+        script = self.work / "partition.cmake"
+        script.write_text(
+            f'include("{(ROOT / "cmake/AioPartition.cmake").as_posix()}")\n'
+            f'feature_in_aio("{(self.src / "features/NRD").as_posix()}" included)\n'
+            'if(NOT included)\n  message(FATAL_ERROR "NRD must ship in AIO")\nendif()\n',
+            encoding="utf-8",
+        )
+        result = subprocess.run([CMAKE, "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_non_shader_feature_files_are_left_to_aio_preparation(self):
         self.configure()
         self.assertNotIn("readme.txt", self.copies())
