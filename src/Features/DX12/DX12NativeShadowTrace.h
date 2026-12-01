@@ -33,6 +33,7 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
+		float emitterRadiusMultiplier = -1.0f;  // Negative preserves the existing quality profile; zero traces the center.
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
@@ -52,6 +53,7 @@ namespace DX12Native
 		uint32_t frame = 0, width = 0, height = 0;
 		uint32_t maskWidth = 0, maskHeight = 0;
 		uint32_t quality = kShadowQualityOffloading;
+		float emitterRadiusMultiplier = -1.0f;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		std::vector<std::array<float, 4>> lightRecords;
@@ -109,7 +111,8 @@ namespace DX12Native
 			const auto now = Get(frame);
 			return now && previous && uint32_t(frame - previous->frame) == 1u && previous->lightVisibility &&
 				now->quality == kShadowQualityQuality && previous->quality == now->quality &&
-				previous->width == now->width && previous->height == now->height && previous->scene && now->scene &&
+				previous->width == now->width && previous->height == now->height &&
+				previous->emitterRadiusMultiplier == now->emitterRadiusMultiplier && previous->scene && now->scene &&
 				previous->scene->scope == now->scene->scope ? previous : nullptr;
 		}
 		void Reset()

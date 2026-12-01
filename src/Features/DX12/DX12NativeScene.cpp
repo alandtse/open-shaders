@@ -51,6 +51,11 @@ void DX12NativeScene::DrawSettings()
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
 		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_diameter", "Exclusion diameter"), &exclusionDiameter, 0.0f, 256.0f, "%.0f");
 		ImGui::SliderFloat(T("menu.dx12.overdrive.shadow_reach", "Vanilla shadow reach multiplier"), &shadowReach, 1.0f, 3.0f, "%.2f");
+		bool samplingChanged = ImGui::Checkbox(T("menu.dx12.overdrive.stochastic_sampling", "Stochastic emitter sampling"), &stochasticEmitterSampling);
+		ImGui::BeginDisabled(!stochasticEmitterSampling);
+		samplingChanged |= ImGui::SliderFloat(T("menu.dx12.overdrive.emitter_radius", "Emitter radius multiplier"), &emitterRadiusMultiplier, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::EndDisabled();
+		if (samplingChanged) globals::features::upscaling.nativeComposite.ResetShadowHistory();
 		bool alternate = characterUpdateInterval.load(std::memory_order_relaxed) == 2u;
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.character_alternate", "Alternate-frame character updates"), &alternate))
 			characterUpdateInterval.store(alternate ? 2u : 1u, std::memory_order_relaxed);
@@ -95,9 +100,11 @@ void DX12NativeScene::DrawDevSettings()
 			if (ImGui::Checkbox(T("menu.dx12.scene.light_visibility", "Experimental per-light visibility (producer only)"), &slices))
 				lightVisibilityExperiment.store(slices, std::memory_order_relaxed);
 		}
-		bool exact = exactShadowLights.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.exact_shadow_lights", "Experimental exact shadow-light origins"), &exact))
-			exactShadowLights.store(exact, std::memory_order_relaxed);
+		if (!control.UsesNativeLLF()) {
+			bool exact = exactShadowLights.load(std::memory_order_relaxed);
+			if (ImGui::Checkbox(T("menu.dx12.scene.exact_shadow_lights", "Experimental exact shadow-light origins"), &exact))
+				exactShadowLights.store(exact, std::memory_order_relaxed);
+		}
 		int unify = int(runtimeUnificationRadius.load(std::memory_order_relaxed));
 		int exclude = int(preparedExclusionRadius.load(std::memory_order_relaxed));
 		if (ImGui::SliderInt(T("menu.dx12.scene.runtime_unification_radius", "Runtime light unification radius (units)"), &unify, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
@@ -110,11 +117,19 @@ void DX12NativeScene::DrawDevSettings()
 		int interval = int(lightObservationFrames.load(std::memory_order_relaxed));
 		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
 			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
-		std::scoped_lock lock(runtimeLightMutex);
-		const auto stats = lightWorker.GetStats();
-		ImGui::Text("%s", std::format("Light tasks: {} | Publications: {} | Unchanged: {} | Deferred: {} | Busy: {}",
-							  stats.tasks, stats.publications, stats.unchanged, stats.deferred, stats.busy)
-							  .c_str());
+		if (control.UsesNativeLLF()) {
+			if (const auto frame = NativeLLF::Get().GetLatest()) {
+				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
+					frame->inputCount, frame->sources.size(), frame->preparedCount).c_str());
+				ImGui::Text("%s", std::format("Unified: {} | Excluded: {} | Grouping publications: {}",
+					frame->unifiedCount, frame->excludedCount, frame->groupingPublications).c_str());
+			}
+		} else {
+			std::scoped_lock lock(runtimeLightMutex);
+			const auto stats = lightWorker.GetStats();
+			ImGui::Text("%s", std::format("Light tasks: {} | Publications: {} | Unchanged: {} | Deferred: {} | Busy: {}",
+				stats.tasks, stats.publications, stats.unchanged, stats.deferred, stats.busy).c_str());
+		}
 	}
 	auto& enabled = control.IsFullRTMode() ? debugRTLights : debugOffloadLights;
 	bool value = enabled.load(std::memory_order_relaxed);
@@ -184,6 +199,9 @@ void DX12NativeScene::LoadSettings(json& input)
 	nearExclusion.store(overdrive.value("NearExclusion", true));
 	exclusionDiameter = std::clamp(overdrive.value("ExclusionDiameter", 32.0f), 0.0f, 256.0f);
 	shadowReach = std::clamp(overdrive.value("ShadowReach", 1.2f), 1.0f, 3.0f);
+	stochasticEmitterSampling = overdrive.value("StochasticEmitterSampling", true);
+	const float savedEmitterRadius = overdrive.value("EmitterRadiusMultiplier", 0.65f);
+	emitterRadiusMultiplier = std::isfinite(savedEmitterRadius) ? std::clamp(savedEmitterRadius, 0.0f, 2.0f) : 0.65f;
 	outdoorShadowOffloading = input.value("OutdoorShadowOffloading", false);
 	debugOffloadLights.store(input.value("DebugNativeLights", false), std::memory_order_relaxed);
 	const auto profile = input.value("FullRT", json::object());
@@ -219,6 +237,7 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
 			{ "ForcePortalStrict", ForcePortalStrict() }, { "ForceSpotToPoint", ForceSpotToPoint() }, { "ParticleLightMode", ParticleLightMode() },
 			{ "ExclusionDiameter", exclusionDiameter }, { "ShadowReach", shadowReach },
+			{ "StochasticEmitterSampling", stochasticEmitterSampling }, { "EmitterRadiusMultiplier", emitterRadiusMultiplier },
 			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
 
@@ -232,6 +251,8 @@ void DX12NativeScene::RestoreDefaultSettings()
 	nearExclusion.store(true);
 	exclusionDiameter = 32.0f;
 	shadowReach = 1.2f;
+	stochasticEmitterSampling = true;
+	emitterRadiusMultiplier = 0.65f;
 	outdoorShadowOffloading = false;
 	outdoorFullRT = false;
 	debugOffloadLights.store(false, std::memory_order_relaxed);
@@ -440,7 +461,7 @@ void DX12NativeScene::PreShadowMaps()
 		const auto mode = DX12::SelectSCMNativeMode(control.IsActive(), globals::game::isVR,
 			control.IsShadowOffloadMode(), control.IsFullRTMode(), CanOffloadShadowsInCurrentCell());
 		const auto previous = frameNativeMode.exchange(mode, std::memory_order_acq_rel);
-		const bool exact = mode == DX12::SCMNativeMode::FullRT && (globals::state->IsDeveloperMode() || globals::features::dx12Control.UsesNativeLLF()) && exactShadowLights.load(std::memory_order_relaxed);
+		const bool exact = mode == DX12::SCMNativeMode::FullRT && !control.UsesNativeLLF() && globals::state->IsDeveloperMode() && exactShadowLights.load(std::memory_order_relaxed);
 		const bool previousExact = frameExactShadowLights.exchange(exact, std::memory_order_acq_rel);
 		if (previous != mode || previousExact != exact) {
 			std::scoped_lock lock(runtimeLightMutex);
@@ -710,11 +731,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	std::vector<DX12::PreparedLight> liveLights;
 	if (overdrive) {
 		liveLights.reserve(nativeFrame->sources.size());
-		for (const auto& source : nativeFrame->sources) {
-			auto light = source.light;
-			light.nativeShadowEligible = (!source.spot || source.projectionValid) && (shadowOverdrive.load() || source.authoredShadow);
-			liveLights.push_back(light);
-		}
+		for (const auto& source : nativeFrame->sources)
+			liveLights.push_back(source.light);
 	} else if (!fullRT) {
 		std::scoped_lock lock(runtimeLightMutex);
 		if (runtimeLightFrame != frame || runtimeLightSamples.empty())
@@ -792,13 +810,14 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.viewportHeight = viewportHeight,
 		.quality = fullRT ? fullRTQuality : DX12Native::kShadowQualityOffloading,
 		.captureDebugLights = WantsLightPreview(mode),
-		.debugPreparedCount = fullInventory ? fullInventory->preparedCount : 0u,
+		.debugPreparedCount = nativeFrame ? nativeFrame->preparedCount : (fullInventory ? fullInventory->preparedCount : 0u),
 		.nativeLights = fullInventory,
 		.uploadLights = moving != 0,
 		.captureLightVisibility = overdrive || (fullRT && globals::state->IsDeveloperMode() && lightVisibilityExperiment.load(std::memory_order_relaxed)),
 		.reach = overdrive ? shadowReach : 0.0f,
 		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionDiameter * 0.5f : 0.0f) : 16.0f,
 		.overdrive = overdrive,
+		.emitterRadiusMultiplier = overdrive ? (stochasticEmitterSampling ? emitterRadiusMultiplier : 0.0f) : -1.0f,
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*backend, raster.Get(frame), built, submittedLights, frame, controls);
@@ -1124,6 +1143,9 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 			boundSlots[i] = PackLightShadow(i, previous, flags);
 			if (light.runtimeIdentity) boundSourceSlots.emplace(light.runtimeIdentity, boundSlots[i]);
 		}
+		if (const auto inventory = NativeLLF::Get().Get(frame))
+			for (const auto& [identity, index] : inventory->sourceIndices)
+				if (index < boundSlots.size()) boundSourceSlots.insert_or_assign(identity, boundSlots[index]);
 	}
 	ID3D11ShaderResourceView* views[4]{ boundCurrent->lightVisibility->srv,
 		boundPrevious && boundPrevious->lightVisibility ? boundPrevious->lightVisibility->srv : nullptr,

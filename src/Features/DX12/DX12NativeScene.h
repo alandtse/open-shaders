@@ -36,6 +36,7 @@ struct DX12NativeScene final : OverlayFeature
 	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
+	bool ShadowOverdriveEnabled() const { return shadowOverdrive.load(std::memory_order_relaxed); }
 	void RegisterUxActions() override;
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
@@ -114,6 +115,8 @@ private:
 	std::atomic<bool> forcePortalStrict{ false }, forceSpotToPoint{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	float exclusionDiameter = 32.0f, shadowReach = 1.2f;
+	bool stochasticEmitterSampling = true;
+	float emitterRadiusMultiplier = 0.65f;
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<std::shared_ptr<const std::vector<DX12::PreparedLight>>> shadowLights;
 	std::atomic<uint32_t> shadowLightScope{ 0 };

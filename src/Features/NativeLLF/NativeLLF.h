@@ -20,15 +20,19 @@ namespace NativeLLF
 	{
 		DX12::PreparedLight light;
 		std::array<float, 16> worldToSpot{};
-		bool authoredShadow = false, spot = false, projectionValid = false;
+		bool authoredShadow = false, spot = false, projectionValid = false, prepared = false;
 	};
 
 	/** @brief Immutable frame; both consumer arrays have identical ordering. */
 	struct Frame
 	{
-		uint32_t frame = 0, cell = 0, particleCount = 0;
+		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
+		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
+		uint64_t groupingPublications = 0;
 		std::vector<LightLimitFix::LightData> raster;
 		std::vector<Source> sources;
+		// Original live emitter identities map to the final, paired inventory.
+		std::unordered_map<uint64_t, uint32_t> sourceIndices;
 	};
 
 	/** @brief Native light authority. The LLF facade supplies the existing DX11 delivery ABI. */
@@ -40,14 +44,11 @@ namespace NativeLLF
 		void ApplyParticleType(LightLimitFix::LightData& value, const RE::NiAVObject& emitter) const;
 		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
+		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
 		void Reset();
 	private:
-		struct SpatialState
-		{
-			std::atomic<std::shared_ptr<const SpatialPolicy::Publication>> latest;
-			std::atomic<bool> busy{ false };
-		};
-		std::array<std::shared_ptr<SpatialState>, 2> spatial;
+		std::optional<SpatialPolicy::Publication> spatial;
+		uint64_t groupingPublications = 0;
 		void Consolidate(Frame& frame, LightLimitFix& transport);
 		struct MetadataEntry
 		{

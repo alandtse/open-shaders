@@ -22,6 +22,7 @@ uint LightSlotCount;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
+	float EmitterRadiusMultiplier;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
@@ -206,9 +207,12 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		// One visibility ray per contributing light; only its endpoint changes.
 		const float3 centerDirection = delta / d;
 		const float sourceRadius = max(emission.z > 0.0f ? emission.z : light.w * 0.025f, 0.5f);
-		const float emitterRadius = min(sourceRadius * ShadowEmitterMultiplier(QualityMode), d * 0.5f);
+		const float multiplier = EmitterRadiusMultiplier >= 0.0f ? EmitterRadiusMultiplier : ShadowEmitterMultiplier(QualityMode);
+		const float emitterRadius = min(sourceRadius * multiplier, d * 0.5f);
 		const uint lightID = asuint(emission.w) != 0u ? asuint(emission.w) : lightIndex;
-		const float3 sampledDelta = delta + SampleEmitterOffset(centerDirection, emitterRadius, p, lightID);
+		float3 sampledDelta = delta;
+		[branch] if (emitterRadius > 0.0f)
+			sampledDelta += SampleEmitterOffset(centerDirection, emitterRadius, p, lightID);
 		const float rayDistance = length(sampledDelta);
 		const float3 rayDirection = sampledDelta / rayDistance;
 		float tMax = min(rayDistance - MinDistance, MaxDistance);

@@ -29,6 +29,7 @@ namespace DX12Native
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters;
+			float emitterRadiusMultiplier;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -312,6 +313,7 @@ namespace DX12Native
 			slot->maskWidth = maskWidth;
 			slot->maskHeight = maskHeight;
 			slot->quality = quality;
+			slot->emitterRadiusMultiplier = controls.emitterRadiusMultiplier;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLights.clear();
 			if (slices)
@@ -321,7 +323,8 @@ namespace DX12Native
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
 				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u,
+				controls.emitterRadiusMultiplier
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
