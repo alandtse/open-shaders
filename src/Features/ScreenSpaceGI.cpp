@@ -926,7 +926,8 @@ void ScreenSpaceGI::DrawSSGI()
 	if (auto* sao = BSImagespaceShaderISSAOBlurH)
 		sao->enableSAO = settings.EnableVanillaSSAO;
 
-	if (!(settings.Enabled && ShadersOK())) {
+	if (!(settings.Enabled && ShadersOK()) || globals::state->IsFlatWorldMapOpen()) {
+		queuedResetHistory = true;
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
 		if (texAoOutput)
 			context->ClearUnorderedAccessViewFloat(texAoOutput->uav.get(), clr);
@@ -934,6 +935,8 @@ void ScreenSpaceGI::DrawSSGI()
 			context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
 		if (texIlCoCg[outputIlIdx])
 			context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		if (texGiSpecular[outputAoIdx])
+			context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
 		return;
 	}
 
