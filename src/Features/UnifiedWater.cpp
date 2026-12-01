@@ -14,7 +14,6 @@
 #include "RE/L/LoadingMenu.h"
 #include "RE/M/MapMenu.h"
 #include "RE/P/PlayerCharacter.h"
-#include "Utils/DebugSection.h"
 
 #include <imgui_internal.h>
 
@@ -199,12 +198,8 @@ void UnifiedWater::TESWaterSystem_AddWater::thunk(RE::TESWaterSystem* waterSyste
 	func(waterSystem, water, waterType, waterHeight, multiBounds, noDisplacement, isProcedural);
 }
 
-void UnifiedWater::DrawDebugSection()
+void UnifiedWater::DrawSettings()
 {
-	Util::DebugSection section;
-	if (!section)
-		return;
-
 	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap")) && flowmap) {
 		if (flowmap->RegenerateAndLoadFlowmap())
 			SetFlowmapTex();
