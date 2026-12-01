@@ -31,6 +31,7 @@ namespace NativeLLF
 		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
+		uint64_t backgroundGroupingPublications = 0;
 		bool particleDetectionEnabled = false;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
@@ -70,8 +71,12 @@ namespace NativeLLF
 		Util::PlacedLightIntensity placedIntensity;
 		Util::PlacedLightSettings placedSettings;
 		std::shared_ptr<const Frame> Collect(RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
-		std::optional<SpatialPolicy::Publication> spatial;
+		struct GroupingWork;
+		std::shared_ptr<GroupingWork> groupingWorker;
+		std::shared_ptr<const SpatialPolicy::Publication> spatial;
+		void UpdateGrouping(SpatialPolicy::Signature signature, uint32_t interval);
 		uint64_t groupingPublications = 0;
+		uint64_t backgroundGroupingPublications = 0;
 		struct StationaryGroup
 		{
 			uint32_t cell = 0, frame = 0;

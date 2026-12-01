@@ -704,6 +704,39 @@ namespace Util
 		return bound.radius * 0.70710678f / distance;
 	}
 
+	RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly, bool* readSucceeded) noexcept
+	{
+		constexpr uint32_t kParentLimit = 16;
+		if (readSucceeded)
+			*readSucceeded = true;
+		__try {
+			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				if (auto* owner = object->GetUserData(); owner && (!actorOnly || owner->IsActor()))
+					return owner;
+			}
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			if (readSucceeded)
+				*readSucceeded = false;
+		}
+		return nullptr;
+	}
+
+	const RE::TESObjectCELL* GetPlayerCell()
+	{
+		const auto* player = globals::game::player;
+		return player ? player->GetParentCell() : nullptr;
+	}
+
+	std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation()
+	{
+		const auto* cell = GetPlayerCell();
+		if (!cell)
+			return std::nullopt;
+		const auto* player = globals::game::player;
+		const auto* worldspace = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
+		return PlayerSpatialLocation{ cell, worldspace, player->GetPosition() };
+	}
+
 	bool IsInterior()
 	{
 		auto tes = RE::TES::GetSingleton();

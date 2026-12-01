@@ -140,7 +140,7 @@ namespace NativeLLF
 	{
 		FEATURE_RENDER_QUERY("inventory",
 			"Returns the current native light inventory counts and frame. Params: none.",
-			[](const Feature*, const json&) {
+			([](const Feature*, const json&) {
 				const auto snapshot = Get().GetLatest();
 				if (!snapshot)
 					return json::object();
@@ -151,8 +151,10 @@ namespace NativeLLF
 					{ "prepared", snapshot->preparedCount },
 					{ "particles", snapshot->particleCount },
 					{ "unified", snapshot->unifiedCount },
-					{ "excluded", snapshot->excludedCount }
+					{ "excluded", snapshot->excludedCount },
+					{ "groupingPublications", snapshot->groupingPublications },
+					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications }
 				};
-			});
+			}));
 	}
 }

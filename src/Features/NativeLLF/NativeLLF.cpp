@@ -401,14 +401,71 @@ namespace NativeLLF
 		}
 	}
 
+	struct Producer::GroupingWork
+	{
+		std::atomic<std::shared_ptr<const SpatialPolicy::Publication>> ready;
+		std::atomic<bool> busy{ false };
+		bool failureLogged = false;
+	};
+
+	void Producer::UpdateGrouping(SpatialPolicy::Signature signature, uint32_t interval)
+	{
+		if (!spatial || !SpatialPolicy::CanReuseGrouping(spatial->signature, signature, interval)) {
+			const auto ready = groupingWorker ? groupingWorker->ready.load(std::memory_order_acquire) : nullptr;
+			if (ready && SpatialPolicy::SameSignature(ready->signature, signature)) {
+				spatial = ready;
+				++backgroundGroupingPublications;
+			} else {
+				auto computed = std::make_shared<SpatialPolicy::Publication>();
+				computed->signature = std::move(signature);
+				SpatialPolicy::BuildGrouping(*computed);
+				spatial = std::move(computed);
+			}
+			++groupingPublications;
+			return;
+		}
+
+		if (!DX12Native::NativeLightObservationDue(signature.frame + 1u, spatial->signature.frame, interval) ||
+			SpatialPolicy::SameSignature(spatial->signature, signature))
+			return;
+
+		const auto gate = globals::shaderCache ? globals::shaderCache->GetRuntimeTaskGate() : nullptr;
+		if (!gate)
+			return;
+		if (!groupingWorker)
+			groupingWorker = std::make_shared<GroupingWork>();
+		auto worker = groupingWorker;
+		if (worker->busy.exchange(true, std::memory_order_acq_rel))
+			return;
+
+		const bool accepted = gate->TrySubmit([worker, signature = std::move(signature)]() mutable {
+			try {
+				auto candidate = std::make_shared<SpatialPolicy::Publication>();
+				candidate->signature = std::move(signature);
+				SpatialPolicy::BuildGrouping(*candidate);
+				worker->ready.store(std::move(candidate), std::memory_order_release);
+				worker->failureLogged = false;
+			} catch (...) {
+				if (!worker->failureLogged)
+					logger::warn("[NativeLLF] Background light grouping failed");
+				worker->failureLogged = true;
+			}
+			worker->busy.store(false, std::memory_order_release);
+		});
+		if (!accepted)
+			worker->busy.store(false, std::memory_order_release);
+	}
+
 	void Producer::Reset()
 	{
 		publication.store(nullptr, std::memory_order_release);
 		particleInput.ClearEmitters();
 		placedIntensity.Clear();
 		spatial.reset();
+		groupingWorker.reset();
 		stationaryGroups.clear();
 		groupingPublications = 0;
+		backgroundGroupingPublications = 0;
 		std::scoped_lock lock(metadataMutex);
 		metadata.clear();
 		metadataFrame = 0;
@@ -464,13 +521,7 @@ namespace NativeLLF
 			std::stable_sort(runtime.begin(), runtime.end(), [&](size_t a, size_t b) { return order(a) < order(b); });
 			fill(signature.prepared, prepared);
 			fill(signature.runtime, runtime);
-			if (!spatial || !SpatialPolicy::CanReuseGrouping(spatial->signature, signature, interval)) {
-				SpatialPolicy::Publication next;
-				next.signature = std::move(signature);
-				SpatialPolicy::BuildGrouping(next);
-				spatial = std::move(next);
-				++groupingPublications;
-			}
+			UpdateGrouping(std::move(signature), interval);
 
 			const auto merge = [&](size_t anchor, const std::vector<size_t>& members, bool moveOrigin) {
 				auto& source = frame.sources[anchor];
@@ -614,6 +665,7 @@ namespace NativeLLF
 		frame.sources = std::move(sources);
 		frame.raster = std::move(raster);
 		frame.groupingPublications = groupingPublications;
+		frame.backgroundGroupingPublications = backgroundGroupingPublications;
 	}
 
 	ClusteredLighting::LightData Producer::BuildSceneLight(Frame& frame, RE::BSLight* source, bool portalStrict)

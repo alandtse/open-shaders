@@ -435,6 +435,21 @@ namespace Util
 	/** @brief Tangent of a sky billboard angular half-width, or the fallback when its bound is unavailable. */
 	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
 
+	/** @brief Borrow the first scene owner (or first actor owner) in a bounded, AV-guarded parent walk; readSucceeded distinguishes faults. */
+	[[nodiscard]] RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly = false, bool* readSucceeded = nullptr) noexcept;
+
+	/** @brief Borrow the player's actual parent cell on the game thread, or nullptr. */
+	[[nodiscard]] const RE::TESObjectCELL* GetPlayerCell();
+
+	/** @brief Game-thread snapshot of the player's spatial location. Form pointers are borrowed. */
+	struct PlayerSpatialLocation
+	{
+		const RE::TESObjectCELL* cell;
+		const RE::TESWorldSpace* worldspace;  ///< Null for interiors or an unavailable exterior worldspace.
+		RE::NiPoint3 position;
+	};
+	[[nodiscard]] std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation();
+
 	bool IsInterior();
 	/** @brief Returns the active interior cell or exterior worldspace's editor ID, or an empty view. */
 	std::string_view GetCurrentWorldspaceOrCellEditorID();
