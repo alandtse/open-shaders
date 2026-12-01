@@ -617,7 +617,7 @@ SceneFilesPanel::ExportFileCounts SceneFilesPanel::GetExportFileCounts(const std
 }
 
 void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& selectedSettings, bool fromPreset,
-	std::string_view filter, std::optional<bool> selectAll, float visibleLines)
+	std::string_view filter, std::optional<bool> selectAll, float listHeight, ImGuiStorage& rowState)
 {
 	const auto& contents = GetExportContents(fromPreset);
 	const auto& settings = contents.settings;
@@ -630,9 +630,8 @@ void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& 
 		if (!*selectAll)
 			selectedSettings->clear();
 	}
-	ImGui::PushID(fromPreset ? 1 : 0);
-	const float height = ImGui::GetFrameHeightWithSpacing() * visibleLines + ImGui::GetStyle().WindowPadding.y * 2.0f;
-	if (ImGui::BeginChild("##ExportScenes", ImVec2(0, height), ImGuiChildFlags_Borders)) {
+	if (ImGui::BeginChild("##ExportScenes", ImVec2(0, listHeight), ImGuiChildFlags_Borders)) {
+		ImGui::SetStateStorage(&rowState);
 		const auto setSelected = [&](const auto& group, bool enabled) {
 			if (!selectedSettings) {
 				selectedSettings.emplace();
@@ -663,10 +662,13 @@ void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& 
 			if (ImGui::CheckboxFlags("##IncludeSceneFile", &ticked, 3))
 				setSelected(group, ticked == 3);
 			ImGui::SameLine();
-			if (!filter.empty())
-				ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+			ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+			if (!filter.empty()) {
+				ImGui::SetNextItemStorageID(ImGui::GetID("##SearchMatch"));
+				flags |= ImGuiTreeNodeFlags_DefaultOpen;
+			}
 			const auto title = std::format("{} ({}/{})###Settings", label, includedCount, group.size());
-			if (ImGui::TreeNodeEx(title.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+			if (ImGui::TreeNodeEx(title.c_str(), flags)) {
 				for (const auto index : group) {
 					if (!matches(index))
 						continue;
@@ -688,7 +690,6 @@ void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& 
 														T("menu.presets.export_scenes_none", "No saved scene settings are available from this source."));
 	}
 	ImGui::EndChild();
-	ImGui::PopID();
 }
 
 void SceneFilesPanel::DrawConfirmation()

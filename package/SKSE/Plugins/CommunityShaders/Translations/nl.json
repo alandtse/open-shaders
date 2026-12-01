@@ -6056,6 +6056,7 @@
     "menu.presets.export_scene_title": "Scènebestanden",
     "menu.presets.export_scenes_none": "Deze bron bevat geen opgeslagen scène-instellingen.",
     "menu.presets.export_source_failed": "De opgeslagen exportbronnen konden niet worden gelezen. Bekijk het logboek en open Preset maken opnieuw.",
+    "menu.presets.export_source_os": "OS-instellingen",
     "menu.presets.export_source_preset": "Ingeschakelde presets",
     "menu.presets.export_source_user": "Opgeslagen eigen wijzigingen",
     "menu.presets.file_unreadable": "Dit bestand kon niet worden gelezen. Bekijk het logboek voordat je het bewerkt.",

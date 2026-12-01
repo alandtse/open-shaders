@@ -7170,6 +7170,7 @@
     "menu.presets.export_scene_title": "Scene Files",
     "menu.presets.export_scenes_none": "No saved scene settings are available from this source.",
     "menu.presets.export_source_failed": "Could not read saved export sources. Check the log and reopen Create Preset.",
+    "menu.presets.export_source_os": "OS Settings",
     "menu.presets.export_source_preset": "Enabled Presets",
     "menu.presets.export_source_user": "Saved User Edits",
     "menu.presets.file_unreadable": "This file could not be read. Check the log before editing it.",

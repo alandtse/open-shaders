@@ -235,7 +235,9 @@ public:
 		static constexpr float WIND_MESH_MIN_CONTROL_WIDTH_EM = 5.0f;
 		static constexpr float PRESET_BROWSER_MIN_WIDTH = 720.0f;
 		static constexpr float PRESET_DIALOG_WIDTH = 900.0f;
+		static constexpr float PRESET_CREATE_DIALOG_WIDTH = 960.0f;
 		static constexpr float PRESET_DIALOG_HEIGHT = 720.0f;
+		static constexpr float PRESET_EXPORT_LIST_HEIGHT_RATIO = 0.55f;
 		static constexpr float PRESET_STACKED_LIST_RATIO = 0.5f;
 		static constexpr float PALETTE_SWATCH_SIZE = 24.0f;
 		static constexpr float PALETTE_SWATCH_SPACING = 4.0f;

@@ -6056,6 +6056,7 @@
     "menu.presets.export_scene_title": "Archivos de escena",
     "menu.presets.export_scenes_none": "Esta fuente no contiene ajustes de escena guardados.",
     "menu.presets.export_source_failed": "No se pudieron leer las fuentes guardadas. Revisa el registro y vuelve a abrir Crear preajuste.",
+    "menu.presets.export_source_os": "Ajustes de OS",
     "menu.presets.export_source_preset": "Preajustes habilitados",
     "menu.presets.export_source_user": "Cambios personales guardados",
     "menu.presets.file_unreadable": "No se pudo leer este archivo. Consulta el registro antes de editarlo.",
