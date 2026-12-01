@@ -2140,6 +2140,7 @@ namespace SIE
 			// Debug compiles keep #line in the key: stripping it would share debug info with another variant's source lines.
 			const auto keyText = (a_flags & D3DCOMPILE_DEBUG) ? result.source : Util::CompileDedupe::StripLineDirectives(result.source);
 			result.key = Util::CompileDedupe::MakeKey({ keyText, "main", GetShaderProfile(a_class), a_flags, GetCompilerIdentity() });
+			logger::info("[FXC trace] preprocessed {} ({} bytes); acquiring shared compile {}", a_pathString, result.source.size(), result.key->ToHex());
 			auto acquired = GetCompileDedupe().Acquire(*result.key);
 			result.compileFailed = acquired.compileFailed;
 			if (acquired.compileFailed)
@@ -2367,6 +2368,11 @@ namespace SIE
 			// Track includes
 			TrackingIncludeHandler includeHandler(path);
 
+			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
+			const bool nativeLLF = std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			auto shared = AcquireSharedCompile(shaderClass, path, pathString, defines.data(), flags, preprocessHandler,
 				useDiskCache ? &diskPath : nullptr);
@@ -2393,12 +2399,19 @@ namespace SIE
 
 			// Compiling the preprocessed snapshot keeps the published bytecode matched to the key if the files change meanwhile.
 			const bool fromSnapshot = !shared.source.empty();
+			const bool invokesCompiler = !shared.compileFailed && !dedupeHit;
+			if (invokesCompiler)
+				logger::info("[FXC trace] compiler begin {} snapshot={}", traceName, fromSnapshot);
+			else
+				logger::info("[FXC trace] shared result {} origin={} failed={}", traceName, static_cast<int>(shared.origin), shared.compileFailed);
 			const HRESULT compileResult = shared.compileFailed ? E_FAIL :
 			                              dedupeHit            ? S_OK :
 			                              fromSnapshot         ? D3DCompile(shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
 			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
+			if (invokesCompiler)
+				logger::info("[FXC trace] compiler returned {} hr=0x{:08X}", traceName, static_cast<uint32_t>(compileResult));
 			const auto& capturedIncludes = fromSnapshot ? preprocessHandler.includes : includeHandler.includes;
 			// If the include handler captured any includes, register them so the watcher
 			// can invalidate dependents even if this compilation fails. Do NOT clear
@@ -2456,6 +2469,7 @@ namespace SIE
 			}
 #endif
 
+			logger::info("[FXC trace] publication begin {}", traceName);
 			// strip debug info
 			if (!debugCompile && !dedupeHit) {
 				winrt::com_ptr<ID3DBlob> strippedShaderBlob;
@@ -2515,8 +2529,10 @@ namespace SIE
 			}
 			if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, false, a_taskGeneration)) {
 				// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
+				logger::info("[FXC trace] publication rejected {}", traceName);
 				return nullptr;
 			}
+			logger::info("[FXC trace] publication complete {}", traceName);
 			return shaderBlob;
 		}
 
