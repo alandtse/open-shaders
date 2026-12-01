@@ -1,6 +1,6 @@
 #include "NRD.h"
-#include "NRD/RenderContext.h"
 #include "NRD/Diagnostics.h"
+#include "NRD/RenderContext.h"
 #include "VR/NRDStereo.h"
 
 #include "Deferred.h"
@@ -77,7 +77,6 @@ void NRD::DrawDebugSection()
 				ImGui::TreePop();
 			}
 		}
-
 
 		ImGui::TreePop();
 	}
@@ -252,8 +251,8 @@ void NRD::CompileComputeShaders()
 	guideShaderFailed = !prepareNRDGuidesCompute;
 }
 
-void NRD::PrepareGuides(bool a_requested, bool a_fullExtent) try
-{
+void NRD::PrepareGuides(bool a_requested, bool a_fullExtent)
+try {
 	if (globals::game::isVR && NRDStereo::CurrentService() != this) {
 		guidesReadyThisFrame = false;
 		return;

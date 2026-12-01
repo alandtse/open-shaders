@@ -2,8 +2,8 @@
 
 #include "Buffer.h"
 #include "Feature.h"
-#include "NRD/ReblurIntegration.h"
 #include "NRD/Policy.h"
+#include "NRD/ReblurIntegration.h"
 
 #include <NRDSettings.h>
 

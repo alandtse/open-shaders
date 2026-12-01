@@ -1,7 +1,7 @@
 #include "ReblurIntegration.h"
 
-#include "Globals.h"
 #include "Diagnostics.h"
+#include "Globals.h"
 #include "GpuPass.h"
 #include "Utils/D3D.h"
 #include <DirectXTex.h>
