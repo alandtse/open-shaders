@@ -2,7 +2,6 @@
 #include "DX12GpuRetirement.h"
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 
-#include "../LightLimitFix/ShadowCasterMath.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightingFeature.h"
 #include "Utils/ActiveClusteredLighting.h"
@@ -12,13 +11,11 @@
 #include "GpuPass.h"
 #include "RE/M/MainMenu.h"
 #include "RE/T/TESObjectCELL.h"
-#include "RE/T/TESObjectLIGH.h"
 #include "RE/U/UI.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
-#include "Utils/PointLightFlags.h"
 #include "Utils/TracyZones.h"
 #include <Windows.h>
 
@@ -30,7 +27,6 @@
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 
 void DX12NativeScene::DrawSettings()
 {
@@ -257,43 +253,6 @@ void DX12NativeScene::PreShadowMaps()
 		acceleration.Request(std::move(grid));
 }
 
-namespace
-{
-	// Engine user data and parent pointers are not reference counted.
-	void ReadFullLightOwner(const RE::NiLight* ni, uint32_t& owner, uint32_t& placed) noexcept
-	{
-		__try {
-			if (auto* ref = Util::FindSceneOwner(ni)) {
-				owner = ref->GetFormID();
-				auto* base = ref->GetObjectReference();
-				if (base && base->As<RE::TESObjectLIGH>())
-					placed = owner;
-			}
-		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-		}
-	}
-	void ReadFullLightRestPosition(RE::NiLight* ni, uint32_t placedReference, float3& position) noexcept
-	{
-		__try {
-			const auto formID = PointLightFlags::GetRuntimeLightFormID(ni);
-			const auto* light = formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr;
-			if (!light && placedReference) {
-				auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(placedReference);
-				auto* base = reference ? reference->GetObjectReference() : nullptr;
-				light = base ? base->As<RE::TESObjectLIGH>() : nullptr;
-			}
-			const auto& local = ni->local.translate;
-			if (light && !light->GetNoFlicker() && ni->parent &&
-				ShadowCasterManager::WithinFlickerReach(local.x, local.y, local.z, light->data.flickerMovementAmplitude)) {
-				const auto& rest = ni->parent->world.translate;
-				if (std::isfinite(rest.x) && std::isfinite(rest.y) && std::isfinite(rest.z))
-					position = float3{ rest.x, rest.y, rest.z };
-			}
-		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-		}
-	}
-}
-
 void DX12NativeScene::OnOpaqueRasterReady()
 {
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive())
@@ -378,7 +337,7 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 
 void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 {
-	// SCM and already-submitted opaque render passes share this bounded
+	// Opaque render passes feed this bounded
 	// CPU-only capture path. No scene traversal, readback or GPU wait.
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
