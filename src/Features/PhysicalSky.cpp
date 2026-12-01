@@ -1127,8 +1127,9 @@ void PhysicalSky::DrawCloudLayerProfile()
 
 	const float left = min.x + 14.0f * scale;
 	const float right = max.x - 14.0f * scale;
-	const float top = min.y + 14.0f * scale;
-	const float bottom = max.y - 14.0f * scale;
+	const float labelPadding = ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemInnerSpacing.y;
+	const float top = min.y + 14.0f * scale + labelPadding;
+	const float bottom = max.y - 14.0f * scale - labelPadding;
 	const float maxKm = std::max({ altitudeKm.y, cirrus.enabled ? cirrusKm : 0.0f,
 							settings.cloudLayer.middle.enabled ? middleAltitude.y * .001f : 0.f, 4.0f }) *
 	                    1.12f;
@@ -1138,7 +1139,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 	};
 	const auto labelAt = [&](const char* a_label, float centerY, ImU32 a_color, bool a_chip = false) {
 		const ImVec2 size = ImGui::CalcTextSize(a_label);
-		const float y = std::clamp(centerY - size.y * 0.5f, top, bottom - size.y);
+		const float y = std::clamp(centerY - size.y * 0.5f, min.y + ImGui::GetStyle().ItemInnerSpacing.y, max.y - size.y - ImGui::GetStyle().ItemInnerSpacing.y);
 		const ImVec2 pos{ left + 8.0f * scale, y };
 		if (a_chip) {
 			const ImVec2 pad{ 6.0f * scale, 2.0f * scale };
@@ -1160,7 +1161,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 		const float alpha = slab ? std::lerp(0.22f, 0.08f, (t0 + t1) * 0.5f) :
 		                           std::lerp(0.36f, 0.15f, (t0 + t1) * 0.5f);
 		const ImU32 color = ImGui::ColorConvertFloat4ToU32({ accent.x, accent.y, accent.z, alpha });
-		drawList->AddRectFilled({ left, topY + (baseY - topY) * t0 }, { right, topY + (baseY - topY) * t1 + 1.0f }, color);
+		drawList->AddRectFilled({ left, topY + (baseY - topY) * t0 }, { right, topY + (baseY - topY) * t1 + scale }, color);
 	}
 	if (slab) {
 		drawList->AddImage(reinterpret_cast<ImTextureID>(slab), { left, topY }, { right, baseY },
@@ -1194,7 +1195,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 		labelAt(cirrusLabel.c_str(), cirrusY - ImGui::GetTextLineHeight() * 0.75f, textColor);
 	}
 
-	labelAt(T(TKEY("cloud_profile_ground"), "Ground  0 m"), bottom - ImGui::GetTextLineHeight() * 0.5f, mutedColor);
+	labelAt(T(TKEY("cloud_profile_ground"), "Ground  0 m"), bottom + labelPadding * 0.5f, mutedColor);
 	ImGui::Dummy({ width, height });
 }
 
