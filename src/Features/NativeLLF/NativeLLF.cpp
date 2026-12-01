@@ -189,7 +189,7 @@ namespace NativeLLF
 		result.invRadius = result.radius > 0 ? 1.0f / result.radius : 0.0f;
 		// Engine frustum classification and authored spotlight metadata take
 		// precedence over stale extension flags (including OmniDirectional).
-		const auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
+		auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
 		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
 			(authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
@@ -236,11 +236,12 @@ namespace NativeLLF
 		metadataFrame = 0;
 	}
 
-	void Producer::Consolidate(Frame& frame, LightLimitFix& transport)
+	void Producer::Consolidate(Frame& frame, LightLimitFix& transport, uint32_t capacity)
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto settings = scene.NativeLLFSpatialSettings();
 		const auto interval = scene.NativeLLFObservationInterval();
+		if (spatial && spatial->signature.settings != settings) stationaryGroups.clear();
 		const bool allShadows = scene.ShadowOverdriveEnabled();
 		frame.inputCount = uint32_t(frame.sources.size());
 		std::vector<size_t> representative(frame.sources.size());
@@ -303,6 +304,7 @@ namespace NativeLLF
 				bool allStrict = raster.lightFlags.any(F::PortalStrict);
 				std::array<uint32_t, 4> rooms{};
 				uint64_t membership = 0;
+				uint64_t runtimeGroupKey = 0;
 				const auto add = [&](size_t index) {
 					const auto& member = frame.sources[index];
 					const auto& value = member.light;
@@ -316,7 +318,11 @@ namespace NativeLLF
 					x += weight * position.x; y += weight * position.y; z += weight * position.z;
 					stationary |= member.flickers;
 					const uint64_t id = value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
-					membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
+					// Anonymous particle samples can fluctuate in count without a
+					// different physical flickering emitter joining the group.
+					if (id) membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
+					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
+						runtimeGroupKey = value.runtimeIdentity;
 					if (additive) {
 						source.authoredShadow |= member.authoredShadow;
 						light.nativeShadowEligible |= value.nativeShadowEligible;
@@ -344,21 +350,18 @@ namespace NativeLLF
 				light.unifiedCount = count;
 				// Prepared non-additive absorbs its neighbors without inheriting
 				// their emission, attenuation, room mask or shadow properties.
-				if (!additive) {
-					light.position = source.restPosition;
-					transport.SetLightPosition(raster, { light.position.x, light.position.y, light.position.z });
-					return;
+				if (additive) {
+					const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
+					light.color = { toFloat(red), toFloat(green), toFloat(blue) };
+					light.fade = 1.0f;
+					if (moveOrigin && weightSum > 0) light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
 				}
-				const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
-				light.color = { toFloat(red), toFloat(green), toFloat(blue) };
-				light.fade = 1.0f;
-				if (moveOrigin && weightSum > 0) light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
 				if (!moveOrigin) light.position = source.restPosition;
 
 				// A flickering cluster is a stationary emitter for its stable
 				// membership, including radiance and radius, not just its origin.
 				const uint64_t key = source.prepared && light.referenceID ?
-					(1ull << 63) | light.referenceID : light.runtimeIdentity;
+					(1ull << 63) | light.referenceID : runtimeGroupKey;
 				if (stationary && key) {
 					auto& frozen = stationaryGroups[key];
 					if (frozen.cell == frame.cell && frozen.frame + 1u == frame.frame && frozen.members == membership) {
@@ -377,13 +380,16 @@ namespace NativeLLF
 				if (raster.lightFlags.any(F::InverseSquare))
 					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
 				// The union covers all represented rooms. A global member makes
-				// the combined emitter global; the chosen anchor keeps attenuation.
-				if (allStrict) {
-					raster.lightFlags.set(F::PortalStrict);
-					std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
-				} else {
-					raster.lightFlags.reset(F::PortalStrict);
-					raster.roomFlags = uint32_t(0);
+				// an additive combined emitter global. Non-additive prepared
+				// lights keep their own room restrictions and attenuation.
+				if (additive) {
+					if (allStrict) {
+						raster.lightFlags.set(F::PortalStrict);
+						std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
+					} else {
+						raster.lightFlags.reset(F::PortalStrict);
+						raster.roomFlags = uint32_t(0);
+					}
 				}
 				// Native visibility replaces an old raster map when an emitter
 				// moves. Preserve the anchor's authored shadow eligibility.
@@ -421,6 +427,7 @@ namespace NativeLLF
 		const auto append = [&](const auto& indices) {
 			for (size_t i : indices) {
 				if (representative[i] != i) continue;
+				if (sources.size() >= capacity) break;
 				outputIndex[i] = uint32_t(sources.size());
 				if (frame.raster[i].lightFlags.any(F::Particle)) ++frame.particleCount;
 				sources.push_back(std::move(frame.sources[i]));
@@ -431,7 +438,7 @@ namespace NativeLLF
 		frame.preparedCount = uint32_t(sources.size());
 		append(runtime);
 		for (size_t i = 0; i < representative.size(); ++i)
-			if (originalIdentities[i] && representative[i] != SIZE_MAX)
+			if (originalIdentities[i] && representative[i] != SIZE_MAX && outputIndex[representative[i]] != UINT32_MAX)
 				frame.sourceIndices.emplace(originalIdentities[i], outputIndex[representative[i]]);
 		frame.sources = std::move(sources);
 		frame.raster = std::move(raster);
@@ -461,7 +468,7 @@ namespace NativeLLF
 		for (const auto& light : preparedLights)
 			if (light.referenceID) preparedByID.try_emplace(light.referenceID, &light);
 		const auto append = [&](const LightLimitFix::LightData& raster, Source source) {
-			if (next->raster.size() >= capacity || !Valid(raster))
+			if (!Valid(raster))
 				return;
 			next->raster.push_back(raster);
 			next->sources.push_back(std::move(source));
@@ -480,7 +487,7 @@ namespace NativeLLF
 				return;
 			auto* shadow = skyrim_cast<RE::BSShadowLight*>(source);
 			const auto authored = FindMetadata(ni);
-			const bool authoredShadow = authored ? authored->castsShadow : shadow != nullptr;
+			const bool authoredShadow = (authored && authored->castsShadow) || shadow != nullptr;
 			const int32_t slot = shadow ? ShadowCasterManager::GetShadowSlot(shadow) : -1;
 			const bool slotValid = slot >= 0 && static_cast<uint32_t>(slot) < ShadowCasterManager::GetInstalledSlotCount();
 			const bool strict = source->portalStrict || !source->portalGraph ||
@@ -550,7 +557,7 @@ namespace NativeLLF
 		}
 		// A prepared emitter must never duplicate a live or disabled placed source.
 		for (const auto& prepared : preparedLights) {
-			if (next->raster.size() >= capacity || !prepared.referenceID || livePlaced.contains(prepared.referenceID))
+			if (!prepared.referenceID || livePlaced.contains(prepared.referenceID))
 				continue;
 			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(prepared.referenceID);
 			auto* base = ref ? ref->GetObjectReference() : nullptr;
@@ -597,8 +604,6 @@ namespace NativeLLF
 		eastl::vector<LightLimitFix::LightData> particles;
 		transport.ProcessQueuedParticleLights(particles);
 		for (const auto& particle : particles) {
-			if (next->raster.size() >= capacity)
-				break;
 			Source record{};
 			const auto& p = particle.positionWS[0].data;
 			const auto& eye = transport.eyePositionCached[0];
@@ -613,7 +618,9 @@ namespace NativeLLF
 			record.projectionValid = particle.nativeSpot.w > 0.0f;
 			append(particle, std::move(record));
 		}
-		Consolidate(*next, transport);
+		// Apply the consumer capacity only after consolidation. Prepared lights
+		// are emitted first, so runtime collection cannot exhaust their slots.
+		Consolidate(*next, transport, capacity);
 		publication.store(next, std::memory_order_release);
 		return next;
 	}

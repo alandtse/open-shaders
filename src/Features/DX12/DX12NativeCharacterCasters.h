@@ -5,6 +5,7 @@
 #include "Globals.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSDynamicTriShape.h"
+#include "RE/B/BSAtomic.h"
 #include <DirectXPackedVector.h>
 #include "VideoMemoryBudget.h"
 #include "Utils/D3D.h"
@@ -197,7 +198,7 @@ namespace DX12Native
             const size_t count = partitions->vertexCount;
             if (!count || count > 65535 || out.vertices.size() + count > kMaxVertices)
                 return false;
-            const auto* stream = static_cast<const RE::NiSkinPartition::Partition*>(nullptr);
+            const RE::NiSkinPartition::Partition* stream = nullptr;
             for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
                 const auto& part = partitions->partitions[i];
                 auto desc = part.vertexDesc;

@@ -57,7 +57,7 @@ namespace NativeLLF
 			DX12::PreparedLight value;
 		};
 		std::unordered_map<uint64_t, StationaryGroup> stationaryGroups;
-		void Consolidate(Frame& frame, LightLimitFix& transport);
+		void Consolidate(Frame& frame, LightLimitFix& transport, uint32_t capacity);
 		struct MetadataEntry
 		{
 			RE::NiPointer<RE::NiLight> identity;
