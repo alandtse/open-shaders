@@ -64,7 +64,7 @@ public:
 	ID3D11BlendState* cloudShadowBlendState = nullptr;
 
 	/** @brief Faces the reflections camera captures per frame and frames per full cube. */
-	static constexpr uint32_t kCaptureFacesPerFrame = 2;
+	static constexpr uint32_t kCaptureFacesPerFrame = 1;
 	static constexpr uint32_t kCaptureFramesPerCube = 6 / kCaptureFacesPerFrame;
 
 	static constexpr uint32_t kNeverCaptured = UINT32_MAX;

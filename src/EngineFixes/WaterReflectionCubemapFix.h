@@ -8,6 +8,9 @@ struct WaterReflectionCubemapFix : EngineFix
 
 	void Install() override;
 
+	/** @brief Whether a cube map camera belongs to this fix's exterior reflection. */
+	static bool IsExteriorReflectionCamera(const RE::NiAVObject* camera);
+
 private:
 	static void ResetCubemapOnSceneChange();
 	/** @brief Renders the reflection cubemap on sky-lit exterior frames where no water reflection rendered it. */

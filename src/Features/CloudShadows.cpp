@@ -304,9 +304,8 @@ void CloudShadows::EarlyPrepass()
 	const bool current = lastCaptureFrame != kNeverCaptured && frame - lastCaptureFrame <= kCaptureFramesPerCube &&
 	                     frame - captureResumeFrame >= kCaptureFramesPerCube;
 	if (current && std::exchange(occlusionChanged, false)) {
-		globals::profiler->BeginPass("CloudShadows::OcclusionCopy");
+		CS_GPU_PASS("CloudShadows::OcclusionCopy");
 		context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
-		globals::profiler->EndPass();
 	}
 
 	ID3D11ShaderResourceView* srv = current ? texCubemapCloudOccCopy->srv.get() : nullptr;

@@ -14,7 +14,7 @@ namespace DepthOfField
 	// Scene depth above this is sky, which the blur and the fogged variant leave untouched
 #if defined(HORIZON_FIX)
 	// Only the depth clear itself: water past the far plane is folded just inside it
-	// (HorizonFix::FoldedDepth) and is blurred and fogged like the water in front of it
+	// (HorizonFix.hlsli) and is blurred and fogged like the water in front of it
 	static const float SkyDepth = HorizonFix::SkyDepthThreshold;
 #else
 	static const float SkyDepth = 0.999998987;

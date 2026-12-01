@@ -29,7 +29,15 @@ void WaterReflectionCubemapFix::Install()
 {
 	stl::detour_thunk<Main_RenderWaterEffects>(REL::RelocationID(35561, 36560));
 	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-	stl::write_vfunc<0x35, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
+	if (globals::game::isVR)
+		stl::write_vfunc<0x36, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
+	else
+		stl::write_vfunc<0x35, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
+}
+
+bool WaterReflectionCubemapFix::IsExteriorReflectionCamera(const RE::NiAVObject* camera)
+{
+	return exteriorReflections && exteriorReflections->cubeMapCamera.get() == camera;
 }
 
 void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
@@ -70,7 +78,7 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || state->isMapMenuOpen || lastCubemapFrame == state->frameCount)
 		return;
 
-	const auto player = RE::PlayerCharacter::GetSingleton();
+	const auto player = globals::game::player;
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
 	if (!player || !player->GetParentCell() || !waterSystem)
 		return;

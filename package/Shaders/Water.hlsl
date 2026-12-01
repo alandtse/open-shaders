@@ -535,7 +535,7 @@ float GetWaterDeltaLightDistributionFromCos(float3 normal, float3 viewDirection,
  *
  * The medium composite after water (ViewAtmosphere/Composite.cs.hlsl) fogs each pixel at the distance its
  * scene depth gives. With HorizonFix that falls short of the water's true distance in two places: water past
- * the far plane is folded onto it (HorizonFix::FoldedDepth), and on a triangle that crosses the far plane the
+ * the far plane is folded onto it (HorizonFix::FoldedDepthStandard/Reversed), and on a triangle that crosses the far plane the
  * folded vertices also pull in the interpolated depth of the fragments in front of it. The skirt's tiles are
  * large, so that reaches well inside the far plane. This applies the medium from the stored point out to the
  * water itself; the composite's camera-to-stored part then completes it to the medium at the true distance:
@@ -545,13 +545,14 @@ float GetWaterDeltaLightDistributionFromCos(float3 normal, float3 viewDirection,
  * @param worldPosition Camera-relative world position of the water
  * @param storedDepth The depth this fragment writes (SV_Position.z), which the composite reads back
  * @param screenUV Screen position of the pixel
+ * @param eyeIndex Eye the pixel belongs to
  * @return Water color with the medium the stored depth misses applied
  */
-float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth, float2 screenUV)
+float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth, float2 screenUV, uint eyeIndex)
 {
 	// Where the composite reconstructs this pixel from its stored depth
-	const float4 clip = mul(FrameBuffer::CameraViewProj, float4(worldPosition, 1));
-	float4 stored = mul(FrameBuffer::CameraViewProjInverse, float4(clip.xy / clip.w, storedDepth, 1));
+	const float4 clip = mul(FrameBuffer::CameraViewProj[eyeIndex], float4(worldPosition, 1));
+	float4 stored = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(clip.xy / clip.w, storedDepth, 1));
 	stored.xyz /= stored.w;
 
 	// Only where the stored point falls measurably short of the water (about 0.2%); everywhere else the two
@@ -559,8 +560,8 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 	if (dot(stored.xyz, stored.xyz) * 1.004 >= dot(worldPosition, worldPosition))
 		return color;
 
-	const ViewAtmosphere::Medium nearMedium = ViewMedium::SampleHeightMedium(stored.xyz, screenUV, LinearSampler);
-	const ViewAtmosphere::Medium farMedium = ViewMedium::SampleHeightMedium(worldPosition, screenUV, LinearSampler);
+	const ViewAtmosphere::Medium nearMedium = ViewMedium::SampleHeightMedium(stored.xyz, screenUV, eyeIndex, LinearSampler);
+	const ViewAtmosphere::Medium farMedium = ViewMedium::SampleHeightMedium(worldPosition, screenUV, eyeIndex, LinearSampler);
 
 	// Where the near stretch is opaque the composite hides the water anyway, so skip the division
 	const float3 seen = step(1e-4, nearMedium.transmittance);
@@ -1694,7 +1695,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 #					if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
 	if (SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		finalColor = ApplyFarWaterMedium(finalColor, input.WPosition.xyz, input.HPosition.z, screenUV);
+		finalColor = ApplyFarWaterMedium(finalColor, input.WPosition.xyz, input.HPosition.z, screenUV, eyeIndex);
 #					endif
 
 #				endif
