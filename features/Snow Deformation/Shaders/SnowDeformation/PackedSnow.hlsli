@@ -1,6 +1,8 @@
 #ifndef __SNOW_DEFORMATION_PACKED_SNOW_HLSLI__
 #define __SNOW_DEFORMATION_PACKED_SNOW_HLSLI__
 
+#include "Common/Math.hlsli"
+
 /** Shading of snow pressed below its surface, shared by the domain shader that measures it and the lighting shader that applies it. */
 namespace PackedSnow
 {
@@ -16,7 +18,7 @@ namespace PackedSnow
 	// Penetration is relative to the local blanket, not the globally configured height.
 	float BlanketPenetration(float raise, float displacement)
 	{
-		return raise > 1e-3 ? saturate((raise - max(displacement, 0.0)) / raise) : 0.0;
+		return raise > EPSILON_DIVISION ? saturate((raise - max(displacement, 0.0)) / raise) : 0.0;
 	}
 
 	// Keep a thin compacted surface at shallow depths; expose the base at the ground floor.
