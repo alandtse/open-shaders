@@ -113,7 +113,8 @@ void CloudStormManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 	references.clear();
 	replacementNodes.clear();
 	replacementTextures.clear();
-	a_shaders.Add(program, L"Data\\Shaders\\PhysicalSky\\StormNdf.cs.hlsl");
+#define SKY_STORMS a_shaders
+#include "ShaderPrograms.def"
 }
 
 void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceView* pattern, uint64_t noiseRevision,
