@@ -1,10 +1,11 @@
 #pragma once
 
 #include "Features/DX12/DX12Resources.h"
-#include "Features/LightLimitFix.h"
+#include "Utils/ClusteredLightData.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -12,13 +13,15 @@
 #include <unordered_map>
 #include <vector>
 
+struct LightLimitFix;
+
 namespace NativeLLF
 {
 	/** @brief World-space emitter and the metadata needed to evaluate its shadow. */
 	struct Source
 	{
 		DX12::PreparedLight light;
-		bool authoredShadow = false, spot = false, projectionValid = false, prepared = false, flickers = false;
+		bool spot = false, projectionValid = false, prepared = false, flickers = false;
 		float3 restPosition{};
 	};
 
@@ -28,8 +31,10 @@ namespace NativeLLF
 		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
-		std::vector<LightLimitFix::LightData> raster;
+		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
+		std::array<RE::NiPoint3, 2> eyePositions{};
+		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.
 		std::unordered_map<uint64_t, uint32_t> sourceIndices;
 	};
@@ -39,13 +44,15 @@ namespace NativeLLF
 	{
 	public:
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
-		LightLimitFix::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
-		void ApplyParticleType(LightLimitFix::LightData& value, const RE::NiAVObject& emitter) const;
-		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
+		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
+		void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const;
+		/** @brief Capture engine inputs and publish the authoritative inventory for this frame. */
+		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
 		void Reset();
 	private:
+		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
 		std::optional<SpatialPolicy::Publication> spatial;
 		uint64_t groupingPublications = 0;
 		struct StationaryGroup
@@ -55,7 +62,8 @@ namespace NativeLLF
 			DX12::PreparedLight value;
 		};
 		std::unordered_map<uint64_t, StationaryGroup> stationaryGroups;
-		void Consolidate(Frame& frame, LightLimitFix& transport, uint32_t capacity);
+		ClusteredLighting::LightData BuildSceneLight(Frame& frame, LightLimitFix& placement, RE::BSLight* source, bool portalStrict);
+		void Consolidate(Frame& frame, uint32_t capacity);
 		struct MetadataEntry
 		{
 			RE::NiPointer<RE::NiLight> identity;

@@ -580,16 +580,17 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	};
 
 	PerFrame perFrame{};
-	perFrame.EnableContactShadows = settings.EnableContactShadows;
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	perFrame.EnableContactShadows = !native && settings.EnableContactShadows;
 	perFrame.ContactShadowMaxSteps = std::clamp<uint32_t>(settings.ContactShadowMaxSteps, 1u, 16u);
 	perFrame.ContactShadowMaxDistance = sanitizeFloat(settings.ContactShadowMaxDistance, 64.0f, 4096.0f);
 	perFrame.ContactShadowLength = sanitizeFloat(settings.ContactShadowLength, 1.0f, 256.0f);
 	perFrame.ContactShadowDepthThickness = sanitizeFloat(settings.ContactShadowDepthThickness, 1.0f, 128.0f);
 	perFrame.ContactShadowMinIntensity = sanitizeFloat(settings.ContactShadowMinIntensity, 0.0f, 1.0f);
-	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
+	perFrame.ShadowMapSlots = native ? 0u : ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
-	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
+	perFrame.EnableParticleContactShadows = perFrame.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
@@ -888,10 +889,15 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!a_pass || !a_pass->geometry)
 		return;
 
-	if (!roomNodes.empty()) {
-		if (RE::NiNode* roomNode = GetParentRoomNode(a_pass->geometry)) {
-			if (auto it = roomNodes.find(roomNode); it != roomNodes.cend())
-				strictLightDataTemp.RoomIndex = it->second;
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	if (RE::NiNode* roomNode = native || !roomNodes.empty() ? GetParentRoomNode(a_pass->geometry) : nullptr) {
+		if (native) {
+			if (auto* graphics = globals::game::graphicsState)
+				if (const auto inventory = NativeLLF::Get().Get(graphics->GetFrameCount()))
+					if (const auto it = inventory->roomIndices.find(roomNode); it != inventory->roomIndices.end())
+						strictLightDataTemp.RoomIndex = it->second;
+		} else if (const auto it = roomNodes.find(roomNode); it != roomNodes.end()) {
+			strictLightDataTemp.RoomIndex = it->second;
 		}
 	}
 
@@ -1332,54 +1338,6 @@ void LightLimitFix::CompileComputeShaders()
 	shadowDepthPyramidCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDepthPyramidCS.hlsl", clusterDefines, "cs_5_0");
 }
 
-std::shared_ptr<const NativeLLF::Frame> LightLimitFix::PrepareNativeLightFrame(uint32_t frame)
-{
-	const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-	if (!node || frame == UINT32_MAX) {
-		NativeLLF::Get().Reset();
-		return {};
-	}
-	for (int eyeIndex = 0; eyeIndex < eyeCount; ++eyeIndex) {
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
-		eyePositionCached[eyeIndex] = { eye.x, eye.y, eye.z };
-	}
-	RefreshJsonPlacedLightCacheFrame();
-	return NativeLLF::Get().Collect(*this, *node, frame, MAX_LIGHTS);
-}
-
-LightLimitFix::LightData LightLimitFix::BuildNativeLightData(RE::BSLight* source, bool portalStrict)
-{
-	auto* ni = source->light.get();
-	auto light = ProcessLight(source, ni);
-	Feature::ApplyPointLightColorOverrides(light.color);
-	SetPointLightTypeFlags(light, source);
-	light.fade *= source->lodDimmer;
-	if (portalStrict) {
-		const auto addRoom = [&](RE::NiNode* node) {
-			if (!node)
-				return;
-			auto it = roomNodes.find(node);
-			if (it == roomNodes.end()) {
-				if (roomNodes.size() >= 128)
-					return;
-				const auto index = static_cast<uint8_t>(roomNodes.size());
-				roomNodes.insert_or_assign(node, index);
-				light.roomFlags.SetBit(index, 1);
-			} else {
-				light.roomFlags.SetBit(it->second, 1);
-			}
-		};
-		for (const auto& room : source->rooms)
-			if (room) addRoom(static_cast<RE::NiNode*>(room));
-		for (const auto& portal : source->portals)
-			if (portal && portal->portalSharedNode) addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
-		light.lightFlags.set(LightFlags::PortalStrict);
-	}
-	ApplyJsonPlacedLightIntensityScale(light, source, ni, portalStrict, Util::IsInterior());
-	SetLightPosition(light, ni->world.translate);
-	return light;
-}
-
 void LightLimitFix::UploadLightInventory(std::span<const LightData> inventory)
 {
 	lightCount = std::min(static_cast<uint32_t>(inventory.size()), MAX_LIGHTS);
@@ -1437,7 +1395,7 @@ void LightLimitFix::UpdateLights()
 
 	if (globals::features::dx12Control.UsesNativeLLF()) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
-		const auto inventory = PrepareNativeLightFrame(frame);
+		const auto inventory = NativeLLF::Get().CaptureFrame(frame);
 		if (!inventory) {
 			clearAndUpdate();
 			return;

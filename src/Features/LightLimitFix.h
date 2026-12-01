@@ -1,12 +1,11 @@
 #pragma once
-#include "../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 
 #include "Buffer.h"
 #include "Features/LightLimitFix/ParticleLights.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
 #include "Utils/LazyShader.h"
-#include "Utils/PointLightFlags.h"
+#include "Utils/ClusteredLightData.h"
 
 #include <array>
 #include <atomic>
@@ -14,8 +13,6 @@
 #include <shared_mutex>
 #include <memory>
 #include <span>
-
-namespace NativeLLF { struct Frame; }
 
 struct LightLimitFix : OverlayFeature
 {
@@ -27,7 +24,7 @@ private:
 	void DrawLightStatistics();
 	void DrawLightDebugSettings();
 
-	static constexpr uint32_t MAX_LIGHTS = 1024;
+	static constexpr uint32_t MAX_LIGHTS = ClusteredLighting::kMaxLights;
 	static_assert(MAX_LIGHTS <= 16 * 16 * 4);
 	// Per-cluster visible-light cap; sizes the global lightIndexList pool as
 	// clusterCount * CLUSTER_MAX_LIGHTS. MUST match MAX_CLUSTER_LIGHTS in the
@@ -66,29 +63,7 @@ public:
 
 	using LightFlags = PointLightFlags::Flags;
 
-	struct PositionOpt
-	{
-		float3 data;
-		uint pad0;
-	};
-
-	struct alignas(16) LightData
-	{
-		float3 color;
-		float fade = 1.0f;
-		float radius;
-		float invRadius;
-		float fadeZone;
-		float sizeBias;
-		PositionOpt positionWS[2];
-		uint128_t roomFlags = uint32_t(0);
-		stl::enumeration<LightFlags> lightFlags;
-		uint32_t shadowMapIndex = 0;
-		uint32_t nativeShadow = DX12Native::kNoLightShadow;
-		uint32_t nativeSourceIndex = UINT32_MAX;
-		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
-	};
-	STATIC_ASSERT_ALIGNAS_16(LightData);
+	using LightData = ClusteredLighting::LightData;
 
 	struct ClusterAABB
 	{
@@ -455,9 +430,6 @@ public:
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
-	/** @brief DX11 transport for the boot-selected NativeLLF producer. */
-	std::shared_ptr<const NativeLLF::Frame> PrepareNativeLightFrame(uint32_t frame);
-	LightData BuildNativeLightData(RE::BSLight* source, bool portalStrict);
 	void UploadLightInventory(std::span<const LightData> inventory);
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();

@@ -2,6 +2,7 @@
 
 #include "CSEditor/EditorWindow.h"
 #include "Features/DX12/DX12NativeScene.h"
+#include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -16,6 +17,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -95,7 +97,15 @@ namespace NativeLLF
 			return EmitterCone(*light, authored && authored->spot ? authored->coneFov : 90.0f);
 		}
 
-		bool Valid(const LightLimitFix::LightData& value)
+		void SetLightPosition(const Frame& frame, ClusteredLighting::LightData& light, const RE::NiPoint3& position)
+		{
+			for (size_t eye = 0; eye < frame.eyePositions.size(); ++eye) {
+				const auto relative = position - frame.eyePositions[eye];
+				light.positionWS[eye].data = { relative.x, relative.y, relative.z };
+			}
+		}
+
+		bool Valid(const ClusteredLighting::LightData& value)
 		{
 			return !value.lightFlags.any(F::Disabled) && std::isfinite(value.radius) && value.radius > 1e-4f &&
 				std::isfinite(value.fade) && value.fade > 0.0f &&
@@ -147,7 +157,7 @@ namespace NativeLLF
 		return ReadAuthored(*form);
 	}
 
-	LightLimitFix::LightData Producer::BuildLight(RE::BSLight* source, RE::NiLight* light)
+	ClusteredLighting::LightData Producer::BuildLight(RE::BSLight* source, RE::NiLight* light)
 	{
 		const auto& raw = light->GetLightRuntimeData();
 		const auto authored = FindMetadata(light);
@@ -173,7 +183,7 @@ namespace NativeLLF
 		}
 		const auto& editor = EditorWindow::GetSingleton()->lightEditor;
 		editor.ApplyOverrides(light, &snapshot);
-		LightLimitFix::LightData result{};
+		ClusteredLighting::LightData result{};
 		result.lightFlags = snapshot.flags;
 		result.lightFlags.reset(F::Shadow);
 		result.color = { snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
@@ -206,7 +216,7 @@ namespace NativeLLF
 		return result;
 	}
 
-	void Producer::ApplyParticleType(LightLimitFix::LightData& value, const RE::NiAVObject& emitter) const
+	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const
 	{
 		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
 		if (!mode) return;
@@ -239,13 +249,12 @@ namespace NativeLLF
 		metadataFrame = 0;
 	}
 
-	void Producer::Consolidate(Frame& frame, LightLimitFix& transport, uint32_t capacity)
+	void Producer::Consolidate(Frame& frame, uint32_t capacity)
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto settings = scene.NativeLLFSpatialSettings();
 		const auto interval = scene.NativeLLFObservationInterval();
 		if (spatial && spatial->signature.settings != settings) stationaryGroups.clear();
-		const bool allShadows = scene.ShadowOverdriveEnabled();
 		frame.inputCount = uint32_t(frame.sources.size());
 		std::vector<size_t> representative(frame.sources.size());
 		std::iota(representative.begin(), representative.end(), size_t{ 0 });
@@ -254,8 +263,7 @@ namespace NativeLLF
 		std::vector<size_t> prepared, runtime;
 		for (size_t i = 0; i < frame.sources.size(); ++i) {
 			auto& source = frame.sources[i];
-			source.light.nativeShadowEligible = (!source.spot || source.projectionValid) &&
-				(allShadows || source.authoredShadow);
+			source.light.nativeShadowEligible = !source.spot || source.projectionValid;
 			originalIdentities.push_back(source.light.runtimeIdentity);
 			(source.prepared ? prepared : runtime).push_back(i);
 		}
@@ -329,7 +337,6 @@ namespace NativeLLF
 					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
 						runtimeGroupKey = value.runtimeIdentity;
 					if (moveOrigin) {
-						source.authoredShadow |= member.authoredShadow;
 						light.nativeShadowEligible |= value.nativeShadowEligible;
 						allStrict &= data.lightFlags.any(F::PortalStrict);
 						std::array<uint32_t, 4> memberRooms{};
@@ -397,7 +404,7 @@ namespace NativeLLF
 					}
 				}
 				light.flags = raster.lightFlags.underlying();
-				transport.SetLightPosition(raster, { light.position.x, light.position.y, light.position.z });
+				SetLightPosition(frame, raster, { light.position.x, light.position.y, light.position.z });
 			};
 			const auto& grouping = spatial->grouping;
 			for (size_t i = 0; i < grouping.preparedRuntime.size(); ++i) {
@@ -418,7 +425,7 @@ namespace NativeLLF
 		// Build both outputs from the same representative order, with prepared
 		// anchors first. Original live identities survive merging as slot aliases.
 		std::vector<Source> sources;
-		std::vector<LightLimitFix::LightData> raster;
+		std::vector<ClusteredLighting::LightData> raster;
 		sources.reserve(frame.sources.size());
 		raster.reserve(frame.raster.size());
 		std::vector<uint32_t> outputIndex(frame.sources.size(), UINT32_MAX);
@@ -444,6 +451,57 @@ namespace NativeLLF
 		frame.groupingPublications = groupingPublications;
 	}
 
+	ClusteredLighting::LightData Producer::BuildSceneLight(Frame& frame, LightLimitFix& placement, RE::BSLight* source, bool portalStrict)
+	{
+		auto* ni = source->light.get();
+		auto light = BuildLight(source, ni);
+		Feature::ApplyPointLightColorOverrides(light.color);
+		light.fade *= source->lodDimmer;
+		if (portalStrict) {
+			const auto addRoom = [&](RE::NiNode* node) {
+				if (!node)
+					return;
+				auto it = frame.roomIndices.find(node);
+				if (it == frame.roomIndices.end()) {
+					if (frame.roomIndices.size() >= sizeof(light.roomFlags) * CHAR_BIT)
+						return;
+					const auto index = static_cast<uint8_t>(frame.roomIndices.size());
+					frame.roomIndices.insert_or_assign(node, index);
+					light.roomFlags.SetBit(index, 1);
+				} else {
+					light.roomFlags.SetBit(it->second, 1);
+				}
+			};
+			for (const auto& room : source->rooms)
+				if (room) addRoom(static_cast<RE::NiNode*>(room));
+			for (const auto& portal : source->portals)
+				if (portal && portal->portalSharedNode) addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
+			light.lightFlags.set(F::PortalStrict);
+		}
+		placement.ApplyJsonPlacedLightIntensityScale(light, source, ni, portalStrict, Util::IsInterior());
+		SetLightPosition(frame, light, ni->world.translate);
+		return light;
+	}
+
+	std::shared_ptr<const Frame> Producer::CaptureFrame(uint32_t frame)
+	{
+		const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
+		if (!node || frame == UINT32_MAX) {
+			Reset();
+			return {};
+		}
+		if (auto existing = Get(frame))
+			return existing;
+
+		auto& particleInput = globals::features::lightLimitFix;
+		for (int eyeIndex = 0; eyeIndex < particleInput.eyeCount; ++eyeIndex) {
+			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+			particleInput.eyePositionCached[eyeIndex] = { eye.x, eye.y, eye.z };
+		}
+		particleInput.RefreshJsonPlacedLightCacheFrame();
+		return Collect(particleInput, *node, frame, ClusteredLighting::kMaxLights);
+	}
+
 	std::shared_ptr<const Frame> Producer::Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity)
 	{
 		if (auto existing = Get(frame))
@@ -459,14 +517,15 @@ namespace NativeLLF
 		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
 		next->sources.reserve(capacity);
-		transport.roomNodes.clear();
+		for (int eyeIndex = 0; eyeIndex < transport.eyeCount; ++eyeIndex)
+			next->eyePositions[eyeIndex] = transport.eyePositionCached[eyeIndex];
 		std::unordered_set<const RE::NiLight*> seen;
 		std::unordered_set<uint32_t> livePlaced;
 		const auto preparedLights = globals::features::dx12Resources.GetPreparedLights();
 		std::unordered_map<uint32_t, const DX12::PreparedLight*> preparedByID;
 		for (const auto& light : preparedLights)
 			if (light.referenceID) preparedByID.try_emplace(light.referenceID, &light);
-		const auto append = [&](const LightLimitFix::LightData& raster, Source source) {
+		const auto append = [&](const ClusteredLighting::LightData& raster, Source source) {
 			if (!Valid(raster))
 				return;
 			next->raster.push_back(raster);
@@ -483,17 +542,14 @@ namespace NativeLLF
 			if (placed) livePlaced.insert(placed);
 			if (ni->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 				return;
-			auto* shadow = skyrim_cast<RE::BSShadowLight*>(source);
 			const auto authored = FindMetadata(ni);
-			const bool authoredShadow = (authored && authored->castsShadow) || shadow != nullptr;
 			const bool strict = source->portalStrict || !source->portalGraph ||
 				(globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
-			auto raster = transport.BuildNativeLightData(source, strict);
+			auto raster = BuildSceneLight(*next, transport, source, strict);
 			const auto& p = ni->world.translate;
 			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
 				return;
 			Source record{};
-			record.authoredShadow = authoredShadow;
 			record.prepared = placed && preparedByID.contains(placed);
 			record.light.referenceID = placed ? placed : owner;
 			record.light.runtimeIdentity = reinterpret_cast<uintptr_t>(ni);
@@ -560,7 +616,7 @@ namespace NativeLLF
 			// A prepared spotlight without a live projection is not a point-light substitute.
 			if (authored.spot)
 				continue;
-			LightLimitFix::LightData raster{};
+			ClusteredLighting::LightData raster{};
 			raster.color = prepared.color;
 			Feature::ApplyPointLightColorOverrides(raster.color);
 			raster.fade = prepared.fade;
@@ -576,9 +632,8 @@ namespace NativeLLF
 				raster.sizeBias = ISLMath::ScaledUnitsSq * authored.size * authored.size * 0.5f;
 			}
 			raster.invRadius = raster.radius > 0 ? 1.0f / raster.radius : 0.0f;
-			transport.SetLightPosition(raster, { prepared.position.x, prepared.position.y, prepared.position.z });
+			SetLightPosition(*next, raster, { prepared.position.x, prepared.position.y, prepared.position.z });
 			Source record{};
-			record.authoredShadow = authored.castsShadow;
 			record.prepared = true;
 			record.light = prepared;
 			record.restPosition = prepared.position;
@@ -593,12 +648,12 @@ namespace NativeLLF
 			livePlaced.insert(prepared.referenceID);
 		}
 		// Existing particle recognition is a shared engine input, not a second scene walk.
-		eastl::vector<LightLimitFix::LightData> particles;
+		eastl::vector<ClusteredLighting::LightData> particles;
 		transport.ProcessQueuedParticleLights(particles);
 		for (const auto& particle : particles) {
 			Source record{};
 			const auto& p = particle.positionWS[0].data;
-			const auto& eye = transport.eyePositionCached[0];
+			const auto& eye = next->eyePositions[0];
 			record.light.position = { p.x + eye.x, p.y + eye.y, p.z + eye.z };
 			record.restPosition = record.light.position;
 			record.light.color = particle.color;
@@ -612,7 +667,7 @@ namespace NativeLLF
 		}
 		// Apply the consumer capacity only after consolidation. Prepared lights
 		// are emitted first, so runtime collection cannot exhaust their slots.
-		Consolidate(*next, transport, capacity);
+		Consolidate(*next, capacity);
 		publication.store(next, std::memory_order_release);
 		return next;
 	}

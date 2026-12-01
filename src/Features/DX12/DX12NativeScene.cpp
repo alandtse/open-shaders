@@ -3,7 +3,6 @@
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 
 #include "../LightLimitFix/ShadowCasterMath.h"
-#include "../LightLimitFix.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../Upscaling.h"
 #include "DX12Control.h"
@@ -36,8 +35,6 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
-		bool overdrive = shadowOverdrive.load();
-		if (ImGui::Checkbox(T("menu.dx12.overdrive.all_shadows", "Shadow Overdrive"), &overdrive)) shadowOverdrive.store(overdrive);
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -45,10 +42,6 @@ void DX12NativeScene::DrawSettings()
 		const char* particleModes[]{ T("menu.dx12.overdrive.particle_original", "Original"), T("menu.dx12.overdrive.particle_point", "Point"), T("menu.dx12.overdrive.particle_spot", "Spot") };
 		if (ImGui::Combo(T("menu.dx12.overdrive.particle_type", "Particle light type"), &particleMode, particleModes, int(std::size(particleModes))))
 			particleLightMode.store(uint32_t(particleMode));
-		bool exclude = nearExclusion.load();
-		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
-		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_radius_per_light", "Exclusion radius per light (units)"), &exclusionRadiusPerLight, 0.0f, 128.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat(T("menu.dx12.overdrive.shadow_reach", "Vanilla shadow reach multiplier"), &shadowReach, 1.0f, 3.0f, "%.2f");
 		bool alternate = characterUpdateInterval.load(std::memory_order_relaxed) == 2u;
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.character_alternate", "Alternate-frame character updates"), &alternate))
 			characterUpdateInterval.store(alternate ? 2u : 1u, std::memory_order_relaxed);
@@ -180,15 +173,9 @@ void DX12NativeScene::DrawOverlay()
 void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
-	shadowOverdrive.store(overdrive.value("ShadowOverdrive", true));
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	characterUpdateInterval.store(std::clamp(overdrive.value("CharacterUpdateInterval", 1u), 1u, 2u), std::memory_order_relaxed);
-	nearExclusion.store(overdrive.value("NearExclusion", true));
-	// Convert saved diameter settings once; the new control is a radius.
-	const float savedExclusion = overdrive.value("ExclusionRadiusPerLight", overdrive.value("ExclusionDiameter", 32.0f) * 0.5f);
-	exclusionRadiusPerLight = std::isfinite(savedExclusion) ? std::clamp(savedExclusion, 0.0f, 128.0f) : 16.0f;
-	shadowReach = std::clamp(overdrive.value("ShadowReach", 1.2f), 1.0f, 3.0f);
 	outdoorShadowOffloading = input.value("OutdoorShadowOffloading", false);
 	debugOffloadLights.store(input.value("DebugNativeLights", false), std::memory_order_relaxed);
 	const auto profile = input.value("FullRT", json::object());
@@ -220,21 +207,15 @@ void DX12NativeScene::SaveSettings(json& output)
 						{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 						{ "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
 						{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
-		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
-			{ "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() },
-			{ "ExclusionRadiusPerLight", exclusionRadiusPerLight }, { "ShadowReach", shadowReach },
+		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() },
 			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
-	shadowOverdrive.store(true);
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
 	characterUpdateInterval.store(1u, std::memory_order_relaxed);
-	nearExclusion.store(true);
-	exclusionRadiusPerLight = 16.0f;
-	shadowReach = 1.2f;
 	outdoorShadowOffloading = false;
 	outdoorFullRT = false;
 	debugOffloadLights.store(false, std::memory_order_relaxed);
@@ -691,7 +672,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	std::shared_ptr<const DX12Native::NativeLightPublication> fullInventory;
 	std::shared_ptr<const NativeLLF::Frame> nativeFrame;
 	if (overdrive)
-		nativeFrame = globals::features::lightLimitFix.PrepareNativeLightFrame(frame);
+		nativeFrame = NativeLLF::Get().CaptureFrame(frame);
 	if (fullRT && !overdrive) {
 		if (!backend) {
 			std::string reason;
@@ -786,6 +767,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
 	raster.Capture(*backend, Util::GetCurrentSceneDepthSRV(false),
 		&globals::game::frameBufferCached.nonVR, frame);
+	constexpr float kNativeShadowReach = 1.2f;
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
@@ -795,8 +777,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.nativeLights = fullInventory,
 		.uploadLights = moving != 0,
 		.captureLightVisibility = overdrive || (fullRT && globals::state->IsDeveloperMode() && lightVisibilityExperiment.load(std::memory_order_relaxed)),
-		.reach = overdrive ? shadowReach : 0.0f,
-		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionRadiusPerLight : 0.0f) : 16.0f,
+		.reach = overdrive ? kNativeShadowReach : 0.0f,
 		.overdrive = overdrive,
 		.characters = std::move(characters)
 	};
