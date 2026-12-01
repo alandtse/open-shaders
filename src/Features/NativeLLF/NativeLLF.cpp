@@ -64,6 +64,19 @@ namespace NativeLLF
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		struct GetSceneLuminance
+		{
+			static float thunk(RE::ShadowSceneNode* node, RE::NiPoint3& target, int& hits, float& sunlight,
+				float& lightLevel, RE::NiLight& reference, int32_t shadowMask)
+			{
+				auto result = func(node, target, hits, sunlight, lightLevel, reference, shadowMask);
+				if (globals::shaderCache->IsEnabled())
+					Get().AddParticleLuminance(target, hits, result);
+				return result;
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		AuthoredLight ReadAuthored(const RE::TESObjectLIGH& light)
 		{
 			auto result = Policy::MakeAuthoredLight(light.formID,
@@ -169,12 +182,30 @@ namespace NativeLLF
 	{
 		stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
 		stl::detour_thunk<GetLightLuminance>(REL::RelocationID(101303, 108292));
+		stl::write_thunk_call<GetSceneLuminance>(
+			REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
+		Get().InstallParticleInput();
 	}
 
 	Producer& Get()
 	{
 		static Producer producer;
 		return producer;
+	}
+
+	void Producer::InstallParticleInput()
+	{
+		particleInput.Install();
+	}
+
+	void Producer::ConfigureParticleInput(const ParticleLighting::Settings& controls)
+	{
+		particleInput.Configure(controls);
+	}
+
+	void Producer::AdvanceParticleInput()
+	{
+		particleInput.AdvanceFrame();
 	}
 
 	void Producer::ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored)
@@ -361,6 +392,7 @@ namespace NativeLLF
 	void Producer::Reset()
 	{
 		publication.store(nullptr, std::memory_order_release);
+		particleInput.ClearEmitters();
 		spatial.reset();
 		stationaryGroups.clear();
 		groupingPublications = 0;
@@ -634,7 +666,7 @@ namespace NativeLLF
 		}
 		auto next = std::make_shared<Frame>();
 		next->frame = frame;
-		next->particleDetectionEnabled = transport.settings.EnableParticleLightsDetection;
+		next->particleDetectionEnabled = particleInput.DetectionEnabled();
 		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
 		next->sources.reserve(capacity);
@@ -771,7 +803,10 @@ namespace NativeLLF
 		}
 		// Existing particle recognition is a shared engine input, not a second scene walk.
 		eastl::vector<ClusteredLighting::LightData> particles;
-		transport.ProcessQueuedParticleLights(particles);
+		particleInput.Collect(particles, next->eyePositions.data(), transport.eyeCount,
+			[](ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) {
+				Get().ApplyParticleType(value, emitter);
+			}, globals::features::dx12NativeScene.ParticleLightMode() == 2u);
 		for (const auto& particle : particles) {
 			Source record{};
 			const auto& p = particle.positionWS[0].data;

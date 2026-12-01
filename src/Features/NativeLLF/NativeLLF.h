@@ -2,6 +2,7 @@
 
 #include "Features/DX12/DX12Resources.h"
 #include "Utils/ClusteredLightData.h"
+#include "Utils/ParticleLightPipeline.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 
@@ -44,6 +45,13 @@ namespace NativeLLF
 	class Producer
 	{
 	public:
+		/** @brief Select the native particle acquisition pipeline. */
+		void InstallParticleInput();
+		/** @brief Import the current particle controls for native emitter acquisition. */
+		void ConfigureParticleInput(const ParticleLighting::Settings& controls);
+		/** @brief Promote the native emitter queue for the next render frame. */
+		void AdvanceParticleInput();
+		uint32_t ParticleEmitterCount() const { return particleInput.EmitterCount(); }
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
 		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
 		void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const;
@@ -57,6 +65,7 @@ namespace NativeLLF
 		void AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const;
 		void Reset();
 	private:
+		ParticleLighting::Pipeline particleInput;
 		std::shared_ptr<const Frame> Collect(LightLimitFix& transport, RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
 		std::optional<SpatialPolicy::Publication> spatial;
 		uint64_t groupingPublications = 0;

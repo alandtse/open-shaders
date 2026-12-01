@@ -20,6 +20,18 @@ void DX12Control::PostPostLoad()
 		NativeLLF::InstallEngineLightHooks();
 }
 
+void DX12Control::Reset()
+{
+	if (UsesNativeLLF())
+		NativeLLF::Get().AdvanceParticleInput();
+}
+
+void DX12Control::OnSceneTransitionReset(bool opening)
+{
+	if (opening && UsesNativeLLF())
+		NativeLLF::Get().Reset();
+}
+
 void DX12Control::DrawSimpleSettings()
 {
 	const char* modes[]{ T("menu.dx12.mode.overdrive", "DX12 Shadows") };

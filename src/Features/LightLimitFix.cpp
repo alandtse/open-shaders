@@ -315,7 +315,8 @@ void LightLimitFix::DrawLightStatistics()
 {
 	if (ImGui::TreeNodeEx(T("feature.light_limit_fix.statistics", "Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_clustered_light_count", "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
-		auto particleLightCountValue = particleLightCount.load(std::memory_order_relaxed);
+		auto particleLightCountValue = globals::features::dx12Control.UsesNativeLLF() ?
+			NativeLLF::Get().ParticleEmitterCount() : particleLighting.EmitterCount();
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_particle_lights_count", "Particle Lights Count : {}"), std::make_format_args(particleLightCountValue)).c_str());
 		auto bufferedParticleLightCountValue = bufferedParticleLightCount.load(std::memory_order_relaxed);
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.particle_light_count", "Particle Lights : {}"), std::make_format_args(bufferedParticleLightCountValue)).c_str());
@@ -757,35 +758,19 @@ void LightLimitFix::Reset()
 	effectLightValidationCache.clear();
 	bufferedParticleLightCount.store(0, std::memory_order_relaxed);
 
-	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
-	for (auto& particleLight : currentParticleLights) {
-		if (!particleLight.node)
-			continue;
-
-		if (!particleLight.billboard) {
-			if (const auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node)) {
-				if (auto particleData = particleSystem->GetParticlesRuntimeData().particleData.get())
-					particleData->DecRefCount();
-			}
-		}
-		particleLight.node->DecRefCount();
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		NativeLLF::Get().ConfigureParticleInput(settings);
+	} else {
+		particleLighting.Configure(settings);
+		particleLighting.AdvanceFrame();
 	}
-	currentParticleLights.clear();
-	std::swap(currentParticleLights, queuedParticleLights);
-	particleLightCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-	// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-	particleLightsReferences.clear();
 	jsonPlacedLightCache.clear();
 }
 
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (opening)
-			NativeLLF::Get().Reset();
+	if (globals::features::dx12Control.UsesNativeLLF())
 		return;
-	}
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
@@ -839,7 +824,8 @@ void LightLimitFix::RestoreDefaultSettings()
 json LightLimitFix::GetDiagnostics()
 {
 	json diagnostics{
-		{ "particleLightCount", particleLightCount.load(std::memory_order_relaxed) },
+		{ "particleLightCount", globals::features::dx12Control.UsesNativeLLF() ?
+			NativeLLF::Get().ParticleEmitterCount() : particleLighting.EmitterCount() },
 		{ "lightCount", clusteredLightCount.load(std::memory_order_relaxed) },
 		{ "maxLights", MAX_LIGHTS },
 	};
@@ -1181,9 +1167,15 @@ bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
 
 void LightLimitFix::PostPostLoad()
 {
-	particleLights.GetConfigs();
-	Hooks::Install();
-	if (!globals::features::dx12Control.UsesNativeLLF()) {
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	if (native) {
+		NativeLLF::Get().ConfigureParticleInput(settings);
+	} else {
+		particleLighting.Configure(settings);
+		particleLighting.Install(&loaded);
+	}
+	Hooks::Install(!native);
+	if (!native) {
 		LightAttach::Install();
 		ShadowCasterManager::Init(settings.ShadowSettings);
 		ShadowCasterManager::Install(settings.ShadowSettings);
@@ -1270,6 +1262,20 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 	bsLight->luminance = luminance;
 
 	return luminance;
+}
+
+float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
+	RE::ShadowSceneNode* shadowSceneNode,
+	RE::NiPoint3& targetPosition,
+	int& numHits,
+	float& sunLightLevel,
+	float& lightLevel,
+	RE::NiLight& refLight,
+	int32_t shadowBitMask)
+{
+	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
+	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
+	return ret;
 }
 
 void LightLimitFix::DataLoaded()
@@ -1362,8 +1368,7 @@ void LightLimitFix::UpdateLights()
 	if (!context || !lights || !lights->resource) {
 		// Drop last frame's particle lights so AddParticleLightLuminance (gameplay
 		// thread) can't keep feeding stale lights into NPC detection on this early-out.
-		std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-		cachedParticleLights.clear();
+		particleLighting.ClearBaselineLuminance();
 		return;
 	}
 
@@ -1374,10 +1379,7 @@ void LightLimitFix::UpdateLights()
 		// Drop last frame's particle lights too: AddParticleLightLuminance reads
 		// cachedParticleLights on the gameplay thread, so a bare early-return here
 		// would leave stale lights contributing to NPC light-level detection.
-		{
-			std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-			cachedParticleLights.clear();
-		}
+		particleLighting.ClearBaselineLuminance();
 		UpdateStructure();
 	};
 
@@ -1591,7 +1593,7 @@ void LightLimitFix::UpdateLights()
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::ParticleLightsCPU");
 		const auto particleBufferStart = lightsData.size();
-		ProcessQueuedParticleLights(lightsData);
+		particleLighting.Collect(lightsData, eyePositionCached, eyeCount);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
 	}
 

@@ -30,6 +30,8 @@ struct DX12Control final : Feature
 	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
 	void PostPostLoad() override;
+	void Reset() override;
+	void OnSceneTransitionReset(bool opening) override;
 	void DrawSettings() override;
 	void LoadSettings(json& input) override;
 	void SaveSettings(json& output) override;
