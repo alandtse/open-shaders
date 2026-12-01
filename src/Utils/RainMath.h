@@ -17,7 +17,12 @@ namespace Util::Rain
 		return (density / (density + 1.0f)) * (thunder ? 1.0f : 0.72f);
 	}
 
-	enum class PrecipitationKind { Unknown, Rain, Other };
+	enum class PrecipitationKind
+	{
+		Unknown,
+		Rain,
+		Other
+	};
 
 	struct WeatherNameHints
 	{

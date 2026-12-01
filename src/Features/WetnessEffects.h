@@ -238,5 +238,4 @@ private:
 	mutable Util::FrameLatch characterWetnessFrame;
 	mutable Util::FrameLatch rainTimerFrame;
 	bool splashesOfStormsLoaded = false;
-
 };

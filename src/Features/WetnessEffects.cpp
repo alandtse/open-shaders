@@ -1057,9 +1057,11 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData() const
 				if (const auto* rain = current.liveEmitter ? current.liveEmitter : previous.liveEmitter)
 					data.OcclusionViewProj = rain->occlusionProjection;
 				const float currentRain = current.liveEmitter ?
-				    current.rain.intensity * linearstep(Util::Rain::FadeInThreshold(current.fadeIn), 1.0f, blend) : 0.0f;
+				                              current.rain.intensity * linearstep(Util::Rain::FadeInThreshold(current.fadeIn), 1.0f, blend) :
+				                              0.0f;
 				const float previousRain = previous.liveEmitter ?
-				    previous.rain.intensity * (1.0f - linearstep(0.0f, previous.fadeOut / 255.0f, blend)) : 0.0f;
+				                               previous.rain.intensity * (1.0f - linearstep(0.0f, previous.fadeOut / 255.0f, blend)) :
+				                               0.0f;
 				data.Raining = std::min(1.0f, currentRain + previousRain);
 
 				const auto surface = Util::Rain::BlendSurfaceWetness(

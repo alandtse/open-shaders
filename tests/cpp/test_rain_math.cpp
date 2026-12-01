@@ -63,8 +63,7 @@ TEST_CASE("Storm detection ignores default lightning timing without thunder soun
 	CHECK_FALSE(HasThunderTiming(0, 0, 255));
 	CHECK_FALSE(HasThunderTiming(102, 128, 0));
 	CHECK(HasThunderTiming(102, 128, 255));
-	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f,
-		.thunder = HasThunderTiming(0, 255, 255), .name = WeatherHints("RainVT") });
+	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f, .thunder = HasThunderTiming(0, 255, 255), .name = WeatherHints("RainVT") });
 	CHECK_FALSE(rain.storm);
 	CHECK(SurfaceTargets(rain.intensity, rain.storm).puddles == Catch::Approx(0.38087f).margin(0.0001f));
 	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .name = WeatherHints("StormTU") });
@@ -82,8 +81,7 @@ TEST_CASE("Rain detection falls back to live density for scripted rain", "[rain]
 	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = 0.0f }).intensity == 0.0f);
 	const auto scriptedRain = DetectWeather({ .live = Kind::Rain, .liveDensity = 2.0f, .authoredDensity = 0.0f });
 	CHECK(scriptedRain.intensity > fallback.intensity);
-	const auto transitioning = DetectWeather({ .live = Kind::Rain, .authored = Kind::Rain,
-		.liveDensity = 0.25f, .authoredDensity = 3.0f });
+	const auto transitioning = DetectWeather({ .live = Kind::Rain, .authored = Kind::Rain, .liveDensity = 0.25f, .authoredDensity = 3.0f });
 	CHECK(transitioning.intensity == IntensityFromDensity(3.0f, false));
 }
 

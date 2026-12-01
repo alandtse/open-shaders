@@ -47,7 +47,8 @@ namespace Util::Rain
 		WeatherRain result;
 		RainObservation observation;
 		const auto* property = geometry ?
-		    netimmerse_cast<RE::BSParticleShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
+		                           netimmerse_cast<RE::BSParticleShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get()) :
+		                           nullptr;
 		if (const auto* emitter = property ? property->particleEmitter : nullptr) {
 			using Emitter = RE::BSParticleShaderEmitter::EMITTER_TYPE;
 			const auto type = emitter->emitterType.get();
@@ -74,24 +75,25 @@ namespace Util::Rain
 				if (count > static_cast<std::uint32_t>(Field::kParticleType)) {
 					const auto type = particles->GetSettingValue(Field::kParticleType).i;
 					observation.authored = type == static_cast<std::uint32_t>(Particle::ParticleType::kRain) ?
-					                           PrecipitationKind::Rain : PrecipitationKind::Other;
+					                           PrecipitationKind::Rain :
+					                           PrecipitationKind::Other;
 				}
 				// Skyrim also uses the rain particle type for upward-blowing debris.
 				if (count > static_cast<std::uint32_t>(Field::kGravityVelocity) &&
-				    particles->GetSettingValue(Field::kGravityVelocity).f < 0.0f)
+					particles->GetSettingValue(Field::kGravityVelocity).f < 0.0f)
 					observation.authored = PrecipitationKind::Other;
 				if (count > static_cast<std::uint32_t>(Field::kParticleDensity))
 					observation.authoredDensity = particles->GetSettingValue(Field::kParticleDensity).f;
 			}
 			if (observation.live != PrecipitationKind::Other && observation.authored != PrecipitationKind::Other &&
-			    (observation.live == PrecipitationKind::Rain || observation.hasParticleData)) {
+				(observation.live == PrecipitationKind::Rain || observation.hasParticleData)) {
 				const auto start = static_cast<std::uint8_t>(weather->data.thunderLightningBeginFadeIn);
 				const auto end = static_cast<std::uint8_t>(weather->data.thunderLightningEndFadeOut);
 				const auto frequency = static_cast<std::uint8_t>(weather->data.thunderLightningFrequency);
 				observation.thunder = HasThunderTiming(start, end, frequency) ||
 				                      std::ranges::any_of(weather->sounds, [](const auto* sound) {
-					                      return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
-				                      });
+										  return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
+									  });
 				observation.name = GetWeatherNameHints(*weather);
 			}
 		}
