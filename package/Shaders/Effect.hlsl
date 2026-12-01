@@ -587,7 +587,7 @@ float3 ApplyEnbAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 
 bool UseAmbientEffectLighting()
 {
-	return SharedData::csUtilitySettings.useAmbientEffectLighting && !SharedData::InMapMenu &&
+	return SharedData::csUtilitySettings.useAmbientEffectLighting && !SharedData::InInterior && !SharedData::InMapMenu &&
 	       (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 }
 
