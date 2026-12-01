@@ -51,13 +51,6 @@ void DX12NativeScene::DrawSettings()
 void DX12NativeScene::DrawDevSettings()
 {
 	const auto& control = globals::features::dx12Control;
-	if (!control.IsShadowOffloadMode() && !control.IsFullRTMode())
-		return;
-	if (!control.UsesNativeLLF()) {
-		bool early = earlyTraceExperiment.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.early_trace", "Experimental depth-prepass trace"), &early))
-			earlyTraceExperiment.store(early, std::memory_order_relaxed);
-	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
 		coverageAudit.store(audit, std::memory_order_relaxed);
@@ -67,16 +60,6 @@ void DX12NativeScene::DrawDevSettings()
 	if (ImGui::Checkbox(T("menu.dx12.scene.debug_shadow_mask", "Show ray-traced shadow mask"), &debugMask))
 		DX12Native::compositeShadowDebugView.store(debugMask, std::memory_order_relaxed);
 	if (control.IsFullRTMode()) {
-		if (!control.UsesNativeLLF()) {
-			bool slices = lightVisibilityExperiment.load(std::memory_order_relaxed);
-			if (ImGui::Checkbox(T("menu.dx12.scene.light_visibility", "Experimental per-light visibility (producer only)"), &slices))
-				lightVisibilityExperiment.store(slices, std::memory_order_relaxed);
-		}
-		if (!control.UsesNativeLLF()) {
-			bool exact = exactShadowLights.load(std::memory_order_relaxed);
-			if (ImGui::Checkbox(T("menu.dx12.scene.exact_shadow_lights", "Experimental exact shadow-light origins"), &exact))
-				exactShadowLights.store(exact, std::memory_order_relaxed);
-		}
 		int unify = int(runtimeUnificationRadius.load(std::memory_order_relaxed));
 		int exclude = int(preparedExclusionRadius.load(std::memory_order_relaxed));
 		if (ImGui::SliderInt(T("menu.dx12.scene.runtime_unification_radius", "Runtime light unification radius (units)"), &unify, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
@@ -180,7 +163,7 @@ void DX12NativeScene::LoadSettings(json& input)
 void DX12NativeScene::SaveSettings(json& output)
 {
 	output = { { "DebugNativeLights", debugOffloadLights.load(std::memory_order_relaxed) },
-		{ "FullRT", { { "ShadowQualityMode", DX12Native::kShadowQualityRaw },
+		{ "FullRT", {
 						{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 						{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 						{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
@@ -349,7 +332,7 @@ bool DX12NativeScene::WantsDepthPrepassReadyHook() const { return WantsRenderPas
 
 void DX12NativeScene::OnDepthPrepassReady()
 {
-	if ((!globals::features::dx12Control.UsesNativeLLF() && (!earlyTraceExperiment.load(std::memory_order_relaxed) || !globals::state || !globals::state->IsDeveloperMode())) ||
+	if (!globals::features::dx12Control.UsesNativeLLF() ||
 		GetFrameNativeMode() == DX12::SCMNativeMode::Disabled)
 		return;
 	CS_GPU_PASS("DX12NativeScene::DepthPrepassReady");
@@ -394,7 +377,7 @@ void DX12NativeScene::PreShadowMaps()
 		const auto mode = DX12::SelectSCMNativeMode(control.IsActive(), globals::game::isVR,
 			control.IsShadowOffloadMode(), control.IsFullRTMode(), CanOffloadShadowsInCurrentCell());
 		const auto previous = frameNativeMode.exchange(mode, std::memory_order_acq_rel);
-		const bool exact = mode == DX12::SCMNativeMode::FullRT && !control.UsesNativeLLF() && globals::state->IsDeveloperMode() && exactShadowLights.load(std::memory_order_relaxed);
+		constexpr bool exact = false;
 		const bool previousExact = frameExactShadowLights.exchange(exact, std::memory_order_acq_rel);
 		if (previous != mode || previousExact != exact) {
 			std::scoped_lock lock(runtimeLightMutex);
@@ -533,10 +516,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
-		.quality = DX12Native::kShadowQualityRaw,
 		.captureDebugLights = WantsLightPreview(DX12::SCMNativeMode::FullRT),
 		.debugPreparedCount = nativeFrame->preparedCount,
-		.captureLightVisibility = true,
 		.reach = kNativeShadowReach,
 		.overdrive = true,
 		.characters = std::move(characters)

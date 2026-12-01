@@ -23,10 +23,8 @@ namespace DX12Native
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
-		uint32_t quality = kShadowQualityOffloading;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
-		bool captureLightVisibility = false;
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
