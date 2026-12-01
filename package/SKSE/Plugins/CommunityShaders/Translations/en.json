@@ -4297,6 +4297,7 @@
     "feature.post_processing.physical_lens.threshold_hint": "Minimum highlight brightness relative to scene exposure. Raise it to restrict the effect to brighter lights; lower it to include more highlights.",
     "feature.post_processing.physical_lens.zoom": "Zoom Position (Wide to Tele)",
     "feature.post_processing.physical_lens.zoom_hint": "Changes the lens flare appearance from wide-angle to telephoto. Scene framing stays fixed.",
+    "feature.post_processing.pipeline_unavailable": "Post Processing settings are available once the rendering pipeline has initialized.",
     "feature.post_processing.recompile_shaders_for_this_sub_feature_only": "Recompile shaders for this sub-feature only.",
     "feature.post_processing.tint_values": "Tint",
     "feature.post_processing.vignette.anamorphic_squeeze": "Anamorphic Squeeze",
