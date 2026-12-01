@@ -8,6 +8,7 @@
 #include "Features/IBL.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
@@ -184,7 +185,7 @@ namespace
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_far)
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (globals::features::lightLimitFix.loaded)
+		if (ClusteredLighting::IsActive())
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
 		if (globals::features::dx12Control.UsesNativeLLF())
 			defines.emplace_back("NATIVE_LLF", "1");
@@ -502,12 +503,12 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("directional_scattering_intensity_tooltip"), "Strength of sun and moon light scattered by the volumetric fog, which forms the shadowed light shafts."));
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(!globals::features::lightLimitFix.loaded);
+	ImGui::BeginDisabled(!ClusteredLighting::IsActive());
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("local_light_scattering_intensity_tooltip"), "Strength of local light scattered by the volumetric fog, giving halos around torches, lamps and other light sources."));
 	ImGui::EndDisabled();
 	const bool hasScattering = settings.volumetricDirectionalScatteringIntensity > 0.0f || settings.volumetricSkyLightingIntensity > 0.0f ||
-	                           (globals::features::lightLimitFix.loaded && settings.volumetricLocalLightScatteringIntensity > 0.0f);
+	                           (ClusteredLighting::IsActive() && settings.volumetricLocalLightScatteringIntensity > 0.0f);
 	ImGui::BeginDisabled(!hasScattering);
 	ImGui::SliderFloat(T(TKEY("volumetric_scattering_distribution"), "Volumetric Scattering Distribution"), &settings.volumetricFogScatteringDistribution, -0.9f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("volumetric_scattering_distribution_tooltip"), "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even."));
@@ -909,9 +910,9 @@ void ExponentialHeightFog::Prepass()
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	auto localLightSrvs = lightLimitFix.GetClusterViews();
+	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
 	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1];
-	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
+	const bool hasLocalShadowData = hasLocalLightData && !globals::features::dx12Control.UsesNativeLLF() && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
 	auto& physicalSky = globals::features::physicalSky;

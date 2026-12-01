@@ -1,7 +1,6 @@
 #include "DX12Control.h"
 #include "DX12NativeScene.h"
 #include "DX12Resources.h"
-#include "Features/NativeLLF/NativeLLF.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
@@ -12,24 +11,6 @@
 DX12::ControlMode DX12Control::GetMode() const
 {
 	return DX12::ControlMode::Overdrive;
-}
-
-void DX12Control::PostPostLoad()
-{
-	if (UsesNativeLLF())
-		NativeLLF::InstallEngineLightHooks();
-}
-
-void DX12Control::Reset()
-{
-	if (UsesNativeLLF())
-		NativeLLF::Get().AdvanceParticleInput();
-}
-
-void DX12Control::OnSceneTransitionReset(bool opening)
-{
-	if (opening && UsesNativeLLF())
-		NativeLLF::Get().Reset();
 }
 
 void DX12Control::DrawSimpleSettings()
@@ -92,7 +73,8 @@ void DX12Control::SaveSettings(json& output)
 
 void DX12Control::RestoreDefaultSettings()
 {
-	settings = {};
+	json defaults = json::object();
+	LoadSettings(defaults);
 }
 
 void DX12Control::OnRuntimeDisabled()

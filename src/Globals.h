@@ -21,6 +21,7 @@ struct HairSpecular;
 struct HorizonFix;
 struct IBL;
 struct LightLimitFix;
+namespace NativeLLF { class LightingFeature; }
 struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;
@@ -137,6 +138,7 @@ namespace globals
 		extern HorizonFix horizonFix;
 		extern IBL ibl;
 		extern LightLimitFix lightLimitFix;
+		extern NativeLLF::LightingFeature nativeLLF;
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;

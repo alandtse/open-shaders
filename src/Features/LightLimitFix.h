@@ -31,7 +31,6 @@ private:
 	// clusterCount * CLUSTER_MAX_LIGHTS. MUST match MAX_CLUSTER_LIGHTS in the
 	// shader-side Common.hlsli or the cull pass can overrun the pool.
 	static constexpr uint32_t CLUSTER_MAX_LIGHTS = 128;
-	eastl::hash_map<RE::BSLight*, RE::NiLight*> effectLightValidationCache;
 
 public:
 	static constexpr float kSoftShadowScaleMax = 2.0f;
@@ -39,7 +38,6 @@ public:
 	virtual std::string GetDisplayName() override;
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
-	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
@@ -115,52 +113,11 @@ public:
 	// Must match MAX_SHADOW_DEMAND_SLOTS in ShadowDemandCS.hlsl.
 	static constexpr uint32_t MAX_SHADOW_DEMAND_SLOTS = 128;
 
-	struct alignas(16) PerFrame
-	{
-		uint EnableContactShadows;
-		uint ContactShadowMaxSteps;
-		float ContactShadowMaxDistance;
-		float ContactShadowLength;
-		float ContactShadowDepthThickness;
-		float ContactShadowMinIntensity;
-		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
-		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU reads
-		// the cluster config from the wrong offsets. SharedData::LightLimitFixSettings mirrors it.
-		uint SunLitHair;  // 1: the forward hair pass reuses the directional shadow the deferred hair pass stored
-		// Cluster config (computed)
-		uint ClusterSize[4];
-		// Debug (last)
-		uint EnableLightsVisualisation;
-		uint LightsVisualisationMode;
-		uint EnableParticleContactShadows;
-		uint ClusteredLightCount;
-		float SoftShadowScale;
-		uint pad0[3];
-	};
-	STATIC_ASSERT_ALIGNAS_16(PerFrame);
-	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
-	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
-	// buffers require; it doesn't notice if a field is added, removed, or resized in a
-	// way that still happens to land on a 16-byte boundary. The shader-side mirror is
-	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
-	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
-	// field-for-field. Update both sides when the layout changes, then bump this constant.
-	static_assert(sizeof(PerFrame) == 80,
-		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
+	using PerFrame = ClusteredLighting::PerFrame;
+	using StrictLightDataCB = ClusteredLighting::StrictLightDataCB;
 
-	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
+	/** @brief Populate the shared lighting constants for baseline rendering. */
 	PerFrame GetCommonBufferData();
-
-	struct alignas(16) StrictLightDataCB
-	{
-		uint NumStrictLights;
-		int RoomIndex;
-		uint ShadowBitMask;
-		uint FirstPerson;
-		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
-		LightData StrictLights[15];
-	};
-	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
 
 	StrictLightDataCB strictLightDataTemp;
 
@@ -366,7 +323,6 @@ public:
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
-	bool UploadLightInventory(std::span<const LightData> inventory);
 	/** @brief Expose lighting records and the boot-selected cluster layout to consumers. */
 	std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
@@ -449,27 +405,8 @@ public:
 
 	eastl::hash_map<RE::NiNode*, uint8_t> roomNodes;
 
-	/** @brief Contains vtable hooks for BSLightingShader, BSEffectShader, and BSWaterShader geometry setup. */
 	struct Hooks
 	{
-		struct BSLightingShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSEffectShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSWaterShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
 		struct AIProcess_CalculateLightValue_GetLuminance
 		{
 			static float thunk(RE::ShadowSceneNode* shadowSceneNode,
@@ -481,36 +418,6 @@ public:
 				int32_t shadowBitMask);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
-
-		template <int N>
-		struct ValidLight
-		{
-			static bool thunk(RE::BSShaderProperty* a_property, RE::BSLight* a_light)
-			{
-				return func(a_property, a_light) && (a_light->portalStrict || !a_light->portalGraph || a_light->IsShadowLight());
-			}
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		using ValidLight1 = ValidLight<1>;
-		using ValidLight2 = ValidLight<2>;
-		using ValidLight3 = ValidLight<3>;
-
-		static void Install(bool baseline)
-		{
-			if (baseline)
-				stl::write_thunk_call<AIProcess_CalculateLightValue_GetLuminance>(
-					REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
-			stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-			stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
-			stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-
-			stl::write_thunk_call<ValidLight1>(REL::RelocationID(100994, 107781).address() + 0x92);
-			stl::write_thunk_call<ValidLight2>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
-			stl::write_thunk_call<ValidLight3>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
-
-			logger::info("[LLF] Installed hooks");
-		}
 	};
 
 	virtual bool SupportsVR() override { return true; };

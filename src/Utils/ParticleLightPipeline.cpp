@@ -7,6 +7,7 @@
 #include "ShaderCache.h"
 #include "Util.h"
 #include "Utils/StringUtils.h"
+#include "Utils/MathUtils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -287,6 +288,25 @@ namespace
 
 namespace ParticleLighting
 {
+	void Sanitize(Settings& settings)
+	{
+		settings.ParticleLightsSaturation =
+			Util::ClampFiniteOrDefault(settings.ParticleLightsSaturation, kParticleLightsSaturationMin, kParticleLightsSaturationMax, 1.0f);
+		settings.ParticleBrightness =
+			Util::ClampFiniteOrDefault(settings.ParticleBrightness, kParticleBrightnessMin, kParticleBrightnessMax, 1.0f);
+		settings.ParticleRadius =
+			Util::ClampFiniteOrDefault(settings.ParticleRadius, kParticleRadiusMin, kParticleRadiusMax, 1.0f);
+		settings.BillboardBrightness =
+			Util::ClampFiniteOrDefault(settings.BillboardBrightness, kBillboardBrightnessMin, kBillboardBrightnessMax, 1.0f);
+		settings.BillboardRadius =
+			Util::ClampFiniteOrDefault(settings.BillboardRadius, kBillboardRadiusMin, kBillboardRadiusMax, 1.0f);
+		settings.ParticleClusterThreshold =
+			Util::ClampFiniteOrDefault(settings.ParticleClusterThreshold, kParticleClusterThresholdMin, kParticleClusterThresholdMax, 32.0f);
+		settings.MaxParticlesPerEmitter = std::clamp(settings.MaxParticlesPerEmitter, kMaxParticlesPerEmitterMin, kMaxParticlesPerEmitterMax);
+		settings.MaxParticleDistance =
+			Util::ClampFiniteOrDefault(settings.MaxParticleDistance, kMaxParticleDistanceMin, kMaxParticleDistanceMax, 6000.0f);
+	}
+
 	namespace
 	{
 		std::atomic<Pipeline*> activePipeline{ nullptr };

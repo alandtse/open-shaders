@@ -2,7 +2,6 @@
 // Contains: resource setup, per-frame data copy, and shadow-specific UI.
 
 #include "../LightLimitFix.h"
-#include "Features/DX12/DX12Control.h"
 #include "Deferred.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -65,8 +64,7 @@ static bool SetShadowParameters(T& lightData, Deferred::ShadowLightData& sd)
 
 void LightLimitFix::EarlyPrepass()
 {
-	if (!globals::features::dx12Control.UsesNativeLLF())
-		CopyShadowLightData();
+	CopyShadowLightData();
 }
 
 void LightLimitFix::CopyShadowLightData()

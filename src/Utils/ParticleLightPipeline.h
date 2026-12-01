@@ -11,6 +11,23 @@
 
 namespace ParticleLighting
 {
+	inline constexpr float kParticleLightsSaturationMin = 1.0f;
+	inline constexpr float kParticleLightsSaturationMax = 2.0f;
+	inline constexpr float kParticleBrightnessMin = 0.0f;
+	inline constexpr float kParticleBrightnessMax = 10.0f;
+	inline constexpr float kParticleRadiusMin = 0.0f;
+	inline constexpr float kParticleRadiusMax = 10.0f;
+	inline constexpr float kBillboardBrightnessMin = 0.0f;
+	inline constexpr float kBillboardBrightnessMax = 10.0f;
+	inline constexpr float kBillboardRadiusMin = 0.0f;
+	inline constexpr float kBillboardRadiusMax = 10.0f;
+	inline constexpr float kParticleClusterThresholdMin = 8.0f;
+	inline constexpr float kParticleClusterThresholdMax = 128.0f;
+	inline constexpr int kMaxParticlesPerEmitterMin = 32;
+	inline constexpr int kMaxParticlesPerEmitterMax = 2048;
+	inline constexpr float kMaxParticleDistanceMin = 0.0f;
+	inline constexpr float kMaxParticleDistanceMax = 20000.0f;
+
 	struct Settings
 	{
 		bool EnableParticleLights = true;
@@ -27,6 +44,9 @@ namespace ParticleLighting
 		float MaxParticleDistance = 6000.0f;
 		bool operator==(const Settings&) const = default;
 	};
+
+	/** @brief Keep particle controls within their supported ranges. */
+	void Sanitize(Settings& settings);
 
 	class Pipeline
 	{

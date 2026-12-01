@@ -1,8 +1,15 @@
 #include "PlacedLightIntensity.h"
 
 #include "Features/LightLimitFix/Common.h"
+#include "Utils/MathUtils.h"
 
 #include <cmath>
+
+void Util::SanitizePlacedLightSettings(PlacedLightSettings& settings)
+{
+	settings.JsonPlacedLightIntensity =
+		Util::ClampFiniteOrDefault(settings.JsonPlacedLightIntensity, kJsonPlacedLightIntensityMin, kJsonPlacedLightIntensityMax, 1.0f);
+}
 
 void Util::PlacedLightIntensity::Refresh()
 {

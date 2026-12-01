@@ -53,6 +53,8 @@ namespace NativeLLF
 		uint32_t ParticleEmitterCount() const { return particleInput.EmitterCount(); }
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
 		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
+		/** @brief Build the native light record for first-person or menu geometry. */
+		ClusteredLighting::LightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
 		void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const;
 		/** @brief Capture engine inputs and publish the authoritative inventory for this frame. */
 		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);

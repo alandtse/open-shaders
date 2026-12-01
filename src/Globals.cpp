@@ -31,6 +31,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
@@ -99,6 +100,7 @@ namespace globals
 		GrassOptimizations grassOptimizations{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
+		NativeLLF::LightingFeature nativeLLF{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};

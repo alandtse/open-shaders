@@ -7,6 +7,7 @@ set(_required
     "Shaders/Features/DX12.ini"
     "Shaders/Features/DX12Resources.ini"
     "Shaders/Features/DX12NativeScene.ini"
+    "Shaders/Features/NativeLLF.ini"
     "Shaders/DX12NativeScene/ShadowOffload.hlsl6"
     "Shaders/DX12NativeScene/ShadowOffload.dxil"
     "Shaders/DX12NativeScene/CharacterSkinning.dxil"

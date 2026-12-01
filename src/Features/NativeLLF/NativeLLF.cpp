@@ -304,6 +304,18 @@ namespace NativeLLF
 		return result;
 	}
 
+	ClusteredLighting::LightData Producer::BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior)
+	{
+		auto value = BuildLight(source, light);
+		value.fade *= source->lodDimmer;
+		const bool strict = source->portalStrict || !source->portalGraph;
+		placedIntensity.Refresh();
+		placedIntensity.Apply(value, placedSettings, source, light, strict, interior);
+		if (inWorld)
+			Feature::ApplyPointLightColorOverrides(value.color);
+		return value;
+	}
+
 	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const
 	{
 		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();

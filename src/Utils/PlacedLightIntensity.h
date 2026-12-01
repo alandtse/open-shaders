@@ -5,12 +5,18 @@
 
 namespace Util
 {
+	inline constexpr float kJsonPlacedLightIntensityMin = 0.0f;
+	inline constexpr float kJsonPlacedLightIntensityMax = 8.0f;
+
 	struct PlacedLightSettings
 	{
 		float JsonPlacedLightIntensity = 1.0f;
 		bool JsonPlacedLightsInteriorsOnly = false;
 		bool JsonPlacedLightsPortalStrictOnly = false;
 	};
+
+	/** @brief Keep placement-specific controls within their supported range. */
+	void SanitizePlacedLightSettings(PlacedLightSettings& settings);
 
 	class PlacedLightIntensity
 	{

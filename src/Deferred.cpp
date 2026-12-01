@@ -16,7 +16,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
-#include "Features/LightLimitFix.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -622,7 +622,7 @@ void Deferred::BindForwardHairMasks()
 	const std::uint32_t descriptor = globals::state->modifiedPixelDescriptor;
 	const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
 	const bool deferredDraw = (descriptor & static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred)) != 0;
-	if (!globals::features::lightLimitFix.settings.SunLitHair || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
+	if (!ClusteredLighting::SunLitHairEnabled() || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
 		return;
 
 	auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
