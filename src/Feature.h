@@ -222,8 +222,17 @@ public:
 	virtual const char* GetUnavailableMessage() const { return nullptr; }
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view) const { return nullptr; }
-	/** @brief Finds an active provider that owns the target feature's settings. */
-	static const char* FindSettingsLockReason(std::string_view featureShortName);
+	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
+	struct SettingsLock
+	{
+		Feature* owner = nullptr;
+		const char* reason = nullptr;
+		explicit operator bool() const { return reason != nullptr; }
+	};
+	/** @brief Finds the active provider that owns the target feature's settings, with its reason. */
+	static SettingsLock FindSettingsLock(std::string_view featureShortName);
+	/** @brief The reason from FindSettingsLock, or null. */
+	static const char* FindSettingsLockReason(std::string_view featureShortName) { return FindSettingsLock(featureShortName).reason; }
 
 	/**
 	 * @brief Whether the feature gets its own entry in the menu's feature list.

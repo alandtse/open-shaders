@@ -8,6 +8,7 @@
 #include "Effects11/Overlays/PresetOverlays.h"
 #include "Effects11/PresetManager.h"
 #include "Effects11/SettingManager.h"
+#include "Effects11/SettingsOwnership.h"
 #include "Effects11/WeatherManager.h"
 
 #include "CloudShadows.h"
@@ -21,6 +22,7 @@
 #include "Presets/PresetProvider.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ProceduralAurora.h"
+#include "RainRefraction.h"
 #include "ShaderCache.h"
 #include "SkySync.h"
 #include "State.h"
@@ -305,9 +307,39 @@ void Effects11::Initialize()
 
 const char* Effects11::GetSettingsLockReason(std::string_view featureShortName) const
 {
-	if (featureShortName == "ProceduralSun" && enableEffect && SettingManager::GetSingleton().GetValue<bool>("EnableProceduralSun", "EFFECT"))
-		return T("common.settings_managed_by_enb", "This setting is managed by Effects 11.");
-	return nullptr;
+	using E11Handoff::Feature;
+	using E11Handoff::LockBanner;
+	if (!E11Handoff::FindLockableFeature(featureShortName))
+		return nullptr;
+	const auto mode = PostProcessingMode::Get();
+	const bool isPipeline = mode == PostProcessingMode::Mode::Effects11;
+	const E11Handoff::Ownership ownership{
+		.imageBasedLighting = globals::features::ibl.IsManagedByENB(),
+		.cloudShadows = OwnsFeature(Feature::CloudShadows),
+		.heightFog = OwnsFeature(Feature::HeightFog),
+		.proceduralAurora = OwnsFeature(Feature::ProceduralAurora),
+		.physicalSky = OwnsFeature(Feature::PhysicalSky) && mode != PostProcessingMode::Mode::PostProcessing,
+		.linearLighting = isPipeline,
+		.postProcessing = isPipeline,
+		.proceduralSun = enableEffect && SettingManager::GetSingleton().GetValue<bool>("EnableProceduralSun", "EFFECT"),
+		.rainRefraction = globals::features::rainRefraction.IsManagedByENB()
+	};
+	switch (E11Handoff::FindLockBanner(featureShortName, ownership)) {
+	case LockBanner::HandBack:
+		return T("feature.effects11.lock.hand_back", "Effects 11 controls this feature, so defaults are shown and your saved settings are unchanged. Turn on Control with {brand}, or choose another rendering pipeline, to use them.");
+	case LockBanner::PostProcessing:
+		return T("feature.effects11.lock.post_processing", "Effects 11 is the rendering pipeline. Select Post Processing above to use these settings; they are unchanged.");
+	case LockBanner::LinearLighting:
+		return T("feature.effects11.lock.linear_lighting", "Effects 11 overrides Linear Lighting. Select Post Processing above to use it; your saved settings are unchanged.");
+	case LockBanner::PhysicalSky:
+		return T("feature.effects11.lock.physical_sky", "Effects 11 replaces the rendering pipeline Physical Sky needs. Select Post Processing on the Post Processing page to use it; your saved settings are unchanged.");
+	case LockBanner::ProceduralSun:
+		return T("feature.effects11.lock.procedural_sun", "The Effects 11 preset draws the sun. Turn off Procedural Sun in Effects 11, or choose another rendering pipeline, to use these settings; they are unchanged.");
+	case LockBanner::RainRefraction:
+		return T("feature.effects11.lock.rain_refraction", "The Effects 11 preset controls these rain settings. Choose another rendering pipeline to use yours; they are unchanged.");
+	default:
+		return nullptr;
+	}
 }
 
 void Effects11::LoadSettings(json& o_json)
@@ -1878,7 +1910,8 @@ namespace
 		void ApplySceneControl(const json& choices) override { E11Handoff::ApplyManifest(choices); }
 		bool HandlesFeature(std::string_view name) const override
 		{
-			return globals::features::effects11.loaded && globals::features::effects11.enableEffect && E11Handoff::FromShortName(name).has_value();
+			const auto feature = E11Handoff::FromShortName(name);
+			return globals::features::effects11.loaded && globals::features::effects11.enableEffect && feature && E11Handoff::CanHandBack(*feature);
 		}
 		bool IsFeatureHandedOff(std::string_view name) const override
 		{

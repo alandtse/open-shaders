@@ -116,8 +116,8 @@ void RainRefraction::DrawSettings()
 	};
 
 	{
-		const Util::LockedSection enbLock(IsManagedByENB(),
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
+		const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+		const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
 
 		if (!defaultRaindrops.status.empty())
 			Util::Text::WrappedWarning("%s", defaultRaindrops.status.c_str());

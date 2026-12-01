@@ -7,7 +7,9 @@ namespace DevBenchBridge::ToolSpecs
 		R"({"description":")"
 		R"(All {brand} graphics-feature operations — enumerate, inspect settings, mutate settings, restore defaults, toggle on/off, read live diagnostics, )"
 		R"(read/write runtime-only debug flags. Action-dispatched. list: returns an array of {name,shortName,loaded,version,category,isCore,supportsVR,inMenu,favorite,enabledAtBoot}; )"
-		R"(features with restart-gated settings also include restartFields:[{key,label,pending}]. get: params shortName, returns {shortName, settings}, settings being the )"
+		R"(features with restart-gated settings also include restartFields:[{key,label,pending}], and a loaded feature whose settings another feature controls includes settingsLock:{owner,reason,canHandBack}. )"
+		R"(handoff: params shortName, enabled (required boolean); true gives a feature Effects 11 replaces back to {brand} and false returns it, the same as Control with {brand}; saved for the active preset pack, and refused when nothing can hand the feature off. )"
+		R"(get: params shortName, returns {shortName, settings}, settings being the )"
 		R"(SaveSettings blob (null if the feature has no override: it has no settings for set or reset to change, and set refuses a null settings). Anti-Lag 2 is automatic for a supported FSR Frame Generation session, with no independent setting or FPS cap. )"
 		R"(GrassLighting.EnableNewLightingModel (integer 0/1, default 0), shown as Thin-Surface Grass Lighting, opts into thin-surface scattering, canopy occlusion and clump shading; 0 retains legacy grass lighting without disabling rendering optimizations. )"
 		R"(DeveloperTools owns RenderDoc capture settings under RenderDoc, including restart-gated Enable RenderDoc Capture; legacy top-level RenderDoc settings migrate automatically. )"
@@ -50,7 +52,7 @@ namespace DevBenchBridge::ToolSpecs
 	"properties": {
 		"action": {
 			"type": "string",
-			"enum": ["list","get","set","reset","toggle","diagnostics","runtimeGet","runtimeSet","favorite","boot"]
+			"enum": ["list","get","set","reset","toggle","diagnostics","runtimeGet","runtimeSet","favorite","boot","handoff"]
 		},
 		"shortName": {"type":"string"},
 		"path": {"type":"string", "description":"reset only: catalogue settingPath of the setting to restore, empty for a top-level one"},
@@ -84,7 +86,7 @@ namespace DevBenchBridge::ToolSpecs
 		{
 			"properties": {
 				"action": {
-					"enum": ["favorite","boot"]
+					"enum": ["favorite","boot","handoff"]
 				},
 				"shortName": {"minLength":1}
 			},
@@ -94,7 +96,7 @@ namespace DevBenchBridge::ToolSpecs
 			"properties": {
 				"action": {
 					"not": {
-						"enum": ["favorite","boot"]
+						"enum": ["favorite","boot","handoff"]
 					}
 				}
 			}

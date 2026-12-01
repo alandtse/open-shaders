@@ -539,15 +539,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
 }
 
-const char* Feature::FindSettingsLockReason(std::string_view featureShortName)
+Feature::SettingsLock Feature::FindSettingsLock(std::string_view featureShortName)
 {
-	for (const auto* feature : GetFeatureList()) {
+	for (auto* feature : GetFeatureList()) {
 		if (feature->loaded) {
 			if (const auto* reason = feature->GetSettingsLockReason(featureShortName))
-				return reason;
+				return { feature, reason };
 		}
 	}
-	return nullptr;
+	return {};
 }
 
 bool Feature::FindSceneExposure(SceneExposure& a_out)

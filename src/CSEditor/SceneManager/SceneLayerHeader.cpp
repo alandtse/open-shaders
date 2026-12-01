@@ -373,12 +373,7 @@ namespace
 /** @brief Lets the user hand a feature Effects 11 replaces back to CS, remembered for the active pack. */
 bool SceneLayerHeader::DrawPresetHandoff(const std::string& featureShortName)
 {
-	PresetProvider* provider = nullptr;
-	for (auto* candidate : UnifiedPresetCatalog::GetProviders())
-		if (candidate->HandlesFeature(featureShortName)) {
-			provider = candidate;
-			break;
-		}
+	const auto* provider = UnifiedPresetCatalog::FindHandoffProvider(featureShortName);
 	if (!provider)
 		return false;
 	bool handedOff = provider->IsFeatureHandedOff(featureShortName);
