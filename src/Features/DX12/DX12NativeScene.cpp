@@ -55,7 +55,7 @@ void DX12NativeScene::DrawDevSettings()
 		coverageAudit.store(audit, std::memory_order_relaxed);
 	ImGui::Text(T("menu.dx12.scene.caster_coverage_counts", "Covered: %llu | Unconfirmed: %llu"), static_cast<unsigned long long>(coveredCasterChecks.load(std::memory_order_relaxed)),
 		static_cast<unsigned long long>(missingCasterChecks.load(std::memory_order_relaxed)));
-	if (control.IsFullRTMode()) {
+	{
 		int unify = int(runtimeUnificationRadius.load(std::memory_order_relaxed));
 		int exclude = int(preparedExclusionRadius.load(std::memory_order_relaxed));
 		if (ImGui::SliderInt(T("menu.dx12.scene.runtime_unification_radius", "Runtime light unification radius (units)"), &unify, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
@@ -77,29 +77,20 @@ void DX12NativeScene::DrawDevSettings()
 			}
 		}
 	}
-	auto& enabled = control.IsFullRTMode() ? debugRTLights : debugOffloadLights;
+	auto& enabled = debugRTLights;
 	bool value = enabled.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.debug_native_lights", "Preview native lights"), &value))
 		enabled.store(value, std::memory_order_relaxed);
 }
 
-bool DX12NativeScene::WantsLightPreview(DX12::SCMNativeMode mode) const
+bool DX12NativeScene::WantsLightPreview() const
 {
-	if (!globals::state || (!globals::state->IsDeveloperMode() && !globals::features::dx12Control.UsesNativeLLF()))
-		return false;
-	switch (mode) {
-	case DX12::SCMNativeMode::ShadowOffload:
-		return debugOffloadLights.load(std::memory_order_relaxed);
-	case DX12::SCMNativeMode::FullRT:
-		return debugRTLights.load(std::memory_order_relaxed);
-	default:
-		return false;
-	}
+	return IsNativeFrameReady() && debugRTLights.load(std::memory_order_relaxed);
 }
 
 bool DX12NativeScene::IsOverlayVisible() const
 {
-	return WantsLightPreview(GetFrameNativeMode());
+	return WantsLightPreview();
 }
 
 void DX12NativeScene::DrawOverlay()
@@ -139,7 +130,6 @@ void DX12NativeScene::LoadSettings(json& input)
 	const auto overdrive = input.value("NativeLLF", json::object());
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
-	debugOffloadLights.store(input.value("DebugNativeLights", false), std::memory_order_relaxed);
 	const auto profile = input.value("FullRT", json::object());
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
@@ -158,8 +148,7 @@ void DX12NativeScene::LoadSettings(json& input)
 
 void DX12NativeScene::SaveSettings(json& output)
 {
-	output = { { "DebugNativeLights", debugOffloadLights.load(std::memory_order_relaxed) },
-		{ "FullRT", {
+	output = { { "FullRT", {
 						{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 						{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 						{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
@@ -172,7 +161,6 @@ void DX12NativeScene::RestoreDefaultSettings()
 {
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
-	debugOffloadLights.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
@@ -182,8 +170,7 @@ void DX12NativeScene::RestoreDefaultSettings()
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
 {
-	const auto& control = globals::features::dx12Control;
-	return control.IsShadowOffloadMode() || control.IsFullRTMode();
+	return globals::features::dx12Control.UsesNativeLLF();
 }
 
 bool DX12NativeScene::AllowsOutdoorContribution() const
@@ -199,13 +186,11 @@ bool DX12NativeScene::CanOffloadShadowsInCurrentCell() const
 	return cell && AllowsScenePreparation(cell->IsExteriorCell());
 }
 
-DX12::SCMNativeMode DX12NativeScene::GetFrameNativeMode() const
+bool DX12NativeScene::IsNativeFrameReady() const
 {
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
-		globals::features::dx12Resources.IsLoading() || !globals::game::graphicsState ||
-		frameNativeModeID.load(std::memory_order_acquire) != globals::game::graphicsState->GetFrameCount())
-		return DX12::SCMNativeMode::Disabled;
-	return frameNativeMode.load(std::memory_order_acquire);
+	return loaded && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
+		!globals::features::dx12Resources.IsLoading() && globals::game::graphicsState &&
+		nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
 
 bool DX12NativeScene::WantsRenderPassHook() const
@@ -220,7 +205,7 @@ bool DX12NativeScene::WantsDepthPrepassReadyHook() const { return WantsRenderPas
 void DX12NativeScene::OnDepthPrepassReady()
 {
 	if (!globals::features::dx12Control.UsesNativeLLF() ||
-		GetFrameNativeMode() == DX12::SCMNativeMode::Disabled)
+		!IsNativeFrameReady())
 		return;
 	CS_GPU_PASS("DX12NativeScene::DepthPrepassReady");
 	// The same combined mask is produced. The later hook remains the fallback.
@@ -249,7 +234,7 @@ void DX12NativeScene::PreShadowMaps()
 	if (globals::features::dx12Resources.IsLoading() || !globals::state || !globals::game::graphicsState ||
 		!globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) ||
 		(globals::game::ui && globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME))) {
-		frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
+		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 		return;
 	}
 	if (!CanOffloadShadowsInCurrentCell()) {
@@ -259,10 +244,7 @@ void DX12NativeScene::PreShadowMaps()
 	}
 	nativeSessionStarted = true;
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	if (frameNativeModeID.load(std::memory_order_acquire) != frame) {
-		frameNativeMode.store(DX12::SCMNativeMode::FullRT, std::memory_order_release);
-		frameNativeModeID.store(frame, std::memory_order_release);
-	}
+	nativeReadyFrame.store(frame, std::memory_order_release);
 	auto grid = globals::features::dx12Resources.GetGrid();
 	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
 		shadowLightScope.store(0, std::memory_order_release);
@@ -320,7 +302,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return;
-	if (!globals::features::nativeLLF.loaded || GetFrameNativeMode() != DX12::SCMNativeMode::FullRT)
+	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
 		return;
 
 	CS_GPU_PASS("DX12NativeScene::OpaqueRasterReady");
@@ -368,7 +350,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
-		.captureDebugLights = WantsLightPreview(DX12::SCMNativeMode::FullRT),
+		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedCount,
 		.reach = kNativeShadowReach,
 		.overdrive = true,
@@ -384,7 +366,7 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	// render path. This does not change render-pass state or DX11 draw behavior.
 	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR ||
 		!pass || !pass->geometry ||
-		GetFrameNativeMode() == DX12::SCMNativeMode::Disabled ||
+		!IsNativeFrameReady() ||
 		!globals::state || globals::state->isMapMenuOpen ||
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
@@ -399,7 +381,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	// SCM and already-submitted opaque render passes share this bounded
 	// CPU-only capture path. No scene traversal, readback or GPU wait.
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
-		GetFrameNativeMode() == DX12::SCMNativeMode::Disabled)
+		!IsNativeFrameReady())
 		return;
 	auto* tri = geometry.AsTriShape();
 	if (!tri || geometry.AsDynamicTriShape())
@@ -486,8 +468,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	lightClusters.Reset();
 	RetireNativeVisibility();
 	if (characterCasters) characterCasters->Reset();
-	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
-	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
+	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
 		raster.Reset();
@@ -504,8 +485,7 @@ void DX12NativeScene::OnRuntimeDisabled()
 	RetireNativeVisibility();
 	characterCasters.reset();
 	loadingResetPending.store(false, std::memory_order_release);
-	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
-	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
+	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (!nativeSessionStarted)
 		return;
 	nativeSessionStarted = false;
@@ -557,7 +537,7 @@ json DX12NativeScene::GetStatus() const
 {
 	json status = { { "active", globals::features::dx12Control.IsActive() },
 		{ "clusters", lightClusters.GetStatus() },
-		{ "frameNativeMode", magic_enum::enum_name(GetFrameNativeMode()) },
+		{ "nativeFrameReady", IsNativeFrameReady() },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
 		json active = json::array();

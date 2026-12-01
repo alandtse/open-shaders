@@ -1,6 +1,5 @@
 #pragma once
 
-#include "DX12ControlMode.h"
 #include "Feature.h"
 
 #include <atomic>
@@ -23,9 +22,6 @@ struct DX12Control final : Feature
 	bool SupportsVR() override { return false; }
 	/** @brief Whether native work may be submitted this frame. */
 	bool IsActive() const { return loaded && bootActive.load(std::memory_order_acquire); }
-	bool IsShadowOffloadMode() const { return GetMode() == DX12::ControlMode::ShadowOffload; }
-	bool IsFullRTMode() const { return GetMode() == DX12::ControlMode::FullRT || IsOverdriveMode(); }
-	bool IsOverdriveMode() const { return GetMode() == DX12::ControlMode::Overdrive; }
 	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
 	void DrawSettings() override;
@@ -38,7 +34,6 @@ private:
 	std::atomic<bool> bootActive{ false };
 	bool bootCaptured = false;
 	std::atomic<bool> nativeLLFOwnership{ false };
-	DX12::ControlMode GetMode() const;
 	void DrawSimpleSettings();
 	Settings settings;
 };

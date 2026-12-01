@@ -8,11 +8,6 @@
 
 #include <algorithm>
 
-DX12::ControlMode DX12Control::GetMode() const
-{
-	return DX12::ControlMode::Overdrive;
-}
-
 void DX12Control::DrawSimpleSettings()
 {
 	ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &settings.Enabled);

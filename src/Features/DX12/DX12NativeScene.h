@@ -9,7 +9,6 @@
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "DX12NativeClusters.h"
-#include "SCMNativePolicy.h"
 
 #include <atomic>
 #include <memory>
@@ -74,7 +73,7 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
-	DX12::SCMNativeMode GetFrameNativeMode() const;
+	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
@@ -116,11 +115,9 @@ private:
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
-	std::atomic<DX12::SCMNativeMode> frameNativeMode{ DX12::SCMNativeMode::Disabled };
-	std::atomic<uint32_t> frameNativeModeID{ UINT32_MAX };
-	std::atomic<bool> debugOffloadLights{ false };
+	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
 	std::atomic<bool> debugRTLights{ false };
-	bool WantsLightPreview(DX12::SCMNativeMode mode) const;
+	bool WantsLightPreview() const;
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<bool> additivePreparedEmission{ true };
