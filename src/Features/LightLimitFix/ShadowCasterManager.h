@@ -330,7 +330,8 @@ namespace ShadowCasterManager
 		/// them for the player only inside that frustum.
 		bool SpotLitRegion = true;
 
-		/// Ranks lights that reach the player first and lets them past the redraw budget, so shadows on the player do not flicker.
+		/// Ranks lights that reach the player first and lets one with no usable atlas tile (any, with the atlas off) past the redraw
+		/// budget, so shadows on the player do not flicker.
 		bool ProtectPlayerShadows = true;
 
 		/// A light that falls outside the shadow count fades its shadow out before giving up its slot, and one given a slot again fades in.
