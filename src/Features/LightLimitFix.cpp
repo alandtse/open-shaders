@@ -593,12 +593,6 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
 	perFrame.ClusteredLightCount = lightCount;
-	if (globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
-		const auto& scene = globals::features::dx12NativeScene;
-		perFrame.NativeShadowConfig = scene.NativeShadowConfig(globals::game::graphicsState->GetFrameCount());
-		perFrame.NativeShadowDepthTolerance = scene.NativeShadowDepthTolerance();
-		perFrame.NativeShadowRelativeTolerance = scene.NativeShadowRelativeTolerance();
-	}
 	return perFrame;
 }
 

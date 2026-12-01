@@ -49,33 +49,12 @@ void DX12NativeScene::DrawSettings()
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.near_exclusion", "Near geometry exclusion"), &exclude)) nearExclusion.store(exclude);
 		ImGui::SliderFloat(T("menu.dx12.overdrive.exclusion_radius_per_light", "Exclusion radius per light (units)"), &exclusionRadiusPerLight, 0.0f, 128.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T("menu.dx12.overdrive.shadow_reach", "Vanilla shadow reach multiplier"), &shadowReach, 1.0f, 3.0f, "%.2f");
-		bool samplingChanged = ImGui::Checkbox(T("menu.dx12.overdrive.stochastic_sampling", "Stochastic emitter sampling"), &stochasticEmitterSampling);
-		ImGui::BeginDisabled(!stochasticEmitterSampling);
-		samplingChanged |= ImGui::SliderFloat(T("menu.dx12.overdrive.emitter_radius", "Emitter radius multiplier"), &emitterRadiusMultiplier, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::EndDisabled();
-		if (samplingChanged) globals::features::upscaling.nativeComposite.ResetShadowHistory();
 		bool alternate = characterUpdateInterval.load(std::memory_order_relaxed) == 2u;
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.character_alternate", "Alternate-frame character updates"), &alternate))
 			characterUpdateInterval.store(alternate ? 2u : 1u, std::memory_order_relaxed);
 		DrawDevSettings();
 	}
 	if (control.IsFullRTMode()) {
-		const char* qualities[]{ T("menu.dx12.scene.rt_quality", "Quality"), T("menu.dx12.scene.rt_performance", "Performance"), T("menu.dx12.scene.rt_raw", "Raw") };
-		constexpr uint32_t ids[]{ DX12Native::kShadowQualityQuality, DX12Native::kShadowQualityPerformance, DX12Native::kShadowQualityRaw };
-		int quality = fullRTQuality == ids[2] ? 2 : (fullRTQuality == ids[1] ? 1 : 0);
-		if (ImGui::Combo(T("menu.dx12.scene.shadow_quality", "Shadow quality"), &quality, qualities, int(std::size(qualities)))) {
-			fullRTQuality = ids[quality];
-			globals::features::upscaling.nativeComposite.ResetShadowHistory();
-		}
-		if (fullRTQuality != DX12Native::kShadowQualityRaw) {
-			int& radius = fullRTQuality == DX12Native::kShadowQualityPerformance ? performanceSpatialRadius : qualitySpatialRadius;
-			bool& filter = fullRTQuality == DX12Native::kShadowQualityPerformance ? performanceFilterDirect : qualityFilterDirect;
-			const char* grids[]{ "1 x 1", "3 x 3", "5 x 5" };
-			ImGui::Combo(T("menu.dx12.scene.spatial_grid", "Spatial reconstruction grid"), &radius, grids, int(std::size(grids)));
-			ImGui::Checkbox(T("menu.dx12.scene.filter_direct", "Filter directly sampled pixels"), &filter);
-			ImGui::SliderFloat(T("menu.dx12.scene.receiver_tolerance", "Receiver depth tolerance (units)"), &receiverTolerance, 0.1f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T("menu.dx12.scene.receiver_relative_tolerance", "Relative receiver depth tolerance"), &receiverRelativeTolerance, 0.0f, 0.02f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-		}
 		bool outdoor = outdoorFullRT.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.outdoor_shadow_offloading", "Enable outdoor shadow offloading (DX12 only)"), &outdoor))
 			outdoorFullRT.store(outdoor, std::memory_order_relaxed);
@@ -84,15 +63,6 @@ void DX12NativeScene::DrawSettings()
 		if (ImGui::Checkbox(T("menu.dx12.scene.outdoor_shadow_offloading", "Enable outdoor shadow offloading (DX12 only)"), &outdoor))
 			outdoorShadowOffloading.store(outdoor, std::memory_order_relaxed);
 	}
-}
-
-uint32_t DX12NativeScene::NativeShadowConfig(uint32_t frame) const
-{
-	const bool performance = fullRTQuality == DX12Native::kShadowQualityPerformance;
-	const bool raw = fullRTQuality == DX12Native::kShadowQualityRaw;
-	const uint32_t radius = raw ? 0u : uint32_t(performance ? performanceSpatialRadius : qualitySpatialRadius);
-	const bool filter = !raw && (performance ? performanceFilterDirect : qualityFilterDirect);
-	return fullRTQuality | ((frame & 1u) << 8u) | (uint32_t(filter) << 9u) | (radius << 16u);
 }
 
 void DX12NativeScene::DrawDevSettings()
@@ -219,23 +189,11 @@ void DX12NativeScene::LoadSettings(json& input)
 	const float savedExclusion = overdrive.value("ExclusionRadiusPerLight", overdrive.value("ExclusionDiameter", 32.0f) * 0.5f);
 	exclusionRadiusPerLight = std::isfinite(savedExclusion) ? std::clamp(savedExclusion, 0.0f, 128.0f) : 16.0f;
 	shadowReach = std::clamp(overdrive.value("ShadowReach", 1.2f), 1.0f, 3.0f);
-	stochasticEmitterSampling = overdrive.value("StochasticEmitterSampling", true);
-	const float savedEmitterRadius = overdrive.value("EmitterRadiusMultiplier", 0.65f);
-	emitterRadiusMultiplier = std::isfinite(savedEmitterRadius) ? std::clamp(savedEmitterRadius, 0.0f, 2.0f) : 0.65f;
 	outdoorShadowOffloading = input.value("OutdoorShadowOffloading", false);
 	debugOffloadLights.store(input.value("DebugNativeLights", false), std::memory_order_relaxed);
 	const auto profile = input.value("FullRT", json::object());
 	outdoorFullRT = profile.value("OutdoorShadowOffloading", false);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
-	fullRTQuality = DX12Native::SanitizeRTQuality(profile.value("ShadowQualityMode", DX12Native::kShadowQualityQuality));
-	qualitySpatialRadius = std::clamp(profile.value("QualitySpatialRadius", 1), 0, 2);
-	performanceSpatialRadius = std::clamp(profile.value("PerformanceSpatialRadius", 2), 0, 2);
-	qualityFilterDirect = profile.value("QualityFilterDirect", false);
-	performanceFilterDirect = profile.value("PerformanceFilterDirect", true);
-	const float tolerance = profile.value("ReceiverTolerance", 2.0f);
-	const float relativeTolerance = profile.value("ReceiverRelativeTolerance", 0.002f);
-	receiverTolerance = std::isfinite(tolerance) ? std::clamp(tolerance, 0.1f, 16.0f) : 2.0f;
-	receiverRelativeTolerance = std::isfinite(relativeTolerance) ? std::clamp(relativeTolerance, 0.0f, 0.02f) : 0.002f;
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
 	if (!profile.contains("AdditivePreparedEmission")) {
@@ -256,11 +214,8 @@ void DX12NativeScene::SaveSettings(json& output)
 {
 	output = { { "OutdoorShadowOffloading", outdoorShadowOffloading.load(std::memory_order_relaxed) },
 		{ "DebugNativeLights", debugOffloadLights.load(std::memory_order_relaxed) },
-		{ "FullRT", { { "OutdoorShadowOffloading", outdoorFullRT.load(std::memory_order_relaxed) }, { "ShadowQualityMode", fullRTQuality },
+		{ "FullRT", { { "OutdoorShadowOffloading", outdoorFullRT.load(std::memory_order_relaxed) }, { "ShadowQualityMode", DX12Native::kShadowQualityRaw },
 						{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-						{ "QualitySpatialRadius", qualitySpatialRadius }, { "PerformanceSpatialRadius", performanceSpatialRadius },
-						{ "QualityFilterDirect", qualityFilterDirect }, { "PerformanceFilterDirect", performanceFilterDirect },
-						{ "ReceiverTolerance", receiverTolerance }, { "ReceiverRelativeTolerance", receiverRelativeTolerance },
 						{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 						{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 						{ "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
@@ -268,7 +223,6 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "NativeLLF", { { "ShadowOverdrive", shadowOverdrive.load() }, { "NearExclusion", nearExclusion.load() },
 			{ "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() },
 			{ "ExclusionRadiusPerLight", exclusionRadiusPerLight }, { "ShadowReach", shadowReach },
-			{ "StochasticEmitterSampling", stochasticEmitterSampling }, { "EmitterRadiusMultiplier", emitterRadiusMultiplier },
 			{ "CharacterUpdateInterval", characterUpdateInterval.load(std::memory_order_relaxed) } } } };
 }
 
@@ -281,19 +235,10 @@ void DX12NativeScene::RestoreDefaultSettings()
 	nearExclusion.store(true);
 	exclusionRadiusPerLight = 16.0f;
 	shadowReach = 1.2f;
-	stochasticEmitterSampling = true;
-	emitterRadiusMultiplier = 0.65f;
 	outdoorShadowOffloading = false;
 	outdoorFullRT = false;
 	debugOffloadLights.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
-	fullRTQuality = DX12Native::kShadowQualityQuality;
-	qualitySpatialRadius = 1;
-	performanceSpatialRadius = 2;
-	qualityFilterDirect = false;
-	performanceFilterDirect = true;
-	receiverTolerance = 2.0f;
-	receiverRelativeTolerance = 0.002f;
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
 	additivePreparedEmission.store(true, std::memory_order_relaxed);
@@ -844,7 +789,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
-		.quality = fullRT ? fullRTQuality : DX12Native::kShadowQualityOffloading,
+		.quality = DX12Native::kShadowQualityRaw,
 		.captureDebugLights = WantsLightPreview(mode),
 		.debugPreparedCount = nativeFrame ? nativeFrame->preparedCount : (fullInventory ? fullInventory->preparedCount : 0u),
 		.nativeLights = fullInventory,
@@ -853,7 +798,6 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.reach = overdrive ? shadowReach : 0.0f,
 		.nearExclusionRadius = overdrive ? (nearExclusion.load() ? exclusionRadiusPerLight : 0.0f) : 16.0f,
 		.overdrive = overdrive,
-		.emitterRadiusMultiplier = overdrive ? (stochasticEmitterSampling ? emitterRadiusMultiplier : 0.0f) : -1.0f,
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*backend, raster.Get(frame), built, submittedLights, frame, controls);
@@ -1132,12 +1076,12 @@ std::shared_ptr<const DX12Native::ShadowMaskFrame> DX12NativeScene::GetShadowMas
 void DX12NativeScene::RetireNativeVisibility()
 {
 	if (!boundCurrent || !backend) return;
-	ID3D11ShaderResourceView* empty[3]{};
-	backend->d3d11Context->PSSetShaderResources(57, 3, empty);
-	backend->d3d11Context->PSSetShaderResources(62, 3, empty);
+	ID3D11ShaderResourceView* empty = nullptr;
+	backend->d3d11Context->PSSetShaderResources(57, 1, &empty);
+	backend->d3d11Context->PSSetShaderResources(59, 1, &empty);
 	const auto value = nativeVisibilityConsumed.Next();
 	const auto hr = backend->d3d11Context->Signal(nativeVisibilityConsumed.fence11.get(), value);
-	auto held = std::make_tuple(std::move(boundCurrent), std::move(boundPrevious), std::move(boundOlder));
+	auto held = std::move(boundCurrent);
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
 	boundSlots.clear();
@@ -1158,55 +1102,22 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 			if (FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))) return;
 		} catch (...) { return; }
 		boundCurrent = traced;
-		boundPrevious = shadows.GetPrevious(frame);
-		boundOlder = shadows.GetPrevious(frame, 2u);
 		boundSlots.assign(traced->visibilityLights.size(), kNoLightShadow);
 		boundSourceSlots.clear();
-		const auto identity = [](const auto& light) -> uint64_t {
-			return light.runtimeIdentity ? light.runtimeIdentity : (light.referenceID ? (uint64_t(1) << 63) | light.referenceID : 0);
-		};
-		const auto indices = [&](const auto& history) {
-			std::unordered_map<uint64_t, uint32_t> result;
-			if (history)
-				for (uint32_t i = 0; i < history->visibilityLights.size(); ++i)
-					if (const auto id = identity(history->visibilityLights[i])) result.emplace(id, i);
-			return result;
-		};
-		const auto previousIndices = indices(boundPrevious);
-		const auto olderIndices = indices(boundOlder);
-		const auto matchingIndex = [&](const auto& light, const auto& history, const auto& lookup) {
-			const auto id = identity(light);
-			if (!id || !history) return kNoLightShadowIndex;
-			const auto it = lookup.find(id);
-			if (it == lookup.end()) return kNoLightShadowIndex;
-			const auto& old = history->visibilityLights[it->second];
-			const float dx = old.position.x - light.position.x, dy = old.position.y - light.position.y, dz = old.position.z - light.position.z;
-			return old.nativeShadowEligible && old.radius == light.radius && old.unifiedCount == light.unifiedCount &&
-				old.nativeSpot.x == light.nativeSpot.x && old.nativeSpot.y == light.nativeSpot.y &&
-				old.nativeSpot.z == light.nativeSpot.z && old.nativeSpot.w == light.nativeSpot.w &&
-				dx*dx + dy*dy + dz*dz < 0.0625f ? it->second : kNoLightShadowIndex;
-		};
 		for (uint32_t i = 0; i < traced->visibilityLights.size(); ++i) {
 			const auto& light = traced->visibilityLights[i];
 			if (!light.nativeShadowEligible) continue;
-			const auto priorIndex = matchingIndex(light, boundPrevious, previousIndices);
-			const auto olderIndex = priorIndex != kNoLightShadowIndex ? matchingIndex(light, boundOlder, olderIndices) : kNoLightShadowIndex;
-			boundSlots[i] = PackLightShadow(i, priorIndex, olderIndex);
-			if (light.runtimeIdentity) boundSourceSlots.emplace(light.runtimeIdentity, boundSlots[i]);
+			boundSlots[i] = i;
+			if (light.runtimeIdentity) boundSourceSlots.emplace(light.runtimeIdentity, i);
 		}
 		if (const auto inventory = NativeLLF::Get().Get(frame))
 			for (const auto& [sourceIdentity, index] : inventory->sourceIndices)
 				if (index < boundSlots.size()) boundSourceSlots.insert_or_assign(sourceIdentity, boundSlots[index]);
 	}
-	ID3D11ShaderResourceView* views[6]{ boundCurrent->lightVisibility->srv,
-		boundPrevious && boundPrevious->lightVisibility ? boundPrevious->lightVisibility->srv : nullptr,
-		boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr,
-		boundPrevious && boundPrevious->raster && boundPrevious->raster->depth ? boundPrevious->raster->depth->srv : nullptr,
-		boundOlder && boundOlder->lightVisibility ? boundOlder->lightVisibility->srv : nullptr,
-		boundOlder && boundOlder->raster && boundOlder->raster->depth ? boundOlder->raster->depth->srv : nullptr };
-	// Preserve Terrain Shadows (t60) and LOD Shadows (t61).
-	backend->d3d11Context->PSSetShaderResources(57, 3, views);
-	backend->d3d11Context->PSSetShaderResources(62, 3, &views[3]);
+	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
+	ID3D11ShaderResourceView* depth = boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr;
+	backend->d3d11Context->PSSetShaderResources(57, 1, &visibility);
+	backend->d3d11Context->PSSetShaderResources(59, 1, &depth);
 }
 
 uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const

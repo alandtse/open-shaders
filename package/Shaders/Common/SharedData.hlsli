@@ -125,9 +125,7 @@ namespace SharedData
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		uint NativeShadowConfig;
-		float NativeShadowDepthTolerance;
-		float NativeShadowRelativeTolerance;
+		uint3 pad0;
 	};
 
 	struct WetnessEffectsSettings

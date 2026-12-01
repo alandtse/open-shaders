@@ -4,8 +4,7 @@ StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
-// Same packed checkerboard coordinates as RawMask. Receiver distance in RawMask
-// distinguishes invalid samples; do not invent visibility for the unsampled partner.
+// Full-density visibility words, using the same receiver coordinates as RawMask.
 RWTexture2DArray<uint> LightMask : register(u1);
 #endif
 cbuffer ShadowInputs : register(b0)
@@ -22,7 +21,6 @@ uint LightSlotCount;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
-	float EmitterRadiusMultiplier;
 };
 static const float MinDistance = 0.5f;
 static const float MaxDistance = 60000.0f;
@@ -49,14 +47,11 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	receiverDistance = 0;
 	if (any(packed >= PhysicalSize))
 		return false;
-	const uint2 logical = uint2(QualityMode != kShadowQualityQuality ? packed.x :
-																		  ShadowLogicalX(packed.x, packed.y, FrameIndex & 1u),
-		packed.y);
 	const uint2 logicalSize = uint2(ShadowLogicalExtent(Size.x, QualityMode), ShadowLogicalExtent(Size.y, QualityMode));
-	if (any(logical >= logicalSize))
+	if (any(packed >= logicalSize))
 		return false;
-	p = uint2(ShadowRenderCoordinate(logical.x, Size.x, QualityMode),
-		ShadowRenderCoordinate(logical.y, Size.y, QualityMode));
+	p = uint2(ShadowRenderCoordinate(packed.x, Size.x, QualityMode),
+		ShadowRenderCoordinate(packed.y, Size.y, QualityMode));
 	float z = RasterDepth.Load(int3(p, 0));
 	if (!isfinite(z) || z <= 0 || z >= 1)
 		return false;
@@ -71,33 +66,6 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	world = w.xyz / w.w + PositionAdjust.xyz;
 	receiverDistance = length(mul((float3x3)InverseView, v.xyz / v.w));
 	return isfinite(receiverDistance) && receiverDistance > 0.0f;
-}
-
-uint EmitterHash(uint value)
-{
-	value ^= value >> 16u;
-	value *= 0x7feb352du;
-	value ^= value >> 15u;
-	value *= 0x846ca68bu;
-	return value ^ (value >> 16u);
-}
-
-float EmitterRandom(uint seed, uint salt)
-{
-	return (float(EmitterHash(seed ^ salt) >> 9u) + 0.5f) / 8388608.0f;
-}
-
-float3 SampleEmitterOffset(float3 direction, float radius, uint2 pixel, uint lightID)
-{
-	const uint seed = EmitterHash(pixel.x * 0x9e3779b9u ^ pixel.y * 0x85ebca6bu ^
-								  FrameIndex * 0xc2b2ae35u ^ lightID * 0x27d4eb2fu);
-	const float radial = radius * sqrt(EmitterRandom(seed, 0x68bc21ebu));
-	const float angle = EmitterRandom(seed, 0x02e5be93u) * 6.28318530718f;
-	const float3 tangent = normalize(cross(abs(direction.z) < 0.9f ? float3(0, 0, 1) : float3(0, 1, 0), direction));
-	const float3 bitangent = cross(direction, tangent);
-	float sine, cosine;
-	sincos(angle, sine, cosine);
-	return radial * (cosine * tangent + sine * bitangent);
 }
 
 uint OrderedFloat(float value)
@@ -204,47 +172,33 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		if (weight <= 0 || !isfinite(weight))
 			continue;
 
-		// One visibility ray per contributing light; only its endpoint changes.
-		const float3 centerDirection = delta / d;
-		const float sourceRadius = max(emission.z > 0.0f ? emission.z : light.w * 0.025f, 0.5f);
-		const float multiplier = EmitterRadiusMultiplier >= 0.0f ? EmitterRadiusMultiplier : ShadowEmitterMultiplier(QualityMode);
-		const float emitterRadius = min(sourceRadius * multiplier, d * 0.5f);
-		const uint lightID = asuint(emission.w) != 0u ? asuint(emission.w) : lightIndex;
-		float3 sampledDelta = delta;
-		[branch] if (emitterRadius > 0.0f)
-			sampledDelta += SampleEmitterOffset(centerDirection, emitterRadius, p, lightID);
-		const float rayDistance = length(sampledDelta);
-		const float3 rayDirection = sampledDelta / rayDistance;
-		float tMax = min(rayDistance - MinDistance, MaxDistance);
-		// In Overdrive, a consolidated emitter represents all absorbed lights.
-		// Scale the actual exclusion sphere radius linearly with that count.
+		// Deterministic center ray. Only static geometry is excluded near the
+		// emitter; dynamic actors and rigid movers use the complete segment.
+		const float3 rayDirection = delta / d;
+		const float fullTMax = min(d - MinDistance, MaxDistance);
 		const float exclusionRadius = NativeOverdrive != 0u ?
 			NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) : NearExclusionRadius;
-		const float3 perpendicular = cross(delta, rayDirection);
-		const float discriminant = exclusionRadius * exclusionRadius - dot(perpendicular, perpendicular);
-		if (exclusionRadius > 0.0f && discriminant >= 0.0f)
-			tMax = min(tMax, dot(delta, rayDirection) - sqrt(discriminant) - MinDistance);
-		float visibility = 1.0f;
-		if (tMax > MinDistance) {
-			RayDesc ray;
-			ray.Origin = world + rayDirection * MinDistance;
-			ray.Direction = rayDirection;
-			ray.TMin = MinDistance;
-			ray.TMax = tMax;
+		const float staticTMax = min(fullTMax, d - exclusionRadius - MinDistance);
+		RayDesc ray;
+		ray.Origin = world + rayDirection * MinDistance;
+		ray.Direction = rayDirection;
+		ray.TMin = MinDistance;
+		ray.TMax = staticTMax;
+		bool hit = false;
+		if (staticTMax > MinDistance) {
 			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 			query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
 			while (query.Proceed()) {}
-			// Fade the occlusion itself, not just its light weight.
-			bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-			if (!hit && CharacterCastersEnabled != 0u) {
-				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> characterQuery;
-				characterQuery.TraceRayInline(CharacterScene, RAY_FLAG_NONE, 0xFF, ray);
-				while (characterQuery.Proceed()) {}
-				hit = characterQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-			}
-			if (hit)
-				visibility = 1.0f - gradualFalloff;
+			hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 		}
+		if (!hit && CharacterCastersEnabled != 0u && fullTMax > MinDistance) {
+			ray.TMax = fullTMax;
+			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> characterQuery;
+			characterQuery.TraceRayInline(CharacterScene, RAY_FLAG_NONE, 0xFF, ray);
+			while (characterQuery.Proceed()) {}
+			hit = characterQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+		}
+		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
 			InterlockedOr(LightMask[uint3(packed, lightIndex / 32u)], 1u << (lightIndex & 31u));

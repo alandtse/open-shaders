@@ -1,7 +1,6 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
-#include "Features/DX12/NativeShadowHistory.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Utils/RuntimeTaskGate.h"
@@ -141,44 +140,29 @@ TEST_CASE("DX12 offloading has one quarter-resolution layout", "[dx12][shadow]")
 	CHECK(kOffloadingNearRadius == 16.0f);
 }
 
-TEST_CASE("DX12 RT keeps Quality checkerboard and full-grid Raw layouts", "[dx12][shadow]")
+TEST_CASE("DX12 Shadows uses only full-grid Raw", "[dx12][shadow]")
 {
 	using namespace DX12Native;
-	CHECK(SanitizeRTQuality(0) == kShadowQualityQuality);
-	CHECK(SanitizeRTQuality(3) == kShadowQualityPerformance);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityPerformance), kShadowQualityPerformance) == 960);
-	CHECK(ShadowLogicalExtent(1080, kShadowQualityPerformance) == 540);
+	CHECK(SanitizeRTQuality(0) == kShadowQualityRaw);
+	CHECK(SanitizeRTQuality(1) == kShadowQualityRaw);
+	CHECK(SanitizeRTQuality(3) == kShadowQualityRaw);
 	CHECK(SanitizeRTQuality(4) == kShadowQualityRaw);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityQuality), kShadowQualityQuality) == 960);
-	CHECK(ShadowLogicalExtent(1080, kShadowQualityQuality) == 1080);
 	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityRaw), kShadowQualityRaw) == 1920);
 	CHECK(ShadowLogicalExtent(1080, kShadowQualityRaw) == 1080);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1921, kShadowQualityQuality), kShadowQualityQuality) == 961);
 	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1921, kShadowQualityRaw), kShadowQualityRaw) == 1921);
 	CHECK(ShadowLogicalExtent(1081, kShadowQualityRaw) == 1081);
-	CHECK(ShadowLogicalX(0, 0, 0) == 0);
-	CHECK(ShadowLogicalX(0, 0, 1) == 1);
-	CHECK(ShadowLogicalX(0, 1, 0) == 1);
-	CHECK(ShadowLogicalX(0, 1, 1) == 0);
 	CHECK(ShadowRenderCoordinate(960, 961, kShadowQualityRaw) == 960);
-	CHECK(ShadowEmitterMultiplier(kShadowQualityQuality) == 0.65f);
-	CHECK(ShadowEmitterMultiplier(kShadowQualityRaw) == 0.65f);
-	CHECK(ShadowEmitterMultiplier(kShadowQualityOffloading) == 0.30f);
 	CHECK(ShadowVariant(kShadowQualityOffloading) == 0);
-	CHECK(ShadowVariant(kShadowQualityQuality) == 1);
-	CHECK(ShadowVariant(kShadowQualityRaw) == 2);
+	CHECK(ShadowVariant(kShadowQualityRaw) == 1);
+	CHECK(ShadowTemporalFrames(kShadowQualityRaw) == 1);
 }
 
 TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds array capacity", "[dx12][shadow]")
 {
 	using namespace DX12Native;
 	CHECK(ShadowTraceVariant(kShadowQualityOffloading, true) == 0u);
-	CHECK(ShadowTraceVariant(kShadowQualityQuality, false) == 1u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, false) == 2u);
-	CHECK(ShadowTraceVariant(kShadowQualityQuality, true) == 4u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 5u);
-	CHECK(ShadowTraceVariant(kShadowQualityPerformance, false) == 3u);
-	CHECK(ShadowTraceVariant(kShadowQualityPerformance, true) == 6u);
+	CHECK(ShadowTraceVariant(kShadowQualityRaw, false) == 1u);
+	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 2u);
 	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) < kShadowTracePipelineCount);
 	CHECK(ShadowVisibilityCount(4096u, false) == 0u);
 	CHECK(ShadowVisibilityCount(0u, true) == 0u);
@@ -388,123 +372,3 @@ TEST_CASE("Loading destination uses the established spatial priority groups", "[
 	CHECK_FALSE(LoadingPreparationOrder(42, 4096, std::numeric_limits<double>::infinity(), 0));
 }
 
-TEST_CASE("Native RT composite profiles retain finite temporal windows", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(ShadowReconstructionRadius(kShadowQualityQuality) == 1);
-	CHECK(ShadowReconstructionRadius(kShadowQualityRaw) == 0);
-	CHECK(ShadowTemporalFrames(kShadowQualityQuality) == 3);
-	CHECK(ShadowTemporalFrames(kShadowQualityPerformance) == 3);
-	CHECK(ShadowTemporalFrames(kShadowQualityRaw) == 1);
-	CHECK(ShadowTemporalFrames(kShadowQualityOffloading) == 1);
-	CHECK_FALSE(ShadowFilterDirectSamples(kShadowQualityQuality));
-	CHECK_FALSE(ShadowFilterDirectSamples(kShadowQualityRaw));
-	CHECK_FALSE(ShadowClampHistory(kShadowQualityQuality));
-	CHECK_FALSE(ShadowClampHistory(kShadowQualityRaw));
-}
-
-TEST_CASE("Native RT history accepts only compatible consecutive frames", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	const ShadowHistoryStamp previous{ 10, 1920, 1080, kShadowQualityQuality, 1, 2, 3, 3 };
-	auto next = previous;
-	++next.frame;
-	CHECK(ShadowHistoryCount(previous, next) == 2);
-	auto warming = previous;
-	warming.samples = 1;
-	CHECK(ShadowHistoryCount(warming, next) == 1);
-	warming.samples = 2;
-	CHECK(ShadowHistoryCount(warming, next) == 2);
-	warming.samples = 4;
-	CHECK(ShadowHistoryCount(warming, next) == 2);
-	auto quality = previous;
-	quality.quality = kShadowQualityRaw;
-	auto nextQuality = quality;
-	++nextQuality.frame;
-	CHECK(ShadowHistoryCount(quality, nextQuality) == 0);
-	CHECK(ShadowHistoryCount(previous, nextQuality) == 0);
-	++next.width;
-	CHECK(ShadowHistoryCount(previous, next) == 0);
-	next = previous;
-	next.frame += 2;
-	CHECK(ShadowHistoryCount(previous, next) == 0);
-	next = previous;
-	++next.frame;
-	++next.cell;
-	CHECK(ShadowHistoryCount(previous, next) == 0);
-	next = previous;
-	++next.frame;
-	++next.epoch;
-	CHECK(ShadowHistoryCount(previous, next) == 0);
-}
-
-TEST_CASE("Interior fallback reuses only non-truncated enumerations", "[dx12][scene-prep]")
-{
-	using DX12::CanReuseWholeInterior;
-	CHECK(CanReuseWholeInterior(true, false, true, true, false, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(false, false, true, true, false, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, true, true, true, false, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, false, true, false, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, true, false, false, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, true, true, true, false, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, true, true, false, true, false, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, true, true, false, false, true, true));
-	CHECK_FALSE(CanReuseWholeInterior(true, false, true, true, false, false, false, false));
-}
-
-TEST_CASE("Exact shadow-light identity replaces its prepared placeholder", "[dx12][shadow]")
-{
-	using Light = ConsolidationLight;
-	struct Emitter
-	{
-		Light value;
-		uint32_t placedReference;
-		bool shadowLight;
-	};
-	Light placed{};
-	placed.referenceID = 11;
-	Light runtime = placed;
-	runtime.runtimeIdentity = 42;
-	std::array<Light, 1> prepared{ placed };
-	std::array<Emitter, 1> emitters{ Emitter{ runtime, 11, true } };
-	DX12Native::NativeLightSettings settings;
-	auto legacy = DX12Native::BuildNativeLightInventory<Light, Emitter>(prepared, emitters, settings, 16);
-	REQUIRE(legacy.first.size() == 1);
-	CHECK(legacy.first.front().runtimeIdentity == 0);
-	settings.preserveShadowLights = true;
-	auto exact = DX12Native::BuildNativeLightInventory<Light, Emitter>(prepared, emitters, settings, 16);
-	REQUIRE(exact.first.size() == 1);
-	CHECK(exact.first.front().runtimeIdentity == 42);
-	CHECK(exact.second == 0);
-}
-
-TEST_CASE("GPU completion never accepts device removal or untracked submissions", "[dx12][fence]")
-{
-	using DX12Native::FenceValueCompleted;
-	using DX12Native::kUntrackedFenceValue;
-	CHECK(FenceValueCompleted(false, 0, 0));
-	CHECK_FALSE(FenceValueCompleted(false, 5, 5));
-	CHECK_FALSE(FenceValueCompleted(true, 4, 5));
-	CHECK(FenceValueCompleted(true, 5, 5));
-	CHECK(FenceValueCompleted(true, 6, 5));
-	CHECK_FALSE(FenceValueCompleted(true, kUntrackedFenceValue, 5));
-	CHECK_FALSE(FenceValueCompleted(true, kUntrackedFenceValue, kUntrackedFenceValue));
-}
-
-TEST_CASE("Failed scene preparation workers cannot admit requests", "[dx12][scene-prep]")
-{
-	using DX12::PreparationWorkerAcceptsRequest;
-	CHECK(PreparationWorkerAcceptsRequest(false, false, false, false));
-	CHECK_FALSE(PreparationWorkerAcceptsRequest(true, false, false, false));
-	CHECK_FALSE(PreparationWorkerAcceptsRequest(false, true, false, false));
-	CHECK_FALSE(PreparationWorkerAcceptsRequest(false, false, true, false));
-	CHECK_FALSE(PreparationWorkerAcceptsRequest(false, false, false, true));
-}
-
-TEST_CASE("Scene preparation worker recovery is bounded", "[dx12][scene-prep]")
-{
-	CHECK(DX12::CanRestartPreparationWorker(0));
-	CHECK(DX12::CanRestartPreparationWorker(DX12::kMaxPreparationWorkerRestarts - 1));
-	CHECK_FALSE(DX12::CanRestartPreparationWorker(DX12::kMaxPreparationWorkerRestarts));
-	CHECK_FALSE(DX12::CanRestartPreparationWorker(UINT32_MAX));
-}

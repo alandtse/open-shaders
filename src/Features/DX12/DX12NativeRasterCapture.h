@@ -34,7 +34,7 @@ namespace DX12Native
 		void Reset();
 
 	private:
-		std::array<std::shared_ptr<RasterFrame>, 6> slots;
+		std::array<std::shared_ptr<RasterFrame>, 4> slots;
 		std::shared_ptr<RasterFrame> current;
 		SharedFence producer;
 		winrt::com_ptr<ID3D11ComputeShader> depthShader;

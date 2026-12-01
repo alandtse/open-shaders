@@ -33,7 +33,6 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
-		float emitterRadiusMultiplier = -1.0f;  // Negative preserves the existing quality profile; zero traces the center.
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
@@ -53,8 +52,6 @@ namespace DX12Native
 		uint32_t frame = 0, width = 0, height = 0;
 		uint32_t maskWidth = 0, maskHeight = 0;
 		uint32_t quality = kShadowQualityOffloading;
-		float emitterRadiusMultiplier = -1.0f;
-		float nearExclusionRadius = kOffloadingNearRadius, reach = 0.0f;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		std::vector<std::array<float, 4>> lightRecords;
@@ -107,25 +104,9 @@ namespace DX12Native
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
-		std::shared_ptr<const ShadowMaskFrame> GetPrevious(uint32_t frame, uint32_t age = 1u) const
-		{
-			const auto now = Get(frame);
-			const auto compatible = [&](const auto& candidate, uint32_t expectedAge) {
-				return now && candidate && uint32_t(frame - candidate->frame) == expectedAge && candidate->lightVisibility &&
-					ShadowTemporalFrames(now->quality) > 1u && candidate->quality == now->quality &&
-					candidate->width == now->width && candidate->height == now->height &&
-					candidate->emitterRadiusMultiplier == now->emitterRadiusMultiplier &&
-					candidate->nearExclusionRadius == now->nearExclusionRadius && candidate->reach == now->reach &&
-					candidate->scene && now->scene && candidate->scene->scope == now->scene->scope;
-			};
-			if (!compatible(previous, 1u)) return nullptr;
-			return age == 1u ? previous : (age == 2u && compatible(older, 2u) ? older : nullptr);
-		}
 		void Reset()
 		{
 			current.reset();
-			previous.reset();
-			older.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed.fill(false);
 			failureLogged = false;
@@ -138,8 +119,8 @@ namespace DX12Native
 		SharedFence visibilityReady;
 		std::array<winrt::com_ptr<ID3D12RootSignature>, 2> roots;
 		std::array<winrt::com_ptr<ID3D12PipelineState>, kShadowTracePipelineCount> pipelines;
-		std::array<std::shared_ptr<ShadowMaskFrame>, 6> slots;
-		std::shared_ptr<ShadowMaskFrame> current, previous, older;
+		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
+		std::shared_ptr<ShadowMaskFrame> current;
 		uint64_t nextFence = 0;
 		VideoMemoryBudget videoBudget;
 		std::array<bool, kShadowTracePipelineCount> initializationFailed{};
