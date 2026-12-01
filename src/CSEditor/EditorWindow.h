@@ -54,8 +54,10 @@ public:
 	void RequestClose(std::function<void()> proceed = {});
 	bool open = false;
 	bool showWeatherDebug = false;  // optional Weather Debug window, off by default (not persisted)
-	bool widgetsHidden = false;     // action bar toggle: hides every window except the bar (not persisted)
-	float widgetsFade = 1.0f;       // 1 = widgets shown, 0 = hidden; eased toward widgetsHidden each frame
+	bool showCloudWeatherMaps = false;
+	int cloudWeatherPreviewTab = -1;  // one-shot selection from a cloud layer's preview button
+	bool widgetsHidden = false;       // action bar toggle: hides every window except the bar (not persisted)
+	float widgetsFade = 1.0f;         // 1 = widgets shown, 0 = hidden; eased toward widgetsHidden each frame
 	PreviewMode previewMode = PreviewMode::None;
 	const static int maxRecordMarkers = 10;
 
@@ -215,6 +217,9 @@ public:
 	/** @brief Draw all currently open widget editing windows. */
 	void ShowWidgetWindow();
 
+	/** @brief Draw the optional, dockable live low/middle cloud weather-map viewer. */
+	void ShowCloudWeatherWindow();
+
 	/** @brief Lays out and draws every editor window below the action bar; skipped once the hide fade finishes. */
 	void DrawEditorWindows(float scale, float actionBarBottom);
 
@@ -368,12 +373,8 @@ public:
 	/** @brief Shows the "cannot open here" warning card, once per press rather than stacking repeats. */
 	void WarnOpeningBlocked();
 
-	/** @brief Shows a category in the objects window, by its stable English ID, and brings that window to the front. */
-	void SelectCategory(std::string category)
-	{
-		m_selectedCategory = std::move(category);
-		m_focusBrowser = true;
-	}
+	/** @brief Selects and remembers a browser category by its stable ID, optionally bringing the window forward. */
+	void SelectCategory(std::string_view category, bool focusBrowser = true);
 
 	/** @brief Hide the game HUD and menus (equivalent to the 'tm' console command). */
 	void HideGameMenus();
@@ -399,7 +400,7 @@ public:
 	/** @brief Reapplies the newest undone change and says what it redid. */
 	void PerformRedo();
 	/** @brief Handles history shortcuts when a text control does not own keyboard input. */
-	void HandleHistoryShortcuts();
+	void HandleHistoryShortcuts(bool menuFocused);
 
 	/**
 	 * @brief Discards a widget's unsaved changes by reloading its saved file (vanilla values when it
@@ -441,8 +442,10 @@ public:
 		std::string selectedCategory = "Weather";
 		/// Browser form pages show the inspector beside (or under) the list.
 		bool browserShowInspector = true;
+		bool browserInspectorIndependent = false;
 		/// Browser category sidebar collapsed to icons.
 		bool browserSidebarCompact = true;
+		bool InspectorVisible() const { return browserInspectorIndependent ? browserShowInspector : browserSidebarCompact; }
 		/// A tool's unwritten changes are discarded without asking when switching or closing.
 		bool skipToolDiscardPrompt = false;
 
@@ -570,11 +573,10 @@ private:
 	bool m_focusBrowser = false;
 	/// Filters, sort, cached rows and selection of the form-list pages.
 	Browser::FormListState m_formList;
-	/// Compact state the sidebar column was last sized for; unset until the first frame sizes it.
-	std::optional<bool> m_sidebarWasCompact;
+	float m_sidebarExpansion = -1.0f;
 	/// Width the user had dragged the expanded sidebar to, restored when it expands again.
 	float m_sidebarExpandedWidth = 0.0f;
-	void DrawBrowserSidebar(bool compact);
+	void DrawBrowserSidebar(bool compact, float addedWidth);
 	void DrawBrowserPage();
 	static std::string ResolveEditorId(RE::TESForm* form, const WidgetVec& widgets);
 };

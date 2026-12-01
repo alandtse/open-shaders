@@ -50,6 +50,35 @@ namespace
 	DesktopMirrorDrawData pendingDesktopMirror;
 	ImDrawData* pendingDesktopMirrorSource = nullptr;
 
+	/** @brief Standalone (feature) shader compiles, sampled once per frame by TrackFeatureShaderBatch. */
+	uint32_t s_featureShadersPending = 0;
+	/** @brief Largest pending count since the queue last drained; the cache only tracks what is left. */
+	uint32_t s_featureShaderBatchSize = 0;
+
+	/** @brief Samples the standalone compile queue; must run every frame so a drained queue resets the batch. */
+	void TrackFeatureShaderBatch()
+	{
+		s_featureShadersPending = globals::shaderCache->GetStandalonePending();
+		s_featureShaderBatchSize = s_featureShadersPending ? (std::max)(s_featureShaderBatchSize, s_featureShadersPending) : 0;
+	}
+
+	/** @brief Progress of the current standalone compile batch. */
+	void DrawFeatureShaderProgress()
+	{
+		const uint32_t completed = s_featureShaderBatchSize - s_featureShadersPending;
+		const float percent = static_cast<float>(completed) / static_cast<float>(s_featureShaderBatchSize);
+		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, s_featureShaderBatchSize, 100 * percent);
+		const char* title = T("overlay.compiling_feature_shaders", "Compiling Feature Shaders");
+		const char* hint = T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes.");
+		const float maxWidth = std::max(1.0f, ImGui::GetMainViewport()->WorkPos.x + ImGui::GetMainViewport()->WorkSize.x - ImGui::GetCursorScreenPos().x - ImGui::GetStyle().WindowPadding.x);
+		const float width = std::min(maxWidth, std::max({ ImGui::CalcTextSize(title).x, ImGui::CalcTextSize(hint).x, ImGui::CalcTextSize(progressOverlay.c_str()).x + 2.0f * ImGui::GetStyle().FramePadding.x }));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+		ImGui::TextUnformatted(title);
+		ImGui::ProgressBar(percent, ImVec2(width, 0.0f), progressOverlay.c_str());
+		ImGui::TextUnformatted(hint);
+		ImGui::PopTextWrapPos();
+	}
+
 	bool IsMenuBackgroundHidden()
 	{
 		const auto* menu = Menu::GetSingleton();
@@ -175,6 +204,7 @@ void OverlayRenderer::RenderOverlay(
 	}
 	editorWindow->UpdateOpenState();
 	menu.UpdateOpenFade(io.DeltaTime);
+	TrackFeatureShaderBatch();
 
 	if (ShouldSkipRendering()) {
 		Util::CursorLoader::ReleaseNativeCursor();
@@ -269,6 +299,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 #endif
 
 	return !(shaderCache->IsCompiling() ||
+			 s_featureShadersPending ||
 			 Menu::GetSingleton()->IsOpen() ||
 			 Menu::GetSingleton()->openFade > 0.0f ||
 			 HomePageRenderer::ShouldShowFirstTimeSetup() ||
@@ -278,7 +309,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 abTestingManager->IsEnabled() ||
 			 (failed && !hide) ||
 			 effectFailed ||
-			 globals::features::performanceOverlay.settings.ShowInOverlay ||
+			 globals::features::performanceOverlay.IsOverlayVisible() ||
 			 globals::features::sceneSelector.IsOverlayVisible() ||
 			 globals::features::dx12NativeScene.IsOverlayVisible() ||
 			 renderDoc->ShouldShowOverlay() ||
@@ -384,6 +415,10 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	                      renderDocAvailable                ? themeSettings.StatusPalette.Warning :
 	                                                          themeSettings.StatusPalette.InfoColor;
 
+	// Feature compiles are routine readout, so they follow the same VR immersion setting.
+	const bool showFeatureProgress = s_featureShadersPending && !(globals::game::isVR && shaderCache->backgroundCompilation &&
+																	Menu::GetSingleton()->GetSettings().HideCompilationHUDInVR);
+
 	if (shaderCache->IsCompiling()) {
 		// VR immersion: suppress only the routine background-compile readout; the
 		// blocking-compile path and anything exceptional still show below.
@@ -408,6 +443,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			ImGui::TextUnformatted(progressTitle.c_str());
 			ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
 		}
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
 		if (shaderCache->HasFeatureSetRevertPending()) {
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s",
 				T("overlay.revert_pending",
@@ -485,6 +522,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			return;
 		}
 
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
 		DrawShaderCompilationFailures(failed, themeSettings);
 #if defined(ENABLE_EFFECTS11)
 		DrawEffects11Errors(themeSettings);
@@ -494,12 +533,15 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
 
 		EndShaderStatusCard(accent);
-	} else if (renderDocAvailable) {
+	} else if (renderDocAvailable || showFeatureProgress) {
 		if (!BeginShaderStatusCard(ImVec2(pos, pos))) {
 			EndShaderStatusCard(accent);
 			return;
 		}
-		ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
+		if (showFeatureProgress)
+			DrawFeatureShaderProgress();
+		if (renderDocAvailable)
+			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
 		EndShaderStatusCard(accent);
 	}
 }

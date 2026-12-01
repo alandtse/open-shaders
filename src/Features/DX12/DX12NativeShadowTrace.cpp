@@ -1,6 +1,7 @@
 #include "DX12NativeShadowTrace.h"
+#include "DX12NativeCharacterCasters.h"
 #include "DX12GpuRetirement.h"
-#include "DX12NativeLightWorker.h"
+#include "NativeLightPublication.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 
@@ -26,6 +27,8 @@ namespace DX12Native
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
+			float reach, nearExclusionRadius;
+			uint32_t overdrive, characterCasters;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -70,14 +73,12 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const bool slices = variant >= kShadowVariantCount;
 		auto& root = roots[slices];
-		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTQuality.dxil", "ShadowRTPerformance.dxil",
-			"ShadowRTQualitySlices.dxil", "ShadowRTPerformanceSlices.dxil" };
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / names[variant], kMaxShadowBytecodeBytes);
+		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, slices ? 2u : 1u, 0, 0, 0 };
-		D3D12_ROOT_PARAMETER params[5]{};
+		D3D12_ROOT_PARAMETER params[6]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -88,6 +89,8 @@ namespace DX12Native
 		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
+		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -123,10 +126,13 @@ namespace DX12Native
 		if (finished == UINT64_MAX)
 			return;
 		for (auto& slot : slots) {
-			if (slot && slot.use_count() == 1 && slot->readyValue != UINT64_MAX && slot->readyValue <= finished) {
+			if (!slot || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
+				continue;
+			// A completed visibility texture no longer needs its character TLAS.
+			slot->characters.reset();
+			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
-				slot->nativeLights.reset();
 			}
 		}
 	}
@@ -139,19 +145,11 @@ namespace DX12Native
 			return;
 		current.reset();
 		ReportSkipped(Outcome::None);
-		const auto quality = controls.quality;
-		const bool slices = controls.captureLightVisibility && quality != kShadowQualityOffloading;
+		constexpr auto quality = kShadowQualityRaw;
+		constexpr bool slices = true;
 		const auto variant = ShadowTraceVariant(quality, slices);
-		const auto fallback = [&] {
-			auto combined = controls;
-			combined.captureLightVisibility = false;
-			Dispatch(requested, raster, scene, lights, frame, combined);
-		};
-		const bool uploadLights = !controls.nativeLights || controls.uploadLights;
 		const auto& pipeline = pipelines[variant];
 		if (initializationFailed[variant]) {
-			if (slices)
-				return fallback();
 			return ReportSkipped(Outcome::InitializationFailed);
 		}
 		if (!raster || !raster->depth || !raster->depth->resource || !raster->readyFence ||
@@ -161,8 +159,6 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
-		if (controls.nativeLights && (!controls.nativeLights->buffer || controls.nativeLights->scope != scene->scope))
-			return ReportSkipped(Outcome::NoLights);
 		if (lights.empty()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
@@ -215,11 +211,12 @@ namespace DX12Native
 				if (!allocation || allocation == UINT64_MAX)
 					throw std::runtime_error("Native shadowmask allocation unsupported");
 				if (slices) {
-					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R8_UNORM };
+					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
-					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
+					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
+						!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_BITWISE_OPS) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 						throw std::runtime_error("Native light visibility format unavailable");
-					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R8_UNORM, maskWidth, maskHeight,
+					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
 					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
 					if (!sliceBytes || sliceBytes == UINT64_MAX || allocation > UINT64_MAX - sliceBytes)
@@ -250,7 +247,7 @@ namespace DX12Native
 					sliceDesc.Height = maskHeight;
 					sliceDesc.MipLevels = 1;
 					sliceDesc.ArraySize = lightCapacity;
-					sliceDesc.Format = DXGI_FORMAT_R8_UNORM;
+					sliceDesc.Format = DXGI_FORMAT_R32_UINT;
 					sliceDesc.SampleDesc.Count = 1;
 					sliceDesc.Usage = D3D11_USAGE_DEFAULT;
 					sliceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -269,8 +266,7 @@ namespace DX12Native
 					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
 				}
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-				if (uploadLights)
-					replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 					D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(replacement->allocator.put())));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
@@ -278,7 +274,7 @@ namespace DX12Native
 					pipeline.get(), IID_PPV_ARGS(replacement->commands.put())));
 				slot = std::move(replacement);
 			} else {
-				if (uploadLights && (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes)) {
+				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
 					slot->lightRecordsUploaded = false;
 					slot->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				}
@@ -291,8 +287,7 @@ namespace DX12Native
 			// Retain the arguments locally for a combined-mask retry if the optional producer fails.
 			slot->raster = raster;
 			slot->scene = scene;
-			slot->nativeLights = controls.nativeLights;
-			slot->uploadedLights = uploadLights;
+			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;
@@ -307,11 +302,12 @@ namespace DX12Native
 				slot->raster->camera.CameraProjInverse,
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
-				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount
+				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
-			if (slot->uploadedLights) {
+			{
 				auto& records = slot->lightRecords;
 				const size_t recordCount = size_t(lightCount) * kRecords;
 				bool changed = !slot->lightRecordsUploaded || records.size() != recordCount;
@@ -357,7 +353,7 @@ namespace DX12Native
 			if (slices) {
 				cpu.ptr += step;
 				D3D12_UNORDERED_ACCESS_VIEW_DESC lightUav{};
-				lightUav.Format = DXGI_FORMAT_R8_UNORM;
+				lightUav.Format = DXGI_FORMAT_R32_UINT;
 				lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				lightUav.Texture2DArray.ArraySize = lightCapacity;
 				clearCpu = slot->clearDescriptors->GetCPUDescriptorHandleForHeapStart();
@@ -374,8 +370,9 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(2, gpu);
-			command->SetComputeRootShaderResourceView(3, (slot->uploadedLights ? slot->lightUpload : slot->nativeLights->buffer)->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
 				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
@@ -392,8 +389,8 @@ namespace DX12Native
 				command->ResourceBarrier(1, &start);
 				auto lightGpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
 				lightGpu.ptr += 2ull * step;
-				constexpr float lit[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
-				command->ClearUnorderedAccessViewFloat(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
+				constexpr UINT lit[4]{};
+				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
 				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
 				command->ResourceBarrier(1, &cleared);
 			}
@@ -419,6 +416,8 @@ namespace DX12Native
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
+			if (slot->characters)
+				DX::ThrowIfFailed(requested.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;
@@ -455,7 +454,7 @@ namespace DX12Native
 					attempted->readyValue = 0;
 					attempted->raster.reset();
 					attempted->scene.reset();
-					attempted->nativeLights.reset();
+					attempted->characters.reset();
 					// A recorded but unsubmitted fresh resource still has its initial state.
 					// Drop this slot rather than reuse it with the submitted-state assumption.
 					if (slices) {
@@ -469,8 +468,6 @@ namespace DX12Native
 				failureLogged = true;
 				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
 			}
-			if (slices)
-				fallback();
 		}
 	}
 

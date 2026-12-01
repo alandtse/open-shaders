@@ -7,7 +7,21 @@
 
 namespace PostProcessingRaster
 {
-	RasterPass::RasterPass(ID3D11DeviceContext* a_context, UINT) :
+	bool IsDirectTarget(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, UINT a_width, UINT a_height, DXGI_FORMAT a_format)
+	{
+		if (!a_view || !a_texture)
+			return false;
+		D3D11_TEXTURE2D_DESC textureDesc{};
+		D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};
+		a_texture->GetDesc(&textureDesc);
+		a_view->GetDesc(&viewDesc);
+		return textureDesc.Width == a_width && textureDesc.Height == a_height &&
+		       textureDesc.SampleDesc.Count == 1 && textureDesc.Format == a_format &&
+		       viewDesc.Format == a_format && viewDesc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D &&
+		       viewDesc.Texture2D.MipSlice == 0;
+	}
+
+	RasterPass::RasterPass(ID3D11DeviceContext* a_context, UINT, UINT) :
 		context(a_context),
 		savedState(a_context)
 	{

@@ -18,8 +18,9 @@
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
-#include "Features/LightLimitFix.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
@@ -31,6 +32,7 @@
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/WetnessEffects.h"
 #include "Features/Wind/Wind.h"
 #include "TruePBR.h"
@@ -63,7 +65,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::extendedMaterials.settings,
 		globals::features::dynamicCubemaps.settings,
 		globals::features::terrainShadows.GetCommonBufferData(),
-		globals::features::lightLimitFix.GetCommonBufferData(),
+		ClusteredLighting::GetActiveFrameData(),
 		globals::features::wetnessEffects.GetCommonBufferData(),
 		globals::features::skylighting.GetCommonBufferData(a_inWorld),
 		globals::features::cloudShadows.GetCommonBufferData(),
@@ -95,7 +97,9 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::postProcessing.GetCommonBufferData(),
 		globals::features::grassCollision.GetCommonBufferData(),
 		globals::features::horizonFix.GetCommonBufferData(),
+		globals::features::physicalSky.cbData,
 		globals::features::rainRefraction.GetCommonBufferData(),
+		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralAurora.GetCommonBufferData(),
 		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

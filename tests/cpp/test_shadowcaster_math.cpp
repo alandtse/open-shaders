@@ -61,6 +61,20 @@ namespace
 	}
 }
 
+TEST_CASE("Point shadow atlas resizes preserve authored bias and small-tile protection", "[scm][atlas]")
+{
+	using namespace ShadowCasterManager;
+	for (const float scale : { kTileScaleFull, kTileScaleHalf, kTileScaleQuarter, kTileScaleEighth, kTileScaleSixteenth }) {
+		CAPTURE(scale);
+		const float authoredBias = 25.0f * kShadowDepthBiasUnit;
+		REQUIRE(PointShadowBiasForUpload(authoredBias, scale) / scale == Approx(authoredBias));
+		REQUIRE(PointShadowBiasForUpload(kShadowDepthBiasUnit, scale) == kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.5f * kShadowDepthBiasUnit, scale) == 0.5f * kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.0f, scale) == 0.0f);
+	}
+	REQUIRE(PointShadowBiasForUpload(2.0f * kShadowDepthBiasUnit, kTileScaleQuarter) == kShadowDepthBiasUnit);
+}
+
 TEST_CASE("TileScaleTarget picks the smallest class meeting the target", "[scm]")
 {
 	// 2048 base: targets above half-class resolution stay full.
@@ -443,6 +457,16 @@ TEST_CASE("ShadowFadeAlpha caps the fade-in by the fade-out", "[scm]")
 	REQUIRE(ShadowFadeAlpha(10.5, -1.0, 10.0, fadeIn, fadeOut) == 0.0f);
 	REQUIRE(ShadowFadeAlpha(10.1, 10.05, 10.0, fadeIn, fadeOut) == Approx(0.2f));
 	REQUIRE(ShadowFadeAlpha(10.2, 10.0, 10.1, fadeIn, fadeOut) == Approx(0.8f));
+}
+
+TEST_CASE("Only depth published to the sampled tile advances the player pose", "[scm]")
+{
+	using ShadowCasterManager::SampledCasterFrameAfterDraw;
+	REQUIRE(SampledCasterFrameAfterDraw(14, 15, true, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, false) == -1);
+	REQUIRE(SampledCasterFrameAfterDraw(14, 17, false, true) == 17);
+	REQUIRE(SampledCasterFrameAfterDraw(-1, 18, false, false) == 18);
 }
 
 TEST_CASE("ResumedFadeStart continues from the strength shown", "[scm]")

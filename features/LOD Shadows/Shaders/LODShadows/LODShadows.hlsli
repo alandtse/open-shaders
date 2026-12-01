@@ -39,18 +39,25 @@ namespace LODShadows
 		row_major float4x4 historyWorldToClip;
 		float4 history;
 	};
+// Pixel shaders need their own pair (landscape seams own t117/t118); compute passes overwrite t56/t57.
+#if defined(PSHADER)
+	Texture2DArray<float> DepthMaps : register(t56);
+#else
 	Texture2DArray<float> DepthMaps : register(t117);
+#endif
 #if defined(EFFECT) && defined(PSHADER)
 	cbuffer EffectMapData : register(b7)
 	{
 		MapData Maps[MapCount];
 	};
+#elif defined(PSHADER)
+	StructuredBuffer<MapData> Maps : register(t57);
 #else
 	StructuredBuffer<MapData> Maps : register(t118);
 #endif
-	Texture2D<float4> FilteredMask : register(t127);
+	Texture2D<float4> FilteredMask : register(t75);
 #if defined(EFFECT) && defined(PSHADER)
-	Texture2DArray<float2> RayDepthBounds : register(t61);
+	Texture2DArray<float2> RayDepthBounds : register(t54);
 
 	float GetRayVisibility(float3 start, float3 end, float slice, float bias, float texelSize)
 	{

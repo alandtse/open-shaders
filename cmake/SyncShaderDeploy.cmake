@@ -22,14 +22,10 @@ set(_excluded_shader_relpaths)
 if(EXCLUDE_NATIVE_DXIL)
     list(
         APPEND _excluded_shader_relpaths
-        "DX12NativeScene/ShadowOffload.dxil"
-        "DX12NativeScene/ShadowRTQuality.dxil"
-        "DX12NativeScene/ShadowRTPerformance.dxil"
-        "DX12NativeScene/ShadowRTQualitySlices.dxil"
-        "DX12NativeScene/ShadowRTPerformanceSlices.dxil"
-        "NativeComposite/CompositeOffload.dxil"
-        "NativeComposite/CompositeRTQuality.dxil"
-        "NativeComposite/CompositeRTPerformance.dxil"
+        "DX12NativeScene/ShadowRTRawSlices.dxil"
+        "DX12NativeScene/BuildLightClusters.dxil"
+        "DX12NativeScene/TraceFogVisibility.dxil"
+        "DX12NativeScene/CharacterSkinning.dxil"
     )
 endif()
 

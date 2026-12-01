@@ -4,7 +4,6 @@
 #	include "Features/Effects11.h"
 #	include "Features/Effects11/EffectManager.h"
 #endif
-#include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -96,7 +95,16 @@ namespace PostProcessingMode
 		return postProcessing.loaded && !postProcessing.bypass ? Mode::PostProcessing : Mode::Vanilla;
 	}
 
-	bool Set(Mode mode, bool enableLinearLighting)
+	bool IsEffects11Rendering()
+	{
+#if defined(ENABLE_EFFECTS11)
+		return globals::features::effects11.loaded && globals::features::effects11.enableEffect;
+#else
+		return false;
+#endif
+	}
+
+	bool Set(Mode mode)
 	{
 		if (!IsAvailable(mode))
 			return false;
@@ -104,9 +112,6 @@ namespace PostProcessingMode
 		heldMode.reset();
 		resolved = true;
 		Apply(mode);
-		// Manual pipeline switches start linear; preset selection preserves personal feature settings.
-		if (enableLinearLighting && mode == Mode::PostProcessing)
-			globals::features::linearLighting.settings.enableLinearLighting = true;
 		return true;
 	}
 
@@ -202,8 +207,6 @@ namespace PostProcessingMode
 		if (changed && modes[selected] != current) {
 			Set(modes[selected]);
 			globals::state->CheckCoreSettingsChanged();
-			// Set() may have turned Linear Lighting on, which the host page's own feature check does not cover.
-			globals::state->CheckFeatureSettingsChanged(&globals::features::linearLighting);
 		}
 		Util::AddTooltip(T("ui.post_processing_mode.tooltip",
 			"Only one pipeline runs at a time. Vanilla uses the game's original post processing."));

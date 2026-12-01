@@ -8,36 +8,8 @@
 
 #include <algorithm>
 
-DX12::ControlMode DX12Control::GetMode() const
+void DX12Control::DrawSimpleSettings()
 {
-	using DX12::ControlMode;
-	int mode = selectedMode.load(std::memory_order_relaxed);
-	// Check the existing developer gate only for the diagnostic mode.
-	if (mode == static_cast<int>(ControlMode::RasterComparison) &&
-		(!globals::state || !globals::state->IsDeveloperMode())) {
-		const int fallback = static_cast<int>(ControlMode::ShadowOffload);
-		if (selectedMode.compare_exchange_strong(mode, fallback, std::memory_order_relaxed))
-			mode = fallback;
-	}
-	return static_cast<ControlMode>(mode);
-}
-
-void DX12Control::DrawSimpleSettings(bool developerMode)
-{
-	using DX12::ControlMode;
-	const char* modes[] = {
-		T("menu.dx12.mode.shadow_offload", "Shadow offload"),
-		T("menu.dx12.mode.ray_traced_static_shadows", "Ray-Traced Static Shadows"),
-		T("menu.dx12.mode.raster_comparison", "Raster comparison")
-	};
-	constexpr ControlMode modeIDs[]{ ControlMode::ShadowOffload, ControlMode::FullRT, ControlMode::RasterComparison };
-	const auto selected = DX12::SanitizeControlMode(static_cast<int>(GetMode()), developerMode);
-	int index = static_cast<int>(std::find(std::begin(modeIDs), std::end(modeIDs), selected) - std::begin(modeIDs));
-	settings.Mode = static_cast<int>(selected);
-	if (ImGui::Combo(T("menu.dx12.mode.label", "Mode"), &index, modes, developerMode ? int(std::size(modes)) : int(std::size(modes)) - 1)) {
-		settings.Mode = static_cast<int>(modeIDs[index]);
-		selectedMode.store(settings.Mode, std::memory_order_relaxed);
-	}
 	ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &settings.Enabled);
 	if (settings.Enabled != bootActive.load(std::memory_order_acquire))
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "A game restart is required; DX12 Resources retains its boot state until then."));
@@ -63,12 +35,12 @@ void DX12Control::DrawSettings()
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.settings", "Settings"))) {
-		DrawSimpleSettings(developerMode);
+		DrawSimpleSettings();
 		Util::EndPillTabItem();
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
 		globals::features::dx12Resources.DrawDevResourceStatus();
-		globals::features::dx12NativeScene.DrawDevSettings();
+		if (!UsesNativeLLF()) globals::features::dx12NativeScene.DrawDevSettings();
 		Util::EndPillTabItem();
 	}
 	Util::EndPillTabBar();
@@ -78,10 +50,8 @@ void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
-	settings.Mode = static_cast<int>(DX12::SanitizeControlMode(input.value("Mode", defaults.Mode),
-		globals::state && globals::state->IsDeveloperMode()));
-	selectedMode.store(settings.Mode, std::memory_order_relaxed);
 	if (!bootCaptured) {
+		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
 		bootActive.store(settings.Enabled, std::memory_order_release);
 		bootCaptured = true;
 	}
@@ -89,13 +59,13 @@ void DX12Control::LoadSettings(json& input)
 
 void DX12Control::SaveSettings(json& output)
 {
-	output = { { "Enabled", settings.Enabled }, { "Mode", static_cast<int>(GetMode()) } };
+	output = { { "Enabled", settings.Enabled } };
 }
 
 void DX12Control::RestoreDefaultSettings()
 {
-	settings = {};
-	selectedMode.store(settings.Mode, std::memory_order_relaxed);
+	json defaults = json::object();
+	LoadSettings(defaults);
 }
 
 void DX12Control::OnRuntimeDisabled()
@@ -106,17 +76,3 @@ void DX12Control::OnRuntimeDisabled()
 	globals::features::dx12Resources.OnRuntimeDisabled();
 }
 
-void DX12Control::RegisterUxActions()
-{
-	FEATURE_COMMAND("setValidationMode", "Developer-only live mode switch for shadow A/B tests. Params: mode (int).",
-		[](Feature* self, const json& args) {
-			if (!globals::state || !globals::state->IsDeveloperMode())
-				return;
-			auto* control = static_cast<DX12Control*>(self);
-			if (!control->IsActive())
-				return;
-			const auto mode = DX12::SanitizeControlMode(args.value("mode", 0), true);
-			control->settings.Mode = static_cast<int>(mode);
-			control->selectedMode.store(control->settings.Mode, std::memory_order_relaxed);
-		});
-}

@@ -6,11 +6,13 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/GrassInstance.hlsli"
 #include "Common/GrassWind.hlsli"
+#include "Common/LightDisk.hlsli"
 #include "Common/LightingCommon.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/NeuralRenderingCategory.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
@@ -317,7 +319,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #			endif
 #		else
 	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);
-	vsout.DirLightAngle = saturate(dot(DirLightDirection.xyz, instanceNormal));
+	vsout.DirLightAngle = dot(DirLightDirection.xyz, instanceNormal);
 #			ifndef GRASS_OPTIMIZATIONS
 	vsout.ViewSpacePosition = mul(WorldView[eyeIndex], msPosition).xyz;
 #			endif
@@ -405,7 +407,7 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, fade);
 #			ifndef GRASS_LIGHTING
 	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);
-	vsout.DirLightAngle = saturate(dot(DirLightDirection.xyz, instanceNormal));
+	vsout.DirLightAngle = dot(DirLightDirection.xyz, instanceNormal);
 #			endif
 	vsout.WorldPosition = eyeRel;
 	vsout.PreviousWorldPosition = previousMsPosition.xyz - FrameBuffer::CameraPreviousPosAdjust[CurrentEyeIndex].xyz;
@@ -486,6 +488,9 @@ struct PS_OUTPUT
 #ifdef PSHADER
 SamplerState SampBaseSampler : register(s0);
 SamplerState SampShadowMaskSampler : register(s1);
+#	if defined(PHYSICAL_SKY)
+SamplerState SampPhysicalSkyWrapSampler : register(s7);
+#	endif
 #	if defined(GRASS_LIGHTING) && defined(TRUE_PBR)
 SamplerState SampNormalSampler : register(s2);
 SamplerState SampRMAOSSampler : register(s3);
@@ -505,6 +510,8 @@ Texture2D<float4> TexSubsurfaceSampler : register(t4);
 Texture2D<float4> TexFuzzSampler : register(t5);
 // Texture-set slot 3: linear emissive color in RGB.
 Texture2D<float4> TexEmissiveSampler : register(t6);
+// Texture-set slot 4: linear displacement height in red.
+Texture2D<float4> TexDisplacementSampler : register(t7);
 #	endif
 
 cbuffer PerFrame : register(b0)
@@ -520,27 +527,6 @@ cbuffer AlphaTestRefCB : register(b11)
 	float AlphaTestRefRS : packoffset(c0);
 }
 #	endif  // !VR
-
-#	if defined(RENDER_DEPTH)
-float SampleDepthAlpha(float2 uv)
-{
-#		ifdef GRASS_OPTIMIZATIONS
-	float width, height;
-	TexBaseSampler.GetDimensions(width, height);
-
-	const float2 texels = float2(width, height);
-	const float2 footprintX = ddx(uv) * texels;
-	const float2 footprintY = ddy(uv) * texels;
-	const float lengthSqX = dot(footprintX, footprintX);
-	const float lengthSqY = dot(footprintY, footprintY);
-	const float lod = 0.5 * log2(max(min(lengthSqX, lengthSqY), 0.25 * max(lengthSqX, lengthSqY)));
-
-	return TexBaseSampler.SampleLevel(SampBaseSampler, uv, lod + SharedData::MipBias).w;
-#		else
-	return TexBaseSampler.SampleBias(SampBaseSampler, uv, SharedData::MipBias).w;
-#		endif
-}
-#	endif
 
 #	if defined(GRASS_OPTIMIZATIONS) && !defined(RENDER_DEPTH)
 float GetLODBrightness(float tier)
@@ -562,6 +548,7 @@ float GetLODBrightness(float tier)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -592,6 +579,10 @@ float GetLODBrightness(float tier)
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
+#	if defined(PHYSICAL_SKY)
+#		include "PhysicalSky/Common.hlsli"
+#	endif
+
 #	if defined(SNOW_COVER)
 #		define BASIC_SNOW_COVER
 #		define SampColorSampler SampBaseSampler
@@ -607,7 +598,7 @@ cbuffer PerMaterial : register(b1)
 	float4 PBRParams2 : packoffset(c1);    // subsurface color, subsurface opacity
 	float4 PBRParams3 : packoffset(c2);    // fuzz color, fuzz weight
 	float4 PBRParams4 : packoffset(c3);    // subsurface balance, front/back specular weights, back roughness scale
-	float4 PBRParams5 : packoffset(c4);    // fuzz roughness in x (negative uses base roughness)
+	float4 PBRParams5 : packoffset(c4);    // fuzz roughness (negative uses base roughness), displacement scale
 };
 
 #		endif
@@ -623,13 +614,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
 #			if defined(RENDER_DEPTH)
-	float diffuseAlpha = input.Fade * SampleDepthAlpha(input.TexCoord.xy);
-#			else
+	float diffuseAlpha = input.Fade * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
+#			elif defined(DO_ALPHA_TEST)
+	// Match the depth pass's UVs and mip selection before applying parallax.
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
-	baseColor.xyz = Color::Diffuse(baseColor.xyz);
-#				ifdef DO_ALPHA_TEST
-	float diffuseAlpha = input.Color.w * baseColor.w;
-#				endif
+	float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
 #			endif
 #			if defined(RENDER_DEPTH) || defined(DO_ALPHA_TEST)
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
@@ -642,18 +631,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.PS.xyz = input.Depth.xxx / input.Depth.yyy;
 #				endif
 	psout.PS.w = diffuseAlpha;
+#				if !defined(RENDER_DEPTH)
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
+#					if defined(GRASS_LIGHTING)
+	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#					endif
+#				endif
 	return psout;
 #			else
-	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
-		input.Color.xyz = 1;
-
-	if (SharedData::grassLightingSettings.OverrideComplexGrassSettings)
-		baseColor.xyz *= SharedData::grassLightingSettings.BasicGrassBrightness;
-
-#				ifdef GRASS_OPTIMIZATIONS
-	baseColor.xyz *= GetLODBrightness(input.LodTier);
-#				endif
-
 	uint eyeIndex = Stereo::GetEyeIndexPS(input.HPosition, VPOSOffset);
 	psout.MotionVectors = float4(MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1), eyeIndex), 0, 1);
 
@@ -671,6 +656,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				else
 	const bool pbrDetail = true;
 #				endif
+	float2 uv = input.TexCoord.xy;
 	float3 normal = vertexNormal;
 	float4 rawRMAOS = float4(1, 0, 1, 0);
 #				ifdef GRASS_OPTIMIZATIONS
@@ -679,16 +665,54 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (pbrDetail)
 #				endif
 	{
-		float4 normalSample = TexNormalSampler.SampleBias(SampNormalSampler, input.TexCoord.xy, SharedData::MipBias);
+#				if defined(EXTENDED_MATERIALS)
+		[branch] if (SharedData::extendedMaterialSettings.EnableParallax && PBRParams5.y > 0.0 &&
+					 (PBRFlags & PBR::Flags::HasDisplacement) != 0)
+		{
+			// Offset UVs in the model's plane and limit the shift at grazing angles.
+			float3 viewDirTS = mul(GrassLighting::CalculateTBN(faceNormal, -input.WorldPosition.xyz, uv), viewDirection);
+			float heightOffset = TexDisplacementSampler.SampleBias(SampNormalSampler, uv, SharedData::MipBias).r - 0.5;
+			float2 parallaxUV = uv + viewDirTS.xy * (0.02 * PBRParams5.y * heightOffset / lerp(0.3, 1.0, saturate(viewDirTS.z)));
+
+#					if defined(DO_ALPHA_TEST)
+			// Keep the original shading UVs when the offset crosses the cutout.
+			float4 parallaxColor = TexBaseSampler.SampleBias(SampBaseSampler, parallaxUV, SharedData::MipBias);
+			bool insideCutout = input.Color.w * parallaxColor.w >= AlphaTestRefRS;
+
+			parallaxUV = insideCutout ? parallaxUV : uv;
+			baseColor.xyz = insideCutout ? parallaxColor.xyz : baseColor.xyz;
+#					endif
+
+			uv = parallaxUV;
+		}
+#				endif
+		float4 normalSample = TexNormalSampler.SampleBias(SampNormalSampler, uv, SharedData::MipBias);
 		float3x3 tbn = GrassLighting::CalculateTBN(vertexNormal, -input.WorldPosition.xyz, input.TexCoord.xy);
 		normal = normalize(mul(GrassLighting::TransformNormal(normalSample.xyz), tbn));
-		rawRMAOS = TexRMAOSSampler.SampleBias(SampRMAOSSampler, input.TexCoord.xy, SharedData::MipBias) *
+
+		rawRMAOS = TexRMAOSSampler.SampleBias(SampRMAOSSampler, uv, SharedData::MipBias) *
 		           float4(PBRParams1.x, 1, 1, PBRParams1.y);
 	}
+#				ifndef DO_ALPHA_TEST
+	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, uv, SharedData::MipBias);
+#				endif
+	baseColor.xyz = Color::Diffuse(baseColor.xyz);
+
+	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
+		input.Color.xyz = 1;
+
+	if (SharedData::grassLightingSettings.OverrideComplexGrassSettings)
+		baseColor.xyz *= SharedData::grassLightingSettings.BasicGrassBrightness;
+
+#				ifdef GRASS_OPTIMIZATIONS
+	baseColor.xyz *= GetLODBrightness(input.LodTier);
+#				endif
+
 	// Blend clump shading after constructing the normal-map basis.
 	if (!sphereNormal) {
 		normal = GrassLighting::GetClumpBlendedNormal(normal, clumpNormal);
 	}
+
 	MaterialProperties material = (MaterialProperties)0;
 	material.ThinSurfaceSpecularWeight = SharedData::grassLightingSettings.EnableNewLightingModel ? saturate(frontFace ? PBRParams4.y : PBRParams4.z) : 1.0;
 	material.Roughness = clamp(rawRMAOS.x * (frontFace || !SharedData::grassLightingSettings.EnableNewLightingModel ? 1.0f : PBRParams4.w), PBR::Constants::MinRoughness, PBR::Constants::MaxRoughness);
@@ -708,7 +732,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		material.SubsurfaceBalance = PBRParams4.x;
 		[branch] if (pbrDetail && (PBRFlags & PBR::Flags::HasFeatureTexture0) != 0)
 		{
-			float4 subsurface = TexSubsurfaceSampler.Sample(SampSubsurfaceSampler, input.TexCoord.xy);
+			float4 subsurface = TexSubsurfaceSampler.Sample(SampSubsurfaceSampler, uv);
 			material.SubsurfaceColor *= Color::Diffuse(subsurface.xyz);
 			material.Thickness *= subsurface.w;
 		}
@@ -724,11 +748,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		material.FuzzRoughness = PBRParams5.x;
 		[branch] if ((PBRFlags & PBR::Flags::HasFeatureTexture1) != 0)
 		{
-			float4 fuzz = TexFuzzSampler.Sample(SampFuzzSampler, input.TexCoord.xy);
+			float4 fuzz = TexFuzzSampler.Sample(SampFuzzSampler, uv);
 			material.FuzzColor *= Color::Diffuse(fuzz.xyz);
 			material.FuzzWeight *= fuzz.w;
 		}
 	}
+
 	const float grassNdotV = clamp(abs(dot(normal, viewDirection)), EPSILON_DOT_CLAMP, 1.0f);
 	material.Fuzz = PBR::CreateFuzzLayer(material, grassNdotV, SharedData::grassLightingSettings.EnableNewLightingModel && pbrDetail);
 	PBR::CacheFuzzLTC(material.Fuzz, normal, viewDirection, grassNdotV);
@@ -741,6 +766,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled)
 		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+#				endif
+#				if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampPhysicalSkyWrapSampler, true);
+	}
 #				endif
 	if (!SharedData::InInterior)
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, true);
@@ -769,7 +800,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	);
 #					if defined(SKYLIGHTING_SHADOW_VIS)
 	if (!SharedData::InInterior)
-		dirSoftShadow = SharedData::grassLightingSettings.EnableNewLightingModel ? skylightingShadowVisibility : min(skylightingShadowVisibility, dirDetailedShadow);
+		dirSoftShadow = min(skylightingShadowVisibility, dirDetailedShadow);
 #					endif
 #				endif
 
@@ -832,12 +863,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	DirectLightingOutput totalLighting = (DirectLightingOutput)0;
 	DirectContext dirContext = CreateDirectLightingContext(normal, normal, vertexNormal, viewDirection, viewDirection,
 		SharedData::DirLightDirection.xyz, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow, dirSoftShadow);
+	dirContext.lightDisk = LightDisk::DirectionalSource();
 	DirectLightingOutput dirOutput;
 	[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel)
 		PBR::GetDirectLightInputThinSurface(dirOutput, dirContext, material, grassSurface, pbrDetail, wrap);
 	else GrassLighting::GetLegacyPBRDirectLighting(dirOutput, dirContext, material, pbrDetail);
 #				if defined(WETNESS_EFFECTS)
-	dirOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow, dirOutput.diffuse, dirOutput.specular, wetnessDirectSpecularColor);
+	dirOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow, dirOutput.diffuse, dirOutput.specular, wetnessDirectSpecularColor, dirContext.lightDisk);
 #				endif
 	totalLighting.diffuse += dirOutput.diffuse;
 	totalLighting.specular += dirOutput.specular;
@@ -847,30 +879,40 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint clusterIndex = 0;
 	uint lightCount = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
-				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
 				float3 lightVector = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightVector);
-				float attenuation = LightLimitFix::GetAttenuation(lightDist, light);
+				float attenuation = LightLimitFix::GetAttenuation(lightDist, light, lightVector);
 				if (attenuation < 1e-5)
 					continue;
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
+#if defined(NATIVE_LLF)
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					lightShadow = nativeVisibility;
+				}
+#else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 					bool shadowCoverage = false;
-					lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					lightShadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				}
+#endif
 				float3 lightDirection = lightVector / max(lightDist, EPSILON_DIVISION);
 				lightShadow *= canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, lightDirection));
+
 				DirectContext pointContext = CreateDirectLightingContext(normal, normal, vertexNormal, viewDirection, viewDirection,
 					lightDirection, lightDirection, lightColor, lightShadow, lightShadow);
 				DirectLightingOutput pointOutput;
@@ -880,6 +922,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					if defined(WETNESS_EFFECTS)
 				pointOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, lightDirection, lightColor, lightShadow, pointOutput.diffuse, pointOutput.specular, wetnessDirectSpecularColor);
 #					endif
+
 				totalLighting.diffuse += pointOutput.diffuse;
 				totalLighting.specular += pointOutput.specular;
 				totalLighting.transmission += pointOutput.transmission;
@@ -909,7 +952,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
 #				if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
 	directColor += indirectLobes.diffuse * directionalAmbientColor;
 	float3 outputAlbedo = indirectLobes.diffuse;
@@ -954,7 +997,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel && (PBRFlags & PBR::Flags::HasEmissive) != 0)
 	{
-		float3 glowColor = Color::Glowmap(TexEmissiveSampler.SampleBias(SampEmissiveSampler, input.TexCoord.xy, SharedData::MipBias).xyz);
+		float3 glowColor = Color::Glowmap(TexEmissiveSampler.SampleBias(SampEmissiveSampler, uv, SharedData::MipBias).xyz);
 		float3 emitVertexColor = Color::CompensateConvertedColor(Color::SrgbToLinear(input.Color.xyz));
 		float emitVertexAO = max(max(emitVertexColor.r, emitVertexColor.g), emitVertexColor.b);
 		emitVertexColor = emitVertexAO == 0.0f ? 1.0f : emitVertexColor * lerp(1 / max(emitVertexAO, 1e-4), 1, SharedData::truePBRSettings.VertexAOStrength);
@@ -998,6 +1041,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 1);
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
+#				if !defined(RENDER_DEPTH)
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
+#					if defined(GRASS_LIGHTING)
+	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#					endif
+#				endif
 	return psout;
 #			endif
 }
@@ -1027,10 +1076,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		complex = complexTest.z > 0.0 && abs(length(complexTest) - 1.0) < SharedData::grassLightingSettings.ComplexGrassThreshold;
 	}
 
+	const float2 diffuseUV = float2(input.TexCoord.x, input.TexCoord.y * (complex ? 0.5 : 1.0));
 #			if defined(RENDER_DEPTH)
-	// Depth testing needs only alpha from the atlas's diffuse half.
-	const float2 alphaUV = float2(input.TexCoord.x, input.TexCoord.y * (complex ? 0.5 : 1.0));
-	const float baseAlpha = SampleDepthAlpha(alphaUV);
+	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias).w;
 	const float diffuseAlpha = input.Fade * baseAlpha;
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
 		discard;
@@ -1043,20 +1091,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 	psout.PS.w = diffuseAlpha;
 #			else
-	float4 baseColor;
-	if (complex) {
-		baseColor = TexBaseSampler.SampleBias(SampBaseSampler, float2(input.TexCoord.x, input.TexCoord.y * 0.5), SharedData::MipBias);
-	} else {
-		baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
-	}
-
 #				if defined(DO_ALPHA_TEST)
-	float diffuseAlpha = input.Color.w * baseColor.w;
+	float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias).w;
 	if ((diffuseAlpha - AlphaTestRefRS) < 0) {
 		discard;
 	}
 #				endif
 
+	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias);
 	baseColor.xyz = Color::Diffuse(baseColor.xyz);
 
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
@@ -1176,7 +1218,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #				endif
 
+#				if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		dirLightColorMultiplier *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
+		dirLightColorMultiplier *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampPhysicalSkyWrapSampler, true);
+	}
+#				endif
+
 	float dirNdotL = dot(normal, SharedData::DirLightDirection.xyz);
+	const float2 lightDisk = LightDisk::DirectionalSource();
 
 	float4 shadowColor = TexShadowMaskSampler.Load(int3(input.HPosition.xy, 0));
 
@@ -1285,12 +1335,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 shineThroughAlbedo = hasSubsurface ? albedo : 0.0;
 	float3 transmissionRadiance;
 	GrassLighting::GetDirectLighting(albedo, reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo, grassOpacity, dirLightColor * Color::VanillaNormalization(),
-		dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), SharedData::grassLightingSettings.EnableWrappedLighting ? wrapAmount : 0.0, dirDetailedShadow, materialTransmissionShadow * dirClumpVisibility, lightsDiffuseColor, transmissionRadiance);
+		dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), SharedData::grassLightingSettings.EnableWrappedLighting ? wrapAmount : 0.0, dirDetailedShadow, materialTransmissionShadow * dirClumpVisibility, lightsDiffuseColor, transmissionRadiance, lightDisk);
 	[branch] if (SharedData::foliageLightingSettings.EnableGrassScattering != 0)
 	{
 		float foliageShadow = min(dirTransmissionShadow.x, dirTransmissionShadow.y) * (SharedData::grassLightingSettings.EnableNewLightingModel ? 1.0 : legacyTransmissionShadowMask);
 		foliageShadow = min(foliageShadow, dirShadow * dirClumpVisibility);
-		lightsDiffuseColor += albedo * dirLightColor * foliageShadow * grassDirectionalShadowScale * GetFoliageTransmission(dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz)) * Color::VanillaNormalization();
+		lightsDiffuseColor += albedo * dirLightColor * foliageShadow * grassDirectionalShadowScale * GetFoliageTransmission(dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), lightDisk) * Color::VanillaNormalization();
 	}
 
 	float3 dirDiffuseColor = lightsDiffuseColor;
@@ -1300,9 +1350,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				else
 	if (complex)
 #				endif
-		dirSpecularColor = dirDetailedShadow * GrassLighting::GetLightSpecularInput(SharedData::DirLightDirection.xyz, viewDirection, specularNormal, dirLightColor, roughness, F0) * Color::VanillaNormalization();
+		dirSpecularColor = dirDetailedShadow * GrassLighting::GetLightSpecularInput(SharedData::DirLightDirection.xyz, viewDirection, specularNormal, dirLightColor, roughness, F0, lightDisk) * Color::VanillaNormalization();
 #				if defined(WETNESS_EFFECTS)
-	transmissionRadiance *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, dirDiffuseColor, dirSpecularColor, wetnessDirectSpecularColor);
+	transmissionRadiance *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, SharedData::DirLightDirection.xyz, dirLightColor, dirDetailedShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, dirDiffuseColor, dirSpecularColor, wetnessDirectSpecularColor, lightDisk);
 #				endif
 	lightsDiffuseColor = dirDiffuseColor;
 	lightsSpecularColor += dirSpecularColor;
@@ -1312,19 +1362,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
 
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
-				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 				if (intensityMultiplier < 1e-5)
 					continue;
 
@@ -1334,6 +1386,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
+#if defined(NATIVE_LLF)
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
+					shadowCoverage = true;
+				}
+#else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
@@ -1343,9 +1403,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
+#endif
 
 				float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -1385,9 +1446,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 #					if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse, input.WorldPosition.xyz);
 #					else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #					endif
 	}
 #				endif
@@ -1481,6 +1542,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
 #			endif
+#			if !defined(RENDER_DEPTH)
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
+#				if defined(GRASS_LIGHTING)
+	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#				endif
+#			endif
 	return psout;
 }
 #		endif  // TRUE_PBR
@@ -1494,7 +1561,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 
 #		if defined(RENDER_DEPTH)
-	const float baseAlpha = SampleDepthAlpha(input.TexCoord.xy);
+	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
 	const float diffuseAlpha = input.Fade * baseAlpha;
 	if ((diffuseAlpha - AlphaTestRefRS) < 0) {
 		discard;
@@ -1507,12 +1574,13 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif
 	psout.PS.w = diffuseAlpha;
 #		else
-	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
 #			if defined(DO_ALPHA_TEST)
-	const float diffuseAlpha = input.Color.w * baseColor.w;
+	const float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
 		discard;
 #			endif
+
+	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
 
 #			ifdef GRASS_OPTIMIZATIONS
 	baseColor.xyz *= GetLODBrightness(input.LodTier);
@@ -1558,26 +1626,28 @@ PS_OUTPUT main(PS_INPUT input)
 		dirDetailedShadow *= lerp(1.0, ScreenSpaceShadows::GetScreenSpaceShadow(input.HPosition.xyz, screenUV, screenNoise, eyeIndex), nativeContactWeight);
 #			endif  // SCREEN_SPACE_SHADOWS
 
-	float3 diffuseColor = dirLightColor * dirDetailedShadow * input.DirLightAngle;
+	float3 diffuseColor = dirLightColor * dirDetailedShadow * LightDisk::DiffuseCosine(input.DirLightAngle, LightDisk::DirectionalSource());
 
 #			if defined(LIGHT_LIMIT_FIX)
 	uint clusterIndex = 0;
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
 
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightDirection);
 
-				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+				float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 				if (intensityMultiplier < 1e-5)
 					continue;
 
@@ -1588,6 +1658,14 @@ PS_OUTPUT main(PS_INPUT input)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
+#if defined(NATIVE_LLF)
+				float nativeVisibility;
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
+					shadowCoverage = true;
+				}
+#else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
@@ -1595,9 +1673,10 @@ PS_OUTPUT main(PS_INPUT input)
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 					float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 					float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-					shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
+#endif
 
 				lightColor *= lightShadow;
 
@@ -1642,9 +1721,9 @@ PS_OUTPUT main(PS_INPUT input)
 #			if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 #				if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse, input.WorldPosition.xyz);
 #				else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
 	}
 #			endif
@@ -1669,6 +1748,17 @@ PS_OUTPUT main(PS_INPUT input)
 
 	psout.Diffuse.w = 1;
 
+#			if !defined(DEFERRED) && defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
+		const float3 physSkyViewDir = normalize(input.WorldPosition.xyz);
+		if (inReflection)
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspectiveReflection(psout.Diffuse.xyz, physSkyViewDir, length(input.WorldPosition.xyz), SampColorSampler);
+		else
+			psout.Diffuse.xyz = PhysSky::CompositeAerialPerspective(psout.Diffuse.xyz, physSkyViewDir, input.HPosition.xy, Stereo::ConvertToStereoUV(screenUV, eyeIndex), length(input.WorldPosition.xyz), SampColorSampler);
+	}
+#			endif
+
 	psout.MotionVectors = float4(MotionBlur::GetSSMotionVector(float4(input.WorldPosition, 1), float4(input.PreviousWorldPosition, 1), eyeIndex), 0, 1);
 	psout.Normal.xy = GBuffer::EncodeNormal(normalVS);
 	psout.Normal.zw = 0;
@@ -1681,6 +1771,12 @@ PS_OUTPUT main(PS_INPUT input)
 #		if !defined(RENDER_DEPTH)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);
+#		endif
+#		if !defined(RENDER_DEPTH)
+	psout.Diffuse.rgb = PreExposure::EncodeScene(psout.Diffuse.rgb);
+#			if defined(GRASS_LIGHTING)
+	psout.Specular.rgb = PreExposure::EncodeScene(psout.Specular.rgb);
+#			endif
 #		endif
 	return psout;
 }

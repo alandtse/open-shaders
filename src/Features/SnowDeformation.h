@@ -55,7 +55,7 @@ struct SnowDeformation : Feature
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		bool IncludeNPCs = true;
 		bool IncludeObjects = true;
 		bool IncludeHands = true;

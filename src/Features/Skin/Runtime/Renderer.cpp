@@ -25,6 +25,7 @@ void Skin::SetupResources()
 	RestoreSampler();
 	detailSampler = nullptr;
 	PerGeometryCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PerGeometryData>(), "Skin::PerGeometryCB");
+	lastPerGeometryData.Reset();
 	D3D11_SAMPLER_DESC sampler{};
 	sampler.Filter = D3D11_FILTER_ANISOTROPIC;
 	sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -295,10 +296,18 @@ Skin::SkinData Skin::MakeData(const SkinMaterials::Material& a_material, bool a_
 	return data;
 }
 
+const Skin::SkinData& Skin::DefaultData(bool a_head)
+{
+	return defaultData.Get(revision, [this] {
+		const auto material = Resolve({}, settings.DefaultProfile);
+		return std::array{ MakeData(material, false), MakeData(material, true) };
+	})[a_head];
+}
+
 Skin::SkinData Skin::GetCommonBufferData()
 {
 	std::lock_guard lock(mutex);
-	return MakeData(Resolve({}, settings.DefaultProfile), false);
+	return DefaultData(false);
 }
 
 void Skin::RestoreSampler()
@@ -321,13 +330,13 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	if (!PerGeometryCB)
 		return;
 	PerGeometryData data{};
-	data.profile = MakeData(Resolve({}, settings.DefaultProfile), false);
+	data.profile = DefaultData(false);
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		data.skinPerGeometry = GetWetness(a_pass->geometry);
 		if (SkinMaterials::IsCompatible(a_pass->shaderProperty)) {
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
-			data.profile = MakeData(Resolve({}, settings.DefaultProfile), entry.head);
+			data.profile = DefaultData(entry.head);
 			data.profile.skinDetailParams.w = 0;
 			if (entry.ready && entry.revision == revision && entry.characterRevision == characterRevision) {
 				data.profile = MakeData(entry.effective, entry.head);
@@ -346,7 +355,10 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 			}
 		}
 	}
-	PerGeometryCB->Update(data);
+	if (lastPerGeometryData.Differs(data)) {
+		PerGeometryCB->Update(data);
+		lastPerGeometryData.Record(data);
+	}
 	ID3D11Buffer* buffer = PerGeometryCB->CB();
 	globals::d3d::context->PSSetConstantBuffers(7, 1, &buffer);
 }

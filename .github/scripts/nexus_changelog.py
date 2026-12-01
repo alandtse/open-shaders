@@ -33,6 +33,17 @@ def strip_audit(body: str) -> str:
     return _AUDIT_RE.sub("", body or "").strip()
 
 
+NEXUS_CHANGELOG_MAX = 65535
+
+
+def cap_changelog(text: str, notes_url: str = "") -> str:
+    """Cut the text to Nexus's limit, ending with a link to the full notes."""
+    if len(text) <= NEXUS_CHANGELOG_MAX:
+        return text
+    tail = "\n\n... Full release notes: " + notes_url
+    return text[: NEXUS_CHANGELOG_MAX - len(tail)] + tail
+
+
 def nexus_versions(
     api_key: str,
     game_id: str,

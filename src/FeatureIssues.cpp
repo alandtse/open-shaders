@@ -10,6 +10,8 @@
 #include "Util.h"
 #include "Utils/UI.h"
 
+#include <mutex>
+
 namespace FeatureIssues
 {
 	// Forward declarations
@@ -19,6 +21,7 @@ namespace FeatureIssues
 
 	// Static storage for feature issues
 	static std::vector<FeatureIssueInfo> s_featureIssues;
+	static std::mutex s_featureIssuesMutex;
 	static std::string s_pendingIssueRemoval;
 
 	// Cache for feature lookup to avoid repeated iterations
@@ -147,8 +150,20 @@ namespace FeatureIssues
 		return s_featureIssues;
 	}
 
+	std::vector<std::string> GetRejectedFeatureNames()
+	{
+		const std::scoped_lock lock(s_featureIssuesMutex);
+		std::vector<std::string> names;
+		for (const auto& issue : s_featureIssues) {
+			if (issue.IsObsolete() || issue.IsVersionMismatch() || issue.IsUnknown())
+				names.push_back(issue.displayName.empty() ? issue.shortName : issue.displayName);
+		}
+		return names;
+	}
+
 	void ClearFeatureIssues()
 	{
+		const std::scoped_lock lock(s_featureIssuesMutex);
 		s_featureIssues.clear();
 	}
 
@@ -332,6 +347,7 @@ namespace FeatureIssues
 		}
 
 		// Check for duplicates before adding
+		const std::scoped_lock lock(s_featureIssuesMutex);
 		auto existingIssue = std::find_if(s_featureIssues.begin(), s_featureIssues.end(),
 			[&shortName](const FeatureIssueInfo& existing) {
 				return existing.shortName == shortName;
@@ -401,6 +417,7 @@ namespace FeatureIssues
 	void DrawFeatureIssuesUI()
 	{
 		if (!s_pendingIssueRemoval.empty()) {
+			const std::scoped_lock lock(s_featureIssuesMutex);
 			std::erase_if(s_featureIssues, [](const FeatureIssueInfo& i) { return i.shortName == s_pendingIssueRemoval; });
 			s_pendingIssueRemoval.clear();
 		}

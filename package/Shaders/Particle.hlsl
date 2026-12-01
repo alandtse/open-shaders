@@ -5,6 +5,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
@@ -53,6 +54,11 @@ namespace RainWind
 	}
 }
 #	endif
+#endif
+
+#if defined(PHYSICAL_SKY) && defined(RAIN)
+#	include "Common/ColorManagement.hlsli"
+#	include "PhysicalSky/Lightning.hlsli"
 #endif
 
 #if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
@@ -382,6 +388,7 @@ cbuffer PerGeometry : register(b2)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -409,8 +416,9 @@ bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out
 	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, clusterIndex))
 		return false;
 
-	lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-	lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+	lightOffset = clusterGrid.offset;
+	lightCount = clusterGrid.lightCount;
 	return true;
 }
 
@@ -420,7 +428,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	float lightDist = length(lightDirection);
 	lightDirection /= max(lightDist, ParticleLightDirectionEpsilon);
 
-	float intensity = LightLimitFix::GetAttenuation(lightDist, light);
+	float intensity = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 	intensity *= light.fade;
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
@@ -429,7 +437,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		intensity *= LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
+		intensity *= LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
 
 	return intensity;
@@ -438,6 +446,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 
 #	if defined(REFRACTIVE_RAIN)
 #		include "Common/BRDF.hlsli"
+#		include "Common/LightDisk.hlsli"
 
 namespace Raindrop
 {
@@ -458,23 +467,24 @@ struct ParticleSurface
 };
 
 /** @brief Light a particle sends toward the viewer from lightColor scaled by intensity, arriving along L (toward the light). */
-float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L)
+float3 ShadeLight(ParticleSurface surface, float3 lightColor, float intensity, float3 L, float2 disk = float2(0.0, 1.0))
 {
 #	if defined(REFRACTIVE_RAIN)
 	if (surface.isRaindrop) {
 		if (intensity <= 0.0)
 			return 0.0;
 
-		float3 H = (surface.view + L) * rsqrt(max(dot(surface.view + L, surface.view + L), Raindrop::HalfVectorEpsilon));
-		float NdotL = saturate(dot(surface.normal, L));
+		const float3 specularLight = LightDisk::SpecularDirection(surface.normal, surface.view, L, disk);
+		float3 H = (surface.view + specularLight) * rsqrt(max(dot(surface.view + specularLight, surface.view + specularLight), Raindrop::HalfVectorEpsilon));
+		float NdotL = saturate(dot(surface.normal, specularLight));
 		float NdotV = saturate(dot(surface.normal, surface.view));
 		float NdotH = saturate(dot(surface.normal, H));
 		float VdotH = saturate(dot(surface.view, H));
 		float3 specular = BRDF::D_GGX(Raindrop::Roughness, NdotH) * BRDF::Vis_SmithJointApprox(Raindrop::Roughness, NdotV, NdotL) *
-		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL;
+		                  BRDF::F_Schlick(Raindrop::WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Raindrop::Roughness, disk);
 
 		// A light behind the drop is seen through it along the refracted view ray; normalized Phong lobe
-		float transmissionLobe = pow(saturate(dot(surface.refractDir, L)), Raindrop::TransmissionExponent) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
+		float transmissionLobe = LightDisk::PhongCosine(surface.refractDir, L, Raindrop::TransmissionExponent, disk) * (Raindrop::TransmissionExponent + 2.0) / Math::TAU;
 		float3 transmission = transmissionLobe * (1.0 - BRDF::F_Schlick(Raindrop::WaterF0, NdotV));
 
 		return Color::IrradianceToLinear(lightColor) * intensity * (specular + transmission);
@@ -517,21 +527,36 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 }
 
 /** @brief Adds the clustered point lights at positionWS, each shaded by ShadeLight, to lighting in light order. */
-void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
+void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
 {
 #	if defined(LIGHT_LIMIT_FIX)
 	uint lightOffset, lightCount;
 	[branch] if (scale > 0.0 && GetLightCluster(positionWS, eyeIndex, lightOffset, lightCount))
 	{
 		float3 pointLighting = 0.0;
+#		if defined(NATIVE_LLF)
+		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
+		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
+		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), rasterPosition.z, inWorld && !inReflection);
+#		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+			// Rain uses the luminous cloud's finite solid angle below.
+			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
+				continue;
+#		endif
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 
 			float3 lightDirection;
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
+#		if defined(NATIVE_LLF)
+			float visibility;
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, positionWS, light.positionWS[eyeIndex].xyz, eyeIndex, visibility);
+			intensity *= visibility;
+#		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}
@@ -641,19 +666,28 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		ParticleSurface drop = { true, normalWS, V, refractDir };
 		float dirShadow;
 		float3 dirLightColor = GetDirLightColor(posWS.xyz, screenPosition, eyeIndex, dirShadow);
-		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, SharedData::DirLightDirection.xyz);
+		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, SharedData::DirLightDirection.xyz, LightDisk::DirectionalSource());
 #		if defined(EFFECTS11)
 		float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #		else
 		float pointLightingScale = 1.0;
 #		endif
-		AddPointLighting(posWS.xyz, eyeIndex, drop, pointLightingScale, directLighting);
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
+		const float3 lightningPosition = posWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		[unroll] for (uint emitter = 0u; emitter < 2u; ++emitter)
+		{
+			const float3 lightningDirection = normalize(Lightning::Emitter(emitter).xyz - lightningPosition);
+			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), 1.0, lightningDirection);
+		}
+#		endif
+		AddPointLighting(posWS.xyz, input.Position.xyz, eyeIndex, drop, pointLightingScale, directLighting);
 
 		psout.Color.xyz = Color::IrradianceToGamma(lerp(refractColor, reflectColor, fresnel) + directLighting);
 		psout.Color.w = alpha;
 		psout.Normal = float4(0, 1, 0, alpha);
 		if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 			psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
+		psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 		return psout;
 	}
 #	endif
@@ -684,17 +718,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirShadow;
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz, screenPosition, eyeIndex, dirShadow);
+	dirLightColor *= dirShadow;
+#	if defined(PHYSICAL_SKY) && defined(RAIN)
+	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz) * (1.0 / 3.14159265));
+#	endif
 	float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1))));
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
-		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1));
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
 #	endif
 
 	const ParticleSurface unlit = (ParticleSurface)0;
-	propertyColor += dirLightColor * dirShadow;
+	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
-	AddPointLighting(positionWS.xyz, eyeIndex, unlit, 1.0, propertyColor);
+	AddPointLighting(positionWS.xyz, input.Position.xyz, eyeIndex, unlit, 1.0, propertyColor);
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;
 	psout.Color.w = baseColor.w;
@@ -703,6 +741,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Color.xyz = Color::SceneLinearToGamma(psout.Color.xyz);
 
+	psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
 	return psout;
 }
 #endif

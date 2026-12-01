@@ -88,14 +88,15 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DALCMode,
 	DisableInInteriors,
 	DisableInWorldMap,
-	DisableInLoadingScreen)
+	DisableInLoadingScreen,
+	EnableReflectionFallback,
+	ReflectionFallbackDistance)
 
 void IBL::DrawSettings()
 {
-	const bool managedByENB = IsManagedByENB();
-	const Util::LockedSection enbLock(managedByENB,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByENB);
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	Util::CheckboxFlag(T(TKEY("enable_ibl"), "Enable IBL"), settings.EnableIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -188,6 +189,14 @@ void IBL::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_static_ibl_tooltip"), "Uses pre-baked static IBL cubemap textures for objects rendered outside the game world (e.g. inventory items, loading screens)."));
 	}
+	ImGui::Checkbox(T(TKEY("enable_reflection_fallback"), "Reflection Cubemap Distance Fallback"), (bool*)&settings.EnableReflectionFallback);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("enable_reflection_fallback_tooltip"), "Fades the dynamic environment IBL toward the ReflectionsCubemap-only IBL at distance, matching Water's reflection cubemap distance fallback."));
+	}
+	ImGui::SliderFloat(T(TKEY("reflection_fallback_distance"), "Reflection Fallback Distance"), &settings.ReflectionFallbackDistance, 0.0f, 100000.0f, "%.0f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("reflection_fallback_distance_tooltip"), "Distance at which IBL is fully transitioned to the ReflectionsCubemap-only contribution."));
+	}
 	ImGui::SliderFloat(T(TKEY("fog_mix"), "Fog Mix"), &settings.FogAmount, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("fog_mix_tooltip"), "Blends the fog color toward the IBL ambient color.\n0 = vanilla fog, 1 = fog fully tinted by IBL."));
@@ -231,6 +240,8 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.SkyIBLSaturation = source.SkyIBLSaturation,
 		.FogAmount = source.FogAmount,
 		.DALCMode = GetEffectiveDALCMode(source),
+		.EnableReflectionFallback = source.EnableReflectionFallback,
+		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
 #if defined(ENABLE_EFFECTS11)
 		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
 #else
@@ -309,11 +320,24 @@ void IBL::ReflectionsPrepass()
 	}
 }
 
+ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
+{
+	lastRadianceRequestFrame = globals::state->frameCount;
+	if (validFaces == kAllCubeFaces)
+		return reflectionRadiance->srv.get();
+	if (globals::features::lodShadows.ReplacesTerrainShadows())
+		return nullptr;
+	const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
+	return Util::AsReal(reflections.SRV);
+}
+
 bool IBL::UsesReflectionRadiance() const
 {
 	return loaded && reflectionRadiance && globals::shaderCache->IsEnabled() &&
 	       (globals::game::isVR || globals::features::lodShadows.loaded) &&
-	       !IsDisabledForCurrentScene() && !Util::IsInterior() && (settings.EnableIBL || IsManagedByENB());
+	       !IsDisabledForCurrentScene() && !Util::IsInterior() &&
+	       (settings.EnableIBL || IsManagedByENB() ||
+			   (lastRadianceRequestFrame && globals::state->frameCount - *lastRadianceRequestFrame <= 1u));
 }
 
 std::function<void()> IBL::OnReflectionsRenderBegin()
@@ -345,6 +369,7 @@ std::function<void()> IBL::OnReflectionsRenderBegin()
 void IBL::OnSceneTransitionReset(bool)
 {
 	validFaces = 0;
+	lastRadianceRequestFrame.reset();
 }
 
 json IBL::GetDiagnostics()

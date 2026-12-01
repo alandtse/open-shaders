@@ -221,7 +221,7 @@ namespace BrowserUI
 	 * @brief Page title row: accent icon, title, muted subtitle. Leaves the line open so the caller
 	 * can right-align actions with RightAlign().
 	 */
-	void PageHeader(Icons::GlyphRef icon, const char* title, const char* subtitle);
+	void PageHeader(Icons::GlyphRef icon, const char* title, const char* subtitle, bool centered = false);
 
 	/** @brief Moves the cursor on the current line so the next `width` pixels end at the right edge. */
 	void RightAlign(float width);
@@ -272,6 +272,7 @@ namespace BrowserUI
 		bool stretchDetail = false;
 		/// Puts the detail width and stacked ratio back to their defaults this frame (Reset Window Layout).
 		bool resetLayout = false;
+		float detailReveal = 1.0f;
 	};
 
 	/**
@@ -281,7 +282,7 @@ namespace BrowserUI
 	 * @param resetLayout Restores topRatio to defaultTopRatio this frame (Reset Window Layout).
 	 */
 	void StackedSplit(const char* id, float& topRatio, float defaultTopRatio, bool resetLayout, const PaneDrawer& drawTop,
-		const PaneDrawer& drawBottom);
+		const PaneDrawer& drawBottom, float bottomReveal = 1.0f);
 
 	/**
 	 * @brief A list pane next to or, when narrow, above a detail pane, with a draggable divider either way.

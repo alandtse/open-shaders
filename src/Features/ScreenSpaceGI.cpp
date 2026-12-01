@@ -444,9 +444,12 @@ void ScreenSpaceGI::DrawDebugSection()
 	BUFFER_VIEWER_NODE(texNoise, debugRescale)
 	BUFFER_VIEWER_NODE(texWorkingDepth, debugRescale)
 	BUFFER_VIEWER_NODE(texPrevGeo, debugRescale)
-	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
+	if (settings.EnableGI) {
+		BUFFER_VIEWER_NODE(texRadiance, debugRescale)
+	}
 	BUFFER_VIEWER_NODE(texAo[0], debugRescale)
 	BUFFER_VIEWER_NODE(texAo[1], debugRescale)
+	BUFFER_VIEWER_NODE(texAoOutput, debugRescale)
 	BUFFER_VIEWER_NODE(texIlY[0], debugRescale)
 	BUFFER_VIEWER_NODE(texIlY[1], debugRescale)
 	BUFFER_VIEWER_NODE(texIlCoCg[0], debugRescale)
@@ -670,6 +673,10 @@ void ScreenSpaceGI::SetupResources()
 			texAo[1] = eastl::make_unique<Texture2D>(texDesc, "SSGI::AO[1]");
 			texAo[1]->CreateSRV(srvDesc);
 			texAo[1]->CreateUAV(uavDesc);
+
+			texAoOutput = eastl::make_unique<Texture2D>(texDesc, "SSGI::AOOutput");
+			texAoOutput->CreateSRV(srvDesc);
+			texAoOutput->CreateUAV(uavDesc);
 		}
 
 		srvDesc.Format = uavDesc.Format = texDesc.Format = DXGI_FORMAT_R8_UNORM;
@@ -919,14 +926,17 @@ void ScreenSpaceGI::DrawSSGI()
 	if (auto* sao = BSImagespaceShaderISSAOBlurH)
 		sao->enableSAO = settings.EnableVanillaSSAO;
 
-	if (!(settings.Enabled && ShadersOK())) {
+	if (!(settings.Enabled && ShadersOK()) || globals::state->IsFlatWorldMapOpen()) {
+		queuedResetHistory = true;
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
-		if (texAo[outputAoIdx])
-			context->ClearUnorderedAccessViewFloat(texAo[outputAoIdx]->uav.get(), clr);
+		if (texAoOutput)
+			context->ClearUnorderedAccessViewFloat(texAoOutput->uav.get(), clr);
 		if (texIlY[outputIlIdx])
 			context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
 		if (texIlCoCg[outputIlIdx])
 			context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		if (texGiSpecular[outputAoIdx])
+			context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
 		return;
 	}
 
@@ -1028,7 +1038,7 @@ void ScreenSpaceGI::DrawSSGI()
 			srvs.at(8) = texIlCoCg[inputGITexIdx]->srv.get();
 			srvs.at(9) = texGiSpecular[inputAoTexIdx]->srv.get();
 		}
-		srvs.at(10) = nullptr;
+		srvs.at(10) = Util::GetCurrentSceneDepthSRV();
 
 		uavs.at(0) = runILPath ? texRadianceTemp->uav.get() : nullptr;
 		uavs.at(1) = texAccumFrames[!lastFrameAccumTexIdx]->uav.get();
@@ -1119,6 +1129,7 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(3) = texGiSpecular[!inputAoTexIdx]->uav.get();
 		}
 		uavs.at(4) = texPrevGeo->uav.get();
+		uavs.at(5) = texAoOutput->uav.get();
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1151,6 +1162,8 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
 		}
+		if (settings.ResolutionMode == 0)
+			uavs.at(3) = texAoOutput->uav.get();
 
 		const bool useReprojectDebug = globals::features::vr.settings.ReprojectDebugMode == 1 && globals::state->IsDeveloperMode() && reprojectDebugCompute;
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
@@ -1208,6 +1221,8 @@ void ScreenSpaceGI::DrawSSGI()
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();
 		}
+		if (settings.ResolutionMode == 0)
+			uavs.at(3) = texAoOutput->uav.get();
 
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1231,7 +1246,7 @@ void ScreenSpaceGI::DrawSSGI()
 			srvs.at(4) = texGiSpecular[inputAoTexIdx]->srv.get();
 		}
 
-		uavs.at(0) = texAo[!inputAoTexIdx]->uav.get();
+		uavs.at(0) = texAoOutput->uav.get();
 		if (runILPath) {
 			uavs.at(1) = texIlY[!inputGITexIdx]->uav.get();
 			uavs.at(2) = texIlCoCg[!inputGITexIdx]->uav.get();

@@ -31,8 +31,10 @@
 #include "Features/LODBlending.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
@@ -61,6 +63,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -97,6 +100,7 @@ namespace globals
 		GrassOptimizations grassOptimizations{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
+		NativeLLF::LightingFeature nativeLLF{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
@@ -104,6 +108,7 @@ namespace globals
 		InteriorSun interiorSun{};
 		FurShells furShells{};
 		DetailMaps detailMaps{};
+		PhysicalSky physicalSky{};
 		RainRefraction rainRefraction{};
 		ScreenSpaceGI screenSpaceGI{};
 		ScreenSpaceShadows screenSpaceShadows{};
@@ -119,6 +124,7 @@ namespace globals
 		VanillaFresnel vanillaFresnel{};
 		VolumetricLighting volumetricLighting{};
 		VR vr{};
+		ViewAtmosphere viewAtmosphere{};
 		WaterEffects waterEffects{};
 		SceneSelector sceneSelector{};
 		PerformanceOverlay performanceOverlay{};

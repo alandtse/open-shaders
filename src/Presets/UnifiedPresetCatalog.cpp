@@ -51,6 +51,14 @@ namespace
 
 	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
+	/// Shipped packs that enable Beta features, so automatic activation never picks one the user has not enabled.
+	constexpr std::array<std::string_view, 2> kDefaultPackIds = { "Default Physical Sky", "Default Post Processing" };
+
+	/** @brief Whether a pack id names one of the shipped default packs. */
+	bool IsDefaultPackId(const std::string& id)
+	{
+		return std::ranges::contains(kDefaultPackIds, std::string_view(id));
+	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 
@@ -304,6 +312,14 @@ std::vector<PresetProvider*> UnifiedPresetCatalog::GetProviders()
 		if (auto* provider = feature->GetPresetProvider())
 			providers.push_back(provider);
 	return providers;
+}
+
+PresetProvider* UnifiedPresetCatalog::FindHandoffProvider(std::string_view featureShortName)
+{
+	for (auto* provider : GetProviders())
+		if (provider->HandlesFeature(featureShortName))
+			return provider;
+	return nullptr;
 }
 
 PresetProvider* UnifiedPresetCatalog::GetPayloadProvider(PresetType type)
@@ -740,8 +756,11 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic)
 			pack.invalidReason = T("menu.presets.file_unreadable", "This file could not be read. Check the log before editing it.");
 			continue;
 		}
+		if (IsDefaultPackId(pack.id))
+			PresetActivation::MarkDefaultAlternative(footprint, pack.id);
 		sceneFootprints[pack.id] = footprint;
-		candidates.push_back({ pack.id, std::move(footprint) });
+		if (!automatic || !IsDefaultPackId(pack.id) || IsScenePackEnabled(pack.id))
+			candidates.push_back({ pack.id, std::move(footprint) });
 	}
 	const auto previousActive = activePackId;
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
@@ -1072,7 +1091,7 @@ try {
 	for (const auto& [provider, selected] : previousPayloads)
 		restore("payload", [&] { return provider->Apply(selected, false); });
 	restore("baseline settings", [&] { BaselineManager::GetSingleton()->Refresh(); return globals::state->ReapplyPresetLayers(); });
-	restore("pipeline", [&] { return PostProcessingMode::Set(previousMode, false); });
+	restore("pipeline", [&] { return PostProcessingMode::Set(previousMode); });
 	restore("live settings", [&] { globals::state->LoadFromJson(previousSettings); return true; });
 	restore("scene settings", [&] { SceneSettingsManager::GetSingleton()->ReloadOverwrites(); return true; });
 	if (formReloadAttempted)

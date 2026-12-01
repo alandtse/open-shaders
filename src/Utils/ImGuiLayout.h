@@ -28,6 +28,8 @@ namespace Util::ImGuiLayout
 		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_BLACK_TRANS);
 		const bool pressed = selectable(label, selected, flags, size);
 		ImGui::PopStyleColor();
+		if (size.x == 0.0f && (window->Flags & ImGuiWindowFlags_AlwaysAutoResize))
+			window->DC.CursorMaxPos.x = std::max(window->DC.CursorMaxPos.x, position.x + labelSize.x + inset);
 		if (!ImGui::IsItemVisible())
 			return pressed;
 		const ImVec2 textMin(position.x + inset, position.y);

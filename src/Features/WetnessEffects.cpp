@@ -1249,6 +1249,8 @@ void WetnessEffects::UpdateCharacterRainData(PerFrame& a_data) const
 
 	a_data.CharacterImpactIntensity = weatherIntensity;
 	a_data.CharacterRetainedWetness = characterSurfaceWetness;
+	classifyCharacterRainSurfaces = (a_data.settings.EnableCharacterRainSpots && (characterSurfaceWetness > 0.0f || a_data.settings.CharacterSpotDebug)) ||
+	                                (a_data.settings.EnableWetnessEffects && a_data.settings.EnableRaindropFx && a_data.Raining > 0.0f);
 	a_data.CharacterStatePadding = float2(0.0f, 0.0f);
 }
 

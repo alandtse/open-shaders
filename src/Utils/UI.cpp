@@ -1,6 +1,7 @@
 #include "UI.h"
 
 #include "../I18n/I18n.h"
+#include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "D3D.h"
 #include "Feature.h"
 #include "FileSystem.h"
@@ -856,8 +857,9 @@ namespace Util
 
 		ImGui::SetCursorScreenPos(trackMin);
 		ImGui::Dummy(ImVec2(trackWidth, trackHeight));
+		const bool wheelScroll = scroll && ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f;
 		if (scroll) {
-			if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0f)
+			if (wheelScroll)
 				ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * lineHeight * 2.0f);
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
@@ -865,20 +867,34 @@ namespace Util
 		if (scroll) {
 			ImGui::SameLine(0.0f, navigationGap);
 			if (showArrows) {
+				const auto targetKey = ImGui::GetID("##TabScrollTarget");
+				const auto positionKey = ImGui::GetID("##TabScrollPosition");
+				float target = (wheelScroll || revealSelection || scrollWindow->Appearing) ? -1.0f : selectionStorage->GetFloat(targetKey, -1.0f);
+				const float maximum = scrollWindow->ScrollMax.x;
+				const float from = target < 0.0f ? scrollWindow->Scroll.x : std::min(target, maximum);
+				const float position = target < 0.0f ? scrollWindow->Scroll.x : selectionStorage->GetFloat(positionKey, scrollWindow->Scroll.x);
 				ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
-				ImGui::BeginDisabled(scrollWindow->Scroll.x <= 0.0f);
+				ImGui::BeginDisabled(from <= 0.0f);
 				if (ImGui::ArrowButtonEx("##PreviousTabs", ImGuiDir_Left, ImVec2(navigationSize, trackHeight)))
-					ImGui::SetScrollX(scrollWindow, std::max(0.0f, scrollWindow->Scroll.x - viewportWidth));
+					target = std::max(0.0f, from - viewportWidth);
 				ImGui::EndDisabled();
 				AddTooltip(T("ui.tabs.previous", "Previous tabs"), kTooltipWhenDisabled);
 				ImGui::SameLine(0.0f, navigationGap);
-				ImGui::BeginDisabled(scrollWindow->Scroll.x >= scrollWindow->ScrollMax.x);
+				ImGui::BeginDisabled(from >= maximum);
 				if (ImGui::ArrowButtonEx("##NextTabs", ImGuiDir_Right, ImVec2(navigationSize, trackHeight)))
-					ImGui::SetScrollX(scrollWindow, scrollWindow->Scroll.x + viewportWidth);
+					target = std::min(maximum, from + viewportWidth);
 				ImGui::EndDisabled();
 				AddTooltip(T("ui.tabs.next", "Next tabs"), kTooltipWhenDisabled);
 				ImGui::PopItemFlag();
 				ImGui::SameLine(0.0f, navigationGap);
+				if (target >= 0.0f) {
+					const float next = Anim::Smooth(position, target, C::ANIM_GLIDE_RATE);
+					ImGui::SetScrollX(scrollWindow, next);
+					selectionStorage->SetFloat(positionKey, next);
+					if (next == target)
+						target = -1.0f;
+				}
+				selectionStorage->SetFloat(targetKey, target);
 			}
 			if (ImGui::ArrowButtonEx("##TabListButton", ImGuiDir_Down, ImVec2(navigationSize, trackHeight)))
 				ImGui::OpenPopup("##TabList");
@@ -1556,6 +1572,66 @@ namespace Util
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*data, shownPercentage, percentageData, [](float percentage) { return percentage / kPercentageScale; });
 		return retval;
+	}
+
+	/** @brief ImGui's colour drag step, one 8-bit level per pixel. */
+	constexpr float kColorDragSpeed = 1.f / 255.f;
+
+	/** @brief Bounded H, S and V drags followed by ImGui's swatch and label, laid out like ColorEdit3. */
+	static bool DrawBoundedHsvColorEdit(const char* label, float* col, ImGuiColorEditFlags flags)
+	{
+		ImGui::BeginGroup();
+		ImGui::PushID(label);
+		// Hue is undefined at zero saturation, saturation at zero value, and hue 1 reads back as 0; keep the last to restore them
+		auto* storage = ImGui::GetStateStorage();
+		const ImGuiID hueId = ImGui::GetID("##SavedHue");
+		const ImGuiID saturationId = ImGui::GetID("##SavedSaturation");
+		const bool hsvStorage = (flags & ImGuiColorEditFlags_InputHSV) != 0;
+		std::array<float, 3> hsv{ col[0], col[1], col[2] };
+		if (!hsvStorage) {
+			ImGui::ColorConvertRGBtoHSV(col[0], col[1], col[2], hsv[0], hsv[1], hsv[2]);
+			if (const float savedHue = storage->GetFloat(hueId, hsv[0]); hsv[1] == 0.f || (hsv[0] == 0.f && savedHue == 1.f))
+				hsv[0] = savedHue;
+			if (hsv[2] == 0.f)
+				hsv[1] = storage->GetFloat(saturationId, hsv[1]);
+		}
+
+		const auto& style = ImGui::GetStyle();
+		const float componentCount = static_cast<float>(hsv.size());
+		const float inputsWidth = std::max(ImGui::CalcItemWidth() - ImGui::GetFrameHeight() - style.ItemInnerSpacing.x, 1.f);
+		const float componentWidth = std::max((inputsWidth - style.ItemInnerSpacing.x * (componentCount - 1.f)) / componentCount, 1.f);
+		const std::array ids{ "##H", "##S", "##V" };
+		const std::array formats{ T("ui.color_edit.hue", "H:%0.3f"), T("ui.color_edit.saturation", "S:%0.3f"), T("ui.color_edit.value", "V:%0.3f") };
+		const std::array maxima{ 1.f, 1.f, FLT_MAX };
+		bool changed = false;
+		for (size_t component = 0; component < hsv.size(); ++component) {
+			if (component > 0)
+				ImGui::SameLine(0.f, style.ItemInnerSpacing.x);
+			ImGui::SetNextItemWidth(componentWidth);
+			changed |= ImGui::DragFloat(ids[component], &hsv[component], kColorDragSpeed, 0.f, maxima[component], formats[component], ImGuiSliderFlags_AlwaysClamp);
+		}
+		if (changed && hsvStorage) {
+			std::ranges::copy(hsv, col);
+		} else if (changed) {
+			storage->SetFloat(hueId, hsv[0]);
+			storage->SetFloat(saturationId, hsv[1]);
+			ImGui::ColorConvertHSVtoRGB(hsv[0], hsv[1], hsv[2], col[0], col[1], col[2]);
+		}
+
+		// Swatch and label only: the picker popup would bring back ImGui's unbounded HSV inputs
+		ImGui::SameLine(0.f, style.ItemInnerSpacing.x);
+		changed |= ImGui::ColorEdit3(label, col, flags | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoPicker);
+		ImGui::PopID();
+		ImGui::EndGroup();
+		return changed;
+	}
+
+	bool ColorEdit3(const char* label, float col[3], ImGuiColorEditFlags flags)
+	{
+		constexpr ImGuiColorEditFlags kUnboundedHsv = ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_DisplayHSV;
+		if ((flags & kUnboundedHsv) != kUnboundedHsv)
+			return ImGui::ColorEdit3(label, col, flags);
+		return SceneWidgetInterceptor::InterceptColor3(label, col, [&](float* bound) { return DrawBoundedHsvColorEdit(label, bound, flags); });
 	}
 
 	bool InvertedCheckbox(const char* label, bool* storedValue)
@@ -2288,6 +2364,25 @@ namespace Util
 
 		// The action button comes before the card button so it wins the hover where they overlap
 		OptionCardClick result = OptionCardClick::None;
+		if (content.cornerIcon) {
+			// Small filled square on the top right so it reads as a button, not as card text
+			const float edge = m.titleHeight;
+			const ImVec2 cornerMin(inner.z - edge, inner.y);
+			ImGui::SetCursorScreenPos(cornerMin);
+			if (ImGui::InvisibleButton("##Corner", ImVec2(edge, edge), ImGuiButtonFlags_EnableNav))
+				result = OptionCardClick::Action;
+			const bool cornerHovered = ImGui::IsItemHovered();
+			if (content.cornerTooltip)
+				HoverTip(content.cornerTooltip);
+			ImVec4 fill = style.Colors[ImGuiCol_Button];
+			if (cornerHovered)
+				fill = style.Colors[ImGuiCol_ButtonHovered];
+			ImVec4 glyph = content.cornerActive ? Colors::GetAccent() : style.Colors[ImGuiCol_TextDisabled];
+			drawList->AddRectFilled(cornerMin, ImVec2(cornerMin.x + edge, cornerMin.y + edge), faded(fill), style.FrameRounding);
+			Icons::DrawCenteredGlyph(drawList, cornerMin, ImVec2(edge, edge), edge * 0.7f, Icons::TI(content.cornerIcon), faded(glyph));
+			if (cornerHovered)
+				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+		}
 		if (content.action) {
 			ImGui::SetCursorScreenPos(ImVec2(inner.x, inner.w - m.actionHeight));
 			if (Button(content.action))
@@ -2307,12 +2402,22 @@ namespace Util
 					Icons::TI(content.icon), faded(style.Colors[ImGuiCol_Text]));
 				x += m.titleHeight + style.ItemInnerSpacing.x;
 			}
-			drawList->AddText(ImGui::GetFont(), titleSize, ImVec2(x, y), faded(style.Colors[ImGuiCol_Text]), content.title);
+			// Keep a long title clear of the corner button, which sits in the title row
+			const ImVec4 titleClip(inner.x, inner.y, content.cornerIcon ? inner.z - m.titleHeight - style.ItemInnerSpacing.x : inner.z, inner.y + m.titleHeight);
+			drawList->AddText(ImGui::GetFont(), titleSize, ImVec2(x, y), faded(style.Colors[ImGuiCol_Text]), content.title, nullptr, 0.0f,
+				content.cornerIcon ? &titleClip : nullptr);
 			y += m.titleHeight;
 		}
 		if (content.status) {
 			y += m.gap;
 			drawList->AddText(ImVec2(inner.x, y), faded(content.statusColor), content.status);
+			if (content.status2) {
+				const char* divider = " | ";
+				float x = inner.x + ImGui::CalcTextSize(content.status).x;
+				drawList->AddText(ImVec2(x, y), faded(style.Colors[ImGuiCol_TextDisabled]), divider);
+				x += ImGui::CalcTextSize(divider).x;
+				drawList->AddText(ImVec2(x, y), faded(content.status2Color), content.status2);
+			}
 			y += m.statusHeight;
 		}
 		if (content.description) {
@@ -3455,7 +3560,7 @@ namespace Util
 	bool BeginComboWithAction(const char* label, const char* previewValue, ComboPreviewAction& action, ImGuiComboFlags flags)
 	{
 		action.pressed = false;
-		if ((!action.label && !action.previewColor) || ImGui::GetCurrentWindow()->SkipItems)
+		if ((!action.label && !action.previewColor && !action.previewFont) || ImGui::GetCurrentWindow()->SkipItems)
 			return ImGui::BeginCombo(label, previewValue, flags);
 		const auto& style = ImGui::GetStyle();
 		const auto origin = ImGui::GetCursorScreenPos();
@@ -3465,9 +3570,10 @@ namespace Util
 		auto* drawList = ImGui::GetWindowDrawList();
 		ImDrawListSplitter layers;
 		float textRight = previewRight;
+		auto* previewFont = action.previewFont ? action.previewFont : ImGui::GetFont();
 		if (action.label) {
 			const float actionWidth = ImGui::CalcTextSize(action.label).x + style.FramePadding.x * 2.0f;
-			const float textWidth = ImGui::CalcTextSize(previewValue).x;
+			const float textWidth = previewFont->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, previewValue).x;
 			const ImVec2 actionPosition(std::max(origin.x, std::min(origin.x + style.FramePadding.x + textWidth + style.ItemSpacing.x, previewRight - actionWidth)),
 				origin.y + style.FramePadding.y);
 			layers.Split(drawList, 2);
@@ -3490,7 +3596,7 @@ namespace Util
 		}
 		const bool open = ImGui::BeginCombo(label, "", flags);
 		const ImVec4 clip(origin.x, origin.y, std::max(origin.x, textRight), origin.y + ImGui::GetFrameHeight());
-		drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(origin.x + style.FramePadding.x, origin.y + style.FramePadding.y),
+		drawList->AddText(previewFont, ImGui::GetFontSize(), ImVec2(origin.x + style.FramePadding.x, origin.y + style.FramePadding.y),
 			action.previewColor ? action.previewColor : ImGui::GetColorU32(ImGuiCol_Text), previewValue, nullptr, 0.0f, &clip);
 		layers.Merge(drawList);
 		return open;

@@ -1,7 +1,9 @@
 #ifndef __LLF_ATTENUATION_DEPENDENCY_HLSL__
 #define __LLF_ATTENUATION_DEPENDENCY_HLSL__
 
+#include "Common/Color.hlsli"
 #include "Common/Game.hlsli"
+#include "Common/NativeLightCone.hlsli"
 
 namespace LightLimitFix
 {
@@ -14,8 +16,10 @@ namespace LightLimitFix
 
 	float GetAttenuation(float distance, Light light)
 	{
+		if (light.lightFlags & LightFlags::Lightning)
+			return (light.lightFlags & LightFlags::Disabled) ? 0.0 : 3.14159265 * light.sizeBias / max(distance * distance + light.sizeBias, 1e-6);
 		float isEnabled = 1.0f - float((light.lightFlags & LightFlags::Disabled) != 0);
-		float isInvSq = float((light.lightFlags & LightFlags::InverseSquare) != 0);
+		bool isInvSq = (light.lightFlags & LightFlags::InverseSquare) != 0;
 
 		float invSq = SCALED_UNITS_SQ * rcp(distance * distance + light.sizeBias);
 		float t = saturate((light.radius - distance) * light.fadeZone);
@@ -24,8 +28,16 @@ namespace LightLimitFix
 
 		float intensityFactor = saturate(distance * light.invRadius);
 		float reg = 1.0f - intensityFactor * intensityFactor;
+		if (light.lightFlags & LightFlags::Particle) {
+			float squared = reg * reg;
+			return squared * squared * isEnabled;
+		}
 
-		return lerp(reg, invSq, isInvSq) * isEnabled;
+		return (isInvSq ? invSq : Color::LegacyLightFalloff(reg)) * isEnabled;
+	}
+	float GetAttenuation(float distance, Light light, float3 directionToLight)
+	{
+		return GetAttenuation(distance, light) * NativeConeFalloff(light.nativeSpot, directionToLight);
 	}
 }
 

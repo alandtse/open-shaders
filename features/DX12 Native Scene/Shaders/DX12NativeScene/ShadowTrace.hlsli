@@ -1,11 +1,12 @@
+#include "Common/NativeRayVisibility.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
+RaytracingAccelerationStructure CharacterScene : register(t3);
 RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
-// Same packed checkerboard coordinates as RawMask. Receiver distance in RawMask
-// distinguishes invalid samples; do not invent visibility for the unsampled partner.
-RWTexture2DArray<unorm float> LightMask : register(u1);
+// Full-density visibility words, using the same receiver coordinates as RawMask.
+RWTexture2DArray<uint> LightMask : register(u1);
 #endif
 cbuffer ShadowInputs : register(b0)
 {
@@ -16,19 +17,20 @@ cbuffer ShadowInputs : register(b0)
 	uint LightCount;
 	uint FrameIndex;
 	uint2 PhysicalSize;
-#ifdef NATIVE_LIGHT_SLICES
-	uint LightSlotCount;
-#endif
+uint LightSlotCount;
+	float ShadowReach;
+	float NearExclusionRadius;
+	uint NativeOverdrive;
+	uint CharacterCastersEnabled;
 };
-static const float MinDistance = 0.5f;
-static const float MaxDistance = 60000.0f;
-static const uint LightStride = 2u;
+static const uint LightStride = 4u;
 #include "Common/NativeShadowRT.hlsli"
+#include "Common/NativeLightCone.hlsli"
 #ifndef NATIVE_RT_QUALITY
 #	define NATIVE_RT_QUALITY 2
 #endif
 static const uint QualityMode = NATIVE_RT_QUALITY;
-static const float Reach = QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach;
+float GetReach() { return ShadowReach > 0.0f ? ShadowReach : (QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach); }
 static const float FadeRange = QualityMode == kShadowQualityOffloading ? kOffloadingFadeRange : kRayTracedFade;
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
@@ -44,14 +46,11 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	receiverDistance = 0;
 	if (any(packed >= PhysicalSize))
 		return false;
-	const uint2 logical = uint2(QualityMode == kShadowQualityOffloading ? packed.x :
-																		  ShadowLogicalX(packed.x, packed.y, FrameIndex & 1u),
-		packed.y);
 	const uint2 logicalSize = uint2(ShadowLogicalExtent(Size.x, QualityMode), ShadowLogicalExtent(Size.y, QualityMode));
-	if (any(logical >= logicalSize))
+	if (any(packed >= logicalSize))
 		return false;
-	p = uint2(ShadowRenderCoordinate(logical.x, Size.x, QualityMode),
-		ShadowRenderCoordinate(logical.y, Size.y, QualityMode));
+	p = uint2(ShadowRenderCoordinate(packed.x, Size.x, QualityMode),
+		ShadowRenderCoordinate(packed.y, Size.y, QualityMode));
 	float z = RasterDepth.Load(int3(p, 0));
 	if (!isfinite(z) || z <= 0 || z >= 1)
 		return false;
@@ -66,33 +65,6 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	world = w.xyz / w.w + PositionAdjust.xyz;
 	receiverDistance = length(mul((float3x3)InverseView, v.xyz / v.w));
 	return isfinite(receiverDistance) && receiverDistance > 0.0f;
-}
-
-uint EmitterHash(uint value)
-{
-	value ^= value >> 16u;
-	value *= 0x7feb352du;
-	value ^= value >> 15u;
-	value *= 0x846ca68bu;
-	return value ^ (value >> 16u);
-}
-
-float EmitterRandom(uint seed, uint salt)
-{
-	return (float(EmitterHash(seed ^ salt) >> 9u) + 0.5f) / 8388608.0f;
-}
-
-float3 SampleEmitterOffset(float3 direction, float radius, uint2 pixel, uint lightID)
-{
-	const uint seed = EmitterHash(pixel.x * 0x9e3779b9u ^ pixel.y * 0x85ebca6bu ^
-								  FrameIndex * 0xc2b2ae35u ^ lightID * 0x27d4eb2fu);
-	const float radial = radius * sqrt(EmitterRandom(seed, 0x68bc21ebu));
-	const float angle = EmitterRandom(seed, 0x02e5be93u) * 6.28318530718f;
-	const float3 tangent = normalize(cross(abs(direction.z) < 0.9f ? float3(0, 0, 1) : float3(0, 1, 0), direction));
-	const float3 bitangent = cross(direction, tangent);
-	float sine, cosine;
-	sincos(angle, sine, cosine);
-	return radial * (cosine * tangent + sine * bitangent);
 }
 
 uint OrderedFloat(float value)
@@ -136,7 +108,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
 		{
 			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * Reach, MinDistance) * 1.00001f;
+			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
 			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
 			const float distanceSquared = dot(delta, delta);
 			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
@@ -179,10 +151,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
-		if (d2 <= MinDistance * MinDistance || !isfinite(d2))
+		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
 			continue;
 		// Native reach is shadow-only; multiplier 1.0 preserves the light's vanilla radius.
-		const float radius = max(light.w * Reach, MinDistance);
+		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
 		if (d2 > radius * radius)
 			continue;
 		float d = sqrt(d2);
@@ -195,39 +167,18 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		fade = fade * fade * (3.0f - 2.0f * fade);
 		const float gradualFalloff = fade;
 		float weight = emission.x * gradualFalloff / max(d2 + emission.y, 1.0f);
+		weight *= NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
 		if (weight <= 0 || !isfinite(weight))
 			continue;
 
-		// One visibility ray per contributing light; only its endpoint changes.
-		const float3 centerDirection = delta / d;
-		const float sourceRadius = max(emission.z > 0.0f ? emission.z : light.w * 0.025f, 0.5f);
-		const float emitterRadius = min(sourceRadius * ShadowEmitterMultiplier(QualityMode), d * 0.5f);
-		const uint lightID = asuint(emission.w) != 0u ? asuint(emission.w) : lightIndex;
-		const float3 sampledDelta = delta + SampleEmitterOffset(centerDirection, emitterRadius, p, lightID);
-		const float rayDistance = length(sampledDelta);
-		const float3 rayDirection = sampledDelta / rayDistance;
-		float tMax = min(rayDistance - MinDistance, MaxDistance);
-		const float3 perpendicular = cross(delta, rayDirection);
-		const float discriminant = kOffloadingNearRadius * kOffloadingNearRadius - dot(perpendicular, perpendicular);
-		if (discriminant >= 0.0f)
-			tMax = min(tMax, dot(delta, rayDirection) - sqrt(discriminant) - MinDistance);
-		float visibility = 1.0f;
-		if (tMax > MinDistance) {
-			RayDesc ray;
-			ray.Origin = world + rayDirection * MinDistance;
-			ray.Direction = rayDirection;
-			ray.TMin = MinDistance;
-			ray.TMax = tMax;
-			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-			query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-			while (query.Proceed()) {}
-			// Fade the occlusion itself, not just its light weight.
-			if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-				visibility = 1.0f - gradualFalloff;
-		}
+		const float exclusionRadius = NativeOverdrive != 0u ?
+			NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) : NearExclusionRadius;
+		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
+			world, delta / d, d, exclusionRadius);
+		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
-			LightMask[uint3(packed, lightIndex)] = visibility;
+			InterlockedOr(LightMask[uint3(packed, lightIndex / 32u)], 1u << (lightIndex & 31u));
 #endif
 		total += weight;
 		visible += weight * visibility;

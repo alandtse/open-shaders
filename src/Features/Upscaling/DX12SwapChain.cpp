@@ -9,7 +9,6 @@
 #include "../ScreenshotFeature.h"
 #include "../Upscaling.h"
 #include "FidelityFX.h"
-#include "GraphicsBackend.h"
 #include "Hooks.h"
 #include "Streamline.h"
 #include "Utils/D3D.h"
@@ -82,7 +81,7 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 	if (d3d12Device)
 		return;
 
-	DX::ThrowIfFailed(GraphicsBackend::GetSharedDevice(a_adapter, d3d12Device.put()));
+	DX::ThrowIfFailed(D3D12CreateDevice(a_adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d3d12Device)));
 
 	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
 	queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -100,34 +99,15 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 	}
 }
 
-bool DX12SwapChain::EnsureSharedDevice()
+void DX12SwapChain::ReleaseD3D12Device()
 {
-	if (!globals::d3d::device || !globals::d3d::context)
-		return false;
-
-	try {
-		if (!d3d11Device)
-			SetD3D11Device(globals::d3d::device);
-		if (!d3d11Context)
-			SetD3D11DeviceContext(globals::d3d::context);
-
-		if (!d3d12Device) {
-			winrt::com_ptr<IDXGIDevice> dxgiDevice;
-			DX::ThrowIfFailed(globals::d3d::device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put())));
-
-			winrt::com_ptr<IDXGIAdapter> adapter;
-			DX::ThrowIfFailed(dxgiDevice->GetAdapter(adapter.put()));
-			CreateD3D12Device(adapter.get());
-		}
-	} catch (const std::exception& e) {
-		logger::error("[DX12SwapChain] Shared D3D11/D3D12 device setup failed: {}", e.what());
-		return false;
-	} catch (...) {
-		logger::error("[DX12SwapChain] Shared D3D11/D3D12 device setup failed with an unknown exception");
-		return false;
+	for (UINT i = 0; i < kMaxBackBuffers; i++) {
+		commandLists[i] = nullptr;
+		commandAllocators[i] = nullptr;
 	}
-
-	return d3d11Device && d3d11Context && d3d12Device && commandQueue;
+	commandQueue = nullptr;
+	if (auto* device = d3d12Device.detach())
+		logger::info("[DX12SwapChain] Released unused D3D12 device ({} references remain)", device->Release());
 }
 
 void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC a_swapChainDesc)

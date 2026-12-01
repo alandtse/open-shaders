@@ -90,6 +90,7 @@ PRIMITIVE_TYPES = {
     "unsigned long long": "Integer",
     "size_t": "Integer",
     "std::size_t": "Integer",
+    "SceneBlend": "Blend",
     "std::string": "String",
     "string": "String",
 }
@@ -587,6 +588,46 @@ def collect_namespace_spans(text: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+def collect_json_initializer_fields(paths: list[Path]) -> dict[str, list[str]]:
+    schemas: dict[str, list[str]] = {}
+    signature = re.compile(
+        r'\bvoid\s+to_json\s*\(\s*nlohmann::json\s*&\s*(\w+)\s*,\s*'
+        r'const\s+([\w:]+)\s*&\s*(\w+)\s*\)\s*\{')
+    for path in paths:
+        raw = read_text(path)
+        text = masked_text(path)
+        for match in signature.finditer(text):
+            end = find_matching_brace(text, match.end() - 1)
+            if end < 0:
+                continue
+            target, type_name, value = match.groups()
+            body = text[match.end():end]
+            assignment = re.fullmatch(
+                rf'\s*{re.escape(target)}\s*=\s*\{{(.*)\}}\s*;\s*',
+                body, flags=re.DOTALL)
+            if not assignment:
+                continue
+            offset = match.end() + assignment.start(1)
+            initializer = raw[offset:offset + len(assignment.group(1))]
+            fields: list[str] = []
+            for item in split_args(initializer):
+                pair = re.fullmatch(r'\s*\{\s*"(\w+)"\s*,\s*(.*?)\s*\}\s*', item,
+                                    flags=re.DOTALL)
+                if not pair:
+                    break
+                key, expression = pair.groups()
+                if re.fullmatch(rf'{re.escape(value)}\s*\.\s*{re.escape(key)}', expression):
+                    fields.append(key)
+                elif not re.fullmatch(r'(?:\d+(?:\.\d+)?[uUfF]?|true|false|"[^"\n]*")', expression):
+                    break
+            else:
+                if fields:
+                    if type_name in schemas and schemas[type_name] != fields:
+                        raise SystemExit(f"conflicting JSON initializers for {type_name}")
+                    schemas[type_name] = fields
+    return schemas
+
+
 def collect_struct_bodies(paths: list[Path]) -> dict[str, list[str]]:
     """Every definition's body per struct name, in scan order."""
     bodies: dict[str, list[str]] = {}
@@ -729,7 +770,10 @@ def parse_struct_bases(declaration_tail: str) -> list[str]:
     return bases
 
 
-def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
+def collect_feature_struct_fields(
+        paths: list[Path], features: dict[str, dict[str, str]],
+        external_fields: dict[str, dict[str, str]] | None = None
+        ) -> dict[str, dict[str, dict[str, str]]]:
     raw_feature_fields: dict[str, dict[str, dict[str, str]]] = {}
     feature_bases: dict[str, dict[str, list[str]]] = {}
     for path in paths:
@@ -761,7 +805,12 @@ def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[st
             merged: dict[str, str] = {}
             for base in feature_bases.get(feature_class, {}).get(struct_name, []):
                 base_name = base.split("::")[-1]
-                if base_name in structs:
+                # A qualified external base must be resolved by its full name.
+                # In particular, ParticleLighting::Settings is not the feature's
+                # own nested Settings, even though their short names coincide.
+                if "::" in base and not base.startswith(f"{feature_class}::"):
+                    merged.update((external_fields or {}).get(base.lstrip(":"), {}))
+                elif base_name in structs:
                     merged.update(resolve_fields(base_name, active | {struct_name}))
             merged.update(structs.get(struct_name, {}))
             resolved[struct_name] = merged
@@ -3005,11 +3054,10 @@ def find_parameter_origin(
     for index, (_, name, _) in enumerate(parameters):
         match = re.fullmatch(
             rf"\s*&?\s*{re.escape(name)}"
-            r"((?:\.[A-Za-z_]\w*)*)\s*",
+            r"((?:\.[A-Za-z_]\w*|\[\s*\d+\s*\])*)\s*",
             expression)
         if match:
-            member_path = tuple(
-                part for part in match.group(1).split(".") if part)
+            member_path = tuple(re.findall(r"[A-Za-z_]\w*|\d+", match.group(1)))
             return index, member_path
     return None
 
@@ -4755,6 +4803,10 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     src_paths = sorted({p for p in src_paths if p.exists()})
 
     macros = collect_nlohmann_macros(src_paths)
+    for type_name, fields in collect_json_initializer_fields(src_paths).items():
+        if type_name in macros and macros[type_name] != fields:
+            raise SystemExit(f"conflicting serialized fields for {type_name}")
+        macros[type_name] = fields
     parsed_struct_fields = {
         name: [parse_struct_fields(body) for body in bodies]
         for name, bodies in collect_struct_bodies(src_paths).items()}
@@ -4780,10 +4832,16 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     }
     settings_component_classes.update(child.child_class for child in serialized_components)
     settings_component_classes.update(child_type.split("::")[-1] for _, _, child_type, _ in owned_components)
-    feature_fields = collect_feature_struct_fields([p for p in src_paths if p.suffix == ".h"], features)
+    # Reuse the qualified declarations already collected from source. Never
+    # resolve an external base through an ambiguous short type name.
+    external_fields = {
+        name: fields for name, fields in struct_fields.items()
+        if "::" in name and name not in ambiguous_structs}
+    feature_fields = collect_feature_struct_fields(
+        [p for p in src_paths if p.suffix == ".h"], features, external_fields)
     component_fields = collect_feature_struct_fields(
         [p for p in src_paths if p.suffix == ".h"],
-        {child_class: {} for child_class in settings_component_classes})
+        {child_class: {} for child_class in settings_component_classes}, external_fields)
     component_members = collect_feature_member_fields(
         [p for p in src_paths if p.suffix == ".h"],
         {child_class: {} for child_class in settings_component_classes})
@@ -4883,6 +4941,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             label, label_key = "", ""
         else:
             label, label_key = fallback_label or prettify(key), ""
+        if value_type == "Blend":
+            label, label_key = "Scene State", "feature.scene_manager.state_blend"
         ui_category = binding.category.text if binding else ""
         category_key = binding.category.key if binding else ""
         control_kind = binding.control_kind if binding else ""
@@ -4900,8 +4960,10 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             editor_semantic = {"Float": "Numeric", "Integer": "Numeric",
                                "Boolean": "Toggle"}.get(value_type, editor_semantic)
 
+        if value_type == "Blend" and not force_hidden:
+            editor_semantic = "Blend"
         flags = ["SceneSettingsCatalog::SettingFlag::Persisted"]
-        if value_type == "Float" and editor_semantic in {"Numeric", "Generic"}:
+        if editor_semantic == "Blend" or (value_type == "Float" and editor_semantic in {"Numeric", "Generic"}):
             flags.append("SceneSettingsCatalog::SettingFlag::Transitionable")
         if editor_semantic == "Toggle":
             flags.append("SceneSettingsCatalog::SettingFlag::BooleanControl")
@@ -5313,7 +5375,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
         full_type = root_type if "::" in root_type else f"{namespace}::{root_type}"
         if not root_member or full_type not in macros:
             explicit = collect_direct_persisted_fields(
-                sources, members, collect_feature_struct_fields(headers, {child_class: {}}), enum_types)
+                sources, members, collect_feature_struct_fields(headers, {child_class: {}}, external_fields), enum_types)
             if explicit.get(child_class):
                 context = CatalogContext(feature_class, child_class, json_path_prefix=(key,),
                                          display_path_prefix=(prettify(key),))
@@ -5451,6 +5513,7 @@ namespace SceneSettingsCatalog
 \t\tInteger,
 \t\tFloat,
 \t\tString,
+\t\tBlend,
 \t};
 
 \tenum class EditorSemantic : std::uint8_t
@@ -5461,6 +5524,7 @@ namespace SceneSettingsCatalog
 \t\tNumeric,
 \t\tChoice,
 \t\tText,
+\t\tBlend,
 \t};
 
 \tenum class AggregateSemantic : std::uint8_t
@@ -5803,8 +5867,10 @@ SOURCE_WIDGET_ENTRY_POINTS = {
     "DragFloat2": ("DragFloat2",),
     "DragFloat3": ("DragFloat3",),
     "DragFloat4": ("DragFloat4",),
+    "InputFloat": ("InputFloat",),
     "InputFloat2": ("InputFloat2",),
     "InputFloat3": ("InputFloat3",),
+    "InputScalar": ("InputScalar",),
     "InputInt": ("InputInt",),
     "PercentageSlider": ("SliderFloat",),
     "SliderAngle": ("SliderAngle",),
@@ -5867,7 +5933,7 @@ def validate_entries(
         semantic = entry["editorSemantic"]
         if allowed == (semantic == "None"):
             errors.append(f"invalid editor for {identity}")
-        if allowed and semantic != "Text":  # Text settings draw their own UI, no interceptor entry point
+        if allowed and semantic not in {"Text", "Blend"}:  # Custom controls bind through the context API.
             widget = entry.get("sourceWidget", "")
             if widget not in SOURCE_WIDGET_ENTRY_POINTS:
                 errors.append(

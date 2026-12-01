@@ -54,6 +54,7 @@ namespace
 	constexpr float kSRGBExponent = 2.4f;
 	constexpr float kMultiplierMin = 0.0f;
 	constexpr float kMultiplierMax = 5.0f;
+	constexpr float kMinimumSunlightScale = 1e-4f;
 
 	void SanitizeSettings(LinearLighting::Settings& a_settings)
 	{
@@ -67,17 +68,18 @@ void LinearLighting::DrawSettings()
 {
 	PostProcessingMode::DrawSelector();
 	ImGui::Spacing();
-	const auto mode = PostProcessingMode::Get();
-	const bool overridden = mode != PostProcessingMode::Mode::PostProcessing;
-	const Util::LockedSection modeLock(overridden, mode == PostProcessingMode::Mode::Effects11 ?
-													   T(TKEY("overridden_by_effects11"), "Effects 11 overrides Linear Lighting.") :
-													   T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting."));
+	const bool overridden = PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing;
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection modeLock(overridden, lockReason ? lockReason : T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting. Enable Post Processing."));
 
-	bool enabledDisplay = settings.enableLinearLighting && !overridden;
+	bool enabledDisplay = IsSelectedByMode();
 	if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay)) {
 		settings.enableLinearLighting = enabledDisplay;
 		weatherLightingColorsInitialized = false;
 	}
+	Util::AddTooltip(T(TKEY("follows_mode_tooltip"),
+						 "Linear Lighting is optional in Post Processing mode. Physical Sky requires it."),
+		Util::kTooltipWhenDisabled);
 	Util::CheckboxFlag(T(TKEY("enable_acescg"), "Enable ACEScg Wide Gamut"), settings.enableACEScg);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enable_acescg_tooltip"),
@@ -114,7 +116,7 @@ void LinearLighting::RestoreDefaultSettings()
 
 void LinearLighting::SetupResources()
 {
-	PerGeometryCB = new ConstantBuffer(ConstantBufferDesc<PerGeometryData>(), "LinearLighting::PerGeometryCB");
+	PerGeometryCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PerGeometryData>(), "LinearLighting::PerGeometryCB");
 	CompileSceneGammaDecodeShader();
 	sceneGammaActive = false;
 	weatherLightingColorsInitialized = false;
@@ -337,8 +339,12 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	}
 	auto data = PerFrameData{};
 	data.enableLinearLighting = IsLinearLightingActive();
-	data.enableACEScg = settings.enableACEScg && data.enableLinearLighting && globals::features::postProcessing.loaded;
-	data.isDirLightLinear = isDirLightLinear;
+	data.enableACEScg = IsACEScgActive();
+	if (workingSunlight) {
+		auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
+		const auto* sunLight = shadowSceneNode ? shadowSceneNode->GetRuntimeData().sunLight : nullptr;
+		data.isDirLightLinear = sunLight && IsSunlightOverridden(sunLight->light.get());
+	}
 	data.dirLightMult = dirLightMult;
 
 	Settings sanitizedSettings = settings;
@@ -366,9 +372,14 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	return data;
 }
 
+bool LinearLighting::IsSelectedByMode() const
+{
+	return loaded && settings.enableLinearLighting && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing;
+}
+
 bool LinearLighting::IsLinearLightingActive() const
 {
-	if (!loaded || !settings.enableLinearLighting || PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
+	if (!IsSelectedByMode() || !sceneGammaDecodeCS || !globals::state || !globals::shaderCache ||
 		!globals::shaderCache->IsEnabled() || globals::state->IsMainLoadingOrFlatMapOpen())
 		return false;
 
@@ -378,6 +389,41 @@ bool LinearLighting::IsLinearLightingActive() const
 #endif
 
 	return true;
+}
+
+bool LinearLighting::IsACEScgActive() const
+{
+	return settings.enableACEScg && globals::features::postProcessing.loaded && IsLinearLightingActive();
+}
+
+float3 LinearLighting::ToLinearSrgb(float3 a_color) const
+{
+	if (!IsACEScgActive())
+		return a_color;
+	static const auto acesCgToSrgb = getWhiteAdaptedRGBMatrix("ACEScg", "sRGB").Transpose();
+	return DirectX::SimpleMath::Vector3::Transform(a_color, acesCgToSrgb);
+}
+
+void LinearLighting::SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color)
+{
+	if (!a_light)
+		return;
+	// Shaders gamut-transform a linear directional light, so an ACEScg input has to be stored as linear sRGB.
+	const auto linearColor = ToLinearSrgb({ a_color.red, a_color.green, a_color.blue });
+	a_color = { linearColor.x, linearColor.y, linearColor.z };
+	// The engine and State both multiply the sun light by this scale, which an overriding color must not receive.
+	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
+		if (const float sunlightScale = imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale; sunlightScale > kMinimumSunlightScale)
+			a_color = a_color * (1.0f / sunlightScale);
+	}
+	a_light->GetLightRuntimeData().diffuse = a_color;
+	workingSunlight = a_light;
+	workingSunlightColor = a_color;
+}
+
+bool LinearLighting::IsSunlightOverridden(const RE::NiLight* a_light) const
+{
+	return a_light && a_light == workingSunlight && a_light->GetLightRuntimeData().diffuse == workingSunlightColor;
 }
 
 void LinearLighting::OnWeatherColorsUpdated(RE::Sky* a_sky)
@@ -431,20 +477,20 @@ void LinearLighting::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	if (!IsLinearLightingActive() || !PerGeometryCB || !globals::d3d::context)
 		return;
 
-	auto& property1 = a_pass->geometry->GetGeometryRuntimeData().shaderProperty;
-	auto lightProperty = property1 && property1->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ? static_cast<RE::BSLightingShaderProperty*>(property1.get()) : nullptr;
-	if (!lightProperty)
-		return;
+	auto* property1 = a_pass && a_pass->geometry ? a_pass->geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
+	auto lightProperty = property1 && property1->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ? static_cast<RE::BSLightingShaderProperty*>(property1) : nullptr;
 
 	PerGeometryData perGeometryData{};
-	perGeometryData.emissiveMult = lightProperty->emissiveMult;
-	const auto descriptor = static_cast<RE::BSLightingShader*>(a_pass->shader)->currentRawTechnique;
-	using LightingFlags = SIE::ShaderCache::LightingShaderFlags;
-	using enum SIE::ShaderCache::LightingShaderTechniques;
-	if ((descriptor & static_cast<uint32_t>(LightingFlags::ProjectedUV)) != 0 && (descriptor & static_cast<uint32_t>(LightingFlags::TruePbr)) == 0) {
-		const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
-		if (technique == LODObjects || technique == LODObjectHD)
-			perGeometryData.projectedMaterialColorScale = lodProjectedMaterialColorScales[technique == LODObjectHD ? 1 : 0];
+	if (lightProperty) {
+		perGeometryData.emissiveMult = lightProperty->emissiveMult;
+		const auto descriptor = static_cast<RE::BSLightingShader*>(a_pass->shader)->currentRawTechnique;
+		using LightingFlags = SIE::ShaderCache::LightingShaderFlags;
+		using enum SIE::ShaderCache::LightingShaderTechniques;
+		if ((descriptor & static_cast<uint32_t>(LightingFlags::ProjectedUV)) != 0 && (descriptor & static_cast<uint32_t>(LightingFlags::TruePbr)) == 0) {
+			const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
+			if (technique == LODObjects || technique == LODObjectHD)
+				perGeometryData.projectedMaterialColorScale = lodProjectedMaterialColorScales[technique == LODObjectHD ? 1 : 0];
+		}
 	}
 	PerGeometryCB->Update(perGeometryData);
 

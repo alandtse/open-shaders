@@ -1,0 +1,67 @@
+#ifndef NATIVE_CLUSTER_LAYOUT_HLSLI
+#define NATIVE_CLUSTER_LAYOUT_HLSLI
+
+#define NATIVE_CLUSTER_THREADS 64
+
+#ifdef __cplusplus
+#include <cstdint>
+namespace DX12Native
+{
+	inline constexpr uint32_t kClusterTextureWidth = 2048;
+	inline constexpr uint32_t kFroxelTextureRows = 8192;
+	inline constexpr uint32_t kClusterLightLimit = 1024;
+	inline constexpr uint32_t kClusterDirectIndices = 32;
+	inline constexpr uint32_t kClusterStorageWords = 1 + 2 * (kClusterLightLimit / 32) + kClusterDirectIndices;
+	inline constexpr uint32_t kClusterThreads = NATIVE_CLUSTER_THREADS;
+}
+#else
+static const uint kClusterTextureWidth = 2048;
+static const uint kFroxelTextureRows = 8192;
+static const uint kClusterLightLimit = 1024;
+
+static const uint kClusterMaskWords = kClusterLightLimit / 32;
+static const uint kClusterDirectIndices = 32;
+static const uint kClusterStorageWords = 1 + 2 * kClusterMaskWords + kClusterDirectIndices;
+
+uint2 NativeClusterTexel(uint offset)
+{
+	return uint2(offset % kClusterTextureWidth, offset / kClusterTextureWidth);
+}
+uint NativeClusterLightIndex(Texture2D<uint> words, uint cluster, uint ordinal)
+{
+	const uint base = cluster * kClusterStorageWords + 1;
+	uint result = 0;
+	[branch] if (ordinal < kClusterDirectIndices) {
+		result = words.Load(int3(NativeClusterTexel(base + 2 * kClusterMaskWords + ordinal), 0));
+	} else {
+		uint lo = 0, hi = kClusterMaskWords - 1;
+		[unroll] for (uint level = 0; level < 5; ++level) {
+			uint mid = (lo + hi) / 2;
+			if (words.Load(int3(NativeClusterTexel(base + 2 * mid + 1), 0)) <= ordinal)
+				lo = mid + 1;
+			else
+				hi = mid;
+		}
+		uint mask = words.Load(int3(NativeClusterTexel(base + 2 * lo), 0));
+		uint preceding = lo ? words.Load(int3(NativeClusterTexel(base + 2 * lo - 1), 0)) : 0;
+		uint rank = ordinal - preceding;
+		uint bit = 0;
+		[unroll] for (uint width = 16; width > 0; width >>= 1) {
+			uint below = countbits(mask & ((1u << width) - 1));
+			if (rank >= below) {
+				rank -= below;
+				mask >>= width;
+				bit += width;
+			}
+		}
+		result = 32 * lo + bit;
+	}
+	return result;
+}
+uint3 NativeFroxelTexel(uint offset)
+{
+	const uint row = offset / kClusterTextureWidth;
+	return uint3(offset % kClusterTextureWidth, row % kFroxelTextureRows, row / kFroxelTextureRows);
+}
+#endif
+#endif

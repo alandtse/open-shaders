@@ -35,8 +35,10 @@
 #include "Features/LODBlending.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -61,6 +63,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -280,6 +283,8 @@ namespace
 			&globals::features::screenSpaceShadows,
 			&globals::features::extendedMaterials,
 			&globals::features::wetnessEffects,
+			&globals::features::dx12Control,
+			&globals::features::nativeLLF,
 			&globals::features::lightLimitFix,
 			&globals::features::dynamicCubemaps,
 			&globals::features::cloudShadows,
@@ -298,6 +303,7 @@ namespace
 			&globals::features::terrainHelper,
 			&globals::features::vanillaFresnel,
 			&globals::features::volumetricLighting,
+			&globals::features::viewAtmosphere,
 			&globals::features::lodBlending,
 			&globals::features::hairSpecular,
 			&globals::features::interiorSun,
@@ -307,7 +313,6 @@ namespace
 			&globals::features::ibl,
 			&globals::features::extendedTranslucency,
 			&globals::features::upscaling,
-			&globals::features::dx12Control,
 			&globals::features::dx12Resources,
 			&globals::features::dx12NativeScene,
 			&globals::features::developerTools,
@@ -327,6 +332,7 @@ namespace
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
+			&globals::features::physicalSky,
 			&globals::features::snowCover,
 			&globals::features::snowDeformation,
 			&globals::features::skin,
@@ -584,15 +590,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
 }
 
-const char* Feature::FindSettingsLockReason(std::string_view featureShortName)
+Feature::SettingsLock Feature::FindSettingsLock(std::string_view featureShortName)
 {
-	for (const auto* feature : GetFeatureList()) {
+	for (auto* feature : GetFeatureList()) {
 		if (feature->loaded) {
 			if (const auto* reason = feature->GetSettingsLockReason(featureShortName))
-				return reason;
+				return { feature, reason };
 		}
 	}
-	return nullptr;
+	return {};
 }
 
 bool Feature::FindSceneExposure(SceneExposure& a_out)

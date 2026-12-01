@@ -15,8 +15,6 @@
 #include "../../Utils/Game.h"
 #include "../../Utils/PerfUtils.h"
 #include "../../Utils/UI.h"
-#include "../DX12/DX12Control.h"
-#include "../DX12/DX12NativeScene.h"
 #include "../LightLimitFix.h"
 #include "../Upscaling.h"
 #include "../VR.h"
@@ -67,18 +65,6 @@ namespace ShadowCasterManager
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 		}
 		return nullptr;
-	}
-
-	// UserData is not ref-counted; read its form identity only while SCM owns
-	// the live light, using the same AV guard as OwnerLight.
-	static uint32_t LightPlacedReferenceID(const RE::NiLight* ni) noexcept
-	{
-		__try {
-			const auto* ref = ni ? ni->GetUserData() : nullptr;
-			return ref ? ref->GetFormID() : 0u;
-		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-		}
-		return 0u;
 	}
 
 	static bool ParentTranslate(const RE::NiAVObject* ni, RE::NiPoint3& out) noexcept
@@ -578,128 +564,16 @@ namespace ShadowCasterManager
 		bool bakeUnproven = false;
 		int bakeEpoch = -1;                      ///< classifier epoch of the latest StaticOnly bake
 		bool bakeStale = false;                  ///< a caster changed class since that bake: render full until it is rebaked
-		bool rasterOmitsNativeStatic = false;    ///< Last accumulation omitted native static casters.
 		CasterPass accumMode = CasterPass::All;  ///< the split decision of this frame's first accumulate
 		RE::NiMatrix3 lastRot{};                 ///< light rotation at the previous accumulate
 	};
 	std::unordered_map<RE::BSShadowLight*, SplitState> s_splitState;
-	static bool s_nativeOwnershipPending = false;  // SCM scheduling thread only.
-	static DX12::SCMNativePolicy s_frameNativePolicy{};
 
 	static void RetireSplitBake(SplitState& st)
 	{
 		if (st.bakeUnproven) {
 			s_splitWastedBakeTotal.fetch_add(1, std::memory_order_relaxed);
 			st.bakeUnproven = false;
-		}
-	}
-
-	static void TransitionNativeShadowOwnership(SplitState& st, int32_t slot, bool native)
-	{
-		if (st.rasterOmitsNativeStatic == native)
-			return;
-		st.rasterOmitsNativeStatic = native;
-		s_nativeOwnershipPending |= native;
-		st.bakeQueued = true;
-		st.bakeThisFrame = false;
-		st.fullThisFrame = native;
-		st.bakeStale = false;
-		st.bakePoseValid = false;
-		st.mismatchStreak = 0;
-		RetireSplitBake(st);
-		// Old static and live atlas content must not survive ownership changes.
-		InvalidateSlotStaticBake(slot);
-		InvalidateSlotTileContent(slot);
-		if (!native)
-			InvalidateNativeRasterTile(slot);
-	}
-
-	void ResetNativeRasterTracking()
-	{
-		ResetFullRTCasterMotion();
-		if (!s_nativeOwnershipPending)
-			return;
-		for (auto& [light, state] : s_splitState)
-			state.rasterOmitsNativeStatic = false;
-		s_nativeOwnershipPending = false;
-	}
-
-	static void ObserveNativeShadowLight(RE::BSShadowLight* light)
-	{
-		if (auto* ni = light->light.get()) {
-			const auto flicker = FlickerOf(ni);
-			globals::features::dx12NativeScene.ObserveRuntimeLight(light, LightPlacedReferenceID(ni),
-				flicker.movement > 0.0f || flicker.intensity > 0.0f, RestOrigin(ni));
-		}
-	}
-
-	static void MarkNativeRasterRecovery(LightEntry& entry)
-	{
-		entry.lastGeomHash = 0;
-		entry.awaitingTileResult = false;
-		entry.tileFailStreak = 0;
-		entry.tileRetryFrame = 0;
-	}
-
-	static void ReleaseNativeShadowOwnership()
-	{
-		if (!s_nativeOwnershipPending)
-			return;
-		for (int32_t slot = 0; slot < s_lights.Size; ++slot) {
-			auto& entry = s_lights.Lights[slot];
-			const auto it = s_splitState.find(entry.Light);
-			const bool omitted = it != s_splitState.end() && it->second.rasterOmitsNativeStatic;
-			if (!omitted && !SlotNativeStaticOmitted(slot))
-				continue;
-			if (omitted)
-				TransitionNativeShadowOwnership(it->second, slot, false);
-			MarkNativeRasterRecovery(entry);
-		}
-		InvalidateNativeRasterTiles();
-		ResetNativeRasterTracking();
-	}
-
-	static void EstablishNativeRasterOwnership()
-	{
-		auto& nativeScene = globals::features::dx12NativeScene;
-		const bool wasFullRT = s_frameNativePolicy.fullStaticAuthority;
-		s_frameNativePolicy = DX12::SelectSCMNativePolicy(nativeScene.GetFrameNativeMode());
-		if (wasFullRT != s_frameNativePolicy.fullStaticAuthority)
-			ResetFullRTCasterMotion();
-		if (!s_frameNativePolicy.observeLights && !s_frameNativePolicy.fullStaticAuthority) {
-			ReleaseNativeShadowOwnership();
-			return;
-		}
-
-		// Resolve ownership once, after slot membership is settled and before the
-		// redraw scheduler inspects tile validity or chooses an accumulation pass.
-		for (int32_t slot = s_lights.PointLightFirst(); slot < s_lights.PointLightEnd(s_settings.ShadowLightCount); ++slot) {
-			auto& entry = s_lights.Lights[slot];
-			if (!entry.Light)
-				continue;
-			const bool supported = !entry.Light->GetIsFrustumOrDirectionalLight();
-			bool matched = false;
-			if (supported && s_frameNativePolicy.observeLights) {
-				ObserveNativeShadowLight(entry.Light);
-				matched = nativeScene.OwnsStaticForLight(entry.Light, slot);
-			}
-			if (supported && s_frameNativePolicy.fullStaticAuthority && nativeScene.WantsExactShadowOrigins())
-				if (auto* ni = entry.Light->light.get())
-					nativeScene.ObserveScheduledShadowOrigin(ni, ShadowOrigin(ni));
-			// The optional origin observation does not change Full RT raster authority.
-			const bool native = DX12::NativeStaticAuthority(s_frameNativePolicy, supported, matched);
-			const auto it = s_splitState.find(entry.Light);
-			const bool omitted = it != s_splitState.end() && it->second.rasterOmitsNativeStatic;
-			if (native != omitted) {
-				auto& state = s_splitState[entry.Light];
-				TransitionNativeShadowOwnership(state, slot, native);
-				MarkNativeRasterRecovery(entry);
-				if (native && s_frameNativePolicy.fullStaticAuthority)
-					entry.LastDrawnFrame = -1;
-			} else if (!native && SlotNativeStaticOmitted(slot)) {
-				InvalidateNativeRasterTile(slot);
-				MarkNativeRasterRecovery(entry);
-			}
 		}
 	}
 
@@ -1333,6 +1207,15 @@ namespace ShadowCasterManager
 		}
 	}
 
+	static int32_t s_lastPlayerMotionFrame = -1;
+	static bool s_playerWasMoving = false;
+
+	static bool NeedsPlayerPose(const LightEntry& entry)
+	{
+		return entry.playerProtected && s_lastPlayerMotionFrame >= 0 &&
+		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light);
+	}
+
 	static void EnableLight(RE::BSShadowLight* light, RE::NiCamera* camera,
 		RE::ShadowSceneNode* ssn, int slotIndex, const RE::NiAVObject* carrier)
 	{
@@ -1415,12 +1298,10 @@ namespace ShadowCasterManager
 		// casters (RAII-cleared after); pick this accumulate's filter mode
 		// BEFORE it runs -- StaticOnly on a queued rebake, else DynamicOnly.
 		{
-			// Native-owned static shadows never require a legacy atlas bake.
-			const auto nativePolicy = s_frameNativePolicy;
-			SplitState* st = &s_splitState[light];
-			const bool native = nativePolicy.fullStaticAuthority ? !light->GetIsFrustumOrDirectionalLight() : st->rasterOmitsNativeStatic;
-			bool split = !native && StaticAtlasReady() && !carrier && !FlickersFromLiveOrigin(light->light.get());
+			// A carried light's camera faces its holder and a live flickering flame leaves any bake's pose: both render full.
+			bool split = StaticAtlasReady() && !carrier && !FlickersFromLiveOrigin(light->light.get());
 			const uint32_t nowFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+			SplitState* st = &s_splitState[light];
 			// A second accumulate this frame is skipped below, so it keeps the first call's split decision.
 			const auto prior = s_lightAccumFrame.find(light);
 			const bool repeatThisFrame = prior != s_lightAccumFrame.end() && prior->second.frame == nowFrame;
@@ -1428,8 +1309,7 @@ namespace ShadowCasterManager
 				st->fullThisFrame = !split;
 				st->bakeThisFrame = false;
 			}
-			CasterPass mode = native ? CasterPass::DynamicOnly :
-			                           (repeatThisFrame ? st->accumMode : CasterPass::All);
+			CasterPass mode = repeatThisFrame ? st->accumMode : CasterPass::All;
 			uint64_t bakedHash = 0;
 			bool staticValid = false;
 			bool staticEmpty = false;
@@ -1482,9 +1362,9 @@ namespace ShadowCasterManager
 				// starves the redraw budget. Deferred bakes stay queued; with
 				// no valid seed the light renders full instead.
 				if (mode == CasterPass::StaticOnly &&
-					s_staticBakeCount.load(std::memory_order_relaxed) >= 2u) {
+					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u || (slotInRange && NeedsPlayerPose(s_lights.Lights[slotIndex])))) {
 					st->bakeQueued = true;
-					if (staticValid && !st->bakeStale) {
+					if (staticValid && !st->bakeStale && SplitPoseMatches(light, *st)) {
 						mode = CasterPass::DynamicOnly;
 					} else {
 						mode = CasterPass::All;
@@ -1549,7 +1429,6 @@ namespace ShadowCasterManager
 			s_visitDynamicCount.store(0, std::memory_order_relaxed);
 			s_visitStaticCount.store(0, std::memory_order_relaxed);
 			s_cullPassMode.store(static_cast<int>(mode), std::memory_order_relaxed);
-			s_nativeCasterMode = DX12::SelectSCMNativeCasterMode(nativePolicy, native);
 
 			if (camera)
 				s_cullCameraPos = camera->world.translate;  // viewer, for the caster cull
@@ -1559,7 +1438,6 @@ namespace ShadowCasterManager
 				~ClearCullLight()
 				{
 					SetCurrentCullLight(nullptr);
-					s_nativeCasterMode = DX12::SCMNativeCasterMode::Disabled;
 					// Unconditional reset: the split-path reset below is skipped
 					// when `split` is false, which would otherwise leave a stale
 					// DynamicOnly filtering the next walk.
@@ -1811,7 +1689,6 @@ namespace ShadowCasterManager
 	static void LogShadowSehCatch(RE::BSShadowLight* a_light = nullptr)
 	{
 		SetCurrentCullLight(nullptr);
-		s_nativeCasterMode = DX12::SCMNativeCasterMode::Disabled;
 		s_cullPassMode.store(static_cast<int>(CasterPass::All), std::memory_order_relaxed);
 		static std::atomic<int> n{ 0 };
 		if (n.fetch_add(1, std::memory_order_relaxed) < 20)
@@ -2249,7 +2126,7 @@ namespace ShadowCasterManager
 		RE::BSCullingProcess* globalCull = globalCullingProcesses.empty() ? nullptr : globalCullingProcesses.front();
 
 		int wantCount = 0;
-		const auto seat = [&wantCount](CandidateLight& c) {
+		const auto seat = [&wantCount](CandidateLight& c, bool inView = true) {
 			// Impact floor: a below-floor light converts to a non-shadow light
 			// (keeps diffuse via clusters, drops redraw), same path as over-budget.
 			if (c.belowFloor) {
@@ -2260,7 +2137,7 @@ namespace ShadowCasterManager
 				c.chosen = true;
 				wantCount++;
 				ResumeAfterRelease(c.light);
-			} else if (s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
+			} else if (inView && s_settings.FadeShadowSwaps && HoldForFadeOut(c.light)) {
 				// Kept past the count while it fades out; the newcomer finds no free slot until then.
 				c.chosen = true;
 				c.fadingOut = true;
@@ -2403,7 +2280,7 @@ namespace ShadowCasterManager
 			while (nextPastCap < pastCap.size())
 				seat(*pastCap[nextPastCap++]);
 			for (auto* held : heldOffView) {
-				seat(*held);
+				seat(*held, false);
 				// One that found no slot has no shadow left to keep, so its tile may go to the lights in view.
 				if (!held->chosen)
 					s_cameraHold.erase(held->light);
@@ -2629,8 +2506,7 @@ namespace ShadowCasterManager
 					// A tile can be parked at any light-free index; reclaim it only inside the point range.
 					if (ownerIdx >= pointFirst && ownerIdx < pointEnd && !s_lights.Lights[ownerIdx].Light) {
 						s_lights.Lights[ownerIdx].Light = c.light;
-						if (s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps)
-							s_lights.Lights[ownerIdx].FadeStartSeconds = Util::GetNowSecs();
+						s_lights.Lights[ownerIdx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 						reclaimed = true;
 					}
 				}
@@ -2662,12 +2538,11 @@ namespace ShadowCasterManager
 					s_splitState.erase(splitIt);
 				}
 				if (auto* ni = cp->light->light.get()) {
-					s_fadedOutLights.erase(ni);
+					s_lights.Lights[idx].fadeOnAdmit = s_fadedOutLights.erase(ni) && s_settings.FadeShadowSwaps;
 					ResetScoreAnchor(ni);
 					s_hashRadiusAnchor.erase(ni);
 				}
 				s_lights.Lights[idx].Light = cp->light;
-				s_lights.Lights[idx].fadeOnAdmit = s_settings.FadeShadowSwaps;
 			}
 
 			// Update sun slot (slot 0).
@@ -2827,7 +2702,7 @@ namespace ShadowCasterManager
 				cameraHoldSkips.push_back(&e);
 				continue;
 			}
-			if (e.ReleaseStartSeconds >= 0.0) {
+			if (e.ReleaseStartSeconds >= 0.0 && !NeedsPlayerPose(e)) {
 				e.skippedThisFrame = true;
 				continue;
 			}
@@ -3218,7 +3093,8 @@ namespace ShadowCasterManager
 		if (e->LastDrawnFrame < 0) {
 			const auto* ni = e->Light ? e->Light->light.get() : nullptr;
 			PruneIfOversized(s_everHadShadow, 1024);
-			if (!ni || s_everHadShadow.insert(ni).second || e->fadeOnAdmit)
+			const bool firstShadow = !ni || s_everHadShadow.insert(ni).second;
+			if ((firstShadow || e->fadeOnAdmit) && !(AtlasActive() && HasSampledShadowForOwner(ni)))
 				e->FadeStartSeconds = Util::GetNowSecs();
 		}
 		e->fadeOnAdmit = false;
@@ -3275,6 +3151,11 @@ namespace ShadowCasterManager
 				continue;
 			int32_t budgetEstimate = s_budget.GetCost(e->Light);
 			if (e->playerProtected && (maxRedraw <= 0 || budgetEstimate > budgetRemain)) {
+				AtlasTileTexels held{};
+				if (!isFirst && AtlasActive() && GetSlotTileTexels(e->Index, held) && held.contentValid) {
+					anyCostRejected |= budgetEstimate > budgetRemain;
+					continue;
+				}
 				s_schedDiag.player_forced_past_budget++;
 				s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
 			}
@@ -3297,6 +3178,29 @@ namespace ShadowCasterManager
 				continue;
 			}
 			anyCostRejected = true;
+		}
+
+		// Follow the moving player with spare budget after servicing all normally due shadows.
+		if (s_lastPlayerMotionFrame >= 0 && AtlasActive()) {
+			for (auto* e : pending) {
+				if (maxRedraw <= 0 || budgetRemain <= 0 || !e->playerProtected)
+					break;
+				if (e->RedrawFrame || !NeedsPlayerPose(*e))
+					continue;
+				AtlasTileTexels held{};
+				if (!GetSlotTileTexels(e->Index, held) || !held.contentValid)
+					continue;
+				const int32_t cost = s_budget.GetCost(e->Light);
+				if (cost > budgetRemain) {
+					anyCostRejected = true;
+					continue;
+				}
+				budgetRemain -= cost;
+				--maxRedraw;
+				e->RedrawFrame = true;
+				AdmitRedraw(e, now);
+				latchGeomHash(e);
+			}
 		}
 	}
 
@@ -3431,6 +3335,11 @@ namespace ShadowCasterManager
 		int32_t budgetRemain = static_cast<int32_t>(budget * 1000.0);
 		bool isFirst = true;
 		int32_t now = *globals::game::frameCounter;
+
+		const bool playerMoving = AtlasActive() && s_settings.ProtectPlayerShadows && globals::game::player && globals::game::player->IsMoving();
+		if (playerMoving || s_playerWasMoving)
+			s_lastPlayerMotionFrame = now;
+		s_playerWasMoving = playerMoving;
 
 		// Maintains the per-slot consecutive-absence streak, consumed by the audit's
 		// Q2 counterfactual, the real hard skip, and occlusionConfidence further down.
@@ -4178,8 +4087,6 @@ namespace ShadowCasterManager
 		// Advance once per frame, before accumulate and render-split, so a caster
 		// classifies identically across both (a mid-frame bump would double-count).
 		if (++s_casterClassEpoch % 300 == 0) {
-			if (s_frameNativePolicy.fullStaticAuthority)
-				PruneFullRTCasterMotion();
 			std::erase_if(s_casterMobility,
 				[](const auto& kv) { return s_casterClassEpoch - kv.second.lastEpoch > 300; });
 			std::erase_if(s_ownerMotion,
@@ -4210,6 +4117,8 @@ namespace ShadowCasterManager
 		// ClearLightArrays frees the lights but doesn't shrink activeShadowLights, so
 		// scoring it now touches freed memory. Load-bearing: don't remove this return.
 		if (s_pendingSessionReset.exchange(false, std::memory_order_acquire)) {
+			s_lastPlayerMotionFrame = -1;
+			s_playerWasMoving = false;
 			s_everHadShadow.clear();
 			s_fadedOutLights.clear();
 			s_lastValidFrame.clear();
@@ -4224,12 +4133,9 @@ namespace ShadowCasterManager
 			s_cellResetTotal.fetch_add(1, std::memory_order_relaxed);
 			s_casterMobility.clear();
 			s_ownerMotion.clear();
-			ResetFullRTCasterMotion();
 			s_everHadShadow.clear();  // a cell swap recycles NiLight addresses
 			s_fadedOutLights.clear();
 			std::erase_if(s_lastValidFrame, [ssn](const auto& kv) { return !KeepsSlotThroughCellShift(ssn, kv.first); });
-			if (s_nativeOwnershipPending)
-				ReleaseNativeShadowOwnership();
 			s_splitState.clear();  // bakeQueued defaults true: every light re-bakes
 			ShadowCasterManager::InvalidateAllStaticBakes();
 		}
@@ -4298,9 +4204,6 @@ namespace ShadowCasterManager
 					entry.lastGeomHash = 0;
 				}
 			}
-			if (globals::features::dx12Control.IsActive() || s_nativeOwnershipPending ||
-				s_frameNativePolicy.observeGeometry || s_frameNativePolicy.fullStaticAuthority)
-				EstablishNativeRasterOwnership();
 
 			double budget = ComputeRedrawBudget();
 			s_redrawnLightsThisFrame = 0;
@@ -4453,23 +4356,14 @@ namespace ShadowCasterManager
 				if (s_pendingSessionReset.load(std::memory_order_acquire))
 					break;
 				auto& e = s_lights.Lights[i];
-				if (!e.Light)
-					continue;
-				const bool fullRTNative = s_frameNativePolicy.fullStaticAuthority &&
-				                          !e.Light->GetIsFrustumOrDirectionalLight();
-				if (fullRTNative && InvalidateFullRTStaticContent(i) && !e.RedrawFrame) {
-					e.LastDrawnFrame = -1;
-					MarkNativeRasterRecovery(e);
-				}
-				if (!e.RedrawFrame)
+				if (!e.Light || !e.RedrawFrame)
 					continue;
 				const CarriedShadowScope carriedShadow(CarrierBody(e.Light) != nullptr);
 				bool keepPriorContent = false;
 				bool emptyRender = false;
 				if (AtlasActive()) {
 					auto* split = StaticAtlasReady() ? &s_splitState[e.Light] : nullptr;
-					const bool useSplit = !fullRTNative && split && !split->rasterOmitsNativeStatic &&
-					                      !split->splitExcluded && !split->fullThisFrame;
+					const bool useSplit = split && !split->splitExcluded && !split->fullThisFrame;
 					AtlasTileTexels live{};
 					const bool resizeAfterComposite = useSplit && !split->bakeThisFrame &&
 					                                  !SlotTileFits(i, e.pendingScale) && GetSlotTileTexels(i, live) && live.contentValid;
@@ -4482,7 +4376,7 @@ namespace ShadowCasterManager
 						// group is freed-but-not-unlinked at frame end. The viewport hook
 						// collapses a tile-less raster to zero size, so this draws nothing.
 						s_budget.BeginLight(e.Light, 1);
-						s_cpuSubmitUs.fetch_add(TimeUs([&] { RenderLightGuarded(e.Light, tmp, fullRTNative); }), std::memory_order_relaxed);
+						s_cpuSubmitUs.fetch_add(TimeUs([&] { RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
 						s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 						s_budget.EndLight(e.Light, 1);
 						// This frame bailed before running the bake EnableLight already
@@ -4491,8 +4385,6 @@ namespace ShadowCasterManager
 							it->second.bakeQueued = true;
 						continue;
 					}
-					if (fullRTNative)
-						InvalidateFullRTStaticContent(i);
 					// On a bake frame, render the static subset into the cache atlas;
 					// otherwise copy the cache into the tile and composite movers over it.
 					if (useSplit) {
@@ -4503,7 +4395,7 @@ namespace ShadowCasterManager
 							ClearStaticSlotTile(i);
 							s_budget.BeginLight(e.Light, 1);
 							bool rendered = true;
-							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp, fullRTNative); }), std::memory_order_relaxed);
+							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_staticPassActive.store(false, std::memory_order_relaxed);
 							// A skipped bake leaves the static tile blank: drop the slot's static cache and re-arm.
@@ -4564,7 +4456,7 @@ namespace ShadowCasterManager
 								st.bakeQueued = true;
 							}
 							bool rendered = true;
-							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp, fullRTNative); }), std::memory_order_relaxed);  // composite movers on top (no clear)
+							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
 							if (!rendered && !compositeValid && !compositeKeepPrior)
@@ -4574,7 +4466,7 @@ namespace ShadowCasterManager
 							if (rendered && !compositeKeepPrior && composedContent) {
 								if (!resizeAfterComposite)
 									e.renderedScale = e.pendingScale;
-								MarkSlotTileRendered(i, compositeValid);
+								MarkSlotTileRendered(i, compositeValid, *globals::game::frameCounter);
 							}
 							if (resizeAfterComposite) {
 								// Staging a larger tile invalidates the static seed this draw was queued to use.
@@ -4588,14 +4480,14 @@ namespace ShadowCasterManager
 					// degenerating a good shadow to flat black -- keep prior content instead.
 					emptyRender = e.Light->geomList.empty();
 					AtlasTileTexels held{};
-					keepPriorContent = !fullRTNative && emptyRender &&
+					keepPriorContent = emptyRender &&
 					                   GetSlotTileTexels(i, held) && held.contentValid;
 					if (!keepPriorContent)
 						ClearSlotTile(i);
 				}
 				s_budget.BeginLight(e.Light, 1);
 				bool rendered = true;
-				s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp, fullRTNative); }), std::memory_order_relaxed);
+				s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
 				s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 				s_budget.EndLight(e.Light, 1);
 				if (!rendered && !keepPriorContent)
@@ -4608,14 +4500,8 @@ namespace ShadowCasterManager
 					// Never mark an EMPTY render valid: a starved fresh tile stays
 					// contentValid=false, so the sample side reads UNSHADOWED, never a
 					// degenerate (cleared) tile, even under high pressure.
-					if (!emptyRender || (fullRTNative && AtlasActive())) {
-						bool nativeStaticOmitted = fullRTNative;
-						if (!fullRTNative && s_nativeOwnershipPending) {
-							const auto it = s_splitState.find(e.Light);
-							nativeStaticOmitted = it != s_splitState.end() && it->second.rasterOmitsNativeStatic;
-						}
-						MarkSlotTileRendered(i, true, nativeStaticOmitted);
-					}
+					if (!emptyRender)
+						MarkSlotTileRendered(i, true, *globals::game::frameCounter);
 				}
 			}
 		}

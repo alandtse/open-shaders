@@ -188,6 +188,11 @@ namespace DX12Native
 				packet = std::move(pending.front());
 				pending.pop_front();
 			}
+			const auto releaseIfCurrent = [&]() {
+				std::scoped_lock lock(mutex);
+				if (packet.generation == generation)
+					captured.erase(packet.identity);
+			};
 			auto shape = std::make_shared<DX12::Shape>();
 			shape->identity = packet.identity;
 			shape->runtimeObjectKey = packet.runtimeObjectKey;
@@ -205,15 +210,12 @@ namespace DX12Native
 				shape->positions.push_back({ xyz[0], xyz[1], xyz[2] });
 			}
 			if (!usable || !std::ranges::all_of(packet.indices,
-							   [&](uint16_t index) { return index < packet.vertexCount; }))
+							   [&](uint16_t index) { return index < packet.vertexCount; })) {
+				releaseIfCurrent();
 				continue;
+			}
 			shape->indices.assign(packet.indices.begin(), packet.indices.end());
 
-			const auto releaseIfCurrent = [&]() {
-				std::scoped_lock lock(mutex);
-				if (packet.generation == generation)
-					captured.erase(packet.identity);
-			};
 			const auto grid = globals::features::dx12Resources.GetGrid();
 			if (!grid || !grid->requested.front().scope ||
 				grid->requested.front().scope != packet.sourceCenter.scope) {

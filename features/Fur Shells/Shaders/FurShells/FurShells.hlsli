@@ -34,7 +34,7 @@ namespace FurShells
 
 #if defined(PSHADER)
 	Texture2D<float4> TexShell : register(t124);
-	Texture2D<float4> TexDepth : register(t125);
+	Texture2D<float4> TexDepth : register(t107);
 
 	bool IsRootCovered(float4 rootPosition, float rootSlope, uint eyeIndex)
 	{

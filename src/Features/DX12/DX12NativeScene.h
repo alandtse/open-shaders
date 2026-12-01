@@ -2,11 +2,13 @@
 
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
-#include "DX12NativeLightWorker.h"
+#include "DX12NativeCharacterCasters.h"
+#include "NativeLightPublication.h"
+#include "DX12NativeFogVisibility.h"
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
-#include "SCMNativePolicy.h"
+#include "DX12NativeClusters.h"
 
 #include <atomic>
 #include <memory>
@@ -30,12 +32,14 @@ struct DX12NativeScene final : OverlayFeature
 
 	void DrawSettings() override;
 	void DrawDevSettings();
+	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
+	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
+	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
+	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
 	void RegisterUxActions() override;
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
-	bool WantsExactShadowOrigins() const { return frameExactShadowLights.load(std::memory_order_relaxed); }
-	void ObserveScheduledShadowOrigin(const RE::NiLight* light, const RE::NiPoint3& origin);
 	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
 	/** @brief The selected mode's exterior preparation and shadow contribution setting. */
 	bool AllowsOutdoorContribution() const;
@@ -57,7 +61,6 @@ struct DX12NativeScene final : OverlayFeature
 			return false;
 		acceleration.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
-		shadowLights.store(nullptr, std::memory_order_release);
 		return true;
 	}
 	void LoadSettings(json& a_input) override;
@@ -68,20 +71,26 @@ struct DX12NativeScene final : OverlayFeature
 	bool WantsDepthPrepassReadyHook() const override;
 	void OnDepthPrepassReady() override;
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
-	void ObserveSCMRigidCaster(RE::BSGeometry& geometry, bool requireStability = false);
-	/** @brief SCM hands native-owned lights' static casters to RayQuery and retains movers. */
-	bool OwnsStaticForLight(RE::BSShadowLight* light, int32_t slot) const;
+	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
-	DX12::SCMNativeMode GetFrameNativeMode() const;
-	// Snapshot LLF/SCM point-light parameters without altering the DX11 light.
-	void ObserveRuntimeLight(RE::BSShadowLight* light, uint32_t referenceID, bool flickers,
-		const RE::NiPoint3& restOrigin);
+	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
+	/** @brief Dispatch native cluster culling and queue its renderer dependency. */
+	bool PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
+		const uint32_t (&size)[3], float nearPlane, float farPlane);
+	/** @brief View of this frame's DX12 cluster words for raster and compute lighting. */
+	ID3D11ShaderResourceView* GetLightClusterView(uint32_t frame) const { return lightClusters.Get(frame); }
 
-	/** @brief Raw mode-sized shadow output, independently fenced for Native Composite. */
-	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const { return shadows.Get(frame); }
+	/** @brief Trace visibility at native volume receivers and enqueue the compute-stage dependency. */
+	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
+	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
+	void EndFogVisibility() { fogVisibility.End(); }
+
+	void BindNativeVisibility(uint32_t frame);
+	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
+	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
 private:
 	/** @brief Gates native scene work; never disables DX11 baseline shadows. */
@@ -90,64 +99,29 @@ private:
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
 	std::optional<GraphicsBackend> backend;
+	DX12Native::NativeClusters lightClusters;
+	DX12Native::FogVisibility fogVisibility;
 	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;
+	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
+	SharedFence nativeVisibilityConsumed;
+	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
+	std::vector<uint32_t> boundSlots;
+	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
+	void RetireNativeVisibility();
+	std::atomic<bool> forcePortalStrict{ false };
+	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
-	std::atomic<std::shared_ptr<const std::vector<DX12::PreparedLight>>> shadowLights;
 	std::atomic<uint32_t> shadowLightScope{ 0 };
-	std::atomic<DX12::SCMNativeMode> frameNativeMode{ DX12::SCMNativeMode::Disabled };
-	std::atomic<uint32_t> frameNativeModeID{ UINT32_MAX };
-	std::atomic<bool> outdoorShadowOffloading{ false };  // Off by default; vanilla raster shadows are unaffected.
-	std::atomic<bool> outdoorFullRT{ false };
-	std::atomic<bool> debugOffloadLights{ false };
+	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
 	std::atomic<bool> debugRTLights{ false };
-	bool WantsLightPreview(DX12::SCMNativeMode mode) const;
-	uint32_t fullRTQuality = DX12Native::kShadowQualityQuality;
+	bool WantsLightPreview() const;
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<bool> additivePreparedEmission{ true };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
-	std::shared_ptr<const DX12Native::NativeLightPublication> CollectFullRTLights(uint32_t frame);
-	bool ObserveFullRuntimeLights();
-	DX12Native::NativeLightWorker lightWorker;
-	std::shared_ptr<const DX12::Grid> fullRequestedGrid;
-	std::shared_ptr<const std::vector<DX12Native::NativeRuntimeEmitter>> fullRuntimeSnapshot, fullRequestedRuntime;
-	DX12Native::NativeLightSettings fullRequestedSettings;
-	uint32_t fullRuntimeCell = 0, fullLastObservation = 0, fullLastRequestFrame = 0;
-	bool fullObserved = false;
-	void ResetFullLightInventory();
-	struct RuntimeLightSample
-	{
-		const RE::NiLight* source = nullptr;  // Identity of the SCM light actually observed.
-		uint32_t referenceID = 0;             // Corresponding prepared native-scene emitter.
-		DX12::PreparedLight value;
-	};
 	std::atomic<bool> coverageAudit{ false };
-	std::atomic<bool> earlyTraceExperiment{ false };
-	std::atomic<bool> lightVisibilityExperiment{ false };
-	std::atomic<bool> exactShadowLights{ false }, frameExactShadowLights{ false };
-	std::unordered_map<uintptr_t, float3> scheduledOrigins;
-	uint32_t scheduledOriginsFrame = UINT32_MAX;
-	std::vector<DX12::PreparedLight> lightsAtShadowOrigins;
-	std::atomic<uint32_t> movingOriginCount{ 0 };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };
-	mutable std::atomic<uint64_t> ownershipGranted{ 0 };
-	mutable std::mutex runtimeLightMutex;
-	uint32_t runtimeLightFrame = UINT32_MAX;
-	std::vector<RuntimeLightSample> runtimeLightSamples;
-	// Full-shadow membership is independent of SCM selection. Keep emitter identity alive
-	// only while the source belongs to the active world light lists.
-	struct FullRuntimeLight
-	{
-		RE::NiPointer<RE::NiLight> source;
-		DX12::PreparedLight value;
-		uint32_t placedReference = 0;
-		uint64_t seen = 0;
-		bool supported = false, sampled = false, active = false, shadowLight = false;
-	};
-	std::unordered_map<const RE::NiLight*, FullRuntimeLight> fullRuntimeLights;
-	uint32_t fullRuntimeScope = 0;
-	uint64_t fullLightVisit = 0;
 };

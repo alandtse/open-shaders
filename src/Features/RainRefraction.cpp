@@ -116,8 +116,8 @@ void RainRefraction::DrawSettings()
 	};
 
 	{
-		const Util::LockedSection enbLock(IsManagedByENB(),
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
+		const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+		const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
 
 		if (!defaultRaindrops.status.empty())
 			Util::Text::WrappedWarning("%s", defaultRaindrops.status.c_str());
@@ -135,6 +135,7 @@ void RainRefraction::DrawSettings()
 			ImGui::Text("%s", T(TKEY("motion_transparency_tooltip"), "Fades the drops; higher values make rain more transparent."));
 		}
 	}
+	ImGui::SeparatorText(T("feature.wind.name", "Wind"));
 	drawUserOwned();
 }
 
