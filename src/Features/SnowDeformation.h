@@ -320,6 +320,13 @@ private:
 		RE::bhkNiCollisionObject* object = nullptr;
 		float weight = 0.0f;
 		float area = 0.0f;
+		// Object-only geometry; actor and hand paths keep their existing defaults.
+		float bottom = 0.0f;
+		float height = 0.0f;
+		float halfWidth = 0.0f;
+		float forwardX = 1.0f;
+		float forwardY = 0.0f;
+		bool exactSupport = false;
 	};
 
 	struct HandBlob

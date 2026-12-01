@@ -20,6 +20,19 @@ float FieldAt(float2 windowPosition)
 		return;
 
 	const float4 stamp = Stamps[i];
+	// Dropped-item probes use the real support point, not the actor's averaged footprint.
+	// Only a positive blanket can enable snow support; include any rendered depression
+	// there, even when the packed displacement carries a different material tag.
+	if (StampSurface[i].w < 0.0) {
+		const float2 texel = stamp.xy / Control.z + float2(OriginCell.xy & (FIELD_TEXELS - 1)) + 0.5;
+		const float2 fromCentre = abs(stamp.xy - Probe.x);
+		const float fade = 1.0 - saturate((max(fromCentre.x, fromCentre.y) - Probe.y) * Probe.z);
+		const float raise = RaiseAt(stamp.xy + float2(OriginCell.xy) * Control.z, FieldSampler);
+		const float field = Field.SampleLevel(FieldSampler, texel / FIELD_TEXELS, 0) * fade;
+		Depths[i] = raise > 0.0 ? min(max(-field, 0.0), raise) : 0.0;
+		Depths[MAX_STAMPS + i] = raise;
+		return;
+	}
 	const float4 shape = StampShape[i];
 	const float halfLength = max(stamp.z, 1e-3);
 	const float2 forward = shape.z > 0.0 ? normalize(shape.xy) : float2(1.0, 0.0);
