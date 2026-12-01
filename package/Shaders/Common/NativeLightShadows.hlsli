@@ -20,11 +20,11 @@ struct NativeVisibilityContext
     bool rasterEnabled;
 };
 
-NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, float depth, bool enabled)
+NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, float depth, bool enabled, bool usesWorldDepth = true)
 {
     NativeVisibilityContext context = (NativeVisibilityContext)0;
     context.rasterEnabled = enabled;
-    [branch] if (enabled && depth > 0.0 && depth < 1.0) {
+    [branch] if (enabled && usesWorldDepth && depth > 0.0 && depth < 1.0) {
         uint3 extent;
         NativeLightShadowWords.GetDimensions(extent.x, extent.y, extent.z);
         uint2 depthExtent;
@@ -85,7 +85,7 @@ bool ResolveNativeLightVisibility(uint index, NativeVisibilityContext context, f
 }
 #else
 struct NativeVisibilityContext { uint unused; };
-NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, float depth, bool enabled)
+NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, float depth, bool enabled, bool usesWorldDepth = true)
 {
     return (NativeVisibilityContext)0;
 }
