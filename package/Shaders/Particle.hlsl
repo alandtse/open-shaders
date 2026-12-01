@@ -388,6 +388,7 @@ cbuffer PerGeometry : register(b2)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -415,8 +416,9 @@ bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out
 	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, clusterIndex))
 		return false;
 
-	lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-	lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+	lightOffset = clusterGrid.offset;
+	lightCount = clusterGrid.lightCount;
 	return true;
 }
 
@@ -426,7 +428,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	float lightDist = length(lightDirection);
 	lightDirection /= max(lightDist, ParticleLightDirectionEpsilon);
 
-	float intensity = LightLimitFix::GetAttenuation(lightDist, light);
+	float intensity = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 	intensity *= light.fade;
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
@@ -435,7 +437,7 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		intensity *= LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
+		intensity *= LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
 
 	return intensity;
@@ -525,16 +527,21 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 }
 
 /** @brief Adds the clustered point lights at positionWS, each shaded by ShadeLight, to lighting in light order. */
-void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
+void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
 {
 #	if defined(LIGHT_LIMIT_FIX)
 	uint lightOffset, lightCount;
 	[branch] if (scale > 0.0 && GetLightCluster(positionWS, eyeIndex, lightOffset, lightCount))
 	{
 		float3 pointLighting = 0.0;
+#		if defined(NATIVE_LLF)
+		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
+		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
+		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), rasterPosition.z, inWorld && !inReflection);
+#		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 			// Rain uses the luminous cloud's finite solid angle below.
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
@@ -545,6 +552,11 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 
 			float3 lightDirection;
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
+#		if defined(NATIVE_LLF)
+			float visibility;
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, positionWS, light.positionWS[eyeIndex].xyz, eyeIndex, visibility);
+			intensity *= visibility;
+#		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}
@@ -668,7 +680,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), 1.0, lightningDirection);
 		}
 #		endif
-		AddPointLighting(posWS.xyz, eyeIndex, drop, pointLightingScale, directLighting);
+		AddPointLighting(posWS.xyz, input.Position.xyz, eyeIndex, drop, pointLightingScale, directLighting);
 
 		psout.Color.xyz = Color::IrradianceToGamma(lerp(refractColor, reflectColor, fresnel) + directLighting);
 		psout.Color.w = alpha;
@@ -720,7 +732,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const ParticleSurface unlit = (ParticleSurface)0;
 	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
-	AddPointLighting(positionWS.xyz, eyeIndex, unlit, 1.0, propertyColor);
+	AddPointLighting(positionWS.xyz, input.Position.xyz, eyeIndex, unlit, 1.0, propertyColor);
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;
 	psout.Color.w = baseColor.w;

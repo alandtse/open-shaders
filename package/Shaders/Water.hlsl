@@ -1248,6 +1248,7 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
+#			include "Common/NativeLightShadows.hlsli"
 #		endif
 
 #		if defined(IBL)
@@ -1438,9 +1439,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-		uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
+		uint lightOffset = clusterGrid.offset;
+		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
+#					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
 		float screenNoise = Random::InterleavedGradientNoise(Stereo::EyeStableNoiseCoord(input.HPosition.xy, SharedData::BufferDim.xy), SharedData::FrameCount);
@@ -1448,7 +1452,6 @@ PS_OUTPUT main(PS_INPUT input)
 		sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 		float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
 		// from another camera, so main-view depth can't be raymarched there.
@@ -1460,9 +1463,12 @@ PS_OUTPUT main(PS_INPUT input)
 			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
 		}
 
+#					else
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
+#					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 			if (LightLimitFix::IsLightIgnored(light)) {
 				continue;
@@ -1471,7 +1477,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WPosition.xyz;
 			float lightDist = length(lightDirection);
 
-			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 
 			float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -1488,6 +1494,10 @@ PS_OUTPUT main(PS_INPUT input)
 			// Sample the shadow instead of dropping the light outright; skip in reflection
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
+#					if defined(NATIVE_LLF)
+			if (lobeVisible)
+				ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightShadow);
+#					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{
 				bool shadowCoverage = false;
@@ -1508,6 +1518,7 @@ PS_OUTPUT main(PS_INPUT input)
 					lightShadow *= lerp(1.0, LightLimitFix::ContactShadows(viewPosition, screenNoise, normalize(lightPositionVS - viewPosition), lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
 				}
 			}
+#					endif
 
 			specularLighting += lightColor * lightShadow;
 		}

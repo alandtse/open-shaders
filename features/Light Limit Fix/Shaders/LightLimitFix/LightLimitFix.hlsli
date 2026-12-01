@@ -24,8 +24,28 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
-	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3
-	StructuredBuffer<LightGrid> lightGrid : register(t37);  //16^3
+#if defined(NATIVE_LLF)
+#	include "Common/NativeClusterLayout.hlsli"
+	Texture2D<uint> nativeClusterWords : register(t36);
+
+	LightGrid GetLightGrid(uint cluster)
+	{
+		const uint offset = cluster * kClusterStorageWords;
+		LightGrid grid = { cluster * kClusterLightLimit, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
+		return grid;
+	}
+
+	uint GetLightIndex(uint index)
+	{
+		return NativeClusterLightIndex(nativeClusterWords, index / kClusterLightLimit, index % kClusterLightLimit);
+	}
+#else
+	StructuredBuffer<uint> lightList : register(t36);
+	StructuredBuffer<LightGrid> lightGrid : register(t37);
+
+	LightGrid GetLightGrid(uint cluster) { return lightGrid[cluster]; }
+	uint GetLightIndex(uint index) { return lightList[index]; }
+#endif
 
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{
@@ -833,5 +853,17 @@ namespace LightLimitFix
 			return 1.0;
 		float4 positionLS = mul(shadowLightData.ShadowProj, float4(worldPositionWS, 1));
 		return positionLS.w > 0 ? GetSpotlightFalloff(positionLS) : 0.0;
+	}
+	float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint samples, float sourceRadius, out bool coverage)
+	{
+		coverage = false;
+		if (light.nativeSpot.w < 0.0f)
+			return 1.0f;
+		float result = GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, samples, sourceRadius, coverage);
+		if (light.nativeSpot.w > 0.0f && coverage) {
+			float footprint = GetShadowLightFootprint(light.shadowMapIndex, worldPositionWS);
+			return footprint > 1e-5f ? saturate(result / footprint) : 1.0f;
+		}
+		return result;
 	}
 }

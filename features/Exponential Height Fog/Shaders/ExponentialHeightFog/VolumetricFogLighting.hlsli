@@ -136,8 +136,18 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 }
 
 #if defined(LIGHT_LIMIT_FIX)
-float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex)
+#	if defined(NATIVE_LLF)
+Texture2DArray<uint> NativeFogVisibility : register(t38);
+#	endif
+
+float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint3 coord, uint ordinal)
 {
+#	if defined(NATIVE_LLF)
+	const uint wordsPerFroxel = (SharedData::lightLimitFixSettings.ClusteredLightCount + 31u) / 32u;
+	const uint word = (coord.x + VolumetricFogGridSize.x * (coord.y + VolumetricFogGridSize.y * coord.z)) * wordsPerFroxel + (ordinal >> 5);
+	const uint visibility = NativeFogVisibility.Load(int4(LightLimitFix::NativeFroxelTexel(word), 0));
+	return (visibility & (1u << (ordinal & 31u))) == 0u ? 1.0f : 0.0f;
+#	else
 	float shadow = 1.0f;
 	[branch] if (VolumetricFogHasLocalShadows && (light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
@@ -147,6 +157,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 		shadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 1u, shadowCoverage);
 	}
 	return shadow;
+#	endif
 }
 
 float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
@@ -179,8 +190,12 @@ float3 AccumulateLocalLightScattering(
 	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, clusterIndex))
 		return 0.0f.xxx;
 
-	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
+	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
+#	ifdef NATIVE_LLF
+	uint lightCount = grid.lightCount;
+#	else
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
+#	endif
 
 	uint cornerEyeIndex;
 	float cornerViewDepth;
@@ -192,7 +207,7 @@ float3 AccumulateLocalLightScattering(
 	float3 localScattering = 0.0f.xxx;
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
-		uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
+		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
 		LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 		// Lightning is integrated after the shared medium's history filter.
@@ -205,10 +220,13 @@ float3 AccumulateLocalLightScattering(
 			continue;
 
 		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light);
+#	if defined(NATIVE_LLF)
+		attenuation *= NativeConeFalloff(light.nativeSpot, toLight);
+#	endif
 		if (attenuation < 1e-5f)
 			continue;
 
-		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex);
+		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex, coord, lightIndex);
 		if (attenuation < 1e-5f)
 			continue;
 

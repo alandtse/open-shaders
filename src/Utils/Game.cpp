@@ -3,13 +3,16 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
 
+#include "D3D.h"
 #include "Features/SkySync.h"
 #include "Form.h"
 #include "Globals.h"
+#include "RE/B/BSShadowLight.h"
 #include "State.h"
 #include "StringUtils.h"
 
@@ -60,6 +63,26 @@ namespace
 
 namespace Util
 {
+	template <typename T>
+	static bool ReadLightTransform(T& lightData, float* projOut, float* invOut)
+	{
+		if (lightData.shadowmapDescriptors.empty())
+			return false;
+		const DirectX::XMMATRIX proj = DirectX::XMLoadFloat4x4(Util::AsReal(&lightData.shadowmapDescriptors[0].lightTransform));
+		DirectX::XMFLOAT4X4 out;
+		DirectX::XMStoreFloat4x4(&out, proj);
+		std::memcpy(projOut, &out, sizeof(out));
+		DirectX::XMStoreFloat4x4(&out, DirectX::XMMatrixInverse(nullptr, proj));
+		std::memcpy(invOut, &out, sizeof(out));
+		return true;
+	}
+
+	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projOut, float* invOut)
+	{
+		return globals::game::isVR ? ReadLightTransform(light->GetVRRuntimeData(), projOut, invOut) :
+		                             ReadLightTransform(light->GetRuntimeData(), projOut, invOut);
+	}
+
 	void ForceWeather(RE::Sky* a_sky, RE::TESWeather* a_weather, bool a_override)
 	{
 		if (!a_sky)
@@ -331,6 +354,11 @@ namespace Util
 
 	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
 	{
+		return GetWorldFocusCoord(GetReferenceFocusPosition(a_ref), a_focusCoord);
+	}
+
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord)
+	{
 		auto* camera = RE::Main::WorldRootCamera();
 		if (!camera || globals::game::isVR)
 			return false;
@@ -338,7 +366,7 @@ namespace Util
 		float screenX = 0.0f;
 		float screenY = 0.0f;
 		float screenZ = 0.0f;
-		if (!camera->WorldPtToScreenPt3(GetReferenceFocusPosition(a_ref), screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
+		if (!camera->WorldPtToScreenPt3(position, screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
 			!std::isfinite(screenX) || !std::isfinite(screenY) || screenZ <= 0.0f ||
 			screenX < 0.0f || screenX > 1.0f || screenY < 0.0f || screenY > 1.0f) {
 			return false;
@@ -674,6 +702,39 @@ namespace Util
 
 		// The bound sphere encloses the square billboard, so its half-width is radius / sqrt(2)
 		return bound.radius * 0.70710678f / distance;
+	}
+
+	RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly, bool* readSucceeded) noexcept
+	{
+		constexpr uint32_t kParentLimit = 16;
+		if (readSucceeded)
+			*readSucceeded = true;
+		__try {
+			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				if (auto* owner = object->GetUserData(); owner && (!actorOnly || owner->IsActor()))
+					return owner;
+			}
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			if (readSucceeded)
+				*readSucceeded = false;
+		}
+		return nullptr;
+	}
+
+	const RE::TESObjectCELL* GetPlayerCell()
+	{
+		const auto* player = globals::game::player;
+		return player ? player->GetParentCell() : nullptr;
+	}
+
+	std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation()
+	{
+		const auto* cell = GetPlayerCell();
+		if (!cell)
+			return std::nullopt;
+		const auto* player = globals::game::player;
+		const auto* worldspace = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
+		return PlayerSpatialLocation{ cell, worldspace, player->GetPosition() };
 	}
 
 	bool IsInterior()

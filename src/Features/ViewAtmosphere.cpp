@@ -6,6 +6,8 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
@@ -18,6 +20,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DebugSection.h"
 
 #define I18N_KEY_PREFIX "feature.view_atmosphere."
@@ -164,8 +167,10 @@ bool ViewAtmosphere::Prepare()
 		std::vector<std::pair<const char*, const char*>> defines{ { "PHYSICAL_SKY", "" } };
 		if (globals::features::exponentialHeightFog.loaded)
 			defines.emplace_back("EXP_HEIGHT_FOG", "");
-		if (globals::features::lightLimitFix.loaded)
+		if (ClusteredLighting::IsActive())
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		if (globals::features::dx12Control.UsesNativeLLF())
+			defines.emplace_back("NATIVE_LLF", "1");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
@@ -302,8 +307,9 @@ void ViewAtmosphere::Render()
 	auto& lights = globals::features::lightLimitFix;
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
-	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && lights.loaded && lights.lights && lights.lightGrid && lights.lightIndexList;
-	const bool localShadows = localLights && lights.BindShadowResourcesCS();
+	const auto localLightViews = ClusteredLighting::GetActiveClusterViews();
+	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && localLightViews[0] && localLightViews[1];
+	const bool localShadows = localLights && !globals::features::dx12Control.UsesNativeLLF() && lights.BindShadowResourcesCS();
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();
 	auto* shadowData = globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
@@ -332,9 +338,9 @@ void ViewAtmosphere::Render()
 	bind(2, sky.texMsLut->srv.get());
 	bind(25, cloudLayer ? cloudLayer->srv.get() : nullptr);
 	bind(31, environment);
-	bind(35, localLights ? lights.lights->srv.get() : nullptr);
-	bind(36, localLights ? lights.lightIndexList->srv.get() : nullptr);
-	bind(37, localLights ? lights.lightGrid->srv.get() : nullptr);
+	bind(35, localLights ? localLightViews[0] : nullptr);
+	bind(36, localLights ? localLightViews[1] : nullptr);
+	bind(37, localLights ? localLightViews[2] : nullptr);
 	bind(50, skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr);
 	bind(60, terrainReady ? terrain.texShadowHeight->srv.get() : nullptr);
 	bind(61, sky.texTrLut->srv.get());
@@ -353,7 +359,15 @@ void ViewAtmosphere::Render()
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(injectCS.get(), nullptr, 0);
 			const auto size = data.grids[level].size;
+			ID3D11ShaderResourceView* nativeFog = nullptr;
+			if (level == 0 && localLights && globals::features::dx12Control.UsesNativeLLF())
+				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({ size.x, size.y, size.z, data.grids[level].depth, true });
+			bind(38, nativeFog);
 			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
+			if (nativeFog) {
+				bind(38, nullptr);
+				globals::features::dx12NativeScene.EndFogVisibility();
+			}
 			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 		}
 	}

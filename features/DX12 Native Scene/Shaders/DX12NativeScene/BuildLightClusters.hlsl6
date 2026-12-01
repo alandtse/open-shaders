@@ -1,0 +1,64 @@
+#include "Common/NativeClusterLayout.hlsli"
+
+cbuffer ClusterFrame : register(b0)
+{
+	row_major float4x4 ProjectionInverse;
+	row_major float4x4 View;
+	uint3 ClusterSize;
+	uint LightCount;
+	float NearPlane;
+	float FarPlane;
+};
+
+StructuredBuffer<float4> LightSpheres : register(t0);
+RWTexture2D<uint> ClusterWords : register(u0);
+
+groupshared float4 ViewSpheres[1024];
+
+float3 ViewRay(float2 uv)
+{
+	const float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+	const float4 p = mul(ProjectionInverse, float4(clip, 0.5, 1.0));
+	return p.xyz / p.z;
+}
+
+[numthreads(NATIVE_CLUSTER_THREADS, 1, 1)] void main(uint lane : SV_GroupIndex, uint3 threadId : SV_DispatchThreadID) {
+	for (uint light = lane; light < LightCount; light += NATIVE_CLUSTER_THREADS) {
+		const float4 sphere = LightSpheres[light];
+		ViewSpheres[light] = float4(mul(View, float4(sphere.xyz, 1.0)).xyz, sphere.w * sphere.w);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const uint sliceSize = ClusterSize.x * ClusterSize.y;
+	const uint cluster = threadId.x;
+	if (cluster >= sliceSize * ClusterSize.z)
+		return;
+
+	const uint3 tile = uint3(cluster % ClusterSize.x, (cluster % sliceSize) / ClusterSize.x, cluster / sliceSize);
+	const float2 tileScale = rcp(float2(ClusterSize.xy));
+	const float3 ray0 = ViewRay(tile.xy * tileScale);
+	const float3 ray1 = ViewRay((tile.xy + 1) * tileScale);
+	const float2 z = NearPlane * pow(FarPlane / NearPlane, float2(tile.z, tile.z + 1) / ClusterSize.z);
+	const float3 lower = min(min(ray0 * z.x, ray1 * z.x), min(ray0 * z.y, ray1 * z.y));
+	const float3 upper = max(max(ray0 * z.x, ray1 * z.x), max(ray0 * z.y, ray1 * z.y));
+
+	const uint offset = cluster * kClusterStorageWords;
+	uint visible = 0;
+	for (uint word = 0; word < kClusterMaskWords; ++word) {
+		uint mask = 0;
+		for (uint light = word * 32; light < min(LightCount, (word + 1) * 32); ++light) {
+			const float4 sphere = ViewSpheres[light];
+			const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
+			if (dot(delta, delta) <= sphere.w) {
+				uint ordinal = visible + countbits(mask);
+				if (ordinal < kClusterDirectIndices)
+					ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
+				mask |= 1u << (light & 31);
+			}
+		}
+		visible += countbits(mask);
+		ClusterWords[NativeClusterTexel(offset + 1 + 2 * word)] = mask;
+		ClusterWords[NativeClusterTexel(offset + 2 + 2 * word)] = visible;
+	}
+	ClusterWords[NativeClusterTexel(offset)] = visible;
+}

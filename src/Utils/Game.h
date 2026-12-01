@@ -136,8 +136,16 @@ namespace Util::SceneTravel
 	bool Go(RE::TESForm* destination, std::string_view cellEditorId = {});
 }
 
+namespace RE
+{
+	class BSShadowLight;
+}
+
 namespace Util
 {
+	/** @brief Read the first engine shadow descriptor's projection and inverse. */
+	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projection, float* inverse);
+
 	inline constexpr float kFallbackCameraAspect = 16.0f / 9.0f;
 
 	/// Eyes packed side by side in per-frame render targets: 2 in VR, 1 flat.
@@ -218,6 +226,8 @@ namespace Util
 	float GetCameraDistanceToReference(RE::TESObjectREFR* a_ref);
 	/** @brief Projects a flat-runtime reference into top-left depth texture coordinates. */
 	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord);
+	/** @brief Projects a flat-runtime world position into top-left normalized screen coordinates. */
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord);
 
 	RE::NiPoint3 GetAverageEyePosition();
 	RE::NiPoint3 GetEyePosition(int eyeIndex);
@@ -427,6 +437,21 @@ namespace Util
 
 	/** @brief Tangent of a sky billboard angular half-width, or the fallback when its bound is unavailable. */
 	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
+
+	/** @brief Borrow the first scene owner (or first actor owner) in a bounded, AV-guarded parent walk; readSucceeded distinguishes faults. */
+	[[nodiscard]] RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly = false, bool* readSucceeded = nullptr) noexcept;
+
+	/** @brief Borrow the player's actual parent cell on the game thread, or nullptr. */
+	[[nodiscard]] const RE::TESObjectCELL* GetPlayerCell();
+
+	/** @brief Game-thread snapshot of the player's spatial location. Form pointers are borrowed. */
+	struct PlayerSpatialLocation
+	{
+		const RE::TESObjectCELL* cell;
+		const RE::TESWorldSpace* worldspace;  ///< Null for interiors or an unavailable exterior worldspace.
+		RE::NiPoint3 position;
+	};
+	[[nodiscard]] std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation();
 
 	bool IsInterior();
 	/** @brief Returns the active interior cell or exterior worldspace's editor ID, or an empty view. */

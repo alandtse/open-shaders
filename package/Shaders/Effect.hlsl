@@ -556,6 +556,7 @@ cbuffer PerGeometry : register(b2)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 static const float EffectDirectionalLightScale = 0.5;
@@ -1210,7 +1211,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			numStrictLights = LightLimitFix::NumStrictLights;
 			[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
 			{
-				LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+				LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 				numClusteredLights = clusterGrid.lightCount;
 				lightOffset = clusterGrid.offset;
 			}
@@ -1223,13 +1224,18 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		float pointLightingScale = 1.0;
 #			endif
 
+#			if defined(NATIVE_LLF)
+		const bool nativeReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !nativeReflection);
+#			endif
+
 		[loop] for (uint i = 0; i < totalLightCount; i++)
 		{
 			LightLimitFix::Light light;
 			if (i < numStrictLights) {
 				light = LightLimitFix::StrictLights[i];
 			} else {
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
+				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (i - numStrictLights));
 				light = LightLimitFix::lights[clusteredLightIndex];
 				if (LightLimitFix::IsLightIgnored(light))
 					continue;
@@ -1239,8 +1245,14 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			float lightDist = length(lightDirection);
 
 			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+#			if defined(NATIVE_LLF)
+			float lightVisibility;
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightVisibility);
+			intensityMultiplier *= lightVisibility;
+#			else
 			[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 				intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+#			endif
 			if (intensityMultiplier < 1e-5)
 				continue;
 
