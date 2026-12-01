@@ -44,6 +44,12 @@ def cap_changelog(text: str, notes_url: str = "") -> str:
     return text[: NEXUS_CHANGELOG_MAX - len(tail)] + tail
 
 
+def append_release_notes(preamble: str, body: str, notes_url: str = "") -> str:
+    """Return the preamble followed by the audit-stripped release body, capped."""
+    text = "\n\n".join(part for part in (preamble, strip_audit(body)) if part)
+    return cap_changelog(text, notes_url)
+
+
 def nexus_versions(
     api_key: str,
     game_id: str,
