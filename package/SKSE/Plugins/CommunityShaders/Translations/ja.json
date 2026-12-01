@@ -410,7 +410,7 @@
     "cs_editor.scene_copy_choose_destinations": "これらの設定を受け取るシーンを選択します。",
     "cs_editor.scene_copy_choose_source": "下からコピー元のシーンを1つ選択します。",
     "cs_editor.scene_copy_clear_ticks_tooltip": "表示か非表示かにかかわらず、すべてのシーンのチェックを外します。",
-    "cs_editor.scene_copy_contexts_in_scenes": "{} 個のシーン内 {} 件のコンテキスト",
+    "cs_editor.scene_copy_contexts_in_scenes": "{} 件のコンテキスト（{} 個のシーン内）",
     "cs_editor.scene_copy_copy_count": "新規のみコピー ({})",
     "cs_editor.scene_copy_copy_tooltip": "まだ設定されていない項目をコピーします。Enter またはダブルクリックでも同じことができます。",
     "cs_editor.scene_copy_count_tooltip": "このコンテキストが保持している設定です。",
