@@ -381,16 +381,16 @@ Texture2D<float> TexDepthSampler : register(t17);
 #	if defined(PHYSICAL_SKY)
 float GetPhysSkyCloudShadow(float3 viewDir, uint2 pxCoord)
 {
+	float shadow = 0.0;
 	if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0) {
 #		if defined(CLOUD_SHADOWS)
 		float cloudCubeSample = CloudShadows::CloudShadowsTexture.SampleLevel(SampBaseSampler, viewDir, 0).x;
-		return saturate(cloudCubeSample * SharedData::cloudShadowsSettings.Opacity);
-#		else
-		return 0.0;
+		shadow = saturate(cloudCubeSample * SharedData::cloudShadowsSettings.Opacity);
 #		endif
+	} else {
+		shadow = PhysSky::GetApShadow(pxCoord);
 	}
-
-	return PhysSky::GetApShadow(pxCoord);
+	return shadow;
 }
 #	endif
 

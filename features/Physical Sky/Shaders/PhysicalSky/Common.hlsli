@@ -198,8 +198,10 @@ Texture2D<float4> TexSkyTail : register(t66);
 		// Keep planet visibility separate from the smooth, unoccluded LUT.
 		const float discWidth = max(sin(angularRadius) * sinHorizon, 1e-6);
 		const float visibility = smoothstep(-discWidth, discWidth, mu - cosHorizon);
-		[branch] if (visibility <= 0.0 || radius < SharedData::physSkyData.rPlanet) return 0.0;
-		return transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		float3 tr = 0.0;
+		[branch] if (visibility > 0.0 && radius >= SharedData::physSkyData.rPlanet)
+			tr = transmittance.SampleLevel(samp, TrLutUv(radius, mu), 0).rgb * visibility;
+		return tr;
 	}
 
 	float2 TrLutUvPlanet(float3 pos, float3 sunDir)
@@ -412,11 +414,15 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	float3 SampleViewSky(float3 viewDir, float shadow, SamplerState samp)
 	{
-		if (!ViewAtmosphere::Enabled())
-			return SampleSky(viewDir, shadow, samp);
-		uint width, height;
-		TexSkyTail.GetDimensions(width, height);
-		return TexSkyTail.SampleLevel(samp, SkyViewLutUv(viewDir, height), 0).rgb;
+		float3 sky;
+		if (ViewAtmosphere::Enabled()) {
+			uint width, height;
+			TexSkyTail.GetDimensions(width, height);
+			sky = TexSkyTail.SampleLevel(samp, SkyViewLutUv(viewDir, height), 0).rgb;
+		} else {
+			sky = SampleSky(viewDir, shadow, samp);
+		}
+		return sky;
 	}
 
 	float3 SampleTr(float3 lightDir, SamplerState sampSv, float angularRadius = 0.0)
@@ -441,16 +447,19 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	float3 SampleViewCelestialTr(float3 direction, SamplerState samp)
 	{
+		float3 tr;
 		if (ViewAtmosphere::ReflectionEnabled()) {
 			const ViewAtmosphere::Medium medium = ViewAtmosphere::SampleReflection(SkyViewLutUv(direction, 32u), AP_MAX_DIST, samp);
 			const float3 origin = float3(0, 0, max(SharedData::physSkyData.zCameraPlanet, SharedData::physSkyData.rPlanet));
-			return medium.transmittance * lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), SharedData::physSkyData.trMix);
+			tr = medium.transmittance * lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), SharedData::physSkyData.trMix);
+		} else if (!ViewAtmosphere::Enabled()) {
+			tr = SampleTr(direction, samp);
+		} else {
+			const SharedData::PhysSkyData data = SharedData::physSkyData;
+			const float3 origin = float3(0, 0, max(data.zCameraPlanet, data.rPlanet));
+			tr = lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), data.trMix);
 		}
-		if (!ViewAtmosphere::Enabled())
-			return SampleTr(direction, samp);
-		const SharedData::PhysSkyData data = SharedData::physSkyData;
-		const float3 origin = float3(0, 0, max(data.zCameraPlanet, data.rPlanet));
-		return lerp(1.0, SampleAtmosphereLightTr(TexTrLut, samp, origin + direction * AP_MAX_DIST, direction), data.trMix);
+		return tr;
 	}
 
 #		if defined(CLOUD_SHADOWS) && defined(CLOUDS) && defined(PS_SKY_SAMPLERS)
@@ -463,7 +472,7 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 		// TODO: use proper light Dir
 		float3 dirLightDir = SharedData::DirLightDirection.xyz;
-		float3 dirLightColor = SharedData::DirLightColor;
+		float3 dirLightColor = SharedData::DirLightColor.rgb;
 
 		// TODO: planet shadowing
 
@@ -634,16 +643,19 @@ Texture2D<float4> TexSkyTail : register(t66);
 	{
 		// Celestial layers are drawn over the already-composited sky. Only occlude
 		// their emission; adding the cloud source again would duplicate its energy.
-		if (ViewAtmosphere::ReflectionEnabled())
-			return ColorManagement::SceneColor::ScaleByLinear(color, TexVolCubeTr.SampleLevel(samp, viewDir, 0));
-		const float4 cloud = TexVolCubeLum.SampleLevel(samp, viewDir, 0);
-		const float3 flash = SharedData::physSkyData.lightningColorIntensity.w > 0.0 ?
-		                         TexLightningReflection.SampleLevel(samp, viewDir, 0).rgb * SharedData::physSkyData.lightningColorIntensity.w :
-		                         0.0;
 		const float cloudT = TexVolCubeTr.SampleLevel(samp, viewDir, 0);
-		const float depth = TexVolCubeDepth.SampleLevel(samp, viewDir, 0).x * 1000.0 / GAME_UNIT_TO_M;
-		const float4 air = SampleAp(skyCoord, depth, 0.0, samp);
-		return ColorManagement::SceneColor::ScaleAndAddLinear(color, cloudT, (cloud.rgb + flash) * air.a + air.rgb * (1.0 - cloudT));
+		if (ViewAtmosphere::ReflectionEnabled()) {
+			color = ColorManagement::SceneColor::ScaleByLinear(color, cloudT);
+		} else {
+			const float4 cloud = TexVolCubeLum.SampleLevel(samp, viewDir, 0);
+			const float3 flash = SharedData::physSkyData.lightningColorIntensity.w > 0.0 ?
+			                         TexLightningReflection.SampleLevel(samp, viewDir, 0).rgb * SharedData::physSkyData.lightningColorIntensity.w :
+			                         0.0;
+			const float depth = TexVolCubeDepth.SampleLevel(samp, viewDir, 0).x * 1000.0 / GAME_UNIT_TO_M;
+			const float4 air = SampleAp(skyCoord, depth, 0.0, samp);
+			color = ColorManagement::SceneColor::ScaleAndAddLinear(color, cloudT, (cloud.rgb + flash) * air.a + air.rgb * (1.0 - cloudT));
+		}
+		return color;
 	}
 
 	float3 CompositeVolumetricCloudsCube(float3 color, float3 viewDir, SamplerState samp)
@@ -723,14 +735,15 @@ Texture2D<float4> TexSkyTail : register(t66);
 #		ifndef PS_DEFERRED_RSRCS
 	float3 CompositeAerialPerspectiveReflection(float3 color, float3 viewDir, float2 skyCoord, float dist, SamplerState sampSv)
 	{
-		if (ViewAtmosphere::ReflectionEnabled())
-			return CompositeReflectionMedium(color, viewDir, skyCoord, dist, sampSv, false);
-		const float4 apSample = SampleAp(skyCoord, dist, 0.0, sampSv);
-		color = color * apSample.w + apSample.xyz;
+		if (ViewAtmosphere::ReflectionEnabled()) {
+			color = CompositeReflectionMedium(color, viewDir, skyCoord, dist, sampSv, false);
+		} else {
+			const float4 apSample = SampleAp(skyCoord, dist, 0.0, sampSv);
+			color = color * apSample.w + apSample.xyz;
 
-		if (SharedData::physSkyData.enableVolumetricClouds)
-			return CompositeVolumetricCloudsCube(color, viewDir, skyCoord, sampSv);
-
+			if (SharedData::physSkyData.enableVolumetricClouds)
+				color = CompositeVolumetricCloudsCube(color, viewDir, skyCoord, sampSv);
+		}
 		return color;
 	}
 

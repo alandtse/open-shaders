@@ -1307,11 +1307,13 @@ float3 CompositeLightingAerialPerspective(float3 color, float3 worldPosition, fl
 	const float2 skyCoord = PhysSky::SkyViewCoord(viewDir);
 	if (inReflection && ViewAtmosphere::ReflectionEnabled() && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting)) {
 		const ViewAtmosphere::Medium medium = PhysSky::SampleReflectionMedium(viewDir, skyCoord, length(worldPosition), SampColorSampler, false);
-		return ColorManagement::SceneColor::ScaleByLinear(color, medium.transmittance);
+		color = ColorManagement::SceneColor::ScaleByLinear(color, medium.transmittance);
+	} else if (inReflection) {
+		color = PhysSky::CompositeAerialPerspectiveReflection(color, viewDir, skyCoord, length(worldPosition), SampColorSampler);
+	} else {
+		color = PhysSky::CompositeAerialPerspective(color, skyCoord, pixelPosition, screenUV, length(worldPosition), SampColorSampler);
 	}
-	if (inReflection)
-		return PhysSky::CompositeAerialPerspectiveReflection(color, viewDir, skyCoord, length(worldPosition), SampColorSampler);
-	return PhysSky::CompositeAerialPerspective(color, skyCoord, pixelPosition, screenUV, length(worldPosition), SampColorSampler);
+	return color;
 }
 #	endif
 
