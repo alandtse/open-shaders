@@ -952,6 +952,10 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
 			if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
 				shadowScale *= GetAuthoredColorScale(sceneReference);
+#		if defined(EFFECTS11)
+			if (SharedData::enbSettings.Enable)
+				shadowScale *= SharedData::csUtilitySettings.skyStaticBrightness;
+#		endif
 		}
 		float3 reference = isSkyObject ? Color::EffectLightToGamma(color) : LimitWeatherEffectLighting(Color::EffectLightToGamma(GetWeatherEffectLighting(false)), sceneReference);
 		color = isSkyObject ? reference * shadowScale : materialColor * Color::EffectLighting(reference * shadowScale);
