@@ -1077,8 +1077,8 @@ void DX12NativeScene::RetireNativeVisibility()
 {
 	if (!boundCurrent || !backend) return;
 	ID3D11ShaderResourceView* empty = nullptr;
-	backend->d3d11Context->PSSetShaderResources(57, 1, &empty);
-	backend->d3d11Context->PSSetShaderResources(59, 1, &empty);
+	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &empty);
+	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &empty);
 	const auto value = nativeVisibilityConsumed.Next();
 	const auto hr = backend->d3d11Context->Signal(nativeVisibilityConsumed.fence11.get(), value);
 	auto held = std::move(boundCurrent);
@@ -1116,8 +1116,8 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 	}
 	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
 	ID3D11ShaderResourceView* depth = boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr;
-	backend->d3d11Context->PSSetShaderResources(57, 1, &visibility);
-	backend->d3d11Context->PSSetShaderResources(59, 1, &depth);
+	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
+	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &depth);
 }
 
 uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const

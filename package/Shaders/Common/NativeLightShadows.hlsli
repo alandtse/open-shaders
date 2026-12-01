@@ -3,8 +3,12 @@
 #include "Common/NativeLightShadowSlot.hlsli"
 
 #ifdef NATIVE_LLF
-Texture2DArray<uint> NativeLightShadowWords : register(t57);
-Texture2D<float> NativeLightReceiverDepth : register(t59);
+#	define NATIVE_LIGHT_REGISTER_IMPL(slot) t##slot
+#	define NATIVE_LIGHT_REGISTER(slot) NATIVE_LIGHT_REGISTER_IMPL(slot)
+Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NATIVE_LIGHT_VISIBILITY_SLOT));
+Texture2D<float> NativeLightReceiverDepth : register(NATIVE_LIGHT_REGISTER(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT));
+#	undef NATIVE_LIGHT_REGISTER
+#	undef NATIVE_LIGHT_REGISTER_IMPL
 
 // Full-density, current-frame visibility. Validate the matching receiver
 // once outside the light loop, then read one bit for each applicable light.
