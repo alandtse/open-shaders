@@ -25,7 +25,7 @@ public:
 
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.exponential_height_fog.description", "Exponential Height Fog adds a realistic fog effect that increases in density with height, enhancing atmospheric depth and immersion in the game environment."),
+		return { T("feature.exponential_height_fog.description", "Exponential Height Fog adds a realistic fog effect that thins with height, enhancing atmospheric depth and immersion in the game environment."),
 			{ T("feature.exponential_height_fog.key_feature_1", "Added exponential height fog effect"),
 				T("feature.exponential_height_fog.key_feature_2", "Adapted to vanilla fog settings"),
 				T("feature.exponential_height_fog.key_feature_3", "Creates atmospheric depth") } };

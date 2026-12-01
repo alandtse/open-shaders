@@ -1378,7 +1378,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Verdeling volumetrische verstrooiing",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Asymmetrie van de volumetrische mist volgens Henyey-Greenstein. Positieve waarden maken mist lichter als je naar lampen kijkt; negatieve waarden maken haar lichter als je ervan weg kijkt; 0 is gelijkmatig.",
     "feature.exp_height_fog.volumetric_start_distance": "Startafstand volumetrisch",
-    "feature.exponential_height_fog.description": "Exponentiële hoogtemist voegt een realistisch misteffect toe dat dichter wordt naarmate de hoogte toeneemt, wat de atmosferische diepte en onderdompeling in de spelomgeving versterkt.",
+    "feature.exponential_height_fog.description": "Exponentiële hoogtemist voegt een realistisch misteffect toe dat dunner wordt naarmate de hoogte toeneemt, wat de atmosferische diepte en onderdompeling in de spelomgeving versterkt.",
     "feature.exponential_height_fog.key_feature_1": "Toegevoegd exponentieel hoogtemisteffect",
     "feature.exponential_height_fog.key_feature_2": "Aangepast aan de vanilla-mistinstellingen",
     "feature.exponential_height_fog.key_feature_3": "Creëert atmosferische diepte",

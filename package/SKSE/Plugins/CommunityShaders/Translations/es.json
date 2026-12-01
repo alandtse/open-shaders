@@ -1378,7 +1378,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Distribución de la dispersión volumétrica",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Asimetría de Henyey-Greenstein de la niebla volumétrica. Los valores positivos aclaran la niebla mirando hacia las luces; los negativos la aclaran mirando en sentido contrario; 0 es uniforme.",
     "feature.exp_height_fog.volumetric_start_distance": "Distancia de inicio volumétrica",
-    "feature.exponential_height_fog.description": "La niebla exponencial de altura añade un efecto de niebla realista que aumenta en densidad con la altura, reforzando la profundidad atmosférica y la inmersión en el entorno del juego.",
+    "feature.exponential_height_fog.description": "La niebla exponencial de altura añade un efecto de niebla realista que pierde densidad con la altura, reforzando la profundidad atmosférica y la inmersión en el entorno del juego.",
     "feature.exponential_height_fog.key_feature_1": "Efecto de niebla exponencial de altura añadido",
     "feature.exponential_height_fog.key_feature_2": "Adaptado a ajustes de niebla vainilla",
     "feature.exponential_height_fog.key_feature_3": "Crea profundidad atmosférica",

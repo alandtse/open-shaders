@@ -1378,7 +1378,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Distribution de diffusion volumétrique",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Asymétrie de Henyey-Greenstein du brouillard volumétrique. Les valeurs positives éclaircissent le brouillard vu en direction des lumières ; les valeurs négatives l'éclaircissent vu dans la direction opposée ; 0 est uniforme.",
     "feature.exp_height_fog.volumetric_start_distance": "Distance de début volumétrique",
-    "feature.exponential_height_fog.description": "Le brouillard exponentiel ajoute un effet de brouillard réaliste dont la densité augmente avec la hauteur, améliorant la profondeur atmosphérique et l'immersion dans l'environnement.",
+    "feature.exponential_height_fog.description": "Le brouillard exponentiel ajoute un effet de brouillard réaliste dont la densité diminue avec la hauteur, améliorant la profondeur atmosphérique et l'immersion dans l'environnement.",
     "feature.exponential_height_fog.key_feature_1": "Ajout d'un effet de brouillard exponentiel",
     "feature.exponential_height_fog.key_feature_2": "Adapté aux paramètres du brouillard par défaut",
     "feature.exponential_height_fog.key_feature_3": "Crée une profondeur atmosphérique",
