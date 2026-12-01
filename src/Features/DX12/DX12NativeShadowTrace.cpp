@@ -73,8 +73,7 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const bool slices = variant >= kShadowVariantCount;
 		auto& root = roots[slices];
-		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTRaw.dxil", "ShadowRTRawSlices.dxil" };
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / names[variant], kMaxShadowBytecodeBytes);
+		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
@@ -146,18 +145,11 @@ namespace DX12Native
 			return;
 		current.reset();
 		ReportSkipped(Outcome::None);
-		const auto quality = controls.quality;
-		const bool slices = controls.captureLightVisibility && quality != kShadowQualityOffloading;
+		constexpr auto quality = kShadowQualityRaw;
+		constexpr bool slices = true;
 		const auto variant = ShadowTraceVariant(quality, slices);
-		const auto fallback = [&] {
-			auto combined = controls;
-			combined.captureLightVisibility = false;
-			Dispatch(requested, raster, scene, lights, frame, combined);
-		};
 		const auto& pipeline = pipelines[variant];
 		if (initializationFailed[variant]) {
-			if (slices && !controls.overdrive)
-				return fallback();
 			return ReportSkipped(Outcome::InitializationFailed);
 		}
 		if (!raster || !raster->depth || !raster->depth->resource || !raster->readyFence ||
@@ -476,8 +468,6 @@ namespace DX12Native
 				failureLogged = true;
 				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
 			}
-			if (slices && !controls.overdrive)
-				fallback();
 		}
 	}
 
