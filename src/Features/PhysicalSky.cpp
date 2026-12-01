@@ -640,28 +640,28 @@ void PhysicalSky::DrawSettings()
 	if (SceneWidgetInterceptor::IsArmed())
 		ImGui::TextWrapped("%s", T(TKEY("scene_settings_hint"), "Scene settings control sunlight, atmosphere and the cloud weather: coverage, altitude, shape, motion, lighting and cirrus. Map source, noise and rendering quality stay global and are hidden while editing a scene. Interior settings require Physical Sky to be enabled for interiors."));
 
-	if (ImGui::BeginTabBar("##PHYSSKY")) {
-		if (ImGui::BeginTabItem(T(TKEY("general"), "General"))) {
+	if (Util::BeginPillTabBar("##PHYSSKY")) {
+		if (Util::BeginPillTabItem(T(TKEY("general"), "General"))) {
 			SettingsGeneral();
-			ImGui::EndTabItem();
+			Util::EndPillTabItem();
 		}
-		if (ImGui::BeginTabItem(T(TKEY("celestials"), "Celestials"))) {
+		if (Util::BeginPillTabItem(T(TKEY("celestials"), "Celestials"))) {
 			SettingsCelestials();
-			ImGui::EndTabItem();
+			Util::EndPillTabItem();
 		}
-		if (ImGui::BeginTabItem(T(TKEY("atmosphere"), "Atmosphere"))) {
+		if (Util::BeginPillTabItem(T(TKEY("atmosphere"), "Atmosphere"))) {
 			SettingsAtmosphere();
-			ImGui::EndTabItem();
+			Util::EndPillTabItem();
 		}
-		if (ImGui::BeginTabItem(T(TKEY("clouds"), "Clouds"))) {
+		if (Util::BeginPillTabItem(T(TKEY("clouds"), "Clouds"))) {
 			SettingsClouds();
-			ImGui::EndTabItem();
+			Util::EndPillTabItem();
 		}
-		if (ImGui::BeginTabItem(T(TKEY("weather_effects"), "Weather Effects"))) {
+		if (Util::BeginPillTabItem(T(TKEY("weather_effects"), "Weather Effects"))) {
 			SettingsWeatherEffects();
-			ImGui::EndTabItem();
+			Util::EndPillTabItem();
 		}
-		ImGui::EndTabBar();
+		Util::EndPillTabBar();
 	}
 }
 
