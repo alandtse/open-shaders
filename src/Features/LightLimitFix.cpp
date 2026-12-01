@@ -1,14 +1,13 @@
 #include "LightLimitFix.h"
-#include "Features/DX12/DX12Control.h"
-#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "CSEditor/EditorWindow.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
-#include "Utils/ClusteredLightGeometry.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
+#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -16,6 +15,7 @@
 #include "LinearLighting.h"
 #include "Menu/PerformanceRenderer.h"
 #include "Profiler.h"
+#include "Utils/ClusteredLightGeometry.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
@@ -37,8 +37,8 @@
 namespace
 {
 	using namespace ParticleLighting;
-	using Util::kJsonPlacedLightIntensityMin;
 	using Util::kJsonPlacedLightIntensityMax;
+	using Util::kJsonPlacedLightIntensityMin;
 	constexpr int kLightAttachRefreshFramesMin = 1;
 	constexpr int kLightAttachRefreshFramesMax = 600;
 
@@ -1052,13 +1052,11 @@ void LightLimitFix::PostPostLoad()
 {
 	particleLighting.Configure(settings);
 	particleLighting.Install(&loaded);
-	ClusteredLighting::InstallGeometryHooks({
-		[] { return globals::features::lightLimitFix.loaded; },
+	ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::lightLimitFix.loaded; },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_Before(pass); },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(pass); },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_After(pass); },
-		true
-	});
+		true });
 	stl::write_thunk_call<Hooks::AIProcess_CalculateLightValue_GetLuminance>(
 		REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
 	LightAttach::Install();

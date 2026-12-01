@@ -371,4 +371,3 @@ TEST_CASE("Loading destination uses the established spatial priority groups", "[
 	CHECK_FALSE(LoadingPreparationOrder(42, 1024, 0, 0));
 	CHECK_FALSE(LoadingPreparationOrder(42, 4096, std::numeric_limits<double>::infinity(), 0));
 }
-

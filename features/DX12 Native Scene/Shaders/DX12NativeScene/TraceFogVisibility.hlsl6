@@ -28,8 +28,7 @@ cbuffer FogFrame : register(b0)
 static const uint kLightStride = 4;
 static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 
-[numthreads(8, 8, 4)] void main(uint3 coord : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 4)] void main(uint3 coord : SV_DispatchThreadID) {
 	if (any(coord >= GridSize))
 		return;
 
@@ -41,11 +40,11 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 	if (DistanceSlices != 0u) {
 		const float2 boundary = float2(coord.z, coord.z + 1);
 		const float2 distance = SliceParameters.x + SliceParameters.z *
-			(exp2(boundary * SliceParameters.w / GridSize.z) - 1.0);
+		                                                (exp2(boundary * SliceParameters.w / GridSize.z) - 1.0);
 		viewDepth = (distance.x + distance.y) * 0.5 / length(viewRay);
 	} else {
 		viewDepth = (exp2(min((coord.z + 0.5) / max(SliceParameters.z, 1e-4), 120.0)) - SliceParameters.y) /
-			max(SliceParameters.x, 1e-20);
+		            max(SliceParameters.x, 1e-20);
 	}
 
 	const float3 world = mul(ViewInverse, float4(viewRay * viewDepth, 1)).xyz + EyePosition.xyz;

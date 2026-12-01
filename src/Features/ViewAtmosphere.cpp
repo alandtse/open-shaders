@@ -13,7 +13,6 @@
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LightLimitFix.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -21,6 +20,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DebugSection.h"
 
 #define I18N_KEY_PREFIX "feature.view_atmosphere."
@@ -361,8 +361,7 @@ void ViewAtmosphere::Render()
 			const auto size = data.grids[level].size;
 			ID3D11ShaderResourceView* nativeFog = nullptr;
 			if (level == 0 && localLights && globals::features::dx12Control.UsesNativeLLF())
-				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({
-					size.x, size.y, size.z, data.grids[level].depth, true });
+				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({ size.x, size.y, size.z, data.grids[level].depth, true });
 			bind(38, nativeFog);
 			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
 			if (nativeFog) {

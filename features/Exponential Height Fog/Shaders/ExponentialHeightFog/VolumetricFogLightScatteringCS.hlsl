@@ -174,12 +174,12 @@ float2 FixupHistoryUV(float2 uv, float previousCellDepth, out bool validHistory)
 		historyAlpha = 0.0f;
 	}
 
-	#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
+#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
 	if (VolumetricFogHasLocalLights)
 		historyAlpha = 0.0f;
 #endif
 	uint sampleCount = historyAlpha < 0.001f ? VolumetricFogHistoryMissSampleCount : 1u;
-	#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
+#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
 	if (VolumetricFogHasLocalLights)
 		sampleCount = 1u;
 #endif
@@ -193,7 +193,7 @@ float2 FixupHistoryUV(float2 uv, float previousCellDepth, out bool validHistory)
 		float3 Rand3D = (float3(Rand32Bits) / float(uint(0xffffffff))) * 2.0f - 1.0f;
 		float3 cellOffset = VolumetricFogFrameJitterOffsets[sampleIndex].xyz + VolumetricFogSampleJitterMultiplier * Rand3D;
 
-		#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
+#if defined(NATIVE_LLF) && !defined(VOLUMETRIC_FOG_FAR_GRID)
 		if (VolumetricFogHasLocalLights)
 			cellOffset = 0.5f.xxx;
 #endif

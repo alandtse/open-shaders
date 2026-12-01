@@ -21,7 +21,10 @@ struct HairSpecular;
 struct HorizonFix;
 struct IBL;
 struct LightLimitFix;
-namespace NativeLLF { class LightingFeature; }
+namespace NativeLLF
+{
+	class LightingFeature;
+}
 struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;

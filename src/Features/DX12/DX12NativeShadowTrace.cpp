@@ -1,6 +1,6 @@
 #include "DX12NativeShadowTrace.h"
-#include "DX12NativeCharacterCasters.h"
 #include "DX12GpuRetirement.h"
+#include "DX12NativeCharacterCasters.h"
 #include "NativeLightPublication.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"

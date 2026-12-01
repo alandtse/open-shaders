@@ -30,47 +30,63 @@ if(NATIVE_SHADOW_DXC)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
         COMMAND
             "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D
-            NATIVE_RT_QUALITY=4 -D NATIVE_LIGHT_SLICES=1 -I
-            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo
-            "${_slices_dxil}" "${_shadow_rt_source}"
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
+            NATIVE_LIGHT_SLICES=1 -I
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
+            "${_shadow_rt_source}"
         DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_slices_dxil}")
-    set(_character_source "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/CharacterSkinning.hlsl6")
+    set(_character_source
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/CharacterSkinning.hlsl6"
+    )
     set(_character_dxil "${_shadow_dir}/CharacterSkinning.dxil")
     add_custom_command(
         OUTPUT "${_character_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -Fo "${_character_dxil}" "${_character_source}"
+        COMMAND
+            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -Fo "${_character_dxil}"
+            "${_character_source}"
         DEPENDS "${_character_source}"
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_character_dxil}")
-    set(_cluster_source "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/BuildLightClusters.hlsl6")
+    set(_cluster_source
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/BuildLightClusters.hlsl6"
+    )
     set(_cluster_dxil "${_shadow_dir}/BuildLightClusters.dxil")
     add_custom_command(
         OUTPUT "${_cluster_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
-                -Fo "${_cluster_dxil}" "${_cluster_source}"
-        DEPENDS "${_cluster_source}" "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+        COMMAND
+            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo
+            "${_cluster_dxil}" "${_cluster_source}"
+        DEPENDS
+            "${_cluster_source}"
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_cluster_dxil}")
-    set(_fog_source "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/TraceFogVisibility.hlsl6")
+    set(_fog_source
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/TraceFogVisibility.hlsl6"
+    )
     set(_fog_dxil "${_shadow_dir}/TraceFogVisibility.dxil")
     add_custom_command(
         OUTPUT "${_fog_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
-                -Fo "${_fog_dxil}" "${_fog_source}"
-        DEPENDS "${_fog_source}" "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
-                ${_shadow_contracts}
+        COMMAND
+            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_fog_dxil}"
+            "${_fog_source}"
+        DEPENDS
+            "${_fog_source}"
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+            ${_shadow_contracts}
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_fog_dxil}")

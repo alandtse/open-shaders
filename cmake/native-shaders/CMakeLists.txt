@@ -13,8 +13,4 @@ include("../DX12NativeShadow.cmake")
 if(NOT TARGET DX12NativeShadowDXIL)
     message(FATAL_ERROR "DXC is required for native shader validation")
 endif()
-add_custom_target(
-    native_shader_validation
-    ALL
-    DEPENDS DX12NativeShadowDXIL
-)
+add_custom_target(native_shader_validation ALL DEPENDS DX12NativeShadowDXIL)

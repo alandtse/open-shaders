@@ -22,7 +22,7 @@ std::array<ID3D11ShaderResourceView*, 3> ClusteredLighting::GetActiveClusterView
 {
 	if (globals::features::dx12Control.UsesNativeLLF())
 		return globals::features::nativeLLF.loaded ? NativeLLF::GetRenderer().GetClusterViews() :
-		       std::array<ID3D11ShaderResourceView*, 3>{};
+		                                             std::array<ID3D11ShaderResourceView*, 3>{};
 	return globals::features::lightLimitFix.GetClusterViews();
 }
 

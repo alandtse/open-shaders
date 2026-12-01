@@ -1,18 +1,18 @@
 #pragma once
 
 #include "Buffer.h"
-#include "Utils/ParticleLightPipeline.h"
-#include "Utils/PlacedLightIntensity.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
-#include "Utils/LazyShader.h"
 #include "Utils/ClusteredLightData.h"
+#include "Utils/LazyShader.h"
+#include "Utils/ParticleLightPipeline.h"
+#include "Utils/PlacedLightIntensity.h"
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <memory>
 #include <span>
 
 struct LightLimitFix : OverlayFeature
@@ -383,7 +383,6 @@ public:
 
 		/// Widens a point light's shadow edge with the distance between caster and receiver, sized by the light's own size; 0 keeps every edge hard.
 		float SoftShadowScale = 0.0f;
-
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;

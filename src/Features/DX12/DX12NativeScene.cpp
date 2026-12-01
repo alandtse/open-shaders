@@ -1,10 +1,9 @@
 #include "DX12NativeScene.h"
-#include "DX12GpuRetirement.h"
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
+#include "DX12GpuRetirement.h"
 
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightingFeature.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "DX12Control.h"
 #include "DX12Resources.h"
 #include "Globals.h"
@@ -13,6 +12,7 @@
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
@@ -67,9 +67,11 @@ void DX12NativeScene::DrawDevSettings()
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
-					frame->inputCount, frame->sources.size(), frame->preparedCount).c_str());
+									  frame->inputCount, frame->sources.size(), frame->preparedCount)
+									  .c_str());
 				ImGui::Text("%s", std::format("Unified: {} | Excluded: {} | Grouping publications: {}",
-					frame->unifiedCount, frame->excludedCount, frame->groupingPublications).c_str());
+									  frame->unifiedCount, frame->excludedCount, frame->groupingPublications)
+									  .c_str());
 			}
 		}
 	}
@@ -144,12 +146,11 @@ void DX12NativeScene::LoadSettings(json& input)
 
 void DX12NativeScene::SaveSettings(json& output)
 {
-	output = { { "FullRT", {
-						{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-						{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
-						{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-						{ "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
-						{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
+	output = { { "FullRT", { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
+							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
+							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
+							   { "AdditivePreparedEmission", additivePreparedEmission.load(std::memory_order_relaxed) },
+							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() } } } };
 }
 
@@ -185,8 +186,8 @@ bool DX12NativeScene::CanOffloadShadowsInCurrentCell() const
 bool DX12NativeScene::IsNativeFrameReady() const
 {
 	return loaded && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
-		!globals::features::dx12Resources.IsLoading() && globals::game::graphicsState &&
-		nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
+	       !globals::features::dx12Resources.IsLoading() && globals::game::graphicsState &&
+	       nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
 
 bool DX12NativeScene::WantsRenderPassHook() const
@@ -266,7 +267,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 
 	CS_GPU_PASS("DX12NativeScene::OpaqueRasterReady");
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	if (boundCurrent && boundCurrent->frame != frame) RetireNativeVisibility();
+	if (boundCurrent && boundCurrent->frame != frame)
+		RetireNativeVisibility();
 	fogVisibility.RetireCompletedInputs();
 	shadows.BeginFrame(frame);
 	if (shadows.Get(frame))
@@ -426,7 +428,8 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	fogVisibility.Reset();
 	lightClusters.Reset();
 	RetireNativeVisibility();
-	if (characterCasters) characterCasters->Reset();
+	if (characterCasters)
+		characterCasters->Reset();
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
@@ -579,13 +582,15 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 	const uint32_t frame = graphics->GetFrameCount();
 	const auto common = ClusteredLighting::GetActiveFrameData();
 	return common.ClusteredLightCount ?
-		fogVisibility.Begin(*backend, grid, shadows.Get(frame), lightClusters.GetResource(frame),
-			common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar) : nullptr;
+	           fogVisibility.Begin(*backend, grid, shadows.Get(frame), lightClusters.GetResource(frame),
+				   common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar) :
+	           nullptr;
 }
 
 void DX12NativeScene::RetireNativeVisibility()
 {
-	if (!boundCurrent || !backend) return;
+	if (!boundCurrent || !backend)
+		return;
 	ID3D11ShaderResourceView* empty = nullptr;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &empty);
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &empty);
@@ -601,28 +606,37 @@ void DX12NativeScene::RetireNativeVisibility()
 void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 {
 	using namespace DX12Native;
-	if (boundCurrent && boundCurrent->frame != frame) RetireNativeVisibility();
-	if (!backend || !globals::features::dx12Control.UsesNativeLLF()) return;
+	if (boundCurrent && boundCurrent->frame != frame)
+		RetireNativeVisibility();
+	if (!backend || !globals::features::dx12Control.UsesNativeLLF())
+		return;
 	const auto traced = shadows.Get(frame);
-	if (!traced || !traced->lightVisibility || !traced->lightVisibilityFence || !traced->lightVisibilityValue) return;
+	if (!traced || !traced->lightVisibility || !traced->lightVisibilityFence || !traced->lightVisibilityValue)
+		return;
 	if (boundCurrent != traced) {
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
-			if (FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))) return;
-		} catch (...) { return; }
+			if (FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue)))
+				return;
+		} catch (...) {
+			return;
+		}
 		boundCurrent = traced;
 		boundSlots.assign(traced->visibilityLights.size(), kNoLightShadow);
 		boundSourceSlots.clear();
 		for (uint32_t i = 0; i < traced->visibilityLights.size(); ++i) {
 			const auto& light = traced->visibilityLights[i];
-			if (!light.nativeShadowEligible) continue;
+			if (!light.nativeShadowEligible)
+				continue;
 			boundSlots[i] = i;
-			if (light.runtimeIdentity) boundSourceSlots.emplace(light.runtimeIdentity, i);
+			if (light.runtimeIdentity)
+				boundSourceSlots.emplace(light.runtimeIdentity, i);
 		}
 		if (const auto inventory = NativeLLF::Get().Get(frame))
 			for (const auto& [sourceIdentity, index] : inventory->sourceIndices)
-				if (index < boundSlots.size()) boundSourceSlots.insert_or_assign(sourceIdentity, boundSlots[index]);
+				if (index < boundSlots.size())
+					boundSourceSlots.insert_or_assign(sourceIdentity, boundSlots[index]);
 	}
 	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
 	ID3D11ShaderResourceView* depth = boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr;
@@ -637,7 +651,8 @@ uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
 
 uint32_t DX12NativeScene::NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const
 {
-	if (!boundCurrent || boundCurrent->frame != frame) return DX12Native::kNoLightShadow;
+	if (!boundCurrent || boundCurrent->frame != frame)
+		return DX12Native::kNoLightShadow;
 	const auto it = boundSourceSlots.find(reinterpret_cast<uintptr_t>(source));
 	return it == boundSourceSlots.end() ? DX12Native::kNoLightShadow : it->second;
 }

@@ -77,7 +77,8 @@ namespace DX12Native
 	{
 		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
 			if constexpr (requires { x.nativeSpot; x.nativeShadowEligible; }) {
-				if (x.nativeShadowEligible != y.nativeShadowEligible || x.nativeSpot.x != y.nativeSpot.x || x.nativeSpot.y != y.nativeSpot.y || x.nativeSpot.z != y.nativeSpot.z || x.nativeSpot.w != y.nativeSpot.w) return false;
+				if (x.nativeShadowEligible != y.nativeShadowEligible || x.nativeSpot.x != y.nativeSpot.x || x.nativeSpot.y != y.nativeSpot.y || x.nativeSpot.z != y.nativeSpot.z || x.nativeSpot.w != y.nativeSpot.w)
+					return false;
 			}
 			return SamePreparedShadowLight(x, y) && x.runtimeIdentity == y.runtimeIdentity && x.unifiedCount == y.unifiedCount;
 		});
@@ -88,14 +89,16 @@ namespace DX12Native
 	PackedNativeLight PackNativeLight(const Light& light)
 	{
 		float strength = std::max(light.color.x, 0.0f) * 0.2126f +
-		                       std::max(light.color.y, 0.0f) * 0.7152f +
-		                       std::max(light.color.z, 0.0f) * 0.0722f;
+		                 std::max(light.color.y, 0.0f) * 0.7152f +
+		                 std::max(light.color.z, 0.0f) * 0.0722f;
 		if constexpr (requires { light.nativeShadowEligible; }) {
-			if (!light.nativeShadowEligible) strength = 0.0f;
+			if (!light.nativeShadowEligible)
+				strength = 0.0f;
 		}
 		PackedNativeLight result = { { { light.position.x, light.position.y, light.position.z, light.radius },
 			{ strength * std::max(light.fade, 0.0f), light.emitterRadius * light.emitterRadius,
-				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) }, {},
+				std::max(light.emitterRadius, 0.0f), std::bit_cast<float>(light.referenceID) },
+			{},
 			{ float(std::max(1u, light.unifiedCount)), 0.0f, 0.0f, 0.0f } } };
 		if constexpr (requires { light.nativeSpot; })
 			result[2] = { light.nativeSpot.x, light.nativeSpot.y, light.nativeSpot.z, light.nativeSpot.w };

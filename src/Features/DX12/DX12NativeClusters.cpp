@@ -97,7 +97,8 @@ namespace DX12Native
 		backend.d3d11Context->PSSetShaderResources(36, 1, &empty);
 		const auto value = consumed.Next();
 		previous->read = SUCCEEDED(backend.d3d11Context->Signal(consumed.fence11.get(), value)) ?
-			value : kUntrackedFenceValue;
+		                     value :
+		                     kUntrackedFenceValue;
 	}
 
 	void NativeClusters::Reset()
@@ -163,7 +164,7 @@ namespace DX12Native
 
 			const auto available = std::ranges::find_if(slots, [&](const auto& slot) {
 				return !slot || (GpuFenceRetired(ready.fence12.get(), slot->produced) &&
-					GpuFenceRetired(consumed.fence12.get(), slot->read));
+									GpuFenceRetired(consumed.fence12.get(), slot->read));
 			});
 			if (GpuDeviceRemoved(backend.d3d12Device.get())) {
 				deviceRemovals.fetch_add(1, std::memory_order_relaxed);
@@ -182,7 +183,8 @@ namespace DX12Native
 				const auto allocation = device->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
 				uint64_t tracked = 0;
 				for (const auto& retained : slots)
-					if (retained) tracked += retained->allocationBytes;
+					if (retained)
+						tracked += retained->allocationBytes;
 				const auto budget = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
 				if (!allocation || allocation > budget || tracked > budget - allocation) {
 					budgetDenied.fetch_add(1, std::memory_order_relaxed);

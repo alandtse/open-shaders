@@ -128,13 +128,14 @@ namespace NativeLLF
 					const float3 axis{ projection[3], projection[7], projection[11] };
 					const float3 x{ projection[0], projection[4], projection[8] };
 					const float3 y{ projection[1], projection[5], projection[9] };
-					const auto dot = [](const float3& a, const float3& b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
+					const auto dot = [](const float3& a, const float3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
 					const float forward2 = dot(axis, axis);
 					if (forward2 > 1e-8f) {
-						const float x2 = std::max(0.0f, dot(x,x) - dot(x,axis)*dot(x,axis)/forward2);
-						const float y2 = std::max(0.0f, dot(y,y) - dot(y,axis)*dot(y,axis)/forward2);
+						const float x2 = std::max(0.0f, dot(x, x) - dot(x, axis) * dot(x, axis) / forward2);
+						const float y2 = std::max(0.0f, dot(y, y) - dot(y, axis) * dot(y, axis) / forward2);
 						const auto cone = MakeCone(axis, (x2 + y2) / (2.0f * forward2));
-						if (cone.w > 0.0f) return cone;
+						if (cone.w > 0.0f)
+							return cone;
 					}
 				}
 			}
@@ -165,7 +166,8 @@ namespace NativeLLF
 
 			const float cosineSquared = std::min(cosine * cosine, 1.0f);
 			return std::clamp(1.0f - (1.0f - cosineSquared) * cone.w /
-			                               std::max(cosineSquared, 1e-6f), 0.0f, 1.0f);
+										 std::max(cosineSquared, 1e-6f),
+				0.0f, 1.0f);
 		}
 
 		float EvaluateEmitterLuminance(const Source& source, const ClusteredLighting::LightData& data,
@@ -186,7 +188,7 @@ namespace NativeLLF
 				attenuation = std::clamp(1.0f - distanceSquared * data.invRadius * data.invRadius, 0.0f, 1.0f);
 			}
 			const float3 weights = particle ? float3{ ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue } :
-			                                float3{ 1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f };
+			                                  float3{ 1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f };
 			const float meanColor = emitter.color.Dot(weights);
 			const float luminance = meanColor * emitter.fade * attenuation * cone;
 			return std::isfinite(luminance) ? std::max(luminance, 0.0f) : 0.0f;
@@ -195,9 +197,9 @@ namespace NativeLLF
 		bool Valid(const ClusteredLighting::LightData& value)
 		{
 			return !value.lightFlags.any(F::Disabled) && std::isfinite(value.radius) && value.radius > 1e-4f &&
-				std::isfinite(value.fade) && value.fade > 0.0f &&
-				std::isfinite(value.color.x) && std::isfinite(value.color.y) && std::isfinite(value.color.z) &&
-				(value.color.x + value.color.y + value.color.z) * value.fade > 1e-4f;
+			       std::isfinite(value.fade) && value.fade > 0.0f &&
+			       std::isfinite(value.color.x) && std::isfinite(value.color.y) && std::isfinite(value.color.z) &&
+			       (value.color.x + value.color.y + value.color.z) * value.fade > 1e-4f;
 		}
 	}
 
@@ -281,9 +283,12 @@ namespace NativeLLF
 		snapshot.cutoffOverride = authored ? authored->cutoff : 1.0f;
 		if (authored) {
 			snapshot.lighFormId = authored->formID;
-			if (authored->inverseSquare) snapshot.flags.set(F::InverseSquare);
-			if (authored->linear) snapshot.flags.set(F::Linear);
-			if (authored->spot) snapshot.flags.set(F::Spot);
+			if (authored->inverseSquare)
+				snapshot.flags.set(F::InverseSquare);
+			if (authored->linear)
+				snapshot.flags.set(F::Linear);
+			if (authored->spot)
+				snapshot.flags.set(F::Spot);
 		}
 		// Shared creation metadata also carries placement-specific overrides for attached lights.
 		if (PointLightFlags::GetRuntimeLightFlags(light) & PointLightFlags::ToMask(F::Initialised)) {
@@ -316,7 +321,7 @@ namespace NativeLLF
 		// Engine frustum classification and authored spotlight metadata take
 		// precedence over stale extension flags (including OmniDirectional).
 		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
-			(authored && authored->spot) || result.lightFlags.any(F::Spot);
+		                         (authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
 			result.lightFlags.set(F::Spot);
 			result.lightFlags.reset(F::OmniDirectional);
@@ -343,7 +348,8 @@ namespace NativeLLF
 	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter)
 	{
 		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
-		if (!mode) return;
+		if (!mode)
+			return;
 		value.lightFlags.reset(F::Spot);
 		value.lightFlags.set(F::OmniDirectional);
 		value.nativeSpot = {};
@@ -488,7 +494,8 @@ namespace NativeLLF
 		auto& scene = globals::features::dx12NativeScene;
 		const auto settings = scene.NativeLLFSpatialSettings();
 		const auto interval = scene.NativeLLFObservationInterval();
-		if (spatial && spatial->signature.settings != settings) stationaryGroups.clear();
+		if (spatial && spatial->signature.settings != settings)
+			stationaryGroups.clear();
 		frame.inputCount = uint32_t(frame.sources.size());
 		std::vector<size_t> representative(frame.sources.size());
 		std::iota(representative.begin(), representative.end(), size_t{ 0 });
@@ -555,13 +562,19 @@ namespace NativeLLF
 					const double b = std::max(0.0f, value.color.z) * value.fade;
 					const double weight = .2126 * r + .7152 * g + .0722 * b;
 					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
-					red += r; green += g; blue += b; weightSum += weight;
-					x += weight * position.x; y += weight * position.y; z += weight * position.z;
+					red += r;
+					green += g;
+					blue += b;
+					weightSum += weight;
+					x += weight * position.x;
+					y += weight * position.y;
+					z += weight * position.z;
 					stationary |= member.flickers;
 					const uint64_t id = value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
 					// Anonymous particle samples can fluctuate in count without a
 					// different physical flickering emitter joining the group.
-					if (id) membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
+					if (id)
+						membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
 					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
 						runtimeGroupKey = value.runtimeIdentity;
 					if (moveOrigin) {
@@ -579,12 +592,14 @@ namespace NativeLLF
 				uint32_t count = 1;
 				for (size_t ordinal : members) {
 					const size_t index = runtime[ordinal];
-					if (index == anchor) continue;
+					if (index == anchor)
+						continue;
 					add(index);
 					representative[index] = anchor;
 					++count;
 				}
-				if (count == 1) return;
+				if (count == 1)
+					return;
 				light.unifiedCount = count;
 				// Prepared non-additive absorbs its neighbors without inheriting
 				// their emission, attenuation, room mask or shadow properties.
@@ -592,14 +607,17 @@ namespace NativeLLF
 					const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
 					light.color = { toFloat(red), toFloat(green), toFloat(blue) };
 					light.fade = 1.0f;
-					if (moveOrigin && weightSum > 0) light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
+					if (moveOrigin && weightSum > 0)
+						light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
 				}
-				if (!moveOrigin) light.position = source.restPosition;
+				if (!moveOrigin)
+					light.position = source.restPosition;
 
 				// A flickering cluster is a stationary emitter for its stable
 				// membership, including radiance and radius, not just its origin.
 				const uint64_t key = source.prepared && light.referenceID ?
-					(1ull << 63) | light.referenceID : runtimeGroupKey;
+				                         (1ull << 63) | light.referenceID :
+				                         runtimeGroupKey;
 				if (stationary && key) {
 					auto& frozen = stationaryGroups[key];
 					if (frozen.cell == frame.cell && frozen.frame + 1u == frame.frame && frozen.members == membership) {
@@ -641,7 +659,8 @@ namespace NativeLLF
 				merge(prepared[i], members, false);
 			}
 			for (const auto& members : grouping.runtimeGroups) {
-				if (members.empty()) continue;
+				if (members.empty())
+					continue;
 				frame.unifiedCount += uint32_t(members.size() - 1);
 				merge(runtime[members.front()], members, true);
 			}
@@ -660,10 +679,13 @@ namespace NativeLLF
 		frame.particleCount = 0;
 		const auto append = [&](const auto& indices) {
 			for (size_t i : indices) {
-				if (representative[i] != i) continue;
-				if (sources.size() >= capacity) break;
+				if (representative[i] != i)
+					continue;
+				if (sources.size() >= capacity)
+					break;
 				outputIndex[i] = uint32_t(sources.size());
-				if (frame.raster[i].lightFlags.any(F::Particle)) ++frame.particleCount;
+				if (frame.raster[i].lightFlags.any(F::Particle))
+					++frame.particleCount;
 				sources.push_back(std::move(frame.sources[i]));
 				raster.push_back(frame.raster[i]);
 			}
@@ -702,9 +724,11 @@ namespace NativeLLF
 				}
 			};
 			for (const auto& room : source->rooms)
-				if (room) addRoom(static_cast<RE::NiNode*>(room));
+				if (room)
+					addRoom(static_cast<RE::NiNode*>(room));
 			for (const auto& portal : source->portals)
-				if (portal && portal->portalSharedNode) addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
+				if (portal && portal->portalSharedNode)
+					addRoom(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
 			light.lightFlags.set(F::PortalStrict);
 		}
 		placedIntensity.Apply(light, placedSettings, source, ni, portalStrict, Util::IsInterior());
@@ -738,7 +762,8 @@ namespace NativeLLF
 		next->frame = frame;
 		next->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
 		next->particleDetectionEnabled = particleInput.DetectionEnabled();
-		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
+		if (const auto* cell = Util::GetPlayerCell())
+			next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
 		next->sources.reserve(capacity);
 		const int eyeCount = static_cast<int>(Util::EyeCount());
@@ -751,7 +776,8 @@ namespace NativeLLF
 		const auto preparedLights = globals::features::dx12Resources.GetPreparedLights();
 		std::unordered_map<uint32_t, const DX12::PreparedLight*> preparedByID;
 		for (const auto& light : preparedLights)
-			if (light.referenceID) preparedByID.try_emplace(light.referenceID, &light);
+			if (light.referenceID)
+				preparedByID.try_emplace(light.referenceID, &light);
 		const auto append = [&](const ClusteredLighting::LightData& raster, Source source) {
 			if (!Valid(raster))
 				return;
@@ -767,12 +793,13 @@ namespace NativeLLF
 			next->sourceIndices.try_emplace(reinterpret_cast<uintptr_t>(ni), UINT32_MAX);
 			uint32_t owner = 0, placed = 0;
 			ReadOwner(ni, owner, placed);
-			if (placed) livePlaced.insert(placed);
+			if (placed)
+				livePlaced.insert(placed);
 			if (ni->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 				return;
 			const auto authored = FindMetadata(ni);
 			const bool strict = source->portalStrict || !source->portalGraph ||
-				(globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
+			                    (globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
 			auto raster = BuildSceneLight(*next, source, strict);
 			const auto& p = ni->world.translate;
 			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
@@ -803,7 +830,8 @@ namespace NativeLLF
 			record.spot = raster.lightFlags.any(F::Spot);
 			record.projectionValid = raster.nativeSpot.w > 0.0f;
 			// Never publish a projectionless spotlight as an omnidirectional light.
-			if (record.spot && !record.projectionValid) return;
+			if (record.spot && !record.projectionValid)
+				return;
 			append(raster, std::move(record));
 		};
 		const auto& scene = node.GetRuntimeData();
@@ -815,10 +843,12 @@ namespace NativeLLF
 		std::unordered_map<uint32_t, size_t> liveAnchors;
 		for (size_t i = 0; i < next->sources.size(); ++i) {
 			auto& source = next->sources[i];
-			if (!source.prepared) continue;
+			if (!source.prepared)
+				continue;
 			const auto id = source.light.referenceID;
 			const auto [it, inserted] = liveAnchors.try_emplace(id, i);
-			if (inserted) continue;
+			if (inserted)
+				continue;
 			auto& old = next->sources[it->second];
 			const auto& position = preparedByID.at(id)->position;
 			using DX12Native::FullShadowDetail::DistanceSquared;
@@ -853,7 +883,8 @@ namespace NativeLLF
 			raster.radius = prepared.radius;
 			raster.lightFlags.set(F::OmniDirectional);
 			// Prepared-only emitters lack live room membership; do not attach an empty strict mask.
-			if (authored.linear) raster.lightFlags.set(F::Linear);
+			if (authored.linear)
+				raster.lightFlags.set(F::Linear);
 			if (authored.inverseSquare) {
 				raster.lightFlags.set(F::InverseSquare);
 				raster.fade *= 4.0f;

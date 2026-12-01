@@ -12,7 +12,7 @@ namespace DX12Native
 #	define RT_FUNC
 #endif
 
-		RT_CONST uint kShadowQualityRaw = 4u;
+	RT_CONST uint kShadowQualityRaw = 4u;
 	RT_CONST uint kShadowQualityOffloading = 2u;
 	RT_CONST float kRayTracedReach = 1.25f;
 	RT_CONST float kRayTracedFade = 0.36f;

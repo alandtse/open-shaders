@@ -16,7 +16,6 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -26,6 +25,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 #include "Hooks.h"
 

@@ -1,11 +1,11 @@
 #pragma once
 
 #include "Features/DX12/DX12Resources.h"
+#include "NativeLightMetadataPolicy.h"
+#include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
-#include "NativeLightMetadataPolicy.h"
-#include "NativeLightSpatialPolicy.h"
 
 #include <array>
 #include <atomic>
@@ -68,6 +68,7 @@ namespace NativeLLF
 		void AddSupplementalLuminance(const RE::ShadowSceneNode* node, const RE::NiLight* reference,
 			const RE::NiPoint3& target, int& hits, float& luminance) const;
 		void Reset();
+
 	private:
 		ParticleLighting::Pipeline particleInput;
 		Util::PlacedLightIntensity placedIntensity;

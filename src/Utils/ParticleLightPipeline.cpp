@@ -6,8 +6,8 @@
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "Util.h"
-#include "Utils/StringUtils.h"
 #include "Utils/MathUtils.h"
+#include "Utils/StringUtils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -715,7 +715,8 @@ namespace ParticleLighting
 		for (const auto& particleLight : currentParticleLights) {
 			if (!particleLight.node)
 				continue;
-			if (directional) flushClusteredLight();
+			if (directional)
+				flushClusteredLight();
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
@@ -821,7 +822,8 @@ namespace ParticleLighting
 
 				light.lightFlags.set(LightFlags::Simple);
 				light.lightFlags.set(LightFlags::Particle);
-				if (classify) classify(light, *particleLight.node);
+				if (classify)
+					classify(light, *particleLight.node);
 
 				AppendLight(lightsData, light, controls, eyePositions[0], publishBaselineLuminance);
 			}

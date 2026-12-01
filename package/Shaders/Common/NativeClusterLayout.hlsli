@@ -4,7 +4,7 @@
 #define NATIVE_CLUSTER_THREADS 64
 
 #ifdef __cplusplus
-#include <cstdint>
+#	include <cstdint>
 namespace DX12Native
 {
 	inline constexpr uint32_t kClusterTextureWidth = 2048;
@@ -31,11 +31,15 @@ uint NativeClusterLightIndex(Texture2D<uint> words, uint cluster, uint ordinal)
 {
 	const uint base = cluster * kClusterStorageWords + 1;
 	uint result = 0;
-	[branch] if (ordinal < kClusterDirectIndices) {
+	[branch] if (ordinal < kClusterDirectIndices)
+	{
 		result = words.Load(int3(NativeClusterTexel(base + 2 * kClusterMaskWords + ordinal), 0));
-	} else {
+	}
+	else
+	{
 		uint lo = 0, hi = kClusterMaskWords - 1;
-		[unroll] for (uint level = 0; level < 5; ++level) {
+		[unroll] for (uint level = 0; level < 5; ++level)
+		{
 			uint mid = (lo + hi) / 2;
 			if (words.Load(int3(NativeClusterTexel(base + 2 * mid + 1), 0)) <= ordinal)
 				lo = mid + 1;
@@ -46,7 +50,8 @@ uint NativeClusterLightIndex(Texture2D<uint> words, uint cluster, uint ordinal)
 		uint preceding = lo ? words.Load(int3(NativeClusterTexel(base + 2 * lo - 1), 0)) : 0;
 		uint rank = ordinal - preceding;
 		uint bit = 0;
-		[unroll] for (uint width = 16; width > 0; width >>= 1) {
+		[unroll] for (uint width = 16; width > 0; width >>= 1)
+		{
 			uint below = countbits(mask & ((1u << width) - 1));
 			if (rank >= below) {
 				rank -= below;

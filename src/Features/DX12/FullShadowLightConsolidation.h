@@ -119,7 +119,8 @@ namespace DX12Native
 			grouping->runtimeGroups.clear();
 		}
 		std::vector<size_t> sourceOrdinals;
-		if (grouping) sourceOrdinals.reserve(runtime.size());
+		if (grouping)
+			sourceOrdinals.reserve(runtime.size());
 		std::vector<Light> result(prepared.begin(), prepared.end());
 		result.reserve(prepared.size() + runtime.size());
 		SpatialIndex<Light> preparedIndex(excludeRadius);
@@ -152,9 +153,11 @@ namespace DX12Native
 				});
 			if (nearest == prepared.size()) {
 				candidates.push_back(light);
-				if (grouping) sourceOrdinals.push_back(size_t(source - runtime.data()));
+				if (grouping)
+					sourceOrdinals.push_back(size_t(source - runtime.data()));
 			} else if (additivePreparedEmission) {
-				if (grouping) grouping->preparedRuntime[nearest].push_back(size_t(source - runtime.data()));
+				if (grouping)
+					grouping->preparedRuntime[nearest].push_back(size_t(source - runtime.data()));
 				const double fade = std::max(0.0f, light.fade);
 				contributions[nearest][0] += std::max(0.0f, light.color.x) * fade;
 				contributions[nearest][1] += std::max(0.0f, light.color.y) * fade;

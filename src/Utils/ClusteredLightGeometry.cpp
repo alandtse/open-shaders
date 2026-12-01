@@ -7,7 +7,6 @@
 #include "State.h"
 #include "Utils/D3D.h"
 
-
 namespace
 {
 	using ClusteredLighting::GeometryCallbacks;

@@ -4,7 +4,11 @@
 
 namespace NativeLLF::SpatialPolicy
 {
-	struct Position { float x = 0, y = 0, z = 0; bool operator==(const Position&) const = default; };
+	struct Position
+	{
+		float x = 0, y = 0, z = 0;
+		bool operator==(const Position&) const = default;
+	};
 
 	// Spatial grouping knows only position, identity and whether an emitter
 	// is directional. No LLF/SCM metadata can veto point-light grouping.
@@ -28,25 +32,25 @@ namespace NativeLLF::SpatialPolicy
 	inline bool SameSignature(const Signature& a, const Signature& b)
 	{
 		return a.scope == b.scope && a.revision == b.revision && a.settings == b.settings &&
-			a.prepared == b.prepared && a.runtime == b.runtime;
+		       a.prepared == b.prepared && a.runtime == b.runtime;
 	}
 
 	inline bool SameMembership(const Signature& a, const Signature& b)
 	{
 		const auto sameSource = [](const Source& x, const Source& y) {
 			return x.referenceID == y.referenceID && x.runtimeIdentity == y.runtimeIdentity &&
-				x.spot == y.spot &&
-				// Anonymous particle records have no persistent emitter identity.
-				(x.runtimeIdentity || x.position == y.position);
+			       x.spot == y.spot &&
+			       // Anonymous particle records have no persistent emitter identity.
+			       (x.runtimeIdentity || x.position == y.position);
 		};
 		return a.scope == b.scope && a.revision == b.revision && a.settings == b.settings &&
-			a.prepared == b.prepared && std::ranges::equal(a.runtime, b.runtime, sameSource);
+		       a.prepared == b.prepared && std::ranges::equal(a.runtime, b.runtime, sameSource);
 	}
 
 	inline bool CanReuseGrouping(const Signature& ready, const Signature& current, uint32_t interval)
 	{
 		return SameSignature(ready, current) ||
-			(SameMembership(ready, current) && !DX12Native::NativeLightObservationDue(current.frame, ready.frame, interval));
+		       (SameMembership(ready, current) && !DX12Native::NativeLightObservationDue(current.frame, ready.frame, interval));
 	}
 
 	struct Publication
@@ -86,7 +90,8 @@ namespace NativeLLF::SpatialPolicy
 			double nearestDistance = double(s.settings.exclude) * s.settings.exclude;
 			if (s.settings.exclude)
 				preparedIndex.Visit(light, [&](size_t j) {
-					if (!Compatible(light, s.prepared[j])) return false;
+					if (!Compatible(light, s.prepared[j]))
+						return false;
 					const double distance = DistanceSquared(light.position, s.prepared[j].position);
 					if (distance < nearestDistance || (distance == nearestDistance && j < nearest)) {
 						nearest = j;
@@ -103,7 +108,8 @@ namespace NativeLLF::SpatialPolicy
 		}
 
 		for (size_t i = 0; i < s.runtime.size(); ++i) {
-			if (consumed[i]) continue;
+			if (consumed[i])
+				continue;
 			consumed[i] = true;
 			auto& group = result.runtimeGroups.emplace_back();
 			group.push_back(i);

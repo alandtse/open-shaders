@@ -895,12 +895,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
-#if defined(NATIVE_LLF)
+#					if defined(NATIVE_LLF)
 				float nativeVisibility;
 				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					lightShadow = nativeVisibility;
 				}
-#else
+#					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
@@ -909,7 +909,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					bool shadowCoverage = false;
 					lightShadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				}
-#endif
+#					endif
 				float3 lightDirection = lightVector / max(lightDist, EPSILON_DIVISION);
 				lightShadow *= canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, lightDirection));
 
@@ -1386,14 +1386,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#if defined(NATIVE_LLF)
+#					if defined(NATIVE_LLF)
 				float nativeVisibility;
 				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;
 				}
-#else
+#					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
@@ -1406,7 +1406,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
-#endif
+#					endif
 
 				float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -1658,14 +1658,14 @@ PS_OUTPUT main(PS_INPUT input)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#if defined(NATIVE_LLF)
+#				if defined(NATIVE_LLF)
 				float nativeVisibility;
 				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;
 				}
-#else
+#				else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
@@ -1676,7 +1676,7 @@ PS_OUTPUT main(PS_INPUT input)
 					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
-#endif
+#				endif
 
 				lightColor *= lightShadow;
 

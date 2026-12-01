@@ -3,12 +3,12 @@
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
-#include "NativeLightPublication.h"
+#include "DX12NativeClusters.h"
 #include "DX12NativeFogVisibility.h"
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
-#include "DX12NativeClusters.h"
+#include "NativeLightPublication.h"
 
 #include <atomic>
 #include <memory>

@@ -17,15 +17,15 @@ cbuffer ShadowInputs : register(b0)
 	uint LightCount;
 	uint FrameIndex;
 	uint2 PhysicalSize;
-uint LightSlotCount;
+	uint LightSlotCount;
 	float ShadowReach;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
 };
 static const uint LightStride = 4u;
-#include "Common/NativeShadowRT.hlsli"
 #include "Common/NativeLightCone.hlsli"
+#include "Common/NativeShadowRT.hlsli"
 #ifndef NATIVE_RT_QUALITY
 #	define NATIVE_RT_QUALITY 2
 #endif
@@ -172,7 +172,8 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 			continue;
 
 		const float exclusionRadius = NativeOverdrive != 0u ?
-			NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) : NearExclusionRadius;
+		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
+		                                  NearExclusionRadius;
 		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
 			world, delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;

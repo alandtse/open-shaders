@@ -2,14 +2,13 @@
 
 #include "Deferred.h"
 #include "Features/CSUtility.h"
+#include "Features/CloudShadows.h"
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
-#include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
@@ -19,6 +18,7 @@
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
@@ -1147,8 +1147,7 @@ void ExponentialHeightFog::Prepass()
 			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
 			ID3D11ShaderResourceView* nativeFog = nullptr;
 			if (!p.isFar && hasLocalLightData && globals::features::dx12Control.UsesNativeLLF()) {
-				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({
-					p.gridSize.x, p.gridSize.y, p.gridSize.z, cb.gridZParams, false });
+				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({ p.gridSize.x, p.gridSize.y, p.gridSize.z, cb.gridZParams, false });
 			}
 			context->CSSetShaderResources(38, 1, &nativeFog);
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);

@@ -35,12 +35,10 @@ namespace NativeLLF
 
 	void LightingRenderer::InstallHooks()
 	{
-		ClusteredLighting::InstallGeometryHooks({
-			[] { return globals::features::nativeLLF.loaded; },
+		ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::nativeLLF.loaded; },
 			[](RE::BSRenderPass* pass) { GetRenderer().BeginGeometry(pass); },
 			[](RE::BSRenderPass* pass) { GetRenderer().PopulateGeometry(pass); },
-			[](RE::BSRenderPass* pass) { GetRenderer().EndGeometry(pass); }
-		});
+			[](RE::BSRenderPass* pass) { GetRenderer().EndGeometry(pass); } });
 	}
 
 	void LightingRenderer::SetupResources()

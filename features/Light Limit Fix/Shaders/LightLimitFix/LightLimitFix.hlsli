@@ -857,7 +857,8 @@ namespace LightLimitFix
 	float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint samples, float sourceRadius, out bool coverage)
 	{
 		coverage = false;
-		if (light.nativeSpot.w < 0.0f) return 1.0f;
+		if (light.nativeSpot.w < 0.0f)
+			return 1.0f;
 		float result = GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, samples, sourceRadius, coverage);
 		if (light.nativeSpot.w > 0.0f && coverage) {
 			float footprint = GetShadowLightFootprint(light.shadowMapIndex, worldPositionWS);

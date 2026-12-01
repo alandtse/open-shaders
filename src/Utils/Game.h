@@ -136,7 +136,10 @@ namespace Util::SceneTravel
 	bool Go(RE::TESForm* destination, std::string_view cellEditorId = {});
 }
 
-namespace RE { class BSShadowLight; }
+namespace RE
+{
+	class BSShadowLight;
+}
 
 namespace Util
 {
