@@ -10,6 +10,10 @@
 #include "Common/VRReproject.hlsli"
 #include "Common/VRStereoEffects.hlsli"
 
+#if defined(HORIZON_FIX)
+#	include "Common/HorizonFix.hlsli"
+#endif
+
 typedef VS_OUTPUT PS_INPUT;
 
 struct PS_OUTPUT
@@ -94,6 +98,32 @@ float2 ConvertRaySample(float2 raySample, uint eyeIndex, uint2 textureDimensions
 	return screenPosition;
 }
 
+#	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
+static const float maxOriginDepth = HorizonFix::SkyDepthThreshold;
+#	else
+static const float maxOriginDepth = maxValidDepth;
+#	endif
+
+/**
+ * @brief Whether a ray sample can never be a hit, so the march passes over it
+ *
+ * Depths between maxValidDepth and the sky are skipped. With Unified Water and HorizonFix, water pixels are
+ * skipped too: a ray leaving the water surface upward cannot hit water, and the colour this pass samples at a
+ * water pixel is whatever was behind the water. Behind the game's water that is seabed, but behind HorizonFix's
+ * far water it is the sky, which a hit would reflect as bright patches the game's own water never shows.
+ */
+bool IsSkippedSample(float depth, float2 sampleUV, uint eyeIndex, uint2 textureDimensions)
+{
+	if (depth > maxValidDepth && depth <= skyDepth)
+		return true;
+#	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
+	// The water mask the origin test below reads: z is set on water pixels only
+	return NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
+#	else
+	return false;
+#	endif
+}
+
 /** Maps an eye-local ray sample to previous-frame dynamic-resolution SBS coordinates. */
 float2 ConvertRaySamplePrevious(float2 raySample, uint eyeIndex)
 {
@@ -148,7 +178,7 @@ float4 GetReflectionColor(
 			return 0.0;
 
 		float iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV, sampleEyeIndex, depthTextureDimensions), 0).x);
-		if (iterationDepth > maxValidDepth && iterationDepth <= skyDepth)
+		if (IsSkippedSample(iterationDepth, sampleUV, sampleEyeIndex, depthTextureDimensions))
 			continue;
 
 		if (saturate((raySample.z - iterationDepth) / SSRParams.y) > 0.0) {
@@ -168,7 +198,7 @@ float4 GetReflectionColor(
 
 				Stereo::ResolveMonoUVForEye(float3(binaryRaySample.xy, FrameBuffer::ToNativeDepth(binaryRaySample.z)), eyeIndex, sampleUV, hitEyeIndex);
 				iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV, hitEyeIndex, depthTextureDimensions), 0).x);
-				if (iterationDepth > maxValidDepth && iterationDepth <= skyDepth) {
+				if (IsSkippedSample(iterationDepth, sampleUV, hitEyeIndex, depthTextureDimensions)) {
 					if (iterationDepth < binaryRaySample.z)
 						binaryMaxRaySample = binaryRaySample;
 					else
@@ -296,7 +326,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float nativeDepth = DepthTex.SampleLevel(DepthSampler, depthScreenPosition, 0).x;
 	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
-	[branch] if (depth > maxValidDepth)
+	[branch] if (depth > maxOriginDepth)
 	{
 		return psout;
 	}

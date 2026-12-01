@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Features/ViewAtmosphere.h"
 
 #include <DDSTextureLoader.h>
@@ -49,6 +50,11 @@ namespace
 		auto* ui = globals::game::ui;
 		if (!ui || ui->IsMenuOpen(RE::MapMenu::MENU_NAME))
 			return nullptr;
+
+		if (WaterReflectionCubemapFix::IsExteriorReflectionCamera(camera)) {
+			static WaterReflectionSchedule exteriorSchedule;
+			return &exteriorSchedule;
+		}
 
 		const auto* water = RE::TESWaterSystem::GetSingleton();
 		if (!water)
