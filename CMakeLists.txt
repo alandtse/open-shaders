@@ -209,6 +209,7 @@ if(ENABLE_EFFECTS11)
     find_package(effects11 CONFIG REQUIRED)
 endif()
 add_subdirectory(${CMAKE_SOURCE_DIR}/cmake/Streamline)
+include(cmake/NRD.cmake)
 
 find_path(DETOURS_INCLUDE_DIRS "detours/detours.h")
 find_library(DETOURS_LIBRARY detours REQUIRED)
