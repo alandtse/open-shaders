@@ -14,6 +14,7 @@
 #include "BaselineManager.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
+#include "CSEditor/SceneManager/SceneLayerHeader.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -1195,6 +1196,26 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	ImGui::PopStyleColor();
 	RenderRowContextMenu(feat);
 
+	// Drawn first, so a long name cannot push the lock past the edge of the list.
+	if (const auto lock = isLoaded ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
+		{
+			const float height = ImGui::GetTextLineHeight();
+			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
+			Icons::FontGuard lockFont(glyph, ThemeManager::Constants::FEATURE_ROW_PIN_SCALE);
+			const ImVec2 lockBox(ImGui::CalcTextSize(glyph.utf8).x, height);
+			ImGui::SameLine(0.0f, 0.0f);
+			const ImVec2 origin(ImGui::GetCursorScreenPos().x, rowTop + (rowHeight - height) * 0.5f);
+			ImGui::SetCursorScreenPos(origin);
+			ImGui::Dummy(lockBox);
+			ImGui::GetWindowDrawList()->AddText(Icons::GetCenteredGlyphPos(origin, lockBox, glyph.utf8),
+				ImGui::GetColorU32(Util::Colors::GetWarning()), glyph.utf8);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(I18n::GetSingleton()->Format("menu.features.controlled_by", { { "owner", lock.owner->GetDisplayName() } }, "Controlled by {owner}").c_str());
+			ImGui::TextUnformatted(lock.reason);
+		}
+	}
+
 	if (showVersions && globals::menu->GetSettings().FeatureListSort == Menu::FeatureSortMode::Alphabetical) {
 		if (const auto icon = Util::GetCategoryIcon(feat->GetCategory())) {
 			ImGui::SameLine();
@@ -1603,6 +1624,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 		ImGui::PopTextWrapPos();
 	} else {
 		if (isLoaded) {
+			SceneLayerHeader::DrawPresetHandoff(feat->GetShortName());
 			if (SceneSettingsUI::IsFeaturePageEditing(feat))
 				SceneSettingsUI::DrawFeaturePageBody(feat);
 			else

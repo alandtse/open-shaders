@@ -29,6 +29,7 @@ void CloudRelight::DrawSettings()
 {
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection settingsLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	bool enable = settings.enabled != 0;
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enable))

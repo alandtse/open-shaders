@@ -120,6 +120,8 @@ public:
 	static UnifiedPresetCatalog& GetSingleton();
 	/** @brief Discovers optional preset adapters through the canonical feature registry. */
 	static std::vector<PresetProvider*> GetProviders();
+	/** @brief Returns the adapter that can currently hand this feature to the preset settings layer, or null. */
+	static PresetProvider* FindHandoffProvider(std::string_view featureShortName);
 	/** @brief Returns the payload adapter for a manifest type, when installed. */
 	static PresetProvider* GetPayloadProvider(PresetType type);
 	/** @brief Returns the selected backend identifier, including an empty legacy identifier. */

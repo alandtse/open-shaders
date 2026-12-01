@@ -30,25 +30,26 @@ TEST_CASE("Effects11 locks only the feature whose settings it owns", "[effects11
 		ownership.*flag = true;
 		for (const auto& [name, unused] : kOwnedFeatures) {
 			CAPTURE(std::string(owner), std::string(name));
-			REQUIRE((E11Handoff::FindSettingsLock(name, ownership) != E11Handoff::SettingsLock::None) == (name == owner));
+			REQUIRE((E11Handoff::FindLockBanner(name, ownership) != E11Handoff::LockBanner::None) == (name == owner));
 		}
 	}
 }
 
-TEST_CASE("Effects11 gives Linear Lighting its own banner", "[effects11]")
+TEST_CASE("Effects11 hands back only the features that run once handed back", "[effects11]")
 {
-	const Ownership ownership{ .heightFog = true, .linearLighting = true };
-	REQUIRE(E11Handoff::FindSettingsLock("LinearLighting", ownership) == E11Handoff::SettingsLock::LinearLighting);
-	REQUIRE(E11Handoff::FindSettingsLock("ExponentialHeightFog", ownership) == E11Handoff::SettingsLock::Managed);
+	using E11Handoff::Feature;
+	for (const auto feature : { Feature::IBL, Feature::CloudShadows, Feature::HeightFog, Feature::ProceduralAurora })
+		REQUIRE(E11Handoff::CanHandBack(feature));
+	REQUIRE_FALSE(E11Handoff::CanHandBack(Feature::PhysicalSky));
 }
 
 TEST_CASE("Effects11 locks nothing when it owns nothing or the feature is unrelated", "[effects11]")
 {
 	for (const auto& [name, unused] : kOwnedFeatures)
-		REQUIRE(E11Handoff::FindSettingsLock(name, {}) == E11Handoff::SettingsLock::None);
+		REQUIRE(E11Handoff::FindLockBanner(name, {}) == E11Handoff::LockBanner::None);
 	Ownership everything;
 	for (const auto& [name, flag] : kOwnedFeatures)
 		everything.*flag = true;
-	REQUIRE(E11Handoff::FindSettingsLock("ScreenSpaceGI", everything) == E11Handoff::SettingsLock::None);
-	REQUIRE(E11Handoff::FindSettingsLock("", everything) == E11Handoff::SettingsLock::None);
+	REQUIRE(E11Handoff::FindLockBanner("ScreenSpaceGI", everything) == E11Handoff::LockBanner::None);
+	REQUIRE(E11Handoff::FindLockBanner("", everything) == E11Handoff::LockBanner::None);
 }

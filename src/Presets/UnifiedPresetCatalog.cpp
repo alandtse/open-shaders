@@ -314,6 +314,14 @@ std::vector<PresetProvider*> UnifiedPresetCatalog::GetProviders()
 	return providers;
 }
 
+PresetProvider* UnifiedPresetCatalog::FindHandoffProvider(std::string_view featureShortName)
+{
+	for (auto* provider : GetProviders())
+		if (provider->HandlesFeature(featureShortName))
+			return provider;
+	return nullptr;
+}
+
 PresetProvider* UnifiedPresetCatalog::GetPayloadProvider(PresetType type)
 {
 	for (auto* provider : GetProviders())
