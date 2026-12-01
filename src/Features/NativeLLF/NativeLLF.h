@@ -5,7 +5,6 @@
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 
-#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -19,7 +18,6 @@ namespace NativeLLF
 	struct Source
 	{
 		DX12::PreparedLight light;
-		std::array<float, 16> worldToSpot{};
 		bool authoredShadow = false, spot = false, projectionValid = false, prepared = false, flickers = false;
 		float3 restPosition{};
 	};

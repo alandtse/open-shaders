@@ -4,16 +4,18 @@
 #include "Features/DX12/DX12NativeScene.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
-#include "Features/LightLimitFix/ShadowCasterManager.h"
+#include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
-#include "ShaderCache.h"
+#include "RE/B/BSShadowLight.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
+#include "ShaderCache.h"
 #include "Utils/Game.h"
 #include "Utils/PointLightFlags.h"
 
 #include <Windows.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -73,7 +75,7 @@ namespace NativeLLF
 		{
 			if (auto* spot = skyrim_cast<RE::BSShadowLight*>(source); spot && spot->GetIsFrustumLight()) {
 				std::array<float, 16> projection{}, inverse{};
-				if (ShadowCasterManager::GetLightProjection(spot, projection.data(), inverse.data()) &&
+				if (Util::GetEngineLightProjection(spot, projection.data(), inverse.data()) &&
 					std::ranges::all_of(projection, [](float x) { return std::isfinite(x); })) {
 					// Engine matrices multiply a row-vector: the W column gives the forward axis.
 					const float3 axis{ projection[3], projection[7], projection[11] };
@@ -177,12 +179,13 @@ namespace NativeLLF
 		result.color = { snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
 		result.radius = snapshot.radius;
 		result.fade = snapshot.fade;
+		auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
 		const bool inverse = result.lightFlags.any(F::InverseSquare);
 		if ((inverse && editor.disableInvSqLights) || (!inverse && editor.disableRegularLights))
 			result.lightFlags.set(F::Disabled);
 		if (inverse) {
 			result.fade *= 4.0f;
-			result.radius = ISLMath::CalculateRadius(result.fade, authored ? authored->castsShadow : ShadowCasterManager::IsShadowLightType(source),
+			result.radius = ISLMath::CalculateRadius(result.fade, authored ? authored->castsShadow : shadowLight != nullptr,
 				snapshot.cutoffOverride, snapshot.size);
 			result.fadeZone = 1.0f / std::min(result.radius, ISLMath::FadeZoneBase);
 			result.sizeBias = ISLMath::ScaledUnitsSq * snapshot.size * snapshot.size * 0.5f;
@@ -190,7 +193,6 @@ namespace NativeLLF
 		result.invRadius = result.radius > 0 ? 1.0f / result.radius : 0.0f;
 		// Engine frustum classification and authored spotlight metadata take
 		// precedence over stale extension flags (including OmniDirectional).
-		auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
 		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
 			(authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
@@ -394,12 +396,6 @@ namespace NativeLLF
 						raster.roomFlags = uint32_t(0);
 					}
 				}
-				// Native visibility replaces an old raster map when an emitter
-				// moves. Preserve the anchor's authored shadow eligibility.
-				if (moveOrigin) {
-					raster.lightFlags.reset(F::Shadow);
-					raster.shadowMapIndex = 0;
-				}
 				light.flags = raster.lightFlags.underlying();
 				transport.SetLightPosition(raster, { light.position.x, light.position.y, light.position.z });
 			};
@@ -485,17 +481,14 @@ namespace NativeLLF
 			uint32_t owner = 0, placed = 0;
 			ReadOwner(ni, owner, placed);
 			if (placed) livePlaced.insert(placed);
-			if (ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
-				ShadowCasterManager::IsSuppressed(reinterpret_cast<uintptr_t>(source)))
+			if (ni->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 				return;
 			auto* shadow = skyrim_cast<RE::BSShadowLight*>(source);
 			const auto authored = FindMetadata(ni);
 			const bool authoredShadow = (authored && authored->castsShadow) || shadow != nullptr;
-			const int32_t slot = shadow ? ShadowCasterManager::GetShadowSlot(shadow) : -1;
-			const bool slotValid = slot >= 0 && static_cast<uint32_t>(slot) < ShadowCasterManager::GetInstalledSlotCount();
 			const bool strict = source->portalStrict || !source->portalGraph ||
 				(globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior());
-			auto raster = transport.BuildNativeLightData(source, strict, authoredShadow, slotValid ? uint32_t(slot) : 0u, slotValid);
+			auto raster = transport.BuildNativeLightData(source, strict);
 			const auto& p = ni->world.translate;
 			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
 				return;
@@ -524,13 +517,9 @@ namespace NativeLLF
 			record.light.flags = raster.lightFlags.underlying();
 			record.light.nativeSpot = raster.nativeSpot;
 			record.spot = raster.lightFlags.any(F::Spot);
-			if (record.spot && shadow) {
-				std::array<float, 16> inverse{};
-				(void)ShadowCasterManager::GetLightProjection(shadow, record.worldToSpot.data(), inverse.data());
-			}
 			record.projectionValid = raster.nativeSpot.w > 0.0f;
 			// Never publish a projectionless spotlight as an omnidirectional light.
-			if (record.spot && !record.projectionValid && !raster.lightFlags.any(F::Shadow)) return;
+			if (record.spot && !record.projectionValid) return;
 			append(raster, std::move(record));
 		};
 		const auto& scene = node.GetRuntimeData();

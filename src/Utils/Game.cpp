@@ -3,13 +3,16 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
 
+#include "D3D.h"
 #include "Features/SkySync.h"
 #include "Form.h"
 #include "Globals.h"
+#include "RE/B/BSShadowLight.h"
 #include "State.h"
 #include "StringUtils.h"
 
@@ -60,6 +63,26 @@ namespace
 
 namespace Util
 {
+	template <typename T>
+	static bool ReadLightTransform(T& lightData, float* projOut, float* invOut)
+	{
+		if (lightData.shadowmapDescriptors.empty())
+			return false;
+		const DirectX::XMMATRIX proj = DirectX::XMLoadFloat4x4(Util::AsReal(&lightData.shadowmapDescriptors[0].lightTransform));
+		DirectX::XMFLOAT4X4 out;
+		DirectX::XMStoreFloat4x4(&out, proj);
+		std::memcpy(projOut, &out, sizeof(out));
+		DirectX::XMStoreFloat4x4(&out, DirectX::XMMatrixInverse(nullptr, proj));
+		std::memcpy(invOut, &out, sizeof(out));
+		return true;
+	}
+
+	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projOut, float* invOut)
+	{
+		return globals::game::isVR ? ReadLightTransform(light->GetVRRuntimeData(), projOut, invOut) :
+		                             ReadLightTransform(light->GetRuntimeData(), projOut, invOut);
+	}
+
 	void ForceWeather(RE::Sky* a_sky, RE::TESWeather* a_weather, bool a_override)
 	{
 		if (!a_sky)

@@ -136,8 +136,13 @@ namespace Util::SceneTravel
 	bool Go(RE::TESForm* destination, std::string_view cellEditorId = {});
 }
 
+namespace RE { class BSShadowLight; }
+
 namespace Util
 {
+	/** @brief Read the first engine shadow descriptor's projection and inverse. */
+	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projection, float* inverse);
+
 	inline constexpr float kFallbackCameraAspect = 16.0f / 9.0f;
 
 	/// Eyes packed side by side in per-frame render targets: 2 in VR, 1 flat.

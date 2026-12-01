@@ -947,6 +947,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+
 #if defined(_MSC_VER)
 	__try
 #endif
@@ -962,7 +964,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			// implicitly suppressed). The cluster path already filters through
 			// this; strict lights need the same so solo/hover debug tooling is
 			// consistent between world and first-person surfaces.
-			if (ShadowCasterManager::IsSuppressed(reinterpret_cast<uintptr_t>(bsLight)))
+			if (!native && ShadowCasterManager::IsSuppressed(reinterpret_cast<uintptr_t>(bsLight)))
 				continue;
 
 			auto light = ProcessLight(bsLight, niLight);
@@ -977,9 +979,10 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 
 			SetLightPosition(light, niLight->world.translate, inWorld);
 
-			ApplyLightDebugOverrides(light, bsLight);
+			if (!native)
+				ApplyLightDebugOverrides(light, bsLight);
 
-			if (i < strictShadowLightCount && bsLight->IsShadowLight()) {
+			if (!native && i < strictShadowLightCount && bsLight->IsShadowLight()) {
 				auto* shadowLight = static_cast<RE::BSShadowLight*>(bsLight);
 				// Use SCM's stable slot: shadowmapDescriptors[0].shadowmapIndex can be
 				// corrupted mid-frame by ReturnShadowmaps. -1 means sun/inactive, skip.
@@ -990,7 +993,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 				}
 			}
 
-			if (inWorld && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState)
+			if (inWorld && native && globals::game::graphicsState)
 				light.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlotForSource(globals::game::graphicsState->GetFrameCount(), niLight);
 			strictLightDataTemp.StrictLights[outIndex++] = light;
 		}
@@ -1344,8 +1347,7 @@ std::shared_ptr<const NativeLLF::Frame> LightLimitFix::PrepareNativeLightFrame(u
 	return NativeLLF::Get().Collect(*this, *node, frame, MAX_LIGHTS);
 }
 
-LightLimitFix::LightData LightLimitFix::BuildNativeLightData(RE::BSLight* source, bool portalStrict,
-	bool authoredShadow, uint32_t slot, bool slotValid)
+LightLimitFix::LightData LightLimitFix::BuildNativeLightData(RE::BSLight* source, bool portalStrict)
 {
 	auto* ni = source->light.get();
 	auto light = ProcessLight(source, ni);
@@ -1374,12 +1376,7 @@ LightLimitFix::LightData LightLimitFix::BuildNativeLightData(RE::BSLight* source
 		light.lightFlags.set(LightFlags::PortalStrict);
 	}
 	ApplyJsonPlacedLightIntensityScale(light, source, ni, portalStrict, Util::IsInterior());
-	if (authoredShadow && slotValid) {
-		light.shadowMapIndex = slot;
-		light.lightFlags.set(LightFlags::Shadow);
-	}
 	SetLightPosition(light, ni->world.translate);
-	ApplyLightDebugOverrides(light, source);
 	return light;
 }
 

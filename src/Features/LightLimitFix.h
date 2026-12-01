@@ -457,7 +457,7 @@ public:
 	void UpdateLights();
 	/** @brief DX11 transport for the boot-selected NativeLLF producer. */
 	std::shared_ptr<const NativeLLF::Frame> PrepareNativeLightFrame(uint32_t frame);
-	LightData BuildNativeLightData(RE::BSLight* source, bool portalStrict, bool authoredShadow, uint32_t slot, bool slotValid);
+	LightData BuildNativeLightData(RE::BSLight* source, bool portalStrict);
 	void UploadLightInventory(std::span<const LightData> inventory);
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
