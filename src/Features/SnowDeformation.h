@@ -495,6 +495,9 @@ private:
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
 	const std::vector<CachedShape>& ActorCollisions(RE::Actor* a_actor, RE::NiAVObject* a_root);
 	void AppendObjectStamps(std::vector<Stamp>& a_stamps);
+	void RefreshObjectRefs(RE::TES* a_tes, RE::Actor* a_player);
+	void CollectObjectContacts(RE::NiAVObject* a_root, float a_weight);
+	bool SelectObjectSupport(RE::TES* a_tes, RE::FormID a_refID, float a_carve, float a_pressReach, Contact& a_support);
 	/** @return 0 no rigid body, 1 not dynamic, 2 nothing to change, 3 velocity written. */
 	uint8_t ApplySnowPhysics(const Contact& a_contact, float a_bottom, float a_landZ, float a_blanket, float a_depression, RE::FormID a_ref);
 	[[nodiscard]] float FloatRestHeight(const Contact& a_contact, float a_blanket, float a_depression) const;

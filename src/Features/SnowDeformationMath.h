@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <string_view>
 
 namespace SnowDeformationMath
@@ -71,14 +70,6 @@ namespace SnowDeformationMath
 				a_last = std::min(a_last, crossing);
 		}
 		return a_first <= a_last;
-	}
-
-	/** @brief Canonical texture override key (case-insensitive Windows texture path). */
-	inline std::string NormalizeSurfaceTexturePath(std::string_view a_path)
-	{
-		std::string result(a_path);
-		std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return c == '/' ? '\\' : static_cast<char>(std::tolower(c)); });
-		return result;
 	}
 
 	/** @brief Semi-major axis of an ellipse approximating the contacting capsule's planar projection. */
@@ -146,6 +137,12 @@ namespace SnowDeformationMath
 	inline bool IsBrushing(float a_moveX, float a_moveY, float a_minMotion)
 	{
 		return a_moveX * a_moveX + a_moveY * a_moveY >= a_minMotion * a_minMotion;
+	}
+
+	/** @brief Whether to use the root-print fallback only when collision shapes and contact candidates are both absent. */
+	inline bool ShouldEmitRootFallbackPrint(bool a_hasCollisionShapes, bool a_hasContactCandidate) noexcept
+	{
+		return !a_hasCollisionShapes && !a_hasContactCandidate;
 	}
 
 	/** @brief Strength of an object's press, from 1 on the ground to 0 once its bottom is a_reach above it, so a falling item only dents the snow as it touches it. */

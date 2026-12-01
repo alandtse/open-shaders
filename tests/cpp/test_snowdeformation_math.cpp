@@ -94,11 +94,12 @@ TEST_CASE("Capsule contact clipping intersects terrain clearance and reach", "[s
 	REQUIRE_FALSE(Math::ClipContactReach(24.0f, 20.0f, -16.0f, first, last));
 }
 
-TEST_CASE("Texture overrides normalize case and slash direction", "[snow-deformation]")
+TEST_CASE("Root fallback contacts are limited to actors without collision shapes", "[snow-deformation]")
 {
-	REQUIRE(Math::NormalizeSurfaceTexturePath("Textures/Landscape/ICE.DDS") == "textures\\landscape\\ice.dds");
-	REQUIRE(Math::NormalizeSurfaceTexturePath("textures\\landscape\\ice.dds") == "textures\\landscape\\ice.dds");
-	REQUIRE(Math::NormalizeSurfaceTexturePath("").empty());
+	REQUIRE(Math::ShouldEmitRootFallbackPrint(false, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(false, true));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, true));
 }
 
 TEST_CASE("Vertical capsules produce round contacts and horizontal capsules produce longer contacts", "[snow-deformation]")
