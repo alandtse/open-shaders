@@ -816,7 +816,7 @@ namespace
 
 	// Object support is independent of terrain clearance, so airborne objects can still
 	// be measured as they approach a raised blanket. Never use a sphere as a physics floor.
-	bool ObjectShapeSupport(RE::bhkNiCollisionObject* a_object, ActorFootprint& a_out, float& a_height, float& a_area)
+	bool ObjectShapeSupport(RE::bhkNiCollisionObject* a_object, ActorFootprint& a_out, RE::NiPoint3& a_stampCentre, float& a_height, float& a_area)
 	{
 		ShapeFrame frame;
 		if (!LoadShapeFrame(a_object, frame))
@@ -829,8 +829,9 @@ namespace
 			const float span = std::hypot(b.x - a.x, b.y - a.y);
 			if (!IsFinite(a) || !IsFinite(b) || !std::isfinite(radius) || radius <= 0.0f)
 				return false;
-			// A horizontal capsule has an entire supporting line; use its midpoint.
-			a_out.centre = std::abs(a.z - b.z) <= 0.01f ? a + (b - a) * 0.5f : (a.z < b.z ? a : b);
+			// Centre the full projected impression independently of the lowest support point.
+			a_stampCentre = a + (b - a) * 0.5f;
+			a_out.centre = std::abs(a.z - b.z) <= 0.01f ? a_stampCentre : (a.z < b.z ? a : b);
 			a_out.centre.z = std::min(a.z, b.z) - radius;
 			a_out.halfLength = SnowDeformationMath::ContactHalfLength(radius, span);
 			a_out.halfWidth = radius;
@@ -864,6 +865,8 @@ namespace
 			float lo, hi, sideLo, sideHi;
 			if (!ProjectionRange(frame, fx, fy, 0, lo, hi) || !ProjectionRange(frame, -fy, fx, 0, sideLo, sideHi))
 				return false;
+			const float along = 0.5f * (lo + hi), across = 0.5f * (sideLo + sideHi);
+			a_stampCentre = RE::NiPoint3(along * fx - across * fy, along * fy + across * fx, z0);
 			a_out.halfLength = 0.5f * (hi - lo);
 			a_out.halfWidth = 0.5f * (sideHi - sideLo);
 			if (a_out.halfWidth > a_out.halfLength) {
@@ -888,7 +891,7 @@ namespace
 			a_out.centre = RE::NiPoint3((frame.origin[0] + supportX) * frame.scale, (frame.origin[1] + supportY) * frame.scale, z0);
 			a_area = frame.shape->type == RE::hkpShapeType::kSphere ? SnowDeformationMath::CircleFootprint(a_out.halfLength) : SnowDeformationMath::BoxFootprint(a_out.halfLength, a_out.halfWidth);
 		}
-		return IsFinite(a_out.centre) && std::isfinite(a_height) && a_height > 0.0f && a_height <= 256.0f &&
+		return IsFinite(a_out.centre) && IsFinite(a_stampCentre) && std::isfinite(a_height) && a_height > 0.0f && a_height <= 256.0f &&
 		       std::isfinite(a_area) && a_area > 0.0f && a_out.halfLength > 0.1f && a_out.halfLength <= 128.0f && a_out.halfWidth > 0.0f;
 	}
 
@@ -1362,6 +1365,8 @@ void SnowDeformation::ClearField()
 	lightingRejected.clear();
 	for (auto& frame : probeFrames)
 		frame.pending = false;
+	std::scoped_lock lock(stampLock);
+	measuredBlanket.clear();
 }
 
 void SnowDeformation::TrackShapeMotion(const void* a_key, const RE::NiPoint3& a_position, bool a_contact, float& a_motionX, float& a_motionY)
@@ -1896,9 +1901,11 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			if (!anyCollision && a_object->body)
 				anyCollision = a_object;
 			ActorFootprint footprint{};
+			RE::NiPoint3 stampCentre{};
 			float height = 0.0f, area = 0.0f;
-			if (ObjectShapeSupport(a_object, footprint, height, area)) {
+			if (ObjectShapeSupport(a_object, footprint, stampCentre, height, area)) {
 				Contact contact{ a_object, footprint.centre, footprint.halfLength, a_object, weight, area };
+				contact.stampCentre = stampCentre;
 				contact.bottom = footprint.centre.z;
 				contact.height = height;
 				contact.halfWidth = footprint.halfWidth;
@@ -1913,6 +1920,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 				float radius = 0.0f;
 				if (Util::GetShapeBound(a_object, centre, radius) && IsFinite(centre) && radius > 0.1f && radius <= 128.0f) {
 					Contact contact{ a_object, centre, radius, a_object, weight, ShapeFootprintArea(a_object) };
+					contact.stampCentre = centre;
 					contact.bottom = centre.z - radius;
 					contact.height = 2.0f * radius;
 					contactScratch.push_back(contact);
@@ -1925,6 +1933,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			if (!IsFinite(bound.center) || !(bound.radius > 0.1f) || bound.radius > 128.0f)
 				continue;
 			Contact contact{ root, bound.center, bound.radius, anyCollision, weight, SnowDeformationMath::CircleFootprint(bound.radius) };
+			contact.stampCentre = bound.center;
 			contact.bottom = bound.center.z - bound.radius;
 			contact.height = 2.0f * bound.radius;
 			contactScratch.push_back(contact);
@@ -1940,15 +1949,18 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 		bool haveObjectLand = false;
 		size_t supportIndex = 0;
 		for (size_t i = 0; i < contactScratch.size(); ++i) {
-			const auto& contact = contactScratch[i];
+			auto& contact = contactScratch[i];
 			float localLandZ = 0.0f;
 			if (!tes->GetLandHeight(contact.centre, localLandZ) || !std::isfinite(localLandZ))
 				continue;
 			const float clearance = contact.bottom - localLandZ;
-			if (clearance < -(carve + kBelowGroundLimit))
+			contact.landZ = localLandZ;
+			contact.clearance = clearance;
+			contact.reachable = clearance >= -(carve + kBelowGroundLimit) && clearance <= pressReach;
+			if (!contact.reachable)
 				continue;
-			// Prefer a trustworthy shape over a spherical fallback; within each class
-			// use the lowest clearance to the local surface.
+			// Exact support wins only among reachable shapes. The release path below
+			// handles previously floated references that no longer have a contact.
 			if (!haveObjectLand || (contact.exactSupport && !contactScratch[supportIndex].exactSupport) ||
 				(contact.exactSupport == contactScratch[supportIndex].exactSupport && clearance < drop)) {
 				supportIndex = i;
@@ -1957,15 +1969,20 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 				haveObjectLand = true;
 			}
 		}
-		std::swap(contactScratch.front(), contactScratch[supportIndex]);
-		std::sort(contactScratch.begin() + 1, contactScratch.end(), [](const Contact& a_lhs, const Contact& a_rhs) { return a_lhs.radius > a_rhs.radius; });
+		if (!haveObjectLand) {
+			floatedObjects.erase(refID);
+			continue;
+		}
+		// Preserve the physics support by value; the visual budget is independent.
+		const Contact support = contactScratch[supportIndex];
+		std::erase_if(contactScratch, [](const Contact& a_contact) { return !a_contact.reachable; });
+		std::sort(contactScratch.begin(), contactScratch.end(), [](const Contact& a_lhs, const Contact& a_rhs) { return a_lhs.radius > a_rhs.radius; });
 		if (contactScratch.size() > kMaxObjectShapes)
 			contactScratch.resize(kMaxObjectShapes);
 
-		const auto& support = contactScratch.front();
 		const float bottom = support.bottom;
 		const RE::NiPoint3 probe = support.centre;
-		const bool objectNearGround = haveObjectLand && (floated || drop <= pressReach);
+		const bool objectNearGround = haveObjectLand;
 		const float impactScale = SnowDeformationMath::ImpactDepthScale(DownwardSpeed(support.object), kImpactReferenceSpeed, kMaxImpactScale);
 
 		const bool floatCandidate = settings.DensityFloor && support.exactSupport && FloatRestHeight(support, carve, 0.0f) > kFloorMinHeight;
@@ -1976,10 +1993,14 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 		if (measureSnow) {
 			std::scoped_lock lock(stampLock);
 			const auto sample = measuredBlanket.find(refID);
-			const bool sampled = sample != measuredBlanket.end();
-			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, gatherFrame, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
-			if (const auto found = measuredDepth.find(refID); blanket > 0.0f && found != measuredDepth.end())
-				depression = std::clamp(found->second, 0.0f, blanket);
+			const uint64_t now = gatherFrame.load(std::memory_order_relaxed);
+			// A readback belongs to the support at submission, not the current item position.
+			const bool sampled = sample != measuredBlanket.end() && sample->second.support == support.key &&
+				SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
+					sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
+			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
+			if (blanket > 0.0f)
+				depression = std::clamp(sample->second.depression, 0.0f, blanket);
 			noSnow = floatCandidate && blanket <= 0.0f;
 		}
 		const bool physicsActive = blanket > 0.0f;
@@ -1999,6 +2020,8 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			stamp.radius = std::min(support.radius, kProbeMaxRadius);
 			stamp.kind = kKindProbe;
 			stamp.owner = refID;
+			stamp.probeSupport = support.key;
+			stamp.probeGatherFrame = gatherFrame.load(std::memory_order_relaxed);
 			stamp.vanillaSnow = vanillaSnow;
 			stamp.landZ = landZ;
 			stamp.normalZ = normalZ;
@@ -2010,29 +2033,26 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			const float area = contact.area > 0.0f ? contact.area : SnowDeformationMath::CircleFootprint(contact.radius);
 			const float pressure = SnowDeformationMath::ContactPressure(contact.weight, area);
 			const float weightScale = settings.WeightResponse ? SnowDeformationMath::WeightScale(pressure, kLightPressure, kHeavyPressure) : 1.0f;
-			float contactLandZ = 0.0f;
-			if (!tes->GetLandHeight(contact.centre, contactLandZ) || !std::isfinite(contactLandZ))
-				continue;
-			const float contactDrop = contact.bottom - contactLandZ;
-			if (contactDrop > pressReach || contactDrop < -(carve + kBelowGroundLimit))
-				continue;
+			const float contactLandZ = contact.landZ;
+			const float contactDrop = contact.clearance;
 			if (gatherObjectSamples.size() < kMaxObjectSamples)
 				gatherObjectSamples.push_back({ ref->GetDisplayFullName(), contact.weight, contact.radius, area, pressure, weightScale, contactDrop, physicsState, depression, impactScale });
 			const float contactVanillaSnow = IsVanillaSnow(tes->GetLandMaterialType(contact.centre)) ? 1.0f : 0.0f;
 			const uint8_t ground = contactVanillaSnow == 0.0f && contactDrop <= kGroundClearance && contactDrop >= -kBelowGroundLimit ? GroundKind(tes, contact.centre) : 0;
 			const float pressFactor = SnowDeformationMath::ObjectPressFactor(contactDrop, pressReach) * impactScale;
-			if (!SnowDeformationMath::PressesSnow(floating, noSnow && ground == 0, weightScale, kMinWeightScale))
+			if (!SnowDeformationMath::PressesSnow(floating && ground == 0, noSnow && ground == 0, weightScale, kMinWeightScale))
 				continue;
 			Stamp stamp{};
-			stamp.x = contact.centre.x;
-			stamp.y = contact.centre.y;
+			stamp.groundOnly = ground != 0 && (floating || noSnow);
+			stamp.x = contact.stampCentre.x;
+			stamp.y = contact.stampCentre.y;
 			stamp.radius = contact.radius;
 			stamp.halfWidth = contact.halfWidth;
 			stamp.forwardX = contact.forwardX;
 			stamp.forwardY = contact.forwardY;
 			stamp.depth = depth * weightScale * pressFactor;
 			stamp.rim = rim * weightScale * pressFactor;
-			TrackShapeMotion(contact.key, contact.centre, false, stamp.motionX, stamp.motionY);
+			TrackShapeMotion(contact.key, contact.stampCentre, false, stamp.motionX, stamp.motionY);
 			stamp.vanillaSnow = contactVanillaSnow;
 			stamp.ground = ground;
 			stamp.landZ = contactLandZ;
@@ -2740,12 +2760,28 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		return std::abs(a_tileX - a_centreX) <= kWindowTiles && std::abs(a_tileY - a_centreY) <= kWindowTiles;
 	};
 
+	// Relaxation can pull snow across a tile boundary into empty texels. Preserve
+	// the neighbour's possible material kinds before evaluating retirement.
+	std::array<uint8_t, kSlots * kSlots> previousMasks{};
+	for (size_t i = 0; i < level.slots.size(); ++i)
+		if (level.slots[i].active)
+			previousMasks[i] = level.slots[i].surfaceMask;
 	for (uint32_t i = 0; i < level.slots.size(); ++i) {
 		auto& slot = level.slots[i];
 		if (!slot.active)
 			continue;
-		float slotDecay = surfaceResponse[0].w;
-		for (size_t kind = 1; kind < surfaceResponse.size(); ++kind)
+		for (int32_t dy = -1; dy <= 1; ++dy) {
+			for (int32_t dx = -1; dx <= 1; ++dx) {
+				if (std::abs(dx) + std::abs(dy) != 1)
+					continue;
+				const uint32_t neighbourIndex = slotIndex(slot.tileX + dx, slot.tileY + dy);
+				const auto& neighbour = level.slots[neighbourIndex];
+				if (neighbour.tileX == slot.tileX + dx && neighbour.tileY == slot.tileY + dy)
+					slot.surfaceMask |= previousMasks[neighbourIndex] & 1u;
+			}
+		}
+		float slotDecay = 0.0f;
+		for (size_t kind = 0; kind < surfaceResponse.size(); ++kind)
 			if ((slot.surfaceMask & (1u << kind)) != 0)
 				slotDecay = std::max(slotDecay, surfaceResponse[kind].w);
 		slot.bound *= slotDecay;
@@ -2761,6 +2797,25 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 	}
 
 	const bool seeding = coarse && coarse->windowValid && coarse->anyActive;
+	// Bilinear coarse samples can cross a tile edge. Include every neighbouring
+	// coarse tile that may contribute a height or material tag to this fine tile.
+	const auto coarseSeed = [&](int32_t a_fineX, int32_t a_fineY) {
+		std::pair<float, uint8_t> result{};
+		if (!seeding)
+			return result;
+		const int32_t cx = FloorDiv(a_fineX, kCoarseScale);
+		const int32_t cy = FloorDiv(a_fineY, kCoarseScale);
+		for (int32_t dy = -1; dy <= 1; ++dy) {
+			for (int32_t dx = -1; dx <= 1; ++dx) {
+				const auto& slot = coarse->slots[slotIndex(cx + dx, cy + dy)];
+				if (slot.active && slot.tileX == cx + dx && slot.tileY == cy + dy) {
+					result.first = std::max(result.first, slot.bound);
+					result.second |= slot.surfaceMask;
+				}
+			}
+		}
+		return result;
+	};
 	if (seeding) {
 		constexpr int32_t ratio = static_cast<int32_t>(kCoarseScale);
 		for (const auto& coarseSlot : coarse->slots) {
@@ -2774,7 +2829,8 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 					auto& slot = level.slots[index];
 					if (slot.active)
 						continue;
-					slot = { fx, fy, coarseSlot.bound, true, coarseSlot.surfaceMask };
+					const auto seed = coarseSeed(fx, fy);
+					slot = { fx, fy, seed.first, true, seed.second };
 					setEntry(index, kFlagFresh | kFlagSeed);
 					level.activityDirty = true;
 				}
@@ -2805,9 +2861,20 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 
 		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
 		updateParams.StampShape[i] = { stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
-		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe ? 0.0f : carve };
-		updateParams.StampSurface[i] = { stamp.landZ, stamp.normalZ, stamp.kind == kKindMelt ? 1.0f : (stamp.ground ? 1.0f + static_cast<float>(stamp.ground) : 0.0f), stamp.kind == kKindProbe ? -1.0f : (wade ? 1.0f + stamp.clearance : 0.0f) };
+		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe || stamp.groundOnly ? 0.0f : carve };
+		updateParams.StampSurface[i] = { stamp.landZ, stamp.normalZ, stamp.kind == kKindMelt ? 1.0f : (stamp.ground ? 1.0f + static_cast<float>(stamp.ground) : 0.0f), stamp.kind == kKindProbe ? -1.0f : (stamp.groundOnly ? -2.0f : (wade ? 1.0f + stamp.clearance : 0.0f)) };
 		updateParams.StampBounds[i] = { lowX, lowY, highX, highY };
+
+		// Probes are read-only; they do not create or keep deformation tiles alive.
+		if (stamp.kind == kKindProbe)
+			continue;
+		uint8_t stampMask = static_cast<uint8_t>(1u << stamp.ground);
+		// Mixed coverage and blanket carving can write snow even for a ground stamp.
+		// Keep that bit whenever snow is possible; ground-only presses cannot write it.
+		const float snowReach = reach + std::max(std::abs(stamp.motionX), std::abs(stamp.motionY));
+		if (!stamp.groundOnly && (stamp.vanillaSnow > 0.0f || stampCarve > 0.0f ||
+			(a_gateSnowCover && SnowCoverUpperBound(stamp, snowReach) > 0.0f)))
+			stampMask |= 1u;
 
 		const int32_t tx0 = std::max(FloorDiv(lowX, level.tileSize), -kWindowTiles);
 		const int32_t tx1 = std::min(FloorDiv(highX, level.tileSize), kWindowTiles);
@@ -2821,11 +2888,12 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 				auto& slot = level.slots[index];
 				if (slot.active && slot.tileX == absoluteX && slot.tileY == absoluteY) {
 					slot.bound = std::max(slot.bound, stampBound);
-					slot.surfaceMask |= static_cast<uint8_t>(1u << stamp.ground);
+					slot.surfaceMask |= stampMask;
 					const int16_t existing = entryOfSlot[index];
 					setEntry(index, existing >= 0 ? (entries[existing].packed >> 16) & (kFlagFresh | kFlagSeed) : 0);
 				} else {
-					slot = { absoluteX, absoluteY, stampBound, true, static_cast<uint8_t>(1u | (1u << stamp.ground)) };
+					const auto seed = coarseSeed(absoluteX, absoluteY);
+					slot = { absoluteX, absoluteY, std::max(stampBound, seed.first), true, static_cast<uint8_t>(stampMask | seed.second) };
 					setEntry(index, seeding ? (kFlagFresh | kFlagSeed) : kFlagFresh);
 				}
 				level.activityDirty = true;
@@ -3056,6 +3124,8 @@ void SnowDeformation::UpdateField()
 		auto stamp = frameStamps[s];
 		if (stamp.kind != kKindPress || !settings.SoftGround || surfaceResponse[stamp.ground].x <= 0.0f)
 			stamp.ground = 0;
+		if (stamp.groundOnly && stamp.ground == 0)
+			continue;
 		if ((stamp.kind == kKindWade || stamp.kind == kKindProbe) && !blanketActive)
 			continue;
 		const float reach = std::max(stamp.radius, stamp.halfWidth) * std::max(1.0f, surfaceResponse[stamp.ground].y) * (1.0f + 2.0f * kRimWidth) + 2.0f * kCellSize * kCoarseScale;
@@ -3254,7 +3324,7 @@ bool SnowDeformation::InBlanketRange(const RE::NiBound& a_bound) const
 void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
 {
 	auto& staging = probeStaging[probeWrite];
-	if (!probeCS || !probeBuffer || !staging || a_stampCount == 0)
+	if (!probeCS || !probeBuffer || !staging || a_stampCount == 0 || probeFrames[probeWrite].pending)
 		return;
 
 	CS_GPU_PASS("SnowDeformation::Probe");
@@ -3275,6 +3345,7 @@ void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
 
 	auto& frame = probeFrames[probeWrite];
 	frame.owners.assign(probeOwners.begin(), probeOwners.begin() + a_stampCount);
+	frame.stamps.assign(frameStamps.begin(), frameStamps.begin() + a_stampCount);
 	frame.pending = true;
 	probeWrite = (probeWrite + 1) % kProbeLatency;
 }
@@ -3307,6 +3378,15 @@ void SnowDeformation::ReadProbes()
 			if (frame.owners[i] == 0)
 				continue;
 			const float depth = std::isfinite(depths[i]) ? std::clamp(depths[i], 0.0f, kMaxSink) : 0.0f;
+			const auto& stamp = frame.stamps[i];
+			if (stamp.kind == kKindProbe) {
+				const float raise = std::isfinite(depths[kMaxStamps + i]) ? std::clamp(depths[kMaxStamps + i], 0.0f, kMaxBlanketHeight) : 0.0f;
+				std::scoped_lock lock(stampLock);
+				auto& sample = measuredBlanket[stamp.owner];
+				if (stamp.probeGatherFrame >= sample.frame)
+					sample = { raise, stamp.probeGatherFrame, stamp.probeSupport, stamp.x, stamp.y, stamp.landZ, depth };
+				continue;
+			}
 			auto found = std::find_if(frameMeasurements.begin(), frameMeasurements.end(), [&](const auto& a_entry) { return a_entry.first == frame.owners[i]; });
 			if (found == frameMeasurements.end())
 				frameMeasurements.emplace_back(frame.owners[i], depth);
@@ -3338,6 +3418,11 @@ void SnowDeformation::ReadProbes()
 		}
 	}
 	PublishMeasurements(measurements, blankets);
+	{
+		std::scoped_lock lock(stampLock);
+		const uint64_t now = gatherFrame.load(std::memory_order_relaxed);
+		std::erase_if(measuredBlanket, [now](const auto& a_entry) { return now > a_entry.second.frame + kBlanketSampleForgetFrames; });
+	}
 }
 
 void SnowDeformation::PublishMeasurements(const std::vector<std::pair<RE::FormID, float>>& a_measurements, const std::vector<std::pair<RE::FormID, float>>& a_blankets)

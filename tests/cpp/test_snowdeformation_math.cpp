@@ -9,6 +9,16 @@
 using Catch::Approx;
 namespace Math = SnowDeformationMath;
 
+TEST_CASE("Object snow probes expire by submission frame and support displacement", "[snow-deformation]")
+{
+	REQUIRE(Math::ObjectProbeMatches(10, 22, 12, 0.5, 0.5, 0.5f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 23, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(23, 22, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.8, 0.8, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.0, 0.0, 1.1f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0f));
+}
+
 TEST_CASE("Soft ground retention respects material lifetime, rain, pause and disable", "[snow-deformation]")
 {
 	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 720.0f) == Approx(0.1f).margin(1e-5f));

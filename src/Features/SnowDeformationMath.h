@@ -221,7 +221,14 @@ namespace SnowDeformationMath
 	/** @brief Whether a probe read a_sampleFrame exists and is at most a_maxAge frames older than a_frame. */
 	inline bool HasFreshBlanket(bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge)
 	{
-		return a_hasSample && a_frame <= a_sampleFrame + a_maxAge;
+		return a_hasSample && a_sampleFrame <= a_frame && a_frame - a_sampleFrame <= a_maxAge;
+	}
+
+	/** @brief Reuse an object probe only at a nearby support location and within its original gather-frame lifetime. */
+	inline bool ObjectProbeMatches(uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge, double a_dx, double a_dy, float a_landDelta)
+	{
+		return HasFreshBlanket(true, a_sampleFrame, a_frame, a_maxAge) &&
+		       std::hypot(a_dx, a_dy) <= 1.0 && std::abs(a_landDelta) <= 1.0f;
 	}
 
 	/** @brief Blanket height under an object from a probe read a_sampleFrame, 0 when there is no fresh read, never above a_cap. */

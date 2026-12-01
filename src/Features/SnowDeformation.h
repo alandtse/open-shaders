@@ -285,6 +285,9 @@ private:
 		uint8_t kind = 0;
 		uint8_t ground = 0;
 		bool trail = false;
+		bool groundOnly = false;
+		const void* probeSupport = nullptr;  // Identity only; never dereferenced by readback.
+		uint64_t probeGatherFrame = 0;
 	};
 
 	struct ActorSink
@@ -309,6 +312,7 @@ private:
 	struct ProbeFrame
 	{
 		std::vector<RE::FormID> owners;
+		std::vector<Stamp> stamps;
 		bool pending = false;
 	};
 
@@ -327,6 +331,10 @@ private:
 		float forwardX = 1.0f;
 		float forwardY = 0.0f;
 		bool exactSupport = false;
+		RE::NiPoint3 stampCentre{};
+		float landZ = 0.0f;
+		float clearance = 0.0f;
+		bool reachable = false;
 	};
 
 	struct HandBlob
@@ -399,6 +407,11 @@ private:
 	{
 		float raise = 0.0f;
 		uint64_t frame = 0;
+		const void* support = nullptr;
+		double x = 0.0;
+		double y = 0.0;
+		float landZ = 0.0f;
+		float depression = 0.0f;
 	};
 
 	struct Slot

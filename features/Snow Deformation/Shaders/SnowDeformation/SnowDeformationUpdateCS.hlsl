@@ -163,6 +163,9 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float4 shape = StampShape[i];
 		const float4 motion = StampMotion[i];
 		const float4 surface = StampSurface[i];
+		if (surface.w == -1.0)
+			continue;
+		const bool groundOnly = surface.w == -2.0;
 
 		const float halfLength = max(stamp.z, 1e-3);
 		const float distance = StampDistance(SweptDelta(windowPosition, stamp.xy, motion.xy), stamp, shape);
@@ -220,7 +223,9 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 				raise = RaiseAt(worldPosition, FieldSampler);
 			carve = surface.w > 0.5 ? max(raise - (surface.w - 1.0), 0.0) : min(carve, raise);
 		}
-		const float snowProfile = (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
+		if (groundOnly && snow >= 0.5)
+			continue;
+		const float snowProfile = groundOnly ? 0.0 : (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
 		const float groundProfile = ground == SD_SNOW ? 0.0 :
 		                                                (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[ground] * rimNoise, 0.0) -
 															stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[ground] * churn, 0.0)) *
