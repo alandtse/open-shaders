@@ -354,17 +354,19 @@ namespace SIE
 		return std::memcmp(bytes, "DXBC", 4) == 0 && totalSize == blob->GetBufferSize();
 	}
 
-	/// Reads a cached blob, deleting the file and returning null when it is unreadable or not intact DXBC.
-	static winrt::com_ptr<ID3DBlob> ReadIntactBlob(const std::wstring& diskPath)
+	/// Reads a whole DXBC container; only writable cache files may be removed on corruption.
+	static winrt::com_ptr<ID3DBlob> ReadIntactBlob(const std::wstring& diskPath, bool removeCorrupt = true)
 	{
 		winrt::com_ptr<ID3DBlob> blob;
 		if (FAILED(D3DReadFileToBlob(diskPath.c_str(), blob.put())))
 			return nullptr;
 		if (IsIntactDxbc(blob.get()))
 			return blob;
-		logger::warn("Discarding corrupt cached shader {}", Util::WStringToString(diskPath));
-		std::error_code ec;
-		std::filesystem::remove(diskPath, ec);
+		logger::warn("Ignoring corrupt cached shader {}", Util::WStringToString(diskPath));
+		if (removeCorrupt) {
+			std::error_code ec;
+			std::filesystem::remove(diskPath, ec);
+		}
 		return nullptr;
 	}
 
@@ -506,6 +508,67 @@ namespace SIE
 		return Util::CacheInvalidation::BuildCompileFlagsTag(
 			globals::state->enablePartialPrecision.load(std::memory_order_relaxed),
 			globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed));
+	}
+
+	class PrecompiledShaderCache
+	{
+	public:
+		PrecompiledShaderCache()
+		{
+			CSimpleIniA ini;
+			ini.SetUnicode();
+			if (ini.LoadFile((root / L"Info.ini").c_str()) < 0 ||
+				std::string_view(ini.GetValue("Cache", "Runtime", "")) != (globals::game::isVR ? "VR" : "SE"))
+				return;
+			manifest.Load(root / L"Manifest.json", true);
+			if (!manifest.Empty())
+				compileFlags = ini.GetValue("Cache", "CompileFlags", "");
+		}
+
+		bool Available() const
+		{
+			return !compileFlags.empty() && !disabled.load(std::memory_order_relaxed) && compileFlags == GetCurrentCompileFlagsTag();
+		}
+
+		std::optional<std::string> Digest(const std::string& key) const
+		{
+			return Available() ? manifest.Get(key) : std::nullopt;
+		}
+
+		winrt::com_ptr<ID3DBlob> Read(const std::string& key) const
+		{
+			const std::filesystem::path relative{ key };
+			if (relative.has_root_path() || std::ranges::find(relative, L"..") != relative.end())
+				return nullptr;
+			auto blob = ReadIntactBlob((root / relative).wstring(), false);
+			if (blob && manifest.IsBytecodeAsRecorded(key, blob->GetBufferPointer(), blob->GetBufferSize(), true))
+				return blob;
+			return nullptr;
+		}
+
+		void Exclude(const std::string& key) { manifest.Forget(key); }
+		void ExcludeDirectory(const std::string& prefix)
+		{
+			manifest.PruneIf([&](const auto& key) { return key.starts_with(prefix); });
+		}
+		void ExcludeAll() { disabled.store(true, std::memory_order_relaxed); }
+
+	private:
+		const std::filesystem::path root = Util::PathHelpers::GetCommunityShaderPath() / L"PrecompiledShaderCache";
+		std::string compileFlags;
+		Util::ShaderCacheManifest::Manifest manifest;
+		std::atomic_bool disabled{ false };
+	};
+
+	static PrecompiledShaderCache& GetPrecompiledCache()
+	{
+		static PrecompiledShaderCache pack;
+		return pack;
+	}
+
+	void ShaderCache::ExcludePrecompiledShader(const std::wstring& diskPath)
+	{
+		GetPrecompiledCache().Exclude(GetManifestKey(diskPath));
 	}
 
 	// `key` already encodes the descriptor's actual #defines; omitting it lets a C++-side
@@ -2253,8 +2316,15 @@ namespace SIE
 
 			// check diskcache
 			auto diskPath = GetDiskPath(shader, descriptor, shaderClass);
+			const auto path = GetShaderPath(GetShaderSourceName(shader));
 			winrt::com_ptr<ID3DBlob> shaderBlob;
 			std::shared_ptr<const FeatureDefines> equivalentCandidate;
+			std::optional<Util::ContentHash::Hash128> sourceDigest;
+			const auto computeSourceDigest = [&]() {
+				if (const auto digest = GetShaderContentDigestTimed(path, std::filesystem::path(path).parent_path(), cache))
+					sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest());
+				return sourceDigest.has_value();
+			};
 
 			// A failed filesystem probe is a cache miss, not a failed compilation task.
 			std::error_code diskCacheProbeError;
@@ -2265,23 +2335,21 @@ namespace SIE
 				// Manifest-first: a recorded digest is authoritative, falling back
 				// to the mtime checks below only when no digest is on record yet.
 				bool decidedByDigest = false;
-				const std::wstring shaderSourcePath = GetShaderPath(GetShaderSourceName(shader));
 				// Manifest lookup is a cheap map Get; gate the expensive digest walk
 				// (file read + full include-closure hash) on it actually finding
 				// something to compare against, not the other way around -- a blob
 				// with no recorded entry yet (e.g. a cache from before this manifest
 				// existed) would otherwise pay that cost every boot, forever.
 				if (const auto recorded = GetShaderCacheManifest().Get(GetManifestKey(diskPath))) {
-					if (std::filesystem::exists(shaderSourcePath)) {
-						if (const auto digest = GetShaderContentDigestTimed(shaderSourcePath, std::filesystem::path(shaderSourcePath).parent_path(), cache)) {
+					if (std::filesystem::exists(path)) {
+						if (computeSourceDigest()) {
 							decidedByDigest = true;
-							const auto sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest());
-							const auto combined = Util::ContentHash::CombineHashes(sourceDigest, GetPerShaderDefinesDigest(key));
+							const auto combined = Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key));
 							diskCacheOutdated = *recorded != combined.ToHex();
 							if (diskCacheOutdated) {
 								if (auto added = g_addedFeatureDefines.load(); added && !debugCompile && !GetShaderCacheManifest().GetContentKey(GetManifestKey(diskPath))) {
 									const auto oldKey = GetShaderString(shaderClass, shader, descriptor, true, added.get());
-									if (*recorded == Util::ContentHash::CombineHashes(sourceDigest, GetPerShaderDefinesDigest(oldKey)).ToHex())
+									if (*recorded == Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(oldKey)).ToHex())
 										equivalentCandidate = std::move(added);
 								}
 								logger::debug("Disk-cached shader {} outdated: content digest changed", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true));
@@ -2318,11 +2386,11 @@ namespace SIE
 						diskCacheOutdated = true;
 						logger::debug("Failed to read disk cache mtime for {}: {}", Util::WStringToString(diskPath), ec.message());
 					} else {
-						(void)std::filesystem::last_write_time(shaderSourcePath, ec);
+						(void)std::filesystem::last_write_time(path, ec);
 						if (ec) {
 							diskCacheOutdated = true;
-							logger::debug("Failed to read source mtime for {}: {}", Util::WStringToString(shaderSourcePath), ec.message());
-						} else if (GetMaxShaderMTime(shaderSourcePath, std::filesystem::path(shaderSourcePath).parent_path()) > diskCacheTime) {
+							logger::debug("Failed to read source mtime for {}: {}", Util::WStringToString(path), ec.message());
+						} else if (GetMaxShaderMTime(path, std::filesystem::path(path).parent_path()) > diskCacheTime) {
 							diskCacheOutdated = true;
 							logger::debug("Disk-cached shader {} outdated: source is newer than cache", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true));
 						}
@@ -2345,6 +2413,24 @@ namespace SIE
 						return nullptr;
 					}
 					return shaderBlob;
+				}
+			}
+
+			if (useDiskCache) {
+				const auto relative = GetManifestKey(diskPath);
+				const auto& pack = GetPrecompiledCache();
+				if (const auto recorded = pack.Digest(relative); recorded && (sourceDigest || computeSourceDigest())) {
+					if (*recorded == Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key)).ToHex()) {
+						auto blob = pack.Read(relative);
+						if (blob && HasDebugInfo(blob.get()) == debugCompile) {
+							if (!cache.AddCompletedShader(shaderClass, shader, descriptor, blob, true, a_taskGeneration))
+								return nullptr;
+							cache.RecordPrecompiledHit();
+							return blob;
+						}
+					} else {
+						cache.IncDigestMissTasks();
+					}
 				}
 			}
 
@@ -2372,10 +2458,6 @@ namespace SIE
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
 
-			const std::wstring path = GetShaderPath(
-				shader.shaderType == RE::BSShader::Type::ImageSpace ?
-					static_cast<const RE::BSImagespaceShader&>(shader).originalShaderName :
-					shader.fxpFilename);
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {
 				logger::error("Failed to compile {} shader {}::{:X}: {} does not exist", magic_enum::enum_name(shaderClass), magic_enum::enum_name(type), descriptor, pathString);
@@ -3670,22 +3752,31 @@ namespace SIE
 
 		winrt::com_ptr<ID3DBlob> ReadCachedStandaloneBlob(const std::wstring& diskPath, const std::string& manifestKey, const std::string& digest, ShaderCache& cache)
 		{
-			if (!std::filesystem::exists(diskPath))
-				return nullptr;
-			const auto recorded = GetShaderCacheManifest().Get(manifestKey);
-			if (!recorded)
-				return nullptr;
-			if (*recorded != digest) {
-				cache.IncDigestMissTasks();
-				return nullptr;
+			std::error_code ec;
+			if (std::filesystem::exists(diskPath, ec)) {
+				if (const auto recorded = GetShaderCacheManifest().Get(manifestKey)) {
+					if (*recorded == digest) {
+						cache.IncDigestHitTasks();
+						auto blob = ReadIntactBlob(diskPath);
+						if (blob && GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize()))
+							return blob;
+					} else {
+						cache.IncDigestMissTasks();
+					}
+				}
 			}
-			cache.IncDigestHitTasks();
-			auto blob = ReadIntactBlob(diskPath);
-			if (blob && !GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize())) {
-				logger::info("Recompiling standalone shader {}: cached bytes differ from the manifest record", manifestKey);
-				return nullptr;
+			const auto& pack = GetPrecompiledCache();
+			if (const auto recorded = pack.Digest(manifestKey)) {
+				if (*recorded == digest) {
+					if (auto blob = pack.Read(manifestKey)) {
+						cache.RecordPrecompiledHit();
+						return blob;
+					}
+				} else {
+					cache.IncDigestMissTasks();
+				}
 			}
-			return blob;
+			return nullptr;
 		}
 
 		std::vector<D3D_SHADER_MACRO> ToMacros(const std::vector<std::pair<std::string, std::optional<std::string>>>& defines)
@@ -3965,6 +4056,7 @@ namespace SIE
 		// Trailing slash so this can't false-positive-match a differently-named
 		// sibling directory (e.g. "PostProcessing/DoF" vs "PostProcessing/DoFExtra").
 		const std::string prefix = Util::WStringToString(std::wstring(relativeDir)) + "/";
+		GetPrecompiledCache().ExcludeDirectory(prefix);
 		{
 			std::scoped_lock lock(standaloneMutex);
 			for (auto it = standaloneCompilations.begin(); it != standaloneCompilations.end();) {
@@ -4240,6 +4332,7 @@ namespace SIE
 	// menu reads unsynchronized (the file-watcher thread calls DeleteDiskCacheFiles()).
 	void ShaderCache::DeleteDiskCache()
 	{
+		GetPrecompiledCache().ExcludeAll();
 		DeleteDiskCacheFiles(false);
 
 		{
@@ -4311,6 +4404,16 @@ namespace SIE
 		heldMismatchDefines.clear();
 
 		RefreshPreviousDiskCacheInfo();
+
+		std::error_code ec;
+		if (!cacheInfoLoaded && GetPrecompiledCache().Available() &&
+			(!std::filesystem::exists(DiskCachePath(), ec) || std::filesystem::is_empty(DiskCachePath(), ec)) && !ec) {
+			wrongRuntimeCache = Util::CacheInvalidation::CacheRuntime::Unknown;
+			g_addedFeatureDefines.store(nullptr);
+			WriteDiskCacheInfo();
+			logger::info("Using disk cache with installed precompiled shaders");
+			return;
+		}
 
 		{
 			std::optional<std::string> recordedRuntime;
@@ -5080,6 +5183,12 @@ namespace SIE
 	void ShaderCache::IncDigestHitTasks()
 	{
 		compilationSet.digestHitTasks++;
+	}
+
+	void ShaderCache::RecordPrecompiledHit()
+	{
+		IncDigestHitTasks();
+		++compilationSet.precompiledHitTasks;
 	}
 	void ShaderCache::IncDigestMissTasks()
 	{
@@ -6155,6 +6264,7 @@ namespace SIE
 		digestComputeCount = 0;
 		digestComputeTimeUs = 0;
 		digestHitTasks = 0;
+		precompiledHitTasks = 0;
 		digestMissTasks = 0;
 		contentStoreHitTasks = 0;
 		contentDedupeTasks = 0;

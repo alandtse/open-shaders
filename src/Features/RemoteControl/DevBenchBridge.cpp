@@ -690,6 +690,7 @@ namespace
 			{ "currentFailedCount", cache->GetCurrentFailedCount() },
 			{ "recentFailures", RecentFailuresToJson(cache->GetRecentCompileFailures()) },
 			{ "diskHitTasks", cache->GetDiskHitTasks() },
+			{ "precompiledHitTasks", cache->GetPrecompiledHitTasks() },
 			{ "digestHitTasks", cache->GetDigestHitTasks() },
 			{ "contentStoreHitTasks", cache->GetContentStoreHitTasks() },
 			{ "contentDedupeTasks", cache->GetContentDedupeTasks() },
@@ -1084,7 +1085,7 @@ namespace
 				cache->DeleteDiskCache();
 				cache->Clear();
 			});
-			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "on-disk + in-memory shader cache cleared; a full recompile follows (cold-compile benchmark)" } };
+			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "writable and in-memory caches cleared; precompiled pack bypassed until restart for a cold recompile" } };
 		}
 		if (action == "activeOnly") {
 			// Mirrors the in-game "smart clear" button's ActiveOnly scope: only evicts

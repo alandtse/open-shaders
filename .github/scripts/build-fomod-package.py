@@ -179,7 +179,7 @@ def build_root(args, config, project, available_variants, clang_available=False)
         option = pyfomod.Option()
         option.name = variant["name"]
         option.description = variant["description"]
-        option.files[f"{variant['staging_subdir']}/ShaderCache/"] = "ShaderCache"
+        option.files[f"{variant['staging_subdir']}/ShaderCache/"] = step["cache_destination"]
 
         option_type = pyfomod.Type()
         option_type.default = pyfomod.OptionType.OPTIONAL

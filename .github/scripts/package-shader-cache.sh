@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Zip a prepared ./ShaderCache directory into a distributable .7z. Includes an
-# empty SKSE/ folder alongside it so MO2/VFS installers root-detect the archive
-# correctly -- "ShaderCache" alone isn't a folder name their heuristics
-# recognize, so without an anchor like SKSE the mod can install one directory
-# too deep and never reach Data/ShaderCache/.
+# Stage the prepared ./ShaderCache tree at its installed read-only path.
 #
 # Usage: package-shader-cache.sh <output.7z>
 set -euo pipefail
 
-output="$1"
-mkdir -p SKSE
-7z a -t7z -mx=7 "$output" ./ShaderCache ./SKSE
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/SKSE/Plugins/CommunityShaders"
+cp -R ./ShaderCache "$stage/SKSE/Plugins/CommunityShaders/PrecompiledShaderCache"
+(cd "$stage" && 7z a -t7z -mx=7 cache.7z SKSE)
+mv -- "$stage/cache.7z" "$1"
