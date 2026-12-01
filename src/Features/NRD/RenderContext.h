@@ -20,6 +20,8 @@ namespace NRDRendering
 	ID3D11ShaderResourceView* Crop(Input slot, ID3D11ShaderResourceView* source);
 	void BindEye();
 	void UnbindEye();
+	/** @brief Active NRD service; null when the selected eye has no service. */
+	NRD* Service();
 	void ClearComputeBindings();
 	bool ShouldDeferAllocation();
 }

@@ -40,6 +40,7 @@
 #include "Features/ReverseZ.h"
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
+#include "Features/NRD.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
@@ -289,6 +290,7 @@ namespace
 			&globals::features::subsurfaceScattering,
 			&globals::features::lodShadows,
 			&globals::features::terrainShadows,
+			&globals::features::nrd,
 			&globals::features::screenSpaceGI,
 			&globals::features::skylighting,
 			&globals::features::skySync,

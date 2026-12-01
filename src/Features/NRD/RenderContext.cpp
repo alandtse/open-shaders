@@ -2,6 +2,7 @@
 #include "Buffer.h"
 #include "Policy.h"
 #include "Features/VR/NRDStereo.h"
+#include "Features/NRD.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -14,6 +15,12 @@ namespace NRDRendering
 		std::unique_ptr<ConstantBuffer> eyeCB;
 	}
 	uint32_t Eye() { return NRDStereo::Eye(); }
+	NRD* Service()
+	{
+		if (globals::game::isVR)
+			return NRDStereo::CurrentService();
+		return &globals::features::nrd;
+	}
 	void EyeTextureDesc(D3D11_TEXTURE2D_DESC& desc) { desc.Width = Util::EyeWidth(desc.Width); }
 	float2 FullSize()
 	{
