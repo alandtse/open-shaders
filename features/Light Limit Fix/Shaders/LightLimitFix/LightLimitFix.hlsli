@@ -393,7 +393,7 @@ namespace LightLimitFix
 		// - focusClip.w > EPSILON_DIVISION avoids div-by-zero NaN when the focus
 		//   matrix hasn't been populated yet (first frame of a scene load
 		//   before the engine's RenderShadowmaps has run the focus loop).
-		const uint focusShadowCount = DirectionalShadowLights[0].FocusShadowCount;
+		const uint focusShadowCount = shadow == 0.0 ? 0u : DirectionalShadowLights[0].FocusShadowCount;
 		[unroll] for (uint fi = 0; fi < 4; fi++)
 		{
 			[branch] if (fi >= focusShadowCount) break;
