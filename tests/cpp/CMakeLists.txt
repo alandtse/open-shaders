@@ -79,6 +79,7 @@ add_executable(
     test_lodshadow_update_budget.cpp
     test_atmospherelutcache.cpp
     test_water_reflection_schedule.cpp
+    test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp

@@ -202,10 +202,7 @@ void CloudShadows::SkyShaderHacks()
 		context->PSSetShaderResources(17, 1, &cubemapDepthSRV);
 
 		renderedLayersMask[side] |= 1u << layer;
-		// After a gap the faces not yet redrawn still hold the previous sky
-		if (globals::state->frameCount - lastCaptureFrame > kCaptureFramesPerCube)
-			captureResumeFrame = globals::state->frameCount;
-		lastCaptureFrame = globals::state->frameCount;
+		captureWindow.Record(globals::state->frameCount);
 		occlusionChanged = true;
 	}
 
@@ -283,10 +280,16 @@ void CloudShadows::ReflectionsPrepass()
 		if (std::exchange(occlusionChanged, false))
 			context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
 
-		ID3D11ShaderResourceView* srv = texCubemapCloudOccCopy->srv.get();
-		context->PSSetShaderResources(25, 1, &srv);
-		context->CSSetShaderResources(25, 1, &srv);
+		BindOcclusion();
 	}
+}
+
+void CloudShadows::BindOcclusion()
+{
+	ID3D11ShaderResourceView* srv = captureWindow.IsCurrent(globals::state->frameCount) ? texCubemapCloudOccCopy->srv.get() : nullptr;
+	auto context = globals::d3d::context;
+	context->PSSetShaderResources(25, 1, &srv);
+	context->CSSetShaderResources(25, 1, &srv);
 }
 
 void CloudShadows::EarlyPrepass()
@@ -297,20 +300,13 @@ void CloudShadows::EarlyPrepass()
 	}
 	globalRenderedMask = 0;
 
-	// Draws outside the reflections pass read t25 too; an occlusion older than one cube of captures belongs to another sky,
-	// and so do the faces not yet redrawn in the first cube after a gap
-	auto context = globals::d3d::context;
-	const uint frame = globals::state->frameCount;
-	const bool current = lastCaptureFrame != kNeverCaptured && frame - lastCaptureFrame <= kCaptureFramesPerCube &&
-	                     frame - captureResumeFrame >= kCaptureFramesPerCube;
-	if (current && std::exchange(occlusionChanged, false)) {
+	// Draws outside the reflections pass read t25 too
+	if (captureWindow.IsCurrent(globals::state->frameCount) && std::exchange(occlusionChanged, false)) {
 		CS_GPU_PASS("CloudShadows::OcclusionCopy");
-		context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
+		globals::d3d::context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
 	}
 
-	ID3D11ShaderResourceView* srv = current ? texCubemapCloudOccCopy->srv.get() : nullptr;
-	context->PSSetShaderResources(25, 1, &srv);
-	context->CSSetShaderResources(25, 1, &srv);
+	BindOcclusion();
 }
 
 void CloudShadows::SetupResources()
