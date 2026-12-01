@@ -683,10 +683,6 @@ namespace ShadowCasterManager
 				ObserveNativeShadowLight(entry.Light);
 				matched = nativeScene.OwnsStaticForLight(entry.Light, slot);
 			}
-			if (supported && s_frameNativePolicy.fullStaticAuthority && nativeScene.WantsExactShadowOrigins())
-				if (auto* ni = entry.Light->light.get())
-					nativeScene.ObserveScheduledShadowOrigin(ni, ShadowOrigin(ni));
-			// The optional origin observation does not change Full RT raster authority.
 			const bool native = DX12::NativeStaticAuthority(s_frameNativePolicy, supported, matched);
 			const auto it = s_splitState.find(entry.Light);
 			const bool omitted = it != s_splitState.end() && it->second.rasterOmitsNativeStatic;
@@ -4155,7 +4151,7 @@ namespace ShadowCasterManager
 			TracyPlot("scm.redraw.stall_over", (int64_t)s_schedDiag.stall_over_threshold);
 			TracyPlot("scm.redraw.demand_ratio", (double)s_schedDiag.demand_ratio);
 
-			// Live config plots — record the *current* settings on each frame so
+			// Live config plots â€” record the *current* settings on each frame so
 			// a single capture spanning a settings change captures both sides.
 			TracyPlot("cfg.ShadowLightCount", (int64_t)s_settings.ShadowLightCount);
 			TracyPlot("cfg.MaxRedrawPerFrame", (int64_t)s_settings.MaxRedrawPerFrame);

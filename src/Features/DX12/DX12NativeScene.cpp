@@ -377,9 +377,7 @@ void DX12NativeScene::PreShadowMaps()
 		const auto mode = DX12::SelectSCMNativeMode(control.IsActive(), globals::game::isVR,
 			control.IsShadowOffloadMode(), control.IsFullRTMode(), CanOffloadShadowsInCurrentCell());
 		const auto previous = frameNativeMode.exchange(mode, std::memory_order_acq_rel);
-		constexpr bool exact = false;
-		const bool previousExact = frameExactShadowLights.exchange(exact, std::memory_order_acq_rel);
-		if (previous != mode || previousExact != exact) {
+		if (previous != mode) {
 			std::scoped_lock lock(runtimeLightMutex);
 
 			runtimeLightFrame = UINT32_MAX;
@@ -441,22 +439,6 @@ namespace
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 		}
 	}
-}
-
-// Only opaque identities and frame-local origin values are submitted to native tracing.
-void DX12NativeScene::ObserveScheduledShadowOrigin(const RE::NiLight* light, const RE::NiPoint3& origin)
-{
-	if (!frameExactShadowLights.load(std::memory_order_relaxed) || GetFrameNativeMode() != DX12::SCMNativeMode::FullRT ||
-		!light || !std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z))
-		return;
-	const auto frame = globals::game::graphicsState->GetFrameCount();
-	std::scoped_lock lock(runtimeLightMutex);
-	if (scheduledOriginsFrame != frame) {
-		scheduledOrigins.clear();
-		scheduledOriginsFrame = frame;
-	}
-	if (scheduledOrigins.size() < DX12::kMaxPreparedLights)
-		scheduledOrigins.try_emplace(reinterpret_cast<uintptr_t>(light), float3{ origin.x, origin.y, origin.z });
 }
 
 void DX12NativeScene::OnOpaqueRasterReady()
@@ -662,8 +644,6 @@ void DX12NativeScene::OnRuntimeDisabled()
 	loadingResetPending.store(false, std::memory_order_release);
 	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
 	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
-	frameExactShadowLights.store(false, std::memory_order_relaxed);
-	movingOriginCount.store(0, std::memory_order_relaxed);
 	if (!nativeSessionStarted)
 		return;
 	nativeSessionStarted = false;
@@ -760,7 +740,6 @@ json DX12NativeScene::GetStatus() const
 		{ "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
-		{ "movingOrigins", movingOriginCount.load(std::memory_order_relaxed) },
 		{ "producedVisibilitySlices", shadows.LastVisibilityCount() } };
 	if (characterCasters) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
