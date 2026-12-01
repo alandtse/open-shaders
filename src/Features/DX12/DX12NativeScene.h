@@ -62,7 +62,6 @@ struct DX12NativeScene final : OverlayFeature
 			return false;
 		acceleration.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
-		shadowLights.store(nullptr, std::memory_order_release);
 		return true;
 	}
 	void LoadSettings(json& a_input) override;
@@ -73,14 +72,9 @@ struct DX12NativeScene final : OverlayFeature
 	bool WantsDepthPrepassReadyHook() const override;
 	void OnDepthPrepassReady() override;
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
-	void ObserveSCMRigidCaster(RE::BSGeometry& geometry, bool requireStability = false);
-	/** @brief SCM hands native-owned lights' static casters to RayQuery and retains movers. */
-	bool OwnsStaticForLight(RE::BSShadowLight* light, int32_t slot) const;
+	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
 	DX12::SCMNativeMode GetFrameNativeMode() const;
-	// Snapshot LLF/SCM point-light parameters without altering the DX11 light.
-	void ObserveRuntimeLight(RE::BSShadowLight* light, uint32_t referenceID, bool flickers,
-		const RE::NiPoint3& restOrigin);
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
@@ -121,7 +115,6 @@ private:
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
-	std::atomic<std::shared_ptr<const std::vector<DX12::PreparedLight>>> shadowLights;
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<DX12::SCMNativeMode> frameNativeMode{ DX12::SCMNativeMode::Disabled };
 	std::atomic<uint32_t> frameNativeModeID{ UINT32_MAX };
@@ -132,16 +125,6 @@ private:
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<bool> additivePreparedEmission{ true };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
-	struct RuntimeLightSample
-	{
-		const RE::NiLight* source = nullptr;  // Identity of the SCM light actually observed.
-		uint32_t referenceID = 0;             // Corresponding prepared native-scene emitter.
-		DX12::PreparedLight value;
-	};
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };
-	mutable std::atomic<uint64_t> ownershipGranted{ 0 };
-	mutable std::mutex runtimeLightMutex;
-	uint32_t runtimeLightFrame = UINT32_MAX;
-	std::vector<RuntimeLightSample> runtimeLightSamples;
 };

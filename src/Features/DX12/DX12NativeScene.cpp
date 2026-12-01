@@ -208,115 +208,6 @@ DX12::SCMNativeMode DX12NativeScene::GetFrameNativeMode() const
 	return frameNativeMode.load(std::memory_order_acquire);
 }
 
-bool DX12NativeScene::OwnsStaticForLight(RE::BSShadowLight* light, int32_t slot) const
-{
-	// SCM keeps raster dynamic casters unconditionally. Static casters may be
-	// omitted only when this exact runtime light was matched to a native emitter
-	// in the current frame; a nearby prepared light is not sufficient proof.
-	if (!light || slot < 0 ||
-		light->GetIsFrustumOrDirectionalLight() || !globals::game::graphicsState)
-		return false;
-	const auto scene = acceleration.GetScene();
-	const auto lights = shadowLights.load(std::memory_order_acquire);
-	const auto* ni = light->light.get();
-	if (!scene || !scene->acceleration || !lights || !ni ||
-		scene->scope != shadowLightScope.load(std::memory_order_acquire))
-		return false;
-
-	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	std::scoped_lock lock(runtimeLightMutex);
-	if (runtimeLightFrame != frame)
-		return false;
-
-	const auto found = std::ranges::find_if(runtimeLightSamples, [ni](const RuntimeLightSample& sample) {
-		return sample.source == ni;
-	});
-	if (found == runtimeLightSamples.end())
-		return false;
-
-	// The shader admits only the published prepared lights. Never suppress a
-	// raster static caster for a light not actually selected for DX12 tracing.
-	const size_t limit = std::min(lights->size(), size_t{ DX12Native::kMaxShadowLights });
-	for (size_t i = 0; i < limit; ++i) {
-		const auto& candidate = (*lights)[i];
-		if (candidate.referenceID != 0 && candidate.referenceID == found->referenceID) {
-			ownershipGranted.fetch_add(1, std::memory_order_relaxed);
-			return true;
-		}
-	}
-	return false;
-}
-
-void DX12NativeScene::ObserveRuntimeLight(RE::BSShadowLight* light, uint32_t referenceID,
-	bool /*flickers*/, const RE::NiPoint3& restOrigin)
-{
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
-		!light || light->GetIsFrustumOrDirectionalLight() || !globals::game::graphicsState)
-		return;
-	auto* ni = light->light.get();
-	const auto lights = shadowLights.load(std::memory_order_acquire);
-	if (!ni || !lights)
-		return;
-	const auto& rt = ni->GetLightRuntimeData();
-	const auto& position = ni->world.translate;
-	if (!std::isfinite(rt.radius.x) || rt.radius.x <= 0.0f ||
-		!std::isfinite(rt.fade) || !std::isfinite(rt.diffuse.red) ||
-		!std::isfinite(rt.diffuse.green) || !std::isfinite(rt.diffuse.blue) ||
-		!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
-		return;
-
-	const DX12::PreparedLight* matched = nullptr;
-	if (referenceID != 0) {
-		const auto it = std::ranges::find_if(*lights, [referenceID](const auto& candidate) {
-			return candidate.referenceID == referenceID;
-		});
-		if (it == lights->end())
-			return;  // Never let a different nearby light inherit this source's animation.
-		matched = &*it;
-	} else {
-		float bestDistanceSquared = std::numeric_limits<float>::infinity();
-		for (const auto& candidate : *lights) {
-			const float dx = candidate.position.x - restOrigin.x;
-			const float dy = candidate.position.y - restOrigin.y;
-			const float dz = candidate.position.z - restOrigin.z;
-			const float errorSquared = dx * dx + dy * dy + dz * dz;
-			const float tolerance = std::clamp(candidate.radius * 0.01f, 4.0f, 32.0f);
-			if (std::isfinite(errorSquared) && errorSquared < bestDistanceSquared &&
-				errorSquared <= tolerance * tolerance) {
-				bestDistanceSquared = errorSquared;
-				matched = &candidate;
-			}
-		}
-	}
-	if (!matched)
-		return;
-	DX12::PreparedLight live = *matched;
-	live.position = float3{ position.x, position.y, position.z };
-	live.radius = rt.radius.x;
-	live.color = float3{ rt.diffuse.red, rt.diffuse.green, rt.diffuse.blue };
-	live.fade = rt.fade;
-	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	std::scoped_lock lock(runtimeLightMutex);
-	if (runtimeLightFrame != frame) {
-		runtimeLightFrame = frame;
-		runtimeLightSamples.clear();
-	}
-	// A prepared emitter must not accidentally account for two different SCM
-	// lights that happen to occupy the same position.
-	const auto it = std::ranges::find_if(runtimeLightSamples, [ni](const auto& sample) {
-		return sample.source == ni;
-	});
-	if (it != runtimeLightSamples.end()) {
-		it->referenceID = matched->referenceID;
-		it->value = live;
-	} else if (runtimeLightSamples.size() < DX12Native::kMaxShadowLights &&
-			   !std::ranges::any_of(runtimeLightSamples, [&](const auto& sample) {
-				   return sample.referenceID == matched->referenceID;
-			   })) {
-		runtimeLightSamples.push_back({ ni, matched->referenceID, live });
-	}
-}
-
 bool DX12NativeScene::WantsRenderPassHook() const
 {
 	return globals::features::dx12Control.IsActive() && !globals::game::isVR;
@@ -369,31 +260,15 @@ void DX12NativeScene::PreShadowMaps()
 	nativeSessionStarted = true;
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
 	if (frameNativeModeID.load(std::memory_order_acquire) != frame) {
-		const auto& control = globals::features::dx12Control;
-		const auto mode = DX12::SelectSCMNativeMode(control.IsActive(), globals::game::isVR,
-			control.IsShadowOffloadMode(), control.IsFullRTMode(), CanOffloadShadowsInCurrentCell());
-		const auto previous = frameNativeMode.exchange(mode, std::memory_order_acq_rel);
-		if (previous != mode) {
-			std::scoped_lock lock(runtimeLightMutex);
-
-			runtimeLightFrame = UINT32_MAX;
-			runtimeLightSamples.clear();
-		}
+		frameNativeMode.store(DX12::SCMNativeMode::FullRT, std::memory_order_release);
 		frameNativeModeID.store(frame, std::memory_order_release);
 	}
 	auto grid = globals::features::dx12Resources.GetGrid();
 	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
 		shadowLightScope.store(0, std::memory_order_release);
-		shadowLights.store(nullptr, std::memory_order_release);
 		return;
 	}
 	shadowLightScope.store(grid->requested.front().scope, std::memory_order_release);
-	// SCM reads a single per-frame publication without re-enumerating tiles
-	// for every shadow light; the same ordered sources feed RayQuery.
-	if (GetFrameNativeMode() != DX12::SCMNativeMode::FullRT)
-		shadowLights.store(std::make_shared<const std::vector<DX12::PreparedLight>>(
-							   globals::features::dx12Resources.GetPreparedLights()),
-			std::memory_order_release);
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS
 	// allocations and command recording run as bounded shared-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
@@ -514,11 +389,12 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return nullptr;
-	ObserveSCMRigidCaster(*pass->geometry, true);
+	ObserveRigidCaster(*pass->geometry);
+	AuditCasterCoverage(*pass->geometry);
 	return nullptr;
 }
 
-void DX12NativeScene::ObserveSCMRigidCaster(RE::BSGeometry& geometry, bool requireStability)
+void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 {
 	// SCM and already-submitted opaque render passes share this bounded
 	// CPU-only capture path. No scene traversal, readback or GPU wait.
@@ -569,7 +445,7 @@ void DX12NativeScene::ObserveSCMRigidCaster(RE::BSGeometry& geometry, bool requi
 	                             std::format("{:06X}:{}", reference->GetLocalFormID(), file->GetFilename()) :
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
-	candidate.requiresStability = requireStability;
+	candidate.requiresStability = true;
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
@@ -614,13 +490,6 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	frameNativeMode.store(DX12::SCMNativeMode::Disabled, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
-		shadowLights.store(nullptr, std::memory_order_release);
-		{
-			std::scoped_lock lock(runtimeLightMutex);
-			runtimeLightFrame = UINT32_MAX;
-			runtimeLightSamples.clear();
-
-		}
 		raster.Reset();
 		shadows.Reset();
 		acceleration.Reset();
@@ -641,13 +510,6 @@ void DX12NativeScene::OnRuntimeDisabled()
 		return;
 	nativeSessionStarted = false;
 	shadowLightScope.store(0, std::memory_order_release);
-	shadowLights.store(nullptr, std::memory_order_release);
-	{
-		std::scoped_lock lock(runtimeLightMutex);
-		runtimeLightFrame = UINT32_MAX;
-		runtimeLightSamples.clear();
-
-	}
 	raster.Reset();
 	shadows.Reset();
 	acceleration.Stop();
@@ -728,8 +590,7 @@ json DX12NativeScene::GetStatus() const
 	} else {
 		status["tlas"] = { { "published", false } };
 	}
-	status["ownership"] = { { "granted", ownershipGranted.load(std::memory_order_relaxed) },
-		{ "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
+	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
 		{ "producedVisibilitySlices", shadows.LastVisibilityCount() } };
