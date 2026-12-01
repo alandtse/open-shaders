@@ -262,10 +262,10 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float v1 = BeforeAt(int2(texel) + int2(1, 0));
 		const float v2 = BeforeAt(int2(texel) + int2(0, -1));
 		const float v3 = BeforeAt(int2(texel) + int2(0, 1));
-		const float n0 = v0 != 0.0 && SDDecodeKind(v0) != kind ? height : SDDecodeHeight(v0);
-		const float n1 = v1 != 0.0 && SDDecodeKind(v1) != kind ? height : SDDecodeHeight(v1);
-		const float n2 = v2 != 0.0 && SDDecodeKind(v2) != kind ? height : SDDecodeHeight(v2);
-		const float n3 = v3 != 0.0 && SDDecodeKind(v3) != kind ? height : SDDecodeHeight(v3);
+		const float n0 = v0 != 0.0 && SDDecodeKind(v0) != kind ? height : SDDecodeHeight(v0) * SurfaceResponse[kind].w;
+		const float n1 = v1 != 0.0 && SDDecodeKind(v1) != kind ? height : SDDecodeHeight(v1) * SurfaceResponse[kind].w;
+		const float n2 = v2 != 0.0 && SDDecodeKind(v2) != kind ? height : SDDecodeHeight(v2) * SurfaceResponse[kind].w;
+		const float n3 = v3 != 0.0 && SDDecodeKind(v3) != kind ? height : SDDecodeHeight(v3) * SurfaceResponse[kind].w;
 		float pull = sign(n0 - height) * max(abs(n0 - height) - maxStep, 0.0);
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);

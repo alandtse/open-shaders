@@ -1558,7 +1558,7 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 	const float lift = bodyCount > 0 && std::abs(bodyOffset / bodyCount) < 0.5 * applied ? applied : 0.0f;
 	const float shapeReach = std::max(kFootReach, wadeHeight + kWadeReachMargin);
 	const bool booted = oriented && !a_actor->IsDead() && !a_actor->IsInRagdollState();
-	if (contactScratch.empty())
+	if (actorCollisionShapes.empty())
 		actorNoShapes.fetch_add(1, std::memory_order_relaxed);
 	if (SnowDeformationMath::ShouldEmitRootFallbackPrint(!actorCollisionShapes.empty(), !contactScratch.empty()) &&
 		a_stamps.size() < kMaxStamps && a_stamps.size() - firstStamp < kMaxStampsPerActor) {
@@ -1566,7 +1566,11 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		const bool pressed = clearance <= kGroundClearance && clearance >= -kBelowGroundLimit;
 		float motionX = 0.0f;
 		float motionY = 0.0f;
+		const auto previous = shapeMotion.find(a_actor);
+		const bool wasPressed = previous != shapeMotion.end() && previous->second.frame + 1 == gatherFrame && previous->second.contact;
 		TrackShapeMotion(a_actor, position, pressed, motionX, motionY);
+		if (!wasPressed)
+			motionX = motionY = 0.0f;
 		if (pressed) {
 			const float boundWidth = a_actor->GetBoundMax().x - a_actor->GetBoundMin().x;
 			const float radius = std::clamp(boundWidth, kActorFallbackMinBoundWidth, kActorFallbackMaxBoundWidth) * kActorFallbackRadiusScale;
