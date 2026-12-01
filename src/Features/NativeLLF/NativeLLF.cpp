@@ -70,7 +70,7 @@ namespace NativeLLF
 			{
 				auto result = func(node, target, hits, sunlight, lightLevel, reference, shadowMask);
 				if (globals::shaderCache->IsEnabled())
-					Get().AddParticleLuminance(target, hits, result);
+					Get().AddSupplementalLuminance(node, &reference, target, hits, result);
 				return result;
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -166,6 +166,30 @@ namespace NativeLLF
 			const float cosineSquared = std::min(cosine * cosine, 1.0f);
 			return std::clamp(1.0f - (1.0f - cosineSquared) * cone.w /
 			                               std::max(cosineSquared, 1e-6f), 0.0f, 1.0f);
+		}
+
+		float EvaluateEmitterLuminance(const Source& source, const ClusteredLighting::LightData& data,
+			const RE::NiPoint3& target, bool particle)
+		{
+			const auto& emitter = source.light;
+			const float3 direction{ target.x - emitter.position.x, target.y - emitter.position.y, target.z - emitter.position.z };
+			const float distanceSquared = direction.Dot(direction);
+			const float cone = ConeFalloff(source, direction, distanceSquared);
+			float attenuation;
+			if (particle) {
+				attenuation = ISLMath::ParticleFalloff(distanceSquared, data.radius);
+			} else if (data.lightFlags.any(F::InverseSquare)) {
+				const float fade = std::clamp((data.radius - std::sqrt(distanceSquared)) * data.fadeZone, 0.0f, 1.0f);
+				attenuation = ISLMath::ScaledUnitsSq * fade * fade * (3.0f - 2.0f * fade) /
+				              std::max(distanceSquared + data.sizeBias, 1e-6f);
+			} else {
+				attenuation = std::clamp(1.0f - distanceSquared * data.invRadius * data.invRadius, 0.0f, 1.0f);
+			}
+			const float3 weights = particle ? float3{ ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue } :
+			                                float3{ 1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f };
+			const float meanColor = emitter.color.Dot(weights);
+			const float luminance = meanColor * emitter.fade * attenuation * cone;
+			return std::isfinite(luminance) ? std::max(luminance, 0.0f) : 0.0f;
 		}
 
 		bool Valid(const ClusteredLighting::LightData& value)
@@ -361,40 +385,28 @@ namespace NativeLLF
 			(referenceEntry != frame->sourceIndices.end() && referenceEntry->second == index))
 			return 0.0f;
 
-		const float3 direction{ target.x - emitter.position.x, target.y - emitter.position.y, target.z - emitter.position.z };
-		const float distanceSquared = direction.Dot(direction);
-		const float cone = ConeFalloff(source, direction, distanceSquared);
-		const auto& data = frame->raster[index];
-		float attenuation;
-		if (data.lightFlags.any(F::InverseSquare)) {
-			const float fade = std::clamp((data.radius - std::sqrt(distanceSquared)) * data.fadeZone, 0.0f, 1.0f);
-			attenuation = ISLMath::ScaledUnitsSq * fade * fade * (3.0f - 2.0f * fade) /
-			              std::max(distanceSquared + data.sizeBias, 1e-6f);
-		} else {
-			attenuation = std::clamp(1.0f - distanceSquared * data.invRadius * data.invRadius, 0.0f, 1.0f);
-		}
-		const float meanColor = (emitter.color.x + emitter.color.y + emitter.color.z) * (1.0f / 3.0f);
-		const float luminance = meanColor * emitter.fade * attenuation * cone;
-		return std::isfinite(luminance) ? std::max(luminance, 0.0f) : 0.0f;
+		return EvaluateEmitterLuminance(source, frame->raster[index], target, false);
 	}
 
-	void Producer::AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const
+	void Producer::AddSupplementalLuminance(const RE::ShadowSceneNode* node, const RE::NiLight* reference,
+		const RE::NiPoint3& target, int& hits, float& luminance) const
 	{
 		const auto frame = GetLatest();
-		if (!frame || !frame->particleDetectionEnabled || !frame->particleCount)
+		if (!frame || frame->sceneIdentity != reinterpret_cast<uintptr_t>(node))
 			return;
 
-		const float3 weights{ ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue };
-		for (const auto& source : frame->sources) {
-			const auto& light = source.light;
-			if ((light.flags & PointLightFlags::ToMask(F::Particle)) == 0)
+		const auto referenceEntry = frame->sourceIndices.find(reinterpret_cast<uintptr_t>(reference));
+		for (uint32_t index = 0; index < frame->sources.size(); ++index) {
+			const auto& source = frame->sources[index];
+			const auto& data = frame->raster[index];
+			const bool particle = data.lightFlags.any(F::Particle);
+			if (source.light.runtimeIdentity ||
+				!(particle ? frame->particleDetectionEnabled : source.prepared) ||
+				(referenceEntry != frame->sourceIndices.end() && referenceEntry->second == index))
 				continue;
-			const float3 direction{ target.x - light.position.x, target.y - light.position.y, target.z - light.position.z };
-			const float distanceSquared = direction.Dot(direction);
-			const float falloff = ISLMath::ParticleFalloff(distanceSquared, light.radius) *
-			                      ConeFalloff(source, direction, distanceSquared);
-			const float contribution = light.color.Dot(weights) * light.fade * falloff;
-			if (std::isfinite(contribution) && contribution > 0.0f) {
+
+			const float contribution = EvaluateEmitterLuminance(source, data, target, particle);
+			if (contribution > 0.0f) {
 				luminance += contribution;
 				++hits;
 			}
@@ -724,6 +736,7 @@ namespace NativeLLF
 		}
 		auto next = std::make_shared<Frame>();
 		next->frame = frame;
+		next->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
 		next->particleDetectionEnabled = particleInput.DetectionEnabled();
 		if (const auto* cell = Util::GetPlayerCell()) next->cell = cell->GetFormID();
 		next->raster.reserve(capacity);
@@ -823,7 +836,9 @@ namespace NativeLLF
 			if (!prepared.referenceID || livePlaced.contains(prepared.referenceID))
 				continue;
 			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(prepared.referenceID);
-			auto* base = ref ? ref->GetObjectReference() : nullptr;
+			if (!ref || ref->IsDisabled() || ref->IsDeleted())
+				continue;
+			auto* base = ref->GetObjectReference();
 			const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr;
 			if (!form)
 				continue;

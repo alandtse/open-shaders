@@ -29,6 +29,7 @@ namespace NativeLLF
 	struct Frame
 	{
 		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
+		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
 		uint64_t backgroundGroupingPublications = 0;
@@ -63,8 +64,9 @@ namespace NativeLLF
 		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
 		/** @brief Evaluate a published point or spot emitter for the engine's gameplay light query. */
 		std::optional<float> GetPointLuminance(const RE::NiLight* light, const RE::NiLight* reference, const RE::NiPoint3& target) const;
-		/** @brief Accumulate gameplay luminance from the latest published native particle emitters. */
-		void AddParticleLuminance(const RE::NiPoint3& target, int& hits, float& luminance) const;
+		/** @brief Add native emitters that have no direct engine luminance callback. */
+		void AddSupplementalLuminance(const RE::ShadowSceneNode* node, const RE::NiLight* reference,
+			const RE::NiPoint3& target, int& hits, float& luminance) const;
 		void Reset();
 	private:
 		ParticleLighting::Pipeline particleInput;
