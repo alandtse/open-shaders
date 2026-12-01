@@ -142,10 +142,14 @@ namespace DX12Native
 		if (finished == UINT64_MAX)
 			return;
 		for (auto& slot : slots) {
-			if (slot && slot.use_count() == 1 && slot->readyValue != UINT64_MAX && slot->readyValue <= finished) {
+			if (!slot || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
+				continue;
+			// A completed visibility texture no longer needs its character
+			// TLAS. Temporal consumers only retain visibility and receiver depth.
+			slot->characters.reset();
+			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
-				slot->characters.reset();
 				slot->nativeLights.reset();
 			}
 		}

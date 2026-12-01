@@ -100,6 +100,14 @@ bool NativeSampleFrame(Texture2DArray<uint> words, NativeReceiverSample sample, 
 {
     value = 1.0;
     if (index == kNoLightShadowIndex || sample.mask == 0u || (index >> 5u) >= sample.extent.z) return false;
+    // Raw and directly sampled pixels take a single load without a loop.
+    if (sample.mask == (1u << 12u)) {
+        uint2 coord = uint2(sample.logical);
+        if (sample.checker) coord.x >>= 1u;
+        uint word = words.Load(int4(coord, index >> 5u, 0));
+        value = (word & (1u << (index & 31u))) == 0u ? 1.0 : 0.0;
+        return true;
+    }
     uint mask = sample.mask;
     float weighted = 0.0, total = 0.0;
     [loop] while (mask != 0u) {
