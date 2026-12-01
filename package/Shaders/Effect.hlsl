@@ -609,6 +609,16 @@ float3 GetWeatherEffectLighting(bool isSkyObject)
 #	endif
 }
 
+float3 LimitWeatherEffectLighting(float3 weatherReference, float3 sceneReference)
+{
+	if (SharedData::InInterior || !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
+		return weatherReference;
+
+	// Limit the authored light before splitting it, so lost sunlight cannot reappear as ambient.
+	float available = Color::RGBToLuminance(sceneReference) * SharedData::csUtilitySettings.effectBrightness;
+	return weatherReference * saturate(available / max(Color::RGBToLuminance(weatherReference), EPSILON_DIVISION));
+}
+
 void ExtractEffectLightingReference(
 	float3 inputReference,
 	float3 ambientReference,
@@ -694,6 +704,8 @@ float3 GetLightingColor(
 		float3 weatherReference = Color::EffectLightToGamma(color);
 		float3 ambientReference = Color::EffectLightToGamma(sceneAmbientColor);
 		float3 directionalReference = Color::EffectLightToGamma(GetEffectDirectionalLighting());
+		if (!isSkyObject)
+			weatherReference = LimitWeatherEffectLighting(weatherReference, ambientReference + directionalReference);
 		ExtractEffectLightingReference(weatherReference, ambientReference, directionalReference, dirColor, ambientColor);
 		applyWeatherInfluenceToShadows = ENABLE_LL && lightingInfluence > 0.0 && lightingInfluence < 1.0;
 		if (applyWeatherInfluenceToShadows) {
@@ -922,11 +934,10 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		float3 sunLight = ShadowSampling::GetDirectionalLighting();
 		float3 sceneLight = ShadowSampling::GetSceneLightingColor(worldPosition);
 		float3 shadowedSceneLight = sceneLight * (1.0 - saturate(sunLight * (1.0 - sunlightTransmission) / max(sceneLight, EPSILON_DIVISION)));
-		return materialColor * Color::EffectLightToGamma(shadowedSceneLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI);
-	}
+		color = materialColor * Color::EffectLightToGamma(shadowedSceneLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI);
+	} else
 #		endif
-
-	if (useAmbientEffectLighting) {
+		if (useAmbientEffectLighting) {
 		dirColor *= sunlightTransmission;
 		float brightness = isSkyObject ? SharedData::csUtilitySettings.skyStaticBrightness : SharedData::csUtilitySettings.effectBrightness;
 		float3 lighting = Color::EffectLightToGamma(Color::WeatherEffect(dirColor + ambientColor, isSkyObject));
@@ -940,9 +951,13 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
 			if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
 				shadowScale *= GetAuthoredColorScale(sceneReference);
+#		if defined(EFFECTS11)
+			if (SharedData::enbSettings.Enable)
+				shadowScale *= SharedData::csUtilitySettings.skyStaticBrightness;
+#		endif
 		}
-		float3 reference = Color::EffectLightToGamma(isSkyObject ? color : GetWeatherEffectLighting(false)) * shadowScale;
-		color = isSkyObject ? reference : materialColor * Color::EffectLighting(reference);
+		float3 reference = isSkyObject ? Color::EffectLightToGamma(color) : LimitWeatherEffectLighting(Color::EffectLightToGamma(GetWeatherEffectLighting(false)), sceneReference);
+		color = isSkyObject ? reference * shadowScale : materialColor * Color::EffectLighting(reference * shadowScale);
 	}
 	return color;
 }

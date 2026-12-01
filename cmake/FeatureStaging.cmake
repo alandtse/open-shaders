@@ -47,3 +47,17 @@ function(feature_ini_stage content out_alpha_var out_beta_var)
         set(${out_beta_var} FALSE PARENT_SCOPE)
     endif()
 endfunction()
+
+function(feature_ini_default_disabled content is_alpha is_beta out_var)
+    string(TOLOWER "${content}" _content)
+    if(
+        (is_alpha OR is_beta)
+        AND NOT _content
+            MATCHES
+            "(^|[\r\n])[ \t]*enableatboot[ \t]*=[ \t]*(true|1|yes|on)([ \t\r\n;#]|$)"
+    )
+        set(${out_var} TRUE PARENT_SCOPE)
+    else()
+        set(${out_var} FALSE PARENT_SCOPE)
+    endif()
+endfunction()

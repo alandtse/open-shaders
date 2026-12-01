@@ -107,12 +107,15 @@ namespace ViewAtmosphere
 	{
 		// Material samplers need not wrap. Explicitly join the azimuth seam.
 		uvw.x = frac(uvw.x);
+		float3 color;
 		if (uvw.x < 0.5 / 32.0 || uvw.x > 31.5 / 32.0) {
 			const float weight = frac(uvw.x * 32.0 + 0.5);
-			return lerp(source.SampleLevel(samp, float3(31.5 / 32.0, uvw.yz), 0).rgb,
+			color = lerp(source.SampleLevel(samp, float3(31.5 / 32.0, uvw.yz), 0).rgb,
 				source.SampleLevel(samp, float3(0.5 / 32.0, uvw.yz), 0).rgb, weight);
+		} else {
+			color = source.SampleLevel(samp, uvw, 0).rgb;
 		}
-		return source.SampleLevel(samp, uvw, 0).rgb;
+		return color;
 	}
 
 	Medium SampleReflection(float2 uv, float distance, SamplerState samp)

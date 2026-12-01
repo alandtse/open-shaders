@@ -280,6 +280,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.ClipDistance.x = VRout.ClipDistance;
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
+#	if defined(PHYSICAL_SKY) && defined(TEX) && defined(CLOUDS)
+	if (SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds &&
+		(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		vsout.Position = float4(2, 0, 0, 1);
+#	endif
 	return vsout;
 }
 #endif
@@ -376,16 +381,16 @@ Texture2D<float> TexDepthSampler : register(t17);
 #	if defined(PHYSICAL_SKY)
 float GetPhysSkyCloudShadow(float3 viewDir, uint2 pxCoord)
 {
+	float shadow = 0.0;
 	if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0) {
 #		if defined(CLOUD_SHADOWS)
 		float cloudCubeSample = CloudShadows::CloudShadowsTexture.SampleLevel(SampBaseSampler, viewDir, 0).x;
-		return saturate(cloudCubeSample * SharedData::cloudShadowsSettings.Opacity);
-#		else
-		return 0.0;
+		shadow = saturate(cloudCubeSample * SharedData::cloudShadowsSettings.Opacity);
 #		endif
+	} else {
+		shadow = PhysSky::GetApShadow(pxCoord);
 	}
-
-	return PhysSky::GetApShadow(pxCoord);
+	return shadow;
 }
 #	endif
 
@@ -536,7 +541,11 @@ PS_OUTPUT main(PS_INPUT input)
 #		endif
 
 #		if defined(CR_CLOUDS)
-	if (SharedData::cloudRelightSettings.enabled) {
+	bool relightClouds = SharedData::cloudRelightSettings.enabled;
+#			if defined(PS_CLOUDS)
+	relightClouds = relightClouds && !SharedData::physSkyData.enabled;
+#			endif
+	if (relightClouds) {
 		if (composeAuthoredSky)
 			baseColor.xyz = Color::DecodeAuthoredColor(baseColor.xyz);
 		float3 viewDir = normalize(input.WorldPosition.xyz);

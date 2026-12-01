@@ -20,7 +20,7 @@ private:
 public:
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		float Amplitude = 40.0f;
 		float BaseSpeed = 0.2f;
 		float WindSpeedGain = 0.7f;
