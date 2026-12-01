@@ -257,22 +257,25 @@ std::string LightLimitFix::GetDisplayName()
 
 void LightLimitFix::DrawSettings()
 {
-	ShadowCasterManager::ClearHighlight();
-	ShadowCasterManager::SetHoveredLight(0);
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
+	if (!native) {
+		ShadowCasterManager::ClearHighlight();
+		ShadowCasterManager::SetHoveredLight(0);
+	}
 
 	if (!Util::BeginPillTabBar("##LightLimitFixTabs"))
 		return;
 
-	const bool selectShadows = globals::menu->ConsumeSectionAnchor("ShadowLimitFix");
+	const bool selectShadows = !native && globals::menu->ConsumeSectionAnchor("ShadowLimitFix");
 	if (selectShadows)
 		ImGui::SetScrollHereY(0.0f);
-	if (Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
+	if (!native && Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
 			selectShadows ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		ShadowCasterManager::DrawSettings(settings.ShadowSettings, settings.SoftShadowScale);
 		Util::EndPillTabItem();
 	}
 
-	if (Util::BeginPillTabItem(T("feature.light_limit_fix.contact_shadows_header", "Contact Shadows"))) {
+	if (!native && Util::BeginPillTabItem(T("feature.light_limit_fix.contact_shadows_header", "Contact Shadows"))) {
 		DrawContactShadowSettings();
 		Util::EndPillTabItem();
 	}
@@ -600,6 +603,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 
 void LightLimitFix::SetupResources()
 {
+	const bool native = globals::features::dx12Control.UsesNativeLLF();
 	auto screenSize = globals::state->screenSize;
 	if (globals::game::isVR)
 		screenSize.x *= .5;
@@ -613,8 +617,10 @@ void LightLimitFix::SetupResources()
 
 		lightBuildingCB = new ConstantBuffer(ConstantBufferDesc<LightBuildingCB>(), "LLF::LightBuildingCB");
 		lightCullingCB = new ConstantBuffer(ConstantBufferDesc<LightCullingCB>(), "LLF::LightCullingCB");
-		shadowDemandCB = new ConstantBuffer(ConstantBufferDesc<ShadowDemandCB>(), "LLF::ShadowDemandCB");
-		shadowDepthPyramidCB = new ConstantBuffer(ConstantBufferDesc<ShadowDepthPyramidCB>(), "LLF::ShadowDepthPyramidCB");
+		if (!native) {
+			shadowDemandCB = new ConstantBuffer(ConstantBufferDesc<ShadowDemandCB>(), "LLF::ShadowDemandCB");
+			shadowDepthPyramidCB = new ConstantBuffer(ConstantBufferDesc<ShadowDepthPyramidCB>(), "LLF::ShadowDepthPyramidCB");
+		}
 	}
 
 	{
@@ -663,62 +669,64 @@ void LightLimitFix::SetupResources()
 		uavDesc.Buffer.NumElements = numElements;
 		lightGrid->CreateUAV(uavDesc);
 
-		numElements = clusterSize[0] * clusterSize[1] * (Util::EyeCount());
-		sbDesc.StructureByteStride = sizeof(float) * 2;
-		sbDesc.ByteWidth = sbDesc.StructureByteStride * numElements;
-		tileDepthRange = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::TileDepthRange");
-		srvDesc.Buffer.NumElements = numElements;
-		tileDepthRange->CreateSRV(srvDesc);
-		uavDesc.Buffer.NumElements = numElements;
-		tileDepthRange->CreateUAV(uavDesc);
+		if (!native) {
+			numElements = clusterSize[0] * clusterSize[1] * (Util::EyeCount());
+			sbDesc.StructureByteStride = sizeof(float) * 2;
+			sbDesc.ByteWidth = sbDesc.StructureByteStride * numElements;
+			tileDepthRange = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::TileDepthRange");
+			srvDesc.Buffer.NumElements = numElements;
+			tileDepthRange->CreateSRV(srvDesc);
+			uavDesc.Buffer.NumElements = numElements;
+			tileDepthRange->CreateUAV(uavDesc);
 
-		numElements = MAX_SHADOW_DEMAND_SLOTS;
-		sbDesc.StructureByteStride = sizeof(uint32_t);
-		sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
-		shadowDemand = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemand");
-		uavDesc.Buffer.NumElements = numElements;
-		shadowDemand->CreateUAV(uavDesc);
+			numElements = MAX_SHADOW_DEMAND_SLOTS;
+			sbDesc.StructureByteStride = sizeof(uint32_t);
+			sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
+			shadowDemand = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemand");
+			uavDesc.Buffer.NumElements = numElements;
+			shadowDemand->CreateUAV(uavDesc);
 
-		numElements = 1;
-		sbDesc.StructureByteStride = sizeof(uint32_t);
-		sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
-		shadowDemandOverflow = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemandOverflow");
-		uavDesc.Buffer.NumElements = numElements;
-		shadowDemandOverflow->CreateUAV(uavDesc);
+			numElements = 1;
+			sbDesc.StructureByteStride = sizeof(uint32_t);
+			sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
+			shadowDemandOverflow = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemandOverflow");
+			uavDesc.Buffer.NumElements = numElements;
+			shadowDemandOverflow->CreateUAV(uavDesc);
 
-		numElements = kShadowDemandMaxElements;
-		sbDesc.StructureByteStride = sizeof(uint32_t);
-		sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
-		shadowDemandMax = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemandMax");
-		uavDesc.Buffer.NumElements = numElements;
-		shadowDemandMax->CreateUAV(uavDesc);
+			numElements = kShadowDemandMaxElements;
+			sbDesc.StructureByteStride = sizeof(uint32_t);
+			sbDesc.ByteWidth = sizeof(uint32_t) * numElements;
+			shadowDemandMax = eastl::make_unique<Buffer>(sbDesc, nullptr, "LLF::ShadowDemandMax");
+			uavDesc.Buffer.NumElements = numElements;
+			shadowDemandMax->CreateUAV(uavDesc);
 
-		D3D11_BUFFER_DESC stagingDesc{};
-		stagingDesc.Usage = D3D11_USAGE_STAGING;
-		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		stagingDesc.BindFlags = 0;
-		// No SHADER_RESOURCE/UNORDERED_ACCESS bind flag here (staging has none),
-		// so MISC_BUFFER_STRUCTURED would make CreateBuffer reject the desc.
-		stagingDesc.MiscFlags = 0;
-		stagingDesc.StructureByteStride = 0;
-		stagingDesc.ByteWidth = sizeof(uint32_t) * MAX_SHADOW_DEMAND_SLOTS;
-		D3D11_BUFFER_DESC maxStagingDesc = stagingDesc;
-		maxStagingDesc.ByteWidth = sizeof(uint32_t) * kShadowDemandMaxElements;
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
-			shadowDemandStaging[i] = eastl::make_unique<Buffer>(stagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandStaging{}", i).c_str());
-			shadowDemandMaxStaging[i] = eastl::make_unique<Buffer>(maxStagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandMaxStaging{}", i).c_str());
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			shadowDemandRingWriteFrame[i] = 0;
+			D3D11_BUFFER_DESC stagingDesc{};
+			stagingDesc.Usage = D3D11_USAGE_STAGING;
+			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			stagingDesc.BindFlags = 0;
+			// No SHADER_RESOURCE/UNORDERED_ACCESS bind flag here (staging has none),
+			// so MISC_BUFFER_STRUCTURED would make CreateBuffer reject the desc.
+			stagingDesc.MiscFlags = 0;
+			stagingDesc.StructureByteStride = 0;
+			stagingDesc.ByteWidth = sizeof(uint32_t) * MAX_SHADOW_DEMAND_SLOTS;
+			D3D11_BUFFER_DESC maxStagingDesc = stagingDesc;
+			maxStagingDesc.ByteWidth = sizeof(uint32_t) * kShadowDemandMaxElements;
+			for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
+				shadowDemandStaging[i] = eastl::make_unique<Buffer>(stagingDesc, nullptr,
+					fmt::format("LLF::ShadowDemandStaging{}", i).c_str());
+				shadowDemandMaxStaging[i] = eastl::make_unique<Buffer>(maxStagingDesc, nullptr,
+					fmt::format("LLF::ShadowDemandMaxStaging{}", i).c_str());
+				shadowDemandRingState[i] = ShadowDemandRingState::Idle;
+				shadowDemandRingWriteFrame[i] = 0;
+			}
+			shadowDemandEMA.fill(0.0f);
+			shadowDemandEMAInitialized = false;
+			shadowDemandMaxLatest.fill(0);
+			shadowDemandLitLatest.fill(0);
+			shadowDemandLitTile.fill(0);
+			shadowDemandLitReason.fill(0);
+			shadowDemandLitSum.fill(0);
 		}
-		shadowDemandEMA.fill(0.0f);
-		shadowDemandEMAInitialized = false;
-		shadowDemandMaxLatest.fill(0);
-		shadowDemandLitLatest.fill(0);
-		shadowDemandLitTile.fill(0);
-		shadowDemandLitReason.fill(0);
-		shadowDemandLitSum.fill(0);
 	}
 
 	{
@@ -773,8 +781,11 @@ void LightLimitFix::Reset()
 
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
-	if (opening && globals::features::dx12Control.UsesNativeLLF())
-		NativeLLF::Get().Reset();
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		if (opening)
+			NativeLLF::Get().Reset();
+		return;
+	}
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
@@ -1126,23 +1137,26 @@ void LightLimitFix::Prepass()
 
 	auto context = globals::d3d::context;
 
-	ShadowCasterManager::ShadowDemandSample demandSample;
-	demandSample.ema = shadowDemandEMA;
-	demandSample.maxLatest = shadowDemandMaxLatest;
-	demandSample.litLatest = shadowDemandLitLatest;
-	demandSample.litReason = shadowDemandLitReason;
-	demandSample.litTile = shadowDemandLitTile;
-	demandSample.litSum = shadowDemandLitSum;
-	demandSample.initialized = shadowDemandEMAInitialized;
-	demandSample.clusterSaturated = shadowDemandClusterSaturated;
-	demandSample.instrumentation = ShadowDemandInstrumentation;
-	demandSample.redrawDueGate = settings.ShadowSettings.RedrawDueGateEnabled;
-	demandSample.sampleSerial = shadowDemandSampleSerial;
-	demandSample.lastDrainFrame = shadowDemandLastDrainFrame;
-	demandSample.frameCounter = shadowDemandFrameCounter;
-	demandSample.tileCount = clusterSize[0] * clusterSize[1];
-	ShadowCasterManager::SetShadowDemand(demandSample);
-	ShadowCasterManager::Update(settings.ShadowSettings, globals::game::smState->shadowSceneNode[0], nullptr);
+	if (!globals::features::dx12Control.UsesNativeLLF()) {
+		ShadowCasterManager::ShadowDemandSample demandSample;
+		demandSample.ema = shadowDemandEMA;
+		demandSample.maxLatest = shadowDemandMaxLatest;
+		demandSample.litLatest = shadowDemandLitLatest;
+		demandSample.litReason = shadowDemandLitReason;
+		demandSample.litTile = shadowDemandLitTile;
+		demandSample.litSum = shadowDemandLitSum;
+		demandSample.initialized = shadowDemandEMAInitialized;
+		demandSample.clusterSaturated = shadowDemandClusterSaturated;
+		demandSample.instrumentation = ShadowDemandInstrumentation;
+		demandSample.redrawDueGate = settings.ShadowSettings.RedrawDueGateEnabled;
+		demandSample.sampleSerial = shadowDemandSampleSerial;
+		demandSample.lastDrainFrame = shadowDemandLastDrainFrame;
+		demandSample.frameCounter = shadowDemandFrameCounter;
+		demandSample.tileCount = clusterSize[0] * clusterSize[1];
+		ShadowCasterManager::SetShadowDemand(demandSample);
+		ShadowCasterManager::Update(settings.ShadowSettings, globals::game::smState->shadowSceneNode[0], nullptr);
+	}
+
 	const uint32_t previousLightCount = lightCount;
 	UpdateLights();
 	if (lightCount != previousLightCount)
@@ -1169,9 +1183,11 @@ void LightLimitFix::PostPostLoad()
 {
 	particleLights.GetConfigs();
 	Hooks::Install();
-	LightAttach::Install();
-	ShadowCasterManager::Init(settings.ShadowSettings);
-	ShadowCasterManager::Install(settings.ShadowSettings);
+	if (!globals::features::dx12Control.UsesNativeLLF()) {
+		LightAttach::Install();
+		ShadowCasterManager::Init(settings.ShadowSettings);
+		ShadowCasterManager::Install(settings.ShadowSettings);
+	}
 
 	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
 	stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
@@ -1283,7 +1299,8 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 void LightLimitFix::DataLoaded()
 {
-	ShadowMeshExclusions::Reload();
+	if (!globals::features::dx12Control.UsesNativeLLF())
+		ShadowMeshExclusions::Reload();
 	if (auto gameSettings = globals::game::gameSettingCollection) {
 		if (auto iMagicLightMaxCount = gameSettings->GetSetting("iMagicLightMaxCount")) {
 			iMagicLightMaxCount->data.i = MAXINT32;
@@ -1294,11 +1311,15 @@ void LightLimitFix::DataLoaded()
 
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
-	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || ShadowMeshExclusions::ShouldSkip(a_pass);
+	return !globals::features::dx12Control.UsesNativeLLF() &&
+	       (ShadowCasterManager::RejectCyclicPassChain(a_pass) || ShadowMeshExclusions::ShouldSkip(a_pass));
 }
 
 void LightLimitFix::RegisterUxActions()
 {
+	if (globals::features::dx12Control.UsesNativeLLF())
+		return;
+
 	FEATURE_RENDER_COMMAND("reloadShadowMeshExclusions",
 		"Reload every JSON file in LightLimitFix/ShadowMeshExclusions and refresh point-light shadows. Params: none.",
 		[](Feature*, const json&) { ShadowMeshExclusions::Reload(); });
@@ -1318,7 +1339,8 @@ void LightLimitFix::RegisterUxActions()
 
 void LightLimitFix::ClearShaderCache()
 {
-	ShadowCasterManager::ClearAtlasShaders();
+	if (!globals::features::dx12Control.UsesNativeLLF())
+		ShadowCasterManager::ClearAtlasShaders();
 	clusterBuildingCS.Reset();
 	clusterCullingCS.Reset();
 	shadowDemandCS.Reset();
@@ -1334,8 +1356,10 @@ void LightLimitFix::CompileComputeShaders()
 		clusterDefines = { { "VR", "" } };
 	clusterBuildingCS.Get(L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl", clusterDefines, "cs_5_0");
 	clusterCullingCS.Get(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl", clusterDefines, "cs_5_0");
-	shadowDemandCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDemandCS.hlsl", clusterDefines, "cs_5_0");
-	shadowDepthPyramidCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDepthPyramidCS.hlsl", clusterDefines, "cs_5_0");
+	if (!globals::features::dx12Control.UsesNativeLLF()) {
+		shadowDemandCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDemandCS.hlsl", clusterDefines, "cs_5_0");
+		shadowDepthPyramidCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDepthPyramidCS.hlsl", clusterDefines, "cs_5_0");
+	}
 }
 
 void LightLimitFix::UploadLightInventory(std::span<const LightData> inventory)
@@ -1735,6 +1759,9 @@ static_assert(LightLimitFix::MAX_SHADOW_DEMAND_SLOTS == ShadowCasterManager::kMa
 
 void LightLimitFix::UpdateShadowDemand()
 {
+	if (globals::features::dx12Control.UsesNativeLLF())
+		return;
+
 	// No-op if either compute shader failed to build. Clear the demand sample so
 	// SetShadowDemand's consumer can't reuse a stale reading from before the
 	// cluster layout changed or the shader cache failed.

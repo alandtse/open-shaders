@@ -60,7 +60,7 @@ void DX12Control::LoadSettings(json& input)
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
 	settings.Mode = static_cast<int>(DX12::ControlMode::Overdrive);
 	if (!bootCaptured) {
-		nativeLLFOwnership.store(settings.Enabled, std::memory_order_release);
+		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
 		bootActive.store(settings.Enabled, std::memory_order_release);
 		bootCaptured = true;
 	}
