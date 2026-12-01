@@ -131,7 +131,13 @@ namespace NativeLLF
 		common.ClusteredLightCount = 0;
 		if (graphics)
 			PublishLights(graphics->GetFrameCount());
-		if (previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
+		auto* focusMaps = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS].depthSRV);
+		D3D11_SHADER_RESOURCE_VIEW_DESC focusDesc{};
+		if (focusMaps)
+			focusMaps->GetDesc(&focusDesc);
+		common.ShadowMapSlots = focusDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? focusDesc.Texture2DArray.ArraySize : 0;
+		globals::d3d::context->PSSetShaderResources(103, 1, &focusMaps);
+		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
 			previous.ClusterSize[1] != common.ClusterSize[1])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
 		auto views = GetClusterViews();
