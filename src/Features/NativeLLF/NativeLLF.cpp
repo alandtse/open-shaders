@@ -28,12 +28,15 @@ namespace NativeLLF
 
 		AuthoredLight ReadAuthored(const RE::TESObjectLIGH& light)
 		{
-			return Policy::MakeAuthoredLight(light.formID,
+			auto result = Policy::MakeAuthoredLight(light.formID,
 				light.data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)),
 				light.data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow),
 				light.data.fallofExponent, light.data.fov,
 				light.data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)),
 				light.data.flags.any(RE::TES_LIGHT_FLAGS::kSpotShadow, RE::TES_LIGHT_FLAGS::kHemiShadow, RE::TES_LIGHT_FLAGS::kOmniShadow));
+			result.flickers = !light.GetNoFlicker();
+			result.movementAmplitude = light.data.flickerMovementAmplitude;
+			return result;
 		}
 
 		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed) noexcept
@@ -85,7 +88,8 @@ namespace NativeLLF
 					}
 				}
 			}
-			return authored && authored->spot ? EmitterCone(*light, authored->coneFov) : float4{};
+			// An engine frustum without a populated shadow descriptor is still a spotlight.
+			return EmitterCone(*light, authored && authored->spot ? authored->coneFov : 90.0f);
 		}
 
 		bool Valid(const LightLimitFix::LightData& value)
@@ -183,15 +187,18 @@ namespace NativeLLF
 			result.sizeBias = ISLMath::ScaledUnitsSq * snapshot.size * snapshot.size * 0.5f;
 		}
 		result.invRadius = result.radius > 0 ? 1.0f / result.radius : 0.0f;
-		PointLightFlags::SetPointLightTypeFlags(result.lightFlags, source);
-		if (result.lightFlags.any(F::Spot)) {
-			if (globals::features::dx12NativeScene.ForceSpotToPoint()) {
-				result.lightFlags.reset(F::Spot);
-				result.lightFlags.set(F::OmniDirectional);
-				result.nativeSpot.w = -1.0f;
-			} else {
-				result.nativeSpot = LiveSpotCone(source, light, authored);
-			}
+		// Engine frustum classification and authored spotlight metadata take
+		// precedence over stale extension flags (including OmniDirectional).
+		const auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
+		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
+			(authored && authored->spot) || result.lightFlags.any(F::Spot);
+		if (directional) {
+			result.lightFlags.set(F::Spot);
+			result.lightFlags.reset(F::OmniDirectional);
+			result.nativeSpot = LiveSpotCone(source, light, authored);
+		} else {
+			result.lightFlags.reset(F::Spot);
+			PointLightFlags::SetPointLightTypeFlags(result.lightFlags, source);
 		}
 		return result;
 	}
@@ -222,6 +229,7 @@ namespace NativeLLF
 	{
 		publication.store(nullptr, std::memory_order_release);
 		spatial.reset();
+		stationaryGroups.clear();
 		groupingPublications = 0;
 		std::scoped_lock lock(metadataMutex);
 		metadata.clear();
@@ -234,7 +242,6 @@ namespace NativeLLF
 		const auto settings = scene.NativeLLFSpatialSettings();
 		const auto interval = scene.NativeLLFObservationInterval();
 		const bool allShadows = scene.ShadowOverdriveEnabled();
-		const bool canTrace = scene.GetFrameNativeMode() == DX12::SCMNativeMode::FullRT && scene.GetPublishedScene();
 		frame.inputCount = uint32_t(frame.sources.size());
 		std::vector<size_t> representative(frame.sources.size());
 		std::iota(representative.begin(), representative.end(), size_t{ 0 });
@@ -260,37 +267,14 @@ namespace NativeLLF
 			}
 			signature.frame = frame.frame;
 			signature.settings = settings;
-			constexpr uint32_t semanticFlags = PointLightFlags::ToMask(F::PortalStrict) |
-				PointLightFlags::ToMask(F::Simple) | PointLightFlags::ToMask(F::Particle) |
-				PointLightFlags::ToMask(F::Linear) | PointLightFlags::ToMask(F::InverseSquare);
 			const auto fill = [&](auto& target, const auto& indices) {
 				target.reserve(indices.size());
 				for (size_t i : indices) {
 					const auto& source = frame.sources[i];
 					const auto& light = source.light;
-					const auto& raster = frame.raster[i];
-					SpatialPolicy::Compatibility compatibility;
-					compatibility.flags = raster.lightFlags.underlying() & semanticFlags;
-					compatibility.eligible = light.nativeShadowEligible;
-					// Moving a directional emitter changes its cone. Keep it
-					// independent, including spotlights without a valid projection.
-					compatibility.mergeable = !source.spot && raster.nativeSpot.w <= 0.0f &&
-						(canTrace || (!source.authoredShadow && !raster.lightFlags.any(F::Shadow)));
-					compatibility.pointType = raster.nativeSpot.w;
-					if (raster.lightFlags.any(F::PortalStrict)) {
-						static_assert(sizeof(compatibility.rooms) == sizeof(raster.roomFlags));
-						std::memcpy(compatibility.rooms.data(), &raster.roomFlags, sizeof(raster.roomFlags));
-						// Unknown room membership is not permission to merge.
-						if (std::ranges::all_of(compatibility.rooms, [](uint32_t word) { return word == 0; }))
-							compatibility.mergeable = false;
-					}
-					if (raster.lightFlags.any(F::InverseSquare)) {
-						compatibility.inverseRadius = raster.invRadius;
-						compatibility.fadeZone = raster.fadeZone;
-						compatibility.sizeBias = raster.sizeBias;
-					}
-					target.push_back({ { light.position.x, light.position.y, light.position.z },
-						light.referenceID, light.runtimeIdentity, compatibility });
+					const auto& p = source.flickers || source.prepared ? source.restPosition : light.position;
+					target.push_back({ { p.x, p.y, p.z }, light.referenceID,
+						light.runtimeIdentity, source.spot });
 				}
 			};
 			const auto order = [&](size_t i) {
@@ -310,42 +294,99 @@ namespace NativeLLF
 			}
 
 			const auto merge = [&](size_t anchor, const std::vector<size_t>& members, bool moveOrigin) {
-				auto& light = frame.sources[anchor].light;
+				auto& source = frame.sources[anchor];
+				auto& light = source.light;
 				auto& raster = frame.raster[anchor];
-				double r = 0, g = 0, b = 0, x = 0, y = 0, z = 0, weightSum = 0;
-				const auto add = [&](const DX12::PreparedLight& value) {
-					const double red = std::max(0.0f, value.color.x) * value.fade;
-					const double green = std::max(0.0f, value.color.y) * value.fade;
-					const double blue = std::max(0.0f, value.color.z) * value.fade;
-					const double weight = .2126 * red + .7152 * green + .0722 * blue;
-					r += red; g += green; b += blue; weightSum += weight;
-					x += weight * value.position.x; y += weight * value.position.y; z += weight * value.position.z;
-					if (moveOrigin) {
-						light.radius = std::max(light.radius, value.radius);
-						light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
+				const bool additive = moveOrigin || settings.additive;
+				double red = 0, green = 0, blue = 0, x = 0, y = 0, z = 0, weightSum = 0;
+				bool stationary = source.flickers;
+				bool allStrict = raster.lightFlags.any(F::PortalStrict);
+				std::array<uint32_t, 4> rooms{};
+				uint64_t membership = 0;
+				const auto add = [&](size_t index) {
+					const auto& member = frame.sources[index];
+					const auto& value = member.light;
+					const auto& data = frame.raster[index];
+					const double r = std::max(0.0f, value.color.x) * value.fade;
+					const double g = std::max(0.0f, value.color.y) * value.fade;
+					const double b = std::max(0.0f, value.color.z) * value.fade;
+					const double weight = .2126 * r + .7152 * g + .0722 * b;
+					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
+					red += r; green += g; blue += b; weightSum += weight;
+					x += weight * position.x; y += weight * position.y; z += weight * position.z;
+					stationary |= member.flickers;
+					const uint64_t id = value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
+					membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
+					if (additive) {
+						source.authoredShadow |= member.authoredShadow;
+						light.nativeShadowEligible |= value.nativeShadowEligible;
+						allStrict &= data.lightFlags.any(F::PortalStrict);
+						std::array<uint32_t, 4> memberRooms{};
+						static_assert(sizeof(memberRooms) == sizeof(data.roomFlags));
+						std::memcpy(memberRooms.data(), &data.roomFlags, sizeof(data.roomFlags));
+						for (size_t i = 0; i < rooms.size(); ++i) rooms[i] |= memberRooms[i];
+						if (moveOrigin) {
+							light.radius = std::max(light.radius, value.radius);
+							light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
+						}
 					}
 				};
-				add(light);
+				add(anchor);
 				uint32_t count = 1;
 				for (size_t ordinal : members) {
 					const size_t index = runtime[ordinal];
 					if (index == anchor) continue;
-					add(frame.sources[index].light);
+					add(index);
 					representative[index] = anchor;
 					++count;
 				}
 				if (count == 1) return;
-				const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
-				light.color = { toFloat(r), toFloat(g), toFloat(b) };
-				light.fade = 1.0f;
 				light.unifiedCount = count;
+				// Prepared non-additive absorbs its neighbors without inheriting
+				// their emission, attenuation, room mask or shadow properties.
+				if (!additive) {
+					light.position = source.restPosition;
+					transport.SetLightPosition(raster, { light.position.x, light.position.y, light.position.z });
+					return;
+				}
+				const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
+				light.color = { toFloat(red), toFloat(green), toFloat(blue) };
+				light.fade = 1.0f;
 				if (moveOrigin && weightSum > 0) light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
+				if (!moveOrigin) light.position = source.restPosition;
+
+				// A flickering cluster is a stationary emitter for its stable
+				// membership, including radiance and radius, not just its origin.
+				const uint64_t key = source.prepared && light.referenceID ?
+					(1ull << 63) | light.referenceID : light.runtimeIdentity;
+				if (stationary && key) {
+					auto& frozen = stationaryGroups[key];
+					if (frozen.cell == frame.cell && frozen.frame + 1u == frame.frame && frozen.members == membership) {
+						light.position = frozen.value.position;
+						light.color = frozen.value.color;
+						light.fade = frozen.value.fade;
+						light.radius = frozen.value.radius;
+						light.emitterRadius = frozen.value.emitterRadius;
+					}
+					frozen = { frame.cell, frame.frame, membership, light };
+				}
 				raster.color = light.color;
 				raster.fade = light.fade;
 				raster.radius = light.radius;
 				raster.invRadius = 1.0f / light.radius;
-				// A raster shadow map for the old origin cannot describe the
-				// combined emitter. Do not retain it on a moved runtime group.
+				if (raster.lightFlags.any(F::InverseSquare))
+					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
+				// The union covers all represented rooms. A global member makes
+				// the combined emitter global; the chosen anchor keeps attenuation.
+				if (allStrict) {
+					raster.lightFlags.set(F::PortalStrict);
+					std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
+				} else {
+					raster.lightFlags.reset(F::PortalStrict);
+					raster.roomFlags = uint32_t(0);
+				}
+				// Native visibility replaces an old raster map when an emitter
+				// moves. Preserve the anchor's authored shadow eligibility.
 				if (moveOrigin) {
 					raster.lightFlags.reset(F::Shadow);
 					raster.shadowMapIndex = 0;
@@ -357,8 +398,7 @@ namespace NativeLLF
 			for (size_t i = 0; i < grouping.preparedRuntime.size(); ++i) {
 				const auto& members = grouping.preparedRuntime[i];
 				frame.excludedCount += uint32_t(members.size());
-				if (settings.additive) merge(prepared[i], members, false);
-				else for (size_t ordinal : members) representative[runtime[ordinal]] = SIZE_MAX;
+				merge(prepared[i], members, false);
 			}
 			for (const auto& members : grouping.runtimeGroups) {
 				if (members.empty()) continue;
@@ -368,6 +408,7 @@ namespace NativeLLF
 		} else {
 			spatial.reset();
 		}
+		std::erase_if(stationaryGroups, [&](const auto& entry) { return entry.second.cell != frame.cell || entry.second.frame != frame.frame; });
 
 		// Build both outputs from the same representative order, with prepared
 		// anchors first. Original live identities survive merging as slot aliases.
@@ -454,6 +495,18 @@ namespace NativeLLF
 			record.light.referenceID = placed ? placed : owner;
 			record.light.runtimeIdentity = reinterpret_cast<uintptr_t>(ni);
 			record.light.position = { p.x, p.y, p.z };
+			record.restPosition = record.light.position;
+			record.flickers = authored && authored->flickers;
+			if (record.prepared) {
+				record.restPosition = preparedByID.at(placed)->position;
+			} else if (record.flickers && ni->parent) {
+				const auto& local = ni->local.translate;
+				if (ShadowCasterManager::WithinFlickerReach(local.x, local.y, local.z, authored->movementAmplitude)) {
+					const auto& rest = ni->parent->world.translate;
+					if (std::isfinite(rest.x) && std::isfinite(rest.y) && std::isfinite(rest.z))
+						record.restPosition = { rest.x, rest.y, rest.z };
+				}
+			}
 			record.light.color = raster.color;
 			record.light.fade = raster.fade;
 			record.light.radius = raster.radius;
@@ -466,6 +519,8 @@ namespace NativeLLF
 				(void)ShadowCasterManager::GetLightProjection(shadow, record.worldToSpot.data(), inverse.data());
 			}
 			record.projectionValid = raster.nativeSpot.w > 0.0f;
+			// Never publish a projectionless spotlight as an omnidirectional light.
+			if (record.spot && !record.projectionValid && !raster.lightFlags.any(F::Shadow)) return;
 			append(raster, std::move(record));
 		};
 		const auto& scene = node.GetRuntimeData();
@@ -504,7 +559,7 @@ namespace NativeLLF
 				continue;
 			const auto authored = ReadAuthored(*form);
 			// A prepared spotlight without a live projection is not a point-light substitute.
-			if (authored.spot && !globals::features::dx12NativeScene.ForceSpotToPoint())
+			if (authored.spot)
 				continue;
 			LightLimitFix::LightData raster{};
 			raster.color = prepared.color;
@@ -512,8 +567,7 @@ namespace NativeLLF
 			raster.fade = prepared.fade;
 			raster.radius = prepared.radius;
 			raster.lightFlags.set(F::OmniDirectional);
-			if (authored.spot) raster.nativeSpot.w = -1.0f;
-			if (globals::features::dx12NativeScene.ForcePortalStrict() && Util::IsInterior()) raster.lightFlags.set(F::PortalStrict);
+			// Prepared-only emitters lack live room membership; do not attach an empty strict mask.
 			if (authored.linear) raster.lightFlags.set(F::Linear);
 			if (authored.inverseSquare) {
 				raster.lightFlags.set(F::InverseSquare);
@@ -528,6 +582,8 @@ namespace NativeLLF
 			record.authoredShadow = authored.castsShadow;
 			record.prepared = true;
 			record.light = prepared;
+			record.restPosition = prepared.position;
+			record.flickers = authored.flickers;
 			record.light.color = raster.color;
 			record.light.fade = raster.fade;
 			record.light.radius = raster.radius;
@@ -547,6 +603,7 @@ namespace NativeLLF
 			const auto& p = particle.positionWS[0].data;
 			const auto& eye = transport.eyePositionCached[0];
 			record.light.position = { p.x + eye.x, p.y + eye.y, p.z + eye.z };
+			record.restPosition = record.light.position;
 			record.light.color = particle.color;
 			record.light.fade = particle.fade;
 			record.light.radius = particle.radius;

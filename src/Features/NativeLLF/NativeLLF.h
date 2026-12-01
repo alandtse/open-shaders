@@ -20,7 +20,8 @@ namespace NativeLLF
 	{
 		DX12::PreparedLight light;
 		std::array<float, 16> worldToSpot{};
-		bool authoredShadow = false, spot = false, projectionValid = false, prepared = false;
+		bool authoredShadow = false, spot = false, projectionValid = false, prepared = false, flickers = false;
+		float3 restPosition{};
 	};
 
 	/** @brief Immutable frame; both consumer arrays have identical ordering. */
@@ -49,6 +50,13 @@ namespace NativeLLF
 	private:
 		std::optional<SpatialPolicy::Publication> spatial;
 		uint64_t groupingPublications = 0;
+		struct StationaryGroup
+		{
+			uint32_t cell = 0, frame = 0;
+			uint64_t members = 0;
+			DX12::PreparedLight value;
+		};
+		std::unordered_map<uint64_t, StationaryGroup> stationaryGroups;
 		void Consolidate(Frame& frame, LightLimitFix& transport);
 		struct MetadataEntry
 		{

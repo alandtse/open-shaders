@@ -32,7 +32,6 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawSettings() override;
 	void DrawDevSettings();
 	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
-	bool ForceSpotToPoint() const { return forceSpotToPoint.load(std::memory_order_relaxed); }
 	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
@@ -112,7 +111,7 @@ private:
 	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
 	void RetireNativeVisibility();
 	std::atomic<bool> shadowOverdrive{ true }, nearExclusion{ true };
-	std::atomic<bool> forcePortalStrict{ false }, forceSpotToPoint{ false };
+	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	float exclusionDiameter = 32.0f, shadowReach = 1.2f;
 	bool stochasticEmitterSampling = true;

@@ -17,6 +17,8 @@ namespace NativeLLF::Policy
 		float cutoff = 1.0f, size = 1.0f;
 		bool castsShadow = false;
 		float coneFov = 90.0f;
+		bool flickers = false;
+		float movementAmplitude = 0.0f;
 	};
 
 	inline AuthoredLight MakeAuthoredLight(uint32_t formID, bool inverseSquare, bool spot, float cutoff, float fov, bool linear = false, bool castsShadow = false)

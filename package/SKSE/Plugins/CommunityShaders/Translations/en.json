@@ -6008,7 +6008,6 @@
     "menu.dx12.overdrive.emitter_radius": "Emitter radius multiplier",
     "menu.dx12.overdrive.exclusion_diameter": "Exclusion diameter",
     "menu.dx12.overdrive.force_portal_strict": "Force portal strict",
-    "menu.dx12.overdrive.force_spot_point": "Force spotlights to point lights",
     "menu.dx12.overdrive.near_exclusion": "Near geometry exclusion",
     "menu.dx12.overdrive.particle_original": "Original",
     "menu.dx12.overdrive.particle_point": "Point",

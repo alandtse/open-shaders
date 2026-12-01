@@ -6,23 +6,14 @@ namespace NativeLLF::SpatialPolicy
 {
 	struct Position { float x = 0, y = 0, z = 0; bool operator==(const Position&) const = default; };
 
-	// Only effective lighting semantics participate in grouping. Neither SCM
-	// ownership nor a placed reference ID is a spatial compatibility condition.
-	struct Compatibility
-	{
-		std::array<uint32_t, 4> rooms{};
-		uint32_t flags = 0;
-		float pointType = 0, inverseRadius = 0, fadeZone = 0, sizeBias = 0;
-		bool eligible = false, mergeable = true;
-		bool operator==(const Compatibility&) const = default;
-	};
-
+	// Spatial grouping knows only position, identity and whether an emitter
+	// is directional. No LLF/SCM metadata can veto point-light grouping.
 	struct Source
 	{
 		Position position;
 		uint32_t referenceID = 0;
 		uint64_t runtimeIdentity = 0;
-		Compatibility compatibility;
+		bool spot = false;
 		bool operator==(const Source&) const = default;
 	};
 
@@ -44,7 +35,7 @@ namespace NativeLLF::SpatialPolicy
 	{
 		const auto sameSource = [](const Source& x, const Source& y) {
 			return x.referenceID == y.referenceID && x.runtimeIdentity == y.runtimeIdentity &&
-				x.compatibility == y.compatibility &&
+				x.spot == y.spot &&
 				// Anonymous particle records have no persistent emitter identity.
 				(x.runtimeIdentity || x.position == y.position);
 		};
@@ -66,8 +57,7 @@ namespace NativeLLF::SpatialPolicy
 
 	inline bool Compatible(const Source& a, const Source& b)
 	{
-		return a.compatibility.mergeable && b.compatibility.mergeable &&
-			a.compatibility == b.compatibility;
+		return !a.spot && !b.spot;
 	}
 
 	// Prepared anchors always win over compatible nearby runtime emitters.
@@ -84,13 +74,13 @@ namespace NativeLLF::SpatialPolicy
 		SpatialIndex<Source> runtimeIndex(s.settings.unify);
 		if (s.settings.exclude)
 			for (size_t i = 0; i < s.prepared.size(); ++i)
-				if (s.prepared[i].compatibility.mergeable && FinitePosition(s.prepared[i]))
+				if (!s.prepared[i].spot && FinitePosition(s.prepared[i]))
 					preparedIndex.Add(s.prepared[i], i);
 
 		std::vector<bool> consumed(s.runtime.size(), false);
 		for (size_t i = 0; i < s.runtime.size(); ++i) {
 			const auto& light = s.runtime[i];
-			if (!light.compatibility.mergeable || !FinitePosition(light))
+			if (light.spot || !FinitePosition(light))
 				continue;
 			size_t nearest = s.prepared.size();
 			double nearestDistance = double(s.settings.exclude) * s.settings.exclude;
@@ -118,15 +108,18 @@ namespace NativeLLF::SpatialPolicy
 			auto& group = result.runtimeGroups.emplace_back();
 			group.push_back(i);
 			const auto& anchor = s.runtime[i];
-			if (s.settings.unify && anchor.compatibility.mergeable && FinitePosition(anchor))
-				runtimeIndex.Visit(anchor, [&](size_t j) {
-					if (!consumed[j] && Compatible(anchor, s.runtime[j]) &&
-						Within(anchor.position, s.runtime[j].position, s.settings.unify)) {
-						consumed[j] = true;
-						group.push_back(j);
-					}
-					return false;
-				});
+			if (s.settings.unify && !anchor.spot && FinitePosition(anchor))
+				for (size_t member = 0; member < group.size(); ++member) {
+					const auto& neighbor = s.runtime[group[member]];
+					runtimeIndex.Visit(neighbor, [&](size_t j) {
+						if (!consumed[j] && Compatible(neighbor, s.runtime[j]) &&
+							Within(neighbor.position, s.runtime[j].position, s.settings.unify)) {
+							consumed[j] = true;
+							group.push_back(j);
+						}
+						return false;
+					});
+				}
 			std::ranges::sort(group);
 		}
 	}

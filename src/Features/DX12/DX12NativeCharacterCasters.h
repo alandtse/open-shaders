@@ -4,6 +4,8 @@
 #include "GraphicsBackend.h"
 #include "Globals.h"
 #include "RE/B/BSLightingShaderProperty.h"
+#include "RE/B/BSDynamicTriShape.h"
+#include <DirectXPackedVector.h>
 #include "VideoMemoryBudget.h"
 #include "Utils/D3D.h"
 #include <directx/d3dx12.h>
@@ -168,18 +170,18 @@ namespace DX12Native
 
         static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out)
         {
-            if (!geometry || geometry->GetAppCulled() || geometry->AsDynamicTriShape())
+            if (!geometry || geometry->GetAppCulled())
                 return false;
             const auto& runtime = geometry->GetGeometryRuntimeData();
             const auto* property = runtime.shaderProperty.get();
-            if (runtime.alphaProperty || !property ||
+            if ((runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending()) || !property ||
                 property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get()) return false;
             using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-            if (!property->flags.any(Flag::kCastShadows) || property->flags.any(Flag::kVertexAlpha) ||
+            if ((!runtime.skinInstance && !property->flags.any(Flag::kCastShadows)) ||
                 property->flags.any(Flag::kScreendoorAlphaFade) || property->flags.any(Flag::kRefraction) ||
                 property->flags.any(Flag::kTreeAnim) || property->flags.any(Flag::kDecal) ||
                 property->flags.any(Flag::kDynamicDecal)) return false;
-            if (!runtime.skinInstance) return CaptureRigid(*geometry, out);
+            if (!runtime.skinInstance) return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out);
             const auto* skin = runtime.skinInstance.get();
             const auto* partitions = skin->skinPartition.get();
             if (!partitions || !skin->skinData || !skin->bones || !skin->numMatrices ||
@@ -189,81 +191,100 @@ namespace DX12Native
                 out.bones.size() + skin->numMatrices > kMaxBones)
                 return false;
 
-            size_t count = 0, indexCount = 0;
+            // SSE skin partitions share one full mesh vertex stream. Partition
+            // vertex counts are NOT buffer lengths and triangle indices already
+            // address that stream. Packed bone indices address the skin instance.
+            const size_t count = partitions->vertexCount;
+            if (!count || count > 65535 || out.vertices.size() + count > kMaxVertices)
+                return false;
+            const auto* stream = static_cast<const RE::NiSkinPartition::Partition*>(nullptr);
             for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
                 const auto& part = partitions->partitions[i];
                 auto desc = part.vertexDesc;
                 const auto stride = desc.GetSize();
                 const auto offset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
-                if (!part.vertices || !part.triangles || part.strips || !part.numBones || !part.bones ||
-                    !part.buffData || !part.buffData->rawVertexData || !part.buffData->rawIndexData ||
-                    !desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) ||
-                    !desc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED) || stride < 28 || stride > 256 ||
-                    offset < 16 || offset > stride - 12)
-                    return false;
-                count += part.vertices; indexCount += size_t(part.triangles) * 3;
+                if (part.buffData && part.buffData->rawVertexData &&
+                    desc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED) &&
+                    stride >= 12 && stride <= 256 && offset <= stride - 12) {
+                    stream = &part;
+                    break;
+                }
             }
-            if (out.vertices.size() + count > kMaxVertices || out.indices.size() + indexCount > kMaxIndices)
+            if (!stream) return false;
+            auto desc = stream->vertexDesc;
+            const auto stride = desc.GetSize();
+            const auto offset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
+            const auto* raw = stream->buffData->rawVertexData;
+            std::vector<std::array<float, 3>> dynamicPositions;
+            if (auto* dynamic = geometry->AsDynamicTriShape()) {
+                auto& data = dynamic->GetDynamicTrishapeRuntimeData();
+                RE::BSSpinLockGuard lock(data.lock);
+                if (!data.dynamicData || data.dataSize < count * 16u) return false;
+                dynamicPositions.resize(count);
+                const auto* positions = static_cast<const uint8_t*>(data.dynamicData);
+                for (size_t i = 0; i < count; ++i)
+                    std::memcpy(dynamicPositions[i].data(), positions + i * 16u, sizeof(dynamicPositions[i]));
+            } else if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) || offset < 16 || stride < 28) {
                 return false;
-
-            std::vector<Util::SkinnedVertex> source;
-            if (!Util::ReadSkinnedVertices(geometry, source) || source.size() != count)
-                return false;
+            }
 
             std::vector<Bone> bones(skin->numMatrices);
+            std::vector<bool> validBones(skin->numMatrices, false);
             for (uint32_t i = 0; i < skin->numMatrices; ++i) {
-                if (!skin->bones[i]) return false;
+                if (!skin->bones[i]) continue;
                 const auto transform = skin->bones[i]->world * skin->skinData->GetBoneDataSkinToBone(i);
                 bones[i] = Rows(transform);
-                if (!Finite(bones[i])) return false;
+                validBones[i] = Finite(bones[i]);
             }
             const uint32_t boneBase = uint32_t(out.bones.size()), vertexBase = uint32_t(out.vertices.size());
-            std::vector<Vertex> vertices;
-            vertices.reserve(count);
-            for (const auto& v : source) {
-                Vertex vertex{ { v.position.x, v.position.y, v.position.z }, {}, v.weight };
-                if (!Finite(vertex.position) || !Finite(vertex.weights)) return false;
+            std::vector<Vertex> vertices(count);
+            std::vector<bool> validVertices(count, false);
+            for (size_t i = 0; i < count; ++i) {
+                auto& vertex = vertices[i];
+                const auto* data = raw + i * stride;
+                if (!dynamicPositions.empty()) vertex.position = dynamicPositions[i];
+                else std::memcpy(vertex.position.data(), data, sizeof(vertex.position));
+                if (!Finite(vertex.position)) continue;
+                std::array<uint16_t, 4> packedWeights{};
+                std::memcpy(packedWeights.data(), data + offset, sizeof(packedWeights));
+                const auto* indices = data + offset + sizeof(packedWeights);
                 float total = 0;
-                for (uint32_t i = 0; i < 4; ++i) {
-                    if (vertex.weights[i] < 0) return false;
-                    if (vertex.weights[i] > 0 && v.bone[i] >= bones.size()) return false;
-                    vertex.bones[i] = boneBase + (vertex.weights[i] > 0 ? v.bone[i] : 0);
-                    total += vertex.weights[i];
+                for (size_t lane = 0; lane < vertex.weights.size(); ++lane) {
+                    const auto bone = indices[lane];
+                    const float weight = DirectX::PackedVector::XMConvertHalfToFloat(packedWeights[lane]);
+                    if (!std::isfinite(weight) || weight <= 0 || bone >= validBones.size() || !validBones[bone])
+                        continue;
+                    vertex.bones[lane] = boneBase + bone;
+                    vertex.weights[lane] = weight;
+                    total += weight;
                 }
-                if (!std::isfinite(total) || std::abs(total - 1.0f) > 0.02f) return false;
+                if (!std::isfinite(total) || total <= 1e-6f) continue;
                 for (auto& weight : vertex.weights) weight /= total;
-                vertices.push_back(vertex);
-            }
-
-            // Reject a mismatched skin-space transform instead of allowing an
-            // incorrect pose to cast shadows elsewhere in the world.
-            const auto& bound = geometry->worldBound;
-            const size_t step = std::max<size_t>(1, vertices.size() / 32);
-            for (size_t i = 0; i < vertices.size(); i += step) {
-                const auto& v = vertices[i];
-                std::array<float, 3> p{};
-                for (uint32_t b = 0; b < 4; ++b) {
-                    if (v.weights[b] == 0) continue;
-                    const auto& m = bones[v.bones[b] - boneBase];
-                    for (uint32_t row = 0; row < 3; ++row)
-                        p[row] += v.weights[b] * (m[row * 4] * v.position[0] +
-                            m[row * 4 + 1] * v.position[1] + m[row * 4 + 2] * v.position[2] + m[row * 4 + 3]);
-                }
-                if (!InsideBound(bound, p)) return false;
+                validVertices[i] = true;
             }
 
             std::vector<uint32_t> indices;
-            indices.reserve(indexCount);
-            uint32_t base = vertexBase;
             for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
                 const auto& part = partitions->partitions[i];
-                for (uint32_t j = 0; j < uint32_t(part.triangles) * 3; ++j) {
-                    const auto index = part.buffData->rawIndexData[j];
-                    if (index >= part.vertices) return false;
-                    indices.push_back(base + index);
+                if (!part.triangles || part.strips) continue;
+                const auto* triangles = part.triList ? part.triList :
+                    (part.buffData ? part.buffData->rawIndexData : nullptr);
+                if (!triangles) continue;
+                const size_t indexCount = size_t(part.triangles) * 3u;
+                if (out.indices.size() + indices.size() + indexCount > kMaxIndices)
+                    continue;
+                for (size_t j = 0; j < indexCount; j += 3) {
+                    const uint32_t a = triangles[j], b = triangles[j + 1], c = triangles[j + 2];
+                    if (a >= count || b >= count || c >= count || a == b || b == c || a == c ||
+                        !validVertices[a] || !validVertices[b] || !validVertices[c]) continue;
+                    indices.insert(indices.end(), { vertexBase + a, vertexBase + b, vertexBase + c });
                 }
-                base += part.vertices;
             }
+            if (indices.empty()) return false;
+            // Do not reject an entire body because an unused vertex or a
+            // conservative engine bound differs from the current skinned pose.
+            // Every referenced vertex has finite position and valid influences.
+
             out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
             out.bones.insert(out.bones.end(), bones.begin(), bones.end());
             out.indices.insert(out.indices.end(), indices.begin(), indices.end());
