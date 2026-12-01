@@ -1950,7 +1950,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			// Prefer a trustworthy shape over a spherical fallback; within each class
 			// use the lowest clearance to the local surface.
 			if (!haveObjectLand || (contact.exactSupport && !contactScratch[supportIndex].exactSupport) ||
-			    (contact.exactSupport == contactScratch[supportIndex].exactSupport && clearance < drop)) {
+				(contact.exactSupport == contactScratch[supportIndex].exactSupport && clearance < drop)) {
 				supportIndex = i;
 				landZ = localLandZ;
 				drop = clearance;
