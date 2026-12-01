@@ -618,6 +618,7 @@ private:
 	std::unordered_map<RE::FormID, float> measuredDepth;
 	std::unordered_map<RE::FormID, BlanketSample> measuredBlanket;
 	std::unordered_set<RE::FormID> floatedObjects;
+	std::unordered_map<RE::FormID, float> ownObjectDent;
 	bool probeStampsPresent = false;
 	std::unordered_map<RE::FormID, float> gatherMeasured;
 	std::unordered_map<RE::FormID, ActorSink> actorSinks;

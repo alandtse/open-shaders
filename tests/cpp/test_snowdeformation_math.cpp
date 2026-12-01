@@ -262,16 +262,18 @@ TEST_CASE("A float candidate holds its press until a positive read, then floats"
 
 	REQUIRE(Math::ProbesSnow(true, carve, false, true));
 	REQUIRE(noSnow(false, 0, 1, 0.0f));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(true, 1, 4, 0.0f), weightScale, minWeightScale));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(noSnow(true, 1, 4, 0.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
 
 	const float blanket = Math::MeasuredBlanket(true, 1, 4, maxAge, 8.0f, carve);
-	const bool floating = blanket > 0.0f && Math::RestHeight(blanket, 0.0f, 0.0f) > 1.0f;
+	const float rest = Math::RestHeight(blanket, 0.0f, 0.25f);
 	REQUIRE_FALSE(noSnow(true, 1, 4, 8.0f));
-	REQUIRE(floating);
-	REQUIRE_FALSE(Math::PressesSnow(floating, false, weightScale, minWeightScale));
-	REQUIRE(Math::PressesSnow(false, false, weightScale, minWeightScale));
+	REQUIRE(rest > 1.0f);
+	REQUIRE(Math::PressesSnow(false, 0.25f, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(false, 0.05f, minWeightScale));
+	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(2.0f, 2.0f), 0.25f) == Approx(rest));
+	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(6.0f, 2.0f), 0.25f) < rest);
 }
 
 TEST_CASE("Objects are probed only while gathering over carvable snow that needs a reading", "[snow-deformation]")
