@@ -1151,8 +1151,8 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 			if (light.runtimeIdentity) boundSourceSlots.emplace(light.runtimeIdentity, boundSlots[i]);
 		}
 		if (const auto inventory = NativeLLF::Get().Get(frame))
-			for (const auto& [identity, index] : inventory->sourceIndices)
-				if (index < boundSlots.size()) boundSourceSlots.insert_or_assign(identity, boundSlots[index]);
+			for (const auto& [sourceIdentity, index] : inventory->sourceIndices)
+				if (index < boundSlots.size()) boundSourceSlots.insert_or_assign(sourceIdentity, boundSlots[index]);
 	}
 	ID3D11ShaderResourceView* views[4]{ boundCurrent->lightVisibility->srv,
 		boundPrevious && boundPrevious->lightVisibility ? boundPrevious->lightVisibility->srv : nullptr,
