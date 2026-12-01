@@ -1247,7 +1247,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
 #			if defined(NATIVE_LLF)
 			float lightVisibility;
-			NativeLightVisibility(light.nativeShadow, nativeReceiver, lightVisibility);
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightVisibility);
 			intensityMultiplier *= lightVisibility;
 #			else
 			[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)

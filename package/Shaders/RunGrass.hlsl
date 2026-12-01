@@ -897,7 +897,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float lightShadow = 1.0;
 #if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					lightShadow = nativeVisibility;
 				}
 #else
@@ -1388,7 +1388,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				bool shadowCoverage = false;
 #if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;
@@ -1660,7 +1660,7 @@ PS_OUTPUT main(PS_INPUT input)
 				bool shadowCoverage = false;
 #if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
 					shadowComponent = nativeVisibility;
 					lightShadow = nativeVisibility;
 					shadowCoverage = true;

@@ -1496,7 +1496,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
 			if (lobeVisible)
-				NativeLightVisibility(light.nativeShadow, nativeReceiver, lightShadow);
+				ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightShadow);
 #					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{

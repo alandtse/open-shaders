@@ -554,7 +554,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
 #		if defined(NATIVE_LLF)
 			float visibility;
-			NativeLightVisibility(light.nativeShadow, nativeReceiver, visibility);
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, positionWS, light.positionWS[eyeIndex].xyz, eyeIndex, visibility);
 			intensity *= visibility;
 #		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
