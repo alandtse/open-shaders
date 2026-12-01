@@ -1187,44 +1187,19 @@ void LightLimitFix::PostPostLoad()
 		LightAttach::Install();
 		ShadowCasterManager::Init(settings.ShadowSettings);
 		ShadowCasterManager::Install(settings.ShadowSettings);
+		stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
+		stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
 	}
-
-	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
-	stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
 }
 
 RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh, RE::TESObjectREFR* refr, RE::NiAVObject* root, bool forceDynamic, bool useLightRadius, bool affectRequesterOnly)
 {
 	const auto niLight = func(ligh, refr, root, forceDynamic, useLightRadius, affectRequesterOnly);
 
-	if (ligh && root && niLight) {
-		SetExtLightData(niLight, ligh);
-		if (globals::features::dx12Control.UsesNativeLLF())
-			NativeLLF::Get().ObserveLightCreation(niLight, *ligh);
-	}
+	if (ligh && root && niLight)
+		LLFCommon::InitializeRuntimeLightData(niLight, ligh);
 
 	return niLight;
-}
-
-void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh)
-{
-	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
-	runtimeData->flags.set(LightFlags::Initialised);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)))
-		runtimeData->flags.set(LightFlags::InverseSquare);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)))
-		runtimeData->flags.set(LightFlags::Linear);
-	if (ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow)) {
-		runtimeData->flags.set(LightFlags::Spot);
-		runtimeData->flags.reset(LightFlags::OmniDirectional);
-	} else {
-		runtimeData->flags.reset(LightFlags::Spot);
-		runtimeData->flags.set(LightFlags::OmniDirectional);
-	}
-	runtimeData->cutoffOverride = std::clamp(ligh->data.fallofExponent, 0.01f, 1.f);
-	runtimeData->lighFormId = ligh->formID;
-	const float size = ligh->data.fov >= 50.0f ? std::numbers::sqrt2_v<float> : ligh->data.fov;
-	runtimeData->size = std::clamp(size, 0.01f, 50.0f);
 }
 
 LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::NiLight* niLight) const
@@ -1280,16 +1255,6 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 	auto* niLight = bsLight->light.get();
 	if (!niLight)
 		return func(bsLight, targetPosition, refLight);
-
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (bsLight->pointLight && targetPosition) {
-			if (const auto luminance = NativeLLF::Get().GetPointLuminance(niLight, refLight, *targetPosition)) {
-				bsLight->luminance = *luminance;
-				return *luminance;
-			}
-		}
-		return func(bsLight, targetPosition, refLight);
-	}
 
 	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 

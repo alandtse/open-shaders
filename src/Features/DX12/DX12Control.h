@@ -29,6 +29,7 @@ struct DX12Control final : Feature
 	bool IsOverdriveMode() const { return GetMode() == DX12::ControlMode::Overdrive; }
 	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
+	void PostPostLoad() override;
 	void DrawSettings() override;
 	void LoadSettings(json& input) override;
 	void SaveSettings(json& output) override;

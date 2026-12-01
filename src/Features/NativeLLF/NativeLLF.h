@@ -81,5 +81,7 @@ namespace NativeLLF
 		uint32_t metadataFrame = 0;
 		std::atomic<std::shared_ptr<const Frame>> publication;
 	};
+	/** @brief Install the native authored-light and gameplay luminance hooks at boot. */
+	void InstallEngineLightHooks();
 	Producer& Get();
 }

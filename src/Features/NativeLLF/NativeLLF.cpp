@@ -8,6 +8,7 @@
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
 #include "RE/B/BSShadowLight.h"
+#include "RE/N/NiPointLight.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
 #include "ShaderCache.h"
@@ -30,6 +31,38 @@ namespace NativeLLF
 	{
 		using F = PointLightFlags::Flags;
 		using Policy::AuthoredLight;
+
+		struct CreatePointLight
+		{
+			static RE::NiPointLight* thunk(RE::TESObjectLIGH* authored, RE::TESObjectREFR* reference, RE::NiAVObject* root,
+				bool forceDynamic, bool useLightRadius, bool affectRequesterOnly)
+			{
+				auto* light = func(authored, reference, root, forceDynamic, useLightRadius, affectRequesterOnly);
+				if (authored && root && light) {
+					LLFCommon::InitializeRuntimeLightData(light, authored);
+					Get().ObserveLightCreation(light, *authored);
+				}
+				return light;
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		struct GetLightLuminance
+		{
+			static float thunk(RE::BSLight* source, RE::NiPoint3* target, RE::NiLight* reference)
+			{
+				if (source->pointLight && target) {
+					if (auto* light = source->light.get()) {
+						if (const auto luminance = Get().GetPointLuminance(light, reference, *target)) {
+							source->luminance = *luminance;
+							return *luminance;
+						}
+					}
+				}
+				return func(source, target, reference);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
 
 		AuthoredLight ReadAuthored(const RE::TESObjectLIGH& light)
 		{
@@ -130,6 +163,12 @@ namespace NativeLLF
 				std::isfinite(value.color.x) && std::isfinite(value.color.y) && std::isfinite(value.color.z) &&
 				(value.color.x + value.color.y + value.color.z) * value.fade > 1e-4f;
 		}
+	}
+
+	void InstallEngineLightHooks()
+	{
+		stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
+		stl::detour_thunk<GetLightLuminance>(REL::RelocationID(101303, 108292));
 	}
 
 	Producer& Get()

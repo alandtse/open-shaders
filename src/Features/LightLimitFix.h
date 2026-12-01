@@ -654,9 +654,6 @@ public:
 		static float thunk(RE::BSLight* bsLight, RE::NiPoint3* targetPosition, RE::NiLight* refLight);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
-
-private:
-	static void SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh);
 };
 
 template <>
