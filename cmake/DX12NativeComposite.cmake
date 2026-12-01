@@ -12,9 +12,11 @@ if(NATIVE_SHADOW_DXC)
     set(_rt_composite_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/Native Composite/Shaders/NativeComposite/CompositeRT.hlsl6"
     )
-    foreach(_quality IN ITEMS Quality Raw)
+    foreach(_quality IN ITEMS Quality Raw Performance)
         if(_quality STREQUAL "Quality")
             set(_quality_id 1)
+        elseif(_quality STREQUAL "Performance")
+            set(_quality_id 3)
         else()
             set(_quality_id 4)
         endif()

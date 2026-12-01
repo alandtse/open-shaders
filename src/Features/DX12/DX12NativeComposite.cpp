@@ -29,7 +29,7 @@ namespace DX12Native
 		constexpr uint32_t kShadowConstantDwords = 38;
 		constexpr uint32_t kRTConstantDwords = 39;
 		constexpr uint32_t kRTHistoryConstants = 2;
-		constexpr DXGI_FORMAT kQualityHistoryFormat = DXGI_FORMAT_R16_FLOAT;
+		constexpr DXGI_FORMAT kQualityHistoryFormat = DXGI_FORMAT_R16G16_FLOAT;
 		constexpr uint32_t kOffloadDescriptors = 4, kRTDescriptors = 6;
 		constexpr DXGI_FORMAT kReconstructedMaskFormat = DXGI_FORMAT_R32G32_FLOAT;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
@@ -44,7 +44,7 @@ namespace DX12Native
 		if (state.failedDevice.get() == device)
 			return false;
 		try {
-			constexpr const char* names[]{ "CompositeOffload.dxil", "CompositeRTQuality.dxil", "CompositeRTRaw.dxil" };
+			constexpr const char* names[]{ "CompositeOffload.dxil", "CompositeRTQuality.dxil", "CompositeRTRaw.dxil", "CompositeRTPerformance.dxil" };
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "NativeComposite" / names[variant], kMaxShadowBytecodeBytes);
 			CD3DX12_DESCRIPTOR_RANGE ranges[2];
 			const uint32_t descriptorCount = variant == 0u ? 2u : 3u;
@@ -149,7 +149,7 @@ namespace DX12Native
 		}
 
 		const bool rtPath = applyShadow && variant != 0u;
-		const bool useHistory = rtPath && quality == kShadowQualityQuality;
+		const bool useHistory = rtPath && ShadowTemporalFrames(quality) > 1u;
 		const auto historyFormat = kQualityHistoryFormat;
 		ShadowHistoryStamp historyStamp{};
 		uint32_t historyCount = 0;

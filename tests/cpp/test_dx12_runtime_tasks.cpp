@@ -145,7 +145,9 @@ TEST_CASE("DX12 RT keeps Quality checkerboard and full-grid Raw layouts", "[dx12
 {
 	using namespace DX12Native;
 	CHECK(SanitizeRTQuality(0) == kShadowQualityQuality);
-	CHECK(SanitizeRTQuality(3) == kShadowQualityQuality);
+	CHECK(SanitizeRTQuality(3) == kShadowQualityPerformance);
+	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityPerformance), kShadowQualityPerformance) == 960);
+	CHECK(ShadowLogicalExtent(1080, kShadowQualityPerformance) == 540);
 	CHECK(SanitizeRTQuality(4) == kShadowQualityRaw);
 	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityQuality), kShadowQualityQuality) == 960);
 	CHECK(ShadowLogicalExtent(1080, kShadowQualityQuality) == 1080);
@@ -173,8 +175,10 @@ TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds arr
 	CHECK(ShadowTraceVariant(kShadowQualityOffloading, true) == 0u);
 	CHECK(ShadowTraceVariant(kShadowQualityQuality, false) == 1u);
 	CHECK(ShadowTraceVariant(kShadowQualityRaw, false) == 2u);
-	CHECK(ShadowTraceVariant(kShadowQualityQuality, true) == 3u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 4u);
+	CHECK(ShadowTraceVariant(kShadowQualityQuality, true) == 4u);
+	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 5u);
+	CHECK(ShadowTraceVariant(kShadowQualityPerformance, false) == 3u);
+	CHECK(ShadowTraceVariant(kShadowQualityPerformance, true) == 6u);
 	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) < kShadowTracePipelineCount);
 	CHECK(ShadowVisibilityCount(4096u, false) == 0u);
 	CHECK(ShadowVisibilityCount(0u, true) == 0u);
@@ -389,7 +393,8 @@ TEST_CASE("Native RT composite profiles retain finite temporal windows", "[dx12]
 	using namespace DX12Native;
 	CHECK(ShadowReconstructionRadius(kShadowQualityQuality) == 1);
 	CHECK(ShadowReconstructionRadius(kShadowQualityRaw) == 0);
-	CHECK(ShadowTemporalFrames(kShadowQualityQuality) == 2);
+	CHECK(ShadowTemporalFrames(kShadowQualityQuality) == 3);
+	CHECK(ShadowTemporalFrames(kShadowQualityPerformance) == 3);
 	CHECK(ShadowTemporalFrames(kShadowQualityRaw) == 1);
 	CHECK(ShadowTemporalFrames(kShadowQualityOffloading) == 1);
 	CHECK_FALSE(ShadowFilterDirectSamples(kShadowQualityQuality));
@@ -404,14 +409,14 @@ TEST_CASE("Native RT history accepts only compatible consecutive frames", "[dx12
 	const ShadowHistoryStamp previous{ 10, 1920, 1080, kShadowQualityQuality, 1, 2, 3, 3 };
 	auto next = previous;
 	++next.frame;
-	CHECK(ShadowHistoryCount(previous, next) == 1);
+	CHECK(ShadowHistoryCount(previous, next) == 2);
 	auto warming = previous;
 	warming.samples = 1;
 	CHECK(ShadowHistoryCount(warming, next) == 1);
 	warming.samples = 2;
-	CHECK(ShadowHistoryCount(warming, next) == 1);
+	CHECK(ShadowHistoryCount(warming, next) == 2);
 	warming.samples = 4;
-	CHECK(ShadowHistoryCount(warming, next) == 1);
+	CHECK(ShadowHistoryCount(warming, next) == 2);
 	auto quality = previous;
 	quality.quality = kShadowQualityRaw;
 	auto nextQuality = quality;

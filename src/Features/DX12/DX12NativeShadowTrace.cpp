@@ -55,6 +55,7 @@ namespace DX12Native
 	{
 		current.reset();
 		previous.reset();
+		older.reset();
 		for (auto& slot : slots) {
 			if (!slot)
 				continue;
@@ -75,8 +76,8 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const bool slices = variant >= kShadowVariantCount;
 		auto& root = roots[slices];
-		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTQuality.dxil", "ShadowRTRaw.dxil",
-			"ShadowRTQualitySlices.dxil", "ShadowRTRawSlices.dxil" };
+		constexpr const char* names[]{ "ShadowOffload.dxil", "ShadowRTQuality.dxil", "ShadowRTRaw.dxil", "ShadowRTPerformance.dxil",
+			"ShadowRTQualitySlices.dxil", "ShadowRTRawSlices.dxil", "ShadowRTPerformanceSlices.dxil" };
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / names[variant], kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -123,10 +124,17 @@ namespace DX12Native
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
 	{
 		if (current && current->frame != frame) {
-			previous = uint32_t(frame - current->frame) == 1u && current->quality == kShadowQualityQuality && current->lightVisibility ? std::move(current) : nullptr;
+			if (uint32_t(frame - current->frame) == 1u && ShadowTemporalFrames(current->quality) > 1u && current->lightVisibility) {
+				older = previous && uint32_t(frame - previous->frame) == 2u ? std::move(previous) : nullptr;
+				previous = std::move(current);
+			} else {
+				previous.reset();
+				older.reset();
+			}
 			current.reset();
 		} else if (previous && uint32_t(frame - previous->frame) != 1u) {
 			previous.reset();
+			older.reset();
 		}
 		if (!completion)
 			return;
@@ -315,6 +323,7 @@ namespace DX12Native
 			slot->quality = quality;
 			slot->emitterRadiusMultiplier = controls.emitterRadiusMultiplier;
 			slot->nearExclusionRadius = controls.nearExclusionRadius;
+			slot->reach = controls.reach;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLights.clear();
 			if (slices)

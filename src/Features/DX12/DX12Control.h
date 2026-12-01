@@ -11,7 +11,7 @@ struct DX12Control final : Feature
 	struct Settings
 	{
 		bool Enabled = true;
-		int Mode = static_cast<int>(DX12::ControlMode::FullRT);
+		int Mode = static_cast<int>(DX12::ControlMode::Overdrive);
 	};
 
 	std::string GetName() override { return "DX12"; }
@@ -30,7 +30,6 @@ struct DX12Control final : Feature
 	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
 	void DrawSettings() override;
-	void RegisterUxActions() override;
 	void LoadSettings(json& input) override;
 	void SaveSettings(json& output) override;
 	void RestoreDefaultSettings() override;
@@ -40,10 +39,7 @@ private:
 	std::atomic<bool> bootActive{ false };
 	bool bootCaptured = false;
 	std::atomic<bool> nativeLLFOwnership{ false };
-	mutable std::atomic<int> activeMode{ Settings{}.Mode };
-	void RequestMode(DX12::ControlMode mode);
 	DX12::ControlMode GetMode() const;
-	void DrawSimpleSettings(bool developerMode);
-	mutable std::atomic<int> selectedMode{ Settings{}.Mode };
+	void DrawSimpleSettings();
 	Settings settings;
 };

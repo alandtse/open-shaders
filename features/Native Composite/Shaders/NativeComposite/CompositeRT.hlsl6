@@ -3,8 +3,8 @@
 
 Texture2D<float2> ShadowMask : register(t0);
 Texture2D<float> RasterDepth : register(t1);
-Texture2D<float> PreviousVisibility : register(t2);
-RWTexture2D<float> VisibilityHistory : register(u2);
+Texture2D<float2> PreviousVisibility : register(t2);
+RWTexture2D<float2> VisibilityHistory : register(u2);
 RWTexture2D<float4> Scene : register(u0);
 RWTexture2D<float2> ReconstructedMask : register(u1);
 
@@ -44,7 +44,7 @@ bool ValidReceiver(float2 sample, float distance, float tolerance)
 void PublishInvalid(uint2 pixel)
 {
 	if (WriteHistory != 0u) {
-		VisibilityHistory[pixel] = -1.0f;
+		VisibilityHistory[pixel] = float2(-1.0f, -1.0f);
 	}
 	if (PublishReconstructedMask != 0u)
 		ReconstructedMask[pixel] = float2(1, 0);
@@ -114,19 +114,21 @@ void PublishMask(uint2 pixel, float2 sample)
 		visibility = weighted / total;
 	}
 	const float currentVisibility = visibility;
-	float previous = -1.0f;
-	if (HistoryCount != 0u) {
+	float2 previous = float2(-1.0f, -1.0f);
+	if (HistoryCount != 0u)
 		previous = PreviousVisibility[id.xy];
-	}
 	float sum = currentVisibility;
 	uint count = 1u;
-	// Keep only the immediately preceding unblended visibility sample.
-	if (QualityMode == kShadowQualityQuality && HistoryCount != 0u && previous >= 0.0f) {
-		sum += previous;
+	if (ShadowTemporalFrames(QualityMode) > 1u && HistoryCount != 0u && previous.x >= 0.0f) {
+		sum += previous.x;
+		++count;
+	}
+	if (ShadowTemporalFrames(QualityMode) > 2u && HistoryCount > 1u && previous.y >= 0.0f) {
+		sum += previous.y;
 		++count;
 	}
 	if (WriteHistory != 0u)
-		VisibilityHistory[id.xy] = currentVisibility;
+		VisibilityHistory[id.xy] = float2(currentVisibility, HistoryCount != 0u ? previous.x : -1.0f);
 	visibility = sum / float(count);
 	PublishMask(id.xy, float2(visibility, distance));
 	if ((Flags & kCompositeDebugView) != 0u) {

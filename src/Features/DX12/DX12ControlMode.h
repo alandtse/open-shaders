@@ -13,12 +13,8 @@ namespace DX12
 		Overdrive = 3
 	};
 
-	constexpr ControlMode SanitizeControlMode(int mode, bool developerMode)
+	constexpr ControlMode SanitizeControlMode(int /*mode*/, bool /*developerMode*/)
 	{
-		if (mode == static_cast<int>(ControlMode::Overdrive))
-			return ControlMode::Overdrive;
-		if (mode == static_cast<int>(ControlMode::RasterComparison) && developerMode)
-			return ControlMode::RasterComparison;
-		return ControlMode::FullRT;
+		return ControlMode::Overdrive;
 	}
 }

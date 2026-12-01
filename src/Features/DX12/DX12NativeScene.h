@@ -31,6 +31,9 @@ struct DX12NativeScene final : OverlayFeature
 
 	void DrawSettings() override;
 	void DrawDevSettings();
+	uint32_t NativeShadowConfig(uint32_t frame) const;
+	float NativeShadowDepthTolerance() const { return receiverTolerance; }
+	float NativeShadowRelativeTolerance() const { return receiverRelativeTolerance; }
 	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
 	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
@@ -106,7 +109,7 @@ private:
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	std::atomic<uint32_t> characterUpdateInterval{ 1u };
 	SharedFence nativeVisibilityConsumed;
-	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent, boundPrevious;
+	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent, boundPrevious, boundOlder;
 	std::vector<uint32_t> boundSlots;
 	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
 	void RetireNativeVisibility();
@@ -127,6 +130,9 @@ private:
 	std::atomic<bool> debugRTLights{ false };
 	bool WantsLightPreview(DX12::SCMNativeMode mode) const;
 	uint32_t fullRTQuality = DX12Native::kShadowQualityQuality;
+	int qualitySpatialRadius = 1, performanceSpatialRadius = 2;
+	bool qualityFilterDirect = false, performanceFilterDirect = true;
+	float receiverTolerance = 2.0f, receiverRelativeTolerance = 0.002f;
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<bool> additivePreparedEmission{ true };
