@@ -639,6 +639,23 @@ namespace LightLimitFix
 		return clamped;
 	}
 
+	float SampleParaboloidShadowTaps(uint shadowIndex, float2 sampleUV, float depth, float2x2 rotationMatrix, bool isDualParaboloid, float tileScale, float4 atlasRect, float pcfRadius, float2 clampLo, float2 clampHi, bool lowerHalf, float rimRadius, bool useAtlas)
+	{
+		float shadow = 0.0;
+
+		// See GetSpotlightShadow: dynamic loop instead of unrolling the
+		// branchy tap body 8x.
+		[loop] for (int i = 0; i < 8; i++)
+		{
+			float2 offset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * pcfRadius;
+			float2 uv = ClampToParaboloid(sampleUV + offset, lowerHalf, isDualParaboloid, rimRadius);
+
+			shadow += SampleShadowTap(shadowIndex, uv, depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
+		}
+
+		return shadow;
+	}
+
 	// PCF sample around a paraboloid UV.
 	//   isDualParaboloid = true  : the slice contains two stacked paraboloids
 	//                              (omni: upper in y∈[0,0.5], lower in y∈[0.5,1]).
@@ -654,18 +671,10 @@ namespace LightLimitFix
 		const bool lowerHalf = isDualParaboloid && sampleUV.y >= 0.5;
 		const float rimRadius = GetParaboloidRimRadius(useAtlas, atlasRect, tileScale, isDualParaboloid);
 		[branch] if (sampleCount <= 1) return SampleShadowTapBilinear(shadowIndex, ClampToParaboloid(sampleUV, lowerHalf, isDualParaboloid, rimRadius), depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
-		float shadow = 0.0;
-
-		// See GetSpotlightShadow: dynamic loop instead of unrolling the
-		// branchy tap body 8x.
-		[loop] for (int i = 0; i < 8; i++)
-		{
-			float2 offset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * pcfRadius;
-			float2 uv = ClampToParaboloid(sampleUV + offset, lowerHalf, isDualParaboloid, rimRadius);
-
-			shadow += SampleShadowTap(shadowIndex, uv, depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
-		}
-
+		float shadow;
+		[branch] if (useAtlas)
+			shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, true);
+		else shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, false);
 		return shadow / 8.0;
 	}
 

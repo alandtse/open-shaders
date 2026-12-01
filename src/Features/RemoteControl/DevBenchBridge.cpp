@@ -53,6 +53,8 @@
 #	include "Globals.h"
 #	include "I18n/I18n.h"
 #	include "Menu.h"
+#	include "Presets/PresetProvider.h"
+#	include "Presets/UnifiedPresetCatalog.h"
 #	include "Profiler.h"
 #	include "ShaderCache.h"
 #	include "State.h"
@@ -255,6 +257,14 @@ namespace
 			}
 			entry["restartFields"] = restartFields;
 		}
+		if (const auto lock = f->loaded ? Feature::FindSettingsLock(f->GetShortName()) : Feature::SettingsLock{}) {
+			const auto* provider = UnifiedPresetCatalog::FindHandoffProvider(f->GetShortName());
+			entry["settingsLock"] = json{
+				{ "owner", lock.owner->GetShortName() },
+				{ "reason", lock.reason },
+				{ "canHandBack", provider && !provider->IsFeatureHandedOff(f->GetShortName()) },
+			};
+		}
 		return entry;
 	}
 
@@ -292,6 +302,19 @@ namespace
 					return json{ { "error", "could not save feature preference" }, { "shortName", shortName } };
 				return json{ { "action", action }, { "shortName", shortName }, { "saved", true },
 					{ "favorite", globals::state->IsFeatureFavorite(shortName) }, { "enabledAtBoot", !globals::state->IsFeatureDisabled(shortName) } };
+			});
+		}
+
+		if (action == "handoff") {
+			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
+				return json{ { "error", "missing required boolean parameter 'enabled'" } };
+			const bool enabled = a_args["enabled"].get<bool>();
+			return RunFeatureSettingsOnRenderThread([shortName, enabled]() -> json {
+				if (!UnifiedPresetCatalog::FindHandoffProvider(shortName))
+					return json{ { "error", "no preset provider can hand off this feature right now" }, { "shortName", shortName } };
+				if (!UnifiedPresetCatalog::GetSingleton().SetSceneControl(shortName, enabled))
+					return json{ { "error", "could not save the handoff choice" }, { "shortName", shortName } };
+				return json{ { "action", "handoff" }, { "shortName", shortName }, { "handedOff", enabled } };
 			});
 		}
 

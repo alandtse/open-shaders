@@ -1631,7 +1631,7 @@ namespace Util
 	/** @brief Allocation-free label accessor for indexed searchable combos. */
 	using SearchableComboLabelGetter = const char* (*)(const void* userData, int index);
 
-	/** @brief Optional action and text color for a combo preview. */
+	/** @brief Optional action and text styling for a combo preview. */
 	struct ComboPreviewAction
 	{
 		const char* label = nullptr;
@@ -1639,6 +1639,7 @@ namespace Util
 		bool pressed = false;
 		ImVec2 anchor{};
 		ImU32 previewColor = 0;
+		ImFont* previewFont = nullptr;
 	};
 
 	/** @brief Begins a combo with an independent action inside its preview; call EndCombo when true. */

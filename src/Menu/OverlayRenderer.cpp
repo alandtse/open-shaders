@@ -67,9 +67,15 @@ namespace
 		const uint32_t completed = s_featureShaderBatchSize - s_featureShadersPending;
 		const float percent = static_cast<float>(completed) / static_cast<float>(s_featureShaderBatchSize);
 		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, s_featureShaderBatchSize, 100 * percent);
-		ImGui::TextUnformatted(T("overlay.compiling_feature_shaders", "Compiling Feature Shaders"));
-		ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
-		ImGui::TextUnformatted(T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes."));
+		const char* title = T("overlay.compiling_feature_shaders", "Compiling Feature Shaders");
+		const char* hint = T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes.");
+		const float maxWidth = std::max(1.0f, ImGui::GetMainViewport()->WorkPos.x + ImGui::GetMainViewport()->WorkSize.x - ImGui::GetCursorScreenPos().x - ImGui::GetStyle().WindowPadding.x);
+		const float width = std::min(maxWidth, std::max({ ImGui::CalcTextSize(title).x, ImGui::CalcTextSize(hint).x, ImGui::CalcTextSize(progressOverlay.c_str()).x + 2.0f * ImGui::GetStyle().FramePadding.x }));
+		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+		ImGui::TextUnformatted(title);
+		ImGui::ProgressBar(percent, ImVec2(width, 0.0f), progressOverlay.c_str());
+		ImGui::TextUnformatted(hint);
+		ImGui::PopTextWrapPos();
 	}
 
 	bool IsMenuBackgroundHidden()

@@ -390,9 +390,8 @@ void HomePageRenderer::RenderHomePage()
 				ImGui::TextWrapped("%s", T("menu.home.shader_failure_hint", "Some shaders failed to compile. Open Shaders & Cache for details and check the game log."));
 			RenderWrongRuntimeCacheSection();
 			RenderCacheMismatchSection();
-			if (constraints > 0)
-				IssuesPageRenderer::RenderConstraintsSection();
-			if (!needsAttention && constraints == 0)
+			const bool listedConstraints = IssuesPageRenderer::RenderConstraintsSection();
+			if (!needsAttention && !listedConstraints)
 				ImGui::TextWrapped("%s", T("menu.home.no_issues", "No issues detected"));
 			ImGui::EndPopup();
 		}

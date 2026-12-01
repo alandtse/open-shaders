@@ -94,10 +94,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 void IBL::DrawSettings()
 {
-	const bool managedByENB = IsManagedByENB();
-	const Util::LockedSection enbLock(managedByENB,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByENB);
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	Util::CheckboxFlag(T(TKEY("enable_ibl"), "Enable IBL"), settings.EnableIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -321,11 +320,24 @@ void IBL::ReflectionsPrepass()
 	}
 }
 
+ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
+{
+	lastRadianceRequestFrame = globals::state->frameCount;
+	if (validFaces == kAllCubeFaces)
+		return reflectionRadiance->srv.get();
+	if (globals::features::lodShadows.ReplacesTerrainShadows())
+		return nullptr;
+	const auto& reflections = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
+	return Util::AsReal(reflections.SRV);
+}
+
 bool IBL::UsesReflectionRadiance() const
 {
 	return loaded && reflectionRadiance && globals::shaderCache->IsEnabled() &&
 	       (globals::game::isVR || globals::features::lodShadows.loaded) &&
-	       !IsDisabledForCurrentScene() && !Util::IsInterior() && (settings.EnableIBL || IsManagedByENB());
+	       !IsDisabledForCurrentScene() && !Util::IsInterior() &&
+	       (settings.EnableIBL || IsManagedByENB() ||
+			   (lastRadianceRequestFrame && globals::state->frameCount - *lastRadianceRequestFrame <= 1u));
 }
 
 std::function<void()> IBL::OnReflectionsRenderBegin()
@@ -357,6 +369,7 @@ std::function<void()> IBL::OnReflectionsRenderBegin()
 void IBL::OnSceneTransitionReset(bool)
 {
 	validFaces = 0;
+	lastRadianceRequestFrame.reset();
 }
 
 json IBL::GetDiagnostics()

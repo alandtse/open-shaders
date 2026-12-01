@@ -23,6 +23,8 @@ namespace IssuesPageRenderer
 	/** @brief True when there are feature issues or active constraints. */
 	bool HasIssues();
 
-	/** @brief Draws the Active Setting Constraints label, description and table; each "Constrained By" cell opens its first source feature. */
-	void RenderConstraintsSection();
+	/** @brief Draws the Active Setting Constraints label, description and table, covering forced settings and features
+	 *  whose settings another feature controls; each "Constrained By" cell opens its first source feature.
+	 *  @return False, drawing nothing, when there are neither. */
+	bool RenderConstraintsSection();
 }
