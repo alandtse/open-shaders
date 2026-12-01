@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <tuple>
 #include <unordered_set>
 
 namespace NativeLLF
@@ -280,7 +281,9 @@ namespace NativeLLF
 			};
 			const auto order = [&](size_t i) {
 				const auto& light = frame.sources[i].light;
-				return std::pair{ light.referenceID, light.runtimeIdentity };
+				// A live identifiable emitter is the stable representative of a
+				// mixed runtime group, rather than a transient particle sample.
+				return std::tuple{ light.runtimeIdentity == 0, light.referenceID, light.runtimeIdentity };
 			};
 			std::stable_sort(prepared.begin(), prepared.end(), [&](size_t a, size_t b) { return order(a) < order(b); });
 			std::stable_sort(runtime.begin(), runtime.end(), [&](size_t a, size_t b) { return order(a) < order(b); });
@@ -323,7 +326,7 @@ namespace NativeLLF
 					if (id) membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
 					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
 						runtimeGroupKey = value.runtimeIdentity;
-					if (additive) {
+					if (moveOrigin) {
 						source.authoredShadow |= member.authoredShadow;
 						light.nativeShadowEligible |= value.nativeShadowEligible;
 						allStrict &= data.lightFlags.any(F::PortalStrict);
@@ -331,10 +334,8 @@ namespace NativeLLF
 						static_assert(sizeof(memberRooms) == sizeof(data.roomFlags));
 						std::memcpy(memberRooms.data(), &data.roomFlags, sizeof(data.roomFlags));
 						for (size_t i = 0; i < rooms.size(); ++i) rooms[i] |= memberRooms[i];
-						if (moveOrigin) {
-							light.radius = std::max(light.radius, value.radius);
-							light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
-						}
+						light.radius = std::max(light.radius, value.radius);
+						light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
 					}
 				};
 				add(anchor);
@@ -379,11 +380,13 @@ namespace NativeLLF
 				raster.invRadius = 1.0f / light.radius;
 				if (raster.lightFlags.any(F::InverseSquare))
 					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-				// The union covers all represented rooms. A global member makes
-				// an additive combined emitter global. Non-additive prepared
-				// lights keep their own room restrictions and attenuation.
-				if (additive) {
-					if (allStrict) {
+				// Prepared emitters remain authoritative even in additive mode:
+				// absorbed lights contribute emission, not a new portal footprint.
+				// A runtime group combines the known rooms; Force Portal Strict
+				// keeps that footprint even when an anonymous particle has no room.
+				if (moveOrigin) {
+					const bool hasRooms = std::ranges::any_of(rooms, [](uint32_t word) { return word != 0; });
+					if (allStrict || (scene.ForcePortalStrict() && hasRooms)) {
 						raster.lightFlags.set(F::PortalStrict);
 						std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
 					} else {

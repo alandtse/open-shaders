@@ -185,12 +185,15 @@ namespace DX12Native
             if (!runtime.skinInstance) return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out);
             const auto* skin = runtime.skinInstance.get();
             const auto* partitions = skin->skinPartition.get();
-            if (!partitions || !skin->skinData || !skin->bones || !skin->numMatrices ||
-                skin->numMatrices > 256 || skin->numMatrices > skin->skinData->GetBoneCount() ||
+            if (!partitions || !skin->skinData || !skin->bones || !skin->skinData->GetBoneCount() ||
                 !skin->skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||
-                partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions ||
-                out.bones.size() + skin->numMatrices > kMaxBones)
+                partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions)
                 return false;
+            // The skin's authored bone table is the index domain of the shared
+            // SSE vertex stream. numMatrices is a runtime matrix allocation,
+            // not a reason to reject a valid skin. Packed indices address bytes.
+            const uint32_t boneCount = std::min<uint32_t>(uint32_t(skin->skinData->GetBoneCount()), 256u);
+            if (out.bones.size() + boneCount > kMaxBones) return false;
 
             // SSE skin partitions share one full mesh vertex stream. Partition
             // vertex counts are NOT buffer lengths and triangle indices already
@@ -229,9 +232,9 @@ namespace DX12Native
                 return false;
             }
 
-            std::vector<Bone> bones(skin->numMatrices);
-            std::vector<bool> validBones(skin->numMatrices, false);
-            for (uint32_t i = 0; i < skin->numMatrices; ++i) {
+            std::vector<Bone> bones(boneCount);
+            std::vector<bool> validBones(boneCount, false);
+            for (uint32_t i = 0; i < boneCount; ++i) {
                 if (!skin->bones[i]) continue;
                 const auto transform = skin->bones[i]->world * skin->skinData->GetBoneDataSkinToBone(i);
                 bones[i] = Rows(transform);
