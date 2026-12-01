@@ -563,7 +563,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Vuelve a aplicar todas las sustituciones de esta página.",
     "cs_editor.scene_page_transition": "Transición",
     "cs_editor.scene_page_transition_tooltip": "Segundos que tarda cada valor de esta página en suavizarse al entrar y salir cuando cambia la ubicación.\nUn único ajuste puede sustituirlo desde su propio campo de transición.",
-    "cs_editor.scene_picker_current_hint": "Morado: Escena actual del juego.",
+    "cs_editor.scene_picker_current_hint": "Negrita: Escena actual del juego.",
     "cs_editor.scene_picker_preset_hint": "Naranja: Contiene ajustes de un preajuste activo.",
     "cs_editor.scene_picker_user_hint": "Verde: Contiene tus ajustes de escena guardados.",
     "cs_editor.scene_replica_edit_failed": "No se pudieron editar los ajustes de la escena. Se restaurarán los ajustes originales de la función.",

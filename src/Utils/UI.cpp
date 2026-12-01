@@ -3560,7 +3560,7 @@ namespace Util
 	bool BeginComboWithAction(const char* label, const char* previewValue, ComboPreviewAction& action, ImGuiComboFlags flags)
 	{
 		action.pressed = false;
-		if ((!action.label && !action.previewColor) || ImGui::GetCurrentWindow()->SkipItems)
+		if ((!action.label && !action.previewColor && !action.previewFont) || ImGui::GetCurrentWindow()->SkipItems)
 			return ImGui::BeginCombo(label, previewValue, flags);
 		const auto& style = ImGui::GetStyle();
 		const auto origin = ImGui::GetCursorScreenPos();
@@ -3570,9 +3570,10 @@ namespace Util
 		auto* drawList = ImGui::GetWindowDrawList();
 		ImDrawListSplitter layers;
 		float textRight = previewRight;
+		auto* previewFont = action.previewFont ? action.previewFont : ImGui::GetFont();
 		if (action.label) {
 			const float actionWidth = ImGui::CalcTextSize(action.label).x + style.FramePadding.x * 2.0f;
-			const float textWidth = ImGui::CalcTextSize(previewValue).x;
+			const float textWidth = previewFont->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, previewValue).x;
 			const ImVec2 actionPosition(std::max(origin.x, std::min(origin.x + style.FramePadding.x + textWidth + style.ItemSpacing.x, previewRight - actionWidth)),
 				origin.y + style.FramePadding.y);
 			layers.Split(drawList, 2);
@@ -3595,7 +3596,7 @@ namespace Util
 		}
 		const bool open = ImGui::BeginCombo(label, "", flags);
 		const ImVec4 clip(origin.x, origin.y, std::max(origin.x, textRight), origin.y + ImGui::GetFrameHeight());
-		drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(origin.x + style.FramePadding.x, origin.y + style.FramePadding.y),
+		drawList->AddText(previewFont, ImGui::GetFontSize(), ImVec2(origin.x + style.FramePadding.x, origin.y + style.FramePadding.y),
 			action.previewColor ? action.previewColor : ImGui::GetColorU32(ImGuiCol_Text), previewValue, nullptr, 0.0f, &clip);
 		layers.Merge(drawList);
 		return open;

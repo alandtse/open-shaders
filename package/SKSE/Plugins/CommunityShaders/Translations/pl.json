@@ -565,7 +565,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Ponownie stosuje każde nadpisanie na tej stronie.",
     "cs_editor.scene_page_transition": "Przejście",
     "cs_editor.scene_page_transition_tooltip": "Sekundy, w ciągu których każda wartość na tej stronie płynnie się zmienia przy zmianie lokacji.\nPojedyncze ustawienie może nadpisać to w swoim własnym polu przejścia.",
-    "cs_editor.scene_picker_current_hint": "Fioletowy: Bieżąca scena w grze.",
+    "cs_editor.scene_picker_current_hint": "Pogrubienie: Bieżąca scena w grze.",
     "cs_editor.scene_picker_preset_hint": "Pomarańczowy: Zawiera ustawienia z aktywnego presetu.",
     "cs_editor.scene_picker_user_hint": "Zielony: Zawiera zapisane przez Ciebie ustawienia sceny.",
     "cs_editor.scene_replica_edit_failed": "Nie udało się edytować ustawień sceny. Zostaną przywrócone pierwotne ustawienia funkcji.",

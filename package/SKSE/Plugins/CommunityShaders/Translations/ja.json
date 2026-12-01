@@ -563,7 +563,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "このページのすべての上書きを再び適用します。",
     "cs_editor.scene_page_transition": "遷移",
     "cs_editor.scene_page_transition_tooltip": "ロケーションが変わったときに、このページのすべての値がイン・アウトにかかる秒数です。\n個別の設定は、それぞれの遷移フィールドでこれを上書きできます。",
-    "cs_editor.scene_picker_current_hint": "紫：ゲーム内の現在のシーン。",
+    "cs_editor.scene_picker_current_hint": "太字：現在のゲーム内シーン。",
     "cs_editor.scene_picker_preset_hint": "オレンジ：有効なプリセットの設定を含みます。",
     "cs_editor.scene_picker_user_hint": "緑：自分が保存したシーン設定を含みます。",
     "cs_editor.scene_replica_edit_failed": "シーン設定を編集できませんでした。この機能の元の設定が復元されます。",

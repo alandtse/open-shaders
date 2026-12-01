@@ -567,7 +567,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Applies every override on this page again.",
     "cs_editor.scene_page_transition": "Transition",
     "cs_editor.scene_page_transition_tooltip": "Seconds every value on this page takes to ease in and out when the location changes.\nA single setting can override this from its own transition field.",
-    "cs_editor.scene_picker_current_hint": "Purple: Current scene in the game.",
+    "cs_editor.scene_picker_current_hint": "Bold: Current scene in game.",
     "cs_editor.scene_picker_preset_hint": "Orange: Contains settings from an enabled preset.",
     "cs_editor.scene_picker_user_hint": "Green: Contains your saved scene settings.",
     "cs_editor.scene_replica_edit_failed": "Scene settings could not be edited. The feature's original settings will be restored.",

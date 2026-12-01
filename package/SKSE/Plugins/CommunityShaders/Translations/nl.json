@@ -563,7 +563,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Past elke overschrijving op deze pagina weer toe.",
     "cs_editor.scene_page_transition": "Overgang",
     "cs_editor.scene_page_transition_tooltip": "Seconden die elke waarde op deze pagina nodig heeft om in en uit te faden wanneer de locatie verandert.\nEén instelling kan dit overschrijven vanuit zijn eigen overgangsveld.",
-    "cs_editor.scene_picker_current_hint": "Paars: Huidige scène in het spel.",
+    "cs_editor.scene_picker_current_hint": "Vet: Huidige scène in het spel.",
     "cs_editor.scene_picker_preset_hint": "Oranje: Bevat instellingen van een actieve voorinstelling.",
     "cs_editor.scene_picker_user_hint": "Groen: Bevat je opgeslagen scène-instellingen.",
     "cs_editor.scene_replica_edit_failed": "De scène-instellingen konden niet worden bewerkt. De oorspronkelijke instellingen van de functie worden hersteld.",

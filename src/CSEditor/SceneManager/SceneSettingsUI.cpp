@@ -22,6 +22,7 @@
 #include "IconsTabler.h"
 #include "Menu.h"
 #include "Menu/FeatureListRenderer.h"
+#include "Menu/Fonts.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/Icons/helpers/SceneActionIcons.h"
 #include "Menu/Presets/PresetExportPanel.h"
@@ -48,7 +49,6 @@ namespace
 	constexpr float kManageModalWidthEm = 38.0f;
 	constexpr float kCopyModalWidthEm = 48.0f;
 	constexpr float kTargetManageWidthEm = 24.0f;
-	constexpr ImVec4 kCurrentSceneColor(0.77f, 0.60f, 0.95f, 1.0f);
 	std::string featurePageName;
 	std::optional<SceneSettingsManager::SceneContextId> featurePageContext;
 	bool featureToolbarOpen = false;
@@ -228,10 +228,8 @@ namespace
 								  T("feature.scene_manager.edit.configured_only.tooltip", "Only show scenes with saved settings for this feature."));
 	}
 
-	ImVec4 GetScenePickerTextColor(bool current, SceneSettingMarker marker)
+	ImVec4 GetScenePickerTextColor(SceneSettingMarker marker)
 	{
-		if (current)
-			return kCurrentSceneColor;
 		if (marker == SceneSettingMarker::Overwrite)
 			return Util::Colors::GetWarning();
 		if (marker == SceneSettingMarker::Settings)
@@ -243,17 +241,24 @@ namespace
 	{
 		if (!ImGui::IsItemHovered(Util::kTooltipWhenDisabled))
 			return;
+		std::string hint;
 		if (current)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_current_hint"), "Purple: Current scene in the game."));
-		else if (marker == SceneSettingMarker::Overwrite)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_preset_hint"), "Orange: Contains settings from an enabled preset."));
-		else if (marker == SceneSettingMarker::Settings)
-			FeatureListRenderer::SetSettingHint(T(TKEY("scene_picker_user_hint"), "Green: Contains your saved scene settings."));
+			hint = T(TKEY("scene_picker_current_hint"), "Bold: Current scene in game.");
+		if (marker != SceneSettingMarker::None) {
+			if (!hint.empty())
+				hint += '\n';
+			hint += marker == SceneSettingMarker::Overwrite ?
+			            T(TKEY("scene_picker_preset_hint"), "Orange: Contains settings from an enabled preset.") :
+			            T(TKEY("scene_picker_user_hint"), "Green: Contains your saved scene settings.");
+		}
+		if (!hint.empty())
+			FeatureListRenderer::SetSettingHint(std::move(hint));
 	}
 
 	bool BeginScenePickerCombo(const char* id, const char* label, bool current, SceneSettingMarker marker)
 	{
-		Util::ComboPreviewAction preview{ .previewColor = ImGui::GetColorU32(GetScenePickerTextColor(current, marker)) };
+		Util::ComboPreviewAction preview{ .previewColor = ImGui::GetColorU32(GetScenePickerTextColor(marker)),
+			.previewFont = current ? MenuFonts::GetSectionHeadingFont() : nullptr };
 		const bool open = Util::BeginComboWithAction(id, label, preview);
 		if (!open)
 			ReportScenePickerHint(current, marker);
@@ -273,6 +278,7 @@ namespace
 		using Type = SceneSettingsManager::SceneContextType;
 		if (context.type == Type::Interior)
 			return 0.0f;
+		MenuFonts::ImFontGuard font(MenuFonts::GetSectionHeadingFont());
 		float width = 0.0f;
 		const auto measure = [&](const char* label) {
 			width = std::max(width, ImGui::CalcTextSize(label).x);
@@ -329,7 +335,8 @@ namespace
 				candidate.period = period;
 				const auto marker = GetFeatureSceneMarker(name, candidate);
 				ImGui::PushID(static_cast<int>(period));
-				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(period == currentPeriod, marker));
+				MenuFonts::ImFontGuard font(period == currentPeriod ? MenuFonts::GetSectionHeadingFont() : nullptr);
+				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(marker));
 				if (Util::RoundedSelectable(label, context.period == period))
 					RequestFeatureContext(name, candidate);
 				ReportScenePickerHint(period == currentPeriod, marker);
@@ -732,8 +739,10 @@ namespace
 		const float height = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * kSceneTargetComboVisibleItems + style.WindowPadding.y * 2.0f;
 		// BeginComboPopup raises the minimum to the opener width before applying the size callback.
 		ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, height), [](ImGuiSizeCallbackData* data) { data->DesiredSize.x = *static_cast<const float*>(data->UserData); }, &width);
-		if (showStatus)
-			action.previewColor = ImGui::GetColorU32(GetScenePickerTextColor(current, marker));
+		if (showStatus) {
+			action.previewColor = ImGui::GetColorU32(GetScenePickerTextColor(marker));
+			action.previewFont = current ? MenuFonts::GetSectionHeadingFont() : nullptr;
+		}
 		const bool open = Util::BeginSearchableCombo(id, preview, ImGuiComboFlags_None, nullptr, kSceneTargetComboVisibleItems, scroll, &action);
 		if (showStatus && !open)
 			ReportScenePickerHint(current, marker);
@@ -794,16 +803,19 @@ namespace
 		if (!feature.empty()) {
 			const auto marker = featureOnly ? GetFeatureSceneMarker(feature, context, false) : presentation.marker;
 			ReportScenePickerHint(current, marker);
-			color = ImGui::GetColorU32(GetScenePickerTextColor(current, marker));
+			color = ImGui::GetColorU32(GetScenePickerTextColor(marker));
 		}
 		const auto& label = presentation.label;
 		const float textX = ImGui::GetItemRectMin().x + Util::Surface::ListHighlightTextInset() + ImGui::GetStyle().ItemInnerSpacing.x;
 		const ImVec4 clip(textX, start.y, canManage ? buttonX - ImGui::GetStyle().ItemSpacing.x : right,
 			start.y + ImGui::GetTextLineHeight());
-		ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(textX, start.y),
-			color, label.c_str(), nullptr, 0.0f, &clip);
-		if (ImGui::CalcTextSize(label.c_str()).x > clip.z - clip.x)
-			Util::AddTooltip(label.c_str());
+		{
+			MenuFonts::ImFontGuard font(current && !feature.empty() ? MenuFonts::GetSectionHeadingFont() : nullptr);
+			ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(textX, start.y),
+				color, label.c_str(), nullptr, 0.0f, &clip);
+			if (ImGui::CalcTextSize(label.c_str()).x > clip.z - clip.x)
+				Util::AddTooltip(label.c_str());
+		}
 		if (canManage) {
 			ImGui::SameLine();
 			ImGui::SetCursorScreenPos(ImVec2(buttonX, start.y));
@@ -1417,7 +1429,7 @@ bool SceneSettingsUI::DrawFeaturePageControls(Feature* feature, bool enabled)
 			for (int index = 0; index < IM_ARRAYSIZE(labels); ++index) {
 				auto context = InitialFeatureContext(types[index], name);
 				const Util::DisableGuard disabled(!context);
-				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(false, typeMarkers[index]));
+				ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(typeMarkers[index]));
 				if (Util::RoundedSelectable(labels[index], selected == index) && context)
 					RequestFeatureContext(name, *context);
 				ImGui::PopStyleColor();

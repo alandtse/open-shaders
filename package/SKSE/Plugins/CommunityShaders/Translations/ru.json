@@ -563,7 +563,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Снова применяет каждое переопределение на этой странице.",
     "cs_editor.scene_page_transition": "Переход",
     "cs_editor.scene_page_transition_tooltip": "Секунды, за которые каждое значение на этой странице плавно нарастает и затухает при смене локации.\nОтдельная настройка может переопределить это в собственном поле перехода.",
-    "cs_editor.scene_picker_current_hint": "Фиолетовый: Текущая сцена в игре.",
+    "cs_editor.scene_picker_current_hint": "Полужирный: текущая сцена в игре.",
     "cs_editor.scene_picker_preset_hint": "Оранжевый: Содержит настройки активного пресета.",
     "cs_editor.scene_picker_user_hint": "Зелёный: Содержит ваши сохранённые настройки сцены.",
     "cs_editor.scene_replica_edit_failed": "Не удалось изменить настройки сцены. Будут восстановлены исходные настройки функции.",

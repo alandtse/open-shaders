@@ -565,7 +565,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Tillämpar alla åsidosättningar på den här sidan igen.",
     "cs_editor.scene_page_transition": "Övergång",
     "cs_editor.scene_page_transition_tooltip": "Antalet sekunder som varje värde på den här sidan tonar in och ut när platsen ändras.\nEn enskild inställning kan åsidosätta detta från sitt eget övergångsfält.",
-    "cs_editor.scene_picker_current_hint": "Lila: Aktuell scen i spelet.",
+    "cs_editor.scene_picker_current_hint": "Fetstil: Aktuell scen i spelet.",
     "cs_editor.scene_picker_preset_hint": "Orange: Innehåller inställningar från en aktiv förinställning.",
     "cs_editor.scene_picker_user_hint": "Grön: Innehåller dina sparade sceninställningar.",
     "cs_editor.scene_replica_edit_failed": "Sceninställningarna kunde inte redigeras. Funktionens ursprungliga inställningar återställs.",

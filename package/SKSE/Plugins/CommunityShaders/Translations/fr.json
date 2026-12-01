@@ -563,7 +563,7 @@
     "cs_editor.scene_page_resume_all_tooltip": "Réapplique chaque surcharge de cette page.",
     "cs_editor.scene_page_transition": "Transition",
     "cs_editor.scene_page_transition_tooltip": "Secondes que met chaque valeur de cette page pour s'atténuer et s'accentuer lorsque le lieu change.\nUn paramètre unique peut la remplacer depuis son propre champ de transition.",
-    "cs_editor.scene_picker_current_hint": "Violet : Scène actuelle du jeu.",
+    "cs_editor.scene_picker_current_hint": "Gras : scène actuelle en jeu.",
     "cs_editor.scene_picker_preset_hint": "Orange : Contient des paramètres d’un préréglage actif.",
     "cs_editor.scene_picker_user_hint": "Vert : Contient vos paramètres de scène enregistrés.",
     "cs_editor.scene_replica_edit_failed": "Les paramètres de scène n'ont pas pu être modifiés. Les paramètres d'origine de la fonctionnalité seront restaurés.",
