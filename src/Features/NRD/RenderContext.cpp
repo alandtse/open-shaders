@@ -1,6 +1,7 @@
 #include "RenderContext.h"
 #include "Buffer.h"
 #include "Policy.h"
+#include "Features/VR/NRDStereo.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -12,8 +13,8 @@ namespace NRDRendering
 	{
 		std::unique_ptr<ConstantBuffer> eyeCB;
 	}
-	uint32_t Eye() { return 0; }
-	void EyeTextureDesc(D3D11_TEXTURE2D_DESC&) {}
+	uint32_t Eye() { return NRDStereo::Eye(); }
+	void EyeTextureDesc(D3D11_TEXTURE2D_DESC& desc) { desc.Width = Util::EyeWidth(desc.Width); }
 	float2 FullSize()
 	{
 		auto tex = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture;
@@ -27,12 +28,14 @@ namespace NRDRendering
 	{
 		auto full = FullSize();
 		auto packed = full;
+		packed.x *= static_cast<float>(Util::EyeCount());
 		auto active = Util::ConvertToDynamic(packed, true);
+		active.x = Util::EyeWidth(active.x);
 		if (full.x < 1.0f || full.y < 1.0f)
 			return { 0.f, 0.f };
 		return { std::clamp(std::floor(active.x), 1.f, std::max(full.x, 1.f)), std::clamp(std::floor(active.y), 1.f, std::max(full.y, 1.f)) };
 	}
-	ID3D11ShaderResourceView* Crop(Input, ID3D11ShaderResourceView* source) { return source; }
+	ID3D11ShaderResourceView* Crop(Input slot, ID3D11ShaderResourceView* source) { return globals::game::isVR ? NRDStereo::Crop(slot, source) : source; }
 	void BindEye()
 	{
 		struct alignas(16) Constants

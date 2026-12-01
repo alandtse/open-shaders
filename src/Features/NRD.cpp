@@ -1,6 +1,7 @@
 #include "NRD.h"
 #include "NRD/RenderContext.h"
 #include "NRD/Diagnostics.h"
+#include "VR/NRDStereo.h"
 
 #include "Deferred.h"
 #include "GpuPass.h"
@@ -61,7 +62,22 @@ void NRD::DrawDebugSection()
 			BUFFER_VIEWER_NODE_TITLE(buffers.texNRDMV, "texNRDMV", debugRescale)
 		};
 
-		drawBuffers(*this);
+		if (!globals::game::isVR) {
+			drawBuffers(*this);
+		} else {
+			if (ImGui::TreeNode(T("feature.nrd.left_eye", "Left eye"))) {
+				drawBuffers(*this);
+				ImGui::TreePop();
+			}
+			if (ImGui::TreeNode(T("feature.nrd.right_eye", "Right eye"))) {
+				if (const auto* right = NRDStereo::RightNRDDebug())
+					drawBuffers(*right);
+				else
+					ImGui::TextUnformatted(T("feature.nrd.eye_buffers_unavailable", "Right-eye buffers are not allocated yet."));
+				ImGui::TreePop();
+			}
+		}
+
 
 		ImGui::TreePop();
 	}
@@ -137,8 +153,10 @@ bool NRD::EnsureResourceExtent(bool a_fullExtent)
 		if (!NRDPolicy::ValidExtent(width, height))
 			return false;
 	}
-	if (texNRDViewZ && width == resourceExtent[0] && height == resourceExtent[1])
+	if (texNRDViewZ && width == resourceExtent[0] && height == resourceExtent[1]) {
+		guideResourcesFailed = false;
 		return true;
+	}
 
 	D3D11_TEXTURE2D_DESC texDesc{
 		.Width = width,
@@ -200,6 +218,8 @@ bool NRD::EnsureResourceExtent(bool a_fullExtent)
 
 void NRD::OnSceneTransitionReset(bool)
 {
+	if (globals::game::isVR && this != NRDStereo::RightNRD())
+		NRDStereo::InvalidateStereo();
 	hasCommonFrameHistory = false;
 	commonSettingsValidThisFrame = false;
 	guidesReadyThisFrame = false;
@@ -234,6 +254,10 @@ void NRD::CompileComputeShaders()
 
 void NRD::PrepareGuides(bool a_requested, bool a_fullExtent) try
 {
+	if (globals::game::isVR && NRDStereo::CurrentService() != this) {
+		guidesReadyThisFrame = false;
+		return;
+	}
 	if (a_requested && AreGuidesReady() && a_fullExtent == lastFullExtent)
 		return;
 	if (lastGuideGeneration != GetHistoryGeneration())
