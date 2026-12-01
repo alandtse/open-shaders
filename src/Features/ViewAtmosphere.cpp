@@ -7,6 +7,7 @@
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
@@ -358,7 +359,16 @@ void ViewAtmosphere::Render()
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(injectCS.get(), nullptr, 0);
 			const auto size = data.grids[level].size;
+			ID3D11ShaderResourceView* nativeFog = nullptr;
+			if (level == 0 && localLights && globals::features::dx12Control.UsesNativeLLF())
+				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({
+					size.x, size.y, size.z, data.grids[level].depth, true });
+			bind(38, nativeFog);
 			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
+			if (nativeFog) {
+				bind(38, nullptr);
+				globals::features::dx12NativeScene.EndFogVisibility();
+			}
 			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 		}
 	}

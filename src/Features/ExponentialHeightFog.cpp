@@ -3,6 +3,7 @@
 #include "Deferred.h"
 #include "Features/CSUtility.h"
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
@@ -1144,6 +1145,12 @@ void ExponentialHeightFog::Prepass()
 			ID3D11UnorderedAccessView* uavs[1]{ p.scattering->uav.get() };
 			context->CSSetShaderResources(0, 5, srvs);
 			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
+			ID3D11ShaderResourceView* nativeFog = nullptr;
+			if (!p.isFar && hasLocalLightData && globals::features::dx12Control.UsesNativeLLF()) {
+				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({
+					p.gridSize.x, p.gridSize.y, p.gridSize.z, cb.gridZParams, false });
+			}
+			context->CSSetShaderResources(38, 1, &nativeFog);
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			if (p.lightScatteringCS) {
@@ -1151,6 +1158,11 @@ void ExponentialHeightFog::Prepass()
 				context->Dispatch(groupX, groupY, groupZ);
 			} else {
 				allStagesOk = false;
+			}
+			if (nativeFog) {
+				ID3D11ShaderResourceView* empty = nullptr;
+				context->CSSetShaderResources(38, 1, &empty);
+				globals::features::dx12NativeScene.EndFogVisibility();
 			}
 			uavs[0] = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);

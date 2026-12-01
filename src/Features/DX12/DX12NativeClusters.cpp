@@ -122,6 +122,11 @@ namespace DX12Native
 		return current && current->frame == frame ? current->texture->srv : nullptr;
 	}
 
+	ID3D12Resource* NativeClusters::GetResource(uint32_t frame) const
+	{
+		return current && current->frame == frame ? current->texture->resource.get() : nullptr;
+	}
+
 	bool NativeClusters::Publish(const GraphicsBackend& requested, uint32_t frame,
 		std::span<const ClusteredLighting::LightData> lights, const uint32_t (&size)[3], float nearPlane, float farPlane)
 	{
@@ -217,8 +222,9 @@ namespace DX12Native
 			commands->SetComputeRootShaderResourceView(1, upload + kSphereOffset);
 			commands->SetComputeRootDescriptorTable(2, slot->descriptors->GetGPUDescriptorHandleForHeapStart());
 			commands->Dispatch(uint32_t((clusterCount + kClusterThreads - 1) / kClusterThreads), 1, 1);
-			std::swap(output.Transition.StateBefore, output.Transition.StateAfter);
-			commands->ResourceBarrier(1, &output);
+			const auto publish = CD3DX12_RESOURCE_BARRIER::Transition(slot->texture->resource.get(),
+				D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			commands->ResourceBarrier(1, &publish);
 			DX::ThrowIfFailed(commands->Close());
 
 			const auto value = ready.Next();

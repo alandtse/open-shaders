@@ -41,11 +41,12 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, float depth, b
 
 bool NativeLightVisibility(uint index, NativeVisibilityContext context, out float value)
 {
-    value = 1.0;
-    [branch] if (!context.valid || index == kNoLightShadow || (index >> 5u) >= context.wordCount) return false;
-    uint word = NativeLightShadowWords.Load(int4(context.pixel, index >> 5u, 0));
+    const bool valid = context.valid && index != kNoLightShadow && (index >> 5u) < context.wordCount;
+    uint word = 0u;
+    [branch] if (valid)
+        word = NativeLightShadowWords.Load(int4(context.pixel, index >> 5u, 0));
     value = (word & (1u << (index & 31u))) == 0u ? 1.0 : 0.0;
-    return true;
+    return valid;
 }
 #else
 struct NativeVisibilityContext { uint unused; };

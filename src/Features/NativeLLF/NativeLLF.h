@@ -56,7 +56,7 @@ namespace NativeLLF
 		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
 		/** @brief Build the native light record for first-person or menu geometry. */
 		ClusteredLighting::LightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
-		void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const;
+		static void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter);
 		/** @brief Capture engine inputs and publish the authoritative inventory for this frame. */
 		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;

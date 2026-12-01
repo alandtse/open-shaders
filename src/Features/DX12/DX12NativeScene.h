@@ -4,6 +4,7 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeLightWorker.h"
+#include "DX12NativeFogVisibility.h"
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
@@ -91,6 +92,11 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief View of this frame's DX12 cluster words for raster and compute lighting. */
 	ID3D11ShaderResourceView* GetLightClusterView(uint32_t frame) const { return lightClusters.Get(frame); }
 
+	/** @brief Trace visibility at native volume receivers and enqueue the compute-stage dependency. */
+	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
+	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
+	void EndFogVisibility() { fogVisibility.End(); }
+
 	/** @brief Raw mode-sized shadow output, independently fenced for Native Composite. */
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const;
 	void BindNativeVisibility(uint32_t frame);
@@ -105,12 +111,12 @@ private:
 	void ApplyPendingLoadingReset();
 	std::optional<GraphicsBackend> backend;
 	DX12Native::NativeClusters lightClusters;
+	DX12Native::FogVisibility fogVisibility;
 	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
-	std::atomic<uint32_t> characterUpdateInterval{ 1u };
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	std::vector<uint32_t> boundSlots;
@@ -123,8 +129,6 @@ private:
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<DX12::SCMNativeMode> frameNativeMode{ DX12::SCMNativeMode::Disabled };
 	std::atomic<uint32_t> frameNativeModeID{ UINT32_MAX };
-	std::atomic<bool> outdoorShadowOffloading{ false };  // Off by default; vanilla raster shadows are unaffected.
-	std::atomic<bool> outdoorFullRT{ false };
 	std::atomic<bool> debugOffloadLights{ false };
 	std::atomic<bool> debugRTLights{ false };
 	bool WantsLightPreview(DX12::SCMNativeMode mode) const;

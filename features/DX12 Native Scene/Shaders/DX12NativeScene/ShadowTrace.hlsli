@@ -1,3 +1,4 @@
+#include "Common/NativeRayVisibility.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
@@ -22,8 +23,6 @@ uint LightSlotCount;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
 };
-static const float MinDistance = 0.5f;
-static const float MaxDistance = 60000.0f;
 static const uint LightStride = 4u;
 #include "Common/NativeShadowRT.hlsli"
 #include "Common/NativeLightCone.hlsli"
@@ -109,7 +108,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
 		{
 			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * GetReach(), MinDistance) * 1.00001f;
+			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
 			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
 			const float distanceSquared = dot(delta, delta);
 			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
@@ -152,10 +151,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
-		if (d2 <= MinDistance * MinDistance || !isfinite(d2))
+		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
 			continue;
 		// Native reach is shadow-only; multiplier 1.0 preserves the light's vanilla radius.
-		const float radius = max(light.w * GetReach(), MinDistance);
+		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
 		if (d2 > radius * radius)
 			continue;
 		float d = sqrt(d2);
@@ -172,32 +171,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		if (weight <= 0 || !isfinite(weight))
 			continue;
 
-		// Deterministic center ray. Only static geometry is excluded near the
-		// emitter; dynamic actors and rigid movers use the complete segment.
-		const float3 rayDirection = delta / d;
-		const float fullTMax = min(d - MinDistance, MaxDistance);
 		const float exclusionRadius = NativeOverdrive != 0u ?
 			NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) : NearExclusionRadius;
-		const float staticTMax = min(fullTMax, d - exclusionRadius - MinDistance);
-		RayDesc ray;
-		ray.Origin = world + rayDirection * MinDistance;
-		ray.Direction = rayDirection;
-		ray.TMin = MinDistance;
-		ray.TMax = staticTMax;
-		bool hit = false;
-		if (staticTMax > MinDistance) {
-			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-			query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-			while (query.Proceed()) {}
-			hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-		}
-		if (!hit && CharacterCastersEnabled != 0u && fullTMax > MinDistance) {
-			ray.TMax = fullTMax;
-			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> characterQuery;
-			characterQuery.TraceRayInline(CharacterScene, RAY_FLAG_NONE, 0xFF, ray);
-			while (characterQuery.Proceed()) {}
-			hit = characterQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-		}
+		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
+			world, delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)

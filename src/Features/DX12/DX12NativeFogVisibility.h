@@ -1,0 +1,49 @@
+#pragma once
+
+#include "GraphicsBackend.h"
+#include "GraphicsInterop.h"
+#include "VideoMemoryBudget.h"
+
+#include <array>
+#include <memory>
+
+namespace DX12Native
+{
+	struct ShadowMaskFrame;
+
+	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */
+	struct FogReceiverGrid
+	{
+		uint32_t width, height, depth;
+		float4 slices;
+		bool distanceSlices;
+	};
+
+	/** @brief Fenced RayQuery visibility for volumetric local lighting. */
+	class FogVisibility
+	{
+	public:
+		~FogVisibility();
+		ID3D11ShaderResourceView* Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
+			std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
+			const uint32_t* clusterSize, float nearPlane, float farPlane);
+		void End();
+		/** @brief Release finished DX12 input references independently of the DX11 consumer. */
+		void RetireCompletedInputs();
+		void Reset();
+
+	private:
+		struct Slot;
+		void Initialize(const GraphicsBackend& requested);
+		std::shared_ptr<Slot> Allocate(uint32_t height, uint32_t layers);
+
+		GraphicsBackend backend;
+		SharedFence ready, consumed;
+		winrt::com_ptr<ID3D12RootSignature> root;
+		winrt::com_ptr<ID3D12PipelineState> pipeline;
+		std::array<std::shared_ptr<Slot>, 3> slots;
+		Slot* active = nullptr;
+		VideoMemoryBudget budget;
+		bool failureLogged = false;
+	};
+}

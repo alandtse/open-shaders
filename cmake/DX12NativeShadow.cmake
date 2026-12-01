@@ -21,6 +21,7 @@ if(NATIVE_SHADOW_DXC)
     set(_shadow_contracts
         "${_shadow_offload_contract}"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )
@@ -94,6 +95,19 @@ if(NATIVE_SHADOW_DXC)
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_cluster_dxil}")
+    set(_fog_source "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/TraceFogVisibility.hlsl6")
+    set(_fog_dxil "${_shadow_dir}/TraceFogVisibility.dxil")
+    add_custom_command(
+        OUTPUT "${_fog_dxil}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                ${NATIVE_SHADER_VALIDATION_FLAGS} -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
+                -Fo "${_fog_dxil}" "${_fog_source}"
+        DEPENDS "${_fog_source}" "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+                ${_shadow_contracts}
+        VERBATIM
+    )
+    list(APPEND _shadow_outputs "${_fog_dxil}")
     add_custom_target(DX12NativeShadowDXIL DEPENDS ${_shadow_outputs})
     add_dependencies(${PROJECT_NAME} DX12NativeShadowDXIL)
     if(DEFINED AIO_DIR)

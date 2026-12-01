@@ -316,7 +316,7 @@ namespace NativeLLF
 		return value;
 	}
 
-	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) const
+	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter)
 	{
 		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
 		if (!mode) return;
@@ -865,9 +865,7 @@ namespace NativeLLF
 		// Existing particle recognition is a shared engine input, not a second scene walk.
 		eastl::vector<ClusteredLighting::LightData> particles;
 		particleInput.Collect(particles, next->eyePositions.data(), eyeCount,
-			[](ClusteredLighting::LightData& value, const RE::NiAVObject& emitter) {
-				Get().ApplyParticleType(value, emitter);
-			}, globals::features::dx12NativeScene.ParticleLightMode() == 2u);
+			&Producer::ApplyParticleType, globals::features::dx12NativeScene.ParticleLightMode() == 2u);
 		for (const auto& particle : particles) {
 			Source record{};
 			const auto& p = particle.positionWS[0].data;

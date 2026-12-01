@@ -21,6 +21,8 @@ namespace DX12Native
 			const uint32_t (&size)[3], float nearPlane, float farPlane);
 		/** @brief Return the current frame's packed cluster count and index texture. */
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
+		/** @brief Texture resource for DX12 consumers on the producer queue. */
+		ID3D12Resource* GetResource(uint32_t frame) const;
 		/** @brief Retire in-flight storage without blocking the render thread. */
 		void Reset();
 
