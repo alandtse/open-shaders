@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 using Catch::Approx;
+using ShadowCasterManager::ActorStillCastsNothing;
 using ShadowCasterManager::CasterChangedSinceBake;
 using ShadowCasterManager::CompositeSkipsCaster;
 using ShadowCasterManager::CountsTowardPoseLatch;
@@ -248,6 +249,32 @@ TEST_CASE("FlickerRadiusTolerance covers a bake and a live radius anywhere in th
 	}
 	REQUIRE(FlickerRadiusTolerance(0.0f, 0.1f) == 0.1f);
 	REQUIRE(FlickerRadiusTolerance(FlickerRadiusBand(0.9f), 0.1f) == kMaxFlickerRadiusTolerance);
+}
+
+namespace
+{
+	struct ActorTestPoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const ActorTestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+	};
+}
+
+TEST_CASE("ActorStillCastsNothing holds only while the actor cannot reach the light", "[scm]")
+{
+	const ActorTestPoint light{ 0.0f, 0.0f, 0.0f };
+	constexpr float lightRadius = 400.0f;
+	constexpr float still = 16.0f;
+	// Clear of the sphere: however far it moved since the walk, it still casts nothing.
+	const ActorTestPoint distant{ 600.0f, 0.0f, 0.0f };
+	REQUIRE(ActorStillCastsNothing(distant, 80.0f, ActorTestPoint{ 650.0f, 0.0f, 0.0f }, 80.0f, light, lightRadius, still));
+	// A sword swing grows its bound into the sphere with the feet still: no longer held.
+	REQUIRE_FALSE(ActorStillCastsNothing(distant, 220.0f, distant, 80.0f, light, lightRadius, still));
+	// Inside the sphere (another room) and standing as it stood: held.
+	const ActorTestPoint inside{ 200.0f, 0.0f, 0.0f };
+	REQUIRE(ActorStillCastsNothing(inside, 80.0f, ActorTestPoint{ 205.0f, 0.0f, 0.0f }, 85.0f, light, lightRadius, still));
+	// Inside and walked off its spot: not held.
+	REQUIRE_FALSE(ActorStillCastsNothing(inside, 80.0f, ActorTestPoint{ 230.0f, 0.0f, 0.0f }, 80.0f, light, lightRadius, still));
 }
 
 TEST_CASE("FrameTimePercentile returns the 60fps fallback with no samples", "[scm]")

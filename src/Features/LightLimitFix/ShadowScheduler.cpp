@@ -191,10 +191,9 @@ namespace ShadowCasterManager
 	/// each caster's worldBound+identity); unchanged hash means the cached slot is current.
 	/// Also counts skinned casters on the same walk: pose animation never
 	/// moves worldBound, so the hash alone cannot see them.
-	static std::uint64_t ComputeShadowGeomHash(RE::BSShadowLight* light, float posStep, uint32_t& skinnedOut, std::uint64_t& sceneOut)
+	static std::uint64_t ComputeShadowGeomHash(RE::BSShadowLight* light, float posStep, uint32_t& skinnedOut)
 	{
 		skinnedOut = 0;
-		sceneOut = 0x9e3779b97f4a7c15ull;
 		if (!light)
 			return 0;
 		auto* ni = light->light.get();
@@ -232,8 +231,7 @@ namespace ShadowCasterManager
 			auto* ts = nip.get();
 			if (!ts)
 				continue;
-			const bool skinned = ts->GetGeometryRuntimeData().skinInstance != nullptr;
-			if (skinned)
+			if (ts->GetGeometryRuntimeData().skinInstance)
 				skinnedOut++;
 			const auto raw = reinterpret_cast<std::uintptr_t>(ts);
 			h = HashCombine(h, static_cast<std::uint32_t>(raw));
@@ -243,16 +241,6 @@ namespace ShadowCasterManager
 			h = HashCombineFloat(h, QuantizeFloat(wb.center.y, kPosStep));
 			h = HashCombineFloat(h, QuantizeFloat(wb.center.z, kPosStep));
 			h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
-			if (const auto* owner = ts->GetUserData(); owner && owner->IsActor())
-				continue;
-			sceneOut = HashCombine(sceneOut, static_cast<std::uint32_t>(raw));
-			sceneOut = HashCombine(sceneOut, static_cast<std::uint32_t>(raw >> 32));
-			if (!skinned) {
-				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.x, kPosStep));
-				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.y, kPosStep));
-				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.center.z, kPosStep));
-				sceneOut = HashCombineFloat(sceneOut, QuantizeFloat(wb.radius, kRadiusStep));
-			}
 		}
 
 		return h;
@@ -577,12 +565,19 @@ namespace ShadowCasterManager
 		int bakeEpoch = -1;                      ///< classifier epoch of the latest StaticOnly bake
 		bool bakeStale = false;                  ///< a caster changed class since that bake: render full until it is rebaked
 		CasterPass accumMode = CasterPass::All;  ///< the split decision of this frame's first accumulate
-		std::vector<RE::FormID> moverRefs;       ///< references of the moving casters the last full walk met
-		bool moversUnrooted = true;              ///< that walk met a mover with no reference (or none ran yet)
-		uint32_t moversFrame = 0;                ///< frame of that walk
-		std::uint64_t sceneGeomHash = 0;         ///< cachedSceneGeomHash when that walk ran
-		std::vector<std::pair<RE::FormID, RE::NiPoint3>> nearAtWalk;  ///< actors within reach at that walk, and where
-		RE::NiMatrix3 lastRot{};                 ///< light rotation at the previous accumulate
+		/// An actor near the light at its last full walk: its reference and its 3D's world bound then.
+		struct ActorAtWalk
+		{
+			RE::FormID id = 0;
+			RE::NiPoint3 center{};
+			float radius = 0.0f;
+		};
+		std::vector<RE::FormID> moverRefs;    ///< references of the moving casters the last full walk met
+		bool moversUnrooted = true;           ///< that walk met a mover with no reference (or none ran yet)
+		uint32_t moversFrame = 0;             ///< frame of that walk
+		std::uint64_t sceneGeomHash = 0;      ///< ComputeSceneGeomHash when that walk ran
+		std::vector<ActorAtWalk> nearAtWalk;  ///< actors within reach at that walk, and their bounds
+		RE::NiMatrix3 lastRot{};              ///< light rotation at the previous accumulate
 	};
 	std::unordered_map<RE::BSShadowLight*, SplitState> s_splitState;
 
@@ -1236,15 +1231,38 @@ namespace ShadowCasterManager
 	/// Frames a light's mover list serves its pose refreshes before a full walk must renew it.
 	constexpr uint32_t kMoverListFrames = 120;
 
+	/// The light whose room roots a pose refresh swapped for its movers', and those roots: kept outside the walk's frame so the
+	/// SEH backstop around EnableLight can put them back when the engine walk faults.
+	struct MoverWalkSwap
+	{
+		RE::BSShadowLight* light = nullptr;
+		std::vector<RE::NiPointer<RE::NiAVObject>> saved;
+		std::vector<RE::NiAVObject*> roots;
+	};
+	MoverWalkSwap s_moverWalkSwap;
+
+	static void RestoreMoverWalkRoots()
+	{
+		auto& swap = s_moverWalkSwap;
+		if (!swap.light)
+			return;
+		auto& sceneRoots = swap.light->GetRuntimeData().sceneAccumArray;
+		sceneRoots.clear();
+		for (auto& root : swap.saved)
+			sceneRoots.push_back(root);
+		swap.saved.clear();
+		swap.light = nullptr;
+	}
+
 	/// A pose refresh's walk: the engine's own accumulate (BSShadowParabolicLight::Accumulate, 108626) over the player's and
-	/// each mover's 3D in place of the light's room roots. Every engine call pays a fixed set-up and finish, so on flat the
-	/// roots ride the light's own root array through one call; VR, whose runtime data differs, takes one call per root.
+	/// each mover's 3D, which ride the light's own root array through one call in place of its room roots (flat only).
 	static void AccumulateMovers(RE::BSShadowLight* light, uint32_t slot, const std::vector<RE::FormID>& movers)
 	{
-		std::vector<RE::NiAVObject*> roots;
+		auto& swap = s_moverWalkSwap;
+		swap.roots.clear();
 		auto add = [&](RE::NiAVObject* root) {
 			if (root && root->parent)
-				roots.push_back(root);  // a 3D taken out of the scene casts nothing
+				swap.roots.push_back(root);  // a 3D taken out of the scene casts nothing
 		};
 		auto* player = globals::game::player;
 		add(player ? player->Get3D(false) : nullptr);
@@ -1253,25 +1271,44 @@ namespace ShadowCasterManager
 			if (ref && ref != player)
 				add(ref->Get3D());
 		}
-		if (globals::game::isVR) {
-			for (auto* root : roots) {
-				uint32_t count = slot;
-				light->Accumulate(count, slot, root);
-			}
-			return;
-		}
-		if (roots.empty())
+		if (swap.roots.empty())
 			return;
 		auto& sceneRoots = light->GetRuntimeData().sceneAccumArray;
-		std::vector<RE::NiPointer<RE::NiAVObject>> saved(sceneRoots.begin(), sceneRoots.end());
+		swap.light = light;
+		swap.saved.assign(sceneRoots.begin(), sceneRoots.end());
 		sceneRoots.clear();
-		for (auto* root : roots)
+		for (auto* root : swap.roots)
 			sceneRoots.push_back(RE::NiPointer<RE::NiAVObject>(root));
 		uint32_t count = slot;
 		light->Accumulate(count, slot, nullptr);
-		sceneRoots.clear();
-		for (auto& root : saved)
-			sceneRoots.push_back(root);
+		RestoreMoverWalkRoots();
+	}
+
+	/// Hash of the casters no actor carries, from the light's attached geometry list as the engine keeps it: unchanged since
+	/// a light's last full walk means only actors moved, so a pose refresh may walk just the movers.
+	static std::uint64_t ComputeSceneGeomHash(RE::BSShadowLight* light)
+	{
+		std::uint64_t h = 0x9e3779b97f4a7c15ull;
+		if (!light)
+			return h;
+		for (auto& nip : light->geomList) {
+			auto* ts = nip.get();
+			if (!ts)
+				continue;
+			if (const auto* owner = ts->GetUserData(); owner && owner->IsActor())
+				continue;
+			const auto raw = reinterpret_cast<std::uintptr_t>(ts);
+			h = HashCombine(h, static_cast<std::uint32_t>(raw));
+			h = HashCombine(h, static_cast<std::uint32_t>(raw >> 32));
+			if (ts->GetGeometryRuntimeData().skinInstance)
+				continue;
+			const auto& wb = ts->worldBound;
+			h = HashCombineFloat(h, QuantizeFloat(wb.center.x, 1.0f));
+			h = HashCombineFloat(h, QuantizeFloat(wb.center.y, 1.0f));
+			h = HashCombineFloat(h, QuantizeFloat(wb.center.z, 1.0f));
+			h = HashCombineFloat(h, QuantizeFloat(wb.radius, 1.0f));
+		}
+		return h;
 	}
 
 	/// How far an actor that cast nothing at the last full walk may stand from where it stood then and still cast nothing.
@@ -1298,16 +1335,22 @@ namespace ShadowCasterManager
 		return true;
 	}
 
-	/// True when every actor within the light's reach either cast at its last full walk or stands where it stood then.
+	/// True when every actor within the light's reach either cast at its last full walk or still cannot cast into the light.
 	static bool MoversCoverActorsNear(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers,
-		const std::vector<std::pair<RE::FormID, RE::NiPoint3>>& nearAtWalk)
+		const std::vector<SplitState::ActorAtWalk>& nearAtWalk)
 	{
+		const auto* ni = light ? light->light.get() : nullptr;
+		if (!ni)
+			return false;
 		return ForActorsNear(light, [&](RE::Actor* actor) {
 			const auto id = actor->GetFormID();
 			if (std::ranges::find(movers, id) != movers.end())
 				return true;
-			const auto it = std::ranges::find(nearAtWalk, id, &std::pair<RE::FormID, RE::NiPoint3>::first);
-			return it != nearAtWalk.end() && it->second.GetSquaredDistance(actor->GetPosition()) <= kStillActorUnits * kStillActorUnits;
+			const auto* body = actor->Get3D();
+			const auto it = std::ranges::find(nearAtWalk, id, &SplitState::ActorAtWalk::id);
+			return body && it != nearAtWalk.end() &&
+			       ActorStillCastsNothing(body->worldBound.center, body->worldBound.radius, it->center, it->radius, ni->world.translate,
+					   ni->GetLightRuntimeData().radius.x, kStillActorUnits);
 		});
 	}
 
@@ -1576,9 +1619,9 @@ namespace ShadowCasterManager
 				s_healAttached.clear();
 				s_visitMoverRefs.clear();
 				s_visitMoverUnrooted = false;
-				narrowWalk = mode == CasterPass::DynamicOnly && !repeatThisFrame && slotIndex >= 0 && slotIndex < s_lights.Size &&
-				             NeedsPlayerPose(s_lights.Lights[slotIndex]) && s_lights.Lights[slotIndex].cachedSceneGeomHash == st->sceneGeomHash &&
-				             !st->moversUnrooted && nowFrame - st->moversFrame <= kMoverListFrames &&
+				const bool owesPose = slotIndex >= 0 && slotIndex < s_lights.Size && NeedsPlayerPose(s_lights.Lights[slotIndex]);
+				narrowWalk = owesPose && !globals::game::isVR && mode == CasterPass::DynamicOnly && !repeatThisFrame && !st->moversUnrooted &&
+				             nowFrame - st->moversFrame <= kMoverListFrames && ComputeSceneGeomHash(light) == st->sceneGeomHash &&
 				             MoversCoverActorsNear(light, st->moverRefs, st->nearAtWalk);
 				if (narrowWalk) {
 					s_cpuAccumUs.fetch_add(TimeUs([&] { AccumulateMovers(light, idx, st->moverRefs); }), std::memory_order_relaxed);
@@ -1589,13 +1632,15 @@ namespace ShadowCasterManager
 					st->moverRefs = s_visitMoverRefs;
 					st->moversUnrooted = s_visitMoverUnrooted;
 					st->moversFrame = nowFrame;
-					if (slotIndex >= 0 && slotIndex < s_lights.Size)
-						st->sceneGeomHash = s_lights.Lights[slotIndex].cachedSceneGeomHash;
 					st->nearAtWalk.clear();
-					ForActorsNear(light, [&](RE::Actor* actor) {
-						st->nearAtWalk.emplace_back(actor->GetFormID(), actor->GetPosition());
-						return true;
-					});
+					if (owesPose) {
+						st->sceneGeomHash = ComputeSceneGeomHash(light);
+						ForActorsNear(light, [&](RE::Actor* actor) {
+							if (const auto* body = actor->Get3D())
+								st->nearAtWalk.push_back({ actor->GetFormID(), body->worldBound.center, body->worldBound.radius });
+							return true;
+						});
+					}
 					if (slotIndex >= 0 && slotIndex < s_lights.Size && s_lights.Lights[slotIndex].poseRefresh) {
 						auto& entry = s_lights.Lights[slotIndex];
 						entry.lastGeomHash = entry.pendingGeomHash;
@@ -1938,6 +1983,7 @@ namespace ShadowCasterManager
 			return usable;
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 			// SEH skips WithCarrierFacing's scope_exit destructor; the extra ref keeps the node alive for this restore.
+			RestoreMoverWalkRoots();
 			if (facedNode) {
 				facedNode->world.rotate = facedRotate;
 				facedNode->world.translate = facedTranslate;
@@ -3066,7 +3112,7 @@ namespace ShadowCasterManager
 			                          (now - e->lastHashComputeFrame) >= kGeomHashRehashInterval;
 			if (dueForRehash) {
 				ZoneScopedN("SCM::Score::GeomHash");
-				e->cachedPendingGeomHash = ComputeShadowGeomHash(e->Light, posStep, e->cachedSkinnedCasters, e->cachedSceneGeomHash);
+				e->cachedPendingGeomHash = ComputeShadowGeomHash(e->Light, posStep, e->cachedSkinnedCasters);
 				e->lastHashComputeFrame = now;
 				e->lastHashGeomListSize = geomSize;
 			}
@@ -3504,7 +3550,7 @@ namespace ShadowCasterManager
 			}
 		}
 
-		// A frame she moved still runs the pass: its follow loop redraws her pose past a spent budget.
+		// A frame the player moved still runs the pass: its follow loop redraws the player's pose past a spent budget.
 		if ((maxRedraw > 0 && budgetRemain > 0) || s_lastPlayerMotionFrame == now) {
 			std::vector<LightEntry*> pending;
 			// A demand-skipped light whose lastScore ranks above the live pool's

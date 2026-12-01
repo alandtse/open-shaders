@@ -296,6 +296,18 @@ namespace ShadowCasterManager
 		return std::max(a_floor, std::min(a_band / (1.0f - a_band), kMaxFlickerRadiusTolerance));
 	}
 
+	/// True when an actor that cast nothing into a light at its last full walk still cannot: its bound stays clear of the
+	/// light's sphere, or it has kept the bound it had then (within a_still units).
+	template <class Point>
+	inline bool ActorStillCastsNothing(const Point& a_center, float a_radius, const Point& a_walkCenter, float a_walkRadius,
+		const Point& a_light, float a_lightRadius, float a_still) noexcept
+	{
+		const float reach = a_lightRadius + a_radius;
+		if (a_center.GetSquaredDistance(a_light) > reach * reach)
+			return true;
+		return a_center.GetSquaredDistance(a_walkCenter) <= a_still * a_still && std::abs(a_radius - a_walkRadius) <= a_still;
+	}
+
 	// The tile class ladder, shared by the coverage classifier below and the
 	// atlas allocator's order mapping (the floor class == one allocator cell).
 	inline constexpr float kTileScaleFull = 1.0f;
