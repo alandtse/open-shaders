@@ -879,13 +879,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint clusterIndex = 0;
 	uint lightCount = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
 			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
-				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+				LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
 				float3 lightVector = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 				float lightDist = length(lightVector);
 				float attenuation = LightLimitFix::GetAttenuation(lightDist, light, lightVector);
@@ -1357,14 +1358,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
 
 			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
@@ -1623,14 +1625,15 @@ PS_OUTPUT main(PS_INPUT input)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+			uint lightOffset = clusterGrid.offset;
 
 			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 				float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;

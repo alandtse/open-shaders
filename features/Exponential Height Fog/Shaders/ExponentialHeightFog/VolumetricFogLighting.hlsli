@@ -179,7 +179,7 @@ float3 AccumulateLocalLightScattering(
 	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, clusterIndex))
 		return 0.0f.xxx;
 
-	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
+	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
 
 	uint cornerEyeIndex;
@@ -192,7 +192,7 @@ float3 AccumulateLocalLightScattering(
 	float3 localScattering = 0.0f.xxx;
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
-		uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
+		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
 		LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 
 		// Lightning is integrated after the shared medium's history filter.

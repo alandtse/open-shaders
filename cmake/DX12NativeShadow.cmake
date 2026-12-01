@@ -82,6 +82,18 @@ if(NATIVE_SHADOW_DXC)
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_character_dxil}")
+    set(_cluster_source "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/BuildLightClusters.hlsl6")
+    set(_cluster_dxil "${_shadow_dir}/BuildLightClusters.dxil")
+    add_custom_command(
+        OUTPUT "${_cluster_dxil}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                ${NATIVE_SHADER_VALIDATION_FLAGS} -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
+                -Fo "${_cluster_dxil}" "${_cluster_source}"
+        DEPENDS "${_cluster_source}" "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+        VERBATIM
+    )
+    list(APPEND _shadow_outputs "${_cluster_dxil}")
     add_custom_target(DX12NativeShadowDXIL DEPENDS ${_shadow_outputs})
     add_dependencies(${PROJECT_NAME} DX12NativeShadowDXIL)
     if(DEFINED AIO_DIR)

@@ -415,8 +415,9 @@ bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out
 	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, clusterIndex))
 		return false;
 
-	lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-	lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+	lightOffset = clusterGrid.offset;
+	lightCount = clusterGrid.lightCount;
 	return true;
 }
 
@@ -534,7 +535,7 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 		float3 pointLighting = 0.0;
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 			// Rain uses the luminous cloud's finite solid angle below.
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)

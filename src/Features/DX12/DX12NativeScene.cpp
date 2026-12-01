@@ -889,6 +889,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 {
 	if (!loadingResetPending.exchange(false, std::memory_order_acq_rel))
 		return;
+	lightClusters.Reset();
 	RetireNativeVisibility();
 	if (characterCasters) characterCasters->Reset();
 	frameNativeModeID.store(UINT32_MAX, std::memory_order_release);
@@ -912,6 +913,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 
 void DX12NativeScene::OnRuntimeDisabled()
 {
+	lightClusters.Reset();
 	RetireNativeVisibility();
 	characterCasters.reset();
 	loadingResetPending.store(false, std::memory_order_release);
@@ -1052,6 +1054,18 @@ std::shared_ptr<const DX12Native::ShadowMaskFrame> DX12NativeScene::GetShadowMas
 	if (globals::features::dx12Control.UsesNativeLLF() && !DX12Native::compositeShadowDebugView.load())
 		return nullptr;
 	return shadows.Get(frame);
+}
+
+bool DX12NativeScene::PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
+	const uint32_t (&size)[3], float nearPlane, float farPlane)
+{
+	if (!globals::features::dx12Control.IsActive())
+		return false;
+	if (!backend) {
+		std::string reason;
+		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
+	}
+	return backend && lightClusters.Publish(*backend, frame, lights, size, nearPlane, farPlane);
 }
 
 void DX12NativeScene::RetireNativeVisibility()

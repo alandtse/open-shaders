@@ -2,6 +2,7 @@
 
 #include "Deferred.h"
 #include "Features/CSUtility.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
@@ -185,6 +186,8 @@ namespace
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
 		if (globals::features::lightLimitFix.loaded)
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		if (globals::features::dx12Control.UsesNativeLLF())
+			defines.emplace_back("NATIVE_LLF", "1");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::lodShadows.loaded)
@@ -906,11 +909,8 @@ void ExponentialHeightFog::Prepass()
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	const bool hasLocalLightData =
-		lightLimitFix.loaded &&
-		lightLimitFix.lights &&
-		lightLimitFix.lightIndexList &&
-		lightLimitFix.lightGrid;
+	auto localLightSrvs = lightLimitFix.GetClusterViews();
+	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1];
 	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
@@ -1140,14 +1140,9 @@ void ExponentialHeightFog::Prepass()
 				p.conservativeDepth->srv.get(),
 				p.hasPrevConservativeDepth && p.conservativeDepthHistory ? p.conservativeDepthHistory->srv.get() : nullptr
 			};
-			ID3D11ShaderResourceView* localLightSrvs[3]{
-				hasLocalLightData ? lightLimitFix.lights->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightIndexList->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightGrid->srv.get() : nullptr
-			};
 			ID3D11UnorderedAccessView* uavs[1]{ p.scattering->uav.get() };
 			context->CSSetShaderResources(0, 5, srvs);
-			context->CSSetShaderResources(35, 3, localLightSrvs);
+			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			if (p.lightScatteringCS) {

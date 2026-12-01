@@ -6,6 +6,7 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
@@ -166,6 +167,8 @@ bool ViewAtmosphere::Prepare()
 			defines.emplace_back("EXP_HEIGHT_FOG", "");
 		if (globals::features::lightLimitFix.loaded)
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		if (globals::features::dx12Control.UsesNativeLLF())
+			defines.emplace_back("NATIVE_LLF", "1");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
@@ -302,7 +305,8 @@ void ViewAtmosphere::Render()
 	auto& lights = globals::features::lightLimitFix;
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
-	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && lights.loaded && lights.lights && lights.lightGrid && lights.lightIndexList;
+	const auto localLightViews = lights.GetClusterViews();
+	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && localLightViews[0] && localLightViews[1];
 	const bool localShadows = localLights && lights.BindShadowResourcesCS();
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();
@@ -332,9 +336,9 @@ void ViewAtmosphere::Render()
 	bind(2, sky.texMsLut->srv.get());
 	bind(25, cloudLayer ? cloudLayer->srv.get() : nullptr);
 	bind(31, environment);
-	bind(35, localLights ? lights.lights->srv.get() : nullptr);
-	bind(36, localLights ? lights.lightIndexList->srv.get() : nullptr);
-	bind(37, localLights ? lights.lightGrid->srv.get() : nullptr);
+	bind(35, localLights ? localLightViews[0] : nullptr);
+	bind(36, localLights ? localLightViews[1] : nullptr);
+	bind(37, localLights ? localLightViews[2] : nullptr);
 	bind(50, skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr);
 	bind(60, terrainReady ? terrain.texShadowHeight->srv.get() : nullptr);
 	bind(61, sky.texTrLut->srv.get());

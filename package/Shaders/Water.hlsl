@@ -1439,8 +1439,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-		uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
+		uint lightOffset = clusterGrid.offset;
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 #					if !defined(NATIVE_LLF)
@@ -1467,7 +1468,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
 			if (LightLimitFix::IsLightIgnored(light)) {
 				continue;

@@ -7,6 +7,7 @@
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
+#include "DX12NativeClusters.h"
 #include "SCMNativePolicy.h"
 
 #include <atomic>
@@ -84,6 +85,11 @@ struct DX12NativeScene final : OverlayFeature
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
+	/** @brief Dispatch native cluster culling and queue its renderer dependency. */
+	bool PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
+		const uint32_t (&size)[3], float nearPlane, float farPlane);
+	/** @brief View of this frame's DX12 cluster words for raster and compute lighting. */
+	ID3D11ShaderResourceView* GetLightClusterView(uint32_t frame) const { return lightClusters.Get(frame); }
 
 	/** @brief Raw mode-sized shadow output, independently fenced for Native Composite. */
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const;
@@ -98,6 +104,7 @@ private:
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
 	std::optional<GraphicsBackend> backend;
+	DX12Native::NativeClusters lightClusters;
 	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;

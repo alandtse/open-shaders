@@ -24,8 +24,28 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
-	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3
-	StructuredBuffer<LightGrid> lightGrid : register(t37);  //16^3
+#if defined(NATIVE_LLF)
+#	include "Common/NativeClusterLayout.hlsli"
+	Texture2D<uint> nativeClusterWords : register(t36);
+
+	LightGrid GetLightGrid(uint cluster)
+	{
+		const uint offset = cluster * (kClusterLightLimit + 1);
+		LightGrid grid = { offset + 1, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
+		return grid;
+	}
+
+	uint GetLightIndex(uint index)
+	{
+		return nativeClusterWords.Load(int3(NativeClusterTexel(index), 0));
+	}
+#else
+	StructuredBuffer<uint> lightList : register(t36);
+	StructuredBuffer<LightGrid> lightGrid : register(t37);
+
+	LightGrid GetLightGrid(uint cluster) { return lightGrid[cluster]; }
+	uint GetLightIndex(uint index) { return lightList[index]; }
+#endif
 
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{

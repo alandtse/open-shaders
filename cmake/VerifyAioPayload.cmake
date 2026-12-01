@@ -10,6 +10,7 @@ set(_required
     "Shaders/DX12NativeScene/ShadowOffload.hlsl6"
     "Shaders/DX12NativeScene/ShadowOffload.dxil"
     "Shaders/DX12NativeScene/CharacterSkinning.dxil"
+    "Shaders/DX12NativeScene/BuildLightClusters.dxil"
     "Shaders/DX12NativeScene/ShadowRTRaw.dxil"
     "Shaders/DX12NativeScene/ShadowRTRawSlices.dxil"
     "Shaders/NativeComposite/CompositeOffload.hlsl6"

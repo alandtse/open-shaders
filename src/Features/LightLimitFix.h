@@ -366,7 +366,9 @@ public:
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
-	void UploadLightInventory(std::span<const LightData> inventory);
+	bool UploadLightInventory(std::span<const LightData> inventory);
+	/** @brief Expose lighting records and the boot-selected cluster layout to consumers. */
+	std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
 	virtual void EarlyPrepass() override;
