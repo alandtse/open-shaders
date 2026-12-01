@@ -74,6 +74,7 @@ namespace GrassLighting
 	{
 		const float3 specularLight = LightDisk::SpecularDirection(N, V, L, disk);
 		float3 H = normalize(V + specularLight);
+		float3 result;
 #if defined(VANILLA_FRESNEL)
 		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
 			float NdotL = saturate(dot(N, specularLight));
@@ -85,14 +86,17 @@ namespace GrassLighting
 			float G = BRDF::Vis_SmithJointApprox(roughness, NdotL, NdotV);
 			float3 F = BRDF::F_Schlick(F0, VdotH);
 			float3 specular = D * G * F;
-			return specular * lightColor * NdotL * Color::PBRLightingCompensation;
-		}
+			result = specular * lightColor * NdotL * Color::PBRLightingCompensation;
+		} else
 #endif
-		float shininess = (1.0 - roughness) * 100.f;
-		// log2(0) times a zero shininess is NaN
-		float HdotN = max(saturate(dot(H, N)), 1e-6);
-		float lightColorMultiplier = exp2(shininess * log2(HdotN)) * LightDisk::PowerLobeNormalization(0.25 * shininess, disk);
-		return lightColor * lightColorMultiplier.xxx;
+		{
+			float shininess = (1.0 - roughness) * 100.f;
+			// log2(0) times a zero shininess is NaN
+			float HdotN = max(saturate(dot(H, N)), 1e-6);
+			float lightColorMultiplier = exp2(shininess * log2(HdotN)) * LightDisk::PowerLobeNormalization(0.25 * shininess, disk);
+			result = lightColor * lightColorMultiplier.xxx;
+		}
+		return result;
 	}
 
 	float GetCanopyVisibility(float canopyHeight)

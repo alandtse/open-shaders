@@ -922,11 +922,10 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		float3 sunLight = ShadowSampling::GetDirectionalLighting();
 		float3 sceneLight = ShadowSampling::GetSceneLightingColor(worldPosition);
 		float3 shadowedSceneLight = sceneLight * (1.0 - saturate(sunLight * (1.0 - sunlightTransmission) / max(sceneLight, EPSILON_DIVISION)));
-		return materialColor * Color::EffectLightToGamma(shadowedSceneLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI);
-	}
+		color = materialColor * Color::EffectLightToGamma(shadowedSceneLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI);
+	} else
 #		endif
-
-	if (useAmbientEffectLighting) {
+		if (useAmbientEffectLighting) {
 		dirColor *= sunlightTransmission;
 		float brightness = isSkyObject ? SharedData::csUtilitySettings.skyStaticBrightness : SharedData::csUtilitySettings.effectBrightness;
 		float3 lighting = Color::EffectLightToGamma(Color::WeatherEffect(dirColor + ambientColor, isSkyObject));
