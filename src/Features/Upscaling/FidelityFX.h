@@ -101,8 +101,6 @@ public:
 	bool ShouldRequestRuntimeUpgrade() const;
 	/** @brief True on AMD, or with a selected upgrade; other setups stay on the D3D11 host SDK. */
 	bool ShouldUseRuntimeUpscalerForFSR() const;
-	/** @brief True if this frame's FSR dispatch takes the runtime provider path, the only one that reads the Native Composite color. */
-	bool RuntimeUpscalerReadsComposite();
 	/** @brief Human-readable label for the frame path the runtime upscaler last dispatched through. */
 	const std::string& GetRuntimeUpscalerLastFramePathLabel() const;
 	/** @brief Human-readable label for the FSR path actually shown to the user this frame. */
@@ -121,7 +119,6 @@ public:
 	void ResetFSRIdleFence();
 	/** @brief Tears down runtime upscaler resources, optionally invalidating the cached provider. */
 	void ResetRuntimeUpscalerResources(bool a_invalidateProviderCache = false);
-	bool EnsureRuntimeUpscalerInterop();
 
 	/**
 	 * @brief Upscales one context (eye) via the runtime provider or the host FSR3 SDK. Per-context/eye
@@ -238,6 +235,7 @@ private:
 	void QuarantineRuntimeUpscalerForSession(const char* a_reason);
 	RuntimeUpscalerFramePath GetRuntimeUpscalerProviderFramePath(uint32_t a_requestedVersion) const;
 	void RecordRuntimeUpscalerFramePath(RuntimeUpscalerFramePath a_path);
+	bool EnsureRuntimeUpscalerInterop();
 	bool EnsureRuntimeCommandContexts();
 	RuntimeCommandContext* AcquireRuntimeCommandContext();
 	void ResetRuntimeCommandContexts();

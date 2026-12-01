@@ -26,8 +26,6 @@ if(EXCLUDE_NATIVE_DXIL)
         "DX12NativeScene/BuildLightClusters.dxil"
         "DX12NativeScene/TraceFogVisibility.dxil"
         "DX12NativeScene/CharacterSkinning.dxil"
-        "NativeComposite/CompositeOffload.dxil"
-        "NativeComposite/CompositeRTRaw.dxil"
     )
 endif()
 

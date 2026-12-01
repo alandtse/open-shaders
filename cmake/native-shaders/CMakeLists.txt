@@ -10,12 +10,11 @@ get_filename_component(
 set(NATIVE_SHADER_VALIDATION_FLAGS -WX)
 add_custom_target(${PROJECT_NAME})
 include("../DX12NativeShadow.cmake")
-include("../DX12NativeComposite.cmake")
-if(NOT TARGET DX12NativeShadowDXIL OR NOT TARGET DX12NativeCompositeDXIL)
+if(NOT TARGET DX12NativeShadowDXIL)
     message(FATAL_ERROR "DXC is required for native shader validation")
 endif()
 add_custom_target(
     native_shader_validation
     ALL
-    DEPENDS DX12NativeShadowDXIL DX12NativeCompositeDXIL
+    DEPENDS DX12NativeShadowDXIL
 )

@@ -6,7 +6,6 @@
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightingFeature.h"
 #include "Utils/ActiveClusteredLighting.h"
-#include "../Upscaling.h"
 #include "DX12Control.h"
 #include "DX12Resources.h"
 #include "Globals.h"
@@ -56,9 +55,6 @@ void DX12NativeScene::DrawDevSettings()
 		coverageAudit.store(audit, std::memory_order_relaxed);
 	ImGui::Text(T("menu.dx12.scene.caster_coverage_counts", "Covered: %llu | Unconfirmed: %llu"), static_cast<unsigned long long>(coveredCasterChecks.load(std::memory_order_relaxed)),
 		static_cast<unsigned long long>(missingCasterChecks.load(std::memory_order_relaxed)));
-	bool debugMask = DX12Native::compositeShadowDebugView.load(std::memory_order_relaxed);
-	if (ImGui::Checkbox(T("menu.dx12.scene.debug_shadow_mask", "Show ray-traced shadow mask"), &debugMask))
-		DX12Native::compositeShadowDebugView.store(debugMask, std::memory_order_relaxed);
 	if (control.IsFullRTMode()) {
 		int unify = int(runtimeUnificationRadius.load(std::memory_order_relaxed));
 		int exclude = int(preparedExclusionRadius.load(std::memory_order_relaxed));
@@ -454,7 +450,6 @@ void DX12NativeScene::OnOpaqueRasterReady()
 
 	CS_GPU_PASS("DX12NativeScene::OpaqueRasterReady");
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	globals::features::upscaling.nativeComposite.RetireCompletedInputs();
 	if (boundCurrent && boundCurrent->frame != frame) RetireNativeVisibility();
 	fogVisibility.RetireCompletedInputs();
 	shadows.BeginFrame(frame);
@@ -515,7 +510,6 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR ||
 		!pass || !pass->geometry ||
 		GetFrameNativeMode() == DX12::SCMNativeMode::Disabled ||
-		!globals::features::upscaling.loaded ||
 		!globals::state || globals::state->isMapMenuOpen ||
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
@@ -627,7 +621,6 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 			runtimeLightSamples.clear();
 
 		}
-		globals::features::upscaling.nativeComposite.ResetShadowHistory();
 		raster.Reset();
 		shadows.Reset();
 		acceleration.Reset();
@@ -655,7 +648,6 @@ void DX12NativeScene::OnRuntimeDisabled()
 		runtimeLightSamples.clear();
 
 	}
-	globals::features::upscaling.nativeComposite.ResetShadowHistory();
 	raster.Reset();
 	shadows.Reset();
 	acceleration.Stop();
@@ -756,26 +748,13 @@ json DX12NativeScene::GetStatus() const
 				{ "unified", inventory->unifiedCount }, { "excluded", inventory->excludedCount },
 				{ "groupingPublications", inventory->groupingPublications } };
 	}
-	status["composite"] = { { "lastShadowResult", magic_enum::enum_name(DX12Native::lastCompositeShadowResult.load(std::memory_order_relaxed)) } };
 	return status;
 }
 
 void DX12NativeScene::RegisterUxActions()
 {
-	FEATURE_COMMAND("setMaskDebugView", "Developer-only native visibility preview. Params: enabled (bool).",
-		[](Feature*, const json& args) {
-			if (globals::state && globals::state->IsDeveloperMode())
-				DX12Native::compositeShadowDebugView.store(args.value("enabled", false), std::memory_order_relaxed);
-		});
 	FEATURE_RENDER_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature* self, const json&) -> json { return static_cast<const DX12NativeScene*>(self)->GetStatus(); });
-}
-
-std::shared_ptr<const DX12Native::ShadowMaskFrame> DX12NativeScene::GetShadowMask(uint32_t frame) const
-{
-	if (globals::features::dx12Control.UsesNativeLLF() && !DX12Native::compositeShadowDebugView.load())
-		return nullptr;
-	return shadows.Get(frame);
 }
 
 bool DX12NativeScene::PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,

@@ -95,8 +95,6 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
 	void EndFogVisibility() { fogVisibility.End(); }
 
-	/** @brief Raw mode-sized shadow output, independently fenced for Native Composite. */
-	std::shared_ptr<const DX12Native::ShadowMaskFrame> GetShadowMask(uint32_t frame) const;
 	void BindNativeVisibility(uint32_t frame);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
