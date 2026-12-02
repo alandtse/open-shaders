@@ -703,6 +703,16 @@ namespace SIE
 		std::vector<uint8_t> bytes;
 	};
 
+	// NativeLLF uses FXC /O0, independently of the baseline compile policy.
+	static constexpr uint32_t ApplyNativeLLFOptimization(uint32_t flags, bool nativeLLF)
+	{
+		if (nativeLLF) {
+			constexpr uint32_t optimizationMask = D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_SKIP_OPTIMIZATION;
+			flags = (flags & ~optimizationMask) | D3DCOMPILE_OPTIMIZATION_LEVEL0;
+		}
+		return flags;
+	}
+
 	namespace SShaderCache
 	{
 		static std::string GetShaderString(ShaderClass, const RE::BSShader&, uint32_t, bool = false, const FeatureDefines* = nullptr);
@@ -2071,6 +2081,13 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
+		static bool HasNativeLLFDefine(std::span<const D3D_SHADER_MACRO> defines)
+		{
+			return std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+		}
+
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
 		{
 			const std::string_view name = shader.fxpFilename;
@@ -2081,7 +2098,17 @@ namespace SIE
 			}
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
-			const std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			// Use a distinct disk entry so legacy /O3 or /Od blobs cannot bypass /O0.
+			// Baseline permutations retain their original paths and manifest records.
+			std::array<D3D_SHADER_MACRO, 64> defines{};
+			GetShaderDefines(shader, descriptor, std::span{ defines });
+			const auto stateDefines = globals::state->GetDefines();
+			if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
+					return define.first == "NATIVE_LLF";
+				})) {
+				suffix += L"-NativeLLF-O0";
+			}
 
 			const std::wstring wname(name.begin(), name.end());
 			switch (shaderClass) {
@@ -2407,9 +2434,8 @@ namespace SIE
 			TrackingIncludeHandler includeHandler(path);
 
 			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
-			const bool nativeLLF = std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
-				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
-			});
+			const bool nativeLLF = HasNativeLLFDefine(defines);
+			flags = ApplyNativeLLFOptimization(flags, nativeLLF);
 			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
@@ -3728,9 +3754,12 @@ namespace SIE
 			ownedDefines.emplace_back("DX11", "");
 			if (useDiskCache)
 				flags |= D3DCOMPILE_SKIP_VALIDATION;
+			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
+			flags = ApplyNativeLLFOptimization(flags, std::ranges::any_of(ownedDefines, [](const auto& define) {
+				return define.first == "NATIVE_LLF";
+			}));
 			key.flags = flags;
 
-			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			const auto source = Util::StandaloneShaderCacheKey::SourceName(srcPath);
 			key.compileDigest = Util::StandaloneShaderCacheKey::MakeKey(source, entryPoint, profile, flags, ownedDefines);
 			if (spdlog::should_log(spdlog::level::debug)) {
