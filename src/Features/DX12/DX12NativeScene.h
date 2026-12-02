@@ -3,7 +3,6 @@
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
-#include "DX12NativeClusters.h"
 #include "DX12NativeFogVisibility.h"
 #include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
@@ -77,12 +76,6 @@ struct DX12NativeScene final : OverlayFeature
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
-	/** @brief Dispatch native cluster culling and queue its renderer dependency. */
-	bool PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
-		const uint32_t (&size)[3], float nearPlane, float farPlane);
-	/** @brief View of this frame's DX12 cluster words for raster and compute lighting. */
-	ID3D11ShaderResourceView* GetLightClusterView(uint32_t frame) const { return lightClusters.Get(frame); }
-
 	/** @brief Trace visibility at native volume receivers and enqueue the compute-stage dependency. */
 	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
@@ -99,7 +92,6 @@ private:
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
 	std::optional<GraphicsBackend> backend;
-	DX12Native::NativeClusters lightClusters;
 	DX12Native::FogVisibility fogVisibility;
 	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;

@@ -25,6 +25,7 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		float4x4 projectionInverse, viewInverse;
 		float4 eye;
+		std::shared_ptr<const void> clusterOwner;
 	};
 
 	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */

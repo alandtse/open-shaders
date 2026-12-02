@@ -912,7 +912,7 @@ void ExponentialHeightFog::Prepass()
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
 	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
-	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1];
+	const bool hasLocalLightData = localLightSrvs[0] && (localLightSrvs[1] || globals::features::dx12Control.UsesNativeLLF());
 	const bool hasLocalShadowData = hasLocalLightData && !globals::features::dx12Control.UsesNativeLLF() && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;

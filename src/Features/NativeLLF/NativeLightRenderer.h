@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/DX12/DX12NativeClusters.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/Game.h"
 
@@ -18,7 +19,11 @@ namespace NativeLLF
 		void InstallHooks();
 		void SetupResources();
 		void Prepass();
+		void PrepareClusters();
 		void Reset();
+		void ResetClusterPublication() { clusters.Reset(); }
+		DX12Native::ClusterResource GetClusterResource(uint32_t frame) const { return clusters.GetResource(frame); }
+		json GetClusterStatus() const { return clusters.GetStatus(); }
 		void ConfigureDirectionalHair(bool enabled) { common.SunLitHair = enabled; }
 		bool SunLitHairEnabled() const { return common.SunLitHair != 0; }
 
@@ -32,6 +37,7 @@ namespace NativeLLF
 		bool PublishLights(uint32_t frame);
 		void ClearGeometryLights();
 
+		DX12Native::NativeClusters clusters;
 		std::unique_ptr<Buffer> lightBuffer;
 		std::unique_ptr<ConstantBuffer> geometryBuffer;
 		ClusteredLighting::PerFrame common{ .SunLitHair = 1u };

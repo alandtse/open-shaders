@@ -119,6 +119,16 @@ namespace NativeLLF
 		GetRenderer().SetupResources();
 	}
 
+	bool LightingFeature::WantsPreShadowMapsHook() const
+	{
+		return globals::features::dx12Control.UsesNativeLLF();
+	}
+
+	void LightingFeature::PreShadowMaps()
+	{
+		GetRenderer().PrepareClusters();
+	}
+
 	void LightingFeature::Prepass()
 	{
 		GetRenderer().Prepass();

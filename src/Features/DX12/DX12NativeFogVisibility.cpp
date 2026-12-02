@@ -43,6 +43,7 @@ namespace DX12Native
 		uint64_t allocationBytes = 0, produced = 0, read = 0;
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> clusters, upload;
 		std::unique_ptr<WrappedResource> visibility;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -135,7 +136,7 @@ namespace DX12Native
 		CS_GPU_PASS("NativeLLF::FogVisibility");
 		End();
 		if (!inputs.inventory || !inputs.scene || !inputs.scene->acceleration || !inputs.scene->producerFence ||
-			!clusters || inputs.inventory->sources.size() != inventoryCount ||
+			(clusters && !inputs.clusterOwner) || (!clusters && clusterSize[0]) || inputs.inventory->sources.size() != inventoryCount ||
 			!grid.width || !grid.height || !grid.depth || grid.width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
 			grid.height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || grid.depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
 			return nullptr;
@@ -175,6 +176,7 @@ namespace DX12Native
 
 			slot->scene = inputs.scene;
 			slot->characters = inputs.characters;
+			slot->clusterOwner = inputs.clusterOwner;
 			slot->clusters.copy_from(clusters);
 			const bool hasCharacters = slot->characters && slot->characters->Submitted(inputs.inventory->frame, slot->scene->scope);
 			if (!hasCharacters)
@@ -270,6 +272,7 @@ namespace DX12Native
 			slot->scene.reset();
 			slot->characters.reset();
 			slot->clusters = nullptr;
+			slot->clusterOwner.reset();
 		}
 	}
 

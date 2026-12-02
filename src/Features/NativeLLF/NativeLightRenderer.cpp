@@ -64,28 +64,35 @@ namespace NativeLLF
 		geometryInventory.reset();
 	}
 
+	void LightingRenderer::PrepareClusters()
+	{
+		auto* graphics = globals::game::graphicsState;
+		const auto* cell = Util::GetPlayerCell();
+		if (!graphics || !cell || globals::features::dx12Resources.IsLoading() ||
+			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
+			return;
+		// Prepared world-space membership can advance before shadow maps or depth.
+		// The prior immutable observation is safe to use without revisiting engine objects.
+		const auto inventory = Get().GetLatest();
+		if (inventory && inventory->cell == cell->GetFormID())
+			clusters.Request(graphics->GetFrameCount(), inventory);
+	}
+
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto inventory = Get().CaptureFrame(frame);
-		if (!inventory || !lightBuffer || !globals::game::cameraNear || !globals::game::cameraFar)
+		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
-
-		const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-		if (!std::isfinite(renderSize.x) || !std::isfinite(renderSize.y) ||
-			renderSize.x < 1.0f || renderSize.y < 1.0f ||
-			renderSize.x > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || renderSize.y > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-			return false;
-
-		constexpr uint32_t tileSize = 64;
-		constexpr uint32_t depthSlices = 32;
-		const uint32_t size[3]{ (uint32_t(renderSize.x) + tileSize - 1) / tileSize,
-			(uint32_t(renderSize.y) + tileSize - 1) / tileSize, depthSlices };
-		const auto nearPlane = *globals::game::cameraNear;
-		const auto farPlane = *globals::game::cameraFar;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
+
+		// Request and acquire are independent: never queue a DX11 wait, never
+		// bind a partially-built or incompatible grid. The unculled inventory
+		// remains correct during a cold start or topology change.
+		clusters.Request(frame, inventory);
+		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
 		scene.BindNativeVisibility(frame);
 		auto* context = globals::d3d::context;
@@ -102,10 +109,7 @@ namespace NativeLLF
 		}
 		context->Unmap(lightBuffer->resource.get(), 0);
 
-		if (!scene.PublishLightClusters(frame, inventory->raster, size, nearPlane, farPlane))
-			return false;
 		common.ClusteredLightCount = count;
-		std::copy(std::begin(size), std::end(size), common.ClusterSize);
 		publishedFrame = frame;
 		return true;
 	}
@@ -115,10 +119,7 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		if (!graphics || !lightBuffer || !common.ClusteredLightCount || graphics->GetFrameCount() != publishedFrame)
 			return {};
-		auto* clusterView = globals::features::dx12NativeScene.GetLightClusterView(publishedFrame);
-		if (!clusterView)
-			return {};
-		return { lightBuffer->srv.get(), clusterView, nullptr };
+		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
 	}
 
 	void LightingRenderer::Prepass()
@@ -136,7 +137,7 @@ namespace NativeLLF
 		common.ShadowMapSlots = focusDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? focusDesc.Texture2DArray.ArraySize : 0;
 		globals::d3d::context->PSSetShaderResources(103, 1, &focusMaps);
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
-			previous.ClusterSize[1] != common.ClusterSize[1])
+			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());

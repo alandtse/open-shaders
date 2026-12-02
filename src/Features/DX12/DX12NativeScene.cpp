@@ -3,6 +3,7 @@
 #include "DX12GpuRetirement.h"
 
 #include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightRenderer.h"
 #include "../NativeLLF/NativeLightingFeature.h"
 #include "DX12Control.h"
 #include "DX12Resources.h"
@@ -426,7 +427,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	if (!loadingResetPending.exchange(false, std::memory_order_acq_rel))
 		return;
 	fogVisibility.Reset();
-	lightClusters.Reset();
+	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
 	if (characterCasters)
 		characterCasters->Reset();
@@ -443,7 +444,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 void DX12NativeScene::OnRuntimeDisabled()
 {
 	fogVisibility.Reset();
-	lightClusters.Reset();
+	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
 	characterCasters.reset();
 	loadingResetPending.store(false, std::memory_order_release);
@@ -498,7 +499,7 @@ void DX12NativeScene::AuditCasterCoverage(RE::BSGeometry& geometry) const
 json DX12NativeScene::GetStatus() const
 {
 	json status = { { "active", globals::features::dx12Control.IsActive() },
-		{ "clusters", lightClusters.GetStatus() },
+		{ "clusters", NativeLLF::GetRenderer().GetClusterStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
@@ -560,18 +561,6 @@ void DX12NativeScene::RegisterUxActions()
 		[](const Feature* self, const json&) -> json { return static_cast<const DX12NativeScene*>(self)->GetStatus(); });
 }
 
-bool DX12NativeScene::PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
-	const uint32_t (&size)[3], float nearPlane, float farPlane)
-{
-	if (!globals::features::dx12Control.IsActive())
-		return false;
-	if (!backend) {
-		std::string reason;
-		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
-	}
-	return backend && lightClusters.Publish(*backend, frame, lights, size, nearPlane, farPlane);
-}
-
 ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::FogReceiverGrid& grid)
 {
 	auto* graphics = globals::game::graphicsState;
@@ -587,11 +576,12 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 		scene->scope != shadowLightScope.load(std::memory_order_acquire))
 		return nullptr;
 	const auto& camera = globals::game::frameBufferCached.nonVR;
+	const auto cluster = NativeLLF::GetRenderer().GetClusterResource(frame);
 	const DX12Native::FogInputs inputs{
 		inventory, scene, characterCasters ? characterCasters->Get(frame, scene->scope) : nullptr,
-		camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust
+		camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust, cluster.owner
 	};
-	return fogVisibility.Begin(*backend, grid, inputs, lightClusters.GetResource(frame),
+	return fogVisibility.Begin(*backend, grid, inputs, cluster.resource,
 		common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar);
 }
 

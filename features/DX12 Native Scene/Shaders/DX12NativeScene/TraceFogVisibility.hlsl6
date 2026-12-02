@@ -48,16 +48,15 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 	}
 
 	const float3 world = mul(ViewInverse, float4(viewRay * viewDepth, 1)).xyz + EyePosition.xyz;
-	const uint z = uint(log(max(viewDepth, CameraNear) / CameraNear) * ClusterSize.z / log(CameraFar / CameraNear));
-	const uint3 tile = uint3(uint2(uv * ClusterSize.xy), z);
+	const bool unculled = ClusterSize.x == 0u;
+	uint cluster = 0;
 	uint words[kWordsPerFroxel];
 	for (uint word = 0; word < WordsPerFroxel; ++word) words[word] = 0;
-	if (all(tile < ClusterSize)) {
-		const uint cluster = tile.x + ClusterSize.x * (tile.y + ClusterSize.y * tile.z);
-		const uint clusterOffset = cluster * kClusterStorageWords;
-		const uint count = min(ClusterWords.Load(int3(NativeClusterTexel(clusterOffset), 0)), kClusterLightLimit);
+	if (unculled || NativeClusterWorldIndex(ClusterWords, world, cluster)) {
+		const uint count = unculled ? LightCount :
+			min(ClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0)), kClusterLightLimit);
 		for (uint ordinal = 0; ordinal < count; ++ordinal) {
-			const uint light = NativeClusterLightIndex(ClusterWords, cluster, ordinal);
+			const uint light = unculled ? ordinal : NativeClusterLightIndex(ClusterWords, cluster, ordinal);
 			if (light >= LightCount || Lights[light * kLightStride + 1].x <= 0.0)
 				continue;
 			const float4 emitter = Lights[light * kLightStride];
@@ -68,7 +67,7 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 				continue;
 			const float exclusion = kOffloadingNearRadius * max(1.0, Lights[light * kLightStride + 3].x);
 			if (NativeEmitterOccluded(Scene, Characters, HasCharacters != 0u, world, toLight / distance, distance, exclusion))
-				words[ordinal >> 5] |= 1u << (ordinal & 31u);
+				words[light >> 5] |= 1u << (light & 31u);
 		}
 	}
 

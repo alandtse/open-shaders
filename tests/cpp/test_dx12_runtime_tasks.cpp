@@ -1,6 +1,7 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Utils/RuntimeTaskGate.h"
@@ -370,4 +371,49 @@ TEST_CASE("Loading destination uses the established spatial priority groups", "[
 	CHECK_FALSE(LoadingPreparationOrder(0, 4096, 0, 0));
 	CHECK_FALSE(LoadingPreparationOrder(42, 1024, 0, 0));
 	CHECK_FALSE(LoadingPreparationOrder(42, 4096, std::numeric_limits<double>::infinity(), 0));
+}
+
+TEST_CASE("World clusters cover absolute light envelopes and remain camera independent", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::array spheres{
+		Envelope(Sphere{ { -4097, -1, 128 }, 300 }),
+		Envelope(Sphere{ { 8193, 4096, -512 }, 1200 })
+	};
+	const auto grid = MakeGrid(spheres);
+	REQUIRE(grid);
+	CHECK(grid->Count() <= kMaxAxisCells * kMaxAxisCells * kMaxAxisCells);
+	for (const auto& sphere : spheres)
+		for (uint32_t axis = 0; axis < 3; ++axis) {
+			CHECK(grid->origin[axis] <= sphere.center[axis] - sphere.radius);
+			CHECK(grid->origin[axis] + grid->extent[axis] * grid->size[axis] > sphere.center[axis] + sphere.radius);
+			CHECK(std::fmod(grid->origin[axis], grid->extent[axis]) == 0.0f);
+		}
+	CHECK_FALSE(MakeGrid({}));
+}
+
+TEST_CASE("World cluster reuse is conservative for every indexed emitter", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const Sphere observed{ { -1024, 512, 64 }, 256 };
+	const auto envelope = Envelope(observed);
+	auto moved = observed;
+	moved.center[0] += 32;
+	CHECK(Contains(envelope, moved));
+	moved.radius += 32;
+	CHECK(Contains(envelope, moved));
+	moved.center[0] += 1;
+	CHECK_FALSE(Contains(envelope, moved));
+	moved = observed;
+	moved.radius = envelope.radius + 1;
+	CHECK_FALSE(Contains(envelope, moved));
+}
+
+TEST_CASE("World cluster dispatch batches adapt to inventory throughput", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	CHECK(StepSize(32768, 1024) == 8192);
+	CHECK(StepSize(32768, 16) == kMaxClustersPerStep);
+	CHECK(StepSize(17, 1024) == 17);
+	CHECK(StepSize(0, 1024) == 0);
 }

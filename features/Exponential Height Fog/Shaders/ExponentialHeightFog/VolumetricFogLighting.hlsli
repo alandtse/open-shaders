@@ -140,13 +140,13 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 Texture2DArray<uint> NativeFogVisibility : register(t38);
 #	endif
 
-float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint3 coord, uint ordinal)
+float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint3 coord, uint sourceIndex)
 {
 #	if defined(NATIVE_LLF)
 	const uint wordsPerFroxel = (SharedData::lightLimitFixSettings.ClusteredLightCount + 31u) / 32u;
-	const uint word = (coord.x + VolumetricFogGridSize.x * (coord.y + VolumetricFogGridSize.y * coord.z)) * wordsPerFroxel + (ordinal >> 5);
+	const uint word = (coord.x + VolumetricFogGridSize.x * (coord.y + VolumetricFogGridSize.y * coord.z)) * wordsPerFroxel + (sourceIndex >> 5);
 	const uint visibility = NativeFogVisibility.Load(int4(LightLimitFix::NativeFroxelTexel(word), 0));
-	return (visibility & (1u << (ordinal & 31u))) == 0u ? 1.0f : 0.0f;
+	return (visibility & (1u << (sourceIndex & 31u))) == 0u ? 1.0f : 0.0f;
 #	else
 	float shadow = 1.0f;
 	[branch] if (VolumetricFogHasLocalShadows && (light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
@@ -187,7 +187,7 @@ float3 AccumulateLocalLightScattering(
 	float2 screenUV = Stereo::ConvertFromStereoUV(volumeUV, eyeIndex);
 
 	uint clusterIndex = 0;
-	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, clusterIndex))
+	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, positionWS, eyeIndex, clusterIndex))
 		return 0.0f.xxx;
 
 	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
@@ -226,7 +226,7 @@ float3 AccumulateLocalLightScattering(
 		if (attenuation < 1e-5f)
 			continue;
 
-		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex, coord, lightIndex);
+		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex, coord, clusteredLightIndex);
 		if (attenuation < 1e-5f)
 			continue;
 

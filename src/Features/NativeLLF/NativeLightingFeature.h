@@ -29,6 +29,8 @@ namespace NativeLLF
 		void PostPostLoad() override;
 		void DataLoaded() override;
 		void SetupResources() override;
+		bool WantsPreShadowMapsHook() const override;
+		void PreShadowMaps() override;
 		void Prepass() override;
 		void Reset() override;
 		void OnSceneTransitionReset(bool opening) override;
