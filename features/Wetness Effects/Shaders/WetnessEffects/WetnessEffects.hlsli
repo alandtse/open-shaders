@@ -702,7 +702,7 @@ namespace WetnessEffects
 			const float shape = puddle;
 			const float poolWeight = saturate(shape - 0.25);
 			puddle *= lerp(wetness, puddleWetness, poolWeight);
-			if (puddleFill > 0.0 && puddleFill < 1.0) {
+			if (puddleFill > 0.0) {
 				const float fullRain = rainWetnessOverride >= 0.0 ? rainWetness :
 				                                                    max(minWetnessAngle * SharedData::wetnessEffectsSettings.MaxRainWetness, raindropInfo.w) + rainWetnessAdd;
 				const float fullPuddle = shape * lerp(max(shoreWetness, fullRain), minWetnessAngle, poolWeight);

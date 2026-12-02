@@ -1,9 +1,6 @@
 #pragma once
 
-#include "Form.h"
 #include "RainMath.h"
-
-#include <array>
 
 #include <RE/B/BGSShaderParticleGeometryData.h>
 #include <RE/B/BSParticleShaderProperty.h>
@@ -16,31 +13,9 @@ namespace Util::Rain
 	{
 		DetectedRain rain;
 		const RE::BSParticleShaderRainEmitter* liveEmitter = nullptr;
-		std::int8_t fadeIn = 0;
-		std::int8_t fadeOut = 0;
+		std::uint8_t fadeIn = 0;
+		std::uint8_t fadeOut = 0;
 	};
-
-	inline WeatherNameHints GetWeatherNameHints(const RE::TESWeather& weather)
-	{
-		struct CachedName
-		{
-			const RE::TESWeather* weather = nullptr;
-			RE::FormID id = 0;
-			WeatherNameHints hints;
-		};
-		// Repeated frame updates can reuse EditorIDs without locking the form map.
-		static thread_local std::array<CachedName, 4> names{};
-		static thread_local std::size_t next = 0;
-		const auto id = weather.GetFormID();
-		for (const auto& cached : names) {
-			if (cached.weather == &weather && cached.id == id)
-				return cached.hints;
-		}
-		const auto hints = WeatherHints(Util::GetFormEditorID(&weather));
-		names[next] = { &weather, id, hints };
-		next = (next + 1) % names.size();
-		return hints;
-	}
 
 	inline WeatherRain ReadWeatherRain(RE::TESWeather* weather, RE::BSGeometry* geometry, float liveDensity, bool isVR)
 	{
@@ -63,8 +38,8 @@ namespace Util::Rain
 
 		if (weather) {
 			using Flag = RE::TESWeather::WeatherDataFlag;
-			result.fadeIn = weather->data.precipitationBeginFadeIn;
-			result.fadeOut = weather->data.precipitationEndFadeOut;
+			result.fadeIn = static_cast<std::uint8_t>(weather->data.precipitationBeginFadeIn);
+			result.fadeOut = static_cast<std::uint8_t>(weather->data.precipitationEndFadeOut);
 			observation.rainFlag = weather->data.flags.any(Flag::kRainy);
 			observation.snowFlag = weather->data.flags.any(Flag::kSnow);
 			if (auto* particles = weather->precipitationData) {
@@ -94,7 +69,6 @@ namespace Util::Rain
 				                      std::ranges::any_of(weather->sounds, [](const auto* sound) {
 										  return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
 									  });
-				observation.name = GetWeatherNameHints(*weather);
 			}
 		}
 		result.rain = DetectWeather(observation);

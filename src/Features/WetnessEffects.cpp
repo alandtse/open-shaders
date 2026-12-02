@@ -965,13 +965,6 @@ void WetnessEffects::RestoreCharacterRainDefaults()
 	settings.EnableWeaponRainDrops = defaults.EnableWeaponRainDrops;
 }
 
-static float linearstep(float edge0, float edge1, float x)
-{
-	if (edge0 >= edge1)
-		return x >= edge1 ? 1.0f : 0.0f;
-	return std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-}
-
 // Helper function to calculate precipitation rate from shader data and settings
 float WetnessEffects::CalculatePrecipitationRate(float raindropChance, float raindropGridSizeGameUnits, float raindropIntervalSeconds, float mlPerDrop) const
 {
@@ -1057,10 +1050,10 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData() const
 				if (const auto* rain = current.liveEmitter ? current.liveEmitter : previous.liveEmitter)
 					data.OcclusionViewProj = rain->occlusionProjection;
 				const float currentRain = current.liveEmitter ?
-				                              current.rain.intensity * linearstep(Util::Rain::FadeInThreshold(current.fadeIn), 1.0f, blend) :
+				                              current.rain.intensity * Util::Rain::IncomingRainWeight(current.fadeIn, blend) :
 				                              0.0f;
 				const float previousRain = previous.liveEmitter ?
-				                               previous.rain.intensity * (1.0f - linearstep(0.0f, previous.fadeOut / 255.0f, blend)) :
+				                               previous.rain.intensity * Util::Rain::OutgoingRainWeight(previous.fadeOut, blend) :
 				                               0.0f;
 				data.Raining = std::min(1.0f, currentRain + previousRain);
 
