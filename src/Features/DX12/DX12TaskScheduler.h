@@ -17,7 +17,7 @@ namespace DX12
 	// Soft partition only: Windows continues to schedule logical processors.
 	constexpr unsigned TaskWorkerCount(unsigned logicalProcessors)
 	{
-		return std::max(1u, unsigned((uint64_t(logicalProcessors) * 3u + 9u) / 10u));
+		return std::max(1u, unsigned((uint64_t(logicalProcessors) * 4u + 9u) / 10u));
 	}
 
 	enum class TaskLane : size_t
