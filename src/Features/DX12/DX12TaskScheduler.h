@@ -1,0 +1,352 @@
+#pragma once
+
+#include <BS_thread_pool.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <utility>
+
+namespace DX12
+{
+	// Soft partition only: Windows continues to schedule logical processors.
+	constexpr unsigned TaskWorkerCount(unsigned logicalProcessors)
+	{
+		return std::max(1u, unsigned((uint64_t(logicalProcessors) * 3u + 9u) / 10u));
+	}
+
+	enum class TaskLane : size_t
+	{
+		Acceleration,
+		Clusters,
+		Grouping,
+		RuntimeGeometry,
+		SceneDecode,
+		SceneModel,
+		ScenePrepare,
+		Count
+	};
+
+	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
+	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare"
+	};
+
+	// Only the model database and ordered runtime geometry publication require
+	// global per-lane serialization. Other conflicts are producer-owned.
+	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
+	{
+		return lane == TaskLane::SceneModel || lane == TaskLane::RuntimeGeometry ? 1u : capacity;
+	}
+
+	constexpr size_t TaskLaneQueueLimit(TaskLane lane)
+	{
+		switch (lane) {
+		case TaskLane::SceneDecode:
+		case TaskLane::RuntimeGeometry: return 128;
+		case TaskLane::SceneModel:
+		case TaskLane::ScenePrepare: return 64;
+		default: return 8;
+		}
+	}
+
+	struct TaskLaneStats
+	{
+		uint64_t submitted = 0, completed = 0, rejected = 0, failed = 0;
+		uint64_t publications = 0, canceled = 0;
+		int64_t lastPublicationTick = 0;
+		double publicationAgeUs = 0;
+		unsigned active = 0;
+		size_t pending = 0;
+		double lastQueueUs = 0, lastExecutionUs = 0, totalExecutionUs = 0;
+	};
+
+	struct TaskPoolStats
+	{
+		unsigned capacity = 0, active = 0, peakActive = 0;
+		bool accepting = false;
+		std::array<TaskLaneStats, kTaskLaneCount> lanes{};
+		bool loading = false, shaderCompiling = false;
+		double engineCpuFraction = 0, captureEmaUs = 0;
+	};
+
+	/** @brief Independent bounded DX12 CPU scheduler. A queued task does not
+	 * occupy a worker until runnable. Tasks must never wait for child tasks or
+	 * GPU fences. Conflicting engine acquisition is admitted by lane rather
+	 * than by blocking a worker on another worker's mutex.
+	 */
+	class TaskScheduler
+	{
+	public:
+		using Task = std::function<void()>;
+		using Clock = int64_t (*)();
+		using WorkerHook = void (*)(TaskLane, bool);
+		using ErrorHook = void (*)(TaskLane);
+		using SampleHook = void (*)(TaskLane, double, double, unsigned);
+
+		explicit TaskScheduler(unsigned workers, Clock clock = DefaultClock,
+			int64_t frequency = 1'000'000'000, WorkerHook workerHook = nullptr,
+			ErrorHook errorHook = nullptr, SampleHook sampleHook = nullptr) :
+			capacity(std::max(1u, workers)), tick(clock), ticksPerSecond(frequency),
+			onWorker(workerHook), onError(errorHook), onSample(sampleHook),
+			pool(std::make_unique<BS::thread_pool<>>(capacity))
+		{}
+
+		~TaskScheduler() { Close(); }
+		TaskScheduler(const TaskScheduler&) = delete;
+		TaskScheduler& operator=(const TaskScheduler&) = delete;
+
+		unsigned Capacity() const { return capacity; }
+
+		bool TrySubmit(TaskLane lane, Task task)
+		{
+			if (!task || lane >= TaskLane::Count)
+				return false;
+			const auto i = static_cast<size_t>(lane);
+			std::scoped_lock lock(mutex);
+			auto& queue = pending[i];
+			auto& stats = counters[i];
+			if (!accepting || queue.size() >= TaskLaneQueueLimit(lane)) {
+				++stats.rejected;
+				return false;
+			}
+			try {
+				queue.push_back({ std::move(task), tick() });
+			} catch (...) {
+				++stats.rejected;
+				return false;
+			}
+			// Start at most one runner per submission. An existing runner takes
+			// another ready task after completion, including fence continuations.
+			if (runners < capacity && HasRunnableLocked()) {
+				++runners;
+				try {
+					pool->detach_task([this] { Run(); });
+				} catch (...) {
+					--runners;
+					if (!runners) {
+						queue.pop_back();
+						++stats.rejected;
+						return false;
+					}
+				}
+			}
+			++stats.submitted;
+			return true;
+		}
+
+		// Loading changes priority, not the physical worker budget. Both
+		// priority schedules contain every lane, preventing starvation.
+		void SetLoading(bool value)
+		{
+			std::scoped_lock lock(mutex);
+			loading = value;
+		}
+
+		void SetPressure(double engineCpu, bool compiling)
+		{
+			std::scoped_lock lock(mutex);
+			engineCpuFraction = std::clamp(engineCpu, 0.0, 1.0);
+			shaderCompiling = compiling;
+		}
+
+		void RecordEngineCapture(double us)
+		{
+			if (!(us > 0))
+				return;
+			std::scoped_lock lock(mutex);
+			captureEmaUs = captureEmaUs > 0 ? 0.8 * captureEmaUs + 0.2 * us : us;
+		}
+
+		unsigned CaptureAllowance(bool isLoading, double sliceUs) const
+		{
+			std::scoped_lock lock(mutex);
+			if (!isLoading)
+				return 1;
+			const double budget = engineCpuFraction > 0.9 || shaderCompiling ? sliceUs * 0.5 : sliceUs;
+			return captureEmaUs > 0 ? unsigned(std::clamp(budget / captureEmaUs, 1.0, double(capacity))) : capacity;
+		}
+
+		void RecordPublication(TaskLane lane)
+		{
+			std::scoped_lock lock(mutex);
+			auto& stats = counters[static_cast<size_t>(lane)];
+			++stats.publications;
+			stats.lastPublicationTick = tick();
+		}
+
+		void RecordCancellation(TaskLane lane)
+		{
+			std::scoped_lock lock(mutex);
+			++counters[static_cast<size_t>(lane)].canceled;
+		}
+
+		TaskPoolStats Snapshot() const
+		{
+			std::scoped_lock lock(mutex);
+			TaskPoolStats result{ capacity, active, peakActive, accepting, counters };
+			result.loading = loading;
+			result.shaderCompiling = shaderCompiling;
+			result.engineCpuFraction = engineCpuFraction;
+			result.captureEmaUs = captureEmaUs;
+			const auto now = tick();
+			for (size_t i = 0; i < kTaskLaneCount; ++i) {
+				result.lanes[i].pending = pending[i].size();
+				result.lanes[i].publicationAgeUs = Elapsed(result.lanes[i].lastPublicationTick, now);
+			}
+			return result;
+		}
+
+		// Only the subsystem owner closes the executor, never a worker.
+		// Producers invalidate their generations first. Drain accepted CPU
+		// closures so their lifetime/accounting cleanup always executes.
+		void Close()
+		{
+			std::scoped_lock closing(closeMutex);
+			{
+				std::scoped_lock lock(mutex);
+				accepting = false;
+			}
+			if (pool) {
+				pool->wait();
+				pool.reset();
+			}
+		}
+
+	private:
+		struct Entry
+		{
+			Task task;
+			int64_t queued = 0;
+		};
+
+		static int64_t DefaultClock()
+		{
+			return std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+
+		double Elapsed(int64_t start, int64_t end) const
+		{
+			return start > 0 && end >= start && ticksPerSecond > 0 ?
+				double(end - start) * 1'000'000.0 / double(ticksPerSecond) : 0.0;
+		}
+
+		bool RunnableLocked(TaskLane lane) const
+		{
+			const auto i = static_cast<size_t>(lane);
+			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity);
+		}
+
+		bool HasRunnableLocked() const
+		{
+			for (size_t i = 0; i < kTaskLaneCount; ++i)
+				if (RunnableLocked(static_cast<TaskLane>(i)))
+					return true;
+			return false;
+		}
+
+		TaskLane SelectLocked()
+		{
+			using L = TaskLane;
+			// Weighted round robin: latency-sensitive lighting during gameplay,
+			// residency work during loads. Every eligible lane gets service.
+			constexpr std::array gameplay{ L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Grouping, L::Clusters };
+			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
+				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry };
+			const auto& order = loading ? load : gameplay;
+			for (size_t n = 0; n < order.size(); ++n) {
+				const auto lane = order[cursor++ % order.size()];
+				if (RunnableLocked(lane))
+					return lane;
+			}
+			return L::Count;
+		}
+
+		void Run()
+		{
+			for (;;) {
+				Entry entry;
+				TaskLane lane;
+				bool isLoading;
+				unsigned concurrent;
+				{
+					std::scoped_lock lock(mutex);
+					lane = SelectLocked();
+					if (lane == TaskLane::Count) {
+						--runners;
+						return;
+					}
+					const auto i = static_cast<size_t>(lane);
+					entry = std::move(pending[i].front());
+					pending[i].pop_front();
+					++counters[i].active;
+					concurrent = ++active;
+					peakActive = std::max(peakActive, concurrent);
+					isLoading = loading && engineCpuFraction < 0.9 && !shaderCompiling;
+				}
+				const auto started = tick();
+				bool failed = false;
+				if (onWorker) {
+					try { onWorker(lane, isLoading); } catch (...) {}
+				}
+				try {
+					entry.task();
+				} catch (...) {
+					failed = true;
+					if (onError) {
+						try { onError(lane); } catch (...) {}
+					}
+				}
+				const auto ended = tick();
+				// Drop producer captures before exposing the next runnable task.
+				entry.task = {};
+				const double queueUs = Elapsed(entry.queued, started);
+				const double executionUs = Elapsed(started, ended);
+				{
+					std::scoped_lock lock(mutex);
+					auto& stats = counters[static_cast<size_t>(lane)];
+					--stats.active;
+					--active;
+					++stats.completed;
+					stats.failed += failed;
+					stats.lastQueueUs = queueUs;
+					stats.lastExecutionUs = executionUs;
+					stats.totalExecutionUs += executionUs;
+				}
+				if (onSample) {
+					try { onSample(lane, queueUs, executionUs, concurrent); } catch (...) {}
+				}
+			}
+		}
+
+		const unsigned capacity;
+		const Clock tick;
+		const int64_t ticksPerSecond;
+		const WorkerHook onWorker;
+		const ErrorHook onError;
+		const SampleHook onSample;
+		mutable std::mutex mutex;
+		std::mutex closeMutex;
+		std::array<std::deque<Entry>, kTaskLaneCount> pending;
+		std::array<TaskLaneStats, kTaskLaneCount> counters{};
+		size_t cursor = 0;
+		unsigned runners = 0, active = 0, peakActive = 0;
+		bool accepting = true, loading = false, shaderCompiling = false;
+		double engineCpuFraction = 0, captureEmaUs = 0;
+		std::unique_ptr<BS::thread_pool<>> pool;
+	};
+
+	// Lazy creation only when DX12 is actually active. Shutdown is terminal
+	// for the boot session and is independent of shader cache lifetime.
+	std::shared_ptr<TaskScheduler> GetTaskScheduler();
+	std::shared_ptr<TaskScheduler> PeekTaskScheduler();
+	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading);
+	void ShutdownTaskScheduler();
+}

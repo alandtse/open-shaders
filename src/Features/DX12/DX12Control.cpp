@@ -1,6 +1,7 @@
 #include "DX12Control.h"
 #include "DX12NativeScene.h"
 #include "DX12Resources.h"
+#include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
@@ -75,4 +76,5 @@ void DX12Control::OnRuntimeDisabled()
 		return;
 	globals::features::dx12NativeScene.OnRuntimeDisabled();
 	globals::features::dx12Resources.OnRuntimeDisabled();
+	DX12::ShutdownTaskScheduler();
 }

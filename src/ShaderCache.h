@@ -15,7 +15,6 @@
 #include <winrt/base.h>
 
 #include "Utils/CacheInvalidation.h"
-#include "Utils/RuntimeTaskGate.h"
 #include "Utils/WinApi.h"
 
 struct ID3D11ComputeShader;
@@ -611,6 +610,8 @@ namespace SIE
 
 		/** @brief Returns true if any shader compilation tasks are in progress. */
 		bool IsCompiling();
+		// Read-only telemetry; the native executor never participates in shader admission.
+		uint32_t GetDispatchedCompilationCount() const { return compilationSet.dispatchedTasksInFlight.load(std::memory_order_relaxed); }
 		/** @brief True if a_taskGeneration is set and predates the live generation -- mirrors
 		 * Util::GenerationClaim::TryPublish's own staleness rule (see AddCompletedShader). */
 		bool IsGenerationStale(std::optional<uint64_t> a_taskGeneration) const;
@@ -630,8 +631,6 @@ namespace SIE
 		void SetDump(bool value);
 		/** @brief Signals all compilation threads to stop and clears pending tasks. */
 		void StopCompilation();
-		/** @brief Lazily acquire a lifetime-safe submitter for short runtime CPU tasks. */
-		std::shared_ptr<Util::RuntimeTaskGate> GetRuntimeTaskGate();
 		/** @brief Drops queued/in-flight compilation work without stopping the management
 		 * thread (unlike StopCompilation(), which is terminal). Returns immediately. */
 		void CancelCompilation();
@@ -1454,12 +1453,6 @@ namespace SIE
 		std::mutex paraboloidClipMutex;
 		ankerl::unordered_dense::map<uint32_t, winrt::com_ptr<ID3D11GeometryShader>> paraboloidClipShaders;
 		CompilationSet compilationSet;
-		// Guarded by compilationSet.compilationMutex; shader cache clears do not cancel runtime jobs.
-		bool runtimeTaskAdmissionClosed = false;
-		bool runtimeTaskInFlight = false;
-		std::shared_ptr<Util::RuntimeTaskGate> runtimeTaskGate;
-		bool TrySubmitRuntimeTask(std::function<void()> a_work);
-		void CloseRuntimeTaskAdmission();
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
 		std::mutex mapMutex;                                                                      // guard for shaderMap
 		std::condition_variable mapCV;                                                            // signalled when a Pending entry transitions to Completed/Failed

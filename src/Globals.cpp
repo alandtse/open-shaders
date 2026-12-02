@@ -11,6 +11,7 @@
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
 #include "Features/DX12/DX12Resources.h"
+#include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
@@ -327,6 +328,8 @@ namespace globals
 		game::quitGame = true;
 		if (shaderCache)
 			shaderCache->StopCompilation();
+		// Native CPU work has its own lifecycle, independent of shader shutdown.
+		DX12::ShutdownTaskScheduler();
 	}
 
 	namespace

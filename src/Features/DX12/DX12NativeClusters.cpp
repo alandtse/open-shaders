@@ -7,7 +7,7 @@
 #include "GraphicsInterop.h"
 #include "Globals.h"
 #include "NativeWorldClusterPolicy.h"
-#include "ShaderCache.h"
+#include "DX12TaskScheduler.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
@@ -63,7 +63,7 @@ namespace DX12Native
 
 	struct NativeClusters::State
 	{
-		std::shared_ptr<Util::RuntimeTaskGate> gate;
+		std::shared_ptr<DX12::TaskScheduler> scheduler;
 		winrt::com_ptr<ID3D11Device> device;
 		winrt::com_ptr<ID3D11DeviceContext> context;
 		GraphicsBackend backend;
@@ -330,6 +330,7 @@ namespace DX12Native
 			previousCompleted = std::move(completed);
 			completed = pending;
 			worker->publications.fetch_add(1, std::memory_order_relaxed);
+			worker->scheduler->RecordPublication(DX12::TaskLane::Clusters);
 		}
 		worker->submitted.store(nullptr, std::memory_order_release);
 	}
@@ -340,11 +341,11 @@ namespace DX12Native
 			return;
 		auto worker = state.load(std::memory_order_acquire);
 		if (!worker) {
-			const auto gate = globals::shaderCache ? globals::shaderCache->GetRuntimeTaskGate() : nullptr;
-			if (!gate || !globals::d3d::device || !globals::d3d::context)
+			const auto scheduler = DX12::GetTaskScheduler();
+			if (!scheduler || !globals::d3d::device || !globals::d3d::context)
 				return;
 			worker = std::make_shared<State>();
-			worker->gate = gate;
+			worker->scheduler = scheduler;
 			worker->device.copy_from(globals::d3d::device);
 			worker->context.copy_from(globals::d3d::context);
 			state.store(worker, std::memory_order_release);
@@ -356,14 +357,20 @@ namespace DX12Native
 			return;
 		if (worker->scheduled.exchange(true, std::memory_order_acq_rel))
 			return;
-		if (worker->gate->TrySubmit([worker, inventory = std::move(inventory)] {
-			worker->RunStep(*inventory);
-			worker->scheduled.store(false, std::memory_order_release);
-		})) {
-			lastScheduledFrame = frame;
-		} else {
-			worker->scheduled.store(false, std::memory_order_release);
-		}
+		try {
+			if (worker->scheduler->TrySubmit(DX12::TaskLane::Clusters, [worker, inventory = std::move(inventory)] {
+				const SKSE::stl::scope_exit completedTask([&]() noexcept { worker->scheduled.store(false, std::memory_order_release); });
+				if (worker->closing.load(std::memory_order_acquire) || globals::game::quitGame) {
+					worker->scheduler->RecordCancellation(DX12::TaskLane::Clusters);
+					return;
+				}
+				worker->RunStep(*inventory);
+			})) {
+				lastScheduledFrame = frame;
+				return;
+			}
+		} catch (...) {}
+		worker->scheduled.store(false, std::memory_order_release);
 	}
 
 	void NativeClusters::RetireCurrent(const std::shared_ptr<State>& worker)

@@ -26,7 +26,7 @@ namespace DX12Native
 	public:
 		~NativeClusters();
 
-		/** @brief Submit at most one bounded shared-pool preparation step per render frame. */
+		/** @brief Submit at most one bounded native-pool preparation step per render frame. */
 		void Request(uint32_t frame, std::shared_ptr<const NativeLLF::Frame> inventory);
 		/** @brief Nonblocking acquisition for the current ordered inventory. */
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);

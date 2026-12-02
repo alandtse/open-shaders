@@ -11,6 +11,7 @@
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
 #include "ShaderCache.h"
+#include "Features/DX12/DX12TaskScheduler.h"
 #include "Utils/Game.h"
 #include "Utils/PointLightFlags.h"
 
@@ -423,6 +424,7 @@ namespace NativeLLF
 	{
 		std::atomic<std::shared_ptr<const SpatialPolicy::Publication>> ready;
 		std::atomic<bool> busy{ false };
+		std::atomic<bool> closing{ false };
 		bool failureLogged = false;
 	};
 
@@ -447,8 +449,8 @@ namespace NativeLLF
 			SpatialPolicy::SameSignature(spatial->signature, signature))
 			return;
 
-		const auto gate = globals::shaderCache ? globals::shaderCache->GetRuntimeTaskGate() : nullptr;
-		if (!gate)
+		const auto scheduler = DX12::GetTaskScheduler();
+		if (!scheduler)
 			return;
 		if (!groupingWorker)
 			groupingWorker = std::make_shared<GroupingWork>();
@@ -456,20 +458,32 @@ namespace NativeLLF
 		if (worker->busy.exchange(true, std::memory_order_acq_rel))
 			return;
 
-		const bool accepted = gate->TrySubmit([worker, signature = std::move(signature)]() mutable {
-			try {
-				auto candidate = std::make_shared<SpatialPolicy::Publication>();
-				candidate->signature = std::move(signature);
-				SpatialPolicy::BuildGrouping(*candidate);
-				worker->ready.store(std::move(candidate), std::memory_order_release);
-				worker->failureLogged = false;
-			} catch (...) {
-				if (!worker->failureLogged)
-					logger::warn("[NativeLLF] Background light grouping failed");
-				worker->failureLogged = true;
-			}
-			worker->busy.store(false, std::memory_order_release);
-		});
+		bool accepted = false;
+		try {
+			accepted = scheduler->TrySubmit(DX12::TaskLane::Grouping, [worker, scheduler, signature = std::move(signature)]() mutable {
+				const SKSE::stl::scope_exit completedTask([&]() noexcept { worker->busy.store(false, std::memory_order_release); });
+				if (worker->closing.load(std::memory_order_acquire) || globals::game::quitGame) {
+					scheduler->RecordCancellation(DX12::TaskLane::Grouping);
+					return;
+				}
+				try {
+					auto candidate = std::make_shared<SpatialPolicy::Publication>();
+					candidate->signature = std::move(signature);
+					SpatialPolicy::BuildGrouping(*candidate);
+					if (!worker->closing.load(std::memory_order_acquire)) {
+						worker->ready.store(std::move(candidate), std::memory_order_release);
+						scheduler->RecordPublication(DX12::TaskLane::Grouping);
+					} else {
+						scheduler->RecordCancellation(DX12::TaskLane::Grouping);
+					}
+					worker->failureLogged = false;
+				} catch (...) {
+					if (!worker->failureLogged)
+						logger::warn("[NativeLLF] Background light grouping failed");
+					worker->failureLogged = true;
+				}
+			});
+		} catch (...) {}
 		if (!accepted)
 			worker->busy.store(false, std::memory_order_release);
 	}
@@ -480,6 +494,8 @@ namespace NativeLLF
 		particleInput.ClearEmitters();
 		placedIntensity.Clear();
 		spatial.reset();
+		if (groupingWorker)
+			groupingWorker->closing.store(true, std::memory_order_release);
 		groupingWorker.reset();
 		stationaryGroups.clear();
 		groupingPublications = 0;

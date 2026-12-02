@@ -2,7 +2,7 @@
 
 #include "DX12GpuRetirement.h"
 #include "Globals.h"
-#include "ShaderCache.h"
+#include "DX12TaskScheduler.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -15,7 +15,7 @@ namespace DX12Native
 	{
 		std::mutex mutex;
 		std::shared_ptr<const DX12::Grid> pending;
-		std::shared_ptr<Util::RuntimeTaskGate> taskGate;
+		std::shared_ptr<DX12::TaskScheduler> scheduler;
 		std::atomic<std::shared_ptr<const TopLevel>> published{};
 		std::atomic<bool> staged{ false };
 		std::atomic<uint64_t> budgetDeferredRevision{ UINT64_MAX };
@@ -53,13 +53,11 @@ namespace DX12Native
 		if (!a_device || !a_context)
 			return false;
 		if (!state.load(std::memory_order_acquire)) {
-			if (!globals::shaderCache)
-				return false;
-			auto gate = globals::shaderCache->GetRuntimeTaskGate();
-			if (!gate)
+			auto scheduler = DX12::GetTaskScheduler();
+			if (!scheduler)
 				return false;
 			auto next = std::make_shared<State>();
-			next->taskGate = std::move(gate);
+			next->scheduler = std::move(scheduler);
 			next->device.copy_from(a_device);
 			next->context.copy_from(a_context);
 			state.store(std::move(next), std::memory_order_release);
@@ -152,11 +150,11 @@ namespace DX12Native
 	void AccelerationWorker::TrySchedule(const std::shared_ptr<State>& a_state)
 	{
 		std::scoped_lock lock(a_state->mutex);
-		if (a_state->closing || a_state->scheduled || !a_state->failure.empty() || !a_state->taskGate)
+		if (a_state->closing || a_state->scheduled || !a_state->failure.empty() || !a_state->scheduler)
 			return;
 
-		// A fence callback marks readiness and attempts admission. Active frames
-		// retry denied admission and are a nonblocking fallback if registration fails.
+		// A fence callback marks readiness and queues a continuation. A frame
+		// remains the recovery path if OS fence registration itself fails.
 		const bool changed = a_state->epoch != a_state->processedEpoch;
 		const bool ready = a_state->needsAdvance &&
 		                   (!a_state->waitFence || a_state->waitReady ||
@@ -165,8 +163,11 @@ namespace DX12Native
 			return;
 
 		a_state->scheduled = true;
-		if (!a_state->taskGate->TrySubmit([retained = a_state] { RunStep(retained); }))
-			a_state->scheduled = false;
+		try {
+			if (a_state->scheduler->TrySubmit(DX12::TaskLane::Acceleration, [retained = a_state] { RunStep(retained); }))
+				return;
+		} catch (...) {}
+		a_state->scheduled = false;
 	}
 
 	void AccelerationWorker::RunStep(std::shared_ptr<State> a_state)
@@ -187,7 +188,8 @@ namespace DX12Native
 		try {
 			{
 				std::scoped_lock lock(a_state->mutex);
-				if (a_state->closing) {
+				if (a_state->closing || globals::game::quitGame) {
+					a_state->scheduler->RecordCancellation(DX12::TaskLane::Acceleration);
 					a_state->scheduled = false;
 					return;
 				}
@@ -195,6 +197,7 @@ namespace DX12Native
 				resetSerial = a_state->resetSerial;
 				changed = epoch != a_state->processedEpoch;
 				reset = resetSerial != a_state->processedResetSerial;
+				a_state->waitReady = false;
 				if (changed)
 					next = std::exchange(a_state->pending, nullptr);
 			}
@@ -244,7 +247,7 @@ namespace DX12Native
 			failure = "Unknown native acceleration task failure";
 		}
 
-		std::scoped_lock lock(a_state->mutex);
+		std::unique_lock lock(a_state->mutex);
 		a_state->processedEpoch = epoch;
 		a_state->processedResetSerial = resetSerial;
 		a_state->needsAdvance = needsAdvance;
@@ -262,9 +265,12 @@ namespace DX12Native
 				a_state->failure = std::move(failure);
 				a_state->published.store(nullptr, std::memory_order_release);
 				logger::error("DX12 acceleration task failed: {}", a_state->failure);
-			} else if (completed) {
+			} else if (completed && completed != a_state->published.load(std::memory_order_acquire)) {
 				a_state->published.store(std::move(completed), std::memory_order_release);
+				a_state->scheduler->RecordPublication(DX12::TaskLane::Acceleration);
 			}
+		} else {
+			a_state->scheduler->RecordCancellation(DX12::TaskLane::Acceleration);
 		}
 		a_state->scheduled = false;
 		if (!a_state->closing && a_state->failure.empty() && a_state->waitFence &&
@@ -294,5 +300,13 @@ namespace DX12Native
 				}
 			}
 		}
+		// Revision changes arriving while a task was admitted must not wait
+		// for another render hook. Only an actual ready fence (or a new
+		// revision) triggers a continuation; no CPU polling on budget failure.
+		const bool reschedule = !a_state->closing && a_state->failure.empty() &&
+			(a_state->epoch != a_state->processedEpoch || (a_state->needsAdvance && a_state->waitReady));
+		lock.unlock();
+		if (reschedule)
+			TrySchedule(a_state);
 	}
 }

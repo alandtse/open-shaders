@@ -4,70 +4,189 @@
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
-#include "Utils/RuntimeTaskGate.h"
+#include "Features/DX12/DX12TaskScheduler.h"
 
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
-#include <latch>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stdexcept>
 #include <memory>
 #include <thread>
 #include <vector>
 
-TEST_CASE("Runtime task admission shares the shader concurrency budget", "[dx12][runtime-task]")
+TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
 {
-	using Util::CanAdmitRuntimeTask;
-
-	CHECK(CanAdmitRuntimeTask(false, false, false, 0, 1));
-	CHECK(CanAdmitRuntimeTask(false, false, false, 3, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 4, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 0, 0));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 0, -1));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, true, 0, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, true, false, 0, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(true, false, false, 0, 4));
+	using DX12::TaskWorkerCount;
+	CHECK(TaskWorkerCount(0) == 1);
+	CHECK(TaskWorkerCount(1) == 1);
+	CHECK(TaskWorkerCount(4) == 2);
+	CHECK(TaskWorkerCount(6) == 2);
+	CHECK(TaskWorkerCount(8) == 3);
+	CHECK(TaskWorkerCount(12) == 4);
+	CHECK(TaskWorkerCount(16) == 5);
+	CHECK(TaskWorkerCount(24) == 8);
+	CHECK(TaskWorkerCount(32) == 10);
+	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
+	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
+	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
 }
 
-TEST_CASE("A closed runtime gate rejects late fence continuations", "[dx12][runtime-task]")
+TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
 {
-	int admitted = 0;
-	Util::RuntimeTaskGate gate([&](Util::RuntimeTaskGate::Task) {
-		++admitted;
-		return true;
-	});
-	CHECK_FALSE(gate.TrySubmit({}));
-	CHECK(gate.TrySubmit([] {}));
-	gate.Close();
-	CHECK_FALSE(gate.TrySubmit([] {}));
-	gate.Close();
-	CHECK_FALSE(gate.TrySubmit([] {}));
-	CHECK(admitted == 1);
-}
-
-TEST_CASE("Closing a runtime gate serializes against concurrent submitters", "[dx12][runtime-task]")
-{
-	std::atomic<bool> closed = false;
-	std::atomic<bool> submittedAfterClose = false;
-	Util::RuntimeTaskGate gate([&](Util::RuntimeTaskGate::Task) {
-		if (closed.load(std::memory_order_acquire))
-			submittedAfterClose.store(true, std::memory_order_release);
-		return true;
-	});
-	std::latch ready(5);
-	std::vector<std::jthread> submitters;
-	for (int i = 0; i < 4; ++i) {
-		submitters.emplace_back([&] {
-			ready.arrive_and_wait();
-			for (int attempt = 0; attempt < 256; ++attempt)
-				(void)gate.TrySubmit([] {});
-		});
+	using namespace DX12;
+	TaskScheduler scheduler(2);
+	std::mutex mutex;
+	std::condition_variable cv;
+	unsigned entered = 0;
+	bool release = false;
+	const auto task = [&] {
+		std::unique_lock lock(mutex);
+		++entered;
+		cv.notify_all();
+		cv.wait(lock, [&] { return release; });
+	};
+	const bool first = scheduler.TrySubmit(TaskLane::Acceleration, task);
+	const bool second = scheduler.TrySubmit(TaskLane::Grouping, task);
+	bool concurrent = false;
+	{
+		std::unique_lock lock(mutex);
+		concurrent = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered == 2; });
+		release = true;
 	}
-	ready.arrive_and_wait();
-	gate.Close();
-	closed.store(true, std::memory_order_release);
-	for (auto& thread : submitters)
-		thread.join();
-	CHECK_FALSE(submittedAfterClose.load(std::memory_order_acquire));
-	CHECK_FALSE(gate.TrySubmit([] {}));
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(second);
+	CHECK(concurrent);
+	CHECK(scheduler.Snapshot().peakActive == 2);
+	CHECK_FALSE(scheduler.TrySubmit(TaskLane::Acceleration, [] {}));
+}
+
+TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(2);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool entered = false, release = false, independent = false;
+	std::atomic<unsigned> modelActive{ 0 }, overlap{ 0 }, completed{ 0 };
+	const bool first = scheduler.TrySubmit(TaskLane::SceneModel, [&] {
+		modelActive.fetch_add(1);
+		{
+			std::unique_lock lock(mutex);
+			entered = true;
+			cv.notify_all();
+			cv.wait(lock, [&] { return release; });
+		}
+		modelActive.fetch_sub(1);
+		completed.fetch_add(1);
+	});
+	const bool second = scheduler.TrySubmit(TaskLane::SceneModel, [&] {
+		if (modelActive.fetch_add(1) != 0)
+			overlap.fetch_add(1);
+		modelActive.fetch_sub(1);
+		completed.fetch_add(1);
+	});
+	const bool third = scheduler.TrySubmit(TaskLane::Clusters, [&] {
+		std::scoped_lock lock(mutex);
+		independent = true;
+		cv.notify_all();
+	});
+	bool progressed = false;
+	{
+		std::unique_lock lock(mutex);
+		progressed = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered && independent; });
+		release = true;
+	}
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(second);
+	CHECK(third);
+	CHECK(progressed);
+	CHECK(overlap.load() == 0);
+	CHECK(completed.load() == 2);
+}
+
+TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool release = false, entered = false;
+	std::atomic<size_t> completed{ 0 };
+	const bool first = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] {
+		std::unique_lock lock(mutex);
+		entered = true;
+		cv.notify_all();
+		cv.wait(lock, [&] { return release; });
+	});
+	bool started = false;
+	{
+		std::unique_lock lock(mutex);
+		started = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered; });
+	}
+	const auto limit = TaskLaneQueueLimit(TaskLane::Grouping);
+	size_t admitted = 0;
+	for (size_t i = 0; i < limit; ++i)
+		admitted += scheduler.TrySubmit(TaskLane::Grouping, [&] { ++completed; });
+	const bool overflow = scheduler.TrySubmit(TaskLane::Grouping, [] {});
+	{
+		std::scoped_lock lock(mutex);
+		release = true;
+	}
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(started);
+	CHECK(admitted == limit);
+	CHECK_FALSE(overflow);
+	CHECK(completed.load() == limit);
+	CHECK(scheduler.Snapshot().lanes[static_cast<size_t>(TaskLane::Grouping)].rejected == 1);
+}
+
+TEST_CASE("A native continuation does not require an additional waiting worker", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool submitted = false, finished = false;
+	const bool first = scheduler.TrySubmit(TaskLane::SceneDecode, [&] {
+		const bool accepted = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] {
+			std::scoped_lock lock(mutex);
+			finished = true;
+			cv.notify_all();
+		});
+		std::scoped_lock lock(mutex);
+		submitted = accepted;
+	});
+	bool progressed = false;
+	{
+		std::unique_lock lock(mutex);
+		progressed = cv.wait_for(lock, std::chrono::seconds(2), [&] { return finished; });
+	}
+	scheduler.Close();
+	CHECK(first);
+	CHECK(submitted);
+	CHECK(progressed);
+}
+
+TEST_CASE("Native task exceptions do not lose worker capacity", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::atomic<bool> completed{ false };
+	const bool failedTask = scheduler.TrySubmit(TaskLane::Grouping, [] { throw std::runtime_error("test failure"); });
+	const bool nextTask = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] { completed = true; });
+	scheduler.Close();
+	CHECK(failedTask);
+	CHECK(nextTask);
+	CHECK(completed.load());
+	CHECK(scheduler.Snapshot().lanes[static_cast<size_t>(TaskLane::Grouping)].failed == 1);
 }
 
 TEST_CASE("GPU retirement requires a real completion or device removal", "[dx12][fence]")
@@ -416,4 +535,15 @@ TEST_CASE("World cluster dispatch batches adapt to inventory throughput", "[dx12
 	CHECK(StepSize(32768, 16) == kMaxClustersPerStep);
 	CHECK(StepSize(17, 1024) == 17);
 	CHECK(StepSize(0, 1024) == 0);
+}
+
+TEST_CASE("Native workload control adapts capture admission without reducing worker capacity", "[dx12][runtime-task]")
+{
+	DX12::TaskScheduler scheduler(5);
+	scheduler.RecordEngineCapture(1000);
+	CHECK(scheduler.CaptureAllowance(true, 4000) == 4);
+	scheduler.SetPressure(0.95, false);
+	CHECK(scheduler.CaptureAllowance(true, 4000) == 2);
+	CHECK(scheduler.CaptureAllowance(false, 4000) == 1);
+	CHECK(scheduler.Capacity() == 5);
 }

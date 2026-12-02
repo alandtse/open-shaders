@@ -1,6 +1,7 @@
 #include "DX12NativeScene.h"
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 #include "DX12GpuRetirement.h"
+#include "DX12TaskScheduler.h"
 
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
@@ -250,7 +251,7 @@ void DX12NativeScene::PreShadowMaps()
 	}
 	shadowLightScope.store(grid->requested.front().scope, std::memory_order_release);
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS
-	// allocations and command recording run as bounded shared-pool tasks.
+	// allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
 }
@@ -502,6 +503,22 @@ json DX12NativeScene::GetStatus() const
 		{ "clusters", NativeLLF::GetRenderer().GetClusterStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
+	if (const auto scheduler = DX12::PeekTaskScheduler()) {
+		const auto pool = scheduler->Snapshot();
+		json lanes = json::object();
+		for (size_t i = 0; i < DX12::kTaskLaneCount; ++i) {
+			const auto& stats = pool.lanes[i];
+			lanes[DX12::kTaskLaneNames[i]] = { { "pending", stats.pending }, { "active", stats.active },
+				{ "submitted", stats.submitted }, { "completed", stats.completed }, { "rejected", stats.rejected },
+				{ "failed", stats.failed }, { "lastQueueUs", stats.lastQueueUs }, { "lastExecutionUs", stats.lastExecutionUs },
+				{ "totalExecutionUs", stats.totalExecutionUs }, { "publications", stats.publications },
+				{ "canceled", stats.canceled }, { "publicationAgeUs", stats.publicationAgeUs } };
+		}
+		status["taskPool"] = { { "capacity", pool.capacity }, { "active", pool.active },
+			{ "peakActive", pool.peakActive }, { "accepting", pool.accepting }, { "loading", pool.loading },
+			{ "shaderCompiling", pool.shaderCompiling }, { "engineCpuFraction", pool.engineCpuFraction },
+			{ "captureEmaUs", pool.captureEmaUs }, { "lanes", std::move(lanes) } };
+	}
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
 		json active = json::array();
 		json predictive = json::object();

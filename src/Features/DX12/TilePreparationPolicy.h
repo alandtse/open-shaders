@@ -1,14 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 
 namespace DX12
 {
 	inline constexpr uint32_t kMaxPreparationWorkerRestarts = 3;
 
-	constexpr bool PreparationWorkerAcceptsRequest(bool failed, bool running, bool queued, bool completed)
+	constexpr bool PreparationWorkerAcceptsRequest(unsigned capacity, std::size_t outstanding)
 	{
-		return !failed && !running && !queued && !completed;
+		return outstanding < capacity;
 	}
 
 	constexpr bool CanRestartPreparationWorker(uint32_t attempts)

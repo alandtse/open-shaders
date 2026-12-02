@@ -1,4 +1,5 @@
 #include "DX12NativeRuntimeCapture.h"
+#include "DX12TaskScheduler.h"
 #include "DX12ShapeEquivalence.h"
 #include "SystemMemoryBudget.h"
 
@@ -62,17 +63,16 @@ namespace DX12Native
 
 	RuntimeGeometryCapture::~RuntimeGeometryCapture()
 	{
-		worker.request_stop();
-		wake.notify_all();
-		if (worker.joinable())
-			worker.join();
+		std::unique_lock lock(mutex);
+		closing = true;
+		++generation;
+		finished.wait(lock, [&] { return outstanding == 0; });
 	}
 
 	void RuntimeGeometryCapture::Reset()
 	{
 		std::scoped_lock lock(mutex);
 		++generation;
-		pending.clear();
 		captured.clear();
 		stableObservations.clear();
 		activeCenter = {};
@@ -98,13 +98,14 @@ namespace DX12Native
 		uint64_t admittedGeneration = 0;
 		{
 			std::scoped_lock lock(mutex);
+			if (closing)
+				return;
 			if (activeCenter != center || activeSize != grid->size) {
 				++generation;
 				activeCenter = center;
 				activeSize = grid->size;
 				captured.clear();
 				stableObservations.clear();
-				pending.clear();
 			}
 			if (candidate.requiresStability && !captured.contains(id)) {
 				// Avoid freezing moving clutter and actor attachments into TLAS.
@@ -130,14 +131,23 @@ namespace DX12Native
 				if (seen.second < 3)
 					return;
 			}
-			if (pending.size() >= kPacketLimit || captured.contains(id) ||
+			if (outstanding >= kPacketLimit || captured.contains(id) ||
 				!DX12::HasAvailableSystemMemory(bytes))
 				return;
 			captured.insert(id);
+			++outstanding;
 			admittedGeneration = generation;
 		}
 
+		bool transferred = false;
+		const SKSE::stl::scope_exit reservation([&]() noexcept {
+			if (!transferred)
+				Complete(admittedGeneration, id, false);
+		});
 		try {
+			const auto scheduler = DX12::GetTaskScheduler();
+			if (!scheduler)
+				return;
 			Packet packet;
 			packet.identity = id;
 			packet.runtimeObjectKey = stableKey;
@@ -152,105 +162,107 @@ namespace DX12Native
 			packet.vertices.resize(static_cast<size_t>(vertexBytes));
 			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
+			packet.generation = admittedGeneration;
 			{
 				std::scoped_lock lock(mutex);
-				if (generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
+				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
-				if (!worker.joinable()) {
-					worker = std::jthread([this](std::stop_token stop) {
-						try {
-							Run(stop);
-						} catch (...) {
-							logger::error("[DX12] Runtime geometry capture worker failed");
-						}
+				// The serial native lane preserves observation order for the same
+				// physical object. Other native producers run independently.
+				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, packet = std::move(packet)] {
+					bool keep = false;
+					const SKSE::stl::scope_exit completion([&]() noexcept {
+						Complete(packet.generation, packet.identity, keep);
 					});
-				}
-				packet.generation = admittedGeneration;
-				pending.push_back(std::move(packet));
+					try {
+						if (globals::game::quitGame) {
+							scheduler->RecordCancellation(DX12::TaskLane::RuntimeGeometry);
+							return;
+						}
+						keep = Process(packet);
+					} catch (...) {
+						logger::warn("[DX12] Runtime geometry conversion failed");
+					}
+				});
 			}
-			wake.notify_one();
 		} catch (...) {
-			std::scoped_lock lock(mutex);
-			if (generation == admittedGeneration)
-				captured.erase(id);
+			// The reservation guard releases failed/canceled observations.
 		}
 	}
 
-	void RuntimeGeometryCapture::Run(std::stop_token stop)
+	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept
 	{
-		while (!stop.stop_requested()) {
-			Packet packet;
-			{
-				std::unique_lock lock(mutex);
-				wake.wait(lock, stop, [&] { return !pending.empty(); });
-				if (stop.stop_requested())
-					return;
-				packet = std::move(pending.front());
-				pending.pop_front();
+		std::scoped_lock lock(mutex);
+		if (!keep && generation == epoch)
+			captured.erase(identity);
+		--outstanding;
+		finished.notify_all();
+	}
+
+	bool RuntimeGeometryCapture::Process(const Packet& packet)
+	{
+		{
+			std::scoped_lock lock(mutex);
+			if (closing || packet.generation != generation)
+				return false;
+		}
+		auto shape = std::make_shared<DX12::Shape>();
+		shape->identity = packet.identity;
+		shape->runtimeObjectKey = packet.runtimeObjectKey;
+		shape->casterSource = packet.casterSource;
+		shape->transform = packet.transform;
+		shape->positions.reserve(packet.vertexCount);
+		bool usable = true;
+		for (uint32_t i = 0; i < packet.vertexCount; ++i) {
+			float xyz[3];
+			std::memcpy(xyz, packet.vertices.data() + size_t(i) * packet.stride, sizeof(xyz));
+			if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2])) {
+				usable = false;
+				break;
 			}
-			const auto releaseIfCurrent = [&]() {
-				std::scoped_lock lock(mutex);
-				if (packet.generation == generation)
-					captured.erase(packet.identity);
-			};
-			auto shape = std::make_shared<DX12::Shape>();
-			shape->identity = packet.identity;
-			shape->runtimeObjectKey = packet.runtimeObjectKey;
-			shape->casterSource = packet.casterSource;
-			shape->transform = packet.transform;
-			shape->positions.reserve(packet.vertexCount);
-			bool usable = true;
-			for (uint32_t i = 0; i < packet.vertexCount; ++i) {
-				float xyz[3];
-				std::memcpy(xyz, packet.vertices.data() + size_t(i) * packet.stride, sizeof(xyz));
-				if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2])) {
-					usable = false;
+			shape->positions.push_back({ xyz[0], xyz[1], xyz[2] });
+		}
+		if (!usable || !std::ranges::all_of(packet.indices,
+						   [&](uint16_t index) { return index < packet.vertexCount; })) {
+			return false;
+		}
+		shape->indices.assign(packet.indices.begin(), packet.indices.end());
+
+		const auto grid = globals::features::dx12Resources.GetGrid();
+		if (!grid || !grid->requested.front().scope ||
+			grid->requested.front().scope != packet.sourceCenter.scope) {
+			return false;
+		}
+		const auto x = DX12::Coordinate(packet.centerX, grid->size);
+		const auto y = DX12::Coordinate(packet.centerY, grid->size);
+		if (!x || !y || (!grid->wholeCell && !std::ranges::contains(grid->requested, DX12::SubcellKey{ grid->requested.front().scope, *x, *y }))) {
+			return false;
+		}
+		bool preparedOwns = false;
+		for (const auto& tile : grid->resident) {
+			if (!tile)
+				continue;
+			for (const auto& prepared : tile->shapes)
+				if (prepared && DX12::EquivalentGeometry(*prepared, *shape)) {
+					preparedOwns = true;
 					break;
 				}
-				shape->positions.push_back({ xyz[0], xyz[1], xyz[2] });
-			}
-			if (!usable || !std::ranges::all_of(packet.indices,
-							   [&](uint16_t index) { return index < packet.vertexCount; })) {
-				releaseIfCurrent();
-				continue;
-			}
-			shape->indices.assign(packet.indices.begin(), packet.indices.end());
-
-			const auto grid = globals::features::dx12Resources.GetGrid();
-			if (!grid || !grid->requested.front().scope ||
-				grid->requested.front().scope != packet.sourceCenter.scope) {
-				releaseIfCurrent();
-				continue;
-			}
-			const auto x = DX12::Coordinate(packet.centerX, grid->size);
-			const auto y = DX12::Coordinate(packet.centerY, grid->size);
-			if (!x || !y || (!grid->wholeCell && !std::ranges::contains(grid->requested, DX12::SubcellKey{ grid->requested.front().scope, *x, *y }))) {
-				releaseIfCurrent();
-				continue;
-			}
-			bool preparedOwns = false;
-			for (const auto& tile : grid->resident) {
-				if (!tile)
-					continue;
-				for (const auto& prepared : tile->shapes)
-					if (prepared && DX12::EquivalentGeometry(*prepared, *shape)) {
-						preparedOwns = true;
-						break;
-					}
-				if (preparedOwns)
-					break;
-			}
 			if (preparedOwns)
-				continue;
-			{
-				std::scoped_lock lock(mutex);
-				if (packet.generation != generation)
-					continue;
-			}
-			// Existing immutable grid owns residency and geometry revisions.
-			if (!globals::features::dx12Resources.PublishRuntimeShape(
-					std::move(shape), packet.centerX, packet.centerY, packet.sourceCenter.scope))
-				releaseIfCurrent();
+				break;
 		}
+		if (preparedOwns)
+			return true;
+		// Serialize the final revision check with reset. The resource grid owns
+		// the immutable residency/geometry revision and its own publication lock.
+		std::scoped_lock lock(mutex);
+		if (closing || packet.generation != generation)
+			return false;
+		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
+			std::move(shape), packet.centerX, packet.centerY, packet.sourceCenter.scope);
+		if (published) {
+			if (const auto scheduler = DX12::PeekTaskScheduler())
+				scheduler->RecordPublication(DX12::TaskLane::RuntimeGeometry);
+		}
+		return published;
 	}
 }
