@@ -1031,6 +1031,7 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 			[](Feature* feature) { return feature->OnReflectionsRenderBegin(); });
 		state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 		func(camera, draw.faceMask, draw.arg3, draw.clearScenes, draw.arg5);
+		WaterReflectionCubemapFix::OnCubemapRendered();
 		globals::features::viewAtmosphere.Unbind();
 		state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 	};
