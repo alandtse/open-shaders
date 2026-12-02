@@ -102,10 +102,10 @@ namespace DX12Native
 		void Initialize()
 		{
 			std::string reason;
-			const auto requested = GraphicsBackend::Create(device.get(), context.get(), reason);
-			if (!requested)
+			const auto nativeBackend = GraphicsBackend::Create(device.get(), context.get(), reason);
+			if (!nativeBackend)
 				throw std::runtime_error(reason);
-			auto* native = requested->d3d12Device.get();
+			auto* native = nativeBackend->d3d12Device.get();
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(
 				Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildLightClusters.dxil", VideoMemoryBudget::kMiB);
 			const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
@@ -131,9 +131,9 @@ namespace DX12Native
 			DX::ThrowIfFailed(native->CreateComputePipelineState(&description, IID_PPV_ARGS(newPipeline.put())));
 			newPipeline->SetName(L"NativeLLF::WorldClusterPipeline");
 
-			ready.Create(native, requested->d3d11Device.get(), "NativeLLF::WorldClustersReady");
-			consumed.Create(native, requested->d3d11Device.get(), "NativeLLF::WorldClustersConsumed");
-			backend = *requested;
+			ready.Create(native, nativeBackend->d3d11Device.get(), "NativeLLF::WorldClustersReady");
+			consumed.Create(native, nativeBackend->d3d11Device.get(), "NativeLLF::WorldClustersConsumed");
+			backend = *nativeBackend;
 			backend.commandQueue->SetName(L"NativeLLF::WorldClusterQueue");
 			root = std::move(newRoot);
 			pipeline = std::move(newPipeline);

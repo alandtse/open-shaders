@@ -121,9 +121,9 @@ namespace DX12Native
 			}
 		}
 
-		void Initialize(const GraphicsBackend& requested)
+		void Initialize(const GraphicsBackend& nativeBackend)
 		{
-			auto* device = requested.d3d12Device.get();
+			auto* nativeDevice = nativeBackend.d3d12Device.get();
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(
 				Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "TraceFogVisibility.dxil", VideoMemoryBudget::kMiB);
 			const D3D12_DESCRIPTOR_RANGE ranges[]{
@@ -142,17 +142,17 @@ namespace DX12Native
 			winrt::com_ptr<ID3DBlob> serialized, errors;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
 			winrt::com_ptr<ID3D12RootSignature> newRoot;
-			DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
 			newRoot->SetName(L"NativeLLF::FogVisibilityRoot");
 			D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
 			description.pRootSignature = newRoot.get();
 			description.CS = { shader.data(), shader.size() };
 			winrt::com_ptr<ID3D12PipelineState> newPipeline;
-			DX::ThrowIfFailed(device->CreateComputePipelineState(&description, IID_PPV_ARGS(newPipeline.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateComputePipelineState(&description, IID_PPV_ARGS(newPipeline.put())));
 			newPipeline->SetName(L"NativeLLF::FogVisibilityPipeline");
-			ready.Create(device, requested.d3d11Device.get(), "NativeLLF::FogVisibilityReady");
-			consumed.Create(device, requested.d3d11Device.get(), "NativeLLF::FogVisibilityConsumed");
-			backend = requested;
+			ready.Create(nativeDevice, nativeBackend.d3d11Device.get(), "NativeLLF::FogVisibilityReady");
+			consumed.Create(nativeDevice, nativeBackend.d3d11Device.get(), "NativeLLF::FogVisibilityConsumed");
+			backend = nativeBackend;
 			backend.commandQueue->SetName(L"NativeLLF::FogVisibilityQueue");
 			root = std::move(newRoot);
 			pipeline = std::move(newPipeline);
@@ -160,15 +160,15 @@ namespace DX12Native
 
 		std::shared_ptr<Slot> Allocate(uint32_t height, uint32_t layers)
 		{
-			auto* device = backend.d3d12Device.get();
+			auto* nativeDevice = backend.d3d12Device.get();
 			const auto texture = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, kClusterTextureWidth, height, uint16_t(layers), 1, 1, 0,
 				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-			const auto allocation = device->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
+			const auto allocation = nativeDevice->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
 			uint64_t tracked = 0;
 			for (const auto& retained : slots)
 				if (retained)
 					tracked += retained->allocationBytes;
-			const auto allowance = budget.Query(device, tracked).effectiveBytes;
+			const auto allowance = budget.Query(nativeDevice, tracked).effectiveBytes;
 			if (!allocation || allocation > allowance || tracked > allowance - allocation)
 				return {};
 
@@ -178,18 +178,18 @@ namespace DX12Native
 			next->allocationBytes = allocation;
 			const D3D11_TEXTURE2D_DESC desc{ kClusterTextureWidth, height, 1, layers, DXGI_FORMAT_R32_UINT,
 				{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
-			next->visibility = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "NativeLLF::FogVisibility");
+			next->visibility = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), nativeDevice, "NativeLLF::FogVisibility");
 			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
 			const auto upload = CD3DX12_RESOURCE_DESC::Buffer(kUploadBytes);
-			DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upload,
+			DX::ThrowIfFailed(nativeDevice->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upload,
 				D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(next->upload.put())));
 			next->upload->SetName(L"NativeLLF::FogVisibilityUpload");
 			const D3D12_DESCRIPTOR_HEAP_DESC descriptors{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
-			DX::ThrowIfFailed(device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(next->descriptors.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(next->descriptors.put())));
 			next->descriptors->SetName(L"NativeLLF::FogVisibilityDescriptors");
-			DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(next->allocator.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(next->allocator.put())));
 			next->allocator->SetName(L"NativeLLF::FogVisibilityAllocator");
-			DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), pipeline.get(), IID_PPV_ARGS(next->commands.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), pipeline.get(), IID_PPV_ARGS(next->commands.put())));
 			next->commands->SetName(L"NativeLLF::FogVisibilityCommands");
 			DX::ThrowIfFailed(next->commands->Close());
 			return next;
@@ -277,20 +277,20 @@ namespace DX12Native
 				std::memcpy(records, inputs.inventory->packedEmitters.data(), size_t(inventoryCount) * sizeof(PackedNativeLight));
 				slot->upload->Unmap(0, nullptr);
 
-				auto* device = backend.d3d12Device.get();
+				auto* nativeDevice = backend.d3d12Device.get();
 				auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
 				D3D12_SHADER_RESOURCE_VIEW_DESC input{};
 				input.Format = DXGI_FORMAT_R32_UINT;
 				input.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 				input.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 				input.Texture2D.MipLevels = 1;
-				device->CreateShaderResourceView(clusters, &input, cpu);
-				cpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				nativeDevice->CreateShaderResourceView(clusters, &input, cpu);
+				cpu.ptr += nativeDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 				D3D12_UNORDERED_ACCESS_VIEW_DESC output{};
 				output.Format = DXGI_FORMAT_R32_UINT;
 				output.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				output.Texture2DArray.ArraySize = slot->layers;
-				device->CreateUnorderedAccessView(slot->visibility->resource.get(), nullptr, &output, cpu);
+				nativeDevice->CreateUnorderedAccessView(slot->visibility->resource.get(), nullptr, &output, cpu);
 
 				DX::ThrowIfFailed(slot->allocator->Reset());
 				DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));

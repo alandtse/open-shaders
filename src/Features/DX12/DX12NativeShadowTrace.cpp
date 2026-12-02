@@ -88,9 +88,9 @@ namespace DX12Native
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
 		~State();
-		void Initialize(const GraphicsBackend& requested, uint32_t variant);
+		void Initialize(const GraphicsBackend& nativeBackend, uint32_t variant);
 		void BeginFrame(uint32_t frame);
-		void Dispatch(const GraphicsBackend& requested, std::shared_ptr<const RasterFrame> raster,
+		void Dispatch(const GraphicsBackend& nativeBackend, std::shared_ptr<const RasterFrame> raster,
 			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
 			uint32_t frame, const ShadowTraceControls& controls);
 		void Advance(std::shared_ptr<ShadowMaskFrame> slot = {})
@@ -191,14 +191,14 @@ namespace DX12Native
 		}
 	}
 
-	void ShadowMaskTrace::State::Initialize(const GraphicsBackend& requested, uint32_t variant)
+	void ShadowMaskTrace::State::Initialize(const GraphicsBackend& nativeBackend, uint32_t variant)
 	{
 		if (pipelines[variant])
 			return;
 		if (!completion)
-			backend = requested;
-		auto* device = backend.d3d12Device.get();
-		if (!device || !backend.commandQueue)
+			backend = nativeBackend;
+		auto* nativeDevice = backend.d3d12Device.get();
+		if (!nativeDevice || !backend.commandQueue)
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const bool slices = variant >= kShadowVariantCount;
 		auto& root = roots[slices];
@@ -228,16 +228,16 @@ namespace DX12Native
 			serialized.put(), errors.put()));
 		auto newRoot = root;
 		if (!newRoot)
-			DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(),
+			DX::ThrowIfFailed(nativeDevice->CreateRootSignature(0, serialized->GetBufferPointer(),
 				serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
 		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
 		pipelineDesc.pRootSignature = newRoot.get();
 		pipelineDesc.CS = { shader.data(), shader.size() };
 		winrt::com_ptr<ID3D12PipelineState> newPipeline;
-		DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
+		DX::ThrowIfFailed(nativeDevice->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
 		auto newCompletion = completion;
 		if (!newCompletion)
-			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
+			DX::ThrowIfFailed(nativeDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
 		root = std::move(newRoot);
 		pipelines[variant] = std::move(newPipeline);
 		completion = std::move(newCompletion);
@@ -263,7 +263,7 @@ namespace DX12Native
 		}
 	}
 
-	void ShadowMaskTrace::State::Dispatch(const GraphicsBackend& requested,
+	void ShadowMaskTrace::State::Dispatch(const GraphicsBackend& nativeBackend,
 		std::shared_ptr<const RasterFrame> raster, std::shared_ptr<const TopLevel> scene,
 		const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls)
 	{
@@ -290,9 +290,9 @@ namespace DX12Native
 			return ReportSkipped(Outcome::NoLights);
 		}
 		std::shared_ptr<ShadowMaskFrame> attempted;
-		bool submitted = false;
+		bool executed = false;
 		try {
-			Initialize(requested, variant);
+			Initialize(nativeBackend, variant);
 			const uint64_t finished = completion->GetCompletedValue();
 			if (finished == UINT64_MAX)
 				return ReportSkipped(Outcome::Failed);
@@ -329,25 +329,25 @@ namespace DX12Native
 			if (fresh) {
 				auto replacement = std::make_shared<ShadowMaskFrame>();
 				D3D12_FEATURE_DATA_FORMAT_SUPPORT support{ DXGI_FORMAT_R32G32_FLOAT };
-				DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)));
+				DX::ThrowIfFailed(nativeBackend.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)));
 				if (!(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) || !(support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 					throw std::runtime_error("Offload mask format unavailable");
 				const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
 				const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(
 					DXGI_FORMAT_R32G32_FLOAT, maskWidth, maskHeight, 1, 1, 1, 0,
 					D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-				uint64_t allocation = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+				uint64_t allocation = nativeBackend.d3d12Device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
 				if (!allocation || allocation == UINT64_MAX)
 					throw std::runtime_error("Native shadowmask allocation unsupported");
 				if (slices) {
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
-					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
+					DX::ThrowIfFailed(nativeBackend.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
 					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
 						!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_BITWISE_OPS) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 						throw std::runtime_error("Native light visibility format unavailable");
 					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
-					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
+					const uint64_t sliceBytes = nativeBackend.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
 					if (!sliceBytes || sliceBytes == UINT64_MAX || allocation > UINT64_MAX - sliceBytes)
 						throw std::runtime_error("Native light visibility allocation unsupported");
 					allocation += sliceBytes;
@@ -360,13 +360,13 @@ namespace DX12Native
 						throw std::runtime_error("Native shadowmask size overflow");
 					tracked += existing->allocationBytes;
 				}
-				const uint64_t allowance = videoBudget.Query(requested.d3d12Device.get(), tracked).effectiveBytes;
+				const uint64_t allowance = videoBudget.Query(nativeBackend.d3d12Device.get(), tracked).effectiveBytes;
 				if (allocation > allowance || tracked > allowance - allocation)
 					throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 				replacement->allocationBytes = allocation;
 				replacement->pipelineVariant = variant;
 				replacement->lightVisibilityCapacity = lightCapacity;
-				DX::ThrowIfFailed(requested.d3d12Device->CreateCommittedResource(&heap,
+				DX::ThrowIfFailed(nativeBackend.d3d12Device->CreateCommittedResource(&heap,
 					D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 					nullptr, IID_PPV_ARGS(replacement->mask.put())));
 				replacement->mask->SetName(L"DX12NativeScene::RawShadowMask");
@@ -381,30 +381,30 @@ namespace DX12Native
 					sliceDesc.Usage = D3D11_USAGE_DEFAULT;
 					sliceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 					replacement->lightVisibility = std::make_unique<WrappedResource>(sliceDesc,
-						requested.d3d11Device.get(), requested.d3d12Device.get(), "DX12NativeScene::LightVisibility");
+						nativeBackend.d3d11Device.get(), nativeBackend.d3d12Device.get(), "DX12NativeScene::LightVisibility");
 				}
 				D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 				descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 				descriptors.NumDescriptors = slices ? 3u : 2u;
-				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
+				DX::ThrowIfFailed(nativeBackend.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				if (slices) {
 					descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
 					descriptors.NumDescriptors = 1;
-					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
+					DX::ThrowIfFailed(nativeBackend.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
 				}
-				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), kCameraUploadBytes);
-				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
-				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
+				replacement->cameraUpload = UploadBuffer(nativeBackend.d3d12Device.get(), kCameraUploadBytes);
+				replacement->lightUpload = UploadBuffer(nativeBackend.d3d12Device.get(), lightBytes);
+				DX::ThrowIfFailed(nativeBackend.d3d12Device->CreateCommandAllocator(
 					D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(replacement->allocator.put())));
-				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
+				DX::ThrowIfFailed(nativeBackend.d3d12Device->CreateCommandList(0,
 					D3D12_COMMAND_LIST_TYPE_DIRECT, replacement->allocator.get(),
 					pipeline.get(), IID_PPV_ARGS(replacement->commands.put())));
 				slot = std::move(replacement);
 			} else {
 				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
-					slot->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+					slot->lightUpload = UploadBuffer(nativeBackend.d3d12Device.get(), lightBytes);
 				}
 				DX::ThrowIfFailed(slot->allocator->Reset());
 				DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));
@@ -449,7 +449,7 @@ namespace DX12Native
 				slot->debugPreparedCount = std::min(controls.debugPreparedCount, lightCount);
 			}
 
-			const UINT step = requested.d3d12Device->GetDescriptorHandleIncrementSize(
+			const UINT step = nativeBackend.d3d12Device->GetDescriptorHandleIncrementSize(
 				D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
 			D3D12_SHADER_RESOURCE_VIEW_DESC depth{};
@@ -457,13 +457,13 @@ namespace DX12Native
 			depth.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			depth.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 			depth.Texture2D.MipLevels = 1;
-			requested.d3d12Device->CreateShaderResourceView(
+			nativeBackend.d3d12Device->CreateShaderResourceView(
 				slot->raster->depth->resource.get(), &depth, cpu);
 			cpu.ptr += step;
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
 			uav.Format = DXGI_FORMAT_R32G32_FLOAT;
 			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-			requested.d3d12Device->CreateUnorderedAccessView(slot->mask.get(), nullptr, &uav, cpu);
+			nativeBackend.d3d12Device->CreateUnorderedAccessView(slot->mask.get(), nullptr, &uav, cpu);
 
 			ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
 			D3D12_CPU_DESCRIPTOR_HANDLE clearCpu{};
@@ -474,8 +474,8 @@ namespace DX12Native
 				lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				lightUav.Texture2DArray.ArraySize = lightCapacity;
 				clearCpu = slot->clearDescriptors->GetCPUDescriptorHandleForHeapStart();
-				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, cpu);
-				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, clearCpu);
+				nativeBackend.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, cpu);
+				nativeBackend.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, clearCpu);
 			}
 			auto* command = slot->commands.get();
 			ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
@@ -531,15 +531,15 @@ namespace DX12Native
 			DX::ThrowIfFailed(command->Close());
 
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
-			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
-			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
+			DX::ThrowIfFailed(nativeBackend.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
+			DX::ThrowIfFailed(nativeBackend.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
 			if (slot->characters)
-				DX::ThrowIfFailed(requested.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
+				DX::ThrowIfFailed(nativeBackend.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
 			ID3D12CommandList* lists[]{ command };
-			requested.commandQueue->ExecuteCommandLists(1, lists);
-			submitted = true;
+			nativeBackend.commandQueue->ExecuteCommandLists(1, lists);
+			executed = true;
 			const uint64_t value = nextFence + 1;
-			DX::ThrowIfFailed(requested.commandQueue->Signal(completion.get(), value));
+			DX::ThrowIfFailed(nativeBackend.commandQueue->Signal(completion.get(), value));
 			nextFence = value;
 			slot->readyValue = value;
 			current = slot;
@@ -551,7 +551,7 @@ namespace DX12Native
 			ReportSkipped(Outcome::Failed);
 			initializationFailed[variant] = !pipeline;
 			if (attempted) {
-				if (submitted && completion && backend.commandQueue) {
+				if (executed && completion && backend.commandQueue) {
 					// ExecuteCommandLists succeeded. A queue-tail marker retires the
 					// submission even if its original Signal failed.
 					const uint64_t rescue = nextFence + 1;
@@ -561,7 +561,7 @@ namespace DX12Native
 					} else {
 						logger::warn("[DX12NativeScene] Shadow recovery signal failed; retaining slot: {}", DX::com_exception(hr).what());
 					}
-				} else if (!submitted) {
+				} else if (!executed) {
 					attempted->readyValue = 0;
 					attempted->raster.reset();
 					attempted->scene.reset();
