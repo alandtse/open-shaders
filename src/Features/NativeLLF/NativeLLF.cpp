@@ -634,11 +634,11 @@ namespace NativeLLF
 					self->Cancel();
 			};
 			for (size_t job = 0; job < jobs; ++job) {
-				const size_t first = count * job / jobs, last = count * (job + 1) / jobs;
-				const auto task = [self, first, last, fn, done] {
+				const size_t first = count * job / jobs, rangeEnd = count * (job + 1) / jobs;
+				const auto task = [self, first, rangeEnd, fn, done] {
 					try {
 						if (!self->Canceled())
-							fn(*self, first, last);
+							fn(*self, first, rangeEnd);
 					} catch (...) {
 						self->failed.store(true, std::memory_order_relaxed);
 					}
@@ -750,14 +750,14 @@ namespace NativeLLF
 
 			evaluated.resize(inputs.size());
 			Parallel(Lane::LightCollection, inputs.size(), 64,
-				[](Work& job, size_t first, size_t last) { job.Evaluate(first, last); },
+				[](Work& job, size_t first, size_t rangeEnd) { job.Evaluate(first, rangeEnd); },
 				[](Work& job) { job.CommitCollection(); });
 		}
 
-		void Evaluate(size_t first, size_t last)
+		void Evaluate(size_t first, size_t rangeEnd)
 		{
 			ZoneScopedN("NativeLLF::EvaluateInputs");
-			for (size_t i = first; i < last && !Canceled(); ++i) {
+			for (size_t i = first; i < rangeEnd && !Canceled(); ++i) {
 				const auto& raw = inputs[i];
 				const bool live = raw.source.light.runtimeIdentity != 0;
 				const auto& cache = live ? std::as_const(owner->live) : std::as_const(owner->prepared);
@@ -927,8 +927,8 @@ namespace NativeLLF
 				owner->spatial.reset();
 			}
 			Parallel(Lane::Grouping, groups.size(), 16,
-				[](Work& job, size_t first, size_t last) {
-					for (size_t i = first; i < last && !job.Canceled(); ++i)
+				[](Work& job, size_t first, size_t rangeEnd) {
+					for (size_t i = first; i < rangeEnd && !job.Canceled(); ++i)
 						job.Merge(job.groups[i]);
 				},
 				[](Work& job) { job.Finalize(); });

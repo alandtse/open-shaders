@@ -22,11 +22,11 @@ namespace NativeLLF::DeliveryPolicy
 		size_t first = 0;
 		while (first < common && equal(previous[first], next[first]))
 			++first;
-		size_t last = next.size();
+		size_t rangeEnd = next.size();
 		if (next.size() <= previous.size())
-			while (last > first && equal(previous[last - 1], next[last - 1]))
-				--last;
-		return { uint32_t(first), uint32_t(last), previous.size() == next.size() && first == next.size() };
+			while (rangeEnd > first && equal(previous[rangeEnd - 1], next[rangeEnd - 1]))
+				--rangeEnd;
+		return { uint32_t(first), uint32_t(rangeEnd), previous.size() == next.size() && first == next.size() };
 	}
 
 	constexpr DirtyRange UploadRange(uint64_t resident, uint64_t previous, uint32_t count, DirtyRange dirty)

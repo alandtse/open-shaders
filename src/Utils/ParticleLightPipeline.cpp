@@ -859,14 +859,19 @@ namespace ParticleLighting
 				break;
 			NativeEmitter emitter;
 			emitter.billboard = observed.billboard;
-			if (classify)
-				classify(emitter.type, *observed.node);
+			if (classify) {
+				LightData classified{};
+				classify(classified, *observed.node);
+				emitter.nativeSpot = classified.nativeSpot;
+				emitter.lightFlags = classified.lightFlags;
+				emitter.fade = classified.fade;
+			}
 			const auto& node = *observed.node;
 			if (observed.billboard) {
 				auto color = Saturation({ observed.color.red, observed.color.green, observed.color.blue }, controls.ParticleLightsSaturation);
 				Feature::ApplyPointLightColorOverrides(color);
 				const auto& p = node.world.translate;
-				emitter.type.fade = observed.color.alpha * controls.BillboardBrightness;
+				emitter.fade = observed.color.alpha * controls.BillboardBrightness;
 				emitter.samples.push_back({ { p.x, p.y, p.z }, color, node.worldBound.radius * observed.radiusMult * controls.BillboardRadius });
 			} else {
 				auto* system = static_cast<RE::NiParticleSystem*>(observed.node.get());
@@ -966,7 +971,7 @@ namespace ParticleLighting
 				flush();
 			for (const auto& sample : emitter.samples) {
 				if (emitter.billboard) {
-					auto light = emitter.type;
+					auto light = emitter.MakeLight();
 					light.color = sample.emission;
 					light.radius = sample.radius;
 					append(light, sample.position);
@@ -981,7 +986,7 @@ namespace ParticleLighting
 						flush();
 				}
 				if (!count)
-					cluster = emitter.type;
+					cluster = emitter.MakeLight();
 				cluster.color += sample.emission;
 				cluster.radius += sample.radius;
 				positionSum += sample.position - eye;

@@ -76,9 +76,22 @@ namespace ParticleLighting
 		};
 		struct NativeEmitter
 		{
-			bool billboard = false;
-			LightData type{};
 			std::vector<NativeSample> samples;
+			// Only the classification and initial fade belong to an observed
+			// emitter. Keep the aligned GPU record out of the CPU snapshot.
+			float4 nativeSpot{};
+			decltype(LightData::lightFlags) lightFlags{};
+			float fade = 1.0f;
+			bool billboard = false;
+
+			LightData MakeLight() const
+			{
+				LightData light{};
+				light.nativeSpot = nativeSpot;
+				light.lightFlags = lightFlags;
+				light.fade = fade;
+				return light;
+			}
 		};
 		struct NativeSnapshot
 		{

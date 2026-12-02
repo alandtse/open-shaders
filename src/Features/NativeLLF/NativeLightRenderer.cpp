@@ -104,12 +104,12 @@ namespace NativeLLF
 		if (uploadedRasterRevision != inventory->rasterRevision) {
 			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
 				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
-			const uint32_t first = upload.first, last = upload.last;
-			if (last > count || first > last)
+			const uint32_t first = upload.first, uploadEnd = upload.last;
+			if (uploadEnd > count || first > uploadEnd)
 				return false;
-			if (first < last) {
+			if (first < uploadEnd) {
 				constexpr UINT stride = sizeof(ClusteredLighting::LightData);
-				const D3D11_BOX range{ first * stride, 0, 0, last * stride, 1, 1 };
+				const D3D11_BOX range{ first * stride, 0, 0, uploadEnd * stride, 1, 1 };
 				globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range,
 					inventory->raster.data() + first, 0, 0);
 			}
