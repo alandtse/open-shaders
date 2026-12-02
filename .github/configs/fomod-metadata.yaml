@@ -13,6 +13,7 @@ mod:
     header_image: ".github/assets/logo/open-shaders-logo.png"
 
 install_step:
+    cache_destination: "SKSE/Plugins/CommunityShaders/PrecompiledShaderCache"
     page_name: "Shader Cache"
     group_name: "Prebuilt Shader Cache (optional, skips first-launch compile)"
     # Never shipped in the AIO archive, only written after first launch/save --
@@ -44,19 +45,15 @@ clang_option:
 cache_variants:
     - name: "SE/AE"
       description: >-
-          Prebuilt shader cache for Skyrim SE/AE. Only useful if your feature
-          settings are still at their defaults -- if you've changed any
-          feature settings, this cache won't match and you'll just compile
-          locally instead, same as skipping.
+          Read-only precompiled shaders for Skyrim SE/AE. Matching shaders load
+          directly from the pack. Other shaders use your normal cache.
       staging_subdir: "ShaderCache-SE-AE"
       cli_arg: "se_cache"
       game_version: "1.5.0"
     - name: "VR"
       description: >-
-          Prebuilt shader cache for Skyrim VR. Only useful if your feature
-          settings are still at their defaults -- if you've changed any
-          feature settings, this cache won't match and you'll just compile
-          locally instead, same as skipping.
+          Read-only precompiled shaders for Skyrim VR. Matching shaders load
+          directly from the pack. Other shaders use your normal cache.
       staging_subdir: "ShaderCache-VR"
       cli_arg: "vr_cache"
       game_version: "1.4.0"

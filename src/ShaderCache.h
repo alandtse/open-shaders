@@ -418,6 +418,7 @@ namespace SIE
 		std::atomic<uint64_t> digestComputeCount = 0;       // content-digest computations performed (disk-cache checks + post-compile manifest writes)
 		std::atomic<int64_t> digestComputeTimeUs = 0;       // cumulative microseconds spent computing content digests
 		std::atomic<uint64_t> digestHitTasks = 0;           // disk-cache validity checks where the manifest digest confirmed the cached blob is still valid
+		std::atomic<uint64_t> precompiledHitTasks = 0;
 		std::atomic<uint64_t> contentDedupeTasks = 0;       // compiles skipped because an identical-bytecode task had already compiled the blob this session
 		std::atomic<uint64_t> activeReuseTasks = 0;         // active-cache blobs retained after verifying identical preprocessed code
 		std::atomic<uint64_t> previousReuseTasks = 0;       // blobs copied from the previous cache because their recorded content key matches
@@ -951,6 +952,10 @@ namespace SIE
 		void MarkCompilationPhaseStarted();
 		void RecordDigestComputeTime(int64_t a_elapsedUs);
 		void IncDigestHitTasks();
+		/// Record a validated read from the installed precompiled cache.
+		void RecordPrecompiledHit();
+		/// Count engine and standalone shader hits from the installed pack.
+		uint64_t GetPrecompiledHitTasks() const { return compilationSet.precompiledHitTasks.load(); }
 		void IncContentDedupeTasks();
 		void IncActiveReuseTasks();
 		void IncPreviousReuseTasks();
@@ -1347,6 +1352,7 @@ namespace SIE
 		}
 
 		void StartActiveShaderCaptureWindow(ActiveShaderCaptureStage a_stage);
+		static void ExcludePrecompiledShader(const std::wstring& diskPath);
 
 		/** @brief Releases one runtime shader and, unless a_deleteDiskBlob is false, deletes
 		 *  its disk blob. Does not touch shaderMap; callers own the shared bytecode entry

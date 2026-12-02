@@ -111,9 +111,17 @@ jobs:
                   github-token: ${{ github.token }}
 
             - name: Package
+              env:
+                  RELEASE_TAG: ${{ inputs.tag }}
               run: |
-                  NAME="ShaderCache-${{ matrix.runtime }}-${{ inputs.tag }}.7z"
-                  bash .github/scripts/package-shader-cache.sh "$NAME"
+                  NAME="ShaderCache-${{ matrix.runtime }}-${RELEASE_TAG}.7z"
+                  git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG"
+                  if git show FETCH_HEAD:.github/configs/fomod-metadata.yaml 2>/dev/null | grep -E '^[[:space:]]*cache_destination:' >/dev/null; then
+                    bash .github/scripts/package-shader-cache.sh "$NAME"
+                  else
+                    # Older plugins read shipped blobs from the writable cache.
+                    mkdir -p SKSE && 7z a -t7z -mx=7 "$NAME" ShaderCache SKSE
+                  fi
                   ls -lh "$NAME"
 
             - name: Generate artifact attestation

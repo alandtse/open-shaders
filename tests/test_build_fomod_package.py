@@ -31,7 +31,7 @@ def write_cache(path, blobs=("Sky/a.pso", "Sky/b.pso"), manifest=None, info=True
         (path / name).parent.mkdir(parents=True, exist_ok=True)
         (path / name).write_bytes(dxbc())
     entries = dict.fromkeys(blobs, DIGEST) if manifest is None else manifest
-    (path / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries}), encoding="utf-8")
+    (path / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries, "bytecodeHashes": dict.fromkeys(entries, DIGEST)}), encoding="utf-8")
 
 
 class BuildFomodPackageTests(unittest.TestCase):
@@ -67,6 +67,9 @@ class BuildFomodPackageTests(unittest.TestCase):
         self.assertIn("VR", config)
         self.assertTrue((self.out / "ShaderCache-SE-AE/ShaderCache/Info.ini").is_file())
         self.assertTrue((self.out / "ShaderCache-VR/ShaderCache/Info.ini").is_file())
+        for name in ("SE/AE", "VR"):
+            folder = ET.fromstring(config).find(f".//plugin[@name='{name}']/files/folder")
+            self.assertEqual(folder.get("destination"), "SKSE/Plugins/CommunityShaders/PrecompiledShaderCache")
 
     def test_module_config_has_the_exact_filename(self):
         self.assertEqual(self.run_builder().returncode, 0)
