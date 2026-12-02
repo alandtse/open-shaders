@@ -9,6 +9,26 @@
 using Catch::Approx;
 namespace Math = SnowDeformationMath;
 
+TEST_CASE("Object snow probes expire by submission frame and support displacement", "[snow-deformation]")
+{
+	REQUIRE(Math::ObjectProbeMatches(10, 22, 12, 0.5, 0.5, 0.5f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 23, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(23, 22, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.8, 0.8, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.0, 0.0, 1.1f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0f));
+}
+
+TEST_CASE("Soft ground retention respects material lifetime, rain, pause and disable", "[snow-deformation]")
+{
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 720.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 84.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 1.0f, true, true, 1.0f) < Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 1.0f, false, true, 1.0f) == Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, true, 0.0f) == 1.0f);
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, false, 1.0f) == 0.0f);
+}
+
 TEST_CASE("A capsule gets one sample per diameter of length, within bounds", "[snow-deformation]")
 {
 	REQUIRE(Math::CapsuleSampleCount(0.0f, 2.0f, 4) == 1);
@@ -25,6 +45,68 @@ TEST_CASE("Samples run from point A to point B, a lone sample at the middle", "[
 	REQUIRE(Math::CapsuleSampleParameter(0, 3) == Approx(0.0f));
 	REQUIRE(Math::CapsuleSampleParameter(1, 3) == Approx(0.5f));
 	REQUIRE(Math::CapsuleSampleParameter(2, 3) == Approx(1.0f));
+}
+
+TEST_CASE("Contact clipping preserves grounded segments and rejects airborne or buried limbs", "[snow-deformation]")
+{
+	float first = 0.0f, last = 0.0f;
+	REQUIRE(Math::ClipContactInterval(0.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.2f));
+	REQUIRE(Math::ClipContactInterval(10.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.8f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(0.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE_FALSE(Math::ClipContactInterval(3.0f, 12.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(-50.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(std::numeric_limits<float>::quiet_NaN(), 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactInterval(-40.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.16f));
+	REQUIRE(last == Approx(0.84f));
+}
+
+TEST_CASE("Contact clipping resolves tiny nonzero clearance changes at the boundary", "[snow-deformation]")
+{
+	const float above = 2.000000476837158f;
+	const float below = 1.999999523162842f;
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(above, below, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.5f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(below, above, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.5f));
+}
+
+TEST_CASE("Capsule contact clipping intersects terrain clearance and reach", "[snow-deformation]")
+{
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(-40.0f, 24.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(-40.0f, 24.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(8.0f / 64.0f));
+	REQUIRE(last == Approx(24.0f / 64.0f));
+	REQUIRE(Math::ClipContactInterval(24.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(24.0f, -40.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(40.0f / 64.0f));
+	REQUIRE(last == Approx(56.0f / 64.0f));
+	REQUIRE_FALSE(Math::ClipContactReach(24.0f, 20.0f, -16.0f, first, last));
+}
+
+TEST_CASE("Root fallback contacts are limited to actors without collision shapes", "[snow-deformation]")
+{
+	REQUIRE(Math::ShouldEmitRootFallbackPrint(false, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(false, true));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, true));
+}
+
+TEST_CASE("Vertical capsules produce round contacts and horizontal capsules produce longer contacts", "[snow-deformation]")
+{
+	REQUIRE(Math::ContactHalfLength(3.0f, 0.0f) == Approx(3.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 2.0f) == Approx(4.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 20.0f) == Approx(13.0f));
 }
 
 TEST_CASE("A hand touches snow only between the underground limit and the snow surface", "[snow-deformation]")

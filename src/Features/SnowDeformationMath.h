@@ -33,6 +33,51 @@ namespace SnowDeformationMath
 		return 2.0f * a_radius * (std::max(a_groundLength, 0.0f) + 2.0f * a_radius);
 	}
 
+	/** @brief Clip a linearly interpolated clearance to the allowed terrain-contact band. */
+	inline bool ClipContactInterval(float a_start, float a_end, float a_low, float a_high, float& a_first, float& a_last)
+	{
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_low) || !std::isfinite(a_high) || a_low > a_high)
+			return false;
+		const double delta = static_cast<double>(a_end) - a_start;
+		if (delta == 0.0) {
+			a_first = 0.0f;
+			a_last = 1.0f;
+			return a_start >= a_low && a_start <= a_high;
+		}
+		const double t0 = (static_cast<double>(a_low) - a_start) / delta;
+		const double t1 = (static_cast<double>(a_high) - a_start) / delta;
+		const double first = std::max(0.0, std::min(t0, t1));
+		const double intervalEnd = std::min(1.0, std::max(t0, t1));
+		if (first > intervalEnd)
+			return false;
+		a_first = static_cast<float>(first);
+		a_last = static_cast<float>(intervalEnd);
+		return true;
+	}
+
+	/** @brief Intersect an existing contact interval with the absolute shape-bottom reach limit. */
+	inline bool ClipContactReach(float a_start, float a_end, float a_max, float& a_first, float& a_last)
+	{
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_max) || a_first > a_last)
+			return false;
+		if (a_start > a_max && a_end > a_max)
+			return false;
+		if (a_start > a_max || a_end > a_max) {
+			const float crossing = static_cast<float>((static_cast<double>(a_max) - a_start) / (static_cast<double>(a_end) - a_start));
+			if (a_start > a_max)
+				a_first = std::max(a_first, crossing);
+			else
+				a_last = std::min(a_last, crossing);
+		}
+		return a_first <= a_last;
+	}
+
+	/** @brief Semi-major axis of an ellipse approximating the contacting capsule's planar projection. */
+	inline float ContactHalfLength(float a_radius, float a_planarSpan)
+	{
+		return a_radius + 0.5f * std::max(a_planarSpan, 0.0f);
+	}
+
 	/** @brief Weight per footprint area for a body of a_weight resting on a_area; 0 when either is unknown. */
 	inline float ContactPressure(float a_weight, float a_area)
 	{
@@ -94,6 +139,12 @@ namespace SnowDeformationMath
 		return a_moveX * a_moveX + a_moveY * a_moveY >= a_minMotion * a_minMotion;
 	}
 
+	/** @brief Whether to use the root-print fallback only when collision shapes and contact candidates are both absent. */
+	inline bool ShouldEmitRootFallbackPrint(bool a_hasCollisionShapes, bool a_hasContactCandidate) noexcept
+	{
+		return !a_hasCollisionShapes && !a_hasContactCandidate;
+	}
+
 	/** @brief Strength of an object's press, from 1 on the ground to 0 once its bottom is a_reach above it, so a falling item only dents the snow as it touches it. */
 	inline float ObjectPressFactor(float a_clearance, float a_reach)
 	{
@@ -153,10 +204,28 @@ namespace SnowDeformationMath
 		return std::pow(0.1f, 1.0f / std::max(a_lifetime, 1e-3f)) * (1.0f - a_refill * std::clamp(a_snowfall, 0.0f, 1.0f));
 	}
 
+	/** @brief Retention of a soft-ground impression. Lifetime is relative to the snow setting. */
+	inline float GroundKeep(float a_lifetime, float a_multiplier, float a_rainfall, bool a_sand, bool a_enabled, float a_deltaTime)
+	{
+		if (!a_enabled)
+			return 0.0f;
+		if (!(a_deltaTime > 0.0f))
+			return 1.0f;
+		const float lifetime = std::clamp(a_lifetime, 10.0f, 1800.0f) * std::clamp(a_multiplier, 0.1f, 5.0f);
+		return std::pow(KeepPerSecond(lifetime, a_sand ? 0.05f : 0.0f, a_rainfall), a_deltaTime);
+	}
+
 	/** @brief Whether a probe read a_sampleFrame exists and is at most a_maxAge frames older than a_frame. */
 	inline bool HasFreshBlanket(bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge)
 	{
-		return a_hasSample && a_frame <= a_sampleFrame + a_maxAge;
+		return a_hasSample && a_sampleFrame <= a_frame && a_frame - a_sampleFrame <= a_maxAge;
+	}
+
+	/** @brief Reuse an object probe only at a nearby support location and within its original gather-frame lifetime. */
+	inline bool ObjectProbeMatches(uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge, double a_dx, double a_dy, float a_landDelta)
+	{
+		return HasFreshBlanket(true, a_sampleFrame, a_frame, a_maxAge) &&
+		       std::hypot(a_dx, a_dy) <= 1.0 && std::abs(a_landDelta) <= 1.0f;
 	}
 
 	/** @brief Blanket height under an object from a probe read a_sampleFrame, 0 when there is no fresh read, never above a_cap. */
