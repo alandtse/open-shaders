@@ -17,22 +17,18 @@
 #include <thread>
 #include <vector>
 
-TEST_CASE("Native worker capacity rounds forty percent upward", "[dx12][runtime-task]")
+TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
 	CHECK(TaskWorkerCount(0) == 1);
 	CHECK(TaskWorkerCount(1) == 1);
-	CHECK(TaskWorkerCount(2) == 1);
-	CHECK(TaskWorkerCount(3) == 2);
-	CHECK(TaskWorkerCount(5) == 2);
-	CHECK(TaskWorkerCount(10) == 4);
 	CHECK(TaskWorkerCount(4) == 2);
-	CHECK(TaskWorkerCount(6) == 3);
-	CHECK(TaskWorkerCount(8) == 4);
-	CHECK(TaskWorkerCount(12) == 5);
-	CHECK(TaskWorkerCount(16) == 7);
-	CHECK(TaskWorkerCount(24) == 10);
-	CHECK(TaskWorkerCount(32) == 13);
+	CHECK(TaskWorkerCount(6) == 2);
+	CHECK(TaskWorkerCount(8) == 3);
+	CHECK(TaskWorkerCount(12) == 4);
+	CHECK(TaskWorkerCount(16) == 5);
+	CHECK(TaskWorkerCount(24) == 8);
+	CHECK(TaskWorkerCount(32) == 10);
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
 	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
