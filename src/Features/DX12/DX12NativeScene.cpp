@@ -581,10 +581,18 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 
 	const uint32_t frame = graphics->GetFrameCount();
 	const auto common = ClusteredLighting::GetActiveFrameData();
-	return common.ClusteredLightCount ?
-	           fogVisibility.Begin(*backend, grid, shadows.Get(frame), lightClusters.GetResource(frame),
-				   common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar) :
-	           nullptr;
+	const auto inventory = NativeLLF::Get().Get(frame);
+	const auto scene = acceleration.GetScene();
+	if (!IsNativeFrameReady() || !common.ClusteredLightCount || !inventory || !scene ||
+		scene->scope != shadowLightScope.load(std::memory_order_acquire))
+		return nullptr;
+	const auto& camera = globals::game::frameBufferCached.nonVR;
+	const DX12Native::FogInputs inputs{
+		inventory, scene, characterCasters ? characterCasters->Get(frame, scene->scope) : nullptr,
+		camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust
+	};
+	return fogVisibility.Begin(*backend, grid, inputs, lightClusters.GetResource(frame),
+		common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar);
 }
 
 void DX12NativeScene::RetireNativeVisibility()

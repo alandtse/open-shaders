@@ -3,7 +3,9 @@
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "DX12GpuRetirement.h"
 #include "DX12NativeCharacterCasters.h"
-#include "DX12NativeShadowTrace.h"
+#include "DX12NativeAcceleration.h"
+#include "NativeLightPublication.h"
+#include "../NativeLLF/NativeLLF.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "Utils/D3D.h"
@@ -31,13 +33,16 @@ namespace DX12Native
 			uint32_t lightCount, wordsPerFroxel;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		constexpr uint64_t kLightOffset = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+		constexpr uint64_t kUploadBytes = kLightOffset + uint64_t(kClusterLightLimit) * sizeof(PackedNativeLight);
 	}
 
 	struct FogVisibility::Slot
 	{
 		uint32_t height = 0, layers = 0;
 		uint64_t allocationBytes = 0, produced = 0, read = 0;
-		std::shared_ptr<const ShadowMaskFrame> surface;
+		std::shared_ptr<const TopLevel> scene;
+		std::shared_ptr<const CharacterCasterFrame> characters;
 		winrt::com_ptr<ID3D12Resource> clusters, upload;
 		std::unique_ptr<WrappedResource> visibility;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -108,7 +113,7 @@ namespace DX12Native
 			{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
 		next->visibility = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "NativeLLF::FogVisibility");
 		const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-		const auto upload = CD3DX12_RESOURCE_DESC::Buffer(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		const auto upload = CD3DX12_RESOURCE_DESC::Buffer(kUploadBytes);
 		DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upload,
 			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(next->upload.put())));
 		next->upload->SetName(L"NativeLLF::FogVisibilityUpload");
@@ -124,13 +129,13 @@ namespace DX12Native
 	}
 
 	ID3D11ShaderResourceView* FogVisibility::Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
-		std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
+		const FogInputs& inputs, ID3D12Resource* clusters,
 		const uint32_t* clusterSize, uint32_t inventoryCount, float nearPlane, float farPlane)
 	{
 		CS_GPU_PASS("NativeLLF::FogVisibility");
 		End();
-		if (!surface || !surface->raster || !surface->scene || !surface->scene->acceleration || !surface->lightUpload ||
-			surface->visibilityLights.empty() || !clusters ||
+		if (!inputs.inventory || !inputs.scene || !inputs.scene->acceleration || !inputs.scene->producerFence ||
+			!clusters || inputs.inventory->sources.size() != inventoryCount ||
 			!grid.width || !grid.height || !grid.depth || grid.width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
 			grid.height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || grid.depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
 			return nullptr;
@@ -168,19 +173,25 @@ namespace DX12Native
 				slot = std::move(replacement);
 			}
 
-			slot->surface = std::move(surface);
+			slot->scene = inputs.scene;
+			slot->characters = inputs.characters;
 			slot->clusters.copy_from(clusters);
-			const auto& frame = *slot->surface;
-			const auto& camera = frame.raster->camera;
-			const bool hasCharacters = frame.characters && frame.characters->acceleration;
-			const Constants constants{ camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust, grid.slices,
+			const bool hasCharacters = slot->characters && slot->characters->Submitted(inputs.inventory->frame, slot->scene->scope);
+			if (!hasCharacters)
+				slot->characters.reset();
+			const Constants constants{ inputs.projectionInverse, inputs.viewInverse, inputs.eye, grid.slices,
 				{ grid.width, grid.height, grid.depth }, grid.distanceSlices ? 1u : 0u,
 				{ clusterSize[0], clusterSize[1], clusterSize[2] }, hasCharacters ? 1u : 0u,
-				nearPlane, farPlane, uint32_t(frame.visibilityLights.size()), wordsPerFroxel };
+				nearPlane, farPlane, inventoryCount, wordsPerFroxel };
 			const D3D12_RANGE noRead{ 0, 0 };
 			void* mapped = nullptr;
 			DX::ThrowIfFailed(slot->upload->Map(0, &noRead, &mapped));
 			std::memcpy(mapped, &constants, sizeof(constants));
+			auto* records = static_cast<std::byte*>(mapped) + kLightOffset;
+			for (uint32_t i = 0; i < inventoryCount; ++i) {
+				const auto packed = PackNativeLight(inputs.inventory->sources[i].light);
+				std::memcpy(records + size_t(i) * sizeof(packed), packed.data(), sizeof(packed));
+			}
 			slot->upload->Unmap(0, nullptr);
 
 			auto* device = backend.d3d12Device.get();
@@ -208,9 +219,9 @@ namespace DX12Native
 			commands->SetDescriptorHeaps(1, heaps);
 			commands->SetComputeRootSignature(root.get());
 			commands->SetComputeRootConstantBufferView(0, slot->upload->GetGPUVirtualAddress());
-			commands->SetComputeRootShaderResourceView(1, frame.scene->acceleration->GetGPUVirtualAddress());
-			commands->SetComputeRootShaderResourceView(2, (hasCharacters ? frame.characters->acceleration : frame.scene->acceleration)->GetGPUVirtualAddress());
-			commands->SetComputeRootShaderResourceView(3, frame.lightUpload->GetGPUVirtualAddress());
+			commands->SetComputeRootShaderResourceView(1, slot->scene->acceleration->GetGPUVirtualAddress());
+			commands->SetComputeRootShaderResourceView(2, (hasCharacters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
+			commands->SetComputeRootShaderResourceView(3, slot->upload->GetGPUVirtualAddress() + kLightOffset);
 			commands->SetComputeRootDescriptorTable(4, slot->descriptors->GetGPUDescriptorHandleForHeapStart());
 			commands->Dispatch((grid.width + 7) / 8, (grid.height + 7) / 8, (grid.depth + 3) / 4);
 			const auto publish = CD3DX12_RESOURCE_BARRIER::Transition(slot->visibility->resource.get(),
@@ -219,6 +230,10 @@ namespace DX12Native
 			DX::ThrowIfFailed(commands->Close());
 
 			const auto value = ready.Next();
+			// These are native producer dependencies, not a dependency on raster depth or surface visibility.
+			DX::ThrowIfFailed(backend.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
+			if (hasCharacters)
+				DX::ThrowIfFailed(backend.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
 			ID3D12CommandList* lists[]{ commands };
 			backend.commandQueue->ExecuteCommandLists(1, lists);
 			slot->produced = kUntrackedFenceValue;
@@ -252,7 +267,8 @@ namespace DX12Native
 		for (auto& slot : slots) {
 			if (!slot || !GpuFenceRetired(ready.fence12.get(), slot->produced))
 				continue;
-			slot->surface.reset();
+			slot->scene.reset();
+			slot->characters.reset();
 			slot->clusters = nullptr;
 		}
 	}

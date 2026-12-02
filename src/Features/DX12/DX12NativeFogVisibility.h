@@ -7,9 +7,25 @@
 #include <array>
 #include <memory>
 
+namespace NativeLLF
+{
+	struct Frame;
+}
+
 namespace DX12Native
 {
-	struct ShadowMaskFrame;
+	struct TopLevel;
+	struct CharacterCasterFrame;
+
+	/** @brief Fog producer inputs, independent of the surface visibility pass. */
+	struct FogInputs
+	{
+		std::shared_ptr<const NativeLLF::Frame> inventory;
+		std::shared_ptr<const TopLevel> scene;
+		std::shared_ptr<const CharacterCasterFrame> characters;
+		float4x4 projectionInverse, viewInverse;
+		float4 eye;
+	};
 
 	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */
 	struct FogReceiverGrid
@@ -25,7 +41,7 @@ namespace DX12Native
 	public:
 		~FogVisibility();
 		ID3D11ShaderResourceView* Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
-			std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
+			const FogInputs& inputs, ID3D12Resource* clusters,
 			const uint32_t* clusterSize, uint32_t inventoryCount, float nearPlane, float farPlane);
 		void End();
 		/** @brief Release finished DX12 input references independently of the DX11 consumer. */
