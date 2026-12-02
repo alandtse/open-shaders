@@ -24,6 +24,18 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
+
+	// Native records are persistent absolute-world emitters. Rebase at the
+	// consuming camera, not at the asynchronous observation's camera.
+	// Strict geometry and baseline clustered records retain their existing ABI.
+	Light LoadClusterLight(uint index, uint eyeIndex)
+	{
+		Light light = lights[index];
+#if defined(NATIVE_LLF)
+		light.positionWS[eyeIndex].xyz -= FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#endif
+		return light;
+	}
 #if defined(NATIVE_LLF)
 #	include "Common/NativeClusterLayout.hlsli"
 	Texture2D<uint> nativeClusterWords : register(t36);

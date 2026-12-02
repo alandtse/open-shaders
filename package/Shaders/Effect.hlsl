@@ -1236,7 +1236,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 				light = LightLimitFix::StrictLights[i];
 			} else {
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (i - numStrictLights));
-				light = LightLimitFix::lights[clusteredLightIndex];
+				light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 				if (LightLimitFix::IsLightIgnored(light))
 					continue;
 			}

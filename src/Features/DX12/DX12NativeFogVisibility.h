@@ -26,6 +26,7 @@ namespace DX12Native
 		float4x4 projectionInverse, viewInverse;
 		float4 eye;
 		std::shared_ptr<const void> clusterOwner;
+		uint32_t receiverFrame = UINT32_MAX;
 	};
 
 	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */

@@ -5,6 +5,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "NativeLLF.h"
+#include "NativeLightDeliveryPolicy.h"
 #include "NativeLightingFeature.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -44,8 +45,8 @@ namespace NativeLLF
 	void LightingRenderer::SetupResources()
 	{
 		const auto desc = D3D11_BUFFER_DESC{
-			sizeof(ClusteredLighting::LightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DYNAMIC,
-			D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+			sizeof(ClusteredLighting::LightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DEFAULT,
+			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
 			sizeof(ClusteredLighting::LightData)
 		};
 		lightBuffer = std::make_unique<Buffer>(desc, nullptr, "NativeLLF::LightRecords");
@@ -54,6 +55,8 @@ namespace NativeLLF
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = ClusteredLighting::kMaxLights;
 		lightBuffer->CreateSRV(view);
+		uploadedRasterRevision = publishedInventoryRevision = 0;
+		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<ClusteredLighting::StrictLightDataCB>(), "NativeLLF::GeometryLights");
 	}
@@ -71,17 +74,18 @@ namespace NativeLLF
 		if (!graphics || !cell || globals::features::dx12Resources.IsLoading() ||
 			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
 			return;
-		// Prepared world-space membership can advance before shadow maps or depth.
-		// The prior immutable observation is safe to use without revisiting engine objects.
-		const auto inventory = Get().GetLatest();
-		if (inventory && inventory->cell == cell->GetFormID())
-			clusters.Request(graphics->GetFrameCount(), inventory);
+		// The producer hook already submitted observations. Acquisition
+		// only pins a complete immutable publication for this render frame.
+		const auto frame = graphics->GetFrameCount();
+		if (const auto inventory = Get().AcquireFrame(frame))
+			clusters.Request(frame, inventory);
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
 		auto& scene = globals::features::dx12NativeScene;
-		const auto inventory = Get().CaptureFrame(frame);
+		const auto inventory = Get().AcquireFrame(frame);
+		scene.BindNativeVisibility(frame);
 		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
@@ -94,20 +98,24 @@ namespace NativeLLF
 		clusters.Request(frame, inventory);
 		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
-		scene.BindNativeVisibility(frame);
-		auto* context = globals::d3d::context;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(lightBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-			return false;
-
-		auto* bytes = static_cast<std::byte*>(mapped.pData);
-		for (uint32_t i = 0; i < count; ++i) {
-			auto light = inventory->raster[i];
-			light.nativeSourceIndex = i;
-			light.nativeShadow = scene.NativeShadowSlot(frame, i);
-			std::memcpy(bytes + sizeof(light) * i, &light, sizeof(light));
+		// Records are already packed in world space with source/visibility slots.
+		// Upload only the changed contiguous range when the exact predecessor is
+		// resident. If DX11 skipped a revision, replace the complete live range.
+		if (uploadedRasterRevision != inventory->rasterRevision) {
+			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
+				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
+			const uint32_t first = upload.first, last = upload.last;
+			if (last > count || first > last)
+				return false;
+			if (first < last) {
+				constexpr UINT stride = sizeof(ClusteredLighting::LightData);
+				const D3D11_BOX range{ first * stride, 0, 0, last * stride, 1, 1 };
+				globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range,
+					inventory->raster.data() + first, 0, 0);
+			}
+			uploadedRasterRevision = inventory->rasterRevision;
 		}
-		context->Unmap(lightBuffer->resource.get(), 0);
+		publishedInventoryRevision = inventory->revision;
 
 		common.ClusteredLightCount = count;
 		publishedFrame = frame;
@@ -119,6 +127,9 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		if (!graphics || !lightBuffer || !common.ClusteredLightCount || graphics->GetFrameCount() != publishedFrame)
 			return {};
+		const auto inventory = Get().Get(publishedFrame);
+		if (!inventory || inventory->revision != publishedInventoryRevision)
+			return {};
 		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
 	}
 
@@ -128,6 +139,8 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		const auto previous = common;
 		common.ClusteredLightCount = 0;
+		std::fill_n(common.ClusterSize, 4, 0u);
+		publishedInventoryRevision = 0;
 		if (graphics)
 			PublishLights(graphics->GetFrameCount());
 		auto* focusMaps = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS].depthSRV);
@@ -161,14 +174,12 @@ namespace NativeLLF
 
 		auto* graphics = globals::game::graphicsState;
 		geometryInventory = graphics ? Get().Get(graphics->GetFrameCount()) : nullptr;
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		worldEye = { eye.x, eye.y, eye.z };
 		if (geometryInventory) {
 			if (auto* room = ClusteredLighting::GetParentRoomNode(pass->geometry))
 				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
 					geometry.RoomIndex = it->second;
-			worldEye = geometryInventory->eyePositions[0];
-		} else {
-			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-			worldEye = { eye.x, eye.y, eye.z };
 		}
 		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
@@ -212,6 +223,11 @@ namespace NativeLLF
 							continue;
 						collected[collectedCount++] = index;
 						auto value = geometryInventory->raster[index];
+						// Strict geometry records keep the baseline camera-relative ABI.
+						for (int eyeIndex = 0; eyeIndex < int(Util::EyeCount()); ++eyeIndex) {
+							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
+						}
 						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;

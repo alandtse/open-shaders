@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <vector>
 
 namespace ParticleLighting
 {
@@ -66,6 +67,31 @@ namespace ParticleLighting
 		/** @brief Expand captured emitters relative to the frame's eye positions. */
 		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount,
 			void (*classify)(LightData&, const RE::NiAVObject&) = nullptr, bool directional = false);
+		// Native observation captures only values while the engine owns its scene.
+		// Expansion, grouping and LOD are pure CPU work on the native executor.
+		struct NativeSample
+		{
+			float3 position{}, emission{};
+			float radius = 0.0f, comparisonRadius = 0.0f;
+		};
+		struct NativeEmitter
+		{
+			bool billboard = false;
+			LightData type{};
+			std::vector<NativeSample> samples;
+		};
+		struct NativeSnapshot
+		{
+			std::shared_ptr<const Settings> controls;
+			RE::NiPoint3 eye{};
+			float fadeStart = 0.0f, fadeEnd = 0.0f;
+			bool directional = false;
+			std::vector<NativeEmitter> emitters;
+		};
+		NativeSnapshot CaptureNative(const RE::NiPoint3& eye,
+			void (*classify)(LightData&, const RE::NiAVObject&), bool directional);
+		static std::vector<LightData> ExpandNative(const NativeSnapshot& input);
+
 		/** @brief Add baseline particle contributions to the gameplay light result. */
 		void AddBaselineLuminance(RE::NiPoint3& target, int& hits, float& luminance);
 		/** @brief Reset the baseline gameplay publication when a render frame has no scene. */

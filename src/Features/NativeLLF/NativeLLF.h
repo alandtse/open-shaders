@@ -28,7 +28,14 @@ namespace NativeLLF
 	/** @brief Immutable frame; both consumer arrays have identical ordering. */
 	struct Frame
 	{
-		uint32_t frame = 0, cell = 0, particleCount = 0, preparedCount = 0;
+		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
+		uint64_t revision = 0, rasterRevision = 0, previousRasterRevision = 0;
+		uint64_t contextEpoch = 0, settingsRevision = 0;
+		uint32_t dirtyBegin = 0, dirtyEnd = 0;
+		uint32_t reusedInputs = 0, changedInputs = 0;
+		DX12Native::NativeLightSettings settings;
+		bool forcePortalStrict = false;
+		uint32_t particleMode = 0;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
@@ -36,6 +43,8 @@ namespace NativeLLF
 		bool particleDetectionEnabled = false;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
+		std::vector<DX12::PreparedLight> nativeLights;
+		std::vector<DX12Native::PackedNativeLight> packedEmitters;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.
@@ -58,10 +67,12 @@ namespace NativeLLF
 		/** @brief Build the native light record for first-person or menu geometry. */
 		ClusteredLighting::LightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
 		static void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter);
-		/** @brief Capture engine inputs and publish the authoritative inventory for this frame. */
-		std::shared_ptr<const Frame> CaptureFrame(uint32_t frame);
+		/** @brief Engine-owned observation only. The native pool produces the inventory. */
+		void ObserveFrame(uint32_t frame);
+		/** @brief Immutable selection for all consumers of this render frame. */
+		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
-		std::shared_ptr<const Frame> GetLatest() const { return publication.load(std::memory_order_acquire); }
+		std::shared_ptr<const Frame> GetLatest() const;
 		/** @brief Evaluate a published point or spot emitter for the engine's gameplay light query. */
 		std::optional<float> GetPointLuminance(const RE::NiLight* light, const RE::NiLight* reference, const RE::NiPoint3& target) const;
 		/** @brief Add native emitters that have no direct engine luminance callback. */
@@ -73,33 +84,34 @@ namespace NativeLLF
 		ParticleLighting::Pipeline particleInput;
 		Util::PlacedLightIntensity placedIntensity;
 		Util::PlacedLightSettings placedSettings;
-		std::shared_ptr<const Frame> Collect(RE::ShadowSceneNode& node, uint32_t frame, uint32_t capacity);
-		struct GroupingWork;
-		std::shared_ptr<GroupingWork> groupingWorker;
-		std::shared_ptr<const SpatialPolicy::Publication> spatial;
-		void UpdateGrouping(SpatialPolicy::Signature signature, uint32_t interval);
-		uint64_t groupingPublications = 0;
-		uint64_t backgroundGroupingPublications = 0;
-		struct StationaryGroup
-		{
-			uint32_t cell = 0, frame = 0;
-			uint64_t members = 0;
-			DX12::PreparedLight value;
-		};
-		std::unordered_map<uint64_t, StationaryGroup> stationaryGroups;
-		ClusteredLighting::LightData BuildSceneLight(Frame& frame, RE::BSLight* source, bool portalStrict);
-		void Consolidate(Frame& frame, uint32_t capacity);
+		std::atomic<uint64_t> inputSettingsRevision{ 1 };
+		struct LightInput;
+		struct Observation;
+		struct AsyncState;
+		struct Work;
+		LightInput ObserveLight(RE::BSLight* source, RE::NiLight* light, const std::optional<Policy::AuthoredLight>& authored);
+		static ClusteredLighting::LightData EvaluateLight(const LightInput& input);
+		std::shared_ptr<Observation> Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
+			uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
+		void InvalidateInventory();
+		std::atomic<std::shared_ptr<AsyncState>> async;
+		// Only the render owner touches this selection; gameplay callbacks use
+		// the atomic latest completed publication instead.
+		std::shared_ptr<const Frame> selected;
+		uint32_t selectedFrame = UINT32_MAX;
+		uint32_t observedFrame = UINT32_MAX;
+		std::shared_ptr<const DX12::Grid> observedGrid;
+		std::vector<DX12::PreparedLight> preparedCandidates;
 		struct MetadataEntry
 		{
 			RE::NiPointer<RE::NiLight> identity;
 			Policy::AuthoredLight authored;
 			uint32_t lastSeen = 0;
 		};
-		std::optional<Policy::AuthoredLight> FindMetadata(RE::NiLight* light);
+		std::optional<Policy::AuthoredLight> FindMetadata(RE::NiLight* light, std::optional<uint32_t> placedHint = std::nullopt);
 		std::mutex metadataMutex;
 		std::unordered_map<const RE::NiLight*, MetadataEntry> metadata;
 		uint32_t metadataFrame = 0;
-		std::atomic<std::shared_ptr<const Frame>> publication;
 	};
 	/** @brief Install the native authored-light and gameplay luminance hooks at boot. */
 	void InstallEngineLightHooks();

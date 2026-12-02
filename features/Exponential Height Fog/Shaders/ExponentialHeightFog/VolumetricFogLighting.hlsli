@@ -208,7 +208,7 @@ float3 AccumulateLocalLightScattering(
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
 		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
-		LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+		LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 
 		// Lightning is integrated after the shared medium's history filter.
 		if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))

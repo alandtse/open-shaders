@@ -50,6 +50,8 @@ namespace NativeLLF
 		bool lastHadLights = false;
 		bool lastFirstPerson = false;
 		uint32_t publishedFrame = UINT32_MAX;
+		uint64_t uploadedRasterRevision = 0;
+		uint64_t publishedInventoryRevision = 0;
 	};
 
 	LightingRenderer& GetRenderer();

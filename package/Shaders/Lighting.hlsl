@@ -3574,7 +3574,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
 			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
-			light = LightLimitFix::lights[clusteredLightIndex];
+			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;

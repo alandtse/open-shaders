@@ -126,6 +126,10 @@ namespace NativeLLF
 
 	void LightingFeature::PreShadowMaps()
 	{
+		// The engine-owned observation hook feeds the native executor even
+		// before DX11 requests the light buffer or a shadow consumer runs.
+		if (auto* graphics = globals::game::graphicsState)
+			Get().ObserveFrame(graphics->GetFrameCount());
 		GetRenderer().PrepareClusters();
 	}
 
@@ -163,7 +167,9 @@ namespace NativeLLF
 					{ "unified", snapshot->unifiedCount },
 					{ "excluded", snapshot->excludedCount },
 					{ "groupingPublications", snapshot->groupingPublications },
-					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications }
+					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications },
+					{ "revision", snapshot->revision }, { "rasterRevision", snapshot->rasterRevision },
+					{ "reusedInputs", snapshot->reusedInputs }, { "changedInputs", snapshot->changedInputs }
 				};
 			}));
 	}

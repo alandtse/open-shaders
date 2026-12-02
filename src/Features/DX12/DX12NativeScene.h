@@ -100,8 +100,7 @@ private:
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	std::vector<uint32_t> boundSlots;
-	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
+	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot

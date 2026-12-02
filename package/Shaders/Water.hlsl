@@ -1469,7 +1469,7 @@ PS_OUTPUT main(PS_INPUT input)
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
-			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light)) {
 				continue;
 			}

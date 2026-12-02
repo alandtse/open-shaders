@@ -541,7 +541,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 #		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::GetLightIndex(lightOffset + i)];
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 			// Rain uses the luminous cloud's finite solid angle below.
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)

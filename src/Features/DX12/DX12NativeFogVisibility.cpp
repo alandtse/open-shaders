@@ -136,7 +136,7 @@ namespace DX12Native
 		CS_GPU_PASS("NativeLLF::FogVisibility");
 		End();
 		if (!inputs.inventory || !inputs.scene || !inputs.scene->acceleration || !inputs.scene->producerFence ||
-			(clusters && !inputs.clusterOwner) || (!clusters && clusterSize[0]) || inputs.inventory->sources.size() != inventoryCount ||
+			(clusters && !inputs.clusterOwner) || (!clusters && clusterSize[0]) || inputs.inventory->sources.size() != inventoryCount || inputs.inventory->packedEmitters.size() != inventoryCount ||
 			!grid.width || !grid.height || !grid.depth || grid.width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
 			grid.height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || grid.depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
 			return nullptr;
@@ -178,7 +178,7 @@ namespace DX12Native
 			slot->characters = inputs.characters;
 			slot->clusterOwner = inputs.clusterOwner;
 			slot->clusters.copy_from(clusters);
-			const bool hasCharacters = slot->characters && slot->characters->Submitted(inputs.inventory->frame, slot->scene->scope);
+			const bool hasCharacters = slot->characters && slot->characters->Submitted(inputs.receiverFrame, slot->scene->scope);
 			if (!hasCharacters)
 				slot->characters.reset();
 			const Constants constants{ inputs.projectionInverse, inputs.viewInverse, inputs.eye, grid.slices,
@@ -191,7 +191,7 @@ namespace DX12Native
 			std::memcpy(mapped, &constants, sizeof(constants));
 			auto* records = static_cast<std::byte*>(mapped) + kLightOffset;
 			for (uint32_t i = 0; i < inventoryCount; ++i) {
-				const auto packed = PackNativeLight(inputs.inventory->sources[i].light);
+				const auto& packed = inputs.inventory->packedEmitters[i];
 				std::memcpy(records + size_t(i) * sizeof(packed), packed.data(), sizeof(packed));
 			}
 			slot->upload->Unmap(0, nullptr);

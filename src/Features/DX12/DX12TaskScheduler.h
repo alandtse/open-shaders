@@ -29,12 +29,13 @@ namespace DX12
 		SceneDecode,
 		SceneModel,
 		ScenePrepare,
+		LightCollection,
 		Count
 	};
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
 	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare"
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection"
 	};
 
 	// Only the model database and ordered runtime geometry publication require
@@ -50,7 +51,9 @@ namespace DX12
 		case TaskLane::SceneDecode:
 		case TaskLane::RuntimeGeometry: return 128;
 		case TaskLane::SceneModel:
-		case TaskLane::ScenePrepare: return 64;
+		case TaskLane::ScenePrepare:
+		case TaskLane::LightCollection:
+		case TaskLane::Grouping: return 64;
 		default: return 8;
 		}
 	}
@@ -256,10 +259,10 @@ namespace DX12
 			using L = TaskLane;
 			// Weighted round robin: latency-sensitive lighting during gameplay,
 			// residency work during loads. Every eligible lane gets service.
-			constexpr std::array gameplay{ L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Grouping, L::Clusters };
+			constexpr std::array gameplay{ L::LightCollection, L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::Clusters };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
-				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry };
+				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection, L::LightCollection };
 			const auto& order = loading ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];

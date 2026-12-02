@@ -1,6 +1,7 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
@@ -546,4 +547,49 @@ TEST_CASE("Native workload control adapts capture admission without reducing wor
 	CHECK(scheduler.CaptureAllowance(true, 4000) == 2);
 	CHECK(scheduler.CaptureAllowance(false, 4000) == 1);
 	CHECK(scheduler.Capacity() == 5);
+}
+
+TEST_CASE("Native light delivery uploads only changed live records against the exact predecessor", "[dx12][native-llf]")
+{
+	using namespace NativeLLF::DeliveryPolicy;
+	const auto equal = [](int a, int b) { return a == b; };
+	const std::array old{ 1, 2, 3, 4 };
+	const std::array edited{ 1, 8, 3, 4 };
+	const std::array grown{ 1, 2, 3, 4, 5 };
+	const std::array shrunk{ 1, 2 };
+	const auto same = Compare<int>(old, old, equal);
+	CHECK(same.identical);
+	CHECK(same.first == 4);
+	CHECK(same.last == 4);
+	const auto delta = Compare<int>(old, edited, equal);
+	CHECK_FALSE(delta.identical);
+	CHECK(delta.first == 1);
+	CHECK(delta.last == 2);
+	const auto append = Compare<int>(old, grown, equal);
+	CHECK(append.first == 4);
+	CHECK(append.last == 5);
+	const auto shrink = Compare<int>(old, shrunk, equal);
+	CHECK_FALSE(shrink.identical);
+	CHECK(shrink.first == 2);
+	CHECK(shrink.last == 2);
+	const auto exact = UploadRange(12, 12, 4, delta);
+	CHECK(exact.first == 1);
+	CHECK(exact.last == 2);
+	const auto skipped = UploadRange(11, 12, 4, delta);
+	CHECK(skipped.first == 0);
+	CHECK(skipped.last == 4);
+	const auto cold = UploadRange(0, 0, 4, delta);
+	CHECK(cold.first == 0);
+	CHECK(cold.last == 4);
+}
+
+TEST_CASE("Native publication compatibility is independent of render frame number", "[dx12][native-llf]")
+{
+	using NativeLLF::DeliveryPolicy::Compatible;
+	CHECK(Compatible(7, 7, 4, 4));
+	CHECK_FALSE(Compatible(7, 8, 4, 4));
+	CHECK_FALSE(Compatible(7, 7, 3, 4));
+	// Returning to the same cell advances the context epoch, so an old
+	// observation cannot become compatible through an ABA cell transition.
+	CHECK_FALSE(Compatible(7, 9, 4, 4));
 }
