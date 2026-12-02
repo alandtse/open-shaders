@@ -51,7 +51,7 @@ namespace DX12
 			logger::error("[DX12] {} task failed", kTaskLaneNames[static_cast<size_t>(lane)]);
 		}
 
-		void ReportSample(TaskLane lane, double queueUs, double executionUs, unsigned concurrent)
+		void ReportSample(TaskLane lane, [[maybe_unused]] double queueUs, [[maybe_unused]] double executionUs, [[maybe_unused]] unsigned concurrent)
 		{
 			constexpr std::array queueNames{ "DX12.Acceleration.QueueUs", "DX12.Clusters.QueueUs",
 				"DX12.Grouping.QueueUs", "DX12.RuntimeGeometry.QueueUs", "DX12.SceneDecode.QueueUs",
@@ -61,7 +61,7 @@ namespace DX12
 				"DX12.Grouping.ExecutionUs", "DX12.RuntimeGeometry.ExecutionUs", "DX12.SceneDecode.ExecutionUs",
 				"DX12.SceneModel.ExecutionUs", "DX12.ScenePrepare.ExecutionUs", "DX12.LightCollection.ExecutionUs",
 				"DX12.FogVisibility.ExecutionUs", "DX12.SurfaceVisibility.ExecutionUs" };
-			const auto index = static_cast<size_t>(lane);
+			[[maybe_unused]] const auto index = static_cast<size_t>(lane);
 			TracyPlot(queueNames[index], queueUs);
 			TracyPlot(executionNames[index], executionUs);
 			TracyPlot("DX12.ConcurrentTasks", int64_t(concurrent));
