@@ -1,6 +1,10 @@
 #ifndef NATIVE_SHADOW_RT_HLSLI
 #define NATIVE_SHADOW_RT_HLSLI
-#include "NativeShadowOffload.hlsli"
+#ifdef __cplusplus
+#	include "NativeShadowOffload.hlsli"
+#else
+#	include "Common/NativeShadowOffload.hlsli"
+#endif
 
 #ifdef __cplusplus
 namespace DX12Native
