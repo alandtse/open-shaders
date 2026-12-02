@@ -394,7 +394,8 @@ cbuffer CloudDispatch : register(b3) { uint4 StormScreenRect; };
 	                                                                                      linearDepth / max(abs(mul(FrameBuffer::CameraView[eyeIndex], float4(ray, 0)).z), 1e-6);
 	const float3 eye = FrameBuffer::CameraPosAdjust[eyeIndex].xyz - float3(0, 0, info.bottomZ);
 	const float2 jitter = float2(CloudTemporalMarchHash(pixel, info.cloudFrameIndex), CloudSpatialMarchHash(pixel));
-	const VolumetricCloudResult result = RenderVolumetricCloudRay(ray, eye, sceneDistance, jitter, 0.0, LoadCloudBoundary(tid, ray, eyeIndex), 0.0);
+	VolumetricCloudResult result;
+	RenderVolumetricCloudRay(result, ray, eye, sceneDistance, jitter, 0.0, LoadCloudBoundary(tid, ray, eyeIndex), 0.0);
 	RWTexTr[tid] = result.transmittance.x;
 	RWTexLum[tid] = float4(min(result.lum, 65504.0), 1.0 - result.transmittance.x);
 	RWStormMotion[tid] = result.stormMotion;
@@ -718,7 +719,7 @@ float2 CloudCubePosition(float3 direction, uint face)
 	const uint face = absoluteDirection.x >= max(absoluteDirection.y, absoluteDirection.z) ? (previousDirection.x > 0 ? 0u : 1u) :
 	                                                                                         (absoluteDirection.y >= absoluteDirection.z ? (previousDirection.y > 0 ? 2u : 3u) : (previousDirection.z > 0 ? 4u : 5u));
 	const float2 historyUv = CloudCubePosition(previousDirection, face);
-	CloudTemporalSample result;
+	CloudTemporalSample result = (CloudTemporalSample)0;
 	bool useHistory = info.historyValid != 0u && all(isfinite(previousDirection));
 	if (useHistory) {
 		result = ReconstructCloudCube(TexCubeHistoryTr, TexCubeHistoryLum, TexCubeHistoryAux, TexLightningCubeHistory,

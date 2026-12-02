@@ -30,13 +30,13 @@
 #define PHYSICAL_SKY_ALLIGATOR_NOISE
 
 #include "Common/Random.hlsli"
+#include "PhysicalSky/PeriodicGrid.hlsli"
 
 namespace AlligatorNoise
 {
 	float3 Hash(int3 cell, uint3 period, uint seed, uint salt)
 	{
-		const int3 divisor = int3(max(period, 1u));
-		const int3 wrapped = (cell % divisor + divisor) % divisor;
+		const int3 wrapped = int3(WrapPeriodicCell(cell, max(period, 1u)));
 		cell = int3(period.x ? wrapped.x : cell.x, period.y ? wrapped.y : cell.y, period.z ? wrapped.z : cell.z);
 		return float3(Random::pcg3d(asuint(cell) + uint3(seed, salt, seed ^ salt)) >> 8u) / 16777216.0;
 	}

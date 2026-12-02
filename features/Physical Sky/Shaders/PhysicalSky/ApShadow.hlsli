@@ -79,17 +79,21 @@ namespace AtmosphereShadow
 		DirectionalShadowLights.GetDimensions(lightCount, lightStride);
 		uint shadowWidth, shadowHeight, shadowLayers;
 		TexDirectShadows.GetDimensions(shadowWidth, shadowHeight, shadowLayers);
-		[branch] if (lightCount == 0u || shadowWidth == 0u || shadowHeight == 0u || shadowLayers < 2u) return 1.0;
-
-		const DirectionalShadowLightData light = DirectionalShadowLights[0];
-		const float4 clipPos = mul(FrameBuffer::CameraViewProj[eyeIndex], float4(posWorldRel, 1));
-		const float shadowMapDepth = SharedData::GetScreenDepth(clipPos.z / clipPos.w);
-		[branch] if (light.EndSplitDistances.y <= 0.0 || shadowMapDepth >= light.EndSplitDistances.y) return 1.0;
-
-		const uint cascadeIndex = shadowMapDepth >= light.EndSplitDistances.x ? 1u : 0u;
-		const float3 positionLS = mul(light.ShadowProj[cascadeIndex], float4(posWorldRel + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, 1)).xyz;
-		const float edgeFade = pow(saturate(shadowMapDepth / light.EndSplitDistances.y), 16);
-		return lerp(GatherCascadeShadow(cascadeIndex, positionLS), 1.0, edgeFade);
+		float shadow = 1.0;
+		[branch] if (lightCount > 0u && shadowWidth > 0u && shadowHeight > 0u && shadowLayers >= 2u)
+		{
+			const DirectionalShadowLightData light = DirectionalShadowLights[0];
+			const float4 clipPos = mul(FrameBuffer::CameraViewProj[eyeIndex], float4(posWorldRel, 1));
+			const float shadowMapDepth = SharedData::GetScreenDepth(clipPos.z / clipPos.w);
+			[branch] if (light.EndSplitDistances.y > 0.0 && shadowMapDepth < light.EndSplitDistances.y)
+			{
+				const uint cascadeIndex = shadowMapDepth >= light.EndSplitDistances.x ? 1u : 0u;
+				const float3 positionLS = mul(light.ShadowProj[cascadeIndex], float4(posWorldRel + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, 1)).xyz;
+				const float edgeFade = pow(saturate(shadowMapDepth / light.EndSplitDistances.y), 16);
+				shadow = lerp(GatherCascadeShadow(cascadeIndex, positionLS), 1.0, edgeFade);
+			}
+		}
+		return shadow;
 	}
 
 	float SampleShadow(float3 posWorldRel, float distance, ShadowRayData ray, uint eyeIndex)
@@ -113,24 +117,21 @@ namespace AtmosphereShadow
 				shadow *= GatherCascadeShadow(cascadeIndex, positionLS);
 			}
 		}
-		[branch] if (all(shadow < 1e-8)) return 0;
-
 		// terrain shadow
 		float3 posWorldAbs = posWorldRel + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		if (ray.terrainReady)
+		[branch] if (shadow >= 1e-8 && ray.terrainReady)
 			shadow *= TerrainShadows::GetTerrainShadow(posWorldAbs, SampTr);
-		[branch] if (all(shadow < 1e-8)) return 0;
+		[branch] if (shadow >= 1e-8)
+		{
+			float cloudShadow = 1.0;
+			[branch] if (SharedData::cloudShadowsSettings.Opacity != 0.0)
+				cloudShadow = CloudShadows::GetCloudShadowMult(posWorldRel, SampTr);
+			shadow *= Remap(cloudShadow, data.cloudShadowRemapRange.x, data.cloudShadowRemapRange.y, 0, 1);
+		}
+		[branch] if (shadow >= 1e-8)
+			shadow *= Remap(dot(GetVolumetricCloudTransmittance(posWorldRel, eyeIndex), float3(0.2126, 0.7152, 0.0722)), data.cloudShadowRemapRange.x, data.cloudShadowRemapRange.y, 0, 1);
 
-		float cloudShadow = 1.0;
-		[branch] if (SharedData::cloudShadowsSettings.Opacity != 0.0)
-			cloudShadow = CloudShadows::GetCloudShadowMult(posWorldRel, SampTr);
-		shadow *= Remap(cloudShadow, data.cloudShadowRemapRange.x, data.cloudShadowRemapRange.y, 0, 1);
-		[branch] if (all(shadow < 1e-8)) return 0;
-
-		shadow *= Remap(dot(GetVolumetricCloudTransmittance(posWorldRel, eyeIndex), float3(0.2126, 0.7152, 0.0722)), data.cloudShadowRemapRange.x, data.cloudShadowRemapRange.y, 0, 1);
-		[branch] if (all(shadow < 1e-8)) return 0;
-
-		return shadow;
+		return shadow < 1e-8 ? 0.0 : shadow;
 	}
 
 	float TraceShadow(float3 dir, float dist, float jitter, uint eyeIndex = 0u)

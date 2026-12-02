@@ -23,7 +23,7 @@ RWTexture2D<float> Output : register(u0);
 
 float3 CellHash(int3 cell, uint period, uint salt)
 {
-	cell.xy = (cell.xy % int(period) + int(period)) % int(period);
+	cell.xy = int2(WrapPeriodicCell(cell.xy, uint2(period, period)));
 	return float3(Random::pcg3d(asuint(cell) + uint3(seed, salt, seed ^ salt)) >> 8u) / 16777216.0;
 }
 

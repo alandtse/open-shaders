@@ -1945,44 +1945,22 @@ void PhysicalSky::UpdateShaders()
 {
 	if (recompileRequested.exchange(false)) {
 		shaders.Cancel();
-		baseShadersQueued = volumetricShadersQueued = false;
+		shadersQueued = false;
 		diskPhaseValid = false;
 		atmosphereLutCache.Invalidate();
 	}
 	shaders.Publish();
-	if (!baseShadersQueued) {
+	if (!shadersQueued) {
 		CompileShaders();
-		baseShadersQueued = true;
-	}
-	if (!volumetricShadersQueued && IsActive() && settings.enableVolumetricClouds) {
-		CompileVolumetricShaders();
-		volumetricShadersQueued = true;
+		shadersQueued = true;
 	}
 }
 
 void PhysicalSky::CompileShaders()
 {
-	struct ShaderCompileInfo
-	{
-		winrt::com_ptr<ID3D11ComputeShader>* csPtr;
-		std::string_view filename;
-		Util::AsyncShaderSet::Defines defines = {};
-		std::string_view entry = "main";
-	};
-
-	std::vector<ShaderCompileInfo> shaderInfos = {
-		{ &csDiskPhaseLutGen, "DiskPhaseLut.cs.hlsl", {} },
-		{ &csTrLutGen, "LutGen.cs.hlsl", { { "LUTGEN", "0" } } },
-		{ &csMsLutGen, "LutGen.cs.hlsl", { { "LUTGEN", "1" } } },
-		{ &csSvLutGen, "LutGen.cs.hlsl", { { "LUTGEN", "2" } } },
-		{ &csSkyTailGen, "LutGen.cs.hlsl", { { "LUTGEN", "2" }, { "SKY_TAIL", "" } } },
-		{ &csApLutGen, "LutGen.cs.hlsl", { { "LUTGEN", "3" } } },
-		{ &csShadowAccum, "ShadowAccum.cs.hlsl", {} },
-		{ &csShadowAccumHalfRes, "ShadowAccum.cs.hlsl", { { "HALF_RES", "" } } }
-	};
-
-	for (auto& info : shaderInfos)
-		shaders.Add(*info.csPtr, (std::filesystem::path(kShaderDir) / info.filename).wstring(), std::move(info.defines), std::string(info.entry));
+#define SKY_ATMOSPHERE shaders
+#include "PhysicalSky/ShaderPrograms.def"
+	CompileVolumetricShaders();
 }
 
 bool PhysicalSky::ShadersOK()
