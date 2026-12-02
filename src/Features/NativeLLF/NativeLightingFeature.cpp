@@ -1,6 +1,7 @@
 #include "NativeLightingFeature.h"
 
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Globals.h"
 #include "NativeLLF.h"
 #include "NativeLightRenderer.h"
@@ -131,6 +132,7 @@ namespace NativeLLF
 		if (auto* graphics = globals::game::graphicsState)
 			Get().ObserveFrame(graphics->GetFrameCount());
 		GetRenderer().PrepareClusters();
+		globals::features::dx12NativeScene.PrepareFogVisibility();
 	}
 
 	void LightingFeature::Prepass()

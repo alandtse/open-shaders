@@ -30,12 +30,14 @@ namespace DX12
 		SceneModel,
 		ScenePrepare,
 		LightCollection,
+		FogVisibility,
+		SurfaceVisibility,
 		Count
 	};
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
 	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection"
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility"
 	};
 
 	// Only the model database and ordered runtime geometry publication require
@@ -260,9 +262,9 @@ namespace DX12
 			// Weighted round robin: latency-sensitive lighting during gameplay,
 			// residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::LightCollection, L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::Clusters };
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::Clusters, L::FogVisibility, L::SurfaceVisibility };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
-				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection, L::LightCollection };
+				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
 			const auto& order = loading ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];

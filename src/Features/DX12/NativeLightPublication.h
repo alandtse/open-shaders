@@ -13,6 +13,15 @@ namespace DX12Native
 	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
+	// Fog visibility is binary. Positive emission may vary without changing
+	// the ray, but a change in eligibility, origin, reach, cone or exclusion
+	// radius must invalidate the corresponding indexed historical bit.
+	inline bool SameFogOcclusion(const PackedNativeLight& a, const PackedNativeLight& b)
+	{
+		return a[0] == b[0] && a[2] == b[2] && a[3][0] == b[3][0] &&
+			(a[1][0] > 0.0f) == (b[1][0] > 0.0f);
+	}
+
 	struct NativeLightSettings
 	{
 		uint32_t unify = kDefaultRuntimeUnificationRadius;

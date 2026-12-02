@@ -18,6 +18,7 @@ namespace DX12Native
 	{
 		ID3D12Resource* resource = nullptr;
 		std::shared_ptr<const void> owner;
+		std::array<uint32_t, 3> size{};
 	};
 
 	/** @brief World-space cluster preparation; only completed compatible grids are exposed. */
@@ -32,6 +33,7 @@ namespace DX12Native
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
 		ClusterResource GetResource(uint32_t frame) const;
+		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;
 		void Reset();
 		json GetStatus() const;
 

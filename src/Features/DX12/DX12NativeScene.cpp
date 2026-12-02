@@ -254,6 +254,7 @@ void DX12NativeScene::PreShadowMaps()
 	// allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
+	PrepareFogVisibility();
 }
 
 void DX12NativeScene::OnOpaqueRasterReady()
@@ -271,7 +272,6 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
-	fogVisibility.RetireCompletedInputs();
 	shadows.BeginFrame(frame);
 	if (shadows.Get(frame))
 		return;
@@ -295,6 +295,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope, 1u);
+	PrepareFogVisibility(); // Caster observation, not surface visibility, feeds fog.
 	auto characters = characterCasters->Get(frame, built->scope);
 
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
@@ -423,7 +424,9 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 {
 	if (!loadingResetPending.exchange(false, std::memory_order_acq_rel))
 		return;
-	fogVisibility.Reset();
+	for (auto& stream : fogVisibility)
+		stream.Reset();
+	fogGrids = {};
 	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
 	if (characterCasters)
@@ -440,7 +443,9 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 
 void DX12NativeScene::OnRuntimeDisabled()
 {
-	fogVisibility.Reset();
+	for (auto& stream : fogVisibility)
+		stream.Reset();
+	fogGrids = {};
 	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
 	characterCasters.reset();
@@ -497,6 +502,8 @@ json DX12NativeScene::GetStatus() const
 {
 	json status = { { "active", globals::features::dx12Control.IsActive() },
 		{ "clusters", NativeLLF::GetRenderer().GetClusterStatus() },
+		{ "heightFog", fogVisibility[0].GetStatus() },
+		{ "viewAtmosphereFog", fogVisibility[1].GetStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto scheduler = DX12::PeekTaskScheduler()) {
@@ -576,28 +583,63 @@ void DX12NativeScene::RegisterUxActions()
 		[](const Feature* self, const json&) -> json { return static_cast<const DX12NativeScene*>(self)->GetStatus(); });
 }
 
-ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::FogReceiverGrid& grid)
+std::optional<DX12Native::FogInputs> DX12NativeScene::CaptureFogInputs(uint32_t frame) const
 {
-	auto* graphics = globals::game::graphicsState;
-	if (!backend || !graphics || !globals::features::dx12Control.UsesNativeLLF() ||
-		!globals::game::cameraNear || !globals::game::cameraFar)
-		return nullptr;
-
-	const uint32_t frame = graphics->GetFrameCount();
-	const auto common = ClusteredLighting::GetActiveFrameData();
+	if (!IsNativeFrameReady() || !globals::features::dx12Control.UsesNativeLLF())
+		return std::nullopt;
 	const auto inventory = NativeLLF::Get().Get(frame);
 	const auto scene = acceleration.GetScene();
-	if (!IsNativeFrameReady() || !common.ClusteredLightCount || !inventory || !scene ||
-		scene->scope != shadowLightScope.load(std::memory_order_acquire))
-		return nullptr;
+	if (!inventory || inventory->sources.empty() || !scene ||
+		scene->scope != shadowLightScope.load(std::memory_order_acquire) || inventory->scope != scene->scope)
+		return std::nullopt;
 	const auto& camera = globals::game::frameBufferCached.nonVR;
-	const auto cluster = NativeLLF::GetRenderer().GetClusterResource(frame);
-	const DX12Native::FogInputs inputs{
-		inventory, scene, characterCasters ? characterCasters->Get(frame, scene->scope) : nullptr,
-		camera.CameraProjUnjitteredInverse, camera.CameraViewInverse, camera.CameraPosAdjust, cluster.owner, frame
+	auto characters = characterCasters ? characterCasters->Get(frame, scene->scope) : nullptr;
+	if (!characters && characterCasters)
+		characters = characterCasters->Get(frame - 1u, scene->scope);
+	return DX12Native::FogInputs{
+		inventory, scene, std::move(characters), camera.CameraProjUnjitteredInverse,
+		camera.CameraViewInverse, camera.CameraViewProjUnjittered, camera.CameraView,
+		camera.CameraPosAdjust, {}, frame
 	};
-	return fogVisibility.Begin(*backend, grid, inputs, cluster.resource,
-		common.ClusterSize, common.ClusteredLightCount, *globals::game::cameraNear, *globals::game::cameraFar);
+}
+
+void DX12NativeScene::RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs)
+{
+	if (!fogGrids[stream] || !globals::game::cameraNear || !globals::game::cameraFar)
+		return;
+	const auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inputs.inventory);
+	auto observed = inputs;
+	observed.clusterOwner = cluster.owner;
+	fogVisibility[stream].Request(globals::d3d::device, globals::d3d::context, *fogGrids[stream], observed,
+		cluster.resource, cluster.size.data(), *globals::game::cameraNear, *globals::game::cameraFar);
+}
+
+void DX12NativeScene::PrepareFogVisibility()
+{
+	if (!globals::game::graphicsState || (!fogGrids[0] && !fogGrids[1]))
+		return;
+	if (const auto inputs = CaptureFogInputs(globals::game::graphicsState->GetFrameCount()))
+		for (size_t stream = 0; stream < fogGrids.size(); ++stream)
+			RequestFogVisibility(stream, *inputs);
+}
+
+ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::FogReceiverGrid& grid)
+{
+	EndFogVisibility();
+	const size_t stream = grid.distanceSlices ? 1u : 0u;
+	// Grid descriptions are engine observations. Persistent producers receive
+	// them at their early hooks; this offer also handles first use and resize.
+	fogGrids[stream] = grid;
+	if (!globals::game::graphicsState)
+		return nullptr;
+	const auto inputs = CaptureFogInputs(globals::game::graphicsState->GetFrameCount());
+	if (!inputs)
+		return nullptr;
+	const auto common = ClusteredLighting::GetActiveFrameData();
+	if (common.ClusteredLightCount != inputs->inventory->sources.size())
+		return nullptr;
+	RequestFogVisibility(stream, *inputs);
+	return fogVisibility[stream].Acquire(grid, *inputs);
 }
 
 void DX12NativeScene::RetireNativeVisibility()

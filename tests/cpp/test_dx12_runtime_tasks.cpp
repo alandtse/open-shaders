@@ -648,3 +648,27 @@ TEST_CASE("Resident clusters localize dynamic membership changes and preserve st
 	CHECK_FALSE(GridCovers(grid, next));
 	CHECK(SameGrid(grid, grid));
 }
+
+
+TEST_CASE("Fog occlusion generations ignore positive intensity changes but reject changed rays", "[dx12][fog]")
+{
+	using namespace DX12Native;
+	PackedNativeLight first{};
+	first[0] = { 1, 2, 3, 500 };
+	first[1][0] = 2;
+	first[3][0] = 1;
+	auto next = first;
+	next[1][0] = 9;
+	CHECK(SameFogOcclusion(first, next));
+	next[1][0] = 0;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[0][0] += 1;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[2][3] = 1;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[3][0] = 2;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+}

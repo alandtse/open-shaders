@@ -23,6 +23,7 @@ namespace NativeLLF
 		void Reset();
 		void ResetClusterPublication() { clusters.Reset(); }
 		DX12Native::ClusterResource GetClusterResource(uint32_t frame) const { return clusters.GetResource(frame); }
+		DX12Native::ClusterResource GetCompletedClusterResource(const Frame& inventory) const { return clusters.GetCompletedResource(inventory); }
 		json GetClusterStatus() const { return clusters.GetStatus(); }
 		void ConfigureDirectionalHair(bool enabled) { common.SunLitHair = enabled; }
 		bool SunLitHairEnabled() const { return common.SunLitHair != 0; }

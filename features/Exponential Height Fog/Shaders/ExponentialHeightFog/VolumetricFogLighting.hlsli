@@ -137,15 +137,77 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 
 #if defined(LIGHT_LIMIT_FIX)
 #	if defined(NATIVE_LLF)
+#		include "Common/NativeFogPublication.hlsli"
 Texture2DArray<uint> NativeFogVisibility : register(t38);
+
+uint NativeFogWord(uint word)
+{
+	return NativeFogVisibility.Load(int4(LightLimitFix::NativeFroxelTexel(word), 0));
+}
+
+float4 NativeFogVector(uint word)
+{
+	return asfloat(uint4(NativeFogWord(word), NativeFogWord(word + 1u),
+		NativeFogWord(word + 2u), NativeFogWord(word + 3u)));
+}
+
+// Project the actual world receiver into the completed producer's lattice.
+// Never index historical visibility by today's camera-space coordinates.
+uint2 NativeFogReceiver(float3 worldPosition)
+{
+	const uint2 invalid = uint2(0xffffffffu, 0u);
+	if (NativeFogWord(0u) != kFogPublicationMagic)
+		return invalid;
+	const uint3 size = uint3(NativeFogWord(1u), NativeFogWord(2u), NativeFogWord(3u));
+	const uint count = NativeFogWord(4u);
+	const uint words = NativeFogWord(5u);
+	if (any(size == 0u) || count == 0u || count > kFogEmitterCapacity || words != (count + 31u) / 32u)
+		return invalid;
+	const float4 eye = NativeFogVector(8u);
+	const float4 slices = NativeFogVector(12u);
+	const float4x4 viewProjection = float4x4(NativeFogVector(16u), NativeFogVector(20u), NativeFogVector(24u), NativeFogVector(28u));
+	const float4x4 view = float4x4(NativeFogVector(32u), NativeFogVector(36u), NativeFogVector(40u), NativeFogVector(44u));
+	const float3 relative = worldPosition - eye.xyz;
+	const float4 clip = mul(viewProjection, float4(relative, 1.0f));
+	if (!all(isfinite(clip)) || clip.w <= 0.0f)
+		return invalid;
+	const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+	if (any(uv < 0.0f) || any(uv >= 1.0f))
+		return invalid;
+	float slice;
+	if (NativeFogWord(6u) != 0u) {
+		const float distance = length(relative);
+		if (distance < slices.x || distance >= slices.y || slices.z <= 0.0f || slices.w <= 0.0f)
+			return invalid;
+		slice = size.z * log2(1.0f + (distance - slices.x) / slices.z) / slices.w;
+	} else {
+		const float depth = abs(mul(view, float4(relative, 1.0f)).z);
+		const float argument = depth * slices.x + slices.y;
+		if (argument <= 0.0f || slices.z <= 0.0f)
+			return invalid;
+		slice = log2(argument) * slices.z;
+	}
+	if (!isfinite(slice) || slice < 0.0f || slice >= size.z)
+		return invalid;
+	const uint3 coord = uint3(uv * float2(size.xy), slice);
+	return uint2(kFogMetadataWords + words * (coord.x + size.x * (coord.y + size.y * coord.z)), count);
+}
 #	endif
 
-float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint3 coord, uint sourceIndex)
+float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex, uint2 fogReceiver, uint sourceIndex)
 {
 #	if defined(NATIVE_LLF)
-	const uint wordsPerFroxel = (SharedData::lightLimitFixSettings.ClusteredLightCount + 31u) / 32u;
-	const uint word = (coord.x + VolumetricFogGridSize.x * (coord.y + VolumetricFogGridSize.y * coord.z)) * wordsPerFroxel + (sourceIndex >> 5);
-	const uint visibility = NativeFogVisibility.Load(int4(LightLimitFix::NativeFroxelTexel(word), 0));
+	// The producer's bit index is valid only for the same ray geometry.
+	// Changed, inserted or reordered emitters remain unshadowed until a
+	// matching generation arrives; never read another emitter's bit.
+	if (fogReceiver.x == 0xffffffffu || sourceIndex >= fogReceiver.y)
+		return 1.0f;
+	const uint tokenWord = kFogHeaderWords + sourceIndex * 2u;
+	const uint2 token = uint2(NativeFogWord(tokenWord), NativeFogWord(tokenWord + 1u));
+	const uint2 currentToken = uint2(asuint(light.positionWS[0].w), asuint(light.positionWS[1].w));
+	if (all(token == 0u) || any(token != currentToken))
+		return 1.0f;
+	const uint visibility = NativeFogWord(fogReceiver.x + (sourceIndex >> 5u));
 	return (visibility & (1u << (sourceIndex & 31u))) == 0u ? 1.0f : 0.0f;
 #	else
 	float shadow = 1.0f;
@@ -205,6 +267,10 @@ float3 AccumulateLocalLightScattering(
 
 	float phaseG = SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution;
 	float3 localScattering = 0.0f.xxx;
+	uint2 fogReceiver = uint2(0xffffffffu, 0u);
+#	if defined(NATIVE_LLF)
+	fogReceiver = NativeFogReceiver(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+#	endif
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
 		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
@@ -226,7 +292,7 @@ float3 AccumulateLocalLightScattering(
 		if (attenuation < 1e-5f)
 			continue;
 
-		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex, coord, clusteredLightIndex);
+		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex, fogReceiver, clusteredLightIndex);
 		if (attenuation < 1e-5f)
 			continue;
 

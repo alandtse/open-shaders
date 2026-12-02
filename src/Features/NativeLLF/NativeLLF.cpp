@@ -157,7 +157,7 @@ namespace NativeLLF
 			light.positionWS[1].data = position;
 		}
 
-		std::atomic<uint64_t> publicationSerial{ 0 }, rasterSerial{ 0 };
+		std::atomic<uint64_t> publicationSerial{ 0 }, rasterSerial{ 0 }, occlusionSerial{ 0 };
 
 		float ConeFalloff(const Source& source, const float3& direction, float distanceSquared)
 		{
@@ -1095,6 +1095,7 @@ namespace NativeLLF
 			frame->raster = std::move(outputRaster);
 			frame->groupingPublications = owner->groupingPublications;
 			frame->backgroundGroupingPublications = owner->groupingPublications;
+			const auto& previous = owner->previous;
 			frame->nativeLights.reserve(frame->sources.size());
 			frame->packedEmitters.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
@@ -1104,10 +1105,26 @@ namespace NativeLLF
 				raster.nativeShadow = light.nativeShadowEligible ? i : DX12Native::kNoLightShadow;
 				SetWorldPosition(raster, light.position);
 				frame->nativeLights.push_back(light);
-				frame->packedEmitters.push_back(DX12Native::PackNativeLight(light));
+				auto packed = DX12Native::PackNativeLight(light);
+				uint64_t token = 0;
+				if (previous && previous->scope == frame->scope && previous->cell == frame->cell &&
+					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch &&
+					i < previous->packedEmitters.size() && i < previous->raster.size() &&
+					DX12Native::SameFogOcclusion(previous->packedEmitters[i], packed)) {
+					const auto& old = previous->raster[i];
+					token = uint64_t(old.positionWS[0].pad0) | (uint64_t(old.positionWS[1].pad0) << 32);
+				}
+				if (!token)
+					token = occlusionSerial.fetch_add(1, std::memory_order_relaxed) + 1;
+				// Reuse existing padding and reserved packed-light lanes. The
+				// raster ABI remains 112 bytes and the native ABI remains 64.
+				raster.positionWS[0].pad0 = uint32_t(token);
+				raster.positionWS[1].pad0 = uint32_t(token >> 32);
+				packed[3][1] = std::bit_cast<float>(raster.positionWS[0].pad0);
+				packed[3][2] = std::bit_cast<float>(raster.positionWS[1].pad0);
+				frame->packedEmitters.push_back(packed);
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-			const auto& previous = owner->previous;
 			// Compute conservative spatial compatibility once on the native
 			// producer. DX11 never walks the emitter array to validate clusters.
 			{

@@ -86,6 +86,7 @@ if(NATIVE_SHADOW_DXC)
         DEPENDS
             "${_fog_source}"
             "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeFogPublication.hlsli"
             ${_shadow_contracts}
         VERBATIM
     )
