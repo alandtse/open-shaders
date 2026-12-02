@@ -20,6 +20,9 @@ namespace DX12Native
 	RT_CONST uint kShadowVariantCount = 2u;
 	RT_CONST uint kMaxLightVisibilitySlots = 2048u;
 	RT_CONST uint kShadowTracePipelineCount = kShadowVariantCount + 1u;
+	RT_CONST uint kSurfacePublicationMagic = 0x53555232u;
+	RT_CONST uint kSurfaceHeaderWords = 40u;
+	RT_CONST uint kMaxSurfacePublicationAge = 2u;
 
 	RT_FUNC uint SanitizeRTQuality(uint quality)
 	{

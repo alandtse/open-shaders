@@ -12,6 +12,7 @@ cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
 	row_major float4x4 InverseView;
+	row_major float4x4 ViewProjection;
 	float4 PositionAdjust;
 	uint2 Size;
 	uint LightCount;
@@ -117,6 +118,34 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	}
 	GroupMemoryBarrierWithGroupSync();
 }
+#ifdef NATIVE_LIGHT_SLICES
+void WriteSurfaceMetadata(uint2 pixel)
+{
+	const uint word = pixel.y * PhysicalSize.x + pixel.x;
+	if (word >= kSurfaceHeaderWords + 2u * LightSlotCount)
+		return;
+	uint value = 0u;
+	if (word == 0u)
+		value = kSurfacePublicationMagic;
+	else if (word == 1u)
+		value = LightSlotCount;
+	else if (word == 2u)
+		value = FrameIndex;
+	else if (word >= 4u && word < 8u)
+		value = asuint(PositionAdjust[word - 4u]);
+	else if (word >= 8u && word < 24u)
+		value = asuint(ViewProjection[(word - 8u) / 4u][(word - 8u) % 4u]);
+	else if (word >= 24u && word < 40u)
+		value = asuint(InverseProjection[(word - 24u) / 4u][(word - 24u) % 4u]);
+	else if (word >= kSurfaceHeaderWords && word < kSurfaceHeaderWords + 2u * LightSlotCount) {
+		const uint token = word - kSurfaceHeaderWords;
+		value = asuint(Lights[(token / 2u) * LightStride + 3u][1u + token % 2u]);
+	}
+	else
+		return;
+	LightMask[uint3(pixel, ShadowVisibilityCapacity(LightSlotCount))] = value;
+}
+#endif
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
 	uint2 p;
@@ -130,6 +159,9 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
 		return;
+#ifdef NATIVE_LIGHT_SLICES
+	WriteSurfaceMetadata(packed);
+#endif
 	if (!valid) {
 		RawMask[packed] = float2(1, 0);
 		return;
