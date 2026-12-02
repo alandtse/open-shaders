@@ -6056,6 +6056,7 @@
     "menu.presets.export_scene_title": "Fichiers de scène",
     "menu.presets.export_scenes_none": "Cette source ne contient aucun paramètre de scène enregistré.",
     "menu.presets.export_source_failed": "Impossible de lire les sources enregistrées. Consultez le journal et rouvrez Créer un préréglage.",
+    "menu.presets.export_source_os": "Paramètres OS",
     "menu.presets.export_source_preset": "Préréglages activés",
     "menu.presets.export_source_user": "Modifications personnelles enregistrées",
     "menu.presets.file_unreadable": "Impossible de lire ce fichier. Consultez le journal avant de le modifier.",

@@ -7098,6 +7098,7 @@
     "menu.presets.export_scene_title": "Scenfiler",
     "menu.presets.export_scenes_none": "Källan innehåller inga sparade sceninställningar.",
     "menu.presets.export_source_failed": "Kunde inte läsa de sparade exportkällorna. Kontrollera loggen och öppna Skapa förval igen.",
+    "menu.presets.export_source_os": "OS-inställningar",
     "menu.presets.export_source_preset": "Aktiverade förval",
     "menu.presets.export_source_user": "Sparade egna ändringar",
     "menu.presets.file_unreadable": "Filen kunde inte läsas. Kontrollera loggen innan du redigerar den.",

@@ -7106,6 +7106,7 @@
     "menu.presets.export_scene_title": "场景文件",
     "menu.presets.export_scenes_none": "此来源没有已保存的场景设置。",
     "menu.presets.export_source_failed": "无法读取已保存的导出来源。请检查日志并重新打开创建预设。",
+    "menu.presets.export_source_os": "OS 设置",
     "menu.presets.export_source_preset": "已启用的预设",
     "menu.presets.export_source_user": "已保存的个人修改",
     "menu.presets.file_unreadable": "无法读取此文件。请先检查日志再编辑。",

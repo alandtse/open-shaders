@@ -6056,6 +6056,7 @@
     "menu.presets.export_scene_title": "シーンファイル",
     "menu.presets.export_scenes_none": "このソースには保存済みのシーン設定がありません。",
     "menu.presets.export_source_failed": "保存済みのエクスポート元を読み込めませんでした。ログを確認し、プリセット作成を開き直してください。",
+    "menu.presets.export_source_os": "OS 設定",
     "menu.presets.export_source_preset": "有効なプリセット",
     "menu.presets.export_source_user": "保存済みの個人設定",
     "menu.presets.file_unreadable": "このファイルを読み込めませんでした。編集する前にログを確認してください。",

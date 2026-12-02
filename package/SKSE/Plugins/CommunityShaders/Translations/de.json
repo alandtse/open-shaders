@@ -6055,6 +6055,7 @@
     "menu.presets.export_scene_title": "Szenendateien",
     "menu.presets.export_scenes_none": "Diese Quelle enthält keine gespeicherten Szeneneinstellungen.",
     "menu.presets.export_source_failed": "Gespeicherte Exportquellen konnten nicht gelesen werden. Prüfe das Protokoll und öffne Preset erstellen erneut.",
+    "menu.presets.export_source_os": "OS-Einstellungen",
     "menu.presets.export_source_preset": "Aktive Presets",
     "menu.presets.export_source_user": "Gespeicherte eigene Änderungen",
     "menu.presets.file_unreadable": "Diese Datei konnte nicht gelesen werden. Vor dem Bearbeiten das Protokoll prüfen.",

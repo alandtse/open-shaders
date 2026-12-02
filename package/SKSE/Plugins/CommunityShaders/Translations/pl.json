@@ -6044,6 +6044,7 @@
     "menu.presets.export_scene_title": "Pliki scen",
     "menu.presets.export_scenes_none": "To źródło nie zawiera zapisanych ustawień scen.",
     "menu.presets.export_source_failed": "Nie można odczytać zapisanych źródeł eksportu. Sprawdź dziennik i ponownie otwórz Utwórz preset.",
+    "menu.presets.export_source_os": "Ustawienia OS",
     "menu.presets.export_source_preset": "Włączone presety",
     "menu.presets.export_source_user": "Zapisane zmiany użytkownika",
     "menu.presets.file_unreadable": "Nie udało się odczytać tego pliku. Przed edycją sprawdź dziennik.",
