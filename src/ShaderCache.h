@@ -434,7 +434,12 @@ namespace SIE
 		static constexpr uint64_t kTypeEpochMask = (uint64_t{ 1 } << kTypeEpochBits) - 1;
 		std::array<std::atomic<uint64_t>, RE::BSShader::Type::Total> typeEpoch{};  // bumped by ShaderCache::Clear(Type)
 		std::atomic<uint64_t> standaloneGeneration = 0;
+		std::atomic<uint64_t> standalonePendingCount = 0;
+		uint64_t standalonePendingWeight = 0;
 		mutable std::mutex compilationMutex;
+
+		/** @brief Records completion of a standalone shader task, updating weights and latching completionTime when all queues drain. */
+		void FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_weight, bool a_wasDiskHit);
 
 		/** Per-task timing record stored for post-mortem analysis and developer UI. */
 		struct SlowTaskRecord
@@ -501,6 +506,8 @@ namespace SIE
 
 		/** @brief Returns a copy of every task record collected for the current build. */
 		std::vector<SlowTaskRecord> GetAllTaskRecords() const;
+		/** @brief Appends a standalone shader timing record when its generation is still current. */
+		void RecordStandaloneTaskTiming(uint64_t a_standaloneGeneration, SlowTaskRecord a_record);
 		/** Returns current-generation records and their phase window from one locked snapshot. */
 		TaskTimingSnapshot GetTaskTimingSnapshot() const;
 		/** Returns cached duration buckets without copying the task records. */
@@ -517,6 +524,18 @@ namespace SIE
 		std::optional<ParallelismStats> GetParallelismStats() const;
 
 	private:
+		struct CompletionSummary
+		{
+			bool shouldEmit = false;
+			uint64_t completed = 0;
+			uint64_t failed = 0;
+			uint64_t total = 0;
+			double durationMs = 0.0;
+		};
+
+		bool TryLatchCompletionLocked(LARGE_INTEGER a_now, CompletionSummary& a_out);
+		void EmitCompletionSummary(const CompletionSummary& a_summary) const;
+		void RecordTaskTimingLocked(SlowTaskRecord a_record);
 		void RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record);
 		TaskDurationStats taskDurationStats;
 		uint64_t taskDurationGeneration = 0;
@@ -939,6 +958,8 @@ namespace SIE
 		uint64_t GetTotalTasks();
 		/** @brief Standalone compiles queued or running in the current standalone generation. */
 		uint32_t GetStandalonePending();
+		/** @brief Returns completed and total standalone shader counts for the active generation. */
+		void GetStandaloneProgress(uint64_t& a_completed, uint64_t& a_total);
 		uint64_t GetDiskHitTasks();
 		uint64_t GetDigestComputeCount();
 		int64_t GetDigestComputeTimeUs();
