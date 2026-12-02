@@ -181,7 +181,7 @@ namespace DX12Native
 		a_build.bottom->acceleration = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::BLAS");
 		a_build.scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DX12NativeScene::BLASScratch");
+			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASScratch");
 		Begin(a_build);
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
@@ -247,7 +247,7 @@ namespace DX12Native
 		top->acceleration = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::TLAS");
 		a_build.scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DX12NativeScene::TLASScratch");
+			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};

@@ -599,8 +599,8 @@ namespace DX12Native
 					const auto buffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state) {
 						return Buffer(device.get(), bytes, D3D12_HEAP_TYPE_DEFAULT, state, uav);
 					};
-					next->positions = buffer(positionBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-					next->scratch = buffer(scratchBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					next->positions = buffer(positionBytes, D3D12_RESOURCE_STATE_COMMON);
+					next->scratch = buffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON);
 					next->bottom = buffer(bottomInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 					next->acceleration = buffer(topInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 				} else {
@@ -757,7 +757,7 @@ namespace DX12Native
 							if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 								continue;
 							blas = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-							auto scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+							auto scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
 							D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 							build.Inputs = input;
 							build.DestAccelerationStructureData = blas->GetGPUVirtualAddress();
@@ -794,7 +794,7 @@ namespace DX12Native
 					if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 						throw std::runtime_error("Rigid TLAS unsupported");
 					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
 					next->instance = makeBuffer(uint64_t(kMaxMovers + 1) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
 				}
 				UpdateTable(next->instance.get(), instances);
