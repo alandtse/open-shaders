@@ -242,10 +242,14 @@ namespace SnowDeformationMath
 		return a_gathering && a_carve > 0.0f && (a_snowDrag || a_floatCandidate);
 	}
 
-	/** @brief External snow depression excluding the item's own stamped dent so floating items do not dig themselves down. */
-	inline float ExternalDepression(float a_depression, float a_ownDent)
+	/** @brief External snow depression under a max-combined field: ignore readings explained by the item's own dent, and return the full reading when a deeper external print exceeds it. */
+	inline float ExternalDepression(float a_depression, float a_ownDent, float a_tolerance = 0.05f)
 	{
-		return std::max(a_depression - std::max(a_ownDent, 0.0f), 0.0f);
+		if (a_depression <= 0.0f)
+			return 0.0f;
+		if (a_ownDent > 0.0f && a_depression <= a_ownDent + std::max(a_tolerance, 0.0f))
+			return 0.0f;
+		return a_depression;
 	}
 
 	/** @brief Whether an object contact carves the snow: not while a float candidate has no snow under it (no fresh probe read, or a read of zero), nor when too light. */

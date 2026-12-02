@@ -272,8 +272,11 @@ TEST_CASE("A float candidate holds its press until a positive read, then floats"
 	REQUIRE(rest > 1.0f);
 	REQUIRE(Math::PressesSnow(false, 0.25f, minWeightScale));
 	REQUIRE_FALSE(Math::PressesSnow(false, 0.05f, minWeightScale));
+	REQUIRE(Math::ExternalDepression(2.0f, 2.0f) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(2.03f, 2.0f) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(6.0f, 2.0f) == Approx(6.0f));
 	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(2.0f, 2.0f), 0.25f) == Approx(rest));
-	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(6.0f, 2.0f), 0.25f) < rest);
+	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(6.0f, 2.0f), 0.25f) == Approx(Math::RestHeight(blanket, 6.0f, 0.25f)));
 }
 
 TEST_CASE("Objects are probed only while gathering over carvable snow that needs a reading", "[snow-deformation]")
