@@ -38,9 +38,9 @@ void StoreFogWord(uint offset, uint value)
 
 void PublishFogMetadata(uint3 coord)
 {
-	const uint linear = coord.x + GridSize.x * (coord.y + GridSize.y * coord.z);
+	const uint receiverIndex = coord.x + GridSize.x * (coord.y + GridSize.y * coord.z);
 	const uint receivers = GridSize.x * GridSize.y * GridSize.z;
-	if (linear == 0u) {
+	if (receiverIndex == 0u) {
 		StoreFogWord(0u, kFogPublicationMagic);
 		StoreFogWord(1u, GridSize.x);
 		StoreFogWord(2u, GridSize.y);
@@ -58,7 +58,7 @@ void PublishFogMetadata(uint3 coord)
 			}
 		}
 	}
-	for (uint light = linear; light < LightCount; light += receivers) {
+	for (uint light = receiverIndex; light < LightCount; light += receivers) {
 		const uint2 token = asuint(Lights[light * kLightStride + 3u].yz);
 		StoreFogWord(kFogHeaderWords + light * 2u, token.x);
 		StoreFogWord(kFogHeaderWords + light * 2u + 1u, token.y);
