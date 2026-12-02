@@ -40,6 +40,44 @@ namespace DX12Native
 	{
 		using Cell = std::array<int64_t, 3>;
 
+		// Choose one complete effective RGB emission, never sum channels across lights.
+		// Luminance uses the same weights as the native packed-emitter ABI.
+		struct PeakEmission
+		{
+			double strength = -1.0;
+			std::array<double, 3> rgb{};
+
+			template <class Color>
+			double Consider(const Color& color, float emissionFade)
+			{
+				const double fade = std::max(0.0f, emissionFade);
+				const std::array<double, 3> value{ std::max(0.0f, color.x) * fade,
+					std::max(0.0f, color.y) * fade, std::max(0.0f, color.z) * fade };
+				const double weight = .2126 * value[0] + .7152 * value[1] + .0722 * value[2];
+				if (weight > strength) {
+					strength = weight;
+					rgb = value;
+				}
+				return weight;
+			}
+
+			template <class Light>
+			double Consider(const Light& light)
+			{
+				return Consider(light.color, light.fade);
+			}
+
+			template <class Light>
+			void Apply(Light& light) const
+			{
+				const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
+				light.color.x = toFloat(rgb[0]);
+				light.color.y = toFloat(rgb[1]);
+				light.color.z = toFloat(rgb[2]);
+				light.fade = 1.0f;
+			}
+		};
+
 		template <class Position>
 		Cell CellOf(const Position& p, uint32_t radius)
 		{
@@ -111,7 +149,7 @@ namespace DX12Native
 	/** @brief Preserve prepared authority; merge remaining same-owner runtime emitters around deterministic anchors. */
 	template <class Light>
 	std::vector<Light> ConsolidateFullShadowLights(std::span<const Light> prepared,
-		std::span<const Light> runtime, uint32_t unifyRadius, uint32_t excludeRadius, bool additivePreparedEmission = false, FullShadowGrouping* grouping = nullptr)
+		std::span<const Light> runtime, uint32_t unifyRadius, uint32_t excludeRadius, bool includePreparedNeighbors = false, FullShadowGrouping* grouping = nullptr)
 	{
 		using namespace FullShadowDetail;
 		if (grouping) {
@@ -137,7 +175,10 @@ namespace DX12Native
 			if (FinitePosition(light))
 				ordered.push_back(&light);
 		std::ranges::sort(ordered, {}, [](const Light* light) { return light->runtimeIdentity; });
-		std::vector<std::array<double, 3>> contributions(additivePreparedEmission ? prepared.size() : 0);
+		std::vector<PeakEmission> peaks(includePreparedNeighbors ? prepared.size() : 0);
+		std::vector<bool> absorbed(peaks.size(), false);
+		for (size_t i = 0; i < peaks.size(); ++i)
+			peaks[i].Consider(prepared[i]);
 		for (const auto* source : ordered) {
 			const auto& light = *source;
 			size_t nearest = prepared.size();
@@ -149,36 +190,22 @@ namespace DX12Native
 						nearest = i;
 						nearestDistance = distance;
 					}
-					return nearest != prepared.size() && !additivePreparedEmission;
+					return nearest != prepared.size() && !includePreparedNeighbors;
 				});
 			if (nearest == prepared.size()) {
 				candidates.push_back(light);
 				if (grouping)
 					sourceOrdinals.push_back(size_t(source - runtime.data()));
-			} else if (additivePreparedEmission) {
+			} else if (includePreparedNeighbors) {
 				if (grouping)
 					grouping->preparedRuntime[nearest].push_back(size_t(source - runtime.data()));
-				const double fade = std::max(0.0f, light.fade);
-				contributions[nearest][0] += std::max(0.0f, light.color.x) * fade;
-				contributions[nearest][1] += std::max(0.0f, light.color.y) * fade;
-				contributions[nearest][2] += std::max(0.0f, light.color.z) * fade;
+				peaks[nearest].Consider(light);
+				absorbed[nearest] = true;
 			}
 		}
-		for (size_t i = 0; i < contributions.size(); ++i) {
-			const auto& sum = contributions[i];
-			if (sum[0] == 0 && sum[1] == 0 && sum[2] == 0)
-				continue;
-			auto& light = result[i];
-			const double fade = std::max(0.0f, light.fade);
-			const auto combine = [fade](float color, double addition) {
-				return float(std::min(double(std::max(0.0f, color)) * fade + addition,
-					double(std::numeric_limits<float>::max())));
-			};
-			light.color.x = combine(light.color.x, sum[0]);
-			light.color.y = combine(light.color.y, sum[1]);
-			light.color.z = combine(light.color.z, sum[2]);
-			light.fade = 1.0f;
-		}
+		for (size_t i = 0; i < peaks.size(); ++i)
+			if (absorbed[i])
+				peaks[i].Apply(result[i]);
 		if (!unifyRadius) {
 			if (grouping)
 				for (auto ordinal : sourceOrdinals) grouping->runtimeGroups.push_back({ ordinal });
@@ -212,19 +239,12 @@ namespace DX12Native
 				});
 			if (members.size() > 1) {
 				std::ranges::sort(members);
-				double red = 0, green = 0, blue = 0, weightSum = 0;
+				PeakEmission peak;
+				double weightSum = 0;
 				double x = 0, y = 0, z = 0, plainX = 0, plainY = 0, plainZ = 0;
 				for (const auto j : members) {
 					const auto& source = candidates[j];
-					const double fade = std::max(0.0f, source.fade);
-					const double r = std::max(0.0f, source.color.x) * fade;
-					const double g = std::max(0.0f, source.color.y) * fade;
-					const double b = std::max(0.0f, source.color.z) * fade;
-					constexpr std::array<double, 3> luminance{ .2126, .7152, .0722 };
-					const double weight = luminance[0] * r + luminance[1] * g + luminance[2] * b;
-					red += r;
-					green += g;
-					blue += b;
+					const double weight = peak.Consider(source);
 					weightSum += weight;
 					x += weight * source.position.x;
 					y += weight * source.position.y;
@@ -235,13 +255,7 @@ namespace DX12Native
 					merged.radius = std::max(merged.radius, source.radius);
 					merged.emitterRadius = std::max(merged.emitterRadius, source.emitterRadius);
 				}
-				const auto toFloat = [](double value) {
-					return float(std::min(value, double(std::numeric_limits<float>::max())));
-				};
-				merged.color.x = toFloat(red);
-				merged.color.y = toFloat(green);
-				merged.color.z = toFloat(blue);
-				merged.fade = 1.0f;
+				peak.Apply(merged);
 				const double count = double(members.size());
 				merged.position.x = float(weightSum > 0 ? x / weightSum : plainX / count);
 				merged.position.y = float(weightSum > 0 ? y / weightSum : plainY / count);

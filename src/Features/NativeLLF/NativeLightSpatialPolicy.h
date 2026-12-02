@@ -65,7 +65,7 @@ namespace NativeLLF::SpatialPolicy
 	}
 
 	// Prepared anchors always win over compatible nearby runtime emitters.
-	// Keep all excluded ordinals even when additive emission is disabled.
+	// Keep all excluded ordinals for the peak-emission reduction.
 	// Runtime groups are spatially anchored, not tied to an engine owner.
 	inline void BuildGrouping(Publication& publication)
 	{

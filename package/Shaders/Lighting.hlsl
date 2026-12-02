@@ -3603,7 +3603,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			if defined(NATIVE_LLF)
 			float nativeVisibility;
 			if (ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, localShadowPosition, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
-				shadowComponent = nativeVisibility;
+				shadowComponent = lerp(1.0f, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
 				shadowCoverage = true;
 			}
 #			else

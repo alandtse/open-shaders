@@ -944,8 +944,8 @@ namespace NativeLLF
 				auto& source = frame->sources[anchor];
 				auto& light = source.light;
 				auto& raster = frame->raster[anchor];
-				const bool additive = moveOrigin || settings.additive;
-				double red = 0, green = 0, blue = 0, x = 0, y = 0, z = 0, weightSum = 0;
+				DX12Native::FullShadowDetail::PeakEmission peak;
+				double x = 0, y = 0, z = 0, weightSum = 0;
 				bool stationary = source.flickers;
 				bool allStrict = raster.lightFlags.any(F::PortalStrict);
 				std::array<uint32_t, 4> rooms{};
@@ -955,14 +955,8 @@ namespace NativeLLF
 					const auto& member = frame->sources[index];
 					const auto& value = member.light;
 					const auto& data = frame->raster[index];
-					const double r = std::max(0.0f, value.color.x) * value.fade;
-					const double g = std::max(0.0f, value.color.y) * value.fade;
-					const double b = std::max(0.0f, value.color.z) * value.fade;
-					const double weight = .2126 * r + .7152 * g + .0722 * b;
+					const double weight = peak.Consider(value);
 					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
-					red += r;
-					green += g;
-					blue += b;
 					weightSum += weight;
 					x += weight * position.x;
 					y += weight * position.y;
@@ -999,20 +993,16 @@ namespace NativeLLF
 				if (count == 1)
 					return;
 				light.unifiedCount = count;
-				// Prepared non-additive absorbs its neighbors without inheriting
-				// their emission, attenuation, room mask or shadow properties.
-				if (additive) {
-					const auto toFloat = [](double value) { return float(std::min(value, double(std::numeric_limits<float>::max()))); };
-					light.color = { toFloat(red), toFloat(green), toFloat(blue) };
-					light.fade = 1.0f;
-					if (moveOrigin && weightSum > 0)
-						light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
-				}
+				// Preserve prepared geometry authority, but inherit only the strongest
+				// constituent emission, never the sum of neighboring lights.
+				peak.Apply(light);
+				if (moveOrigin && weightSum > 0)
+					light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
 				if (!moveOrigin)
 					light.position = source.restPosition;
 
 				// A flickering cluster is a stationary emitter for its stable
-				// membership, including radiance and radius, not just its origin.
+				// membership and radius. Re-evaluate peak emission every publication.
 				const uint64_t key = source.prepared && light.referenceID ?
 				                         (1ull << 63) | light.referenceID :
 				                         runtimeGroupKey;
@@ -1022,8 +1012,6 @@ namespace NativeLLF
 						const auto& frozen = found->second;
 						if (frozen.cell == frame->cell && frozen.frame == owner->lastFrame && frozen.members == membership) {
 							light.position = frozen.value.position;
-							light.color = frozen.value.color;
-							light.fade = frozen.value.fade;
 							light.radius = frozen.value.radius;
 							light.emitterRadius = frozen.value.emitterRadius;
 						}
@@ -1037,8 +1025,8 @@ namespace NativeLLF
 				raster.invRadius = 1.0f / light.radius;
 				if (raster.lightFlags.any(F::InverseSquare))
 					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-				// Prepared emitters remain authoritative even in additive mode:
-				// absorbed lights contribute emission, not a new portal footprint.
+				// Prepared emitters retain their spatial and portal authority:
+				// absorbed lights can supply peak emission, not a new portal footprint.
 				// A runtime group combines the known rooms; Force Portal Strict
 				// keeps that footprint even when an anonymous particle has no room.
 				if (moveOrigin) {

@@ -3,6 +3,7 @@
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightingFeature.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
@@ -20,6 +21,10 @@ void DX12Control::DrawSimpleSettings()
 
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
+	if (UsesNativeLLF() && globals::features::nativeLLF.loaded) {
+		ImGui::SeparatorText(T("feature.native_llf.name", "Native LLF"));
+		globals::features::nativeLLF.DrawSettings();
+	}
 	ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
 	globals::features::dx12Resources.DrawSettings();
 }

@@ -6819,7 +6819,6 @@
     "menu.dx12.resources.unlocalized": "Unlocalized rejection events: %u",
     "menu.dx12.resources.whole_cell": "Whole-cell residency (subdivisions bypassed)",
     "menu.dx12.resources.whole_cell_counts": "Shapes: %zu | Lights: %zu",
-    "menu.dx12.scene.additive_prepared_emission": "Add excluded runtime emission to prepared lights",
     "menu.dx12.scene.audit_caster_coverage": "Audit exact caster coverage",
     "menu.dx12.scene.caster_coverage_counts": "Covered: %llu | Unconfirmed: %llu",
     "menu.dx12.scene.debug_native_lights": "Preview native lights",

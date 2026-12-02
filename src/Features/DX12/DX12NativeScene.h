@@ -34,7 +34,7 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawDevSettings();
 	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
 	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
-	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
+	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), true, false }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
 	void RegisterUxActions() override;
 	json GetStatus() const;
@@ -106,7 +106,7 @@ private:
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	uint32_t boundVisibilityFrame = UINT32_MAX, lastShadowCaptureFrame = UINT32_MAX;
+	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
@@ -117,7 +117,6 @@ private:
 	bool WantsLightPreview() const;
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
-	std::atomic<bool> additivePreparedEmission{ true };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };

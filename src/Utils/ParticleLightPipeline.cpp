@@ -2,6 +2,7 @@
 #include "Utils/TracyZones.h"
 
 #include "Feature.h"
+#include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 
 #include "Globals.h"
@@ -953,14 +954,17 @@ namespace ParticleLighting
 			result.push_back(light);
 		};
 		LightData cluster{};
+		DX12Native::FullShadowDetail::PeakEmission peak;
 		float3 positionSum{};
 		uint32_t count = 0;
 		const auto flush = [&] {
 			if (!count)
 				return;
 			cluster.radius /= float(count);
+			peak.Apply(cluster);
 			append(cluster, positionSum / float(count) + eye);
 			cluster = {};
+			peak = {};
 			positionSum = {};
 			count = 0;
 		};
@@ -987,7 +991,7 @@ namespace ParticleLighting
 				}
 				if (!count)
 					cluster = emitter.MakeLight();
-				cluster.color += sample.emission;
+				peak.Consider(sample.emission, emitter.fade);
 				cluster.radius += sample.radius;
 				positionSum += sample.position - eye;
 				++count;

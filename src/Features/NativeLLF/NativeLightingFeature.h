@@ -19,6 +19,8 @@ namespace NativeLLF
 		bool HasShaderDefine(RE::BSShader::Type) override { return true; }
 		bool IsCore() const override { return true; }
 		bool IsAlwaysEnabled() const override { return true; }
+		bool IsInMenu() const override { return false; }
+		bool IsInFeatureList() const override { return false; }
 		bool SupportsVR() override { return false; }
 		void DrawSettings() override;
 		void RegisterUxActions() override;

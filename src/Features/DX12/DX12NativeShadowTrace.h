@@ -50,15 +50,14 @@ namespace DX12Native
 		uint32_t quality = kShadowQualityOffloading;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
+		uint64_t uploadedInventoryRevision = 0;
 		uint32_t pipelineVariant = 0;
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D12DescriptorHeap> clearDescriptors;
-		uint64_t geometryRevision = 0, contextEpoch = 0;
-		uintptr_t sceneIdentity = 0;
-		uint32_t scope = 0, cell = 0, characterFrame = UINT32_MAX;
-		bool hasCharacters = false;
+		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
+		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
 		uint32_t visibilityLightCount = 0;
 		// RG32F: weighted visibility and receiver distance (zero for invalid receivers).
@@ -80,25 +79,54 @@ namespace DX12Native
 			Failed,
 			Dispatched
 		};
-		Outcome LastOutcome() const;
-		uint32_t LastLightCount() const;
-		uint32_t LastVisibilityCount() const;
-		void ReportSkipped(Outcome outcome);
+		Outcome LastOutcome() const { return lastOutcome.load(std::memory_order_relaxed); }
+		uint32_t LastLightCount() const { return lastLightCount.load(std::memory_order_relaxed); }
+		uint32_t LastVisibilityCount() const { return lastVisibilityCount.load(std::memory_order_relaxed); }
+		void ReportSkipped(Outcome outcome)
+		{
+			lastLightCount.store(0, std::memory_order_relaxed);
+			lastVisibilityCount.store(0, std::memory_order_relaxed);
+			lastOutcome.store(outcome, std::memory_order_relaxed);
+		}
 		~ShadowMaskTrace();
-		/** @brief Offer an early pipeline warmup, independently of receiver depth. */
-		void Prepare(ID3D11Device* device, ID3D11DeviceContext* context);
-		/** @brief Publish immutable inputs into the coalescing native producer mailbox. */
-		void Request(ID3D11Device* device, ID3D11DeviceContext* context,
-			std::shared_ptr<const RasterFrame> raster, std::shared_ptr<const TopLevel> scene,
-			std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, const ShadowTraceControls& controls);
-		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
-		void Reset();
-		json GetStatus() const;
+		/** @brief Release completed, unborrowed inputs before the next raster capture. */
+		void BeginFrame(uint32_t frame);
+		/** @brief Prepare immutable pipeline state on the native CPU executor. */
+		void Prepare(const GraphicsBackend& requested);
+		void Dispatch(const GraphicsBackend& backend, std::shared_ptr<const RasterFrame> raster,
+			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
+			uint32_t frame, const ShadowTraceControls& controls);
+		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const
+		{
+			return current && current->frame == frame ? current : nullptr;
+		}
+		void Reset()
+		{
+			current.reset();
+			warmup.reset();
+			ReportSkipped(Outcome::None);
+			initializationFailed.fill(false);
+			failureLogged = false;
+		}
 
 	private:
-		struct State;
-		std::atomic<std::shared_ptr<State>> state{};
-		std::shared_ptr<State> EnsureState(ID3D11Device* device, ID3D11DeviceContext* context);
-		std::atomic<Outcome> skipped{ Outcome::None };
+		struct Warmup;
+		std::shared_ptr<Warmup> warmup;
+		void AdoptWarmup();
+		void Initialize(const GraphicsBackend& requested, uint32_t variant);
+		GraphicsBackend backend;
+		winrt::com_ptr<ID3D12Fence> completion;
+		SharedFence visibilityReady;
+		std::array<winrt::com_ptr<ID3D12RootSignature>, 2> roots;
+		std::array<winrt::com_ptr<ID3D12PipelineState>, kShadowTracePipelineCount> pipelines;
+		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
+		std::shared_ptr<ShadowMaskFrame> current;
+		uint64_t nextFence = 0;
+		VideoMemoryBudget videoBudget;
+		std::array<bool, kShadowTracePipelineCount> initializationFailed{};
+		bool failureLogged = false;
+		std::atomic<Outcome> lastOutcome{ Outcome::None };
+		std::atomic<uint32_t> lastLightCount{ 0 };
+		std::atomic<uint32_t> lastVisibilityCount{ 0 };
 	};
 }
