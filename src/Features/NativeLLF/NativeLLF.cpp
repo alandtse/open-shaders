@@ -481,6 +481,7 @@ namespace NativeLLF
 		std::array<RE::NiPoint3, 2> eyes{};
 		std::vector<Live> live;
 		std::vector<Prepared> prepared;
+		std::shared_ptr<const DX12::Grid> residency;
 		ParticleLighting::Pipeline::NativeSnapshot particles;
 	};
 
@@ -1107,6 +1108,40 @@ namespace NativeLLF
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			const auto& previous = owner->previous;
+			// Compute conservative spatial compatibility once on the native
+			// producer. DX11 never walks the emitter array to validate clusters.
+			{
+				using namespace DX12Native::WorldClusters;
+				std::vector<Sphere> observed;
+				observed.reserve(frame->sources.size());
+				for (size_t i = 0; i < frame->sources.size(); ++i) {
+					const auto& p = frame->sources[i].light.position;
+					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius });
+				}
+				const auto& residency = observation->residency;
+				const auto old = previous ? previous->clusterMembership : nullptr;
+				const bool sameScene = old && old->scope == frame->scope && old->cell == frame->cell &&
+					old->sceneIdentity == frame->sceneIdentity && old->contextEpoch == frame->contextEpoch;
+				const bool sameResidency = sameScene && residency &&
+					old->resident == residency->resident && old->predictive == residency->predictiveResident;
+				if (!observed.empty() && sameResidency && old->preparedCount == frame->preparedCount &&
+					EnvelopesCover(old->envelopes, observed)) {
+					frame->clusterMembership = old;
+				} else if (!observed.empty() && residency) {
+					auto membership = std::make_shared<ClusterMembership>();
+					membership->resident = residency->resident;
+					membership->predictive = residency->predictiveResident;
+					membership->preparedCount = frame->preparedCount;
+					membership->scope = frame->scope;
+					membership->cell = frame->cell;
+					membership->sceneIdentity = frame->sceneIdentity;
+					membership->contextEpoch = frame->contextEpoch;
+					const auto retained = sameResidency && old->preparedCount == frame->preparedCount ?
+						std::span<const Sphere>(old->envelopes) : std::span<const Sphere>{};
+					if (UpdateEnvelopes(observed, retained, membership->envelopes))
+						frame->clusterMembership = std::move(membership);
+				}
+			}
 			const auto count = uint32_t(frame->raster.size());
 			frame->dirtyBegin = 0;
 			frame->dirtyEnd = count;
@@ -1308,6 +1343,7 @@ namespace NativeLLF
 		input->frame = frame;
 		input->cell = cell;
 		input->scope = scope;
+		input->residency = grid;
 		input->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
 		const auto& scene = globals::features::dx12NativeScene;
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);

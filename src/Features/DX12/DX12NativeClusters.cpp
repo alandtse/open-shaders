@@ -30,38 +30,36 @@ namespace DX12Native
 		{
 			float4 origin, extent;
 			uint32_t size[3], lightCount;
-			uint32_t firstCluster, clusterCount;
+			uint32_t firstCluster, clusterCount, preparedCount, useDirtyIndices, rebuildStatic;
 		};
 		constexpr uint64_t kSphereOffset = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+		constexpr uint64_t kDirtyOffset = kSphereOffset + uint64_t(kClusterLightLimit) * sizeof(WorldClusters::Sphere);
+		constexpr uint32_t kMaxClusterCount = WorldClusters::kMaxAxisCells * WorldClusters::kMaxAxisCells * WorldClusters::kMaxAxisCells;
 		static_assert(offsetof(Constants, size) == 32);
 		static_assert(offsetof(Constants, firstCluster) == 48);
 		static_assert(sizeof(Constants) <= kSphereOffset);
 		static_assert(ClusteredLighting::kMaxLights == kClusterLightLimit);
 		static_assert(WorldClusters::kThreadGroupSize == kClusterThreads);
 
-		WorldClusters::Sphere SphereAt(const NativeLLF::Frame& inventory, size_t i)
-		{
-			const auto& p = inventory.sources[i].light.position;
-			return { { p.x, p.y, p.z }, inventory.raster[i].radius };
-		}
 	}
 
 	struct NativeClusters::Slot
 	{
 		std::unique_ptr<WrappedResource> texture;
-		winrt::com_ptr<ID3D12Resource> upload;
+		winrt::com_ptr<ID3D12Resource> upload, staticMasks;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		WorldClusters::Grid grid;
-		std::vector<WorldClusters::Sphere> envelopes;
-		uintptr_t sceneIdentity = 0;
-		uint32_t cell = 0, height = 0, nextCluster = 0;
+		std::shared_ptr<const NativeLLF::ClusterMembership> membership;
+		std::vector<uint32_t> dirtyCells;
+		uint32_t height = 0, nextCluster = 0, workCount = 0;
+		bool validMembership = false, incremental = false, rebuildStatic = true;
 		uint64_t allocationBytes = 0, produced = 0;
 		std::atomic<uint64_t> read{ 0 };
 	};
 
-	struct NativeClusters::State
+	struct NativeClusters::State : std::enable_shared_from_this<State>
 	{
 		std::shared_ptr<DX12::TaskScheduler> scheduler;
 		winrt::com_ptr<ID3D11Device> device;
@@ -72,9 +70,21 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<Slot>, 3> slots;
 		std::shared_ptr<Slot> building;
-		std::atomic<std::shared_ptr<Slot>> submitted{};
+		// Freeze each submission's fence and completion flag. The same build
+		// slot can be reused by its next batch, even if an old OS callback
+		// arrives after the render owner already observed the earlier fence.
+		struct Submission
+		{
+			std::shared_ptr<Slot> slot;
+			uint64_t fence = 0;
+			bool final = false;
+		};
+		std::atomic<std::shared_ptr<const Submission>> submitted{};
+		std::atomic<std::shared_ptr<Slot>> completed{};
+		std::atomic<std::shared_ptr<const NativeLLF::ClusterMembership>> requested{};
 		std::atomic<bool> scheduled{ false }, inProgress{ false }, closing{ false };
 		std::atomic<uint64_t> publications{}, busy{}, budgetDenied{}, invalidInputs{}, dispatchFailures{}, deviceRemovals{}, reusedFrames{}, unculledFrames{}, steps{};
+		std::atomic<uint64_t> dirtyClusters{}, fullClusters{}, staticMaskRebuilds{};
 		bool failureLogged = false;
 
 		~State()
@@ -99,11 +109,15 @@ namespace DX12Native
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(
 				Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildLightClusters.dxil", VideoMemoryBudget::kMiB);
 			const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-			D3D12_ROOT_PARAMETER params[3]{};
+			D3D12_ROOT_PARAMETER params[5]{};
 			params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 			params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 			params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 			params[2].DescriptorTable = { 1, &range };
+			params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+			params[3].Descriptor.ShaderRegister = 1;
+			params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+			params[4].Descriptor.ShaderRegister = 1;
 			const D3D12_ROOT_SIGNATURE_DESC signature{ UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 			winrt::com_ptr<ID3DBlob> serialized, errors;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
@@ -130,7 +144,15 @@ namespace DX12Native
 			auto* native = backend.d3d12Device.get();
 			const auto texture = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, kClusterTextureWidth, height,
 				1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-			const auto allocation = native->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
+			const auto capacity = std::min(uint64_t(kMaxClusterCount),
+				(uint64_t(height) * kClusterTextureWidth - kClusterHeaderWords) / kClusterStorageWords);
+			const auto staticDesc = CD3DX12_RESOURCE_DESC::Buffer(capacity * (kClusterLightLimit / 32u) * sizeof(uint32_t),
+				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+			const auto textureBytes = native->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
+			const auto maskBytes = native->GetResourceAllocationInfo(0, 1, &staticDesc).SizeInBytes;
+			if (!textureBytes || !maskBytes || textureBytes > UINT64_MAX - maskBytes)
+				return {};
+			const auto allocation = textureBytes + maskBytes;
 			uint64_t tracked = 0;
 			for (const auto& retained : slots)
 				if (retained)
@@ -147,7 +169,11 @@ namespace DX12Native
 				{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
 			next->texture = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), native, "NativeLLF::WorldClusterWords");
 			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-			const auto upload = CD3DX12_RESOURCE_DESC::Buffer(kSphereOffset + uint64_t(kClusterLightLimit) * sizeof(WorldClusters::Sphere));
+			const auto upload = CD3DX12_RESOURCE_DESC::Buffer(kDirtyOffset + uint64_t(kMaxClusterCount) * sizeof(uint32_t));
+			const auto localHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+			DX::ThrowIfFailed(native->CreateCommittedResource(&localHeap, D3D12_HEAP_FLAG_NONE, &staticDesc,
+				D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(next->staticMasks.put())));
+			next->staticMasks->SetName(L"NativeLLF::ResidentStaticClusterMasks");
 			DX::ThrowIfFailed(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upload,
 				D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(next->upload.put())));
 			next->upload->SetName(L"NativeLLF::WorldClusterUpload");
@@ -163,23 +189,23 @@ namespace DX12Native
 			return next;
 		}
 
-		bool Begin(const NativeLLF::Frame& inventory)
+		bool Begin(std::shared_ptr<const NativeLLF::ClusterMembership> membership)
 		{
-			if (inventory.sources.empty() || inventory.sources.size() != inventory.raster.size() || inventory.sources.size() > kClusterLightLimit) {
+			if (!membership || membership->envelopes.empty() || membership->envelopes.size() > kClusterLightLimit) {
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
-			std::vector<WorldClusters::Sphere> envelopes;
-			envelopes.reserve(inventory.sources.size());
-			for (size_t i = 0; i < inventory.sources.size(); ++i) {
-				const auto sphere = SphereAt(inventory, i);
-				if (!WorldClusters::Valid(sphere)) {
-					invalidInputs.fetch_add(1, std::memory_order_relaxed);
-					return false;
-				}
-				envelopes.push_back(WorldClusters::Envelope(sphere));
-			}
-			const auto grid = WorldClusters::MakeGrid(envelopes);
+			const auto& envelopes = membership->envelopes;
+			const auto sameWorld = [&](const std::shared_ptr<Slot>& slot) {
+				return slot && slot->validMembership && slot->membership &&
+					slot->membership->scope == membership->scope && slot->membership->sceneIdentity == membership->sceneIdentity;
+			};
+			const auto latest = completed.load(std::memory_order_acquire);
+			std::optional<WorldClusters::Grid> grid;
+			if (sameWorld(latest) && WorldClusters::GridCovers(latest->grid, envelopes))
+				grid = latest->grid;
+			else
+				grid = WorldClusters::MakeGrid(envelopes);
 			if (!grid) {
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
@@ -188,10 +214,15 @@ namespace DX12Native
 			const auto height = uint32_t((words + kClusterTextureWidth - 1) / kClusterTextureWidth);
 			if (height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
 				return false;
-			const auto available = std::ranges::find_if(slots, [&](const auto& slot) {
+			const auto free = [&](const auto& slot) {
 				return !slot || (slot.use_count() == 1 && GpuFenceRetired(ready.fence12.get(), slot->produced) &&
 					GpuFenceRetired(consumed.fence12.get(), slot->read.load(std::memory_order_acquire)));
+			};
+			auto available = std::ranges::find_if(slots, [&](const auto& slot) {
+				return slot && free(slot) && sameWorld(slot) && WorldClusters::SameGrid(slot->grid, *grid);
 			});
+			if (available == slots.end())
+				available = std::ranges::find_if(slots, free);
 			if (available == slots.end()) {
 				busy.fetch_add(1, std::memory_order_relaxed);
 				return false;
@@ -203,57 +234,88 @@ namespace DX12Native
 				*available = std::move(replacement);
 			}
 			building = *available;
-			building->grid = *grid;
-			building->envelopes = std::move(envelopes);
-			building->sceneIdentity = inventory.sceneIdentity;
-			building->cell = inventory.cell;
-			building->nextCluster = 0;
+			auto& slot = *building;
+			slot.incremental = sameWorld(building) && WorldClusters::SameGrid(slot.grid, *grid);
+			slot.dirtyCells.clear();
+			slot.rebuildStatic = true;
+			if (slot.incremental) {
+				auto dirty = WorldClusters::FindDirtyMembership(*grid, slot.membership->envelopes,
+					slot.membership->preparedCount, envelopes, membership->preparedCount);
+				slot.dirtyCells = std::move(dirty.cells);
+				slot.rebuildStatic = dirty.rebuildStatic;
+			}
+			slot.validMembership = false;
+			slot.grid = *grid;
+			slot.membership = std::move(membership);
+			slot.nextCluster = 0;
+			slot.workCount = slot.incremental ? uint32_t(slot.dirtyCells.size()) : grid->Count();
+			(slot.incremental ? dirtyClusters : fullClusters).fetch_add(slot.workCount, std::memory_order_relaxed);
+			if (slot.rebuildStatic)
+				staticMaskRebuilds.fetch_add(slot.workCount, std::memory_order_relaxed);
 			inProgress.store(true, std::memory_order_release);
 			return true;
 		}
 
-		void RunStep(const NativeLLF::Frame& inventory)
+		std::shared_ptr<const Submission> RunStep(const std::shared_ptr<const NativeLLF::ClusterMembership>& membership)
 		{
 			ZoneScopedN("NativeLLF::WorldClusters::Prepare");
 			if (closing.load(std::memory_order_acquire))
-				return;
+				return {};
 			try {
 				if (!pipeline)
 					Initialize();
 				if (GpuDeviceRemoved(backend.d3d12Device.get())) {
 					deviceRemovals.fetch_add(1, std::memory_order_relaxed);
-					return;
+					return {};
 				}
-				// Never carry an unfinished cell into a different scene scope.
-				if (building && (building->sceneIdentity != inventory.sceneIdentity || building->cell != inventory.cell)) {
+				// Supersede an obsolete spatial generation only between GPU
+				// batches, after the previous submission has completed.
+				if (building && building->membership != membership) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
 				}
-				if (!building && !Begin(inventory))
-					return;
+				if (!building && !Begin(membership))
+					return {};
 
 				auto& slot = *building;
 				const auto& grid = slot.grid;
-				const uint32_t count = WorldClusters::StepSize(grid.Count() - slot.nextCluster, uint32_t(slot.envelopes.size()));
+				// A residency-only change with identical indexed membership
+				// may republish the completed, unborrowed texture without GPU work.
+				if (!slot.workCount) {
+					auto submission = std::make_shared<const Submission>(Submission{ building, slot.produced, true });
+					building.reset();
+					inProgress.store(false, std::memory_order_release);
+					submitted.store(submission, std::memory_order_release);
+					return submission;
+				}
+				const auto lightCount = uint32_t(slot.membership->envelopes.size());
+				const auto tests = slot.rebuildStatic ? lightCount : lightCount - slot.membership->preparedCount;
+				const uint32_t count = WorldClusters::StepSize(slot.workCount - slot.nextCluster, tests);
 				const Constants constants{
 					{ grid.origin[0], grid.origin[1], grid.origin[2], 0 },
 					{ grid.extent[0], grid.extent[1], grid.extent[2], 0 },
-					{ grid.size[0], grid.size[1], grid.size[2] }, uint32_t(slot.envelopes.size()), slot.nextCluster, count
+					{ grid.size[0], grid.size[1], grid.size[2] }, lightCount, slot.nextCluster, count,
+					slot.membership->preparedCount, slot.incremental ? 1u : 0u, slot.rebuildStatic ? 1u : 0u
 				};
 				const D3D12_RANGE noRead{ 0, 0 };
 				void* mapped = nullptr;
 				DX::ThrowIfFailed(slot.upload->Map(0, &noRead, &mapped));
 				std::memcpy(mapped, &constants, sizeof(constants));
-				if (!slot.nextCluster)
-					std::memcpy(static_cast<std::byte*>(mapped) + kSphereOffset, slot.envelopes.data(), slot.envelopes.size() * sizeof(WorldClusters::Sphere));
+				if (!slot.nextCluster) {
+					std::memcpy(static_cast<std::byte*>(mapped) + kSphereOffset, slot.membership->envelopes.data(), slot.membership->envelopes.size() * sizeof(WorldClusters::Sphere));
+					if (slot.incremental)
+						std::memcpy(static_cast<std::byte*>(mapped) + kDirtyOffset, slot.dirtyCells.data(), slot.dirtyCells.size() * sizeof(uint32_t));
+				}
 				slot.upload->Unmap(0, nullptr);
 
 				DX::ThrowIfFailed(slot.allocator->Reset());
 				DX::ThrowIfFailed(slot.commands->Reset(slot.allocator.get(), pipeline.get()));
 				auto* commands = slot.commands.get();
-				auto output = CD3DX12_RESOURCE_BARRIER::Transition(slot.texture->resource.get(),
-					D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				commands->ResourceBarrier(1, &output);
+				const D3D12_RESOURCE_BARRIER output[]{
+					CD3DX12_RESOURCE_BARRIER::Transition(slot.texture->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+					CD3DX12_RESOURCE_BARRIER::Transition(slot.staticMasks.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+				};
+				commands->ResourceBarrier(UINT(std::size(output)), output);
 				ID3D12DescriptorHeap* heaps[]{ slot.descriptors.get() };
 				commands->SetDescriptorHeaps(1, heaps);
 				commands->SetComputeRootSignature(root.get());
@@ -261,13 +323,18 @@ namespace DX12Native
 				commands->SetComputeRootConstantBufferView(0, upload);
 				commands->SetComputeRootShaderResourceView(1, upload + kSphereOffset);
 				commands->SetComputeRootDescriptorTable(2, slot.descriptors->GetGPUDescriptorHandleForHeapStart());
+				commands->SetComputeRootShaderResourceView(3, upload + kDirtyOffset);
+				commands->SetComputeRootUnorderedAccessView(4, slot.staticMasks->GetGPUVirtualAddress());
 				commands->Dispatch((count + kClusterThreads - 1) / kClusterThreads, 1, 1);
-				const auto end = CD3DX12_RESOURCE_BARRIER::Transition(slot.texture->resource.get(),
-					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-				commands->ResourceBarrier(1, &end);
+				const D3D12_RESOURCE_BARRIER end[]{
+					CD3DX12_RESOURCE_BARRIER::Transition(slot.texture->resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
+					CD3DX12_RESOURCE_BARRIER::Transition(slot.staticMasks.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
+				};
+				commands->ResourceBarrier(UINT(std::size(end)), end);
 				DX::ThrowIfFailed(commands->Close());
 
 				const auto value = ready.Next();
+				const auto submission = std::make_shared<const Submission>(Submission{ building, value, slot.nextCluster + count == slot.workCount });
 				ID3D12CommandList* lists[]{ commands };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
 				slot.produced = kUntrackedFenceValue;
@@ -275,12 +342,13 @@ namespace DX12Native
 				slot.produced = value;
 				slot.nextCluster += count;
 				steps.fetch_add(1, std::memory_order_relaxed);
-				submitted.store(building, std::memory_order_release);
-				if (slot.nextCluster == grid.Count()) {
+				if (submission->final) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
 				}
 				failureLogged = false;
+				submitted.store(submission, std::memory_order_release);
+				return submission;
 			} catch (...) {
 				if (!failureLogged)
 					logger::warn("[NativeLLF] World cluster preparation failed");
@@ -300,6 +368,73 @@ namespace DX12Native
 				building.reset();
 				inProgress.store(false, std::memory_order_release);
 			}
+			return {};
+		}
+
+		// Only the winner of the submitted-slot CAS may publish completion and
+		// release the next batch. A fence notification never occupies a BS worker.
+		void Advance(std::shared_ptr<const Submission> submission = {})
+		{
+			if (!submission)
+				submission = submitted.load(std::memory_order_acquire);
+			if (!submission || !ready.fence12 ||
+				!FenceValueCompleted(true, ready.fence12->GetCompletedValue(), submission->fence))
+				return;
+			if (!submitted.compare_exchange_strong(submission, nullptr, std::memory_order_acq_rel))
+				return;
+			if (!closing.load(std::memory_order_acquire) && submission->final) {
+				submission->slot->validMembership = true;
+				completed.store(submission->slot, std::memory_order_release);
+				publications.fetch_add(1, std::memory_order_relaxed);
+				scheduler->RecordPublication(DX12::TaskLane::Clusters);
+			}
+			scheduled.store(false, std::memory_order_release);
+			Kick();
+		}
+
+		void Kick()
+		{
+			if (closing.load(std::memory_order_acquire) || scheduled.exchange(true, std::memory_order_acq_rel))
+				return;
+			const auto wanted = requested.load(std::memory_order_acquire);
+			const auto published = completed.load(std::memory_order_acquire);
+			if (!wanted || (published && published->membership == wanted && !inProgress.load(std::memory_order_acquire))) {
+				scheduled.store(false, std::memory_order_release);
+				// Close the mailbox race without scheduling redundant work.
+				if (requested.load(std::memory_order_acquire) != wanted)
+					Kick();
+				return;
+			}
+			const auto self = shared_from_this();
+			try {
+				if (scheduler->TrySubmit(DX12::TaskLane::Clusters, [self] {
+					if (self->closing.load(std::memory_order_acquire)) {
+						self->scheduler->RecordCancellation(DX12::TaskLane::Clusters);
+						self->scheduled.store(false, std::memory_order_release);
+						return;
+					}
+					const auto desired = self->requested.load(std::memory_order_acquire);
+					std::shared_ptr<const Submission> submission;
+					try {
+						if (desired)
+							submission = self->RunStep(desired);
+					} catch (...) {
+						self->dispatchFailures.fetch_add(1, std::memory_order_relaxed);
+					}
+					if (!submission) {
+						self->scheduled.store(false, std::memory_order_release);
+						return;
+					}
+					// Keep the generation alive until the GPU reports completion.
+					// If registration fails, a later nonblocking Request can
+					// observe the fence and advance the same submitted slot.
+					try {
+						NotifyOnFence(FencePoint(self->ready.fence12.get(), submission->fence), [self, submission] { self->Advance(submission); });
+					} catch (...) {}
+				}))
+					return;
+			} catch (...) {}
+			scheduled.store(false, std::memory_order_release);
 		}
 	};
 
@@ -310,37 +445,16 @@ namespace DX12Native
 
 	bool NativeClusters::Compatible(const Slot& slot, const NativeLLF::Frame& inventory)
 	{
-		if (slot.sceneIdentity != inventory.sceneIdentity || slot.cell != inventory.cell ||
-			slot.envelopes.size() != inventory.sources.size() || inventory.sources.size() != inventory.raster.size())
-			return false;
-		for (size_t i = 0; i < slot.envelopes.size(); ++i)
-			if (!WorldClusters::Contains(slot.envelopes[i], SphereAt(inventory, i)))
-				return false;
-		return true;
+		return inventory.clusterMembership && slot.membership == inventory.clusterMembership;
 	}
 
-	void NativeClusters::Promote(const std::shared_ptr<State>& worker)
+	void NativeClusters::Request(uint32_t, std::shared_ptr<const NativeLLF::Frame> inventory)
 	{
-		if (!worker)
-			return;
-		const auto pending = worker->submitted.load(std::memory_order_acquire);
-		if (!pending || !FenceValueCompleted(true, worker->ready.fence12->GetCompletedValue(), pending->produced))
-			return;
-		if (pending->nextCluster == pending->grid.Count()) {
-			previousCompleted = std::move(completed);
-			completed = pending;
-			worker->publications.fetch_add(1, std::memory_order_relaxed);
-			worker->scheduler->RecordPublication(DX12::TaskLane::Clusters);
-		}
-		worker->submitted.store(nullptr, std::memory_order_release);
-	}
-
-	void NativeClusters::Request(uint32_t frame, std::shared_ptr<const NativeLLF::Frame> inventory)
-	{
-		if (!inventory || inventory->sources.empty())
-			return;
+		const auto membership = inventory ? inventory->clusterMembership : nullptr;
 		auto worker = state.load(std::memory_order_acquire);
 		if (!worker) {
+			if (!membership)
+				return;
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (!scheduler || !globals::d3d::device || !globals::d3d::context)
 				return;
@@ -350,27 +464,9 @@ namespace DX12Native
 			worker->context.copy_from(globals::d3d::context);
 			state.store(worker, std::memory_order_release);
 		}
-		Promote(worker);
-		if (lastScheduledFrame == frame || worker->submitted.load(std::memory_order_acquire) ||
-			(!worker->inProgress.load(std::memory_order_acquire) &&
-				((completed && Compatible(*completed, *inventory)) || (previousCompleted && Compatible(*previousCompleted, *inventory)))))
-			return;
-		if (worker->scheduled.exchange(true, std::memory_order_acq_rel))
-			return;
-		try {
-			if (worker->scheduler->TrySubmit(DX12::TaskLane::Clusters, [worker, inventory = std::move(inventory)] {
-				const SKSE::stl::scope_exit completedTask([&]() noexcept { worker->scheduled.store(false, std::memory_order_release); });
-				if (worker->closing.load(std::memory_order_acquire) || globals::game::quitGame) {
-					worker->scheduler->RecordCancellation(DX12::TaskLane::Clusters);
-					return;
-				}
-				worker->RunStep(*inventory);
-			})) {
-				lastScheduledFrame = frame;
-				return;
-			}
-		} catch (...) {}
-		worker->scheduled.store(false, std::memory_order_release);
+		worker->requested.store(membership, std::memory_order_release);
+		worker->Advance();
+		worker->Kick();
 	}
 
 	void NativeClusters::RetireCurrent(const std::shared_ptr<State>& worker)
@@ -391,9 +487,9 @@ namespace DX12Native
 	{
 		std::fill_n(size, 3, 0u);
 		const auto worker = state.load(std::memory_order_acquire);
-		Promote(worker);
-		const auto candidate = completed && Compatible(*completed, inventory) ? completed :
-			previousCompleted && Compatible(*previousCompleted, inventory) ? previousCompleted : nullptr;
+		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
+		const auto candidate = published && Compatible(*published, inventory) ? published :
+			current && Compatible(*current, inventory) ? current : nullptr;
 		if (candidate != current)
 			RetireCurrent(worker);
 		if (!candidate) {
@@ -424,9 +520,6 @@ namespace DX12Native
 		if (worker)
 			worker->closing.store(true, std::memory_order_release);
 		RetireCurrent(worker);
-		completed.reset();
-		previousCompleted.reset();
-		lastScheduledFrame = UINT32_MAX;
 	}
 
 	json NativeClusters::GetStatus() const
@@ -436,6 +529,9 @@ namespace DX12Native
 			return json::object();
 		return { { "publications", worker->publications.load(std::memory_order_relaxed) },
 			{ "steps", worker->steps.load(std::memory_order_relaxed) },
+			{ "localizedClusters", worker->dirtyClusters.load(std::memory_order_relaxed) },
+			{ "fullBuildClusters", worker->fullClusters.load(std::memory_order_relaxed) },
+			{ "staticMaskRebuilds", worker->staticMaskRebuilds.load(std::memory_order_relaxed) },
 			{ "busySlots", worker->busy.load(std::memory_order_relaxed) },
 			{ "budgetDenied", worker->budgetDenied.load(std::memory_order_relaxed) },
 			{ "invalidInputs", worker->invalidInputs.load(std::memory_order_relaxed) },

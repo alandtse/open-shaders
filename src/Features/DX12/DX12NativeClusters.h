@@ -26,7 +26,7 @@ namespace DX12Native
 	public:
 		~NativeClusters();
 
-		/** @brief Submit at most one bounded native-pool preparation step per render frame. */
+		/** @brief Offer an immutable scene membership; GPU completion schedules further batches. */
 		void Request(uint32_t frame, std::shared_ptr<const NativeLLF::Frame> inventory);
 		/** @brief Nonblocking acquisition for the current ordered inventory. */
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
@@ -39,14 +39,12 @@ namespace DX12Native
 		struct Slot;
 		struct State;
 		static bool Compatible(const Slot& slot, const NativeLLF::Frame& inventory);
-		void Promote(const std::shared_ptr<State>& worker);
 		void RetireCurrent(const std::shared_ptr<State>& worker);
 
 		std::atomic<std::shared_ptr<State>> state{};
 		// These references are render-thread owned. The worker cannot reuse a
 		// slot while either reference (or a fog lease) exists.
-		std::shared_ptr<Slot> completed, previousCompleted, current;
+		std::shared_ptr<Slot> current;
 		uint32_t currentFrame = UINT32_MAX;
-		uint32_t lastScheduledFrame = UINT32_MAX;
 	};
 }

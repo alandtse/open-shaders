@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Features/DX12/DX12Resources.h"
+#include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
@@ -25,6 +26,21 @@ namespace NativeLLF
 		float3 restPosition{};
 	};
 
+	/** @brief Ordered spatial membership tied to prepared scene residency, not a render frame.
+	 * Prepared emitters occupy the prefix; dynamic emitters occupy the suffix.
+	 * The producer retains this object across compatible light publications.
+	 */
+	struct ClusterMembership
+	{
+		std::array<std::shared_ptr<const DX12::Tile>, DX12::kGridCapacity> resident{};
+		std::array<std::shared_ptr<const DX12::Tile>, DX12::kPredictiveCapacity> predictive{};
+		std::vector<DX12Native::WorldClusters::Sphere> envelopes;
+		uint32_t preparedCount = 0;
+		uint32_t scope = 0, cell = 0;
+		uintptr_t sceneIdentity = 0;
+		uint64_t contextEpoch = 0;
+	};
+
 	/** @brief Immutable frame; both consumer arrays have identical ordering. */
 	struct Frame
 	{
@@ -45,6 +61,7 @@ namespace NativeLLF
 		std::vector<Source> sources;
 		std::vector<DX12::PreparedLight> nativeLights;
 		std::vector<DX12Native::PackedNativeLight> packedEmitters;
+		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.

@@ -597,3 +597,54 @@ TEST_CASE("Native publication compatibility is independent of render frame numbe
 	// observation cannot become compatible through an ABA cell transition.
 	CHECK_FALSE(Compatible(7, 9, 4, 4));
 }
+
+
+TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::array observed{ Sphere{ { 0, 0, 0 }, 100 }, Sphere{ { 500, 0, 0 }, 100 } };
+	std::vector<Sphere> first, updated;
+	REQUIRE(UpdateEnvelopes(observed, {}, first));
+	CHECK(EnvelopesCover(first, observed));
+	auto moved = observed;
+	moved[1].center[0] += 32;
+	CHECK(EnvelopesCover(first, moved));
+	moved[1].center[0] += 100;
+	CHECK_FALSE(EnvelopesCover(first, moved));
+	REQUIRE(UpdateEnvelopes(moved, first, updated));
+	CHECK(updated[0].center == first[0].center);
+	CHECK(updated[0].radius == first[0].radius);
+	CHECK(updated[1].center == moved[1].center);
+	CHECK(EnvelopesCover(updated, moved));
+	CHECK_FALSE(EnvelopesCover(updated, std::span<const Sphere>(moved).first(1)));
+	moved[0].radius = 0;
+	CHECK_FALSE(UpdateEnvelopes(moved, updated, first));
+	CHECK(first.empty());
+}
+
+
+TEST_CASE("Resident clusters localize dynamic membership changes and preserve static masks", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const Grid grid{ { -1024, -1024, -1024 }, { 256, 256, 256 }, { 8, 8, 8 } };
+	const std::array old{ Sphere{ { -500, 0, 0 }, 100 }, Sphere{ { 100, 0, 0 }, 80 } };
+	REQUIRE(GridCovers(grid, old));
+	auto next = old;
+	CHECK(FindDirtyMembership(grid, old, 1, next, 1).cells.empty());
+	next[1].center[0] += 300;
+	const auto dynamic = FindDirtyMembership(grid, old, 1, next, 1);
+	CHECK_FALSE(dynamic.rebuildStatic);
+	CHECK_FALSE(dynamic.cells.empty());
+	CHECK(dynamic.cells.size() < grid.Count());
+	CHECK(std::ranges::is_sorted(dynamic.cells));
+	CHECK(std::adjacent_find(dynamic.cells.begin(), dynamic.cells.end()) == dynamic.cells.end());
+	next[0].center[1] += 300;
+	CHECK(FindDirtyMembership(grid, old, 1, next, 1).rebuildStatic);
+	CHECK(FindDirtyMembership(grid, old, 1, old, 2).rebuildStatic);
+	const auto removed = FindDirtyMembership(grid, old, 1, std::span<const Sphere>(old).first(1), 1);
+	CHECK_FALSE(removed.rebuildStatic);
+	CHECK_FALSE(removed.cells.empty());
+	next[1].center[0] = 1000;
+	CHECK_FALSE(GridCovers(grid, next));
+	CHECK(SameGrid(grid, grid));
+}

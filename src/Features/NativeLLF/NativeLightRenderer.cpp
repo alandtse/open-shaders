@@ -77,8 +77,7 @@ namespace NativeLLF
 		// The producer hook already submitted observations. Acquisition
 		// only pins a complete immutable publication for this render frame.
 		const auto frame = graphics->GetFrameCount();
-		if (const auto inventory = Get().AcquireFrame(frame))
-			clusters.Request(frame, inventory);
+		clusters.Request(frame, Get().AcquireFrame(frame));
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
@@ -92,10 +91,8 @@ namespace NativeLLF
 		if (!count)
 			return false;
 
-		// Request and acquire are independent: never queue a DX11 wait, never
-		// bind a partially-built or incompatible grid. The unculled inventory
-		// remains correct during a cold start or topology change.
-		clusters.Request(frame, inventory);
+		// The producer hook owns requests; DX11 only acquires completed
+		// spatial generations. Unculled delivery is correct on a cold start.
 		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
 		// Records are already packed in world space with source/visibility slots.
