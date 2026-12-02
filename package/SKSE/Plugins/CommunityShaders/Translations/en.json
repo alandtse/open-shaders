@@ -1601,7 +1601,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Volumetric Scattering Distribution",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even.",
     "feature.exp_height_fog.volumetric_start_distance": "Volumetric Start Distance",
-    "feature.exponential_height_fog.description": "Exponential Height Fog adds a realistic fog effect that increases in density with height, enhancing atmospheric depth and immersion in the game environment.",
+    "feature.exponential_height_fog.description": "Exponential Height Fog adds a realistic fog effect that thins with height, enhancing atmospheric depth and immersion in the game environment.",
     "feature.exponential_height_fog.key_feature_1": "Added exponential height fog effect",
     "feature.exponential_height_fog.key_feature_2": "Adapted to vanilla fog settings",
     "feature.exponential_height_fog.key_feature_3": "Creates atmospheric depth",

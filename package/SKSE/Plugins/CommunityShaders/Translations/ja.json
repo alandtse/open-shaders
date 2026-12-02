@@ -1377,7 +1377,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "ボリュメトリック散乱の分布",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "ボリュメトリックフォグの Henyey-Greenstein 非対称性です。正の値は光の方向を向いたときのフォグを明るくし、負の値は光と逆方向を向いたときを明るくします。0 は均一です。",
     "feature.exp_height_fog.volumetric_start_distance": "ボリュメトリックの開始距離",
-    "feature.exponential_height_fog.description": "指数高度フォグは、高さとともに密度が増すリアルなフォグ効果を加え、ゲーム環境の大気の奥行きと没入感を高めます。",
+    "feature.exponential_height_fog.description": "指数高度フォグは、高くなるほど密度が薄くなるリアルなフォグ効果を加え、ゲーム環境の大気の奥行きと没入感を高めます。",
     "feature.exponential_height_fog.key_feature_1": "指数高度フォグ効果を追加",
     "feature.exponential_height_fog.key_feature_2": "バニラのフォグ設定に合わせて調整",
     "feature.exponential_height_fog.key_feature_3": "大気の奥行きを生み出す",

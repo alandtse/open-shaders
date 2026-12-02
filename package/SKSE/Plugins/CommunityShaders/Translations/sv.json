@@ -1564,7 +1564,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Fördelning av volymetrisk spridning",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Henyey-Greenstein-asymmetrin för den volymetriska dimman. Positiva värden ljusnar dimman i riktning mot ljuskällor; negativa värden ljusnar den i motsatt riktning; 0 är jämnt.",
     "feature.exp_height_fog.volumetric_start_distance": "Volymetriskt startavstånd",
-    "feature.exponential_height_fog.description": "Exponentiell höjddimma ger en realistisk dimmeffekt som ökar i täthet med höjden och förbättrar spelets atmosfäriska djup och inlevelse.",
+    "feature.exponential_height_fog.description": "Exponentiell höjddimma ger en realistisk dimmeffekt som minskar i täthet med höjden och förbättrar spelets atmosfäriska djup och inlevelse.",
     "feature.exponential_height_fog.key_feature_1": "Lägger till exponentiell höjddimma",
     "feature.exponential_height_fog.key_feature_2": "Anpassad till spelets vanliga diminställningar",
     "feature.exponential_height_fog.key_feature_3": "Skapar atmosfäriskt djup",

@@ -1377,7 +1377,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Verteilung der volumetrischen Streuung",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Henyey-Greenstein-Asymmetrie des volumetrischen Nebels. Positive Werte hellen Nebel auf, der zu Lichtern blickt; negative Werte hellen ihn auf, wenn man wegblickt; 0 ist gleichmäßig.",
     "feature.exp_height_fog.volumetric_start_distance": "Startdistanz des volumetrischen Nebels",
-    "feature.exponential_height_fog.description": "Exponentieller Höhennebel fügt einen realistischen Nebeleffekt hinzu, dessen Dichte mit der Höhe zunimmt. So wirken Atmosphäre und Tiefe in der Spielwelt stärker.",
+    "feature.exponential_height_fog.description": "Exponentieller Höhennebel fügt einen realistischen Nebeleffekt hinzu, dessen Dichte mit der Höhe abnimmt. So wirken Atmosphäre und Tiefe in der Spielwelt stärker.",
     "feature.exponential_height_fog.key_feature_1": "Exponentieller Höhennebel-Effekt",
     "feature.exponential_height_fog.key_feature_2": "Angepasst an die Vanilla-Nebeleinstellungen",
     "feature.exponential_height_fog.key_feature_3": "Erzeugt atmosphärische Tiefe",

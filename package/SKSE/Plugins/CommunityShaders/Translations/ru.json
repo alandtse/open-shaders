@@ -1377,7 +1377,7 @@
     "feature.exp_height_fog.volumetric_scattering_distribution": "Распределение объёмного рассеяния",
     "feature.exp_height_fog.volumetric_scattering_distribution_tooltip": "Асимметрия Хеньи-Гринштейна объёмного тумана. Положительные значения делают туман ярче при взгляде на источники света; отрицательные - при взгляде от них; 0 - равномерно.",
     "feature.exp_height_fog.volumetric_start_distance": "Начальная дистанция объёмного тумана",
-    "feature.exponential_height_fog.description": "Экспоненциальный высотный туман добавляет реалистичный эффект тумана, плотность которого возрастает с высотой, усиливая атмосферную глубину и погружение в игровое окружение.",
+    "feature.exponential_height_fog.description": "Экспоненциальный высотный туман добавляет реалистичный эффект тумана, плотность которого убывает с высотой, усиливая атмосферную глубину и погружение в игровое окружение.",
     "feature.exponential_height_fog.key_feature_1": "Добавленный эффект экспоненциального высотного тумана",
     "feature.exponential_height_fog.key_feature_2": "Адаптирован к ванильным настройкам тумана",
     "feature.exponential_height_fog.key_feature_3": "Создаёт атмосферную глубину",
