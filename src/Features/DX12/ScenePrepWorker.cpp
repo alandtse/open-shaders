@@ -794,7 +794,6 @@ namespace DX12
 		{
 			ZoneScopedN("DX12::Preparation::Start");
 			auto& a_request = request;
-			const auto canceled = [&] { return Canceled(); };
 			result.predictive = a_request.predictive;
 			result.corner = a_request.corner;
 			auto& pub = result.publication;
@@ -811,12 +810,12 @@ namespace DX12
 			if (a_request.interiorBatch) {
 				const auto& batch = *a_request.interiorBatch;
 				if (batch.center.scope != a_request.key.scope || batch.size != a_request.size || batch.loading != a_request.loading ||
-					a_request.worldspace || canceled()) {
+					a_request.worldspace || Canceled()) {
 					Finish();
 					return;
 				}
 				for (const auto& item : batch.shapes) {
-					if (canceled()) {
+					if (Canceled()) {
 						Finish();
 						return;
 					}
@@ -930,7 +929,6 @@ namespace DX12
 			ZoneScopedN("DX12::Preparation::PrepareAttached");
 			auto& a_request = request;
 			auto& pub = result.publication;
-			const auto canceled = [&] { return Canceled(); };
 			std::unordered_map<const CapturedMeshSlice*, std::shared_ptr<const CachedDecodedMesh>> rawCache;
 			uint64_t rawCacheBytes = 0;
 			for (auto& input : decodeInputs) {
@@ -941,7 +939,7 @@ namespace DX12
 			decodeInputs.clear();
 
 			for (const auto& attached : a_request.attachedShapes) {
-				if (canceled()) {
+				if (Canceled()) {
 					result.failure = "Preparation canceled by scene change";
 					Finish();
 					return;
