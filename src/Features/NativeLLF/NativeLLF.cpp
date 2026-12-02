@@ -6,6 +6,7 @@
 #include "Utils/TracyZones.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
+#include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
 #include "RE/B/BSShadowLight.h"
@@ -209,6 +210,11 @@ namespace NativeLLF
 			       std::isfinite(value.color.x) && std::isfinite(value.color.y) && std::isfinite(value.color.z) &&
 			       (value.color.x + value.color.y + value.color.z) * value.fade > 1e-4f;
 		}
+
+		float LitLodDimmer(RE::BSLight* source)
+		{
+			return ShadowCasterManager::LitLodDimmer(source->lodDimmer, [source] { return ShadowCasterManager::IsShadowLightType(source); });
+		}
 	}
 
 	void InstallEngineLightHooks()
@@ -377,7 +383,7 @@ namespace NativeLLF
 	ClusteredLighting::LightData Producer::BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior)
 	{
 		auto value = BuildLight(source, light);
-		value.fade *= source->lodDimmer;
+		value.fade *= LitLodDimmer(source);
 		const bool strict = source->portalStrict || !source->portalGraph;
 		placedIntensity.Refresh();
 		placedIntensity.Apply(value, placedSettings, source, light, strict, interior);
@@ -1396,7 +1402,7 @@ namespace NativeLLF
 				observed.input = ObserveLight(source, ni, authored);
 				auto& value = observed.input.value;
 				Feature::ApplyPointLightColorOverrides(value.color);
-				observed.input.lodDimmer = source->lodDimmer;
+				observed.input.lodDimmer = LitLodDimmer(source);
 				const bool strict = source->portalStrict || !source->portalGraph || (input->forcePortalStrict && interior);
 				if (strict) {
 					value.lightFlags.set(F::PortalStrict);

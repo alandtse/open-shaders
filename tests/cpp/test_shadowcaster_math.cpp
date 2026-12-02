@@ -33,6 +33,7 @@ using ShadowCasterManager::kShadowSizeToTexels;
 using ShadowCasterManager::kSlotHoldMargin;
 using ShadowCasterManager::kTileScaleFloor;
 using ShadowCasterManager::kVanillaShadowSliceCount;
+using ShadowCasterManager::LitLodDimmer;
 using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
 using ShadowCasterManager::ObjectMotion;
@@ -214,6 +215,24 @@ TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 0.0f, 0.0f));
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 8.0f, amplitude));
 	REQUIRE_FALSE(WithinFlickerReach(40.0f, 0.0f, 0.0f, amplitude));
+}
+
+TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[scm]")
+{
+	const auto shadow = [] { return true; };
+	const auto plain = [] { return false; };
+	REQUIRE(LitLodDimmer(0.0f, shadow) == 1.0f);
+	REQUIRE(LitLodDimmer(1.0f, shadow) == 1.0f);
+	REQUIRE(LitLodDimmer(0.25f, shadow) == 0.25f);
+	REQUIRE(LitLodDimmer(0.0f, plain) == 0.0f);
+	REQUIRE(LitLodDimmer(0.25f, plain) == 0.25f);
+
+	int asked = 0;
+	const auto counted = [&asked] { return ++asked > 0; };
+	REQUIRE(LitLodDimmer(0.25f, counted) == 0.25f);
+	REQUIRE(asked == 0);
+	REQUIRE(LitLodDimmer(0.0f, counted) == 1.0f);
+	REQUIRE(asked == 1);
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")

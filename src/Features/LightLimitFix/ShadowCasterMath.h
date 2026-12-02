@@ -271,6 +271,13 @@ namespace ShadowCasterManager
 		return a_amplitude > 0.0f && a_x * a_x + a_y * a_y + a_z * a_z <= reach * reach;
 	}
 
+	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
+	template <class IsShadowLight>
+	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)
+	{
+		return a_lodDimmer == 0.0f && a_isShadowLight() ? 1.0f : a_lodDimmer;
+	}
+
 	/// Share of its brightest radius a flicker or pulse can take from an inverse-square light, whose radius follows the square
 	/// root of a fade the flicker scales down by up to the Light record's intensity amplitude.
 	inline float FlickerRadiusBand(float a_intensityAmplitude) noexcept
