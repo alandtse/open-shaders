@@ -382,7 +382,10 @@ namespace
 						target->OnRuntimeDisabled();
 						g_toggledOffFeatures.insert(target);
 					}
-					target->loaded = applied;
+					if (target->loaded != applied) {
+						target->loaded = applied;
+						globals::state->InvalidateEditsUnderBaselines(target);
+					}
 					globals::shaderCache->ResetActiveShaderTracking();
 				}
 				lock.unlock();

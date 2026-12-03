@@ -2027,6 +2027,7 @@ bool State::SetFeatureBootEnabled(const std::string& featureName, bool enabled)
 		return false;
 	userBootPreferences[featureName] = !enabled;
 	SetFeatureDisabled(featureName, !enabled);
+	InvalidateEditsUnderBaselines();
 	globals::shaderCache->MarkExpectedFeatureFlip();
 	return true;
 }
