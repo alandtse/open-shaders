@@ -1213,8 +1213,22 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 		const float width = max.x - min.x;
 		const float peak = min.x + std::min(rowHeight, width * ThemeManager::Constants::FEATURE_ROW_EDIT_FADE_LIMIT);
 		background.SetCurrentChannel(drawList, 0);
-		drawList->AddRectFilledMultiColor(min, ImVec2(peak, max.y), clear, tint, tint, clear);
-		drawList->AddRectFilledMultiColor(ImVec2(peak, min.y), max, tint, clear, clear, tint);
+		const float radiusY = (max.y - min.y) * 0.5f;
+		const ImVec2 center(peak, min.y + radiusY);
+		const auto& circle = ImGui::GetDrawListSharedData()->ArcFastVtx;
+		constexpr int count = IM_DRAWLIST_ARCFAST_TABLE_SIZE;
+		const auto uv = ImGui::GetFontTexUvWhitePixel();
+		drawList->PrimReserve(count * 3, count + 1);
+		const auto first = drawList->_VtxCurrentIdx;
+		drawList->PrimWriteVtx(center, uv, tint);
+		for (int i = 0; i < count; ++i) {
+			const auto& point = circle[i];
+			const float radiusX = point.x < 0.0f ? peak - min.x : max.x - peak;
+			drawList->PrimWriteVtx(ImVec2(peak + point.x * radiusX, center.y + point.y * radiusY), uv, clear);
+			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first));
+			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + i));
+			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + (i + 1) % count));
+		}
 		background.Merge(drawList);
 	}
 	RenderRowContextMenu(feat);
@@ -1344,7 +1358,7 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 		Util::AddTooltip(canRestore ? T("menu.features.restore_defaults_tooltip", "Restore this feature's defaults, taking priority over Base Settings presets until you reapply them.") :
 									  T("menu.features.restore_unavailable", "Only loaded features that keep their settings in the user config can be restored"),
 			Util::kTooltipWhenDisabled);
-		if (ImGui::MenuItem(T("menu.features.reapply_base_settings", "Apply Preset Settings"), nullptr, false,
+		if (ImGui::MenuItem(T("menu.reapply_preset_settings", "Reapply Preset Settings"), nullptr, false,
 				canRestore && status.applyPreset))
 			feat->ReapplyOverrideSettings();
 
@@ -1526,7 +1540,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 			}
 			const auto pageKeys = page ? feat->GetCurrentPageSettingKeys() : std::vector<std::string>{};
 			if (feat->UsesMainSettings())
-				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_base_settings_tab", "Apply Preset Settings (Tab)") : T("menu.features.reapply_base_settings", "Apply Preset Settings"),
+				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, T("menu.reapply_preset_settings", "Reapply Preset Settings"),
 					loaded && !disabled && status.applyPreset,
 					false, [&] {
 						if (page)
@@ -1535,7 +1549,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 							feat->ReapplyOverrideSettings();
 					});
 			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
-				action("##ExportCS", SceneActionIcons::kExport, page ? T("cs_editor.export_cs_preset_tab", "Export to CS Preset (Tab)...") : T("cs_editor.export_cs_preset", "Export to CS Preset..."),
+				action("##ExportCS", SceneActionIcons::kExport, T("menu.export_to_preset", "Export to Preset"),
 					loaded && !disabled, false, [&] {
 						if (manager->HasPendingContextEdit())
 							SceneSettingsUI::WarnPendingContextEdit();
@@ -1543,7 +1557,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
 					});
 			} else if (feat->UsesMainSettings()) {
-				action("##ExportBaseline", SceneActionIcons::kExport, page ? T("menu.features.export_base_settings_tab", "Export to Base Settings Preset (Tab)...") : T("cs_editor.baseline_export", "Export to Base Settings Preset..."),
+				action("##ExportBaseline", SceneActionIcons::kExport, T("menu.export_to_preset", "Export to Preset"),
 					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
