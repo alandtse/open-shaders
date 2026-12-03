@@ -13,7 +13,7 @@ void Skin::LoadSettings(json& a_json)
 	std::lock_guard lock(mutex);
 	Settings next;
 	try {
-		next.EnableSkin = a_json.value("EnableSkin", true);
+		next.EnableSkin = a_json.value("EnableSkin", next.EnableSkin);
 		next.DetailTexture = a_json.value("DetailTexture", next.DetailTexture);
 		next.MaterialOutputFolder = a_json.value("MaterialOutputFolder", next.MaterialOutputFolder);
 		auto number = [&](const char* name, float& value, float minimum, float maximum) {
