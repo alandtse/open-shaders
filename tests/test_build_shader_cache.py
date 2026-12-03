@@ -221,6 +221,7 @@ class ShaderCacheManifestTests(unittest.TestCase):
         import yaml
 
         declared = builder.static_feature_defines(ROOT)
+        self.assertIn("EXTENDED_MATERIALS", declared["Grass"])
         reverse_z_default = "REVERSE_Z" in builder.default_reverse_z_defines(ROOT)
         for runtime, config in builder.CONFIGS.items():
             with self.subTest(runtime=runtime):
@@ -276,6 +277,38 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 self.assertTrue(all(("VR" in dict(request["defines"])) == (runtime == "VR") for request in requests.values()))
                 if runtime == "SE":
                     self.assertIn("PhysicalSky/CloudBoundary.hlsl.vertexMain.5848d88a40205e7a1c93680b272ea3ac.vso", requests)
+
+    def test_release_cache_matches_standalone_keys_recorded_by_ae(self):
+        requests = builder.extra_shader_requests(ROOT, "SE")
+        for path in (
+                "Utility.hlsl.main.05194eb1a057e8bf03d59c3b115b4b39.gso",
+                "DeferredCompositeCS.hlsl.main.069c329cba789db21d6ec2286fa0e190.cso",
+                "DeferredCompositeCS.hlsl.main.d099d26d637b0d18870799112ae009b4.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
+                "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
+                "ViewAtmosphere/Composite.cs.hlsl.main.516bfeae96a9affa7afaf06fc0b51420.cso"):
+            self.assertIn(path, requests.keys())
+        self.assertFalse(any(path.startswith("VR/") for path in requests))
+
+    def test_vr_startup_and_paraboloid_shaders_survive_packaging(self):
+        requests = builder.extra_shader_requests(ROOT, "VR")
+        blend = [dict(r["defines"]) for r in requests.values() if r["source"] == "VR/StereoBlendCS.hlsl"]
+        self.assertEqual(len(blend), 4)
+        self.assertTrue(all(d["FRAMEBUFFER"] == "" and d["VR"] == "" for d in blend))
+        self.assertTrue(any(r["source"] == "VR/DynamicNearClipCS.hlsl" for r in requests.values()))
+        stencil = [dict(r["defines"]) for r in requests.values() if r["source"] == "VRStereoOptimizations/StencilCS.hlsl"]
+        self.assertEqual(len(stencil), 3)
+        self.assertTrue(all(d["FRAMEBUFFER"] is None for d in stencil))
+        reproject = [dict(r["defines"]) for r in requests.values() if r["source"] == "ScreenSpaceGI/reproject.cs.hlsl"]
+        self.assertEqual(len(reproject), 2)
+        self.assertTrue(all("GI" not in d and "HALF_RES" in d for d in reproject))
+        geometry = [path for path in requests if path.endswith(".gso")]
+        self.assertEqual(len(geometry), 32)
+        blob = self.cache / geometry[0]
+        blob.write_bytes(b"DXBC")
+        builder.prune_non_cache_files(self.cache)
+        self.assertTrue(blob.is_file())
 
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",
@@ -383,6 +416,8 @@ class ShaderCacheManifestTests(unittest.TestCase):
         for source, warning, returncode, accepted in (
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X4714", 0, False),
                 ("Other/ClusterCullingCS.hlsl", "X4714", 0, False),
+                ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X4714", 0, True),
+                ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X3206", 0, False),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X3206", 0, False),
                 ("Main.hlsl", "X1519", 0, True),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X1519", 1, False)):
