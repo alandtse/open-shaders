@@ -73,7 +73,7 @@ namespace
 	constexpr uint32_t kCapRaysPerFrame = 32;
 	constexpr uint64_t kCapRefreshFrames = 1024;
 	constexpr float kObjectReach = 576.0f;
-	constexpr uint64_t kObjectScanFrames = 12;
+	constexpr uint64_t kObjectScanFrames = 1;
 	constexpr size_t kMaxObjectRefs = 256;
 	constexpr size_t kMaxObjectShapes = 3;
 	constexpr float kImpactReferenceSpeed = 400.0f;
@@ -1697,6 +1697,7 @@ void SnowDeformation::GatherStamps()
 		RestoreActorSinks();
 		ClearMoverSlow();
 		floatedObjects.clear();
+		ownObjectDent.clear();
 	}
 	if (!gatherEnabled.load(std::memory_order_relaxed)) {
 		shapeMotion.clear();
@@ -1709,6 +1710,7 @@ void SnowDeformation::GatherStamps()
 		measuredDepth.clear();
 		measuredBlanket.clear();
 		floatedObjects.clear();
+		ownObjectDent.clear();
 		return;
 	}
 
@@ -1917,6 +1919,11 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 		float blanket = 0.0f;
 		float depression = 0.0f;
 		bool noSnow = false;
+		const float ownDent = [&]() {
+			const auto it = ownObjectDent.find(refID);
+			return it != ownObjectDent.end() ? it->second : 0.0f;
+		}();
+		float sampleOwnDent = ownDent;
 		if (measureSnow) {
 			std::scoped_lock lock(stampLock);
 			const auto sample = measuredBlanket.find(refID);
@@ -1926,15 +1933,19 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			                     SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
 									 sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
 			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
-			if (blanket > 0.0f)
+			if (blanket > 0.0f) {
 				depression = std::clamp(sample->second.depression, 0.0f, blanket);
-			noSnow = floatCandidate && blanket <= 0.0f;
+				sampleOwnDent = sample->second.ownDent;
+			}
+			noSnow = floatCandidate && sampled && blanket <= 0.0f;
 		}
+		const float externalDepression = SnowDeformationMath::ExternalDepression(depression, sampleOwnDent);
 		const bool physicsActive = blanket > 0.0f;
-		const bool floating = physicsActive && floatCandidate && FloatRestHeight(support, blanket, depression) > kFloorMinHeight;
+		const float floatingRest = floatCandidate ? FloatRestHeight(support, blanket, externalDepression) : 0.0f;
+		const bool floating = physicsActive && floatCandidate && floatingRest > kFloorMinHeight;
 		uint8_t physicsState = 0;
 		if (SnowDeformationMath::RunsSnowPhysics(blanket, floated) && (settings.SnowDrag || settings.DensityFloor || floated))
-			physicsState = ApplySnowPhysics(support, bottom, landZ, blanket, depression, refID);
+			physicsState = ApplySnowPhysics(support, bottom, landZ, blanket, externalDepression, refID);
 
 		if (measureSnow && a_stamps.size() < kMaxStamps) {
 			const float normalZ = LandNormalZ(tes, probe, landZ);
@@ -1950,8 +1961,10 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			stamp.vanillaSnow = vanillaSnow;
 			stamp.landZ = landZ;
 			stamp.normalZ = normalZ;
+			stamp.ownDent = ownDent;
 			a_stamps.push_back(stamp);
 		}
+		float maxStampedDepth = 0.0f;
 		for (const auto& contact : contactScratch) {
 			if (a_stamps.size() >= kMaxStamps)
 				break;
@@ -1961,22 +1974,35 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			const float contactLandZ = contact.landZ;
 			const float contactDrop = contact.clearance;
 			if (gatherObjectSamples.size() < kMaxObjectSamples)
-				gatherObjectSamples.push_back({ ref->GetDisplayFullName(), contact.weight, contact.radius, area, pressure, weightScale, contactDrop, physicsState, depression, impactScale });
+				gatherObjectSamples.push_back({ ref->GetDisplayFullName(), contact.weight, contact.radius, area, pressure, weightScale, contactDrop, physicsState, externalDepression, impactScale });
 			const float contactVanillaSnow = IsVanillaSnow(tes->GetLandMaterialType(contact.centre)) ? 1.0f : 0.0f;
 			const uint8_t ground = contactVanillaSnow == 0.0f && contactDrop <= kGroundClearance && contactDrop >= -kBelowGroundLimit ? GroundKind(tes, contact.centre) : 0;
 			const float pressFactor = SnowDeformationMath::ObjectPressFactor(contactDrop, pressReach) * impactScale;
-			if (!SnowDeformationMath::PressesSnow(floating && ground == 0, noSnow && ground == 0, weightScale, kMinWeightScale))
+			if (!SnowDeformationMath::PressesSnow(noSnow && ground == 0, weightScale, kMinWeightScale))
 				continue;
+			float stampDepth = depth * weightScale * pressFactor;
+			float stampRim = rim * weightScale * pressFactor;
+			const bool noCarve = floating && ground == 0;
+			if (noCarve) {
+				const float sinkCap = std::max(blanket - floatingRest, 0.0f);
+				stampDepth = SnowDeformationMath::FloatingStampDepth(stampDepth, sinkCap, kChurn);
+				if (stampDepth <= 0.0f)
+					continue;
+				stampRim = stampDepth * kRimHeight;
+			}
+			if (ground == 0)
+				maxStampedDepth = std::max(maxStampedDepth, SnowDeformationMath::OwnStampDent(stampDepth, kChurn, noCarve ? 0.0f : (blanket > 0.0f ? blanket : carve)));
 			Stamp stamp{};
 			stamp.groundOnly = ground != 0 && (floating || noSnow);
+			stamp.noCarve = noCarve;
 			stamp.x = contact.stampCentre.x;
 			stamp.y = contact.stampCentre.y;
 			stamp.radius = contact.radius;
 			stamp.halfWidth = contact.halfWidth;
 			stamp.forwardX = contact.forwardX;
 			stamp.forwardY = contact.forwardY;
-			stamp.depth = depth * weightScale * pressFactor;
-			stamp.rim = rim * weightScale * pressFactor;
+			stamp.depth = stampDepth;
+			stamp.rim = stampRim;
 			TrackShapeMotion(contact.key, contact.stampCentre, false, stamp.motionX, stamp.motionY);
 			stamp.vanillaSnow = contactVanillaSnow;
 			stamp.ground = ground;
@@ -1984,6 +2010,10 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			stamp.normalZ = LandNormalZ(tes, contact.centre, contactLandZ);
 			a_stamps.push_back(stamp);
 		}
+		if (maxStampedDepth > 0.0f)
+			ownObjectDent[refID] = maxStampedDepth;
+		else
+			ownObjectDent.erase(refID);
 	}
 }
 
@@ -2005,6 +2035,7 @@ void SnowDeformation::RefreshObjectRefs(RE::TES* a_tes, RE::Actor* a_player)
 		});
 		std::sort(found.begin(), found.end(), [](const auto& a_lhs, const auto& a_rhs) { return a_lhs.first < a_rhs.first; });
 		std::erase_if(floatedObjects, [&](RE::FormID a_id) { return !inRange.contains(a_id); });
+		std::erase_if(ownObjectDent, [&](const auto& a_entry) { return !inRange.contains(a_entry.first); });
 		objectRefs.clear();
 		for (const auto& entry : found)
 			objectRefs.push_back(entry.second);
@@ -2083,6 +2114,7 @@ bool SnowDeformation::SelectObjectSupport(RE::TES* a_tes, RE::FormID a_refID, fl
 	}
 	if (!haveObjectLand) {
 		floatedObjects.erase(a_refID);
+		ownObjectDent.erase(a_refID);
 		return false;
 	}
 	a_support = contactScratch[supportIndex];
@@ -2885,14 +2917,14 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const float highX = localX + std::max(0.0f, -stamp.motionX) + reach;
 		const float highY = localY + std::max(0.0f, -stamp.motionY) + reach;
 		const bool wade = stamp.kind == kKindWade;
-		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : carve;
+		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : (stamp.noCarve ? 0.0f : carve);
 		const float stampBound = stamp.kind == kKindMelt  ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) :
 		                         stamp.kind == kKindProbe ? 2.0f * kActiveEpsilon :
 		                                                    std::max(stamp.depth * std::max(1.0f, surfaceResponse[stamp.ground].x) * (1.0f + kChurn) * snow + stampCarve, stamp.rim * std::max(1.0f, surfaceResponse[stamp.ground].z) * (1.0f + kRimNoise) * snow);
 
 		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
 		updateParams.StampShape[i] = { stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
-		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe || stamp.groundOnly ? 0.0f : carve };
+		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe || stamp.groundOnly || stamp.noCarve ? 0.0f : carve };
 		updateParams.StampSurface[i] = { stamp.landZ, stamp.normalZ, stamp.kind == kKindMelt ? 1.0f : (stamp.ground ? 1.0f + static_cast<float>(stamp.ground) : 0.0f), stamp.kind == kKindProbe ? -1.0f : (stamp.groundOnly ? -2.0f : (wade ? 1.0f + stamp.clearance : 0.0f)) };
 		updateParams.StampBounds[i] = { lowX, lowY, highX, highY };
 
@@ -3415,7 +3447,7 @@ void SnowDeformation::ReadProbes()
 				std::scoped_lock lock(stampLock);
 				auto& sample = measuredBlanket[stamp.owner];
 				if (stamp.probeGatherFrame >= sample.frame)
-					sample = { raise, stamp.probeGatherFrame, stamp.probeSupport, stamp.x, stamp.y, stamp.landZ, depth };
+					sample = { raise, stamp.probeGatherFrame, stamp.probeSupport, stamp.x, stamp.y, stamp.landZ, depth, stamp.ownDent };
 				continue;
 			}
 			auto found = std::find_if(frameMeasurements.begin(), frameMeasurements.end(), [&](const auto& a_entry) { return a_entry.first == frame.owners[i]; });

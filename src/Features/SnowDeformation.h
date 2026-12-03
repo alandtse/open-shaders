@@ -281,11 +281,13 @@ private:
 		float landZ = 0.0f;
 		float normalZ = 1.0f;
 		float clearance = 0.0f;
+		float ownDent = 0.0f;
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
 		uint8_t ground = 0;
 		bool trail = false;
 		bool groundOnly = false;
+		bool noCarve = false;
 		const void* probeSupport = nullptr;  // Identity only; never dereferenced by readback.
 		uint64_t probeGatherFrame = 0;
 	};
@@ -412,6 +414,7 @@ private:
 		double y = 0.0;
 		float landZ = 0.0f;
 		float depression = 0.0f;
+		float ownDent = 0.0f;
 	};
 
 	struct Slot
@@ -618,6 +621,7 @@ private:
 	std::unordered_map<RE::FormID, float> measuredDepth;
 	std::unordered_map<RE::FormID, BlanketSample> measuredBlanket;
 	std::unordered_set<RE::FormID> floatedObjects;
+	std::unordered_map<RE::FormID, float> ownObjectDent;
 	bool probeStampsPresent = false;
 	std::unordered_map<RE::FormID, float> gatherMeasured;
 	std::unordered_map<RE::FormID, ActorSink> actorSinks;

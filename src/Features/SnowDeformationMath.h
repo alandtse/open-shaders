@@ -242,10 +242,33 @@ namespace SnowDeformationMath
 		return a_gathering && a_carve > 0.0f && (a_snowDrag || a_floatCandidate);
 	}
 
-	/** @brief Whether an object contact carves the snow: not while it floats, nor while a float candidate has no snow under it (no fresh probe read, or a read of zero), nor when too light. */
-	inline bool PressesSnow(bool a_floating, bool a_noSnow, float a_weightScale, float a_minWeightScale)
+	/** @brief External snow depression under a max-combined field: ignore readings explained by the item's own dent, and return the full reading when a deeper external print exceeds it. */
+	inline float ExternalDepression(float a_depression, float a_ownDent, float a_tolerance = 0.05f)
 	{
-		return !a_floating && !a_noSnow && a_weightScale >= a_minWeightScale;
+		if (a_depression <= 0.0f)
+			return 0.0f;
+		if (a_ownDent > 0.0f && a_depression <= a_ownDent + std::max(a_tolerance, 0.0f))
+			return 0.0f;
+		return a_depression;
+	}
+
+	/** @brief Whether an object contact carves the snow: not while a fresh probe read shows no snow under a float candidate, nor when too light. */
+	inline bool PressesSnow(bool a_noSnow, float a_weightScale, float a_minWeightScale)
+	{
+		return !a_noSnow && a_weightScale >= a_minWeightScale;
+	}
+
+	/** @brief Cap a floating stamp's depth so even peak positive churn noise stays within a_sinkCap. */
+	inline float FloatingStampDepth(float a_stampDepth, float a_sinkCap, float a_churn)
+	{
+		const float cap = std::max(a_sinkCap, 0.0f) / (1.0f + std::max(a_churn, 0.0f));
+		return std::min(std::max(a_stampDepth, 0.0f), cap);
+	}
+
+	/** @brief Worst-case centre depression produced by an object's own stamp, including churn noise and blanket carve. */
+	inline float OwnStampDent(float a_stampDepth, float a_churn, float a_carve)
+	{
+		return std::max(a_stampDepth, 0.0f) * (1.0f + std::max(a_churn, 0.0f)) + std::max(a_carve, 0.0f);
 	}
 
 	/** @brief Whether snow physics still runs for an object: over snow, or while it floats and must be released. */
