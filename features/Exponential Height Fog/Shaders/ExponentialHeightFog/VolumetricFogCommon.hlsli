@@ -58,12 +58,14 @@ namespace ExponentialHeightFog
 		return density * 0.001f;
 	}
 
+	float GetAnalyticalExtinctionScale()
+	{
+		return SharedData::exponentialHeightFogSettings.useVanillaFogSettings ? SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale : 1.0f;
+	}
+
 	float GetAnalyticalFogDensity()
 	{
-		float density = GetHeightFogDensity();
-		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings)
-			density *= SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale;
-		return density;
+		return GetHeightFogDensity() * GetAnalyticalExtinctionScale();
 	}
 
 	float GetHeightFogFalloff2()
@@ -74,6 +76,11 @@ namespace ExponentialHeightFog
 	float GetHeightFogDensity2()
 	{
 		return SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+	}
+
+	float GetAnalyticalFogDensity2()
+	{
+		return GetHeightFogDensity2() * GetAnalyticalExtinctionScale();
 	}
 
 	float GetVolumetricStartDistance()
@@ -371,7 +378,7 @@ namespace ExponentialHeightFog
 	float EvaluateHeightFogLightTransmittance(float3 positionWS, float3 cameraWS, float3 lightDirection)
 	{
 		const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
-		const float scale = fog.volumetricFogEnabled ? fog.volumetricFogExtinctionScale * 0.5f : 0.48045301392f;
+		const float scale = fog.volumetricFogEnabled ? fog.volumetricFogExtinctionScale * 0.5f : GetAnalyticalExtinctionScale() * 0.48045301392f;
 		const float fogDensity = fog.useVanillaFogSettings != 0 ? GetHeightFogDensity() * 1000.0f : fog.fogDensity;
 		const float attenuationAmount = fog.sunlightAttenuationAmount * (fog.useVanillaFogSettings != 0 ? fog.fogLightingInfluence : 1.0f);
 		if (scale <= 0.0f || attenuationAmount <= 0.0f || max(fogDensity, fog.fogDensity2) <= 0.0f)

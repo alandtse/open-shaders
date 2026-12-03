@@ -86,7 +86,7 @@ RWTexture3D<float4> ReflectionLuminance : register(u0);
 RWTexture3D<float4> ReflectionTransmittance : register(u1);
 groupshared float3 SegmentL[128], SegmentT[128];
 groupshared float3 AngularRayleigh[2], AngularMie[2];
-groupshared float AngularFog[2];
+groupshared float AngularFog[2], AngularHaze[2];
 
 /** @brief Direction z at the top (x) and bottom (y) edges of a medium texel row. */
 float2 RowZBounds(uint row)
@@ -98,7 +98,7 @@ void BuildAngularPhase(uint2 pixel, uint ray)
 {
 	const SharedData::PhysSkyData sky = SharedData::physSkyData;
 	float3 rayleigh = 0.0, mie = 0.0;
-	float fogPhase = 0.0;
+	float fogPhase = 0.0, hazePhase = 0.0;
 	const float2 rowZ = RowZBounds(pixel.y);
 	const float top = rowZ.x;
 	const float bottom = rowZ.y;
@@ -120,13 +120,17 @@ void BuildAngularPhase(uint2 pixel, uint ray)
 			mie += weight * float3(PhysSky::SampleDiskPhase(cosine.x, 0u).z, PhysSky::SampleDiskPhase(cosine.y, 1u).z, PhysSky::SampleDiskPhase(cosine.z, 2u).z);
 #	ifdef EXP_HEIGHT_FOG
 			const float g = SharedData::exponentialHeightFogSettings.volumetricFogEnabled ? SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution : SharedData::exponentialHeightFogSettings.directionalInscatteringAnisotropy;
-			fogPhase += weight * ExponentialHeightFog::HenyeyGreenstein(dot(direction, PhysSky::GetCloudShadowLightDirection()), g);
+			const float fogCosine = dot(direction, PhysSky::GetCloudShadowLightDirection());
+			fogPhase += weight * ExponentialHeightFog::HenyeyGreenstein(fogCosine, g);
+			if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0)
+				hazePhase += weight * ExponentialHeightFog::HenyeyGreenstein(fogCosine, SharedData::exponentialHeightFogSettings.directionalInscatteringAnisotropy);
 #	endif
 		}
 	}
 	AngularRayleigh[ray] = rayleigh;
 	AngularMie[ray] = mie;
 	AngularFog[ray] = fogPhase;
+	AngularHaze[ray] = SharedData::exponentialHeightFogSettings.volumetricFogEnabled ? hazePhase : fogPhase;
 }
 
 /** @brief Sun visibility at a cell's sample point; terrainBlur widens terrain shadow edges to the cell's height. */
@@ -184,9 +188,9 @@ float FogOpticalDepth(float3 direction, float nearDistance, float farDistance)
 	const float height1 = FrameBuffer::CameraPosAdjust[0].z + direction.z * farDistance;
 	const float2 fogHeights = float2(fog.fogHeight, fog.fogHeight2);
 	const float2 layerIntegrals = ExponentialHeightFog::HeightDensityIntegral(height0 - fogHeights, height1 - fogHeights, float2(fog.fogHeightFalloff, fog.fogHeightFalloff2) * 0.001);
-	float integral = (fog.volumetricFogEnabled ? ExponentialHeightFog::GetHeightFogDensity() : ExponentialHeightFog::GetAnalyticalFogDensity()) * layerIntegrals.x;
+	float integral = ExponentialHeightFog::GetHeightFogDensity() * layerIntegrals.x;
 	integral += ExponentialHeightFog::GetHeightFogDensity2() * layerIntegrals.y;
-	float scale = 0.69314718056;
+	float scale = ExponentialHeightFog::GetAnalyticalExtinctionScale() * 0.69314718056;
 	if (fog.volumetricFogEnabled) {
 		scale = fog.volumetricFogExtinctionScale * (0.5 / 0.69314718056);
 		const float midpoint = 0.5 * (nearDistance + farDistance);
@@ -303,7 +307,7 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 		if (ViewAtmosphere::Data[0].flags.y && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0) {
 			const float3 endpoint = farDistance * direction;
 			const float opacity = ExponentialHeightFog::GetDistanceHazeOpacity(endpoint);
-			lum += tr * opacity * FogSource(endpoint, direction, directVisibility, AngularFog[thread.y], false);
+			lum += tr * opacity * FogSource(endpoint, direction, directVisibility, AngularHaze[thread.y], false);
 			tr *= 1.0 - opacity;
 		}
 #	endif

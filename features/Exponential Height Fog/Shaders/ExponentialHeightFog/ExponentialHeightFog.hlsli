@@ -183,7 +183,7 @@ namespace ExponentialHeightFog
 		float fogHeightFalloff = SharedData::exponentialHeightFogSettings.fogHeightFalloff * 0.001f;
 		float fogDensity = GetAnalyticalFogDensity();
 		float fogHeightFalloff2 = SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
-		float fogDensity2 = SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+		float fogDensity2 = GetAnalyticalFogDensity2();
 		uint eyeIndex = GetEyeIndexFromCameraWS(cameraWS);
 		if (fogDensity <= 0.0f && fogDensity2 <= 0.0f && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity <= 0.0f)
 			return 0.0f.xxxx;
@@ -323,7 +323,7 @@ namespace ExponentialHeightFog
 		float fogHeightFalloff = SharedData::exponentialHeightFogSettings.fogHeightFalloff * 0.001f;
 		float fogDensity = GetAnalyticalFogDensity();
 		float fogHeightFalloff2 = SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
-		float fogDensity2 = SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+		float fogDensity2 = GetAnalyticalFogDensity2();
 		if (fogDensity <= 0.0f && fogDensity2 <= 0.0f) {
 			return 1.0f;
 		}

@@ -89,7 +89,7 @@ float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visib
 		return 0.0;
 	const float height = materialPosition.z + FrameBuffer::CameraPosAdjust[eyeIndex].z;
 	const float density = ExponentialHeightFog::GetAnalyticalFogDensity() * exp2(-fog.fogHeightFalloff * 0.001 * max(height - fog.fogHeight, 0.0)) +
-	                      ExponentialHeightFog::GetHeightFogDensity2() * exp2(-fog.fogHeightFalloff2 * 0.001 * max(height - fog.fogHeight2, 0.0));
+	                      ExponentialHeightFog::GetAnalyticalFogDensity2() * exp2(-fog.fogHeightFalloff2 * 0.001 * max(height - fog.fogHeight2, 0.0));
 	const float extinction = density * 0.48045301392;
 	if (extinction <= 0.0)
 		return 0.0;
