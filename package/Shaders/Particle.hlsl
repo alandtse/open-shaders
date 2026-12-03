@@ -537,7 +537,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 #		if defined(NATIVE_LLF)
 		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
 		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
-		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, rasterPosition.z, inWorld && !inReflection);
+		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), rasterPosition.z, inWorld && !inReflection);
 #		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -554,7 +554,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
 #		if defined(NATIVE_LLF)
 			float visibility;
-			NativeLightVisibility(light.nativeShadow, uint2(asuint(light.positionWS[0].w), asuint(light.positionWS[1].w)), nativeReceiver, visibility);
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, positionWS, light.positionWS[eyeIndex].xyz, eyeIndex, visibility);
 			intensity *= visibility;
 #		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;

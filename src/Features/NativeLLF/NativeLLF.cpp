@@ -1086,7 +1086,6 @@ namespace NativeLLF
 			const auto& previous = owner->previous;
 			frame->nativeLights.reserve(frame->sources.size());
 			frame->packedEmitters.reserve(frame->sources.size());
-			frame->surfaceEmitters.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
 				const auto& light = frame->sources[i].light;
 				auto& raster = frame->raster[i];
@@ -1112,9 +1111,6 @@ namespace NativeLLF
 				packed[3][1] = std::bit_cast<float>(raster.positionWS[0].pad0);
 				packed[3][2] = std::bit_cast<float>(raster.positionWS[1].pad0);
 				frame->packedEmitters.push_back(packed);
-				const float peak = std::max({ std::abs(raster.color.x), std::abs(raster.color.y), std::abs(raster.color.z) }) * std::abs(raster.fade);
-				frame->surfaceEmitters.push_back(DX12Native::PackNativeSurfaceLight(packed,
-					raster.fadeZone, raster.sizeBias, raster.lightFlags.underlying(), peak));
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			// Compute conservative spatial compatibility once on the native
@@ -1125,8 +1121,7 @@ namespace NativeLLF
 				observed.reserve(frame->sources.size());
 				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					const auto& p = frame->sources[i].light.position;
-					// Shared membership must conservatively cover surface shadow reach as well as lighting.
-					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius * DX12Native::kNativeSurfaceShadowReach });
+					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius });
 				}
 				const auto& residency = observation->residency;
 				const auto old = previous ? previous->clusterMembership : nullptr;

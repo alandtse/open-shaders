@@ -1,4 +1,4 @@
-#include "../../package/Shaders/Common/NativeSurfaceVisibility.hlsli"
+#include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
@@ -669,40 +669,4 @@ TEST_CASE("Fog occlusion generations ignore positive intensity changes but rejec
 	next = first;
 	next[3][0] = 2;
 	CHECK_FALSE(SameFogOcclusion(first, next));
-}
-
-TEST_CASE("Surface attenuation metadata extends the fog light ABI without changing it", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	PackedNativeLight fog{};
-	fog[0] = { 1.0f, 2.0f, 3.0f, 100.0f };
-	fog[3] = { 2.0f, std::bit_cast<float>(42u), 0.0f, 0.0f };
-	const auto surface = PackNativeSurfaceLight(fog, 0.01f, 16.0f, 1024u, 3.0f);
-	CHECK(sizeof(fog) == 64);
-	CHECK(sizeof(surface) == 80);
-	for (size_t i = 0; i < fog.size(); ++i)
-		CHECK(surface[i] == fog[i]);
-	CHECK(surface[4][0] == 0.01f);
-	CHECK(surface[4][1] == 16.0f);
-	CHECK(std::bit_cast<uint32_t>(surface[4][2]) == 1024u);
-	CHECK(surface[4][3] == 3.0f);
-}
-
-TEST_CASE("Compact visibility atlas capacity is independent of total inventory", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	constexpr uint64_t pixels = 1920ull * 1080ull;
-	const auto rows = SurfaceAtlasRows(pixels, pixels);
-	CHECK(uint64_t(rows) * kSurfaceAtlasWidth >= kSurfaceHeaderWords + 2 * pixels);
-	CHECK(uint64_t(rows - 1) * kSurfaceAtlasWidth < kSurfaceHeaderWords + 2 * pixels);
-	CHECK(SurfaceAtlasRows(pixels, 4 * pixels) > rows);
-	CHECK(SurfaceAtlasRows(pixels, 1ull << 32) == kSurfaceMaxAtlasRows);
-}
-
-TEST_CASE("Half shadow receiver dimensions preserve odd viewport edges", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(ShadowLogicalExtent(1920u, kShadowQualityOffloading) == 960u);
-	CHECK(ShadowLogicalExtent(1081u, kShadowQualityOffloading) == 541u);
-	CHECK(ShadowRenderCoordinate(540u, 1081u, kShadowQualityOffloading) == 1080u);
 }

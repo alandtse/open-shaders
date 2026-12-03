@@ -127,7 +127,7 @@ namespace NativeLLF
 		const auto inventory = Get().Get(publishedFrame);
 		if (!inventory || inventory->revision != publishedInventoryRevision)
 			return {};
-		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), globals::features::dx12NativeScene.GetNativeVisibilityClusters() };
+		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
 	}
 
 	void LightingRenderer::Prepass()

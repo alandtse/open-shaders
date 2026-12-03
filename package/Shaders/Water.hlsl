@@ -1464,7 +1464,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 
 #					else
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
 #					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -1496,7 +1496,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
 			if (lobeVisible)
-				NativeLightVisibility(light.nativeShadow, uint2(asuint(light.positionWS[0].w), asuint(light.positionWS[1].w)), nativeReceiver, lightShadow);
+				ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightShadow);
 #					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{

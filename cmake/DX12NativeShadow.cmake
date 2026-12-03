@@ -18,47 +18,26 @@ if(NATIVE_SHADOW_DXC)
         "${_shadow_offload_contract}"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
-        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
-        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/PointLightFlags.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
-        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeSurfaceVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )
     set(_shadow_rt_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
     )
-    set(_slices_dxil "${_shadow_dir}/ShadowRTCompact.dxil")
+    set(_slices_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
     add_custom_command(
         OUTPUT "${_slices_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
         COMMAND
             "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
+            NATIVE_LIGHT_SLICES=1 -I
             "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
             "${_shadow_rt_source}"
         DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_slices_dxil}")
-    foreach(_stage IN ITEMS traceHalf reconstruct)
-        if(_stage STREQUAL "traceHalf")
-            set(_stage_dxil "${_shadow_dir}/ShadowRTPerformance.dxil")
-        else()
-            set(_stage_dxil "${_shadow_dir}/ShadowRTSpatial3x3.dxil")
-        endif()
-        add_custom_command(
-            OUTPUT "${_stage_dxil}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-            COMMAND
-                "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E "${_stage}" -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -I
-                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_stage_dxil}"
-                "${_shadow_rt_source}"
-            DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
-            VERBATIM
-        )
-        list(APPEND _shadow_outputs "${_stage_dxil}")
-    endforeach()
     set(_character_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/CharacterSkinning.hlsl6"
     )

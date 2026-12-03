@@ -35,8 +35,6 @@ namespace DX12Native
 		uint32_t allowedAge = 0, rigidInstances = 0;
 		std::shared_ptr<const CharacterCasterFrame> actorSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
-		// Immutable CPU instance descriptors; the frame retains their BLAS owners.
-		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> casterInstances;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		winrt::com_ptr<ID3D12Resource> acceleration, bottom, positions, scratch, bind, palette, indices, instance;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
@@ -614,7 +612,6 @@ namespace DX12Native
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 				instance.InstanceMask = 0xff;
 				instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
-				next->casterInstances.assign(1, instance);
 				if (reuse) {
 					UpdateTable(next->instance.get(), std::vector{ instance });
 					DX::ThrowIfFailed(next->allocator->Reset());
@@ -800,7 +797,6 @@ namespace DX12Native
 					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 					next->instance = makeBuffer(uint64_t(kMaxMovers + 1) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
 				}
-				next->casterInstances = instances;
 				UpdateTable(next->instance.get(), instances);
 				top.NumDescs = UINT(instances.size());
 				top.InstanceDescs = next->instance->GetGPUVirtualAddress();

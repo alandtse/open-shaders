@@ -61,7 +61,6 @@ namespace NativeLLF
 		std::vector<Source> sources;
 		std::vector<DX12::PreparedLight> nativeLights;
 		std::vector<DX12Native::PackedNativeLight> packedEmitters;
-		std::vector<DX12Native::PackedNativeSurfaceLight> surfaceEmitters;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
