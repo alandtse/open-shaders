@@ -127,19 +127,24 @@ def verify_artifact(cache, shaders, source_root, runtime, plugin_version=None):
     compare("Captured permutation coverage", dict.fromkeys(permutations, True), dict.fromkeys(blobs, True))
     entries, hashes = read_manifest(cache)
     compare("Manifest coverage", dict.fromkeys(blobs, True), dict.fromkeys(entries, True))
-    global_digest = hash_string("VR;" if runtime == "VR" else "")
+    runtime_tag = "VR;" if runtime == "VR" else ""
+    # Effect and Lighting pixel shaders compile with fxc /Od and fold that policy into their digest;
+    # every other permutation keeps the optimization tag empty so the shipped cache stays valid.
+    global_digests = {skips: hash_string(runtime_tag + (builder.SKIPPED_OPTIMIZATION_TAG if skips else ""))
+                      for skips in (False, True)}
     source_digests = {}
     expected = {}
     for relative, (source, key) in permutations.items():
-        if source not in source_digests:
+        skips = builder.skips_optimization(relative)
+        if (source, skips) not in source_digests:
             digest = compute_shader_content_digest(shaders / source, shaders)
             require(digest is not None, f"Cannot hash packaged shader {source}")
-            source_digests[source] = combine_hashes(digest, global_digest)
+            source_digests[(source, skips)] = combine_hashes(digest, global_digests[skips])
         if key.startswith("standalone:"):
             digest = compute_shader_content_digest(shaders / source, shaders)
             expected[relative] = to_hex(combine_hashes(digest, int(key.split(":", 1)[1], 16)))
         else:
-            expected[relative] = to_hex(combine_hashes(source_digests[source], hash_string(key)))
+            expected[relative] = to_hex(combine_hashes(source_digests[(source, skips)], hash_string(key)))
     compare("Runtime content / permutation digests", expected, entries)
     compare("Recorded bytecode hashes", hashes, {name: to_hex(hash_bytes(path.read_bytes())) for name, path in blobs.items()})
     requests = builder.extra_shader_requests(source_root, runtime)

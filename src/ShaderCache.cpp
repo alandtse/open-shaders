@@ -489,16 +489,20 @@ namespace SIE
 		return manifest;
 	}
 
-	// Developer Mode and the custom Shader Defines setting affect every compile
-	// without changing a shader's own source; fold both into the digest so
-	// flipping either forces a recompile instead of reusing a mismatched blob.
-	static Util::ContentHash::Hash128 GetGlobalDefinesDigest()
+	// Developer Mode, the custom Shader Defines setting and the optimization policy affect every
+	// compile without changing a shader's own source; fold all of them into the digest so flipping
+	// any forces a recompile instead of reusing a mismatched blob.
+	static Util::ContentHash::Hash128 GetGlobalDefinesDigest(bool a_lightingPixel, bool a_effectPixel)
 	{
 		std::string state;
 		if (ShaderCache::IsDebugCompile())
 			state += "D3DCOMPILE_SKIP_OPTIMIZATION;D3DCOMPILE_DEBUG;";
 		if (globals::game::isVR)
 			state += "VR;";
+		state += Util::ShaderCompileFlags::DigestTag(Util::ShaderCompileFlags::SkipsOptimization(
+			a_lightingPixel, a_effectPixel,
+			globals::state->enablePartialPrecision.load(std::memory_order_relaxed),
+			globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed)));
 		state += globals::state->GetDefinesString();
 		return Util::ContentHash::HashString(state);
 	}
@@ -2322,7 +2326,7 @@ namespace SIE
 			std::optional<Util::ContentHash::Hash128> sourceDigest;
 			const auto computeSourceDigest = [&]() {
 				if (const auto digest = GetShaderContentDigestTimed(path, std::filesystem::path(path).parent_path(), cache))
-					sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest());
+					sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting, shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect));
 				return sourceDigest.has_value();
 			};
 
@@ -2467,22 +2471,19 @@ namespace SIE
 			}
 			// compile shaders â€” match Utils/D3D.cpp CompileShader flag policy (strictness, optional toggles, validation).
 			winrt::com_ptr<ID3DBlob> errorBlob;
-			uint32_t flags = !debugCompile ? (D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3) : D3DCOMPILE_DEBUG;
-			if (globals::state->enablePartialPrecision.load(std::memory_order_relaxed)) {
-				flags |= D3DCOMPILE_PARTIAL_PRECISION;
-			}
-			if (globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed)) {
-				flags |= D3DCOMPILE_AVOID_FLOW_CONTROL;
-			}
-			if (Util::ShaderCompileFlags::SkipsOptimization(
-					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting,
-					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect,
-					debugCompile, (flags & D3DCOMPILE_PARTIAL_PRECISION) != 0, (flags & D3DCOMPILE_AVOID_FLOW_CONTROL) != 0)) {
-				flags = (flags & ~D3DCOMPILE_OPTIMIZATION_LEVEL3) | D3DCOMPILE_SKIP_OPTIMIZATION;
-			}
-			if (useDiskCache) {
-				flags |= D3DCOMPILE_SKIP_VALIDATION;
-			}
+			static_assert(Util::ShaderCompileFlags::Flags::kDebug == D3DCOMPILE_DEBUG);
+			static_assert(Util::ShaderCompileFlags::Flags::kSkipValidation == D3DCOMPILE_SKIP_VALIDATION);
+			static_assert(Util::ShaderCompileFlags::Flags::kSkipOptimization == D3DCOMPILE_SKIP_OPTIMIZATION);
+			static_assert(Util::ShaderCompileFlags::Flags::kPartialPrecision == D3DCOMPILE_PARTIAL_PRECISION);
+			static_assert(Util::ShaderCompileFlags::Flags::kAvoidFlowControl == D3DCOMPILE_AVOID_FLOW_CONTROL);
+			static_assert(Util::ShaderCompileFlags::Flags::kEnableStrictness == D3DCOMPILE_ENABLE_STRICTNESS);
+			static_assert(Util::ShaderCompileFlags::Flags::kOptimizationLevel3 == D3DCOMPILE_OPTIMIZATION_LEVEL3);
+			const bool partialPrecision = globals::state->enablePartialPrecision.load(std::memory_order_relaxed);
+			const bool avoidFlowControl = globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed);
+			const bool effectPixel = shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect;
+			uint32_t flags = Util::ShaderCompileFlags::Resolve(
+				shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting,
+				effectPixel, debugCompile, partialPrecision, avoidFlowControl, useDiskCache);
 
 			// Track includes
 			TrackingIncludeHandler includeHandler(path);
@@ -2640,7 +2641,7 @@ namespace SIE
 					// Record the digest of what just got compiled; the manifest-first
 					// check above reads this back to decide disk-cache validity.
 					if (const auto digest = GetShaderContentDigestTimed(path, std::filesystem::path(path).parent_path(), cache)) {
-						const auto combined = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest()), GetPerShaderDefinesDigest(key));
+						const auto combined = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting, shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect)), GetPerShaderDefinesDigest(key));
 						RecordDigestAndMaybeFlush(GetShaderCacheManifest(), GetManifestKey(diskPath), combined.ToHex(), shaderBlob.get());
 					}
 					if (contentKey)
@@ -3697,30 +3698,29 @@ namespace SIE
 				if (name && name[0])
 					ownedDefines.emplace_back(name, value ? std::optional<std::string>{ value } : std::nullopt);
 			}
-			uint32_t flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+			const bool debugCompile = ShaderCache::IsDebugCompile();
+			const bool partialPrecision = globals::state && globals::state->enablePartialPrecision.load(std::memory_order_relaxed);
+			const bool avoidFlowControl = globals::state && globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed);
+			// Standalone shaders name no engine shader type, so they keep the optimized policy their
+			// recorded flag word (DEFAULT_STANDALONE_FLAGS) and the shipped cache were built with.
+			uint32_t flags = Util::ShaderCompileFlags::Resolve(
+				false, false, debugCompile, partialPrecision, avoidFlowControl, useDiskCache);
 			if (globals::game::isVR)
 				ownedDefines.emplace_back("VR", "");
 			if (globals::features::reverseZ.IsActive())
 				ownedDefines.emplace_back("REVERSE_Z", "");
 			if (auto* state = globals::state) {
-				if (ShaderCache::IsDebugCompile()) {
+				if (debugCompile) {
 					ownedDefines.emplace_back("D3DCOMPILE_SKIP_OPTIMIZATION", "");
 					ownedDefines.emplace_back("D3DCOMPILE_DEBUG", "");
-					flags = D3DCOMPILE_DEBUG;
 				}
 				const auto stateDefines = state->GetDefines();
 				for (const auto& [name, value] : *stateDefines)
 					ownedDefines.emplace_back(name, value);
-				if (state->enablePartialPrecision.load(std::memory_order_relaxed))
-					flags |= D3DCOMPILE_PARTIAL_PRECISION;
-				if (state->enableAvoidFlowControl.load(std::memory_order_relaxed))
-					flags |= D3DCOMPILE_AVOID_FLOW_CONTROL;
 			}
 			ownedDefines.emplace_back(stageDefine, "");
 			ownedDefines.emplace_back("WINPC", "");
 			ownedDefines.emplace_back("DX11", "");
-			if (useDiskCache)
-				flags |= D3DCOMPILE_SKIP_VALIDATION;
 			key.flags = flags;
 
 			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
