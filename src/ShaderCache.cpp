@@ -3597,6 +3597,18 @@ namespace SIE
 		return static_cast<uint32_t>(standaloneTotalTasks - standaloneCompletedTasks - standaloneFailedTasks);
 	}
 
+	void ShaderCache::GetStandaloneProgress(uint64_t& a_completed, uint64_t& a_total)
+	{
+		std::scoped_lock lock(standaloneMutex);
+		if (standaloneGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
+			a_completed = 0;
+			a_total = 0;
+			return;
+		}
+		a_completed = standaloneCompletedTasks;
+		a_total = standaloneTotalTasks;
+	}
+
 	bool ShaderCache::IsGenerationStale(std::optional<uint64_t> a_taskGeneration) const
 	{
 		return a_taskGeneration && *a_taskGeneration != compilationSet.generation.load(std::memory_order_acquire);
@@ -3886,14 +3898,23 @@ namespace SIE
 				standaloneGeneration = taskGeneration;
 				standaloneTotalTasks = standaloneCompletedTasks = standaloneFailedTasks = 0;
 				standaloneCompilations.clear();
+				compilationSet.standalonePendingCount.store(0, std::memory_order_release);
 			}
 			request = ++standaloneTotalTasks;
 			standaloneCompilations[manifestKey] = { request, ShaderCompilationTask::Status::Pending };
 		}
+		LARGE_INTEGER enqueueTime{};
+		QueryPerformanceCounter(&enqueueTime);
+		{
+			std::scoped_lock lock(compilationSet.compilationMutex);
+			compilationSet.totalPriorityWeight.fetch_add(1, std::memory_order_relaxed);
+			compilationSet.standalonePendingWeight += 1;
+			compilationSet.standalonePendingCount.fetch_add(1, std::memory_order_release);
+		}
 		winrt::com_ptr<ID3D11Device> device;
 		device.copy_from(globals::d3d::device);
 		// Ranked ahead of every compile: the first pass only loads a cached blob or estimates the cost.
-		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, device = std::move(device), onReady = std::move(onReady), ranked = false]() mutable -> std::optional<int> {
+		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, enqueueTime, device = std::move(device), onReady = std::move(onReady), ranked = false, taskPriority = 0, wasDiskHit = false]() mutable -> std::optional<int> {
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
 				return std::nullopt;
 			winrt::com_ptr<ID3D11DeviceChild> shader;
@@ -3929,21 +3950,45 @@ namespace SIE
 						if (digest) {
 							if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
 								createShader(cached.get());
-								if (shader)
+								if (shader) {
 									++compilationSet.diskHitTasks;
+									wasDiskHit = true;
+								}
 							}
 						}
 						if (!shader) {
 							ranked = true;
-							return Util::ShaderCostEstimate::Priority(PreprocessStandalone(srcPath, ToMacros(ownedDefines).data()), entryPoint);
+							taskPriority = Util::ShaderCostEstimate::Priority(PreprocessStandalone(srcPath, ToMacros(ownedDefines).data()), entryPoint);
+							{
+								std::scoped_lock lock(compilationSet.compilationMutex);
+								if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
+									return std::nullopt;
+								compilationSet.totalPriorityWeight.fetch_add(static_cast<uint64_t>(taskPriority), std::memory_order_relaxed);
+								compilationSet.standalonePendingWeight += static_cast<uint64_t>(taskPriority);
+							}
+							return taskPriority;
 						}
 					}
 					if (!shader) {
+						compilationSet.MarkPhaseStarted();
+						LARGE_INTEGER start{};
+						QueryPerformanceCounter(&start);
+						const double queueWaitMs = static_cast<double>(start.QuadPart - enqueueTime.QuadPart) * 1000.0 / compilationSet.frequency.QuadPart;
 						// Taken next to the compile: the source can change while the task is queued.
 						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
 						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob);
+						LARGE_INTEGER end{};
+						QueryPerformanceCounter(&end);
+						const double elapsedMs = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / compilationSet.frequency.QuadPart;
+						std::error_code ec;
+						const uintmax_t sourceBytes = std::filesystem::file_size(srcPath, ec);
+						const std::string taskKey = std::format("{}:{}", srcPathStr, entryPoint);
+						logger::debug("[ShaderTiming] {:.0f}ms | queue_wait={:.0f}ms | defines={} | src={}B | prio={} | tid={} | {}",
+							elapsedMs, queueWaitMs, ownedDefines.size(), ec ? 0 : sourceBytes, taskPriority, GetCurrentThreadId(), taskKey);
+						compilationSet.RecordStandaloneTaskTiming(taskGeneration, { taskKey, elapsedMs, queueWaitMs, taskPriority,
+																					  static_cast<int>(ownedDefines.size()), ec ? 0 : sourceBytes, GetCurrentThreadId(), start.QuadPart });
 						if (FAILED(result)) {
 							error = errorBlob ? std::string{ static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize() } : std::format("D3DCompileFromFile failed: 0x{:08X}", static_cast<uint32_t>(result));
 						} else {
@@ -3983,6 +4028,7 @@ namespace SIE
 					it->second.status = succeeded ? ShaderCompilationTask::Status::Completed : ShaderCompilationTask::Status::Failed;
 				batchComplete = standaloneCompletedTasks + standaloneFailedTasks == standaloneTotalTasks;
 			}
+			compilationSet.FinishStandaloneTask(taskGeneration, static_cast<uint64_t>(taskPriority) + 1, wasDiskHit);
 			if (batchComplete && useDiskCache && IsDiskCacheActive()) {
 				std::scoped_lock lock(compilationSet.compilationMutex);
 				if (!IsGenerationStale(diskGeneration))
@@ -4127,6 +4173,7 @@ namespace SIE
 				}
 				if (compilationSet.totalTasks != 0 &&
 					compilationSet.completedTasks + compilationSet.failedTasks >= compilationSet.totalTasks &&
+					compilationSet.standalonePendingCount.load(std::memory_order_acquire) == 0 &&
 					compilationSet.completionTime.load(std::memory_order_relaxed) == 0) {
 					LARGE_INTEGER now;
 					QueryPerformanceCounter(&now);
@@ -5301,12 +5348,9 @@ namespace SIE
 		return taskDurationGeneration == generation.load(std::memory_order_acquire) ? taskDurationStats : TaskDurationStats{};
 	}
 
-	void CompilationSet::RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record)
+	void CompilationSet::RecordTaskTimingLocked(SlowTaskRecord a_record)
 	{
-		std::lock_guard lock(slowTasksMutex);
 		const auto batchGeneration = generation.load(std::memory_order_acquire);
-		if (a_task.GetGeneration() != LiveGeneration(a_task.GetType()))
-			return;
 		if (taskDurationGeneration != batchGeneration) {
 			slowTaskRecords.clear();
 			taskDurationStats = {};
@@ -5320,6 +5364,84 @@ namespace SIE
 			++taskDurationStats.slow;
 		else
 			++taskDurationStats.fast;
+	}
+
+	void CompilationSet::RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record)
+	{
+		std::lock_guard lock(slowTasksMutex);
+		if (a_task.GetGeneration() != LiveGeneration(a_task.GetType()))
+			return;
+		RecordTaskTimingLocked(std::move(a_record));
+	}
+
+	void CompilationSet::RecordStandaloneTaskTiming(uint64_t a_standaloneGeneration, SlowTaskRecord a_record)
+	{
+		std::lock_guard lock(slowTasksMutex);
+		if (a_standaloneGeneration != standaloneGeneration.load(std::memory_order_acquire))
+			return;
+		RecordTaskTimingLocked(std::move(a_record));
+	}
+
+	bool CompilationSet::TryLatchCompletionLocked(LARGE_INTEGER a_now, CompletionSummary& a_out)
+	{
+		if (completionTime.load(std::memory_order_relaxed) != 0)
+			return false;
+		completionTime.store(a_now.QuadPart, std::memory_order_relaxed);
+		a_out.shouldEmit = compilationPhaseStarted.load(std::memory_order_relaxed);
+		if (a_out.shouldEmit) {
+			a_out.durationMs = static_cast<double>(a_now.QuadPart - lastReset.QuadPart) * 1000.0 / frequency.QuadPart;
+			a_out.completed = completedTasks.load(std::memory_order_relaxed);
+			a_out.failed = failedTasks.load(std::memory_order_relaxed);
+			a_out.total = totalTasks.load(std::memory_order_relaxed);
+		}
+		return true;
+	}
+
+	void CompilationSet::EmitCompletionSummary(const CompletionSummary& a_summary) const
+	{
+		if (!a_summary.shouldEmit)
+			return;
+		logger::info("Shader compilation completed: {}/{} tasks ({} failed) in {}",
+			a_summary.completed, a_summary.total, a_summary.failed, GetHumanTime(a_summary.durationMs));
+		logger::info("Compile dedupe: {} compiles shared, {} restored from the persistent store, {} MiB retained, {} blobs over the retention cap",
+			contentDedupeTasks.load(), contentStoreHitTasks.load(), GetCompileDedupe().RetainedBytes() >> 20, GetCompileDedupe().DroppedBlobs());
+		logger::info("Cache reuse: {} blobs kept from the active cache and {} from the previous cache because their code is unchanged",
+			activeReuseTasks.load(), previousReuseTasks.load());
+#ifdef DEVBENCH_BRIDGE_ENABLED
+		if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
+			const nlohmann::json payload{
+				{ "completedTasks", a_summary.completed },
+				{ "failedTasks", a_summary.failed },
+				{ "totalTasks", a_summary.total },
+				{ "durationMs", a_summary.durationMs },
+			};
+			const std::string dumped = payload.dump();
+			dvb->EmitEvent("openshaders.shaderRecompiled", dumped.c_str());
+		}
+#endif
+	}
+
+	void CompilationSet::FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_weight, bool a_wasDiskHit)
+	{
+		CompletionSummary summary;
+		{
+			std::scoped_lock lock(compilationMutex);
+			if (a_standaloneGeneration != standaloneGeneration.load(std::memory_order_acquire))
+				return;
+			completedPriorityWeight += a_weight;
+			if (a_wasDiskHit)
+				diskHitPriorityWeight += a_weight;
+			standalonePendingWeight = standalonePendingWeight > a_weight ? standalonePendingWeight - a_weight : 0;
+			const uint64_t previous = standalonePendingCount.fetch_sub(1, std::memory_order_acq_rel);
+			const uint64_t remaining = previous > 0 ? previous - 1 : 0;
+			const bool matrixDone = totalTasks == 0 || completedTasks + failedTasks >= totalTasks;
+			if (remaining == 0 && matrixDone && (totalTasks > 0 || compilationPhaseStarted.load(std::memory_order_relaxed))) {
+				LARGE_INTEGER now;
+				QueryPerformanceCounter(&now);
+				TryLatchCompletionLocked(now, summary);
+			}
+		}
+		EmitCompletionSummary(summary);
 	}
 
 	std::vector<CompilationSet::SlowTaskRecord> CompilationSet::GetTopSlowTasks(size_t n) const
@@ -6098,15 +6220,8 @@ namespace SIE
 		auto key = task.GetString();
 		auto shaderBlob = cache.GetCompletedShader(key);
 
-		bool shouldLogCompletion = false;
 		bool batchComplete = false;
-		double completionTimeMs = 0.0;
-		// Snapshot of the counters latched under the lock at the moment completion is
-		// detected, so the log and event reflect that exact state, not whatever a
-		// concurrent Complete()/Clear() may have changed it to after we release the lock.
-		uint64_t completedSnapshot = 0;
-		uint64_t failedSnapshot = 0;
-		uint64_t totalSnapshot = 0;
+		CompletionSummary summary;
 
 		// Determine whether this task was resolved from the disk cache or actually compiled.
 		bool wasDiskHit = cache.IsShaderLoadedFromDisk(key);
@@ -6166,14 +6281,8 @@ namespace SIE
 			// a mixed batch that happens to finish ON a disk-hit task still logs, while a
 			// disk-cache-only batch -- which never did real work -- stays silent.
 			batchComplete = completedTasks + failedTasks >= totalTasks;
-			if (batchComplete && completionTime.load(std::memory_order_relaxed) == 0) {
-				completionTime.store(now.QuadPart, std::memory_order_relaxed);
-				completionTimeMs = static_cast<double>(now.QuadPart - lastReset.QuadPart) * 1000.0 / frequency.QuadPart;
-				shouldLogCompletion = compilationPhaseStarted.load(std::memory_order_relaxed);
-				completedSnapshot = completedTasks.load(std::memory_order_relaxed);
-				failedSnapshot = failedTasks.load(std::memory_order_relaxed);
-				totalSnapshot = totalTasks.load(std::memory_order_relaxed);
-			}
+			if (batchComplete && standalonePendingCount.load(std::memory_order_acquire) == 0)
+				TryLatchCompletionLocked(now, summary);
 
 			// Update task tracking
 			processedTasks.insert(task);
@@ -6183,14 +6292,7 @@ namespace SIE
 		// Log outside the lock. Info level so a user log alone separates a boot queue
 		// still draining from a genuinely new mid-play permutation; a pure disk-cache
 		// boot emits neither line.
-		if (shouldLogCompletion) {
-			logger::info("Shader compilation completed: {}/{} tasks ({} failed) in {}",
-				completedSnapshot, totalSnapshot, failedSnapshot, GetHumanTime(completionTimeMs));
-			logger::info("Compile dedupe: {} compiles shared, {} restored from the persistent store, {} MiB retained, {} blobs over the retention cap",
-				contentDedupeTasks.load(), contentStoreHitTasks.load(), GetCompileDedupe().RetainedBytes() >> 20, GetCompileDedupe().DroppedBlobs());
-			logger::info("Cache reuse: {} blobs kept from the active cache and {} from the previous cache because their code is unchanged",
-				activeReuseTasks.load(), previousReuseTasks.load());
-		}
+		EmitCompletionSummary(summary);
 		if (batchComplete) {
 			GetCompileDedupe().Clear();
 
@@ -6201,25 +6303,6 @@ namespace SIE
 			if (ShaderCache::Instance().IsDiskCacheActive())
 				GetShaderCacheManifest().Save();
 		}
-
-#ifdef DEVBENCH_BRIDGE_ENABLED
-		if (shouldLogCompletion) {
-			// A compilation batch finished (initial build OR a hot-reload recompile).
-			// Emit one summary event so a benchmark scenario can split its A/B window
-			// precisely on the moment a recompiled shader went live, and detect failures
-			// without polling. Guarded on the devbench host being present.
-			if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
-				const nlohmann::json payload{
-					{ "completedTasks", completedSnapshot },
-					{ "failedTasks", failedSnapshot },
-					{ "totalTasks", totalSnapshot },
-					{ "durationMs", completionTimeMs },
-				};
-				const std::string dumped = payload.dump();
-				dvb->EmitEvent("openshaders.shaderRecompiled", dumped.c_str());
-			}
-		}
-#endif
 
 		conditionVariable.notify_one();
 	}
@@ -6263,6 +6346,8 @@ namespace SIE
 		demandedTasks.clear();
 		if (a_includeStandalone) {
 			standaloneGeneration.fetch_add(1, std::memory_order_release);
+			standalonePendingCount.store(0, std::memory_order_release);
+			standalonePendingWeight = 0;
 			pendingAuxTasks.clear();
 		}
 		tasksInProgress.clear();
@@ -6286,7 +6371,7 @@ namespace SIE
 		compilationPhaseStarted = false;
 		compilationPhaseStart = {};
 		generation.fetch_add(1, std::memory_order_relaxed);
-		totalPriorityWeight = 0;
+		totalPriorityWeight = standalonePendingWeight;
 		completedPriorityWeight = 0;
 		heavyTasksInFlight = 0;
 		QueryPerformanceCounter(&lastReset);
