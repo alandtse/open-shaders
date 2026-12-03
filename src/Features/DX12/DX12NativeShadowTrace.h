@@ -18,6 +18,8 @@ namespace NativeLLF { struct Frame; }
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
+	struct UnifiedSurfaceFrame;
+	struct UnifiedSurfaceState;
 	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
@@ -38,6 +40,7 @@ namespace DX12Native
 	{
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+		std::shared_ptr<const UnifiedSurfaceFrame> unified;
 		std::shared_ptr<const RasterFrame> raster;
 		winrt::com_ptr<ID3D12Resource> mask, cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -104,6 +107,7 @@ namespace DX12Native
 		{
 			current.reset();
 			warmup.reset();
+			unifiedState.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed.fill(false);
 			failureLogged = false;
@@ -112,6 +116,7 @@ namespace DX12Native
 	private:
 		struct Warmup;
 		std::shared_ptr<Warmup> warmup;
+		std::shared_ptr<UnifiedSurfaceState> unifiedState;
 		void AdoptWarmup();
 		void Initialize(const GraphicsBackend& requested, uint32_t variant);
 		GraphicsBackend backend;
