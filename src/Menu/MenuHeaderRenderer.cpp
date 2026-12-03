@@ -92,7 +92,7 @@ void MenuHeaderRenderer::RenderActions(Menu& menu, bool& sidebarVisible, bool sh
 	const auto status = globals::state->GetSettingsStatus();
 	action("##RestoreDefaults", SettingsActionIcons::kRestoreDefaults, T("menu.restore_defaults", "Restore All Defaults"), false, status.restoreDefaults,
 		[] { RequestRestoreDefaults(); });
-	action("##ReapplyBaseSettings", SettingsActionIcons::kReapplyOverride, T("menu.reapply_preset_settings", "Reapply Preset Settings"), false,
+	action("##ReapplyBaseSettings", SettingsActionIcons::kReapplyOverride, T("menu.reapply_all_preset_settings", "Reapply All Preset Settings"), false,
 		status.applyPreset, [] { globals::state->ReapplyBaseSettings(); });
 	action("##RestoreSettings", SettingsActionIcons::kRestoreSaved, T("menu.restore_all_saved_settings", "Restore All Saved Settings"), false, status.restoreSaved,
 		[] { globals::state->Load(); });

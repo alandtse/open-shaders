@@ -1203,31 +1203,32 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	}
 	ImGui::PopStyleColor();
 	if (highlighted) {
-		auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
-		color.w *= ThemeManager::Constants::FEATURE_ROW_EDIT_ALPHA;
-		const auto tint = ImGui::GetColorU32(color);
-		color.w = 0.0f;
-		const auto clear = ImGui::GetColorU32(color);
+		using C = ThemeManager::Constants;
+		const auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
 		const auto min = ImGui::GetItemRectMin();
 		const auto max = ImGui::GetItemRectMax();
-		const float width = max.x - min.x;
-		const float peak = min.x + std::min(rowHeight, width * ThemeManager::Constants::FEATURE_ROW_EDIT_FADE_LIMIT);
+		const float fade = std::min(rowHeight, (max.x - min.x) * C::FEATURE_ROW_EDIT_FADE_LIMIT);
+		const float peak = min.x + fade;
+		const float radius = std::min({ ImGui::GetStyle().FrameRounding, fade, (max.y - min.y) * 0.5f });
 		background.SetCurrentChannel(drawList, 0);
-		const float radiusY = (max.y - min.y) * 0.5f;
-		const ImVec2 center(peak, min.y + radiusY);
-		const auto& circle = ImGui::GetDrawListSharedData()->ArcFastVtx;
-		constexpr int count = IM_DRAWLIST_ARCFAST_TABLE_SIZE;
-		const auto uv = ImGui::GetFontTexUvWhitePixel();
-		drawList->PrimReserve(count * 3, count + 1);
-		const auto first = drawList->_VtxCurrentIdx;
-		drawList->PrimWriteVtx(center, uv, tint);
-		for (int i = 0; i < count; ++i) {
-			const auto& point = circle[i];
-			const float radiusX = point.x < 0.0f ? peak - min.x : max.x - peak;
-			drawList->PrimWriteVtx(ImVec2(peak + point.x * radiusX, center.y + point.y * radiusY), uv, clear);
-			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first));
-			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + i));
-			drawList->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + (i + 1) % count));
+		const int first = drawList->VtxBuffer.Size;
+		// Start the triangle fan at the fade boundary so neither gradient crosses it.
+		drawList->PathLineTo({ peak, min.y });
+		drawList->PathArcToFast({ max.x - radius, min.y + radius }, radius, 9, 12);
+		drawList->PathArcToFast({ max.x - radius, max.y - radius }, radius, 0, 3);
+		drawList->PathLineTo({ peak, max.y });
+		drawList->PathArcToFast({ min.x + radius, max.y - radius }, radius, 3, 6);
+		drawList->PathArcToFast({ min.x + radius, min.y + radius }, radius, 6, 9);
+		drawList->PathFillConvex(ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, color.w * C::LIST_HIGHLIGHT_FILL_ALPHA)));
+		drawList->AddRect(min, max, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, color.w * C::FEATURE_ROW_EDIT_ALPHA)),
+			radius, ImDrawFlags_None, C::CONTROL_OUTLINE_WIDTH * Util::GetUIScale());
+		for (int i = first; i < drawList->VtxBuffer.Size; ++i) {
+			auto& vertex = drawList->VtxBuffer[i];
+			const float x = vertex.pos.x;
+			const float strength = x < peak ? std::lerp(0.5f, 1.0f, ImSaturate((x - min.x) / std::max(1.0f, fade))) :
+			                                  ImSaturate((max.x - x) / std::max(1.0f, max.x - peak));
+			const auto alpha = static_cast<ImU32>(static_cast<float>(vertex.col >> IM_COL32_A_SHIFT) * strength);
+			vertex.col = (vertex.col & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
 		}
 		background.Merge(drawList);
 	}
@@ -1540,7 +1541,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 			}
 			const auto pageKeys = page ? feat->GetCurrentPageSettingKeys() : std::vector<std::string>{};
 			if (feat->UsesMainSettings())
-				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, T("menu.reapply_preset_settings", "Reapply Preset Settings"),
+				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_preset_tab", "Reapply Preset Settings (Tab)") : T("menu.reapply_preset_settings", "Reapply Preset Settings"),
 					loaded && !disabled && status.applyPreset,
 					false, [&] {
 						if (page)
@@ -1549,7 +1550,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 							feat->ReapplyOverrideSettings();
 					});
 			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
-				action("##ExportCS", SceneActionIcons::kExport, T("menu.export_to_preset", "Export to Preset"),
+				action("##ExportCS", SceneActionIcons::kExport, T("cs_editor.export_preset", "Export Preset..."),
 					loaded && !disabled, false, [&] {
 						if (manager->HasPendingContextEdit())
 							SceneSettingsUI::WarnPendingContextEdit();
@@ -1557,7 +1558,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
 					});
 			} else if (feat->UsesMainSettings()) {
-				action("##ExportBaseline", SceneActionIcons::kExport, T("menu.export_to_preset", "Export to Preset"),
+				action("##ExportBaseline", SceneActionIcons::kExport, T("cs_editor.export_preset", "Export Preset..."),
 					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
