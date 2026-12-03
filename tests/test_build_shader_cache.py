@@ -509,6 +509,60 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 self.assertEqual(len(compile_one.call_args_list), 1)
                 self.assertIn("/Od", compile_one.call_args.args[0])
 
+    def test_unoptimized_pass_takes_the_config_it_is_given(self):
+        import yaml
+
+        self.config.write_text(yaml.safe_dump({"shaders": [
+            {"file": "Effect.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Effect:Pixel:0", "defines": ["A"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs()
+        # prune_non_cache_files() deletes the sidecar before this pass runs in the build path.
+        self.assertFalse((self.cache / "CompileConfig.yaml").exists())
+        with patch.object(builder.subprocess, "run",
+                return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
+        self.assertEqual(len(compile_one.call_args_list), 1)
+
+    def test_unoptimized_pass_includes_supplementary_engine_permutations(self):
+        import yaml
+
+        self.config.write_text(yaml.safe_dump({"shaders": [
+            {"file": "Lighting.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Lighting:Pixel:1", "defines": ["B"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs(entries=("Lighting:Pixel:1",))
+        engine = lambda source, stage, profile: {"kind": "engine", "stage": stage, "source": source,
+                                                "defines": [["PSHADER", None]], "profile": profile}
+        supplementary = {
+            "Lighting/40000001.pso": engine("Lighting.hlsl", "Pixel", "ps_5_0"),
+            "Lighting/41000001.vso": engine("Lighting.hlsl", "Vertex", "vs_5_0"),
+            "Effect.hlsl.main.0123456789abcdef0123456789abcdef.pso": {
+                "kind": "standalone", "stage": "Pixel", "source": "Effect.hlsl",
+                "defines": [["PSHADER", None]], "profile": "ps_5_0"},
+        }
+        for relative in ("Lighting/40000001.pso", "Lighting/41000001.vso"):
+            blob = self.cache / relative
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            blob.write_bytes(b"O3PLACEHOLDER")
+        with patch.object(builder, "extra_shader_requests", return_value=supplementary),                 patch.object(builder.subprocess, "run",
+                        return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
+        # --compile-extra writes blobs CompileConfig.yaml never lists, so reading the config
+        # alone would leave their /O3 bytes under an opt=skip digest.
+        destinations = sorted(str(arg) for call in compile_one.call_args_list
+                              for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
+        self.assertEqual([Path(path).name for path in destinations],
+                         ["1.pso", "40000001.pso"])
+        self.assertEqual(len(compile_one.call_args_list), 2)
+
+    def test_unoptimized_command_drops_release_stripped_defines(self):
+        command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [
+            "PSHADER", "A", "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "DEBUG"]}, self.root / "out.pso", [])
+        # The /O3 pass compiles with these stripped, so emitting them here would give the shipped
+        # /Od blob preprocessor inputs no other pass uses.
+        self.assertEqual([flag for flag in command if flag.startswith("/D")], ["/DPSHADER", "/DA"])
+
     def test_finalize_requires_the_original_compile_config(self):
         with self.assertRaisesRegex(ValueError, "missing CompileConfig.yaml"):
             builder.finalize_existing(self.cache, self.shaders, "2-13-0-0", "SE", "aio")

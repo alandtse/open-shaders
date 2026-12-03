@@ -127,11 +127,7 @@ def verify_artifact(cache, shaders, source_root, runtime, plugin_version=None):
     compare("Captured permutation coverage", dict.fromkeys(permutations, True), dict.fromkeys(blobs, True))
     entries, hashes = read_manifest(cache)
     compare("Manifest coverage", dict.fromkeys(blobs, True), dict.fromkeys(entries, True))
-    runtime_tag = "VR;" if runtime == "VR" else ""
-    # Effect and Lighting pixel shaders compile with fxc /Od and fold that policy into their digest;
-    # every other permutation keeps the optimization tag empty so the shipped cache stays valid.
-    global_digests = {skips: hash_string(runtime_tag + (builder.SKIPPED_OPTIMIZATION_TAG if skips else ""))
-                      for skips in (False, True)}
+    global_digests = builder.global_digest_table(runtime)
     source_digests = {}
     expected = {}
     for relative, (source, key) in permutations.items():
