@@ -10,7 +10,7 @@ Mod metadata and cache-variant definitions live in
 instead, so both stay in sync. This script is just the logic that turns
 that config into FOMOD XML via pyfomod.
 
-Each option's type (Recommended vs Optional) is gameDependency-conditioned
+Each cache variant's type (Recommended vs Optional) is gameDependency-conditioned
 so the mod manager pre-selects the matching runtime automatically, same
 mechanism powerof3's mods (e.g. po3-Tweaks) use across SE/AE/VR variants --
 see pack-skse-mod's make-fomod.yml. gameDependency has no comparison
@@ -171,9 +171,7 @@ def build_root(args, config, project, available_variants, clang_available=False)
 
     group = pyfomod.Group()
     group.name = step["group_name"]
-    # ATMOSTONE (not EXACTLYONE): skipping is valid -- the game just compiles
-    # locally on first launch, same as it always has.
-    group.type = pyfomod.GroupType.ATMOSTONE
+    group.type = pyfomod.GroupType.EXACTLYONE
 
     for variant in available_variants:
         option = pyfomod.Option()
@@ -191,15 +189,24 @@ def build_root(args, config, project, available_variants, clang_available=False)
             conditions = pyfomod.Conditions()
             conditions[None] = other["game_version"]
             is_self = other["name"] == variant["name"]
-            if is_self:
-                # Only recommend this variant if it's also a fresh install --
-                # an existing install's cache is only recommendable if its
-                # settings are still default, which isn't checkable here.
-                conditions[step["existing_install_marker"]] = pyfomod.FileType.MISSING
             option_type[conditions] = pyfomod.OptionType.RECOMMENDED if is_self else pyfomod.OptionType.OPTIONAL
         option.type = option_type
 
         group.append(option)
+
+    skip = pyfomod.Option()
+    skip.name = step["skip_name"]
+    skip.description = step["skip_description"]
+    skip.flags["skipShaderCache"] = "true"
+    # Without a recommendation MO2 selects the first cache, even if it doesn't match.
+    skip_type = pyfomod.Type()
+    skip_type.default = pyfomod.OptionType.RECOMMENDED
+    for variant in config["cache_variants"]:
+        conditions = pyfomod.Conditions()
+        conditions[None] = variant["game_version"]
+        skip_type[conditions] = pyfomod.OptionType.OPTIONAL if variant in available_variants else pyfomod.OptionType.RECOMMENDED
+    skip.type = skip_type
+    group.append(skip)
 
     page.append(group)
     root.pages.append(page)

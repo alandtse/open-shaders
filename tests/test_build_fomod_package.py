@@ -63,12 +63,24 @@ class BuildFomodPackageTests(unittest.TestCase):
         result = self.run_builder(self.root / "se", self.root / "vr")
         self.assertEqual(result.returncode, 0, result.stderr)
         config = self.module_config()
-        self.assertIn("SE/AE", config)
-        self.assertIn("VR", config)
+        group = ET.fromstring(config).find(".//group")
+        self.assertEqual(group.get("type"), "SelectExactlyOne")
+        plugins = group.find("plugins")
+        self.assertEqual(plugins.get("order"), "Explicit")
+        self.assertEqual([p.get("name") for p in plugins], ["SE/AE", "VR", "None (not recommended)"])
+        self.assertIsNone(group.find(".//fileDependency"))
+        for plugin in plugins:
+            rules = plugin.find("typeDescriptor/dependencyType")
+            self.assertEqual(rules.find("defaultType").get("name"), "Recommended" if plugin is plugins[-1] else "Optional")
+            patterns = rules.findall("patterns/pattern")
+            self.assertEqual([p.find("dependencies/gameDependency").get("version") for p in patterns], ["1.5.0", "1.4.0"])
+            for pattern, name in zip(patterns, ("SE/AE", "VR")):
+                self.assertEqual(pattern.find("type").get("name"), "Recommended" if plugin.get("name") == name else "Optional")
+        self.assertFalse(plugins[-1].findall("files/*"))
         self.assertTrue((self.out / "ShaderCache-SE-AE/ShaderCache/Info.ini").is_file())
         self.assertTrue((self.out / "ShaderCache-VR/ShaderCache/Info.ini").is_file())
         for name in ("SE/AE", "VR"):
-            folder = ET.fromstring(config).find(f".//plugin[@name='{name}']/files/folder")
+            folder = plugins.find(f"plugin[@name='{name}']/files/folder")
             self.assertEqual(folder.get("destination"), "SKSE/Plugins/CommunityShaders/PrecompiledShaderCache")
 
     def test_module_config_has_the_exact_filename(self):
@@ -158,6 +170,8 @@ class BuildFomodPackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("::warning::", result.stderr)
         self.assertNotIn("ShaderCache-SE-AE", self.module_config())
+        skip = ET.fromstring(self.module_config()).find(".//plugins")[-1]
+        self.assertEqual([t.get("name") for t in skip.findall(".//pattern/type")], ["Recommended", "Optional"])
         self.assertFalse((self.out / "ShaderCache-SE-AE").exists())
         self.assertTrue((self.out / "ShaderCache-VR/ShaderCache").is_dir())
 
