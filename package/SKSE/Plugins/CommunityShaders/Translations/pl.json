@@ -1343,7 +1343,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Dodaje kolor IBL nieba do rozpraszania światła w mgle na zewnątrz. Wymaga funkcji Oświetlenia opartego na obrazie.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Dostosuj do oryginalnej mgły",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Wyznacza gęstość, odległość początkową i kolory mgły na podstawie aktualnej pogody, zachowując wykładniczy spadek gęstości wraz z wysokością. Siła mgły pogodowej skaluje gęstość. Zastępuje oryginalną mgłę odległościową.",
-    "feature.exp_height_fog.vanilla_fog": "Mgła podstawowej gry",
     "feature.exp_height_fog.vanilla_strength": "Siła mgły pogodowej",
     "feature.exp_height_fog.volumetric_albedo": "Albedo wolumetryczne",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Kolor i część światła, które mgła rozprasza zamiast pochłaniać. Alfa go skaluje; ciemniejsze wartości dają przygaszoną, bardziej dymną mgłę.",

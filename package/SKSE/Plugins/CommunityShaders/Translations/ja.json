@@ -1361,7 +1361,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "屋外のフォグの内部散乱に空の IBL の色を加えます。イメージベースドライティング機能が必要です。",
     "feature.exp_height_fog.use_vanilla_fog_settings": "バニラの霧に合わせる",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "指数関数的な高さ減衰を維持しながら、現在の天候から霧の密度、開始距離、色を算出します。天候フォグの強度は密度を調整します。バニラの距離フォグを置き換えます。",
-    "feature.exp_height_fog.vanilla_fog": "バニラの霧",
     "feature.exp_height_fog.vanilla_strength": "天候の霧の強度",
     "feature.exp_height_fog.volumetric_albedo": "ボリュメトリックのアルベド",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "フォグが吸収せず散乱する光の色と割合です。アルファで尺度を調整します。暗い値ほど、薄く煙っぽいフォグになります。",

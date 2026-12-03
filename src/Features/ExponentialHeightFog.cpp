@@ -249,6 +249,8 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 		data.vanillaFogFarColor = sanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogFar)], kFallbackFogColor);
 		data.vanillaFogNearColor = sanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogNear)], kFallbackFogColor);
 	}
+	if (const auto* state = globals::game::smState; state && std::isfinite(state->invFrameBufferRange) && state->invFrameBufferRange > 0.0f)
+		data.vanillaFogNearColor.w = state->invFrameBufferRange;
 	if (!data.useVanillaFogSettings)
 		return data;
 
@@ -312,6 +314,21 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_vanilla_fog_settings_tooltip"), "Derives fog density, start distance, and colors from the active weather while keeping exponential height falloff. Weather Fog Strength scales density. Replaces vanilla distance fog."));
 	}
+	const float checkboxWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+	const char* fadeLabel = T(TKEY("apply_vanilla_fade"), "Apply Vanilla Fade");
+	Util::SameLineIfFits(checkboxWidth + ImGui::CalcTextSize(fadeLabel).x);
+	Util::CheckboxFlag(fadeLabel, settings.respectVanillaFogFade);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("apply_vanilla_fade_tooltip"), "Applies vanilla fade brightness to exponential height fog."));
+	}
+	const char* disableLabel = T(TKEY("disable_vanilla_fog"), "Disable Vanilla Fog");
+	Util::SameLineIfFits(checkboxWidth + ImGui::CalcTextSize(disableLabel).x);
+	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
+	Util::CheckboxFlag(disableLabel, settings.disableVanillaFog);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("disable_vanilla_fog_tooltip"), "Disables the vanilla fog entirely. Only exponential height fog will be applied."));
+	}
+	ImGui::EndDisabled();
 	ImGui::BeginDisabled(settings.useVanillaFogSettings == 0);
 	ImGui::SliderFloat(T(TKEY("vanilla_strength"), "Weather Fog Strength"), &settings.vanillaFogStrength, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("lighting_influence"), "Weather Lighting Influence"), &settings.fogLightingInfluence, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -380,18 +397,6 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	ImGui::SliderFloat(T(TKEY("sunlight_attenuation"), "Sunlight Attenuation Amount"), &settings.sunlightAttenuationAmount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("sunlight_attenuation_tooltip"), "How much the fog dims sunlight reaching surfaces inside it. Low-lying objects in dense fog receive less direct light."));
 	ImGui::EndDisabled();
-
-	ImGui::SeparatorText(T(TKEY("vanilla_fog"), "Vanilla Fog"));
-	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
-	Util::CheckboxFlag(T(TKEY("disable_vanilla_fog"), "Disable Vanilla Fog"), settings.disableVanillaFog);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("disable_vanilla_fog_tooltip"), "Disables the vanilla fog entirely. Only exponential height fog will be applied."));
-	}
-	ImGui::EndDisabled();
-	Util::CheckboxFlag(T(TKEY("apply_vanilla_fade"), "Apply Vanilla Fade"), settings.respectVanillaFogFade);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("apply_vanilla_fade_tooltip"), "Applies vanilla fade brightness to exponential height fog."));
-	}
 
 	ImGui::SeparatorText(T("feature.dynamic_cubemaps.name", "Dynamic Cubemaps"));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0 || !globals::features::dynamicCubemaps.loaded);

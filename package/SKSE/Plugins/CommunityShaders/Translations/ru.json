@@ -1361,7 +1361,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Добавляет цвет IBL неба к рассеянию света в тумане на улице. Требует функции Освещения на основе изображений.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Следовать оригинальному туману",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Определяет плотность, начальное расстояние и цвета тумана по текущей погоде, сохраняя экспоненциальное уменьшение плотности с высотой. Интенсивность погодного тумана масштабирует плотность. Заменяет оригинальный туман расстояния.",
-    "feature.exp_height_fog.vanilla_fog": "Ванильный туман",
     "feature.exp_height_fog.vanilla_strength": "Интенсивность погодного тумана",
     "feature.exp_height_fog.volumetric_albedo": "Объёмное альбедо",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Цвет и доля света, которую туман рассеивает, а не поглощает. Альфа масштабирует её; более тёмные значения дают более тусклый, дымчатый туман.",

@@ -1361,7 +1361,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Addiert die Himmels-IBL-Farbe im Freien zur Nebel-Einstreuung. Benötigt das Feature Bildbasierte Beleuchtung.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Vanilla-Nebel folgen",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Leitet Nebeldichte, Startentfernung und Farben vom aktiven Wetter ab und behält den exponentiellen Höhenabfall bei. Wetternebelstärke skaliert die Dichte. Ersetzt den Vanilla-Entfernungsnebel.",
-    "feature.exp_height_fog.vanilla_fog": "Vanilla-Nebel",
     "feature.exp_height_fog.vanilla_strength": "Stärke des Wetternebels",
     "feature.exp_height_fog.volumetric_albedo": "Volumetrischer Albedo",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Farbe und Anteil des Lichts, das der Nebel streut statt absorbiert. Der Alpha-Wert skaliert ihn; dunklere Werte ergeben einen dunkleren, rauchigeren Nebel.",

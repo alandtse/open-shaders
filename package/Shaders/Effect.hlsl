@@ -1380,6 +1380,17 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	                (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) == 0;
 	if (composeMedium) {
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, eyeIndex, SampBaseSampler);
+#		if defined(EXP_HEIGHT_FOG) && !defined(MOTIONVECTORS_NORMALS)
+		if (ExponentialHeightFog::ShouldLayerVanillaFog()) {
+#			if defined(ADDBLEND)
+			blendedColor *= 1.0 - Color::FogAlpha(input.FogParam.w);
+#			elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
+			lightColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * Color::FogAlpha(input.FogParam.w)));
+#			else
+			lightColor = Color::EffectLightToGamma(ViewMedium::BlendVanillaFog(Color::EffectLight(lightColor), input.FogParam, input.WorldPosition.xyz, false));
+#			endif
+		}
+#		endif
 #		if defined(ADDBLEND)
 #			if defined(EFFECTS11)
 		blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);

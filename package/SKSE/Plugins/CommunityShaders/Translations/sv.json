@@ -1544,7 +1544,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Lägger till färgen från himmel-IBL i diminspridningen utomhus. Kräver funktionen Bildbaserad belysning.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Följ vanlig dimma",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Hämtar dimdensitet, startavstånd och färger från det aktiva vädret och behåller exponentiell höjdavtoning. Väderdimstyrkan skalar densiteten. Ersätter vanlig avståndsdimma.",
-    "feature.exp_height_fog.vanilla_fog": "Vanlig dimma",
     "feature.exp_height_fog.vanilla_strength": "Väderdimstyrka",
     "feature.exp_height_fog.volumetric_albedo": "Volymetrisk albedo",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Färg och andel ljus som dimman sprider i stället för att absorbera. Alfa skalar den; mörkare värden ger en svagare, rökigare dimma.",

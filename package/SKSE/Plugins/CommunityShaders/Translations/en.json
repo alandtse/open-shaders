@@ -1581,7 +1581,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Adds the sky IBL color to the fog inscattering in exteriors. Requires the Image Based Lighting feature.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Follow Vanilla Fog",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Derives fog density, start distance, and colors from the active weather while keeping exponential height falloff. Weather Fog Strength scales density. Replaces vanilla distance fog.",
-    "feature.exp_height_fog.vanilla_fog": "Vanilla Fog",
     "feature.exp_height_fog.vanilla_strength": "Weather Fog Strength",
     "feature.exp_height_fog.volumetric_albedo": "Volumetric Albedo",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Color and fraction of light the fog scatters rather than absorbs. Alpha scales it; darker values give a dimmer, smokier fog.",

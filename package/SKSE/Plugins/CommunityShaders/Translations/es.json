@@ -1361,7 +1361,6 @@
     "feature.exp_height_fog.use_sky_ibl_tooltip": "Añade el color IBL del cielo a la dispersión interna de la niebla en exteriores. Requiere la función Iluminación basada en imágenes.",
     "feature.exp_height_fog.use_vanilla_fog_settings": "Seguir la niebla original",
     "feature.exp_height_fog.use_vanilla_fog_settings_tooltip": "Deriva la densidad, la distancia inicial y los colores de la niebla del clima activo, conservando la atenuación exponencial por altura. La intensidad de la niebla climática escala la densidad. Sustituye la niebla de distancia original.",
-    "feature.exp_height_fog.vanilla_fog": "Niebla original",
     "feature.exp_height_fog.vanilla_strength": "Intensidad de la niebla del clima",
     "feature.exp_height_fog.volumetric_albedo": "Albedo volumétrico",
     "feature.exp_height_fog.volumetric_albedo_tooltip": "Color y fracción de la luz que la niebla dispersa en lugar de absorberla. El alfa la escala; los valores más oscuros dan una niebla más tenue y humosa.",
