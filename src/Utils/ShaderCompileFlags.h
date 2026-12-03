@@ -7,10 +7,11 @@ namespace Util::ShaderCompileFlags
 	 *
 	 * FXC /O3 hurts Lighting pixel shaders on both axes (PR #3196): about 3-4x the fxc compile time,
 	 * and 6-13% more Lighting GPU time, likely because it flattens branches the driver would keep.
+	 * Effect pixel shaders with Physical Sky show the same 3.1-3.7x FXC /O3 compile-time blowup.
 	 * Debug, partial precision and avoid-flow-control builds keep their own flag policy.
 	 */
-	[[nodiscard]] constexpr bool SkipsOptimization(bool a_lightingPixel, bool a_debugCompile, bool a_partialPrecision, bool a_avoidFlowControl)
+	[[nodiscard]] constexpr bool SkipsOptimization(bool a_lightingPixel, bool a_effectPixel, bool a_debugCompile, bool a_partialPrecision, bool a_avoidFlowControl)
 	{
-		return a_lightingPixel && !a_debugCompile && !a_partialPrecision && !a_avoidFlowControl;
+		return (a_lightingPixel || a_effectPixel) && !a_debugCompile && !a_partialPrecision && !a_avoidFlowControl;
 	}
 }
