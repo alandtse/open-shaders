@@ -13,6 +13,20 @@ namespace DX12Native
 	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
+	// Surface-only attenuation metadata; the fog publication keeps its 64-byte ABI.
+	inline constexpr uint32_t kSurfaceLightRecordsPerEmitter = kLightRecordsPerEmitter + 1;
+	using PackedNativeSurfaceLight = std::array<std::array<float, 4>, kSurfaceLightRecordsPerEmitter>;
+
+	inline PackedNativeSurfaceLight PackNativeSurfaceLight(const PackedNativeLight& source,
+		float fadeZone, float sizeBias, uint32_t flags, float peakEmission)
+	{
+		PackedNativeSurfaceLight result{};
+		std::copy(source.begin(), source.end(), result.begin());
+		result[kLightRecordsPerEmitter] = { fadeZone, sizeBias, std::bit_cast<float>(flags), peakEmission };
+		return result;
+	}
+	static_assert(sizeof(PackedNativeSurfaceLight) == 80);
+
 	// Fog visibility is binary. Positive emission may vary without changing
 	// the ray, but a change in eligibility, origin, reach, cone or exclusion
 	// radius must invalidate the corresponding indexed historical bit.

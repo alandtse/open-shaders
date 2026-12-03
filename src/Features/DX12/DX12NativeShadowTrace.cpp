@@ -20,7 +20,7 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint32_t kRecords = kLightRecordsPerEmitter;
+		constexpr uint32_t kRecords = kSurfaceLightRecordsPerEmitter;
 		constexpr uint64_t kMaxShadowBytecodeBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
 		struct Constants
@@ -460,7 +460,7 @@ namespace DX12Native
 		if (!controls.clusters.resource || !controls.clusters.owner)
 			return ReportSkipped(Outcome::NoClusters);
 		const auto unified = AcquireUnifiedSurface(unifiedState, requested, scene, controls.characters, frame);
-		if (lights.empty() || inventory.packedEmitters.size() != lights.size()) {
+		if (lights.empty() || inventory.surfaceEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
 		std::shared_ptr<ShadowMaskFrame> attempted;
@@ -611,7 +611,7 @@ namespace DX12Native
 
 			// The asynchronous NativeLLF producer already packed the records.
 			if (slot->uploadedInventoryRevision != inventory.revision) {
-				WriteUpload(slot->lightUpload.get(), inventory.packedEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
+				WriteUpload(slot->lightUpload.get(), inventory.surfaceEmitters.data(), size_t(lightCount) * sizeof(PackedNativeSurfaceLight));
 				slot->uploadedInventoryRevision = inventory.revision;
 			}
 			slot->debugLights.clear();

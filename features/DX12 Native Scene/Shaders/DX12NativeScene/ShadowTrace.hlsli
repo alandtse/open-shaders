@@ -1,5 +1,6 @@
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/PointLightFlags.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
@@ -24,7 +25,7 @@ cbuffer ShadowInputs : register(b0)
 	uint NativeOverdrive;
 	uint UnifiedSurface;
 };
-static const uint LightStride = 4u;
+static const uint LightStride = 5u;
 #include "Common/NativeLightCone.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 #ifndef NATIVE_RT_QUALITY
@@ -88,6 +89,44 @@ bool NativeSurfaceEmitterOccluded(float3 receiver, float3 direction, float dista
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// Match the LLF consumer's attenuation before spending a visibility ray.
+// Legacy gamma (1.6) can only decrease the normalized [0,1] window;
+// using the unconverted value conservatively covers both lighting modes.
+static const float kConsumerAttenuationCutoff = 1e-5f;
+static const float kSurfaceShadowContributionCutoff = 1e-6f;
+float NativeSurfaceAttenuationUpper(float distance, float distanceSquared, float radius, float4 metadata, float cone)
+{
+	const uint flags = asuint(metadata.z);
+	if ((flags & POINT_LIGHT_FLAG_DISABLED) != 0u)
+		return 0.0f;
+	if ((flags & POINT_LIGHT_FLAG_LIGHTNING) != 0u)
+		return 3.14159265f * metadata.y / max(distanceSquared + metadata.y, 1e-6f) * cone;
+	const float normalized = saturate(distance / max(radius, 1e-6f));
+	const float window = 1.0f - normalized * normalized;
+	if ((flags & POINT_LIGHT_FLAG_PARTICLE) != 0u) {
+		const float squared = window * window;
+		return squared * squared * cone;
+	}
+	if ((flags & POINT_LIGHT_FLAG_INVERSE_SQUARE) != 0u) {
+		const float t = saturate((radius - distance) * metadata.x);
+		const float fade = t * t * (3.0f - 2.0f * t);
+		// LLF uses 0.8 * 70^2 game-unit scale.
+		return (0.8f * 70.0f * 70.0f) / (distanceSquared + metadata.y) * fade * cone;
+	}
+	return window * cone;
+}
+
+bool NativeSurfaceRayRelevant(float attenuation, float shadowStrength, float peakEmission)
+{
+	if (!isfinite(attenuation) || !isfinite(peakEmission))
+		return true; // Invalid estimates never silently reject otherwise eligible rays.
+	if (attenuation < kConsumerAttenuationCutoff || shadowStrength <= 0.0f)
+		return false;
+	// Keep at least unit emission in the estimate, so dim authored colors
+	// cannot aggressively discard shadows later amplified by color settings.
+	return max(1.0f, peakEmission) * attenuation * shadowStrength >= kSurfaceShadowContributionCutoff;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 packed = id.xy;
 	uint2 p;
@@ -134,9 +173,19 @@ bool NativeSurfaceEmitterOccluded(float3 receiver, float3 direction, float dista
 			fade = fade * fade * (3.0f - 2.0f * fade);
 		const float gradualFalloff = fade;
 		float weight = emission.x * gradualFalloff / max(d2 + emission.y, 1.0f);
-		weight *= NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
+		const float cone = NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
+		weight *= cone;
 		if (weight <= 0 || !isfinite(weight))
 			continue;
+
+		const float4 surface = Lights[lightIndex * LightStride + 4u];
+		const float attenuation = NativeSurfaceAttenuationUpper(d, d2, light.w, surface, cone);
+		if (!NativeSurfaceRayRelevant(attenuation, gradualFalloff, surface.w)) {
+			// A skipped shadow contributes neutral visibility to the combined mask.
+			total += weight;
+			visible += weight;
+			continue;
+		}
 
 		const float exclusionRadius = NativeOverdrive != 0u ?
 		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
