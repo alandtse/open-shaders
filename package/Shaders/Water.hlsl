@@ -1179,6 +1179,11 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float3 refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, refractionUV).xyz);
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		refractionColor = Color::SceneGammaToLinear(refractionColor);
+#				if defined(EXP_HEIGHT_FOG)
+	// Height fog alone postpones the vanilla framebuffer scale until after water samples the scene.
+	if (SharedData::PostWaterComposite && !SharedData::physSkyData.enabled)
+		refractionColor = Color::BlendFog(refractionColor, 0.0.xxx, 0.0, PosAdjust[eyeIndex].w, 1.0);
+#				endif
 
 #				if defined(UNDERWATER)
 	float refractionMul = 0;
