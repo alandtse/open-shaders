@@ -67,7 +67,7 @@ namespace DX12Native
 		uint32_t height = 0, layers = 0;
 		uint64_t allocationBytes = 0, produced = 0, serial = 0;
 		std::atomic<uint64_t> read{ 0 };
-		uint64_t geometryRevision = 0, contextEpoch = 0;
+		uint64_t contextEpoch = 0;
 		uintptr_t sceneIdentity = 0;
 		uint32_t scope = 0, cell = 0, receiverFrame = UINT32_MAX, characterFrame = UINT32_MAX;
 		bool hasCharacters = false;
@@ -258,7 +258,6 @@ namespace DX12Native
 				slot->grid = grid;
 				slot->serial = request.serial;
 				slot->scope = inputs.scene->scope;
-				slot->geometryRevision = inputs.scene->geometryRevision;
 				slot->contextEpoch = inputs.inventory->contextEpoch;
 				slot->sceneIdentity = inputs.inventory->sceneIdentity;
 				slot->cell = inputs.inventory->cell;
@@ -470,7 +469,7 @@ namespace DX12Native
 		// discontinuities reject the publication, as does an old dynamic caster
 		// snapshot. Individual emitter changes are checked by GPU generation.
 		if (!slot || !SameReceiverGrid(slot->grid, grid) ||
-			slot->scope != inputs.scene->scope || slot->geometryRevision != inputs.scene->geometryRevision ||
+			slot->scope != inputs.scene->scope ||
 			slot->sceneIdentity != inputs.inventory->sceneIdentity || slot->contextEpoch != inputs.inventory->contextEpoch ||
 			slot->cell != inputs.inventory->cell || inputs.receiverFrame - slot->receiverFrame > kMaxFogPublicationAge ||
 			slot->hasCharacters != hasCharacters ||
