@@ -64,14 +64,6 @@ namespace
 			scheme == RE::INTERFACE_LIGHT_SCHEME::kBook)
 			descriptor |= menuItem;
 	}
-
-	void DrawEnableCheckbox(const char* label, bool& disableSetting)
-	{
-		bool enableSetting = !disableSetting;
-		if (ImGui::Checkbox(label, &enableSetting)) {
-			disableSetting = !enableSetting;
-		}
-	}
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -103,15 +95,15 @@ void IBL::DrawSettings()
 		ImGui::Text("%s", T(TKEY("enable_ibl_tooltip"), "Toggle IBL. When enabled, ambient lighting is derived from cubemap spherical harmonics instead of the vanilla system."));
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("enable_ibl_options"), "Enable IBL Options"), ImGuiTreeNodeFlags_None)) {
-		DrawEnableCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), settings.DisableInInteriors);
+		Util::InvertedCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), &settings.DisableInInteriors);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_interiors_tooltip"), "Enables IBL in interior cells."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), settings.DisableInWorldMap);
+		Util::InvertedCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), &settings.DisableInWorldMap);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_world_map_tooltip"), "Enables IBL while the world map is open."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), settings.DisableInLoadingScreen);
+		Util::InvertedCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), &settings.DisableInLoadingScreen);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_loading_screen_tooltip"), "Enables IBL during loading screens and the main menu."));
 		}

@@ -5865,6 +5865,7 @@ namespace SceneSettingsCatalog
 # PercentageSlider is Util::PercentageSlider over SliderFloat.
 SOURCE_WIDGET_ENTRY_POINTS = {
     "Checkbox": ("Checkbox",),
+    "InvertedCheckbox": ("Checkbox",),
     "ColorEdit3": ("ColorEdit3",),
     "ColorEdit4": ("ColorEdit4",),
     "Combo": ("Combo", "RadioButton"),

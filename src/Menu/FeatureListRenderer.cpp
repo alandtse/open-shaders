@@ -1189,24 +1189,34 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	const float rowTop = ImGui::GetCursorScreenPos().y;
 	const float rowHeight = ImGui::GetTextLineHeight();
 	const auto status = globals::state->GetSettingsStatus(feat);
-	if (status.user || status.preset) {
-		auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
-		color.w *= ThemeManager::Constants::FEATURE_ROW_EDIT_ALPHA;
-		const auto tint = ImGui::GetColorU32(color);
-		color.w = 0.0f;
-		const auto clear = ImGui::GetColorU32(color);
-		const float left = ImGui::GetCursorScreenPos().x - edgeInset;
-		const float width = ImGui::GetContentRegionAvail().x + edgeInset;
-		const float peak = left + std::min(rowHeight, width * ThemeManager::Constants::FEATURE_ROW_EDIT_FADE_LIMIT);
-		auto* drawList = ImGui::GetWindowDrawList();
-		drawList->AddRectFilledMultiColor(ImVec2(left, rowTop), ImVec2(peak, rowTop + rowHeight), clear, tint, tint, clear);
-		drawList->AddRectFilledMultiColor(ImVec2(peak, rowTop), ImVec2(left + width, rowTop + rowHeight), tint, clear, clear, tint);
+	const bool highlighted = status.user || status.preset;
+	auto* drawList = ImGui::GetWindowDrawList();
+	// The selectable uses its own splitter for the animated selection.
+	static ImDrawListSplitter background;
+	if (highlighted) {
+		background.Split(drawList, 2);
+		background.SetCurrentChannel(drawList, 1);
 	}
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
 	if (Util::Selectable(fmt::format("{} ###{}", feat->GetDisplayName(), featureName).c_str(), selectedMenuRef == listId, ImGuiSelectableFlags_SpanAllColumns)) {
 		selectedMenuRef = listId;
 	}
 	ImGui::PopStyleColor();
+	if (highlighted) {
+		auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
+		color.w *= ThemeManager::Constants::FEATURE_ROW_EDIT_ALPHA;
+		const auto tint = ImGui::GetColorU32(color);
+		color.w = 0.0f;
+		const auto clear = ImGui::GetColorU32(color);
+		const auto min = ImGui::GetItemRectMin();
+		const auto max = ImGui::GetItemRectMax();
+		const float width = max.x - min.x;
+		const float peak = min.x + std::min(rowHeight, width * ThemeManager::Constants::FEATURE_ROW_EDIT_FADE_LIMIT);
+		background.SetCurrentChannel(drawList, 0);
+		drawList->AddRectFilledMultiColor(min, ImVec2(peak, max.y), clear, tint, tint, clear);
+		drawList->AddRectFilledMultiColor(ImVec2(peak, min.y), max, tint, clear, clear, tint);
+		background.Merge(drawList);
+	}
 	RenderRowContextMenu(feat);
 
 	// Drawn first, so a long name cannot push the lock past the edge of the list.

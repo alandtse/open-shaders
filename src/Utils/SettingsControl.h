@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ namespace SettingsControl
 		/// Temporary value = member value * displayScale, matching the catalog's displayScale.
 		float displayScale = 1.0f;
 		std::span<const int> choices;
+		std::optional<double> storedNumber;
 	};
 
 	/** @brief Scopes a temporary-to-settings binding for a custom control. */
@@ -41,6 +43,8 @@ namespace SettingsControl
 	public:
 		ProxyScope(const void* member, float displayScale, std::span<const int> choices = {});
 		~ProxyScope();
+		/** @brief Compare the stored number when the displayed value is forced, rounded or clamped. */
+		void CompareStoredNumber(double value);
 		ProxyScope(const ProxyScope&) = delete;
 		ProxyScope& operator=(const ProxyScope&) = delete;
 

@@ -724,7 +724,9 @@ SceneWidgetBinding::BaselineLayer SceneWidgetBinding::Guard::ResolveBaselineLaye
 			a_packId = std::move(packId);
 		if (!beneath)
 			continue;
-		if (!SceneSettingsManager::AppliedValuesEqual(*beneath, ReadEditedValue(component)))
+		const auto* proxy = SceneWidgetInterceptor::GetArmedProxy();
+		const auto current = proxy && proxy->storedNumber ? json(*proxy->storedNumber) : ReadEditedValue(component);
+		if (!SceneSettingsManager::AppliedValuesEqual(*beneath, current))
 			return BaselineLayer::Edited;
 		fromPack |= packValue != nullptr;
 	}

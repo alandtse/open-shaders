@@ -218,7 +218,8 @@ void DoF::DrawSettings()
 			settings.HighlightShape = shape;
 		const int selectedShape = shape - 1;
 		ImGui::BeginDisabled(SettingsControl::IsReplicating());
-		if (ImGui::BeginCombo(T("feature.post_processing.do_f.highlight_custom_shape", "Custom Aperture Texture"), owner->bokehResources.GetShapeName(selectedShape))) {
+		if (Util::DrawSettingPreview(T("feature.post_processing.do_f.highlight_custom_shape", "Custom Aperture Texture"), ImGuiDataType_S32, &settings.HighlightShape,
+				[&](const char* label) { return ImGui::BeginCombo(label, owner->bokehResources.GetShapeName(selectedShape)); })) {
 			for (int i = 0; i < shapeCount; ++i) {
 				const bool selected = i == selectedShape;
 				if (Util::RoundedSelectable(owner->bokehResources.GetShapeName(i), selected))

@@ -869,18 +869,14 @@ static void DrawRainTypeLabel(const char* prefix, float rate)
 void WetnessEffects::DrawCharacterRainSettings()
 {
 	ImGui::SeparatorText(T(TKEY("character_activation_exposure"), "Activation & Exposure"));
-	bool wetnessEnabled = settings.EnableWetnessEffects != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_wetness"), "Enable Wetness"), &wetnessEnabled)) {
-		settings.EnableWetnessEffects = wetnessEnabled;
+	if (Util::CheckboxFlag(T(TKEY("enable_wetness"), "Enable Wetness"), settings.EnableWetnessEffects)) {
 		Ripples::UpdateSettings();
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("enable_wetness_tooltip"), "Enables a wetness effect near water and when it is raining."));
 
 	ImGui::BeginDisabled(!settings.EnableWetnessEffects);
-	bool enabled = settings.EnableCharacterRainSpots != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_character_rain_spots"), "Enable Character Wet Drops"), &enabled))
-		settings.EnableCharacterRainSpots = enabled;
+	Util::CheckboxFlag(T(TKEY("enable_character_rain_spots"), "Enable Character Wet Drops"), settings.EnableCharacterRainSpots);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("character_rain_spots_tooltip"), "Three reflective water layers on compatible opaque skin, clothing and armor: tiny settled beads, fresh arriving drops, and long flowing rivulets. Activity follows Wetness rather than rain-particle visibility. Equipped weapons use stationary beads and a wet sheen instead of trails. All patterns remain attached to their model and require Enable Wetness."));
 	ImGui::EndDisabled();
@@ -934,9 +930,7 @@ void WetnessEffects::DrawCharacterRainSettings()
 	ImGui::Spacing();
 	ImGui::SeparatorText(T(TKEY("character_equipped_weapons"), "Equipped Weapons"));
 	ImGui::BeginDisabled(characterEffectsDisabled);
-	bool weaponDrops = settings.EnableWeaponRainDrops != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_weapon_rain_drops"), "Stationary Water Beads"), &weaponDrops))
-		settings.EnableWeaponRainDrops = weaponDrops;
+	Util::CheckboxFlag(T(TKEY("enable_weapon_rain_drops"), "Stationary Water Beads"), settings.EnableWeaponRainDrops);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("weapon_rain_drops_tooltip"), "Adds model-attached droplets and a thin wet sheen to equipped weapons. Weapon droplets never slide or form vertical trails, so bows, staves and drawn weapons remain stable at any orientation."));
 	ImGui::EndDisabled();

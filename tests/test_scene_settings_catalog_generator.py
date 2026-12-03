@@ -1654,8 +1654,11 @@ void Synthetic::DrawSettings() {
         self.assertEqual((binding.minimum, binding.maximum), (2.0, 8.0))
         self.assertEqual(binding.control_kind, "SliderFloat")
 
-    def test_integral_checkbox_adapter_is_a_toggle(self):
-        source = 'void Synthetic::DrawSettings() { Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled); }'
+    def test_checkbox_adapters_are_toggles(self):
+        source = '''void Synthetic::DrawSettings() {
+            Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled);
+            Util::InvertedCheckbox(T("show", "Show"), &settings.hidden);
+        }'''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Synthetic.cpp"
             path.write_text(source, encoding="utf-8")
@@ -1663,6 +1666,10 @@ void Synthetic::DrawSettings() {
         binding = index.bindings[("Synthetic", ("enabled",))]
         self.assertEqual(GENERATOR.resolve_editor_semantic(binding, "Integer"), "Toggle")
         self.assertEqual(binding.source_widget, "Checkbox")
+        inverted = index.bindings[("Synthetic", ("hidden",))]
+        self.assertEqual(inverted.control_kind, "InvertedCheckbox")
+        self.assertEqual(GENERATOR.resolve_editor_semantic(inverted, "Boolean"), "Toggle")
+        self.assertEqual(GENERATOR.SOURCE_WIDGET_ENTRY_POINTS[inverted.source_widget], ("Checkbox",))
 
     def test_custom_path_controls_are_discovered_from_the_shared_contract(self):
         source = r'''

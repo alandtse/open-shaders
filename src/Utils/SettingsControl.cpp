@@ -15,7 +15,12 @@ namespace SettingsControl
 		previous(proxy)
 	{
 		assert(displayScale != 0.0f);
-		proxy = { member, displayScale, choices };
+		proxy = { member, displayScale, choices, std::nullopt };
+	}
+
+	void ProxyScope::CompareStoredNumber(double value)
+	{
+		proxy.storedNumber = value;
 	}
 
 	ProxyScope::~ProxyScope()

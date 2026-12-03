@@ -1,6 +1,7 @@
 #include "UI.h"
 
 #include "../I18n/I18n.h"
+#include "CSEditor/SceneManager/SceneWidgetBinding.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "D3D.h"
 #include "Feature.h"
@@ -1646,6 +1647,15 @@ namespace Util
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*storedValue, shownValue, displayValue, [](bool shown) { return !shown; });
 		return changed;
+	}
+
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw)
+	{
+		const auto* context = SceneWidgetInterceptor::GetArmedContext();
+		if (!context || !context->baseline)
+			return draw(label);
+		const SceneWidgetBinding::Guard tint(label, SceneWidgetBinding::Value::Scalar(member, type));
+		return draw(label);
 	}
 
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue)

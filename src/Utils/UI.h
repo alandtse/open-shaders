@@ -1089,6 +1089,9 @@ namespace Util
 	}
 
 	bool InvertedCheckbox(const char* label, bool* storedValue);
+
+	/** @brief Tint a custom control from its numeric setting without changing how it handles edits. */
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw);
 	/** @brief Draws a checkbox whose clipped label expands on hover. */
 	bool CheckboxWithClippedText(const char* label, bool* value);
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue);
