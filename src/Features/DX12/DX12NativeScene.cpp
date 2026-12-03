@@ -109,8 +109,7 @@ void DX12NativeScene::DrawOverlay()
 		if (!Util::GetWorldFocusCoord(RE::NiPoint3{ light.position.x, light.position.y, light.position.z }, uv))
 			continue;
 		const ImVec2 point{ viewport->Pos.x + uv.x * viewport->Size.x, viewport->Pos.y + uv.y * viewport->Size.y };
-		const char* source = mask->quality == DX12Native::kShadowQualityOffloading ? "M" :
-		                                                                             (i < mask->debugPreparedCount ? "P" : "R");
+		const char* source = i < mask->debugPreparedCount ? "P" : "R";
 		const auto label = light.unifiedCount > 1 ?
 		                       std::format("DXR U x{} {:08X} #{}", light.unifiedCount, light.referenceID, i) :
 		                       std::format("DXR {} {:08X} #{}", source, light.referenceID, i);
