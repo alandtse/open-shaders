@@ -30,7 +30,7 @@ namespace DX12Native
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
-			uint32_t overdrive, characterCasters;
+			uint32_t overdrive, unifiedSurface;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -49,6 +49,254 @@ namespace DX12Native
 			DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
 			std::memcpy(mapped, bytes, count);
 			resource->Unmap(0, nullptr);
+		}
+	}
+
+
+	// GPU allocations are reusable independently of the BLAS owners in a
+	// published frame. A consumer retains the latter through its trace fence.
+	struct UnifiedSurfaceStorage
+	{
+		winrt::com_ptr<ID3D12Resource> acceleration, scratch, instances;
+		winrt::com_ptr<ID3D12CommandAllocator> allocator;
+		winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
+		uint64_t readyValue = 0;
+	};
+
+	struct UnifiedSurfaceFrame
+	{
+		std::shared_ptr<const TopLevel> scene;
+		std::shared_ptr<const CharacterCasterFrame> characters;
+		std::shared_ptr<UnifiedSurfaceStorage> storage;
+		winrt::com_ptr<ID3D12Fence> fence;
+
+		bool Completed() const
+		{
+			const auto finished = fence->GetCompletedValue();
+			return finished != UINT64_MAX && storage->readyValue != 0 &&
+				storage->readyValue != UINT64_MAX && finished >= storage->readyValue;
+		}
+	};
+
+	struct UnifiedSurfaceState
+	{
+		GraphicsBackend backend;
+		VideoMemoryBudget budget;
+		winrt::com_ptr<ID3D12Fence> completion;
+		uint64_t nextFence = 0;
+		std::array<std::shared_ptr<UnifiedSurfaceStorage>, 4> slots;
+		std::atomic<std::shared_ptr<const UnifiedSurfaceFrame>> submitted, published;
+		std::atomic<bool> busy{ false };
+		bool failureLogged = false;
+
+		~UnifiedSurfaceState()
+		{
+			published.store(nullptr);
+			if (auto pending = submitted.exchange(nullptr)) {
+				const auto dependency = FencePoint(pending->fence.get(), pending->storage->readyValue);
+				RetireAfterFences(std::pair{ backend.commandQueue, std::move(pending) },
+					backend.d3d12Device, { dependency });
+			}
+			for (auto& slot : slots) {
+				if (slot) {
+					const auto dependency = FencePoint(completion.get(), slot->readyValue);
+					RetireAfterFences(std::pair{ backend.commandQueue, std::move(slot) },
+						backend.d3d12Device, { dependency });
+				}
+			}
+		}
+
+		void Build(std::shared_ptr<const TopLevel> scene, std::shared_ptr<const CharacterCasterFrame> characters)
+		{
+			std::shared_ptr<UnifiedSurfaceStorage>* selected = nullptr;
+			std::shared_ptr<UnifiedSurfaceFrame> next;
+			bool executed = false;
+			try {
+				// One GPU build in flight; never wait for it on a CPU worker.
+				if (const auto pending = submitted.load(std::memory_order_acquire)) {
+					if (!pending->Completed())
+						return;
+					published.store(pending, std::memory_order_release);
+					submitted.store(nullptr, std::memory_order_release);
+				}
+				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
+				if (!device || !backend.commandQueue || !scene || !characters || characters->casterInstances.empty())
+					return;
+				if (!completion)
+					DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(completion.put())));
+				if (completion->GetCompletedValue() == UINT64_MAX)
+					return;
+				for (auto& slot : slots)
+					if (!slot || (slot.use_count() == 1 && GpuFenceRetired(completion.get(), slot->readyValue))) {
+						selected = &slot;
+						break;
+					}
+				if (!selected)
+					return;
+
+				// Reuse the existing static/actor/mover BLASes, never rebuild
+				// geometry here. Static instances require a candidate test
+				// for emitter exclusion. Dynamic instances remain opaque.
+				const auto count = scene->bottoms.size() + characters->casterInstances.size();
+				if (!count || count > ((1u << 24u) - 1u))
+					return;
+				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+				instances.reserve(count);
+				for (const auto& bottom : scene->bottoms) {
+					if (!bottom || !bottom->shape || !bottom->acceleration)
+						return;
+					D3D12_RAYTRACING_INSTANCE_DESC instance{};
+					std::memcpy(instance.Transform, bottom->shape->transform.data(), sizeof(instance.Transform));
+					instance.InstanceMask = 0xff;
+					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE |
+						D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
+					instance.AccelerationStructure = bottom->acceleration->GetGPUVirtualAddress();
+					instances.push_back(instance);
+				}
+				instances.insert(instances.end(), characters->casterInstances.begin(), characters->casterInstances.end());
+				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS input{};
+				input.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+				input.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+				input.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+				input.NumDescs = UINT(instances.size());
+				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+				device->GetRaytracingAccelerationStructurePrebuildInfo(&input, &info);
+				if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
+					return;
+				const uint64_t instanceBytes = instances.size() * sizeof(instances.front());
+				auto storage = *selected ? *selected : std::make_shared<UnifiedSurfaceStorage>();
+				const auto fits = [](const auto& buffer, uint64_t bytes) {
+					return buffer && buffer->GetDesc().Width >= bytes;
+				};
+				const bool newAcceleration = !fits(storage->acceleration, info.ResultDataMaxSizeInBytes);
+				const bool newScratch = !fits(storage->scratch, info.ScratchDataSizeInBytes);
+				const bool newInstances = !fits(storage->instances, instanceBytes);
+				uint64_t required = 0;
+				const auto add = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {
+					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
+					const auto allocation = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+					if (!allocation || allocation == UINT64_MAX || allocation > UINT64_MAX - required)
+						throw std::runtime_error("Unified surface TLAS allocation unsupported");
+					required += allocation;
+				};
+				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+				if (newAcceleration) add(info.ResultDataMaxSizeInBytes, uav);
+				if (newScratch) add(info.ScratchDataSizeInBytes, uav);
+				if (newInstances) add(instanceBytes, D3D12_RESOURCE_FLAG_NONE);
+				if (required > 0 && required > budget.Query(device.get(), 0).effectiveBytes)
+					return;
+
+				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES resourceState) {
+					const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, uav);
+					winrt::com_ptr<ID3D12Resource> result;
+					DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
+						&desc, resourceState, nullptr, IID_PPV_ARGS(result.put())));
+					return result;
+				};
+				if (newAcceleration)
+					storage->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+				if (newScratch)
+					storage->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				if (newInstances)
+					storage->instances = UploadBuffer(device.get(), instanceBytes);
+				WriteUpload(storage->instances.get(), instances.data(), size_t(instanceBytes));
+				input.InstanceDescs = storage->instances->GetGPUVirtualAddress();
+				next = std::make_shared<UnifiedSurfaceFrame>();
+				next->scene = std::move(scene);
+				next->characters = std::move(characters);
+				next->storage = storage;
+				next->fence = completion;
+				storage->readyValue = 0;
+				*selected = storage;
+				if (!storage->allocator) {
+					DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(storage->allocator.put())));
+					DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+						storage->allocator.get(), nullptr, IID_PPV_ARGS(storage->commands.put())));
+				} else {
+					DX::ThrowIfFailed(storage->allocator->Reset());
+					DX::ThrowIfFailed(storage->commands->Reset(storage->allocator.get(), nullptr));
+				}
+				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+				build.Inputs = input;
+				build.DestAccelerationStructureData = storage->acceleration->GetGPUVirtualAddress();
+				build.ScratchAccelerationStructureData = storage->scratch->GetGPUVirtualAddress();
+				storage->commands->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+				const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(storage->acceleration.get());
+				storage->commands->ResourceBarrier(1, &barrier);
+				DX::ThrowIfFailed(storage->commands->Close());
+
+				// Only producer dependencies. The static scene has already
+				// completed and the actor/mover BLAS work was submitted.
+				DX::ThrowIfFailed(backend.commandQueue->Wait(next->characters->readyFence.get(), next->characters->readyValue));
+				storage->readyValue = UINT64_MAX;
+				ID3D12CommandList* lists[]{ storage->commands.get() };
+				backend.commandQueue->ExecuteCommandLists(1, lists);
+				executed = true;
+				const auto value = ++nextFence;
+				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
+				storage->readyValue = value;
+				submitted.store(next, std::memory_order_release);
+				failureLogged = false;
+			} catch (...) {
+				if (selected && *selected) {
+					if (executed && next) {
+						const auto rescue = ++nextFence;
+						if (SUCCEEDED(backend.commandQueue->Signal(completion.get(), rescue)))
+							next->storage->readyValue = rescue;
+						const auto dependency = FencePoint(completion.get(), next->storage->readyValue);
+						RetireAfterFences(std::move(next), backend.d3d12Device, { dependency });
+					} else {
+						selected->reset();
+					}
+				}
+				if (!failureLogged) {
+					failureLogged = true;
+					logger::warn("[DX12NativeScene] Unified surface TLAS build failed: {}", Util::DescribeCurrentD3DException());
+				}
+			}
+		}
+	};
+
+	namespace
+	{
+		std::shared_ptr<const UnifiedSurfaceFrame> AcquireUnifiedSurface(
+			std::shared_ptr<UnifiedSurfaceState>& state, const GraphicsBackend& backend,
+			const std::shared_ptr<const TopLevel>& scene,
+			const std::shared_ptr<const CharacterCasterFrame>& characters, uint32_t frame)
+		{
+			if (!characters || !characters->Submitted(frame, scene->scope) || characters->casterInstances.empty()) {
+				// Release old publications if no dynamic geometry is admitted.
+				state.reset();
+				return nullptr;
+			}
+			if (!state) {
+				state = std::make_shared<UnifiedSurfaceState>();
+				state->backend = backend;
+			}
+			const auto pending = state->submitted.load(std::memory_order_acquire);
+			const auto completed = state->published.load(std::memory_order_acquire);
+			const auto same = [&](const auto& p) { return p && p->scene == scene && p->characters == characters; };
+			if (!same(pending) && !same(completed) && !state->busy.exchange(true, std::memory_order_acq_rel)) {
+				try {
+					const auto scheduler = DX12::GetTaskScheduler();
+					if (!scheduler || !scheduler->TrySubmit(DX12::TaskLane::Acceleration,
+						[retained = state, scene, characters] {
+							retained->Build(scene, characters);
+							retained->busy.store(false, std::memory_order_release);
+						}))
+						state->busy.store(false, std::memory_order_release);
+				} catch (...) {
+					state->busy.store(false, std::memory_order_release);
+				}
+			}
+			const auto compatible = [&](const auto& p) {
+				return p && p->scene == scene && p->characters &&
+					frame - p->characters->frame <= 1u && p->Completed();
+			};
+			if (compatible(pending))
+				return pending;
+			return compatible(completed) ? completed : nullptr;
 		}
 	}
 
@@ -124,7 +372,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, slices ? 2u : 1u, 0, 0, 0 };
-		D3D12_ROOT_PARAMETER params[6]{};
+		D3D12_ROOT_PARAMETER params[5]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -135,8 +383,6 @@ namespace DX12Native
 		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
-		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -176,6 +422,7 @@ namespace DX12Native
 				continue;
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
+			slot->unified.reset();
 			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
@@ -206,6 +453,7 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
+		const auto unified = AcquireUnifiedSurface(unifiedState, requested, scene, controls.characters, frame);
 		if (lights.empty() || inventory.packedEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
@@ -335,7 +583,8 @@ namespace DX12Native
 			// Retain the arguments locally for a combined-mask retry if the optional producer fails.
 			slot->raster = raster;
 			slot->scene = scene;
-			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
+			slot->unified = unified;
+			slot->characters = unified ? unified->characters : nullptr;
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;
@@ -349,7 +598,7 @@ namespace DX12Native
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
 				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->unified ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
@@ -398,14 +647,13 @@ namespace DX12Native
 			command->SetDescriptorHeaps(1, heaps);
 			command->SetComputeRootSignature(roots[slices].get());
 			command->SetPipelineState(pipeline.get());
-			command->SetComputeRootShaderResourceView(0, slot->scene->acceleration->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(0, (slot->unified ? slot->unified->storage->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 			auto gpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(2, gpu);
 			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
-			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
 				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
@@ -449,8 +697,6 @@ namespace DX12Native
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
 			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
-			if (slot->characters)
-				DX::ThrowIfFailed(requested.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;
@@ -488,6 +734,7 @@ namespace DX12Native
 					attempted->raster.reset();
 					attempted->scene.reset();
 					attempted->characters.reset();
+					attempted->unified.reset();
 					// A recorded but unsubmitted fresh resource still has its initial state.
 					// Drop this slot rather than reuse it with the submitted-state assumption.
 					if (slices) {

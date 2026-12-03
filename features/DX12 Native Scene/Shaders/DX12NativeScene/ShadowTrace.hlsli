@@ -2,7 +2,6 @@
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
-RaytracingAccelerationStructure CharacterScene : register(t3);
 RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
 // Full-density visibility words, using the same receiver coordinates as RawMask.
@@ -21,7 +20,7 @@ cbuffer ShadowInputs : register(b0)
 	float ShadowReach;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
-	uint CharacterCastersEnabled;
+	uint UnifiedSurface;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
@@ -117,6 +116,33 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	}
 	GroupMemoryBarrierWithGroupSync();
 }
+bool NativeSurfaceEmitterOccluded(float3 receiver, float3 direction, float distance, float exclusionRadius)
+{
+	RayDesc ray;
+	ray.Origin = receiver + direction * kNativeRayMinDistance;
+	ray.Direction = direction;
+	ray.TMin = kNativeRayMinDistance;
+	const float fullTMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
+	const float staticTMax = min(fullTMax, distance - exclusionRadius - kNativeRayMinDistance);
+	ray.TMax = UnifiedSurface != 0u ? fullTMax : staticTMax;
+	if (ray.TMax <= ray.TMin)
+		return false;
+	if (UnifiedSurface == 0u || staticTMax >= fullTMax)
+		return IntersectsNativeScene(Scene, ray);
+
+	// Static instances are forced non-opaque in the unified TLAS. Their
+	// candidates are committed only before the exclusion boundary. Dynamic
+	// triangles are opaque and can terminate traversal across the full ray.
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
+	while (query.Proceed()) {
+		if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+			staticTMax > ray.TMin && query.CandidateTriangleRayT() <= staticTMax)
+			query.CommitNonOpaqueTriangleHit();
+	}
+	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
 	uint2 p;
@@ -176,8 +202,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float exclusionRadius = NativeOverdrive != 0u ?
 		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
 		                                  NearExclusionRadius;
-		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
-			world, delta / d, d, exclusionRadius);
+		const bool hit = NativeSurfaceEmitterOccluded(world, delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
