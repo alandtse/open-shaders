@@ -2500,7 +2500,7 @@
     "feature.linear_lighting.key_feature_2": "Corrects lighting calculations",
     "feature.linear_lighting.key_feature_3": "Makes PBR really work",
     "feature.linear_lighting.name": "Linear Lighting",
-    "feature.linear_lighting.off_in_vanilla": "Vanilla rendering is not compatible with Linear Lighting. Enable Post Processing.",
+    "feature.linear_lighting.off_in_vanilla": "Vanilla rendering is not compatible with Linear Lighting. Select Post Processing above to use these settings.",
     "feature.linear_lighting.vanilla_diffuse_saturation": "Conversion Saturation",
     "feature.lod_blending.description": "Provides seamless visual transitions between Level of Detail (LOD) objects and full-detail objects, eliminating harsh transitions and creating smooth visual continuity.",
     "feature.lod_blending.disable_terrain_vertex_colors": "Disable Terrain Vertex Colors",

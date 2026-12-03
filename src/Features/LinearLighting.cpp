@@ -70,7 +70,7 @@ void LinearLighting::DrawSettings()
 	ImGui::Spacing();
 	const bool overridden = PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing;
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
-	const Util::LockedSection modeLock(overridden, lockReason ? lockReason : T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting. Enable Post Processing."));
+	const Util::LockedSection modeLock(overridden, lockReason ? lockReason : T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting. Select Post Processing above to use these settings."));
 
 	bool enabledDisplay = IsSelectedByMode();
 	if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay)) {

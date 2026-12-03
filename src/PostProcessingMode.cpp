@@ -53,12 +53,12 @@ namespace PostProcessingMode
 #endif
 		}
 
-		/** @brief Effects 11 with a loaded preset, else Post Processing if installed, else Vanilla. */
+		/** @brief Without a pack choice, only a loaded Effects 11 preset replaces Vanilla. */
 		Mode ResolveDefaultMode()
 		{
 			if (CanUseEffects11())
 				return Mode::Effects11;
-			return globals::features::postProcessing.loaded ? Mode::PostProcessing : Mode::Vanilla;
+			return kDefaultMode;
 		}
 
 		/** @brief Whether the mode's pipeline can run now; Vanilla always can. */
