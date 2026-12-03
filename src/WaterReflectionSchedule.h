@@ -3,7 +3,31 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+
+/** @brief Counts frames in which a reflection capture could have taken place. */
+struct WaterReflectionClock
+{
+	/** @brief Exclude a scheduled pause from the age of captured faces. */
+	void Defer(std::uint32_t frame)
+	{
+		if (lastDeferred != frame) {
+			lastDeferred = frame;
+			++deferredFrames;
+		}
+	}
+
+	/** @brief Subtract only earlier pauses so all passes in this frame see the same age. */
+	std::uint32_t Frame(std::uint32_t frame) const
+	{
+		return frame - deferredFrames + (lastDeferred == frame ? 1u : 0u);
+	}
+
+private:
+	std::uint32_t deferredFrames = 0;
+	std::optional<std::uint32_t> lastDeferred;
+};
 
 struct WaterReflectionSchedule
 {

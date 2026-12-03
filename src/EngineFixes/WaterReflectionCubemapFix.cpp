@@ -3,9 +3,12 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "WaterReflectionSchedule.h"
 
 namespace
 {
+	WaterReflectionClock captureClock;
+
 	/** @brief Builds a dynamic cubemap reflection the way TESWaterReflections' constructor builds an exterior water's, with no water material. */
 	RE::TESWaterReflections* CreateDynamicReflections()
 	{
@@ -88,8 +91,10 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	static std::size_t remainingFaces = 0;
 	static float nextRefresh = 0.0f;
 	if (cell != captureCell || remainingFaces == 0) {
-		if (cell == captureCell && state->timer < nextRefresh)
+		if (cell == captureCell && state->timer < nextRefresh) {
+			captureClock.Defer(state->frameCount);
 			return;
+		}
 		remainingFaces = std::size(exteriorReflections->cubeMapSides);
 	}
 
@@ -132,6 +137,11 @@ void WaterReflectionCubemapFix::BSWaterShader_SetupGeometry::thunk(RE::BSShader*
 	}
 
 	shadowState->SetPSTexture(3, nullptr);
+}
+
+uint WaterReflectionCubemapFix::GetCaptureFrame()
+{
+	return captureClock.Frame(globals::state->frameCount);
 }
 
 void WaterReflectionCubemapFix::OnCubemapRendered()

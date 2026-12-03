@@ -83,6 +83,8 @@ private:
 public:
 	/** @brief Creates cubemap textures, SRVs, RTVs, and blend state for cloud shadow rendering. */
 	virtual void SetupResources() override;
+	/** @brief Discard cloud occlusion from the previous scene on loading transitions. */
+	void OnSceneTransitionReset(bool) override { captureWindow = { .framesPerCube = kCaptureFramesPerCube }; }
 
 	/** @brief Draws the ImGui settings UI for cloud shadow opacity. */
 	virtual void DrawSettings() override;
