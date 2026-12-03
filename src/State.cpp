@@ -624,14 +624,6 @@ static void UpdateUserSettings(const std::filesystem::path& path, json& settings
 	try {
 		if (UserSettingsUpdates::Revision(settings) >= UserSettingsUpdates::kCurrentRevision)
 			return;
-		if (std::filesystem::exists(path)) {
-			auto backup = path;
-			backup += std::format(".revision-{}.bak", UserSettingsUpdates::kCurrentRevision);
-			if (std::filesystem::exists(backup))
-				backup += std::format(".{}.{}", GetCurrentProcessId(), GetTickCount64());
-			std::filesystem::copy_file(path, backup);
-			logger::info("Backed up user settings to {}", backup.string());
-		}
 
 		// Discovery can save newly activated packs, so update the resulting document.
 		auto& catalog = UnifiedPresetCatalog::GetSingleton();
