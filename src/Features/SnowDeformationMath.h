@@ -252,10 +252,23 @@ namespace SnowDeformationMath
 		return a_depression;
 	}
 
-	/** @brief Whether an object contact carves the snow: not while a float candidate has no snow under it (no fresh probe read, or a read of zero), nor when too light. */
+	/** @brief Whether an object contact carves the snow: not while a fresh probe read shows no snow under a float candidate, nor when too light. */
 	inline bool PressesSnow(bool a_noSnow, float a_weightScale, float a_minWeightScale)
 	{
 		return !a_noSnow && a_weightScale >= a_minWeightScale;
+	}
+
+	/** @brief Cap a floating stamp's depth so even peak positive churn noise stays within a_sinkCap. */
+	inline float FloatingStampDepth(float a_stampDepth, float a_sinkCap, float a_churn)
+	{
+		const float cap = std::max(a_sinkCap, 0.0f) / (1.0f + std::max(a_churn, 0.0f));
+		return std::min(std::max(a_stampDepth, 0.0f), cap);
+	}
+
+	/** @brief Worst-case centre depression produced by an object's own stamp, including churn noise and blanket carve. */
+	inline float OwnStampDent(float a_stampDepth, float a_churn, float a_carve)
+	{
+		return std::max(a_stampDepth, 0.0f) * (1.0f + std::max(a_churn, 0.0f)) + std::max(a_carve, 0.0f);
 	}
 
 	/** @brief Whether snow physics still runs for an object: over snow, or while it floats and must be released. */

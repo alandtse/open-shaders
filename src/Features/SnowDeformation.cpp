@@ -73,7 +73,7 @@ namespace
 	constexpr uint32_t kCapRaysPerFrame = 32;
 	constexpr uint64_t kCapRefreshFrames = 1024;
 	constexpr float kObjectReach = 576.0f;
-	constexpr uint64_t kObjectScanFrames = 12;
+	constexpr uint64_t kObjectScanFrames = 1;
 	constexpr size_t kMaxObjectRefs = 256;
 	constexpr size_t kMaxObjectShapes = 3;
 	constexpr float kImpactReferenceSpeed = 400.0f;
@@ -1930,7 +1930,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
 			if (blanket > 0.0f)
 				depression = std::clamp(sample->second.depression, 0.0f, blanket);
-			noSnow = floatCandidate && blanket <= 0.0f;
+			noSnow = floatCandidate && sampled && blanket <= 0.0f;
 		}
 		const float ownDent = [&]() {
 			const auto it = ownObjectDent.find(refID);
@@ -1978,17 +1978,19 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 				continue;
 			float stampDepth = depth * weightScale * pressFactor;
 			float stampRim = rim * weightScale * pressFactor;
-			if (floating && ground == 0) {
+			const bool noCarve = floating && ground == 0;
+			if (noCarve) {
 				const float sinkCap = std::max(blanket - floatingRest, 0.0f);
-				stampDepth = std::min(stampDepth, sinkCap);
+				stampDepth = SnowDeformationMath::FloatingStampDepth(stampDepth, sinkCap, kChurn);
 				if (stampDepth <= 0.0f)
 					continue;
 				stampRim = stampDepth * kRimHeight;
 			}
 			if (ground == 0)
-				maxStampedDepth = std::max(maxStampedDepth, stampDepth);
+				maxStampedDepth = std::max(maxStampedDepth, SnowDeformationMath::OwnStampDent(stampDepth, kChurn, noCarve ? 0.0f : (blanket > 0.0f ? blanket : carve)));
 			Stamp stamp{};
 			stamp.groundOnly = ground != 0 && (floating || noSnow);
+			stamp.noCarve = noCarve;
 			stamp.x = contact.stampCentre.x;
 			stamp.y = contact.stampCentre.y;
 			stamp.radius = contact.radius;
@@ -2911,14 +2913,14 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const float highX = localX + std::max(0.0f, -stamp.motionX) + reach;
 		const float highY = localY + std::max(0.0f, -stamp.motionY) + reach;
 		const bool wade = stamp.kind == kKindWade;
-		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : carve;
+		const float stampCarve = wade ? std::max(carve - stamp.clearance, 0.0f) : (stamp.noCarve ? 0.0f : carve);
 		const float stampBound = stamp.kind == kKindMelt  ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) :
 		                         stamp.kind == kKindProbe ? 2.0f * kActiveEpsilon :
 		                                                    std::max(stamp.depth * std::max(1.0f, surfaceResponse[stamp.ground].x) * (1.0f + kChurn) * snow + stampCarve, stamp.rim * std::max(1.0f, surfaceResponse[stamp.ground].z) * (1.0f + kRimNoise) * snow);
 
 		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
 		updateParams.StampShape[i] = { stamp.forwardX, stamp.forwardY, stamp.halfWidth, stamp.rim };
-		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe || stamp.groundOnly ? 0.0f : carve };
+		updateParams.StampMotion[i] = { stamp.motionX, stamp.motionY, stamp.vanillaSnow, stamp.kind == kKindProbe || stamp.groundOnly || stamp.noCarve ? 0.0f : carve };
 		updateParams.StampSurface[i] = { stamp.landZ, stamp.normalZ, stamp.kind == kKindMelt ? 1.0f : (stamp.ground ? 1.0f + static_cast<float>(stamp.ground) : 0.0f), stamp.kind == kKindProbe ? -1.0f : (stamp.groundOnly ? -2.0f : (wade ? 1.0f + stamp.clearance : 0.0f)) };
 		updateParams.StampBounds[i] = { lowX, lowY, highX, highY };
 

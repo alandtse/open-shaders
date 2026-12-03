@@ -286,6 +286,7 @@ private:
 		uint8_t ground = 0;
 		bool trail = false;
 		bool groundOnly = false;
+		bool noCarve = false;
 		const void* probeSupport = nullptr;  // Identity only; never dereferenced by readback.
 		uint64_t probeGatherFrame = 0;
 	};

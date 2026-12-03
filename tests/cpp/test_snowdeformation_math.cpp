@@ -257,14 +257,15 @@ TEST_CASE("A float candidate holds its press until a positive read, then floats"
 	constexpr float minWeightScale = 0.1f;
 	constexpr uint64_t maxAge = 12;
 	const auto noSnow = [&](bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, float a_raise) {
-		return Math::MeasuredBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge, a_raise, carve) <= 0.0f;
+		return a_hasSample && Math::HasFreshBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge) &&
+		       Math::MeasuredBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge, a_raise, carve) <= 0.0f;
 	};
 
 	REQUIRE(Math::ProbesSnow(true, carve, false, true));
-	REQUIRE(noSnow(false, 0, 1, 0.0f));
-	REQUIRE_FALSE(Math::PressesSnow(noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(noSnow(false, 0, 1, 0.0f));
+	REQUIRE(Math::PressesSnow(noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
 	REQUIRE_FALSE(Math::PressesSnow(noSnow(true, 1, 4, 0.0f), weightScale, minWeightScale));
-	REQUIRE_FALSE(Math::PressesSnow(noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
+	REQUIRE(Math::PressesSnow(noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
 
 	const float blanket = Math::MeasuredBlanket(true, 1, 4, maxAge, 8.0f, carve);
 	const float rest = Math::RestHeight(blanket, 0.0f, 0.25f);
@@ -277,6 +278,15 @@ TEST_CASE("A float candidate holds its press until a positive read, then floats"
 	REQUIRE(Math::ExternalDepression(6.0f, 2.0f) == Approx(6.0f));
 	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(2.0f, 2.0f), 0.25f) == Approx(rest));
 	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(6.0f, 2.0f), 0.25f) == Approx(Math::RestHeight(blanket, 6.0f, 0.25f)));
+
+	constexpr float churn = 0.8f;
+	const float sinkCap = blanket - rest;
+	const float cappedDepth = Math::FloatingStampDepth(10.0f, sinkCap, churn);
+	const float ownDent = Math::OwnStampDent(cappedDepth, churn, 0.0f);
+	REQUIRE(ownDent == Approx(sinkCap));
+	REQUIRE(Math::ExternalDepression(ownDent, ownDent) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(ownDent + 0.5f, ownDent) == Approx(ownDent + 0.5f));
+	REQUIRE(Math::OwnStampDent(2.0f, churn, blanket) == Approx(2.0f * 1.8f + blanket));
 }
 
 TEST_CASE("Objects are probed only while gathering over carvable snow that needs a reading", "[snow-deformation]")
