@@ -1121,7 +1121,8 @@ namespace NativeLLF
 				observed.reserve(frame->sources.size());
 				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					const auto& p = frame->sources[i].light.position;
-					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius });
+					// Shared membership must conservatively cover surface shadow reach as well as lighting.
+					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius * DX12Native::kNativeSurfaceShadowReach });
 				}
 				const auto& residency = observation->residency;
 				const auto old = previous ? previous->clusterMembership : nullptr;

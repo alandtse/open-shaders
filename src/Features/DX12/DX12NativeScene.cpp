@@ -301,6 +301,10 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	PrepareFogVisibility(); // Caster observation, not surface visibility, feeds fog.
 	auto characters = characterCasters->Get(frame, built->scope);
 
+	const auto clusters = NativeLLF::GetRenderer().GetCompletedClusterResource(*nativeFrame);
+	if (!clusters.resource || !clusters.owner)
+		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoClusters);
+
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
@@ -316,7 +320,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.debugPreparedCount = nativeFrame->preparedCount,
 		.reach = kNativeShadowReach,
 		.overdrive = true,
-		.characters = std::move(characters)
+		.characters = std::move(characters),
+		.clusters = clusters
 	};
 	shadows.Dispatch(*backend, raster.Get(frame), built, *nativeFrame, frame, controls);
 	tracedInventoryRevision = nativeFrame->revision;

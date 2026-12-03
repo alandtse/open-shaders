@@ -369,10 +369,11 @@ namespace DX12Native
 		auto& root = roots[slices];
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		D3D12_DESCRIPTOR_RANGE ranges[3]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, slices ? 2u : 1u, 0, 0, 0 };
-		D3D12_ROOT_PARAMETER params[5]{};
+		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 };
+		D3D12_ROOT_PARAMETER params[6]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -383,6 +384,8 @@ namespace DX12Native
 		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
+		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[5].DescriptorTable = { 1, &ranges[2] };  // t3 immutable world-space cluster words
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -423,6 +426,7 @@ namespace DX12Native
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
 			slot->unified.reset();
+			slot->clusterOwner.reset();
 			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
@@ -453,6 +457,8 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
+		if (!controls.clusters.resource || !controls.clusters.owner)
+			return ReportSkipped(Outcome::NoClusters);
 		const auto unified = AcquireUnifiedSurface(unifiedState, requested, scene, controls.characters, frame);
 		if (lights.empty() || inventory.packedEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
@@ -553,7 +559,7 @@ namespace DX12Native
 				D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 				descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-				descriptors.NumDescriptors = slices ? 3u : 2u;
+				descriptors.NumDescriptors = slices ? 4u : 3u;
 				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				if (slices) {
@@ -584,6 +590,7 @@ namespace DX12Native
 			slot->raster = raster;
 			slot->scene = scene;
 			slot->unified = unified;
+			slot->clusterOwner = controls.clusters.owner;
 			slot->characters = unified ? unified->characters : nullptr;
 			slot->frame = frame;
 			slot->width = width;
@@ -642,6 +649,13 @@ namespace DX12Native
 				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, cpu);
 				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, clearCpu);
 			}
+			cpu.ptr += step;
+			D3D12_SHADER_RESOURCE_VIEW_DESC clusterView{};
+			clusterView.Format = DXGI_FORMAT_R32_UINT;
+			clusterView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			clusterView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			clusterView.Texture2D.MipLevels = 1;
+			requested.d3d12Device->CreateShaderResourceView(controls.clusters.resource, &clusterView, cpu);
 			auto* command = slot->commands.get();
 			ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
 			command->SetDescriptorHeaps(1, heaps);
@@ -654,6 +668,8 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(2, gpu);
 			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
+			gpu.ptr += (slices ? 2ull : 1ull) * step;
+			command->SetComputeRootDescriptorTable(5, gpu);
 
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
 				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
@@ -735,6 +751,7 @@ namespace DX12Native
 					attempted->scene.reset();
 					attempted->characters.reset();
 					attempted->unified.reset();
+					attempted->clusterOwner.reset();
 					// A recorded but unsubmitted fresh resource still has its initial state.
 					// Drop this slot rather than reuse it with the submitted-state assumption.
 					if (slices) {

@@ -2,6 +2,7 @@
 
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "DX12NativeAcceleration.h"
+#include "DX12NativeClusters.h"
 #include "DX12NativeRasterCapture.h"
 #include "GraphicsInterop.h"
 #include "VideoMemoryBudget.h"
@@ -33,6 +34,7 @@ namespace DX12Native
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+		ClusterResource clusters;
 	};
 
 	/** @brief Quarter-resolution raw visibility and receiver distance; the composite reconstructs the full view. */
@@ -41,6 +43,7 @@ namespace DX12Native
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		std::shared_ptr<const UnifiedSurfaceFrame> unified;
+		std::shared_ptr<const void> clusterOwner;
 		std::shared_ptr<const RasterFrame> raster;
 		winrt::com_ptr<ID3D12Resource> mask, cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -77,6 +80,7 @@ namespace DX12Native
 			NoRaster,
 			NoScene,
 			NoLights,
+			NoClusters,
 			NoFreeSlot,
 			ViewportMismatch,
 			Failed,

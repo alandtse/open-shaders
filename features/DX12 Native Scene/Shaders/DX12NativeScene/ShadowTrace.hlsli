@@ -1,7 +1,9 @@
 #include "Common/NativeRayVisibility.hlsli"
+#include "Common/NativeClusterLayout.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
+Texture2D<uint> ClusterWords : register(t3);
 RWTexture2D<float2> RawMask : register(u0);
 #ifdef NATIVE_LIGHT_SLICES
 // Full-density visibility words, using the same receiver coordinates as RawMask.
@@ -31,13 +33,6 @@ static const uint LightStride = 4u;
 static const uint QualityMode = NATIVE_RT_QUALITY;
 float GetReach() { return ShadowReach > 0.0f ? ShadowReach : (QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach); }
 static const float FadeRange = QualityMode == kShadowQualityOffloading ? kOffloadingFadeRange : kRayTracedFade;
-static const uint kTileThreads = 64u;
-static const uint kTileLightWordCount = 128u;
-static const uint kTileCullThreshold = 32u;
-groupshared uint TileMinimumOrdered[3];
-groupshared uint TileMaximumOrdered[3];
-groupshared uint TileLightMask[kTileLightWordCount];
-
 bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receiverDistance)
 {
 	p = 0;
@@ -66,56 +61,6 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receive
 	return isfinite(receiverDistance) && receiverDistance > 0.0f;
 }
 
-uint OrderedFloat(float value)
-{
-	const uint bits = asuint(value);
-	return bits ^ ((bits & 0x80000000u) != 0u ? 0xffffffffu : 0x80000000u);
-}
-
-float DecodeOrderedFloat(uint value)
-{
-	return asfloat(value ^ ((value & 0x80000000u) != 0u ? 0x80000000u : 0xffffffffu));
-}
-
-void BuildTileLightMask(uint lane, bool valid, float3 world)
-{
-	const float extreme = 3.402823466e+38f;
-	const bool finiteReceiver = valid && all(isfinite(world));
-	const uint wordCount = (LightCount + 31u) / 32u;
-	if (lane < 3u) {
-		TileMinimumOrdered[lane] = OrderedFloat(extreme);
-		TileMaximumOrdered[lane] = OrderedFloat(-extreme);
-	}
-	for (uint word = lane; word < wordCount; word += kTileThreads)
-		TileLightMask[word] = 0u;
-	GroupMemoryBarrierWithGroupSync();
-
-	const float3 waveLower = WaveActiveMin(finiteReceiver ? world : float3(extreme, extreme, extreme));
-	const float3 waveUpper = WaveActiveMax(finiteReceiver ? world : float3(-extreme, -extreme, -extreme));
-	if (WaveIsFirstLane()) {
-		[unroll] for (uint axis = 0u; axis < 3u; ++axis)
-		{
-			InterlockedMin(TileMinimumOrdered[axis], OrderedFloat(waveLower[axis]));
-			InterlockedMax(TileMaximumOrdered[axis], OrderedFloat(waveUpper[axis]));
-		}
-	}
-	GroupMemoryBarrierWithGroupSync();
-
-	const float3 lower = float3(DecodeOrderedFloat(TileMinimumOrdered[0]), DecodeOrderedFloat(TileMinimumOrdered[1]), DecodeOrderedFloat(TileMinimumOrdered[2]));
-	const float3 upper = float3(DecodeOrderedFloat(TileMaximumOrdered[0]), DecodeOrderedFloat(TileMaximumOrdered[1]), DecodeOrderedFloat(TileMaximumOrdered[2]));
-	if (all(lower <= upper)) {
-		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
-		{
-			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
-			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
-			const float distanceSquared = dot(delta, delta);
-			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
-				InterlockedOr(TileLightMask[lightIndex / 32u], 1u << (lightIndex & 31u));
-		}
-	}
-	GroupMemoryBarrierWithGroupSync();
-}
 bool NativeSurfaceEmitterOccluded(float3 receiver, float3 direction, float distance, float exclusionRadius)
 {
 	RayDesc ray;
@@ -143,37 +88,31 @@ bool NativeSurfaceEmitterOccluded(float3 receiver, float3 direction, float dista
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 packed = id.xy;
 	uint2 p;
 	float3 world;
 	float receiverDistance;
 	const bool valid = ReadReceiver(packed, p, world, receiverDistance);
-	// All lanes participate before rejecting invalid receivers; large inventories
-	// fall back to the complete ordered light loop rather than dropping lights.
-	const bool tiled = LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
-	if (tiled)
-		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
 		return;
 	if (!valid) {
 		RawMask[packed] = float2(1, 0);
 		return;
 	}
-	// Valid receiver with no applicable light: neutral, not an unsampled pixel.
+	uint cluster;
+	if (!NativeClusterWorldIndex(ClusterWords, world, cluster)) {
+		RawMask[packed] = float2(1, receiverDistance);
+		return;
+	}
+	const uint offset = NativeClusterOffset(cluster);
+	const uint count = min(ClusterWords.Load(int3(NativeClusterTexel(offset), 0)), LightCount);
 	float total = 0, visible = 0;
-	[loop] for (uint i = 0; i < LightCount;)
+	[loop] for (uint ordinal = 0; ordinal < count; ++ordinal)
 	{
-		if (tiled) {
-			const uint word = i / 32u;
-			const uint remaining = TileLightMask[word] & (0xffffffffu << (i & 31u));
-			if (remaining == 0u) {
-				i = (word + 1u) * 32u;
-				continue;
-			}
-			i = word * 32u + uint(firstbitlow(remaining));
-		}
-		const uint lightIndex = i++;
+		const uint lightIndex = NativeClusterLightIndex(ClusterWords, cluster, ordinal);
+		if (lightIndex >= LightCount)
+			continue;
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
