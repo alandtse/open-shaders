@@ -306,8 +306,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
 	if (!viewportWidth || !viewportHeight)
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
-	raster.Capture(*backend, Util::GetCurrentSceneDepthSRV(false),
-		&globals::game::frameBufferCached.nonVR, frame);
+	const auto camera = Util::GetWorldCameraFrameBuffer();
+	raster.Capture(*backend, Util::GetCurrentSceneDepthSRV(false), camera ? &*camera : nullptr, frame);
 	constexpr float kNativeShadowReach = DX12Native::kNativeSurfaceShadowReach;
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
@@ -595,14 +595,16 @@ std::optional<DX12Native::FogInputs> DX12NativeScene::CaptureFogInputs(uint32_t 
 	if (!inventory || inventory->sources.empty() || !scene ||
 		scene->scope != shadowLightScope.load(std::memory_order_acquire) || inventory->scope != scene->scope)
 		return std::nullopt;
-	const auto& camera = globals::game::frameBufferCached.nonVR;
+	const auto camera = Util::GetWorldCameraFrameBuffer();
+	if (!camera)
+		return std::nullopt;
 	auto characters = characterCasters ? characterCasters->Get(frame, scene->scope) : nullptr;
 	if (!characters && characterCasters)
 		characters = characterCasters->Get(frame - 1u, scene->scope);
 	return DX12Native::FogInputs{
-		inventory, scene, std::move(characters), camera.CameraProjUnjitteredInverse,
-		camera.CameraViewInverse, camera.CameraViewProjUnjittered, camera.CameraView,
-		camera.CameraPosAdjust, {}, frame
+		inventory, scene, std::move(characters), camera->CameraProjUnjitteredInverse,
+		camera->CameraViewInverse, camera->CameraViewProjUnjittered, camera->CameraView,
+		camera->CameraPosAdjust, {}, frame
 	};
 }
 

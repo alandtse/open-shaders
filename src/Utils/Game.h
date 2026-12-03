@@ -257,6 +257,12 @@ namespace Util
 	 */
 	[[nodiscard]] const CameraStateEntry* GetWorldCameraStateEntry();
 
+	/**
+	 * @brief The world camera's per-frame constants rebuilt from its camera-table entry, for work that runs while
+	 * another camera's constants are uploaded (the first-person view); nullopt when GetWorldCameraStateEntry() has none.
+	 */
+	[[nodiscard]] std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer();
+
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();
 	/** @brief Distance from the first eye to the near side of the geometry's bound; 0 in the first-person view. */
