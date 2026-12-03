@@ -105,6 +105,7 @@ add_executable(
     test_generationclaim.cpp
     test_dx12_runtime_tasks.cpp
     test_dx12_scene_prep.cpp
+    test_dx12_fog_acceptance.cpp
     test_framelatch.cpp
     test_revisioncache.cpp
     test_lastupload.cpp

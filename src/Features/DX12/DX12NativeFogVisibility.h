@@ -2,6 +2,7 @@
 
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "NativeFogAcceptance.h"
 #include "VideoMemoryBudget.h"
 
 #include <array>
@@ -28,14 +29,6 @@ namespace DX12Native
 		float4 eye;
 		std::shared_ptr<const void> clusterOwner;
 		uint32_t receiverFrame = UINT32_MAX;
-	};
-
-	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */
-	struct FogReceiverGrid
-	{
-		uint32_t width, height, depth;
-		float4 slices;
-		bool distanceSlices;
 	};
 
 	/** @brief Independent producer for one camera-space fog receiver stream. */

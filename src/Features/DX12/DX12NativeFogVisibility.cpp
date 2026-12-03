@@ -39,17 +39,22 @@ namespace DX12Native
 		static_assert(kFogEmitterCapacity == kClusterLightLimit);
 		constexpr uint64_t kUploadBytes = kLightOffset + uint64_t(kClusterLightLimit) * sizeof(PackedNativeLight);
 
-		bool SameReceiverGrid(const FogReceiverGrid& a, const FogReceiverGrid& b)
-		{
-			return a.width == b.width && a.height == b.height && a.depth == b.depth &&
-				a.distanceSlices == b.distanceSlices && std::memcmp(&a.slices, &b.slices, sizeof(a.slices)) == 0;
-		}
-
 		bool HasCharacters(const FogInputs& inputs)
 		{
 			return inputs.scene && inputs.characters &&
 				inputs.receiverFrame - inputs.characters->frame <= kMaxFogPublicationAge &&
 				inputs.characters->Submitted(inputs.characters->frame, inputs.scene->scope);
+		}
+
+		FogPublicationStamp PublicationStamp(const FogInputs& inputs, bool hasCharacters)
+		{
+			return { .contextEpoch = inputs.inventory->contextEpoch,
+				.sceneIdentity = inputs.inventory->sceneIdentity,
+				.scope = inputs.scene->scope,
+				.cell = inputs.inventory->cell,
+				.receiverFrame = inputs.receiverFrame,
+				.characterFrame = hasCharacters ? inputs.characters->frame : UINT32_MAX,
+				.hasCharacters = hasCharacters };
 		}
 
 		bool SameCamera(const FogInputs& a, const FogInputs& b)
@@ -67,10 +72,7 @@ namespace DX12Native
 		uint32_t height = 0, layers = 0;
 		uint64_t allocationBytes = 0, produced = 0, serial = 0;
 		std::atomic<uint64_t> read{ 0 };
-		uint64_t contextEpoch = 0;
-		uintptr_t sceneIdentity = 0;
-		uint32_t scope = 0, cell = 0, receiverFrame = UINT32_MAX, characterFrame = UINT32_MAX;
-		bool hasCharacters = false;
+		FogPublicationStamp stamp;
 		FogReceiverGrid grid{};
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
@@ -257,13 +259,7 @@ namespace DX12Native
 				slot->clusters.copy_from(clusters);
 				slot->grid = grid;
 				slot->serial = request.serial;
-				slot->scope = inputs.scene->scope;
-				slot->contextEpoch = inputs.inventory->contextEpoch;
-				slot->sceneIdentity = inputs.inventory->sceneIdentity;
-				slot->cell = inputs.inventory->cell;
-				slot->receiverFrame = inputs.receiverFrame;
-				slot->hasCharacters = hasCharacters;
-				slot->characterFrame = hasCharacters ? inputs.characters->frame : UINT32_MAX;
+				slot->stamp = PublicationStamp(inputs, hasCharacters);
 				const Constants constants{ inputs.projectionInverse, inputs.viewInverse, inputs.viewProjection, inputs.view, inputs.eye, grid.slices,
 					{ grid.width, grid.height, grid.depth }, grid.distanceSlices ? 1u : 0u,
 					{ clusterSize[0], clusterSize[1], clusterSize[2] }, hasCharacters ? 1u : 0u,
@@ -469,11 +465,7 @@ namespace DX12Native
 		// discontinuities reject the publication, as does an old dynamic caster
 		// snapshot. Individual emitter changes are checked by GPU generation.
 		if (!slot || !SameReceiverGrid(slot->grid, grid) ||
-			slot->scope != inputs.scene->scope ||
-			slot->sceneIdentity != inputs.inventory->sceneIdentity || slot->contextEpoch != inputs.inventory->contextEpoch ||
-			slot->cell != inputs.inventory->cell || inputs.receiverFrame - slot->receiverFrame > kMaxFogPublicationAge ||
-			slot->hasCharacters != hasCharacters ||
-			(hasCharacters && inputs.receiverFrame - slot->characterFrame > kMaxFogPublicationAge)) {
+			!FogPublicationAccepted(slot->stamp, PublicationStamp(inputs, hasCharacters))) {
 			worker->misses.fetch_add(1, std::memory_order_relaxed);
 			return nullptr;
 		}
