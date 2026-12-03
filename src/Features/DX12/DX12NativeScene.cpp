@@ -41,7 +41,6 @@ void DX12NativeScene::DrawSettings()
 		const char* particleModes[]{ T("menu.dx12.overdrive.particle_original", "Original"), T("menu.dx12.overdrive.particle_point", "Point"), T("menu.dx12.overdrive.particle_spot", "Spot") };
 		if (ImGui::Combo(T("menu.dx12.overdrive.particle_type", "Particle light type"), &particleMode, particleModes, int(std::size(particleModes))))
 			particleLightMode.store(uint32_t(particleMode));
-		DrawDevSettings();
 	}
 }
 
@@ -82,7 +81,7 @@ void DX12NativeScene::DrawDevSettings()
 
 bool DX12NativeScene::WantsLightPreview() const
 {
-	return IsNativeFrameReady() && debugRTLights.load(std::memory_order_relaxed);
+	return IsNativeFrameReady() && debugRTLights.load(std::memory_order_relaxed) && globals::state && globals::state->IsDeveloperMode();
 }
 
 bool DX12NativeScene::IsOverlayVisible() const
@@ -496,7 +495,7 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 
 void DX12NativeScene::AuditCasterCoverage(RE::BSGeometry& geometry) const
 {
-	if (!coverageAudit.load(std::memory_order_relaxed) || !globals::state || (!globals::state->IsDeveloperMode() && !globals::features::dx12Control.UsesNativeLLF()))
+	if (!coverageAudit.load(std::memory_order_relaxed) || !globals::state || !globals::state->IsDeveloperMode())
 		return;
 	(CasterInTlas(geometry) ? coveredCasterChecks : missingCasterChecks).fetch_add(1, std::memory_order_relaxed);
 }

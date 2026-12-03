@@ -47,8 +47,7 @@ void DX12Control::DrawSettings()
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
 		globals::features::dx12Resources.DrawDevResourceStatus();
-		if (!UsesNativeLLF())
-			globals::features::dx12NativeScene.DrawDevSettings();
+		globals::features::dx12NativeScene.DrawDevSettings();
 		Util::EndPillTabItem();
 	}
 	Util::EndPillTabBar();
