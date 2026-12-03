@@ -51,6 +51,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		winrt::com_ptr<ID3D12Fence> readyFence;
+		winrt::com_ptr<ID3D11Fence> consumerReadyFence;
 		uint64_t readyValue = 0, allocationBytes = 0;
 		uint32_t frame = 0, width = 0, height = 0;
 		uint32_t atlasRows = 0, halfRows = 0;
@@ -110,7 +111,7 @@ namespace DX12Native
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
-		std::shared_ptr<const ShadowMaskFrame> GetCompleted(uint32_t frame, const NativeLLF::Frame& inventory, const TopLevel& scene) const;
+		std::shared_ptr<const ShadowMaskFrame> GetSubmitted(uint32_t frame, const NativeLLF::Frame& inventory, const TopLevel& scene) const;
 		void Reset()
 		{
 			++generation;
@@ -134,6 +135,7 @@ namespace DX12Native
 		void Initialize(const GraphicsBackend& requested);
 		GraphicsBackend backend;
 		winrt::com_ptr<ID3D12Fence> completion;
+		winrt::com_ptr<ID3D11Fence> consumerCompletion;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, halfPipeline, spatialPipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;

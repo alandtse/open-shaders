@@ -293,9 +293,6 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoScene);
 	if (nativeFrame->sources.empty())
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
-	// Pin a completed publication before selecting a writable producer slot.
-	BindNativeVisibility(frame);
-
 	if (!backend) {
 		std::string reason;
 		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
@@ -691,7 +688,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		if (!inventory || !scene || scene->scope != inventory->scope ||
 			scene->scope != shadowLightScope.load(std::memory_order_acquire))
 			return;
-		const auto traced = shadows.GetCompleted(frame, *inventory, *scene);
+		const auto traced = shadows.GetSubmitted(frame, *inventory, *scene);
 		if (!traced)
 			return;
 		try {
@@ -700,8 +697,10 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		} catch (...) {
 			return;
 		}
-		// Producer completion was observed without a wait. Keep this exact
-		// publication for the render frame, including its historical cluster.
+		// One GPU-side dependency, after the DX12 signal has been queued.
+		// No CPU fence wait and no previous-frame surface publication.
+		if (FAILED(backend->d3d11Context->Wait(traced->consumerReadyFence.get(), traced->readyValue)))
+			return;
 		boundCurrent = traced;
 		boundVisibilityFrame = frame;
 	}

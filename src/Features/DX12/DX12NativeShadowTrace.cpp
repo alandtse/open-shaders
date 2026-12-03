@@ -337,6 +337,7 @@ namespace DX12Native
 		// Transfer only initialized, immutable resources. No worker waits or joins.
 		backend = std::move(job->prepared.backend);
 		completion = std::move(job->prepared.completion);
+		consumerCompletion = std::move(job->prepared.consumerCompletion);
 		root = std::move(job->prepared.root);
 		pipeline = std::move(job->prepared.pipeline);
 		halfPipeline = std::move(job->prepared.halfPipeline);
@@ -413,13 +414,19 @@ namespace DX12Native
 		auto newHalf = makePipeline("ShadowRTPerformance.dxil");
 		auto newSpatial = makePipeline("ShadowRTSpatial3x3.dxil");
 		auto newCompletion = completion;
-		if (!newCompletion)
-			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
+		auto newConsumerCompletion = consumerCompletion;
+		if (!newCompletion || !newConsumerCompletion) {
+			SharedFence shared;
+			shared.Create(device, backend.d3d11Device.get(), "NativeLLF::SurfaceReady");
+			newCompletion = std::move(shared.fence12);
+			newConsumerCompletion = std::move(shared.fence11);
+		}
 		root = std::move(newRoot);
 		pipeline = std::move(newPipeline);
 		halfPipeline = std::move(newHalf);
 		spatialPipeline = std::move(newSpatial);
 		completion = std::move(newCompletion);
+		consumerCompletion = std::move(newConsumerCompletion);
 	}
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
@@ -431,16 +438,8 @@ namespace DX12Native
 		const uint64_t finished = completion->GetCompletedValue();
 		if (finished == UINT64_MAX)
 			return;
-		// Keep the newest completed publication, plus any frame already
-		// borrowed by DX11. Older cluster/depth leases must not occupy the
-		// entire three-slot world-cluster producer pool.
-		const ShadowMaskFrame* newest = nullptr;
-		for (const auto& slot : slots) {
-			if (slot && slot->published && slot->generation == generation &&
-				slot->readyValue && slot->readyValue <= finished && frame - slot->frame <= kSurfaceHistoryFrames &&
-				(!newest || frame - slot->frame < frame - newest->frame))
-				newest = slot.get();
-		}
+		// Only submitted current-frame results can be consumed. Older inputs
+		// remain leased solely while a producer or DX11 consumer owns them.
 		for (auto& slot : slots) {
 			if (!slot || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
 				continue;
@@ -470,7 +469,7 @@ namespace DX12Native
 				}
 			}
 			// Historical depth and cluster leases must survive DX11 consumption.
-			if (slot.use_count() == 1 && slot.get() != newest) {
+			if (slot.use_count() == 1 && slot->frame != frame) {
 				slot->published = false;
 				slot->raster.reset();
 				slot->clusterOwner.reset();
@@ -479,25 +478,22 @@ namespace DX12Native
 		}
 	}
 
-	std::shared_ptr<const ShadowMaskFrame> ShadowMaskTrace::GetCompleted(uint32_t frame,
+	std::shared_ptr<const ShadowMaskFrame> ShadowMaskTrace::GetSubmitted(uint32_t frame,
 		const NativeLLF::Frame& inventory, const TopLevel& scene) const
 	{
-		std::shared_ptr<const ShadowMaskFrame> best;
-		for (const auto& slot : slots) {
-			if (!slot || !slot->published || slot->generation != generation ||
-				frame - slot->frame > kSurfaceHistoryFrames || slot->scope != inventory.scope ||
-				slot->cell != inventory.cell || slot->sceneIdentity != inventory.sceneIdentity ||
-				slot->contextEpoch != inventory.contextEpoch || slot->geometryRevision != scene.geometryRevision ||
-				!slot->raster || !slot->clusterOwner || !slot->clusterView || !slot->lightVisibility ||
-				!slot->readyFence || !slot->readyValue || slot->readyValue == UINT64_MAX)
-				continue;
-			const auto finished = slot->readyFence->GetCompletedValue();
-			if (finished == UINT64_MAX || finished < slot->readyValue)
-				continue;
-			if (!best || frame - slot->frame < frame - best->frame)
-				best = slot;
-		}
-		return best;
+		const auto slot = Get(frame);
+		if (!slot || !slot->published || slot->generation != generation ||
+			slot->scope != inventory.scope || slot->cell != inventory.cell ||
+			slot->sceneIdentity != inventory.sceneIdentity || slot->contextEpoch != inventory.contextEpoch ||
+			slot->geometryRevision != scene.geometryRevision || slot->uploadedInventoryRevision != inventory.revision ||
+			!slot->raster || slot->raster->frame != frame || !slot->clusterOwner || !slot->clusterView ||
+			!slot->lightVisibility || !slot->consumerReadyFence || !slot->readyFence ||
+			!slot->readyValue || slot->readyValue == UINT64_MAX ||
+			slot->readyFence->GetCompletedValue() == UINT64_MAX)
+			return nullptr;
+		// Submission and signal are already enqueued. Completion is enforced
+		// on the DX11 GPU timeline at the first consumer, never on the CPU.
+		return slot;
 	}
 
 	void ShadowMaskTrace::Dispatch(const GraphicsBackend& requested,
@@ -648,6 +644,7 @@ namespace DX12Native
 			slot->demandSampled = false;
 			slot->readyValue = UINT64_MAX;
 			slot->readyFence = completion;
+			slot->consumerReadyFence = consumerCompletion;
 			attempted = slot;
 			slot->raster = raster;
 			slot->scene = scene;
@@ -794,7 +791,7 @@ namespace DX12Native
 			command->ResourceBarrier(UINT(end.size()), end.data());
 			DX::ThrowIfFailed(command->Close());
 
-			// Producer dependencies remain. DX11 never waits for this dispatch.
+			// Producer dependencies remain. DX11 waits on the shared completion fence once.
 			DX::ThrowIfFailed(requested.commandQueue->Wait(raster->readyFence.get(), raster->readyValue));
 			DX::ThrowIfFailed(requested.commandQueue->Wait(scene->producerFence.get(), scene->producerValue));
 			ID3D12CommandList* lists[]{ command };
