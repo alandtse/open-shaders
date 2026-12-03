@@ -61,38 +61,10 @@ float NativeSurfaceShadowStrength(float distance, float radius)
 }
 bool ResolveNativeLightVisibility(uint index, NativeVisibilityContext context, float3 receiver, float3 emitter, uint eye, out float value)
 {
-	if (NativeLightVisibility(index, context, value))
-		return true;
-	if (!context.rasterEnabled)
-		return false;
-
-	const float3 start = FrameBuffer::WorldToView(receiver, true, eye);
-	float3 end = FrameBuffer::WorldToView(emitter, true, eye);
-	const float nearDepth = LightLimitFix::CONTACT_SHADOW_MIN_RAY_DEPTH;
-	if (start.z <= nearDepth)
-		return false;
-	if (end.z < nearDepth)
-		end = lerp(start, end, (start.z - nearDepth) / (start.z - end.z));
-
-	const LightLimitFix::ContactShadowRay ray = LightLimitFix::GetContactShadowRay(start, end, eye);
-	const uint maxSteps = 24;
-	const uint steps = LightLimitFix::GetContactShadowPixelLimitedSteps(ray, maxSteps);
-	[loop] for (uint i = 0; i < steps; ++i)
-	{
-		float t = ray.tMax * ((float(i) + 0.5) / float(steps));
-		float2 uv = ray.uvOrigin + t * ray.uvDelta;
-		if (any(uv < 0.0) || any(uv >= 1.0))
-			break;
-		float z = LightLimitFix::GetContactShadowRayDepth(ray, t);
-		float2 depths = LightLimitFix::GetContactShadowSceneDepths(uv, eye);
-		float bias = max(0.5, z * 0.001);
-		if (z > depths.x + bias && z < depths.y + 4.0 * bias) {
-			value = 0.0;
-			break;
-		}
-	}
-	return true;
+	// Native visibility is authoritative. Missing or incompatible results stay lit.
+	return NativeLightVisibility(index, context, value);
 }
+
 #else
 struct NativeVisibilityContext
 {
