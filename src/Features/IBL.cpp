@@ -148,7 +148,6 @@ void IBL::DrawSettings()
 				{ kDALCPlusSkyDirectionalMode, T(TKEY("dalc_mode_dalc_plus_sky_directional"), "DALC + Sky (Directional)") },
 			},
 		};
-		int dalcMode = static_cast<int>(settings.DALCMode);
 
 		auto showDALCModeTooltip = []() {
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -168,9 +167,7 @@ void IBL::DrawSettings()
 			for (const auto& row : dalcModeOptions) {
 				for (const auto& option : row) {
 					ImGui::TableNextColumn();
-					if (ImGui::RadioButton(option.label, &dalcMode, static_cast<int>(option.value))) {
-						settings.DALCMode = static_cast<uint>(dalcMode);
-					}
+					Util::RadioButton(option.label, &settings.DALCMode, option.value);
 					showDALCModeTooltip();
 				}
 			}

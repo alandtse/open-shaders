@@ -1065,6 +1065,10 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		*static_cast<bool*>(a_storage) = checked != a_component.setting->invertedDisplay;
 		return;
 	}
+	if (value.kind == Kind::Int && a_stored.is_boolean()) {
+		*static_cast<int*>(a_storage) = a_stored.get<bool>() ? 1 : 0;
+		return;
+	}
 	if (!a_stored.is_number())
 		return;
 
@@ -1136,6 +1140,8 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 		return {};
 
 	// The catalog owns the persisted type, so an integer setting never lands as a float literal.
+	if (value.kind == Kind::Int && a_component.setting->valueType == SceneSettingsCatalog::ValueType::Boolean)
+		return json(number != 0.0);
 	return a_component.setting->valueType == SceneSettingsCatalog::ValueType::Integer ?
 	           json(static_cast<std::int64_t>(number)) :
 	           json(number);
