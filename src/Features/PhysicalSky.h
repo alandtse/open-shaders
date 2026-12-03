@@ -133,7 +133,7 @@ struct PhysicalSky final : public Feature
 
 	struct Settings
 	{
-		bool enabled = true;
+		bool enabled = false;
 		bool enableAllExteriorCells = false;
 		bool forceEnableAllInteriorCells = false;
 		bool overrideDirLight = true;
