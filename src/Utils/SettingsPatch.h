@@ -37,8 +37,12 @@ namespace Util::Settings
 	 * @return Changed values shaped like a_override; empty when they match.
 	 */
 	json BuildUserOverride(const json& a_current, const json& a_override);
+	/** @brief Compares a control with its stored value, including numeric flags. */
+	bool ControlValuesEqual(const json& current, const json& target);
 	/** @brief Compares displayed values at control precision, including small slider edits. */
 	json BuildControlOverride(const json& current, const json& target);
+	/** @brief Compares pinned features, treating missing and unpinned entries alike. */
+	bool FavoritesDiffer(const json& current, const json& defaults);
 	/** @brief Retains explicitly saved keys even when their values equal the current baseline. */
 	json BuildUserOverride(const json& current, const json& baseline, const json& savedKeys);
 	/** @brief Removes top-level metadata from a settings object. */

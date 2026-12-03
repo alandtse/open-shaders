@@ -2058,6 +2058,7 @@ bool State::SetFeatureFavorite(const std::string& featureName, bool favorite)
 	if (!SaveFeaturePreference(json{ { "Favorites", { { featureName, favorite } } } }))
 		return false;
 	favoriteFeatures[featureName] = favorite;
+	InvalidateEditsUnderBaselines();
 	return true;
 }
 
@@ -2883,6 +2884,8 @@ void State::PrimeUserEdits()
 	// Loading an empty theme selection resolves it to the built-in Default theme.
 	if (menu.value("SelectedThemePreset", std::string{}) == "Default")
 		menu.erase("SelectedThemePreset");
+	globalSettingsStatus.restoreDefaults |= Util::Settings::FavoritesDiffer(live.at("Favorites"), defaultSettingsBaseline.value("Favorites", json::object()));
+	live.erase("Favorites");
 	globalSettingsStatus.restoreDefaults |= !Util::Settings::BuildControlOverride(live, defaultSettingsBaseline).empty();
 	globalSettingsStatus.applyPreset |= !Util::Settings::BuildUserOverride(live["Disable at Boot"], BuildPresetBootSettings()).empty();
 	userEditsCache = snapshot.at("personal");

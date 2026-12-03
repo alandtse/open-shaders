@@ -289,10 +289,14 @@ namespace Util::Settings
 		}
 	}
 
-	static bool ControlValuesEqual(const json& current, const json& target)
+	bool ControlValuesEqual(const json& current, const json& target)
 	{
 		if (current == target)
 			return true;
+		if (current.is_number() && target.is_boolean())
+			return current.get<double>() == (target.get<bool>() ? 1.0 : 0.0);
+		if (current.is_boolean() && target.is_number())
+			return ControlValuesEqual(target, current);
 		if (current.is_number() && target.is_number() && (current.is_number_float() || target.is_number_float()))
 			return current.get<float>() == target.get<float>();
 		if (current.is_array() && target.is_array())
@@ -340,6 +344,18 @@ namespace Util::Settings
 	json BuildControlOverride(const json& current, const json& target)
 	{
 		return BuildOverride(current, target, true);
+	}
+
+	bool FavoritesDiffer(const json& current, const json& defaults)
+	{
+		const auto hasExtraPin = [](const json& a, const json& b) {
+			for (const auto& [name, pinned] : a.items()) {
+				if (pinned == true && (!b.contains(name) || b.at(name) != true))
+					return true;
+			}
+			return false;
+		};
+		return hasExtraPin(current, defaults) || hasExtraPin(defaults, current);
 	}
 
 	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)

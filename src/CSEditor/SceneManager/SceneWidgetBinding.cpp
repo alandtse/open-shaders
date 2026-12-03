@@ -726,7 +726,7 @@ SceneWidgetBinding::BaselineLayer SceneWidgetBinding::Guard::ResolveBaselineLaye
 			continue;
 		const auto* proxy = SceneWidgetInterceptor::GetArmedProxy();
 		const auto current = proxy && proxy->storedNumber ? json(*proxy->storedNumber) : ReadEditedValue(component);
-		if (!SceneSettingsManager::AppliedValuesEqual(*beneath, current))
+		if (!Util::Settings::ControlValuesEqual(current, *beneath))
 			return BaselineLayer::Edited;
 		fromPack |= packValue != nullptr;
 	}
