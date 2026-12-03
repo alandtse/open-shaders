@@ -15,10 +15,9 @@ mod:
 install_step:
     cache_destination: "SKSE/Plugins/CommunityShaders/PrecompiledShaderCache"
     page_name: "Shader Cache"
-    group_name: "Prebuilt Shader Cache (optional, skips first-launch compile)"
-    # Never shipped in the AIO archive, only written after first launch/save --
-    # its absence gates a variant's auto-recommend to genuinely fresh installs.
-    existing_install_marker: "SKSE/Plugins/CommunityShaders/SettingsUser.json"
+    group_name: "Prebuilt Shader Cache (skips first-launch compile)"
+    skip_name: "None (not recommended)"
+    skip_description: "Skip the prebuilt cache and compile missing shaders locally."
 
 # Experimental plugin build, staged from the clang-cl CI lane. When offered, the
 # default DLL moves out of Core into its own option so each choice installs
