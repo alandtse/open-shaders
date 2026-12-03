@@ -698,3 +698,11 @@ TEST_CASE("Compact visibility atlas capacity is independent of total inventory",
 	CHECK(SurfaceAtlasRows(pixels, 4 * pixels) > rows);
 	CHECK(SurfaceAtlasRows(pixels, 1ull << 32) == kSurfaceMaxAtlasRows);
 }
+
+TEST_CASE("Half shadow receiver dimensions preserve odd viewport edges", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	CHECK(ShadowLogicalExtent(1920u, kShadowQualityOffloading) == 960u);
+	CHECK(ShadowLogicalExtent(1081u, kShadowQualityOffloading) == 541u);
+	CHECK(ShadowRenderCoordinate(540u, 1081u, kShadowQualityOffloading) == 1080u);
+}

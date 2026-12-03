@@ -34,6 +34,10 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
+		int preset = surfacePerformance.load(std::memory_order_relaxed) ? 1 : 0;
+		const char* presets[]{ T("menu.dx12.surface.quality", "Quality"), T("menu.dx12.surface.performance", "Performance") };
+		if (ImGui::Combo(T("menu.dx12.surface.preset", "Shadow quality"), &preset, presets, int(std::size(presets))))
+			surfacePerformance.store(preset == 1, std::memory_order_relaxed);
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -124,6 +128,7 @@ void DX12NativeScene::DrawOverlay()
 void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
+	surfacePerformance.store(overdrive.value("SurfacePerformance", false), std::memory_order_relaxed);
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
@@ -148,11 +153,13 @@ void DX12NativeScene::SaveSettings(json& output)
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 							   { "PeakPreparedEmission", true },
 							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
-		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() } } } };
+		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() },
+			{ "SurfacePerformance", surfacePerformance.load(std::memory_order_relaxed) } } } };
 }
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
+	surfacePerformance.store(false, std::memory_order_relaxed);
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
 	debugRTLights.store(false, std::memory_order_relaxed);
@@ -321,6 +328,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.debugPreparedCount = nativeFrame->preparedCount,
 		.reach = kNativeShadowReach,
 		.overdrive = true,
+		.performance = surfacePerformance.load(std::memory_order_relaxed),
 		.characters = std::move(characters),
 		.clusters = clusters
 	};
@@ -565,7 +573,8 @@ json DX12NativeScene::GetStatus() const
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
 		{ "publishedLightCount", shadows.LastVisibilityCount() },
-		{ "lastDemandWords", shadows.LastDemandWords() }, { "lastCapacityWords", shadows.LastCapacityWords() } };
+		{ "lastDemandWords", shadows.LastDemandWords() }, { "lastCapacityWords", shadows.LastCapacityWords() },
+		{ "surfacePerformance", surfacePerformance.load(std::memory_order_relaxed) } };
 	if (characterCasters) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));

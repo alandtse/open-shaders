@@ -33,6 +33,7 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
+		bool performance = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		ClusterResource clusters;
 	};
@@ -45,14 +46,15 @@ namespace DX12Native
 		std::shared_ptr<const UnifiedSurfaceFrame> unified;
 		std::shared_ptr<const void> clusterOwner;
 		std::shared_ptr<const RasterFrame> raster;
-		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, demandReadback;
+		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, demandReadback, halfAtlas;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		uint64_t readyValue = 0, allocationBytes = 0;
 		uint32_t frame = 0, width = 0, height = 0;
-		uint32_t atlasRows = 0;
+		uint32_t atlasRows = 0, halfRows = 0;
+		bool performance = false;
 		uint32_t scope = 0, cell = 0;
 		uintptr_t sceneIdentity = 0;
 		uint64_t contextEpoch = 0, geometryRevision = 0, generation = 0;
@@ -112,7 +114,7 @@ namespace DX12Native
 		void Reset()
 		{
 			++generation;
-			requestedWords = 0;
+			requestedWords = requestedHalfWords = 0;
 			requestedWidth = requestedHeight = 0;
 			lastDemandWords.store(0, std::memory_order_relaxed);
 			lastCapacityWords.store(0, std::memory_order_relaxed);
@@ -133,13 +135,13 @@ namespace DX12Native
 		GraphicsBackend backend;
 		winrt::com_ptr<ID3D12Fence> completion;
 		winrt::com_ptr<ID3D12RootSignature> root;
-		winrt::com_ptr<ID3D12PipelineState> pipeline;
+		winrt::com_ptr<ID3D12PipelineState> pipeline, halfPipeline, spatialPipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		uint64_t nextFence = 0;
 		VideoMemoryBudget videoBudget;
 		bool initializationFailed = false;
-		uint64_t generation = 1, requestedWords = 0;
+		uint64_t generation = 1, requestedWords = 0, requestedHalfWords = 0;
 		uint32_t requestedWidth = 0, requestedHeight = 0;
 		std::atomic<uint32_t> lastDemandWords{ 0 }, lastCapacityWords{ 0 };
 		bool failureLogged = false;

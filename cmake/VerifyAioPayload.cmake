@@ -12,6 +12,8 @@ set(_required
     "Shaders/DX12NativeScene/BuildLightClusters.dxil"
     "Shaders/DX12NativeScene/TraceFogVisibility.dxil"
     "Shaders/DX12NativeScene/ShadowRTCompact.dxil"
+    "Shaders/DX12NativeScene/ShadowRTPerformance.dxil"
+    "Shaders/DX12NativeScene/ShadowRTSpatial3x3.dxil"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_framegeneration_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_loader_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_upscaler_dx12.dll"

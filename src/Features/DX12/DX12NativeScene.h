@@ -109,6 +109,7 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	uint32_t boundVisibilityFrame = UINT32_MAX;
 	void RetireNativeVisibility();
+	std::atomic<bool> surfacePerformance{ false };
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.

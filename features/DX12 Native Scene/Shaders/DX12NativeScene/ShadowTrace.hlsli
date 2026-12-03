@@ -7,6 +7,7 @@ Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
 Texture2D<uint> ClusterWords : register(t3);
 RWTexture2D<uint> SurfaceAtlas : register(u0);
+Texture2D<uint> HalfAtlas : register(t4);
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -20,6 +21,7 @@ cbuffer ShadowInputs : register(b0)
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint UnifiedSurface;
+	uint HalfAtlasWords;
 };
 static const uint LightStride = 5u;
 #include "Common/NativeLightCone.hlsli"
@@ -198,5 +200,211 @@ void StoreCameraHeader()
 				occluded |= 1u << (ordinal - first);
 		}
 		SurfaceAtlas[NativeSurfaceTexel(begin + word)] = occluded;
+	}
+}
+
+uint2 HalfSize() { return uint2(ShadowLogicalExtent(Size.x, kShadowQualityOffloading), ShadowLogicalExtent(Size.y, kShadowQualityOffloading)); }
+uint2 HalfReceiver(uint2 pixel) { return uint2(ShadowRenderCoordinate(pixel.x, Size.x, kShadowQualityOffloading), ShadowRenderCoordinate(pixel.y, Size.y, kShadowQualityOffloading)); }
+
+// Performance traces exactly one representative per 2x2 receiver block.
+// The scratch atlas is private to DX12; the final atlas retains the old ABI.
+[numthreads(8, 8, 1)] void traceHalf(uint3 id : SV_DispatchThreadID)
+{
+	const uint2 extent = HalfSize();
+	if (any(id.xy >= extent))
+		return;
+	const uint pixels = extent.x * extent.y;
+	const uint pointer = kSurfaceHeaderWords + id.y * extent.x + id.x;
+	float3 world;
+	uint cluster = 0u, count = 0u;
+	if (ReadReceiver(HalfReceiver(id.xy), world) && NativeClusterWorldIndex(ClusterWords, world, cluster))
+		count = min(ClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0)), LightCount);
+	const uint words = (count + 31u) / 32u;
+	if (words == 0u) {
+		SurfaceAtlas[NativeSurfaceTexel(pointer)] = 0u;
+		return;
+	}
+	const uint waveWords = WaveActiveSum(words);
+	const uint prefix = WavePrefixSum(words);
+	uint base = 0u;
+	if (WaveIsFirstLane())
+		InterlockedAdd(SurfaceAtlas[uint2(0, 0)], waveWords, base);
+	base = WaveReadLaneFirst(base);
+	const uint begin = kSurfaceHeaderWords + pixels + base + prefix;
+	if (begin >= HalfAtlasWords || words > HalfAtlasWords - begin) {
+		SurfaceAtlas[NativeSurfaceTexel(pointer)] = 0u;
+		return;
+	}
+	SurfaceAtlas[NativeSurfaceTexel(pointer)] = begin;
+	for (uint word = 0u; word < words; ++word) {
+		uint occluded = 0u;
+		const uint first = word * 32u;
+		for (uint ordinal = first; ordinal < min(first + 32u, count); ++ordinal) {
+			const uint light = NativeClusterLightIndex(ClusterWords, cluster, ordinal);
+			if (light < LightCount && TraceLocalLight(light, world))
+				occluded |= 1u << (ordinal - first);
+		}
+		SurfaceAtlas[NativeSurfaceTexel(begin + word)] = occluded;
+	}
+}
+
+struct SpatialSample
+{
+	uint start;
+	uint cluster;
+	uint count;
+	float weight;
+};
+
+// For a different cluster, resolve the same global emitter index to its
+// local rank. A missing emitter supplies no vote, not a false lit vote.
+bool SpatialVisibility(SpatialSample neighbor, uint light, out bool hit)
+{
+	hit = false;
+	const uint word = light >> 5u;
+	const uint offset = NativeClusterOffset(neighbor.cluster) + 1u + 2u * word;
+	const uint membership = ClusterWords.Load(int3(NativeClusterTexel(offset), 0));
+	const uint bit = 1u << (light & 31u);
+	if ((membership & bit) == 0u)
+		return false;
+	const uint preceding = word != 0u ? ClusterWords.Load(int3(NativeClusterTexel(offset - 1u), 0)) : 0u;
+	const uint rank = preceding + countbits(membership & (bit - 1u));
+	const uint address = neighbor.start + (rank >> 5u);
+	if (rank >= neighbor.count || address >= HalfAtlasWords)
+		return false;
+	hit = (HalfAtlas.Load(int3(NativeSurfaceTexel(address), 0)) & (1u << (rank & 31u))) != 0u;
+	return true;
+}
+
+// Full-resolution spatial reconstruction. The nine samples come exclusively
+// from this dispatch's half-resolution trace. No temporal filter or extra rays.
+[numthreads(8, 8, 1)] void reconstruct(uint3 id : SV_DispatchThreadID)
+{
+	if (any(id.xy >= Size))
+		return;
+	const uint pixels = Size.x * Size.y;
+	const uint pixel = id.y * Size.x + id.x;
+	if (pixel == 0u)
+		StoreCameraHeader();
+	for (uint light = pixel; light < LightCount; light += pixels) {
+		const uint2 token = asuint(Lights[light * LightStride + 3u].yz);
+		SurfaceAtlas[NativeSurfaceTexel(kSurfaceTokenStart + 2u * light)] = token.x;
+		SurfaceAtlas[NativeSurfaceTexel(kSurfaceTokenStart + 2u * light + 1u)] = token.y;
+	}
+	const uint pointer = kSurfaceHeaderWords + pixel;
+	float3 world;
+	uint cluster = 0u, count = 0u;
+	if (ReadReceiver(id.xy, world) && NativeClusterWorldIndex(ClusterWords, world, cluster))
+		count = min(ClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0)), LightCount);
+	const uint words = (count + 31u) / 32u;
+	if (words == 0u) {
+		SurfaceAtlas[NativeSurfaceTexel(pointer)] = 0u;
+		return;
+	}
+	const uint waveWords = WaveActiveSum(words);
+	const uint prefix = WavePrefixSum(words);
+	uint base = 0u;
+	if (WaveIsFirstLane())
+		InterlockedAdd(SurfaceAtlas[uint2(0, 0)], waveWords, base);
+	base = WaveReadLaneFirst(base);
+	const uint begin = kSurfaceHeaderWords + pixels + base + prefix;
+	if (begin >= AtlasWords || words > AtlasWords - begin) {
+		SurfaceAtlas[NativeSurfaceTexel(pointer)] = 0u;
+		return;
+	}
+
+	const uint2 extent = HalfSize();
+	const uint payloadStart = kSurfaceHeaderWords + extent.x * extent.y;
+	const int2 center = int2(id.xy / 2u);
+	const float depth = length(world - PositionAdjust.xyz);
+	const float depthTolerance = max(2.0f, depth * 0.005f);
+	SpatialSample samples[9];
+	uint validSamples = 0u;
+	[unroll] for (int y = -1; y <= 1; ++y) {
+		[unroll] for (int x = -1; x <= 1; ++x) {
+			const uint i = uint((y + 1) * 3 + x + 1);
+			samples[i] = (SpatialSample)0;
+			const int2 coord = center + int2(x, y);
+			if (any(coord < 0) || any(coord >= int2(extent)))
+				continue;
+			const uint2 sourcePixel = HalfReceiver(uint2(coord));
+			float3 sourceWorld;
+			uint sourceCluster;
+			if (!ReadReceiver(sourcePixel, sourceWorld) || !NativeClusterWorldIndex(ClusterWords, sourceWorld, sourceCluster))
+				continue;
+			const float depthDelta = abs(length(sourceWorld - PositionAdjust.xyz) - depth);
+			if (depthDelta >= depthTolerance)
+				continue;
+			const uint start = HalfAtlas.Load(int3(NativeSurfaceTexel(kSurfaceHeaderWords + uint(coord.y) * extent.x + uint(coord.x)), 0));
+			if (start < payloadStart || start >= HalfAtlasWords)
+				continue;
+			const float2 delta = float2(sourcePixel) - float2(id.xy);
+			const float spatial = rcp(1.0f + dot(delta, delta));
+			const float edge = 1.0f - depthDelta / depthTolerance;
+			samples[i].start = start;
+			samples[i].cluster = sourceCluster;
+			samples[i].count = min(ClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(sourceCluster)), 0)), LightCount);
+			samples[i].weight = spatial * edge * edge;
+			++validSamples;
+		}
+	}
+	if (validSamples == 0u) {
+		SurfaceAtlas[NativeSurfaceTexel(pointer)] = 0u;
+		return;
+	}
+	SurfaceAtlas[NativeSurfaceTexel(pointer)] = begin;
+	for (uint word = 0u; word < words; ++word) {
+		const uint first = word * 32u;
+		const uint lanes = min(32u, count - first);
+		const uint validBits = lanes == 32u ? 0xffffffffu : (1u << lanes) - 1u;
+		uint present[9], hits[9];
+		uint anyHit = 0u, anyLit = 0u;
+		[unroll] for (uint i = 0u; i < 9u; ++i) {
+			present[i] = 0u;
+			hits[i] = 0u;
+			if (samples[i].weight <= 0.0f)
+				continue;
+			if (samples[i].cluster == cluster) {
+				// Common case: matching local order. One texture load
+				// reconstructs up to 32 lights without remapping indices.
+				const uint address = samples[i].start + word;
+				if (address < HalfAtlasWords) {
+					present[i] = validBits;
+					hits[i] = HalfAtlas.Load(int3(NativeSurfaceTexel(address), 0)) & validBits;
+				}
+			} else {
+				// Remap only at world-cluster boundaries.
+				[loop] for (uint lane = 0u; lane < lanes; ++lane) {
+					const uint light = NativeClusterLightIndex(ClusterWords, cluster, first + lane);
+					bool hit;
+					if (light < LightCount && SpatialVisibility(samples[i], light, hit)) {
+						present[i] |= 1u << lane;
+						if (hit)
+							hits[i] |= 1u << lane;
+					}
+				}
+			}
+			anyHit |= hits[i];
+			anyLit |= present[i] & ~hits[i];
+		}
+		// Unanimous bits resolve together. Only actual shadow edges need
+		// a per-light weighted vote. No votes and ties are both lit.
+		uint result = anyHit & ~anyLit;
+		uint ambiguous = anyHit & anyLit;
+		[loop] while (ambiguous != 0u) {
+			const uint bit = 1u << uint(firstbitlow(ambiguous));
+			ambiguous &= ambiguous - 1u;
+			float total = 0.0f, occlusion = 0.0f;
+			[unroll] for (uint i = 0u; i < 9u; ++i) {
+				if ((present[i] & bit) != 0u) {
+					total += samples[i].weight;
+					if ((hits[i] & bit) != 0u)
+						occlusion += samples[i].weight;
+				}
+			}
+			if (occlusion > total * 0.5f)
+				result |= bit;
+		}
+		SurfaceAtlas[NativeSurfaceTexel(begin + word)] = result;
 	}
 }

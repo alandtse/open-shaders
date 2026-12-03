@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <cstddef>
 #include <directx/d3dx12.h>
 #include <ranges>
 #include <stdexcept>
@@ -29,7 +30,7 @@ namespace DX12Native
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, atlasWords;
 			float reach, nearExclusionRadius;
-			uint32_t overdrive, unifiedSurface;
+			uint32_t overdrive, unifiedSurface, halfAtlasWords;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -338,6 +339,8 @@ namespace DX12Native
 		completion = std::move(job->prepared.completion);
 		root = std::move(job->prepared.root);
 		pipeline = std::move(job->prepared.pipeline);
+		halfPipeline = std::move(job->prepared.halfPipeline);
+		spatialPipeline = std::move(job->prepared.spatialPipeline);
 	}
 
 	ShadowMaskTrace::~ShadowMaskTrace()
@@ -348,7 +351,7 @@ namespace DX12Native
 				continue;
 			std::vector<FenceDependency> dependencies;
 			dependencies.push_back(FencePoint(slot->readyFence ? slot->readyFence.get() : completion.get(), slot->readyValue));
-			RetireAfterFences(std::tuple{ root, pipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
+			RetireAfterFences(std::tuple{ root, pipeline, halfPipeline, spatialPipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
 		}
 	}
 
@@ -363,11 +366,12 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTCompact.dxil", kMaxShadowBytecodeBytes);
 
-		D3D12_DESCRIPTOR_RANGE ranges[3]{};
+		D3D12_DESCRIPTOR_RANGE ranges[4]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 };
-		D3D12_ROOT_PARAMETER params[6]{};
+		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
+		D3D12_ROOT_PARAMETER params[7]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -380,6 +384,8 @@ namespace DX12Native
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
 		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[5].DescriptorTable = { 1, &ranges[2] };  // t3 immutable world-space cluster words
+		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[6].DescriptorTable = { 1, &ranges[3] };  // t4 half atlas (reconstruction only)
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -395,11 +401,24 @@ namespace DX12Native
 		pipelineDesc.CS = { shader.data(), shader.size() };
 		winrt::com_ptr<ID3D12PipelineState> newPipeline;
 		DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
+		const auto makePipeline = [&](const char* name) {
+			const auto code = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, kMaxShadowBytecodeBytes);
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			desc.pRootSignature = newRoot.get();
+			desc.CS = { code.data(), code.size() };
+			winrt::com_ptr<ID3D12PipelineState> result;
+			DX::ThrowIfFailed(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(result.put())));
+			return result;
+		};
+		auto newHalf = makePipeline("ShadowRTPerformance.dxil");
+		auto newSpatial = makePipeline("ShadowRTSpatial3x3.dxil");
 		auto newCompletion = completion;
 		if (!newCompletion)
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
 		root = std::move(newRoot);
 		pipeline = std::move(newPipeline);
+		halfPipeline = std::move(newHalf);
+		spatialPipeline = std::move(newSpatial);
 		completion = std::move(newCompletion);
 	}
 
@@ -429,16 +448,21 @@ namespace DX12Native
 			slot->unified.reset();
 			slot->scene.reset();
 			if (slot->published && slot->generation == generation && !slot->demandSampled && slot->demandReadback) {
-				const D3D12_RANGE read{ 0, sizeof(uint32_t) };
+				const D3D12_RANGE read{ 0, slot->performance ? D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT + sizeof(uint32_t) : sizeof(uint32_t) };
 				void* mapped = nullptr;
 				if (SUCCEEDED(slot->demandReadback->Map(0, &read, &mapped))) {
 					uint32_t demand = 0;
 					std::memcpy(&demand, mapped, sizeof(demand));
+					uint32_t halfDemand = 0;
+					if (slot->performance)
+						std::memcpy(&halfDemand, static_cast<const std::byte*>(mapped) + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, sizeof(halfDemand));
 					const D3D12_RANGE noWrite{ 0, 0 };
 					slot->demandReadback->Unmap(0, &noWrite);
 					slot->demandSampled = true;
 					if (requestedWidth == slot->width && requestedHeight == slot->height) {
 						requestedWords = std::max(requestedWords, uint64_t(demand));
+						if (slot->performance)
+							requestedHalfWords = std::max(requestedHalfWords, uint64_t(halfDemand));
 						lastDemandWords.store(demand, std::memory_order_relaxed);
 						lastCapacityWords.store(slot->atlasRows * kSurfaceAtlasWidth -
 							kSurfaceHeaderWords - slot->width * slot->height, std::memory_order_relaxed);
@@ -530,6 +554,7 @@ namespace DX12Native
 				requestedWidth = width;
 				requestedHeight = height;
 				requestedWords = pixels;
+				requestedHalfWords = 0;
 			}
 			const uint64_t demand = std::max(pixels, requestedWords);
 			const uint32_t rows = SurfaceAtlasRows(pixels, demand + demand / 8u);
@@ -562,15 +587,15 @@ namespace DX12Native
 					D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 					descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 					descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-					descriptors.NumDescriptors = 3;
+					descriptors.NumDescriptors = 5;
 					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 					descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-					descriptors.NumDescriptors = 1;
+					descriptors.NumDescriptors = 2;
 					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
 					replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 					replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 					const auto readbackHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
-					const auto readbackDesc = CD3DX12_RESOURCE_DESC::Buffer(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+					const auto readbackDesc = CD3DX12_RESOURCE_DESC::Buffer(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
 					DX::ThrowIfFailed(requested.d3d12Device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE,
 						&readbackDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(replacement->demandReadback.put())));
 					DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -590,7 +615,36 @@ namespace DX12Native
 				DX::ThrowIfFailed(slot->allocator->Reset());
 				DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));
 			}
+			attempted = slot;
 			slot->published = false;
+			const uint32_t halfWidth = ShadowLogicalExtent(width, kShadowQualityOffloading), halfHeight = ShadowLogicalExtent(height, kShadowQualityOffloading);
+			if (controls.performance) {
+				const uint64_t halfPixels = uint64_t(halfWidth) * halfHeight;
+				const uint64_t halfDemand = std::max({ halfPixels, requestedHalfWords, requestedWords / 4u });
+				const uint32_t halfRows = SurfaceAtlasRows(halfPixels, halfDemand + halfDemand / 4u);
+				if (!slot->halfAtlas || slot->halfRows < halfRows) {
+					const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, kSurfaceAtlasWidth, halfRows,
+						1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+					const auto allocation = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+					if (!allocation || allocation == UINT64_MAX ||
+						allocation > videoBudget.Query(requested.d3d12Device.get(), 0).effectiveBytes) {
+						if (!slot->halfAtlas || uint64_t(slot->halfRows) * kSurfaceAtlasWidth <= kSurfaceHeaderWords + halfPixels)
+							throw std::runtime_error("Half-resolution shadow atlas allocation deferred by DXGI budget");
+					} else {
+						const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+						winrt::com_ptr<ID3D12Resource> replacement;
+						DX::ThrowIfFailed(requested.d3d12Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
+							&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(replacement.put())));
+						replacement->SetName(L"DX12NativeScene::HalfVisibility");
+						slot->halfAtlas = std::move(replacement);
+						slot->halfRows = halfRows;
+					}
+				}
+			} else {
+				slot->halfAtlas = nullptr;
+				slot->halfRows = 0;
+			}
+			slot->performance = controls.performance;
 			slot->demandSampled = false;
 			slot->readyValue = UINT64_MAX;
 			slot->readyFence = completion;
@@ -614,7 +668,8 @@ namespace DX12Native
 			const uint32_t atlasWords = slot->atlasRows * kSurfaceAtlasWidth;
 			const Constants camera{ raster->camera.CameraProjInverse, raster->camera.CameraViewInverse,
 				raster->camera.CameraViewProj, raster->camera.CameraPosAdjust, width, height, lightCount, atlasWords,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, unified ? 1u : 0u };
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, unified ? 1u : 0u,
+				slot->halfRows * kSurfaceAtlasWidth };
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 			if (slot->uploadedInventoryRevision != inventory.revision) {
 				WriteUpload(slot->lightUpload.get(), inventory.surfaceEmitters.data(), size_t(lightCount) * sizeof(PackedNativeSurfaceLight));
@@ -647,6 +702,13 @@ namespace DX12Native
 			cpu.ptr += step;
 			input.Format = DXGI_FORMAT_R32_UINT;
 			device->CreateShaderResourceView(controls.clusters.resource, &input, cpu);
+			cpu.ptr += step;
+			auto halfClearCpu = clearCpu;
+			halfClearCpu.ptr += step;
+			device->CreateUnorderedAccessView(slot->halfAtlas.get(), nullptr, &output, cpu);
+			device->CreateUnorderedAccessView(slot->halfAtlas.get(), nullptr, &output, halfClearCpu);
+			cpu.ptr += step;
+			device->CreateShaderResourceView(slot->halfAtlas.get(), &input, cpu);
 
 			auto* command = slot->commands.get();
 			ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
@@ -661,6 +723,10 @@ namespace DX12Native
 			const auto clearGpu = gpu;
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(5, gpu);
+			gpu.ptr += step;
+			const auto halfGpu = gpu;
+			gpu.ptr += step;
+			command->SetComputeRootDescriptorTable(6, gpu);
 			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
 			const std::array begin{
@@ -676,8 +742,40 @@ namespace DX12Native
 			command->ClearUnorderedAccessViewUint(clearGpu, clearCpu, atlas, zero, 1, &counter);
 			const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(atlas);
 			command->ResourceBarrier(1, &cleared);
+			if (controls.performance) {
+				auto* half = slot->halfAtlas.get();
+				const auto halfBegin = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				command->ResourceBarrier(1, &halfBegin);
+				command->ClearUnorderedAccessViewUint(halfGpu, halfClearCpu, half, zero, 1, &counter);
+				const auto halfCleared = CD3DX12_RESOURCE_BARRIER::UAV(half);
+				command->ResourceBarrier(1, &halfCleared);
+				command->SetPipelineState(halfPipeline.get());
+				command->SetComputeRootDescriptorTable(2, halfGpu);
+				command->Dispatch((halfWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
+					(halfHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+				const auto halfRead = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				command->ResourceBarrier(1, &halfRead);
+				command->SetPipelineState(spatialPipeline.get());
+				command->SetComputeRootDescriptorTable(2, clearGpu);
+			}
 			command->Dispatch((width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 				(height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+			if (controls.performance) {
+				auto* half = slot->halfAtlas.get();
+				const auto halfCopy = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				command->ResourceBarrier(1, &halfCopy);
+				D3D12_TEXTURE_COPY_LOCATION source{}, destination{};
+				source.pResource = half;
+				source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+				destination.pResource = slot->demandReadback.get();
+				destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+				destination.PlacedFootprint.Offset = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+				destination.PlacedFootprint.Footprint = { DXGI_FORMAT_R32_UINT, 1, 1, 1, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT };
+				const D3D12_BOX box{ 0, 0, 0, 1, 1, 1 };
+				command->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+				const auto halfEnd = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+				command->ResourceBarrier(1, &halfEnd);
+			}
 			const auto copy = CD3DX12_RESOURCE_BARRIER::Transition(atlas, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			command->ResourceBarrier(1, &copy);
 			D3D12_TEXTURE_COPY_LOCATION source{}, destination{};
