@@ -81,9 +81,9 @@ struct PhysicalSky final : public Feature
 	// Resources
 	void SetupResources() override;
 	void ClearShaderCache() override;
-	/** @brief Queues the sky LUT and aerial perspective shaders. */
+	/** @brief Queues the sky, aerial perspective, and volumetric cloud shaders. */
 	void CompileShaders();
-	/** @brief Render thread: publishes finished shaders and queues each group the first frame it is needed. */
+	/** @brief Render thread: publishes finished shaders and queues the full set on setup or cache invalidation. */
 	void UpdateShaders();
 	bool ShadersOK();
 
@@ -97,7 +97,6 @@ struct PhysicalSky final : public Feature
 	inline void PostPostLoad() override { Hooks::Install(); }
 
 	////////////////////////////////////////////////// Feature Specific Data
-	constexpr static std::wstring_view kShaderDir = L"Data\\Shaders\\PhysicalSky";
 	constexpr static float kClearTransmittance[4] = { 1.f, 1.f, 1.f, 1.f };
 	constexpr static float kClearLuminance[4] = {};
 	constexpr static float kClearShadowVolume[4] = { 1.f, 0.f, 0.f, 0.f };
@@ -134,7 +133,7 @@ struct PhysicalSky final : public Feature
 
 	struct Settings
 	{
-		bool enabled = true;
+		bool enabled = false;
 		bool enableAllExteriorCells = false;
 		bool forceEnableAllInteriorCells = false;
 		bool overrideDirLight = true;
@@ -705,8 +704,7 @@ struct PhysicalSky final : public Feature
 	/** @brief Queues every volumetric cloud shader, including the cloud managers'. */
 	void CompileVolumetricShaders();
 	Util::AsyncShaderSet shaders;  ///< Every Physical Sky shader; compiled off the render thread.
-	bool baseShadersQueued = false;
-	bool volumetricShadersQueued = false;
+	bool shadersQueued = false;
 	std::atomic_bool recompileRequested{ false };  ///< Set by ClearShaderCache, which the file watcher calls off the render thread.
 	void RenderCloudBoundary(const CloudBoundaryCB& a_data, NdfTextureSet a_textures);
 	void LoadCloudTextures();

@@ -680,9 +680,30 @@ def standalone_compile_key(source: str, entry: str, profile: str, flags: int, de
     return to_hex(hash_string("\0".join(parts)))
 
 
+def physical_sky_shader_requests(source_root: Path, runtime: str) -> list:
+    """Read the same shader declarations Physical Sky queues at boot."""
+    programs = source_root / "src/Features/PhysicalSky/ShaderPrograms.def"
+    if not programs.is_file():
+        return []
+    stages = {"Compute": ("cs_5_0", "COMPUTESHADER"), "Vertex": ("vs_5_0", "VSHADER"), "Pixel": ("ps_5_0", "PSHADER")}
+    requests = []
+    for line in programs.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line.startswith("SKY_SHADER("):
+            continue
+        _, stage, _, arguments = line.removeprefix("SKY_SHADER(").removesuffix(")").split(",", 3)
+        source, entry, *options = json.loads("[" + arguments.replace("{", "[").replace("}", "]") + "]")
+        profile, stage_define = stages[stage.strip()]
+        defines = {**dict(options), stage_define: "", "WINPC": "", "DX11": ""}
+        requests.append({"kind": "standalone", "runtime": runtime, "source": f"PhysicalSky/{source}",
+                         "profile": profile, "entryPoint": entry, "flags": DEFAULT_STANDALONE_FLAGS,
+                         "defines": sorted(defines.items())})
+    return requests
+
+
 def default_standalone_requests(requests: list, runtime: str, source_root: Path) -> list:
-    """Expand resolution-dependent default shadows and the VR-only standalone paths."""
-    result = []
+    """Include boot-loaded Physical Sky shaders, shadow variants, and runtime-specific requests."""
+    result = physical_sky_shader_requests(source_root, runtime)
     for request in requests:
         if request["kind"] != "standalone" or request["source"] != "ScreenSpaceShadows/RaymarchCS.hlsl":
             result.append(request)

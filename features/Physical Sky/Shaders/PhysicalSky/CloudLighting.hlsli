@@ -40,7 +40,7 @@ float ApplyCloudForwardPeakOcclusion(float phase)
 	const uint index = CloudDiskIndex();
 	const float edgeCosine = cos(SharedData::physSkyData.diskAngularRadius[index] + kPeakWidth);
 	const float peakFloor = lerp(DISK_PHASE_ISOTROPIC.x, SampleDiskPhase(edgeCosine, index).x, CloudDisc().w);
-	[branch] if (phase > peakFloor) return lerp(peakFloor, phase, GetCloudLightScreenVisibility());
+	[branch] if (phase > peakFloor) phase = lerp(peakFloor, phase, GetCloudLightScreenVisibility());
 #endif
 	return phase;
 }
@@ -290,7 +290,7 @@ float CloudMultipleScattering(float extinction, NDFInfo ndf, CloudMsProfile cali
 	const uint profileIndex = min((uint)profile, 2u);
 	float coefficient = lerp(coefficients[profileIndex], coefficients[profileIndex + 1u], profile - float(profileIndex));
 	if (referenceDepth > 4096.0)
-		coefficient *= pow(referenceDepth / 4096.0, exponent / (exponent + 1.0));
+		coefficient *= pow(abs(referenceDepth) / 4096.0, exponent / (exponent + 1.0));
 	else if (referenceDepth < 0.000244140625)
 		coefficient *= referenceDepth * 4096.0;
 	return CloudScatteringSeries(coefficient * extinction / densityScale, CloudMaterialAlbedo(ndf));

@@ -1,6 +1,8 @@
 #ifndef __SNOW_DEFORMATION_COMMON_HLSLI__
 #define __SNOW_DEFORMATION_COMMON_HLSLI__
 
+#include "SnowDeformation/Surface.hlsli"
+
 cbuffer DrawParams : register(b0)
 {
 	float4 InverseRow0;
@@ -151,10 +153,36 @@ float BlanketAt(float2 windowPosition)
 	return raise;
 }
 
-float SnowSurface(float raise, float field)
+uint FieldKind(float2 windowPosition, float height)
+{
+	if (height == 0.0)
+		return SD_SNOW;
+	const float fade = WindowFade(windowPosition);
+	const float2 windowPosition1 = windowPosition + WindowOffset1.xy;
+	const float fade1 = WindowFade1(windowPosition1);
+	float fine = 0.0;
+	float coarse = 0.0;
+	if (fade > 0.0) {
+		const float2 texel = windowPosition * FieldParams.x + FieldParams.yz + 0.5;
+		fine = SDDominantPackedValue(Field, texel);
+	}
+	if (fade < 1.0 && fade1 > 0.0) {
+		const float2 texel = windowPosition1 * FieldParams1.x + FieldParams1.yz + 0.5;
+		coarse = SDDominantPackedValue(Field1, texel);
+	}
+	return SDDecodeKind(abs(fine) * fade >= abs(coarse) * fade1 * (1.0 - fade) ? fine : coarse);
+}
+
+float SnowSurface(float raise, float field, uint kind)
 {
 	precise float surface = raise + field;
-	return BlanketParams.z > 0.5 ? max(surface, 0.0) : surface;
+	return BlanketParams.z > 0.5 && kind == SD_SNOW ? max(surface, 0.0) : surface;
+}
+
+float SampleDisplacement(float2 windowPosition, float raise)
+{
+	const float field = SampleField(windowPosition);
+	return SnowSurface(raise, field, FieldKind(windowPosition, field));
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)
@@ -213,7 +241,7 @@ struct ControlPoint
 #		if defined(VR)
 	float4 ClipCull: TEXCOORD13;
 #		endif
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 #	endif
 #endif
 };
@@ -239,7 +267,7 @@ struct DomainOutput
 	float4 FogParam: COLOR1;
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 };
 #elif defined(VR) && defined(DEPTH_ONLY) && defined(SD_STOCK_DEPTH)
 struct DomainOutput
@@ -277,7 +305,7 @@ float3 ControlPointWorld(ControlPoint controlPoint)
 {
 #if defined(SD_WORLD_POSITION)
 	return controlPoint.SD_WORLD_POSITION.xyz;
-#elif !defined(DEPTH_ONLY)
+#elif !defined(DEPTH_ONLY) && !defined(SD_LAYOUT)
 	return controlPoint.WorldPosition.xyz;
 #else
 	return 0.0;

@@ -136,7 +136,7 @@ jobs:
                       fi
                     elif gh release download "$RELEASE_TAG" --pattern "ShaderCache-${runtime}-${RELEASE_TAG}.7z" --dir dist 2>/dev/null; then
                       rm -rf cache-check && mkdir cache-check
-                      if 7z x -y -ocache-check "$target" >/dev/null && cache_is_sound cache-check/ShaderCache; then
+                      if 7z x -y -ocache-check "$target" >/dev/null && cache_is_sound cache-check/SKSE/Plugins/CommunityShaders/PrecompiledShaderCache; then
                         echo "Preserved existing $target"
                       else
                         rm -f "$target"
@@ -183,8 +183,9 @@ jobs:
                     cache_7z="dist/ShaderCache-${runtime}-${RELEASE_TAG}.7z"
                     [ -f "$cache_7z" ] || continue
                     mkdir -p "fomod-work/${key}"
-                    if 7z x -y -o"fomod-work/${key}" "$cache_7z" >/dev/null && [ -d "fomod-work/${key}/ShaderCache" ]; then
-                      args+=("--${key}-cache" "fomod-work/${key}/ShaderCache")
+                    pack="fomod-work/${key}/SKSE/Plugins/CommunityShaders/PrecompiledShaderCache"
+                    if 7z x -y -o"fomod-work/${key}" "$cache_7z" >/dev/null && [ -d "$pack" ]; then
+                      args+=("--${key}-cache" "$pack")
                     else
                       echo "::warning::Could not extract ${cache_7z}; the FOMOD omits the ${runtime} cache option."
                     fi

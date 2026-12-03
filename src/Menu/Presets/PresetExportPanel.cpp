@@ -48,8 +48,6 @@ namespace
 
 	constexpr float kDescriptionLines = 3.0f;
 	constexpr float kPickerListHeight = 200.0f;
-	/// Visible rows before an included-content list scrolls.
-	constexpr float kFeatureLines = 6.0f;
 	constexpr size_t kSearchBufferSize = 128;
 	/// Files a destructive confirmation names before it stops listing and counts the rest.
 	constexpr size_t kMaxListedFiles = 8;
@@ -57,9 +55,12 @@ namespace
 	enum class ExportSource
 	{
 		User,
-		Preset
+		Preset,
+		All
 	};
 	ExportSource baselineSource = ExportSource::User;
+	ExportSource basePresetSource = ExportSource::All;
+	bool savedUserEdits = true;
 	ExportSource sceneSource = ExportSource::User;
 	ExportSource recordSource = ExportSource::User;
 	struct BaselineSelection
@@ -70,7 +71,9 @@ namespace
 		std::vector<std::string> features;
 		std::map<std::string, bool> disableAtBoot;
 	};
-	std::array<BaselineSelection, 2> baselineSelections;
+	std::array<BaselineSelection, 3> baselineSelections;
+	ImGuiStorage exportRowState;
+	decltype(BaselineSelection::settings) savedEditSettings;
 	std::array<FormEditSources::FormKeySet, 2> recordFiles;
 	std::array<FormEditSources::FormKeySet, 2> selectedRecords;
 	std::array<std::optional<std::set<std::string>>, 2> selectedScenes;
@@ -80,18 +83,9 @@ namespace
 	std::array<char, kSearchBufferSize> sceneSearch{};
 	std::array<char, kSearchBufferSize> recordSearch{};
 
-	BaselineSelection& SelectedBaselines() { return baselineSelections[static_cast<size_t>(baselineSource)]; }
 	SceneSettingsManager::EntrySource SelectedSceneSource()
 	{
 		return sceneSource == ExportSource::User ? SceneSettingsManager::EntrySource::User : SceneSettingsManager::EntrySource::Overwrite;
-	}
-
-	void DrawSourceSwitch(const char* id, ExportSource& source)
-	{
-		const char* labels[] = { T("menu.presets.export_source_user", "Saved User Edits"), T("menu.presets.export_source_preset", "Enabled Presets") };
-		int index = static_cast<int>(source);
-		if (Util::SegmentedControl(id, labels, 2, index))
-			source = static_cast<ExportSource>(index);
 	}
 
 	/// The name is kept as typed; tags and plugins stay unparsed until export. Its artwork paths are the ones
@@ -117,6 +111,30 @@ namespace
 	std::optional<ExportRequest> requestedExport;
 	bool initialized = false;
 	Util::ConfirmationPopup exportConfirmation;
+
+	ExportSource SelectedBaselineSource()
+	{
+		return form.type == PresetType::Baseline ? basePresetSource : baselineSource;
+	}
+
+	BaselineSelection& SelectedBaselines()
+	{
+		return baselineSelections[static_cast<size_t>(SelectedBaselineSource())];
+	}
+
+	const auto& VisibleBaselineSettings()
+	{
+		return SelectedBaselineSource() == ExportSource::All && savedUserEdits ? savedEditSettings : SelectedBaselines().settings;
+	}
+
+	const char* BaselineSourceDescription()
+	{
+		if (SelectedBaselineSource() == ExportSource::User)
+			return T(TKEY("scene_export_baseline_features"), "Base Settings to include (your saved feature page edits):");
+		if (SelectedBaselineSource() == ExportSource::Preset)
+			return T("menu.presets.export_baseline_preset", "Base Settings to include (enabled preset values):");
+		return T("menu.presets.export_source_os", "OS Settings");
+	}
 
 	std::string DescribeCollision(std::string name, const std::vector<std::filesystem::path>& files)
 	{
@@ -255,7 +273,11 @@ namespace
 		                PresetType::CS;
 		form.csVersion = PresetCompatibility::CurrentCsVersionString();
 		baselineSource = sceneSource = recordSource = ExportSource::User;
+		basePresetSource = ExportSource::All;
+		savedUserEdits = true;
 		baselineSelections = {};
+		exportRowState.Clear();
+		savedEditSettings.clear();
 		recordFiles = {};
 		selectedRecords = {};
 		for (auto& selection : selectedScenes)
@@ -579,9 +601,15 @@ namespace
 		return provider && feature && feature->loaded && provider->CanExportBaseline(UnifiedPresetCatalog::GetPresetTypeName(form.type));
 	}
 
-	std::optional<bool> DrawSelectionControls(const char* id, std::array<char, kSearchBufferSize>& search)
+	std::optional<bool> DrawSelectionControls(const char* id, std::array<char, kSearchBufferSize>& search, ExportSource& source, bool basePreset = false)
 	{
 		ImGui::PushID(id);
+		const char* labels[] = { basePreset ? T("menu.presets.export_source_os", "OS Settings") : T("menu.presets.export_source_user", "Saved User Edits"),
+			T("menu.presets.export_source_preset", "Enabled Presets") };
+		const auto firstSource = basePreset ? ExportSource::All : ExportSource::User;
+		int tab = source == firstSource ? 0 : 1;
+		if (Util::SegmentedControl("##Source", labels, 2, tab))
+			source = tab == 0 ? firstSource : ExportSource::Preset;
 		const auto* selectLabel = T("ui.select_all", "Select All");
 		const auto* clearLabel = T("ui.clear_selection", "Clear Selection");
 		const auto& style = ImGui::GetStyle();
@@ -607,6 +635,8 @@ namespace
 				action = false;
 		}
 		ImGui::EndGroup();
+		if (basePreset && source == ExportSource::All)
+			ImGui::Checkbox(T("menu.presets.export_source_user", "Saved User Edits"), &savedUserEdits);
 		BrowserUI::SearchField("##Search", search.data(), search.size(), T("ui.search", "Search..."), -FLT_MIN, false);
 		ImGui::PopID();
 		return action;
@@ -658,26 +688,34 @@ namespace
 	}
 
 	/** @brief Features and their individual values share one searchable checklist. */
-	void DrawBaselineFeatureList(float visibleLines)
+	void DrawBaselineFeatureList(float listHeight)
 	{
-		DrawSourceSwitch("##BaselineSource", baselineSource);
-		if (const auto action = DrawSelectionControls("##BaselineControls", baselineSearch)) {
-			SelectedBaselines().features.clear();
-			SelectedBaselines().paths.clear();
-			if (*action)
-				for (const auto& [name, values] : SelectedBaselines().values)
-					if (CanSelectBaseline(name))
-						SetBaselineSelected(name, true);
+		const bool basePreset = form.type == PresetType::Baseline;
+		const auto action = DrawSelectionControls("##BaselineControls", baselineSearch, basePreset ? basePresetSource : baselineSource, basePreset);
+		const auto& visible = VisibleBaselineSettings();
+		const auto selectFeature = [](const std::string& name, const auto& settings, bool selected) {
+			if (settings.size() == SelectedBaselines().settings.at(name).size()) {
+				SelectedBaselines().paths.erase(name);
+				SetBaselineSelected(name, selected);
+			} else {
+				for (const auto& setting : settings)
+					SelectBaselineSetting(name, setting.path, selected);
+			}
+		};
+		if (action) {
+			for (const auto& [name, settings] : visible)
+				if (!*action || CanSelectBaseline(name))
+					selectFeature(name, settings, *action);
 		}
-		const float listHeight = ImGui::GetFrameHeightWithSpacing() * visibleLines + ImGui::GetStyle().WindowPadding.y * 2.0f;
-		if (ImGui::BeginChild("##SceneExportBaselineFeatures", ImVec2(0.0f, listHeight), ImGuiChildFlags_Borders)) {
+		if (ImGui::BeginChild("##SceneExportBaselineFeatures", ImVec2(0, listHeight), ImGuiChildFlags_Borders)) {
+			ImGui::SetStateStorage(&exportRowState);
 			auto features = Feature::GetFeatureList();
 			std::ranges::sort(features, {}, [](Feature* feature) { return feature->GetDisplayName(); });
 			bool any = false;
 			for (auto* feature : features) {
 				const auto name = feature->GetShortName();
-				const auto found = SelectedBaselines().settings.find(name);
-				if (found == SelectedBaselines().settings.end())
+				const auto found = visible.find(name);
+				if (found == visible.end())
 					continue;
 				const auto& settings = found->second;
 				const auto title = feature->GetDisplayName();
@@ -693,15 +731,16 @@ namespace
 				const auto count = std::ranges::count_if(settings, [&](const auto& setting) { return IsBaselineSettingSelected(name, setting.path); });
 				int ticked = count == 0 ? 0 : static_cast<size_t>(count) == settings.size() ? 3 :
 				                                                                              1;
-				if (ImGui::CheckboxFlags("##IncludeFeature", &ticked, 3)) {
-					SelectedBaselines().paths.erase(name);
-					SetBaselineSelected(name, ticked == 3);
-				}
+				if (ImGui::CheckboxFlags("##IncludeFeature", &ticked, 3))
+					selectFeature(name, settings, ticked == 3);
 				ImGui::SameLine();
-				if (baselineSearch.front())
-					ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+				ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+				if (baselineSearch.front()) {
+					ImGui::SetNextItemStorageID(ImGui::GetID("##SearchMatch"));
+					flags |= ImGuiTreeNodeFlags_DefaultOpen;
+				}
 				const auto label = std::format("{} ({}/{})###Settings", title, count, settings.size());
-				if (ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+				if (ImGui::TreeNodeEx(label.c_str(), flags)) {
 					for (const auto& setting : settings) {
 						if (!matches(setting))
 							continue;
@@ -718,8 +757,8 @@ namespace
 				ImGui::PopID();
 			}
 			if (!any)
-				ImGui::TextDisabled("%s", baselineSearch.front() ? T("ui.no_results", "No results") :
-																   T(TKEY("scene_export_baseline_none"), "No saved feature edits are available from this source."));
+				ImGui::TextDisabled("%s", baselineSearch.front() || SelectedBaselineSource() == ExportSource::All ? T("ui.no_results", "No results") :
+																													T(TKEY("scene_export_baseline_none"), "No saved feature edits are available from this source."));
 		}
 		ImGui::EndChild();
 	}
@@ -818,13 +857,13 @@ namespace
 		DrawGuide();
 	}
 
-	void DrawRecordSelection()
+	void DrawRecordSelection(float listHeight)
 	{
-		DrawSourceSwitch("##RecordSource", recordSource);
+		const auto action = DrawSelectionControls("##RecordControls", recordSearch, recordSource);
 		const auto index = static_cast<size_t>(recordSource);
-		if (const auto action = DrawSelectionControls("##RecordControls", recordSearch))
+		if (action)
 			selectedRecords[index] = *action ? recordFiles[index] : FormEditSources::FormKeySet{};
-		if (ImGui::BeginChild("##ExportRecords", ImVec2(0, ImGui::GetFrameHeightWithSpacing() * kFeatureLines + ImGui::GetStyle().WindowPadding.y * 2.0f), ImGuiChildFlags_Borders)) {
+		if (ImGui::BeginChild("##ExportRecords", ImVec2(0, listHeight), ImGuiChildFlags_Borders)) {
 			bool any = false;
 			for (const auto& key : recordFiles[index]) {
 				const auto label = key.first + " / " + key.second + ".json";
@@ -960,7 +999,7 @@ namespace
 
 		ImGui::SameLine(0.0f, style.ItemSpacing.x);
 		if (Util::Button(T(TKEY("cancel"), "Cancel")))
-			PresetsPageRenderer::ShowLibrary();
+			ImGui::CloseCurrentPopup();
 	}
 
 	/** @brief Preset contents, descriptive fields and export action. */
@@ -969,14 +1008,12 @@ namespace
 		DrawTypeSection();
 		if (ImGui::CollapsingHeader(T(TKEY("scene_export_contents"), "Contents"), ImGuiTreeNodeFlags_DefaultOpen)) {
 			ImGui::Indent();
-			const auto* baselineLabel = baselineSource == ExportSource::User ?
-			                                T(TKEY("scene_export_baseline_features"), "Base Settings to include (your saved feature page edits):") :
-			                                T("menu.presets.export_baseline_preset", "Base Settings to include (enabled preset values):");
+			const float listHeight = ImGui::GetWindowHeight() * ThemeManager::Constants::PRESET_EXPORT_LIST_HEIGHT_RATIO;
 			const auto availableBaselines = std::ranges::count_if(SelectedBaselines().values, [](const auto& entry) { return CanSelectBaseline(entry.first); });
 			const auto selectedBaselines = std::ranges::count_if(SelectedBaselines().features, CanSelectBaseline);
-			if (BeginContentSection(T("menu.presets.filter_baseline", "Base Settings"), "ExportBaselinePanel", baselineLabel,
+			if (BeginContentSection(T("menu.presets.filter_baseline", "Base Settings"), "ExportBaselinePanel", BaselineSourceDescription(),
 					static_cast<size_t>(selectedBaselines), static_cast<size_t>(availableBaselines)))
-				DrawBaselineFeatureList(kFeatureLines);
+				DrawBaselineFeatureList(listHeight);
 			ImGui::EndChild();
 			if (form.type != PresetType::Baseline) {
 				const auto* sceneLabel = sceneSource == ExportSource::User ?
@@ -985,10 +1022,9 @@ namespace
 				const auto sceneCounts = SceneFilesPanel::GetExportFileCounts(selectedScenes[static_cast<size_t>(sceneSource)], sceneSource == ExportSource::Preset);
 				if (BeginContentSection(T("menu.presets.export_scene_title", "Scene Files"), "ExportScenePanel", sceneLabel,
 						sceneCounts.selected, sceneCounts.total)) {
-					DrawSourceSwitch("##SceneSource", sceneSource);
-					const auto action = DrawSelectionControls("##SceneControls", sceneSearch);
+					const auto action = DrawSelectionControls("##SceneControls", sceneSearch, sceneSource);
 					SceneFilesPanel::DrawExportSelection(selectedScenes[static_cast<size_t>(sceneSource)], sceneSource == ExportSource::Preset,
-						sceneSearch.data(), action, kFeatureLines);
+						sceneSearch.data(), action, listHeight, exportRowState);
 				}
 				ImGui::EndChild();
 				const auto* recordLabel = recordSource == ExportSource::User ?
@@ -997,7 +1033,7 @@ namespace
 				const auto recordIndex = static_cast<size_t>(recordSource);
 				if (BeginContentSection(T("menu.presets.export_record_title", "Record Files"), "ExportRecordPanel", recordLabel,
 						selectedRecords[recordIndex].size(), recordFiles[recordIndex].size()))
-					DrawRecordSelection();
+					DrawRecordSelection(listHeight);
 				ImGui::EndChild();
 			}
 			ImGui::Unindent();
@@ -1052,15 +1088,21 @@ void PresetExportPanel::DrawPage()
 		ResetFormFields();
 		UnifiedPresetCatalog::GetSingleton().Discover(false);
 		try {
+			json currentSettings;
+			globals::state->SaveToJson(currentSettings);
+			auto& all = baselineSelections[static_cast<size_t>(ExportSource::All)];
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (!IsBaselineCandidate(feature))
 					continue;
 				const auto name = feature->GetShortName();
+				all.values[name] = std::move(currentSettings.at(feature->GetName()));
 				const auto saved = globals::state->ReadSavedFeatureSettings(*feature);
 				if (!saved.personalEdits.empty())
 					baselineSelections[0].values[name] = saved.personalEdits;
 				if (!feature->IsAlwaysEnabled()) {
-					baselineSelections[0].disableAtBoot[name] = globals::state->IsFeatureDisabled(name);
+					const bool disabled = globals::state->IsFeatureDisabled(name);
+					all.disableAtBoot[name] = disabled;
+					baselineSelections[0].disableAtBoot[name] = disabled;
 					for (const auto& id : UnifiedPresetCatalog::GetSingleton().GetBaselinePackIds())
 						if (const auto* pack = UnifiedPresetCatalog::GetSingleton().FindPack(id); pack && pack->disableAtBoot.contains(name))
 							baselineSelections[1].disableAtBoot[name] = pack->disableAtBoot.at(name);
@@ -1100,6 +1142,15 @@ void PresetExportPanel::DrawPage()
 					selection.settings[entry.first] = std::move(settings);
 					return false;
 				});
+			const auto& edits = baselineSelections[static_cast<size_t>(ExportSource::User)].values;
+			for (const auto& [name, settings] : all.settings) {
+				const auto saved = edits.find(name);
+				if (saved == edits.end())
+					continue;
+				auto edited = settings | std::views::filter([&](const auto& setting) { return saved->second.contains(json::json_pointer(setting.path)); });
+				if (!edited.empty())
+					savedEditSettings.emplace(name, std::ranges::to<std::vector>(edited));
+			}
 			recordFiles[0] = FormEditSources::ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
 			recordFiles[1] = FormEditSources::GetPackFormKeys();
 		} catch (const std::exception& error) {
@@ -1111,8 +1162,6 @@ void PresetExportPanel::DrawPage()
 		} else if (request.kind == RequestKind::BaseSettings) {
 			form.type = PresetType::Baseline;
 			form.requiredFeatures.clear();
-			if (IsBaselineCandidate(Feature::FindFeatureByShortName(request.feature)) && SelectedBaselines().values.contains(request.feature))
-				SetBaselineSelected(request.feature, true);
 		}
 		initialized = true;
 	}

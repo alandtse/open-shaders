@@ -260,6 +260,23 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(builder.standalone_compile_key("Effects11/QuadVS.hlsl", "main", "vs_5_0", 34818, defines),
                          "95db091fa85c9a6fb12d3f348b3fdd5e")
 
+    def test_physical_sky_boot_requests_are_in_both_release_caches(self):
+        self.write_extra_capture([])
+        catalog = Path("src/Features/PhysicalSky/ShaderPrograms.def")
+        (self.root / catalog).parent.mkdir()
+        (self.root / catalog).write_bytes((ROOT / catalog).read_bytes())
+        for runtime in ("SE", "VR"):
+            with self.subTest(runtime=runtime):
+                requests = builder.extra_shader_requests(self.root, runtime)
+                stages = {request["profile"] for request in requests.values()}
+                self.assertEqual(stages, {"vs_5_0", "ps_5_0", "cs_5_0"})
+                sweeps = [request for request in requests.values() if request["entryPoint"] == "sweepCloudAmbient"]
+                self.assertEqual({dict(request["defines"]).get("CLOUD_AMBIENT_SWEEP_THREADS") for request in sweeps},
+                                 {None, "16"})
+                self.assertTrue(all(("VR" in dict(request["defines"])) == (runtime == "VR") for request in requests.values()))
+                if runtime == "SE":
+                    self.assertIn("PhysicalSky/CloudBoundary.hlsl.vertexMain.5848d88a40205e7a1c93680b272ea3ac.vso", requests)
+
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",
                                    "entryPoint": "main", "profile": "cs_5_0", "flags": 34818,

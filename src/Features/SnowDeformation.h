@@ -66,6 +66,16 @@ struct SnowDeformation : Feature
 		bool SnowSlowsMovers = false;
 		float SnowSlowStrength = 0.4f;
 		bool UseSnowCover = true;
+		bool SoftGround = true;
+		// IDs: snow, mud, sand, ash, dirt, grass, gravel, stone (rigid).
+		std::array<bool, 8> SurfaceEnabled{ true, true, true, true, true, false, false, false };
+		std::array<float, 8> SurfaceDepth{ 1.0f, 1.1f, 0.9f, 1.0f, 0.75f, 0.45f, 0.35f, 0.0f };
+		std::array<float, 8> SurfaceRadius{ 1.0f, 1.05f, 1.15f, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<float, 8> SurfaceRim{ 1.0f, 0.7f, 1.1f, 1.0f, 0.5f, 0.25f, 0.3f, 0.0f };
+		std::array<float, 8> SurfaceLifetime{ 1.0f, 3.0f, 0.35f, 1.0f, 1.0f, 0.6f, 0.5f, 1.0f };
+		// Exact lowercase texture paths and eight-digit uppercase runtime FormIDs.
+		std::unordered_map<std::string, uint32_t> SurfaceTextureOverrides;
+		std::unordered_map<std::string, uint32_t> SurfaceFormOverrides;
 		bool DisplaceShadows = true;
 		bool SinkActors = true;
 		float BlanketHeight = 20.0f;
@@ -271,9 +281,15 @@ private:
 		float landZ = 0.0f;
 		float normalZ = 1.0f;
 		float clearance = 0.0f;
+		float ownDent = 0.0f;
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
+		uint8_t ground = 0;
 		bool trail = false;
+		bool groundOnly = false;
+		bool noCarve = false;
+		const void* probeSupport = nullptr;  // Identity only; never dereferenced by readback.
+		uint64_t probeGatherFrame = 0;
 	};
 
 	struct ActorSink
@@ -298,6 +314,7 @@ private:
 	struct ProbeFrame
 	{
 		std::vector<RE::FormID> owners;
+		std::vector<Stamp> stamps;
 		bool pending = false;
 	};
 
@@ -309,6 +326,17 @@ private:
 		RE::bhkNiCollisionObject* object = nullptr;
 		float weight = 0.0f;
 		float area = 0.0f;
+		// Object-only geometry; actor and hand paths keep their existing defaults.
+		float bottom = 0.0f;
+		float height = 0.0f;
+		float halfWidth = 0.0f;
+		float forwardX = 1.0f;
+		float forwardY = 0.0f;
+		bool exactSupport = false;
+		RE::NiPoint3 stampCentre{};
+		float landZ = 0.0f;
+		float clearance = 0.0f;
+		bool reachable = false;
 	};
 
 	struct HandBlob
@@ -381,6 +409,12 @@ private:
 	{
 		float raise = 0.0f;
 		uint64_t frame = 0;
+		const void* support = nullptr;
+		double x = 0.0;
+		double y = 0.0;
+		float landZ = 0.0f;
+		float depression = 0.0f;
+		float ownDent = 0.0f;
 	};
 
 	struct Slot
@@ -389,6 +423,7 @@ private:
 		int32_t tileY = 0;
 		float bound = 0.0f;
 		bool active = false;
+		uint8_t surfaceMask = 1;
 	};
 
 	struct Level
@@ -463,11 +498,15 @@ private:
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
 	const std::vector<CachedShape>& ActorCollisions(RE::Actor* a_actor, RE::NiAVObject* a_root);
 	void AppendObjectStamps(std::vector<Stamp>& a_stamps);
+	void RefreshObjectRefs(RE::TES* a_tes, RE::Actor* a_player);
+	void CollectObjectContacts(RE::NiAVObject* a_root, float a_weight);
+	bool SelectObjectSupport(RE::TES* a_tes, RE::FormID a_refID, float a_carve, float a_pressReach, Contact& a_support);
 	/** @return 0 no rigid body, 1 not dynamic, 2 nothing to change, 3 velocity written. */
 	uint8_t ApplySnowPhysics(const Contact& a_contact, float a_bottom, float a_landZ, float a_blanket, float a_depression, RE::FormID a_ref);
 	[[nodiscard]] float FloatRestHeight(const Contact& a_contact, float a_blanket, float a_depression) const;
 	void AppendHandStamps(std::vector<Stamp>& a_stamps);
 	[[nodiscard]] Stamp MakePressStamp(RE::TES* a_tes, const RE::NiPoint3& a_position, float a_radius, float a_landZ, float a_motionX, float a_motionY) const;
+	[[nodiscard]] uint8_t GroundKind(RE::TES* a_tes, const RE::NiPoint3& a_position) const;
 	void AppendHeatStamps(std::vector<Stamp>& a_stamps);
 	void AppendImpactStamps(std::vector<Stamp>& a_stamps);
 	void BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps);
@@ -539,13 +578,19 @@ private:
 	winrt::com_ptr<ID3D11Buffer> featureSnapshot;
 	bool shaderCompileFailed = false;
 	bool updateSkylighting = false;
+	bool updateSnowCover = false;
 	bool snapshotValid = false;
 	RE::NiPoint3 snapshotEye;
 
+	// Render-thread state: bit 0 = Snow Cover enabled, bit 1 = deformation integration active.
+	// 0xFF means no active context has been observed yet.
+	uint8_t lastSnowCoverState = 0xFF;
 	bool windowValid = false;
 	RE::FormID windowWorldspace = 0;
 	uint64_t fieldSerial = 0;
 	uint32_t frameStampCount = 0;
+	std::array<PackedFloat4, 8> surfaceResponse{};
+	mutable std::unordered_map<std::string, uint8_t> groundPathCache;
 	std::vector<float> stampSnow;
 	std::vector<float> stampReach;
 	std::vector<WadeEmitter> wadeEmitters;
@@ -560,6 +605,7 @@ private:
 	std::vector<Stamp> gatherStamps;
 	std::vector<Stamp> frameStamps;
 	std::unordered_map<const void*, TrackedShape> shapeMotion;
+	std::atomic<uint32_t> actorProjectedContacts{ 0 }, actorWadeContacts{ 0 }, actorUnsupportedShapes{ 0 }, actorNoShapes{ 0 }, actorNoRootLand{ 0 };
 	std::unordered_map<RE::FormID, bool> bootedRaces;
 	struct RaceTraits
 	{
@@ -575,6 +621,7 @@ private:
 	std::unordered_map<RE::FormID, float> measuredDepth;
 	std::unordered_map<RE::FormID, BlanketSample> measuredBlanket;
 	std::unordered_set<RE::FormID> floatedObjects;
+	std::unordered_map<RE::FormID, float> ownObjectDent;
 	bool probeStampsPresent = false;
 	std::unordered_map<RE::FormID, float> gatherMeasured;
 	std::unordered_map<RE::FormID, ActorSink> actorSinks;

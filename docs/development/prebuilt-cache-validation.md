@@ -47,8 +47,8 @@ manifest to make an old cache appear valid.
 Install the matching plugin, shaders, and fresh cache in a clean test profile.
 Keep Developer Mode off and custom shader defines empty. Use the same feature
 profile as the cache. For MO2, use the mod directory containing the deployed
-files and ensure it wins all shader/cache conflicts; disable other cache mods
-and remove conflicting cache files from Overwrite in that test profile.
+files. Install the pack under `SKSE/Plugins/CommunityShaders/PrecompiledShaderCache`.
+Use empty writable cache directories in a disposable profile, including MO2 Overwrite.
 
 Before launching the game, snapshot the installed files. `--reference-cache`
 must point to the freshly built/extracted artifact, so an already warmed game
@@ -56,9 +56,10 @@ cache cannot silently become the baseline:
 
 ```powershell
 $testMod = "$env:LOCALAPPDATA\ModOrganizer\Skyrim Special Edition\mods\Open Shaders"
+$writable = "$env:LOCALAPPDATA\ModOrganizer\Skyrim Special Edition\overwrite\ShaderCache"
 $testLog = "$env:USERPROFILE\Documents\My Games\Skyrim Special Edition\SKSE\OpenShaders.log"
 py -3.10 tools/verify_shader_cache.py snapshot --runtime SE --data "$testMod" `
-  --reference-cache build/ShaderCache --log "$testLog" --out build/cache-before-SE.json
+  --reference-cache build/ShaderCache --writable-cache "$writable" --log "$testLog" --out build/cache-before-SE.json
 ```
 
 Launch that runtime, load the test save, and leave the game running. Once the
@@ -76,8 +77,9 @@ does not launch the game, clear caches, toggle features, or save settings.
 A pass requires a fresh matching log, an advancing live runtime with a loaded
 player, a nonempty completed queue with **all tasks served from disk**, zero
 digest misses/failures, and no feature mismatches. The plugin, shader sources,
-all manifest entries, blob hashes, and blob modification times must remain
-unchanged. A rewrite to identical bytecode still fails. Compile/invalidation
+and every file in the installed pack must retain their original bytes. Pack
+timestamps must match, precompiled hits must be recorded, and the writable
+cache must contain zero compiled blobs. Compile/invalidation
 messages fail even if the compile completed with zero errors. The unrelated
 Effects11 missing `enbeffect.fx` message does not fail this cache test.
 Live counters and the log are checked again after inspecting files; if the

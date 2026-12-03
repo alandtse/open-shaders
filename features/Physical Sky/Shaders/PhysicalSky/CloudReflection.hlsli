@@ -120,7 +120,8 @@ CloudReflectionRay MakeCloudReflectionRay(uint3 pixel, uint3 dimensions, uint la
 	if (any(pixel >= dimensions))
 		return;
 	const CloudReflectionRay ray = MakeCloudReflectionRay(pixel, dimensions, lane);
-	const VolumetricCloudResult value = RenderVolumetricCloudRay(ray.direction, ray.eye, 0.0, ray.jitter, 0.0, 0.0, ray.footprint, ray.stratum);
+	VolumetricCloudResult value;
+	RenderVolumetricCloudRay(value, ray.direction, ray.eye, 0.0, ray.jitter, 0.0, 0.0, ray.footprint, ray.stratum);
 	ReduceCloudReflection(value, lane);
 	if (lane != 0u)
 		return;

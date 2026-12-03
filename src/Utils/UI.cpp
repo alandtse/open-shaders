@@ -1301,10 +1301,10 @@ namespace Util
 			return;
 		}
 
-		shaderCache->Clear();
 		if (shaderCache->IsDiskCache()) {
 			shaderCache->DeleteDiskCache();
 		}
+		shaderCache->Clear();
 		shaderCache->ClearContentStore();
 	}
 

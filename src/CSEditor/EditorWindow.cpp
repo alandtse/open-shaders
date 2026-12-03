@@ -1403,7 +1403,7 @@ void EditorWindow::RenderUI()
 				DrawTimeScaleSlider("##MenuBarTimeScaleSlider", calendar);
 			}
 
-			// Export opens the shared Presets page without leaving the editor.
+			// The shared export dialog opens over the current editor view.
 			{
 				const bool canExport = PresetExportPanel::CanExport();
 				ImGui::SetCursorScreenPos(ImVec2(exportButtonX, iconY));

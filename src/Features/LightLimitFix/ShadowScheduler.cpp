@@ -2148,18 +2148,6 @@ namespace ShadowCasterManager
 		// Lights the camera has left are seated after every light still in view, so turning back never waits out their hold.
 		static std::vector<CandidateLight*> heldOffView;
 		heldOffView.clear();
-		// Only the strongest valid lights reaching the player, up to the cap, keep their place ahead; the rest are seated by score
-		// among the other lights, so the lights in view still get slots.
-		const int protectionCap = PlayerProtectionCap(s_settings.ShadowLightCount);
-		int protectedKept = 0;
-		static std::vector<CandidateLight*> pastCap;
-		pastCap.clear();
-		size_t nextPastCap = 0;
-		const auto ranksAbove = [](const CandidateLight* a, const CandidateLight& b) {
-			if (a->score != b.score)
-				return a->score > b.score;
-			return reinterpret_cast<uintptr_t>(a->light) < reinterpret_cast<uintptr_t>(b.light);
-		};
 
 		// Per-candidate UpdateCamera vfunc + portal-graph visibility walk
 		// + chosen/excess tagging. Captured separately so memoization or
@@ -2264,21 +2252,8 @@ namespace ShadowCasterManager
 					}
 				}
 
-				if (c.playerProtected) {
-					if (protectedKept >= protectionCap) {
-						c.playerProtected = false;
-						pastCap.push_back(&c);
-						continue;
-					}
-					++protectedKept;
-				} else {
-					while (nextPastCap < pastCap.size() && ranksAbove(pastCap[nextPastCap], c))
-						seat(*pastCap[nextPastCap++]);
-				}
 				seat(c);
 			}
-			while (nextPastCap < pastCap.size())
-				seat(*pastCap[nextPastCap++]);
 			for (auto* held : heldOffView) {
 				seat(*held, false);
 				// One that found no slot has no shadow left to keep, so its tile may go to the lights in view.

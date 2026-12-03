@@ -54,7 +54,7 @@ struct Skin : Feature
 
 	struct Settings
 	{
-		bool EnableSkin = true;
+		bool EnableSkin = false;
 		SkinMaterials::Parameters DefaultProfile;
 		std::string DetailTexture = "Data/Shaders/Skin/skin_detail_n.dds";
 		float ExtraSkinWetness = 0.0f;

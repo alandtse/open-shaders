@@ -33,11 +33,11 @@ float ReconstructNdfVoxelNoiseDensity(float4 noise, float profile, float topType
 
 float ReconstructCloudBillow(float4 noise, float profile, float topType, float height)
 {
-	const float erosion = pow(noise.a, 0.45) * -0.3;
+	const float erosion = pow(abs(noise.a), 0.45) * -0.3;
 	const float smallErosion = noise.a * 0.2;
-	const float heightNoise = pow(noise.r, 0.2) - smallErosion *
-	                                                  (1.0 - pow(saturate((saturate((topType - 0.2) * 9.999999) * 5.0 + 5.0) * height), 3.0));
-	const float rounded = saturate((pow(noise.r, 0.45) - erosion) / (1.0 - erosion));
+	const float heightNoise = pow(abs(noise.r), 0.2) - smallErosion *
+	                                                       (1.0 - pow(saturate((saturate((topType - 0.2) * 9.999999) * 5.0 + 5.0) * height), 3.0));
+	const float rounded = saturate((pow(abs(noise.r), 0.45) - erosion) / (1.0 - erosion));
 	const float billow = sqrt(saturate((saturate(lerp(heightNoise, rounded, saturate((profile - 0.1) * 4.9999995))) - 0.4) * 1.6666666));
 	return billow;
 }
@@ -46,8 +46,8 @@ float ReconstructCloudWisp(float4 noise, float profile, float height, float dist
 {
 	const float stormShape = lerp(noise.b, noise.g, pow(abs(storm), 0.1));
 	const float shape = lerp(stormShape, noise.g, saturate((distanceMeters - 1000.0) * 0.001));
-	return pow(lerp(noise.a, lerp(shape, noise.g, saturate((profile - 0.2) * 5.0)),
-				   saturate((profile + 0.6) * 1.111111)),
+	return pow(abs(lerp(noise.a, lerp(shape, noise.g, saturate((profile - 0.2) * 5.0)),
+				   saturate((profile + 0.6) * 1.111111))),
 		0.1 - saturate((height - 0.45) * 9.999998) * 0.05 * saturate((storm - 0.1) * 10.0));
 }
 
@@ -74,14 +74,14 @@ float ShapeCloudBaseDensity(float eroded, float height, float bottomWidth, float
 	lightDensity = 0.0;
 	if (eroded <= 0.0)
 		return 0.0;
-	const float bottomBoost = pow(1.0 - eroded, 10.0) * 8.0;
+	const float bottomBoost = pow(abs(1.0 - eroded), 10.0) * 8.0;
 	const float baseWidth = 10.0 - saturate((bottomWidth - 1.0) * 0.11111111) * 9.0;
 	const float profileHeight = saturate((height - shapingStart) / max(1.0 - shapingStart, 1e-6));
 	const float stormWidth = lerp(baseWidth, storm * 9.0 + 1.0, pow(abs(storm), 0.3));
 	const float stormPower = lerp(bottomPower, 0.3, storm * storm);
 	const float baseProfile = pow(profileHeight, 0.3) * pow(saturate(profileHeight * stormWidth), stormPower);
 	const float density = lerp(bottomBoost, 1.0, saturate(height * 5.0)) * eroded * baseProfile;
-	const float shapedDensity = pow(density, saturate((height - 0.25) * 4.0) * 0.29999998 + 0.35);
+	const float shapedDensity = pow(abs(density), saturate((height - 0.25) * 4.0) * 0.29999998 + 0.35);
 	// Lighting uses the density before the storm ceiling fade, enhanced by
 	// height and the unsheared storm mask. View extinction uses the fade below.
 	lightDensity = shapedDensity * (1.0 + 3.0 * pow(height, 4.0)) * (1.0 + 3.0 * pow(storm, 5.0));

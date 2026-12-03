@@ -42,11 +42,12 @@ float2 MiddleBandDistribution(float coverage, float organization, float phase, f
 		// Filter as a footprint approaches the two-samples-per-period limit.
 		// Resolved bands retain their world-space profile.
 		const float filterWeight = smoothstep(0.25, 0.5, width);
-		const float angle = 3.14159265359 * width;
+		const float filterWidth = max(width, 0.25);
+		const float angle = 3.14159265359 * filterWidth;
 		const float averageWave = carrier * sin(angle) / angle;
-		float mean = MiddleBandPositiveMean(phase, width, a, amplitude, averageWave);
+		float mean = MiddleBandPositiveMean(phase, filterWidth, a, amplitude, averageWave);
 		if (a + amplitude > 1.0)
-			mean -= MiddleBandPositiveMean(phase, width, a - 1.0, amplitude, averageWave);
+			mean -= MiddleBandPositiveMean(phase, filterWidth, a - 1.0, amplitude, averageWave);
 		density = lerp(density, saturate(mean), filterWeight);
 		wave = lerp(wave, averageWave, filterWeight);
 	}

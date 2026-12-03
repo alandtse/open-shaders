@@ -12,10 +12,8 @@ namespace
 		auto* reflections = RE::malloc<RE::TESWaterReflections>();
 		if (!reflections)
 			return nullptr;
-		std::memset(static_cast<void*>(reflections), 0, sizeof(RE::TESWaterReflections));
-		*reinterpret_cast<std::uintptr_t*>(reflections) = RE::VTABLE_TESWaterReflections[0].address();
-		stl::atomic_ref objectCount{ *RE::NiRefObject::GetTotalObjectCount() };
-		++objectCount;
+		std::construct_at(reflections);
+		stl::emplace_vtable(reflections);
 
 		reflections->flags.set(RE::TESWaterReflections::Flags::kDynamicCubemap);
 		for (std::uint32_t side = 0; side < std::size(reflections->cubeMapSides); ++side)
@@ -29,10 +27,6 @@ void WaterReflectionCubemapFix::Install()
 {
 	stl::detour_thunk<Main_RenderWaterEffects>(REL::RelocationID(35561, 36560));
 	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-	if (globals::game::isVR)
-		stl::write_vfunc<0x36, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
-	else
-		stl::write_vfunc<0x35, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
 }
 
 bool WaterReflectionCubemapFix::IsExteriorReflectionCamera(const RE::NiAVObject* camera)
@@ -65,6 +59,7 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 	for (auto* rtv : reflections.cubeSideRTV)
 		context->ClearRenderTargetView(Util::AsReal(rtv), clear);
 
+	captureCell = nullptr;
 	previousInteriorCell = interiorCell;
 	previousWorldSpace = worldSpace;
 	initialized = true;
@@ -75,12 +70,13 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	// Dynamic Cubemaps and IBL read the cubemap every frame outdoors, but the engine renders it only for dynamic-cubemap water
 	const auto sky = globals::game::sky;
 	const auto state = globals::state;
-	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || state->isMapMenuOpen || lastCubemapFrame == state->frameCount)
+	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || state->isMapMenuOpen || state->isLoadingMenuOpen || lastCubemapFrame == state->frameCount)
 		return;
 
 	const auto player = globals::game::player;
+	const auto cell = player ? player->GetParentCell() : nullptr;
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
-	if (!player || !player->GetParentCell() || !waterSystem)
+	if (!cell || !waterSystem)
 		return;
 
 	if (!exteriorReflections)
@@ -88,9 +84,23 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	if (!exteriorReflections)
 		return;
 
+	constexpr float kExteriorRefreshSeconds = 1.0f;
+	static std::size_t remainingFaces = 0;
+	static float nextRefresh = 0.0f;
+	if (cell != captureCell || remainingFaces == 0) {
+		if (cell == captureCell && state->timer < nextRefresh)
+			return;
+		remainingFaces = std::size(exteriorReflections->cubeMapSides);
+	}
+
 	// TESWaterSystem::Update holds this lock while it updates the water's own reflections
 	RE::BSSpinLockGuard guard(waterSystem->lock);
 	exteriorReflections->UpdateActor();
+	if (lastCubemapFrame != state->frameCount)
+		return;
+	captureCell = cell;
+	if (--remainingFaces == 0)
+		nextRefresh = state->timer + kExteriorRefreshSeconds;
 }
 
 void WaterReflectionCubemapFix::Main_RenderWaterEffects::thunk()
@@ -124,8 +134,7 @@ void WaterReflectionCubemapFix::BSWaterShader_SetupGeometry::thunk(RE::BSShader*
 	shadowState->SetPSTexture(3, nullptr);
 }
 
-void WaterReflectionCubemapFix::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camera, int faces, bool a3, bool a4, bool a5)
+void WaterReflectionCubemapFix::OnCubemapRendered()
 {
 	lastCubemapFrame = globals::state->frameCount;
-	func(camera, faces, a3, a4, a5);
 }
