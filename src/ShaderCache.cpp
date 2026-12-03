@@ -492,17 +492,20 @@ namespace SIE
 	// Developer Mode, the custom Shader Defines setting and the optimization policy affect every
 	// compile without changing a shader's own source; fold all of them into the digest so flipping
 	// any forces a recompile instead of reusing a mismatched blob.
-	static Util::ContentHash::Hash128 GetGlobalDefinesDigest(bool a_lightingPixel, bool a_effectPixel)
+	// Takes the compile policy rather than re-reading State: a toggle that lands between the compile
+	// and the manifest write would otherwise record a digest for flags the bytecode does not have.
+	static Util::ContentHash::Hash128 GetGlobalDefinesDigest(ShaderClass a_shaderClass, RE::BSShader::Type a_type,
+		bool a_partialPrecision, bool a_avoidFlowControl)
 	{
+		const bool lightingPixel = a_shaderClass == ShaderClass::Pixel && a_type == RE::BSShader::Type::Lighting;
+		const bool effectPixel = a_shaderClass == ShaderClass::Pixel && a_type == RE::BSShader::Type::Effect;
 		std::string state;
 		if (ShaderCache::IsDebugCompile())
 			state += "D3DCOMPILE_SKIP_OPTIMIZATION;D3DCOMPILE_DEBUG;";
 		if (globals::game::isVR)
 			state += "VR;";
 		state += Util::ShaderCompileFlags::DigestTag(Util::ShaderCompileFlags::SkipsOptimization(
-			a_lightingPixel, a_effectPixel,
-			globals::state->enablePartialPrecision.load(std::memory_order_relaxed),
-			globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed)));
+			lightingPixel, effectPixel, a_partialPrecision, a_avoidFlowControl));
 		state += globals::state->GetDefinesString();
 		return Util::ContentHash::HashString(state);
 	}
@@ -2326,7 +2329,9 @@ namespace SIE
 			std::optional<Util::ContentHash::Hash128> sourceDigest;
 			const auto computeSourceDigest = [&]() {
 				if (const auto digest = GetShaderContentDigestTimed(path, std::filesystem::path(path).parent_path(), cache))
-					sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting, shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect));
+					sourceDigest = Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass, type,
+																				 globals::state->enablePartialPrecision.load(std::memory_order_relaxed),
+																				 globals::state->enableAvoidFlowControl.load(std::memory_order_relaxed)));
 				return sourceDigest.has_value();
 			};
 
@@ -2641,7 +2646,7 @@ namespace SIE
 					// Record the digest of what just got compiled; the manifest-first
 					// check above reads this back to decide disk-cache validity.
 					if (const auto digest = GetShaderContentDigestTimed(path, std::filesystem::path(path).parent_path(), cache)) {
-						const auto combined = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting, shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect)), GetPerShaderDefinesDigest(key));
+						const auto combined = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(*digest, GetGlobalDefinesDigest(shaderClass, type, partialPrecision, avoidFlowControl)), GetPerShaderDefinesDigest(key));
 						RecordDigestAndMaybeFlush(GetShaderCacheManifest(), GetManifestKey(diskPath), combined.ToHex(), shaderBlob.get());
 					}
 					if (contentKey)
