@@ -6,11 +6,70 @@
 #include "Presets/BaseSettingsCustomization.h"
 #include "Utils/SettingsNumeric.h"
 #include "Utils/SettingsPatch.h"
+#include "Utils/UserSettingsUpdates.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <limits>
+
+TEST_CASE("User settings updates preserve unrelated data and run once per imported document", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
+	const auto empty = json::object();
+	json settings{ { "Version", "2-0-0-0" }, { "Other", json::array({ 1, nullptr, "keep" }) } };
+	SECTION("No boot list") {}
+	SECTION("Partial list") { settings["Disable at Boot"] = { { "Skin", true } }; }
+	SECTION("Full list")
+	{
+		settings["Disable at Boot"] = { { "Skin", true }, { "UnifiedWater", true }, { "HorizonFix", true }, { "Unknown", true } };
+	}
+	auto expected = settings;
+	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	for (const auto name : { "Skin", "UnifiedWater" })
+		if (expected.contains("Disable at Boot") && expected["Disable at Boot"].contains(name))
+			expected["Disable at Boot"][name] = false;
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings == expected);
+	settings["Disable at Boot"]["Skin"] = true;
+	CHECK_FALSE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings["Disable at Boot"]["Skin"] == true);
+	settings.erase(kRevisionKey);
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings["Disable at Boot"]["Skin"] == false);
+	settings[kRevisionKey] = "10";
+	CHECK_FALSE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings[kRevisionKey] == "10");
+	settings[kRevisionKey] = "invalid";
+	CHECK_THROWS_AS(Apply(settings, { defaults, empty, empty, empty }), std::invalid_argument);
+	CHECK(settings[kRevisionKey] == "invalid");
+}
+
+TEST_CASE("Boot updates survive preset reconciliation and restored private edits", "[settingspatch]")
+{
+	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
+	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } } };
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	auto previous = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
+	previous["edits"]["Disable at Boot"]["UnifiedWater"] = true;
+	previous["edits"]["Other"] = 42;
+	json settings = json::object();
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	const auto saved = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	CHECK(saved.at("edits").at("Other") == 42);
+	const auto reconciled = BaseSettingsCustomization::Reconcile(saved, sources, active);
+	auto effective = active;
+	Util::Settings::MergeSettings(effective, reconciled.state.at("edits"));
+	CHECK(effective.at("Disable at Boot") == json{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", true } });
+	settings.erase(UserSettingsUpdates::kRevisionKey);
+	settings.erase("Presets");
+	settings["Disable at Boot"]["Skin"] = true;
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved }));
+	CHECK(settings["Disable at Boot"]["Skin"] == false);
+	CHECK(settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey) == saved);
+}
 
 TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset edits", "[settingspatch][base-customization]")
 {
