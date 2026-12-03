@@ -63,6 +63,7 @@
 #include "Utils/SettingsPatch.h"
 #include "Utils/SphericalHarmonics.h"
 #include "Utils/TracyZones.h"
+#include "Utils/UserSettingsUpdates.h"
 #include "VRAPI/CSpluginapi.h"
 #include "VanillaBinding.h"
 
@@ -618,6 +619,40 @@ static json BuildPresetBootSettings()
 	return result;
 }
 
+static void UpdateUserSettings(const std::filesystem::path& path, json& settings, const json& defaults)
+{
+	try {
+		if (UserSettingsUpdates::Revision(settings) >= UserSettingsUpdates::kCurrentRevision)
+			return;
+		if (std::filesystem::exists(path)) {
+			auto backup = path;
+			backup += std::format(".revision-{}.bak", UserSettingsUpdates::kCurrentRevision);
+			if (std::filesystem::exists(backup))
+				backup += std::format(".{}.{}", GetCurrentProcessId(), GetTickCount64());
+			std::filesystem::copy_file(path, backup);
+			logger::info("Backed up user settings to {}", backup.string());
+		}
+
+		// Discovery can save newly activated packs, so update the resulting document.
+		auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		catalog.Discover();
+		auto document = std::filesystem::exists(path) ? Util::FileHelpers::ReadJsonObject(path, "user settings update") :
+		                                                std::optional<json>(json::object());
+		if (!document)
+			return;
+		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
+		const UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
+			BaselineManager::GetSingleton()->BuildCustomizationSources(), previous };
+		if (UserSettingsUpdates::Apply(*document, context) &&
+			Util::FileHelpers::WriteJsonAtomically(path, *document, 1, "user settings update")) {
+			settings = std::move(*document);
+			logger::info("Updated user settings to revision {}", UserSettingsUpdates::kCurrentRevision);
+		}
+	} catch (const std::exception& e) {
+		logger::error("Could not update user settings: {}", e.what());
+	}
+}
+
 static json PrepareUserFeatureSettings(json& settings, const json& userSettings, const json& baselineMask, bool normalized)
 {
 	// Feature migrations must distinguish missing fields from explicit defaults.
@@ -711,18 +746,22 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		std::ifstream userFile(userConfigFilePath);
 		if (userFile.is_open()) {
 			try {
-				json parsed;
-				userFile >> parsed;
+				json parsed = json::parse(userFile);
 				if (!parsed.is_object()) {
 					if (restoring)
 						return;
-				} else
+				} else {
 					userSettings = std::move(parsed);
+					userFile.close();
+					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
+				}
 			} catch (const json::exception& e) {
 				logger::warn("Error parsing user config file: {}", e.what());
 				if (restoring)
 					return;
 			}
+		} else if (std::error_code ec; !std::filesystem::exists(userConfigFilePath, ec) && !ec) {
+			UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 		}
 	}
 	if (a_configMode == ConfigMode::USER)
@@ -1824,6 +1863,8 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 		try {
 			json existingSettings;
 			existingConfig >> existingSettings;
+			if (a_configMode == ConfigMode::USER && existingSettings.contains(UserSettingsUpdates::kRevisionKey))
+				settings[UserSettingsUpdates::kRevisionKey] = existingSettings.at(UserSettingsUpdates::kRevisionKey);
 			for (auto* feature : Feature::GetFeatureList()) {
 				const std::string featureSettingsName = feature->GetName();
 				if (!feature->loaded && existingSettings.contains(featureSettingsName) && existingSettings[featureSettingsName].is_object()) {
