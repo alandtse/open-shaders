@@ -19,6 +19,7 @@ namespace DX12Native
 		ID3D12Resource* resource = nullptr;
 		std::shared_ptr<const void> owner;
 		std::array<uint32_t, 3> size{};
+		ID3D11ShaderResourceView* srv = nullptr;
 	};
 
 	/** @brief World-space cluster preparation; only completed compatible grids are exposed. */

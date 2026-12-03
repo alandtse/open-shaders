@@ -511,7 +511,7 @@ namespace DX12Native
 
 	ClusterResource NativeClusters::GetResource(uint32_t frame) const
 	{
-		return current && currentFrame == frame ? ClusterResource{ current->texture->resource.get(), current, current->grid.size } : ClusterResource{};
+		return current && currentFrame == frame ? ClusterResource{ current->texture->resource.get(), current, current->grid.size, current->texture->srv } : ClusterResource{};
 	}
 
 	ClusterResource NativeClusters::GetCompletedResource(const NativeLLF::Frame& inventory) const
@@ -519,7 +519,7 @@ namespace DX12Native
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
 		return published && Compatible(*published, inventory) ?
-			ClusterResource{ published->texture->resource.get(), published, published->grid.size } : ClusterResource{};
+			ClusterResource{ published->texture->resource.get(), published, published->grid.size, published->texture->srv } : ClusterResource{};
 	}
 
 	void NativeClusters::Reset()

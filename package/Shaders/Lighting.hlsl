@@ -3566,7 +3566,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #			endif
 
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !inReflection, !LightLimitFix::FirstPerson);
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, input.Position.z, totalLightCount > 0 && inWorld && !inReflection, !LightLimitFix::FirstPerson);
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -3602,7 +3602,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (inWorld && !inReflection) {
 #			if defined(NATIVE_LLF)
 			float nativeVisibility;
-			if (ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, localShadowPosition, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+			if (NativeLightVisibility(light.nativeShadow, uint2(asuint(light.positionWS[0].w), asuint(light.positionWS[1].w)), nativeReceiver, nativeVisibility)) {
 				shadowComponent = lerp(1.0f, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
 				shadowCoverage = true;
 			}

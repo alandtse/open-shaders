@@ -21,19 +21,19 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/PointLightFlags.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeSurfaceVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )
     set(_shadow_rt_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
     )
-    set(_slices_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
+    set(_slices_dxil "${_shadow_dir}/ShadowRTCompact.dxil")
     add_custom_command(
         OUTPUT "${_slices_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
         COMMAND
             "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
-            NATIVE_LIGHT_SLICES=1 -I
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -I
             "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
             "${_shadow_rt_source}"
         DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}

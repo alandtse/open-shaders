@@ -1,4 +1,4 @@
-#include "../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "../../package/Shaders/Common/NativeSurfaceVisibility.hlsli"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
@@ -686,4 +686,15 @@ TEST_CASE("Surface attenuation metadata extends the fog light ABI without changi
 	CHECK(surface[4][1] == 16.0f);
 	CHECK(std::bit_cast<uint32_t>(surface[4][2]) == 1024u);
 	CHECK(surface[4][3] == 3.0f);
+}
+
+TEST_CASE("Compact visibility atlas capacity is independent of total inventory", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t pixels = 1920ull * 1080ull;
+	const auto rows = SurfaceAtlasRows(pixels, pixels);
+	CHECK(uint64_t(rows) * kSurfaceAtlasWidth >= kSurfaceHeaderWords + 2 * pixels);
+	CHECK(uint64_t(rows - 1) * kSurfaceAtlasWidth < kSurfaceHeaderWords + 2 * pixels);
+	CHECK(SurfaceAtlasRows(pixels, 4 * pixels) > rows);
+	CHECK(SurfaceAtlasRows(pixels, 1ull << 32) == kSurfaceMaxAtlasRows);
 }

@@ -85,6 +85,7 @@ struct DX12NativeScene final : OverlayFeature
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
 	void BindNativeVisibility(uint32_t frame);
+	ID3D11ShaderResourceView* GetNativeVisibilityClusters() const { return boundCurrent ? boundCurrent->clusterView : nullptr; }
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
@@ -106,7 +107,7 @@ private:
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	uint64_t tracedInventoryRevision = 0;
+	uint32_t boundVisibilityFrame = UINT32_MAX;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
