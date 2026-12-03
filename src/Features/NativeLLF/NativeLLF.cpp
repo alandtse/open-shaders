@@ -961,7 +961,7 @@ namespace NativeLLF
 					const auto& member = frame->sources[index];
 					const auto& value = member.light;
 					const auto& data = frame->raster[index];
-					const double weight = peak.Consider(value);
+					const double weight = peak.Consider(value.color, value.fade, index);
 					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
 					weightSum += weight;
 					x += weight * position.x;
@@ -1002,6 +1002,12 @@ namespace NativeLLF
 				// Preserve prepared geometry authority, but inherit only the strongest
 				// constituent emission, never the sum of neighboring lights.
 				peak.Apply(light);
+				// The inherited emission keeps its inverse-square, linear and size terms:
+				// an inverse-square fade drawn with legacy falloff is several times brighter.
+				const auto& emitter = frame->raster[peak.source];
+				for (const auto falloff : { F::InverseSquare, F::Linear })
+					raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
+				raster.sizeBias = emitter.sizeBias;
 				if (moveOrigin && weightSum > 0)
 					light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
 				if (!moveOrigin)

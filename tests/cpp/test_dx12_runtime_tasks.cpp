@@ -417,6 +417,18 @@ TEST_CASE("Prepared peak emission preserves the strongest constituent and anchor
 	CHECK(ConsolidateFullShadowLights<Light>(prepared, runtime, 0, 0, true).size() == 5);
 }
 
+TEST_CASE("Peak emission names the first strongest constituent", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Color = ConsolidationLight::Vector;
+	PeakEmission peak;
+	peak.Consider(Color{ 1, 1, 1 }, 3.0f, 4);
+	peak.Consider(Color{ 10, 10, 10 }, 2.0f, 7);
+	peak.Consider(Color{ 20, 20, 20 }, 1.0f, 9);
+	CHECK(peak.source == 7);
+	CHECK(peak.rgb[0] == 20);
+}
+
 TEST_CASE("Full RT restores the established game-unit defaults", "[dx12][shadow]")
 {
 	using namespace DX12Native;

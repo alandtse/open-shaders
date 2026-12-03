@@ -46,9 +46,11 @@ namespace DX12Native
 		{
 			double strength = -1.0;
 			std::array<double, 3> rgb{};
+			/** @brief The index passed with the strongest emission considered so far. */
+			size_t source = 0;
 
 			template <class Color>
-			double Consider(const Color& color, float emissionFade)
+			double Consider(const Color& color, float emissionFade, size_t index = 0)
 			{
 				const double fade = std::max(0.0f, emissionFade);
 				const std::array<double, 3> value{ std::max(0.0f, color.x) * fade,
@@ -57,6 +59,7 @@ namespace DX12Native
 				if (weight > strength) {
 					strength = weight;
 					rgb = value;
+					source = index;
 				}
 				return weight;
 			}
