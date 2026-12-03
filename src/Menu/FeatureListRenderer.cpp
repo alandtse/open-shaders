@@ -11,7 +11,6 @@
 #include <unordered_set>
 #include <utility>
 
-#include "BaselineManager.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneLayerHeader.h"
@@ -1189,6 +1188,20 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + edgeInset);
 	const float rowTop = ImGui::GetCursorScreenPos().y;
 	const float rowHeight = ImGui::GetTextLineHeight();
+	const auto status = globals::state->GetSettingsStatus(feat);
+	if (status.user || status.preset) {
+		auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
+		color.w *= ThemeManager::Constants::FEATURE_ROW_EDIT_ALPHA;
+		const auto tint = ImGui::GetColorU32(color);
+		color.w = 0.0f;
+		const auto clear = ImGui::GetColorU32(color);
+		const float left = ImGui::GetCursorScreenPos().x - edgeInset;
+		const float width = ImGui::GetContentRegionAvail().x + edgeInset;
+		const float peak = left + std::min(rowHeight, width * ThemeManager::Constants::FEATURE_ROW_EDIT_FADE_LIMIT);
+		auto* drawList = ImGui::GetWindowDrawList();
+		drawList->AddRectFilledMultiColor(ImVec2(left, rowTop), ImVec2(peak, rowTop + rowHeight), clear, tint, tint, clear);
+		drawList->AddRectFilledMultiColor(ImVec2(peak, rowTop), ImVec2(left + width, rowTop + rowHeight), tint, clear, clear, tint);
+	}
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
 	if (Util::Selectable(fmt::format("{} ###{}", feat->GetDisplayName(), featureName).c_str(), selectedMenuRef == listId, ImGuiSelectableFlags_SpanAllColumns)) {
 		selectedMenuRef = listId;
@@ -1203,7 +1216,7 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
 			Icons::FontGuard lockFont(glyph, ThemeManager::Constants::FEATURE_ROW_PIN_SCALE);
 			const ImVec2 lockBox(ImGui::CalcTextSize(glyph.utf8).x, height);
-			ImGui::SameLine(0.0f, 0.0f);
+			ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 			const ImVec2 origin(ImGui::GetCursorScreenPos().x, rowTop + (rowHeight - height) * 0.5f);
 			ImGui::SetCursorScreenPos(origin);
 			ImGui::Dummy(lockBox);
@@ -1311,17 +1324,18 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			}
 		}
 
-		// The same condition as the feature page's Restore Defaults, plus something to restore
+		// Row actions always target the entire feature.
 		const bool canRestore = isLoaded && !isDisabled && feat->UsesMainSettings();
+		const auto status = state->GetSettingsStatus(feat);
 		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false,
-				canRestore && (state->HasUserEdits(feat) || BaselineManager::GetSingleton()->HasFeatureFiles(featureName)))) {
+				canRestore && status.restoreDefaults)) {
 			globals::state->RestoreFeatureLayers(feat);
 		}
 		Util::AddTooltip(canRestore ? T("menu.features.restore_defaults_tooltip", "Restore this feature's defaults, taking priority over Base Settings presets until you reapply them.") :
 									  T("menu.features.restore_unavailable", "Only loaded features that keep their settings in the user config can be restored"),
 			Util::kTooltipWhenDisabled);
-		if (ImGui::MenuItem(T("menu.features.reapply_base_settings", "Reapply Base Settings"), nullptr, false,
-				canRestore && BaselineManager::GetSingleton()->HasSettings(featureName)))
+		if (ImGui::MenuItem(T("menu.features.reapply_base_settings", "Apply Preset Settings"), nullptr, false,
+				canRestore && status.applyPreset))
 			feat->ReapplyOverrideSettings();
 
 		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
@@ -1486,12 +1500,13 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 				ImGui::SetCursorPos(ImVec2(origin.x, origin.y + size + style.ItemSpacing.y));
 			}
 			const bool page = feat->HasScopedDefaultSettings() && !ImGui::GetIO().KeyShift;
+			const auto status = globals::state->GetSettingsStatus(feat, page);
 			if (feat->UsesMainSettings()) {
 				action("##Defaults", SettingsActionIcons::kRestoreDefaults, page ? T("menu.features.restore_defaults_tab", "Restore Defaults (Tab)") : T("menu.features.restore_defaults", "Restore Defaults"),
-					loaded && !disabled,
+					loaded && !disabled && status.restoreDefaults,
 					false, [&] { globals::state->RestoreFeatureLayers(feat, page); });
 				action("##RestoreSaved", SettingsActionIcons::kRestoreSaved, page ? T("menu.features.restore_saved_tab", "Restore Saved Settings (Tab)") : T("menu.restore_settings", "Restore Saved Settings"),
-					loaded && !disabled && globals::state->HasSavedSettings(feat, page),
+					loaded && !disabled && status.restoreSaved,
 					false, [&] {
 						if (page)
 							feat->RestoreCurrentPageSavedSettings();
@@ -1501,8 +1516,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 			}
 			const auto pageKeys = page ? feat->GetCurrentPageSettingKeys() : std::vector<std::string>{};
 			if (feat->UsesMainSettings())
-				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_base_settings_tab", "Reapply Base Settings (Tab)") : T("menu.features.reapply_base_settings", "Reapply Base Settings"),
-					loaded && !disabled && BaselineManager::GetSingleton()->HasSettings(name, pageKeys),
+				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_base_settings_tab", "Apply Preset Settings (Tab)") : T("menu.features.reapply_base_settings", "Apply Preset Settings"),
+					loaded && !disabled && status.applyPreset,
 					false, [&] {
 						if (page)
 							feat->ReapplyCurrentPageOverrideSettings();

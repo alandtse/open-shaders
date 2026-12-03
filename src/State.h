@@ -236,6 +236,16 @@ public:
 	bool RestoreSavedFeatureSettings(Feature* feature, bool currentPage = false);
 	/** @brief Whether saved user values exist for the whole configuration or a feature's requested scope. */
 	bool HasSavedSettings(Feature* feature = nullptr, bool currentPage = false) const;
+	struct SettingsStatus
+	{
+		bool user = false;
+		bool preset = false;
+		bool restoreDefaults = false;
+		bool applyPreset = false;
+		bool restoreSaved = false;
+	};
+	/** @brief Effective edit sources and available actions for a tab, feature or the entire menu. */
+	SettingsStatus GetSettingsStatus(Feature* feature = nullptr, bool currentPage = false);
 	/** @brief Uses all enabled Base Settings values without saving unrelated personal edits. */
 	bool ReapplyBaseSettings();
 	/** @brief Copies selected Base Settings into saved personal settings without saving unrelated edits. */
@@ -871,7 +881,9 @@ private:
 	void SaveCoreToJson(json& settings);
 	/** @brief Captures core settings without serializing live feature values. */
 	json CaptureCoreSettings();
-	json BuildSettingsSnapshot();
+	json BuildSettingsSnapshot(json* live = nullptr);
+	std::unordered_map<Feature*, std::unordered_map<std::string, SettingsStatus>> settingsStatus;
+	SettingsStatus globalSettingsStatus;
 	json savedSettingsSnapshot;
 	void CaptureSavedSettingsFields(const json& document);
 	std::unordered_map<std::string, std::vector<std::string>> savedFeatureFields;

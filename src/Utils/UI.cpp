@@ -1662,10 +1662,10 @@ namespace Util
 		return changed;
 	}
 
-	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount)
+	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount, std::span<const int> choices)
 	{
 		ActiveControlStorageGuard storageGuard(storageAddress);
-		SettingsControl::ProxyScope sceneProxy(storageAddress, 1.0f);
+		SettingsControl::ProxyScope sceneProxy(storageAddress, 1.0f, choices);
 		return ImGui::Combo(label, displayIndex, items, itemCount);
 	}
 

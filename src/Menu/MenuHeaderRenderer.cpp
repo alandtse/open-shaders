@@ -4,7 +4,6 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include "BaselineManager.h"
 #include "BuildInfo.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
@@ -90,11 +89,12 @@ void MenuHeaderRenderer::RenderActions(Menu& menu, bool& sidebarVisible, bool sh
 
 	ImGui::SameLine();
 	RenderShaderCacheButton();
-	action("##RestoreDefaults", SettingsActionIcons::kRestoreDefaults, T("menu.restore_defaults", "Restore All Defaults"), false, true,
+	const auto status = globals::state->GetSettingsStatus();
+	action("##RestoreDefaults", SettingsActionIcons::kRestoreDefaults, T("menu.restore_defaults", "Restore All Defaults"), false, status.restoreDefaults,
 		[] { RequestRestoreDefaults(); });
-	action("##ReapplyBaseSettings", SettingsActionIcons::kReapplyOverride, T("menu.reapply_all_base_settings", "Reapply All Base Settings"), false,
-		BaselineManager::GetSingleton()->HasSettings(), [] { globals::state->ReapplyBaseSettings(); });
-	action("##RestoreSettings", SettingsActionIcons::kRestoreSaved, T("menu.restore_all_saved_settings", "Restore All Saved Settings"), false, globals::state->HasSavedSettings(),
+	action("##ReapplyBaseSettings", SettingsActionIcons::kReapplyOverride, T("menu.reapply_all_base_settings", "Apply All Preset Settings"), false,
+		status.applyPreset, [] { globals::state->ReapplyBaseSettings(); });
+	action("##RestoreSettings", SettingsActionIcons::kRestoreSaved, T("menu.restore_all_saved_settings", "Restore All Saved Settings"), false, status.restoreSaved,
 		[] { globals::state->Load(); });
 	const bool unsaved = globals::state->HasUnsavedChanges() || SceneSettingsManager::GetSingleton()->HasPendingPresetPauses();
 	{

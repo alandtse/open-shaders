@@ -289,7 +289,18 @@ namespace Util::Settings
 		}
 	}
 
-	json BuildUserOverride(const json& a_current, const json& a_override)
+	static bool ControlValuesEqual(const json& current, const json& target)
+	{
+		if (current == target)
+			return true;
+		if (current.is_number() && target.is_number() && (current.is_number_float() || target.is_number_float()))
+			return current.get<float>() == target.get<float>();
+		if (current.is_array() && target.is_array())
+			return std::ranges::equal(current, target, ControlValuesEqual);
+		return false;
+	}
+
+	static json BuildOverride(const json& a_current, const json& a_override, bool controlPrecision)
 	{
 		json userOverride = json::object();
 		if (!a_current.is_object() || !a_override.is_object())
@@ -301,9 +312,12 @@ namespace Util::Settings
 
 			const auto& currentValue = a_current[key];
 			if (currentValue.is_object() && overrideValue.is_object()) {
-				json nestedOverride = BuildUserOverride(currentValue, overrideValue);
+				json nestedOverride = BuildOverride(currentValue, overrideValue, controlPrecision);
 				if (!nestedOverride.empty())
 					userOverride[key] = std::move(nestedOverride);
+			} else if (controlPrecision) {
+				if (!ControlValuesEqual(currentValue, overrideValue))
+					userOverride[key] = currentValue;
 			} else if (currentValue.is_number() && overrideValue.is_number()) {
 				double current = currentValue.get<double>();
 				double overridden = overrideValue.get<double>();
@@ -316,6 +330,16 @@ namespace Util::Settings
 		}
 
 		return userOverride;
+	}
+
+	json BuildUserOverride(const json& a_current, const json& a_override)
+	{
+		return BuildOverride(a_current, a_override, false);
+	}
+
+	json BuildControlOverride(const json& current, const json& target)
+	{
+		return BuildOverride(current, target, true);
 	}
 
 	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)

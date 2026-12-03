@@ -563,6 +563,10 @@ def collect_nlohmann_macros(paths: list[Path]) -> dict[str, list[str]]:
             args = split_args(text[open_index + 1:close_index])
             if len(args) >= 2:
                 type_name = args[0].strip()
+                if "::" not in type_name:
+                    namespace = enclosing_namespace(text, start, collect_namespace_spans(text))
+                    if namespace:
+                        type_name = f"{namespace}::{type_name}"
                 fields = [a.strip().rstrip(";") for a in args[1:] if a.strip()]
                 if macros.get(type_name, fields) != fields:
                     conflicts.append(
@@ -588,37 +592,46 @@ def collect_namespace_spans(text: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def collect_json_initializer_fields(paths: list[Path]) -> dict[str, list[str]]:
-    schemas: dict[str, list[str]] = {}
+def collect_json_initializer_fields(paths: list[Path]) -> dict[str, dict[str, str]]:
+    schemas: dict[str, dict[str, str]] = {}
     signature = re.compile(
         r'\bvoid\s+to_json\s*\(\s*nlohmann::json\s*&\s*(\w+)\s*,\s*'
         r'const\s+([\w:]+)\s*&\s*(\w+)\s*\)\s*\{')
     for path in paths:
         raw = read_text(path)
         text = masked_text(path)
-        for match in signature.finditer(text):
+        for match in (*signature.finditer(text), *re.finditer(SAVE_SETTINGS_DEFINITION_RE, text)):
             end = find_matching_brace(text, match.end() - 1)
             if end < 0:
                 continue
-            target, type_name, value = match.groups()
+            direct_save = match.re is not signature
+            if direct_save:
+                parameter = re.search(r"&\s*(\w+)\s*\)\s*(?:const\s*)?\{$", match.group())
+                if not parameter:
+                    continue
+                target, type_name, value = parameter.group(1), f"{match.group(1)}::Settings", "settings"
+            else:
+                target, type_name, value = match.groups()
             body = text[match.end():end]
+            prefix = r'(?:.*[;}])?' if direct_save else ''
             assignment = re.fullmatch(
-                rf'\s*{re.escape(target)}\s*=\s*\{{(.*)\}}\s*;\s*',
+                rf'{prefix}\s*{re.escape(target)}\s*=\s*\{{(.*)\}}\s*;\s*',
                 body, flags=re.DOTALL)
             if not assignment:
                 continue
             offset = match.end() + assignment.start(1)
             initializer = raw[offset:offset + len(assignment.group(1))]
-            fields: list[str] = []
+            fields: dict[str, str] = {}
             for item in split_args(initializer):
                 pair = re.fullmatch(r'\s*\{\s*"(\w+)"\s*,\s*(.*?)\s*\}\s*', item,
                                     flags=re.DOTALL)
                 if not pair:
                     break
                 key, expression = pair.groups()
-                if re.fullmatch(rf'{re.escape(value)}\s*\.\s*{re.escape(key)}', expression):
-                    fields.append(key)
-                elif not re.fullmatch(r'(?:\d+(?:\.\d+)?[uUfF]?|true|false|"[^"\n]*")', expression):
+                member = re.fullmatch(rf'{re.escape(value)}\s*\.\s*(\w+)', expression)
+                if member:
+                    fields[member.group(1)] = key
+                elif not direct_save and not re.fullmatch(r'(?:\d+(?:\.\d+)?[uUfF]?|true|false|"[^"\n]*")', expression):
                     break
             else:
                 if fields:
@@ -4795,7 +4808,9 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     src_paths = sorted({p for p in src_paths if p.exists()})
 
     macros = collect_nlohmann_macros(src_paths)
-    for type_name, fields in collect_json_initializer_fields(src_paths).items():
+    initializers = collect_json_initializer_fields(src_paths)
+    for type_name, members in initializers.items():
+        fields = list(members)
         if type_name in macros and macros[type_name] != fields:
             raise SystemExit(f"conflicting serialized fields for {type_name}")
         macros[type_name] = fields
@@ -5100,9 +5115,11 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             if not value_type and clean_type(field_type).split("::")[-1] in enum_types:
                 value_type = "Integer"
             field_access = f"{access}.{field}"
+            serialized = initializers.get(full_type, {}).get(field, field)
             if value_type:
                 add_entry(
                     context, path, field, value_type, field_access,
+                    serialized_key=serialized,
                     metadata_owners=metadata_owners,
                     metadata_suffix_owners=metadata_suffix_owners)
                 continue
@@ -5127,7 +5144,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     context, path + [field], component, "Float",
                     f"{field_access}.{component}",
                     serialized_path=path,
-                    serialized_key=field,
+                    serialized_key=serialized,
                     serialized_component=component_index,
                     fallback_label=f"{prettify(field)} {component.upper()}",
                     display_member_path=path if grouped else path + [field],
@@ -5255,6 +5272,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     f"{feature_class}.{root_member} has no discovered settings type")
             continue
         root_full_type = f"{feature_class}::{root_type.split('::')[-1]}"
+        if root_full_type not in macros:
+            root_full_type = catalog_class_aliases.get(feature_class, {}).get(root_type, root_full_type)
         # emit_type skips a type without a macro, which would drop the feature's whole catalog in silence.
         if root_full_type not in macros and f"{feature_class}::Settings" in macros:
             discovery_errors.append(

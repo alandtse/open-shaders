@@ -1071,6 +1071,12 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		return;
 	switch (value.kind) {
 	case Kind::Int:
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto choice = std::ranges::find(proxy->choices, number);
+			if (choice == proxy->choices.end())
+				return;
+			number = static_cast<double>(choice - proxy->choices.begin());
+		}
 		*static_cast<int*>(a_storage) = static_cast<int>(number);
 		break;
 	case Kind::Float:
@@ -1106,6 +1112,12 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 	switch (value.kind) {
 	case Kind::Int:
 		number = *static_cast<const int*>(edited);
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto index = static_cast<size_t>(*static_cast<const int*>(edited));
+			if (index >= proxy->choices.size())
+				return {};
+			number = proxy->choices[index];
+		}
 		break;
 	case Kind::Float:
 	case Kind::FloatVector:

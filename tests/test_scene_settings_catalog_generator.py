@@ -146,6 +146,11 @@ void Example::DrawExtra() {
         {
             j = { { "other", value.field } };
         }
+        void Example::SaveSettings(json& output)
+        {
+            auto profile = BuildProfile();
+            output = { { "gain", settings.gain }, { "profile", profile } };
+        }
         void to_json(nlohmann::json& j, const Transformed& value)
         {
             j = { { "amount", value.amount * 2 } };
@@ -160,7 +165,11 @@ void Example::DrawExtra() {
             path = Path(directory) / "Settings.cpp"
             path.write_text(source, encoding="utf-8")
             schemas = GENERATOR.collect_json_initializer_fields([path])
-        self.assertEqual(schemas, {"MapSettings": ["type", "layers"]})
+        self.assertEqual(schemas, {
+            "MapSettings": {"type": "type", "layers": "layers"},
+            "Renamed": {"field": "other"},
+            "Example::Settings": {"gain": "gain"},
+        })
 
     def test_parameter_origins_accept_only_constant_array_indices(self):
         parameters = (("Settings", "value", None),)
@@ -2341,6 +2350,7 @@ namespace First
     {
         float gain = 1.0f;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, gain)
 }
 
 namespace Second::Inner
@@ -2351,12 +2361,15 @@ namespace Second::Inner
         float plainA, plainB;
         bool enabled = false;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, enabled)
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Tuning.h"
             path.write_text(header, encoding="utf-8")
             bodies = GENERATOR.collect_struct_bodies([path])
+            self.assertEqual(GENERATOR.collect_nlohmann_macros([path]), {
+                "First::Tuning": ["gain"], "Second::Inner::Tuning": ["enabled"]})
         self.assertEqual(
             GENERATOR.parse_struct_fields(bodies["First::Tuning"][0]), {"gain": "float"})
         self.assertEqual(

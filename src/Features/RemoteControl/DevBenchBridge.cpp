@@ -20,7 +20,6 @@
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 
-#	include "BaselineManager.h"
 #	include "CSEditor/EditorWindow.h"
 #	include "CSEditor/SceneManager/SceneSettingsManager.h"
 #	include "Feature.h"
@@ -482,6 +481,7 @@ namespace
 							{ "unknownKeys", unknown },
 							{ "hint", "keys must match the shape of feature(action='get')'s settings; nested groups such as ShadowSettings must be nested, not flattened" }
 						};
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -505,10 +505,12 @@ namespace
 						const auto* setting = SceneSettingsCatalog::FindSetting(shortName, settingPath, settingKey);
 						if (!setting || !Util::Settings::ResetSettingToDefault(*feature, *setting))
 							return json{ { "error", "setting not found or has no default" }, { "shortName", shortName }, { "path", settingPath }, { "key", settingKey } };
+						globals::state->CheckFeatureSettingsChanged(feature);
 						logger::info("DevBenchBridge: feature(reset, {}, {}/{}) applied", shortName, settingPath, settingKey);
 						return json{ { "action", "reset" }, { "shortName", shortName }, { "key", settingKey }, { "applied", true } };
 					}
 					feature->RestoreDefaultSettings();
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(reset, {}) applied", shortName);
 					return json{ { "action", "reset" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -1735,14 +1737,14 @@ namespace
 				auto* feature = shortName.empty() ? nullptr : Feature::FindFeatureByShortName(shortName);
 				if (!shortName.empty() && !feature)
 					return json{ { "error", "feature not found" }, { "shortName", shortName } };
-				const auto keys = feature && currentTab && feature->HasScopedDefaultSettings() ? feature->GetCurrentPageSettingKeys() : std::vector<std::string>{};
+				const auto status = state->GetSettingsStatus(feature, currentTab);
 				json records = json::array();
 				EditorWindow::GetSingleton()->ForEachWidget([&](Widget& widget) {
 					if (widget.HasUnsavedChanges())
 						records.push_back({ { "name", widget.GetEditorID() }, { "type", widget.GetWidgetTypeName() } });
 				});
-				return json{ { "canRestoreSaved", state->HasSavedSettings(feature, currentTab) },
-					{ "canReapplyBaseSettings", BaselineManager::GetSingleton()->HasSettings(shortName, keys) },
+				return json{ { "canRestoreSaved", status.restoreSaved }, { "canRestoreDefaults", status.restoreDefaults },
+					{ "canReapplyBaseSettings", status.applyPreset }, { "hasUserEdits", status.user }, { "hasPresetSettings", status.preset },
 					{ "canUndo", globals::menu->CanUndo() }, { "canRedo", globals::menu->CanRedo() },
 					{ "unsavedSettings", state->HasUnsavedChanges() }, { "settingsChanges", state->GetUnsavedSettingsChanges() },
 					{ "unsavedRecords", records }, { "unsavedSceneSettings", SceneSettingsManager::GetSingleton()->HasUnsavedChanges() } };

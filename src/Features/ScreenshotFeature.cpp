@@ -812,6 +812,13 @@ void ScreenshotFeature::LoadSettings(json& a_json)
 	ApplyVanillaScreenshotSetting();
 }
 
+void ScreenshotFeature::ApplyContextualDefaults(json& defaults) const
+{
+	auto crop = subrect;
+	crop.LoadSettings(defaults);
+	crop.SaveSettings(defaults);
+}
+
 void ScreenshotFeature::SaveSettings(json& a_json)
 {
 	a_json["ScreenshotPath"] = screenshotPath;
