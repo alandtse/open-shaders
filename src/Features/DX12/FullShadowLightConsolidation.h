@@ -81,6 +81,21 @@ namespace DX12Native
 			}
 		};
 
+		/** @brief Narrows the peak to the first member whose identity is `held`; false leaves it as it was. */
+		template <class Members, class Read>
+		bool HoldPeak(PeakEmission& peak, uint64_t held, const Members& members, const Read& read)
+		{
+			for (const size_t index : members) {
+				const auto [identity, color, fade] = read(index);
+				if (identity != held)
+					continue;
+				peak = {};
+				peak.Consider(color, fade, index);
+				return true;
+			}
+			return false;
+		}
+
 		template <class Position>
 		Cell CellOf(const Position& p, uint32_t radius)
 		{

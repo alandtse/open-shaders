@@ -523,6 +523,7 @@ namespace NativeLLF
 			uint32_t cell = 0, frame = 0;
 			uint64_t members = 0;
 			DX12::PreparedLight value;
+			uint64_t emitter = 0;
 		};
 
 		explicit AsyncState(std::shared_ptr<DX12::TaskScheduler> executor, uint32_t scopeID, uintptr_t sceneID) :
@@ -957,6 +958,10 @@ namespace NativeLLF
 				std::array<uint32_t, 4> rooms{};
 				uint64_t membership = 0;
 				uint64_t runtimeGroupKey = 0;
+				const auto identity = [&](size_t index) {
+					const auto& value = frame->sources[index].light;
+					return value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
+				};
 				const auto add = [&](size_t index) {
 					const auto& member = frame->sources[index];
 					const auto& value = member.light;
@@ -968,7 +973,7 @@ namespace NativeLLF
 					y += weight * position.y;
 					z += weight * position.z;
 					stationary |= member.flickers;
-					const uint64_t id = value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
+					const uint64_t id = identity(index);
 					// Anonymous particle samples can fluctuate in count without a
 					// different physical flickering emitter joining the group.
 					if (id)
@@ -999,6 +1004,27 @@ namespace NativeLLF
 				if (count == 1)
 					return;
 				light.unifiedCount = count;
+				// A flickering cluster is a stationary emitter for its stable membership, radius
+				// and emitting member; that member's emission is re-read every publication.
+				const uint64_t key = source.prepared && light.referenceID ?
+				                         (1ull << 63) | light.referenceID :
+				                         runtimeGroupKey;
+				const AsyncState::StationaryGroup* frozen = nullptr;
+				if (stationary && key) {
+					const auto& frozenGroups = std::as_const(owner->stationary);
+					if (const auto found = frozenGroups.find(key); found != frozenGroups.end() && found->second.cell == frame->cell &&
+						found->second.frame == owner->lastFrame && found->second.members == membership)
+						frozen = &found->second;
+				}
+				if (frozen && frozen->emitter) {
+					using DX12Native::FullShadowDetail::HoldPeak;
+					const auto read = [&](size_t index) {
+						const auto& value = frame->sources[index].light;
+						return std::tuple{ identity(index), value.color, value.fade };
+					};
+					if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
+						HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
+				}
 				// Preserve prepared geometry authority, but inherit only the strongest
 				// constituent emission, never the sum of neighboring lights.
 				peak.Apply(light);
@@ -1013,23 +1039,14 @@ namespace NativeLLF
 				if (!moveOrigin)
 					light.position = source.restPosition;
 
-				// A flickering cluster is a stationary emitter for its stable
-				// membership and radius. Re-evaluate peak emission every publication.
-				const uint64_t key = source.prepared && light.referenceID ?
-				                         (1ull << 63) | light.referenceID :
-				                         runtimeGroupKey;
+				if (frozen) {
+					light.position = frozen->value.position;
+					light.radius = frozen->value.radius;
+					light.emitterRadius = frozen->value.emitterRadius;
+				}
 				if (stationary && key) {
-					const auto& frozenGroups = std::as_const(owner->stationary);
-					if (const auto found = frozenGroups.find(key); found != frozenGroups.end()) {
-						const auto& frozen = found->second;
-						if (frozen.cell == frame->cell && frozen.frame == owner->lastFrame && frozen.members == membership) {
-							light.position = frozen.value.position;
-							light.radius = frozen.value.radius;
-							light.emitterRadius = frozen.value.emitterRadius;
-						}
-					}
 					job.stationaryKey = key;
-					job.stationary = { frame->cell, frame->frame, membership, light };
+					job.stationary = { frame->cell, frame->frame, membership, light, identity(peak.source) };
 				}
 				raster.color = light.color;
 				raster.fade = light.fade;

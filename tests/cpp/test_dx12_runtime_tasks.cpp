@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <memory>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
@@ -427,6 +428,26 @@ TEST_CASE("Peak emission names the first strongest constituent", "[dx12][shadow]
 	peak.Consider(Color{ 20, 20, 20 }, 1.0f, 9);
 	CHECK(peak.source == 7);
 	CHECK(peak.rgb[0] == 20);
+}
+
+TEST_CASE("A held peak re-reads only its emitter", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Color = ConsolidationLight::Vector;
+	const std::array colors{ Color{ 2.8f, 2.4f, 1.9f }, Color{ 0.95f, 0.78f, 0.45f } };
+	const std::array fades{ 1.0f, 3.3f };
+	const std::array<uint64_t, 2> identities{ 0x5703b, 0x5502fd11 };
+	const std::array<size_t, 2> members{ 0, 1 };
+	const auto read = [&](size_t i) { return std::tuple{ identities[i], colors[i], fades[i] }; };
+	PeakEmission peak;
+	for (size_t i : members)
+		peak.Consider(colors[i], fades[i], i);
+	REQUIRE(peak.source == 1);
+	CHECK(HoldPeak(peak, identities[0], members, read));
+	CHECK(peak.source == 0);
+	CHECK(peak.rgb[0] == double(colors[0].x));
+	CHECK_FALSE(HoldPeak(peak, 7, members, read));
+	CHECK(peak.source == 0);
 }
 
 TEST_CASE("Full RT restores the established game-unit defaults", "[dx12][shadow]")
