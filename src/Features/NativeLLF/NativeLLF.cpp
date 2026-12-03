@@ -952,7 +952,7 @@ namespace NativeLLF
 				auto& light = source.light;
 				auto& raster = frame->raster[anchor];
 				DX12Native::FullShadowDetail::PeakEmission peak;
-				double x = 0, y = 0, z = 0, weightSum = 0;
+				DX12Native::FullShadowDetail::WeightedCentre centre;
 				bool stationary = source.flickers;
 				bool allStrict = raster.lightFlags.any(F::PortalStrict);
 				std::array<uint32_t, 4> rooms{};
@@ -968,10 +968,7 @@ namespace NativeLLF
 					const auto& data = frame->raster[index];
 					const double weight = peak.Consider(value.color, value.fade, index);
 					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
-					weightSum += weight;
-					x += weight * position.x;
-					y += weight * position.y;
-					z += weight * position.z;
+					centre.Add(position, weight);
 					stationary |= member.flickers;
 					const uint64_t id = identity(index);
 					// Anonymous particle samples can fluctuate in count without a
@@ -1034,8 +1031,8 @@ namespace NativeLLF
 				for (const auto falloff : { F::InverseSquare, F::Linear })
 					raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
 				raster.sizeBias = emitter.sizeBias;
-				if (moveOrigin && weightSum > 0)
-					light.position = { float(x / weightSum), float(y / weightSum), float(z / weightSum) };
+				if (moveOrigin)
+					centre.Apply(light.position);
 				if (!moveOrigin)
 					light.position = source.restPosition;
 

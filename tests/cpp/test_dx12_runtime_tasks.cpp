@@ -6,6 +6,7 @@
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
@@ -313,109 +314,96 @@ namespace
 	};
 }
 
-TEST_CASE("Full-shadow consolidation preserves prepared authority", "[dx12][shadow]")
+namespace
 {
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> prepared{ { .referenceID = 10, .position = { 0, 0, 0 }, .fade = 2 } };
-	const std::vector<Light> runtime{
-		{ .referenceID = 20, .position = { 128, 0, 0 }, .runtimeIdentity = 1 },
-		{ .referenceID = 20, .position = { 132, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 20, .position = { 136, 0, 0 }, .runtimeIdentity = 3 }
-	};
-	auto result = ConsolidateFullShadowLights<Light>(prepared, runtime, 64, 128);
-	REQUIRE(result.size() == 2);
-	CHECK(SamePreparedShadowLight(result[0], prepared[0]));
-	CHECK(result[1].unifiedCount == 2);
-	CHECK(result[1].color.x * result[1].fade == 1);
-	CHECK(result[1].position.x == 134);
-	result = ConsolidateFullShadowLights<Light>(prepared, runtime, 0, 0);
-	CHECK(result.size() == 4);
-	CHECK(SanitizeFullShadowRadius(63) == 64);
-	CHECK(SanitizeFullShadowRadius(513) == 512);
-}
-
-TEST_CASE("Full-shadow runtime grouping is owner-aware and deterministic", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { -2, 0, 0 }, .color = { 1, 0, 0 }, .radius = 100, .fade = 2, .runtimeIdentity = 1 },
-		{ .referenceID = 7, .position = { 2, 0, 0 }, .color = { 0, 1, 0 }, .radius = 200, .fade = 3, .runtimeIdentity = 2 },
-		{ .referenceID = 7, .position = { 100, 0, 0 }, .runtimeIdentity = 3 },
-		{ .referenceID = 8, .position = { 0, 0, 0 }, .runtimeIdentity = 4 },
-		{ .referenceID = 0, .position = { 0, 0, 0 }, .runtimeIdentity = 5 },
-		{ .referenceID = 0, .position = { 0, 0, 0 }, .runtimeIdentity = 6 }
-	};
-	const auto result = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(result.size() == 5);
-	CHECK(result[0].unifiedCount == 2);
-	CHECK(result[0].color.x == 0);
-	CHECK(result[0].color.y == 3);
-	CHECK(result[0].color.z == 0);
-	CHECK(result[0].fade == 1);
-	CHECK(result[0].radius == 200);
-	CHECK(result[0].position.x > 0);
-	CHECK(result[0].position.x < 2);
-	std::ranges::reverse(runtime);
-	const auto reordered = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(reordered.size() == result.size());
-	for (size_t i = 0; i < result.size(); ++i) {
-		CHECK(SamePreparedShadowLight(result[i], reordered[i]));
-		CHECK(result[i].runtimeIdentity == reordered[i].runtimeIdentity);
+	DX12Native::FullShadowGrouping BuildTestGrouping(uint32_t unify, uint32_t exclude,
+		std::vector<NativeLLF::SpatialPolicy::Source> prepared, std::vector<NativeLLF::SpatialPolicy::Source> runtime)
+	{
+		NativeLLF::SpatialPolicy::Publication publication;
+		publication.signature.settings = { unify, exclude };
+		publication.signature.prepared = std::move(prepared);
+		publication.signature.runtime = std::move(runtime);
+		NativeLLF::SpatialPolicy::BuildGrouping(publication);
+		return publication.grouping;
 	}
 }
 
-TEST_CASE("Four equal brazier emitters preserve single-emitter intensity", "[dx12][shadow]")
+TEST_CASE("Native grouping gives a runtime light to its nearest prepared anchor", "[dx12][shadow]")
 {
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { -12, 0, 0 }, .runtimeIdentity = 1 },
-		{ .referenceID = 7, .position = { 12, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 7, .position = { 0, -12, 0 }, .runtimeIdentity = 3 },
-		{ .referenceID = 7, .position = { 0, 12, 0 }, .runtimeIdentity = 4 }
-	};
-	const auto result = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(result.size() == 1);
-	CHECK(result.front().unifiedCount == 4);
-	CHECK(result.front().color.x * result.front().fade == 1);
-	CHECK(result.front().position.x == 0);
-	CHECK(result.front().position.y == 0);
-	const std::vector<Light> prepared{ { .referenceID = 9, .position = { 0, 0, 0 } } };
-	const auto excluded = ConsolidateFullShadowLights<Light>(prepared, runtime, 64, 128);
-	REQUIRE(excluded.size() == 1);
-	CHECK(SamePreparedShadowLight(excluded.front(), prepared.front()));
-	CHECK(excluded.front().unifiedCount == 1);
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 128,
+		{ { .position = { 0, 0, 0 }, .referenceID = 1 }, { .position = { 100, 0, 0 }, .referenceID = 2 },
+			{ .position = { 10, 0, 0 }, .referenceID = 3, .spot = true } },
+		{ { .position = { 40, 0, 0 }, .runtimeIdentity = 1 }, { .position = { 90, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 5, 0, 0 }, .runtimeIdentity = 3, .spot = true }, { .position = { 1000, 0, 0 }, .runtimeIdentity = 4 },
+			{ .position = { 50, 0, 0 }, .runtimeIdentity = 5 } });
+	CHECK(grouping.preparedRuntime == Groups{ { 0, 4 }, { 1 }, {} });
+	CHECK(grouping.runtimeGroups == Groups{ { 2 }, { 3 } });
+	const auto unmerged = BuildTestGrouping(0, 0, { { .position = { 0, 0, 0 } } },
+		{ { .position = { 1, 0, 0 }, .runtimeIdentity = 1 }, { .position = { 2, 0, 0 }, .runtimeIdentity = 2 } });
+	CHECK(unmerged.preparedRuntime == Groups{ {} });
+	CHECK(unmerged.runtimeGroups == Groups{ { 0 }, { 1 } });
+	CHECK(DX12Native::SanitizeFullShadowRadius(63) == 64);
+	CHECK(DX12Native::SanitizeFullShadowRadius(513) == 512);
 }
 
-TEST_CASE("Prepared peak emission preserves the strongest constituent and anchor", "[dx12][shadow]")
+TEST_CASE("Native grouping joins nearby runtime lights whatever their owner, in any order", "[dx12][shadow]")
 {
-	using namespace DX12Native;
+	using Groups = std::vector<std::vector<size_t>>;
+	std::vector<NativeLLF::SpatialPolicy::Source> runtime{ { .position = { 0, 0, 0 }, .referenceID = 7, .runtimeIdentity = 1 },
+		{ .position = { 30, 0, 0 }, .referenceID = 8, .runtimeIdentity = 2 },
+		{ .position = { 500, 0, 0 }, .referenceID = 7, .runtimeIdentity = 3 },
+		{ .position = { 10, 0, 0 }, .referenceID = 7, .runtimeIdentity = 4, .spot = true } };
+	const auto grouping = BuildTestGrouping(64, 0, {}, runtime);
+	CHECK(grouping.runtimeGroups == Groups{ { 0, 1 }, { 2 }, { 3 } });
+	std::ranges::reverse(runtime);
+	auto reversed = BuildTestGrouping(64, 0, {}, runtime).runtimeGroups;
+	for (auto& group : reversed) {
+		for (auto& member : group) member = runtime.size() - 1 - member;
+		std::ranges::sort(group);
+	}
+	std::ranges::sort(reversed);
+	auto expected = grouping.runtimeGroups;
+	std::ranges::sort(expected);
+	CHECK(reversed == expected);
+}
+
+TEST_CASE("Equal merged emitters keep one emitter's intensity at their weighted centre", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
 	using Light = ConsolidationLight;
-	const std::vector<Light> prepared{
-		{ .referenceID = 1, .position = { 0, 0, 0 }, .color = { 1, 2, 3 }, .radius = 300, .fade = 2 },
-		{ .referenceID = 2, .position = { 100, 0, 0 }, .fade = 3 }
-	};
-	const std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { 10, 0, 0 }, .color = { 10, 1, 0 }, .fade = 2, .runtimeIdentity = 1 },
-		{ .referenceID = 8, .position = { 50, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 9, .position = { 99, 0, 0 }, .runtimeIdentity = 3 }
-	};
-	const auto disabled = ConsolidateFullShadowLights<Light>(prepared, runtime, 128, 256, false);
-	REQUIRE(disabled.size() == 2);
-	CHECK(SamePreparedShadowLight(disabled[0], prepared[0]));
-	CHECK(SamePreparedShadowLight(disabled[1], prepared[1]));
-	const auto enabled = ConsolidateFullShadowLights<Light>(prepared, runtime, 128, 256, true);
-	REQUIRE(enabled.size() == 2);
-	CHECK(enabled[0].color.x * enabled[0].fade == 20);
-	CHECK(enabled[0].color.y * enabled[0].fade == 2);
-	CHECK(enabled[0].color.z * enabled[0].fade == 0);
-	CHECK(enabled[1].color.x * enabled[1].fade == 3);
-	CHECK(enabled[0].position.x == prepared[0].position.x);
-	CHECK(enabled[0].radius == prepared[0].radius);
-	CHECK(enabled[0].referenceID == prepared[0].referenceID);
-	CHECK(ConsolidateFullShadowLights<Light>(prepared, runtime, 0, 0, true).size() == 5);
+	const std::array<Light, 4> braziers{ Light{ .position = { -12, 0, 0 } }, Light{ .position = { 12, 0, 0 } },
+		Light{ .position = { 0, -12, 0 } }, Light{ .position = { 0, 12, 0 } } };
+	PeakEmission peak;
+	WeightedCentre centre;
+	for (size_t i = 0; i < braziers.size(); ++i)
+		centre.Add(braziers[i].position, peak.Consider(braziers[i].color, braziers[i].fade, i));
+	Light merged{ .position = { 99, 99, 99 } };
+	peak.Apply(merged);
+	REQUIRE(centre.Apply(merged.position));
+	CHECK(peak.source == 0);
+	CHECK(merged.color.x * merged.fade == 1);
+	CHECK(merged.position.x == 0);
+	CHECK(merged.position.y == 0);
+	CHECK(merged.position.z == 0);
+}
+
+TEST_CASE("A merged centre leans toward the brighter emitter", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Position = ConsolidationLight::Vector;
+	WeightedCentre centre;
+	centre.Add(Position{ 0, 0, 0 }, 1.0);
+	centre.Add(Position{ 4, 8, 0 }, 3.0);
+	Position position{};
+	REQUIRE(centre.Apply(position));
+	CHECK(position.x == 3);
+	CHECK(position.y == 6);
+	WeightedCentre dark;
+	dark.Add(Position{ 5, 5, 5 }, 0.0);
+	Position kept{ 1, 2, 3 };
+	CHECK_FALSE(dark.Apply(kept));
+	CHECK(kept.x == 1);
 }
 
 TEST_CASE("Peak emission names the first strongest constituent", "[dx12][shadow]")

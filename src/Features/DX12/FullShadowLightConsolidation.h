@@ -96,6 +96,31 @@ namespace DX12Native
 			return false;
 		}
 
+		/** @brief Emission-weighted centre of a light group's members. */
+		struct WeightedCentre
+		{
+			double x = 0, y = 0, z = 0, weight = 0;
+
+			template <class Position>
+			void Add(const Position& position, double memberWeight)
+			{
+				weight += memberWeight;
+				x += memberWeight * position.x;
+				y += memberWeight * position.y;
+				z += memberWeight * position.z;
+			}
+
+			/** @brief Writes the centre; false (position untouched) when no member emits. */
+			template <class Position>
+			bool Apply(Position& position) const
+			{
+				if (weight <= 0)
+					return false;
+				position = { float(x / weight), float(y / weight), float(z / weight) };
+				return true;
+			}
+		};
+
 		template <class Position>
 		Cell CellOf(const Position& p, uint32_t radius)
 		{
@@ -163,130 +188,4 @@ namespace DX12Native
 		std::vector<std::vector<size_t>> preparedRuntime;
 		std::vector<std::vector<size_t>> runtimeGroups;
 	};
-
-	/** @brief Preserve prepared authority; merge remaining same-owner runtime emitters around deterministic anchors. */
-	template <class Light>
-	std::vector<Light> ConsolidateFullShadowLights(std::span<const Light> prepared,
-		std::span<const Light> runtime, uint32_t unifyRadius, uint32_t excludeRadius, bool includePreparedNeighbors = false, FullShadowGrouping* grouping = nullptr)
-	{
-		using namespace FullShadowDetail;
-		if (grouping) {
-			grouping->preparedRuntime.assign(prepared.size(), {});
-			grouping->runtimeGroups.clear();
-		}
-		std::vector<size_t> sourceOrdinals;
-		if (grouping)
-			sourceOrdinals.reserve(runtime.size());
-		std::vector<Light> result(prepared.begin(), prepared.end());
-		result.reserve(prepared.size() + runtime.size());
-		SpatialIndex<Light> preparedIndex(excludeRadius);
-		if (excludeRadius)
-			for (size_t i = 0; i < prepared.size(); ++i)
-				if (FinitePosition(prepared[i]))
-					preparedIndex.Add(prepared[i], i);
-
-		std::vector<Light> candidates;
-		candidates.reserve(runtime.size());
-		std::vector<const Light*> ordered;
-		ordered.reserve(runtime.size());
-		for (const auto& light : runtime)
-			if (FinitePosition(light))
-				ordered.push_back(&light);
-		std::ranges::sort(ordered, {}, [](const Light* light) { return light->runtimeIdentity; });
-		std::vector<PeakEmission> peaks(includePreparedNeighbors ? prepared.size() : 0);
-		std::vector<bool> absorbed(peaks.size(), false);
-		for (size_t i = 0; i < peaks.size(); ++i)
-			peaks[i].Consider(prepared[i]);
-		for (const auto* source : ordered) {
-			const auto& light = *source;
-			size_t nearest = prepared.size();
-			double nearestDistance = double(excludeRadius) * excludeRadius;
-			if (excludeRadius)
-				preparedIndex.Visit(light, [&](size_t i) {
-					const double distance = DistanceSquared(light.position, prepared[i].position);
-					if (distance < nearestDistance || (distance == nearestDistance && i < nearest)) {
-						nearest = i;
-						nearestDistance = distance;
-					}
-					return nearest != prepared.size() && !includePreparedNeighbors;
-				});
-			if (nearest == prepared.size()) {
-				candidates.push_back(light);
-				if (grouping)
-					sourceOrdinals.push_back(size_t(source - runtime.data()));
-			} else if (includePreparedNeighbors) {
-				if (grouping)
-					grouping->preparedRuntime[nearest].push_back(size_t(source - runtime.data()));
-				peaks[nearest].Consider(light);
-				absorbed[nearest] = true;
-			}
-		}
-		for (size_t i = 0; i < peaks.size(); ++i)
-			if (absorbed[i])
-				peaks[i].Apply(result[i]);
-		if (!unifyRadius) {
-			if (grouping)
-				for (auto ordinal : sourceOrdinals) grouping->runtimeGroups.push_back({ ordinal });
-			result.insert(result.end(), candidates.begin(), candidates.end());
-			return result;
-		}
-
-		SpatialIndex<Light> runtimeIndex(unifyRadius);
-		for (size_t i = 0; i < candidates.size(); ++i)
-			if (candidates[i].referenceID)
-				runtimeIndex.Add(candidates[i], i);
-
-		std::vector<bool> consumed(candidates.size(), false);
-		std::vector<size_t> members;
-		for (size_t i = 0; i < candidates.size(); ++i) {
-			if (consumed[i])
-				continue;
-			const auto& anchor = candidates[i];
-			auto merged = anchor;
-			consumed[i] = true;
-			members.clear();
-			members.push_back(i);
-			if (anchor.referenceID)
-				runtimeIndex.Visit(anchor, [&](size_t j) {
-					if (!consumed[j] && candidates[j].referenceID == anchor.referenceID &&
-						Within(anchor.position, candidates[j].position, unifyRadius)) {
-						consumed[j] = true;
-						members.push_back(j);
-					}
-					return false;
-				});
-			if (members.size() > 1) {
-				std::ranges::sort(members);
-				PeakEmission peak;
-				double weightSum = 0;
-				double x = 0, y = 0, z = 0, plainX = 0, plainY = 0, plainZ = 0;
-				for (const auto j : members) {
-					const auto& source = candidates[j];
-					const double weight = peak.Consider(source);
-					weightSum += weight;
-					x += weight * source.position.x;
-					y += weight * source.position.y;
-					z += weight * source.position.z;
-					plainX += source.position.x;
-					plainY += source.position.y;
-					plainZ += source.position.z;
-					merged.radius = std::max(merged.radius, source.radius);
-					merged.emitterRadius = std::max(merged.emitterRadius, source.emitterRadius);
-				}
-				peak.Apply(merged);
-				const double count = double(members.size());
-				merged.position.x = float(weightSum > 0 ? x / weightSum : plainX / count);
-				merged.position.y = float(weightSum > 0 ? y / weightSum : plainY / count);
-				merged.position.z = float(weightSum > 0 ? z / weightSum : plainZ / count);
-				merged.unifiedCount = uint32_t(members.size());
-			}
-			if (grouping) {
-				auto& group = grouping->runtimeGroups.emplace_back();
-				group.reserve(members.size());
-				for (auto member : members) group.push_back(sourceOrdinals[member]);
-			}
-			result.push_back(merged);
-		}
-		return result;
-	}
 }
