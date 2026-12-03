@@ -18,9 +18,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-// C4324: CameraStateEntry embeds the alignas(16) ViewData.
-#pragma warning(disable: 4324)
-
 #define I18N_KEY_PREFIX "feature.reverse_z."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -45,15 +42,7 @@ namespace
 	constexpr DXGI_FORMAT kStandardDepthTypeless = DXGI_FORMAT_R24G8_TYPELESS;
 	constexpr DXGI_FORMAT kFloatDepthTypeless = DXGI_FORMAT_R32G8X24_TYPELESS;
 
-	// Flat layout of the entry BSGraphics::State::BuildCameraStateData fills. ViewData is
-	// alignas(16), so it lands at +0x10 after the NiCamera pointer, not at +0x08.
-	struct CameraStateEntry
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSGraphics::ViewData viewData;
-	};
-
-	// VR layout of the same entry: one ViewData per eye, which a universal CommonLib build compiles out.
+	// VR layout of Util::CameraStateEntry: one ViewData per eye, which a universal CommonLib build compiles out.
 	struct CameraStateEntryVR
 	{
 		RE::NiCamera* referenceCamera;
@@ -655,7 +644,7 @@ void ReverseZ::ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCame
 		auto& vrEyes = static_cast<CameraStateEntryVR*>(a_cameraStateEntry)->viewData;
 		eyes = { vrEyes.data(), vrEyes.size() };
 	} else {
-		eyes = { &static_cast<CameraStateEntry*>(a_cameraStateEntry)->viewData, 1 };
+		eyes = { &static_cast<Util::CameraStateEntry*>(a_cameraStateEntry)->viewData, 1 };
 	}
 
 	for (auto& viewData : eyes) {

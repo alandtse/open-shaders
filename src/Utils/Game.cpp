@@ -415,6 +415,25 @@ namespace Util
 		return shadowState->GetVRRuntimeData().cameraData.getEye(eyeIndex);
 	}
 
+	const CameraStateEntry* GetWorldCameraStateEntry()
+	{
+		const auto* camera = RE::Main::WorldRootCamera();
+		if (globals::game::isVR || !camera || !globals::game::graphicsState)
+			return nullptr;
+		const auto& table = globals::game::graphicsState->GetRuntimeData().cameraDataCacheA;
+		const auto* entries = reinterpret_cast<const CameraStateEntry*>(table.data());
+		const CameraStateEntry* match = nullptr;
+		for (std::uint32_t i = 0; i < table.size(); ++i) {
+			const auto& entry = entries[i];
+			if (entry.referenceCamera != camera)
+				continue;
+			match = &entry;
+			if (entry.useJitter)
+				break;
+		}
+		return match;
+	}
+
 	float4 GetCameraData()
 	{
 		const float cameraNear = *globals::game::cameraNear;
