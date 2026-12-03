@@ -1919,6 +1919,11 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 		float blanket = 0.0f;
 		float depression = 0.0f;
 		bool noSnow = false;
+		const float ownDent = [&]() {
+			const auto it = ownObjectDent.find(refID);
+			return it != ownObjectDent.end() ? it->second : 0.0f;
+		}();
+		float sampleOwnDent = ownDent;
 		if (measureSnow) {
 			std::scoped_lock lock(stampLock);
 			const auto sample = measuredBlanket.find(refID);
@@ -1928,15 +1933,13 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			                     SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
 									 sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
 			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
-			if (blanket > 0.0f)
+			if (blanket > 0.0f) {
 				depression = std::clamp(sample->second.depression, 0.0f, blanket);
+				sampleOwnDent = sample->second.ownDent;
+			}
 			noSnow = floatCandidate && sampled && blanket <= 0.0f;
 		}
-		const float ownDent = [&]() {
-			const auto it = ownObjectDent.find(refID);
-			return it != ownObjectDent.end() ? it->second : 0.0f;
-		}();
-		const float externalDepression = SnowDeformationMath::ExternalDepression(depression, ownDent);
+		const float externalDepression = SnowDeformationMath::ExternalDepression(depression, sampleOwnDent);
 		const bool physicsActive = blanket > 0.0f;
 		const float floatingRest = floatCandidate ? FloatRestHeight(support, blanket, externalDepression) : 0.0f;
 		const bool floating = physicsActive && floatCandidate && floatingRest > kFloorMinHeight;
@@ -1958,6 +1961,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			stamp.vanillaSnow = vanillaSnow;
 			stamp.landZ = landZ;
 			stamp.normalZ = normalZ;
+			stamp.ownDent = ownDent;
 			a_stamps.push_back(stamp);
 		}
 		float maxStampedDepth = 0.0f;
@@ -3443,7 +3447,7 @@ void SnowDeformation::ReadProbes()
 				std::scoped_lock lock(stampLock);
 				auto& sample = measuredBlanket[stamp.owner];
 				if (stamp.probeGatherFrame >= sample.frame)
-					sample = { raise, stamp.probeGatherFrame, stamp.probeSupport, stamp.x, stamp.y, stamp.landZ, depth };
+					sample = { raise, stamp.probeGatherFrame, stamp.probeSupport, stamp.x, stamp.y, stamp.landZ, depth, stamp.ownDent };
 				continue;
 			}
 			auto found = std::find_if(frameMeasurements.begin(), frameMeasurements.end(), [&](const auto& a_entry) { return a_entry.first == frame.owners[i]; });

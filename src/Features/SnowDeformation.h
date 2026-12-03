@@ -281,6 +281,7 @@ private:
 		float landZ = 0.0f;
 		float normalZ = 1.0f;
 		float clearance = 0.0f;
+		float ownDent = 0.0f;
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
 		uint8_t ground = 0;
@@ -413,6 +414,7 @@ private:
 		double y = 0.0;
 		float landZ = 0.0f;
 		float depression = 0.0f;
+		float ownDent = 0.0f;
 	};
 
 	struct Slot
