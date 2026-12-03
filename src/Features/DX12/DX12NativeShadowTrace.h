@@ -33,13 +33,13 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
-	/** @brief Quarter-resolution raw visibility and receiver distance; the composite reconstructs the full view. */
+	/** @brief One trace dispatch: its per-light visibility words and the inputs it holds until its fence retires. */
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		std::shared_ptr<const RasterFrame> raster;
-		winrt::com_ptr<ID3D12Resource> mask, cameraUpload, lightUpload;
+		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
@@ -60,7 +60,6 @@ namespace DX12Native
 		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
 		uint32_t visibilityLightCount = 0;
-		// RG32F: weighted visibility and receiver distance (zero for invalid receivers).
 	};
 
 	/** @brief Native Scene DXR1.1 RayQuery dispatch, independent of Native Lighting and FSR. */

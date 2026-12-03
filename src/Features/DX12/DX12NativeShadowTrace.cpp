@@ -123,14 +123,14 @@ namespace DX12Native
 
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, slices ? 2u : 1u, 0, 0, 0 };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		D3D12_ROOT_PARAMETER params[6]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[1].DescriptorTable = { 1, &ranges[0] };  // t1 raster depth
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable = { 1, &ranges[1] };  // u0 raw mask
+		params[2].DescriptorTable = { 1, &ranges[1] };  // u0 light visibility words
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -247,17 +247,7 @@ namespace DX12Native
 			                   slot->pipelineVariant != variant || slot->lightVisibilityCapacity != lightCapacity;
 			if (fresh) {
 				auto replacement = std::make_shared<ShadowMaskFrame>();
-				D3D12_FEATURE_DATA_FORMAT_SUPPORT support{ DXGI_FORMAT_R32G32_FLOAT };
-				DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)));
-				if (!(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) || !(support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
-					throw std::runtime_error("Offload mask format unavailable");
-				const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-				const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(
-					DXGI_FORMAT_R32G32_FLOAT, maskWidth, maskHeight, 1, 1, 1, 0,
-					D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-				uint64_t allocation = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-				if (!allocation || allocation == UINT64_MAX)
-					throw std::runtime_error("Native shadowmask allocation unsupported");
+				uint64_t allocation = 0;
 				if (slices) {
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
@@ -267,9 +257,9 @@ namespace DX12Native
 					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
 					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
-					if (!sliceBytes || sliceBytes == UINT64_MAX || allocation > UINT64_MAX - sliceBytes)
+					if (!sliceBytes || sliceBytes == UINT64_MAX)
 						throw std::runtime_error("Native light visibility allocation unsupported");
-					allocation += sliceBytes;
+					allocation = sliceBytes;
 				}
 				uint64_t tracked = 0;
 				for (const auto& existing : slots) {
@@ -285,10 +275,6 @@ namespace DX12Native
 				replacement->allocationBytes = allocation;
 				replacement->pipelineVariant = variant;
 				replacement->lightVisibilityCapacity = lightCapacity;
-				DX::ThrowIfFailed(requested.d3d12Device->CreateCommittedResource(&heap,
-					D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-					nullptr, IID_PPV_ARGS(replacement->mask.put())));
-				replacement->mask->SetName(L"DX12NativeScene::RawShadowMask");
 				if (slices) {
 					D3D11_TEXTURE2D_DESC sliceDesc{};
 					sliceDesc.Width = maskWidth;
@@ -305,7 +291,7 @@ namespace DX12Native
 				D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 				descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-				descriptors.NumDescriptors = slices ? 3u : 2u;
+				descriptors.NumDescriptors = 2u;
 				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				if (slices) {
@@ -376,15 +362,10 @@ namespace DX12Native
 			requested.d3d12Device->CreateShaderResourceView(
 				slot->raster->depth->resource.get(), &depth, cpu);
 			cpu.ptr += step;
-			D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
-			uav.Format = DXGI_FORMAT_R32G32_FLOAT;
-			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-			requested.d3d12Device->CreateUnorderedAccessView(slot->mask.get(), nullptr, &uav, cpu);
 
 			ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
 			D3D12_CPU_DESCRIPTOR_HANDLE clearCpu{};
 			if (slices) {
-				cpu.ptr += step;
 				D3D12_UNORDERED_ACCESS_VIEW_DESC lightUav{};
 				lightUav.Format = DXGI_FORMAT_R32_UINT;
 				lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -411,17 +392,11 @@ namespace DX12Native
 				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
 				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			command->ResourceBarrier(1, &depthStart);
-			if (!fresh) {
-				const auto maskStart = CD3DX12_RESOURCE_BARRIER::Transition(
-					slot->mask.get(), D3D12_RESOURCE_STATE_COMMON,
-					D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				command->ResourceBarrier(1, &maskStart);
-			}
 			if (slices) {
 				const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				command->ResourceBarrier(1, &start);
 				auto lightGpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
-				lightGpu.ptr += 2ull * step;
+				lightGpu.ptr += step;
 				constexpr UINT lit[4]{};
 				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
 				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
@@ -429,8 +404,6 @@ namespace DX12Native
 			}
 			command->Dispatch((maskWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 				(maskHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
-			const auto uavBarrier = CD3DX12_RESOURCE_BARRIER::UAV(slot->mask.get());
-			command->ResourceBarrier(1, &uavBarrier);
 			if (slices) {
 				const auto written = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
 				command->ResourceBarrier(1, &written);
@@ -438,8 +411,6 @@ namespace DX12Native
 				command->ResourceBarrier(1, &end);
 			}
 			const std::array end{
-				CD3DX12_RESOURCE_BARRIER::Transition(slot->mask.get(),
-					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 				CD3DX12_RESOURCE_BARRIER::Transition(slot->raster->depth->resource.get(),
 					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON)
 			};
@@ -488,8 +459,7 @@ namespace DX12Native
 					attempted->raster.reset();
 					attempted->scene.reset();
 					attempted->characters.reset();
-					// A recorded but unsubmitted fresh resource still has its initial state.
-					// Drop this slot rather than reuse it with the submitted-state assumption.
+					// The command list may still be open here, so reusing this slot would fail its Reset.
 					if (slices) {
 						for (auto& entry : slots)
 							if (entry == attempted)
