@@ -71,6 +71,14 @@ TEST_CASE("Resolve: disk cache adds skip-validation without changing the optimiz
 	CHECK((Resolve(false, false, false, false, false, true) & Flags::kSkipValidation) != 0u);
 }
 
+TEST_CASE("DigestTag: matches the builder so the shipped cache stays usable", "[shadercompileflags]")
+{
+	// The builder re-derives the same digests in tools/build-shader-cache.py; these strings are
+	// what its global_digests table hashes, so a change here silently invalidates every blob.
+	CHECK(std::string(DigestTag(true)) == "opt=skip;");
+	CHECK(std::string(DigestTag(false)).empty());
+}
+
 TEST_CASE("DigestTag: the optimized case adds nothing so shipped caches stay valid", "[shadercompileflags]")
 {
 	CHECK(std::string(DigestTag(true)) == "opt=skip;");

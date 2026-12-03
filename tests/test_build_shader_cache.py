@@ -407,6 +407,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertFalse(builder.skips_optimization("Water/1.pso"))
         self.assertFalse(builder.skips_optimization("Particle/1.pso"))
 
+    def test_digest_strings_match_the_runtime_policy(self):
+        """These are the exact strings ShaderCache.cpp's GetGlobalDefinesDigest hashes."""
+        from hlslkit.shader_digest import hash_string, to_hex
+
+        self.assertEqual(builder.SKIPPED_OPTIMIZATION_TAG, "opt=skip;")
+        # Pinned against Util::ShaderCompileFlags::DigestTag and the runtime tag concatenation;
+        # a mismatch silently turns every shipped blob into a cache miss.
+        self.assertEqual(to_hex(hash_string("")), "99aa06d3014798d86001c324468d497f")
+        self.assertEqual(to_hex(hash_string("opt=skip;")), "56e1e8e26b0184417e75e2676b5c7d76")
+        self.assertEqual(to_hex(hash_string("VR;opt=skip;")), "1512fbe36be1b3e56a3e4c7afa2c506e")
+
     def test_optimized_permutations_keep_the_shipped_digest(self):
         from hlslkit.shader_digest import hash_string
 
