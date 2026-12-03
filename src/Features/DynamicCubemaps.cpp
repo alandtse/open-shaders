@@ -5,6 +5,7 @@
 #include <cassert>
 
 #include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
@@ -862,7 +863,7 @@ void DynamicCubemaps::SetupResources()
 
 void DynamicCubemaps::Reset()
 {
-	activeReflections = globals::state->activeReflections;
+	activeReflections = globals::state->activeReflections || (WaterReflectionCubemapFix::HasExteriorCapture() && !Util::IsInterior());
 
 	if (globals::game::sky)
 		fakeReflections = activeReflections && globals::game::sky->flags.any(RE::Sky::Flags::kHideSky);
