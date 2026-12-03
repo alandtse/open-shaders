@@ -1,4 +1,5 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
@@ -700,4 +701,59 @@ TEST_CASE("Fog occlusion generations ignore positive intensity changes but rejec
 	next = first;
 	next[3][0] = 2;
 	CHECK_FALSE(SameFogOcclusion(first, next));
+}
+
+TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t kPage = 64ull * 1024ull;
+	const auto committed = [](uint64_t bytes, bool) { return (bytes + kPage - 1) / kPage * kPage; };
+	const std::vector<BottomRequest> requests{ { 100, 300, kPage }, { 40, 20, kPage }, { 8, 8, kPage } };
+	const auto plan = [&](uint64_t a_allowance) {
+		BottomBatch batch;
+		for (const auto& request : requests)
+			if (!batch.Add(request, 256, a_allowance, committed))
+				break;
+		return batch;
+	};
+
+	const auto all = plan(1ull << 30);
+	REQUIRE(all.slices.size() == 3);
+	CHECK_FALSE(all.overBudget);
+	CHECK(all.slices[0].source == 0);
+	CHECK(all.slices[1].source == 256);
+	CHECK(all.slices[2].source == 512);
+	CHECK(all.slices[1].scratch == 512);
+	CHECK(all.slices[2].scratch == 768);
+	CHECK(all.sourceBytes == 520);
+	CHECK(all.scratchBytes == 776);
+	CHECK(all.resultBytes == 3 * kPage);
+
+	const auto two = plan(4 * kPage);
+	CHECK(two.slices.size() == 2);
+	CHECK(two.overBudget);
+	CHECK(two.sourceBytes == 296);
+
+	const auto none = plan(2 * kPage);
+	CHECK(none.slices.empty());
+	CHECK(none.overBudget);
+}
+
+TEST_CASE("Static bottom-level batches stop at the transient cap but always take their first build", "[dx12][acceleration]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t kMiB = 1ull << 20;
+	const auto exact = [](uint64_t bytes, bool) { return bytes; };
+
+	BottomBatch large;
+	CHECK(large.Add({ kBottomBatchTransientBytes, 256, 256 }, 256, 1ull << 40, exact));
+	CHECK_FALSE(large.Add({ 256, 256, 256 }, 256, 1ull << 40, exact));
+	CHECK(large.slices.size() == 1);
+	CHECK_FALSE(large.overBudget);
+
+	BottomBatch filled;
+	while (filled.Add({ kMiB, kMiB, kMiB }, 256, 1ull << 40, exact)) {}
+	CHECK(filled.slices.size() == kBottomBatchTransientBytes / (2 * kMiB));
+	CHECK(filled.sourceBytes + filled.scratchBytes == kBottomBatchTransientBytes);
+	CHECK_FALSE(filled.overBudget);
 }
