@@ -75,16 +75,35 @@ bool TraceReceiver(uint2 packed, out uint2 p, out float3 world, out float depth,
 		ShadowRenderCoordinate(packed.y, Size.y, QualityMode));
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	const float4 nearView = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
-	const float4 farView = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
-	if (!all(isfinite(nearView)) || !all(isfinite(farView)) || abs(nearView.w) < 1e-8f || abs(farView.w) < 1e-8f)
+	// Use the actual uploaded projection, not the Reverse Z feature setting.
+	// Standard Z maps near/far to 0/1; reversed Z maps them to 1/0.
+	const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
+	const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
+	if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
+		return false;
+	// Compare absolute view-space axial depths without dividing by w.
+	// This also orders a homogeneous far endpoint at infinity correctly.
+	const bool reversed = abs(endpoint0.z) * abs(endpoint1.w) >
+	                      abs(endpoint1.z) * abs(endpoint0.w);
+	const float4 nearView = reversed ? endpoint1 : endpoint0;
+	const float4 farView = reversed ? endpoint0 : endpoint1;
+	if (abs(nearView.w) < 1e-8f)
 		return false;
 	const float4 nearWorld = mul(InverseView, float4(nearView.xyz / nearView.w, 1.0f));
-	const float4 farWorld = mul(InverseView, float4(farView.xyz / farView.w, 1.0f));
-	if (!all(isfinite(nearWorld)) || !all(isfinite(farWorld)) || abs(nearWorld.w) < 1e-8f || abs(farWorld.w) < 1e-8f)
+	if (!all(isfinite(nearWorld)) || abs(nearWorld.w) < 1e-8f)
 		return false;
 	const float3 origin = nearWorld.xyz / nearWorld.w;
-	const float3 segment = farWorld.xyz / farWorld.w - origin;
+	// For an infinite far plane, use an interior point to establish the
+	// outward direction and the largest finite DXR ray extent.
+	const bool infiniteFar = farView.w == 0.0f;
+	const float4 directionView = infiniteFar ?
+		mul(InverseProjection, float4(clip, 0.5f, 1.0f)) : farView;
+	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
+		return false;
+	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));
+	if (!all(isfinite(directionWorld)) || abs(directionWorld.w) < 1e-8f)
+		return false;
+	const float3 segment = directionWorld.xyz / directionWorld.w - origin;
 	const float lengthSquared = dot(segment, segment);
 	if (!isfinite(lengthSquared) || lengthSquared <= 1e-8f)
 		return false;
@@ -92,7 +111,7 @@ bool TraceReceiver(uint2 packed, out uint2 p, out float3 world, out float depth,
 	ray.Origin = origin + PositionAdjust.xyz;
 	ray.Direction = segment * rsqrt(lengthSquared);
 	ray.TMin = 0.0f;
-	ray.TMax = sqrt(lengthSquared);
+	ray.TMax = infiniteFar ? 3.402823466e+38f : sqrt(lengthSquared);
 	if (!all(isfinite(ray.Origin)))
 		return false;
 	float hit = ClosestReceiverDistance(Scene, ray, identity);
