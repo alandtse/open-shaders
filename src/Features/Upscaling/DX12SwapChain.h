@@ -242,6 +242,7 @@ public:
 	void CreateSharedResources();
 
 private:
+	bool lastPresentWasLoadingScreen = false;
 	std::unique_ptr<AMD::AntiLag2DX12::Context> antiLag2Context;
 	bool antiLag2Enabled = false;
 	bool antiLag2UpdateFailureLogged = false;

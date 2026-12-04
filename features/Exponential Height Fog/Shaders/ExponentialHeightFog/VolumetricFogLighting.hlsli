@@ -249,7 +249,8 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	float3 positionWS = ExponentialHeightFog::ComputeCellWorldPosition(coord, cellOffset, eyeIndex, viewDepth);
 
 #ifdef VIEW_ATMOSPHERE_INJECTION
-	const float fogExtinction = ExponentialHeightFog::EvaluateHeightFogExtinction(materialPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+	const ViewAtmosphere::Grid grid = ViewAtmosphere::Data[0].grids[MediumLevel];
+	const float fogExtinction = ExponentialHeightFog::EvaluateFogExtinctionSegment(ViewAtmosphere::Distance(grid, coord.z), ViewAtmosphere::Distance(grid, coord.z + 1u), materialPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 	const float3 fogAlbedo = saturate(SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.rgb) * SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.a;
 	float4 materialScatteringAndExtinction = float4(fogExtinction * fogAlbedo, fogExtinction);
 #else

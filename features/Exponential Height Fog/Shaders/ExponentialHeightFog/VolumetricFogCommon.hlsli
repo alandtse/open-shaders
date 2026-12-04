@@ -12,6 +12,32 @@ namespace ExponentialHeightFog
 	// Extinction is per world unit and can be much smaller than the generic division epsilon.
 	static const float kMinimumExtinction = 1e-20f;
 
+	static const float MinDistanceHazeFadeDistance = 1.0f;
+
+	float GetVanillaFogFade(float vanillaFogFade)
+	{
+		return SharedData::exponentialHeightFogSettings.respectVanillaFogFade != 0 ? vanillaFogFade : 1.0f;
+	}
+
+	float GetLinearVanillaFogFade(float vanillaFogFade)
+	{
+		float fogFade = GetVanillaFogFade(vanillaFogFade);
+		return ENABLE_LL ? Color::AuthoredGammaToLinear(fogFade.xxx).x : fogFade;
+	}
+
+	float GetMediumFogFade()
+	{
+		return Color::IrradianceToLinear(GetLinearVanillaFogFade(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.w));
+	}
+
+	float GetDistanceHazeOpacity(float3 viewToPos)
+	{
+		float horizontalDistance = length(viewToPos.xy);
+		float hazeDistance = max(horizontalDistance - SharedData::exponentialHeightFogSettings.distanceHazeStartDistance, 0.0f);
+		float fadeDistance = max(SharedData::exponentialHeightFogSettings.distanceHazeFadeDistance, MinDistanceHazeFadeDistance);
+		return saturate(SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity) * smoothstep(0.0f, fadeDistance, hazeDistance);
+	}
+
 	float HenyeyGreenstein(float cosTheta, float g)
 	{
 		float g2 = g * g;
@@ -32,6 +58,16 @@ namespace ExponentialHeightFog
 		return density * 0.001f;
 	}
 
+	float GetAnalyticalExtinctionScale()
+	{
+		return SharedData::exponentialHeightFogSettings.useVanillaFogSettings ? SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale : 1.0f;
+	}
+
+	float GetAnalyticalFogDensity()
+	{
+		return GetHeightFogDensity() * GetAnalyticalExtinctionScale();
+	}
+
 	float GetHeightFogFalloff2()
 	{
 		return SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
@@ -40,6 +76,11 @@ namespace ExponentialHeightFog
 	float GetHeightFogDensity2()
 	{
 		return SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+	}
+
+	float GetAnalyticalFogDensity2()
+	{
+		return GetHeightFogDensity2() * GetAnalyticalExtinctionScale();
 	}
 
 	float GetVolumetricStartDistance()
@@ -158,6 +199,19 @@ namespace ExponentialHeightFog
 		float3 color = Color::Fog(lerp(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb,
 			SharedData::exponentialHeightFogSettings.vanillaFogFarColor.rgb, colorBlend));
 		return color;
+	}
+
+	float3 GetBaseInscatteringColor(float viewToPosLength, float3 fogColor)
+	{
+		float3 fogInscatteringColor = 0.0f.xxx;
+		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0) {
+			fogInscatteringColor = GetFogAmbientColor(viewToPosLength);
+		} else if (SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f) {
+			float3 originalFogColor = lerp(fogColor, Color::GamutTransform(SharedData::exponentialHeightFogSettings.originalFogColorOverride.rgb), SharedData::exponentialHeightFogSettings.originalFogColorOverride.a);
+			fogInscatteringColor = originalFogColor * SharedData::exponentialHeightFogSettings.originalFogColorAmount;
+		}
+		fogInscatteringColor += Color::GamutTransform(SharedData::exponentialHeightFogSettings.fogInscatteringColor.rgb) * SharedData::exponentialHeightFogSettings.fogInscatteringColor.a;
+		return fogInscatteringColor;
 	}
 
 	// Far volume slice for a scene depth; mirrors ComputeVolumetricNormalizedSlice over the far volume.
@@ -324,7 +378,7 @@ namespace ExponentialHeightFog
 	float EvaluateHeightFogLightTransmittance(float3 positionWS, float3 cameraWS, float3 lightDirection)
 	{
 		const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
-		const float scale = fog.volumetricFogEnabled ? fog.volumetricFogExtinctionScale * 0.5f : 0.48045301392f;
+		const float scale = fog.volumetricFogEnabled ? fog.volumetricFogExtinctionScale * 0.5f : GetAnalyticalExtinctionScale() * 0.48045301392f;
 		const float fogDensity = fog.useVanillaFogSettings != 0 ? GetHeightFogDensity() * 1000.0f : fog.fogDensity;
 		const float attenuationAmount = fog.sunlightAttenuationAmount * (fog.useVanillaFogSettings != 0 ? fog.fogLightingInfluence : 1.0f);
 		if (scale <= 0.0f || attenuationAmount <= 0.0f || max(fogDensity, fog.fogDensity2) <= 0.0f)

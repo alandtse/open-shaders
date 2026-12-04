@@ -15,6 +15,7 @@ SamplerState SampColorSampler : register(s0);
 #include "Common/ViewMedium.hlsli"
 
 Texture2D<float> TexMediumDepth : register(t40);
+Texture2D<float> TexPreWaterDepth : register(t42);
 RWTexture2D<float4> MainRW : register(u0);
 
 [numthreads(8, 8, 1)] void main(uint2 pixel : SV_DispatchThreadID) {
@@ -43,7 +44,12 @@ RWTexture2D<float4> MainRW : register(u0);
 	float3 sceneColor = PreExposure::Decode(color.rgb);
 	if (ENABLE_LL)
 		sceneColor = Color::SceneGammaToLinear(sceneColor);
-	sceneColor = ViewMedium::CompositeViewMedium(sceneColor, position.xyz, eye.uv, eye.index, SampColorSampler, fullCloudRay);
+	bool fadeSource = false;
+#ifdef EXP_HEIGHT_FOG
+	if (SharedData::exponentialHeightFogSettings.enabled && SharedData::exponentialHeightFogSettings.respectVanillaFogFade && !fullCloudRay)
+		fadeSource = !FrameBuffer::IsNearerDepth(depth, TexPreWaterDepth[pixel]);
+#endif
+	sceneColor = ViewMedium::CompositeViewMedium(sceneColor, position.xyz, eye.uv, eye.index, SampColorSampler, fullCloudRay, fadeSource);
 	if (ENABLE_LL)
 		sceneColor = Color::SceneLinearToGamma(sceneColor);
 	color.rgb = PreExposure::Encode(sceneColor);
