@@ -4,6 +4,7 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeFogVisibility.h"
+#include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "NativeLightPublication.h"
@@ -17,7 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief Native scene residency and camera-driven deterministic per-light shadows. */
+/** @brief Independent early opaque raster capture for native DX12. */
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -67,6 +68,8 @@ struct DX12NativeScene final : OverlayFeature
 	void RestoreDefaultSettings() override;
 	bool WantsOpaqueRasterReadyHook() const override;
 	void OnOpaqueRasterReady() override;
+	bool WantsDepthPrepassReadyHook() const override;
+	void OnDepthPrepassReady() override;
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
@@ -81,8 +84,7 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
-	void RequestNativeShadows(uint32_t frame, bool firstPerson = false);
-	void BindNativeVisibility(uint32_t frame, bool firstPerson = false);
+	void BindNativeVisibility(uint32_t frame);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
@@ -97,25 +99,14 @@ private:
 	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
 	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;
 	void RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs);
+	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
-	std::array<DX12Native::ShadowMaskTrace, 2> shadows;
-	std::shared_ptr<DX12Native::NativeCharacterCasters> characterCasters;
+	DX12Native::ShadowMaskTrace shadows;
+	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	std::array<uint32_t, 2> requestedShadowFrame{ UINT32_MAX, UINT32_MAX };
-	uint32_t latchedShadowFrame = UINT32_MAX;
-	std::array<uint32_t, 2> missedShadowFrame{ UINT32_MAX, UINT32_MAX };
-	std::array<std::atomic<uint64_t>, 2> submittedShadowFrames{}, boundShadowFrames{};
-	std::array<std::shared_ptr<const DX12Native::ShadowMaskFrame>, 2> latchedShadows;
-	std::array<bool, 2> waitedShadowViews{}, attemptedShadowConsumers{};
-	std::array<std::atomic<uint64_t>, 2> missedShadowSubmissions{};
-	std::atomic<uint32_t> shadowTraceStride{ 1u };
-	std::atomic<bool> spatialShadowReconstruction{ false };
-	std::atomic<bool> dynamicShadowBudget{ true };
-	std::atomic<uint32_t> minimumShadowDensity{ 4u };
-	std::atomic<float> shadowBudgetUtilization{ 0.7f };
-	void ClearShadowLatch();
+	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot

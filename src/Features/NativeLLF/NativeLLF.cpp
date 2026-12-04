@@ -1142,22 +1142,27 @@ namespace NativeLLF
 				frame->packedEmitters.push_back(packed);
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-			// Publish immutable room metadata in inventory order.
-			{
-				frame->shadowRoomFlags.reserve(frame->raster.size());
-				for (const auto& raster : frame->raster) {
-					std::array<uint32_t, 4> roomFlags{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
-					if (raster.lightFlags.any(F::PortalStrict))
-						std::memcpy(roomFlags.data(), &raster.roomFlags, sizeof(roomFlags));
-					frame->shadowRoomFlags.push_back(roomFlags);
+			// Prepare the immutable shadow-sampling hierarchy on the existing
+			// background inventory producer. Preserve the fog/raster ordering.
+			try {
+				ZoneScopedN("NativeLLF::BuildShadowHierarchy");
+				using namespace DX12Native::LightHierarchy;
+				std::vector<Emitter> emitters;
+				emitters.reserve(frame->packedEmitters.size());
+				for (uint32_t i = 0; i < frame->packedEmitters.size(); ++i) {
+					const auto& packed = frame->packedEmitters[i];
+					const auto& light = frame->nativeLights[i];
+					emitters.push_back({ { packed[0][0], packed[0][1], packed[0][2] }, packed[0][3],
+						packed[1][0], i, light.runtimeIdentity ? light.runtimeIdentity : uint64_t(light.referenceID) });
 				}
-				for (const auto& [room, index] : frame->roomIndices) {
-					const uint64_t identity = reinterpret_cast<uintptr_t>(room);
-					frame->shadowRoomIdentities.push_back({ uint32_t(identity), uint32_t(identity >> 32), index, 0 });
-				}
-				std::ranges::sort(frame->shadowRoomIdentities, [](const auto& a, const auto& b) {
-					return a[1] == b[1] ? a[0] < b[0] : a[1] < b[1];
-				});
+				const auto* old = previous && previous->scope == frame->scope && previous->cell == frame->cell &&
+					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch ?
+					previous->shadowHierarchy.get() : nullptr;
+				frame->shadowHierarchy = std::make_shared<const Publication>(Publish(frame->scope, frame->revision,
+					emitters, frame->preparedCount, old));
+			} catch (...) {
+				// An unavailable hierarchy must not suppress the existing raster/fog publication.
+				frame->shadowHierarchy.reset();
 			}
 			// Compute conservative spatial compatibility once on the native
 			// producer. DX11 never walks the emitter array to validate clusters.

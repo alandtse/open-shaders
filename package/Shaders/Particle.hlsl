@@ -537,7 +537,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 #		if defined(NATIVE_LLF)
 		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
 		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
-		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), length(FrameBuffer::WorldToView(positionWS, true, eyeIndex)), inWorld && !inReflection);
+		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), rasterPosition.z, inWorld && !inReflection);
 #		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -554,8 +554,8 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
 #		if defined(NATIVE_LLF)
 			float visibility;
-			NativeLightVisibility(light.nativeShadow, nativeReceiver, visibility);
-			intensity *= lerp(1.0, visibility, NativeSurfaceShadowStrength(length(light.positionWS[eyeIndex].xyz - positionWS), light.radius));
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, positionWS, light.positionWS[eyeIndex].xyz, eyeIndex, visibility);
+			intensity *= visibility;
 #		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);

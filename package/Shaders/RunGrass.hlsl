@@ -883,7 +883,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -897,8 +897,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					lightShadow = lerp(1.0, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					lightShadow = nativeVisibility;
 				}
 #					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
@@ -1367,7 +1367,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1388,9 +1388,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				bool shadowCoverage = false;
 #					if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					shadowComponent = lerp(1.0, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
-					lightShadow = lerp(1.0, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
 					shadowCoverage = true;
 				}
 #					else
@@ -1638,7 +1638,7 @@ PS_OUTPUT main(PS_INPUT input)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1660,9 +1660,9 @@ PS_OUTPUT main(PS_INPUT input)
 				bool shadowCoverage = false;
 #				if defined(NATIVE_LLF)
 				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					shadowComponent = lerp(1.0, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
-					lightShadow = lerp(1.0, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
+				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
+					shadowComponent = nativeVisibility;
+					lightShadow = nativeVisibility;
 					shadowCoverage = true;
 				}
 #				else

@@ -1,10 +1,11 @@
-// Optional deterministic 5x5 per-light binary reconstruction.
-// Bit-sliced counters compute a majority for all 32 lights in a word
-// simultaneously. No temporal history, random sampling or light mixing.
-Texture2DArray<uint> RawMask : register(t0);
+// Current-frame reconstruction only. Native identity and receiver distance
+// protect geometry boundaries; no camera-depth input and no history.
+#include "Common/NativeShadowOutput.hlsli"
+
+Texture2D<float2> RawMask : register(t0);
 Texture2D<float> ReceiverDistance : register(t1);
 Texture2D<uint2> ReceiverIdentity : register(t2);
-RWTexture2DArray<uint> OutputMask : register(u0);
+RWTexture2D<float2> OutputMask : register(u0);
 
 cbuffer NativeReconstructionInputs : register(b0)
 {
@@ -19,46 +20,36 @@ void main(uint3 id : SV_DispatchThreadID)
 	uint2 pixel = id.xy;
 	if (any(pixel >= Size))
 		return;
-	float distance = abs(ReceiverDistance.Load(int3(pixel, 0)));
+	float2 center = RawMask.Load(int3(pixel, 0));
+	uint state = uint(center.y);
+	OutputMask[pixel] = center;
+	if (state != kSampledShadowValid && state != kSampledShadowInsufficient)
+		return;
+	float distance = ReceiverDistance.Load(int3(pixel, 0));
 	uint2 identity = ReceiverIdentity.Load(int3(pixel, 0));
-	uint result = 0u;
-	if (isfinite(distance) && distance > 0.0f && any(identity != 0u)) {
-		float tolerance = max(AbsoluteTolerance, distance * RelativeTolerance);
-		uint count = 0u;
-		uint b0 = 0u, b1 = 0u, b2 = 0u, b3 = 0u, b4 = 0u;
-		[loop] for (int dy = -2; dy <= 2; ++dy) {
-			[loop] for (int dx = -2; dx <= 2; ++dx) {
-				int2 p = int2(pixel) + int2(dx, dy);
-				if (any(p < 0) || any(p >= int2(Size)))
-					continue;
-				float d = ReceiverDistance.Load(int3(p, 0));
-				if (!isfinite(d) || d <= 0.0f || abs(d - distance) > tolerance ||
-					any(ReceiverIdentity.Load(int3(p, 0)) != identity))
-					continue;
-				uint carry = RawMask.Load(int4(p, id.z, 0));
-				uint next = b0 & carry; b0 ^= carry; carry = next;
-				next = b1 & carry; b1 ^= carry; carry = next;
-				next = b2 & carry; b2 ^= carry; carry = next;
-				next = b3 & carry; b3 ^= carry; b4 ^= next;
-				++count;
-			}
+	if (!isfinite(distance) || distance <= 0.0f || all(identity == 0u))
+		return;
+	float tolerance = max(max(AbsoluteTolerance, 0.0f), distance * max(RelativeTolerance, 0.0f));
+	float sum = 0.0f, weights = 0.0f;
+	[unroll] for (int dy = -1; dy <= 1; ++dy) {
+		[unroll] for (int dx = -1; dx <= 1; ++dx) {
+			int2 p = int2(pixel) + int2(dx, dy);
+			if (any(p < 0) || any(p >= int2(Size)))
+				continue;
+			float2 value = RawMask.Load(int3(p, 0));
+			if (uint(value.y) != kSampledShadowValid || !isfinite(value.x) ||
+				any(ReceiverIdentity.Load(int3(p, 0)) != identity))
+				continue;
+			float neighborDistance = ReceiverDistance.Load(int3(p, 0));
+			float delta = abs(neighborDistance - distance);
+			if (!isfinite(neighborDistance) || neighborDistance <= 0.0f || delta > tolerance)
+				continue;
+			float weight = rcp(1.0f + float(dx * dx + dy * dy)) *
+				(1.0f - 0.5f * saturate(delta / max(tolerance, 1e-4f)));
+			sum += saturate(value.x) * weight;
+			weights += weight;
 		}
-		// Strict majority; preserve the actually traced center on ties.
-		uint threshold = count / 2u;
-		uint equal = 0xffffffffu, greater = 0u;
-		uint planes[5] = { b0, b1, b2, b3, b4 };
-		[unroll] for (int bit = 4; bit >= 0; --bit) {
-			uint plane = planes[bit];
-			if ((threshold & (1u << bit)) != 0u)
-				equal &= plane;
-			else {
-				greater |= equal & plane;
-				equal &= ~plane;
-			}
-		}
-		result = greater;
-		if (count > 0u && (count & 1u) == 0u && ReceiverDistance.Load(int3(pixel, 0)) > 0.0f)
-			result |= equal & RawMask.Load(int4(pixel, id.z, 0));
 	}
-	OutputMask[id] = result;
+	if (weights > 0.0f)
+		OutputMask[pixel] = float2(sum / weights, float(kSampledShadowValid));
 }

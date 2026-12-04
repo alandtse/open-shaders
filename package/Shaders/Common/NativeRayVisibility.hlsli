@@ -7,8 +7,7 @@ static const float kNativeRayMaxDistance = 60000.0;
 bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray)
 {
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	// Preserve fog's opaque world-caster domain; first-person receivers never cast into fog.
-	query.TraceRayInline(scene, RAY_FLAG_NONE, 4u, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }

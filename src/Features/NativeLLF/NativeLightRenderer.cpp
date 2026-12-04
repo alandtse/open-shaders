@@ -84,17 +84,14 @@ namespace NativeLLF
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto inventory = Get().AcquireFrame(frame);
+		scene.BindNativeVisibility(frame);
 		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
 
-		// Offer the world dispatch before updating the DX11 light buffer.
-		// The mask is acquired only after independent light setup.
-		scene.RequestNativeShadows(frame);
-
-		// The producer hook owns cluster requests; DX11 only acquires completed
+		// The producer hook owns requests; DX11 only acquires completed
 		// spatial generations. Unculled delivery is correct on a cold start.
 		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
@@ -154,8 +151,6 @@ namespace NativeLLF
 			globals::state->UpdateFeatureData(globals::state->inWorld);
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
-		if (graphics)
-			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 	}
 
 	void LightingRenderer::ClearGeometryLights()
@@ -185,12 +180,7 @@ namespace NativeLLF
 		}
 		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
-			if (graphics) {
-				globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount(), true);
-			}
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
-		} else if (graphics && IsWorldGeometry()) {
-			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 		}
 	}
 
@@ -208,6 +198,7 @@ namespace NativeLLF
 		const auto capacity = ClusteredLighting::kStrictLightCapacity;
 		const auto count = pass->numLights ? std::min(uint32_t(pass->numLights - 1), capacity) : 0u;
 		const bool interior = Util::IsInterior();
+		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
 		uint32_t collectedCount = 0;
 #if defined(_MSC_VER)
@@ -234,6 +225,7 @@ namespace NativeLLF
 							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
 						}
+						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;
 					}

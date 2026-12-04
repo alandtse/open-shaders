@@ -1226,7 +1226,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 #			if defined(NATIVE_LLF)
 		const bool nativeReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), length(viewPosition), totalLightCount > 0 && inWorld && !nativeReflection);
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !nativeReflection);
 #			endif
 
 		[loop] for (uint i = 0; i < totalLightCount; i++)
@@ -1247,8 +1247,8 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
 #			if defined(NATIVE_LLF)
 			float lightVisibility;
-			NativeLightVisibility(light.nativeShadow, nativeReceiver, lightVisibility);
-			intensityMultiplier *= lerp(1.0, lightVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
+			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightVisibility);
+			intensityMultiplier *= lightVisibility;
 #			else
 			[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 				intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);

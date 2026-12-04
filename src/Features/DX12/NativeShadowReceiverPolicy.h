@@ -7,14 +7,12 @@
 #include <limits>
 #include <span>
 #include <vector>
-#include <unordered_map>
 
 namespace DX12Native::ReceiverGeometry
 {
 	inline constexpr uint32_t kInvalid = UINT32_MAX;
 	inline constexpr uint32_t kOpaque = 1u, kAlphaTest = 2u, kVertexAlpha = 4u,
-		kClampU = 8u, kClampV = 16u, kReceiver = 32u, kCaster = 64u,
-		kSkinned = 128u, kFirstPerson = 256u;
+		kClampU = 8u, kClampV = 16u, kReceiver = 32u, kCaster = 64u;
 	inline constexpr uint32_t kReceiverMask = 1u, kCasterMask = 2u;
 
 	enum class MaterialKind : uint32_t { Unsupported, Opaque, AlphaTest };
@@ -50,7 +48,7 @@ namespace DX12Native::ReceiverGeometry
 		uint32_t alphaWordOffset = 0, alphaWidth = 0, alphaHeight = 0, alphaCompare = 0;
 		std::array<float, 4> uvTransform{};
 		float materialAlpha = 1.0f, alphaThreshold = 0.0f;
-		uint32_t roomHigh = 0, skinnedPositionOffset = 0;
+		uint32_t reserved0 = 0, reserved1 = 0;
 	};
 	static_assert(sizeof(Record) == 80);
 	static_assert(sizeof(Vertex) == 24);
@@ -84,11 +82,10 @@ namespace DX12Native::ReceiverGeometry
 		std::vector<Record> records;
 		std::vector<std::array<float, 3>> positions, attributes;
 		std::vector<uint32_t> indices, alphaWords;
-		std::unordered_map<uintptr_t, uint32_t> alphaOffsets;
 
 		bool Append(uint64_t identity, uint32_t room, std::span<const Vertex> vertices,
 			std::span<const uint32_t> triangles, const Material& material, const AlphaImage& opacity,
-			bool receiver = true, bool caster = true, uintptr_t alphaIdentity = 0)
+			bool receiver = true, bool caster = true)
 		{
 			if (!identity || (!receiver && !caster) || vertices.empty() || triangles.empty() ||
 				triangles.size() % 3 || records.size() >= (1u << 24u) ||
@@ -112,8 +109,7 @@ namespace DX12Native::ReceiverGeometry
 			}
 			if (!std::ranges::all_of(triangles, [&](uint32_t i) { return i < vertices.size(); }))
 				return false;
-			const auto retained = alphaIdentity ? alphaOffsets.find(alphaIdentity) : alphaOffsets.end();
-			const size_t words = alphaTest && retained == alphaOffsets.end() ? (opacity.texels.size() + 3ull) / 4ull : 0;
+			const size_t words = alphaTest ? (opacity.texels.size() + 3ull) / 4ull : 0;
 			if (words > UINT32_MAX - alphaWords.size())
 				return false;
 
@@ -129,20 +125,16 @@ namespace DX12Native::ReceiverGeometry
 			if (alphaTest) {
 				record.flags |= (material.vertexAlpha ? kVertexAlpha : 0u) |
 					(material.clampU ? kClampU : 0u) | (material.clampV ? kClampV : 0u);
-				record.alphaWordOffset = retained == alphaOffsets.end() ? uint32_t(alphaWords.size()) : retained->second;
+				record.alphaWordOffset = uint32_t(alphaWords.size());
 				record.alphaWidth = opacity.width;
 				record.alphaHeight = opacity.height;
 				record.alphaCompare = material.compare;
 				record.uvTransform = material.uvTransform;
 				record.materialAlpha = material.alpha;
 				record.alphaThreshold = material.threshold;
-				if (words) {
-					alphaWords.resize(alphaWords.size() + words, 0u);
-					for (size_t i = 0; i < opacity.texels.size(); ++i)
-						alphaWords[record.alphaWordOffset + i / 4] |= uint32_t(opacity.texels[i]) << (8u * (i & 3u));
-					if (alphaIdentity)
-						alphaOffsets.emplace(alphaIdentity, record.alphaWordOffset);
-				}
+				alphaWords.resize(alphaWords.size() + words, 0u);
+				for (size_t i = 0; i < opacity.texels.size(); ++i)
+					alphaWords[record.alphaWordOffset + i / 4] |= uint32_t(opacity.texels[i]) << (8u * (i & 3u));
 			}
 			for (const auto& v : vertices) {
 				positions.push_back(v.position);

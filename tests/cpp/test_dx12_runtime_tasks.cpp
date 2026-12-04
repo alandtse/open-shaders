@@ -2,6 +2,7 @@
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/DX12/NativeLightHierarchyPolicy.h"
 #include "Features/DX12/NativeShadowReceiverPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
@@ -21,20 +22,18 @@
 #include <tuple>
 #include <vector>
 
-TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
+TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
 	CHECK(TaskWorkerCount(0) == 1);
 	CHECK(TaskWorkerCount(1) == 1);
-	CHECK(TaskWorkerCount(3) == 2);
 	CHECK(TaskWorkerCount(4) == 2);
-	CHECK(TaskWorkerCount(5) == 3);
-	CHECK(TaskWorkerCount(6) == 3);
-	CHECK(TaskWorkerCount(8) == 4);
-	CHECK(TaskWorkerCount(12) == 6);
-	CHECK(TaskWorkerCount(16) == 8);
-	CHECK(TaskWorkerCount(24) == 12);
-	CHECK(TaskWorkerCount(32) == 16);
+	CHECK(TaskWorkerCount(6) == 2);
+	CHECK(TaskWorkerCount(8) == 3);
+	CHECK(TaskWorkerCount(12) == 4);
+	CHECK(TaskWorkerCount(16) == 5);
+	CHECK(TaskWorkerCount(24) == 8);
+	CHECK(TaskWorkerCount(32) == 10);
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
 	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
@@ -854,5 +853,54 @@ TEST_CASE("Native opacity contract distinguishes missing alpha from transparent 
 	CHECK(AlphaPass(128.0f / 255.0f, 0.5f, 6));
 }
 
+TEST_CASE("Native light hierarchy probabilities include the prepared and dynamic root mixture", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	const std::array<Emitter, 3> lights{{
+		{ { 0, 0, 0 }, 20.0f, 3.0f, 0, 1 },
+		{ { 0, 0, 0 }, 20.0f, 1.0f, 1, 2 },
+		{ { 0, 0, 0 }, 20.0f, 0.0f, 2, 3 }
+	}};
+	const auto publication = Publish(10, 4, lights, 1);
+	REQUIRE(publication.prepared->nodes.size() == 1);
+	REQUIRE(publication.dynamic->nodes.size() == 1);
+	const auto a = Select(publication, { 0, 0, 1 }, 1, 0.5);
+	const auto b = Select(publication, { 0, 0, 1 }, 1, 0.9);
+	CHECK(a.inventoryIndex == 0);
+	CHECK(a.probability == 0.75);
+	CHECK(b.inventoryIndex == 1);
+	CHECK(b.probability == 0.25);
+	CHECK(Select(publication, { 1000, 0, 0 }, 1, 0.5).inventoryIndex == kInvalid);
+}
 
+TEST_CASE("Native light hierarchy retains unchanged prepared topology and refits moving emitters", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	std::array<Emitter, 4> lights{{
+		{ { 0, 0, 0 }, 10, 2, 0, 100 },
+		{ { 2, 0, 0 }, 10, 2, 1, 101 },
+		{ { 10, 0, 0 }, 10, 1, 2, 102 },
+		{ { 12, 0, 0 }, 10, 1, 3, 103 }
+	}};
+	const auto old = Publish(9, 1, lights, 2);
+	lights[2].center[0] = 11;
+	lights[2].strength = 3;
+	const auto next = Publish(9, 2, lights, 2, &old);
+	CHECK(next.prepared == old.prepared);
+	REQUIRE(next.dynamic != old.dynamic);
+	CHECK(next.dynamic->nodes.front().lower[0] == 11);
+	CHECK(next.dynamic->nodes.front().strength == 4);
+	CHECK(old.dynamic->nodes.front().lower[0] == 10);
+	const auto changedScope = Publish(10, 3, lights, 2, &next);
+	CHECK(changedScope.prepared != next.prepared);
+	CHECK(changedScope.dynamic != next.dynamic);
+}
 
+TEST_CASE("Native light hierarchy never zeroes a positive branch probability", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	CHECK(BranchProbability(1e-30, 1e30) > 0.0);
+	CHECK(BranchProbability(1e30, 1e-30) < 1.0);
+	CHECK(BranchProbability(0.0, 1.0) == 0.0);
+	CHECK(BranchProbability(1.0, 0.0) == 1.0);
+}

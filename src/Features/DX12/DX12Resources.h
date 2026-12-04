@@ -2,7 +2,6 @@
 
 #include "Feature.h"
 #include "NativeCasterSource.h"
-#include "NativeShadowMaterial.h"
 #include "RE/B/BSTEvent.h"
 #include "RE/P/PositionPlayerEvent.h"
 #include "SpatialGrid.h"
@@ -53,7 +52,7 @@ namespace DX12
 		int32_t blockIndex = -1;  // -1: entire NIF/model unresolved.
 	};
 
-	/** @brief Immutable triangle geometry and the native receiver/opacity description. */
+	/** @brief The preparation publishes triangle geometry without textures or materials. */
 	struct Shape
 	{
 		uint64_t identity = 0;
@@ -62,8 +61,6 @@ namespace DX12
 		std::vector<float3> positions;
 		std::vector<uint32_t> indices;
 		std::array<float, 12> transform{};
-		std::shared_ptr<const DX12Native::ReceiverGeometry::Surface> receiver;
-		uint64_t ByteSize() const { return uint64_t(positions.size()) * sizeof(float3) + uint64_t(indices.size()) * sizeof(uint32_t) + (receiver ? receiver->ByteSize() : 0); }
 	};
 
 	struct Tile

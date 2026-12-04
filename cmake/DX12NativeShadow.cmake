@@ -1,4 +1,4 @@
-# Native Scene SM6.5 camera-driven RayQuery and independent fog.
+# Native Scene SM6.5 RayQuery. FXC still handles only early DX11 depth capture.
 if(NOT DEFINED NATIVE_SHADER_SOURCE_ROOT)
     set(NATIVE_SHADER_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
@@ -19,7 +19,27 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )
+    set(_shadow_rt_source
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
+    )
+    set(_slices_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
+    add_custom_command(
+        OUTPUT "${_slices_dxil}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+        COMMAND
+            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
+            NATIVE_LIGHT_SLICES=1 -I
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
+            "${_shadow_rt_source}"
+        DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
+        VERBATIM
+    )
+    list(APPEND _shadow_outputs "${_slices_dxil}")
+    # Sampled native shadow kernels. Runtime binding is introduced only after
+    # geometry/opacity residency and the combined-mask consumer are ready.
     foreach(_sampled_shader IN ITEMS TraceNativeShadowMask ReconstructNativeShadowMask)
         set(_sampled_source
             "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/${_sampled_shader}.hlsl6")
@@ -35,7 +55,9 @@ if(NATIVE_SHADOW_DXC)
             DEPENDS
                 "${_sampled_source}"
                 "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowReceiver.hlsli"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightSampling.hlsli"
                 "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowOutput.hlsli"
             VERBATIM
         )
         list(APPEND _shadow_outputs "${_sampled_dxil}")
@@ -131,6 +153,6 @@ if(NATIVE_SHADOW_DXC)
 else()
     message(
         WARNING
-        "DXC not found; Native Scene sampled shadow bytecode unavailable"
+        "DXC not found; Native Scene raw shadowmask bytecode unavailable"
     )
 endif()

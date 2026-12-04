@@ -1,5 +1,4 @@
 #include "DX12NativeRuntimeCapture.h"
-#include "NativeShadowMaterialCapture.h"
 #include "DX12TaskScheduler.h"
 #include "DX12ShapeEquivalence.h"
 #include "SystemMemoryBudget.h"
@@ -156,7 +155,6 @@ namespace DX12Native
 				reinterpret_cast<uintptr_t>(candidate.indices), candidate.vertexCount, uint32_t(indexCount), candidate.stride, 0 };
 			packet.sourceCenter = center;
 			packet.transform = candidate.transform;
-			packet.material = candidate.material;
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
 			packet.centerX = candidate.centerX;
@@ -229,9 +227,6 @@ namespace DX12Native
 			return false;
 		}
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
-		shape->receiver = ReceiverGeometry::ResolveSurface(packet.material, packet.vertices.data(), packet.vertexCount, packet.stride);
-		if (!shape->receiver)
-			return false;
 
 		const auto grid = globals::features::dx12Resources.GetGrid();
 		if (!grid || !grid->requested.front().scope ||

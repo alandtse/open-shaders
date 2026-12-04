@@ -27,7 +27,6 @@ namespace DX12
 		std::shared_ptr<const CapturedMeshSlice> mesh;
 		std::array<float, 12> transform{};
 		CasterSource casterSource;
-		DX12Native::ReceiverGeometry::MaterialSource material;
 	};
 
 	struct UnattachedModelPlacement

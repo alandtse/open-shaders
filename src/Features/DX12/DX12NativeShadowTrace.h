@@ -2,13 +2,15 @@
 
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "DX12NativeAcceleration.h"
-#include "Globals.h"
+#include "DX12NativeRasterCapture.h"
 #include "GraphicsInterop.h"
+#include "VideoMemoryBudget.h"
+
 #include <array>
-#include <functional>
 #include <atomic>
 #include <memory>
-#include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
 namespace NativeLLF { struct Frame; }
@@ -16,79 +18,114 @@ namespace NativeLLF { struct Frame; }
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
+	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
+	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
+
+	/** @brief Shadow-only behavior. Live matched values override companion fallbacks. */
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
-		uint32_t traceStride = 1;
 		bool captureDebugLights = false;
-		bool reconstruct = true;
-		float reach = 1.0f, nearExclusionRadius = 0.0f;
-		float primaryNear = 0.1f, primaryFar = 100000.0f;
-		globals::FrameBuffer camera{};
-		bool firstPerson = false;
-		bool dynamicBudget = false;
-		uint32_t minimumDensity = 4u; // Axis samples per eight pixels.
-		float budgetUtilization = 0.7f;
+		uint32_t debugPreparedCount = 0;
+		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
+		float nearExclusionRadius = kOffloadingNearRadius;
+		bool overdrive = false;
+		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
-	// Fixed output extent per camera view, independent of inventory size.
-	// All referenced producer resources remain alive through this dispatch fence.
+	/** @brief One trace dispatch: its per-light visibility words and the inputs it holds until its fence retires. */
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
-		std::shared_ptr<const NativeLLF::Frame> inventory;
-		std::shared_ptr<const void> lightResources;
-		std::unique_ptr<WrappedResource> mask, distance;
-		winrt::com_ptr<ID3D12Resource> rawMask, identity, constants;
+		std::shared_ptr<const RasterFrame> raster;
+		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		winrt::com_ptr<ID3D12Fence> readyFence;
-		winrt::com_ptr<ID3D11Fence> sharedReady;
-		uint64_t readyValue = 0, sharedValue = 0, allocationBytes = 0;
-		uint32_t frame = 0, width = 0, height = 0, words = 0;
-		bool reconstruct = true;
-		// Slot-local query resources share the existing producer/consumer lifetime.
-		winrt::com_ptr<ID3D12QueryHeap> timingQueries;
-		winrt::com_ptr<ID3D12Resource> timingReadback;
-		uint64_t requestQpc = 0, submitQpc = 0, consumerQpc = 0, calibratedGpu = 0, calibratedCpu = 0;
-		uint32_t density = 8;
-		bool timingPending = false, calibrationValid = false;
+		uint64_t readyValue = 0, allocationBytes = 0;
+		uint32_t frame = 0, width = 0, height = 0;
+		uint32_t maskWidth = 0, maskHeight = 0;
+		uint32_t quality = kShadowQualityOffloading;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
+		uint64_t uploadedInventoryRevision = 0;
+		uint32_t pipelineVariant = 0;
+		// Packed R32_UINT occlusion words, one bit per inventory index.
+		// The DX11 consumer retains this frame through its completion fence.
+		std::unique_ptr<WrappedResource> lightVisibility;
+		winrt::com_ptr<ID3D12DescriptorHeap> clearDescriptors;
+		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
+		uint64_t lightVisibilityValue = 0;
+		uint32_t lightVisibilityCapacity = 0;
+		uint32_t visibilityLightCount = 0;
 	};
 
+	/** @brief Native Scene DXR1.1 RayQuery dispatch, independent of Native Lighting and FSR. */
 	class ShadowMaskTrace
 	{
 	public:
-		enum class Outcome : uint8_t { None, NoScene, NoLights, NoCamera, NoFreeSlot, Failed, Dispatched };
-		ShadowMaskTrace();
+		enum class Outcome : uint8_t
+		{
+			None,
+			InitializationFailed,
+			NoRaster,
+			NoScene,
+			NoLights,
+			NoFreeSlot,
+			ViewportMismatch,
+			Failed,
+			Dispatched
+		};
+		Outcome LastOutcome() const { return lastOutcome.load(std::memory_order_relaxed); }
+		uint32_t LastLightCount() const { return lastLightCount.load(std::memory_order_relaxed); }
+		uint32_t LastVisibilityCount() const { return lastVisibilityCount.load(std::memory_order_relaxed); }
+		void ReportSkipped(Outcome outcome)
+		{
+			lastLightCount.store(0, std::memory_order_relaxed);
+			lastVisibilityCount.store(0, std::memory_order_relaxed);
+			lastOutcome.store(outcome, std::memory_order_relaxed);
+		}
 		~ShadowMaskTrace();
-		void Reset();
-		void ReportSkipped(Outcome outcome);
-		Outcome LastOutcome() const;
-		uint32_t LastLightCount() const;
-		uint32_t LastTraceStride() const;
-		uint32_t LastDensity() const;
-		float LastGpuMs() const;
-		float LastBudgetMs() const;
-		float LastQueueMs() const;
-		// A negative interval means no valid GPU sample is available yet.
-		float LastConsumerDependencyMs() const;
-		bool LastConsumerReadyAtBind() const;
-		uint32_t LastConsumerTimingFrame() const;
-		uint64_t InvalidConsumerTimingSamples() const;
-		uint64_t DroppedConsumerTimingSamples() const;
-		// Render-thread only. The existing GPU dependency is bracketed by optional DX11 queries.
-		bool WaitForConsumer(const ShadowMaskFrame& frame);
-		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
-		// Record and submit synchronously on the engine render thread; GPU completion is queue-ordered.
-		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
-			std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
-			std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters);
+		/** @brief Release completed, unborrowed inputs before the next raster capture. */
+		void BeginFrame(uint32_t frame);
+		/** @brief Prepare immutable pipeline state on the native CPU executor. */
+		void Prepare(const GraphicsBackend& requested);
+		void Dispatch(const GraphicsBackend& backend, std::shared_ptr<const RasterFrame> raster,
+			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
+			uint32_t frame, const ShadowTraceControls& controls);
+		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const
+		{
+			return current && current->frame == frame ? current : nullptr;
+		}
+		void Reset()
+		{
+			current.reset();
+			warmup.reset();
+			ReportSkipped(Outcome::None);
+			initializationFailed.fill(false);
+			failureLogged = false;
+		}
+
 	private:
-		struct State;
-		std::shared_ptr<State> state;
+		struct Warmup;
+		std::shared_ptr<Warmup> warmup;
+		void AdoptWarmup();
+		void Initialize(const GraphicsBackend& requested, uint32_t variant);
+		GraphicsBackend backend;
+		winrt::com_ptr<ID3D12Fence> completion;
+		SharedFence visibilityReady;
+		std::array<winrt::com_ptr<ID3D12RootSignature>, 2> roots;
+		std::array<winrt::com_ptr<ID3D12PipelineState>, kShadowTracePipelineCount> pipelines;
+		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
+		std::shared_ptr<ShadowMaskFrame> current;
+		uint64_t nextFence = 0;
+		VideoMemoryBudget videoBudget;
+		std::array<bool, kShadowTracePipelineCount> initializationFailed{};
+		bool failureLogged = false;
+		std::atomic<Outcome> lastOutcome{ Outcome::None };
+		std::atomic<uint32_t> lastLightCount{ 0 };
+		std::atomic<uint32_t> lastVisibilityCount{ 0 };
 	};
 }

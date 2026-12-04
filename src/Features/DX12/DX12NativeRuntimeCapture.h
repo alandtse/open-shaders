@@ -25,7 +25,6 @@ namespace DX12Native
 		float centerX = 0, centerY = 0;
 		bool requiresStability = false;  // Render-pass-only shapes must be stationary for several frames.
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
-		ReceiverGeometry::MaterialSource material;
 	};
 
 	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
@@ -53,7 +52,6 @@ namespace DX12Native
 			float centerX = 0, centerY = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
-			ReceiverGeometry::MaterialSource material;
 		};
 		bool Process(const Packet& packet);
 		void Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept;

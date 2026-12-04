@@ -1464,7 +1464,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 
 #					else
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), length(viewPosition), lightCount > 0 && inWorld && !inReflection);
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
 #					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -1495,8 +1495,8 @@ PS_OUTPUT main(PS_INPUT input)
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
-			if (lobeVisible && NativeLightVisibility(light.nativeShadow, nativeReceiver, lightShadow))
-				lightShadow = lerp(1.0, lightShadow, NativeSurfaceShadowStrength(lightDist, light.radius));
+			if (lobeVisible)
+				ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightShadow);
 #					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{
