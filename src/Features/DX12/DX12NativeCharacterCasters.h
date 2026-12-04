@@ -18,6 +18,9 @@
 #include <directx/d3dx12.h>
 
 #include <algorithm>
+#include <atomic>
+#include <functional>
+#include <mutex>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -55,8 +58,10 @@ namespace DX12Native
 		}
 	};
 
-	class NativeCharacterCasters
+	class NativeCharacterCasters : public std::enable_shared_from_this<NativeCharacterCasters>
 	{
+		struct RigidInstance;
+		struct FrameRequest;
 		static winrt::com_ptr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes,
 			D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags)
 		{
@@ -386,7 +391,7 @@ namespace DX12Native
 				});
 				if (firstPerson) {
 					result.receiver = true;
-					result.caster = false;
+					result.caster = true; // First-person-only instance mask keeps these out of world and fog rays.
 					result.firstPerson = true;
 					if (auto* first = actor->Get3D(true); first && first != root.get())
 						Util::ForEachGeometry(first, [&](RE::BSGeometry* geometry) {
@@ -502,49 +507,98 @@ namespace DX12Native
 			movers.push_back({ found->second, transform });
 		}
 
-		void Reset()
+		using Resolver = std::function<std::shared_ptr<const CharacterCasterFrame>()>;
+
+		// Engine observation only: the worker receives owned vertices, indices,
+		// material paths, bone transforms and current rigid instance transforms.
+		Resolver Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope)
 		{
-			combined.reset();
-			current.reset();
-			attemptedFrame = UINT32_MAX;
-			attemptedScope = 0;
-			moverFrame = UINT32_MAX;
-			moverScope = 0;
-			movers.clear();
-			seenMovers.clear();
-			moverMeshes.clear();
+			if (!scope)
+				return {};
+			if (!observed || observed->frame != frame || observed->scope != scope) {
+				auto request = std::make_shared<FrameRequest>();
+				request->frame = frame;
+				request->scope = scope;
+				request->snapshot = Capture();
+				if (moverScope == scope) {
+					for (const auto& [key, mesh] : moverMeshes) {
+						// Previous observation discovers the mesh, never its current pose.
+						// Re-read the live transform and validate unchanged buffer identity.
+						if (uint32_t(frame - mesh->lastFrame) > 1u || !mesh->geometry ||
+							mesh->geometry->GetAppCulled() || request->instances.size() >= kMaxMovers)
+							continue;
+						const auto& runtime = mesh->geometry->GetGeometryRuntimeData();
+						const auto* tri = mesh->geometry->AsTriShape();
+						if (!tri || runtime.skinInstance || !runtime.rendererData ||
+							reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData) != key[1] ||
+							reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData) != key[2] ||
+							runtime.vertexDesc.GetSize() != key[5])
+							continue;
+						const auto counts = tri->GetTrishapeRuntimeData();
+						if (counts.vertexCount != key[3] || counts.triangleCount != key[4])
+							continue;
+						const auto transform = Rows(mesh->geometry->world);
+						if (!Finite(transform))
+							continue;
+						const auto room = reinterpret_cast<uintptr_t>(ClusteredLighting::GetParentRoomNode(mesh->geometry.get()));
+						request->instances.push_back({ mesh, transform, room });
+					}
+				}
+				std::erase_if(moverMeshes, [&](const auto& entry) {
+					return uint32_t(frame - entry.second->lastFrame) > kMoverRetentionFrames;
+				});
+				observed = std::move(request);
+			}
+			return [self = shared_from_this(), backend, request = observed] {
+				return self->Resolve(backend, *request);
+			};
 		}
+
 		std::shared_ptr<const CharacterCasterFrame> Get(uint32_t frame, uint32_t scope) const
 		{
-			if (combined && combined->Submitted(frame, scope))
-				return combined;
-			return current && current->Submitted(frame, scope) ? current : nullptr;
+			auto result = published.load(std::memory_order_acquire);
+			return result && result->Submitted(frame, scope) ? result : nullptr;
 		}
-		const std::string& Failure() const { return failure; }
-		uint32_t RejectedParts() const { return rejectedParts; }
-
-		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval)
+		std::string Failure() const
 		{
-			if (!scope || (attemptedFrame == frame && attemptedScope == scope))
-				return;
+			const auto result = publishedFailure.load(std::memory_order_acquire);
+			return result ? *result : std::string{};
+		}
+		uint32_t RejectedParts() const { return publishedRejected.load(std::memory_order_relaxed); }
+
+	private:
+		std::shared_ptr<const CharacterCasterFrame> Resolve(const GraphicsBackend& backend, FrameRequest& request)
+		{
+			// Only native workers acquire this lock. World and first-person
+			// jobs share the same build and immutable submitted result.
+			std::scoped_lock lock(producerMutex);
+			if (request.resolved)
+				return request.result;
+			request.resolved = true;
+			const auto frame = request.frame, scope = request.scope;
+			if (attemptedScope == scope && attemptedFrame != UINT32_MAX &&
+				int32_t(frame - attemptedFrame) < 0)
+				return {};
 			attemptedFrame = frame;
 			attemptedScope = scope;
 			combined.reset();
+			published.store(nullptr, std::memory_order_release);
 			for (auto& slot : moverSlots)
 				if (slot && slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					slot->actorSource.reset();
 					slot->rigidResources.clear();
 				}
-			const bool reuseActor = interval == 2u && current && current->allowedAge == 1u &&
-			                        frame - current->frame == 1u && current->Submitted(frame, scope);
-			if (!reuseActor)
-				PublishActor(backend, frame, scope, interval);
-			PublishMovers(backend, frame, scope);
-			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
+			PublishActor(backend, frame, scope, std::move(request.snapshot));
+			PublishMovers(backend, frame, scope, request.instances);
+			request.result = combined && combined->Submitted(frame, scope) ? combined :
+				(current && current->Submitted(frame, scope) ? current : nullptr);
+			published.store(request.result, std::memory_order_release);
+			publishedRejected.store(rejectedParts, std::memory_order_relaxed);
+			publishedFailure.store(std::make_shared<const std::string>(failure), std::memory_order_release);
+			return request.result;
 		}
 
-	private:
-		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval)
+		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, Snapshot snapshot)
 		{
 			current.reset();
 			std::shared_ptr<CharacterCasterFrame>* selected = nullptr;
@@ -566,7 +620,6 @@ namespace DX12Native
 					failure = "Character caster frame pool busy";
 					return;
 				}
-				auto snapshot = Capture();
 				rejectedParts = snapshot.rejected;
 				if (snapshot.vertices.empty() || snapshot.indices.empty()) {
 					failure = "No admitted character parts";
@@ -694,7 +747,7 @@ namespace DX12Native
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
 				next->scope = scope;
-				next->allowedAge = interval == 2u ? 1u : 0u;
+				next->allowedAge = 0u;
 				next->parts = uint32_t(geometries.size());
 				next->firstPersonRecord = worldCount;
 				next->receiverGeometry = ReceiverGeometry::GpuTable::Create(device.get(), *receiverTable);
@@ -807,9 +860,9 @@ namespace DX12Native
 			}
 		}
 
-		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope)
+		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, const std::vector<RigidInstance>& frameMovers)
 		{
-			if (moverFrame != frame || moverScope != scope || movers.empty())
+			if (frameMovers.empty())
 				return;
 			try {
 				Initialize(backend);
@@ -852,7 +905,7 @@ namespace DX12Native
 				*selected = next;
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-				instances.reserve(movers.size() + 1);
+				instances.reserve(frameMovers.size() + 2);
 				auto receiverTable = std::make_shared<ReceiverGeometry::Table>();
 				next->receiverSurfaces.clear();
 				if (next->actorSource && next->actorSource->receiverTable) {
@@ -872,11 +925,11 @@ namespace DX12Native
 					appendActor(next->actorSource->firstPersonBottom.get(), next->actorSource->firstPersonRecord, 8);
 				}
 				std::vector<std::pair<std::shared_ptr<RigidMesh>, winrt::com_ptr<ID3D12Resource>>> built;
-				for (const auto& mover : movers) {
+				for (const auto& mover : frameMovers) {
 					auto& mesh = *mover.mesh;
 					auto surface = std::make_shared<ReceiverGeometry::Surface>();
 					surface->material = mesh.part.material.material;
-					surface->roomIdentity = mesh.part.material.roomIdentity;
+					surface->roomIdentity = mover.roomIdentity;
 					surface->attributes = mesh.part.attributes;
 					if (surface->material.kind == ReceiverGeometry::MaterialKind::AlphaTest) {
 						surface->opacity = ReceiverGeometry::LoadOpacity(mesh.part.material.opacityPath);
@@ -932,7 +985,7 @@ namespace DX12Native
 					if (!ReceiverGeometry::AppendSurface(*receiverTable, mesh.part.identity, mesh.positions, mesh.indices, surface.get()))
 						continue;
 					next->receiverSurfaces.push_back(std::move(surface));
-					instance.InstanceMask = 0x07;
+					instance.InstanceMask = mesh.part.material.material.kind == ReceiverGeometry::MaterialKind::AlphaTest ? 0x03 : 0x07;
 					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
@@ -1005,7 +1058,21 @@ namespace DX12Native
 		{
 			std::shared_ptr<RigidMesh> mesh;
 			Bone transform;
+			uint64_t roomIdentity = 0;
 		};
+		struct FrameRequest
+		{
+			uint32_t frame = 0, scope = 0;
+			Snapshot snapshot;
+			std::vector<RigidInstance> instances;
+			bool resolved = false; // worker-owned under producerMutex
+			std::shared_ptr<const CharacterCasterFrame> result;
+		};
+		std::shared_ptr<FrameRequest> observed; // engine thread only
+		std::mutex producerMutex;
+		std::atomic<std::shared_ptr<const CharacterCasterFrame>> published;
+		std::atomic<std::shared_ptr<const std::string>> publishedFailure;
+		std::atomic<uint32_t> publishedRejected{ 0 };
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
