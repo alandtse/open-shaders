@@ -178,7 +178,8 @@ namespace DX12Native
 			next.triangle.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			next.triangle.Triangles.IndexCount = UINT(shape->indices.size());
 			next.inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-			next.inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+			next.inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
+			                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
 			next.inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 			next.inputs.NumDescs = 1;
 			next.inputs.pGeometryDescs = &next.triangle;
@@ -226,18 +227,108 @@ namespace DX12Native
 			bottom->offset = batch.slices[i].result;
 			a_build.bottomLevels.push_back(std::move(bottom));
 		}
+		using CompactedSize = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC;
+		const uint64_t sizeBytes = planned.size() * sizeof(CompactedSize);
+		a_build.compactedSizes = Buffer(sizeBytes, D3D12_HEAP_TYPE_DEFAULT,
+			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASCompactedSizes");
+		a_build.compactedSizeReadback = Buffer(sizeBytes, D3D12_HEAP_TYPE_READBACK,
+			D3D12_RESOURCE_STATE_COPY_DEST, L"DX12NativeScene::BLASCompactedSizeReadback");
 		Begin(a_build);
 		for (size_t i = 0; i < planned.size(); ++i) {
 			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 			build.Inputs = planned[i].inputs;
 			build.DestAccelerationStructureData = results->GetGPUVirtualAddress() + batch.slices[i].result;
 			build.ScratchAccelerationStructureData = a_build.scratch->GetGPUVirtualAddress() + batch.slices[i].scratch;
-			a_build.commands->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC size{};
+			size.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+			size.DestBuffer = a_build.compactedSizes->GetGPUVirtualAddress() + i * sizeof(CompactedSize);
+			a_build.commands->BuildRaytracingAccelerationStructure(&build, 1, &size);
+		}
+		const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
+		a_build.commands->ResourceBarrier(1, &barrier);
+		const auto readable = CD3DX12_RESOURCE_BARRIER::Transition(a_build.compactedSizes.get(),
+			D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		a_build.commands->ResourceBarrier(1, &readable);
+		a_build.commands->CopyResource(a_build.compactedSizeReadback.get(), a_build.compactedSizes.get());
+		Submit(a_build);
+		return true;
+	}
+
+	void AccelerationScene::QueueCompaction(const Build& a_build)
+	{
+		if (!a_build.compactedSizeReadback)
+			return;
+		using CompactedSize = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC;
+		const D3D12_RANGE read{ 0, a_build.bottomLevels.size() * sizeof(CompactedSize) };
+		void* mapped = nullptr;
+		if (FAILED(a_build.compactedSizeReadback->Map(0, &read, &mapped)))
+			return;
+		Compaction compaction;
+		for (size_t i = 0; i < a_build.bottomLevels.size(); ++i) {
+			compaction.sources.push_back(a_build.bottomLevels[i]);
+			compaction.sizes.push_back(static_cast<const CompactedSize*>(mapped)[i].CompactedSizeInBytes);
+		}
+		const D3D12_RANGE noWrite{ 0, 0 };
+		a_build.compactedSizeReadback->Unmap(0, &noWrite);
+		compactions.push_back(std::move(compaction));
+	}
+
+	bool AccelerationScene::BuildCompaction(Build& a_build, const Compaction& a_compaction)
+	{
+		ZoneScopedN("DX12::Acceleration::CompactBLAS");
+		std::vector<std::shared_ptr<const BottomLevel>> sources;
+		std::vector<uint64_t> sizes;
+		for (size_t i = 0; i < a_compaction.sources.size(); ++i) {
+			if (!IsLive(a_compaction.sources[i]))
+				continue;
+			sources.push_back(a_compaction.sources[i]);
+			sizes.push_back(a_compaction.sizes[i]);
+		}
+		if (sources.empty())
+			return false;
+		const auto plan = PlanCompaction(sizes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT,
+			sources.front()->acceleration->GetDesc().Width, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+		if (plan.offsets.empty())
+			return false;
+
+		const auto results = Buffer(plan.bytes, D3D12_HEAP_TYPE_DEFAULT,
+			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::CompactedBLAS");
+		a_build.bottomLevels.reserve(sources.size());
+		for (size_t i = 0; i < sources.size(); ++i) {
+			auto bottom = std::make_shared<BottomLevel>();
+			bottom->shape = sources[i]->shape;
+			bottom->acceleration = results;
+			bottom->offset = plan.offsets[i];
+			a_build.bottomLevels.push_back(std::move(bottom));
+		}
+		a_build.compacted = std::move(sources);
+		Begin(a_build);
+		for (size_t i = 0; i < a_build.compacted.size(); ++i) {
+			const auto& source = *a_build.compacted[i];
+			a_build.commands->CopyRaytracingAccelerationStructure(results->GetGPUVirtualAddress() + plan.offsets[i],
+				source.acceleration->GetGPUVirtualAddress() + source.offset,
+				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
 		}
 		const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
 		a_build.commands->ResourceBarrier(1, &barrier);
 		Submit(a_build);
 		return true;
+	}
+
+	void AccelerationScene::ApplyCompaction(const Build& a_build)
+	{
+		for (size_t i = 0; i < a_build.compacted.size(); ++i) {
+			if (!IsLive(a_build.compacted[i]))
+				continue;
+			bottoms[a_build.compacted[i]->shape->mesh] = a_build.bottomLevels[i];
+			topStale = true;
+		}
+	}
+
+	bool AccelerationScene::IsLive(const std::shared_ptr<const BottomLevel>& a_bottom) const
+	{
+		const auto found = bottoms.find(a_bottom->shape->mesh);
+		return found != bottoms.end() && found->second == a_bottom;
 	}
 
 	bool AccelerationScene::BuildTop(Build& a_build)
@@ -324,11 +415,15 @@ namespace DX12Native
 		for (auto& build : builds) {
 			if (!build.fence || build.fence > done)
 				continue;
-			if (build.generation == generation) {
+			// A copy stays valid across revisions while its source is still the mesh's bottom level.
+			if (!build.compacted.empty())
+				ApplyCompaction(build);
+			else if (build.generation == generation) {
 				for (const auto& bottom : build.bottomLevels)
 					bottoms[bottom->shape->mesh] = bottom;
 				if (build.top)
 					published = build.top;
+				QueueCompaction(build);
 			}
 			build = {};
 		}
@@ -339,6 +434,8 @@ namespace DX12Native
 		++generation;
 		target.reset();
 		bottoms.clear();
+		compactions.clear();
+		topStale = false;
 		published.reset();
 		targetRevision = 0;
 		targetScope = 0;
@@ -372,10 +469,15 @@ namespace DX12Native
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
+			// A dead entry holds its batch's buffer until the scene is current, which a refused allocation can prevent.
+			std::erase_if(compactions, [&](const Compaction& pending) {
+				return std::ranges::none_of(pending.sources, [&](const auto& source) { return IsLive(source); });
+			});
 		}
 		if (!target)
 			return;
-		if (published && published->geometryRevision == targetRevision && published->scope == targetScope)
+		const bool current = published && published->geometryRevision == targetRevision && published->scope == targetScope;
+		if (current && !topStale && compactions.empty())
 			return;
 
 		Build* available = nullptr;
@@ -409,14 +511,32 @@ namespace DX12Native
 			}
 			if (pending)
 				return;
+			if (current) {
+				while (!compactions.empty()) {
+					const auto compaction = std::move(compactions.back());
+					compactions.pop_back();
+					try {
+						if (BuildCompaction(*available, compaction))
+							return;
+					} catch (const AllocationDeferred&) {
+						*available = {};  // A batch the budget refuses stays uncompacted.
+					}
+				}
+				// One rebuild picks up every compacted batch.
+				if (!topStale || std::ranges::any_of(builds, [](const auto& build) { return !build.compacted.empty(); }))
+					return;
+			}
 			if (!std::ranges::any_of(builds, [&](const auto& build) {
 					return build.generation == generation && build.top != nullptr;
 				})) {
-				if (!BuildTop(*available))
+				if (BuildTop(*available))
+					topStale = false;
+				else
 					*available = {};
 			}
 		} catch (const AllocationDeferred&) {
-			budgetDeferred = true;
+			// A refused rebuild of a published TLAS leaves the revision served.
+			budgetDeferred = !current;
 			if (!available->fence)
 				*available = {};
 		} catch (const std::exception& error) {
