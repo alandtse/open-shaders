@@ -1,4 +1,5 @@
 #include "DX12NativeScene.h"
+#include "NativeShadowMaterialCapture.h"
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
@@ -349,7 +350,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	if (!tri || geometry.AsDynamicTriShape())
 		return;
 	const auto& runtime = geometry.GetGeometryRuntimeData();
-	if (runtime.skinInstance || runtime.alphaProperty || !runtime.rendererData ||
+	if (runtime.skinInstance || !runtime.rendererData ||
 		!runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData)
 		return;
 	// Ignore effects, sky, water and other non-lighting draws; geometry only.
@@ -384,7 +385,11 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
 		return;
 
+	auto material = DX12Native::ReceiverGeometry::CaptureMaterial(geometry, desc);
+	if (!material)
+		return;
 	DX12Native::RuntimeGeometryCandidate candidate;
+	candidate.material = std::move(*material);
 	candidate.referenceKey = reference && file && !file->GetFilename().empty() ?
 	                             std::format("{:06X}:{}", reference->GetLocalFormID(), file->GetFilename()) :
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));

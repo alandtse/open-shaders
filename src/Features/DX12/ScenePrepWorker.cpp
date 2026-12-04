@@ -1,4 +1,5 @@
 #include "ScenePrepWorker.h"
+#include "NativeShadowMaterialCapture.h"
 #include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
 
@@ -151,6 +152,7 @@ namespace DX12
 			uint32_t firstIndex = 0;
 			uint32_t indexCount = 0;
 			uint32_t stride = 0;
+			DX12Native::ReceiverGeometry::MaterialSource material;
 		};
 
 		enum class GeometryInspectResult : uint8_t
@@ -182,10 +184,6 @@ namespace DX12
 				property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kRefraction,
 					RE::BSShaderProperty::EShaderPropertyFlag::kTempRefraction)) {
 				return GeometryInspectResult::SkippedNonShadow;
-			}
-			if (runtime.alphaProperty) {
-				a_outReason = "alpha-dependent shape (textures required)";
-				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
 			if (!rendererData || !rendererData->rawVertexData || !rendererData->rawIndexData) {
@@ -221,6 +219,12 @@ namespace DX12
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
 			a_out.stride = stride;
+			auto material = DX12Native::ReceiverGeometry::CaptureMaterial(a_geom, desc);
+			if (!material) {
+				a_outReason = "unsupported native receiver material";
+				return GeometryInspectResult::Rejected;
+			}
+			a_out.material = std::move(*material);
 			return GeometryInspectResult::Accepted;
 		}
 
@@ -303,7 +307,7 @@ namespace DX12
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
 					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
-					extracted.stride, extracted.firstIndex } });
+					extracted.stride, extracted.firstIndex }, std::move(extracted.material) });
 		}
 
 		struct CachedDecodedMesh
@@ -318,6 +322,7 @@ namespace DX12
 			uint32_t ordinal = 0;
 			std::shared_ptr<const CachedDecodedMesh> mesh;
 			AffineTransform toModel{};
+			std::shared_ptr<const DX12Native::ReceiverGeometry::Surface> receiver;
 		};
 
 		struct CachedModelExtraction
@@ -380,8 +385,15 @@ namespace DX12
 			}
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
 			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
-			a_out.bytes += 128ull + mesh->bytes;
-			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform });
+			auto receiver = DX12Native::ReceiverGeometry::ResolveSurface(extracted.material, extracted.rawVertices, extracted.vertexCount, extracted.stride);
+			if (!receiver) {
+				uint32_t ignored = 0;
+				RecordRejection(a_out.rejections, ignored, "native opacity unavailable");
+				a_out.missing.emplace_back(int32_t(ordinal), "native opacity unavailable");
+				return;
+			}
+			a_out.bytes += 128ull + mesh->bytes + receiver->ByteSize();
+			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, std::move(receiver) });
 		}
 	}
 
@@ -742,7 +754,7 @@ namespace DX12
 								   uint64_t a_identity, const std::vector<float3>& a_positions,
 								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
 								   std::string_view a_plugin, uint32_t a_localID, std::string_view a_nifPath,
-								   int32_t a_blockIndex, CasterSource a_source = {})
+								   int32_t a_blockIndex, CasterSource a_source = {}, std::shared_ptr<const DX12Native::ReceiverGeometry::Surface> a_receiver = {})
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
@@ -767,7 +779,7 @@ namespace DX12
 
 			++pub.eligibleShapes;
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
-			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
+			                       uint64_t(a_indices.size()) * sizeof(uint32_t) + (a_receiver ? a_receiver->ByteSize() : 0);
 			if (pub.shapes.size() >= kMaxTileShapes || bytes > kMaxTileGeometryBytes - pub.geometryBytes) {
 				budgetExceeded = true;
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, "tile shape or byte budget exceeded");
@@ -784,6 +796,7 @@ namespace DX12
 			shape->positions = a_positions;
 			shape->indices = a_indices;
 			shape->transform = a_transform;
+			shape->receiver = std::move(a_receiver);
 			pub.geometryBytes += bytes;
 			if (a_request.consolidate)
 				batchShapes.push_back({ shape, shapeBounds, bytes });
@@ -973,7 +986,13 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
 					continue;
 				}
-				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, 0, {}, -1, attached.casterSource);
+				auto receiver = DX12Native::ReceiverGeometry::ResolveSurface(attached.material, attached.mesh->vertices.data(),
+					attached.mesh->vertexCount, attached.mesh->stride);
+				if (!receiver) {
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, "native opacity unavailable");
+					continue;
+				}
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, 0, {}, -1, attached.casterSource, std::move(receiver));
 			}
 			rawCache.clear();
 			ContinueModels();
@@ -1089,7 +1108,7 @@ namespace DX12
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.refPlugin, placement.refLocal, placement.nifPath, int32_t(modelShape.ordinal));
+					placement.refPlugin, placement.refLocal, placement.nifPath, int32_t(modelShape.ordinal), {}, modelShape.receiver);
 			}
 		}
 
