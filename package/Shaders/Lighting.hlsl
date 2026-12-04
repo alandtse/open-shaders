@@ -4219,6 +4219,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	if (SharedData::PostWaterComposite && inWorld && !inReflection) {
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, eyeIndex, SampColorSampler);
 		const bool additive = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0;
+#			if defined(EXP_HEIGHT_FOG)
+		color.xyz = ViewMedium::BlendVanillaFog(color.xyz, input.FogParam, input.WorldPosition.xyz, additive);
+#			endif
 		color.xyz = ColorManagement::SceneColor::ScaleAndAddLinear(color.xyz, medium.transmittance, additive ? 0.0.xxx : medium.luminance);
 	} else
 #		endif

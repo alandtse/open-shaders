@@ -659,11 +659,12 @@ void ViewAtmosphere::CompositeAfterWater()
 	context->CSSetShaderResources(110, 3, clouds.data());
 	auto* lightningChannels = sky.texLightningChannels ? sky.texLightningChannels->srv.get() : nullptr;
 	context->CSSetShaderResources(113, 1, &lightningChannels);
-	std::array<ID3D11ShaderResourceView*, 2> depths = {
+	std::array<ID3D11ShaderResourceView*, 3> depths = {
 		Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV),
-		sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr
+		sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr,
+		Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV)
 	};
-	context->CSSetShaderResources(40, 2, depths.data());
+	context->CSSetShaderResources(40, static_cast<uint32_t>(depths.size()), depths.data());
 	std::array<ID3D11SamplerState*, 5> samplers = { linearSampler.get(), nullptr, nullptr, linearSampler.get(), linearSampler.get() };
 	context->CSSetSamplers(0, 5, samplers.data());
 	auto* mainUav = Util::AsReal(main.UAV);
