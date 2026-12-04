@@ -67,8 +67,6 @@ struct DX12NativeScene final : OverlayFeature
 	void RestoreDefaultSettings() override;
 	bool WantsOpaqueRasterReadyHook() const override;
 	void OnOpaqueRasterReady() override;
-	bool WantsDepthPrepassReadyHook() const override;
-	void OnDepthPrepassReady() override;
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
@@ -106,6 +104,13 @@ private:
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	std::array<uint32_t, 2> requestedShadowFrame{ UINT32_MAX, UINT32_MAX };
+	uint32_t latchedShadowFrame = UINT32_MAX;
+	std::array<bool, 2> shadowAcquired{};
+	std::array<std::shared_ptr<const DX12Native::ShadowMaskFrame>, 2> latchedShadows;
+	std::array<std::atomic<uint64_t>, 2> missedShadowSubmissions{};
+	std::atomic<uint32_t> shadowSamples{ DX12Native::SampledShadow::kSampledShadowDefaultSamples };
+	std::atomic<bool> spatialShadowReconstruction{ true };
+	void ClearShadowLatch();
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
