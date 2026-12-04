@@ -205,7 +205,6 @@ namespace NativeLLF
 		const auto capacity = ClusteredLighting::kStrictLightCapacity;
 		const auto count = pass->numLights ? std::min(uint32_t(pass->numLights - 1), capacity) : 0u;
 		const bool interior = Util::IsInterior();
-		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
 		uint32_t collectedCount = 0;
 #if defined(_MSC_VER)
