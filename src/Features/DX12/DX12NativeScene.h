@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief Native scene residency and camera-driven sampled local shadows. */
+/** @brief Native scene residency and camera-driven deterministic per-light shadows. */
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -108,8 +108,9 @@ private:
 	std::array<uint32_t, 2> missedShadowFrame{ UINT32_MAX, UINT32_MAX };
 	std::array<std::atomic<uint64_t>, 2> submittedShadowFrames{}, boundShadowFrames{};
 	std::array<std::shared_ptr<const DX12Native::ShadowMaskFrame>, 2> latchedShadows;
+	std::array<bool, 2> waitedShadowViews{}, attemptedShadowConsumers{};
 	std::array<std::atomic<uint64_t>, 2> missedShadowSubmissions{};
-	std::atomic<uint32_t> shadowSamples{ DX12Native::SampledShadow::kSampledShadowDefaultSamples };
+	std::atomic<uint32_t> shadowTraceStride{ 1u };
 	std::atomic<bool> spatialShadowReconstruction{ true };
 	void ClearShadowLatch();
 	void RetireNativeVisibility();

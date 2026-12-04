@@ -1,17 +1,15 @@
-// Native-only receiver and bounded secondary visibility. No raster input.
+// Native-only receiver; deterministic per-emitter visibility. No raster input.
 #include "Common/NativeShadowReceiver.hlsli"
-#include "Common/NativeLightSampling.hlsli"
-#include "Common/NativeShadowOutput.hlsli"
+#include "Common/NativeLightCone.hlsli"
+#include "Common/NativeShadowRT.hlsli"
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Emitters : register(t2);
 RaytracingAccelerationStructure DynamicScene : register(t3);
-StructuredBuffer<NativeLightHierarchyNode> PreparedHierarchy : register(t9);
-StructuredBuffer<NativeLightHierarchyNode> DynamicHierarchy : register(t10);
 StructuredBuffer<uint4> NativeRoomFlags : register(t17);
 StructuredBuffer<uint4> NativeRoomIdentities : register(t18);
 
-RWTexture2D<float2> ShadowMask : register(u0);
+RWTexture2DArray<uint> ShadowMask : register(u0);
 RWTexture2D<float> ReceiverDistance : register(u1);
 RWTexture2D<uint2> ReceiverIdentity : register(u2);
 
@@ -28,14 +26,14 @@ cbuffer NativeShadowInputs : register(b0)
 	uint2 Size;
 	uint FrameIndex;
 	uint LightCount;
-	uint PreparedNodeCount;
-	uint DynamicNodeCount;
+	uint WordCount;
+	uint TraceStride;
 	uint DynamicSceneEnabled;
 	uint FirstPerson;
-	uint SampleBudget;
+	uint PaddingSamples;
 	float Reach;
 	float NearExclusionRadius;
-	float EmitterRadiusScale;
+	float PaddingEmitter;
 	float PrimaryNear;
 	float PrimaryFar;
 	float ReceiverBias;
@@ -71,13 +69,6 @@ bool NativeRoomEligible(uint light, uint room)
 
 static const uint NativeEmitterStride = 4u;
 
-void Publish(uint2 pixel, float visibility, uint state, NativeReceiver receiver)
-{
-	ShadowMask[pixel] = float2(visibility, float(state));
-	ReceiverDistance[pixel] = receiver.status == NativeTraceHit ? receiver.distance : 0.0f;
-	ReceiverIdentity[pixel] = receiver.status == NativeTraceHit ? receiver.identity : uint2(0, 0);
-}
-
 uint TraceVisibility(NativeReceiver receiver, float3 target, float exclusionRadius)
 {
 	RayDesc ray;
@@ -105,90 +96,45 @@ uint TraceVisibility(NativeReceiver receiver, float3 target, float exclusionRadi
 	return world == NativeTraceInvalid || moving == NativeTraceInvalid ? NativeTraceInvalid : NativeTraceMiss;
 }
 
+// Every pixel gets its native receiver, even when the optional spatial
+// density control skips secondary rays. Negative distance denotes an
+// untraced receiver for reconstruction; zero denotes an invalid receiver.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
 	uint2 pixel = id.xy;
 	if (any(pixel >= Size))
 		return;
-
 	RayDesc primary;
 	NativeReceiver receiver = (NativeReceiver)0;
-	if (!NativeMakePrimaryRay(pixel, Size, Camera.inverseProjection, Camera.inverseView, Camera.positionAdjust.xyz, PrimaryNear, PrimaryFar, primary)) {
-		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
-		return;
-	}
-	receiver = NativeTraceClosestReceiver(Scene, DynamicScene, DynamicSceneEnabled != 0u, FirstPerson != 0u, primary);
-	if (receiver.status != NativeTraceHit) {
-		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
-		return;
-	}
-
-	float preparedImportance = 0.0f, dynamicImportance = 0.0f;
-	if (PreparedNodeCount != 0u)
-		preparedImportance = NativeHierarchyImportance(PreparedHierarchy[0], receiver.position, Reach);
-	if (DynamicNodeCount != 0u)
-		dynamicImportance = NativeHierarchyImportance(DynamicHierarchy[0], receiver.position, Reach);
-	if (preparedImportance <= 0.0f && dynamicImportance <= 0.0f) {
-		Publish(pixel, 1.0f, kSampledShadowNoLight, receiver);
-		return;
-	}
-	uint emitterRecords, emitterStride;
-	Emitters.GetDimensions(emitterRecords, emitterStride);
-	if (LightCount > emitterRecords / NativeEmitterStride) {
-		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
-		return;
-	}
-
-	uint room = NativeFindRoom(receiver.room);
-	NativeShadowEstimator estimate = (NativeShadowEstimator)0;
-	bool invalid = false;
-	uint samples = clamp(SampleBudget, 1u, kSampledShadowMaxSamples);
-	[loop] for (uint sampleIndex = 0u; sampleIndex < samples; ++sampleIndex) {
-		// Independent dimensions for emitter selection and area sampling.
-		float u = (float(sampleIndex) + NativeShadowRandom(pixel, FrameIndex, sampleIndex, 0u)) / float(samples);
-		NativeLightSample light = NativeSampleLight(PreparedHierarchy, PreparedNodeCount, DynamicHierarchy,
-			DynamicNodeCount, receiver.position, Reach, u);
-		if (light.index == NativeLightInvalid)
-			continue; // A conservative branch bound may select a zero-contribution region.
-		if (light.index >= LightCount) {
-			invalid = true;
-			continue;
+	if (NativeMakePrimaryRay(pixel, Size, Camera.inverseProjection, Camera.inverseView, Camera.positionAdjust.xyz, PrimaryNear, PrimaryFar, primary))
+		receiver = NativeTraceClosestReceiver(Scene, DynamicScene, DynamicSceneEnabled != 0u, FirstPerson != 0u, primary);
+	bool valid = receiver.status == NativeTraceHit;
+	uint stride = max(TraceStride, 1u);
+	bool traced = valid && all(pixel % stride == 0u);
+	ReceiverDistance[pixel] = valid ? (traced ? receiver.distance : -receiver.distance) : 0.0f;
+	ReceiverIdentity[pixel] = valid ? receiver.identity : uint2(0, 0);
+	uint room = valid ? NativeFindRoom(receiver.room) : 0xffffffffu;
+	[loop] for (uint word = 0u; word < WordCount; ++word) {
+		uint occluded = 0u;
+		if (traced) {
+			uint end = min(min(LightCount, kMaxLightVisibilitySlots), (word + 1u) * 32u);
+			[loop] for (uint light = word * 32u; light < end; ++light) {
+				uint base = light * NativeEmitterStride;
+				float4 emitter = Emitters[base];
+				float4 emission = Emitters[base + 1u];
+				float3 delta = emitter.xyz - receiver.position;
+				float d2 = dot(delta, delta);
+				float radius = emitter.w * Reach;
+				if (emission.x <= 0.0f || d2 <= 1e-8f || d2 >= radius * radius ||
+					!NativeRoomEligible(light, room) ||
+					NativeConeFalloff(Emitters[base + 2u], delta) <= 0.0f)
+					continue;
+				float exclusion = NearExclusionRadius * max(1.0f, Emitters[base + 3u].x);
+				if (TraceVisibility(receiver, emitter.xyz, exclusion) == NativeTraceHit)
+					occluded |= 1u << (light & 31u);
+			}
 		}
-		if (!NativeRoomEligible(light.index, room))
-			continue;
-		uint base = light.index * NativeEmitterStride;
-		float4 positionRadius = Emitters[base];
-		float4 emission = Emitters[base + 1u];
-		float4 cone = Emitters[base + 2u];
-		float weight = NativeLightInfluence(positionRadius, emission, cone, receiver.position, receiver.normal, Reach);
-		if (weight <= 0.0f)
-			continue;
-		float2 random = float2(NativeShadowRandom(pixel, FrameIndex, sampleIndex, 1u),
-			NativeShadowRandom(pixel, FrameIndex, sampleIndex, 2u));
-		float3 target = NativeSampleEmitter(receiver.position, positionRadius.xyz,
-			emission.z * max(EmitterRadiusScale, 0.0f), random);
-		float exclusion = NearExclusionRadius * max(1.0f, Emitters[base + 3u].x);
-		uint hit = TraceVisibility(receiver, target, exclusion);
-		if (hit == NativeTraceInvalid) {
-			invalid = true;
-			continue;
-		}
-		float radius = positionRadius.w * Reach;
-		float distance = length(positionRadius.xyz - receiver.position);
-		float fade = saturate((radius - distance) / max(radius * 0.5f, 1e-4f));
-		float visibility = hit == NativeTraceHit ? 1.0f - fade : 1.0f;
-		if (!NativeAccumulateSample(estimate, weight, light.probability, visibility))
-			invalid = true;
+		ShadowMask[uint3(pixel, word)] = occluded;
 	}
-	float visibility;
-	if (invalid) {
-		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
-		return;
-	}
-	if (!NativeResolveEstimate(estimate, visibility)) {
-		Publish(pixel, 1.0f, kSampledShadowInsufficient, receiver);
-		return;
-	}
-	Publish(pixel, visibility, kSampledShadowValid, receiver);
 }

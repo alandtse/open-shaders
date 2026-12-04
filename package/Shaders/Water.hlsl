@@ -1464,9 +1464,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 
 #					else
-		bool nativeMaskValid;
-		float nativeMask = ReadNativeShadowMask(uint2(input.HPosition.xy), length(viewPosition), lightCount > 0 && inWorld && !inReflection, nativeMaskValid);
-		float3 nativeSpecular = 0.0;
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), length(viewPosition), lightCount > 0 && inWorld && !inReflection);
 #					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -1497,7 +1495,8 @@ PS_OUTPUT main(PS_INPUT input)
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
-			const bool nativeEligible = light.nativeShadow != kNoLightShadow;
+			if (lobeVisible && NativeLightVisibility(light.nativeShadow, nativeReceiver, lightShadow))
+				lightShadow = lerp(1.0, lightShadow, NativeSurfaceShadowStrength(lightDist, light.radius));
 #					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{
@@ -1521,16 +1520,8 @@ PS_OUTPUT main(PS_INPUT input)
 			}
 #					endif
 
-#					if defined(NATIVE_LLF)
-			if (nativeEligible)
-				nativeSpecular += lightColor;
-			else
-#					endif
-				specularLighting += lightColor * lightShadow;
+			specularLighting += lightColor * lightShadow;
 		}
-#					if defined(NATIVE_LLF)
-		specularLighting += nativeSpecular * nativeMask;
-#					endif
 	}
 	specularColor += specularLighting * 3;
 #				endif

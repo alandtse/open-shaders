@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../../package/Shaders/Common/NativeShadowOutput.hlsli"
+#include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "DX12NativeAcceleration.h"
 #include "Globals.h"
 #include "GraphicsInterop.h"
@@ -19,7 +19,7 @@ namespace DX12Native
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
-		uint32_t samples = SampledShadow::kSampledShadowDefaultSamples;
+		uint32_t traceStride = 1;
 		bool captureDebugLights = false;
 		bool reconstruct = true;
 		float reach = 1.0f, nearExclusionRadius = 0.0f;
@@ -44,7 +44,8 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		winrt::com_ptr<ID3D11Fence> sharedReady;
 		uint64_t readyValue = 0, sharedValue = 0, allocationBytes = 0;
-		uint32_t frame = 0, width = 0, height = 0;
+		uint32_t frame = 0, width = 0, height = 0, words = 0;
+		bool reconstruct = true;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 	};
@@ -59,7 +60,7 @@ namespace DX12Native
 		void ReportSkipped(Outcome outcome);
 		Outcome LastOutcome() const;
 		uint32_t LastLightCount() const;
-		uint32_t LastSampleCount() const;
+		uint32_t LastTraceStride() const;
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
 		// Record and submit synchronously on the engine render thread; GPU completion is queue-ordered.
 		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,

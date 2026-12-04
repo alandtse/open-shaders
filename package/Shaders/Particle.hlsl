@@ -537,9 +537,7 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 #		if defined(NATIVE_LLF)
 		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
 		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
-		bool nativeMaskValid;
-		float nativeMask = ReadNativeShadowMask(uint2(rasterPosition.xy), length(FrameBuffer::WorldToView(positionWS, true, eyeIndex)), inWorld && !inReflection, nativeMaskValid);
-		float3 nativeLighting = 0.0;
+		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), length(FrameBuffer::WorldToView(positionWS, true, eyeIndex)), inWorld && !inReflection);
 #		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -555,20 +553,13 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 			float3 lightDirection;
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
 #		if defined(NATIVE_LLF)
-			const bool nativeEligible = light.nativeShadow != kNoLightShadow;
+			float visibility;
+			NativeLightVisibility(light.nativeShadow, nativeReceiver, visibility);
+			intensity *= lerp(1.0, visibility, NativeSurfaceShadowStrength(length(light.positionWS[eyeIndex].xyz - positionWS), light.radius));
 #		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-			float3 contribution = ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
-#		if defined(NATIVE_LLF)
-			if (nativeEligible)
-				nativeLighting += contribution;
-			else
-#		endif
-				pointLighting += contribution;
+			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}
-#		if defined(NATIVE_LLF)
-		pointLighting += nativeLighting * nativeMask;
-#		endif
 		lighting += pointLighting * scale;
 	}
 #	endif

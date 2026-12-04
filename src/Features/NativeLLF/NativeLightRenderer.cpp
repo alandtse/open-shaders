@@ -90,10 +90,9 @@ namespace NativeLLF
 		if (!count)
 			return false;
 
-		// Submit the current world mask before publishing the DX11 light buffer.
-		// This is an ordered CPU submission, not a GPU completion wait.
+		// Offer the world dispatch before updating the DX11 light buffer.
+		// The mask is acquired only after independent light setup.
 		scene.RequestNativeShadows(frame);
-		scene.BindNativeVisibility(frame);
 
 		// The producer hook owns cluster requests; DX11 only acquires completed
 		// spatial generations. Unculled delivery is correct on a cold start.
@@ -155,6 +154,8 @@ namespace NativeLLF
 			globals::state->UpdateFeatureData(globals::state->inWorld);
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
+		if (graphics)
+			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 	}
 
 	void LightingRenderer::ClearGeometryLights()
@@ -185,12 +186,10 @@ namespace NativeLLF
 		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
 			if (graphics) {
-				globals::features::dx12NativeScene.RequestNativeShadows(graphics->GetFrameCount(), true);
 				globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount(), true);
 			}
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		} else if (graphics && IsWorldGeometry()) {
-			globals::features::dx12NativeScene.RequestNativeShadows(graphics->GetFrameCount());
 			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 		}
 	}

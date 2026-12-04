@@ -65,11 +65,13 @@ void DX12NativeScene::DrawDevSettings()
 		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
 			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
 		if (control.UsesNativeLLF()) {
-			int samples = int(shadowSamples.load(std::memory_order_relaxed));
-			if (ImGui::SliderInt("Native shadow secondary samples##dx12dev", &samples, 1, int(DX12Native::SampledShadow::kSampledShadowMaxSamples)))
-				shadowSamples.store(uint32_t(samples), std::memory_order_relaxed);
+			int stride = int(shadowTraceStride.load(std::memory_order_relaxed)) - 1;
+			ImGui::BeginDisabled(!spatialShadowReconstruction.load(std::memory_order_relaxed));
+			if (ImGui::Combo("Secondary trace density##dx12dev", &stride, "Full\0Quarter\0One-ninth\0"))
+				shadowTraceStride.store(uint32_t(stride + 1), std::memory_order_relaxed);
+			ImGui::EndDisabled();
 			bool reconstruction = spatialShadowReconstruction.load(std::memory_order_relaxed);
-			if (ImGui::Checkbox("Native shadow spatial reconstruction##dx12dev", &reconstruction))
+			if (ImGui::Checkbox("Native shadow spatial reconstruction (5x5)##dx12dev", &reconstruction))
 				spatialShadowReconstruction.store(reconstruction, std::memory_order_relaxed);
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
@@ -134,7 +136,7 @@ void DX12NativeScene::LoadSettings(json& input)
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
-	shadowSamples.store(std::clamp(profile.value("ShadowSamples", DX12Native::SampledShadow::kSampledShadowDefaultSamples), 1u, DX12Native::SampledShadow::kSampledShadowMaxSamples), std::memory_order_relaxed);
+	shadowTraceStride.store(std::clamp(profile.value("ShadowTraceStride", 1u), 1u, 3u), std::memory_order_relaxed);
 	spatialShadowReconstruction.store(profile.value("ShadowSpatialReconstruction", true), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
@@ -153,7 +155,7 @@ void DX12NativeScene::LoadSettings(json& input)
 void DX12NativeScene::SaveSettings(json& output)
 {
 	output = { { "FullRT", { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-							   { "ShadowSamples", shadowSamples.load(std::memory_order_relaxed) },
+							   { "ShadowTraceStride", shadowTraceStride.load(std::memory_order_relaxed) },
 							   { "ShadowSpatialReconstruction", spatialShadowReconstruction.load(std::memory_order_relaxed) },
 							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
@@ -164,7 +166,7 @@ void DX12NativeScene::SaveSettings(json& output)
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
-	shadowSamples.store(DX12Native::SampledShadow::kSampledShadowDefaultSamples, std::memory_order_relaxed);
+	shadowTraceStride.store(1u, std::memory_order_relaxed);
 	spatialShadowReconstruction.store(true, std::memory_order_relaxed);
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
@@ -253,6 +255,11 @@ void DX12NativeScene::PreShadowMaps()
 	// allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
+	// Submit observations before the first immutable inventory acquisition.
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		NativeLLF::Get().ObserveFrame(frame);
+		RequestNativeShadows(frame);
+	}
 	PrepareFogVisibility();
 }
 
@@ -310,7 +317,7 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 	ShadowTraceControls controls{
 		.viewportWidth = width,
 		.viewportHeight = height,
-		.samples = shadowSamples.load(std::memory_order_relaxed),
+		.traceStride = shadowTraceStride.load(std::memory_order_relaxed),
 		.captureDebugLights = !firstPerson && WantsLightPreview(),
 		.reconstruct = spatialShadowReconstruction.load(std::memory_order_relaxed),
 		.reach = kNativeSurfaceShadowReach,
@@ -572,7 +579,7 @@ json DX12NativeScene::GetStatus() const
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows[0].LastOutcome()) }, { "lights", shadows[0].LastLightCount() },
-		{ "samples", shadows[0].LastSampleCount() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
+		{ "traceStride", shadows[0].LastTraceStride() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
 		{ "missedWorldSubmissions", missedShadowSubmissions[0].load(std::memory_order_relaxed) },
 		{ "missedFirstPersonSubmissions", missedShadowSubmissions[1].load(std::memory_order_relaxed) },
 		{ "submittedWorldFrames", submittedShadowFrames[0].load(std::memory_order_relaxed) },
@@ -668,16 +675,23 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 
 void DX12NativeScene::RetireNativeVisibility()
 {
-	if (!boundCurrent || !backend)
+	if (!backend)
 		return;
 	ID3D11ShaderResourceView* empty = nullptr;
-	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &empty);
-	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &empty);
+	if (boundCurrent) {
+		backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &empty);
+		backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &empty);
+		boundCurrent.reset();
+	}
+	if (!waitedShadowViews[0] && !waitedShadowViews[1])
+		return;
+	// One consumer completion marker covers every view used in the frame.
 	const auto value = nativeVisibilityConsumed.Next();
 	const auto hr = backend->d3d11Context->Signal(nativeVisibilityConsumed.fence11.get(), value);
-	auto held = std::move(boundCurrent);
+	auto held = std::move(latchedShadows);
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
+	waitedShadowViews = {};
 }
 
 void DX12NativeScene::ClearShadowLatch()
@@ -686,6 +700,7 @@ void DX12NativeScene::ClearShadowLatch()
 	latchedShadowFrame = UINT32_MAX;
 	missedShadowFrame.fill(UINT32_MAX);
 	latchedShadows = {};
+	attemptedShadowConsumers = {};
 }
 
 void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
@@ -698,8 +713,12 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 		latchedShadowFrame = frame;
 	}
 	const size_t view = firstPerson ? 1u : 0u;
-	// Only a successfully submitted mask can be bound. GPU completion
-	// is ordered by the shared fence; no CPU fence wait is needed.
+	// A single attempt at the first consumer, if early submission could
+	// not acquire the current scene/camera. Never retry recording per draw.
+	if (!attemptedShadowConsumers[view]) {
+		attemptedShadowConsumers[view] = true;
+		RequestNativeShadows(frame, firstPerson);
+	}
 	if (!latchedShadows[view]) {
 		const auto traced = shadows[view].Get(frame);
 		const auto inventory = NativeLLF::Get().Get(frame);
@@ -713,23 +732,27 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 		}
 	}
 	const auto& traced = latchedShadows[view];
-	if (boundCurrent && boundCurrent != traced)
-		RetireNativeVisibility();
-	if (!backend || !traced || boundCurrent == traced)
+	if (!backend || boundCurrent == traced)
 		return;
-	try {
-		if (!nativeVisibilityConsumed.fence11)
-			nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
-		// This is a GPU queue dependency, not a render-thread wait.
-		if (FAILED(backend->d3d11Context->Wait(traced->sharedReady.get(), traced->sharedValue)))
+	if (traced && !waitedShadowViews[view]) {
+		try {
+			if (!nativeVisibilityConsumed.fence11)
+				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
+			// Both views remain retained until the frame boundary. Queue order
+			// makes later rebinding of the same view safe without another wait.
+			const auto completed = traced->readyFence->GetCompletedValue();
+			if (completed == UINT64_MAX || (completed < traced->readyValue &&
+				FAILED(backend->d3d11Context->Wait(traced->sharedReady.get(), traced->sharedValue))))
+				return;
+			waitedShadowViews[view] = true;
+			boundShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
+		} catch (...) {
 			return;
-	} catch (...) {
-		return;
+		}
 	}
 	boundCurrent = traced;
-	boundShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
-	ID3D11ShaderResourceView* visibility = boundCurrent->mask->srv;
-	ID3D11ShaderResourceView* distance = boundCurrent->distance->srv;
+	ID3D11ShaderResourceView* visibility = traced ? traced->mask->srv : nullptr;
+	ID3D11ShaderResourceView* distance = traced ? traced->distance->srv : nullptr;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &distance);
 }

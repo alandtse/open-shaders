@@ -132,6 +132,8 @@ namespace NativeLLF
 		if (auto* graphics = globals::game::graphicsState)
 			Get().ObserveFrame(graphics->GetFrameCount());
 		GetRenderer().PrepareClusters();
+		if (auto* graphics = globals::game::graphicsState)
+			globals::features::dx12NativeScene.RequestNativeShadows(graphics->GetFrameCount());
 		globals::features::dx12NativeScene.PrepareFogVisibility();
 	}
 
