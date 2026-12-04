@@ -70,9 +70,7 @@ void ProceduralSun::DrawSettings()
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection settingsLock(lockReason != nullptr, lockReason);
 
-	bool enabled = settings.enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enabled))
-		settings.enabled = enabled;
+	Util::CheckboxFlag(T(TKEY("enabled"), "Enabled"), settings.enabled);
 
 	ImGui::SliderAngle(T(TKEY("angular_radius"), "Angular Radius"), &settings.sunDiskAngularRadius, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -90,11 +88,9 @@ void ProceduralSun::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("cloud_occlusion_strength_tooltip"), "Additional fading of the disc and halo behind clouds. 0 preserves normal cloud blending; higher values hide the sun more strongly. Clear sky is unchanged."));
 
-	bool haloEnabled = settings.haloEnabled != 0;
-	if (ImGui::Checkbox(T(TKEY("halo_enabled"), "Enable Halo"), &haloEnabled))
-		settings.haloEnabled = haloEnabled;
+	Util::CheckboxFlag(T(TKEY("halo_enabled"), "Enable Halo"), settings.haloEnabled);
 
-	ImGui::BeginDisabled(!haloEnabled);
+	ImGui::BeginDisabled(!settings.haloEnabled);
 	ImGui::SliderAngle(T(TKEY("halo_width"), "Halo Width"), &settings.haloAngularWidth, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("halo_width_tooltip"), "Angular distance the halo extends beyond the edge of the sun disc."));

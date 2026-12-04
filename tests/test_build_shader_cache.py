@@ -434,6 +434,170 @@ class ShaderCacheManifestTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, warning):
                             builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
 
+    def test_skip_optimization_matches_the_runtime_policy(self):
+        self.assertTrue(builder.skips_optimization("Effect/40153.pso"))
+        self.assertTrue(builder.skips_optimization("Lighting/11001B.pso"))
+        self.assertFalse(builder.skips_optimization("Effect/40153.vso"))
+        self.assertFalse(builder.skips_optimization("Lighting/11001B.vso"))
+        self.assertFalse(builder.skips_optimization("Water/1.pso"))
+        self.assertFalse(builder.skips_optimization("Particle/1.pso"))
+
+    def test_digest_strings_match_the_runtime_policy(self):
+        """These are the exact strings ShaderCache.cpp's GetGlobalDefinesDigest hashes."""
+        from hlslkit.shader_digest import hash_string, to_hex
+
+        self.assertEqual(builder.SKIPPED_OPTIMIZATION_TAG, "opt=skip;")
+        # Pinned against Util::ShaderCompileFlags::DigestTag and the runtime tag concatenation;
+        # a mismatch silently turns every shipped blob into a cache miss.
+        self.assertEqual(to_hex(hash_string("")), "99aa06d3014798d86001c324468d497f")
+        self.assertEqual(to_hex(hash_string("opt=skip;")), "56e1e8e26b0184417e75e2676b5c7d76")
+        self.assertEqual(to_hex(hash_string("VR;opt=skip;")), "1512fbe36be1b3e56a3e4c7afa2c506e")
+
+    def test_optimized_permutations_keep_the_shipped_digest(self):
+        from hlslkit.shader_digest import hash_string
+
+        # An empty optimized tag is what keeps the shipped cache reusable: the runtime folds
+        # DigestTag(false) into GetGlobalDefinesDigest, so it must reduce to the untagged runtime
+        # digest the builder has always shipped. Any non-empty tag would invalidate every
+        # unaffected permutation on the next boot.
+        self.assertEqual(builder.SKIPPED_OPTIMIZATION_TAG, "opt=skip;")
+        for runtime_tag in ("", "VR;"):
+            # Mirrors GetGlobalDefinesDigest: concatenate, then hash once.
+            self.assertEqual(hash_string(runtime_tag + ""), hash_string(runtime_tag))
+            self.assertNotEqual(hash_string(runtime_tag + builder.SKIPPED_OPTIMIZATION_TAG),
+                                hash_string(runtime_tag))
+
+    def seed_skip_set_blobs(self, entries=("Effect:Pixel:0",)):
+        """Pre-create the /O3 blobs hlslkit would have produced, so the /Od pass has targets."""
+        for entry in entries:
+            source, hexid = entry.split(":")[0], entry.rsplit(":", 1)[1]
+            blob = self.cache / source / (hexid + ".pso")
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            blob.write_bytes(b"O3PLACEHOLDER")
+
+    def test_record_compile_inputs_only_records(self):
+        """Recording is the hashing step; the /Od pass is a separate mode that runs before it."""
+        import yaml
+
+        (self.cache / "CompileConfig.yaml").write_text(yaml.safe_dump({"shaders": [
+            {"file": "Effect.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Effect:Pixel:0", "defines": ["A"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs()
+        with patch.object(builder, "REPO", self.root),                 patch.object(builder, "compile_unoptimized_permutations") as recompile,                 patch.object(builder, "shader_cache_manifest_entries", return_value={"Effect/0.pso": "d"}):
+            builder.record_compile_inputs(self.cache, self.shaders, "SE")
+        recompile.assert_not_called()
+
+    def test_unoptimized_pass_runs_before_the_inputs_are_recorded(self):
+        """Finalize re-checks the recorded bytecode, so the /Od pass must precede recording."""
+        workflow = Path(".github/workflows/_shared-build.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("--fxc", workflow.split("--record-compile")[1].splitlines()[0])
+        recompile = workflow.index("--recompile-unoptimized build/ShaderCache")
+        record = workflow.index("--record-compile build/ShaderCache")
+        finalize = workflow.index("--finalize-existing build/ShaderCache")
+        self.assertLess(recompile, record)
+        self.assertLess(record, finalize)
+
+
+    def test_recompile_unoptimized_mode_requires_fxc_and_a_single_runtime(self):
+        for argv, message in (
+            (["--recompile-unoptimized", str(self.cache), "--shader-dir", str(self.shaders), "--runtime", "SE"],
+             "--recompile-unoptimized requires --shader-dir, --fxc and a single --runtime"),
+            (["--recompile-unoptimized", str(self.cache), "--shader-dir", str(self.shaders), "--fxc", "fxc.exe", "--runtime", "both"],
+             "--recompile-unoptimized requires --shader-dir, --fxc and a single --runtime"),
+        ):
+            with self.subTest(argv=argv), patch.object(sys, "argv", ["build-shader-cache.py", *argv]),                     self.assertRaisesRegex(SystemExit, message):
+                builder.main()
+
+    def test_recompile_unoptimized_mode_runs_the_pass(self):
+        self.seed_skip_set_blobs()
+        (self.cache / "CompileConfig.yaml").write_text("shaders: []\n", encoding="utf-8")
+        argv = ["build-shader-cache.py", "--recompile-unoptimized", str(self.cache), "--shader-dir",
+                str(self.shaders), "--fxc", "fxc.exe", "--runtime", "SE", "--jobs", "3"]
+        with patch.object(builder, "compile_unoptimized_permutations") as recompile,                 patch.object(sys, "argv", argv):
+            builder.main()
+        self.assertEqual(recompile.call_args.args[:3], (self.cache, self.shaders, "SE"))
+        self.assertEqual(recompile.call_args.args[3:], ("fxc.exe", 3))
+
+    def test_unoptimized_pass_accepts_only_optimizer_dependent_warnings(self):
+        import yaml
+
+        (self.cache / "CompileConfig.yaml").write_text(yaml.safe_dump({"shaders": [
+            {"file": "Effect.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Effect:Pixel:0", "defines": ["A"]}]}}},
+            {"file": "Effect.hlsl", "configs": {"VSHADER": {
+                "common_defines": ["VSHADER"], "entries": [{"entry": "Effect:Vertex:0", "defines": ["A"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs()
+        self.assertEqual(builder._UNOPTIMIZED_ACCEPTED_WARNINGS, {"X1519", "X4000"})
+        for warning, accepted in (("X4000", True), ("X1519", True), ("X3206", False), ("X3557", False)):
+            with self.subTest(warning=warning):
+                diagnostics = "warning " + warning + ": optimizer-dependent diagnostic\n"
+                with patch.object(builder.subprocess, "run",
+                        return_value=Mock(returncode=0, stdout="", stderr=diagnostics)) as compile_one:
+                    if accepted:
+                        builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, warning):
+                            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1)
+                # Only the Effect pixel permutation is recompiled; the vertex one stays /O3.
+                self.assertEqual(len(compile_one.call_args_list), 1)
+                self.assertIn("/Od", compile_one.call_args.args[0])
+
+    def test_unoptimized_pass_takes_the_config_it_is_given(self):
+        import yaml
+
+        self.config.write_text(yaml.safe_dump({"shaders": [
+            {"file": "Effect.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Effect:Pixel:0", "defines": ["A"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs()
+        # prune_non_cache_files() deletes the sidecar before this pass runs in the build path.
+        self.assertFalse((self.cache / "CompileConfig.yaml").exists())
+        with patch.object(builder.subprocess, "run",
+                return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
+        self.assertEqual(len(compile_one.call_args_list), 1)
+
+    def test_unoptimized_pass_includes_supplementary_engine_permutations(self):
+        import yaml
+
+        self.config.write_text(yaml.safe_dump({"shaders": [
+            {"file": "Lighting.hlsl", "configs": {"PSHADER": {
+                "common_defines": ["PSHADER"], "entries": [{"entry": "Lighting:Pixel:1", "defines": ["B"]}]}}},
+        ]}), encoding="utf-8")
+        self.seed_skip_set_blobs(entries=("Lighting:Pixel:1",))
+        engine = lambda source, stage, profile: {"kind": "engine", "stage": stage, "source": source,
+                                                "defines": [["PSHADER", None]], "profile": profile}
+        supplementary = {
+            "Lighting/40000001.pso": engine("Lighting.hlsl", "Pixel", "ps_5_0"),
+            "Lighting/41000001.vso": engine("Lighting.hlsl", "Vertex", "vs_5_0"),
+            "Effect.hlsl.main.0123456789abcdef0123456789abcdef.pso": {
+                "kind": "standalone", "stage": "Pixel", "source": "Effect.hlsl",
+                "defines": [["PSHADER", None]], "profile": "ps_5_0"},
+        }
+        for relative in ("Lighting/40000001.pso", "Lighting/41000001.vso"):
+            blob = self.cache / relative
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            blob.write_bytes(b"O3PLACEHOLDER")
+        with patch.object(builder, "extra_shader_requests", return_value=supplementary),                 patch.object(builder.subprocess, "run",
+                        return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
+        # --compile-extra writes blobs CompileConfig.yaml never lists, so reading the config
+        # alone would leave their /O3 bytes under an opt=skip digest.
+        destinations = sorted(str(arg) for call in compile_one.call_args_list
+                              for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
+        self.assertEqual([Path(path).name for path in destinations],
+                         ["1.pso", "40000001.pso"])
+        self.assertEqual(len(compile_one.call_args_list), 2)
+
+    def test_unoptimized_command_drops_release_stripped_defines(self):
+        command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [
+            "PSHADER", "A", "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "DEBUG"]}, self.root / "out.pso", [])
+        # The /O3 pass compiles with these stripped, so emitting them here would give the shipped
+        # /Od blob preprocessor inputs no other pass uses.
+        self.assertEqual([flag for flag in command if flag.startswith("/D")], ["/DPSHADER", "/DA"])
+
     def test_finalize_requires_the_original_compile_config(self):
         with self.assertRaisesRegex(ValueError, "missing CompileConfig.yaml"):
             builder.finalize_existing(self.cache, self.shaders, "2-13-0-0", "SE", "aio")

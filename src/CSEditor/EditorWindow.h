@@ -502,6 +502,7 @@ private:
 	ImVec2 sceneImageOrigin{}, sceneImageSize{};
 	bool widgetResourcesInitialized = false;
 	std::unordered_set<Widget*> dirtyFormWidgets;
+	std::unordered_set<Widget*> revertibleFormWidgets;
 	void TrackWidgetEdits(Widget* widget);
 	CellLightingWidget* EnsureCellLightingWidget(RE::TESObjectCELL* cell);
 	BrowserMode browserMode = BrowserMode::Editor;

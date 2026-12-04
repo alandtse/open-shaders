@@ -82,6 +82,11 @@ RUNTIME_EXCLUDED_FEATURES = {"SE": {"VR"}, "VR": set()}
 DEFAULT_COMPILE_FLAGS_TAG = "pp=0;afc=0"
 DEFAULT_STANDALONE_FLAGS = 34818  # Strictness, optimization level 3 and skip validation.
 BLOB_SUFFIXES = {".pso", ".vso", ".gso", ".cso"}
+
+# Must match Util::ShaderCompileFlags::SkipsOptimization / DigestTag: these permutations compile
+# with fxc /Od and fold "opt=skip;" into their digest instead of the empty optimized tag.
+SKIPPED_OPTIMIZATION_STAGES = {("Effect", "Pixel"), ("Lighting", "Pixel")}
+SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
 
 # Features whose required companion DLL is not bundled with the AIO.
@@ -647,10 +652,45 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
 
 
 _SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
+_STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
 _COMPILE_ONLY_DEFINES = {
     "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+# Cache suffix to the shader class a skipped stage is keyed on, derived from _SHADER_STAGES so a
+# new stage cannot be added in one place and silently skipped in skips_optimization().
+_CLASS_BY_SUFFIX = {suffix: shader_class for shader_class, suffix in _SHADER_STAGES.values()}
+
+# hlslkit's release pass strips these (compile_shader's debug_defines default) so /O3 blobs never see
+# them; a /Od command that emitted them would compile against macros the shipped cache never had.
+_RELEASE_STRIPPED_DEFINES = {
+    "DEBUG", "_DEBUG", "D3D_DEBUG_INFO", "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION",
+}
+
+
+def skips_optimization(relative_path: str) -> bool:
+    """Whether this cache blob's permutation compiles with fxc /Od rather than /O3."""
+    path = Path(relative_path)
+    shader_class = _CLASS_BY_SUFFIX.get(path.suffix.lower())
+    return (path.parent.as_posix(), shader_class) in SKIPPED_OPTIMIZATION_STAGES
+
+
+def skipped_permutation_present(cache_dir: Path, config: Path, runtime: str) -> bool:
+    """Whether this compile config contains any permutation the runtime builds unoptimized."""
+    return any(Path(source).stem in {name for name, _ in SKIPPED_OPTIMIZATION_STAGES}
+               for source, _ in release_shader_permutations(config, runtime, REPO).values())
+
+
+def permutation_identity(source: str, defines) -> dict:
+    """Reconstruct one permutation's compile inputs from a recorded request or a config entry.
+
+    Both a CompileConfig entry and a supplementary request describe the same four things, so a
+    single command builder can re-emit either.
+    """
+    return {"source": source, "defines": list(defines)}
 
 
 def cache_shader_permutations(config: Path, runtime: str) -> dict:
@@ -1050,6 +1090,112 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
     print(f"{runtime}: compiled {len(requests)} supplementary cache shaders")
 
 
+# /Od surfaces optimizer-dependent diagnostics the /O3 release gate never sees: X4000 reports a value
+# the optimizer proved initialized. The /O3 leg stays --max-warnings 0, so these are accepted only
+# here and the cache build remains the stricter of the two.
+_UNOPTIMIZED_ACCEPTED_WARNINGS = {"X1519", "X4000"}
+
+
+def standalone_blob(relative_path: str, request: dict) -> bool:
+    """Whether a cache path is a standalone feature shader rather than an engine permutation.
+
+    Standalone blobs are named <source>.<entry>.<digest><suffix> and their descriptor slot holds a
+    32-hex-digit key, while engine permutations are <Shader>/<descriptor:HEX><suffix>.
+    """
+    stem = Path(relative_path).stem
+    _, _, digest = stem.rpartition(".")
+    return len(digest) == 32 and all(char in "0123456789abcdef" for char in digest)
+
+
+def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str) -> list:
+    """The /Od recompile targets already present in the cache, from both compile sources.
+
+    hlslkit applies one /O level per run, so the release-parity pass leaves /O3 bytes in the
+    permutations the runtime builds with D3DCOMPILE_SKIP_OPTIMIZATION. Reading them back off the
+    cache rather than off CompileConfig.yaml also covers the supplementary engine permutations that
+    --compile-extra writes, which that config never lists.
+    """
+    from hlslkit.compile_shaders import parse_shader_configs
+
+    candidates = {}
+    for source, stage, entry, defines in parse_shader_configs(str(config)):
+        shader_class, suffix = _SHADER_STAGES[stage]
+        relative = f"{Path(source).stem}/{entry.rsplit(':', 1)[1]}{suffix}"
+        candidates[relative] = (stage, permutation_identity(source, sorted(defines)))
+    for relative, request in extra_shader_requests(REPO, runtime).items():
+        if not standalone_blob(relative, request):
+            # A captured engine request names the stage class; a config entry names the define.
+            candidates[relative] = (_STAGE_BY_CLASS[request["stage"]], permutation_identity(
+                request["source"], [f"{name}={value or ''}" for name, value in request["defines"]]))
+
+    tasks = []
+    for relative, (stage, identity) in sorted(candidates.items()):
+        if skips_optimization(relative) and (cache_dir / relative).is_file():
+            tasks.append((stage, identity, cache_dir / relative))
+    return tasks
+
+
+def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, include_dirs: list) -> list:
+    """The runtime's unoptimized compile, minus strictness and disk-cache validation."""
+    command = [fxc, "/nologo", "/T", _PROFILE_BY_STAGE[stage], "/E", "main", "/Od",
+               "/Fo", str(destination)]
+    for directory in include_dirs:
+        command.extend(("/I", directory))
+    for define in identity["defines"]:
+        name, _, value = define.partition("=")
+        if name.upper() in _RELEASE_STRIPPED_DEFINES:
+            continue
+        # FXC consumes the next argument when an empty macro ends immediately after '='.
+        command.append("/D" + (name if not value else f"{name}={value or ' '}"))
+    return command
+
+
+def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
+        config: Path = None) -> None:
+    """Recompile the permutations the runtime builds with fxc /Od.
+
+    hlslkit applies one /O level to a whole run, so the release-parity pass above produces /O3
+    blobs for Effect and Lighting pixel shaders while the runtime compiles those with
+    D3DCOMPILE_SKIP_OPTIMIZATION. Without this pass the shipped cache would never be reused for
+    them and every user would recompile ~1150 permutations per runtime on first boot."""
+    config = config or cache / "CompileConfig.yaml"
+    if not config.is_file():
+        raise ValueError("Compiled cache is missing CompileConfig.yaml")
+    include_dirs = [str(shaders)] + [str(path) for path in sorted(shaders.iterdir()) if path.is_dir()]
+    tasks = unoptimized_permutation_requests(cache, config, runtime)
+
+    def recompile(task):
+        stage, identity, destination = task
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        command = _fxc_command(fxc, stage, identity, destination, include_dirs)
+        result = subprocess.run(command + [str(shaders / identity["source"])], capture_output=True, text=True)
+        diagnostics = result.stdout + result.stderr
+        warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
+        if result.returncode or any(code not in _UNOPTIMIZED_ACCEPTED_WARNINGS for code in warnings):
+            return (f"Unoptimized shader failed release validation: {destination}"
+                    + "\n" + diagnostics)
+        return None
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        failures = [failure for failure in pool.map(recompile, tasks) if failure]
+    if failures:
+        raise ValueError("\n".join(failures))
+    # Pixel shaders only: the skip set is defined over (feature, Pixel) and nothing else.
+    print(f"{runtime}: recompiled {len(tasks)} pixel-shader permutations with /Od")
+
+
+def global_digest_table(runtime: str) -> dict:
+    """Per-permutation global digest input, keyed by whether the permutation skips optimization.
+
+    Must mirror ShaderCache.cpp's GetGlobalDefinesDigest: one string is hashed, so the runtime tag
+    and the optimization policy are concatenated, never combined as hashes."""
+    from hlslkit.shader_digest import hash_string
+
+    runtime_tag = "VR;" if runtime == "VR" else ""
+    return {skips: hash_string(runtime_tag + (SKIPPED_OPTIMIZATION_TAG if skips else ""))
+            for skips in (False, True)}
+
+
 def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: str, config: Path) -> dict:
     """Hash remapped blobs using the release-profile config that compiled them."""
     from hlslkit.shader_digest import combine_hashes, compute_shader_content_digest, hash_string, to_hex
@@ -1057,7 +1203,7 @@ def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: s
     if sys.platform != "win32":
         raise RuntimeError("Shader cache manifests require Windows to match the runtime's include sort order")
     permutations = release_shader_permutations(config, runtime, REPO)
-    global_digest = hash_string("VR;" if runtime == "VR" else "")
+    global_digests = global_digest_table(runtime)
     source_digests = {}
     entries = {}
     for blob in sorted(cache_dir.rglob("*")):
@@ -1067,16 +1213,20 @@ def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: s
         if relative_path not in permutations:
             raise ValueError(f"No compile configuration for cache blob {relative_path}")
         source, key = permutations[relative_path]
-        if source not in source_digests:
+        skips = skips_optimization(relative_path)
+        if (source, skips) not in source_digests:
             digest = compute_shader_content_digest(shader_root / source, shader_root)
             if digest is None:
                 raise ValueError(f"Cannot hash shader source {source}")
-            source_digests[source] = combine_hashes(digest, global_digest)
+            source_digests[(source, skips)] = combine_hashes(digest, global_digests[skips])
+        source_digest = source_digests[(source, skips)]
         if key.startswith("standalone:"):
             digest = compute_shader_content_digest(shader_root / source, shader_root)
+            # Standalone shaders name no engine shader type, so they never take the skipped
+            # policy and their key already encodes the flag word.
             entries[relative_path] = to_hex(combine_hashes(digest, int(key.split(":", 1)[1], 16)))
         else:
-            entries[relative_path] = to_hex(combine_hashes(source_digests[source], hash_string(key)))
+            entries[relative_path] = to_hex(combine_hashes(source_digest, hash_string(key)))
     return entries
 
 
@@ -1176,6 +1326,8 @@ def main() -> int:
     ap.add_argument("--plugin-version", help='Plugin::VERSION string, e.g. "1-7-1-0" (default: derived from CMakeLists.txt)')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--finalize-existing", help="finalize an already-compiled cache dir (from CI shader validation) instead of compiling")
+    mode.add_argument("--recompile-unoptimized", metavar="CACHE",
+        help="recompile only the /Od permutations this cache already holds (see SKIPPED_OPTIMIZATION_STAGES), then exit")
     mode.add_argument("--record-compile", help="record inputs immediately after compiling this cache dir for later finalization")
     ap.add_argument("--shader-dir", help="merged shader tree used for --record-compile/--finalize-existing (e.g. build/ALL/aio/Shaders)")
     ap.add_argument("--runtime", choices=["SE", "VR", "both"], default="both")
@@ -1234,6 +1386,15 @@ def main() -> int:
         print(f"profile config ({args.profile}) -> {args.emit_profile_config[1]}; stripped: {sorted(strip)}")
         return 0
 
+    if args.recompile_unoptimized:
+        if not args.shader_dir or not args.fxc or args.runtime == "both":
+            raise SystemExit("--recompile-unoptimized requires --shader-dir, --fxc and a single --runtime")
+        cache_dir = Path(args.recompile_unoptimized)
+        config = cache_dir / "CompileConfig.yaml"
+        if not config.is_file():
+            raise ValueError("Cannot recompile unoptimized permutations: cache is missing CompileConfig.yaml")
+        compile_unoptimized_permutations(cache_dir, Path(args.shader_dir), args.runtime, args.fxc, args.jobs)
+        return 0
     if args.finalize_existing or args.record_compile:
         if not args.shader_dir or args.runtime == "both":
             raise SystemExit("--finalize-existing/--record-compile requires --shader-dir and a single --runtime")
@@ -1279,6 +1440,10 @@ def main() -> int:
                 compile_extra_shaders(cache_dir, stage, rt, compiler, args.jobs)
             prune_non_cache_files(cache_dir)
             remap_imagespace_dirs(cache_dir, rt)
+            if skipped_permutation_present(cache_dir, config, rt):
+                if not compiler:
+                    raise ValueError("Unoptimized permutation compilation requires --fxc")
+                compile_unoptimized_permutations(cache_dir, stage, rt, compiler, args.jobs, config)
             write_shader_cache_manifest(cache_dir, stage, rt, config)
         _, include, disabled = profile_strip_defines(REPO, args.profile, rt)
         n = write_info_ini(cache_dir, stage, plugin_version, rt, include, disabled)

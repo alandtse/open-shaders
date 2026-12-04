@@ -168,7 +168,8 @@ void PhysicalLens::DrawSettings()
 		ImGui::TextUnformatted(T("feature.post_processing.physical_lens.alignment_hint", "Offsets individual ghosts for a less symmetrical arrangement. Zero restores a centered arrangement."));
 	if (!camera) {
 		bool infiniteFocus = settings.FocusDistanceM == 0;
-		if (ImGui::Checkbox(T("feature.post_processing.physical_lens.infinity", "Focus at Infinity"), &infiniteFocus))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.infinity", "Focus at Infinity"), ImGuiDataType_Float, &settings.FocusDistanceM,
+				[&](const char* label) { return ImGui::Checkbox(label, &infiniteFocus); }))
 			settings.FocusDistanceM = infiniteFocus ? 0.f : 10.f;
 		if (!infiniteFocus) {
 			constexpr float minimumFocus[] = { .5f, .4f, .85f, .7f, .5f, .5f };
@@ -196,12 +197,14 @@ void PhysicalLens::DrawSettings()
 		if (auto tooltip = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T("feature.post_processing.physical_lens.f_number_hint", "Higher values close the aperture, changing ghost shapes and producing larger, fainter starbursts."));
 		bool presetAperture = settings.ApertureBlades == 0;
-		if (ImGui::Checkbox(T("feature.post_processing.physical_lens.preset_aperture", "Use Lens Preset Aperture"), &presetAperture))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.preset_aperture", "Use Lens Preset Aperture"), ImGuiDataType_S32, &settings.ApertureBlades,
+				[&](const char* label) { return ImGui::Checkbox(label, &presetAperture); }))
 			settings.ApertureBlades = presetAperture ? 0 : int(ApertureBladeCount());
 		if (auto tooltip = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T("feature.post_processing.physical_lens.preset_aperture_hint", "Uses the selected lens preset's blade count. Turn off to choose your own blade count."));
 		int blades = int(ApertureBladeCount());
-		if (ImGui::SliderInt(T("feature.post_processing.physical_lens.blades", "Aperture Blades"), &blades, 3, 16))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.blades", "Aperture Blades"), ImGuiDataType_S32, &settings.ApertureBlades,
+				[&](const char* label) { return ImGui::SliderInt(label, &blades, 3, 16); }))
 			settings.ApertureBlades = blades;
 		ImGui::SliderFloat(T("feature.post_processing.physical_lens.rotation", "Aperture Rotation"), &settings.ApertureRotation, -180.f, 180.f, "%.1f deg");
 	}
