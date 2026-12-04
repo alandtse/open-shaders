@@ -7,13 +7,30 @@ cbuffer Openings : register(b0)
 	uint2 ShadowSize;
 	uint MinimumRimCoverage;
 	uint2 GridSize;
-	float4 GridFromShadow[2];
-	float2 ShadowDepthFromGrid;
+	uint PreviewSize;
+	row_major float4x4 GridToShadow;
+	float MinimumSpan;
+	float MaximumSpan;
+	uint TraceRims;
 };
 
 Texture2DArray<float> ShadowDepth : register(t0);
 Texture2D<float> DepthGrid : register(t1);
 Texture2D<float> BoundaryDepth : register(t2);
+Texture2D<float> WideCenters : register(t3);
+
+bool FitsOpeningWidth(int2 p, float entry)
+{
+	bool wide = MaximumSpan > 0 || (TraceRims && WindowShadow::Open(entry));
+	[branch] if (!wide)
+	{
+		[unroll] for (int y = -1; y <= 1; ++y)
+			[unroll] for (int x = -1; x <= 1; ++x)
+				wide = wide || WideCenters.Load(int3(p + int2(x, y), 0)) > 0;
+	}
+	return wide;
+}
+
 struct Region
 {
 	uint parent;
@@ -22,6 +39,7 @@ struct Region
 };
 
 static const uint NoRegion = 0xffffffff;
+static const uint PackedDepthMax = 0xffffu;
 
 #ifdef OPENING_REGIONS
 globallycoherent RWStructuredBuffer<Region> Regions : register(u0);
@@ -35,7 +53,7 @@ uint Index(uint2 p)
 bool InBasin(int2 p, float rim)
 {
 	float depth = DepthGrid.Load(int3(p, 0));
-	return depth < 1 && depth > rim && BoundaryDepth.Load(int3(p, 0)) == rim;
+	return depth > rim && BoundaryDepth.Load(int3(p, 0)) == rim;
 }
 
 [numthreads(8, 8, 1)] void SeedRegions(uint2 p : SV_DispatchThreadID) {
@@ -116,7 +134,7 @@ uint FindRoot(uint node)
 		InterlockedAdd(Regions[root].deepEdges, deep);
 	}
 }
-#elif !defined(OPENING_COMPOSITE)
+#elif !defined(OPENING_COMPOSITE) && !defined(OPENING_CELLS)
 RWTexture2D<float> Result : register(u0);
 
 static const uint Reduction = 4;
@@ -131,28 +149,29 @@ static const uint SweepLimit = 48;
 	DepthGrid.GetDimensions(source.x, source.y);
 	if (any(p >= size))
 		return;
-	float deepest = 0;
+	float shallowest = 1;
 	[unroll] for (uint y = 0; y < Reduction; ++y)
 		[unroll] for (uint x = 0; x < Reduction; ++x)
-			deepest = max(deepest, DepthGrid.Load(int3(min(p * Reduction + uint2(x, y), source - 1), 0)));
-	Result[p] = deepest;
+			shallowest = min(shallowest, DepthGrid.Load(int3(min(p * Reduction + uint2(x, y), source - 1), 0)));
+	Result[p] = shallowest;
 }
 
 groupshared float EscapeDepth[Tile * Tile];
 groupshared uint Changed;
+RWStructuredBuffer<uint> RimChanges : register(u1);
 
 // A route to the map boundary keeps an unenclosed depth step from admitting sunlight.
-[numthreads(Tile, Tile, 1)] void FindRims(uint2 group : SV_GroupID, uint2 local : SV_GroupThreadID, uint idx : SV_GroupIndex) {
+void PropagateRims(uint2 group, uint2 local, uint idx, bool refine)
+{
 	uint2 size;
 	DepthGrid.GetDimensions(size.x, size.y);
 	int2 p = int2(group * Interior + local) - int(Halo);
 	uint2 q = clamp(p, 0, int2(size) - 1);
 	float depth = DepthGrid.Load(int3(q, 0));
-	float upper = any(size > Interior) ? min(depth, BoundaryDepth.Load(int3(q / Reduction, 0))) : depth;
+	float seed = refine ? BoundaryDepth.Load(int3(q, 0)) : BoundaryDepth.Load(int3(q / Reduction, 0));
 	bool outside = any(p <= 0) || any(p >= int2(size) - 1);
 	bool edge = any(local == 0) || any(local == Tile - 1);
-	EscapeDepth[idx] = outside ? depth : edge ? upper :
-	                                            0;
+	EscapeDepth[idx] = outside ? depth : seed;
 	GroupMemoryBarrierWithGroupSync();
 	bool settled = false;
 	[loop] for (uint step = 0; step < SweepLimit; ++step)
@@ -161,7 +180,7 @@ groupshared uint Changed;
 		float next = before;
 		if (!outside && !edge) {
 			float adjacent = max(max(EscapeDepth[idx - 1], EscapeDepth[idx + 1]), max(EscapeDepth[idx - Tile], EscapeDepth[idx + Tile]));
-			next = min(upper, max(before, adjacent));
+			next = min(depth, max(before, adjacent));
 		}
 		if (idx == 0)
 			Changed = 0;
@@ -175,26 +194,95 @@ groupshared uint Changed;
 		if (settled)
 			break;
 	}
-	if (all(local >= Halo) && all(local < Halo + Interior) && all(p >= 0) && all(p < int2(size)))
-		Result[p] = settled ? EscapeDepth[idx] : upper;
+	if (all(local >= Halo) && all(local < Halo + Interior) && all(p >= 0) && all(p < int2(size))) {
+		Result[p] = EscapeDepth[idx];
+		if (refine && EscapeDepth[idx] > seed)
+			InterlockedOr(RimChanges[0], 1);
+	}
+}
+
+[numthreads(Tile, Tile, 1)] void FindRims(uint2 group : SV_GroupID, uint2 local : SV_GroupThreadID, uint idx : SV_GroupIndex) {
+	PropagateRims(group, local, idx, false);
+}
+
+	[numthreads(Tile, Tile, 1)] void RefineRims(uint2 group : SV_GroupID, uint2 local : SV_GroupThreadID, uint idx : SV_GroupIndex)
+{
+	PropagateRims(group, local, idx, true);
 }
 
 StructuredBuffer<Region> MeasuredRegions : register(t3);
+
+static const int2 SpanAxes[] = { int2(1, 0), int2(0, 1), int2(1, 1), int2(-1, 1) };
+
+bool FindLocalRim(int2 p, float depth, inout float rim, out bool meetsMinWidth)
+{
+	bool limitWidth = MaximumSpan > 0;
+	float searchSpan = limitWidth ? MaximumSpan : length(float2(GridSize));
+	float shortest = searchSpan + 1;
+	float entry = rim;
+	[unroll] for (uint axis = 0; axis < 4; ++axis)
+	{
+		int2 direction = SpanAxes[axis];
+		float spacing = length(float2(direction));
+		int limit = int(floor(min(searchSpan, shortest) / spacing));
+		int2 distanceToEdge = 0;
+		float2 edgeDepth = 0;
+		float2 outerDepth = 0;
+		[loop] for (int step = 1; step <= limit; ++step)
+		{
+			int2 offset = step * direction;
+			if ((!distanceToEdge.x && any(uint2(p + offset) >= GridSize)) ||
+				(!distanceToEdge.y && any(uint2(p - offset) >= GridSize)))
+				break;
+			[unroll] for (uint side = 0; side < 2; ++side)
+			{
+				int2 q = p + (side == 0 ? offset : -offset);
+				if (!distanceToEdge[side]) {
+					float sampleDepth = DepthGrid.Load(int3(q, 0));
+					if (limitWidth ? depth - sampleDepth >= NormalizedDepthDrop : sampleDepth <= rim) {
+						distanceToEdge[side] = step;
+						edgeDepth[side] = sampleDepth;
+						int2 outer = q + (side == 0 ? direction : -direction);
+						outerDepth[side] = all(uint2(outer) < GridSize) ? min(sampleDepth, DepthGrid.Load(int3(outer, 0))) : sampleDepth;
+					}
+				}
+			}
+			if (all(distanceToEdge)) {
+				float span = (distanceToEdge.x + distanceToEdge.y - 1) * spacing;
+				if (span < shortest) {
+					shortest = span;
+					entry = limitWidth ? max(rim, max(edgeDepth.x, edgeDepth.y)) : rim;
+					// Both sides must rise above the spill level to place the entry at a raised lip.
+					float lip = max(outerDepth.x, outerDepth.y);
+					if (rim - lip >= NormalizedDepthDrop)
+						entry = lip;
+				}
+				break;
+			}
+		}
+	}
+	rim = entry;
+	meetsMinWidth = shortest >= MinimumSpan && shortest <= searchSpan;
+	return !limitWidth || meetsMinWidth;
+}
 
 [numthreads(8, 8, 1)] void ClassifyOpenings(uint2 p : SV_DispatchThreadID) {
 	if (any(p >= GridSize))
 		return;
 	float depth = DepthGrid.Load(int3(p, 0));
 	float rim = BoundaryDepth.Load(int3(p, 0));
-	float entry = WindowShadow::Encode(rim, true);
 	uint root = MeasuredRegions[p.y * GridSize.x + p.x].parent;
 	bool complete = false;
 	if (root != NoRegion) {
 		Region region = MeasuredRegions[root];
 		complete = region.rimEdges > 0 && region.deepEdges * 100 >= region.rimEdges * MinimumRimCoverage;
 	}
-	// The sign carries component approval to the full-resolution depth check.
-	Result[p] = complete ? -entry : (depth < 1 && depth - rim >= NormalizedDepthDrop ? entry : 0);
+	bool open = complete || depth - rim >= NormalizedDepthDrop;
+	bool meetsMinWidth = false;
+	[branch] if (open)
+		open = FindLocalRim(int2(p), depth, rim, meetsMinWidth);
+	// The open bit lets a measured, enclosed gap pass the coarse grid's width filter.
+	Result[p] = open ? WindowShadow::Encode(rim, complete && meetsMinWidth) : 0;
 }
 
 	[numthreads(8, 8, 1)] void FindWideCenters(uint2 p : SV_DispatchThreadID)
@@ -210,37 +298,110 @@ StructuredBuffer<Region> MeasuredRegions : register(t3);
 	Result[p] = wide;
 }
 
-Texture2D<float> WideCenters : register(t3);
-
-[numthreads(8, 8, 1)] void OpeningEntries(uint2 p : SV_DispatchThreadID) {
-	uint2 size;
-	Result.GetDimensions(size.x, size.y);
-	if (any(p >= size))
+[numthreads(8, 8, 1)] void ExtendOpeningRims(uint2 p : SV_DispatchThreadID) {
+	if (any(p >= GridSize))
 		return;
-	bool wide = false;
+	float center = DepthGrid.Load(int3(p, 0));
+	if (center != 0 && FitsOpeningWidth(p, center)) {
+		Result[p] = center;
+		return;
+	}
+
+	// Give the native depth edge one cell of support on either side of the sampled outline.
+	float sum = 0;
+	uint count = 0;
 	[unroll] for (int y = -1; y <= 1; ++y)
 		[unroll] for (int x = -1; x <= 1; ++x)
-			wide = wide || WideCenters.Load(int3(int2(p) + int2(x, y), 0)) > 0;
-	Result[p] = wide ? DepthGrid.Load(int3(p, 0)) : 0;
+	{
+		int2 q = int2(p) + int2(x, y);
+		float entry = DepthGrid.Load(int3(q, 0));
+		if (entry != 0 && FitsOpeningWidth(q, entry)) {
+			sum += WindowShadow::EntryDepth(entry) - 1.0;
+			++count;
+		}
+	}
+	Result[p] = count ? WindowShadow::Encode(sum / max(count, 1u), true) : 0;
+}
+
+#elif defined(OPENING_CELLS)
+AppendStructuredBuffer<uint3> Cells : register(u0);
+
+uint CornerDepth(int2 corner)
+{
+	float sum = 0;
+	uint count = 0;
+	[unroll] for (int y = -1; y <= 0; ++y)
+		[unroll] for (int x = -1; x <= 0; ++x)
+	{
+		float entry = DepthGrid.Load(int3(corner + int2(x, y), 0));
+		if (entry != 0) {
+			sum += WindowShadow::EntryDepth(entry) - 1.0;
+			++count;
+		}
+	}
+	return (uint)round(saturate(sum / max(count, 1u)) * PackedDepthMax);
+}
+
+[numthreads(8, 8, 1)] void OpeningEntries(uint2 p : SV_DispatchThreadID) {
+	if (any(p >= GridSize))
+		return;
+	float entry = DepthGrid.Load(int3(p, 0));
+	if (entry == 0)
+		return;
+	if (TraceRims || FitsOpeningWidth(p, entry)) {
+		uint bottom = CornerDepth(p) | (CornerDepth(p + uint2(1, 0)) << 16);
+		uint top = CornerDepth(p + uint2(0, 1)) | (CornerDepth(p + 1) << 16);
+		Cells.Append(uint3(p.x | (p.y << 16), bottom, top));
+	}
 }
 
 #else
-float MergeEntries(float4 position : SV_Position) : SV_Target
+float4 PreviewShadowMap(float4 position : SV_Position) : SV_Target
 {
-	int2 pixel = int2(position.xy);
-	float pane = DepthGrid.Load(int3(pixel, 0));
-	if (pane != 0)
-		return pane;
-	float3 shadowUV = float3(position.xy / ShadowSize, 1);
-	float2 cell = float2(dot(GridFromShadow[0].xyz, shadowUV), dot(GridFromShadow[1].xyz, shadowUV));
-	float entry = BoundaryDepth.Load(int3(int2(floor(cell)), 0));
-	if (entry == 0)
-		return 0;
-	float rim = asfloat(asuint(abs(entry)) & ~1u) - 1.0;
-	float nativeRim = mad(rim, ShadowDepthFromGrid.x, ShadowDepthFromGrid.y);
+	uint2 pixel = uint2(position.xy);
+	uint2 first = pixel * ShadowSize / PreviewSize;
+	uint2 end = max(first + 1, (pixel + 1) * ShadowSize / PreviewSize);
+	for (uint y = first.y; y < end.y; ++y)
+		for (uint x = first.x; x < end.x; ++x)
+			if (WindowShadow::Open(DepthGrid.Load(int3(x, y, 0))))
+				return float4(1.0, 0.45, 0.0, 1.0);
+	float depth = ShadowDepth.Load(int4((first + end - 1) / 2, ShadowSlice, 0));
+	return float4(depth.xxx, 1);
+}
+
+StructuredBuffer<uint3> ApertureCells : register(t0);
+
+struct OpeningVertex
+{
+	float4 position: SV_Position;
+	float depth: TEXCOORD0;
+	float clipDistance: SV_ClipDistance0;
+};
+
+OpeningVertex ProjectOpening(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+	uint3 cell = ApertureCells[instance];
+	float2 corner = float2(vertex & 1u, vertex >> 1u);
+	float2 grid = uint2(cell.x & 0xffffu, cell.x >> 16u) + corner;
+	uint row = vertex < 2 ? cell.y : cell.z;
+	float rim = float((row >> (16 * (vertex & 1u))) & PackedDepthMax) / PackedDepthMax;
+	float4 position = mul(float4(grid, rim, 1), GridToShadow);
+	OpeningVertex result;
+	result.depth = position.z / position.w;
+	result.clipDistance = position.w - position.z;
+	result.position = float4(position.xy, 0, position.w);
+	return result;
+}
+
+float MergeEntries(OpeningVertex input) : SV_Target
+{
+	int2 pixel = int2(input.position.xy);
+	float cutoff = NormalizedDepthDrop > 0 ? max(0.0, input.depth) + NormalizedDepthDrop : input.depth;
+	// A clear shadow texel has no receiver and would admit light beyond the interior shell.
 	float depth = ShadowDepth.Load(int4(pixel, ShadowSlice, 0));
-	float requiredDepth = nativeRim + (entry < 0 ? 0 : NormalizedDepthDrop * ShadowDepthFromGrid.x);
-	return depth >= requiredDepth ? WindowShadow::Encode(nativeRim, true) : 0;
+	if (DepthGrid.Load(int3(pixel, 0)) != 0 || depth == 1.0 || depth < cutoff)
+		discard;
+	return WindowShadow::Encode(input.depth, true);
 }
 
 float CloseShadowDepth(float4 position : SV_Position) : SV_Depth

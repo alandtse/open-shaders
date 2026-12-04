@@ -19,7 +19,13 @@ public:
 
 	/** @brief Draws the ImGui settings UI for Interior Sun configuration. */
 	virtual void DrawSettings() override;
+	bool HasDebugSection() const override { return true; }
+	/** Shows the interior shadow map with admitted openings highlighted. */
+	void DrawDebugSection() override;
+	/** Releases preview resources after the last frame that displays them. */
+	void Reset() override;
 	virtual void LoadSettings(json& o_json) override;
+	void MigrateLegacySettings(json& config) const override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 	virtual bool SupportsVR() override { return true; }
@@ -49,8 +55,11 @@ public:
 	{
 		bool ForceDoubleSidedRendering = true;
 		float InteriorShadowDistance = 5000;
-		bool DetectOpenings = true;
+		float WindowGlowMultiplier = 1.0f;
+		bool DetectOpenings = false;
+		bool TraceOpeningRims = false;
 		float MinimumOpeningWidth = 16.0f;
+		float MaximumOpeningWidth = 0.0f;
 		float MinimumDepthDrop = 64.0f;
 		int MinimumRimCoverage = 60;
 	};
@@ -140,6 +149,7 @@ private:
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 	void LoadWindowTextures();
+	void InstallWindowGlowHooks();
 
 	enum class CellFlagExt : uint16_t
 	{

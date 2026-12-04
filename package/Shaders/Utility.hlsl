@@ -868,7 +868,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 #	if defined(INTERIOR_WINDOW_PANE)
-	psout.Color = WindowShadow::Encode(input.TexCoord1.x / input.TexCoord1.y, testAlpha < AlphaTestRefRS).xxxx;
+	psout.Color = WindowShadow::EncodePane(input.TexCoord1.x / input.TexCoord1.y, testAlpha, AlphaTestRefRS).xxxx;
 #	elif defined(RENDER_SHADOWMASK_ANY)
 	psout.Color.xyzw = shadowColor;
 #	elif defined(DEBUG_SHADOWSPLIT)

@@ -1,6 +1,8 @@
 ﻿#include "InteriorSun.h"
 #include "I18n/I18n.h"
+#include "InteriorSunOpenings.h"
 #include "State.h"
+#include "Utils/MathUtils.h"
 
 #include "PhysicalSky.h"
 
@@ -8,12 +10,21 @@
 
 #include <numbers>
 
+namespace
+{
+	constexpr float kWindowGlowMin = 0.0f;
+	constexpr float kWindowGlowMax = 5.0f;
+}
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorSun::Settings,
 	ForceDoubleSidedRendering,
 	InteriorShadowDistance,
+	WindowGlowMultiplier,
 	DetectOpenings,
+	TraceOpeningRims,
 	MinimumOpeningWidth,
+	MaximumOpeningWidth,
 	MinimumDepthDrop,
 	MinimumRimCoverage)
 
@@ -33,21 +44,47 @@ void InteriorSun::DrawSettings()
 							  "Sets the distance shadows are rendered at in interiors. "
 							  "Lower values provide higher quality shadows and improved performance but may cause distant interior spaces to light up incorrectly. "));
 	}
+	ImGui::SliderFloat(T(TKEY("window_glow_multiplier"), "Window Glow Multiplier"), &settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("window_glow_tooltip"), "Scales Emissive Multiple on interior shapes with External Emittance, Own Emit, and a matching window texture. A value of 1 preserves the mesh's glow."));
 	ImGui::Checkbox(T(TKEY("detect_openings"), "Detect Physical Openings"), &settings.DetectOpenings);
 	ImGui::BeginDisabled(!settings.DetectOpenings);
-	ImGui::SliderFloat(T(TKEY("minimum_opening_width"), "Minimum Opening Width"), &settings.MinimumOpeningWidth, 4.0f, 128.0f, "%.0f");
-	ImGui::SliderFloat(T(TKEY("minimum_depth_drop"), "Minimum Depth Drop"), &settings.MinimumDepthDrop, 8.0f, 512.0f, "%.0f");
-	ImGui::SliderInt(T(TKEY("minimum_rim_coverage"), "Minimum Rim Coverage"), &settings.MinimumRimCoverage, 1, 100, "%d%%");
+	ImGui::Checkbox(T(TKEY("trace_opening_rims"), "Trace Opening Rims"), &settings.TraceOpeningRims);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Minimum Depth Drop. Lower values admit more of a shallow, angled rim."));
+		ImGui::TextWrapped("%s", T(TKEY("trace_opening_rims_tooltip"), "Follow irregular rock edges in the shadow map. Min Depth Drop sets the clearance required behind the rim."));
+	ImGui::SliderFloat(T(TKEY("minimum_opening_width"), "Min Opening Width"), &settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("maximum_opening_width"), "Max Opening Width"), &settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("maximum_opening_width_tooltip"), "Set a width in game units to admit gaps between opposing edges, such as roof boards. Zero uses the entire enclosed opening."));
+	ImGui::SliderFloat(T(TKEY("minimum_depth_drop"), "Min Depth Drop"), &settings.MinimumDepthDrop, 8.0f, 512.0f, "%.0f");
+	ImGui::SliderInt(T(TKEY("minimum_rim_coverage"), "Min Rim Coverage"), &settings.MinimumRimCoverage, 1, 100, "%d%%");
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim."));
 	ImGui::EndDisabled();
 }
 
 void InteriorSun::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.MinimumOpeningWidth = Util::ClampFiniteOrDefault(settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MinimumOpeningWidth);
+	settings.MaximumOpeningWidth = Util::ClampFiniteOrDefault(settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MaximumOpeningWidth);
+	settings.WindowGlowMultiplier = Util::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
+}
+
+void InteriorSun::MigrateLegacySettings(json& config) const
+{
+	auto utility = config.find("CS Utility");
+	if (utility == config.end() || !utility->is_object())
+		return;
+	auto old = utility->find("windowGlowMult");
+	if (old == utility->end())
+		return;
+	auto& sun = config["Interior Sun"];
+	if (sun.is_null() || (sun.is_object() && !sun.contains("WindowGlowMultiplier")))
+		sun["WindowGlowMultiplier"] = *old;
+	utility->erase(old);
 }
 
 void InteriorSun::SaveSettings(json& o_json)
@@ -64,6 +101,7 @@ void InteriorSun::RestoreDefaultSettings()
 
 void InteriorSun::PostPostLoad()
 {
+	InstallWindowGlowHooks();
 	stl::write_vfunc<0x25, StartShadowCamera>(RE::VTABLE_BSShaderAccumulator[0]);
 	stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
 

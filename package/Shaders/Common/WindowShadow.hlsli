@@ -8,11 +8,34 @@ namespace WindowShadow
 	Texture2D<float> DistantEntry : register(t49);
 	Texture2D<float> CasterEntry : register(t69);
 
-	// Positive floats sort by depth under MAX blending. The low bit records whether the selected pane admits sun.
+	static const uint CoverageLevels = 15u;
+	static const uint EntryDepthMask = ~((CoverageLevels << 1u) | 1u);
+
+	float EntryDepth(float entry)
+	{
+		return asfloat(asuint(entry) & EntryDepthMask);
+	}
+
+	// MAX blending selects the furthest entry, with its coverage and alpha-test result in the low bits.
 	float Encode(float depth, bool open)
 	{
 		float ordered = depth < 0 ? rcp(1.0 - depth) : 1.0 + depth;
-		return asfloat((asuint(ordered) & ~1u) | uint(open));
+		return asfloat((asuint(ordered) & EntryDepthMask) | (open ? ~EntryDepthMask : 0u));
+	}
+
+	float EncodePane(float depth, float alpha, float threshold)
+	{
+		bool open = alpha < threshold;
+		float coverage = float(open);
+		if (threshold > 0 && threshold < 1)
+			coverage = open ? 1.0 - 0.5 * alpha / threshold : 0.5 * (1.0 - alpha) / (1.0 - threshold);
+		uint levels = (uint)round(saturate(coverage) * CoverageLevels);
+		return asfloat(asuint(Encode(depth, false)) | (levels << 1u) | uint(open));
+	}
+
+	float Coverage(float entry)
+	{
+		return float((asuint(entry) >> 1u) & CoverageLevels) / CoverageLevels;
 	}
 
 	bool Open(float entry)
@@ -22,7 +45,7 @@ namespace WindowShadow
 
 	bool ReachesPane(float depth, float entry)
 	{
-		return Encode(depth, false) >= asfloat(asuint(entry) & ~1u);
+		return Encode(depth, false) >= EntryDepth(entry);
 	}
 
 	void ClipSunwardCaster(float2 rasterPosition, float casterDepth)
@@ -35,7 +58,7 @@ namespace WindowShadow
 	float TexelVisibility(Texture2D<float> entries, int2 texel, float receiver)
 	{
 		float entry = entries.Load(int3(texel, 0));
-		return Open(entry) && receiver >= asfloat(asuint(entry) & ~1u);
+		return receiver >= EntryDepth(entry) ? Coverage(entry) : 0;
 	}
 
 	float ReceiverVisibility(Texture2D<float> entries, float3 positionLS, bool filtered)
@@ -46,8 +69,10 @@ namespace WindowShadow
 			return 1;
 		float2 texel = positionLS.xy * float2(width, height);
 		float receiver = Encode(positionLS.z, false);
-		if (!filtered)
-			return TexelVisibility(entries, int2(floor(texel)), receiver);
+		if (!filtered) {
+			float entry = entries.Load(int3(int2(floor(texel)), 0));
+			return Open(entry) && receiver >= EntryDepth(entry);
+		}
 		texel -= 0.5;
 		int2 base = int2(floor(texel));
 		float2 fraction = frac(texel);

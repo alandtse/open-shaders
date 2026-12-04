@@ -29,3 +29,17 @@
 	ASSERT(IsTrue, WindowShadow::ReachesPane(0.0, entry));
 	ASSERT(IsFalse, WindowShadow::ReachesPane(-0.2, entry));
 }
+
+/// @tags lighting, shadows
+[numthreads(1, 1, 1)] void TestWindowShadowPaneCoverage() {
+	float glass = WindowShadow::EncodePane(0.4, 0.25, 0.5);
+	float lead = WindowShadow::EncodePane(0.4, 0.75, 0.5);
+	ASSERT(IsTrue, WindowShadow::Open(glass));
+	ASSERT(IsFalse, WindowShadow::Open(lead));
+	ASSERT(IsTrue, WindowShadow::Coverage(glass) > 0.7 && WindowShadow::Coverage(glass) < 0.8);
+	ASSERT(IsTrue, WindowShadow::Coverage(lead) > 0.2 && WindowShadow::Coverage(lead) < 0.3);
+	ASSERT(IsTrue, WindowShadow::EntryDepth(glass) == WindowShadow::EntryDepth(lead));
+	ASSERT(IsTrue, WindowShadow::Coverage(WindowShadow::Encode(0.4, true)) == 1.0);
+	ASSERT(IsTrue, WindowShadow::Coverage(WindowShadow::EncodePane(0.4, 0, 0)) == 0.0);
+	ASSERT(IsTrue, WindowShadow::Coverage(WindowShadow::EncodePane(0.4, 1, 1)) == 0.0);
+}

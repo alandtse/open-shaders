@@ -12,17 +12,17 @@ namespace InteriorSunOpenings
 		constexpr UINT kGroupSize = 8;
 		constexpr UINT kReduction = 4;
 		constexpr UINT kMaximumGrid = 1024;
-		constexpr float kDirectionToleranceSquared = 1.0e-10f;
+		const std::array kFaceAxes{ -float3::UnitZ, float3::UnitZ, float3::UnitX, -float3::UnitX, float3::UnitY, -float3::UnitY };
 
 		struct alignas(16) Constants
 		{
 			UINT slice;
 			float drop;
 			UINT width, height;
-			UINT rimCoverage, gridWidth, gridHeight, padding{};
-			std::array<float4, 2> gridFromShadow;
-			float2 shadowDepthFromGrid;
-			float paddingDepth[2]{};
+			UINT rimCoverage, gridWidth, gridHeight, previewSize{};
+			float4x4 gridToShadow;
+			float minimumSpan{}, maximumSpan{};
+			UINT traceRims{}, padding{};
 		};
 
 		struct alignas(16) ShapeConstants
@@ -55,12 +55,12 @@ namespace InteriorSunOpenings
 		}
 
 		void Dispatch(ID3D11ComputeShader* shader, UINT width, UINT height, ID3D11UnorderedAccessView* uav,
-			ID3D11ShaderResourceView* shadow, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* rim, ID3D11ShaderResourceView* auxiliary)
+			ID3D11ShaderResourceView* shadow, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* rim, ID3D11ShaderResourceView* auxiliary, const UINT* initialCount = nullptr)
 		{
 			auto ctx = globals::d3d::context;
 			ID3D11ShaderResourceView* inputs[]{ shadow, depth, rim, auxiliary };
 			ctx->CSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
-			ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			ctx->CSSetUnorderedAccessViews(0, 1, &uav, initialCount);
 			ctx->CSSetShader(shader, nullptr, 0);
 			ctx->Dispatch((width + kGroupSize - 1) / kGroupSize, (height + kGroupSize - 1) / kGroupSize, 1);
 			uav = nullptr;
@@ -74,12 +74,80 @@ namespace InteriorSunOpenings
 		}
 	}
 
+	void ShadowMapPreview::Draw(size_t index, const Projection& projection, ID3D11ShaderResourceView* entries, ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster)
+	{
+		if (failed)
+			return;
+		CS_GPU_PASS("InteriorSun::ShadowMapPreview");
+		auto& cascade = cascades[index];
+		auto& image = cascade.image;
+		try {
+			const auto& stencil = globals::game::renderer->GetDepthStencilData().depthStencils[projection.target];
+			auto depth = Util::AsReal(stencil.depthSRV);
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+			if (depth)
+				depth->GetDesc(&view);
+			if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY || projection.slice < view.Texture2DArray.FirstArraySlice ||
+				projection.slice - view.Texture2DArray.FirstArraySlice >= view.Texture2DArray.ArraySize) {
+				image.reset();
+				return;
+			}
+			if (!shader) {
+				shader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, { { "OPENING_COMPOSITE", "1" } }, "ps_5_0", "PreviewShadowMap")));
+				if (!shader)
+					throw std::runtime_error("Could not compile PreviewShadowMap");
+				Util::SetResourceName(shader.get(), "InteriorSun::ShadowMapPreview PS");
+				constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::ShadowMapPreview Constants");
+			}
+			if (!image) {
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = desc.Height = kPreviewSize;
+				desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+				desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+				image = std::make_unique<Texture2D>(desc, std::format("InteriorSun::ShadowMapPreview {}", index).c_str());
+				image->CreateRTV({ desc.Format, D3D11_RTV_DIMENSION_TEXTURE2D });
+				D3D11_SHADER_RESOURCE_VIEW_DESC srv{ desc.Format, D3D11_SRV_DIMENSION_TEXTURE2D };
+				srv.Texture2D.MipLevels = 1;
+				image->CreateSRV(srv);
+			}
+			D3D11_TEXTURE2D_DESC source;
+			Util::AsReal(stencil.texture)->GetDesc(&source);
+			constants->Update(Constants{ .slice = projection.slice - view.Texture2DArray.FirstArraySlice, .width = source.Width, .height = source.Height, .previewSize = kPreviewSize });
+			auto ctx = globals::d3d::context;
+			Util::FullscreenPassScope scope(ctx);
+			D3D11_VIEWPORT viewport{ 0, 0, float(kPreviewSize), float(kPreviewSize), 0, 1 };
+			ctx->RSSetViewports(1, &viewport);
+			ctx->RSSetState(raster);
+			ctx->IASetInputLayout(nullptr);
+			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			ctx->GSSetShader(nullptr, nullptr, 0);
+			ctx->HSSetShader(nullptr, nullptr, 0);
+			ctx->DSSetShader(nullptr, nullptr, 0);
+			ctx->VSSetShader(fullscreen, nullptr, 0);
+			ctx->PSSetShader(shader.get(), nullptr, 0);
+			ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+			auto rtv = image->rtv.get();
+			ctx->OMSetRenderTargets(1, &rtv, nullptr);
+			auto cb = constants->CB();
+			ctx->PSSetConstantBuffers(0, 1, &cb);
+			ID3D11ShaderResourceView* inputs[]{ depth, entries };
+			ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
+			ctx->Draw(3, 0);
+			cascade.drawn = true;
+		} catch (const std::exception& e) {
+			logger::error("[Interior Sun] Could not draw shadow map preview: {}", e.what());
+			image.reset();
+			failed = true;
+		}
+	}
+
 	bool Detector::Initialize()
 	{
-		auto compute = [](auto& shader, const char* name, bool regions = false) {
+		auto compute = [](auto& shader, const char* name, const char* define = nullptr) {
 			std::vector<std::pair<const char*, const char*>> defines;
-			if (regions)
-				defines.push_back({ "OPENING_REGIONS", "1" });
+			if (define)
+				defines.push_back({ define, "1" });
 			shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(kShader, defines, "cs_5_0", name)));
 			if (shader)
 				Util::SetResourceName(shader.get(), "InteriorSun::%s CS", name);
@@ -91,11 +159,15 @@ namespace InteriorSunOpenings
 				Util::SetResourceName(shader.get(), "InteriorSun::%s PS", name);
 			return bool(shader);
 		};
-		if (!compute(reduceDepth, "ReduceDepth") || !compute(findRims, "FindRims") ||
-			!compute(seedRegions, "SeedRegions", true) || !compute(joinRegions, "JoinRegions", true) || !compute(measureRims, "MeasureRims", true) || !compute(classifyOpenings, "ClassifyOpenings") ||
-			!compute(findCenters, "FindWideCenters") || !compute(makeEntries, "OpeningEntries") || !pixel(merge, "MergeEntries") || !pixel(closeDepth, "CloseShadowDepth"))
+		if (!compute(reduceDepth, "ReduceDepth") || !compute(findRims, "FindRims") || !compute(refineRims, "RefineRims") ||
+			!compute(seedRegions, "SeedRegions", "OPENING_REGIONS") || !compute(joinRegions, "JoinRegions", "OPENING_REGIONS") || !compute(measureRims, "MeasureRims", "OPENING_REGIONS") || !compute(classifyOpenings, "ClassifyOpenings") ||
+			!compute(findCenters, "FindWideCenters") || !compute(extendRims, "ExtendOpeningRims") || !compute(makeEntries, "OpeningEntries", "OPENING_CELLS") || !pixel(merge, "MergeEntries") || !pixel(closeDepth, "CloseShadowDepth"))
 			return false;
 
+		openingVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, { { "OPENING_COMPOSITE", "1" } }, "vs_5_0", "ProjectOpening")));
+		if (!openingVS)
+			return false;
+		Util::SetResourceName(openingVS.get(), "InteriorSun::ProjectOpening VS");
 		auto device = globals::d3d::device;
 		constexpr wchar_t shellShader[] = L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl";
 		shellBytecode = Util::CompileShaderBlob(shellShader, {}, "vs_5_0", "ShellVS");
@@ -121,6 +193,18 @@ namespace InteriorSunOpenings
 		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
 		DX::ThrowIfFailed(device->CreateBlendState(&blend, nearestDepth.put()));
 		Util::SetResourceName(nearestDepth.get(), "InteriorSun::OpeningShell NearestDepth");
+		target.BlendOp = target.BlendOpAlpha = D3D11_BLEND_OP_MAX;
+		DX::ThrowIfFailed(device->CreateBlendState(&blend, furthestEntry.put()));
+		Util::SetResourceName(furthestEntry.get(), "InteriorSun::PhysicalOpening DepthBlend");
+		rimChanges = std::make_unique<Buffer>(StructuredBufferDesc<UINT>(1, true, false), nullptr, "InteriorSun::RimChanges");
+		D3D11_UNORDERED_ACCESS_VIEW_DESC changesView{ DXGI_FORMAT_UNKNOWN, D3D11_UAV_DIMENSION_BUFFER };
+		changesView.Buffer.NumElements = 1;
+		rimChanges->CreateUAV(changesView);
+		D3D11_BUFFER_DESC readback{};
+		readback.ByteWidth = sizeof(UINT);
+		readback.Usage = D3D11_USAGE_STAGING;
+		readback.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		rimReadback = std::make_unique<Buffer>(readback, nullptr, "InteriorSun::RimConvergenceReadback");
 		shapeConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ShapeConstants>(), "InteriorSun::OpeningShell Constants");
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::OpeningConstants");
 		return true;
@@ -131,13 +215,12 @@ namespace InteriorSunOpenings
 		std::ranges::sort(shapes, {}, [](const ShellShape& s) { return s.geometry.get(); });
 		if (shapes != shell) {
 			shell = std::move(shapes);
-			fitDirty = true;
+			faces = {};
 		}
 	}
 
 	void Detector::FitGrid(float3 ray, float minimumWidth)
 	{
-		direction = ray;
 		u = (std::abs(ray.z) < 0.99f ? float3::UnitZ : float3::UnitY).Cross(ray);
 		u.Normalize();
 		v = ray.Cross(u);
@@ -162,7 +245,7 @@ namespace InteriorSunOpenings
 		const float3 x = u * (2.0f / (w * pitch)), y = v * (-2.0f / (h * pitch)), z = ray / depthRange;
 		worldToClip = float4x4{ x.x, y.x, z.x, 0, x.y, y.y, z.y, 0, x.z, y.z, z.z, 0,
 			-1 - 2 * gridOrigin.x / (w * pitch), 1 + 2 * gridOrigin.y / (h * pitch), -gridOrigin.z / depthRange, 1 };
-		if (!grid.entries || grid.entries->desc.Width != w || grid.entries->desc.Height != h) {
+		if (!grid.candidates || grid.candidates->desc.Width != w || grid.candidates->desc.Height != h) {
 			Grid next;
 			const UINT cells = w * h;
 			next.regions = std::make_unique<Buffer>(StructuredBufferDesc<std::array<UINT, 3>>(cells, true, false), nullptr, "InteriorSun::OpeningRegions");
@@ -174,7 +257,6 @@ namespace InteriorSunOpenings
 			next.regions->CreateSRV(regionView);
 			next.candidates = MakeTexture(w, h, "InteriorSun::OpeningCandidates");
 			next.centers = MakeTexture(w, h, "InteriorSun::WideOpeningCenters");
-			next.entries = MakeTexture(w, h, "InteriorSun::PhysicalOpeningEntries");
 			for (;;) {
 				next.levels.push_back({ MakeTexture(w, h, "InteriorSun::OpeningDepth", next.levels.empty()), MakeTexture(w, h, "InteriorSun::OpeningRim") });
 				if (w <= kGroupSize && h <= kGroupSize)
@@ -184,12 +266,9 @@ namespace InteriorSunOpenings
 			}
 			grid = std::move(next);
 		}
-		width = minimumWidth;
-		fitDirty = false;
-		dirty = true;
 	}
 
-	bool Detector::Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, float minimumWidth, float depthDrop, int rimCoverage, bool doubleSided)
+	bool Detector::Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, float minimumWidth, float newMaximumWidth, float depthDrop, int rimCoverage, bool doubleSided, bool newTraceRims)
 	{
 		if (failed || shell.empty())
 			return false;
@@ -207,34 +286,32 @@ namespace InteriorSunOpenings
 		if (!(nativeRange > 0) || !std::isfinite(nativeRange) || eye.viewPort[1] <= eye.viewPort[0] || eye.viewPort[2] <= eye.viewPort[3])
 			return false;
 		const float3 ray = dz / nativeRange;
-		minimumWidth = std::clamp(minimumWidth, 4.0f, 128.0f);
 		try {
 			if (!constants && !Initialize()) {
 				failed = true;
 				return false;
 			}
-			if (fitDirty || width != minimumWidth || (direction - ray).LengthSquared() > kDirectionToleranceSquared)
-				FitGrid(ray, minimumWidth);
 		} catch (const std::exception& e) {
 			logger::error("[Interior Sun] Could not prepare physical opening detection: {}", e.what());
 			failed = true;
 			return false;
 		}
-		float newDrop = std::clamp(depthDrop, 8.0f, 512.0f) / depthRange;
-		UINT newCoverage = std::clamp(rimCoverage, 1, 100);
-		dirty |= drop != newDrop || coverage != newCoverage || forceDoubleSided != doubleSided;
+		const float newDrop = std::clamp(depthDrop, 8.0f, 512.0f);
+		const UINT newCoverage = std::clamp(rimCoverage, 1, 100);
+		if (width != minimumWidth || maximumWidth != newMaximumWidth || drop != newDrop || coverage != newCoverage || forceDoubleSided != doubleSided || traceRims != newTraceRims)
+			faces = {};
+		width = minimumWidth;
+		maximumWidth = newMaximumWidth;
 		drop = newDrop;
 		coverage = newCoverage;
 		forceDoubleSided = doubleSided;
-		const float3 dx = float3(inverse.r[0]) * (2 / (eye.viewPort[1] - eye.viewPort[0]));
-		const float3 dy = float3(inverse.r[1]) * (-2 / (eye.viewPort[2] - eye.viewPort[3]));
-		const float3 origin = float3(inverse.r[3]) + float3{ adjust.x, adjust.y, adjust.z } -
-		                      dx * ((eye.viewPort[0] + eye.viewPort[1]) * 0.5f) - dy * (1 - (eye.viewPort[2] + eye.viewPort[3]) * 0.5f);
+		traceRims = newTraceRims;
+		projection.rimClearance = traceRims ? newDrop / nativeRange : 0.0f;
 		projection.target = target;
 		projection.slice = slice;
-		projection.gridFromShadow = { float4{ dx.Dot(u), dy.Dot(u), origin.Dot(u) - gridOrigin.x, 0 } / pitch,
-			float4{ dx.Dot(v), dy.Dot(v), origin.Dot(v) - gridOrigin.y, 0 } / pitch };
-		projection.shadowDepthFromGrid = float2{ depthRange, gridOrigin.z - origin.Dot(direction) } / nativeRange;
+		projection.direction = ray;
+		projection.worldToShadow = DirectX::XMMatrixTranslation(-adjust.x, -adjust.y, -adjust.z) * DirectX::XMLoadFloat4x4(&viewProj);
+		projection.viewport = { eye.viewPort[0], 1 - eye.viewPort[2], eye.viewPort[1] - eye.viewPort[0], eye.viewPort[2] - eye.viewPort[3], 0, 1 };
 		return true;
 	}
 
@@ -314,9 +391,85 @@ namespace InteriorSunOpenings
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 
+	void Detector::RefineRims()
+	{
+		auto ctx = globals::d3d::context;
+		auto& base = grid.levels.front();
+		winrt::com_ptr<ID3D11UnorderedAccessView> previous;
+		ctx->CSGetUnorderedAccessViews(1, 1, previous.put());
+		const SKSE::stl::scope_exit restore([&]() noexcept {
+			auto view = previous.get();
+			ctx->CSSetUnorderedAccessViews(1, 1, &view, nullptr);
+		});
+		auto changes = rimChanges->uav.get();
+		ctx->CSSetUnorderedAccessViews(1, 1, &changes, nullptr);
+		constexpr UINT clear[4]{};
+		bool changed;
+		do {
+			ctx->ClearUnorderedAccessViewUint(changes, clear);
+			Dispatch(refineRims.get(), *grid.candidates, nullptr, base.depth->srv.get(), base.rim->srv.get());
+			Dispatch(refineRims.get(), *base.rim, nullptr, base.depth->srv.get(), grid.candidates->srv.get());
+			ctx->CopyResource(rimReadback->resource.get(), rimChanges->resource.get());
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			DX::ThrowIfFailed(ctx->Map(rimReadback->resource.get(), 0, D3D11_MAP_READ, 0, &mapped));
+			changed = *static_cast<const UINT*>(mapped.pData) != 0;
+			ctx->Unmap(rimReadback->resource.get(), 0);
+		} while (changed);
+	}
+
+	void Detector::BuildFace(Face& face, float3 axis, ID3D11RasterizerState* raster, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers)
+	{
+		FitGrid(axis, width);
+		const auto& gridSize = grid.candidates->desc;
+		constants->Update(Constants{ .drop = drop / depthRange, .rimCoverage = coverage, .gridWidth = gridSize.Width, .gridHeight = gridSize.Height, .minimumSpan = width / pitch, .maximumSpan = maximumWidth / pitch, .traceRims = traceRims });
+		auto& base = grid.levels.front();
+		RasterizeShell(raster, materialSamplers);
+		for (size_t i = 1; i < grid.levels.size(); ++i)
+			Dispatch(reduceDepth.get(), *grid.levels[i].depth, nullptr, grid.levels[i - 1].depth->srv.get());
+		ID3D11ShaderResourceView* parent = nullptr;
+		for (auto& level : grid.levels | std::views::reverse) {
+			Dispatch(findRims.get(), *level.rim, nullptr, level.depth->srv.get(), parent);
+			parent = level.rim->srv.get();
+		}
+		RefineRims();
+		for (auto stage : { seedRegions.get(), joinRegions.get(), measureRims.get() })
+			Dispatch(stage, gridSize.Width, gridSize.Height, grid.regions->uav.get(), nullptr, base.depth->srv.get(), parent, nullptr);
+		Dispatch(classifyOpenings.get(), *grid.candidates, nullptr, base.depth->srv.get(), parent, grid.regions->srv.get());
+		if (maximumWidth == 0)
+			Dispatch(findCenters.get(), *grid.centers, nullptr, grid.candidates->srv.get());
+
+		auto entries = grid.candidates->srv.get();
+		if (traceRims) {
+			Dispatch(extendRims.get(), *base.rim, nullptr, entries, nullptr, grid.centers->srv.get());
+			entries = base.rim->srv.get();
+		}
+
+		const UINT cells = gridSize.Width * gridSize.Height;
+		face.cells = std::make_unique<Buffer>(StructuredBufferDesc<std::array<UINT, 3>>(cells, true, false), nullptr, "InteriorSun::ApertureCells");
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{ DXGI_FORMAT_UNKNOWN, D3D11_UAV_DIMENSION_BUFFER };
+		uav.Buffer.NumElements = cells;
+		uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_APPEND;
+		face.cells->CreateUAV(uav);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{ DXGI_FORMAT_UNKNOWN, D3D11_SRV_DIMENSION_BUFFER };
+		srv.Buffer.NumElements = cells;
+		face.cells->CreateSRV(srv);
+		const UINT reset = 0;
+		Dispatch(makeEntries.get(), gridSize.Width, gridSize.Height, face.cells->uav.get(), nullptr, entries, nullptr, grid.centers->srv.get(), &reset);
+		const D3D11_DRAW_INSTANCED_INDIRECT_ARGS initial{ 4, 0, 0, 0 };
+		D3D11_SUBRESOURCE_DATA data{ &initial };
+		D3D11_BUFFER_DESC args{};
+		args.ByteWidth = sizeof(initial);
+		args.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+		face.drawArgs = std::make_unique<Buffer>(args, &data, "InteriorSun::ApertureDrawArgs");
+		globals::d3d::context->CopyStructureCount(face.drawArgs->resource.get(), offsetof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS, InstanceCount), face.cells->uav.get());
+		const float3 origin = u * gridOrigin.x + v * gridOrigin.y + axis * gridOrigin.z;
+		const float3 x = u * pitch, y = v * pitch, z = axis * depthRange;
+		face.gridToWorld = float4x4{ x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, origin.x, origin.y, origin.z, 1 };
+	}
+
 	void Detector::Draw(const Projection& projection, ID3D11ShaderResourceView* panes, ID3D11RenderTargetView* mergedTarget, ID3D11ShaderResourceView* mergedEntries,
 		ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth,
-		const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers)
+		const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex)
 	{
 		CS_GPU_PASS("InteriorSun::DetectPhysicalOpenings");
 		auto ctx = globals::d3d::context;
@@ -324,8 +477,6 @@ namespace InteriorSunOpenings
 		auto shadow = Util::AsReal(stencil.depthSRV);
 		D3D11_TEXTURE2D_DESC desc;
 		Util::AsReal(stencil.texture)->GetDesc(&desc);
-		const auto& gridSize = grid.entries->desc;
-		constants->Update(Constants{ projection.slice, drop, desc.Width, desc.Height, coverage, gridSize.Width, gridSize.Height, 0, projection.gridFromShadow, projection.shadowDepthFromGrid });
 		auto cb = constants->CB();
 		Util::FullscreenPassScope graphics(ctx);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
@@ -344,42 +495,74 @@ namespace InteriorSunOpenings
 		ctx->CSGetShader(savedShader.put(), nullptr, nullptr);
 		ctx->CSGetUnorderedAccessViews(0, 1, savedUAV.put());
 		ctx->CSGetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
+		const SKSE::stl::scope_exit restoreCompute([&]() noexcept {
+			auto oldCB = savedCB.get();
+			if (ctx1)
+				ctx1->CSSetConstantBuffers1(0, 1, &oldCB, &first, &count);
+			else
+				ctx->CSSetConstantBuffers(0, 1, &oldCB);
+			ctx->CSSetShader(savedShader.get(), nullptr, 0);
+			auto oldUAV = savedUAV.get();
+			ctx->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
+			ctx->CSSetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
+			for (auto input : savedInputs)
+				if (input)
+					input->Release();
+		});
 		ctx->CSSetConstantBuffers(0, 1, &cb);
 
-		if (dirty) {
-			auto& base = grid.levels.front();
-			RasterizeShell(raster, materialSamplers);
-			for (size_t i = 1; i < grid.levels.size(); ++i)
-				Dispatch(reduceDepth.get(), *grid.levels[i].depth, nullptr, grid.levels[i - 1].depth->srv.get());
-			ID3D11ShaderResourceView* parent = nullptr;
-			for (auto& level : grid.levels | std::views::reverse) {
-				Dispatch(findRims.get(), *level.rim, nullptr, level.depth->srv.get(), parent);
-				parent = level.rim->srv.get();
-			}
-			for (auto stage : { seedRegions.get(), joinRegions.get(), measureRims.get() })
-				Dispatch(stage, gridSize.Width, gridSize.Height, grid.regions->uav.get(), nullptr, base.depth->srv.get(), parent, nullptr);
-			Dispatch(classifyOpenings.get(), *grid.candidates, nullptr, base.depth->srv.get(), parent, grid.regions->srv.get());
-			Dispatch(findCenters.get(), *grid.centers, nullptr, grid.candidates->srv.get());
-			Dispatch(makeEntries.get(), *grid.entries, nullptr, grid.candidates->srv.get(), nullptr, grid.centers->srv.get());
-			dirty = false;
-		}
+		for (size_t i = 0; i < faces.size(); ++i)
+			if (projection.direction.Dot(kFaceAxes[i]) > 0 && !faces[i].drawArgs)
+				BuildFace(faces[i], kFaceAxes[i], raster, materialSamplers);
 
-		D3D11_VIEWPORT viewport{ 0, 0, float(desc.Width), float(desc.Height), 0, 1 };
+		winrt::com_ptr<ID3D11Resource> authored, merged;
+		panes->GetResource(authored.put());
+		mergedTarget->GetResource(merged.put());
+		ctx->CopyResource(merged.get(), authored.get());
+		auto viewport = projection.viewport;
+		viewport.TopLeftX *= desc.Width;
+		viewport.TopLeftY *= desc.Height;
+		viewport.Width *= desc.Width;
+		viewport.Height *= desc.Height;
 		ctx->RSSetViewports(1, &viewport);
-		ctx->RSSetState(raster);
+		ctx->RSSetState(twoSidedRaster.get());
 		ctx->IASetInputLayout(nullptr);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		ctx->HSSetShader(nullptr, nullptr, 0);
 		ctx->DSSetShader(nullptr, nullptr, 0);
 		ctx->GSSetShader(nullptr, nullptr, 0);
-		ctx->VSSetShader(fullscreen, nullptr, 0);
-		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+		ctx->VSSetShader(openingVS.get(), nullptr, 0);
+		ctx->VSSetConstantBuffers(0, 1, &cb);
+		ctx->OMSetBlendState(furthestEntry.get(), nullptr, UINT_MAX);
 		ctx->OMSetRenderTargets(1, &mergedTarget, nullptr);
 		ctx->PSSetShader(merge.get(), nullptr, 0);
 		ctx->PSSetConstantBuffers(0, 1, &cb);
-		ID3D11ShaderResourceView* inputs[]{ shadow, panes, grid.entries->srv.get() };
+		ID3D11ShaderResourceView* inputs[]{ shadow, panes };
 		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
-		ctx->Draw(3, 0);
+		winrt::com_ptr<ID3D11ShaderResourceView> savedCells;
+		ctx->VSGetShaderResources(0, 1, savedCells.put());
+		const SKSE::stl::scope_exit restoreCells([&]() noexcept {
+			auto previous = savedCells.get();
+			ctx->VSSetShaderResources(0, 1, &previous);
+		});
+		for (size_t i = 0; i < faces.size(); ++i) {
+			if (projection.direction.Dot(kFaceAxes[i]) <= 0)
+				continue;
+			const auto& face = faces[i];
+			constants->Update(Constants{ .slice = projection.slice, .drop = projection.rimClearance, .gridToShadow = face.gridToWorld * projection.worldToShadow });
+			auto cells = face.cells->srv.get();
+			ctx->VSSetShaderResources(0, 1, &cells);
+			ctx->DrawInstancedIndirect(face.drawArgs->resource.get(), 0);
+		}
+		viewport = { 0, 0, float(desc.Width), float(desc.Height), 0, 1 };
+		ctx->RSSetViewports(1, &viewport);
+		ctx->RSSetState(raster);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->VSSetShader(fullscreen, nullptr, 0);
+		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+
+		if (preview)
+			preview->Draw(cascadeIndex, projection, mergedEntries, fullscreen, raster);
 
 		ID3D11ShaderResourceView* none[4]{};
 		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), none);
@@ -390,17 +573,5 @@ namespace InteriorSunOpenings
 		ctx->PSSetShaderResources(1, 1, &mergedEntries);
 		ctx->Draw(3, 0);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
-		auto oldCB = savedCB.get();
-		if (ctx1)
-			ctx1->CSSetConstantBuffers1(0, 1, &oldCB, &first, &count);
-		else
-			ctx->CSSetConstantBuffers(0, 1, &oldCB);
-		ctx->CSSetShader(savedShader.get(), nullptr, 0);
-		auto oldUAV = savedUAV.get();
-		ctx->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
-		ctx->CSSetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
-		for (auto input : savedInputs)
-			if (input)
-				input->Release();
 	}
 }

@@ -3,12 +3,17 @@
 
 #include "Buffer.h"
 #include "GpuPass.h"
+#include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/ExternalEmittance.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
+
+#define I18N_KEY_PREFIX "feature.interior_sun."
 
 namespace
 {
@@ -37,6 +42,7 @@ namespace
 	struct WindowTextureRule
 	{
 		RE::NiSourceTexturePtr mask;
+		bool useDiffuseMask{};
 		std::optional<std::vector<std::string>> whitelist;
 		std::vector<std::string> blacklist;
 
@@ -93,6 +99,7 @@ namespace
 		Cascade volumetricCasterEntry;
 		Cascade mergedEntry;
 		InteriorSunOpenings::Detector detector;
+		std::unique_ptr<InteriorSunOpenings::ShadowMapPreview> preview;
 		RE::TESObjectCELL* cell{};
 		std::chrono::steady_clock::time_point nextScan{};
 		Pipeline pipeline;
@@ -135,10 +142,26 @@ namespace
 		return true;
 	}
 
-	RE::NiSourceTexturePtr FindMask(RE::BSShaderMaterial* material, const std::string& mesh, std::string& sourcePath)
+	const WindowTextureRule* FindTextureRule(const char* path)
+	{
+		if (!path || !*path)
+			return nullptr;
+		thread_local std::map<std::string, const WindowTextureRule*, std::less<>> cache;
+		if (const auto cached = cache.find(path); cached != cache.end())
+			return cached->second;
+		const auto key = AssetPath(path, "textures/");
+		auto it = windows.masks.find(key);
+		constexpr std::string_view pbr = "textures/pbr/";
+		if (it == windows.masks.end() && key.starts_with(pbr))
+			it = windows.masks.find("textures/" + key.substr(pbr.size()));
+		const auto* rule = it != windows.masks.end() ? &it->second : nullptr;
+		cache.emplace(path, rule);
+		return rule;
+	}
+
+	const WindowTextureRule* FindWindowTexture(RE::BSShaderMaterial* material, RE::NiSourceTexture*& diffuse, std::string* sourcePath = nullptr)
 	{
 		const char* path{};
-		RE::NiSourceTexture* diffuse{};
 		if (material->GetType() == RE::BSShaderMaterial::Type::kLighting) {
 			auto lighting = static_cast<RE::BSLightingShaderMaterialBase*>(material);
 			diffuse = lighting->diffuseTexture.get();
@@ -149,22 +172,54 @@ namespace
 			path = effect->sourceTexturePath.c_str();
 		}
 		for (const char* candidate : { diffuse ? diffuse->name.c_str() : nullptr, path }) {
-			if (!candidate || !*candidate)
-				continue;
-			auto key = AssetPath(candidate, "textures/");
-			auto it = windows.masks.find(key);
-			constexpr std::string_view pbr = "textures/pbr/";
-			if (it == windows.masks.end() && key.starts_with(pbr))
-				it = windows.masks.find("textures/" + key.substr(pbr.size()));
-			if (it != windows.masks.end()) {
-				if (!it->second.Matches(mesh))
-					return nullptr;
-				sourcePath = std::move(key);
-				return it->second.mask ? it->second.mask : RE::NiSourceTexturePtr(diffuse);
+			if (const auto* rule = FindTextureRule(candidate)) {
+				if (sourcePath)
+					*sourcePath = AssetPath(candidate, "textures/");
+				return rule;
 			}
 		}
 		return nullptr;
 	}
+
+	std::string MeshPath(RE::TESObjectREFR* ref)
+	{
+		auto* base = ref ? ref->GetBaseObject() : nullptr;
+		auto* model = base ? base->As<RE::TESModel>() : nullptr;
+		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
+	}
+
+	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
+	{
+		const auto& sun = globals::features::interiorSun;
+		if (!sun.loaded || sun.settings.WindowGlowMultiplier == 1.0f || !globals::game::tes || !globals::game::tes->interiorCell ||
+			!pass || !ExternalEmittance::UsesOwnEmit(*pass) || !pass->shaderProperty->material || windows.masks.empty())
+			return 1.0f;
+		RE::NiSourceTexture* diffuse{};
+		const auto* rule = FindWindowTexture(pass->shaderProperty->material, diffuse);
+		if (!rule || ((rule->whitelist || !rule->blacklist.empty()) && !rule->Matches(MeshPath(pass->geometry->GetUserData()))))
+			return 1.0f;
+		return sun.settings.WindowGlowMultiplier;
+	}
+
+	struct BSLightingShaderProperty_SetupGeometry
+	{
+		static bool thunk(RE::BSLightingShaderProperty* property, RE::BSGeometry* geometry)
+		{
+			ExternalEmittance::RecordOwnEmit(*property, geometry);
+			return func(property, geometry);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSLightingShader_SetupGeometry
+	{
+		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
+		{
+			globals::state->permutationData.MaterialEmissiveMultiplier = WindowGlowMultiplier(pass);
+			func(shader, pass, renderFlags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 
 	void CollectPanes(RE::TESObjectCELL* cell)
 	{
@@ -184,16 +239,20 @@ namespace
 				reference.panes.clear();
 				reference.shell.clear();
 				auto base = ref->GetBaseObject();
-				auto model = base ? base->As<RE::TESModel>() : nullptr;
-				reference.meshPath = AssetPath(model ? model->GetModel() : nullptr, "meshes/");
+				reference.meshPath = MeshPath(ref);
 				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* geometry) {
 					auto& data = geometry->GetGeometryRuntimeData();
 					auto property = data.shaderProperty.get();
 					if (!data.skinInstance && geometry->AsTriShape() && property && property->material &&
 						data.vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_UV)) {
 						std::string path;
-						if (auto mask = FindMask(property->material, reference.meshPath, path))
-							reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), mask, std::move(path) });
+						RE::NiSourceTexture* diffuse{};
+						const auto* rule = FindWindowTexture(property->material, diffuse, &path);
+						if (rule && rule->Matches(reference.meshPath)) {
+							auto* mask = rule->useDiffuseMask ? diffuse : rule->mask.get();
+							if (mask)
+								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path) });
+						}
 					}
 					if (base && base->Is(RE::FormType::Static, RE::FormType::StaticCollection) && !data.skinInstance &&
 						geometry->AsTriShape() && property && property->material && property->material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
@@ -460,7 +519,11 @@ namespace
 		SizeCascade(cascade, desc.Width, desc.Height);
 		const auto& settings = globals::features::interiorSun.settings;
 		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
-		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering);
+		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
+		if (windows.preview && !cascade.detectOpenings && !auxiliary) {
+			cascade.openings.target = target;
+			cascade.openings.slice = slice;
+		}
 		if (!Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get()))
 			return false;
 		windows.current = &cascade;
@@ -501,6 +564,12 @@ namespace
 	}
 }
 
+void InteriorSun::InstallWindowGlowHooks()
+{
+	stl::write_vfunc<0x27, BSLightingShaderProperty_SetupGeometry>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+}
+
 void InteriorSun::LoadWindowTextures()
 {
 	auto path = Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun" / "InteriorSunWindows.json";
@@ -526,6 +595,7 @@ void InteriorSun::LoadWindowTextures()
 			mask = value.contains("mask") ? &value.at("mask") : nullptr;
 		}
 		if (!mask || mask->is_null()) {
+			rule.useDiffuseMask = true;
 			windows.masks.emplace(key, std::move(rule));
 			continue;
 		}
@@ -542,12 +612,12 @@ void InteriorSun::LoadWindowTextures()
 			RE::BSShaderManager::GetTexture(replacement.c_str(), true, texture, false);
 		if (!texture || texture->GetRTTI() != globals::rtti::NiSourceTextureRTTI.get()) {
 			logger::warn("[Interior Sun] Could not load window shadow texture {}", replacement);
-			continue;
+		} else {
+			rule.mask.reset(static_cast<RE::NiSourceTexture*>(texture.get()));
 		}
-		rule.mask.reset(static_cast<RE::NiSourceTexture*>(texture.get()));
 		windows.masks.emplace(key, std::move(rule));
 	}
-	logger::info("[Interior Sun] Loaded {} shadow-only window texture mappings", windows.masks.size());
+	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
 
 void InteriorSun::PreShadowMaps()
@@ -639,6 +709,10 @@ bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 
 void InteriorSun::PostShadowMaps()
 {
+	auto* preview = windows.preview.get();
+	if (preview)
+		for (auto& cascade : preview->cascades)
+			cascade.drawn = false;
 	if (!windows.shadowPhase)
 		return;
 	UnbindCaster();
@@ -654,7 +728,7 @@ void InteriorSun::PostShadowMaps()
 					SizeCascade(merged, cascade.width, cascade.height);
 					auto& pipeline = windows.pipeline;
 					windows.detector.Draw(cascade.openings, cascade.srv.get(), merged.rtv.get(), merged.srv.get(),
-						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers);
+						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i);
 					std::swap(cascade.srv, merged.srv);
 					std::swap(cascade.rtv, merged.rtv);
 				} catch (const std::exception& e) {
@@ -665,6 +739,8 @@ void InteriorSun::PostShadowMaps()
 						continue;
 				}
 			}
+			if (preview && !cascade.detectOpenings)
+				preview->Draw(i, cascade.openings, cascade.srv.get(), windows.pipeline.fullscreenVS.get(), windows.pipeline.raster.get());
 			entries[i] = cascade.srv.get();
 			windows.receiverBound = true;
 		}
@@ -675,6 +751,7 @@ void InteriorSun::PostShadowMaps()
 
 void InteriorSun::OnSceneTransitionReset(bool)
 {
+	windows.preview.reset();
 	windows.cell = nullptr;
 	windows.references.clear();
 	windows.detector.SetShell({});
@@ -687,14 +764,52 @@ void InteriorSun::ClearShaderCache()
 	UnbindCaster();
 	windows.pipeline = {};
 	windows.detector = {};
+	windows.preview.reset();
 	windows.nextScan = {};
 	windows.detectionFailed = false;
 	windows.failed = false;
 }
 
+void InteriorSun::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+	section.Hint(T(TKEY("shadow_map_legend"), "Gray shows shadow depth. Orange marks detected openings and open parts of mapped windows."));
+	if (windows.receiverBound) {
+		if (!windows.preview)
+			windows.preview = std::make_unique<InteriorSunOpenings::ShadowMapPreview>(kCascadeCount);
+		auto& preview = *windows.preview;
+		preview.visibleThisFrame = true;
+		const auto count = std::ranges::count(preview.cascades, true, &InteriorSunOpenings::ShadowMapPreview::Cascade::drawn);
+		const float gap = 2.0f * ImGui::GetStyle().CellPadding.x;
+		const float rowWidth = float(count) * preview.kPreviewSize + float(count - 1) * gap;
+		if (count && ImGui::BeginTable("##ShadowMaps", int(count), ImGuiTableFlags_SizingStretchSame, { std::min(rowWidth, ImGui::GetContentRegionAvail().x), 0 })) {
+			for (size_t i = 0; i < preview.cascades.size(); ++i) {
+				const auto& cascade = preview.cascades[i];
+				if (!cascade.drawn || !ImGui::TableNextColumn())
+					continue;
+				ImGui::Text(T(TKEY("shadow_cascade"), "Shadow Cascade %u"), unsigned(i));
+				const float size = std::clamp(ImGui::GetContentRegionAvail().x, 1.0f, float(cascade.image->desc.Width));
+				ImGui::Image(cascade.image->srv.get(), { size, size });
+			}
+			ImGui::EndTable();
+		}
+		if (count)
+			return;
+	}
+	ImGui::TextDisabled("%s", T(TKEY("shadow_map_unavailable"), "Waiting for an interior sun shadow map."));
+}
+
+void InteriorSun::Reset()
+{
+	if (windows.preview && !std::exchange(windows.preview->visibleThisFrame, false))
+		windows.preview.reset();
+}
+
 void InteriorSun::RegisterUxActions()
 {
-	FEATURE_RENDER_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, and shadow distances.", [](const Feature* feature, const json&) -> json {
+	FEATURE_RENDER_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, shadow distances, and the active debug previews.", [](const Feature* feature, const json&) -> json {
 		auto result = json::object();
 		const auto self = static_cast<const InteriorSun*>(feature);
 		result["configuredDistance"] = self->settings.InteriorShadowDistance;
@@ -714,6 +829,12 @@ void InteriorSun::RegisterUxActions()
 		result["cascades"] = windows.receiverBound ? std::ranges::count(windows.cascades, true, &Cascade::written) : 0;
 		result["openingCascades"] = windows.receiverBound ? std::ranges::count_if(windows.cascades, [](const Cascade& c) { return c.written && c.detectOpenings; }) : 0;
 		result["failed"] = windows.failed;
+		auto& displayed = result["previewCascades"] = json::array();
+		result["previewAllocated"] = bool(windows.preview);
+		if (windows.preview)
+			for (size_t i = 0; i < windows.preview->cascades.size(); ++i)
+				if (windows.preview->cascades[i].drawn)
+					displayed.push_back(i);
 		return result;
 	});
 }
