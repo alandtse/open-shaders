@@ -227,6 +227,7 @@ namespace DX12Native
 			return false;
 		}
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
+		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 
 		const auto grid = globals::features::dx12Resources.GetGrid();
 		if (!grid || !grid->requested.front().scope ||

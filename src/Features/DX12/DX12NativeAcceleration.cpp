@@ -254,10 +254,11 @@ namespace DX12Native
 		instances.reserve(target->geometry.size());
 		top->bottoms.reserve(target->geometry.size());
 
+		std::unordered_set<const BottomLevel*> counted;
 		std::unordered_set<const ID3D12Resource*> resident;
 		for (const auto& input : target->geometry) {
-			const auto found = bottoms.find(input->identity);
-			if (found == bottoms.end() || found->second->shape.get() != input.get())
+			const auto found = bottoms.find(input->mesh);
+			if (found == bottoms.end())
 				return false;
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
@@ -266,7 +267,8 @@ namespace DX12Native
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
 			instances.push_back(desc);
-			top->bottoms.push_back(found->second);
+			if (counted.insert(found->second.get()).second)
+				top->bottoms.push_back(found->second);
 			// A batch's result buffer stays resident while any of its meshes is used, so it is counted whole.
 			if (resident.insert(found->second->acceleration.get()).second)
 				top->blasBytes += found->second->acceleration->GetDesc().Width;
@@ -324,7 +326,7 @@ namespace DX12Native
 				continue;
 			if (build.generation == generation) {
 				for (const auto& bottom : build.bottomLevels)
-					bottoms[bottom->shape->identity] = bottom;
+					bottoms[bottom->shape->mesh] = bottom;
 				if (build.top)
 					published = build.top;
 			}
@@ -363,10 +365,10 @@ namespace DX12Native
 			target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
-			std::unordered_set<uint64_t> wanted;
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
 			for (const auto& input : target->geometry)
 				if (input)
-					wanted.insert(input->identity);
+					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
@@ -385,22 +387,19 @@ namespace DX12Native
 		if (!available)
 			return;
 		try {
-			std::unordered_set<const DX12::Shape*> building;
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> building, queued;
 			for (const auto& build : builds)
 				if (build.generation == generation)
 					for (const auto& bottom : build.bottomLevels)
-						building.insert(bottom->shape.get());
+						building.insert(bottom->shape->mesh);
 			std::vector<std::shared_ptr<const DX12::Shape>> missing;
 			bool pending = false;
 			for (const auto& input : target->geometry) {
-				if (!input)
+				if (!input || bottoms.contains(input->mesh))
 					continue;
-				const auto found = bottoms.find(input->identity);
-				if (found != bottoms.end() && found->second->shape.get() == input.get())
-					continue;
-				if (building.contains(input.get()))
+				if (building.contains(input->mesh))
 					pending = true;
-				else
+				else if (queued.insert(input->mesh).second)
 					missing.push_back(input);
 			}
 			if (!missing.empty()) {

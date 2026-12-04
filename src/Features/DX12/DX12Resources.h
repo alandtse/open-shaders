@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DX12MeshKey.h"
 #include "Feature.h"
 #include "NativeCasterSource.h"
 #include "RE/B/BSTEvent.h"
@@ -60,6 +61,7 @@ namespace DX12
 		CasterSource casterSource;
 		std::vector<float3> positions;
 		std::vector<uint32_t> indices;
+		Util::ContentHash::Hash128 mesh;  // MeshKey of positions and indices.
 		std::array<float, 12> transform{};
 	};
 
