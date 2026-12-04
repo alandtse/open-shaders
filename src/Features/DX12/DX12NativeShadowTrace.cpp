@@ -134,7 +134,7 @@ namespace DX12Native
 
 		void Initialize(const GraphicsBackend& requested)
 		{
-			if (tracePipeline && reconstructionPipeline) {
+			if (tracePipeline && reconstructionPipeline && ready.fence11) {
 				if (backend.d3d12Device.get() != requested.d3d12Device.get() || backend.commandQueue.get() != requested.commandQueue.get())
 					throw std::runtime_error("Sampled shadow device changed");
 				return;
@@ -256,49 +256,98 @@ namespace DX12Native
 			DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(frame->allocator.put())));
 			DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame->allocator.get(), nullptr, IID_PPV_ARGS(frame->commands.put())));
 			DX::ThrowIfFailed(frame->commands->Close());
+
+			// Pre-record an independent failure completion list for each reusable slot.
+			desc.NumDescriptors = 2;
+			DX::ThrowIfFailed(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(frame->failureGpuDescriptors.put())));
+			desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+			DX::ThrowIfFailed(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(frame->failureCpuDescriptors.put())));
+			const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			auto cpu = frame->failureCpuDescriptors->GetCPUDescriptorHandleForHeapStart();
+			auto gpu = frame->failureGpuDescriptors->GetGPUDescriptorHandleForHeapStart();
+			TextureUav(device, frame->mask->resource.get(), cpu);
+			TextureUav(device, frame->distance->resource.get(), { cpu.ptr + step });
+			device->CopyDescriptorsSimple(2, frame->failureGpuDescriptors->GetCPUDescriptorHandleForHeapStart(), cpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(frame->failureAllocator.put())));
+			DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame->failureAllocator.get(), nullptr, IID_PPV_ARGS(frame->failureCommands.put())));
+			auto* failure = frame->failureCommands.get();
+			ID3D12DescriptorHeap* heaps[]{ frame->failureGpuDescriptors.get() };
+			failure->SetDescriptorHeaps(1, heaps);
+			Transition(failure, frame->mask->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			Transition(failure, frame->distance->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			const float invalid[4]{ 1.0f, 0.0f, 0.0f, 0.0f }, zero[4]{};
+			failure->ClearUnorderedAccessViewFloat(gpu, cpu, frame->mask->resource.get(), invalid, 0, nullptr);
+			failure->ClearUnorderedAccessViewFloat({ gpu.ptr + step }, { cpu.ptr + step }, frame->distance->resource.get(), zero, 0, nullptr);
+			Transition(failure, frame->mask->resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			Transition(failure, frame->distance->resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			DX::ThrowIfFailed(failure->Close());
 			return frame;
 		}
 
-		void Dispatch(const GraphicsBackend& requested, const std::shared_ptr<const TopLevel>& scene,
-			const std::shared_ptr<const NativeLLF::Frame>& inventory, uint32_t frameNumber, const ShadowTraceControls& controls,
-			const std::shared_ptr<const CharacterCasterFrame>& characters)
+		static bool Reusable(const std::shared_ptr<ShadowMaskFrame>& slot)
+		{
+			return slot && slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue);
+		}
+
+		void Warm(const GraphicsBackend& requested, UINT width, UINT height)
+		{
+			ZoneScopedN("NativeShadow::WarmSlots");
+			Initialize(requested);
+			for (auto& slot : slots)
+				if (Reusable(slot) && (slot->width != width || slot->height != height))
+					slot.reset();
+			const auto matching = std::ranges::count_if(slots, [&](const auto& slot) {
+				return slot && slot->width == width && slot->height == height;
+			});
+			const auto target = std::min<size_t>(slots.size(), std::max<size_t>(2, size_t(matching) + 1));
+			for (size_t n = size_t(matching); n < target; ++n) {
+				auto it = std::ranges::find_if(slots, [](const auto& slot) { return !slot; });
+				if (it == slots.end())
+					break;
+				*it = Allocate(width, height);
+			}
+		}
+
+		void CompleteFailure(const std::shared_ptr<ShadowMaskFrame>& frame, bool submitted)
+		{
+			// Never signal on the CPU ahead of outstanding GPU writes.
+			if (!submitted) {
+				ID3D12CommandList* lists[]{ frame->failureCommands.get() };
+				backend.commandQueue->ExecuteCommandLists(1, lists);
+			}
+			auto hr = backend.commandQueue->Signal(frame->readyFence.get(), frame->readyValue);
+			if (FAILED(hr))
+				hr = backend.commandQueue->Signal(frame->readyFence.get(), frame->readyValue);
+			if (FAILED(hr)) {
+				canceled.store(true, std::memory_order_release);
+				logger::error("[DX12NativeScene] Reserved shadow fence signal failed: 0x{:08X}, device status 0x{:08X}",
+					uint32_t(hr), uint32_t(backend.d3d12Device->GetDeviceRemovedReason()));
+			}
+			outcome.store(Outcome::Failed, std::memory_order_release);
+		}
+
+		void Dispatch(const std::shared_ptr<ShadowMaskFrame>& attempted, const ShadowTraceControls& controls,
+			const std::function<std::shared_ptr<const CharacterCasterFrame>()>& resolveCharacters)
 		{
 			ZoneScopedN("NativeShadow::Dispatch");
-			std::shared_ptr<ShadowMaskFrame> attempted;
-			bool submitted = false;
+			bool submitted = false, recording = false;
 			try {
-				if (canceled.load(std::memory_order_acquire))
+				if (canceled.load(std::memory_order_acquire)) {
+					CompleteFailure(attempted, false);
 					return;
-				Initialize(requested);
-				auto old = published.load();
-				if (old && old->frame != frameNumber)
-					published.store(nullptr);
-				old.reset();
-				auto it = std::ranges::find_if(slots, [](const auto& slot) {
-					return !slot || (slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue));
-				});
-				if (it == slots.end()) { outcome.store(Outcome::NoFreeSlot); return; }
-				if (!*it || (*it)->width != controls.viewportWidth || (*it)->height != controls.viewportHeight) {
-					it->reset();
-					*it = Allocate(controls.viewportWidth, controls.viewportHeight);
 				}
-				attempted = *it;
 				auto& f = *attempted;
-				f.scene = scene;
+				const auto& scene = f.scene;
+				const auto& inventory = f.inventory;
+				const auto frameNumber = f.frame;
+				const auto characters = resolveCharacters ? resolveCharacters() : nullptr;
 				f.characters = characters && characters->Submitted(frameNumber, scene->scope) ? characters : nullptr;
-				f.inventory = inventory;
-				f.frame = frameNumber;
-				f.readyFence = ready.fence12;
-				f.sharedReady = ready.fence11;
-				f.sharedValue = 0;
+				if (canceled.load(std::memory_order_acquire)) {
+					CompleteFailure(attempted, false);
+					return;
+				}
 				auto packed = PrepareLights(inventory);
 				f.lightResources = packed;
-				f.debugLights.clear();
-				f.debugPreparedCount = 0;
-				if (controls.captureDebugLights) {
-					f.debugLights = inventory->nativeLights;
-					f.debugPreparedCount = inventory->preparedCount;
-				}
 				const auto camera = [](const globals::FrameBuffer& view) { return Camera{ view.CameraProjInverse, view.CameraViewInverse, view.CameraPosAdjust }; };
 				const auto samples = std::clamp(controls.samples, 1u, SampledShadow::kSampledShadowMaxSamples);
 				Constants constants{ camera(controls.camera),
@@ -338,6 +387,7 @@ namespace DX12Native
 
 				DX::ThrowIfFailed(f.allocator->Reset());
 				DX::ThrowIfFailed(f.commands->Reset(f.allocator.get(), tracePipeline.get()));
+				recording = true;
 				auto* cmd = f.commands.get();
 				ID3D12DescriptorHeap* heaps[]{ f.descriptors.get() };
 				cmd->SetDescriptorHeaps(1, heaps);
@@ -368,34 +418,22 @@ namespace DX12Native
 						Transition(cmd, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 				}
 				DX::ThrowIfFailed(cmd->Close());
+				recording = false;
 
 				DX::ThrowIfFailed(backend.commandQueue->Wait(scene->producerFence.get(), scene->producerValue));
 				if (f.characters)
 					DX::ThrowIfFailed(backend.commandQueue->Wait(f.characters->readyFence.get(), f.characters->readyValue));
 				ID3D12CommandList* lists[]{ cmd };
-				f.readyValue = UINT64_MAX;
 				backend.commandQueue->ExecuteCommandLists(1, lists);
 				submitted = true;
-				const auto value = ready.Next();
-				DX::ThrowIfFailed(backend.commandQueue->Signal(ready.fence12.get(), value));
-				f.readyValue = f.sharedValue = value;
-				published.store(attempted, std::memory_order_release);
+				DX::ThrowIfFailed(backend.commandQueue->Signal(f.readyFence.get(), f.readyValue));
 				lightCount.store(constants.lights);
 				sampleCount.store(samples);
 				outcome.store(Outcome::Dispatched);
 			} catch (...) {
-				if (attempted) {
-					if (submitted) {
-						const auto rescue = ready.Next();
-						if (SUCCEEDED(backend.commandQueue->Signal(ready.fence12.get(), rescue)))
-							attempted->readyValue = rescue;
-					} else {
-						for (auto& slot : slots)
-							if (slot == attempted)
-								slot.reset();
-					}
-				}
-				outcome.store(Outcome::Failed);
+				if (recording)
+					(void)attempted->commands->Close();
+				CompleteFailure(attempted, submitted);
 				logger::warn("[DX12NativeScene] Sampled shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
 			}
 		}
@@ -417,6 +455,45 @@ namespace DX12Native
 		auto result = state->published.load(std::memory_order_acquire);
 		return result && result->frame == frame ? result : nullptr;
 	}
+	void ShadowMaskTrace::Prepare(const GraphicsBackend& backend, uint32_t width, uint32_t height)
+	{
+		if (!width || !height)
+			return;
+		auto job = state;
+		if (job->canceled.load(std::memory_order_acquire) || job->busy.exchange(true, std::memory_order_acq_rel))
+			return;
+		// Exclusive access to the slot pool and the ordered producer fence.
+		if (std::ranges::any_of(job->slots, [&](const auto& slot) {
+				return State::Reusable(slot) && slot->width == width && slot->height == height;
+			})) {
+			job->busy.store(false, std::memory_order_release);
+			return;
+		}
+		const auto old = job->published.load(std::memory_order_acquire);
+		if (old && old->width == width && old->height == height &&
+			std::ranges::all_of(job->slots, [&](const auto& slot) { return slot && slot->width == width && slot->height == height; })) {
+			job->busy.store(false, std::memory_order_release);
+			return;
+		}
+		job->outcome.store(Outcome::Warming);
+		try {
+			const auto scheduler = DX12::GetTaskScheduler();
+			if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, [job, backend, width, height] {
+					try {
+						if (!job->canceled.load(std::memory_order_acquire))
+							job->Warm(backend, width, height);
+					} catch (...) {
+						job->outcome.store(Outcome::Failed);
+						logger::warn("[DX12NativeScene] Shadow slot preparation failed: {}", Util::DescribeCurrentD3DException());
+					}
+					job->busy.store(false, std::memory_order_release);
+				}))
+				return;
+		} catch (...) {}
+		job->busy.store(false, std::memory_order_release);
+		job->outcome.store(Outcome::Failed);
+	}
+
 	bool ShadowMaskTrace::Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
 		std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters)
@@ -432,25 +509,52 @@ namespace DX12Native
 		auto job = state;
 		if (Get(frame))
 			return true;
-		if (job->busy.exchange(true, std::memory_order_acq_rel))
+		if (job->canceled.load(std::memory_order_acquire) || job->busy.exchange(true, std::memory_order_acq_rel))
 			{ ReportSkipped(Outcome::Busy); return false; }
-		job->outcome.store(Outcome::Queued);
+		job->published.store(nullptr, std::memory_order_release);
+		auto it = std::ranges::find_if(job->slots, [&](const auto& slot) {
+			return State::Reusable(slot) && slot->width == controls.viewportWidth && slot->height == controls.viewportHeight;
+		});
+		if (it == job->slots.end()) {
+			job->busy.store(false, std::memory_order_release);
+			ReportSkipped(Outcome::NoFreeSlot);
+			Prepare(backend, controls.viewportWidth, controls.viewportHeight);
+			return false;
+		}
+		auto reservation = *it;
 		try {
+			reservation->scene = std::move(scene);
+			reservation->inventory = std::move(inventory);
+			reservation->frame = frame;
+			reservation->characters.reset();
+			reservation->lightResources.reset();
+			reservation->readyFence = job->ready.fence12;
+			reservation->sharedReady = job->ready.fence11;
+			reservation->debugLights.clear();
+			reservation->debugPreparedCount = 0;
+			if (controls.captureDebugLights) {
+				reservation->debugLights = reservation->inventory->nativeLights;
+				reservation->debugPreparedCount = reservation->inventory->preparedCount;
+			}
+			reservation->readyValue = reservation->sharedValue = job->ready.Next();
+			job->outcome.store(Outcome::Queued);
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility,
-					[job, backend, scene = std::move(scene), inventory = std::move(inventory), frame, controls = std::move(controls), resolveCharacters = std::move(resolveCharacters)] {
-						try {
-							if (!job->canceled.load(std::memory_order_acquire)) {
-								const auto characters = resolveCharacters ? resolveCharacters() : nullptr;
-								job->Dispatch(backend, scene, inventory, frame, controls, characters);
-							}
-						} catch (...) {
-							job->outcome.store(Outcome::Failed);
-						}
-						job->busy.store(false, std::memory_order_release);
-					}))
+					[job, reservation, controls = std::move(controls), resolveCharacters = std::move(resolveCharacters)] {
+						// Accepted closures drain on shutdown. Cancellation must
+						// complete the reservation, not abandon its GPU wait.
+						struct ReleaseBusy {
+							State& state;
+							~ReleaseBusy() { state.busy.store(false, std::memory_order_release); }
+						} release{ *job };
+						job->Dispatch(reservation, controls, resolveCharacters);
+					})) {
+				job->published.store(reservation, std::memory_order_release);
 				return true;
+			}
 		} catch (...) {}
+		// Never published: no consumer can wait on this unused value.
+		reservation->readyValue = reservation->sharedValue = 0;
 		job->busy.store(false, std::memory_order_release);
 		job->outcome.store(Outcome::Failed);
 		return false;

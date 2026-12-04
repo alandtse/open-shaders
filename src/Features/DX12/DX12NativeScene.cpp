@@ -13,6 +13,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "RE/M/MainMenu.h"
+#include "RE/P/PlayerCamera.h"
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
 #include "State.h"
@@ -239,6 +240,27 @@ void DX12NativeScene::PreShadowMaps()
 	nativeSessionStarted = true;
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
 	nativeReadyFrame.store(frame, std::memory_order_release);
+	if (latchedShadowFrame != frame) {
+		ClearShadowLatch();
+		latchedShadowFrame = frame;
+	}
+	// Reusable outputs and failure completion lists are prepared independently
+	// of light/TLAS availability, rather than inside the frame-critical job.
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		if (!backend) {
+			std::string reason;
+			backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
+		}
+		if (backend) {
+			const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+			if (std::isfinite(viewport.x) && std::isfinite(viewport.y) && viewport.x > 0.0f && viewport.y > 0.0f) {
+				shadows[0].Prepare(*backend, uint32_t(viewport.x), uint32_t(viewport.y));
+				const auto* camera = RE::PlayerCamera::GetSingleton();
+				if (camera && camera->IsInFirstPerson())
+					shadows[1].Prepare(*backend, uint32_t(viewport.x), uint32_t(viewport.y));
+			}
+		}
+	}
 	auto grid = globals::features::dx12Resources.GetGrid();
 	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
 		shadowLightScope.store(0, std::memory_order_release);
@@ -264,7 +286,7 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 
 	const size_t view = firstPerson ? 1u : 0u;
 	auto& trace = shadows[view];
-	if (requestedShadowFrame[view] == frame || (latchedShadowFrame == frame && shadowAcquired[view]))
+	if (requestedShadowFrame[view] == frame)
 		return;
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
@@ -315,8 +337,10 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 		.camera = *camera,
 		.firstPerson = firstPerson
 	};
-	if (trace.Request(*backend, built, nativeFrame, frame, std::move(controls), std::move(characters)))
+	if (trace.Request(*backend, built, nativeFrame, frame, std::move(controls), std::move(characters))) {
 		requestedShadowFrame[view] = frame;
+		reservedShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
+	}
 }
 
 void DX12NativeScene::OnOpaqueRasterReady()
@@ -568,7 +592,11 @@ json DX12NativeScene::GetStatus() const
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows[0].LastOutcome()) }, { "lights", shadows[0].LastLightCount() },
 		{ "samples", shadows[0].LastSampleCount() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
 		{ "missedWorldSubmissions", missedShadowSubmissions[0].load(std::memory_order_relaxed) },
-		{ "missedFirstPersonSubmissions", missedShadowSubmissions[1].load(std::memory_order_relaxed) } };
+		{ "missedFirstPersonSubmissions", missedShadowSubmissions[1].load(std::memory_order_relaxed) },
+		{ "reservedWorldFrames", reservedShadowFrames[0].load(std::memory_order_relaxed) },
+		{ "reservedFirstPersonFrames", reservedShadowFrames[1].load(std::memory_order_relaxed) },
+		{ "worldBindings", boundShadowFrames[0].load(std::memory_order_relaxed) },
+		{ "firstPersonBindings", boundShadowFrames[1].load(std::memory_order_relaxed) } };
 	if (characterCasters) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
@@ -674,7 +702,7 @@ void DX12NativeScene::ClearShadowLatch()
 {
 	RetireNativeVisibility();
 	latchedShadowFrame = UINT32_MAX;
-	shadowAcquired = {};
+	missedShadowFrame.fill(UINT32_MAX);
 	latchedShadows = {};
 }
 
@@ -688,18 +716,19 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 		latchedShadowFrame = frame;
 	}
 	const size_t view = firstPerson ? 1u : 0u;
-	// Select one immutable publication for the entire view. If the worker
-	// has not submitted in time, never introduce a mid-pass or stale mask.
-	if (!shadowAcquired[view]) {
-		shadowAcquired[view] = true;
+	// A reservation is immutable and already carries its future completion
+	// fence. Never latch a missing publication or wait for worker recording.
+	if (!latchedShadows[view]) {
 		const auto traced = shadows[view].Get(frame);
 		const auto inventory = NativeLLF::Get().Get(frame);
 		if (backend && inventory && traced && traced->inventory.get() == inventory.get() &&
 			traced->scene->scope == shadowLightScope.load(std::memory_order_acquire) &&
 			traced->mask && traced->distance && traced->sharedReady && traced->sharedValue)
 			latchedShadows[view] = traced;
-		else if (requestedShadowFrame[view] == frame)
+		else if (inventory && !inventory->sources.empty() && missedShadowFrame[view] != frame) {
+			missedShadowFrame[view] = frame;
 			missedShadowSubmissions[view].fetch_add(1, std::memory_order_relaxed);
+		}
 	}
 	const auto& traced = latchedShadows[view];
 	if (boundCurrent && boundCurrent != traced)
@@ -716,6 +745,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 		return;
 	}
 	boundCurrent = traced;
+	boundShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
 	ID3D11ShaderResourceView* visibility = boundCurrent->mask->srv;
 	ID3D11ShaderResourceView* distance = boundCurrent->distance->srv;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);

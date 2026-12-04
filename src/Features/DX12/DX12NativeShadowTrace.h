@@ -38,9 +38,10 @@ namespace DX12Native
 		std::shared_ptr<const void> lightResources;
 		std::unique_ptr<WrappedResource> mask, distance;
 		winrt::com_ptr<ID3D12Resource> rawMask, identity, constants;
-		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
+		winrt::com_ptr<ID3D12DescriptorHeap> descriptors, failureCpuDescriptors, failureGpuDescriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
-		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
+		winrt::com_ptr<ID3D12GraphicsCommandList> commands, failureCommands;
+		winrt::com_ptr<ID3D12CommandAllocator> failureAllocator;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		winrt::com_ptr<ID3D11Fence> sharedReady;
 		uint64_t readyValue = 0, sharedValue = 0, allocationBytes = 0;
@@ -52,7 +53,7 @@ namespace DX12Native
 	class ShadowMaskTrace
 	{
 	public:
-		enum class Outcome : uint8_t { None, Queued, NoScene, NoLights, NoCamera, NoFreeSlot, Busy, Failed, Dispatched };
+		enum class Outcome : uint8_t { None, Warming, Queued, NoScene, NoLights, NoCamera, NoFreeSlot, Busy, Failed, Dispatched };
 		ShadowMaskTrace();
 		~ShadowMaskTrace();
 		void Reset();
@@ -61,7 +62,9 @@ namespace DX12Native
 		uint32_t LastLightCount() const;
 		uint32_t LastSampleCount() const;
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
-		// All resource creation, upload and command recording is worker-owned.
+		// Warm reusable slots independently of the current frame.
+		void Prepare(const GraphicsBackend& backend, uint32_t width, uint32_t height);
+		// Reserve and publish the output/fence before the consumer runs.
 		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 			std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
 			std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters);

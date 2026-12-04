@@ -105,7 +105,8 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	std::array<uint32_t, 2> requestedShadowFrame{ UINT32_MAX, UINT32_MAX };
 	uint32_t latchedShadowFrame = UINT32_MAX;
-	std::array<bool, 2> shadowAcquired{};
+	std::array<uint32_t, 2> missedShadowFrame{ UINT32_MAX, UINT32_MAX };
+	std::array<std::atomic<uint64_t>, 2> reservedShadowFrames{}, boundShadowFrames{};
 	std::array<std::shared_ptr<const DX12Native::ShadowMaskFrame>, 2> latchedShadows;
 	std::array<std::atomic<uint64_t>, 2> missedShadowSubmissions{};
 	std::atomic<uint32_t> shadowSamples{ DX12Native::SampledShadow::kSampledShadowDefaultSamples };
