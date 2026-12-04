@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 namespace DX12Native::ReceiverGeometry

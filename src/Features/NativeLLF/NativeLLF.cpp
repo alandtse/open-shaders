@@ -1160,6 +1160,20 @@ namespace NativeLLF
 					previous->shadowHierarchy.get() : nullptr;
 				frame->shadowHierarchy = std::make_shared<const Publication>(Publish(frame->scope, frame->revision,
 					emitters, frame->preparedCount, old));
+				frame->shadowRoomFlags.reserve(frame->raster.size());
+				for (const auto& raster : frame->raster) {
+					std::array<uint32_t, 4> roomFlags{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+					if (raster.lightFlags.any(F::PortalStrict))
+						std::memcpy(roomFlags.data(), &raster.roomFlags, sizeof(roomFlags));
+					frame->shadowRoomFlags.push_back(roomFlags);
+				}
+				for (const auto& [room, index] : frame->roomIndices) {
+					const uint64_t identity = reinterpret_cast<uintptr_t>(room);
+					frame->shadowRoomIdentities.push_back({ uint32_t(identity), uint32_t(identity >> 32), index, 0 });
+				}
+				std::ranges::sort(frame->shadowRoomIdentities, [](const auto& a, const auto& b) {
+					return a[1] == b[1] ? a[0] < b[0] : a[1] < b[1];
+				});
 			} catch (...) {
 				// An unavailable hierarchy must not suppress the existing raster/fog publication.
 				frame->shadowHierarchy.reset();

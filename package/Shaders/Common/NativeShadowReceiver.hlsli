@@ -4,7 +4,8 @@
 static const uint NativeReceiverInvalid = 0xffffffffu;
 static const uint NativeGeometryOpaque = 1u, NativeGeometryAlphaTest = 2u, NativeGeometryVertexAlpha = 4u;
 static const uint NativeGeometryClampU = 8u, NativeGeometryClampV = 16u, NativeGeometryReceiver = 32u, NativeGeometryCaster = 64u;
-static const uint NativeReceiverMask = 1u, NativeCasterMask = 2u;
+static const uint NativeReceiverMask = 1u, NativeCasterMask = 2u, NativeFirstPersonMask = 8u;
+static const uint NativeGeometrySkinned = 128u, NativeGeometryFirstPerson = 256u;
 static const uint NativeTraceMiss = 0u, NativeTraceHit = 1u, NativeTraceInvalid = 2u;
 
 // Mirrors ReceiverGeometry::Record. The owning snapshot supplies identical
@@ -16,7 +17,7 @@ struct NativeGeometryRecord
 	uint alphaWordOffset, alphaWidth, alphaHeight, alphaCompare;
 	float4 uvTransform;
 	float materialAlpha, alphaThreshold;
-	uint reserved0, reserved1;
+	uint roomHigh, skinnedPositionOffset;
 };
 
 struct NativeReceiver
@@ -27,7 +28,7 @@ struct NativeReceiver
 	uint status;
 	uint2 identity;
 	uint primitive;
-	uint room;
+	uint2 room;
 	uint flags;
 };
 
@@ -36,31 +37,57 @@ StructuredBuffer<float3> NativeGeometryPositions : register(t5);
 StructuredBuffer<float3> NativeGeometryAttributes : register(t6);
 StructuredBuffer<uint> NativeGeometryIndices : register(t7);
 StructuredBuffer<uint> NativeGeometryAlpha : register(t8);
+StructuredBuffer<NativeGeometryRecord> DynamicGeometryRecords : register(t11);
+StructuredBuffer<float3> DynamicGeometryPositions : register(t12);
+StructuredBuffer<float3> DynamicGeometryAttributes : register(t13);
+StructuredBuffer<uint> DynamicGeometryIndices : register(t14);
+StructuredBuffer<uint> DynamicGeometryAlpha : register(t15);
+StructuredBuffer<float3> SkinnedPositions : register(t16);
 
-bool NativeLoadGeometry(uint base, uint instance, uint primitive, out NativeGeometryRecord record, out uint3 vertices)
+bool NativeLoadGeometry(bool moving, uint instance, uint geometry, uint primitive, out NativeGeometryRecord record, out uint3 vertices)
 {
 	record = (NativeGeometryRecord)0;
 	vertices = 0;
 	uint count, stride;
-	NativeGeometryRecords.GetDimensions(count, stride);
-	if (base >= count || instance >= count - base)
+	if (moving)
+		DynamicGeometryRecords.GetDimensions(count, stride);
+	else
+		NativeGeometryRecords.GetDimensions(count, stride);
+	if (instance >= count || geometry >= count - instance)
 		return false;
-	record = NativeGeometryRecords[base + instance];
+	record = moving ? DynamicGeometryRecords[instance + geometry] : NativeGeometryRecords[instance + geometry];
 	if (primitive >= record.indexCount / 3u)
 		return false;
-	NativeGeometryIndices.GetDimensions(count, stride);
+	if (moving)
+		DynamicGeometryIndices.GetDimensions(count, stride);
+	else
+		NativeGeometryIndices.GetDimensions(count, stride);
 	uint first = primitive * 3u;
 	if (record.indexOffset >= count || first >= count - record.indexOffset || count - record.indexOffset - first < 3u)
 		return false;
 	first += record.indexOffset;
-	uint3 local = uint3(NativeGeometryIndices[first], NativeGeometryIndices[first + 1u], NativeGeometryIndices[first + 2u]);
+	uint3 local;
+	if (moving)
+		local = uint3(DynamicGeometryIndices[first], DynamicGeometryIndices[first + 1u], DynamicGeometryIndices[first + 2u]);
+	else
+		local = uint3(NativeGeometryIndices[first], NativeGeometryIndices[first + 1u], NativeGeometryIndices[first + 2u]);
 	if (any(local >= record.vertexCount))
 		return false;
-	NativeGeometryPositions.GetDimensions(count, stride);
+	if (moving)
+		DynamicGeometryPositions.GetDimensions(count, stride);
+	else
+		NativeGeometryPositions.GetDimensions(count, stride);
 	if (record.vertexOffset >= count || any(local >= count - record.vertexOffset))
 		return false;
 	vertices = local + record.vertexOffset;
 	return true;
+}
+
+float3 NativePosition(bool moving, NativeGeometryRecord record, uint vertex)
+{
+	if ((record.flags & NativeGeometrySkinned) != 0u)
+		return SkinnedPositions[record.skinnedPositionOffset + vertex - record.vertexOffset];
+	return moving ? DynamicGeometryPositions[vertex] : NativeGeometryPositions[vertex];
 }
 
 bool NativeAlphaPass(float value, float threshold, uint op)
@@ -84,21 +111,21 @@ int NativeAlphaAddress(int index, int size, bool clamped)
 	return (index % size + size) % size;
 }
 
-float NativeAlphaTexel(NativeGeometryRecord record, int2 pixel)
+float NativeAlphaTexel(bool moving, NativeGeometryRecord record, int2 pixel)
 {
 	pixel.x = NativeAlphaAddress(pixel.x, int(record.alphaWidth), (record.flags & NativeGeometryClampU) != 0u);
 	pixel.y = NativeAlphaAddress(pixel.y, int(record.alphaHeight), (record.flags & NativeGeometryClampV) != 0u);
 	uint texel = uint(pixel.y) * record.alphaWidth + uint(pixel.x);
-	uint word = NativeGeometryAlpha[record.alphaWordOffset + texel / 4u];
+	uint word = moving ? DynamicGeometryAlpha[record.alphaWordOffset + texel / 4u] : NativeGeometryAlpha[record.alphaWordOffset + texel / 4u];
 	return float((word >> ((texel & 3u) * 8u)) & 255u) / 255.0f;
 }
 
 // Returns NativeTraceInvalid for missing opacity data, not a transparent hit.
-uint NativeAdmitTriangle(uint base, uint instance, uint primitive, float2 barycentric, uint requiredFlag)
+uint NativeAdmitTriangle(bool moving, uint instance, uint geometry, uint primitive, float2 barycentric, uint requiredFlag)
 {
 	NativeGeometryRecord record;
 	uint3 vertices;
-	if (!NativeLoadGeometry(base, instance, primitive, record, vertices))
+	if (!NativeLoadGeometry(moving, instance, geometry, primitive, record, vertices))
 		return NativeTraceInvalid;
 	if ((record.flags & requiredFlag) == 0u)
 		return NativeTraceMiss;
@@ -109,16 +136,22 @@ uint NativeAdmitTriangle(uint base, uint instance, uint primitive, float2 baryce
 		record.alphaHeight > 0xffffffffu / record.alphaWidth)
 		return NativeTraceInvalid;
 	uint count, stride;
-	NativeGeometryAttributes.GetDimensions(count, stride);
+	if (moving)
+		DynamicGeometryAttributes.GetDimensions(count, stride);
+	else
+		NativeGeometryAttributes.GetDimensions(count, stride);
 	if (any(vertices >= count))
 		return NativeTraceInvalid;
-	NativeGeometryAlpha.GetDimensions(count, stride);
+	if (moving)
+		DynamicGeometryAlpha.GetDimensions(count, stride);
+	else
+		NativeGeometryAlpha.GetDimensions(count, stride);
 	uint lastWord = (record.alphaWidth * record.alphaHeight - 1u) / 4u;
 	if (record.alphaWordOffset >= count || lastWord >= count - record.alphaWordOffset)
 		return NativeTraceInvalid;
 	float3 bary = float3(1.0f - barycentric.x - barycentric.y, barycentric);
-	float3 attr = NativeGeometryAttributes[vertices.x] * bary.x +
-		NativeGeometryAttributes[vertices.y] * bary.y + NativeGeometryAttributes[vertices.z] * bary.z;
+	float3 attr = moving ? (DynamicGeometryAttributes[vertices.x] * bary.x + DynamicGeometryAttributes[vertices.y] * bary.y + DynamicGeometryAttributes[vertices.z] * bary.z) :
+		(NativeGeometryAttributes[vertices.x] * bary.x + NativeGeometryAttributes[vertices.y] * bary.y + NativeGeometryAttributes[vertices.z] * bary.z);
 	float2 uv = attr.xy * record.uvTransform.xy + record.uvTransform.zw;
 	if (!all(isfinite(uv)) || !isfinite(attr.z))
 		return NativeTraceInvalid;
@@ -127,8 +160,8 @@ uint NativeAdmitTriangle(uint base, uint instance, uint primitive, float2 baryce
 	float2 texel = uv * float2(record.alphaWidth, record.alphaHeight) - 0.5f;
 	int2 pixel = int2(floor(texel));
 	float2 f = frac(texel);
-	float a = lerp(NativeAlphaTexel(record, pixel), NativeAlphaTexel(record, pixel + int2(1, 0)), f.x);
-	float b = lerp(NativeAlphaTexel(record, pixel + int2(0, 1)), NativeAlphaTexel(record, pixel + int2(1, 1)), f.x);
+	float a = lerp(NativeAlphaTexel(moving, record, pixel), NativeAlphaTexel(moving, record, pixel + int2(1, 0)), f.x);
+	float b = lerp(NativeAlphaTexel(moving, record, pixel + int2(0, 1)), NativeAlphaTexel(moving, record, pixel + int2(1, 1)), f.x);
 	float opacity = lerp(a, b, f.y) * record.materialAlpha;
 	if ((record.flags & NativeGeometryVertexAlpha) != 0u)
 		opacity *= attr.z;
@@ -161,19 +194,19 @@ bool NativeMakePrimaryRay(uint2 pixel, uint2 size, float4x4 inverseProjection, f
 	return all(isfinite(ray.Origin));
 }
 
-NativeReceiver NativeTraceOneReceiver(RaytracingAccelerationStructure scene, uint tableBase, RayDesc ray)
+NativeReceiver NativeTraceOneReceiver(RaytracingAccelerationStructure scene, bool moving, uint receiverMask, uint requiredFlag, RayDesc ray)
 {
 	NativeReceiver result = (NativeReceiver)0;
 	result.status = NativeTraceMiss;
-	result.room = NativeReceiverInvalid;
+	result.room = 0u;
 	RayQuery<RAY_FLAG_NONE> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, NativeReceiverMask, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, receiverMask, ray);
 	bool invalid = false;
 	while (query.Proceed()) {
 		if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		uint admission = NativeAdmitTriangle(tableBase, query.CandidateInstanceID(), query.CandidatePrimitiveIndex(),
-			query.CandidateTriangleBarycentrics(), NativeGeometryReceiver);
+		uint admission = NativeAdmitTriangle(moving, query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
+			query.CandidateTriangleBarycentrics(), requiredFlag);
 		if (admission == NativeTraceHit)
 			query.CommitNonOpaqueTriangleHit();
 		else if (admission == NativeTraceInvalid)
@@ -188,15 +221,15 @@ NativeReceiver NativeTraceOneReceiver(RaytracingAccelerationStructure scene, uin
 	NativeGeometryRecord record;
 	uint3 vertices;
 	uint primitive = query.CommittedPrimitiveIndex();
-	if (!NativeLoadGeometry(tableBase, query.CommittedInstanceID(), primitive, record, vertices) ||
-		(record.flags & NativeGeometryReceiver) == 0u) {
+	if (!NativeLoadGeometry(moving, query.CommittedInstanceID(), query.CommittedGeometryIndex(), primitive, record, vertices) ||
+		(record.flags & requiredFlag) == 0u) {
 		result.status = NativeTraceInvalid;
 		return result;
 	}
 	float3x4 transform = query.CommittedObjectToWorld3x4();
-	float3 a = mul(transform, float4(NativeGeometryPositions[vertices.x], 1.0f));
-	float3 b = mul(transform, float4(NativeGeometryPositions[vertices.y], 1.0f));
-	float3 c = mul(transform, float4(NativeGeometryPositions[vertices.z], 1.0f));
+	float3 a = mul(transform, float4(NativePosition(moving, record, vertices.x), 1.0f));
+	float3 b = mul(transform, float4(NativePosition(moving, record, vertices.y), 1.0f));
+	float3 c = mul(transform, float4(NativePosition(moving, record, vertices.z), 1.0f));
 	float3 normal = cross(b - a, c - a);
 	float n2 = dot(normal, normal);
 	float t = query.CommittedRayT();
@@ -210,19 +243,25 @@ NativeReceiver NativeTraceOneReceiver(RaytracingAccelerationStructure scene, uin
 	result.position = ray.Origin + t * ray.Direction;
 	result.identity = uint2(record.identityLow, record.identityHigh);
 	result.primitive = primitive;
-	result.room = record.room;
+	result.room = uint2(record.room, record.roomHigh);
 	result.flags = record.flags;
 	result.status = all(isfinite(result.position)) ? NativeTraceHit : NativeTraceInvalid;
 	return result;
 }
 
-NativeReceiver NativeTraceClosestReceiver(RaytracingAccelerationStructure scene, uint sceneBase,
-	RaytracingAccelerationStructure dynamicScene, uint dynamicBase, bool hasDynamic, RayDesc ray)
+NativeReceiver NativeTraceClosestReceiver(RaytracingAccelerationStructure scene,
+	RaytracingAccelerationStructure dynamicScene, bool hasDynamic, bool firstPerson, RayDesc ray)
 {
-	NativeReceiver world = NativeTraceOneReceiver(scene, sceneBase, ray);
+	if (firstPerson) {
+		NativeReceiver result = (NativeReceiver)0;
+		if (hasDynamic)
+			result = NativeTraceOneReceiver(dynamicScene, true, NativeFirstPersonMask, NativeGeometryFirstPerson, ray);
+		return result;
+	}
+	NativeReceiver world = NativeTraceOneReceiver(scene, false, NativeReceiverMask, NativeGeometryReceiver, ray);
 	if (!hasDynamic || world.status == NativeTraceInvalid)
 		return world;
-	NativeReceiver moving = NativeTraceOneReceiver(dynamicScene, dynamicBase, ray);
+	NativeReceiver moving = NativeTraceOneReceiver(dynamicScene, true, NativeReceiverMask, NativeGeometryReceiver, ray);
 	if (moving.status == NativeTraceInvalid)
 		return moving;
 	if (moving.status == NativeTraceHit && (world.status != NativeTraceHit || moving.distance < world.distance))
@@ -230,7 +269,7 @@ NativeReceiver NativeTraceClosestReceiver(RaytracingAccelerationStructure scene,
 	return world;
 }
 
-uint NativeTraceGeometryOcclusion(RaytracingAccelerationStructure scene, uint tableBase, RayDesc ray)
+uint NativeTraceGeometryOcclusion(RaytracingAccelerationStructure scene, bool moving, RayDesc ray)
 {
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, NativeCasterMask, ray);
@@ -238,7 +277,7 @@ uint NativeTraceGeometryOcclusion(RaytracingAccelerationStructure scene, uint ta
 	while (query.Proceed()) {
 		if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		uint admission = NativeAdmitTriangle(tableBase, query.CandidateInstanceID(), query.CandidatePrimitiveIndex(),
+		uint admission = NativeAdmitTriangle(moving, query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
 			query.CandidateTriangleBarycentrics(), NativeGeometryCaster);
 		if (admission == NativeTraceHit)
 			query.CommitNonOpaqueTriangleHit();

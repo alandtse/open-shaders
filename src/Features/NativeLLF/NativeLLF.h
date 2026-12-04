@@ -64,6 +64,7 @@ namespace NativeLLF
 		std::vector<DX12Native::PackedNativeLight> packedEmitters;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::shared_ptr<const DX12Native::LightHierarchy::Publication> shadowHierarchy;
+		std::vector<std::array<uint32_t, 4>> shadowRoomFlags, shadowRoomIdentities;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.
