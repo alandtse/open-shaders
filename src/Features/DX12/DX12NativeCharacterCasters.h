@@ -528,11 +528,12 @@ namespace DX12Native
 							mesh->geometry->GetAppCulled() || request->instances.size() >= kMaxMovers)
 							continue;
 						const auto& runtime = mesh->geometry->GetGeometryRuntimeData();
+						auto desc = runtime.vertexDesc;
 						const auto* tri = mesh->geometry->AsTriShape();
 						if (!tri || runtime.skinInstance || !runtime.rendererData ||
 							reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData) != key[1] ||
 							reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData) != key[2] ||
-							runtime.vertexDesc.GetSize() != key[5])
+							desc.GetSize() != key[5])
 							continue;
 						const auto counts = tri->GetTrishapeRuntimeData();
 						if (counts.vertexCount != key[3] || counts.triangleCount != key[4])
