@@ -169,7 +169,8 @@ namespace DX12Native
 			next.shape = shape;
 			next.vertexBytes = uint64_t(shape->positions.size()) * sizeof(float3);
 			next.triangle.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-			next.triangle.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+			next.triangle.Flags = shape->receiver && shape->receiver->material.kind == ReceiverGeometry::MaterialKind::AlphaTest ?
+				D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
 			next.triangle.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
 			next.triangle.Triangles.VertexCount = UINT(shape->positions.size());
 			next.triangle.Triangles.VertexBuffer.StrideInBytes = sizeof(float3);
@@ -243,6 +244,7 @@ namespace DX12Native
 			return false;
 		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 		auto top = std::make_shared<TopLevel>();
+		ReceiverGeometry::Table receiverTable;
 		top->inputs = target;
 		top->geometryRevision = targetRevision;
 		top->scope = targetScope;
@@ -257,7 +259,10 @@ namespace DX12Native
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
 			desc.InstanceID = UINT(instances.size());
-			desc.InstanceMask = 0xFF;
+			const bool alpha = input->receiver && input->receiver->material.kind == ReceiverGeometry::MaterialKind::AlphaTest;
+			desc.InstanceMask = ReceiverGeometry::kReceiverMask | ReceiverGeometry::kCasterMask | (alpha ? 0u : 4u);
+			if (!ReceiverGeometry::AppendSurface(receiverTable, input->identity, input->positions, input->indices, input->receiver.get()))
+				throw std::runtime_error("Invalid static native receiver metadata");
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress();
 			instances.push_back(desc);
@@ -292,6 +297,7 @@ namespace DX12Native
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
+		a_build.top->receiverGeometry = ReceiverGeometry::GpuTable::Create(device.get(), receiverTable, a_build.commands.get(), &a_build.receiverUploads);
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
 		build.DestAccelerationStructureData = a_build.top->acceleration->GetGPUVirtualAddress();

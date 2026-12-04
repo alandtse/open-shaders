@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12NativeSceneInputs.h"
+#include "NativeShadowGpuGeometry.h"
 #include "GraphicsBackend.h"
 #include "VideoMemoryBudget.h"
 
@@ -28,6 +29,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> producerFence;
 		uint64_t producerValue = 0;
 		uint64_t blasBytes = 0, tlasBytes = 0;
+		ReceiverGeometry::GpuTable receiverGeometry;
 		uint64_t geometryRevision = 0;
 		uint32_t scope = 0;
 	};
@@ -65,6 +67,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
+			std::vector<winrt::com_ptr<ID3D12Resource>> receiverUploads;
 			winrt::com_ptr<ID3D12Resource> scratch;
 			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
 			std::shared_ptr<TopLevel> top;

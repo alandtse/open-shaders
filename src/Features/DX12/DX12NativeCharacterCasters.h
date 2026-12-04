@@ -1,6 +1,9 @@
 #pragma once
 
 #include "DX12GpuRetirement.h"
+#include "NativeShadowMaterialCapture.h"
+#include "NativeShadowGpuGeometry.h"
+#include "RE/P/PlayerCamera.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "RE/B/BSAtomic.h"
@@ -26,13 +29,15 @@
 
 namespace DX12Native
 {
-	// A frame-local world-space caster-only scene. No material IDs are shared
-	// with the static TLAS, and this scene cannot supply primary receivers.
+	// Frame-local dynamic geometry. The pose and its receiver metadata share one fence.
 	struct CharacterCasterFrame
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0;
+		ReceiverGeometry::GpuTable receiverGeometry;
+		std::shared_ptr<const ReceiverGeometry::Table> receiverTable;
+		std::vector<std::shared_ptr<const ReceiverGeometry::Surface>> receiverSurfaces;
 		std::shared_ptr<const CharacterCasterFrame> actorSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
 		winrt::com_ptr<ID3D12Fence> readyFence;
@@ -80,12 +85,23 @@ namespace DX12Native
 		using Bone = std::array<float, 12>;
 		static_assert(sizeof(Vertex) == 44 && sizeof(Bone) == 48);
 
+		struct Part
+		{
+			uint64_t identity = 0;
+			uint32_t firstVertex = 0, vertexCount = 0, firstIndex = 0, indexCount = 0;
+			bool receiver = true, caster = true, firstPerson = false;
+			ReceiverGeometry::MaterialSource material;
+			std::vector<std::array<float, 3>> attributes;
+		};
+
 		struct Snapshot
 		{
 			std::vector<Vertex> vertices;
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices;
 			uint32_t parts = 0, rejected = 0;
+			std::vector<Part> geometryParts;
+			bool receiver = true, caster = true, firstPerson = false;
 		};
 
 		static Bone Rows(const RE::NiTransform& transform)
@@ -140,6 +156,19 @@ namespace DX12Native
 				!count || !indexCount || count > 65535 || out.vertices.size() + count > kMaxVertices ||
 				out.indices.size() + indexCount > kMaxIndices)
 				return false;
+			auto material = ReceiverGeometry::CaptureMaterial(geometry, desc);
+			Part part;
+			if (!material || !ReceiverGeometry::DecodeAttributes(*material, runtime.rendererData->rawVertexData, uint32_t(count), stride, part.attributes))
+				return false;
+			part.material = std::move(*material);
+			part.identity = reinterpret_cast<uintptr_t>(&geometry);
+			part.firstVertex = uint32_t(out.vertices.size());
+			part.vertexCount = uint32_t(count);
+			part.firstIndex = uint32_t(out.indices.size());
+			part.indexCount = uint32_t(indexCount);
+			part.receiver = out.receiver;
+			part.caster = out.caster;
+			part.firstPerson = out.firstPerson;
 			const auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return false;
@@ -173,6 +202,7 @@ namespace DX12Native
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.push_back(transform);
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
+			out.geometryParts.push_back(std::move(part));
 			++out.parts;
 			return true;
 		}
@@ -187,8 +217,7 @@ namespace DX12Native
 				property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 				return false;
 			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-			if ((!runtime.skinInstance && !property->flags.any(Flag::kCastShadows)) ||
-				property->flags.any(Flag::kScreendoorAlphaFade) || property->flags.any(Flag::kRefraction) ||
+			if (property->flags.any(Flag::kScreendoorAlphaFade) || property->flags.any(Flag::kRefraction) ||
 				property->flags.any(Flag::kTreeAnim) || property->flags.any(Flag::kDecal) ||
 				property->flags.any(Flag::kDynamicDecal))
 				return false;
@@ -232,6 +261,18 @@ namespace DX12Native
 			const auto stride = desc.GetSize();
 			const auto offset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
 			const auto* raw = stream->buffData->rawVertexData;
+			auto material = ReceiverGeometry::CaptureMaterial(*geometry, desc);
+			Part captured;
+			if (!material || !ReceiverGeometry::DecodeAttributes(*material, raw, uint32_t(count), stride, captured.attributes))
+				return false;
+			captured.material = std::move(*material);
+			captured.identity = reinterpret_cast<uintptr_t>(geometry);
+			captured.firstVertex = uint32_t(out.vertices.size());
+			captured.vertexCount = uint32_t(count);
+			captured.firstIndex = uint32_t(out.indices.size());
+			captured.receiver = out.receiver;
+			captured.caster = out.caster;
+			captured.firstPerson = out.firstPerson;
 			std::vector<std::array<float, 3>> dynamicPositions;
 			if (auto* dynamic = geometry->AsDynamicTriShape()) {
 				auto& data = dynamic->GetDynamicTrishapeRuntimeData();
@@ -314,7 +355,9 @@ namespace DX12Native
 
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), bones.begin(), bones.end());
+			captured.indexCount = uint32_t(indices.size());
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
+			out.geometryParts.push_back(std::move(captured));
 			++out.parts;
 			return true;
 		}
@@ -326,6 +369,11 @@ namespace DX12Native
 			Util::ForEachLoadedActor([&](RE::Actor* actor) {
 				if (!actor || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
 					return;
+				const auto* camera = RE::PlayerCamera::GetSingleton();
+				const bool firstPerson = actor == RE::PlayerCharacter::GetSingleton() && camera && camera->IsInFirstPerson();
+				result.receiver = !firstPerson;
+				result.caster = true;
+				result.firstPerson = false;
 				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
 				if (!root)
 					return;
@@ -335,6 +383,16 @@ namespace DX12Native
 						!CapturePart(geometry, result))
 						++result.rejected;
 				});
+				if (firstPerson) {
+					result.receiver = true;
+					result.caster = false;
+					result.firstPerson = true;
+					if (auto* first = actor->Get3D(true); first && first != root.get())
+						Util::ForEachGeometry(first, [&](RE::BSGeometry* geometry) {
+							if (result.parts < kMaxParts && result.vertices.size() < kMaxVertices && !CapturePart(geometry, result))
+								++result.rejected;
+						});
+				}
 			});
 			return result;
 		}
@@ -409,7 +467,7 @@ namespace DX12Native
 				return;
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
-			if (!tri || geometry.AsDynamicTriShape() || runtime.skinInstance || runtime.alphaProperty ||
+			if (!tri || geometry.AsDynamicTriShape() || runtime.skinInstance ||
 				!runtime.rendererData || !runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData)
 				return;
 			const auto counts = tri->GetTrishapeRuntimeData();
@@ -434,6 +492,7 @@ namespace DX12Native
 				mesh->positions.reserve(snapshot.vertices.size());
 				for (const auto& vertex : snapshot.vertices) mesh->positions.push_back(vertex.position);
 				mesh->indices = std::move(snapshot.indices);
+				mesh->part = std::move(snapshot.geometryParts.front());
 				found = moverMeshes.emplace(key, std::move(mesh)).first;
 				++newMoverMeshes;
 			}
@@ -515,21 +574,57 @@ namespace DX12Native
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
 				if (!device)
 					throw std::runtime_error("DXR device unavailable");
-				D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
-				geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-				geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-				geometry.Triangles.VertexCount = UINT(snapshot.vertices.size());
-				geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-				geometry.Triangles.VertexBuffer.StrideInBytes = 12;
-				geometry.Triangles.IndexCount = UINT(snapshot.indices.size());
-				geometry.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+				auto receiverTable = std::make_shared<ReceiverGeometry::Table>();
+				std::vector<std::shared_ptr<const ReceiverGeometry::Surface>> surfaces;
+				std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
+				std::vector<uint32_t> indexStarts;
+				for (const auto& part : snapshot.geometryParts) {
+					auto surface = std::make_shared<ReceiverGeometry::Surface>();
+					surface->material = part.material.material;
+					surface->roomIdentity = part.material.roomIdentity;
+					surface->attributes = part.attributes;
+					if (surface->material.kind == ReceiverGeometry::MaterialKind::AlphaTest) {
+						surface->opacity = ReceiverGeometry::LoadOpacity(part.material.opacityPath);
+						if (!surface->opacity)
+							continue;
+					}
+					std::vector<std::array<float, 3>> positions;
+					std::vector<uint32_t> indices;
+					positions.reserve(part.vertexCount);
+					indices.reserve(part.indexCount);
+					for (uint32_t i = 0; i < part.vertexCount; ++i)
+						positions.push_back(snapshot.vertices[part.firstVertex + i].position);
+					for (uint32_t i = 0; i < part.indexCount; ++i)
+						indices.push_back(snapshot.indices[part.firstIndex + i] - part.firstVertex);
+					if (!ReceiverGeometry::AppendSurface(*receiverTable, part.identity, positions, indices, surface.get(), part.receiver, part.caster))
+						continue;
+					auto& record = receiverTable->records.back();
+					record.flags |= ReceiverGeometry::kSkinned | (part.firstPerson ? ReceiverGeometry::kFirstPerson : 0u);
+					record.skinnedPositionOffset = part.firstVertex;
+					surfaces.push_back(std::move(surface));
+					D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
+					geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+					// Mixed visibility flags in a merged actor BLAS need programmable admission.
+					geometry.Flags = part.receiver && part.caster && !part.firstPerson &&
+						part.material.material.kind == ReceiverGeometry::MaterialKind::Opaque ?
+						D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+					geometry.Triangles.VertexCount = UINT(snapshot.vertices.size());
+					geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+					geometry.Triangles.VertexBuffer.StrideInBytes = 12;
+					geometry.Triangles.IndexCount = part.indexCount;
+					geometry.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+					geometries.push_back(geometry);
+					indexStarts.push_back(part.firstIndex);
+				}
+				if (geometries.empty())
+					return;
 
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottomInput{};
 				bottomInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 				bottomInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 				bottomInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-				bottomInput.NumDescs = 1;
-				bottomInput.pGeometryDescs = &geometry;
+				bottomInput.NumDescs = UINT(geometries.size());
+				bottomInput.pGeometryDescs = geometries.data();
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS topInput{};
 				topInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				topInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
@@ -584,7 +679,10 @@ namespace DX12Native
 				next->frame = frame;
 				next->scope = scope;
 				next->allowedAge = interval == 2u ? 1u : 0u;
-				next->parts = snapshot.parts;
+				next->parts = uint32_t(geometries.size());
+				next->receiverGeometry = ReceiverGeometry::GpuTable::Create(device.get(), *receiverTable);
+				next->receiverTable = std::move(receiverTable);
+				next->receiverSurfaces = std::move(surfaces);
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
 				if (!reuse)
@@ -610,7 +708,7 @@ namespace DX12Native
 				}
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
-				instance.InstanceMask = 0xff;
+				instance.InstanceMask = 0x0f;
 				instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
 				if (reuse) {
 					UpdateTable(next->instance.get(), std::vector{ instance });
@@ -636,8 +734,10 @@ namespace DX12Native
 				auto positionsReady = CD3DX12_RESOURCE_BARRIER::Transition(next->positions.get(),
 					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				cmd->ResourceBarrier(1, &positionsReady);
-				geometry.Triangles.VertexBuffer.StartAddress = next->positions->GetGPUVirtualAddress();
-				geometry.Triangles.IndexBuffer = next->indices->GetGPUVirtualAddress();
+				for (size_t i = 0; i < geometries.size(); ++i) {
+					geometries[i].Triangles.VertexBuffer.StartAddress = next->positions->GetGPUVirtualAddress();
+					geometries[i].Triangles.IndexBuffer = next->indices->GetGPUVirtualAddress() + uint64_t(indexStarts[i]) * sizeof(uint32_t);
+				}
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 				build.Inputs = bottomInput;
 				build.DestAccelerationStructureData = next->bottom->GetGPUVirtualAddress();
@@ -717,16 +817,29 @@ namespace DX12Native
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 				instances.reserve(movers.size() + 1);
-				if (next->actorSource) {
+				auto receiverTable = std::make_shared<ReceiverGeometry::Table>();
+				next->receiverSurfaces.clear();
+				if (next->actorSource && next->actorSource->receiverTable) {
+					*receiverTable = *next->actorSource->receiverTable;
+					next->receiverSurfaces = next->actorSource->receiverSurfaces;
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
-					instance.InstanceMask = 0xff;
+					instance.InstanceMask = 0x0f;
 					instance.AccelerationStructure = next->actorSource->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
 				}
 				std::vector<std::pair<std::shared_ptr<RigidMesh>, winrt::com_ptr<ID3D12Resource>>> built;
 				for (const auto& mover : movers) {
 					auto& mesh = *mover.mesh;
+					auto surface = std::make_shared<ReceiverGeometry::Surface>();
+					surface->material = mesh.part.material.material;
+					surface->roomIdentity = mesh.part.material.roomIdentity;
+					surface->attributes = mesh.part.attributes;
+					if (surface->material.kind == ReceiverGeometry::MaterialKind::AlphaTest) {
+						surface->opacity = ReceiverGeometry::LoadOpacity(mesh.part.material.opacityPath);
+						if (!surface->opacity)
+							continue;
+					}
 					auto blas = mesh.blas;
 					if (!blas) {
 						const auto pending = std::ranges::find_if(built, [&](const auto& entry) { return entry.first == mover.mesh; });
@@ -739,7 +852,7 @@ namespace DX12Native
 							auto indices = Table(device.get(), mesh.indices);
 							D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
 							geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-							geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+							geometry.Flags = surface->material.kind == ReceiverGeometry::MaterialKind::AlphaTest ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
 							geometry.Triangles.VertexBuffer = { positions->GetGPUVirtualAddress(), sizeof(mesh.positions.front()) };
 							geometry.Triangles.VertexCount = UINT(mesh.positions.size());
 							geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -772,8 +885,11 @@ namespace DX12Native
 					next->rigidResources.push_back(blas);
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					std::memcpy(instance.Transform, mover.transform.data(), sizeof(instance.Transform));
-					instance.InstanceID = UINT(instances.size());
-					instance.InstanceMask = 0xff;
+					instance.InstanceID = UINT(receiverTable->records.size());
+					if (!ReceiverGeometry::AppendSurface(*receiverTable, mesh.part.identity, mesh.positions, mesh.indices, surface.get()))
+						continue;
+					next->receiverSurfaces.push_back(std::move(surface));
+					instance.InstanceMask = 0x07;
 					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
@@ -783,6 +899,8 @@ namespace DX12Native
 					DX::ThrowIfFailed(cmd->Close());
 					return;
 				}
+				next->receiverGeometry = ReceiverGeometry::GpuTable::Create(device.get(), *receiverTable);
+				next->receiverTable = std::move(receiverTable);
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
 				top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				top.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
@@ -817,8 +935,6 @@ namespace DX12Native
 				next->readyValue = value;
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
-					mesh->positions.clear();
-					mesh->indices.clear();
 				}
 				combined = std::move(next);
 			} catch (const std::exception& error) {
@@ -838,6 +954,7 @@ namespace DX12Native
 			RE::NiPointer<RE::BSGeometry> geometry;
 			std::vector<std::array<float, 3>> positions;
 			std::vector<uint32_t> indices;
+			Part part;
 			winrt::com_ptr<ID3D12Resource> blas;
 			uint32_t lastFrame = 0;
 		};
