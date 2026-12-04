@@ -883,7 +883,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#					if defined(NATIVE_LLF)
+			bool nativeMaskValid;
+			float nativeMask = ReadNativeShadowMask(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection), nativeMaskValid);
+			float3 nativeDiffuse = 0.0, nativeSpecular = 0.0, nativeTransmission = 0.0;
+#						if defined(WETNESS_EFFECTS)
+			float3 nativeWetness = 0.0;
+#						endif
+#					endif
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -896,10 +903,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
-					lightShadow = nativeVisibility;
-				}
+				const bool nativeEligible = light.nativeShadow != kNoLightShadow;
 #					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
@@ -920,13 +924,39 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					PBR::GetDirectLightInputThinSurface(pointOutput, pointContext, material, grassSurface, pbrDetail, wrap);
 				else GrassLighting::GetLegacyPBRDirectLighting(pointOutput, pointContext, material, pbrDetail);
 #					if defined(WETNESS_EFFECTS)
+				#						if defined(NATIVE_LLF)
+				float3 pointWetness = 0.0;
+				pointOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, lightDirection, lightColor, lightShadow, pointOutput.diffuse, pointOutput.specular, pointWetness);
+				if (nativeEligible)
+					nativeWetness += pointWetness;
+				else
+					wetnessDirectSpecularColor += pointWetness;
+#						else
 				pointOutput.transmission *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, lightDirection, lightColor, lightShadow, pointOutput.diffuse, pointOutput.specular, wetnessDirectSpecularColor);
+#						endif
 #					endif
 
-				totalLighting.diffuse += pointOutput.diffuse;
-				totalLighting.specular += pointOutput.specular;
-				totalLighting.transmission += pointOutput.transmission;
+#					if defined(NATIVE_LLF)
+				if (nativeEligible) {
+					nativeDiffuse += pointOutput.diffuse;
+					nativeSpecular += pointOutput.specular;
+					nativeTransmission += pointOutput.transmission;
+				} else
+#					endif
+				{
+					totalLighting.diffuse += pointOutput.diffuse;
+					totalLighting.specular += pointOutput.specular;
+					totalLighting.transmission += pointOutput.transmission;
+				}
 			}
+#					if defined(NATIVE_LLF)
+			totalLighting.diffuse += nativeDiffuse * nativeMask;
+			totalLighting.specular += nativeSpecular * nativeMask;
+			totalLighting.transmission += nativeTransmission * nativeMask;
+#						if defined(WETNESS_EFFECTS)
+			wetnessDirectSpecularColor += nativeWetness * nativeMask;
+#						endif
+#					endif
 		}
 	}
 #				endif
@@ -1367,7 +1397,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#					if defined(NATIVE_LLF)
+			bool nativeMaskValid;
+			float nativeMask = ReadNativeShadowMask(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection), nativeMaskValid);
+			float3 nativeDiffuse = 0.0, nativeSpecular = 0.0, nativeTransmission = 0.0;
+#						if defined(WETNESS_EFFECTS)
+			float3 nativeWetness = 0.0;
+#						endif
+#					endif
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1384,16 +1421,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
 				float lightShadow = 1.0;
 
+#					if defined(NATIVE_LLF)
+				const bool nativeEligible = light.nativeShadow != kNoLightShadow;
+#					else
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#					if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
-					shadowComponent = nativeVisibility;
-					lightShadow = nativeVisibility;
-					shadowCoverage = true;
-				}
-#					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
@@ -1429,12 +1461,38 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					endif
 					lightSpecularColor = GrassLighting::GetLightSpecularInput(normalizedLightDirection, viewDirection, specularNormal, lightColor, roughness, F0) * Color::VanillaNormalization();
 #					if defined(WETNESS_EFFECTS)
+				#						if defined(NATIVE_LLF)
+				float3 pointWetness = 0.0;
+				lightTransmissionColor *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, normalizedLightDirection, pointLightColor, lightShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, lightDiffuseColor, lightSpecularColor, pointWetness);
+				if (nativeEligible)
+					nativeWetness += pointWetness;
+				else
+					wetnessDirectSpecularColor += pointWetness;
+#						else
 				lightTransmissionColor *= WetnessEffects::ApplySurfaceWetnessDirectLighting(wetnessState, viewDirection, normalizedLightDirection, pointLightColor, lightShadow * Color::PBRLightingCompensation * Color::PBRLightingScale, lightDiffuseColor, lightSpecularColor, wetnessDirectSpecularColor);
+#						endif
 #					endif
-				transmissionRadiance += lightTransmissionColor;
-				lightsDiffuseColor += lightDiffuseColor;
-				lightsSpecularColor += lightSpecularColor;
+#					if defined(NATIVE_LLF)
+				if (nativeEligible) {
+					nativeTransmission += lightTransmissionColor;
+					nativeDiffuse += lightDiffuseColor;
+					nativeSpecular += lightSpecularColor;
+				} else
+#					endif
+				{
+					transmissionRadiance += lightTransmissionColor;
+					lightsDiffuseColor += lightDiffuseColor;
+					lightsSpecularColor += lightSpecularColor;
+				}
 			}
+#					if defined(NATIVE_LLF)
+			transmissionRadiance += nativeTransmission * nativeMask;
+			lightsDiffuseColor += nativeDiffuse * nativeMask;
+			lightsSpecularColor += nativeSpecular * nativeMask;
+#						if defined(WETNESS_EFFECTS)
+			wetnessDirectSpecularColor += nativeWetness * nativeMask;
+#						endif
+#					endif
 		}
 	}
 #				endif  // LIGHT_LIMIT_FIX
@@ -1638,7 +1696,11 @@ PS_OUTPUT main(PS_INPUT input)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#				if defined(NATIVE_LLF)
+			bool nativeMaskValid;
+			float nativeMask = ReadNativeShadowMask(uint2(input.HPosition.xy), length(viewPosition), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection), nativeMaskValid);
+			float3 nativeDiffuse = 0.0;
+#				endif
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1656,16 +1718,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 				float lightShadow = 1.0;
 
+#				if defined(NATIVE_LLF)
+				const bool nativeEligible = light.nativeShadow != kNoLightShadow;
+#				else
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#				if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
-					shadowComponent = nativeVisibility;
-					lightShadow = nativeVisibility;
-					shadowCoverage = true;
-				}
-#				else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
@@ -1680,8 +1737,16 @@ PS_OUTPUT main(PS_INPUT input)
 
 				lightColor *= lightShadow;
 
-				diffuseColor += lightColor;
+#				if defined(NATIVE_LLF)
+				if (nativeEligible)
+					nativeDiffuse += lightColor;
+				else
+#				endif
+					diffuseColor += lightColor;
 			}
+#				if defined(NATIVE_LLF)
+			diffuseColor += nativeDiffuse * nativeMask;
+#				endif
 		}
 	}
 #			endif  // LIGHT_LIMIT_FIX

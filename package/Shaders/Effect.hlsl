@@ -1226,7 +1226,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 #			if defined(NATIVE_LLF)
 		const bool nativeReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !nativeReflection);
+		bool nativeMaskValid;
+		float nativeMask = ReadNativeShadowMask(uint2(input.Position.xy), length(viewPosition), totalLightCount > 0 && inWorld && !nativeReflection, nativeMaskValid);
+		float3 nativeLighting = 0.0;
 #			endif
 
 		[loop] for (uint i = 0; i < totalLightCount; i++)
@@ -1246,9 +1248,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
 #			if defined(NATIVE_LLF)
-			float lightVisibility;
-			ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WorldPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightVisibility);
-			intensityMultiplier *= lightVisibility;
+			const bool nativeEligible = light.nativeShadow != kNoLightShadow;
 #			else
 			[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 				intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
@@ -1258,8 +1258,16 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			float3 lightColor = Color::EffectPointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade;
-			propertyColor += lightColor * pointLightingScale;
+#			if defined(NATIVE_LLF)
+			if (nativeEligible)
+				nativeLighting += lightColor;
+			else
+#			endif
+				propertyColor += lightColor * pointLightingScale;
 		}
+#			if defined(NATIVE_LLF)
+		propertyColor += nativeLighting * (pointLightingScale * nativeMask);
+#			endif
 
 #		endif
 		propertyColor = Color::EffectLightToGamma(propertyColor);
