@@ -368,6 +368,16 @@ TEST_CASE("Native grouping joins nearby runtime lights whatever their owner, in 
 	CHECK(reversed == expected);
 }
 
+TEST_CASE("Native grouping keeps a carried light out of every group", "[dx12][shadow]")
+{
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 128, { { .position = { 0, 0, 0 }, .referenceID = 1 } },
+		{ { .position = { 10, 0, 0 }, .runtimeIdentity = 1, .carried = true }, { .position = { 300, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 310, 0, 0 }, .runtimeIdentity = 3, .carried = true }, { .position = { 320, 0, 0 }, .runtimeIdentity = 4 } });
+	CHECK(grouping.preparedRuntime == Groups{ {} });
+	CHECK(grouping.runtimeGroups == Groups{ { 0 }, { 1, 3 }, { 2 } });
+}
+
 TEST_CASE("Equal merged emitters keep one emitter's intensity at their weighted centre", "[dx12][shadow]")
 {
 	using namespace DX12Native::FullShadowDetail;

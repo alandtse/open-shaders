@@ -98,11 +98,13 @@ namespace NativeLLF
 			return result;
 		}
 
-		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed) noexcept
+		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, bool* carried = nullptr) noexcept
 		{
 			__try {
 				if (auto* ref = Util::FindSceneOwner(light)) {
 					owner = ref->GetFormID();
+					if (carried)
+						*carried = ref->IsActor();
 					auto* base = ref->GetObjectReference();
 					if (base && base->As<RE::TESObjectLIGH>())
 						placed = owner;
@@ -466,7 +468,7 @@ namespace NativeLLF
 		{
 			uint64_t identity = 0;
 			uint32_t ownerID = 0, placedID = 0;
-			bool hidden = true, flickers = false;
+			bool hidden = true, flickers = false, carried = false;
 			float3 position{}, rest{};
 			LightInput input;
 			// Opaque room identities, never dereferenced by the executor.
@@ -501,6 +503,7 @@ namespace NativeLLF
 			bool Same(const Raw& other) const
 			{
 				return source.prepared == other.source.prepared && source.flickers == other.source.flickers &&
+					source.carried == other.source.carried &&
 					source.restPosition == other.source.restPosition &&
 					source.light.runtimeIdentity == other.source.light.runtimeIdentity &&
 					DX12Native::SamePreparedShadowLight(source.light, other.source.light) && input.Same(other.input);
@@ -508,8 +511,8 @@ namespace NativeLLF
 		};
 		struct Evaluated
 		{
-			Source source;
 			ClusteredLighting::LightData raster{};
+			Source source;
 			bool valid = false, reused = false;
 		};
 		struct Cached
@@ -710,6 +713,7 @@ namespace NativeLLF
 				source.light.position = observed.position;
 				source.restPosition = observed.rest;
 				source.flickers = observed.flickers;
+				source.carried = observed.carried;
 				if (const auto found = anchors.find(observed.placedID); found != anchors.end()) {
 					source.prepared = true;
 					source.restPosition = found->second->value.position;
@@ -898,7 +902,7 @@ namespace NativeLLF
 						const auto& light = source.light;
 						const auto& p = source.flickers || source.prepared ? source.restPosition : light.position;
 						target.push_back({ { p.x, p.y, p.z }, light.referenceID,
-							light.runtimeIdentity, source.spot });
+							light.runtimeIdentity, source.spot, source.carried });
 					}
 				};
 				const auto order = [&](size_t i) {
@@ -1411,7 +1415,7 @@ namespace NativeLLF
 				return;
 			Observation::Live observed;
 			observed.identity = identity;
-			ReadOwner(ni, observed.ownerID, observed.placedID);
+			ReadOwner(ni, observed.ownerID, observed.placedID, &observed.carried);
 			if (observed.placedID)
 				livePlaced.insert(observed.placedID);
 			const auto& p = ni->world.translate;

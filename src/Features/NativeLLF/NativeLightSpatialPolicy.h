@@ -11,13 +11,13 @@ namespace NativeLLF::SpatialPolicy
 	};
 
 	// Spatial grouping knows only position, identity and whether an emitter
-	// is directional. No LLF/SCM metadata can veto point-light grouping.
+	// is directional or carried. No LLF/SCM metadata can veto point-light grouping.
 	struct Source
 	{
 		Position position;
 		uint32_t referenceID = 0;
 		uint64_t runtimeIdentity = 0;
-		bool spot = false;
+		bool spot = false, carried = false;
 		bool operator==(const Source&) const = default;
 	};
 
@@ -39,7 +39,7 @@ namespace NativeLLF::SpatialPolicy
 	{
 		const auto sameSource = [](const Source& x, const Source& y) {
 			return x.referenceID == y.referenceID && x.runtimeIdentity == y.runtimeIdentity &&
-			       x.spot == y.spot &&
+			       x.spot == y.spot && x.carried == y.carried &&
 			       // Anonymous particle records have no persistent emitter identity.
 			       (x.runtimeIdentity || x.position == y.position);
 		};
@@ -61,7 +61,7 @@ namespace NativeLLF::SpatialPolicy
 
 	inline bool Compatible(const Source& a, const Source& b)
 	{
-		return !a.spot && !b.spot;
+		return !a.spot && !b.spot && !a.carried && !b.carried;
 	}
 
 	// Prepared anchors always win over compatible nearby runtime emitters.

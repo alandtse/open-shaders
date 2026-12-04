@@ -22,7 +22,7 @@ namespace NativeLLF
 	struct Source
 	{
 		DX12::PreparedLight light;
-		bool spot = false, projectionValid = false, prepared = false, flickers = false;
+		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
 	};
 
