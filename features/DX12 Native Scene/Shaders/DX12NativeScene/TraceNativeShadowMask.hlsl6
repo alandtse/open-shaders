@@ -98,7 +98,7 @@ uint TraceVisibility(NativeReceiver receiver, float3 target, float exclusionRadi
 	uint moving = NativeTraceMiss;
 	if (DynamicSceneEnabled != 0u) {
 		ray.TMax = fullTMax;
-		moving = NativeTraceGeometryOcclusion(DynamicScene, true, ray);
+		moving = NativeTraceGeometryOcclusion(DynamicScene, true, ray, FirstPerson != 0u ? NativeCasterMask | NativeFirstPersonMask : NativeCasterMask);
 	}
 	if (moving == NativeTraceHit)
 		return NativeTraceHit;

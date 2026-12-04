@@ -404,7 +404,7 @@ namespace DX12Native
 	}
 	void ShadowMaskTrace::Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
-		std::shared_ptr<const CharacterCasterFrame> characters)
+		std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters)
 	{
 		if (!scene || !scene->acceleration || !scene->producerFence || !scene->receiverGeometry.resources[0])
 			return ReportSkipped(Outcome::NoScene);
@@ -423,8 +423,13 @@ namespace DX12Native
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility,
-					[job, backend, scene = std::move(scene), inventory = std::move(inventory), frame, controls = std::move(controls), characters = std::move(characters)] {
-						job->Dispatch(backend, scene, inventory, frame, controls, characters);
+					[job, backend, scene = std::move(scene), inventory = std::move(inventory), frame, controls = std::move(controls), resolveCharacters = std::move(resolveCharacters)] {
+						try {
+							const auto characters = resolveCharacters ? resolveCharacters() : nullptr;
+							job->Dispatch(backend, scene, inventory, frame, controls, characters);
+						} catch (...) {
+							job->outcome.store(Outcome::Failed);
+						}
 						job->busy.store(false, std::memory_order_release);
 					}))
 				return;

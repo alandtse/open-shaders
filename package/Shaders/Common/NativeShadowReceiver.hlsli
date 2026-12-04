@@ -272,10 +272,10 @@ NativeReceiver NativeTraceClosestReceiver(RaytracingAccelerationStructure scene,
 	return world;
 }
 
-uint NativeTraceGeometryOcclusion(RaytracingAccelerationStructure scene, bool moving, RayDesc ray)
+uint NativeTraceGeometryOcclusion(RaytracingAccelerationStructure scene, bool moving, RayDesc ray, uint casterMask = NativeCasterMask)
 {
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, NativeCasterMask, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, casterMask, ray);
 	bool invalid = false;
 	while (query.Proceed()) {
 		if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)

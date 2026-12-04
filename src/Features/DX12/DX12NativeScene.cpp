@@ -285,9 +285,8 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 	}
 
 	if (!characterCasters)
-		characterCasters = std::make_unique<NativeCharacterCasters>();
-	characterCasters->Publish(*backend, frame, built->scope, 1u);
-	auto characters = characterCasters->Get(frame, built->scope);
+		characterCasters = std::make_shared<NativeCharacterCasters>();
+	auto characters = characterCasters->Prepare(*backend, frame, built->scope);
 
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t width = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
@@ -362,7 +361,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
 				if (!characterCasters)
-					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+					characterCasters = std::make_shared<DX12Native::NativeCharacterCasters>();
 				characterCasters->ObserveRigidMover(geometry, globals::game::graphicsState->GetFrameCount(), scope);
 			}
 		}
@@ -429,8 +428,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	fogGrids = {};
 	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
-	if (characterCasters)
-		characterCasters->Reset();
+	characterCasters.reset();
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);

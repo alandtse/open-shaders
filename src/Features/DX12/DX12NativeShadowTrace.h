@@ -5,6 +5,7 @@
 #include "Globals.h"
 #include "GraphicsInterop.h"
 #include <array>
+#include <functional>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -62,7 +63,7 @@ namespace DX12Native
 		// All resource creation, upload and command recording is worker-owned.
 		void Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 			std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
-			std::shared_ptr<const CharacterCasterFrame> characters);
+			std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters);
 	private:
 		struct State;
 		std::shared_ptr<State> state;

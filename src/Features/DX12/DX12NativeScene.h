@@ -102,7 +102,7 @@ private:
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	std::array<DX12Native::ShadowMaskTrace, 2> shadows;
-	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
+	std::shared_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	std::array<uint32_t, 2> requestedShadowFrame{ UINT32_MAX, UINT32_MAX };
