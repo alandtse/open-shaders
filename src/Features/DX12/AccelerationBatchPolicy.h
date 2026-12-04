@@ -5,6 +5,32 @@
 
 namespace DX12Native
 {
+	/** @brief Where each compacted bottom level goes in the one buffer that replaces a batch's result buffer. */
+	struct CompactedPlan
+	{
+		std::vector<uint64_t> offsets;
+		uint64_t bytes = 0;
+	};
+
+	/**
+	 * @brief Packs compacted sizes at aligned offsets. Empty when a size is zero or the packed buffer would commit
+	 * no fewer pages than the buffer it replaces. Both alignments are powers of two.
+	 */
+	inline CompactedPlan PlanCompaction(const std::vector<uint64_t>& a_sizes, uint64_t a_alignment, uint64_t a_replacedBytes, uint64_t a_pageBytes)
+	{
+		const auto align = [](uint64_t a_bytes, uint64_t a_to) { return (a_bytes + a_to - 1) & ~(a_to - 1); };
+		CompactedPlan plan;
+		plan.offsets.reserve(a_sizes.size());
+		for (const uint64_t size : a_sizes) {
+			if (!size)
+				return {};
+			const uint64_t offset = align(plan.bytes, a_alignment);
+			plan.offsets.push_back(offset);
+			plan.bytes = offset + size;
+		}
+		return align(plan.bytes, a_pageBytes) < align(a_replacedBytes, a_pageBytes) ? plan : CompactedPlan{};
+	}
+
 	/** @brief Committed upload plus scratch bytes a batch may reach past its first build, so one submission never takes the whole budget. */
 	inline constexpr uint64_t kBottomBatchTransientBytes = 32ull << 20;
 	inline constexpr uint64_t kBottomBatchDuringSurfaceBytes = kBottomBatchTransientBytes / 4;

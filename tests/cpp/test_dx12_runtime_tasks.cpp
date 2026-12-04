@@ -866,6 +866,23 @@ TEST_CASE("Static bottom-level batches stop at the transient cap but always take
 	CHECK_FALSE(filled.overBudget);
 }
 
+TEST_CASE("Compacted bottom levels pack at aligned offsets only when they commit fewer pages", "[dx12][acceleration]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t kPage = 64ull * 1024ull;
+
+	const auto packed = PlanCompaction({ 1000, 500, 64 }, 256, 3 * kPage, kPage);
+	REQUIRE(packed.offsets.size() == 3);
+	CHECK(packed.offsets[1] == 1024);
+	CHECK(packed.offsets[2] == 1536);
+	CHECK(packed.bytes == 1600);
+
+	CHECK(PlanCompaction({ 1000 }, 256, kPage, kPage).offsets.empty());
+	CHECK(PlanCompaction({ kPage, kPage }, 256, 2 * kPage, kPage).offsets.empty());
+	CHECK(PlanCompaction({ kPage, 0 }, 256, 8 * kPage, kPage).offsets.empty());
+	CHECK(PlanCompaction({}, 256, kPage, kPage).offsets.empty());
+}
+
 TEST_CASE("Native receiver geometry preserves stable identity and exact triangle addressing", "[dx12][receiver]")
 {
 	using namespace DX12Native::ReceiverGeometry;

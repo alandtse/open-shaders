@@ -68,8 +68,17 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
 			winrt::com_ptr<ID3D12Resource> scratch;
 			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
+			/** @brief Set on a compaction submission, where bottomLevels[i] replaces compacted[i]. */
+			std::vector<std::shared_ptr<const BottomLevel>> compacted;
+			winrt::com_ptr<ID3D12Resource> compactedSizes, compactedSizeReadback;
 			std::shared_ptr<TopLevel> top;
 			uint64_t fence = 0, generation = 0;
+		};
+		/** @brief One built batch and the sizes its bottom levels compact to. */
+		struct Compaction
+		{
+			std::vector<std::shared_ptr<const BottomLevel>> sources;
+			std::vector<uint64_t> sizes;
 		};
 
 		winrt::com_ptr<ID3D12Resource> Buffer(uint64_t a_size, D3D12_HEAP_TYPE a_heap, D3D12_RESOURCE_STATES a_state, const wchar_t* a_name) const;
@@ -79,6 +88,14 @@ namespace DX12Native
 		/** @brief Records the leading meshes that fit the DXGI budget and the transient cap into one submission, stopping at the first invalid shape. */
 		bool BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes);
 		bool BuildTop(Build& a_build);
+		/** @brief Copies the batch's bottom levels still in use into one tight buffer; false when no page would be saved. */
+		bool BuildCompaction(Build& a_build, const Compaction& a_compaction);
+		/** @brief Reads a completed batch's compacted sizes and holds it for compaction. */
+		void QueueCompaction(const Build& a_build);
+		/** @brief Swaps in the compacted copies of bottom levels still in use. */
+		void ApplyCompaction(const Build& a_build);
+		/** @brief True while this bottom level is still the one its mesh resolves to. */
+		bool IsLive(const std::shared_ptr<const BottomLevel>& a_bottom) const;
 
 		GraphicsBackend backend;
 		mutable VideoMemoryBudget videoBudget;
@@ -86,6 +103,9 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> completion;
 		std::array<Build, 2> builds;
 		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const BottomLevel>, DX12::MeshKeyHash> bottoms;
+		std::vector<Compaction> compactions;
+		/** @brief The published TLAS still points at bottom levels that compacted copies have replaced. */
+		bool topStale = false;
 		std::shared_ptr<const SceneInputs> target;
 		std::shared_ptr<const TopLevel> published;
 		uint64_t generation = 0, nextFence = 0;
