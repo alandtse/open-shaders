@@ -20,7 +20,7 @@ namespace PostProcessingMode
 	 *  @return False, changing nothing, when the mode's pipeline cannot run (not loaded, or Effects 11 without a preset). */
 	bool Set(Mode mode);
 
-	/** @brief Reads the saved mode from the "General" section, defaulting to what is installed (Effects 11 with a preset, else Post Processing, else Vanilla);
+	/** @brief Reads the saved mode from "General", defaulting to Vanilla unless a preset supplies a pipeline.
 	 *  a preset pack applied after the last save overrides it with the pipeline the pack chose. Applied fully by ApplyPending(). */
 	void Load(const json& a_general);
 
@@ -30,7 +30,7 @@ namespace PostProcessingMode
 	/** @brief Settings paths committed by a preset's pipeline choice. */
 	json PresetSelectionFields();
 
-	/** @brief Whether the mode read by Load() will apply as Vanilla; known before Effects 11 is ready, since only an explicit Vanilla choice resolves to it. */
+	/** @brief Whether Load() selected Vanilla before Effects 11 preset detection. */
 	bool IsVanillaPending();
 
 	/** @brief Applies a mode read by Load() once Effects 11 is ready, running the installed default while its pipeline cannot. */

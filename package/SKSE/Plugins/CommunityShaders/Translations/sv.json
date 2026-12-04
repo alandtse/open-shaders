@@ -2440,7 +2440,7 @@
     "feature.linear_lighting.key_feature_2": "Korrigerar belysningsberäkningar",
     "feature.linear_lighting.key_feature_3": "Får PBR att fungera som avsett",
     "feature.linear_lighting.name": "Linjär belysning",
-    "feature.linear_lighting.off_in_vanilla": "Vaniljspelets rendering är inte kompatibel med linjär belysning. Aktivera efterbehandling.",
+    "feature.linear_lighting.off_in_vanilla": "Vaniljspelets rendering är inte kompatibel med linjär belysning. Välj Post Processing ovan för att använda dessa inställningar.",
     "feature.linear_lighting.vanilla_diffuse_saturation": "Mättnad vid konvertering",
     "feature.lod_blending.description": "Ger sömlösa visuella övergångar mellan objekt med detaljnivåer (LOD) och objekt med full detaljrikedom. Det tar bort hårda övergångar och skapar en jämn visuell helhet.",
     "feature.lod_blending.disable_terrain_vertex_colors": "Inaktivera vertexfärger för terräng",

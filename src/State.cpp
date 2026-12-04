@@ -1035,7 +1035,10 @@ json State::BuildSettingsSnapshot(json* live)
 	}
 	if (const auto base = featureSettingsBases.find("Disable at Boot"); base != featureSettingsBases.end()) {
 		auto edits = Util::Settings::BuildUserOverride(personal["Disable at Boot"], *base, userBootPreferences);
-		personal["Disable at Boot"] = std::move(edits);
+		if (edits.empty())
+			personal.erase("Disable at Boot");
+		else
+			personal["Disable at Boot"] = std::move(edits);
 	}
 	personal.erase(UnifiedPresetCatalog::kUserSettingsKey);
 	if (live)

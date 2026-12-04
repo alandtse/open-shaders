@@ -424,6 +424,22 @@ TEST_CASE("Preset file filters separate payload types without admitting other fi
 	}
 }
 
+TEST_CASE("Only feature settings in baseline and scene payloads select a pipeline", "[presets]")
+{
+	using PresetContent::HasFeatureSettings;
+	const std::optional settings{ nlohmann::json{ { "Enabled", false } } };
+	const std::optional declared{ nlohmann::json{ { "_feature", "Example" }, { "Amount", 0 } } };
+	REQUIRE(HasFeatureSettings({ "Baseline/Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Baseline/!Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/~Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "InteriorOnly/Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Weather/Day/One.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "InteriorOnly/Pack_Other.json", {}, declared }, "Other"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Forms/Plugin/Example.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::optional{ nlohmann::json{ { "_version", 1 } } } }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::nullopt }, "Example"));
+}
+
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")
 {
 	using PresetContent::Describe;
