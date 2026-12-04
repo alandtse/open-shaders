@@ -25,11 +25,12 @@ namespace DX12Native
 		constexpr uint32_t kRecords = kLightRecordsPerEmitter;
 		constexpr uint64_t kMaxShadowBytecodeBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
+		constexpr uint64_t kPrimaryGridRecordBytes = 4u * sizeof(uint32_t);
 		struct Constants
 		{
 			Matrix projectionInverse, viewInverse, viewProjection;
 			float4 positionAdjust;
-			uint32_t width, height, lightCount, frameIndex;
+			uint32_t width, height, lightCount, primaryDivisor;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters, useWorldClusters;
@@ -96,6 +97,7 @@ namespace DX12Native
 		visibilityReady = std::move(job->prepared.visibilityReady);
 		roots = std::move(job->prepared.roots);
 		pipelines = std::move(job->prepared.pipelines);
+		primaryPipeline = std::move(job->prepared.primaryPipeline);
 	}
 
 	ShadowMaskTrace::~ShadowMaskTrace()
@@ -106,7 +108,7 @@ namespace DX12Native
 				continue;
 			std::vector<FenceDependency> dependencies;
 			dependencies.push_back(FencePoint(slot->readyFence ? slot->readyFence.get() : completion.get(), slot->readyValue));
-			RetireAfterFences(std::tuple{ roots[slot->pipelineVariant >= kShadowVariantCount], pipelines[slot->pipelineVariant], std::move(slot) }, backend.d3d12Device, std::move(dependencies));
+			RetireAfterFences(std::tuple{ roots[slot->pipelineVariant >= kShadowVariantCount], pipelines[slot->pipelineVariant], primaryPipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
 		}
 	}
 
@@ -127,7 +129,7 @@ namespace DX12Native
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		D3D12_ROOT_PARAMETER params[7]{};
+		D3D12_ROOT_PARAMETER params[8]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -142,6 +144,8 @@ namespace DX12Native
 		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
 		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[6].DescriptorTable = { 1, &ranges[2] };  // t4 completed world cluster words
+		params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		params[7].Descriptor.ShaderRegister = 2;  // u2 private primary grid
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -157,6 +161,10 @@ namespace DX12Native
 		pipelineDesc.CS = { shader.data(), shader.size() };
 		winrt::com_ptr<ID3D12PipelineState> newPipeline;
 		DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
+		const auto primaryShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "TracePrimaryReceiverGrid.dxil", kMaxShadowBytecodeBytes);
+		pipelineDesc.CS = { primaryShader.data(), primaryShader.size() };
+		winrt::com_ptr<ID3D12PipelineState> newPrimaryPipeline;
+		DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPrimaryPipeline.put())));
 		auto newCompletion = completion;
 		if (!newCompletion)
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
@@ -164,6 +172,7 @@ namespace DX12Native
 			visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
 		root = std::move(newRoot);
 		pipelines[variant] = std::move(newPipeline);
+		primaryPipeline = std::move(newPrimaryPipeline);
 		completion = std::move(newCompletion);
 	}
 
@@ -187,10 +196,10 @@ namespace DX12Native
 		}
 	}
 
-	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const
+	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height, uint32_t divisor) const
 	{
 		const auto slot = Get(frame);
-		return slot && slot->width == width && slot->height == height &&
+		return slot && slot->width == width && slot->height == height && slot->primaryDivisor == SanitizePrimaryReceiverDivisor(divisor) &&
 			std::memcmp(&slot->camera.CameraProjInverse, &camera.CameraProjInverse, sizeof(Matrix)) == 0 &&
 			std::memcmp(&slot->camera.CameraViewInverse, &camera.CameraViewInverse, sizeof(Matrix)) == 0 &&
 			std::memcmp(&slot->camera.CameraViewProj, &camera.CameraViewProj, sizeof(Matrix)) == 0 &&
@@ -204,7 +213,8 @@ namespace DX12Native
 		const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls)
 	{
 		const auto& lights = inventory.nativeLights;
-		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight))
+		const uint32_t divisor = SanitizePrimaryReceiverDivisor(controls.primaryDivisor);
+		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight, divisor))
 			return;
 		current.reset();
 		ReportSkipped(Outcome::None);
@@ -248,6 +258,11 @@ namespace DX12Native
 			if (!width || !height) {
 				return ReportSkipped(Outcome::ViewportMismatch);
 			}
+			const uint32_t primaryWidth = PrimaryReceiverExtent(width, divisor);
+			const uint32_t primaryHeight = PrimaryReceiverExtent(height, divisor);
+			// Reserve the largest reduced grid once per output slot. Mode changes
+			// only alter dispatch dimensions, never recreate the DX11 outputs.
+			const uint64_t gridBytes = uint64_t(PrimaryReceiverExtent(width, 2u)) * PrimaryReceiverExtent(height, 2u) * kPrimaryGridRecordBytes;
 			const uint32_t maskWidth = ShadowPhysicalWidth(ShadowLogicalExtent(width, quality), quality);
 			const uint32_t maskHeight = ShadowLogicalExtent(height, quality);
 			const uint32_t lightCount = ShadowVisibilityCount(uint32_t(std::min(lights.size(), size_t(kMaxShadowLights))), slices);
@@ -264,7 +279,11 @@ namespace DX12Native
 				const auto receiverBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &receiverDesc).SizeInBytes;
 				if (!receiverBytes || receiverBytes == UINT64_MAX)
 					throw std::runtime_error("Native primary receiver allocation unsupported");
-				uint64_t allocation = receiverBytes;
+				const auto gridDesc = CD3DX12_RESOURCE_DESC::Buffer(gridBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+				const uint64_t gridAllocation = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &gridDesc).SizeInBytes;
+				if (!gridAllocation || gridAllocation == UINT64_MAX || gridAllocation > UINT64_MAX - receiverBytes)
+					throw std::runtime_error("Native primary grid allocation unsupported");
+				uint64_t allocation = receiverBytes + gridAllocation;
 				if (slices) {
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
@@ -292,6 +311,10 @@ namespace DX12Native
 				if (allocation > allowance || tracked > allowance - allocation)
 					throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 				replacement->allocationBytes = allocation;
+				const auto gridHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+				DX::ThrowIfFailed(requested.d3d12Device->CreateCommittedResource(&gridHeap, D3D12_HEAP_FLAG_NONE,
+					&gridDesc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(replacement->primaryGrid.put())));
+				replacement->primaryGrid->SetName(L"DX12NativeScene::PrimaryReceiverGrid");
 				replacement->pipelineVariant = variant;
 				replacement->lightVisibilityCapacity = lightCapacity;
 				const D3D11_TEXTURE2D_DESC receiverTexture{ maskWidth, maskHeight, 1, 1, DXGI_FORMAT_R32_FLOAT,
@@ -351,6 +374,9 @@ namespace DX12Native
 			slot->maskWidth = maskWidth;
 			slot->maskHeight = maskHeight;
 			slot->quality = quality;
+			slot->primaryDivisor = divisor;
+			slot->primaryWidth = primaryWidth;
+			slot->primaryHeight = primaryHeight;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightSlotCount;
 			// Acquire only completed, compatible membership. Shared simultaneous-access
@@ -366,7 +392,7 @@ namespace DX12Native
 				worldCamera.CameraViewInverse,
 				worldCamera.CameraViewProj,
 				worldCamera.CameraPosAdjust,
-				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
+				width, height, lightCount, divisor, maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
@@ -426,6 +452,8 @@ namespace DX12Native
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
+			command->SetComputeRootUnorderedAccessView(7, slot->primaryGrid->GetGPUVirtualAddress());
+
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
 				slot->receiverDepth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -439,6 +467,14 @@ namespace DX12Native
 				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
 				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
 				command->ResourceBarrier(1, &cleared);
+			}
+			if (divisor > 1u) {
+				command->SetPipelineState(primaryPipeline.get());
+				command->Dispatch((primaryWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
+					(primaryHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+				const auto gridReady = CD3DX12_RESOURCE_BARRIER::UAV(slot->primaryGrid.get());
+				command->ResourceBarrier(1, &gridReady);
+				command->SetPipelineState(pipeline.get());
 			}
 			command->Dispatch((maskWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 				(maskHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);

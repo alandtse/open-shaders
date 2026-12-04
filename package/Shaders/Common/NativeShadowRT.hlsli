@@ -16,6 +16,27 @@ namespace DX12Native
 #	define RT_FUNC
 #endif
 
+	RT_CONST uint kDefaultPrimaryReceiverDivisor = 3u;
+	RT_CONST uint kMaxPrimaryReceiverDivisor = 6u;
+	RT_FUNC uint SanitizePrimaryReceiverDivisor(uint divisor)
+	{
+		return divisor < 1u ? 1u : (divisor > kMaxPrimaryReceiverDivisor ? kMaxPrimaryReceiverDivisor : divisor);
+	}
+	RT_FUNC uint PrimaryReceiverExtent(uint extent, uint divisor)
+	{
+		divisor = SanitizePrimaryReceiverDivisor(divisor);
+		return extent / divisor + (extent % divisor != 0u ? 1u : 0u);
+	}
+	RT_FUNC uint PrimaryReceiverCenter(uint chunk, uint extent, uint divisor)
+	{
+		divisor = SanitizePrimaryReceiverDivisor(divisor);
+		const uint first = chunk * divisor;
+		if (first >= extent)
+			return extent == 0u ? 0u : extent - 1u;
+		const uint span = extent - first < divisor ? extent - first : divisor;
+		return first + span / 2u;
+	}
+
 	RT_CONST uint kShadowQualityRaw = 4u;
 	RT_CONST uint kShadowQualityOffloading = 2u;
 	RT_CONST float kRayTracedReach = 1.25f;

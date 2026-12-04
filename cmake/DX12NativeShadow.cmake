@@ -39,6 +39,20 @@ if(NATIVE_SHADOW_DXC)
         VERBATIM
     )
     list(APPEND _shadow_outputs "${_slices_dxil}")
+    set(_primary_dxil "${_shadow_dir}/TracePrimaryReceiverGrid.dxil")
+    add_custom_command(
+        OUTPUT "${_primary_dxil}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+        COMMAND
+            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E PrimaryMain -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
+            NATIVE_LIGHT_SLICES=1 -I
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_primary_dxil}"
+            "${_shadow_rt_source}"
+        DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
+        VERBATIM
+    )
+    list(APPEND _shadow_outputs "${_primary_dxil}")
     # Sampled native shadow kernels. Runtime binding is introduced only after
     # geometry/opacity residency and the combined-mask consumer are ready.
     foreach(_sampled_shader IN ITEMS TraceNativeShadowMask ReconstructNativeShadowMask)

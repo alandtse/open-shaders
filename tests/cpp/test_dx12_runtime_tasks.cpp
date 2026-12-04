@@ -22,6 +22,28 @@
 #include <tuple>
 #include <vector>
 
+TEST_CASE("Primary receiver grid preserves partial edge chunks and runtime divisors", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	CHECK(SanitizePrimaryReceiverDivisor(0u) == 1u);
+	CHECK(SanitizePrimaryReceiverDivisor(99u) == 6u);
+	CHECK(kDefaultPrimaryReceiverDivisor == 3u);
+	for (uint32_t divisor = 1; divisor <= 6; ++divisor) {
+		const uint32_t extent = 1919;
+		const auto chunks = PrimaryReceiverExtent(extent, divisor);
+		CHECK(chunks == (extent + divisor - 1) / divisor);
+		for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
+			const auto center = PrimaryReceiverCenter(chunk, extent, divisor);
+			CHECK(center < extent);
+			CHECK(center / divisor == chunk);
+		}
+	}
+	CHECK(PrimaryReceiverExtent(1920, 3) == 640);
+	CHECK(PrimaryReceiverExtent(1080, 3) == 360);
+	CHECK(PrimaryReceiverCenter(2, 7, 3) == 6);
+	CHECK(PrimaryReceiverExtent(0, 6) == 0);
+}
+
 TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
