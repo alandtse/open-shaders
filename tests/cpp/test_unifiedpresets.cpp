@@ -54,6 +54,32 @@ TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[p
 	CHECK(values == supported);
 }
 
+TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings", "[presets][baseline-compatibility]")
+{
+	const nlohmann::json supported{ { "volumetricFogEnabled", 0 }, { "volumetricFogStartDistance", 100.0 } };
+	auto values = supported;
+	values["volumetricDepthDistributionScale"] = 8.0;
+	values["volumetricFarGridPixelSize"] = 64;
+	values["volumetricFarGridSizeZ"] = 32;
+	values["volumetricFogDistance"] = 60000.0;
+	values["volumetricGridPixelSize"] = 16;
+	values["volumetricGridSizeZ"] = 64;
+	values["volumetricHistoryMissSampleCount"] = 4;
+	values["volumetricHistoryWeight"] = 0.96;
+	values["volumetricNearGridDistance"] = 8000.0;
+	values["volumetricSampleJitterMultiplier"] = 0.0;
+	values["volumetricShadowBias"] = 0.002;
+	values["volumetricUpsampleJitterMultiplier"] = 1.0;
+	values["volumetricGridSize"] = 64;
+
+	BaselineCompatibility::EraseIgnoredSettings("ExponentialHeightFog", values);
+	std::vector<std::string> unknown;
+	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
+	CHECK(unknown == std::vector<std::string>{ "volumetricGridSize" });
+	values.erase("volumetricGridSize");
+	CHECK(values == supported);
+}
+
 TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
 {
 	static constexpr std::string_view firstKeys[]{ "FirstKey" };
@@ -422,6 +448,22 @@ TEST_CASE("Preset file filters separate payload types without admitting other fi
 		for (auto filter : { FileFilter::All, FileFilter::Baseline, FileFilter::Scene, FileFilter::Records })
 			REQUIRE_FALSE(MatchesFileFilter(path, filter));
 	}
+}
+
+TEST_CASE("Only feature settings in baseline and scene payloads select a pipeline", "[presets]")
+{
+	using PresetContent::HasFeatureSettings;
+	const std::optional settings{ nlohmann::json{ { "Enabled", false } } };
+	const std::optional declared{ nlohmann::json{ { "_feature", "Example" }, { "Amount", 0 } } };
+	REQUIRE(HasFeatureSettings({ "Baseline/Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Baseline/!Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/~Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "InteriorOnly/Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Weather/Day/One.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "InteriorOnly/Pack_Other.json", {}, declared }, "Other"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Forms/Plugin/Example.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::optional{ nlohmann::json{ { "_version", 1 } } } }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::nullopt }, "Example"));
 }
 
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")

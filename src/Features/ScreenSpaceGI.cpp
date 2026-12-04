@@ -102,17 +102,13 @@ void ScreenSpaceGI::DrawSettings()
 	const int previousResourceProfile = settings.ResourceProfile;
 	if (ImGui::BeginTable("ResourcesTable", 2)) {
 		ImGui::TableNextColumn();
-		if (ImGui::RadioButton(T(TKEY("profile_ao_only"), "AO-only Resources"), settings.ResourceProfile == kResourceProfileAOOnly)) {
-			settings.ResourceProfile = kResourceProfileAOOnly;
-		}
+		ImGui::RadioButton(T(TKEY("profile_ao_only"), "AO-only Resources"), &settings.ResourceProfile, kResourceProfileAOOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("profile_ao_only_tooltip"), "Uses less video memory but disables indirect lighting. Requires a game restart to change."));
 		}
 
 		ImGui::TableNextColumn();
-		if (ImGui::RadioButton(T(TKEY("profile_ao_gi"), "AO + GI Resources"), settings.ResourceProfile == kResourceProfileFullGI)) {
-			settings.ResourceProfile = kResourceProfileFullGI;
-		}
+		ImGui::RadioButton(T(TKEY("profile_ao_gi"), "AO + GI Resources"), &settings.ResourceProfile, kResourceProfileFullGI);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("profile_ao_gi_tooltip"), "Enables full indirect lighting at the cost of more video memory. Requires a game restart to change."));
 		}

@@ -16,6 +16,8 @@ struct WaterReflectionCubemapFix : EngineFix
 	static uint GetCaptureFrame();
 	/** @brief Records a drawn cubemap face so the exterior fallback can skip this frame. */
 	static void OnCubemapRendered();
+	/** @brief Return true when a water camera starts a capture at a distant origin. */
+	static bool UpdateCaptureOrigin(const RE::NiAVObject* camera);
 
 private:
 	static void ResetCubemapOnSceneChange();

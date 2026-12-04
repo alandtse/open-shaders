@@ -136,11 +136,16 @@ void Skylighting::DrawSettings()
 			auto cadenceGuard = Util::DisableGuard(!settings.EnableReducedUpdateFrequency);
 			int captureInterval = static_cast<int>(settings.OcclusionUpdateInterval);
 			int probeInterval = static_cast<int>(settings.ProbeUpdateInterval);
-			bool cadenceChanged = ImGui::SliderInt(T(TKEY("capture_interval"), "Occlusion Capture Interval"), &captureInterval, 1, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
+			bool cadenceChanged;
+			{
+				const SettingsControl::ProxyScope proxy(&settings.OcclusionUpdateInterval, 1.0f);
+				cadenceChanged = ImGui::SliderInt(T(TKEY("capture_interval"), "Occlusion Capture Interval"), &captureInterval, 1, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
+			}
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("%s", T(TKEY("capture_interval_tooltip"), "Minimum frames between captures while stationary. Higher values reduce work but slow lighting refresh. Requires Reduced Update Frequency."));
 			{
 				auto probeIntervalGuard = Util::DisableGuard(settings.EnableIncrementalProbeUpdates);
+				const SettingsControl::ProxyScope proxy(&settings.ProbeUpdateInterval, 1.0f);
 				cadenceChanged |= ImGui::SliderInt(T(TKEY("probe_interval"), "Full-grid Probe Interval"), &probeInterval, captureInterval, 32, "%d frames", ImGuiSliderFlags_AlwaysClamp);
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("%s", T(TKEY("probe_interval_tooltip"), "Minimum frames between full-grid updates; fresh captures can delay updates further. Requires Reduced Update Frequency with Incremental Probe Updates off."));
@@ -160,6 +165,8 @@ void Skylighting::DrawSettings()
 			auto sliceGuard = Util::DisableGuard(!settings.EnableIncrementalProbeUpdates);
 			const auto maxSliceCount = GetProbeArrayDims(settings.ProbeGridQuality)[2];
 			int sliceCount = static_cast<int>(std::clamp(settings.StableSliceCount, 1u, maxSliceCount));
+			SettingsControl::ProxyScope proxy(&settings.StableSliceCount, 1.0f);
+			proxy.CompareStoredNumber(settings.StableSliceCount);
 			if (ImGui::SliderInt(T(TKEY("slice_count"), "Probe Slices per Update"), &sliceCount, 1, static_cast<int>(maxSliceCount), "%d", ImGuiSliderFlags_AlwaysClamp)) {
 				settings.StableSliceCount = static_cast<uint>(sliceCount);
 				ResetSkylighting();

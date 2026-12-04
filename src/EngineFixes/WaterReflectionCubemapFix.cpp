@@ -3,11 +3,13 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include "WaterReflectionSchedule.h"
 
 namespace
 {
 	WaterReflectionClock captureClock;
+	std::size_t remainingFaces = 0;
 
 	/** @brief Builds a dynamic cubemap reflection the way TESWaterReflections' constructor builds an exterior water's, with no water material. */
 	RE::TESWaterReflections* CreateDynamicReflections()
@@ -68,6 +70,18 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 	initialized = true;
 }
 
+bool WaterReflectionCubemapFix::UpdateCaptureOrigin(const RE::NiAVObject* camera)
+{
+	// The reflection camera world transform still describes the previous draw here.
+	static std::optional<RE::NiPoint3> previousOrigin;
+	const auto origin = camera->local.translate;
+	const bool relocated = !previousOrigin || previousOrigin->GetSquaredDistance(origin) > Util::ExteriorCellSize * Util::ExteriorCellSize;
+	previousOrigin = origin;
+	if (relocated && IsExteriorReflectionCamera(camera))
+		remainingFaces = std::size(exteriorReflections->cubeMapSides);
+	return relocated;
+}
+
 void WaterReflectionCubemapFix::RenderExteriorCubemap()
 {
 	// Dynamic Cubemaps and IBL read the cubemap every frame outdoors, but the engine renders it only for dynamic-cubemap water
@@ -88,7 +102,6 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 		return;
 
 	constexpr float kExteriorRefreshSeconds = 1.0f;
-	static std::size_t remainingFaces = 0;
 	static float nextRefresh = 0.0f;
 	if (cell != captureCell || remainingFaces == 0) {
 		if (cell == captureCell && state->timer < nextRefresh) {

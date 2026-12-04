@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BaselineManager.h"
 #include "PresetActivation.h"
 #include "Utils/SettingsPatch.h"
 
@@ -206,6 +207,25 @@ namespace PresetContent
 		const auto stem = Util::PathToUtf8(relative.stem());
 		const auto split = stem.rfind('_');
 		return split == std::string::npos ? std::string{} : stem.substr(split + 1);
+	}
+
+	/** @brief Identifies the feature targeted by a baseline or scene document. */
+	inline std::string FeatureName(const File& file)
+	{
+		if (IsBaselineFile(file.relative))
+			return BaselineManager::ParseBaselineFeatureName(file.relative);
+		return file.document && IsSceneFile(file.relative) ? SceneFeatureName(file.relative, *file.document) : std::string{};
+	}
+
+	/** @brief Checks for feature settings in a baseline or scene document, ignoring metadata. */
+	inline bool HasFeatureSettings(const File& file, std::string_view feature)
+	{
+		if (feature.empty() || !file.document || !file.document->is_object() || FeatureName(file) != feature)
+			return false;
+		for (const auto& [key, value] : file.document->items())
+			if (!key.starts_with('_') && !value.empty())
+				return true;
+		return false;
 	}
 
 	/** @brief Flattens setting objects while keeping arrays and scalar values indivisible. */

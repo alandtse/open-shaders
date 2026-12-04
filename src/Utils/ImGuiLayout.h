@@ -11,6 +11,22 @@ namespace Util::ImGuiLayout
 {
 	inline constexpr unsigned kVersion = 2;
 
+	/** @brief Fills a horizontal progress track while preserving its corner radius. */
+	inline void DrawProgressFill(ImDrawList* drawList, const ImRect& track, float fraction, ImU32 color, float rounding)
+	{
+		if (fraction <= 0.0f)
+			return;
+		const float width = track.GetWidth() * std::min(fraction, 1.0f);
+		// ImGui limits the corner radius to half the rectangle width minus one pixel.
+		const float roundedWidth = std::min({ track.GetWidth(), track.GetHeight(), 2.0f * (rounding + 1.0f) });
+		const bool clip = rounding > 0.0f && width < roundedWidth;
+		if (clip)
+			drawList->PushClipRect(track.Min, ImVec2(track.Min.x + std::max(1.0f, width), track.Max.y), true);
+		drawList->AddRectFilled(track.Min, ImVec2(track.Min.x + (clip ? roundedWidth : width), track.Max.y), color, rounding);
+		if (clip)
+			drawList->PopClipRect();
+	}
+
 	/** @brief Insets selectable text without changing its item geometry, ID, or clipping boundary. */
 	inline bool SelectableWithTextInset(bool (*selectable)(const char*, bool, ImGuiSelectableFlags, const ImVec2&),
 		const char* label, bool selected, ImGuiSelectableFlags flags, const ImVec2& size, float inset)

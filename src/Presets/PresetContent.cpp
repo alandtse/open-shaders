@@ -12,9 +12,7 @@ nlohmann::json PresetContent::EditableValue(const File& file, const std::string&
 	if (!file.document || !file.document->contains(pointer))
 		return nullptr;
 	const auto& value = file.document->at(pointer);
-	const auto featureName = IsBaselineFile(file.relative) ? Util::PathToUtf8(file.relative.stem()) :
-	                         IsSceneFile(file.relative)    ? SceneFeatureName(file.relative, *file.document) :
-	                                                         std::string{};
+	const auto featureName = FeatureName(file);
 	auto* feature = Feature::FindRegisteredFeatureByShortName(featureName);
 	const auto* defaults = feature && globals::state ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 	if (defaults && defaults->contains(pointer)) {

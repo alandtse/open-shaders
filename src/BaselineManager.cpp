@@ -69,20 +69,6 @@ size_t BaselineManager::DiscoverFiles()
 	return files.size();
 }
 
-std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::path& filePath)
-{
-	const auto filename = Util::PathHelpers::ToUtf8(filePath.filename());
-	if (filePath.extension() != ".json" || filename.empty() || filename[0] == '.' || filename[0] == '~') {
-		return {};
-	}
-
-	auto name = Util::PathHelpers::ToUtf8(filePath.stem());
-	if (const auto underscore = name.find_last_of('_'); underscore != std::string::npos) {
-		name.erase(0, underscore + 1);
-	}
-	return name;
-}
-
 size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory, const std::string& packId)
 {
 	if (!std::filesystem::exists(directory)) {

@@ -42,6 +42,7 @@ struct ScreenshotFeature : public Feature
 	/** @brief Draws the ImGui settings UI for screenshot path, format, crop, and hotkey configuration. */
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& a_json) override;
+	void ApplyContextualDefaults(json& defaults) const override;
 	virtual void SaveSettings(json& a_json) override;
 	/** @brief Invalidates the explicit UI capture compositor. */
 	void ClearShaderCache() override;
