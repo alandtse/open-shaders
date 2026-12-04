@@ -256,10 +256,15 @@ namespace NativeLLF
 	{
 		if (!light)
 			return;
+		CacheMetadata(light, ReadAuthored(authored));
+	}
+
+	void Producer::CacheMetadata(RE::NiLight* light, const Policy::AuthoredLight& authored)
+	{
 		try {
 			std::scoped_lock lock(metadataMutex);
 			if (metadata.size() < Policy::kMetadataCapacityMultiplier * DX12::kMaxPreparedLights || metadata.contains(light))
-				metadata.insert_or_assign(light, MetadataEntry{ RE::NiPointer<RE::NiLight>(light), ReadAuthored(authored), metadataFrame });
+				metadata.insert_or_assign(light, MetadataEntry{ RE::NiPointer<RE::NiLight>(light), authored, metadataFrame });
 		} catch (const std::exception& e) {
 			logger::warn("[NativeLLF] Authored light observation failed: {}", e.what());
 		}
@@ -286,8 +291,9 @@ namespace NativeLLF
 		}
 		if (!form)
 			return std::nullopt;
-		ObserveLightCreation(light, *form);
-		return ReadAuthored(*form);
+		const auto authored = ReadAuthored(*form);
+		CacheMetadata(light, authored);
+		return authored;
 	}
 
 	struct Producer::LightInput
@@ -1143,28 +1149,8 @@ namespace NativeLLF
 				frame->packedEmitters.push_back(packed);
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-			// Prepare the immutable shadow-sampling hierarchy on the existing
-			// background inventory producer. Preserve the fog/raster ordering.
-			try {
-				ZoneScopedN("NativeLLF::BuildShadowHierarchy");
-				using namespace DX12Native::LightHierarchy;
-				std::vector<Emitter> emitters;
-				emitters.reserve(frame->packedEmitters.size());
-				for (uint32_t i = 0; i < frame->packedEmitters.size(); ++i) {
-					const auto& packed = frame->packedEmitters[i];
-					const auto& light = frame->nativeLights[i];
-					emitters.push_back({ { packed[0][0], packed[0][1], packed[0][2] }, packed[0][3],
-						packed[1][0], i, light.runtimeIdentity ? light.runtimeIdentity : uint64_t(light.referenceID) });
-				}
-				const auto* old = previous && previous->scope == frame->scope && previous->cell == frame->cell &&
-					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch ?
-					previous->shadowHierarchy.get() : nullptr;
-				frame->shadowHierarchy = std::make_shared<const Publication>(Publish(frame->scope, frame->revision,
-					emitters, frame->preparedCount, old));
-			} catch (...) {
-				// An unavailable hierarchy must not suppress the existing raster/fog publication.
-				frame->shadowHierarchy.reset();
-			}
+			// The active deterministic per-light path does not consume a sampling hierarchy.
+			// Do not rebuild experimental sampling tables on the publication critical path.
 			// Compute conservative spatial compatibility once on the native
 			// producer. DX11 never walks the emitter array to validate clusters.
 			{
@@ -1431,6 +1417,12 @@ namespace NativeLLF
 		const bool interior = Util::IsInterior();
 		std::unordered_set<uint64_t> seen;
 		std::unordered_set<uint32_t> livePlaced;
+		const auto& runtimeData = node.GetRuntimeData();
+		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
+		input->live.reserve(liveCapacity);
+		seen.reserve(liveCapacity);
+		if (!preparedCandidates.empty())
+			livePlaced.reserve(liveCapacity);
 		const auto collect = [&](RE::BSLight* source) {
 			if (!source || !source->pointLight || !source->light)
 				return;
@@ -1441,7 +1433,7 @@ namespace NativeLLF
 			Observation::Live observed;
 			observed.identity = identity;
 			ReadOwner(ni, observed.ownerID, observed.placedID, &observed.carried);
-			if (observed.placedID)
+			if (observed.placedID && !preparedCandidates.empty())
 				livePlaced.insert(observed.placedID);
 			const auto& p = ni->world.translate;
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
@@ -1479,7 +1471,6 @@ namespace NativeLLF
 			}
 			input->live.push_back(std::move(observed));
 		};
-		const auto& runtimeData = node.GetRuntimeData();
 		for (const auto& light : runtimeData.activeShadowLights)
 			collect(light.get());
 		for (const auto& light : runtimeData.activeLights)

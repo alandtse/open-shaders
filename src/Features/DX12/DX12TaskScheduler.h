@@ -261,11 +261,15 @@ namespace DX12
 			using L = TaskLane;
 			// Weighted round robin: latency-sensitive lighting during gameplay,
 			// residency work during loads. Every eligible lane gets service.
-			constexpr std::array gameplay{ L::LightCollection, L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::Clusters, L::FogVisibility, L::SurfaceVisibility };
+			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
+				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
-				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
-			const auto& order = loading ? load : gameplay;
+				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
+				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
+			// Under engine/FXC pressure do not promote background residency over imminent
+			// render work, even during a load. Both schedules include every lane.
+			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];
 				if (RunnableLocked(lane))
