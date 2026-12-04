@@ -4,6 +4,8 @@
 #include "NativeLightPublication.h"
 #include "DX12TaskScheduler.h"
 #include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightRenderer.h"
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 
@@ -30,7 +32,7 @@ namespace DX12Native
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
-			uint32_t overdrive, characterCasters;
+			uint32_t overdrive, characterCasters, useWorldClusters;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
@@ -121,10 +123,11 @@ namespace DX12Native
 		auto& root = roots[slices];
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		D3D12_DESCRIPTOR_RANGE ranges[3]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		D3D12_ROOT_PARAMETER params[6]{};
+		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
+		D3D12_ROOT_PARAMETER params[7]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -137,6 +140,8 @@ namespace DX12Native
 		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
 		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
+		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[6].DescriptorTable = { 1, &ranges[2] };  // t4 completed world cluster words
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -176,6 +181,7 @@ namespace DX12Native
 				continue;
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
+			slot->clusterOwner.reset();
 			if (slot.use_count() == 1) {
 				slot->raster.reset();
 				slot->scene.reset();
@@ -291,7 +297,7 @@ namespace DX12Native
 				D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 				descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-				descriptors.NumDescriptors = 2u;
+				descriptors.NumDescriptors = 3u;
 				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				if (slices) {
@@ -330,12 +336,20 @@ namespace DX12Native
 			slot->quality = quality;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightSlotCount;
+			// Acquire only completed, compatible membership. Shared simultaneous-access
+			// textures may be implicitly promoted for read-only access and decay to COMMON.
+			// Hold the producer slot through our completion fence, even if DX11 retires it.
+			auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
+			const bool useClusters = cluster.resource && cluster.owner && cluster.size[0] &&
+				lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
+				(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
+			slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
 			const Constants camera{
 				slot->raster->camera.CameraProjInverse,
 				slot->raster->camera.CameraViewInverse,
 				slot->raster->camera.CameraPosAdjust,
 				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
@@ -374,6 +388,13 @@ namespace DX12Native
 				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, cpu);
 				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, clearCpu);
 			}
+			cpu.ptr += step;
+			D3D12_SHADER_RESOURCE_VIEW_DESC clusterView{};
+			clusterView.Format = DXGI_FORMAT_R32_UINT;
+			clusterView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			clusterView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			clusterView.Texture2D.MipLevels = 1;
+			requested.d3d12Device->CreateShaderResourceView(useClusters ? cluster.resource : nullptr, &clusterView, cpu);
 			auto* command = slot->commands.get();
 			ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
 			command->SetDescriptorHeaps(1, heaps);
@@ -384,6 +405,8 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(2, gpu);
+			gpu.ptr += step;
+			command->SetComputeRootDescriptorTable(6, gpu);
 			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
@@ -465,6 +488,7 @@ namespace DX12Native
 					attempted->raster.reset();
 					attempted->scene.reset();
 					attempted->characters.reset();
+					attempted->clusterOwner.reset();
 					// The command list may still be open here, so reusing this slot would fail its Reset.
 					if (slices) {
 						for (auto& entry : slots)

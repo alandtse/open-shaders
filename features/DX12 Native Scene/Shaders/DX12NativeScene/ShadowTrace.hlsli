@@ -1,8 +1,10 @@
 #include "Common/NativeRayVisibility.hlsli"
+#include "Common/NativeClusterLayout.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
+Texture2D<uint> WorldClusterWords : register(t4);
 #ifdef NATIVE_LIGHT_SLICES
 RWTexture2DArray<uint> LightMask : register(u0);
 #endif
@@ -20,6 +22,7 @@ cbuffer ShadowInputs : register(b0)
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
+	uint UseWorldClusters;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
@@ -121,13 +124,18 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	const bool valid = ReadReceiver(packed, p, world);
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
-	const bool tiled = LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
 		return;
 	if (!valid)
 		return;
+	uint cluster = 0u;
+	bool clustered = false;
+	[branch] if (UseWorldClusters != 0u)
+		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
+	// Out-of-grid receivers deliberately retain the full candidate loop.
 	// Exactly one invocation owns this pixel. Accumulate in inventory order;
 	// the pre-dispatch clear supplies zero for untouched words and invalid pixels.
 #ifdef NATIVE_LIGHT_SLICES
@@ -136,9 +144,14 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 #endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
-		if (tiled) {
+		if (tiled || clustered) {
 			const uint word = i / 32u;
-			const uint remaining = TileLightMask[word] & (0xffffffffu << (i & 31u));
+			uint candidates;
+			[branch] if (clustered)
+				candidates = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * word), 0));
+			else
+				candidates = TileLightMask[word];
+			const uint remaining = candidates & (0xffffffffu << (i & 31u));
 			if (remaining == 0u) {
 				i = (word + 1u) * 32u;
 				continue;

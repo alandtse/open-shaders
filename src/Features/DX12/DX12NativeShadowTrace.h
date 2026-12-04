@@ -39,6 +39,7 @@ namespace DX12Native
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		std::shared_ptr<const RasterFrame> raster;
+		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;

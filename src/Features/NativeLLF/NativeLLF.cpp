@@ -2,6 +2,7 @@
 
 #include "CSEditor/EditorWindow.h"
 #include "Features/DX12/DX12NativeScene.h"
+#include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12Control.h"
 #include "Utils/TracyZones.h"
 #include "Features/LightLimitFix/Common.h"
@@ -1172,7 +1173,10 @@ namespace NativeLLF
 				observed.reserve(frame->sources.size());
 				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					const auto& p = frame->sources[i].light.position;
-					observed.push_back({ { p.x, p.y, p.z }, frame->raster[i].radius });
+					// Cover both raster influence and the larger deterministic shadow reach.
+					const float radius = std::max(frame->raster[i].radius,
+						frame->nativeLights[i].radius * DX12Native::kNativeSurfaceShadowReach * 1.00001f);
+					observed.push_back({ { p.x, p.y, p.z }, radius });
 				}
 				const auto& residency = observation->residency;
 				const auto old = previous ? previous->clusterMembership : nullptr;
