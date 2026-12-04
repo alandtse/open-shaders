@@ -835,7 +835,10 @@ static void DrawRainTypeLabel(const char* prefix, float rate)
 		{ 15.0f, ImVec4(1.0f, 0.7f, 0.2f, 1.0f) },   // Heavy (Orange)
 		{ FLT_MAX, ImVec4(1.0f, 0.2f, 0.2f, 1.0f) }  // Extreme (Red)
 	};
-	if (rate < 2.5f) {
+	if (rate <= 0.0f) {
+		label = T(TKEY("rain_type_none"), "No Rain");
+		valueColor = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+	} else if (rate < 2.5f) {
 		label = T(TKEY("rain_type_light"), "Light Rain");
 		valueColor = config.thresholds[0].color;
 	} else if (rate < 7.5f) {

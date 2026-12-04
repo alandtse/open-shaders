@@ -137,6 +137,26 @@ TEST_CASE("Wetness crossfades between rainy weathers and retains puddles while d
 	CHECK(drying.puddles > drying.wetness);
 	CHECK(BlendSurfaceWetness(storm, {}, 1.0f, 153, 103).puddles == 0.0f);
 	CHECK(BlendSurfaceWetness(storm, {}, 0.7f, 153, 200).wetness == 1.0f);
-	CHECK(BlendSurfaceWetness(storm, {}, 0.99f, 153, 255).wetness == 1.0f);
-	CHECK(BlendSurfaceWetness(storm, {}, 1.0f, 153, 255).wetness == 0.0f);
+}
+
+TEST_CASE("Surfaces dry gradually when precipitation fades out at the end", "[rain]")
+{
+	using namespace Util::Rain;
+	const SurfaceWetness storm{ 1.0f, 1.0f };
+	const auto beforeDrying = BlendSurfaceWetness(storm, {}, 0.9f, 153, 255);
+	CHECK(beforeDrying.wetness == 1.0f);
+	CHECK(beforeDrying.puddles == 1.0f);
+
+	const auto halfwayDry = BlendSurfaceWetness(storm, {}, 0.95f, 153, 255);
+	CHECK(halfwayDry.wetness == Catch::Approx(0.5f));
+	CHECK(halfwayDry.puddles == Catch::Approx(std::sqrt(0.5f)));
+	CHECK(BlendSurfaceWetness(storm, {}, 0.95f, 153, 254).wetness == halfwayDry.wetness);
+	CHECK(OutgoingRainWeight(255, 0.95f) == Catch::Approx(0.05f));
+
+	const auto nearlyDry = BlendSurfaceWetness(storm, {}, 0.99f, 153, 255);
+	CHECK(nearlyDry.wetness == Catch::Approx(0.1f));
+	CHECK(nearlyDry.puddles == Catch::Approx(std::sqrt(0.1f)));
+	const auto dry = BlendSurfaceWetness(storm, {}, 1.0f, 153, 255);
+	CHECK(dry.wetness == 0.0f);
+	CHECK(dry.puddles == 0.0f);
 }

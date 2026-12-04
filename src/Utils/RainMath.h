@@ -11,6 +11,7 @@ namespace Util::Rain
 	inline constexpr float kHalfIntensityDensity = 1.0f;
 	inline constexpr float kOrdinaryRainIntensityScale = 0.72f;
 	inline constexpr float kUnspecifiedFadeInStart = 0.1f;
+	inline constexpr float kMinimumSurfaceDryingFraction = 0.1f;
 
 	/// Preserves variation between dense rain presets inside the shader's intensity range.
 	inline float IntensityFromDensity(float density, bool thunder)
@@ -129,7 +130,8 @@ namespace Util::Rain
 			const float build = IncomingRainWeight(fadeIn, progress);
 			return { current.wetness * build, current.puddles * build * build };
 		}
-		const float retained = 1.0f - TransitionWeight(NormalizeWeatherFade(fadeOut), 1.0f, progress);
+		const float dryStart = std::min(NormalizeWeatherFade(fadeOut), 1.0f - kMinimumSurfaceDryingFraction);
+		const float retained = 1.0f - TransitionWeight(dryStart, 1.0f, progress);
 		return { previous.wetness * retained, previous.puddles * std::sqrt(retained) };
 	}
 
