@@ -577,12 +577,12 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 float GetWaterFogFade(uint eyeIndex)
 {
+	float fogFade = PosAdjust[eyeIndex].w;
 #			if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		return ExponentialHeightFog::GetVanillaFogFade(PosAdjust[eyeIndex].w);
-	}
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		fogFade = ExponentialHeightFog::GetVanillaFogFade(fogFade);
 #			endif
-	return PosAdjust[eyeIndex].w;
+	return fogFade;
 }
 
 bool ShouldApplyWaterFog()
