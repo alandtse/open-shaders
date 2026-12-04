@@ -1143,6 +1143,28 @@ namespace NativeLLF
 				frame->packedEmitters.push_back(packed);
 			}
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
+			// Prepare the immutable shadow-sampling hierarchy on the existing
+			// background inventory producer. Preserve the fog/raster ordering.
+			try {
+				ZoneScopedN("NativeLLF::BuildShadowHierarchy");
+				using namespace DX12Native::LightHierarchy;
+				std::vector<Emitter> emitters;
+				emitters.reserve(frame->packedEmitters.size());
+				for (uint32_t i = 0; i < frame->packedEmitters.size(); ++i) {
+					const auto& packed = frame->packedEmitters[i];
+					const auto& light = frame->nativeLights[i];
+					emitters.push_back({ { packed[0][0], packed[0][1], packed[0][2] }, packed[0][3],
+						packed[1][0], i, light.runtimeIdentity ? light.runtimeIdentity : uint64_t(light.referenceID) });
+				}
+				const auto* old = previous && previous->scope == frame->scope && previous->cell == frame->cell &&
+					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch ?
+					previous->shadowHierarchy.get() : nullptr;
+				frame->shadowHierarchy = std::make_shared<const Publication>(Publish(frame->scope, frame->revision,
+					emitters, frame->preparedCount, old));
+			} catch (...) {
+				// An unavailable hierarchy must not suppress the existing raster/fog publication.
+				frame->shadowHierarchy.reset();
+			}
 			// Compute conservative spatial compatibility once on the native
 			// producer. DX11 never walks the emitter array to validate clusters.
 			{

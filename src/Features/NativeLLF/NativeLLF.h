@@ -2,6 +2,7 @@
 
 #include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
+#include "Features/DX12/NativeLightHierarchyPolicy.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
@@ -62,6 +63,7 @@ namespace NativeLLF
 		std::vector<DX12::PreparedLight> nativeLights;
 		std::vector<DX12Native::PackedNativeLight> packedEmitters;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
+		std::shared_ptr<const DX12Native::LightHierarchy::Publication> shadowHierarchy;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.

@@ -2,6 +2,8 @@
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/DX12/NativeLightHierarchyPolicy.h"
+#include "Features/DX12/NativeShadowReceiverPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
@@ -756,4 +758,101 @@ TEST_CASE("Static bottom-level batches stop at the transient cap but always take
 	CHECK(filled.slices.size() == kBottomBatchTransientBytes / (2 * kMiB));
 	CHECK(filled.sourceBytes + filled.scratchBytes == kBottomBatchTransientBytes);
 	CHECK_FALSE(filled.overBudget);
+}
+
+TEST_CASE("Native receiver geometry preserves stable identity and exact triangle addressing", "[dx12][receiver]")
+{
+	using namespace DX12Native::ReceiverGeometry;
+	Table table;
+	const std::array<Vertex, 3> vertices{{
+		{ { 0, 0, 0 }, { 0, 0 }, 1 },
+		{ { 1, 0, 0 }, { 1, 0 }, 1 },
+		{ { 0, 1, 0 }, { 0, 1 }, 1 }
+	}};
+	const std::array<uint32_t, 3> triangles{ 0, 1, 2 };
+	Material opaque;
+	opaque.kind = MaterialKind::Opaque;
+	REQUIRE(table.Append(0x0123456789abcdefull, 7u, vertices, triangles, opaque, {}));
+	REQUIRE(table.records.size() == 1);
+	CHECK(table.records[0].identityLow == 0x89abcdefu);
+	CHECK(table.records[0].identityHigh == 0x01234567u);
+	CHECK(table.records[0].room == 7u);
+	CHECK(table.records[0].flags == (kOpaque | kReceiver | kCaster));
+	CHECK(table.alphaWords.empty());
+	CHECK_FALSE(table.Append(2, 7u, vertices, std::array<uint32_t, 3>{ 0, 1, 3 }, opaque, {}));
+	CHECK(table.records.size() == 1);
+}
+
+TEST_CASE("Native opacity contract distinguishes missing alpha from transparent texels", "[dx12][receiver]")
+{
+	using namespace DX12Native::ReceiverGeometry;
+	Table table;
+	const std::array<Vertex, 3> vertices{};
+	const std::array<uint32_t, 3> indices{ 0, 1, 2 };
+	Material alpha;
+	alpha.kind = MaterialKind::AlphaTest;
+	alpha.compare = 6;
+	alpha.threshold = 0.5f;
+	alpha.vertexAlpha = true;
+	CHECK_FALSE(table.Append(1, kInvalid, vertices, indices, alpha, {}));
+	CHECK(table.records.empty());
+	const std::array<uint8_t, 4> pixels{ 0, 127, 128, 255 };
+	REQUIRE(table.Append(1, kInvalid, vertices, indices, alpha, { 2, 2, pixels }));
+	CHECK(table.alphaWords[0] == 0xff807f00u);
+	CHECK((table.records[0].flags & kAlphaTest) != 0u);
+	CHECK((table.records[0].flags & kVertexAlpha) != 0u);
+	CHECK_FALSE(AlphaPass(127.0f / 255.0f, 0.5f, 6));
+	CHECK(AlphaPass(128.0f / 255.0f, 0.5f, 6));
+}
+
+TEST_CASE("Native light hierarchy probabilities include the prepared and dynamic root mixture", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	const std::array<Emitter, 3> lights{{
+		{ { 0, 0, 0 }, 20.0f, 3.0f, 0, 1 },
+		{ { 0, 0, 0 }, 20.0f, 1.0f, 1, 2 },
+		{ { 0, 0, 0 }, 20.0f, 0.0f, 2, 3 }
+	}};
+	const auto publication = Publish(10, 4, lights, 1);
+	REQUIRE(publication.prepared->nodes.size() == 1);
+	REQUIRE(publication.dynamic->nodes.size() == 1);
+	const auto a = Select(publication, { 0, 0, 1 }, 1, 0.5);
+	const auto b = Select(publication, { 0, 0, 1 }, 1, 0.9);
+	CHECK(a.inventoryIndex == 0);
+	CHECK(a.probability == 0.75);
+	CHECK(b.inventoryIndex == 1);
+	CHECK(b.probability == 0.25);
+	CHECK(Select(publication, { 1000, 0, 0 }, 1, 0.5).inventoryIndex == kInvalid);
+}
+
+TEST_CASE("Native light hierarchy retains unchanged prepared topology and refits moving emitters", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	std::array<Emitter, 4> lights{{
+		{ { 0, 0, 0 }, 10, 2, 0, 100 },
+		{ { 2, 0, 0 }, 10, 2, 1, 101 },
+		{ { 10, 0, 0 }, 10, 1, 2, 102 },
+		{ { 12, 0, 0 }, 10, 1, 3, 103 }
+	}};
+	const auto old = Publish(9, 1, lights, 2);
+	lights[2].center[0] = 11;
+	lights[2].strength = 3;
+	const auto next = Publish(9, 2, lights, 2, &old);
+	CHECK(next.prepared == old.prepared);
+	REQUIRE(next.dynamic != old.dynamic);
+	CHECK(next.dynamic->nodes.front().lower[0] == 11);
+	CHECK(next.dynamic->nodes.front().strength == 4);
+	CHECK(old.dynamic->nodes.front().lower[0] == 10);
+	const auto changedScope = Publish(10, 3, lights, 2, &next);
+	CHECK(changedScope.prepared != next.prepared);
+	CHECK(changedScope.dynamic != next.dynamic);
+}
+
+TEST_CASE("Native light hierarchy never zeroes a positive branch probability", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	CHECK(BranchProbability(1e-30, 1e30) > 0.0);
+	CHECK(BranchProbability(1e30, 1e-30) < 1.0);
+	CHECK(BranchProbability(0.0, 1.0) == 0.0);
+	CHECK(BranchProbability(1.0, 0.0) == 1.0);
 }
