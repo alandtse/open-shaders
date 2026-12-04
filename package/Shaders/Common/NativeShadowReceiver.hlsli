@@ -55,7 +55,10 @@ bool NativeLoadGeometry(bool moving, uint instance, uint geometry, uint primitiv
 		NativeGeometryRecords.GetDimensions(count, stride);
 	if (instance >= count || geometry >= count - instance)
 		return false;
-	record = moving ? DynamicGeometryRecords[instance + geometry] : NativeGeometryRecords[instance + geometry];
+	if (moving)
+		record = DynamicGeometryRecords[instance + geometry];
+	else
+		record = NativeGeometryRecords[instance + geometry];
 	if (primitive >= record.indexCount / 3u)
 		return false;
 	if (moving)
