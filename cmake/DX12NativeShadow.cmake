@@ -35,9 +35,7 @@ if(NATIVE_SHADOW_DXC)
             DEPENDS
                 "${_sampled_source}"
                 "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowReceiver.hlsli"
-                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightSampling.hlsli"
                 "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
-                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowOutput.hlsli"
             VERBATIM
         )
         list(APPEND _shadow_outputs "${_sampled_dxil}")
