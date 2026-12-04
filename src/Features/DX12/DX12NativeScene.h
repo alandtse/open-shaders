@@ -4,7 +4,6 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeFogVisibility.h"
-#include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "NativeLightPublication.h"
@@ -18,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief Independent early opaque raster capture for native DX12. */
+/** @brief Native primary DXR receiver and per-light surface visibility. */
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -84,6 +83,8 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
+	/** @brief Submit once the world camera and ordered light inventory are available. */
+	void DispatchNativeVisibility();
 	void BindNativeVisibility(uint32_t frame);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
@@ -99,7 +100,6 @@ private:
 	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
 	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;
 	void RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs);
-	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;

@@ -201,8 +201,8 @@ void DX12NativeScene::OnDepthPrepassReady()
 		!IsNativeFrameReady())
 		return;
 	CS_GPU_PASS("DX12NativeScene::DepthPrepassReady");
-	// The same combined mask is produced. The later hook remains the fallback.
-	OnOpaqueRasterReady();
+	// Recheck camera/resolution at the later hook without depending on raster depth.
+	DispatchNativeVisibility();
 }
 
 void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid)
@@ -261,7 +261,15 @@ void DX12NativeScene::PreShadowMaps()
 
 void DX12NativeScene::OnOpaqueRasterReady()
 {
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive())
+	DispatchNativeVisibility();
+	// Late fallback for consumers after opaque rendering.
+	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF())
+		BindNativeVisibility(globals::game::graphicsState->GetFrameCount());
+}
+
+void DX12NativeScene::DispatchNativeVisibility()
+{
+	if (!loaded || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF())
 		return;
 	if (!globals::game::graphicsState || !globals::state || globals::state->isMapMenuOpen ||
 		(globals::state->permutationData.ExtraShaderDescriptor &
@@ -270,13 +278,25 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
 		return;
 
-	CS_GPU_PASS("DX12NativeScene::OpaqueRasterReady");
+	ZoneScopedN("DX12NativeScene::DispatchPrimaryVisibility");
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
 	shadows.BeginFrame(frame);
-	if (shadows.Get(frame))
+	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
+	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
+	const auto camera = Util::GetWorldCameraFrameBuffer();
+	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight))
 		return;
+	// If the early camera was replaced (e.g. jitter changed), do not expose its result.
+	if (boundCurrent)
+		RetireNativeVisibility();
+	shadows.Discard(frame);
+	if (!viewportWidth || !viewportHeight)
+		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
+	if (!camera)
+		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoCamera);
 	shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
 	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame);
@@ -297,16 +317,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope, 1u);
-	PrepareFogVisibility(); // Caster observation, not surface visibility, feeds fog.
 	auto characters = characterCasters->Get(frame, built->scope);
-
-	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
-	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
-	if (!viewportWidth || !viewportHeight)
-		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
-	const auto camera = Util::GetWorldCameraFrameBuffer();
-	raster.Capture(*backend, Util::GetCurrentSceneDepthSRV(false), camera ? &*camera : nullptr, frame);
 	constexpr float kNativeShadowReach = DX12Native::kNativeSurfaceShadowReach;
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
@@ -317,9 +328,10 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		.overdrive = true,
 		.characters = std::move(characters)
 	};
-	shadows.Dispatch(*backend, raster.Get(frame), built, *nativeFrame, frame, controls);
-	tracedInventoryRevision = nativeFrame->revision;
-	BindNativeVisibility(frame);
+	shadows.Dispatch(*backend, *camera, built, *nativeFrame, frame, controls);
+	tracedInventoryRevision = shadows.Get(frame) ? nativeFrame->revision : 0;
+	// Fog is independent. Offer current caster data only after the critical surface submission.
+	PrepareFogVisibility();
 }
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
@@ -436,7 +448,6 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
-		raster.Reset();
 		shadows.Reset();
 		acceleration.Reset();
 		geometryCapture.Reset();
@@ -457,7 +468,6 @@ void DX12NativeScene::OnRuntimeDisabled()
 		return;
 	nativeSessionStarted = false;
 	shadowLightScope.store(0, std::memory_order_release);
-	raster.Reset();
 	shadows.Reset();
 	acceleration.Stop();
 	geometryCapture.Reset();
@@ -666,12 +676,16 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 	using namespace DX12Native;
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
-	if (!backend || !globals::features::dx12Control.UsesNativeLLF())
+	if (!globals::features::dx12Control.UsesNativeLLF())
+		return;
+	// The first actual consumer is the last safe place to check camera freshness.
+	DispatchNativeVisibility();
+	if (!backend)
 		return;
 	const auto traced = shadows.Get(frame);
 	const auto inventory = NativeLLF::Get().Get(frame);
 	if (!inventory || inventory->revision != tracedInventoryRevision || !traced ||
-		!traced->lightVisibility || !traced->lightVisibilityFence || !traced->lightVisibilityValue) {
+		!traced->lightVisibility || !traced->receiverDepth || !traced->lightVisibilityFence || !traced->lightVisibilityValue) {
 		RetireNativeVisibility();
 		return;
 	}
@@ -679,7 +693,9 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
-			if (FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue)))
+			const uint64_t completed = traced->lightVisibilityFence->GetCompletedValue();
+			if (completed == UINT64_MAX || (completed < traced->lightVisibilityValue &&
+				FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))))
 				return;
 		} catch (...) {
 			return;
@@ -688,7 +704,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 
 	}
 	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
-	ID3D11ShaderResourceView* depth = boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr;
+	ID3D11ShaderResourceView* depth = boundCurrent->receiverDepth->srv;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &depth);
 }

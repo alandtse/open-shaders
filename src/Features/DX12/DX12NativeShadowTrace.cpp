@@ -27,7 +27,7 @@ namespace DX12Native
 		constexpr uint32_t kShadowThreadGroupSize = 8;
 		struct Constants
 		{
-			Matrix projectionInverse, viewInverse;
+			Matrix projectionInverse, viewInverse, viewProjection;
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, frameIndex;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
@@ -124,14 +124,14 @@ namespace DX12Native
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[3]{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
+		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
 		D3D12_ROOT_PARAMETER params[7]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[1].DescriptorTable = { 1, &ranges[0] };  // t1 raster depth
+		params[1].DescriptorTable = { 1, &ranges[0] };  // u1 primary receiver depth output
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[2].DescriptorTable = { 1, &ranges[1] };  // u0 light visibility words
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -182,19 +182,29 @@ namespace DX12Native
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
 			slot->clusterOwner.reset();
-			if (slot.use_count() == 1) {
-				slot->raster.reset();
+			if (slot.use_count() == 1)
 				slot->scene.reset();
-			}
 		}
 	}
 
+	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const
+	{
+		const auto slot = Get(frame);
+		return slot && slot->width == width && slot->height == height &&
+			std::memcmp(&slot->camera.CameraProjInverse, &camera.CameraProjInverse, sizeof(Matrix)) == 0 &&
+			std::memcmp(&slot->camera.CameraViewInverse, &camera.CameraViewInverse, sizeof(Matrix)) == 0 &&
+			std::memcmp(&slot->camera.CameraViewProj, &camera.CameraViewProj, sizeof(Matrix)) == 0 &&
+			slot->camera.CameraPosAdjust.x == camera.CameraPosAdjust.x &&
+			slot->camera.CameraPosAdjust.y == camera.CameraPosAdjust.y &&
+			slot->camera.CameraPosAdjust.z == camera.CameraPosAdjust.z;
+	}
+
 	void ShadowMaskTrace::Dispatch(const GraphicsBackend& requested,
-		std::shared_ptr<const RasterFrame> raster, std::shared_ptr<const TopLevel> scene,
+		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
 		const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls)
 	{
 		const auto& lights = inventory.nativeLights;
-		if (current && current->frame == frame)
+		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight))
 			return;
 		current.reset();
 		ReportSkipped(Outcome::None);
@@ -204,10 +214,6 @@ namespace DX12Native
 		const auto& pipeline = pipelines[variant];
 		if (initializationFailed[variant]) {
 			return ReportSkipped(Outcome::InitializationFailed);
-		}
-		if (!raster || !raster->depth || !raster->depth->resource || !raster->readyFence ||
-			!raster->cameraValid) {
-			return ReportSkipped(Outcome::NoRaster);
 		}
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
@@ -239,7 +245,7 @@ namespace DX12Native
 			}
 			auto& slot = *it;
 			const UINT width = controls.viewportWidth, height = controls.viewportHeight;
-			if (!width || !height || width > raster->width || height > raster->height) {
+			if (!width || !height) {
 				return ReportSkipped(Outcome::ViewportMismatch);
 			}
 			const uint32_t maskWidth = ShadowPhysicalWidth(ShadowLogicalExtent(width, quality), quality);
@@ -253,7 +259,12 @@ namespace DX12Native
 			                   slot->pipelineVariant != variant || slot->lightVisibilityCapacity != lightCapacity;
 			if (fresh) {
 				auto replacement = std::make_shared<ShadowMaskFrame>();
-				uint64_t allocation = 0;
+				const auto receiverDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, maskWidth, maskHeight,
+					1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
+				const auto receiverBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &receiverDesc).SizeInBytes;
+				if (!receiverBytes || receiverBytes == UINT64_MAX)
+					throw std::runtime_error("Native primary receiver allocation unsupported");
+				uint64_t allocation = receiverBytes;
 				if (slices) {
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
@@ -265,7 +276,9 @@ namespace DX12Native
 					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
 					if (!sliceBytes || sliceBytes == UINT64_MAX)
 						throw std::runtime_error("Native light visibility allocation unsupported");
-					allocation = sliceBytes;
+					if (sliceBytes > UINT64_MAX - allocation)
+						throw std::runtime_error("Native visibility allocation overflow");
+					allocation += sliceBytes;
 				}
 				uint64_t tracked = 0;
 				for (const auto& existing : slots) {
@@ -281,6 +294,10 @@ namespace DX12Native
 				replacement->allocationBytes = allocation;
 				replacement->pipelineVariant = variant;
 				replacement->lightVisibilityCapacity = lightCapacity;
+				const D3D11_TEXTURE2D_DESC receiverTexture{ maskWidth, maskHeight, 1, 1, DXGI_FORMAT_R32_FLOAT,
+					{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+				replacement->receiverDepth = std::make_unique<WrappedResource>(receiverTexture,
+					requested.d3d11Device.get(), requested.d3d12Device.get(), "DX12NativeScene::PrimaryReceiverDepth");
 				if (slices) {
 					D3D11_TEXTURE2D_DESC sliceDesc{};
 					sliceDesc.Width = maskWidth;
@@ -324,8 +341,8 @@ namespace DX12Native
 			slot->readyValue = UINT64_MAX;
 			slot->readyFence = completion;
 			attempted = slot;
-			// Retain the arguments locally for a combined-mask retry if the optional producer fails.
-			slot->raster = raster;
+			// Keep the exact world camera associated with the primary visibility publication.
+			slot->camera = worldCamera;
 			slot->scene = scene;
 			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
 			slot->frame = frame;
@@ -345,9 +362,10 @@ namespace DX12Native
 				(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 			slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
 			const Constants camera{
-				slot->raster->camera.CameraProjInverse,
-				slot->raster->camera.CameraViewInverse,
-				slot->raster->camera.CameraPosAdjust,
+				worldCamera.CameraProjInverse,
+				worldCamera.CameraViewInverse,
+				worldCamera.CameraViewProj,
+				worldCamera.CameraPosAdjust,
 				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
 			};
@@ -368,13 +386,10 @@ namespace DX12Native
 			const UINT step = requested.d3d12Device->GetDescriptorHandleIncrementSize(
 				D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
-			D3D12_SHADER_RESOURCE_VIEW_DESC depth{};
+			D3D12_UNORDERED_ACCESS_VIEW_DESC depth{};
 			depth.Format = DXGI_FORMAT_R32_FLOAT;
-			depth.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			depth.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			depth.Texture2D.MipLevels = 1;
-			requested.d3d12Device->CreateShaderResourceView(
-				slot->raster->depth->resource.get(), &depth, cpu);
+			depth.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			requested.d3d12Device->CreateUnorderedAccessView(slot->receiverDepth->resource.get(), nullptr, &depth, cpu);
 			cpu.ptr += step;
 
 			ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
@@ -412,8 +427,8 @@ namespace DX12Native
 			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
-				slot->raster->depth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
-				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				slot->receiverDepth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
+				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			command->ResourceBarrier(1, &depthStart);
 			if (slices) {
 				const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -433,8 +448,8 @@ namespace DX12Native
 				command->ResourceBarrier(1, &end);
 			}
 			const std::array end{
-				CD3DX12_RESOURCE_BARRIER::Transition(slot->raster->depth->resource.get(),
-					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON)
+				CD3DX12_RESOURCE_BARRIER::Transition(slot->receiverDepth->resource.get(),
+					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
 			};
 			command->ResourceBarrier(UINT(end.size()), end.data());
 			DX::ThrowIfFailed(command->Close());
@@ -447,7 +462,6 @@ namespace DX12Native
 				if (completed < value)
 					DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
 			};
-			waitIfPending(slot->raster->readyFence.get(), slot->raster->readyValue);
 			waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
 			// Character casters are submitted on this exact queue by the caller,
 			// before Dispatch. Queue order already provides the dependency.
@@ -485,7 +499,6 @@ namespace DX12Native
 					}
 				} else if (!submitted) {
 					attempted->readyValue = 0;
-					attempted->raster.reset();
 					attempted->scene.reset();
 					attempted->characters.reset();
 					attempted->clusterOwner.reset();

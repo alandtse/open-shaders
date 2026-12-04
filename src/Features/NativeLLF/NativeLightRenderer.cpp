@@ -82,9 +82,7 @@ namespace NativeLLF
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
-		auto& scene = globals::features::dx12NativeScene;
 		const auto inventory = Get().AcquireFrame(frame);
-		scene.BindNativeVisibility(frame);
 		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
@@ -149,6 +147,9 @@ namespace NativeLLF
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
 			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
+		// Queue the visibility wait after light/feature uploads, just before rendering uses the SRVs.
+		if (graphics)
+			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}

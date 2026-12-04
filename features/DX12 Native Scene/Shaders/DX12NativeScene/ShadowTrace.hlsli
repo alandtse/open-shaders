@@ -1,7 +1,8 @@
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
-Texture2D<float> RasterDepth : register(t1);
+// Receiver depth is an OUTPUT used only to validate the DX11 consumer.
+RWTexture2D<float> ReceiverDepth : register(u1);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
@@ -12,6 +13,7 @@ cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
 	row_major float4x4 InverseView;
+	row_major float4x4 ViewProjection;
 	float4 PositionAdjust;
 	uint2 Size;
 	uint LightCount;
@@ -40,10 +42,22 @@ groupshared uint TileMinimumOrdered[3];
 groupshared uint TileMaximumOrdered[3];
 groupshared uint TileLightMask[kTileLightWordCount];
 
-bool ReadReceiver(uint2 packed, out uint2 p, out float3 world)
+// The resident TLAS currently contains admitted opaque triangles. A closest
+// hit (not an any-hit shadow query) supplies the primary receiver position.
+// DX11 rejects the result if its actual raster receiver is not at this depth.
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray)
+{
+	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
+	while (query.Proceed()) {}
+	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : -1.0f;
+}
+
+bool TraceReceiver(uint2 packed, out uint2 p, out float3 world, out float depth)
 {
 	p = 0;
 	world = 0;
+	depth = 0.0f;
 	if (any(packed >= PhysicalSize))
 		return false;
 	const uint2 logicalSize = uint2(ShadowLogicalExtent(Size.x, QualityMode), ShadowLogicalExtent(Size.y, QualityMode));
@@ -51,20 +65,48 @@ bool ReadReceiver(uint2 packed, out uint2 p, out float3 world)
 		return false;
 	p = uint2(ShadowRenderCoordinate(packed.x, Size.x, QualityMode),
 		ShadowRenderCoordinate(packed.y, Size.y, QualityMode));
-	float z = RasterDepth.Load(int3(p, 0));
-	if (!isfinite(z) || z <= 0 || z >= 1)
-		return false;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	float4 v = mul(InverseProjection, float4(clip, z, 1));
-	if (!all(isfinite(v)) || abs(v.w) < 1e-8f)
+	const float4 nearView = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
+	const float4 farView = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
+	if (!all(isfinite(nearView)) || !all(isfinite(farView)) || abs(nearView.w) < 1e-8f || abs(farView.w) < 1e-8f)
 		return false;
-	float4 w = mul(InverseView, float4(v.xyz / v.w, 1));
-	if (!all(isfinite(w)) || abs(w.w) < 1e-8f)
+	const float4 nearWorld = mul(InverseView, float4(nearView.xyz / nearView.w, 1.0f));
+	const float4 farWorld = mul(InverseView, float4(farView.xyz / farView.w, 1.0f));
+	if (!all(isfinite(nearWorld)) || !all(isfinite(farWorld)) || abs(nearWorld.w) < 1e-8f || abs(farWorld.w) < 1e-8f)
 		return false;
-	world = w.xyz / w.w + PositionAdjust.xyz;
-	const float receiverDistance = length(mul((float3x3)InverseView, v.xyz / v.w));
-	return isfinite(receiverDistance) && receiverDistance > 0.0f;
+	const float3 origin = nearWorld.xyz / nearWorld.w;
+	const float3 segment = farWorld.xyz / farWorld.w - origin;
+	const float lengthSquared = dot(segment, segment);
+	if (!isfinite(lengthSquared) || lengthSquared <= 1e-8f)
+		return false;
+	RayDesc ray;
+	ray.Origin = origin + PositionAdjust.xyz;
+	ray.Direction = segment * rsqrt(lengthSquared);
+	ray.TMin = 0.0f;
+	ray.TMax = sqrt(lengthSquared);
+	if (!all(isfinite(ray.Origin)))
+		return false;
+	float hit = ClosestReceiverDistance(Scene, ray);
+	if (CharacterCastersEnabled != 0u) {
+		if (hit >= 0.0f)
+			ray.TMax = min(ray.TMax, hit);
+		const float moving = ClosestReceiverDistance(CharacterScene, ray);
+		if (moving >= 0.0f && (hit < 0.0f || moving < hit))
+			hit = moving;
+	}
+	if (!isfinite(hit) || hit < 0.0f)
+		return false;
+	const float3 relative = origin + ray.Direction * hit;
+	const float4 projected = mul(ViewProjection, float4(relative, 1.0f));
+	if (!all(isfinite(projected)) || abs(projected.w) < 1e-8f)
+		return false;
+	const float z = projected.z / projected.w;
+	world = relative + PositionAdjust.xyz;
+	if (!all(isfinite(world)) || !isfinite(z) || z <= 0.0f || z >= 1.0f)
+		return false;
+	depth = z;
+	return true;
 }
 
 uint OrderedFloat(float value)
@@ -121,7 +163,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	const uint2 packed = id.xy;
 	uint2 p;
 	float3 world;
-	const bool valid = ReadReceiver(packed, p, world);
+	float receiverDepth;
+	const bool valid = TraceReceiver(packed, p, world, receiverDepth);
+	if (all(packed < PhysicalSize))
+		ReceiverDepth[packed] = valid ? receiverDepth : 0.0f;
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;

@@ -2,7 +2,7 @@
 
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "DX12NativeAcceleration.h"
-#include "DX12NativeRasterCapture.h"
+#include "Globals.h"
 #include "GraphicsInterop.h"
 #include "VideoMemoryBudget.h"
 
@@ -38,7 +38,8 @@ namespace DX12Native
 	{
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
-		std::shared_ptr<const RasterFrame> raster;
+		globals::FrameBuffer camera{};
+		std::unique_ptr<WrappedResource> receiverDepth;
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -71,7 +72,7 @@ namespace DX12Native
 		{
 			None,
 			InitializationFailed,
-			NoRaster,
+			NoCamera,
 			NoScene,
 			NoLights,
 			NoFreeSlot,
@@ -89,11 +90,13 @@ namespace DX12Native
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
 		~ShadowMaskTrace();
-		/** @brief Release completed, unborrowed inputs before the next raster capture. */
+		/** @brief Release completed, unborrowed inputs before the next primary trace. */
 		void BeginFrame(uint32_t frame);
 		/** @brief Prepare immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested);
-		void Dispatch(const GraphicsBackend& backend, std::shared_ptr<const RasterFrame> raster,
+		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
+		void Discard(uint32_t frame) { if (current && current->frame == frame) current.reset(); }
+		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
 			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
 			uint32_t frame, const ShadowTraceControls& controls);
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const
