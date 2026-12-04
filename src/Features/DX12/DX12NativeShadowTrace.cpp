@@ -143,7 +143,8 @@ namespace DX12Native
 		std::atomic<uint32_t> lastDensity{ 8 };
 		std::atomic<float> lastGpuMs{ 0 }, lastBudgetMs{ 0 }, lastQueueMs{ 0 };
 		bool adaptive = false;
-		uint32_t previousWidth = 0, previousHeight = 0, previousMinimum = 4;
+		uint32_t previousWidth = 0, previousHeight = 0, previousMinimum = 4, previousStride = 1;
+		bool previousReconstruct = false;
 		uint64_t previousScope = 0;
 		float previousUtilization = 0.7f;
 
@@ -157,8 +158,10 @@ namespace DX12Native
 			const bool enabled = controls.dynamicBudget && controls.reconstruct && gpuFrequency && qpcFrequency;
 			const auto minimum = std::clamp(controls.minimumDensity, 4u, 8u);
 			const auto utilization = std::isfinite(controls.budgetUtilization) ? std::clamp(controls.budgetUtilization, 0.25f, 1.0f) : 0.7f;
+			const auto stride = controls.reconstruct && !enabled ? std::clamp(controls.traceStride, 1u, 3u) : 1u;
 			if (enabled != adaptive || previousWidth != controls.viewportWidth || previousHeight != controls.viewportHeight ||
-				previousScope != scope || previousMinimum != minimum || previousUtilization != utilization) {
+				previousScope != scope || previousMinimum != minimum || previousUtilization != utilization ||
+				previousReconstruct != controls.reconstruct || previousStride != stride) {
 				adaptive = enabled;
 				density = 8;
 				ResetHistory();
@@ -170,6 +173,11 @@ namespace DX12Native
 				previousScope = scope;
 				previousMinimum = minimum;
 				previousUtilization = utilization;
+				previousReconstruct = controls.reconstruct;
+				previousStride = stride;
+				lastGpuMs.store(0, std::memory_order_relaxed);
+				lastQueueMs.store(0, std::memory_order_relaxed);
+				lastBudgetMs.store(0, std::memory_order_relaxed);
 			}
 		}
 
@@ -178,8 +186,7 @@ namespace DX12Native
 			if (!f.timingPending)
 				return;
 			f.timingPending = false;
-			if (!adaptive || !f.consumerQpc || !f.requestQpc || !f.submitQpc ||
-				f.consumerQpc < f.requestQpc || f.submitQpc < f.requestQpc || !f.timingReadback)
+			if (!gpuFrequency || !qpcFrequency || !f.submitQpc || !f.timingReadback)
 				return;
 			const D3D12_RANGE read{ 0, sizeof(uint64_t) * kTimingCount };
 			void* data = nullptr;
@@ -201,13 +208,19 @@ namespace DX12Native
 				const double submitOffsetMs = (double(f.submitQpc) - double(f.calibratedCpu)) * 1000.0 / double(qpcFrequency);
 				queueMs = float(std::max(0.0, startOffsetMs - submitOffsetMs));
 			}
+			if (!std::isfinite(gpuMs) || !std::isfinite(queueMs))
+				return;
+			lastGpuMs.store(gpuMs, std::memory_order_relaxed);
+			lastQueueMs.store(queueMs, std::memory_order_relaxed);
+			// Diagnostics are valid independently of adaptive quality and consumer arrival.
+			if (!adaptive || !f.consumerQpc || !f.requestQpc ||
+				f.consumerQpc < f.requestQpc || f.submitQpc < f.requestQpc)
+				return;
 			const double windowMs = double(f.consumerQpc - f.requestQpc) * 1000.0 / double(qpcFrequency);
 			const double cpuMs = double(f.submitQpc - f.requestQpc) * 1000.0 / double(qpcFrequency);
 			const float available = float(std::max(0.0, windowMs - cpuMs - kBudgetReserveMs)) * previousUtilization;
-			lastGpuMs.store(gpuMs, std::memory_order_relaxed);
-			lastQueueMs.store(queueMs, std::memory_order_relaxed);
 			lastBudgetMs.store(available, std::memory_order_relaxed);
-			if (f.density != density || !std::isfinite(gpuMs) || !std::isfinite(queueMs))
+			if (f.density != density)
 				return;
 			costs[historyCursor] = gpuMs + queueMs;
 			budgets[historyCursor] = available;
@@ -420,15 +433,16 @@ namespace DX12Native
 				f.lightResources = packed;
 				const auto camera = [](const globals::FrameBuffer& view) { return Camera{ view.CameraProjInverse, view.CameraViewInverse, view.CameraPosAdjust }; };
 				const auto stride = controls.reconstruct && !adaptive ? std::clamp(controls.traceStride, 1u, 3u) : 1u;
-				const bool timing = adaptive && f.timingQueries && f.timingReadback;
-				f.density = timing ? density : 8u;
+				const bool timing = f.timingQueries && f.timingReadback;
+				const bool adaptiveDensity = adaptive && timing;
+				f.density = adaptiveDensity ? density : 8u;
 				f.timingPending = false;
 				f.consumerQpc = 0;
 				f.calibrationValid = false;
 				Constants constants{ camera(controls.camera),
 					f.width, f.height, frameNumber, uint32_t(inventory->packedEmitters.size()),
 					f.words, stride, f.characters ? 1u : 0u,
-					controls.firstPerson ? 1u : 0u, timing ? f.density : 0u, controls.reach, controls.nearExclusionRadius, 0.0f,
+					controls.firstPerson ? 1u : 0u, adaptiveDensity ? f.density : 0u, controls.reach, controls.nearExclusionRadius, 0.0f,
 					controls.primaryNear, controls.primaryFar, 0.1f, 0.1f, uint32_t(inventory->shadowRoomIdentities.size()), {} };
 				const Reconstruction reconstruction{ f.width, f.height, 1.0f, 0.002f };
 				void* mapped = nullptr;
