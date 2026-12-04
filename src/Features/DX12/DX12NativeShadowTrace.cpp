@@ -238,7 +238,7 @@ namespace DX12Native
 			}
 			const uint32_t maskWidth = ShadowPhysicalWidth(ShadowLogicalExtent(width, quality), quality);
 			const uint32_t maskHeight = ShadowLogicalExtent(height, quality);
-			const uint32_t lightCount = uint32_t(std::min(lights.size(), size_t(kMaxShadowLights)));
+			const uint32_t lightCount = ShadowVisibilityCount(uint32_t(std::min(lights.size(), size_t(kMaxShadowLights))), slices);
 			const uint64_t lightBytes = uint64_t(std::bit_ceil(lightCount)) * kRecords * sizeof(std::array<float, 4>);
 			const uint32_t lightSlotCount = ShadowVisibilityCount(lightCount, slices);
 			// Always create an array SRV, including when only one light is submitted.
@@ -252,7 +252,7 @@ namespace DX12Native
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
 					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
-						!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_BITWISE_OPS) || !(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
+						!(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 						throw std::runtime_error("Native light visibility format unavailable");
 					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
@@ -405,8 +405,7 @@ namespace DX12Native
 			command->Dispatch((maskWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 				(maskHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
 			if (slices) {
-				const auto written = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
-				command->ResourceBarrier(1, &written);
+				// The UAV-to-COMMON transition orders the completed UAV writes.
 				const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 				command->ResourceBarrier(1, &end);
 			}
@@ -418,10 +417,17 @@ namespace DX12Native
 			DX::ThrowIfFailed(command->Close());
 
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
-			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->raster->readyFence.get(), slot->raster->readyValue));
-			DX::ThrowIfFailed(requested.commandQueue->Wait(slot->scene->producerFence.get(), slot->scene->producerValue));
-			if (slot->characters)
-				DX::ThrowIfFailed(requested.commandQueue->Wait(slot->characters->readyFence.get(), slot->characters->readyValue));
+			const auto waitIfPending = [&](ID3D12Fence* fence, uint64_t value) {
+				const auto completed = fence->GetCompletedValue();
+				if (completed == UINT64_MAX)
+					throw std::runtime_error("Native shadow producer device removed");
+				if (completed < value)
+					DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
+			};
+			waitIfPending(slot->raster->readyFence.get(), slot->raster->readyValue);
+			waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
+			// Character casters are submitted on this exact queue by the caller,
+			// before Dispatch. Queue order already provides the dependency.
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;

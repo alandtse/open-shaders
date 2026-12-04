@@ -128,6 +128,12 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		return;
 	if (!valid)
 		return;
+	// Exactly one invocation owns this pixel. Accumulate in inventory order;
+	// the pre-dispatch clear supplies zero for untouched words and invalid pixels.
+#ifdef NATIVE_LIGHT_SLICES
+	uint outputWord = 0xffffffffu;
+	uint occludedBits = 0u;
+#endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
 		if (tiled) {
@@ -140,6 +146,15 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 			i = word * 32u + uint(firstbitlow(remaining));
 		}
 		const uint lightIndex = i++;
+#ifdef NATIVE_LIGHT_SLICES
+		const uint wordIndex = lightIndex >> 5u;
+		if (wordIndex != outputWord) {
+			if (occludedBits != 0u)
+				LightMask[uint3(packed, outputWord)] = occludedBits;
+			outputWord = wordIndex;
+			occludedBits = 0u;
+		}
+#endif
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
@@ -173,7 +188,11 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
-			InterlockedOr(LightMask[uint3(packed, lightIndex / 32u)], 1u << (lightIndex & 31u));
+			occludedBits |= 1u << (lightIndex & 31u);
 #endif
 	}
+#ifdef NATIVE_LIGHT_SLICES
+	if (occludedBits != 0u)
+		LightMask[uint3(packed, outputWord)] = occludedBits;
+#endif
 }
