@@ -3566,7 +3566,18 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #			endif
 
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), input.Position.z, totalLightCount > 0 && inWorld && !inReflection, !LightLimitFix::FirstPerson);
+#			if defined(NATIVE_LLF)
+	bool nativeMaskValid;
+	float nativeMask = ReadNativeShadowMask(uint2(input.Position.xy), length(viewPosition.xyz),
+		totalLightCount > 0 && inWorld && !inReflection, LightLimitFix::FirstPerson, nativeMaskValid);
+	float3 nativeDiffuse = 0.0.xxx, nativeSpecular = 0.0.xxx, nativeTransmission = 0.0.xxx;
+#				if defined(TRUE_PBR)
+	float3 nativeCoat = 0.0.xxx;
+#				endif
+#				if defined(WETNESS_EFFECTS) && defined(CHARACTER_RAIN_SURFACE)
+	float3 nativeRain = 0.0.xxx;
+#				endif
+#			endif
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -3597,14 +3608,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			lightColor *= Skylighting::EvaluateDiffuse(skylightingSH, normalizedLightDirection, Skylighting::GetFadeOutFactor(positionMSSkylight));
 #			endif
 
+#			if defined(NATIVE_LLF)
+		const bool nativeEligible = inWorld && !inReflection && light.nativeShadow != kNoLightShadow;
+#			endif
 		float shadowComponent = 1.0;
 		bool shadowCoverage = false;
 		if (inWorld && !inReflection) {
 #			if defined(NATIVE_LLF)
-			float nativeVisibility;
-			if (ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, localShadowPosition, light.positionWS[eyeIndex].xyz, eyeIndex, nativeVisibility)) {
-				shadowComponent = lerp(1.0f, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
-				shadowCoverage = true;
+			if (nativeEligible) {
+				shadowCoverage = nativeMaskValid;
 			}
 #			else
 			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
@@ -3619,7 +3631,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 								 light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots) ?
 		                         (uint)LightLimitFix::Shadows[light.shadowMapIndex].ShadowLightParam.x :
 		                         0;
+		#				if defined(NATIVE_LLF)
+		LightLimitFix::LLFDebugAccumulate(llfDebug, light, nativeEligible ? nativeMask : shadowComponent, shadowCoverage, llfShadowType);
+#				else
 		LightLimitFix::LLFDebugAccumulate(llfDebug, light, shadowComponent, shadowCoverage, llfShadowType);
+#				endif
 #			endif
 
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
@@ -3631,7 +3647,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		// MaxDistance", so all per-light intensity-gate math is paid only when a raymarch
 		// is actually possible. Without this, the falloff math fires for every clustered
 		// light even in the default-off case.
-		[branch] if (contactShadowSteps > 0)
+		[branch] if (contactShadowSteps > 0
+#				if defined(NATIVE_LLF)
+			&& !nativeEligible
+#				endif
+		)
 		{
 			// Strict lights always raymarch -- skip the falloff math for them entirely.
 			// Clustered lights fade by a normalized falloff, since GetAttenuation isn't
@@ -3722,19 +3742,51 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (waterRoughnessSpecular < 1)
 			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
 #				if defined(CHARACTER_RAIN_SURFACE)
-		[branch] if (characterCoatMask > 0.0f)
-			characterRainSpecular += CharacterRainSpots::EvaluateLighting(characterSpotSurfaceNormal, pointLightContext,
+		[branch] if (characterCoatMask > 0.0f) {
+			float3 rainSpec = CharacterRainSpots::EvaluateLighting(characterSpotSurfaceNormal, pointLightContext,
 				characterSpotRoughness, characterCoatMask, characterCoatIntensity);
+#					if defined(NATIVE_LLF)
+			if (nativeEligible)
+				nativeRain += rainSpec;
+			else
+#					endif
+				characterRainSpecular += rainSpec;
+		}
 #				endif
 #			endif
 
-		lightsDiffuseColor += pointLightOutput.diffuse;
-		lightsSpecularColor += pointLightOutput.specular;
-#			if defined(TRUE_PBR)
-		coatLightsDiffuseColor += pointLightOutput.coatDiffuse;
+#			if defined(NATIVE_LLF)
+		if (nativeEligible) {
+			nativeDiffuse += pointLightOutput.diffuse;
+			nativeSpecular += pointLightOutput.specular;
+			nativeTransmission += pointLightOutput.transmission;
+#				if defined(TRUE_PBR)
+			nativeCoat += pointLightOutput.coatDiffuse;
+#				endif
+		} else
 #			endif
-		transmissionColor += pointLightOutput.transmission;
+		{
+			lightsDiffuseColor += pointLightOutput.diffuse;
+			lightsSpecularColor += pointLightOutput.specular;
+#			if defined(TRUE_PBR)
+			coatLightsDiffuseColor += pointLightOutput.coatDiffuse;
+#			endif
+			transmissionColor += pointLightOutput.transmission;
+		}
 	}
+#			if defined(NATIVE_LLF)
+	// Apply the one sampled visibility estimate to the eligible local-light
+	// contribution only. Sun, ambient, emission and excluded lights are untouched.
+	lightsDiffuseColor += nativeDiffuse * nativeMask;
+	lightsSpecularColor += nativeSpecular * nativeMask;
+	transmissionColor += nativeTransmission * nativeMask;
+#				if defined(TRUE_PBR)
+	coatLightsDiffuseColor += nativeCoat * nativeMask;
+#				endif
+#				if defined(WETNESS_EFFECTS) && defined(CHARACTER_RAIN_SURFACE)
+	characterRainSpecular += nativeRain * nativeMask;
+#				endif
+#			endif
 #		endif
 #	endif
 
