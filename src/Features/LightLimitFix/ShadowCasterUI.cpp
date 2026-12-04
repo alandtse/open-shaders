@@ -1862,7 +1862,8 @@ namespace ShadowCasterManager
 				static constexpr uint32_t kAtlasResOptions[] = { 4096u, 8192u, kAtlasMaxResolution };
 				char atlasResPreview[16];
 				snprintf(atlasResPreview, sizeof(atlasResPreview), "%u", settings.AtlasResolution);
-				if (ImGui::BeginCombo(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), atlasResPreview)) {
+				if (Util::DrawSettingPreview(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), ImGuiDataType_U32, &settings.AtlasResolution,
+						[&](const char* label) { return ImGui::BeginCombo(label, atlasResPreview); })) {
 					for (uint32_t option : kAtlasResOptions) {
 						char label[16];
 						snprintf(label, sizeof(label), "%u", option);

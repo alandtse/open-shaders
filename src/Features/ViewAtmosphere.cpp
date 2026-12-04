@@ -86,9 +86,7 @@ std::pair<std::string, std::vector<std::string>> ViewAtmosphere::GetFeatureSumma
 void ViewAtmosphere::DrawSettings()
 {
 	ImGui::TextWrapped("%s", T(TKEY("ownership_hint"), "These settings control rendering quality, not the weather. Configure atmosphere and cloud appearance in Physical Sky, and fog density and lighting in Exponential Height Fog."));
-	bool enabled = settings.enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), &enabled)) {
-		settings.enabled = enabled;
+	if (Util::CheckboxFlag(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), settings.enabled)) {
 		lastFrame = UINT32_MAX;
 	}
 	ImGui::TextWrapped("%s", T(TKEY("shared_hint"), "The shared volume requires active Physical Sky. Otherwise aerial perspective uses its LUT and volumetric fog uses separate volumes. Quality settings below also apply to standalone volumetric fog. Reflections use a separate low-resolution atmosphere and fog cache when the shared volume is enabled."));
@@ -96,8 +94,10 @@ void ViewAtmosphere::DrawSettings()
 
 	const uint32_t minPixels = 4, maxPixels = 64, minSlices = 16, maxSlices = 160;
 	const auto distanceSlider = [](const char* label, float& value, float minimum, float maximum) {
+		SettingsControl::ProxyScope proxy(&value, Util::Units::GAME_UNIT_TO_M);
+		proxy.CompareStoredNumber(value);
 		float meters = value * Util::Units::GAME_UNIT_TO_M;
-		if (ImGui::SliderFloat(label, &meters, minimum, maximum, "%.1f m", ImGuiSliderFlags_AlwaysClamp))
+		if (ImGui::SliderFloat(label, &meters, minimum, maximum, "%.1f m", ImGuiSliderFlags_AlwaysClamp) && !SettingsControl::IsReplicating())
 			value = meters / Util::Units::GAME_UNIT_TO_M;
 	};
 	ImGui::SeparatorText(T(TKEY("grid_quality"), "Grid Quality"));
@@ -111,7 +111,7 @@ void ViewAtmosphere::DrawSettings()
 	ImGui::SliderScalar(T(TKEY("near_slices"), "Near Grid Depth Slices"), ImGuiDataType_U32, &settings.nearSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderScalar(T(TKEY("middle_pixels"), "Middle Grid Pixel Size"), ImGuiDataType_U32, &settings.middlePixelSize, &settings.nearPixelSize, &maxPixels, "%u", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderScalar(T(TKEY("middle_slices"), "Middle Grid Depth Slices"), ImGuiDataType_U32, &settings.middleSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
-	if (enabled && globals::features::physicalSky.loaded && globals::features::physicalSky.cbData.enabled) {
+	if (settings.enabled && globals::features::physicalSky.loaded && globals::features::physicalSky.cbData.enabled) {
 		ImGui::SliderScalar(T(TKEY("distant_pixels"), "Distant Atmosphere Pixel Size"), ImGuiDataType_U32, &settings.distantPixelSize, &settings.nearPixelSize, &maxPixels, "%u", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderScalar(T(TKEY("distant_slices"), "Distant Atmosphere Depth Slices"), ImGuiDataType_U32, &settings.distantSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
 	}

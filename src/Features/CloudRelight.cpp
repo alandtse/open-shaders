@@ -31,9 +31,7 @@ void CloudRelight::DrawSettings()
 	const Util::LockedSection settingsLock(lockReason != nullptr, lockReason);
 	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
-	bool enable = settings.enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enable))
-		settings.enabled = enable;
+	Util::CheckboxFlag(T(TKEY("enabled"), "Enabled"), settings.enabled);
 
 	ImGui::SliderFloat(T(TKEY("vanilla_mix"), "Vanilla Mix"), &settings.cloudOriginalMix, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())

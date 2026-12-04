@@ -1004,7 +1004,7 @@ void State::MarkPresetSettingsSaved(const json& settings)
 	baseSettingsInvalidations = json::object();
 }
 
-json State::BuildSettingsSnapshot()
+json State::BuildSettingsSnapshot(json* live)
 {
 	json current;
 	SaveToJson(current);
@@ -1035,9 +1035,14 @@ json State::BuildSettingsSnapshot()
 	}
 	if (const auto base = featureSettingsBases.find("Disable at Boot"); base != featureSettingsBases.end()) {
 		auto edits = Util::Settings::BuildUserOverride(personal["Disable at Boot"], *base, userBootPreferences);
-		personal["Disable at Boot"] = std::move(edits);
+		if (edits.empty())
+			personal.erase("Disable at Boot");
+		else
+			personal["Disable at Boot"] = std::move(edits);
 	}
 	personal.erase(UnifiedPresetCatalog::kUserSettingsKey);
+	if (live)
+		*live = std::move(current);
 	return { { "personal", std::move(personal) }, { "pending", pending } };
 }
 
@@ -2025,6 +2030,7 @@ bool State::SetFeatureBootEnabled(const std::string& featureName, bool enabled)
 		return false;
 	userBootPreferences[featureName] = !enabled;
 	SetFeatureDisabled(featureName, !enabled);
+	InvalidateEditsUnderBaselines();
 	globals::shaderCache->MarkExpectedFeatureFlip();
 	return true;
 }
@@ -2055,6 +2061,7 @@ bool State::SetFeatureFavorite(const std::string& featureName, bool favorite)
 	if (!SaveFeaturePreference(json{ { "Favorites", { { featureName, favorite } } } }))
 		return false;
 	favoriteFeatures[featureName] = favorite;
+	InvalidateEditsUnderBaselines();
 	return true;
 }
 
@@ -2839,9 +2846,79 @@ void State::PrimeUserEdits()
 {
 	if (!userEditsCache.is_null())
 		return;
-	const auto snapshot = BuildSettingsSnapshot();
+	json live;
+	const auto snapshot = BuildSettingsSnapshot(&live);
+	settingsStatus.clear();
+	globalSettingsStatus = {};
+	for (auto* feature : Feature::GetFeatureList()) {
+		const auto name = feature->GetName();
+		const auto* base = GetFeatureBase(name);
+		const auto* defaults = GetFeatureDefaults(name);
+		if (feature->loaded && feature->UsesMainSettings() && base && defaults && live.contains(name)) {
+			const auto& current = live.at(name);
+			const auto preset = BaselineManager::GetSingleton()->BuildFeatureBaseline(feature->GetShortName(), *base);
+			auto target = *defaults;
+			feature->ApplyContextualDefaults(target);
+			if (target != *defaults)
+				Util::Settings::RestoreSettings(target, *defaults, Util::Settings::BuildControlOverride(current, target));
+			const auto changed = Util::Settings::BuildControlOverride(current, target);
+			Util::Settings::MergeSettings(target, preset);
+			const auto edits = Util::Settings::BuildControlOverride(current, target);
+			const auto overlap = Util::Settings::SelectSettings(edits, preset);
+			for (const auto& layer : { "personal", "pending" }) {
+				if (savedSettingsSnapshot.contains(layer) && savedSettingsSnapshot.at(layer).contains(name))
+					Util::Settings::MergeSettings(target, savedSettingsSnapshot.at(layer).at(name));
+			}
+			const auto unsaved = Util::Settings::BuildControlOverride(current, target);
+			auto& fields = settingsStatus[feature];
+			for (const auto& [key, value] : current.items()) {
+				if (edits.contains(key) || preset.contains(key) || changed.contains(key) || unsaved.contains(key))
+					fields[key] = { edits.contains(key), preset.contains(key), changed.contains(key), overlap.contains(key), unsaved.contains(key) };
+			}
+			globalSettingsStatus.restoreDefaults |= !changed.empty();
+			globalSettingsStatus.applyPreset |= !overlap.empty();
+			globalSettingsStatus.user |= !edits.empty();
+			globalSettingsStatus.preset |= !preset.empty();
+		}
+		live.erase(name);
+	}
+	auto& menu = live["Menu"];
+	menu.erase("FirstTimeSetupCompleted");
+	// Loading an empty theme selection resolves it to the built-in Default theme.
+	if (menu.value("SelectedThemePreset", std::string{}) == "Default")
+		menu.erase("SelectedThemePreset");
+	globalSettingsStatus.restoreDefaults |= Util::Settings::FavoritesDiffer(live.at("Favorites"), defaultSettingsBaseline.value("Favorites", json::object()));
+	live.erase("Favorites");
+	globalSettingsStatus.restoreDefaults |= !Util::Settings::BuildControlOverride(live, defaultSettingsBaseline).empty();
+	globalSettingsStatus.applyPreset |= !Util::Settings::BuildUserOverride(live["Disable at Boot"], BuildPresetBootSettings()).empty();
 	userEditsCache = snapshot.at("personal");
 	userEditsCache.update(snapshot.at("pending"), true);
+}
+
+State::SettingsStatus State::GetSettingsStatus(Feature* feature, bool currentPage)
+{
+	PrimeUserEdits();
+	if (!feature) {
+		globalSettingsStatus.restoreSaved = HasSavedSettings() && HasUnsavedChanges();
+		return globalSettingsStatus;
+	}
+	SettingsStatus status;
+	const auto found = settingsStatus.find(feature);
+	if (found == settingsStatus.end())
+		return status;
+	const bool scoped = currentPage && feature->HasScopedDefaultSettings();
+	const auto keys = scoped ? feature->GetCurrentPageSettingKeys() : std::vector<std::string>{};
+	for (const auto& [key, field] : found->second) {
+		if (scoped && !std::ranges::contains(keys, key))
+			continue;
+		status.user |= field.user;
+		status.preset |= field.preset;
+		status.restoreDefaults |= field.restoreDefaults;
+		status.applyPreset |= field.applyPreset;
+		status.restoreSaved |= field.restoreSaved;
+	}
+	status.restoreSaved = status.restoreSaved && HasSavedSettings(feature, scoped);
+	return status;
 }
 
 json State::GetUserEdits(Feature* feature)

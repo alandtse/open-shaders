@@ -993,9 +993,8 @@ void Upscaling::DrawFrameGenerationSettings()
 {
 	ImGui::PushTextWrapPos(0.0f);
 
-	bool fgEnabled = settings.frameGenerationMode != 0;
-	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
-		settings.frameGenerationMode = fgEnabled ? 1 : 0;
+	Util::CheckboxFlag(T(TKEY("frame_generation"), "Frame Generation"), settings.frameGenerationMode);
+	const bool fgEnabled = settings.frameGenerationMode != 0;
 	Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationMode,
 		T(TKEY("frame_generation_tooltip"),
 			"Enable frame generation for smoother motion. Uses AMD FSR unless NVIDIA DLSS-G is selected and available.\n"
@@ -1030,9 +1029,7 @@ void Upscaling::DrawFrameGenerationSettings()
 					"Saved to the driver profile for Skyrim, replacing an NVIDIA App DLSS-G model override."));
 		}
 
-		bool fgForce = settings.frameGenerationForceEnable != 0;
-		if (ImGui::Checkbox(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), &fgForce))
-			settings.frameGenerationForceEnable = fgForce ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), settings.frameGenerationForceEnable);
 		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationForceEnable,
 			T(TKEY("force_enable_frame_generation_tooltip"),
 				"Bypass the high-refresh-rate monitor check so Frame Generation can run on lower-Hz\n"
@@ -1098,9 +1095,7 @@ void Upscaling::DrawFrameGenerationSettings()
 			Util::Text::WrappedWarning("%s", T(TKEY("fg_dlssg_unavailable"), "DLSS-G is unavailable this session; AMD FSR is in use."));
 		ImGui::Text("%s", T(TKEY("fsr_frame_gen_fixed_multiplier"), "AMD FSR Frame Generation: Fixed 2x"));
 
-		bool flEnabled = settings.frameLimitMode != 0;
-		if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), &flEnabled))
-			settings.frameLimitMode = flEnabled ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), settings.frameLimitMode);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("fg_fsr_frame_limit_tooltip"),
 				"Caps FSR's total FPS to the display refresh rate.\n"

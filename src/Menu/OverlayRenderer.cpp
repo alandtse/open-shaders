@@ -39,6 +39,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ImGuiLayout.h"
 #include "Utils/UISurface.h"
 
 #include "Features/PerformanceOverlay.h"
@@ -61,8 +62,8 @@ namespace
 		s_featureShaderBatchSize = s_featureShadersPending ? (std::max)(s_featureShaderBatchSize, s_featureShadersPending) : 0;
 	}
 
-	/** @brief Draws a left-to-right dual-segment progress bar with a blended transition seam. */
-	void DrawDualProgressBar(float primaryFraction, float secondaryFraction, float barWidth, const char* overlay, const ImVec4& secondaryColor)
+	/** @brief Draws shader compilation progress with a centered label. */
+	void DrawShaderProgressBar(float percent, float barWidth, const char* overlay)
 	{
 		const auto& style = ImGui::GetStyle();
 		const float width = std::max(1.0f, barWidth > 0.0f ? barWidth : ImGui::CalcItemWidth());
@@ -73,28 +74,8 @@ namespace
 		auto* drawList = ImGui::GetWindowDrawList();
 		drawList->AddRectFilled(bbMin, bbMax, ImGui::GetColorU32(ImGuiCol_FrameBg), style.FrameRounding);
 
-		const float primaryFrac = std::clamp(primaryFraction, 0.0f, 1.0f);
-		const float totalFrac = std::clamp(primaryFrac + std::max(secondaryFraction, 0.0f), 0.0f, 1.0f);
-		if (totalFrac > 0.0f) {
-			const ImU32 primaryU32 = ImGui::GetColorU32(ImGuiCol_PlotHistogram);
-			const ImU32 secondaryU32 = ImGui::ColorConvertFloat4ToU32(secondaryColor);
-			const float xPrimary = bbMin.x + width * primaryFrac;
-			const float xTotal = bbMin.x + width * totalFrac;
-			const bool hasBoth = primaryFrac > 0.0f && totalFrac > primaryFrac;
-			const float blendHalf = 8.0f * Util::GetUIScale();
-			const float seamLeft = hasBoth ? std::max(bbMin.x, xPrimary - blendHalf) : xPrimary;
-			const float seamRight = hasBoth ? std::min(xTotal, xPrimary + blendHalf) : xPrimary;
-			drawList->PushClipRect(bbMin, bbMax, true);
-			if (seamLeft > bbMin.x)
-				drawList->AddRectFilled(bbMin, ImVec2(seamLeft, bbMax.y), primaryU32, style.FrameRounding,
-					hasBoth ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersAll);
-			if (hasBoth && seamRight > seamLeft)
-				drawList->AddRectFilledMultiColor(ImVec2(seamLeft, bbMin.y), ImVec2(seamRight, bbMax.y), primaryU32, secondaryU32, secondaryU32, primaryU32);
-			if (xTotal > seamRight)
-				drawList->AddRectFilled(ImVec2(seamRight, bbMin.y), ImVec2(xTotal, bbMax.y), secondaryU32, style.FrameRounding,
-					hasBoth ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersAll);
-			drawList->PopClipRect();
-		}
+		Util::ImGuiLayout::DrawProgressFill(drawList, ImRect(bbMin, bbMax), percent,
+			ImGui::GetColorU32(ImGuiCol_PlotHistogram), style.FrameRounding);
 
 		const ImVec2 textSize = ImGui::CalcTextSize(overlay);
 		const ImVec2 textPos(bbMin.x + std::max(style.FramePadding.x, (width - textSize.x) * 0.5f),
@@ -115,7 +96,7 @@ namespace
 		const float width = std::max(1.0f, barWidth > 0.0f ? barWidth : ImGui::CalcItemWidth());
 		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
 		ImGui::TextUnformatted(title);
-		DrawDualProgressBar(percent, 0.0f, width, progressOverlay.c_str(), ImVec4{});
+		DrawShaderProgressBar(percent, width, progressOverlay.c_str());
 		ImGui::TextUnformatted(hint);
 		ImGui::PopTextWrapPos();
 	}
@@ -481,16 +462,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 				std::make_format_args(compilePrefix, shaderStats));
 			const float percent = totalShaders > 0 ? static_cast<float>(compiledShaders) / static_cast<float>(totalShaders) : 0.0f;
 			auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", compiledShaders, totalShaders, 100 * percent);
-			uint64_t standaloneDone = 0;
-			uint64_t standaloneTotal = 0;
-			shaderCache->GetStandaloneProgress(standaloneDone, standaloneTotal);
-			const uint64_t matrixDone = compiledShaders >= standaloneDone ? compiledShaders - standaloneDone : 0;
-			const float matrixFrac = totalShaders > 0 ? static_cast<float>(matrixDone) / static_cast<float>(totalShaders) : 0.0f;
-			const float featureFrac = totalShaders > 0 ? static_cast<float>(standaloneDone) / static_cast<float>(totalShaders) : 0.0f;
 			ImGui::TextUnformatted(progressTitle.c_str());
-			const ImVec4& info = themeSettings.StatusPalette.InfoColor;
-			const ImVec4 featureColor(info.x * 0.72f, info.y * 0.72f, info.z * 0.72f, info.w);
-			DrawDualProgressBar(matrixFrac, featureFrac, barWidth, progressOverlay.c_str(), featureColor);
+			DrawShaderProgressBar(percent, barWidth, progressOverlay.c_str());
 		}
 		if (showFeatureProgress)
 			DrawFeatureShaderProgress(barWidth);

@@ -128,11 +128,9 @@ void ScreenSpaceShadows::DrawStereoToggles()
 void ScreenSpaceShadows::DrawFoveatedToggle()
 {
 	const FoveatedShadowState foveatedState = ResolveFoveatedShadowState(bendSettings);
-	bool foveatedEnabled = bendSettings.EnableFoveated != 0;
 	{
 		auto foveatedGuard = Util::DisableGuard(!foveatedState.available);
-		if (ImGui::Checkbox(T(TKEY("fov_screen_space_shadows"), "FOV Screen Space Shadows"), &foveatedEnabled))
-			bendSettings.EnableFoveated = foveatedEnabled ? 1u : 0u;
+		Util::CheckboxFlag(T(TKEY("fov_screen_space_shadows"), "FOV Screen Space Shadows"), bendSettings.EnableFoveated);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("fov_screen_space_shadows_tooltip"),

@@ -350,7 +350,8 @@ void FurShells::DrawSettings()
 		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"), "Draws fur shells on meshes whose texture has a _shell.dds beside it."));
 
 	int shellCount = static_cast<int>(settings.ShellCount);
-	if (ImGui::SliderInt(T(TKEY("shell_count"), "Shells"), &shellCount, 1, static_cast<int>(MaxShells), "%d", ImGuiSliderFlags_AlwaysClamp))
+	if (const SettingsControl::ProxyScope proxy(&settings.ShellCount, 1.0f);
+		ImGui::SliderInt(T(TKEY("shell_count"), "Shells"), &shellCount, 1, static_cast<int>(MaxShells), "%d", ImGuiSliderFlags_AlwaysClamp))
 		settings.ShellCount = static_cast<uint32_t>(shellCount);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("shell_count_tooltip"), "Layers drawn up close. Each one is another lighting pass over the fur."));
@@ -928,7 +929,8 @@ void FurShells::DrawInertiaSettings()
 
 	const std::array<std::string, 3> names{ T(TKEY("inertia_preset_stylized"), "Stylized"), T(TKEY("inertia_preset_realistic"), "Realistic"), T(TKEY("inertia_preset_custom"), "Custom") };
 	const auto selected = std::min(settings.InertiaPreset, static_cast<uint32_t>(Preset::Custom));
-	if (ImGui::BeginCombo(T(TKEY("inertia_preset"), "Inertia Preset"), names[selected].c_str())) {
+	if (Util::DrawSettingPreview(T(TKEY("inertia_preset"), "Inertia Preset"), ImGuiDataType_U32, &settings.InertiaPreset,
+			[&](const char* label) { return ImGui::BeginCombo(label, names[selected].c_str()); })) {
 		for (uint32_t i = 0; i < names.size(); ++i) {
 			if (Util::RoundedSelectable(names[i].c_str(), i == selected) && i != selected) {
 				if (i == static_cast<uint32_t>(Preset::Custom)) {

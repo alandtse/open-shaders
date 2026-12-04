@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/StringUtils.h"
+
 #include <ctime>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -60,7 +62,19 @@ public:
 	 * @brief The feature a Baseline file targets: the part of the file stem after the last underscore, or the whole stem
 	 * @return Empty for non-JSON, hidden or temporary files
 	 */
-	static std::string ParseBaselineFeatureName(const std::filesystem::path& filePath);
+	static std::string ParseBaselineFeatureName(const std::filesystem::path& filePath)
+	{
+		const auto filename = Util::PathToUtf8(filePath.filename());
+		if (filePath.extension() != ".json" || filename.empty() || filename[0] == '.' || filename[0] == '~') {
+			return {};
+		}
+
+		auto name = Util::PathToUtf8(filePath.stem());
+		if (const auto underscore = name.find_last_of('_'); underscore != std::string::npos) {
+			name.erase(0, underscore + 1);
+		}
+		return name;
+	}
 
 	/**
 	 * @brief Applies the enabled Baseline files to a feature's settings JSON
