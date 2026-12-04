@@ -76,7 +76,7 @@ namespace DX12Native
 		void Begin(Build& a_build);
 		void Submit(Build& a_build);
 		void Retire();
-		/** @brief Records the leading shapes that fit the DXGI budget and the transient cap into one submission, stopping at the first invalid shape. */
+		/** @brief Records the leading meshes that fit the DXGI budget and the transient cap into one submission, stopping at the first invalid shape. */
 		bool BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes);
 		bool BuildTop(Build& a_build);
 
@@ -85,7 +85,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Device5> device;
 		winrt::com_ptr<ID3D12Fence> completion;
 		std::array<Build, 2> builds;
-		std::unordered_map<uint64_t, std::shared_ptr<const BottomLevel>> bottoms;
+		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const BottomLevel>, DX12::MeshKeyHash> bottoms;
 		std::shared_ptr<const SceneInputs> target;
 		std::shared_ptr<const TopLevel> published;
 		uint64_t generation = 0, nextFence = 0;

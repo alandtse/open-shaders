@@ -1,3 +1,4 @@
+#include "Features/DX12/DX12MeshKey.h"
 #include "Features/DX12/NativeCasterSource.h"
 #include "Features/DX12/ScenePrepMath.h"
 
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -213,4 +215,20 @@ TEST_CASE("Native caster source requires matching mesh and transform", "[dx12][s
 	moved[3] = 0.25f;
 	CHECK_FALSE(DX12::SameCasterSource(source, source, transform, moved));
 	CHECK_FALSE(DX12::SameCasterSource({}, source, transform, transform));
+}
+
+TEST_CASE("Meshes share a content key only when vertices and indices match", "[dx12][acceleration]")
+{
+	const std::array<float, 9> positions{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+	const std::array<uint32_t, 3> indices{ 0, 1, 2 }, flipped{ 0, 2, 1 };
+	const auto key = [](const std::array<float, 9>& p, const std::array<uint32_t, 3>& i) {
+		return DX12::MeshKey(std::as_bytes(std::span(p)), std::as_bytes(std::span(i)));
+	};
+	const auto copy = positions;
+	auto moved = positions;
+	moved[3] = 2;
+
+	CHECK(key(positions, indices) == key(copy, indices));
+	CHECK_FALSE(key(positions, indices) == key(positions, flipped));
+	CHECK_FALSE(key(positions, indices) == key(moved, indices));
 }

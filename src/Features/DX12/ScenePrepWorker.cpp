@@ -783,6 +783,7 @@ namespace DX12
 			shape->casterSource = a_source;
 			shape->positions = a_positions;
 			shape->indices = a_indices;
+			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 			shape->transform = a_transform;
 			pub.geometryBytes += bytes;
 			if (a_request.consolidate)
