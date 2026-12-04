@@ -36,6 +36,7 @@ namespace DX12Native
 		constexpr UINT kTimingCount = 3;
 		constexpr float kBudgetReserveMs = 0.4f;
 		constexpr size_t kBudgetHistory = 16;
+		constexpr size_t kConsumerQueryCount = 8;
 		uint64_t QpcNow()
 		{
 			LARGE_INTEGER value{};
@@ -142,6 +143,21 @@ namespace DX12Native
 		std::array<float, kBudgetHistory> costs{}, budgets{};
 		std::atomic<uint32_t> lastDensity{ 8 };
 		std::atomic<float> lastGpuMs{ 0 }, lastBudgetMs{ 0 }, lastQueueMs{ 0 };
+		struct ConsumerQuery
+		{
+			winrt::com_ptr<ID3D11Query> disjoint, before, after;
+			uint64_t generation = 0, serial = 0;
+			uint32_t frame = 0;
+			bool pending = false, readyAtBind = false, waitSucceeded = false;
+		};
+		std::array<ConsumerQuery, kConsumerQueryCount> consumerQueries{};
+		size_t consumerQueryCursor = 0;
+		uint64_t consumerGeneration = 0, consumerSerial = 0, lastConsumerSerial = 0;
+		bool consumerQueriesAvailable = false;
+		std::atomic<float> lastConsumerDependencyMs{ -1.0f };
+		std::atomic<bool> lastConsumerReadyAtBind{ false };
+		std::atomic<uint32_t> lastConsumerTimingFrame{ UINT32_MAX };
+		std::atomic<uint64_t> invalidConsumerSamples{ 0 }, droppedConsumerSamples{ 0 };
 		bool adaptive = false;
 		uint32_t previousWidth = 0, previousHeight = 0, previousMinimum = 4, previousStride = 1;
 		bool previousReconstruct = false;
@@ -178,6 +194,10 @@ namespace DX12Native
 				lastGpuMs.store(0, std::memory_order_relaxed);
 				lastQueueMs.store(0, std::memory_order_relaxed);
 				lastBudgetMs.store(0, std::memory_order_relaxed);
+				++consumerGeneration;
+				lastConsumerDependencyMs.store(-1.0f, std::memory_order_relaxed);
+				lastConsumerReadyAtBind.store(false, std::memory_order_relaxed);
+				lastConsumerTimingFrame.store(UINT32_MAX, std::memory_order_relaxed);
 			}
 		}
 
@@ -253,6 +273,119 @@ namespace DX12Native
 			}
 		}
 
+		void InitializeConsumerQueries()
+		{
+			if (!backend.d3d11Device || !backend.d3d11Context)
+				return;
+			const auto create = [&](D3D11_QUERY type, auto& query) {
+				const D3D11_QUERY_DESC desc{ type, 0 };
+				return SUCCEEDED(backend.d3d11Device->CreateQuery(&desc, query.put()));
+			};
+			for (auto& sample : consumerQueries) {
+				if (!create(D3D11_QUERY_TIMESTAMP_DISJOINT, sample.disjoint) ||
+					!create(D3D11_QUERY_TIMESTAMP, sample.before) ||
+					!create(D3D11_QUERY_TIMESTAMP, sample.after)) {
+					consumerQueries = {};
+					invalidConsumerSamples.fetch_add(1, std::memory_order_relaxed);
+					return;
+				}
+			}
+			consumerQueriesAvailable = true;
+		}
+
+		void PollConsumerQueries()
+		{
+			if (!consumerQueriesAvailable)
+				return;
+			constexpr auto flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+			auto* context = backend.d3d11Context.get();
+			for (auto& sample : consumerQueries) {
+				if (!sample.pending)
+					continue;
+				D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+				UINT64 before = 0, after = 0;
+				const auto clockResult = context->GetData(sample.disjoint.get(), &clock, sizeof(clock), flags);
+				if (clockResult == S_FALSE)
+					continue;
+				const auto beforeResult = context->GetData(sample.before.get(), &before, sizeof(before), flags);
+				const auto afterResult = context->GetData(sample.after.get(), &after, sizeof(after), flags);
+				if (FAILED(clockResult) || FAILED(beforeResult) || FAILED(afterResult)) {
+					// A failed query must not be reused. Timing failure cannot affect rendering.
+					consumerQueriesAvailable = false;
+					invalidConsumerSamples.fetch_add(1, std::memory_order_relaxed);
+					lastConsumerDependencyMs.store(-1.0f, std::memory_order_relaxed);
+					lastConsumerReadyAtBind.store(false, std::memory_order_relaxed);
+					lastConsumerTimingFrame.store(UINT32_MAX, std::memory_order_relaxed);
+					return;
+				}
+				if (beforeResult == S_FALSE || afterResult == S_FALSE)
+					continue;
+				sample.pending = false;
+				if (clockResult != S_OK || beforeResult != S_OK || afterResult != S_OK ||
+					clock.Disjoint || !clock.Frequency || after < before ||
+					!sample.waitSucceeded || sample.generation != consumerGeneration) {
+					invalidConsumerSamples.fetch_add(1, std::memory_order_relaxed);
+					continue;
+				}
+				const auto ms = float(double(after - before) * 1000.0 / double(clock.Frequency));
+				if (!std::isfinite(ms)) {
+					invalidConsumerSamples.fetch_add(1, std::memory_order_relaxed);
+					continue;
+				}
+				// Polling order is not necessarily submission order when the ring wraps.
+				if (sample.serial > lastConsumerSerial) {
+					lastConsumerSerial = sample.serial;
+					lastConsumerReadyAtBind.store(sample.readyAtBind, std::memory_order_relaxed);
+					lastConsumerDependencyMs.store(ms, std::memory_order_relaxed);
+					lastConsumerTimingFrame.store(sample.frame, std::memory_order_relaxed);
+				}
+			}
+		}
+
+		bool WaitForConsumer(const ShadowMaskFrame& frame)
+		{
+			for (auto& slot : slots)
+				if (slot.get() == &frame && slot->timingPending && !slot->consumerQpc)
+					slot->consumerQpc = QpcNow();
+			auto* context = backend.d3d11Context.get();
+			if (!context || !frame.readyFence || !frame.sharedReady)
+				return false;
+			const auto completed = frame.readyFence->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				return false;
+			const bool readyAtBind = completed >= frame.readyValue;
+			ConsumerQuery* query = nullptr;
+			if (consumerQueriesAvailable) {
+				for (size_t i = 0; i < consumerQueries.size(); ++i) {
+					const auto index = (consumerQueryCursor + i) % consumerQueries.size();
+					if (!consumerQueries[index].pending) {
+						query = &consumerQueries[index];
+						consumerQueryCursor = (index + 1) % consumerQueries.size();
+						break;
+					}
+				}
+			}
+			if (query) {
+				query->generation = consumerGeneration;
+				query->serial = ++consumerSerial;
+				query->frame = frame.frame;
+				query->readyAtBind = readyAtBind;
+				context->Begin(query->disjoint.get());
+				context->End(query->before.get());
+			} else {
+				droppedConsumerSamples.fetch_add(1, std::memory_order_relaxed);
+			}
+			// This is the original producer-readiness dependency, not an additional wait.
+			const bool succeeded = readyAtBind || SUCCEEDED(context->Wait(frame.sharedReady.get(), frame.sharedValue));
+			if (query) {
+				context->End(query->after.get());
+				context->End(query->disjoint.get());
+				query->waitSucceeded = succeeded;
+				query->pending = true;
+			}
+			return succeeded;
+		}
+
 		~State()
 		{
 			published.store(nullptr);
@@ -317,6 +450,7 @@ namespace DX12Native
 				qpcFrequency = uint64_t(frequency.QuadPart);
 			if (FAILED(backend.commandQueue->GetTimestampFrequency(&gpuFrequency)))
 				gpuFrequency = 0;
+			InitializeConsumerQueries();
 		}
 
 		std::shared_ptr<const LightResources> PrepareLights(const std::shared_ptr<const NativeLLF::Frame>& inventory)
@@ -568,13 +702,12 @@ namespace DX12Native
 	float ShadowMaskTrace::LastGpuMs() const { return state->lastGpuMs.load(); }
 	float ShadowMaskTrace::LastBudgetMs() const { return state->lastBudgetMs.load(); }
 	float ShadowMaskTrace::LastQueueMs() const { return state->lastQueueMs.load(); }
-	void ShadowMaskTrace::ObserveConsumer(uint32_t frame)
-	{
-		// Both calls are owned by the render thread, just like Request.
-		for (auto& slot : state->slots)
-			if (slot && slot->frame == frame && slot->timingPending && !slot->consumerQpc)
-				slot->consumerQpc = QpcNow();
-	}
+	float ShadowMaskTrace::LastConsumerDependencyMs() const { return state->lastConsumerDependencyMs.load(); }
+	bool ShadowMaskTrace::LastConsumerReadyAtBind() const { return state->lastConsumerReadyAtBind.load(); }
+	uint32_t ShadowMaskTrace::LastConsumerTimingFrame() const { return state->lastConsumerTimingFrame.load(); }
+	uint64_t ShadowMaskTrace::InvalidConsumerTimingSamples() const { return state->invalidConsumerSamples.load(); }
+	uint64_t ShadowMaskTrace::DroppedConsumerTimingSamples() const { return state->droppedConsumerSamples.load(); }
+	bool ShadowMaskTrace::WaitForConsumer(const ShadowMaskFrame& frame) { return state->WaitForConsumer(frame); }
 	std::shared_ptr<const ShadowMaskFrame> ShadowMaskTrace::Get(uint32_t frame) const
 	{
 		auto result = state->published.load(std::memory_order_acquire);
@@ -601,6 +734,7 @@ namespace DX12Native
 		try {
 			job->Initialize(backend);
 			job->ConfigureBudget(controls, scene->scope);
+			job->PollConsumerQueries();
 			const UINT words = ShadowVisibilityCapacity(ShadowVisibilityCount(uint32_t(inventory->packedEmitters.size()), true));
 			for (auto& slot : job->slots) {
 				if (!slot || !GpuFenceRetired(slot->readyFence.get(), slot->readyValue))

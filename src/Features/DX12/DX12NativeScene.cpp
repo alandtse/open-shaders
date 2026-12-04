@@ -84,6 +84,19 @@ void DX12NativeScene::DrawDevSettings()
 		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
 			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
 		if (control.UsesNativeLLF()) {
+			for (size_t view = 0; view < shadows.size(); ++view) {
+				const auto& trace = shadows[view];
+				const auto* name = view == 0 ? "World" : "First person";
+				const auto ms = trace.LastConsumerDependencyMs();
+				if (ms >= 0.0f)
+					ImGui::Text("%s DX11 dependency estimate: %.3f ms | ready at bind: %s | frame %u",
+						name, ms, trace.LastConsumerReadyAtBind() ? "yes" : "no", trace.LastConsumerTimingFrame());
+				else
+					ImGui::Text("%s DX11 dependency estimate: unavailable", name);
+				ImGui::Text("Invalid: %llu | dropped: %llu",
+					static_cast<unsigned long long>(trace.InvalidConsumerTimingSamples()),
+					static_cast<unsigned long long>(trace.DroppedConsumerTimingSamples()));
+			}
 			int stride = int(shadowTraceStride.load(std::memory_order_relaxed)) - 1;
 			ImGui::BeginDisabled(!spatialShadowReconstruction.load(std::memory_order_relaxed) || dynamicShadowBudget.load(std::memory_order_relaxed));
 			if (ImGui::Combo("Secondary trace density##dx12dev", &stride, "Full\0Quarter\0One-ninth\0"))
@@ -616,6 +629,14 @@ json DX12NativeScene::GetStatus() const
 		{ "submittedFirstPersonFrames", submittedShadowFrames[1].load(std::memory_order_relaxed) },
 		{ "worldBindings", boundShadowFrames[0].load(std::memory_order_relaxed) },
 		{ "firstPersonBindings", boundShadowFrames[1].load(std::memory_order_relaxed) } };
+	for (size_t view = 0; view < shadows.size(); ++view) {
+		const auto& trace = shadows[view];
+		const auto ms = trace.LastConsumerDependencyMs();
+		status["trace"][view == 0 ? "worldConsumer" : "firstPersonConsumer"] = {
+			{ "valid", ms >= 0.0f }, { "dependencyEstimateMs", ms },
+			{ "readyAtBind", trace.LastConsumerReadyAtBind() }, { "frame", trace.LastConsumerTimingFrame() },
+			{ "invalidSamples", trace.InvalidConsumerTimingSamples() }, { "droppedSamples", trace.DroppedConsumerTimingSamples() } };
+	}
 	if (characterCasters) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
@@ -765,15 +786,12 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 	if (!backend || boundCurrent == traced)
 		return;
 	if (traced && !waitedShadowViews[view]) {
-		shadows[view].ObserveConsumer(frame);
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
 			// Both views remain retained until the frame boundary. Queue order
 			// makes later rebinding of the same view safe without another wait.
-			const auto completed = traced->readyFence->GetCompletedValue();
-			if (completed == UINT64_MAX || (completed < traced->readyValue &&
-				FAILED(backend->d3d11Context->Wait(traced->sharedReady.get(), traced->sharedValue))))
+			if (!shadows[view].WaitForConsumer(*traced))
 				return;
 			waitedShadowViews[view] = true;
 			boundShadowFrames[view].fetch_add(1, std::memory_order_relaxed);

@@ -74,7 +74,14 @@ namespace DX12Native
 		float LastGpuMs() const;
 		float LastBudgetMs() const;
 		float LastQueueMs() const;
-		void ObserveConsumer(uint32_t frame);
+		// A negative interval means no valid GPU sample is available yet.
+		float LastConsumerDependencyMs() const;
+		bool LastConsumerReadyAtBind() const;
+		uint32_t LastConsumerTimingFrame() const;
+		uint64_t InvalidConsumerTimingSamples() const;
+		uint64_t DroppedConsumerTimingSamples() const;
+		// Render-thread only. The existing GPU dependency is bracketed by optional DX11 queries.
+		bool WaitForConsumer(const ShadowMaskFrame& frame);
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
 		// Record and submit synchronously on the engine render thread; GPU completion is queue-ordered.
 		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
