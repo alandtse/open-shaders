@@ -323,7 +323,7 @@ void IBL::ReflectionsPrepass()
 ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
 {
 	lastRadianceRequestFrame = globals::state->frameCount;
-	if (validFaces == kAllCubeFaces)
+	if (validFaces & (1u << D3D11_TEXTURECUBE_FACE_NEGATIVE_Z))
 		return reflectionRadiance->srv.get();
 	if (globals::features::lodShadows.ReplacesTerrainShadows())
 		return nullptr;

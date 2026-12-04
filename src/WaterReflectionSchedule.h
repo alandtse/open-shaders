@@ -15,6 +15,9 @@ struct WaterReflectionSchedule
 		bool arg5;
 	};
 
+	/** @brief Start a relocated capture with the ground used for cloud lighting. */
+	void RestartAtGround() { nextFace = faceOrder.size() - 1; }
+
 	/** Draw one face for the native two-call update and preserve other batch sizes. */
 	template <class Render>
 	void Submit(Draw draw, Render&& render)
