@@ -232,7 +232,6 @@ namespace NativeLLF
 							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
 						}
-						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;
 					}

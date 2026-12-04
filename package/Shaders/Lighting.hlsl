@@ -3569,7 +3569,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			if defined(NATIVE_LLF)
 	bool nativeMaskValid;
 	float nativeMask = ReadNativeShadowMask(uint2(input.Position.xy), length(viewPosition.xyz),
-		totalLightCount > 0 && inWorld && !inReflection, LightLimitFix::FirstPerson, nativeMaskValid);
+		totalLightCount > 0 && inWorld && !inReflection, nativeMaskValid);
 	float3 nativeDiffuse = 0.0.xxx, nativeSpecular = 0.0.xxx, nativeTransmission = 0.0.xxx;
 #				if defined(TRUE_PBR)
 	float3 nativeCoat = 0.0.xxx;

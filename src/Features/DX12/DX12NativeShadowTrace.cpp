@@ -108,7 +108,7 @@ namespace DX12Native
 
 	struct ShadowMaskTrace::State
 	{
-		std::atomic<bool> busy{ false };
+		std::atomic<bool> busy{ false }, canceled{ false };
 		std::atomic<Outcome> outcome{ Outcome::None };
 		std::atomic<uint32_t> lightCount{ 0 }, sampleCount{ 0 };
 		std::atomic<std::shared_ptr<const ShadowMaskFrame>> published;
@@ -267,6 +267,8 @@ namespace DX12Native
 			std::shared_ptr<ShadowMaskFrame> attempted;
 			bool submitted = false;
 			try {
+				if (canceled.load(std::memory_order_acquire))
+					return;
 				Initialize(requested);
 				auto old = published.load();
 				if (old && old->frame != frameNumber)
@@ -401,7 +403,11 @@ namespace DX12Native
 
 	ShadowMaskTrace::ShadowMaskTrace() : state(std::make_shared<State>()) {}
 	ShadowMaskTrace::~ShadowMaskTrace() = default;
-	void ShadowMaskTrace::Reset() { state = std::make_shared<State>(); }
+	void ShadowMaskTrace::Reset()
+	{
+		state->canceled.store(true, std::memory_order_release);
+		state = std::make_shared<State>();
+	}
 	void ShadowMaskTrace::ReportSkipped(Outcome outcome) { state->outcome.store(outcome); }
 	ShadowMaskTrace::Outcome ShadowMaskTrace::LastOutcome() const { return state->outcome.load(); }
 	uint32_t ShadowMaskTrace::LastLightCount() const { return state->lightCount.load(); }
@@ -434,8 +440,10 @@ namespace DX12Native
 			if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility,
 					[job, backend, scene = std::move(scene), inventory = std::move(inventory), frame, controls = std::move(controls), resolveCharacters = std::move(resolveCharacters)] {
 						try {
-							const auto characters = resolveCharacters ? resolveCharacters() : nullptr;
-							job->Dispatch(backend, scene, inventory, frame, controls, characters);
+							if (!job->canceled.load(std::memory_order_acquire)) {
+								const auto characters = resolveCharacters ? resolveCharacters() : nullptr;
+								job->Dispatch(backend, scene, inventory, frame, controls, characters);
+							}
 						} catch (...) {
 							job->outcome.store(Outcome::Failed);
 						}

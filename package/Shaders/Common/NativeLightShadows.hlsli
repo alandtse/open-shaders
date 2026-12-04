@@ -11,7 +11,7 @@ Texture2D<float> NativeReceiverDistance : register(NATIVE_LIGHT_REGISTER(NATIVE_
 #undef NATIVE_LIGHT_REGISTER
 #undef NATIVE_LIGHT_REGISTER_IMPL
 
-float ReadNativeShadowMask(uint2 pixel, float distance, bool enabled, bool firstPerson, out bool valid)
+float ReadNativeShadowMask(uint2 pixel, float distance, bool enabled, out bool valid)
 {
 	valid = false;
 	if (!enabled || distance <= 0.0f || !isfinite(distance))
