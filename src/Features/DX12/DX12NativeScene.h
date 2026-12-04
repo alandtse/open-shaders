@@ -4,7 +4,6 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeFogVisibility.h"
-#include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "NativeLightPublication.h"
@@ -18,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief Independent early opaque raster capture for native DX12. */
+/** @brief Native scene residency and camera-driven sampled local shadows. */
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -84,7 +83,8 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
-	void BindNativeVisibility(uint32_t frame);
+	void RequestNativeShadows(uint32_t frame, bool firstPerson = false);
+	void BindNativeVisibility(uint32_t frame, bool firstPerson = false);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
@@ -99,14 +99,13 @@ private:
 	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
 	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;
 	void RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs);
-	DX12Native::RasterCapture raster;
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
-	DX12Native::ShadowMaskTrace shadows;
+	std::array<DX12Native::ShadowMaskTrace, 2> shadows;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	uint64_t tracedInventoryRevision = 0;
+	std::array<uint32_t, 2> requestedShadowFrame{ UINT32_MAX, UINT32_MAX };
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot

@@ -84,6 +84,7 @@ namespace NativeLLF
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto inventory = Get().AcquireFrame(frame);
+		scene.RequestNativeShadows(frame);
 		scene.BindNativeVisibility(frame);
 		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
@@ -180,7 +181,13 @@ namespace NativeLLF
 		}
 		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
+			if (graphics) {
+				globals::features::dx12NativeScene.RequestNativeShadows(graphics->GetFrameCount(), true);
+				globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount(), true);
+			}
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
+		} else if (graphics && IsWorldGeometry()) {
+			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 		}
 	}
 

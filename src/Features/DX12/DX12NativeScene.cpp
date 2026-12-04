@@ -1,5 +1,6 @@
 #include "DX12NativeScene.h"
 #include "NativeShadowMaterialCapture.h"
+#include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
@@ -94,7 +95,7 @@ void DX12NativeScene::DrawOverlay()
 {
 	if (!IsOverlayVisible() || globals::state->isMapMenuOpen)
 		return;
-	const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount());
+	const auto mask = shadows[0].Get(globals::game::graphicsState->GetFrameCount());
 	if (!mask || mask->debugLights.empty())
 		return;
 	const auto* viewport = ImGui::GetMainViewport();
@@ -109,8 +110,7 @@ void DX12NativeScene::DrawOverlay()
 		if (!Util::GetWorldFocusCoord(RE::NiPoint3{ light.position.x, light.position.y, light.position.z }, uv))
 			continue;
 		const ImVec2 point{ viewport->Pos.x + uv.x * viewport->Size.x, viewport->Pos.y + uv.y * viewport->Size.y };
-		const char* source = mask->quality == DX12Native::kShadowQualityOffloading ? "M" :
-		                                                                             (i < mask->debugPreparedCount ? "P" : "R");
+		const char* source = i < mask->debugPreparedCount ? "P" : "R";
 		const auto label = light.unifiedCount > 1 ?
 		                       std::format("DXR U x{} {:08X} #{}", light.unifiedCount, light.referenceID, i) :
 		                       std::format("DXR {} {:08X} #{}", source, light.referenceID, i);
@@ -194,17 +194,9 @@ bool DX12NativeScene::WantsRenderPassHook() const
 
 bool DX12NativeScene::WantsPreShadowMapsHook() const { return WantsRenderPassHook(); }
 bool DX12NativeScene::WantsOpaqueRasterReadyHook() const { return WantsRenderPassHook(); }
-bool DX12NativeScene::WantsDepthPrepassReadyHook() const { return WantsRenderPassHook(); }
+bool DX12NativeScene::WantsDepthPrepassReadyHook() const { return false; }
 
-void DX12NativeScene::OnDepthPrepassReady()
-{
-	if (!globals::features::dx12Control.UsesNativeLLF() ||
-		!IsNativeFrameReady())
-		return;
-	CS_GPU_PASS("DX12NativeScene::DepthPrepassReady");
-	// The same combined mask is produced. The later hook remains the fallback.
-	OnOpaqueRasterReady();
-}
+void DX12NativeScene::OnDepthPrepassReady() {}
 
 void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid)
 {
@@ -250,44 +242,41 @@ void DX12NativeScene::PreShadowMaps()
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
 	PrepareFogVisibility();
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (!backend) {
-			std::string reason;
-			backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
-		}
-		if (backend)
-			shadows.Prepare(*backend);
-	}
 }
 
-void DX12NativeScene::OnOpaqueRasterReady()
+void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 {
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive())
+	using namespace DX12Native;
+	if (!loaded || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF() ||
+		!globals::game::graphicsState || !globals::state || globals::state->isMapMenuOpen || !IsNativeFrameReady())
 		return;
-	if (!globals::game::graphicsState || !globals::state || globals::state->isMapMenuOpen ||
-		(globals::state->permutationData.ExtraShaderDescriptor &
-			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
-		return;
-	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
+	if (globals::state->permutationData.ExtraShaderDescriptor &
+		static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections))
 		return;
 
-	CS_GPU_PASS("DX12NativeScene::OpaqueRasterReady");
-	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
+	const size_t view = firstPerson ? 1u : 0u;
+	auto& trace = shadows[view];
+	if (requestedShadowFrame[view] == frame)
+		return;
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
-	shadows.BeginFrame(frame);
-	if (shadows.Get(frame))
-		return;
-	shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
-	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame);
+	// The world-camera cache is independent of the currently uploaded
+	// projection. First-person must use its own active pass constants.
+	const auto camera = firstPerson ?
+		(Util::IsFirstPersonPass() ? std::optional{ globals::game::frameBufferCached.nonVR } : std::nullopt) :
+		Util::GetWorldCameraFrameBuffer();
+	if (!camera)
+		return trace.ReportSkipped(ShadowMaskTrace::Outcome::NoCamera);
 	const auto built = acceleration.GetScene();
-	if (!nativeFrame || !built || !built->acceleration ||
-		built->scope != shadowLightScope.load(std::memory_order_acquire) || nativeFrame->scope != built->scope)
-		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoScene);
+	if (!built || !built->acceleration ||
+		built->scope != shadowLightScope.load(std::memory_order_acquire))
+		return trace.ReportSkipped(ShadowMaskTrace::Outcome::NoScene);
+	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame);
+	if (!nativeFrame || nativeFrame->scope != built->scope)
+		return trace.ReportSkipped(ShadowMaskTrace::Outcome::NoScene);
 	if (nativeFrame->sources.empty())
-		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
-
+		return trace.ReportSkipped(ShadowMaskTrace::Outcome::NoLights);
 	if (!backend) {
 		std::string reason;
 		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
@@ -296,31 +285,35 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	}
 
 	if (!characterCasters)
-		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+		characterCasters = std::make_unique<NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope, 1u);
-	PrepareFogVisibility(); // Caster observation, not surface visibility, feeds fog.
 	auto characters = characterCasters->Get(frame, built->scope);
 
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
-	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
-	if (!viewportWidth || !viewportHeight)
-		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
-	const auto camera = Util::GetWorldCameraFrameBuffer();
-	raster.Capture(*backend, Util::GetCurrentSceneDepthSRV(false), camera ? &*camera : nullptr, frame);
-	constexpr float kNativeShadowReach = DX12Native::kNativeSurfaceShadowReach;
-	const DX12Native::ShadowTraceControls controls{
-		.viewportWidth = viewportWidth,
-		.viewportHeight = viewportHeight,
-		.captureDebugLights = WantsLightPreview(),
-		.debugPreparedCount = nativeFrame->preparedCount,
-		.reach = kNativeShadowReach,
-		.overdrive = true,
-		.characters = std::move(characters)
+	const uint32_t width = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
+	const uint32_t height = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
+	if (!width || !height)
+		return trace.ReportSkipped(ShadowMaskTrace::Outcome::NoCamera);
+	const float nearDistance = globals::game::cameraNear ? std::max(*globals::game::cameraNear, 0.01f) : 0.1f;
+	const float farDistance = globals::game::cameraFar ? std::max(*globals::game::cameraFar, nearDistance + 1.0f) : 100000.0f;
+	ShadowTraceControls controls{
+		.viewportWidth = width,
+		.viewportHeight = height,
+		.captureDebugLights = !firstPerson && WantsLightPreview(),
+		.reach = kNativeSurfaceShadowReach,
+		.primaryNear = firstPerson ? 0.01f : nearDistance,
+		.primaryFar = farDistance,
+		.camera = *camera,
+		.firstPerson = firstPerson
 	};
-	shadows.Dispatch(*backend, raster.Get(frame), built, *nativeFrame, frame, controls);
-	tracedInventoryRevision = nativeFrame->revision;
-	BindNativeVisibility(frame);
+	requestedShadowFrame[view] = frame;
+	trace.Request(*backend, built, nativeFrame, frame, std::move(controls), std::move(characters));
+}
+
+void DX12NativeScene::OnOpaqueRasterReady()
+{
+	// Fog retains its independent caster and grid publication lifecycle.
+	PrepareFogVisibility();
 }
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
@@ -441,8 +434,8 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
-		raster.Reset();
-		shadows.Reset();
+		for (auto& trace : shadows) trace.Reset();
+		requestedShadowFrame.fill(UINT32_MAX);
 		acceleration.Reset();
 		geometryCapture.Reset();
 	}
@@ -462,8 +455,8 @@ void DX12NativeScene::OnRuntimeDisabled()
 		return;
 	nativeSessionStarted = false;
 	shadowLightScope.store(0, std::memory_order_release);
-	raster.Reset();
-	shadows.Reset();
+	for (auto& trace : shadows) trace.Reset();
+	requestedShadowFrame.fill(UINT32_MAX);
 	acceleration.Stop();
 	geometryCapture.Reset();
 }
@@ -512,7 +505,7 @@ json DX12NativeScene::GetStatus() const
 		{ "heightFog", fogVisibility[0].GetStatus() },
 		{ "viewAtmosphereFog", fogVisibility[1].GetStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
-		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
+		{ "combinedShadowMask", globals::features::dx12Control.UsesNativeLLF() } };
 	if (const auto scheduler = DX12::PeekTaskScheduler()) {
 		const auto pool = scheduler->Snapshot();
 		json lanes = json::object();
@@ -562,8 +555,8 @@ json DX12NativeScene::GetStatus() const
 	}
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
-	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
-		{ "producedVisibilitySlices", shadows.LastVisibilityCount() } };
+	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows[0].LastOutcome()) }, { "lights", shadows[0].LastLightCount() },
+		{ "samples", shadows[0].LastSampleCount() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) } };
 	if (characterCasters) {
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
@@ -663,46 +656,42 @@ void DX12NativeScene::RetireNativeVisibility()
 	auto held = std::move(boundCurrent);
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
-	tracedInventoryRevision = 0;
 }
 
-void DX12NativeScene::BindNativeVisibility(uint32_t frame)
+void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 {
 	using namespace DX12Native;
-	if (boundCurrent && boundCurrent->frame != frame)
-		RetireNativeVisibility();
 	if (!backend || !globals::features::dx12Control.UsesNativeLLF())
 		return;
-	const auto traced = shadows.Get(frame);
+	const auto traced = shadows[firstPerson ? 1u : 0u].Get(frame);
 	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!inventory || inventory->revision != tracedInventoryRevision || !traced ||
-		!traced->lightVisibility || !traced->lightVisibilityFence || !traced->lightVisibilityValue) {
+	if (boundCurrent && boundCurrent != traced)
 		RetireNativeVisibility();
+	if (!inventory || !traced || traced->inventory.get() != inventory.get() ||
+		traced->scene->scope != shadowLightScope.load(std::memory_order_acquire) ||
+		!traced->mask || !traced->distance || !traced->sharedReady || !traced->sharedValue)
+		return;
+	if (boundCurrent == traced)
+		return;
+	try {
+		if (!nativeVisibilityConsumed.fence11)
+			nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
+		if (FAILED(backend->d3d11Context->Wait(traced->sharedReady.get(), traced->sharedValue)))
+			return;
+	} catch (...) {
 		return;
 	}
-	if (boundCurrent != traced) {
-		try {
-			if (!nativeVisibilityConsumed.fence11)
-				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
-			if (FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue)))
-				return;
-		} catch (...) {
-			return;
-		}
-		boundCurrent = traced;
-
-	}
-	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
-	ID3D11ShaderResourceView* depth = boundCurrent->raster && boundCurrent->raster->depth ? boundCurrent->raster->depth->srv : nullptr;
+	boundCurrent = traced;
+	ID3D11ShaderResourceView* visibility = boundCurrent->mask->srv;
+	ID3D11ShaderResourceView* distance = boundCurrent->distance->srv;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
-	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &depth);
+	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_RECEIVER_DEPTH_SLOT, 1, &distance);
 }
 
 uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
 {
 	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!boundCurrent || boundCurrent->frame != frame || !inventory || inventory->revision != tracedInventoryRevision ||
-		index >= boundCurrent->visibilityLightCount || index >= inventory->raster.size())
+	if (!inventory || index >= inventory->raster.size())
 		return DX12Native::kNoLightShadow;
 	return inventory->raster[index].nativeShadow;
 }
