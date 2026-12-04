@@ -5,6 +5,7 @@
 #include "../NativeLLF/NativeLLF.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
+#include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
 #include <algorithm>
@@ -262,6 +263,7 @@ namespace DX12Native
 			const std::shared_ptr<const NativeLLF::Frame>& inventory, uint32_t frameNumber, const ShadowTraceControls& controls,
 			const std::shared_ptr<const CharacterCasterFrame>& characters)
 		{
+			ZoneScopedN("NativeShadow::Dispatch");
 			std::shared_ptr<ShadowMaskFrame> attempted;
 			bool submitted = false;
 			try {
@@ -323,7 +325,8 @@ namespace DX12Native
 				BufferSrv(device, positions, UINT(positions->GetDesc().Width / 12), 12, Cpu(f, step, 13));
 				BufferSrv(device, packed->flags.get(), constants.lights, 16, Cpu(f, step, 14));
 				BufferSrv(device, packed->rooms.get(), constants.rooms, 16, Cpu(f, step, 15));
-				TextureUav(device, f.rawMask.get(), Cpu(f, step, 16));
+				auto* traceOutput = controls.reconstruct ? f.rawMask.get() : f.mask->resource.get();
+				TextureUav(device, traceOutput, Cpu(f, step, 16));
 				TextureUav(device, f.distance->resource.get(), Cpu(f, step, 17));
 				TextureUav(device, f.identity.get(), Cpu(f, step, 18));
 				TextureSrv(device, f.rawMask.get(), Cpu(f, step, 19));
@@ -342,20 +345,26 @@ namespace DX12Native
 				cmd->SetComputeRootDescriptorTable(2, Gpu(f, step, 0));
 				cmd->SetComputeRootDescriptorTable(3, Gpu(f, step, 16));
 				cmd->SetComputeRootConstantBufferView(4, f.constants->GetGPUVirtualAddress());
-				for (auto* resource : { f.rawMask.get(), f.distance->resource.get(), f.identity.get(), f.mask->resource.get() })
+				for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
 					Transition(cmd, resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				cmd->Dispatch((f.width + 7) / 8, (f.height + 7) / 8, kLayers);
-				for (auto* resource : { f.rawMask.get(), f.distance->resource.get(), f.identity.get() })
-					Transition(cmd, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-				cmd->SetPipelineState(reconstructionPipeline.get());
-				cmd->SetComputeRootSignature(reconstructionRoot.get());
-				cmd->SetComputeRootDescriptorTable(0, Gpu(f, step, 19));
-				cmd->SetComputeRootDescriptorTable(1, Gpu(f, step, 22));
-				cmd->SetComputeRootConstantBufferView(2, f.constants->GetGPUVirtualAddress() + kReconstructionOffset);
-				cmd->Dispatch((f.width + 7) / 8, (f.height + 7) / 8, kLayers);
-				for (auto* resource : { f.rawMask.get(), f.distance->resource.get(), f.identity.get() })
-					Transition(cmd, resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-				Transition(cmd, f.mask->resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				cmd->Dispatch((f.width + 7) / 8, (f.height + 7) / 8, 1);
+				if (controls.reconstruct) {
+					Transition(cmd, f.mask->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+					for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
+						Transition(cmd, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+					cmd->SetPipelineState(reconstructionPipeline.get());
+					cmd->SetComputeRootSignature(reconstructionRoot.get());
+					cmd->SetComputeRootDescriptorTable(0, Gpu(f, step, 19));
+					cmd->SetComputeRootDescriptorTable(1, Gpu(f, step, 22));
+					cmd->SetComputeRootConstantBufferView(2, f.constants->GetGPUVirtualAddress() + kReconstructionOffset);
+					cmd->Dispatch((f.width + 7) / 8, (f.height + 7) / 8, 1);
+					for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
+						Transition(cmd, resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+					Transition(cmd, f.mask->resource.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				} else {
+					for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
+						Transition(cmd, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+				}
 				DX::ThrowIfFailed(cmd->Close());
 
 				DX::ThrowIfFailed(backend.commandQueue->Wait(scene->producerFence.get(), scene->producerValue));
@@ -402,23 +411,23 @@ namespace DX12Native
 		auto result = state->published.load(std::memory_order_acquire);
 		return result && result->frame == frame ? result : nullptr;
 	}
-	void ShadowMaskTrace::Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
+	bool ShadowMaskTrace::Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
 		std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters)
 	{
 		if (!scene || !scene->acceleration || !scene->producerFence || !scene->receiverGeometry.resources[0])
-			return ReportSkipped(Outcome::NoScene);
+			{ ReportSkipped(Outcome::NoScene); return false; }
 		if (!inventory || !inventory->shadowHierarchy || !inventory->shadowHierarchy->prepared || !inventory->shadowHierarchy->dynamic ||
 			inventory->scope != scene->scope || inventory->packedEmitters.empty() ||
 			inventory->packedEmitters.size() != inventory->shadowRoomFlags.size())
-			return ReportSkipped(Outcome::NoLights);
+			{ ReportSkipped(Outcome::NoLights); return false; }
 		if (!controls.viewportWidth || !controls.viewportHeight)
-			return ReportSkipped(Outcome::NoCamera);
+			{ ReportSkipped(Outcome::NoCamera); return false; }
 		auto job = state;
 		if (Get(frame))
-			return;
+			return true;
 		if (job->busy.exchange(true, std::memory_order_acq_rel))
-			return ReportSkipped(Outcome::Busy);
+			{ ReportSkipped(Outcome::Busy); return false; }
 		job->outcome.store(Outcome::Queued);
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -432,9 +441,10 @@ namespace DX12Native
 						}
 						job->busy.store(false, std::memory_order_release);
 					}))
-				return;
+				return true;
 		} catch (...) {}
 		job->busy.store(false, std::memory_order_release);
 		job->outcome.store(Outcome::Failed);
+		return false;
 	}
 }

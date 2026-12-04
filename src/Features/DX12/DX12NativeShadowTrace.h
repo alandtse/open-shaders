@@ -21,6 +21,7 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		uint32_t samples = SampledShadow::kSampledShadowDefaultSamples;
 		bool captureDebugLights = false;
+		bool reconstruct = true;
 		float reach = 1.0f, nearExclusionRadius = 0.0f;
 		float primaryNear = 0.1f, primaryFar = 100000.0f;
 		globals::FrameBuffer camera{};
@@ -61,7 +62,7 @@ namespace DX12Native
 		uint32_t LastSampleCount() const;
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
 		// All resource creation, upload and command recording is worker-owned.
-		void Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
+		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
 			std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, ShadowTraceControls controls,
 			std::function<std::shared_ptr<const CharacterCasterFrame>()> resolveCharacters);
 	private:

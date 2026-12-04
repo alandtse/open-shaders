@@ -261,8 +261,8 @@ namespace DX12
 			using L = TaskLane;
 			// Weighted round robin: latency-sensitive lighting during gameplay,
 			// residency work during loads. Every eligible lane gets service.
-			constexpr std::array gameplay{ L::LightCollection, L::Grouping, L::Acceleration, L::Clusters, L::RuntimeGeometry,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::Clusters, L::FogVisibility, L::SurfaceVisibility };
+			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration, L::Clusters,
+				L::SurfaceVisibility, L::RuntimeGeometry, L::SceneDecode, L::ScenePrepare, L::SceneModel, L::LightCollection, L::Grouping, L::FogVisibility };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
 			const auto& order = loading ? load : gameplay;
