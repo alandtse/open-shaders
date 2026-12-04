@@ -18,6 +18,7 @@ namespace DX12Native
 	{
 		std::shared_ptr<const DX12::Shape> shape;
 		winrt::com_ptr<ID3D12Resource> acceleration;
+		uint64_t offset = 0;
 	};
 
 	struct TopLevel

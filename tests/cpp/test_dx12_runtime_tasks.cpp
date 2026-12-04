@@ -825,7 +825,17 @@ TEST_CASE("Static bottom levels batch at aligned offsets until the video budget 
 	CHECK(all.slices[2].scratch == 768);
 	CHECK(all.sourceBytes == 520);
 	CHECK(all.scratchBytes == 776);
+	CHECK(all.slices[1].result == kPage);
+	CHECK(all.slices[2].result == 2 * kPage);
 	CHECK(all.resultBytes == 3 * kPage);
+
+	BottomBatch packed;
+	for (const auto& request : { BottomRequest{ 100, 300, 1000 }, BottomRequest{ 40, 20, 500 }, BottomRequest{ 8, 8, 64 } })
+		CHECK(packed.Add(request, 256, 3 * kPage, committed));
+	REQUIRE(packed.slices.size() == 3);
+	CHECK(packed.slices[1].result == 1024);
+	CHECK(packed.slices[2].result == 1536);
+	CHECK(packed.resultBytes == 1600);
 
 	const auto two = plan(4 * kPage);
 	CHECK(two.slices.size() == 2);
