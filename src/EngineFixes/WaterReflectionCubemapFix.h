@@ -12,6 +12,8 @@ struct WaterReflectionCubemapFix : EngineFix
 	static bool IsExteriorReflectionCamera(const RE::NiAVObject* camera);
 	/** @brief Whether the exterior fallback has drawn into the cubemap since its last clear. */
 	static bool HasExteriorCapture() { return captureCell != nullptr; }
+	/** @brief Frame count excluding scheduled pauses between exterior captures. */
+	static uint GetCaptureFrame();
 	/** @brief Records a drawn cubemap face so the exterior fallback can skip this frame. */
 	static void OnCubemapRendered();
 	/** @brief Return true when a water camera starts a capture at a distant origin. */
