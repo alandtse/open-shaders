@@ -11,9 +11,9 @@ StructuredBuffer<NativeLightHierarchyNode> DynamicHierarchy : register(t10);
 StructuredBuffer<uint4> NativeRoomFlags : register(t17);
 StructuredBuffer<uint4> NativeRoomIdentities : register(t18);
 
-RWTexture2DArray<float2> ShadowMask : register(u0);
-RWTexture2DArray<float> ReceiverDistance : register(u1);
-RWTexture2DArray<uint2> ReceiverIdentity : register(u2);
+RWTexture2D<float2> ShadowMask : register(u0);
+RWTexture2D<float> ReceiverDistance : register(u1);
+RWTexture2D<uint2> ReceiverIdentity : register(u2);
 
 struct NativeCamera
 {
@@ -24,14 +24,14 @@ struct NativeCamera
 
 cbuffer NativeShadowInputs : register(b0)
 {
-	NativeCamera Cameras[2];
+	NativeCamera Camera;
 	uint2 Size;
 	uint FrameIndex;
 	uint LightCount;
 	uint PreparedNodeCount;
 	uint DynamicNodeCount;
 	uint DynamicSceneEnabled;
-	uint FirstPersonEnabled;
+	uint FirstPerson;
 	uint SampleBudget;
 	float Reach;
 	float NearExclusionRadius;
@@ -71,7 +71,7 @@ bool NativeRoomEligible(uint light, uint room)
 
 static const uint NativeEmitterStride = 4u;
 
-void Publish(uint3 pixel, float visibility, uint state, NativeReceiver receiver)
+void Publish(uint2 pixel, float visibility, uint state, NativeReceiver receiver)
 {
 	ShadowMask[pixel] = float2(visibility, float(state));
 	ReceiverDistance[pixel] = receiver.status == NativeTraceHit ? receiver.distance : 0.0f;
@@ -108,18 +108,17 @@ uint TraceVisibility(NativeReceiver receiver, float3 target, float exclusionRadi
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-	uint3 pixel = id;
-	if (any(pixel.xy >= Size) || pixel.z >= 2u)
+	uint2 pixel = id.xy;
+	if (any(pixel >= Size))
 		return;
 
 	RayDesc primary;
 	NativeReceiver receiver = (NativeReceiver)0;
-	NativeCamera camera = Cameras[pixel.z];
-	if ((pixel.z != 0u && FirstPersonEnabled == 0u) || !NativeMakePrimaryRay(pixel.xy, Size, camera.inverseProjection, camera.inverseView, camera.positionAdjust.xyz, PrimaryNear, PrimaryFar, primary)) {
+	if (!NativeMakePrimaryRay(pixel, Size, Camera.inverseProjection, Camera.inverseView, Camera.positionAdjust.xyz, PrimaryNear, PrimaryFar, primary)) {
 		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
 		return;
 	}
-	receiver = NativeTraceClosestReceiver(Scene, DynamicScene, DynamicSceneEnabled != 0u, pixel.z != 0u, primary);
+	receiver = NativeTraceClosestReceiver(Scene, DynamicScene, DynamicSceneEnabled != 0u, FirstPerson != 0u, primary);
 	if (receiver.status != NativeTraceHit) {
 		Publish(pixel, 1.0f, kSampledShadowInvalid, receiver);
 		return;
@@ -147,7 +146,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	uint samples = clamp(SampleBudget, 1u, kSampledShadowMaxSamples);
 	[loop] for (uint sampleIndex = 0u; sampleIndex < samples; ++sampleIndex) {
 		// Independent dimensions for emitter selection and area sampling.
-		float u = (float(sampleIndex) + NativeShadowRandom(pixel.xy, FrameIndex, sampleIndex, 0u)) / float(samples);
+		float u = (float(sampleIndex) + NativeShadowRandom(pixel, FrameIndex, sampleIndex, 0u)) / float(samples);
 		NativeLightSample light = NativeSampleLight(PreparedHierarchy, PreparedNodeCount, DynamicHierarchy,
 			DynamicNodeCount, receiver.position, Reach, u);
 		if (light.index == NativeLightInvalid)
@@ -165,8 +164,8 @@ void main(uint3 id : SV_DispatchThreadID)
 		float weight = NativeLightInfluence(positionRadius, emission, cone, receiver.position, receiver.normal, Reach);
 		if (weight <= 0.0f)
 			continue;
-		float2 random = float2(NativeShadowRandom(pixel.xy, FrameIndex, sampleIndex, 1u),
-			NativeShadowRandom(pixel.xy, FrameIndex, sampleIndex, 2u));
+		float2 random = float2(NativeShadowRandom(pixel, FrameIndex, sampleIndex, 1u),
+			NativeShadowRandom(pixel, FrameIndex, sampleIndex, 2u));
 		float3 target = NativeSampleEmitter(receiver.position, positionRadius.xyz,
 			emission.z * max(EmitterRadiusScale, 0.0f), random);
 		float exclusion = NearExclusionRadius * max(1.0f, Emitters[base + 3u].x);

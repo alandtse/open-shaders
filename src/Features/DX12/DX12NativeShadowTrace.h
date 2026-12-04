@@ -22,11 +22,11 @@ namespace DX12Native
 		bool captureDebugLights = false;
 		float reach = 1.0f, nearExclusionRadius = 0.0f;
 		float primaryNear = 0.1f, primaryFar = 100000.0f;
-		globals::FrameBuffer worldCamera{};
-		std::optional<globals::FrameBuffer> firstPersonCamera;
+		globals::FrameBuffer camera{};
+		bool firstPerson = false;
 	};
 
-	// Fixed output extent (world and first-person), independent of inventory size.
+	// Fixed output extent per camera view, independent of inventory size.
 	// All referenced producer resources remain alive through this dispatch fence.
 	struct ShadowMaskFrame
 	{

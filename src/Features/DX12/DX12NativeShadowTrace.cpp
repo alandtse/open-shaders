@@ -17,18 +17,18 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr UINT kLayers = 2, kDescriptors = 23;
+		constexpr UINT kLayers = 1, kDescriptors = 23;
 		struct Camera { Matrix inverseProjection, inverseView; float4 positionAdjust; };
 		struct Constants
 		{
-			Camera cameras[kLayers];
+			Camera camera;
 			uint32_t width, height, frame, lights;
-			uint32_t preparedNodes, dynamicNodes, dynamicEnabled, firstPersonEnabled;
+			uint32_t preparedNodes, dynamicNodes, dynamicEnabled, firstPerson;
 			uint32_t samples; float reach, nearExclusion, emitterScale;
 			float primaryNear, primaryFar, receiverBias, emitterBias;
 			uint32_t rooms, padding[3];
 		};
-		static_assert(sizeof(Camera) == 144 && sizeof(Constants) == 368);
+		static_assert(sizeof(Camera) == 144 && sizeof(Constants) == 224);
 		struct Reconstruction { uint32_t width, height; float absoluteTolerance, relativeTolerance; };
 		constexpr UINT kReconstructionOffset = 512;
 
@@ -87,17 +87,15 @@ namespace DX12Native
 			D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
 			desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			desc.Format = resource->GetDesc().Format;
-			desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-			desc.Texture2DArray.MipLevels = 1;
-			desc.Texture2DArray.ArraySize = kLayers;
+			desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			desc.Texture2D.MipLevels = 1;
 			device->CreateShaderResourceView(resource, &desc, cpu);
 		}
 		void TextureUav(ID3D12Device* device, ID3D12Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu)
 		{
 			D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
 			desc.Format = resource->GetDesc().Format;
-			desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-			desc.Texture2DArray.ArraySize = kLayers;
+			desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			device->CreateUnorderedAccessView(resource, nullptr, &desc, cpu);
 		}
 		void Transition(ID3D12GraphicsCommandList* cmd, ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
@@ -299,10 +297,10 @@ namespace DX12Native
 				}
 				const auto camera = [](const globals::FrameBuffer& view) { return Camera{ view.CameraProjInverse, view.CameraViewInverse, view.CameraPosAdjust }; };
 				const auto samples = std::clamp(controls.samples, 1u, SampledShadow::kSampledShadowMaxSamples);
-				Constants constants{ { camera(controls.worldCamera), camera(controls.firstPersonCamera.value_or(controls.worldCamera)) },
+				Constants constants{ camera(controls.camera),
 					f.width, f.height, frameNumber, uint32_t(inventory->packedEmitters.size()),
 					uint32_t(packed->prepared->nodes.size()), uint32_t(packed->dynamic->nodes.size()), f.characters ? 1u : 0u,
-					controls.firstPersonCamera ? 1u : 0u, samples, controls.reach, controls.nearExclusionRadius, 1.0f,
+					controls.firstPerson ? 1u : 0u, samples, controls.reach, controls.nearExclusionRadius, 1.0f,
 					controls.primaryNear, controls.primaryFar, 0.1f, 0.1f, uint32_t(inventory->shadowRoomIdentities.size()), {} };
 				const Reconstruction reconstruction{ f.width, f.height, 1.0f, 0.002f };
 				void* mapped = nullptr;
