@@ -84,15 +84,18 @@ namespace NativeLLF
 	{
 		auto& scene = globals::features::dx12NativeScene;
 		const auto inventory = Get().AcquireFrame(frame);
-		scene.RequestNativeShadows(frame);
-		scene.BindNativeVisibility(frame);
 		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
 
-		// The producer hook owns requests; DX11 only acquires completed
+		// Submit the current world mask before publishing the DX11 light buffer.
+		// This is an ordered CPU submission, not a GPU completion wait.
+		scene.RequestNativeShadows(frame);
+		scene.BindNativeVisibility(frame);
+
+		// The producer hook owns cluster requests; DX11 only acquires completed
 		// spatial generations. Unculled delivery is correct on a cold start.
 		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
@@ -187,6 +190,7 @@ namespace NativeLLF
 			}
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		} else if (graphics && IsWorldGeometry()) {
+			globals::features::dx12NativeScene.RequestNativeShadows(graphics->GetFrameCount());
 			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
 		}
 	}

@@ -13,7 +13,6 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "RE/M/MainMenu.h"
-#include "RE/P/PlayerCamera.h"
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
 #include "State.h"
@@ -244,23 +243,6 @@ void DX12NativeScene::PreShadowMaps()
 		ClearShadowLatch();
 		latchedShadowFrame = frame;
 	}
-	// Reusable outputs and failure completion lists are prepared independently
-	// of light/TLAS availability, rather than inside the frame-critical job.
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (!backend) {
-			std::string reason;
-			backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
-		}
-		if (backend) {
-			const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-			if (std::isfinite(viewport.x) && std::isfinite(viewport.y) && viewport.x > 0.0f && viewport.y > 0.0f) {
-				shadows[0].Prepare(*backend, uint32_t(viewport.x), uint32_t(viewport.y));
-				const auto* camera = RE::PlayerCamera::GetSingleton();
-				if (camera && camera->IsInFirstPerson())
-					shadows[1].Prepare(*backend, uint32_t(viewport.x), uint32_t(viewport.y));
-			}
-		}
-	}
 	auto grid = globals::features::dx12Resources.GetGrid();
 	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
 		shadowLightScope.store(0, std::memory_order_release);
@@ -339,7 +321,7 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 	};
 	if (trace.Request(*backend, built, nativeFrame, frame, std::move(controls), std::move(characters))) {
 		requestedShadowFrame[view] = frame;
-		reservedShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
+		submittedShadowFrames[view].fetch_add(1, std::memory_order_relaxed);
 	}
 }
 
@@ -593,8 +575,8 @@ json DX12NativeScene::GetStatus() const
 		{ "samples", shadows[0].LastSampleCount() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
 		{ "missedWorldSubmissions", missedShadowSubmissions[0].load(std::memory_order_relaxed) },
 		{ "missedFirstPersonSubmissions", missedShadowSubmissions[1].load(std::memory_order_relaxed) },
-		{ "reservedWorldFrames", reservedShadowFrames[0].load(std::memory_order_relaxed) },
-		{ "reservedFirstPersonFrames", reservedShadowFrames[1].load(std::memory_order_relaxed) },
+		{ "submittedWorldFrames", submittedShadowFrames[0].load(std::memory_order_relaxed) },
+		{ "submittedFirstPersonFrames", submittedShadowFrames[1].load(std::memory_order_relaxed) },
 		{ "worldBindings", boundShadowFrames[0].load(std::memory_order_relaxed) },
 		{ "firstPersonBindings", boundShadowFrames[1].load(std::memory_order_relaxed) } };
 	if (characterCasters) {
@@ -716,8 +698,8 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 		latchedShadowFrame = frame;
 	}
 	const size_t view = firstPerson ? 1u : 0u;
-	// A reservation is immutable and already carries its future completion
-	// fence. Never latch a missing publication or wait for worker recording.
+	// Only a successfully submitted mask can be bound. GPU completion
+	// is ordered by the shared fence; no CPU fence wait is needed.
 	if (!latchedShadows[view]) {
 		const auto traced = shadows[view].Get(frame);
 		const auto inventory = NativeLLF::Get().Get(frame);

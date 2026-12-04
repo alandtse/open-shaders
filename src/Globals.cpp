@@ -403,17 +403,10 @@ namespace globals
 	{
 		static void thunk(ID3D11DeviceContext* This, ID3D11Resource* pResource, UINT Subresource)
 		{
-			const bool cameraPublished = *globals::game::perFrame.get() == pResource && globals::game::mappedFrameBuffer;
-			if (cameraPublished)
+			if (*globals::game::perFrame.get() == pResource && globals::game::mappedFrameBuffer) {
 				CacheFramebuffer();
+			}
 			func(This, pResource, Subresource);
-
-			// Capture the exact first-person projection at camera upload, before
-			// the first geometry consumer. No depth or raster visibility input.
-			if (cameraPublished && !globals::game::isVR && globals::features::dx12Control.UsesNativeLLF() &&
-				globals::game::graphicsState && globals::game::currentAccumulator.get() &&
-				globals::features::dx12NativeScene.IsNativeFrameReady() && Util::IsFirstPersonPass())
-				globals::features::dx12NativeScene.RequestNativeShadows(globals::game::graphicsState->GetFrameCount(), true);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
