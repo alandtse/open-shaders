@@ -7,7 +7,9 @@
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
+#include <Windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <directx/d3dx12.h>
 #include <stdexcept>
@@ -31,6 +33,14 @@ namespace DX12Native
 		static_assert(sizeof(Camera) == 144 && sizeof(Constants) == 224);
 		struct Reconstruction { uint32_t width, height; float absoluteTolerance, relativeTolerance; };
 		constexpr UINT kReconstructionOffset = 512;
+		constexpr UINT kTimingCount = 3;
+		constexpr float kBudgetReserveMs = 0.4f;
+		constexpr size_t kBudgetHistory = 16;
+		uint64_t QpcNow()
+		{
+			LARGE_INTEGER value{};
+			return QueryPerformanceCounter(&value) ? uint64_t(value.QuadPart) : 0;
+		}
 
 		winrt::com_ptr<ID3D12Resource> Upload(ID3D12Device* device, uint64_t bytes, const void* data = nullptr)
 		{
@@ -126,6 +136,109 @@ namespace DX12Native
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<const LightResources> lights;
 		VideoMemoryBudget budget;
+		uint64_t gpuFrequency = 0, qpcFrequency = 0;
+		uint32_t density = 8, overrun = 0, headroom = 0;
+		uint32_t historyCount = 0, historyCursor = 0;
+		std::array<float, kBudgetHistory> costs{}, budgets{};
+		std::atomic<uint32_t> lastDensity{ 8 };
+		std::atomic<float> lastGpuMs{ 0 }, lastBudgetMs{ 0 }, lastQueueMs{ 0 };
+		bool adaptive = false;
+		uint32_t previousWidth = 0, previousHeight = 0, previousMinimum = 4;
+		uint64_t previousScope = 0;
+		float previousUtilization = 0.7f;
+
+		void ResetHistory()
+		{
+			historyCount = historyCursor = overrun = headroom = 0;
+		}
+
+		void ConfigureBudget(const ShadowTraceControls& controls, uint64_t scope)
+		{
+			const bool enabled = controls.dynamicBudget && controls.reconstruct && gpuFrequency && qpcFrequency;
+			const auto minimum = std::clamp(controls.minimumDensity, 4u, 8u);
+			const auto utilization = std::isfinite(controls.budgetUtilization) ? std::clamp(controls.budgetUtilization, 0.25f, 1.0f) : 0.7f;
+			if (enabled != adaptive || previousWidth != controls.viewportWidth || previousHeight != controls.viewportHeight ||
+				previousScope != scope || previousMinimum != minimum || previousUtilization != utilization) {
+				adaptive = enabled;
+				density = 8;
+				ResetHistory();
+				for (auto& slot : slots)
+					if (slot)
+						slot->timingPending = false;
+				previousWidth = controls.viewportWidth;
+				previousHeight = controls.viewportHeight;
+				previousScope = scope;
+				previousMinimum = minimum;
+				previousUtilization = utilization;
+			}
+		}
+
+		void ReadTiming(ShadowMaskFrame& f)
+		{
+			if (!f.timingPending)
+				return;
+			f.timingPending = false;
+			if (!adaptive || !f.consumerQpc || !f.requestQpc || !f.submitQpc ||
+				f.consumerQpc < f.requestQpc || f.submitQpc < f.requestQpc || !f.timingReadback)
+				return;
+			const D3D12_RANGE read{ 0, sizeof(uint64_t) * kTimingCount };
+			void* data = nullptr;
+			if (FAILED(f.timingReadback->Map(0, &read, &data)))
+				return;
+			std::array<uint64_t, kTimingCount> ticks{};
+			std::memcpy(ticks.data(), data, sizeof(ticks));
+			const D3D12_RANGE noWrite{};
+			f.timingReadback->Unmap(0, &noWrite);
+			if (ticks[0] > ticks[1] || ticks[1] > ticks[2])
+				return;
+			const float gpuMs = float(double(ticks[2] - ticks[0]) * 1000.0 / double(gpuFrequency));
+			// Calibration is optional; when unavailable, count measured GPU work
+			// only. The consumer CPU submission timestamp is a deadline proxy,
+			// not a measurement of the DX11 GPU reaching its queue wait.
+			float queueMs = 0.0f;
+			if (f.calibrationValid) {
+				const double startOffsetMs = (double(ticks[0]) - double(f.calibratedGpu)) * 1000.0 / double(gpuFrequency);
+				const double submitOffsetMs = (double(f.submitQpc) - double(f.calibratedCpu)) * 1000.0 / double(qpcFrequency);
+				queueMs = float(std::max(0.0, startOffsetMs - submitOffsetMs));
+			}
+			const double windowMs = double(f.consumerQpc - f.requestQpc) * 1000.0 / double(qpcFrequency);
+			const double cpuMs = double(f.submitQpc - f.requestQpc) * 1000.0 / double(qpcFrequency);
+			const float available = float(std::max(0.0, windowMs - cpuMs - kBudgetReserveMs)) * previousUtilization;
+			lastGpuMs.store(gpuMs, std::memory_order_relaxed);
+			lastQueueMs.store(queueMs, std::memory_order_relaxed);
+			lastBudgetMs.store(available, std::memory_order_relaxed);
+			if (f.density != density || !std::isfinite(gpuMs) || !std::isfinite(queueMs))
+				return;
+			costs[historyCursor] = gpuMs + queueMs;
+			budgets[historyCursor] = available;
+			historyCursor = (historyCursor + 1u) % kBudgetHistory;
+			historyCount = std::min(historyCount + 1u, uint32_t(kBudgetHistory));
+			float cost = 0.0f, target = 0.0f;
+			for (uint32_t i = 0; i < historyCount; ++i) {
+				cost += costs[i];
+				target += budgets[i];
+			}
+			if (cost > target) {
+				headroom = 0;
+				if (++overrun >= 2u && density > previousMinimum) {
+					--density;
+					ResetHistory();
+				}
+			} else {
+				overrun = 0;
+				const float ratio = float(density + 1u) / float(density);
+				// Conservative estimate: assume all measured work scales with
+				// secondary density, plus a 15% upscale reserve.
+				if (density < 8u && cost * ratio * ratio * 1.15f < target) {
+					if (++headroom >= 30u) {
+						++density;
+						ResetHistory();
+					}
+				} else {
+					headroom = 0;
+				}
+			}
+		}
 
 		~State()
 		{
@@ -186,6 +299,11 @@ namespace DX12Native
 			create(trace, "TraceNativeShadowMask.dxil", traceRoot, tracePipeline);
 			create(reconstruct, "ReconstructNativeShadowMask.dxil", reconstructionRoot, reconstructionPipeline);
 			ready.Create(device, backend.d3d11Device.get(), "DX12NativeScene::PerLightShadowReady");
+			LARGE_INTEGER frequency{};
+			if (QueryPerformanceFrequency(&frequency))
+				qpcFrequency = uint64_t(frequency.QuadPart);
+			if (FAILED(backend.commandQueue->GetTimestampFrequency(&gpuFrequency)))
+				gpuFrequency = 0;
 		}
 
 		std::shared_ptr<const LightResources> PrepareLights(const std::shared_ptr<const NativeLLF::Frame>& inventory)
@@ -264,6 +382,19 @@ namespace DX12Native
 			DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(frame->allocator.put())));
 			DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame->allocator.get(), nullptr, IID_PPV_ARGS(frame->commands.put())));
 			DX::ThrowIfFailed(frame->commands->Close());
+			if (gpuFrequency && qpcFrequency) {
+				D3D12_QUERY_HEAP_DESC query{};
+				query.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+				query.Count = kTimingCount;
+				const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+				const auto desc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(uint64_t) * kTimingCount);
+				if (FAILED(device->CreateQueryHeap(&query, IID_PPV_ARGS(frame->timingQueries.put()))) ||
+					FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+						D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(frame->timingReadback.put())))) {
+					frame->timingQueries = nullptr;
+					frame->timingReadback = nullptr;
+				}
+			}
 
 			return frame;
 		}
@@ -288,11 +419,16 @@ namespace DX12Native
 				auto packed = PrepareLights(inventory);
 				f.lightResources = packed;
 				const auto camera = [](const globals::FrameBuffer& view) { return Camera{ view.CameraProjInverse, view.CameraViewInverse, view.CameraPosAdjust }; };
-				const auto stride = controls.reconstruct ? std::clamp(controls.traceStride, 1u, 3u) : 1u;
+				const auto stride = controls.reconstruct && !adaptive ? std::clamp(controls.traceStride, 1u, 3u) : 1u;
+				const bool timing = adaptive && f.timingQueries && f.timingReadback;
+				f.density = timing ? density : 8u;
+				f.timingPending = false;
+				f.consumerQpc = 0;
+				f.calibrationValid = false;
 				Constants constants{ camera(controls.camera),
 					f.width, f.height, frameNumber, uint32_t(inventory->packedEmitters.size()),
 					f.words, stride, f.characters ? 1u : 0u,
-					controls.firstPerson ? 1u : 0u, 0u, controls.reach, controls.nearExclusionRadius, 0.0f,
+					controls.firstPerson ? 1u : 0u, timing ? f.density : 0u, controls.reach, controls.nearExclusionRadius, 0.0f,
 					controls.primaryNear, controls.primaryFar, 0.1f, 0.1f, uint32_t(inventory->shadowRoomIdentities.size()), {} };
 				const Reconstruction reconstruction{ f.width, f.height, 1.0f, 0.002f };
 				void* mapped = nullptr;
@@ -336,9 +472,13 @@ namespace DX12Native
 				cmd->SetComputeRootDescriptorTable(2, Gpu(f, step, 0));
 				cmd->SetComputeRootDescriptorTable(3, Gpu(f, step, 14));
 				cmd->SetComputeRootConstantBufferView(4, f.constants->GetGPUVirtualAddress());
+				if (timing)
+					cmd->EndQuery(f.timingQueries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
 				for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
 					Transition(cmd, resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				cmd->Dispatch((f.width + 7) / 8, (f.height + 7) / 8, 1);
+				if (timing)
+					cmd->EndQuery(f.timingQueries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 				if (controls.reconstruct) {
 					Transition(cmd, f.mask->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 					for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
@@ -356,17 +496,27 @@ namespace DX12Native
 					for (auto* resource : { traceOutput, f.distance->resource.get(), f.identity.get() })
 						Transition(cmd, resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 				}
+				if (timing) {
+					cmd->EndQuery(f.timingQueries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+					cmd->ResolveQueryData(f.timingQueries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, kTimingCount, f.timingReadback.get(), 0);
+				}
 				DX::ThrowIfFailed(cmd->Close());
 				recording = false;
 
 				// Static scene is published only after GPU completion. Character
 				// commands and their AS barriers were submitted on this same queue.
 				ID3D12CommandList* lists[]{ cmd };
+				if (timing) {
+					f.calibrationValid = SUCCEEDED(backend.commandQueue->GetClockCalibration(&f.calibratedGpu, &f.calibratedCpu));
+					f.submitQpc = QpcNow();
+				}
 				backend.commandQueue->ExecuteCommandLists(1, lists);
 				submitted = true;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(f.readyFence.get(), f.readyValue));
 				lightCount.store(constants.lights);
 				traceStride.store(stride);
+				lastDensity.store(f.density, std::memory_order_relaxed);
+				f.timingPending = timing;
 				outcome.store(Outcome::Dispatched);
 				return true;
 			} catch (...) {
@@ -400,6 +550,17 @@ namespace DX12Native
 	ShadowMaskTrace::Outcome ShadowMaskTrace::LastOutcome() const { return state->outcome.load(); }
 	uint32_t ShadowMaskTrace::LastLightCount() const { return state->lightCount.load(); }
 	uint32_t ShadowMaskTrace::LastTraceStride() const { return state->traceStride.load(); }
+	uint32_t ShadowMaskTrace::LastDensity() const { return state->lastDensity.load(); }
+	float ShadowMaskTrace::LastGpuMs() const { return state->lastGpuMs.load(); }
+	float ShadowMaskTrace::LastBudgetMs() const { return state->lastBudgetMs.load(); }
+	float ShadowMaskTrace::LastQueueMs() const { return state->lastQueueMs.load(); }
+	void ShadowMaskTrace::ObserveConsumer(uint32_t frame)
+	{
+		// Both calls are owned by the render thread, just like Request.
+		for (auto& slot : state->slots)
+			if (slot && slot->frame == frame && slot->timingPending && !slot->consumerQpc)
+				slot->consumerQpc = QpcNow();
+	}
 	std::shared_ptr<const ShadowMaskFrame> ShadowMaskTrace::Get(uint32_t frame) const
 	{
 		auto result = state->published.load(std::memory_order_acquire);
@@ -421,13 +582,16 @@ namespace DX12Native
 			return true;
 		// The engine render hook owns the complete record/submit/publication
 		// sequence. No worker mailbox or promise fence can race consumption.
+		const auto requestQpc = QpcNow();
 		job->published.store(nullptr, std::memory_order_release);
 		try {
 			job->Initialize(backend);
+			job->ConfigureBudget(controls, scene->scope);
 			const UINT words = ShadowVisibilityCapacity(ShadowVisibilityCount(uint32_t(inventory->packedEmitters.size()), true));
 			for (auto& slot : job->slots) {
 				if (!slot || !GpuFenceRetired(slot->readyFence.get(), slot->readyValue))
 					continue;
+				job->ReadTiming(*slot);
 				// GPU inputs are no longer in use once the producer completes.
 				// DX11 only retains the output and immutable frame identity.
 				slot->characters.reset();
@@ -450,6 +614,7 @@ namespace DX12Native
 			output->scene = std::move(scene);
 			output->inventory = std::move(inventory);
 			output->frame = frame;
+			output->requestQpc = requestQpc;
 			output->readyFence = job->ready.fence12;
 			output->sharedReady = job->ready.fence11;
 			output->debugLights.clear();

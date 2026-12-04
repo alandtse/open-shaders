@@ -43,6 +43,25 @@ void DX12NativeScene::DrawSettings()
 		const char* particleModes[]{ T("menu.dx12.overdrive.particle_original", "Original"), T("menu.dx12.overdrive.particle_point", "Point"), T("menu.dx12.overdrive.particle_spot", "Spot") };
 		if (ImGui::Combo(T("menu.dx12.overdrive.particle_type", "Particle light type"), &particleMode, particleModes, int(std::size(particleModes))))
 			particleLightMode.store(uint32_t(particleMode));
+		bool reconstruction = spatialShadowReconstruction.load();
+		if (ImGui::Checkbox("Native shadow spatial reconstruction (5x5)", &reconstruction))
+			spatialShadowReconstruction.store(reconstruction);
+		ImGui::BeginDisabled(!reconstruction);
+		bool dynamic = dynamicShadowBudget.load();
+		if (ImGui::Checkbox("Dynamic shadow budget", &dynamic))
+			dynamicShadowBudget.store(dynamic);
+		ImGui::BeginDisabled(!dynamic);
+		int minimum = int(minimumShadowDensity.load()) - 4;
+		if (ImGui::Combo("Minimum shadow trace density (axis)", &minimum, "50%\0" "62.5%\0" "75%\0" "87.5%\0" "100%\0"))
+			minimumShadowDensity.store(uint32_t(minimum + 4));
+		float utilization = shadowBudgetUtilization.load() * 100.0f;
+		if (ImGui::SliderFloat("Shadow budget utilization", &utilization, 25.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+			shadowBudgetUtilization.store(utilization * 0.01f);
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+		ImGui::Text("Raw mode uses full density; adaptive density requires spatial reconstruction.");
+		ImGui::Text("World: %u%% axis | GPU %.2f ms | queue %.2f ms | budget %.2f ms",
+			shadows[0].LastDensity() * 100u / 8u, shadows[0].LastGpuMs(), shadows[0].LastQueueMs(), shadows[0].LastBudgetMs());
 	}
 }
 
@@ -66,13 +85,10 @@ void DX12NativeScene::DrawDevSettings()
 			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
 		if (control.UsesNativeLLF()) {
 			int stride = int(shadowTraceStride.load(std::memory_order_relaxed)) - 1;
-			ImGui::BeginDisabled(!spatialShadowReconstruction.load(std::memory_order_relaxed));
+			ImGui::BeginDisabled(!spatialShadowReconstruction.load(std::memory_order_relaxed) || dynamicShadowBudget.load(std::memory_order_relaxed));
 			if (ImGui::Combo("Secondary trace density##dx12dev", &stride, "Full\0Quarter\0One-ninth\0"))
 				shadowTraceStride.store(uint32_t(stride + 1), std::memory_order_relaxed);
 			ImGui::EndDisabled();
-			bool reconstruction = spatialShadowReconstruction.load(std::memory_order_relaxed);
-			if (ImGui::Checkbox("Native shadow spatial reconstruction (5x5)##dx12dev", &reconstruction))
-				spatialShadowReconstruction.store(reconstruction, std::memory_order_relaxed);
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
 									  frame->inputCount, frame->sources.size(), frame->preparedCount)
@@ -137,7 +153,11 @@ void DX12NativeScene::LoadSettings(json& input)
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
 	shadowTraceStride.store(std::clamp(profile.value("ShadowTraceStride", 1u), 1u, 3u), std::memory_order_relaxed);
-	spatialShadowReconstruction.store(profile.value("ShadowSpatialReconstruction", true), std::memory_order_relaxed);
+	spatialShadowReconstruction.store(profile.value("ShadowSpatialReconstruction", false), std::memory_order_relaxed);
+	dynamicShadowBudget.store(profile.value("DynamicShadowBudget", true));
+	minimumShadowDensity.store(std::clamp(profile.value("MinimumShadowDensity", 4u), 4u, 8u));
+	const auto utilization = profile.value("ShadowBudgetUtilization", 0.7f);
+	shadowBudgetUtilization.store(std::isfinite(utilization) ? std::clamp(utilization, 0.25f, 1.0f) : 0.7f);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
@@ -157,6 +177,9 @@ void DX12NativeScene::SaveSettings(json& output)
 	output = { { "FullRT", { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 							   { "ShadowTraceStride", shadowTraceStride.load(std::memory_order_relaxed) },
 							   { "ShadowSpatialReconstruction", spatialShadowReconstruction.load(std::memory_order_relaxed) },
+							   { "DynamicShadowBudget", dynamicShadowBudget.load() },
+							   { "MinimumShadowDensity", minimumShadowDensity.load() },
+							   { "ShadowBudgetUtilization", shadowBudgetUtilization.load() },
 							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 							   { "PeakPreparedEmission", true },
@@ -167,7 +190,10 @@ void DX12NativeScene::SaveSettings(json& output)
 void DX12NativeScene::RestoreDefaultSettings()
 {
 	shadowTraceStride.store(1u, std::memory_order_relaxed);
-	spatialShadowReconstruction.store(true, std::memory_order_relaxed);
+	spatialShadowReconstruction.store(false, std::memory_order_relaxed);
+	dynamicShadowBudget.store(true);
+	minimumShadowDensity.store(4u);
+	shadowBudgetUtilization.store(0.7f);
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
 	debugRTLights.store(false, std::memory_order_relaxed);
@@ -324,7 +350,10 @@ void DX12NativeScene::RequestNativeShadows(uint32_t frame, bool firstPerson)
 		.primaryNear = firstPerson ? 0.01f : nearDistance,
 		.primaryFar = farDistance,
 		.camera = *camera,
-		.firstPerson = firstPerson
+		.firstPerson = firstPerson,
+		.dynamicBudget = dynamicShadowBudget.load(),
+		.minimumDensity = minimumShadowDensity.load(),
+		.budgetUtilization = shadowBudgetUtilization.load()
 	};
 	if (trace.Request(*backend, built, nativeFrame, frame, std::move(controls), std::move(characters))) {
 		requestedShadowFrame[view] = frame;
@@ -579,7 +608,8 @@ json DX12NativeScene::GetStatus() const
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows[0].LastOutcome()) }, { "lights", shadows[0].LastLightCount() },
-		{ "traceStride", shadows[0].LastTraceStride() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
+		{ "traceStride", shadows[0].LastTraceStride() }, { "adaptiveDensity", shadows[0].LastDensity() },
+		{ "shadowGpuMs", shadows[0].LastGpuMs() }, { "shadowQueueMs", shadows[0].LastQueueMs() }, { "shadowBudgetMs", shadows[0].LastBudgetMs() }, { "firstPersonOutcome", magic_enum::enum_name(shadows[1].LastOutcome()) },
 		{ "missedWorldSubmissions", missedShadowSubmissions[0].load(std::memory_order_relaxed) },
 		{ "missedFirstPersonSubmissions", missedShadowSubmissions[1].load(std::memory_order_relaxed) },
 		{ "submittedWorldFrames", submittedShadowFrames[0].load(std::memory_order_relaxed) },
@@ -735,6 +765,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool firstPerson)
 	if (!backend || boundCurrent == traced)
 		return;
 	if (traced && !waitedShadowViews[view]) {
+		shadows[view].ObserveConsumer(frame);
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");

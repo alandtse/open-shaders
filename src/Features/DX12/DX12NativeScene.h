@@ -111,7 +111,10 @@ private:
 	std::array<bool, 2> waitedShadowViews{}, attemptedShadowConsumers{};
 	std::array<std::atomic<uint64_t>, 2> missedShadowSubmissions{};
 	std::atomic<uint32_t> shadowTraceStride{ 1u };
-	std::atomic<bool> spatialShadowReconstruction{ true };
+	std::atomic<bool> spatialShadowReconstruction{ false };
+	std::atomic<bool> dynamicShadowBudget{ true };
+	std::atomic<uint32_t> minimumShadowDensity{ 4u };
+	std::atomic<float> shadowBudgetUtilization{ 0.7f };
 	void ClearShadowLatch();
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };

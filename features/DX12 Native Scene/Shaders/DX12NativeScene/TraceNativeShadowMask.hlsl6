@@ -30,7 +30,7 @@ cbuffer NativeShadowInputs : register(b0)
 	uint TraceStride;
 	uint DynamicSceneEnabled;
 	uint FirstPerson;
-	uint PaddingSamples;
+	uint AdaptiveDensity; // 0: legacy stride; otherwise axis samples per 8 pixels.
 	float Reach;
 	float NearExclusionRadius;
 	float PaddingEmitter;
@@ -111,7 +111,11 @@ void main(uint3 id : SV_DispatchThreadID)
 		receiver = NativeTraceClosestReceiver(Scene, DynamicScene, DynamicSceneEnabled != 0u, FirstPerson != 0u, primary);
 	bool valid = receiver.status == NativeTraceHit;
 	uint stride = max(TraceStride, 1u);
-	bool traced = valid && all(pixel % stride == 0u);
+	// A fixed, evenly distributed grid: no frame-varying phase or light selection.
+	uint density = clamp(AdaptiveDensity, 4u, 8u);
+	uint2 phase = pixel % 8u;
+	bool adaptiveSample = all(((phase + 1u) * density / 8u) != (phase * density / 8u));
+	bool traced = valid && (AdaptiveDensity != 0u ? adaptiveSample : all(pixel % stride == 0u));
 	ReceiverDistance[pixel] = valid ? (traced ? receiver.distance : -receiver.distance) : 0.0f;
 	ReceiverIdentity[pixel] = valid ? receiver.identity : uint2(0, 0);
 	uint room = valid ? NativeFindRoom(receiver.room) : 0xffffffffu;

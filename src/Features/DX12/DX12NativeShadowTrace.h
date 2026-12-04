@@ -26,6 +26,9 @@ namespace DX12Native
 		float primaryNear = 0.1f, primaryFar = 100000.0f;
 		globals::FrameBuffer camera{};
 		bool firstPerson = false;
+		bool dynamicBudget = false;
+		uint32_t minimumDensity = 4u; // Axis samples per eight pixels.
+		float budgetUtilization = 0.7f;
 	};
 
 	// Fixed output extent per camera view, independent of inventory size.
@@ -46,6 +49,12 @@ namespace DX12Native
 		uint64_t readyValue = 0, sharedValue = 0, allocationBytes = 0;
 		uint32_t frame = 0, width = 0, height = 0, words = 0;
 		bool reconstruct = true;
+		// Slot-local query resources share the existing producer/consumer lifetime.
+		winrt::com_ptr<ID3D12QueryHeap> timingQueries;
+		winrt::com_ptr<ID3D12Resource> timingReadback;
+		uint64_t requestQpc = 0, submitQpc = 0, consumerQpc = 0, calibratedGpu = 0, calibratedCpu = 0;
+		uint32_t density = 8;
+		bool timingPending = false, calibrationValid = false;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 	};
@@ -61,6 +70,11 @@ namespace DX12Native
 		Outcome LastOutcome() const;
 		uint32_t LastLightCount() const;
 		uint32_t LastTraceStride() const;
+		uint32_t LastDensity() const;
+		float LastGpuMs() const;
+		float LastBudgetMs() const;
+		float LastQueueMs() const;
+		void ObserveConsumer(uint32_t frame);
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const;
 		// Record and submit synchronously on the engine render thread; GPU completion is queue-ordered.
 		bool Request(const GraphicsBackend& backend, std::shared_ptr<const TopLevel> scene,
