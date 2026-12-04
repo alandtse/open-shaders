@@ -185,7 +185,7 @@ namespace DX12Native
 			device->GetRaytracingAccelerationStructurePrebuildInfo(&next.inputs, &next.info);
 			if (!next.info.ResultDataMaxSizeInBytes || !next.info.ScratchDataSizeInBytes ||
 				!batch.Add({ next.vertexBytes + uint64_t(shape->indices.size()) * sizeof(uint32_t), next.info.ScratchDataSizeInBytes,
-							   allocation(next.info.ResultDataMaxSizeInBytes, true) },
+							   next.info.ResultDataMaxSizeInBytes },
 					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, allowance, allocation, transientLimit)) {
 				planned.pop_back();
 				break;
@@ -216,19 +216,21 @@ namespace DX12Native
 
 		a_build.scratch = Buffer(batch.scratchBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASScratch");
+		const auto results = Buffer(batch.resultBytes, D3D12_HEAP_TYPE_DEFAULT,
+			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::BLAS");
 		a_build.bottomLevels.reserve(planned.size());
-		for (const auto& entry : planned) {
+		for (size_t i = 0; i < planned.size(); ++i) {
 			auto bottom = std::make_shared<BottomLevel>();
-			bottom->shape = entry.shape;
-			bottom->acceleration = Buffer(entry.info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-				D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::BLAS");
+			bottom->shape = planned[i].shape;
+			bottom->acceleration = results;
+			bottom->offset = batch.slices[i].result;
 			a_build.bottomLevels.push_back(std::move(bottom));
 		}
 		Begin(a_build);
 		for (size_t i = 0; i < planned.size(); ++i) {
 			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 			build.Inputs = planned[i].inputs;
-			build.DestAccelerationStructureData = a_build.bottomLevels[i]->acceleration->GetGPUVirtualAddress();
+			build.DestAccelerationStructureData = results->GetGPUVirtualAddress() + batch.slices[i].result;
 			build.ScratchAccelerationStructureData = a_build.scratch->GetGPUVirtualAddress() + batch.slices[i].scratch;
 			a_build.commands->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 		}
@@ -252,6 +254,7 @@ namespace DX12Native
 		instances.reserve(target->geometry.size());
 		top->bottoms.reserve(target->geometry.size());
 
+		std::unordered_set<const ID3D12Resource*> resident;
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->identity);
 			if (found == bottoms.end() || found->second->shape.get() != input.get())
@@ -261,10 +264,12 @@ namespace DX12Native
 			desc.InstanceID = UINT(instances.size());
 			desc.InstanceMask = 0xFF;
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress();
+			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
 			instances.push_back(desc);
 			top->bottoms.push_back(found->second);
-			top->blasBytes += found->second->acceleration->GetDesc().Width;
+			// A batch's result buffer stays resident while any of its meshes is used, so it is counted whole.
+			if (resident.insert(found->second->acceleration.get()).second)
+				top->blasBytes += found->second->acceleration->GetDesc().Width;
 		}
 
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
