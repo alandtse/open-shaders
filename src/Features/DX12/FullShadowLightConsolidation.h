@@ -40,25 +40,27 @@ namespace DX12Native
 	{
 		using Cell = std::array<int64_t, 3>;
 
-		// Choose one complete effective RGB emission, never sum channels across lights.
+		// Choose one member's complete authored colour and fade, never sum channels across lights.
 		// Luminance uses the same weights as the native packed-emitter ABI.
 		struct PeakEmission
 		{
 			double strength = -1.0;
 			std::array<double, 3> rgb{};
+			/** @brief The winner's own fade, kept apart from `rgb`: shaders decode an authored colour before fade scales it. */
+			double fade = 1.0;
 			/** @brief The index passed with the strongest emission considered so far. */
 			size_t source = 0;
 
 			template <class Color>
 			double Consider(const Color& color, float emissionFade, size_t index = 0)
 			{
-				const double fade = std::max(0.0f, emissionFade);
-				const std::array<double, 3> value{ std::max(0.0f, color.x) * fade,
-					std::max(0.0f, color.y) * fade, std::max(0.0f, color.z) * fade };
-				const double weight = .2126 * value[0] + .7152 * value[1] + .0722 * value[2];
+				const double value = std::max(0.0f, emissionFade);
+				const std::array<double, 3> authored{ std::max(0.0f, color.x), std::max(0.0f, color.y), std::max(0.0f, color.z) };
+				const double weight = (.2126 * authored[0] + .7152 * authored[1] + .0722 * authored[2]) * value;
 				if (weight > strength) {
 					strength = weight;
-					rgb = value;
+					rgb = authored;
+					fade = value;
 					source = index;
 				}
 				return weight;
@@ -77,7 +79,7 @@ namespace DX12Native
 				light.color.x = toFloat(rgb[0]);
 				light.color.y = toFloat(rgb[1]);
 				light.color.z = toFloat(rgb[2]);
-				light.fade = 1.0f;
+				light.fade = toFloat(fade);
 			}
 		};
 

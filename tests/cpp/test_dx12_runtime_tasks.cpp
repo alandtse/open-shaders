@@ -428,7 +428,23 @@ TEST_CASE("Peak emission names the first strongest constituent", "[dx12][shadow]
 	peak.Consider(Color{ 10, 10, 10 }, 2.0f, 7);
 	peak.Consider(Color{ 20, 20, 20 }, 1.0f, 9);
 	CHECK(peak.source == 7);
-	CHECK(peak.rgb[0] == 20);
+	CHECK(peak.rgb[0] == 10);
+	CHECK(peak.fade == 2);
+}
+
+TEST_CASE("A merged light keeps its winner's authored colour and fade apart", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Light = ConsolidationLight;
+	PeakEmission peak;
+	peak.Consider(Light::Vector{ 0.827f, 0.557f, 0.263f }, 1.0f, 0);
+	peak.Consider(Light::Vector{ 0.62f, 0.314f, 0.106f }, 22.78f, 1);
+	Light merged{ .color = { 0.827f, 0.557f, 0.263f } };
+	peak.Apply(merged);
+	CHECK(peak.source == 1);
+	CHECK(merged.color.x == 0.62f);
+	CHECK(merged.color.z == 0.106f);
+	CHECK(merged.fade == 22.78f);
 }
 
 TEST_CASE("A held peak re-reads only its emitter", "[dx12][shadow]")
