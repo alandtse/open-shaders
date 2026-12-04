@@ -387,9 +387,9 @@ namespace DX12Native
 				query.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
 				query.Count = kTimingCount;
 				const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
-				const auto desc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(uint64_t) * kTimingCount);
+				const auto readbackDesc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(uint64_t) * kTimingCount);
 				if (FAILED(device->CreateQueryHeap(&query, IID_PPV_ARGS(frame->timingQueries.put()))) ||
-					FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+					FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &readbackDesc,
 						D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(frame->timingReadback.put())))) {
 					frame->timingQueries = nullptr;
 					frame->timingReadback = nullptr;
