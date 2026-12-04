@@ -72,10 +72,14 @@ void LinearLighting::DrawSettings()
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection modeLock(overridden, lockReason ? lockReason : T(TKEY("off_in_vanilla"), "Vanilla rendering is not compatible with Linear Lighting. Enable Post Processing."));
 
-	bool enabledDisplay = IsSelectedByMode();
-	if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay)) {
-		settings.enableLinearLighting = enabledDisplay;
-		weatherLightingColorsInitialized = false;
+	{
+		SettingsControl::ProxyScope proxy(&settings.enableLinearLighting, 1.0f);
+		proxy.CompareStoredNumber(settings.enableLinearLighting);
+		bool enabledDisplay = IsSelectedByMode();
+		if (ImGui::Checkbox(T(TKEY("enable"), "Enable Linear Lighting"), &enabledDisplay) && !SettingsControl::IsReplicating()) {
+			settings.enableLinearLighting = enabledDisplay;
+			weatherLightingColorsInitialized = false;
+		}
 	}
 	Util::AddTooltip(T(TKEY("follows_mode_tooltip"),
 						 "Linear Lighting is optional in Post Processing mode. Physical Sky requires it."),

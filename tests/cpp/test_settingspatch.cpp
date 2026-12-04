@@ -608,6 +608,41 @@ TEST_CASE("BuildUserOverride saves only changed nested override values", "[setti
 	REQUIRE(Util::Settings::BuildUserOverride(current, overridden) == expected);
 }
 
+TEST_CASE("Control differences retain small edits and ignore float storage rounding", "[settingspatch]")
+{
+	const json target{ { "tab", { { "gain", 0.0 }, { "color", { 0.1, 0.2 } } } } };
+	auto current = target;
+	current["tab"]["color"] = { 0.1f, 0.2f };
+	REQUIRE(Util::Settings::BuildControlOverride(current, target).empty());
+	current["tab"]["gain"] = 0.0000005f;
+	const auto edits = Util::Settings::BuildControlOverride(current, target);
+	REQUIRE(edits.at("tab").size() == 1);
+	REQUIRE(edits.at("tab").contains("gain"));
+	REQUIRE(Util::Settings::SelectSettings(edits, json{ { "tab", { { "color", true } } } }).empty());
+}
+
+TEST_CASE("Boolean controls match only their exact numeric flag values", "[settingspatch]")
+{
+	const json preset{ { "enabled", true }, { "disabled", false } };
+	const json live{ { "enabled", 1u }, { "disabled", 0.0 } };
+	REQUIRE(Util::Settings::BuildControlOverride(live, preset).empty());
+	REQUIRE(Util::Settings::BuildControlOverride(preset, live).empty());
+	for (const auto value : { 0.0, 2.0, 1.00000001 })
+		REQUIRE(Util::Settings::BuildControlOverride(json{ { "enabled", value } }, preset).contains("enabled"));
+	REQUIRE(Util::Settings::BuildControlOverride(json{ { "disabled", 1 } }, preset).contains("disabled"));
+}
+
+TEST_CASE("Favorite differences count added and removed pins only", "[settingspatch]")
+{
+	const json pinned{ { "A", true } };
+	const json unpinned{ { "A", false } };
+	REQUIRE(Util::Settings::FavoritesDiffer(pinned, json::object()));
+	REQUIRE(Util::Settings::FavoritesDiffer(json::object(), pinned));
+	REQUIRE(Util::Settings::FavoritesDiffer(unpinned, pinned));
+	REQUIRE_FALSE(Util::Settings::FavoritesDiffer(unpinned, json::object()));
+	REQUIRE_FALSE(Util::Settings::FavoritesDiffer(pinned, json{ { "A", true }, { "B", false } }));
+}
+
 TEST_CASE("BuildUserOverride tolerates floating-point serialization noise", "[settingspatch]")
 {
 	const json current{ { "Strength", 1.000001 } };

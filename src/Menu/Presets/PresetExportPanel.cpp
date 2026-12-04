@@ -364,13 +364,14 @@ namespace
 		const bool clicked = Util::RoundedSelectable("##row", selected,
 			ImGuiSelectableFlags_AllowOverlap | static_cast<ImGuiSelectableFlags>(ImGuiSelectableFlags_NoPadWithHalfSpacing), ImVec2(0.0f, rowHeight));
 
-		ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + Util::GetSelectableTextInset(), rowOrigin.y + rowPadding));
+		const bool hasMeta = !pack.author.empty() || !pack.version.empty();
+		const float textHeight = ImGui::GetTextLineHeight() + (hasMeta ? ImGui::GetTextLineHeightWithSpacing() : 0.0f);
+		ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + Util::GetSelectableTextInset(), rowOrigin.y + (rowHeight - textHeight) * 0.5f));
 		ImGui::BeginGroup();
-		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted(pack.name.c_str());
 		ImGui::SameLine();
 		PresetsPageRenderer::DrawBackendBadges(pack.IsE11(), pack.IsCS(), pack.IsBaseline(), true);
-		if (!pack.author.empty() || !pack.version.empty()) {
+		if (hasMeta) {
 			const auto meta = pack.author.empty()  ? std::format("v{}", pack.version) :
 			                  pack.version.empty() ? pack.author :
 			                                         std::format("{} · v{}", pack.author, pack.version);

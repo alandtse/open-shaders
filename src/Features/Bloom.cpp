@@ -62,10 +62,7 @@ namespace
 
 void Bloom::DrawSettings(PresetSettings& settings)
 {
-	bool enabled = settings.Enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_enhancement"), "Enable Bloom Enhancement"), &enabled)) {
-		settings.Enabled = enabled;
-	}
+	Util::CheckboxFlag(T(TKEY("enable_enhancement"), "Enable Bloom Enhancement"), settings.Enabled);
 
 	if (Util::Button(T(TKEY("preset_default"), "Default")))
 		settings.SelectedPreset = 0;

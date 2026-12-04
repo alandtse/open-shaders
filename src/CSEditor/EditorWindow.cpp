@@ -594,6 +594,10 @@ void EditorWindow::TrackWidgetEdits(Widget* widget)
 		dirtyFormWidgets.insert(widget);
 	else
 		dirtyFormWidgets.erase(widget);
+	if (widget && widget->CanRevertChanges())
+		revertibleFormWidgets.insert(widget);
+	else
+		revertibleFormWidgets.erase(widget);
 }
 
 bool EditorWindow::HasUnsavedFormEdits()
@@ -1177,7 +1181,7 @@ void EditorWindow::RenderUI()
 					run();
 				Util::AddTooltip(tooltip, Util::kTooltipWhenDisabled);
 			};
-			leftAction("##RestoreAllGameValues", SettingsActionIcons::kRestoreDefaults, true,
+			leftAction("##RestoreAllGameValues", SettingsActionIcons::kRestoreDefaults, !revertibleFormWidgets.empty(),
 				T(TKEY("restore_all_game_values"), "Revert All to Record Values"), [this] {
 					restoreGameValuesPopup.title = T(TKEY("restore_all_game_values"), "Revert All to Record Values");
 					restoreGameValuesPopup.message = T(TKEY("restore_all_game_values_confirm"), "Revert all edited records? Your saved files stay unchanged until you save.");
