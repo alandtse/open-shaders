@@ -971,8 +971,7 @@ namespace NativeLLF
 					const auto& value = member.light;
 					const auto& data = frame->raster[index];
 					const double weight = peak.Consider(value.color, value.fade, index);
-					const auto& position = member.flickers || member.prepared ? member.restPosition : value.position;
-					centre.Add(position, weight);
+					centre.Add(DX12Native::FullShadowDetail::GroupPosition(member), weight);
 					stationary |= member.flickers;
 					const uint64_t id = identity(index);
 					// Anonymous particle samples can fluctuate in count without a
@@ -1038,7 +1037,7 @@ namespace NativeLLF
 				if (moveOrigin)
 					centre.Apply(light.position);
 				if (!moveOrigin)
-					light.position = source.restPosition;
+					DX12Native::FullShadowDetail::PlaceAtWinner(frame->sources[peak.source], light);
 
 				if (frozen) {
 					light.position = frozen->value.position;

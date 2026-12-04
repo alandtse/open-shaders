@@ -447,6 +447,38 @@ TEST_CASE("A merged light keeps its winner's authored colour and fade apart", "[
 	CHECK(merged.fade == 22.78f);
 }
 
+TEST_CASE("A prepared group is drawn at its winner's place and reach", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Light = ConsolidationLight;
+	struct Member
+	{
+		Light light;
+		bool flickers = false, prepared = false;
+		Light::Vector restPosition{};
+	};
+	const Member anchor{ .light = { .position = { 0, 0, 0 }, .radius = 128, .emitterRadius = 2 }, .prepared = true, .restPosition = { 1, 2, 3 } };
+	Light group = anchor.light;
+
+	const Member live{ .light = { .position = { 40, 50, 60 }, .radius = 300, .emitterRadius = 7 } };
+	PlaceAtWinner(live, group);
+	CHECK(group.position.x == 40);
+	CHECK(group.position.z == 60);
+	CHECK(group.radius == 300);
+	CHECK(group.emitterRadius == 7);
+
+	const Member flicker{ .light = { .position = { 9, 9, 9 }, .radius = 90, .emitterRadius = 1 }, .flickers = true, .restPosition = { 10, 20, 30 } };
+	PlaceAtWinner(flicker, group);
+	CHECK(group.position.x == 10);
+	CHECK(group.position.y == 20);
+	CHECK(group.radius == 90);
+
+	PlaceAtWinner(anchor, group);
+	CHECK(group.position.x == 1);
+	CHECK(group.radius == 128);
+	CHECK(group.emitterRadius == 2);
+}
+
 TEST_CASE("A held peak re-reads only its emitter", "[dx12][shadow]")
 {
 	using namespace DX12Native::FullShadowDetail;

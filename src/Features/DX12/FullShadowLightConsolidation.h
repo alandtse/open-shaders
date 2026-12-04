@@ -123,6 +123,22 @@ namespace DX12Native
 			}
 		};
 
+		/** @brief A flickering or prepared member counts at its rest position, any other where it is now. */
+		template <class Member>
+		auto GroupPosition(const Member& member)
+		{
+			return member.flickers || member.prepared ? member.restPosition : member.light.position;
+		}
+
+		/** @brief Draws a prepared group where its emitting member is, with that member's reach. */
+		template <class Member, class Light>
+		void PlaceAtWinner(const Member& winner, Light& light)
+		{
+			light.position = GroupPosition(winner);
+			light.radius = winner.light.radius;
+			light.emitterRadius = winner.light.emitterRadius;
+		}
+
 		template <class Position>
 		Cell CellOf(const Position& p, uint32_t radius)
 		{
