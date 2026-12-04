@@ -804,6 +804,11 @@ namespace Util
 		const char* title = "";              /**< @brief Heading-sized title. */
 		const char* status = nullptr;        /**< @brief Short status line under the title, or null. */
 		ImVec4 statusColor{ 1, 1, 1, 1 };    /**< @brief Colour of the status line. */
+		const char* status2 = nullptr;       /**< @brief Second status segment after a divider, in its own colour, or null. */
+		ImVec4 status2Color{ 1, 1, 1, 1 };   /**< @brief Colour of the second status segment. */
+		const char* cornerIcon = nullptr;    /**< @brief Tabler glyph of a small button on the top right corner (e.g. a power toggle), or null. */
+		const char* cornerTooltip = nullptr; /**< @brief Hover text of the corner button, or null. */
+		bool cornerActive = false;           /**< @brief Tints the corner button with the accent while the option is on. */
 		const char* description = nullptr;   /**< @brief Wrapped secondary text, or null. */
 		const char* action = nullptr;        /**< @brief Label of a button along the card's bottom edge, or null for none. */
 		const char* actionTooltip = nullptr; /**< @brief Hover text of the action button, or null. */
@@ -815,7 +820,7 @@ namespace Util
 	{
 		None,
 		Card,  /**< @brief The card itself: select it. */
-		Action /**< @brief The action button. */
+		Action /**< @brief The action or corner button. */
 	};
 
 	/** @brief Height an OptionCard needs to show its content at a given width; take the max to line up a row of cards. */
@@ -1054,6 +1059,12 @@ namespace Util
 	bool PercentageSlider(const char* label, float* data, float lb = 0.f, float ub = 100.f, const char* format = "%.1f %%", ImGuiSliderFlags flags = 0);
 
 	/**
+	 * @brief Drop-in for ImGui::ColorEdit3 that keeps HDR HSV inputs bounded: H and S in [0, 1], V from 0 up.
+	 * ImGui leaves all three unbounded under ImGuiColorEditFlags_HDR, and its HSV conversion breaks outside [0, 1].
+	 */
+	bool ColorEdit3(const char* label, float col[3], ImGuiColorEditFlags flags = 0);
+
+	/**
 	 * Draws a 2-4 component float slider. Holding Shift edits all components from the first component.
 	 */
 	template <int Num = 3>
@@ -1078,11 +1089,14 @@ namespace Util
 	}
 
 	bool InvertedCheckbox(const char* label, bool* storedValue);
+
+	/** @brief Tint a custom control from its numeric setting without changing how it handles edits. */
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw);
 	/** @brief Draws a checkbox whose clipped label expands on hover. */
 	bool CheckboxWithClippedText(const char* label, bool* value);
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue);
 	/** @brief Draws ImGui::Combo over @p displayIndex while reporting @p storageAddress as the edited setting, so scene-setting and benchmark menus find it. */
-	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount);
+	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount, std::span<const int> choices = {});
 	/**
 	 * @brief Draws a dropdown that edits an integral or enum setting in place, one item per value starting at 0.
 	 *
@@ -1132,7 +1146,10 @@ namespace Util
 			return false;
 		const int shownIndex = ComboValueIndex(*storedValue, values, fallbackIndex);
 		int displayIndex = shownIndex;
-		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount)))
+		std::array<int, ItemCount> choices;
+		for (size_t i = 0; i < ItemCount; ++i)
+			choices[i] = static_cast<int>(values[i]);
+		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount), choices))
 			return false;
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*storedValue, shownIndex, displayIndex, [&values](int index) { return values[index]; });
@@ -1620,7 +1637,7 @@ namespace Util
 	/** @brief Allocation-free label accessor for indexed searchable combos. */
 	using SearchableComboLabelGetter = const char* (*)(const void* userData, int index);
 
-	/** @brief Optional action and text color for a combo preview. */
+	/** @brief Optional action and text styling for a combo preview. */
 	struct ComboPreviewAction
 	{
 		const char* label = nullptr;
@@ -1628,6 +1645,7 @@ namespace Util
 		bool pressed = false;
 		ImVec2 anchor{};
 		ImU32 previewColor = 0;
+		ImFont* previewFont = nullptr;
 	};
 
 	/** @brief Begins a combo with an independent action inside its preview; call EndCombo when true. */

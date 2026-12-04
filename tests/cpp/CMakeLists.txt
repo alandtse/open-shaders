@@ -66,6 +66,7 @@ add_executable(
     test_camera_reprojection.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
+    test_runtimeupscalerpolicy.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -76,6 +77,9 @@ add_executable(
     test_isl_radiusmath.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
+    test_atmospherelutcache.cpp
+    test_water_reflection_schedule.cpp
+    test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp
@@ -93,12 +97,14 @@ add_executable(
     test_shaderdescriptor.cpp
     test_contenthash.cpp
     test_shadercachemanifest.cpp
+    test_shadercostestimate.cpp
     test_shadercontentstore.cpp
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
     test_generationclaim.cpp
     test_framelatch.cpp
+    test_revisioncache.cpp
     test_lastupload.cpp
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
@@ -111,6 +117,7 @@ add_executable(
     test_undohistory.cpp
     test_effectsourcecompatibility.cpp
     test_effects11_settings.cpp
+    test_effects11_ownership.cpp
     test_versiongate.cpp
     test_presetinclude.cpp
     test_unifiedpresets.cpp

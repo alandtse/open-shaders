@@ -20,8 +20,24 @@ namespace BaselineCompatibility
 		"LocalShadowSlots",
 	};
 
+	inline constexpr std::string_view kRetiredVolumetricFogKeys[]{
+		"volumetricDepthDistributionScale",
+		"volumetricFarGridPixelSize",
+		"volumetricFarGridSizeZ",
+		"volumetricFogDistance",
+		"volumetricGridPixelSize",
+		"volumetricGridSizeZ",
+		"volumetricHistoryMissSampleCount",
+		"volumetricHistoryWeight",
+		"volumetricNearGridDistance",
+		"volumetricSampleJitterMultiplier",
+		"volumetricShadowBias",
+		"volumetricUpsampleJitterMultiplier",
+	};
+
 	inline constexpr FeatureRule kRules[]{
 		{ "LightLimitFix", kUpstreamLocalShadowKeys },
+		{ "ExponentialHeightFog", kRetiredVolumetricFogKeys },
 	};
 
 	/** @brief Erases the top-level settings ignored for the named feature. */

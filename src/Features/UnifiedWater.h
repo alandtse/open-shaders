@@ -107,10 +107,8 @@ struct UnifiedWater : OverlayFeature
 		static bool Register();
 	};
 
-	virtual bool HasDebugSection() const override { return true; }
-
-	/** @brief Draws the Debug section (flowmap and water cache regeneration). */
-	virtual void DrawDebugSection() override;
+	/** @brief Draws the flowmap and water cache regeneration buttons. */
+	virtual void DrawSettings() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
 	virtual void DrawOverlay() override;

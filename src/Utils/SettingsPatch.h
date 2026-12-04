@@ -37,6 +37,12 @@ namespace Util::Settings
 	 * @return Changed values shaped like a_override; empty when they match.
 	 */
 	json BuildUserOverride(const json& a_current, const json& a_override);
+	/** @brief Compares a control with its stored value, including numeric flags. */
+	bool ControlValuesEqual(const json& current, const json& target);
+	/** @brief Compares displayed values at control precision, including small slider edits. */
+	json BuildControlOverride(const json& current, const json& target);
+	/** @brief Compares pinned features, treating missing and unpinned entries alike. */
+	bool FavoritesDiffer(const json& current, const json& defaults);
 	/** @brief Retains explicitly saved keys even when their values equal the current baseline. */
 	json BuildUserOverride(const json& current, const json& baseline, const json& savedKeys);
 	/** @brief Removes top-level metadata from a settings object. */
@@ -56,6 +62,10 @@ namespace Util::Settings
 	json SelectSettingPaths(const json& values, const std::vector<std::string>& paths);
 	/** @brief Erases one setting leaf and empty parent groups without removing metadata or array elements. */
 	bool EraseSettingPath(json& document, const json::json_pointer& pointer);
+
+	/** @brief Erases the keys of a_incoming that a_known lacks or holds with another type, appending their dotted paths to a_out. */
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out);
 
 	// Collects keys of a_incoming that a_known has no counterpart for, as dotted
 	// paths, recursing into nested groups. The settings serializers drop keys they

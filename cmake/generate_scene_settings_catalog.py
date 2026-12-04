@@ -90,6 +90,7 @@ PRIMITIVE_TYPES = {
     "unsigned long long": "Integer",
     "size_t": "Integer",
     "std::size_t": "Integer",
+    "SceneBlend": "Blend",
     "std::string": "String",
     "string": "String",
 }
@@ -562,6 +563,10 @@ def collect_nlohmann_macros(paths: list[Path]) -> dict[str, list[str]]:
             args = split_args(text[open_index + 1:close_index])
             if len(args) >= 2:
                 type_name = args[0].strip()
+                if "::" not in type_name:
+                    namespace = enclosing_namespace(text, start, collect_namespace_spans(text))
+                    if namespace:
+                        type_name = f"{namespace}::{type_name}"
                 fields = [a.strip().rstrip(";") for a in args[1:] if a.strip()]
                 if macros.get(type_name, fields) != fields:
                     conflicts.append(
@@ -585,6 +590,55 @@ def collect_namespace_spans(text: str) -> list[tuple[int, int, str]]:
         if end >= 0:
             spans.append((match.start(), end, match.group(1)))
     return spans
+
+
+def collect_json_initializer_fields(paths: list[Path]) -> dict[str, dict[str, str]]:
+    schemas: dict[str, dict[str, str]] = {}
+    signature = re.compile(
+        r'\bvoid\s+to_json\s*\(\s*nlohmann::json\s*&\s*(\w+)\s*,\s*'
+        r'const\s+([\w:]+)\s*&\s*(\w+)\s*\)\s*\{')
+    for path in paths:
+        raw = read_text(path)
+        text = masked_text(path)
+        for match in (*signature.finditer(text), *re.finditer(SAVE_SETTINGS_DEFINITION_RE, text)):
+            end = find_matching_brace(text, match.end() - 1)
+            if end < 0:
+                continue
+            direct_save = match.re is not signature
+            if direct_save:
+                parameter = re.search(r"&\s*(\w+)\s*\)\s*(?:const\s*)?\{$", match.group())
+                if not parameter:
+                    continue
+                target, type_name, value = parameter.group(1), f"{match.group(1)}::Settings", "settings"
+            else:
+                target, type_name, value = match.groups()
+            body = text[match.end():end]
+            prefix = r'(?:.*[;}])?' if direct_save else ''
+            assignment = re.fullmatch(
+                rf'{prefix}\s*{re.escape(target)}\s*=\s*\{{(.*)\}}\s*;\s*',
+                body, flags=re.DOTALL)
+            if not assignment:
+                continue
+            offset = match.end() + assignment.start(1)
+            initializer = raw[offset:offset + len(assignment.group(1))]
+            fields: dict[str, str] = {}
+            for item in split_args(initializer):
+                pair = re.fullmatch(r'\s*\{\s*"(\w+)"\s*,\s*(.*?)\s*\}\s*', item,
+                                    flags=re.DOTALL)
+                if not pair:
+                    break
+                key, expression = pair.groups()
+                member = re.fullmatch(rf'{re.escape(value)}\s*\.\s*(\w+)', expression)
+                if member:
+                    fields[member.group(1)] = key
+                elif not direct_save and not re.fullmatch(r'(?:\d+(?:\.\d+)?[uUfF]?|true|false|"[^"\n]*")', expression):
+                    break
+            else:
+                if fields:
+                    if type_name in schemas and schemas[type_name] != fields:
+                        raise SystemExit(f"conflicting JSON initializers for {type_name}")
+                    schemas[type_name] = fields
+    return schemas
 
 
 def collect_struct_bodies(paths: list[Path]) -> dict[str, list[str]]:
@@ -3005,11 +3059,10 @@ def find_parameter_origin(
     for index, (_, name, _) in enumerate(parameters):
         match = re.fullmatch(
             rf"\s*&?\s*{re.escape(name)}"
-            r"((?:\.[A-Za-z_]\w*)*)\s*",
+            r"((?:\.[A-Za-z_]\w*|\[\s*\d+\s*\])*)\s*",
             expression)
         if match:
-            member_path = tuple(
-                part for part in match.group(1).split(".") if part)
+            member_path = tuple(re.findall(r"[A-Za-z_]\w*|\d+", match.group(1)))
             return index, member_path
     return None
 
@@ -4755,6 +4808,12 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     src_paths = sorted({p for p in src_paths if p.exists()})
 
     macros = collect_nlohmann_macros(src_paths)
+    initializers = collect_json_initializer_fields(src_paths)
+    for type_name, members in initializers.items():
+        fields = list(members)
+        if type_name in macros and macros[type_name] != fields:
+            raise SystemExit(f"conflicting serialized fields for {type_name}")
+        macros[type_name] = fields
     parsed_struct_fields = {
         name: [parse_struct_fields(body) for body in bodies]
         for name, bodies in collect_struct_bodies(src_paths).items()}
@@ -4883,6 +4942,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             label, label_key = "", ""
         else:
             label, label_key = fallback_label or prettify(key), ""
+        if value_type == "Blend":
+            label, label_key = "Scene State", "feature.scene_manager.state_blend"
         ui_category = binding.category.text if binding else ""
         category_key = binding.category.key if binding else ""
         control_kind = binding.control_kind if binding else ""
@@ -4900,8 +4961,10 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             editor_semantic = {"Float": "Numeric", "Integer": "Numeric",
                                "Boolean": "Toggle"}.get(value_type, editor_semantic)
 
+        if value_type == "Blend" and not force_hidden:
+            editor_semantic = "Blend"
         flags = ["SceneSettingsCatalog::SettingFlag::Persisted"]
-        if value_type == "Float" and editor_semantic in {"Numeric", "Generic"}:
+        if editor_semantic == "Blend" or (value_type == "Float" and editor_semantic in {"Numeric", "Generic"}):
             flags.append("SceneSettingsCatalog::SettingFlag::Transitionable")
         if editor_semantic == "Toggle":
             flags.append("SceneSettingsCatalog::SettingFlag::BooleanControl")
@@ -5052,9 +5115,11 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             if not value_type and clean_type(field_type).split("::")[-1] in enum_types:
                 value_type = "Integer"
             field_access = f"{access}.{field}"
+            serialized = initializers.get(full_type, {}).get(field, field)
             if value_type:
                 add_entry(
                     context, path, field, value_type, field_access,
+                    serialized_key=serialized,
                     metadata_owners=metadata_owners,
                     metadata_suffix_owners=metadata_suffix_owners)
                 continue
@@ -5079,7 +5144,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     context, path + [field], component, "Float",
                     f"{field_access}.{component}",
                     serialized_path=path,
-                    serialized_key=field,
+                    serialized_key=serialized,
                     serialized_component=component_index,
                     fallback_label=f"{prettify(field)} {component.upper()}",
                     display_member_path=path if grouped else path + [field],
@@ -5207,6 +5272,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     f"{feature_class}.{root_member} has no discovered settings type")
             continue
         root_full_type = f"{feature_class}::{root_type.split('::')[-1]}"
+        if root_full_type not in macros:
+            root_full_type = catalog_class_aliases.get(feature_class, {}).get(root_type, root_full_type)
         # emit_type skips a type without a macro, which would drop the feature's whole catalog in silence.
         if root_full_type not in macros and f"{feature_class}::Settings" in macros:
             discovery_errors.append(
@@ -5451,6 +5518,7 @@ namespace SceneSettingsCatalog
 \t\tInteger,
 \t\tFloat,
 \t\tString,
+\t\tBlend,
 \t};
 
 \tenum class EditorSemantic : std::uint8_t
@@ -5461,6 +5529,7 @@ namespace SceneSettingsCatalog
 \t\tNumeric,
 \t\tChoice,
 \t\tText,
+\t\tBlend,
 \t};
 
 \tenum class AggregateSemantic : std::uint8_t
@@ -5796,6 +5865,7 @@ namespace SceneSettingsCatalog
 # PercentageSlider is Util::PercentageSlider over SliderFloat.
 SOURCE_WIDGET_ENTRY_POINTS = {
     "Checkbox": ("Checkbox",),
+    "InvertedCheckbox": ("Checkbox",),
     "ColorEdit3": ("ColorEdit3",),
     "ColorEdit4": ("ColorEdit4",),
     "Combo": ("Combo", "RadioButton"),
@@ -5803,8 +5873,10 @@ SOURCE_WIDGET_ENTRY_POINTS = {
     "DragFloat2": ("DragFloat2",),
     "DragFloat3": ("DragFloat3",),
     "DragFloat4": ("DragFloat4",),
+    "InputFloat": ("InputFloat",),
     "InputFloat2": ("InputFloat2",),
     "InputFloat3": ("InputFloat3",),
+    "InputScalar": ("InputScalar",),
     "InputInt": ("InputInt",),
     "PercentageSlider": ("SliderFloat",),
     "SliderAngle": ("SliderAngle",),
@@ -5867,7 +5939,7 @@ def validate_entries(
         semantic = entry["editorSemantic"]
         if allowed == (semantic == "None"):
             errors.append(f"invalid editor for {identity}")
-        if allowed and semantic != "Text":  # Text settings draw their own UI, no interceptor entry point
+        if allowed and semantic not in {"Text", "Blend"}:  # Custom controls bind through the context API.
             widget = entry.get("sourceWidget", "")
             if widget not in SOURCE_WIDGET_ENTRY_POINTS:
                 errors.append(

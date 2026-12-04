@@ -76,6 +76,32 @@ TEST_CASE("Set then Save then Load round-trips an entry", "[ShaderCacheManifest]
 	CHECK_FALSE(m2.Empty());
 }
 
+TEST_CASE("Precompiled entries require the current schema and a matching bytecode hash", "[ShaderCacheManifest]")
+{
+	TempDir dir;
+	const auto path = dir.path / "Manifest.json";
+	nlohmann::json data = { { "entries", { { "Sky/1.pso", "inputs" } } } };
+	Manifest manifest;
+	for (const auto version : { 0, 1, 2 }) {
+		data["schemaVersion"] = version;
+		std::ofstream(path) << data;
+		manifest.Load(path, true);
+		CHECK(manifest.Get("Sky/1.pso").has_value() == (version == 1));
+		CHECK_FALSE(manifest.IsBytecodeAsRecorded("Sky/1.pso", "DXBC", 4, true));
+	}
+	data["schemaVersion"] = 1;
+	data["bytecodeHashes"]["Sky/1.pso"] = Util::ContentHash::HashBytes("DXBC", 4).ToHex();
+	std::ofstream(path) << data;
+	manifest.Load(path, true);
+	CHECK(manifest.IsBytecodeAsRecorded("Sky/1.pso", "DXBC", 4, true));
+	CHECK_FALSE(manifest.IsBytecodeAsRecorded("Sky/1.pso", "bad", 3, true));
+	manifest.Forget("Sky/1.pso");
+	CHECK_FALSE(manifest.Get("Sky/1.pso"));
+	CHECK_FALSE(manifest.IsBytecodeAsRecorded("Sky/1.pso", "DXBC", 4, true));
+	manifest.Load(path, true);
+	CHECK(manifest.Get("Sky/1.pso") == "inputs");
+}
+
 TEST_CASE("Save with no changes since Load is a no-op that still reports success", "[ShaderCacheManifest]")
 {
 	TempDir dir;
@@ -139,6 +165,24 @@ TEST_CASE("Shipped bytecode hashes survive unrelated writes and validate the byt
 	manifest.Load(path);
 	CHECK(manifest.MatchesRecordedBlob("1.pso", "replacement", 11));
 	CHECK_FALSE(manifest.MatchesRecordedBlob("1.pso", "DXBC", 4));
+}
+
+TEST_CASE("Only a recorded bytecode hash can reject a cached blob", "[ShaderCacheManifest]")
+{
+	TempDir dir;
+	const auto path = dir.path / "Manifest.json";
+	Manifest manifest;
+	manifest.Load(path);
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	manifest.Set("1.pso", "digest");
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	manifest.Set("1.pso", "digest", Util::ContentHash::HashString("DXBC").ToHex());
+	REQUIRE(manifest.Save());
+	manifest.Load(path);
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "DXBC", 4));
+	CHECK_FALSE(manifest.IsBytecodeAsRecorded("1.pso", "replacement", 11));
+	manifest.Set("1.pso", "digest");
+	CHECK(manifest.IsBytecodeAsRecorded("1.pso", "replacement", 11));
 }
 
 TEST_CASE("A later Set overwrites an earlier one for the same path", "[ShaderCacheManifest]")

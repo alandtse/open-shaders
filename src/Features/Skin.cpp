@@ -1,5 +1,7 @@
 #include "Skin.h"
+#include "BaselineManager.h"
 #include "Skin/Editor/Files.h"
+#include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
 
@@ -13,7 +15,7 @@ void Skin::LoadSettings(json& a_json)
 	std::lock_guard lock(mutex);
 	Settings next;
 	try {
-		next.EnableSkin = a_json.value("EnableSkin", true);
+		next.EnableSkin = a_json.value("EnableSkin", next.EnableSkin);
 		next.DetailTexture = a_json.value("DetailTexture", next.DetailTexture);
 		next.MaterialOutputFolder = a_json.value("MaterialOutputFolder", next.MaterialOutputFolder);
 		auto number = [&](const char* name, float& value, float minimum, float maximum) {
@@ -83,9 +85,26 @@ void Skin::DrawSettings()
 	ImGui::TextWrapped("%s", T("feature.skin.global_material_inheritance_v2", "Applies to all compatible skin. A skin texture's material file and per-character adjustments override only the values they explicitly set. Edit them in CS Editor > Skin Editor."));
 	if (ImGui::CollapsingHeader(T("feature.skin.common_parameters", "Common skin parameters"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		const auto fields = ParameterTable();
+		const auto* base = globals::state->GetFeatureBase(GetName());
+		const auto files = BaselineManager::GetSingleton()->GetFeatureFiles(GetShortName());
 		for (const auto parameter : ParameterOrder) {
 			const auto i = static_cast<size_t>(parameter);
 			auto& value = settings.DefaultProfile.values[i];
+			const auto* key = SettingName(i);
+			const auto* expected = base && base->contains("DefaultProfile") && base->at("DefaultProfile").contains(key) ?
+			                           &base->at("DefaultProfile").at(key) :
+			                           nullptr;
+			const bool edited = expected && (expected->is_boolean() ? expected->get<bool>() != (value != 0) :
+																	  expected->is_number() && expected->get<float>() != value);
+			const bool preset = std::ranges::any_of(files, [key](const auto* file) {
+				return file->values.contains("DefaultProfile") && file->values.at("DefaultProfile").contains(key);
+			});
+			if (edited || preset)
+				Util::PushTintedFrameStyle(edited ? Util::Colors::GetSuccess() : Util::Colors::GetWarning());
+			const SKSE::stl::scope_exit restoreTint([&]() noexcept {
+				if (edited || preset)
+					Util::PopTintedFrameStyle();
+			});
 			if (fields[i].integer) {
 				bool enabled = value != 0;
 				changed |= ImGui::Checkbox(ParameterLabel(i), &enabled);

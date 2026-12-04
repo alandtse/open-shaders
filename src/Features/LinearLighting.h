@@ -26,7 +26,7 @@ struct LinearLighting : Feature
 
 	struct Settings
 	{
-		uint enableLinearLighting = false;
+		uint enableLinearLighting = true;
 		uint enableACEScg = false;
 		float conversionSaturation = 0.92f;
 
@@ -58,7 +58,7 @@ struct LinearLighting : Feature
 
 	struct alignas(16) PerGeometryData
 	{
-		float emissiveMult;
+		float emissiveMult = 1.0f;
 		std::array<float, 3> projectedMaterialColorScale = kNoProjectedMaterialColorScale;
 	};
 	static_assert(sizeof(PerGeometryData) == 16);
@@ -69,7 +69,8 @@ struct LinearLighting : Feature
 	winrt::com_ptr<ID3D11ComputeShader> sceneGammaDecodeCS;
 	bool sceneGammaActive = false;
 
-	uint isDirLightLinear = false;
+	const RE::NiLight* workingSunlight = nullptr;
+	RE::NiColor workingSunlightColor{};
 	float dirLightMult = 1.0f;
 	RE::NiColor effectLightingColor{ 1.0f, 1.0f, 1.0f };
 	RE::NiColor skyStaticsColor{ 1.0f, 1.0f, 1.0f };
@@ -106,10 +107,24 @@ struct LinearLighting : Feature
 
 	/** @brief Populates and returns the per-frame constant buffer data with gamma and multiplier settings. */
 	PerFrameData GetCommonBufferData();
+	/** @brief Whether Linear Lighting is enabled for the selected rendering pipeline. */
+	bool IsSelectedByMode() const;
 	/** @brief Returns whether the engine and shaders should currently use linear lighting data. */
 	bool IsLinearLightingActive() const;
 	/** @brief Compiles the scene gamma decode shader when the target format supports typed UAV loads. */
 	void CompileSceneGammaDecodeShader();
+	/** @brief Whether working-space colors are ACEScg. */
+	bool IsACEScgActive() const;
+	/** @brief Converts a working-gamut linear color to linear sRGB, which shaders gamut-transform. */
+	float3 ToLinearSrgb(float3 a_color) const;
+	/**
+	 * @brief Overrides the sun light with a linear color that shaders do not decode again.
+	 * @param a_light The sun light to write.
+	 * @param a_color Linear color in the working gamut, excluding the image space sunlight scale.
+	 */
+	void SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color);
+	/** @brief Whether a_light still holds the color written by SetSunlightColor. */
+	bool IsSunlightOverridden(const RE::NiLight* a_light) const;
 
 	/** @brief Caches linear copies of the interpolated weather colors used by effect meshes. */
 	virtual void OnWeatherColorsUpdated(RE::Sky* a_sky) override;

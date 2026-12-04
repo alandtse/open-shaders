@@ -390,9 +390,8 @@ void HomePageRenderer::RenderHomePage()
 				ImGui::TextWrapped("%s", T("menu.home.shader_failure_hint", "Some shaders failed to compile. Open Shaders & Cache for details and check the game log."));
 			RenderWrongRuntimeCacheSection();
 			RenderCacheMismatchSection();
-			if (constraints > 0)
-				IssuesPageRenderer::RenderConstraintsSection();
-			if (!needsAttention && constraints == 0)
+			const bool listedConstraints = IssuesPageRenderer::RenderConstraintsSection();
+			if (!needsAttention && !listedConstraints)
 				ImGui::TextWrapped("%s", T("menu.home.no_issues", "No issues detected"));
 			ImGui::EndPopup();
 		}
@@ -791,23 +790,16 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	ImGui::SetNextWindowSizeConstraints(ImVec2(DIALOG_MIN_WIDTH * uiScale, 0), ImVec2(DIALOG_MAX_WIDTH * uiScale, FLT_MAX));
 	ImGui::SetNextWindowFocus();
 
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, DIALOG_CORNER_ROUNDING * uiScale);
-
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
 	                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
 	                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize;
 
 	if (!ImGui::Begin("##FirstTimeSetup", nullptr, flags)) {
-		ImGui::PopStyleVar();
 		ImGui::End();
 		return;
 	}
 
-	// Fullscreen fade on the dialog's draw list — covers all windows beneath at the dialog's z-position
-	auto* drawList = ImGui::GetWindowDrawList();
-	drawList->PushClipRectFullScreen();
-	drawList->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ImGui::GetColorU32(IM_COL32(0, 0, 0, MODAL_OVERLAY_ALPHA)));
-	drawList->PopClipRect();
+	ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ImGui::GetColorU32(IM_COL32(0, 0, 0, MODAL_OVERLAY_ALPHA)));
 
 	auto menu = Menu::GetSingleton();
 
@@ -852,22 +844,13 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 		ImGui::SetCursorPosX((windowWidth - width) * 0.5f);
 	};
 
-	// Version text - two lines, both centered (reduced spacing between lines)
-	const char* versionLine1 = T("menu.setup.new_install_line1", "This appears to be a new install, update, or");
-	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of {brand}.");
-
-	centerText(versionLine1);
-	ImGui::Text("%s", versionLine1);
-	ImGui::SetCursorPosY(ImGui::GetCursorPosY() - DIALOG_LINE_TIGHTEN * uiScale);
-	centerText(versionLine2);
-	ImGui::Text("%s", versionLine2);
-
-	ImGui::Spacing();
-
 	// Description - centered
-	const char* description = T("menu.setup.choose_hotkey", "Click the key below to choose a menu hotkey:");
-	centerText(description);
-	ImGui::Text("%s", description);
+	{
+		MenuFonts::ImFontGuard heading(MenuFonts::GetSectionHeadingFont());
+		const char* description = T("menu.setup.choose_hotkey", "Click the key below to choose a menu hotkey:");
+		centerText(description);
+		ImGui::Text("%s", description);
+	}
 
 	// Hotkey selection - clickable hotkey text
 	// Show current toggle key and allow user to change it by clicking on it
@@ -928,13 +911,13 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 
 	// Show hotkey capture message when in capture mode
 	if (isCapturing) {
-		const char* pressKeyText = T("menu.setup.press_any_key", "Press any key to set as toggle key...");
+		const char* pressKeyText = T("menu.setup.press_any_key", "Press a key to bind it or Esc to cancel.");
 		centerText(pressKeyText);
 		ImGui::TextDisabled("%s", pressKeyText);
 	}
 
 	// CS Editor hotkey status — updates live as user picks keys
-	{
+	if (!isCapturing) {
 		auto& csEditorKey = menu->GetSettings().CSEditorToggleKey;
 		if (csEditorKey.empty()) {
 			const char* warnText = T("menu.setup.cs_editor_unbound", "OS Editor hotkey unbound - chosen key uses Shift");
@@ -955,21 +938,24 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	centerText(laterText);
 	ImGui::Text("%s", laterText);
 
-	ImGui::Spacing();
+	if (!isCapturing && !menu->GetSettings().ToggleKey.empty()) {
+		ImGui::Spacing();
 
-	// Help text with breathing animation
-	const std::string helpText = I18n::GetSingleton()->Format("menu.setup.press_hotkey_to_continue",
-		{ { "key", toggleKeyName } },
-		"Press {key} to continue");
+		// Help text with breathing animation
+		const std::string helpText = I18n::GetSingleton()->Format("menu.setup.press_hotkey_to_continue",
+			{ { "key", toggleKeyName } },
+			"Press Esc or {key} to continue");
 
-	ImGui::SetWindowFontScale(HELP_TEXT_SCALE);
-	centerText(helpText.c_str());
-	Util::DrawBreathingText(helpText.c_str(), themeSettings.StatusPalette.InfoColor);
+		const float availableWidth = windowWidth - 2.0f * ImGui::GetStyle().WindowPadding.x;
+		const float textWidth = ImGui::CalcTextSize(helpText.c_str()).x;
+		ImGui::SetWindowFontScale(std::min(HELP_TEXT_SCALE, availableWidth / std::max(textWidth, 1.0f)));
+		centerText(helpText.c_str());
+		Util::DrawBreathingText(helpText.c_str(), themeSettings.StatusPalette.InfoColor);
 
-	ImGui::SetWindowFontScale(1.0f);
+		ImGui::SetWindowFontScale(1.0f);
+	}
 
 	ImGui::End();
-	ImGui::PopStyleVar();
 }
 
 bool HomePageRenderer::ShouldShowFirstTimeSetup()

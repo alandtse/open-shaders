@@ -15,6 +15,9 @@
 #	include "Common/WindowShadow.hlsli"
 #endif
 
+static const float CarriedShadowAngularBias = 0.012;
+static const float CarriedShadowMaxRelativeBias = 0.04;
+
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
 #endif
@@ -45,7 +48,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct PS_INPUT
 {
 	float4 PositionCS: SV_POSITION0;
 
@@ -60,7 +63,6 @@ struct VS_OUTPUT
 
 #	if defined(RENDER_SHADOWMAP_PB)
 	float4 TexCoord1: TEXCOORD2;
-	float3 ViewPos: TEXCOORD6;
 #	elif defined(ALPHA_TEST) && (defined(RENDER_DEPTH) || defined(RENDER_SHADOWMAP))
 	float4 TexCoord1: TEXCOORD2;
 #	elif defined(ADDITIONAL_ALPHA_MASK)
@@ -94,6 +96,15 @@ struct VS_OUTPUT
 	float2 CasterClipZW: TEXCOORD7;
 #endif
 };
+
+#if defined(RENDER_SHADOWMAP_PB)
+struct VS_OUTPUT : PS_INPUT
+{
+	float3 ViewPos: TEXCOORD6;
+};
+#else
+typedef PS_INPUT VS_OUTPUT;
+#endif
 
 #ifdef VSHADER
 cbuffer PerTechnique : register(b0)
@@ -384,8 +395,6 @@ VS_OUTPUT main(VS_INPUT input)
 	return vsout;
 }
 #endif
-
-typedef VS_OUTPUT PS_INPUT;
 
 struct PS_OUTPUT
 {
@@ -925,12 +934,11 @@ PS_OUTPUT main(PS_INPUT input)
 #endif
 
 #if defined(GEOMETRYSHADER) && defined(RENDER_SHADOWMAP_PB)
-// One count for every triangle, so two triangles sharing an edge split it at the same points.
-#	define PARABOLOID_SPLITS 2
-static const uint ParaboloidSplits = PARABOLOID_SPLITS;
+static const float ParaboloidCos12Degrees = 0.9781476;
+static const float ParaboloidCos20Degrees = 0.9396926;
 
 /// A point of a triangle at barycentric weights w, projected onto this half the way the vertex shader projects a vertex.
-VS_OUTPUT ParaboloidPoint(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, float3 w, float hemisphere, float invRadius)
+VS_OUTPUT ParaboloidPoint(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, float3 w, float hemisphere, float invRadius, bool onRim = false)
 {
 	VS_OUTPUT o = a;
 #	if (defined(ALPHA_TEST) && ((!defined(RENDER_DEPTH) && !defined(RENDER_SHADOWMAP)) || defined(RENDER_SHADOWMAP_PB))) || defined(RENDER_NORMAL) || defined(DEBUG_SHADOWSPLIT) || defined(RENDER_BASE_TEXTURE)
@@ -949,44 +957,123 @@ VS_OUTPUT ParaboloidPoint(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, float3 w, float
 	o.CullDistance = a.CullDistance * w.x + b.CullDistance * w.y + c.CullDistance * w.z;
 #	endif
 	o.ViewPos = a.ViewPos * w.x + b.ViewPos * w.y + c.ViewPos * w.z;
+	if (onRim)
+		o.ViewPos.z = 0;
 	o.TexCoord1 = a.TexCoord1 * w.x + b.TexCoord1 * w.y + c.TexCoord1 * w.z;
-	const float3 direction = normalize(normalize(o.ViewPos) + float3(0, 0, hemisphere));
-	o.PositionCS.xy = direction.xy / direction.z;
-	o.PositionCS.z = invRadius * length(o.ViewPos);
+	const float distance = length(o.ViewPos);
+	o.PositionCS.xy = o.ViewPos.xy / (o.ViewPos.z + hemisphere * distance);
+	o.PositionCS.z = invRadius * distance;
 	o.PositionCS.w = a.PositionCS.w * w.x + b.PositionCS.w * w.y + c.PositionCS.w * w.z;
 	o.TexCoord1.x = o.PositionCS.z;
 	o.TexCoord1.y = o.PositionCS.w;
 	return o;
 }
 
-/// Emits triangle (a, b, c) split into n x n pieces, each corner projected exactly: a long piece near the light is a curve on the paraboloid.
-void EmitParaboloidTriangle(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, uint n, float hemisphere, float invRadius, inout TriangleStream<VS_OUTPUT> stream)
+uint ParaboloidEdgeSplits(float cosine, bool onRim)
 {
-	const float step = 1.0 / n;
-	[loop] for (uint row = 0; row < n; row++)
-	{
-		[loop] for (uint col = 0; col + row < n; col++)
-		{
-			const float3 p0 = float3(1 - (row + col) * step, col * step, row * step);
-			const float3 p1 = p0 + float3(-step, step, 0);
-			const float3 p2 = p0 + float3(-step, 0, step);
-			stream.Append(ParaboloidPoint(a, b, c, p0, hemisphere, invRadius));
-			stream.Append(ParaboloidPoint(a, b, c, p1, hemisphere, invRadius));
-			stream.Append(ParaboloidPoint(a, b, c, p2, hemisphere, invRadius));
-			stream.RestartStrip();
-			if (col + row + 1 < n) {
-				const float3 p3 = p0 + float3(-2 * step, step, step);
-				stream.Append(ParaboloidPoint(a, b, c, p1, hemisphere, invRadius));
-				stream.Append(ParaboloidPoint(a, b, c, p3, hemisphere, invRadius));
-				stream.Append(ParaboloidPoint(a, b, c, p2, hemisphere, invRadius));
-				stream.RestartStrip();
-			}
-		}
+	if (cosine > ParaboloidCos12Degrees && !onRim)
+		return 1;
+	return cosine > ParaboloidCos20Degrees ? 2 : 4;
+}
+
+float2 ParaboloidRimTangent(float2 start, float2 end)
+{
+	// The tangents at the two endpoints enclose the arc that an ordinary chord cuts off.
+	return (start + end) / (1 + dot(start, end));
+}
+
+void EmitParaboloidTriangle(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, float hemisphere, float invRadius, inout TriangleStream<PS_INPUT> stream)
+{
+	const float3 da = normalize(a.ViewPos), db = normalize(b.ViewPos), dc = normalize(c.ViewPos);
+	const float ab = dot(da, db), ac = dot(da, dc), bc = dot(db, dc);
+	const bool3 onRim = float3(a.ViewPos.z, b.ViewPos.z, c.ViewPos.z) == 0;
+	if (all(onRim) || min(a.TexCoord1.x, min(b.TexCoord1.x, c.TexCoord1.x)) == 0)
+		return;
+	const bool3 rimEdges = onRim.xxy && onRim.yzz;
+	const bool rim = any(rimEdges);
+	uint3 splits = uint3(ParaboloidEdgeSplits(ab, rimEdges.x), ParaboloidEdgeSplits(ac, rimEdges.y), ParaboloidEdgeSplits(bc, rimEdges.z));
+	if (all(splits == 1)) {
+		stream.Append((PS_INPUT)a);
+		stream.Append((PS_INPUT)b);
+		stream.Append((PS_INPUT)c);
+		stream.RestartStrip();
+		return;
 	}
+
+	// Keep the winding and place the rim at the base, or the shortest angular edge for an interior triangle.
+	if (rim ? rimEdges.x : (ab >= bc && ab >= ac)) {
+		const VS_OUTPUT oldC = c;
+		c = b;
+		b = a;
+		a = oldC;
+		splits = splits.yzx;
+	} else if (rim ? rimEdges.y : ac >= bc) {
+		const VS_OUTPUT oldA = a;
+		a = b;
+		b = c;
+		c = oldA;
+		splits = splits.zxy;
+	}
+	const uint rows = max(splits.x, splits.y);
+	PS_INPUT left = (PS_INPUT)a, right = left;
+	stream.Append(left);
+	[loop] for (uint row = 1; row < rows; ++row)
+	{
+		const float t = float(row) / rows;
+		const float v = round(t * splits.x) / splits.x;
+		const float w = round(t * splits.y) / splits.y;
+		left = (PS_INPUT)ParaboloidPoint(a, b, c, float3(1 - v, v, 0), hemisphere, invRadius);
+		right = (PS_INPUT)ParaboloidPoint(a, b, c, float3(1 - w, 0, w), hemisphere, invRadius);
+		stream.Append(left);
+		stream.Append(right);
+	}
+	if (splits.z == 1) {
+		stream.Append((PS_INPUT)b);
+		stream.Append((PS_INPUT)c);
+		stream.RestartStrip();
+		return;
+	}
+
+	stream.RestartStrip();
+	const float tMid = rim ? b.TexCoord1.x / (b.TexCoord1.x + c.TexCoord1.x) : 0.5;
+	PS_INPUT mid = (PS_INPUT)ParaboloidPoint(a, b, c, float3(0, 1 - tMid, tMid), hemisphere, invRadius);
+	if (splits.z == 2) {
+		if (rim)
+			mid.PositionCS.xy = ParaboloidRimTangent(b.PositionCS.xy, c.PositionCS.xy);
+		stream.Append((PS_INPUT)c);
+		stream.Append(right);
+		stream.Append(mid);
+		stream.Append(left);
+		stream.Append((PS_INPUT)b);
+	} else {
+		float2 weights = float2(0.25, 0.75);
+		if (rim) {
+			const float2 chord = c.PositionCS.xy - b.PositionCS.xy;
+			const float2 bisector = normalize(float2(chord.y, -chord.x));
+			const float side = dot(bisector, b.PositionCS.xy);
+			mid.PositionCS.xy = (side == 0 ? dot(bisector, a.PositionCS.xy) : side) < 0 ? -bisector : bisector;
+			weights.x = tMid * b.TexCoord1.x / (b.TexCoord1.x + mid.TexCoord1.x);
+			weights.y = lerp(tMid, 1, mid.TexCoord1.x / (mid.TexCoord1.x + c.TexCoord1.x));
+		}
+		PS_INPUT first = (PS_INPUT)ParaboloidPoint(a, b, c, float3(0, 1 - weights.x, weights.x), hemisphere, invRadius);
+		PS_INPUT last = (PS_INPUT)ParaboloidPoint(a, b, c, float3(0, 1 - weights.y, weights.y), hemisphere, invRadius);
+		if (rim) {
+			first.PositionCS.xy = ParaboloidRimTangent(b.PositionCS.xy, mid.PositionCS.xy);
+			last.PositionCS.xy = ParaboloidRimTangent(mid.PositionCS.xy, c.PositionCS.xy);
+		}
+		stream.Append((PS_INPUT)b);
+		stream.Append(first);
+		stream.Append(left);
+		stream.Append(mid);
+		stream.Append(right);
+		stream.Append(last);
+		stream.Append((PS_INPUT)c);
+	}
+	stream.RestartStrip();
 }
 
 // A triangle crossing the hemisphere plane is cut at it, so both halves end on the rim at the same point and the two halves of a shadow meet.
-[maxvertexcount(2 * 3 * PARABOLOID_SPLITS * PARABOLOID_SPLITS)] void main(triangle VS_OUTPUT input[3], inout TriangleStream<VS_OUTPUT> stream) {
+[maxvertexcount(28)] void main(triangle VS_OUTPUT input[3], inout TriangleStream<PS_INPUT> stream) {
 	// TexCoord1.z holds hemisphere * z * 0.5 + 0.5, so (TexCoord1.z - 0.5) * z has the hemisphere's sign.
 	float side[3];
 	float signSum = 0;
@@ -1011,8 +1098,24 @@ void EmitParaboloidTriangle(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, uint n, float
 	if (side[0] < 0 && side[1] < 0 && side[2] < 0)
 		return;
 
+	// A shallow caster spans different radial depths across the carried light's shadow filter.
+	[branch] if (input[0].TexCoord1.w > 0)
+	{
+		const float3 normal = cross(input[1].ViewPos - input[0].ViewPos, input[2].ViewPos - input[0].ViewPos);
+		const float normalDistance = abs(dot(normal, input[0].ViewPos));
+		const float maxDistance = viewLength * length(normal);
+		const float tangentDistance = sqrt(max(0, maxDistance * maxDistance - normalDistance * normalDistance));
+		const float depthScale = 1 + min(CarriedShadowMaxRelativeBias, CarriedShadowAngularBias * tangentDistance / max(normalDistance, EPSILON_DIVISION));
+		invRadius *= depthScale;
+		[unroll] for (uint k = 0; k < 3; ++k)
+		{
+			input[k].PositionCS.z *= depthScale;
+			input[k].TexCoord1.xw *= depthScale;
+		}
+	}
+
 	if (side[0] >= 0 && side[1] >= 0 && side[2] >= 0) {
-		EmitParaboloidTriangle(input[0], input[1], input[2], ParaboloidSplits, hemisphere, invRadius, stream);
+		EmitParaboloidTriangle(input[0], input[1], input[2], hemisphere, invRadius, stream);
 		return;
 	}
 
@@ -1040,16 +1143,16 @@ void EmitParaboloidTriangle(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, uint n, float
 	}
 	const float tb = sa / (sa - sb);
 	const float tc = sa / (sa - sc);
-	const VS_OUTPUT onAB = ParaboloidPoint(a, b, c, float3(1 - tb, tb, 0), hemisphere, invRadius);
-	const VS_OUTPUT onAC = ParaboloidPoint(a, b, c, float3(1 - tc, 0, tc), hemisphere, invRadius);
+	const VS_OUTPUT onAB = ParaboloidPoint(a, b, c, float3(1 - tb, tb, 0), hemisphere, invRadius, true);
+	const VS_OUTPUT onAC = ParaboloidPoint(a, b, c, float3(1 - tc, 0, tc), hemisphere, invRadius, true);
 	if (sa >= 0) {
 		const VS_OUTPUT front = ParaboloidPoint(a, b, c, float3(1, 0, 0), hemisphere, invRadius);
-		EmitParaboloidTriangle(front, onAB, onAC, ParaboloidSplits, hemisphere, invRadius, stream);
+		EmitParaboloidTriangle(front, onAB, onAC, hemisphere, invRadius, stream);
 	} else {
 		const VS_OUTPUT frontB = ParaboloidPoint(a, b, c, float3(0, 1, 0), hemisphere, invRadius);
 		const VS_OUTPUT frontC = ParaboloidPoint(a, b, c, float3(0, 0, 1), hemisphere, invRadius);
-		EmitParaboloidTriangle(onAB, frontB, frontC, ParaboloidSplits, hemisphere, invRadius, stream);
-		EmitParaboloidTriangle(onAB, frontC, onAC, ParaboloidSplits, hemisphere, invRadius, stream);
+		EmitParaboloidTriangle(onAB, frontB, frontC, hemisphere, invRadius, stream);
+		EmitParaboloidTriangle(onAB, frontC, onAC, hemisphere, invRadius, stream);
 	}
 }
 #endif

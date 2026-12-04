@@ -393,7 +393,8 @@ void HDRDisplay::DrawSettings()
 	// (allow disabling HDR even on SDR if it was enabled from saved settings).
 	{
 		auto _ = Util::DisableGuard(!swapChainSupportsHDR || (!isHDRMonitor && !currentEnableHDR));
-		if (ImGui::Checkbox(T(TKEY("enable_hdr"), "Enable HDR"), &currentEnableHDR)) {
+		if (const SettingsControl::ProxyScope proxy(&settings.enableHDR, 1.0f);
+			ImGui::Checkbox(T(TKEY("enable_hdr"), "Enable HDR"), &currentEnableHDR)) {
 			std::lock_guard<std::mutex> lock(settingsMutex);
 			settings.enableHDR = currentEnableHDR;
 			HoldHDROffWithoutHDRSwapChain();
@@ -528,7 +529,8 @@ void HDRDisplay::DrawSettings()
 		}
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, ImGui::GetStyle().FramePadding.y * 0.5f));
 		ImGui::SetWindowFontScale(0.9f);
-		if (ImGui::Checkbox(T(TKEY("dont_show_again"), "Don't show me this again"), &dontShowWarning)) {
+		if (const SettingsControl::ProxyScope proxy(&settings.dontShowHDRWarning, 1.0f);
+			ImGui::Checkbox(T(TKEY("dont_show_again"), "Don't show me this again"), &dontShowWarning)) {
 			std::lock_guard<std::mutex> lock(settingsMutex);
 			settings.dontShowHDRWarning = dontShowWarning;
 		}
@@ -559,7 +561,10 @@ void HDRDisplay::DrawSettings()
 			currentPeakNits = settings.hdrPeakNits;
 		}
 
-		ImGui::SliderInt(T(TKEY("paper_white_nits"), "Paper White (nits)"), reinterpret_cast<int*>(&currentPaperWhite), kHdrPaperWhiteMin, 500);
+		{
+			const SettingsControl::ProxyScope proxy(&settings.hdrPaperWhite, 1.0f);
+			ImGui::SliderInt(T(TKEY("paper_white_nits"), "Paper White (nits)"), reinterpret_cast<int*>(&currentPaperWhite), kHdrPaperWhiteMin, 500);
+		}
 		{
 			std::lock_guard<std::mutex> lock(settingsMutex);
 			if (currentPaperWhite >= settings.hdrPeakNits) {
@@ -582,9 +587,13 @@ void HDRDisplay::DrawSettings()
 #endif
 		const uint peakSliderMax = autoHDRActive ? kAutoHDRMaxNits : kHdrPeakNitsMax;
 		int displayedPeakNits = static_cast<int>(std::min(currentPeakNits, peakSliderMax));
-		if (ImGui::SliderInt(T(TKEY("peak_brightness_nits"), "Peak Brightness (nits)"), &displayedPeakNits, kHdrPeakNitsMin, peakSliderMax, "%d",
-				autoHDRActive ? ImGuiSliderFlags_None : ImGuiSliderFlags_Logarithmic))
-			currentPeakNits = static_cast<uint>(std::clamp(displayedPeakNits, 0, static_cast<int>(kHdrPeakNitsMax)));
+		{
+			SettingsControl::ProxyScope proxy(&settings.hdrPeakNits, 1.0f);
+			proxy.CompareStoredNumber(currentPeakNits);
+			if (ImGui::SliderInt(T(TKEY("peak_brightness_nits"), "Peak Brightness (nits)"), &displayedPeakNits, kHdrPeakNitsMin, peakSliderMax, "%d",
+					autoHDRActive ? ImGuiSliderFlags_None : ImGuiSliderFlags_Logarithmic))
+				currentPeakNits = static_cast<uint>(std::clamp(displayedPeakNits, 0, static_cast<int>(kHdrPeakNitsMax)));
+		}
 		{
 			std::lock_guard<std::mutex> lock(settingsMutex);
 			if (currentPeakNits <= settings.hdrPaperWhite) {
@@ -619,7 +628,10 @@ void HDRDisplay::DrawSettings()
 			float oldUIBrightness = settings.hdrUIBrightness;
 			float currentUIBrightness = settings.hdrUIBrightness;
 
-			ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, 0.5f, 5.0f, "%.2fx");
+			{
+				const SettingsControl::ProxyScope proxy(&settings.hdrUIBrightness, 1.0f);
+				ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, 0.5f, 5.0f, "%.2fx");
+			}
 			if (oldUIBrightness != currentUIBrightness) {
 				settings.hdrUIBrightness = currentUIBrightness;
 				UpdateHDRData();
@@ -1509,6 +1521,8 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		RE::RENDER_TARGETS::kBLURFULL_BUFFER,
 		RE::RENDER_TARGETS::kIMAGESPACE_TEMP_COPY,
 		RE::RENDER_TARGETS::kIMAGESPACE_TEMP_COPY2,
+		RE::RENDER_TARGETS::kTEMPORAL_AA_ACCUMULATION_1,
+		RE::RENDER_TARGETS::kTEMPORAL_AA_ACCUMULATION_2,
 		RE::RENDER_TARGETS::kTEMPORAL_AA_UI_ACCUMULATION_1,
 		RE::RENDER_TARGETS::kTEMPORAL_AA_UI_ACCUMULATION_2,
 	};

@@ -36,7 +36,7 @@ namespace Util::ShaderCacheManifest
 	{
 	public:
 		/// Load from disk, or start empty if the file is missing/unparseable.
-		void Load(const std::filesystem::path& manifestPath)
+		void Load(const std::filesystem::path& manifestPath, bool requireCurrentSchema = false)
 		{
 			std::lock_guard lock(mutex);
 			path = manifestPath;
@@ -55,6 +55,8 @@ namespace Util::ShaderCacheManifest
 				return;  // corrupt/partial file -> treat as absent, not an error
 			}
 			if (!j.is_object() || !j.contains("entries") || !j["entries"].is_object())
+				return;
+			if (requireCurrentSchema && (!j.contains("schemaVersion") || j["schemaVersion"] != 1))
 				return;
 			if (const auto cutoff = j.find("legacyCutoffTicks"); cutoff != j.end()) {
 				using FileTime = std::filesystem::file_time_type;
@@ -81,9 +83,25 @@ namespace Util::ShaderCacheManifest
 			std::lock_guard lock(mutex);
 			if (!entries.contains(relativePath) && !contentKeys.contains(relativePath))
 				return false;
-			if (const auto it = bytecodeHashes.find(relativePath); it != bytecodeHashes.end())
-				return ContentHash::HashBytes(data, size).ToHex() == it->second;
+			if (const auto matches = CompareBytecode(relativePath, data, size))
+				return *matches;
 			return IsSavedBeforeManifest(path.parent_path() / relativePath, legacyCutoff);
+		}
+
+		/// Optionally require an explicit bytecode hash for a read-only pack.
+		bool IsBytecodeAsRecorded(const std::string& relativePath, const void* data, size_t size, bool requireHash = false) const
+		{
+			std::lock_guard lock(mutex);
+			return CompareBytecode(relativePath, data, size).value_or(!requireHash);
+		}
+
+		/// Exclude a packaged entry from lookup in this session.
+		void Forget(const std::string& relativePath)
+		{
+			std::lock_guard lock(mutex);
+			entries.erase(relativePath);
+			contentKeys.erase(relativePath);
+			bytecodeHashes.erase(relativePath);
 		}
 
 		/// True when no digest is on record, so no cached blob can be validated against its source.
@@ -197,6 +215,15 @@ namespace Util::ShaderCacheManifest
 		}
 
 	private:
+		/// Empty when no bytecode hash is on record. The caller holds the mutex.
+		std::optional<bool> CompareBytecode(const std::string& relativePath, const void* data, size_t size) const
+		{
+			const auto it = bytecodeHashes.find(relativePath);
+			if (it == bytecodeHashes.end())
+				return std::nullopt;
+			return ContentHash::HashBytes(data, size).ToHex() == it->second;
+		}
+
 		mutable std::mutex mutex;
 		std::filesystem::path path;
 		std::filesystem::file_time_type legacyCutoff = std::filesystem::file_time_type::min();

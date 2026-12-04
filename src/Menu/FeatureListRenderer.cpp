@@ -11,9 +11,9 @@
 #include <unordered_set>
 #include <utility>
 
-#include "BaselineManager.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
+#include "CSEditor/SceneManager/SceneLayerHeader.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
@@ -1186,14 +1186,73 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	// Create selectable item with semantic color
 	const float edgeInset = std::max(ImGui::GetStyle().FramePadding.x, ThemeManager::Constants::ANIM_SELECTED_BAR_WIDTH * Util::GetUIScale());
 	ImGui::SetCursorPosX(ImGui::GetCursorPosX() + edgeInset);
+	const float rowTop = ImGui::GetCursorScreenPos().y;
+	const float rowHeight = ImGui::GetTextLineHeight();
+	const auto status = globals::state->GetSettingsStatus(feat);
+	const bool highlighted = status.user || status.preset;
+	auto* drawList = ImGui::GetWindowDrawList();
+	// The selectable uses its own splitter for the animated selection.
+	static ImDrawListSplitter background;
+	if (highlighted) {
+		background.Split(drawList, 2);
+		background.SetCurrentChannel(drawList, 1);
+	}
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
 	if (Util::Selectable(fmt::format("{} ###{}", feat->GetDisplayName(), featureName).c_str(), selectedMenuRef == listId, ImGuiSelectableFlags_SpanAllColumns)) {
 		selectedMenuRef = listId;
 	}
 	ImGui::PopStyleColor();
-	const float rowTop = ImGui::GetItemRectMin().y;
-	const float rowHeight = ImGui::GetItemRectSize().y;
+	if (highlighted) {
+		using C = ThemeManager::Constants;
+		const auto color = status.user ? Util::Colors::GetSuccess() : Util::Colors::GetWarning();
+		const auto min = ImGui::GetItemRectMin();
+		const auto max = ImGui::GetItemRectMax();
+		const float fade = std::min(rowHeight, (max.x - min.x) * C::FEATURE_ROW_EDIT_FADE_LIMIT);
+		const float peak = min.x + fade;
+		const float radius = std::min({ ImGui::GetStyle().FrameRounding, fade, (max.y - min.y) * 0.5f });
+		background.SetCurrentChannel(drawList, 0);
+		const int first = drawList->VtxBuffer.Size;
+		// Start the triangle fan at the fade boundary so neither gradient crosses it.
+		drawList->PathLineTo({ peak, min.y });
+		drawList->PathArcToFast({ max.x - radius, min.y + radius }, radius, 9, 12);
+		drawList->PathArcToFast({ max.x - radius, max.y - radius }, radius, 0, 3);
+		drawList->PathLineTo({ peak, max.y });
+		drawList->PathArcToFast({ min.x + radius, max.y - radius }, radius, 3, 6);
+		drawList->PathArcToFast({ min.x + radius, min.y + radius }, radius, 6, 9);
+		drawList->PathFillConvex(ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, color.w * C::LIST_HIGHLIGHT_FILL_ALPHA)));
+		drawList->AddRect(min, max, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, color.w * C::FEATURE_ROW_EDIT_ALPHA)),
+			radius, ImDrawFlags_None, C::CONTROL_OUTLINE_WIDTH * Util::GetUIScale());
+		for (int i = first; i < drawList->VtxBuffer.Size; ++i) {
+			auto& vertex = drawList->VtxBuffer[i];
+			const float x = vertex.pos.x;
+			const float strength = x < peak ? std::lerp(0.5f, 1.0f, ImSaturate((x - min.x) / std::max(1.0f, fade))) :
+			                                  ImSaturate((max.x - x) / std::max(1.0f, max.x - peak));
+			const auto alpha = static_cast<ImU32>(static_cast<float>(vertex.col >> IM_COL32_A_SHIFT) * strength);
+			vertex.col = (vertex.col & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
+		}
+		background.Merge(drawList);
+	}
 	RenderRowContextMenu(feat);
+
+	// Drawn first, so a long name cannot push the lock past the edge of the list.
+	if (const auto lock = isLoaded ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
+		{
+			const float height = ImGui::GetTextLineHeight();
+			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
+			Icons::FontGuard lockFont(glyph, ThemeManager::Constants::FEATURE_ROW_PIN_SCALE);
+			const ImVec2 lockBox(ImGui::CalcTextSize(glyph.utf8).x, height);
+			ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+			const ImVec2 origin(ImGui::GetCursorScreenPos().x, rowTop + (rowHeight - height) * 0.5f);
+			ImGui::SetCursorScreenPos(origin);
+			ImGui::Dummy(lockBox);
+			ImGui::GetWindowDrawList()->AddText(Icons::GetCenteredGlyphPos(origin, lockBox, glyph.utf8),
+				ImGui::GetColorU32(Util::Colors::GetWarning()), glyph.utf8);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(I18n::GetSingleton()->Format("menu.features.controlled_by", { { "owner", lock.owner->GetDisplayName() } }, "Controlled by {owner}").c_str());
+			ImGui::TextUnformatted(lock.reason);
+		}
+	}
 
 	if (showVersions && globals::menu->GetSettings().FeatureListSort == Menu::FeatureSortMode::Alphabetical) {
 		if (const auto icon = Util::GetCategoryIcon(feat->GetCategory())) {
@@ -1279,10 +1338,10 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			Util::AddTooltip(T("menu.features.pin_needs_loaded", "Only loaded features can be pinned"), Util::kTooltipWhenDisabled);
 
 		if (SceneSettingsUI::CanEditFeaturePage(feat)) {
-			const bool editing = SceneSettingsUI::IsFeaturePageEditing(feat);
+			const bool editing = SceneSettingsUI::IsFeatureToolbarOpen(featureName);
 			if (ImGui::MenuItem(T("feature.scene_manager.name", "Scene Manager"), nullptr, editing, isLoaded && !isDisabled)) {
 				if (editing)
-					SceneSettingsUI::HideFeaturePageEditing();
+					SceneSettingsUI::HideFeaturePageEditing(featureName);
 				else {
 					globals::menu->SelectFeatureMenu(featureName);
 					SceneSettingsUI::BeginFeaturePageEditing(feat);
@@ -1290,17 +1349,18 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			}
 		}
 
-		// The same condition as the feature page's Restore Defaults, plus something to restore
+		// Row actions always target the entire feature.
 		const bool canRestore = isLoaded && !isDisabled && feat->UsesMainSettings();
+		const auto status = state->GetSettingsStatus(feat);
 		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false,
-				canRestore && (state->HasUserEdits(feat) || BaselineManager::GetSingleton()->HasFeatureFiles(featureName)))) {
+				canRestore && status.restoreDefaults)) {
 			globals::state->RestoreFeatureLayers(feat);
 		}
 		Util::AddTooltip(canRestore ? T("menu.features.restore_defaults_tooltip", "Restore this feature's defaults, taking priority over Base Settings presets until you reapply them.") :
 									  T("menu.features.restore_unavailable", "Only loaded features that keep their settings in the user config can be restored"),
 			Util::kTooltipWhenDisabled);
-		if (ImGui::MenuItem(T("menu.features.reapply_base_settings", "Reapply Base Settings"), nullptr, false,
-				canRestore && BaselineManager::GetSingleton()->HasSettings(featureName)))
+		if (ImGui::MenuItem(T("menu.reapply_preset_settings", "Reapply Preset Settings"), nullptr, false,
+				canRestore && status.applyPreset))
 			feat->ReapplyOverrideSettings();
 
 		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
@@ -1465,12 +1525,13 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 				ImGui::SetCursorPos(ImVec2(origin.x, origin.y + size + style.ItemSpacing.y));
 			}
 			const bool page = feat->HasScopedDefaultSettings() && !ImGui::GetIO().KeyShift;
+			const auto status = globals::state->GetSettingsStatus(feat, page);
 			if (feat->UsesMainSettings()) {
 				action("##Defaults", SettingsActionIcons::kRestoreDefaults, page ? T("menu.features.restore_defaults_tab", "Restore Defaults (Tab)") : T("menu.features.restore_defaults", "Restore Defaults"),
-					loaded && !disabled,
+					loaded && !disabled && status.restoreDefaults,
 					false, [&] { globals::state->RestoreFeatureLayers(feat, page); });
 				action("##RestoreSaved", SettingsActionIcons::kRestoreSaved, page ? T("menu.features.restore_saved_tab", "Restore Saved Settings (Tab)") : T("menu.restore_settings", "Restore Saved Settings"),
-					loaded && !disabled && globals::state->HasSavedSettings(feat, page),
+					loaded && !disabled && status.restoreSaved,
 					false, [&] {
 						if (page)
 							feat->RestoreCurrentPageSavedSettings();
@@ -1480,17 +1541,25 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 			}
 			const auto pageKeys = page ? feat->GetCurrentPageSettingKeys() : std::vector<std::string>{};
 			if (feat->UsesMainSettings())
-				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_base_settings_tab", "Reapply Base Settings (Tab)") : T("menu.features.reapply_base_settings", "Reapply Base Settings"),
-					loaded && !disabled && BaselineManager::GetSingleton()->HasSettings(name, pageKeys),
+				action("##ApplyBaseline", SettingsActionIcons::kReapplyOverride, page ? T("menu.features.reapply_preset_tab", "Reapply Preset Settings (Tab)") : T("menu.reapply_preset_settings", "Reapply Preset Settings"),
+					loaded && !disabled && status.applyPreset,
 					false, [&] {
 						if (page)
 							feat->ReapplyCurrentPageOverrideSettings();
 						else
 							feat->ReapplyOverrideSettings();
 					});
-			if (feat->UsesMainSettings()) {
-				action("##ExportBaseline", SceneActionIcons::kExport, page ? T("menu.features.export_base_settings_tab", "Export to Base Settings Preset (Tab)...") : T("cs_editor.baseline_export", "Export to Base Settings Preset..."),
-					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ feat->GetCurrentPageSettingKeys() } : std::nullopt); });
+			if (SceneSettingsUI::IsFeaturePageEditing(feat)) {
+				action("##ExportCS", SceneActionIcons::kExport, T("cs_editor.export_preset", "Export Preset..."),
+					loaded && !disabled, false, [&] {
+						if (manager->HasPendingContextEdit())
+							SceneSettingsUI::WarnPendingContextEdit();
+						else
+							PresetExportPanel::OpenCS(name, page ? std::optional{ pageKeys } : std::nullopt);
+					});
+			} else if (feat->UsesMainSettings()) {
+				action("##ExportBaseline", SceneActionIcons::kExport, T("cs_editor.export_preset", "Export Preset..."),
+					loaded && !disabled, false, [&] { PresetExportPanel::OpenBaseline(name, page ? std::optional{ pageKeys } : std::nullopt); });
 			}
 		}
 		ImGui::EndChild();
@@ -1540,16 +1609,19 @@ void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 		if (feat->UsesMainSettings()) {
 			auto* state = globals::state;
 			const bool edited = !editedBefore && context.ActiveIdHasBeenEditedThisFrame;
-			if (edited)
-				state->MarkSettingsChanged();
-			if (Util::InteractionEndedThisFrame()) {
+			const bool interactionEnded = Util::InteractionEndedThisFrame();
+			if (interactionEnded) {
 				// Those buttons also bypass the interceptor, so the scene layer's cached apply document must
 				// take their values before anything replays it.
 				globals::sceneSettingsManager->CaptureExternalFeatureChanges(feat);
-				if (!edited)
-					state->CheckFeatureSettingsChanged(feat);
-				state->InvalidateEditsUnderBaselines(feat);
 			}
+			// Diffed only once an edit settles (a release, or a middle-click reset that never activates), so an edit back to the saved value clears it.
+			if (interactionEnded || (edited && !context.ActiveId))
+				state->CheckFeatureSettingsChanged(feat);
+			else if (edited)
+				state->MarkSettingsChanged();
+			if (interactionEnded)
+				state->InvalidateEditsUnderBaselines(feat);
 		}
 	}
 	const ImVec2 cursorPosAfter = ImGui::GetCursorPos();
@@ -1592,6 +1664,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 		ImGui::PopTextWrapPos();
 	} else {
 		if (isLoaded) {
+			SceneLayerHeader::DrawPresetHandoff(feat->GetShortName());
 			if (SceneSettingsUI::IsFeaturePageEditing(feat))
 				SceneSettingsUI::DrawFeaturePageBody(feat);
 			else

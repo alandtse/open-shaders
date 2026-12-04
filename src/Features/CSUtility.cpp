@@ -5,6 +5,7 @@
 #include "I18n/I18n.h"
 #include "LightLimitFix.h"
 #include "LinearLighting.h"
+#include "PostProcessingMode.h"
 #include "UnderwaterDepthOfField.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PointLightFlags.h"
@@ -361,7 +362,7 @@ void CSUtility::DrawLightSettings()
 	if (!Util::BeginPillTabItem(T(TKEY("tab_multipliers"), "Light")))
 		return;
 	activeSettingsPage = SettingsPage::Light;
-	const bool linearLightingEnabled = globals::features::linearLighting.settings.enableLinearLighting;
+	const bool linearLightingEnabled = globals::features::linearLighting.IsSelectedByMode();
 	DrawLightGroup(T(TKEY("scene_brightness"), "Scene Brightness"), settings.sceneBrightness, settings.sceneColor, ImGuiTreeNodeFlags_None, kSceneBrightnessMin, kSceneBrightnessMax, true,
 		T(TKEY("scene_brightness_tooltip"), "Adjusts lighting and atmosphere together. One preserves the individual controls; lower values darken the scene and higher values brighten it."));
 	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor);
@@ -687,7 +688,8 @@ void CSUtility::OnWeatherColorsUpdated(RE::Sky* a_sky)
 
 	const Settings defaults{};
 	a_sky->skyColor[RE::TESWeather::ColorTypes::kEffectLighting] *= Util::ClampFiniteOrDefault(settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.effectBrightness);
-	a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
+	if (!PostProcessingMode::IsEffects11Rendering())
+		a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
 }
 
 void CSUtility::UpdateVanillaPointLightData(RE::BSRenderPass* a_pass, uint32_t a_lightCount)

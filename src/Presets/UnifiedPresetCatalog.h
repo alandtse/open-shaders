@@ -63,6 +63,8 @@ public:
 		bool hasEffects11 = false;
 		bool hasCSPresets = false;
 		bool hasBaseline = false;
+		bool hasScenePipelineSettings = false;
+		bool hasBaselinePipelineSettings = false;
 		bool hasFormEdits = false;  ///< Ships CS Editor form edits under Forms/; applied as CS content.
 		/// Feature short names the pack's Baseline folder sets, sorted; empty without a baseline payload.
 		std::vector<std::string> baselineFeatures;
@@ -120,6 +122,8 @@ public:
 	static UnifiedPresetCatalog& GetSingleton();
 	/** @brief Discovers optional preset adapters through the canonical feature registry. */
 	static std::vector<PresetProvider*> GetProviders();
+	/** @brief Returns the adapter that can currently hand this feature to the preset settings layer, or null. */
+	static PresetProvider* FindHandoffProvider(std::string_view featureShortName);
 	/** @brief Returns the payload adapter for a manifest type, when installed. */
 	static PresetProvider* GetPayloadProvider(PresetType type);
 	/** @brief Returns the selected backend identifier, including an empty legacy identifier. */
@@ -288,6 +292,8 @@ private:
 	void ScanInstalledPacks(bool automatic);
 	/** @brief Discovers setting conflicts and selects new scene presets. */
 	void DiscoverSceneActivation(bool automatic);
+	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
+	void UpdatePackPipeline();
 	/** @brief Adds provider-owned library and legacy payloads not covered by unified packs. */
 	void DiscoverProviderPresets();
 	/** @brief Switches to the pipeline a pack chose, recording it as the pack layer's choice; the caller persists.

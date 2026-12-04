@@ -242,6 +242,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SmartClearShaderCacheDefault,
 	BackgroundShaderCompilationOnBoot,
 	HideCompilationHUDInVR,
+	ShowPerformanceOverlay,
 	AutoHideFeatureList,
 	ReduceUIAnimations,
 	AnimationSpeed,
@@ -729,7 +730,6 @@ bool Menu::LoadThemePreset(const std::string& themeName)
 			settings.SelectedThemePreset = themeName;
 			// Colours and Fonts undo steps belong to the theme they were made on
 			undoHistory.Forget("theme.");
-			EditorWindow::GetSingleton()->undoHistory.Forget("theme.");
 
 			// Schedule deferred font reload if font has changed
 			if (settings.Theme.FontName != MenuFonts::GetAtlasState().cachedFontName) {
@@ -1057,22 +1057,9 @@ void Menu::DrawSettings()
 	Util::Notifications::Draw();
 }
 
-UndoHistory& Menu::GetUndoHistory()
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
-const UndoHistory& Menu::GetUndoHistory() const
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
 void Menu::ClearUndoHistory()
 {
 	undoHistory.Forget("");
-	EditorWindow::GetSingleton()->undoHistory.Forget("");
 }
 
 void Menu::WatchFeatureUndo(Feature* feature)
@@ -1145,10 +1132,15 @@ void Menu::DrawEditorSettings(bool resetEditorLayout)
 		OnFocusChanged();
 		focusChanged = false;
 	}
+	const auto& context = *ImGui::GetCurrentContext();
+	const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
 	FeatureListRenderer::RenderFeatureList(0.0f, editorSelectedMenuId, featureSearch, pendingFeatureSelection, categoryExpansionStates, [this]() { DrawSettingsPage(); }, [this]() { DrawSettingsPage(true); }, true, editorSidebar.visible, resetEditorLayout);
+	if (!editedBefore && context.ActiveIdHasBeenEditedThisFrame)
+		globals::state->CheckCoreSettingsChanged();
 	if (shortcuts.empty())
 		shortcuts = MenuShortcuts::BuildTable(MakeShortcutActions());
 	GoToPalette::Draw(shortcuts);
+	undoHistory.EndFrame(ImGui::GetFrameCount(), Util::InteractionEndedThisFrame());
 }
 
 /**
@@ -1557,7 +1549,7 @@ void Menu::ProcessInputEventQueue()
 					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); } },
 					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
 					{ settings.ShaderBlockNextKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(false); } },
-					{ settings.OverlayToggleKey, []() { Menu::GetSingleton()->overlayVisible = !Menu::GetSingleton()->overlayVisible; } },
+					{ settings.OverlayToggleKey, []() { auto& overlay = globals::features::performanceOverlay; if (overlay.loaded) overlay.SetShowInOverlay(!overlay.IsOverlayVisible()); } },
 					{ settings.ScreenshotKey, []() {
 						 if (globals::features::screenshotFeature.loaded)
 							 globals::features::screenshotFeature.captureRequested = true;
@@ -1590,7 +1582,10 @@ void Menu::ProcessInputEventQueue()
 				return false;
 			};
 
-			if (!event.IsPressed()) {
+			if (key == VK_ESCAPE && !wasCapturingHotkey && HomePageRenderer::ShouldShowFirstTimeSetup()) {
+				if (!event.IsPressed() && !settings.ToggleKey.empty())
+					HomePageRenderer::MarkFirstTimeSetupComplete();
+			} else if (!event.IsPressed()) {
 				struct HotkeyAction
 				{
 					std::vector<InputCombo>* settingKey;

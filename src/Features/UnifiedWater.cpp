@@ -3,6 +3,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Menu/ThemeManager.h"
+#include "UnifiedWater/LoadWatchdog.h"
 #include "Util.h"
 #include "Utils/MathUtils.h"
 #include "Utils/VersionedRelocation.h"
@@ -13,7 +14,6 @@
 #include "RE/L/LoadingMenu.h"
 #include "RE/M/MapMenu.h"
 #include "RE/P/PlayerCharacter.h"
-#include "Utils/DebugSection.h"
 
 #include <imgui_internal.h>
 
@@ -198,12 +198,8 @@ void UnifiedWater::TESWaterSystem_AddWater::thunk(RE::TESWaterSystem* waterSyste
 	func(waterSystem, water, waterType, waterHeight, multiBounds, noDisplacement, isProcedural);
 }
 
-void UnifiedWater::DrawDebugSection()
+void UnifiedWater::DrawSettings()
 {
-	Util::DebugSection section;
-	if (!section)
-		return;
-
 	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap")) && flowmap) {
 		if (flowmap->RegenerateAndLoadFlowmap())
 			SetFlowmapTex();
@@ -310,6 +306,8 @@ void UnifiedWater::DataLoaded()
 
 	flowmap = new Flowmap();
 	waterCache = new WaterCache();
+
+	const LoadWatchdog watchdog;
 
 	if (LoadOrderChanged()) {
 		logger::info("[Unified Water] Load order or plugin version changed, regenerating flowmap and caches");

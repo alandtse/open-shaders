@@ -20,7 +20,6 @@
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 
-#	include "BaselineManager.h"
 #	include "CSEditor/EditorWindow.h"
 #	include "CSEditor/SceneManager/SceneSettingsManager.h"
 #	include "Feature.h"
@@ -53,6 +52,8 @@
 #	include "Globals.h"
 #	include "I18n/I18n.h"
 #	include "Menu.h"
+#	include "Presets/PresetProvider.h"
+#	include "Presets/UnifiedPresetCatalog.h"
 #	include "Profiler.h"
 #	include "ShaderCache.h"
 #	include "State.h"
@@ -79,7 +80,6 @@
 #	include <mutex>
 #	include <optional>
 #	include <stdexcept>
-#	include <thread>
 #	include <unordered_map>
 #	include <unordered_set>
 
@@ -97,6 +97,7 @@ namespace
 	// Main thread only: the only features toggle may switch back on. One off for any other
 	// reason was never loaded, or turned itself off during boot, and must stay off.
 	std::unordered_set<Feature*> g_toggledOffFeatures;
+	std::mutex g_featureSettingsMutex;
 
 	// Current render frame, used as a coarse "enqueued at" stamp so callers can poll
 	// `inspect kind=openshaders` until frame_count advances past it (i.e. a queued
@@ -204,6 +205,15 @@ namespace
 		return RunOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Main);
 	}
 
+	json RunFeatureSettingsOnRenderThread(std::function<json()> a_run)
+	{
+		return RunOnThread([run = std::move(a_run)] {
+			const std::scoped_lock lock(g_featureSettingsMutex);
+			return run();
+		},
+			Util::DevBenchUx::ExecutionThread::Render);
+	}
+
 	// ---- feature: list / get / set / reset / toggle -----------------------------------
 
 	// Build one feature entry, including restart-gated metadata so `list` answers
@@ -246,6 +256,14 @@ namespace
 			}
 			entry["restartFields"] = restartFields;
 		}
+		if (const auto lock = f->loaded ? Feature::FindSettingsLock(f->GetShortName()) : Feature::SettingsLock{}) {
+			const auto* provider = UnifiedPresetCatalog::FindHandoffProvider(f->GetShortName());
+			entry["settingsLock"] = json{
+				{ "owner", lock.owner->GetShortName() },
+				{ "reason", lock.reason },
+				{ "canHandBack", provider && !provider->IsFeatureHandedOff(f->GetShortName()) },
+			};
+		}
 		return entry;
 	}
 
@@ -254,9 +272,7 @@ namespace
 		const std::string action = a_args.value("action", std::string("list"));
 
 		if (action == "list") {
-			// Marshal: FeatureEntry reads Feature::loaded and restart-gated settings bytes that
-			// main-thread toggles / settings-loads mutate.
-			return RunOnMainThread([]() {
+			return RunFeatureSettingsOnRenderThread([]() {
 				// One guard for the whole listing: FeatureEntry diffs live settings bytes against
 				// boot values, which a scene override would otherwise report as a pending restart.
 				State::SettingsLayerGuard settingsLayerGuard;
@@ -273,7 +289,7 @@ namespace
 			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
 				return json{ { "error", "missing required boolean parameter 'enabled'" } };
 			const bool enabled = a_args["enabled"].get<bool>();
-			return RunOnMainThread([shortName, action, enabled]() -> json {
+			return RunFeatureSettingsOnRenderThread([shortName, action, enabled]() -> json {
 				auto& features = Feature::GetFeatureList();
 				const auto target = std::ranges::find_if(features, [&shortName](Feature* feature) { return feature->GetShortName() == shortName; });
 				if (target == features.end())
@@ -285,6 +301,19 @@ namespace
 					return json{ { "error", "could not save feature preference" }, { "shortName", shortName } };
 				return json{ { "action", action }, { "shortName", shortName }, { "saved", true },
 					{ "favorite", globals::state->IsFeatureFavorite(shortName) }, { "enabledAtBoot", !globals::state->IsFeatureDisabled(shortName) } };
+			});
+		}
+
+		if (action == "handoff") {
+			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
+				return json{ { "error", "missing required boolean parameter 'enabled'" } };
+			const bool enabled = a_args["enabled"].get<bool>();
+			return RunFeatureSettingsOnRenderThread([shortName, enabled]() -> json {
+				if (!UnifiedPresetCatalog::FindHandoffProvider(shortName))
+					return json{ { "error", "no preset provider can hand off this feature right now" }, { "shortName", shortName } };
+				if (!UnifiedPresetCatalog::GetSingleton().SetSceneControl(shortName, enabled))
+					return json{ { "error", "could not save the handoff choice" }, { "shortName", shortName } };
+				return json{ { "action", "handoff" }, { "shortName", shortName }, { "handedOff", enabled } };
 			});
 		}
 
@@ -321,8 +350,10 @@ namespace
 			const bool hasExplicit = a_args.contains("enabled");
 			const bool explicitVal = a_args.value("enabled", false);
 			task->AddTask([target, hasExplicit, explicitVal, shortName]() {
+				std::unique_lock lock(g_featureSettingsMutex);
 				const bool applied = hasExplicit ? explicitVal : !target->loaded;
 				if (applied && !target->loaded && !g_toggledOffFeatures.contains(target)) {
+					lock.unlock();
 					if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 						const std::string payload = json{ { "shortName", shortName }, { "error", "feature was not loaded at boot; enable it at boot and restart" } }.dump();
 						dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
@@ -335,6 +366,7 @@ namespace
 				const bool wantsUnsupportedRuntime = applied && globals::game::isVR && !target->SupportsVR();
 				const bool devOverride = globals::state && globals::state->IsDeveloperMode();
 				if (wantsUnsupportedRuntime && !devOverride) {
+					lock.unlock();
 					if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 						const std::string payload = json{ { "shortName", shortName }, { "error", "feature does not support the current runtime; enable rejected" } }.dump();
 						dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
@@ -344,13 +376,19 @@ namespace
 				}
 				if (wantsUnsupportedRuntime)
 					logger::warn("DevBenchBridge: enabling '{}' via Developer Mode override despite being unsupported on the current runtime", shortName);
-				State::SettingsLayerGuard settingsLayerGuard;
-				if (target->loaded && !applied) {
-					target->OnRuntimeDisabled();
-					g_toggledOffFeatures.insert(target);
+				{
+					State::SettingsLayerGuard settingsLayerGuard;
+					if (target->loaded && !applied) {
+						target->OnRuntimeDisabled();
+						g_toggledOffFeatures.insert(target);
+					}
+					if (target->loaded != applied) {
+						target->loaded = applied;
+						globals::state->InvalidateEditsUnderBaselines(target);
+					}
+					globals::shaderCache->ResetActiveShaderTracking();
 				}
-				target->loaded = applied;
-				globals::shaderCache->ResetActiveShaderTracking();
+				lock.unlock();
 				if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 					const std::string payload = json{ { "shortName", shortName }, { "enabled", applied } }.dump();
 					dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
@@ -365,19 +403,17 @@ namespace
 		if (shortName.empty())
 			return json{ { "error", "missing required parameter 'shortName'" }, { "action", action } };
 
-		// get / set / reset operate on a loaded feature. FindFeatureByShortName filters on
-		// Feature::loaded, which queued toggle tasks mutate on the main thread — so resolve the
-		// target INSIDE the main-thread path for each action, never on the listener thread.
+		// Resolve the loaded feature inside the queued action so toggles cannot stale a listener-side lookup.
 
 		if (action == "get") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunFeatureSettingsOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
 				State::SettingsLayerGuard settingsLayerGuard;
 				json blob;
 				feature->SaveSettings(blob);
-				return blob;
+				return json{ { "shortName", shortName }, { "settings", std::move(blob) } };
 			});
 		}
 
@@ -400,7 +436,7 @@ namespace
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
-				return feature->GetRuntimeFlags();
+				return json{ { "shortName", shortName }, { "flags", feature->GetRuntimeFlags() } };
 			});
 		}
 
@@ -420,21 +456,21 @@ namespace
 						{ "error", "unrecognized runtime flag" },
 						{ "shortName", shortName },
 						{ "name", flagName },
-						{ "hint", "must match a key from feature(action='runtimeGet')" }
+						{ "hint", "must match a key of feature(action='runtimeGet')'s flags" }
 					};
 				logger::info("DevBenchBridge: feature(runtimeSet, {}, {}) applied", shortName, flagName);
 				return json{ { "action", "runtimeSet" }, { "shortName", shortName }, { "name", flagName }, { "applied", true } };
 			});
 		}
 
-		// set / reset resolve + apply on the main thread and report the real outcome: an invalid
+		// set / reset resolve + apply on the render thread and report the real outcome: an invalid
 		// shortName must NOT come back as a fake success. Synchronous (LoadSettings is fast), so
 		// the lookup race is avoided AND the caller learns whether the mutation actually applied.
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
 			json blob = a_args["settings"];
-			return RunOnMainThread([blob, shortName]() mutable -> json {
+			return RunFeatureSettingsOnRenderThread([blob, shortName]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -446,8 +482,9 @@ namespace
 							{ "error", "unrecognized setting key(s); nothing applied" },
 							{ "shortName", shortName },
 							{ "unknownKeys", unknown },
-							{ "hint", "keys must match the shape from feature(action='get'); nested groups such as ShadowSettings must be nested, not flattened" }
+							{ "hint", "keys must match the shape of feature(action='get')'s settings; nested groups such as ShadowSettings must be nested, not flattened" }
 						};
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -461,7 +498,7 @@ namespace
 			const std::string settingKey = a_args.value("key", std::string{});
 			if (!settingPath.empty() && settingKey.empty())
 				return json{ { "error", "path requires key" }, { "shortName", shortName }, { "path", settingPath } };
-			return RunOnMainThread([shortName, settingPath, settingKey]() -> json {
+			return RunFeatureSettingsOnRenderThread([shortName, settingPath, settingKey]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -471,10 +508,12 @@ namespace
 						const auto* setting = SceneSettingsCatalog::FindSetting(shortName, settingPath, settingKey);
 						if (!setting || !Util::Settings::ResetSettingToDefault(*feature, *setting))
 							return json{ { "error", "setting not found or has no default" }, { "shortName", shortName }, { "path", settingPath }, { "key", settingKey } };
+						globals::state->CheckFeatureSettingsChanged(feature);
 						logger::info("DevBenchBridge: feature(reset, {}, {}/{}) applied", shortName, settingPath, settingKey);
 						return json{ { "action", "reset" }, { "shortName", shortName }, { "key", settingKey }, { "applied", true } };
 					}
 					feature->RestoreDefaultSettings();
+					globals::state->CheckFeatureSettingsChanged(feature);
 					logger::info("DevBenchBridge: feature(reset, {}) applied", shortName);
 					return json{ { "action", "reset" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -665,14 +704,21 @@ namespace
 		if (!cache)
 			return json{ { "error", "shader cache unavailable" } };
 		const auto rollback = cache->GetRollbackState();
+		// A changed total means matrix work began while standalonePending was read, so idle can't be claimed.
+		const uint64_t totalBefore = cache->GetTotalTasks();
+		const bool compiling = cache->IsCompiling();
+		const uint32_t standalonePending = cache->GetStandalonePending();
+		const uint64_t totalTasks = cache->GetTotalTasks();
 		return json{
-			{ "compiling", cache->IsCompiling() },
+			{ "compiling", compiling || totalTasks != totalBefore },
+			{ "standalonePending", standalonePending },
 			{ "completedTasks", cache->GetCompletedTasks() },
-			{ "totalTasks", cache->GetTotalTasks() },
+			{ "totalTasks", totalTasks },
 			{ "failedTasks", cache->GetFailedTasks() },
 			{ "currentFailedCount", cache->GetCurrentFailedCount() },
 			{ "recentFailures", RecentFailuresToJson(cache->GetRecentCompileFailures()) },
 			{ "diskHitTasks", cache->GetDiskHitTasks() },
+			{ "precompiledHitTasks", cache->GetPrecompiledHitTasks() },
 			{ "digestHitTasks", cache->GetDigestHitTasks() },
 			{ "contentStoreHitTasks", cache->GetContentStoreHitTasks() },
 			{ "contentDedupeTasks", cache->GetContentDedupeTasks() },
@@ -1067,7 +1113,7 @@ namespace
 				cache->DeleteDiskCache();
 				cache->Clear();
 			});
-			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "on-disk + in-memory shader cache cleared; a full recompile follows (cold-compile benchmark)" } };
+			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "writable and in-memory caches cleared; precompiled pack bypassed until restart for a cold recompile" } };
 		}
 		if (action == "activeOnly") {
 			// Mirrors the in-game "smart clear" button's ActiveOnly scope: only evicts
@@ -1694,14 +1740,14 @@ namespace
 				auto* feature = shortName.empty() ? nullptr : Feature::FindFeatureByShortName(shortName);
 				if (!shortName.empty() && !feature)
 					return json{ { "error", "feature not found" }, { "shortName", shortName } };
-				const auto keys = feature && currentTab && feature->HasScopedDefaultSettings() ? feature->GetCurrentPageSettingKeys() : std::vector<std::string>{};
+				const auto status = state->GetSettingsStatus(feature, currentTab);
 				json records = json::array();
 				EditorWindow::GetSingleton()->ForEachWidget([&](Widget& widget) {
 					if (widget.HasUnsavedChanges())
 						records.push_back({ { "name", widget.GetEditorID() }, { "type", widget.GetWidgetTypeName() } });
 				});
-				return json{ { "canRestoreSaved", state->HasSavedSettings(feature, currentTab) },
-					{ "canReapplyBaseSettings", BaselineManager::GetSingleton()->HasSettings(shortName, keys) },
+				return json{ { "canRestoreSaved", status.restoreSaved }, { "canRestoreDefaults", status.restoreDefaults },
+					{ "canReapplyBaseSettings", status.applyPreset }, { "hasUserEdits", status.user }, { "hasPresetSettings", status.preset },
 					{ "canUndo", globals::menu->CanUndo() }, { "canRedo", globals::menu->CanRedo() },
 					{ "unsavedSettings", state->HasUnsavedChanges() }, { "settingsChanges", state->GetUnsavedSettingsChanges() },
 					{ "unsavedRecords", records }, { "unsavedSceneSettings", SceneSettingsManager::GetSingleton()->HasUnsavedChanges() } };
@@ -2014,7 +2060,9 @@ namespace
 
 namespace
 {
-	/** @brief Reads the renderer state the notices are derived from. Game thread only: it walks feature settings. */
+	std::atomic<DevBenchAPI::IDevBenchInterface001*> noticeHost{ nullptr };
+
+	/** @brief Samples notice conditions alongside the renderer's other restart indicators. */
 	Util::DevBenchNotices::Conditions GatherNoticeConditions()
 	{
 		Util::DevBenchNotices::Conditions conditions;
@@ -2024,49 +2072,41 @@ namespace
 			const auto rollback = cache->GetRollbackState();
 			conditions.cacheAwaitingDecision = rollback.diskCacheHeld || rollback.featureSetChanged || rollback.featureSetRevertPending;
 		}
-		for (const auto& issue : FeatureIssues::GetFeatureIssues()) {
-			if (issue.IsObsolete() || issue.IsVersionMismatch() || issue.IsUnknown())
-				conditions.rejectedFeatures.push_back(issue.displayName.empty() ? issue.shortName : issue.displayName);
-		}
+		conditions.rejectedFeatures = FeatureIssues::GetRejectedFeatureNames();
+		State::SettingsLayerGuard settingsLayerGuard;
 		for (auto* feature : Feature::GetFeatureList()) {
 			if (feature->loaded && feature->HasAnyPendingRestart())
 				conditions.restartPendingFeatures.push_back(feature->GetDisplayName());
 		}
 		return conditions;
 	}
-
-	/** @brief Keeps devbench's notice board in step with the renderer once a second; needs devbench 1.34.0+. */
-	void StartNoticeWatcher(DevBenchAPI::IDevBenchInterface001* a_dvb)
-	{
-		constexpr unsigned int kNoticeBuild = 13400;
-		if (a_dvb->GetBuildNumber() < kNoticeBuild) {
-			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", a_dvb->GetBuildNumber(), kNoticeBuild);
-			return;
-		}
-
-		// Detached because joining at DLL unload under the loader lock could deadlock; it only paces, the reads run on the game thread.
-		std::thread([a_dvb, reconciler = std::make_shared<Util::DevBenchNotices::Reconciler>(), inFlight = std::make_shared<std::atomic<bool>>(false)] {
-			for (;;) {
-				std::this_thread::sleep_for(std::chrono::seconds(1));
-				auto* task = SKSE::GetTaskInterface();
-				if (!task || inFlight->exchange(true))
-					continue;
-				task->AddTask([a_dvb, reconciler, inFlight] {
-					State::SettingsLayerGuard settingsLayerGuard;
-					const auto delta = reconciler->Update(Util::DevBenchNotices::Evaluate(GatherNoticeConditions()));
-					for (const auto& key : delta.clear)
-						a_dvb->ClearNotice(key.c_str());
-					for (const auto& notice : delta.post)
-						a_dvb->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
-					inFlight->store(false);
-				});
-			}
-		}).detach();
-	}
 }
 
 namespace DevBenchBridge
 {
+	void UpdateNotices()
+	{
+		auto* host = noticeHost.load(std::memory_order_acquire);
+		if (!host)
+			return;
+		static std::chrono::steady_clock::time_point nextCheck;
+		const auto now = std::chrono::steady_clock::now();
+		if (now < nextCheck)
+			return;
+		std::unique_lock lock(g_featureSettingsMutex, std::try_to_lock);
+		if (!lock)
+			return;
+		nextCheck = now + std::chrono::seconds(1);
+		const auto conditions = GatherNoticeConditions();
+		lock.unlock();
+		static Util::DevBenchNotices::Reconciler reconciler;
+		const auto delta = reconciler.Update(Util::DevBenchNotices::Evaluate(conditions));
+		for (const auto& key : delta.clear)
+			host->ClearNotice(key.c_str());
+		for (const auto& notice : delta.post)
+			host->PostNotice(notice.key.c_str(), "openshaders", Util::DevBenchNotices::SeverityName(notice.severity), notice.text.c_str(), 0);
+	}
+
 	void Install()
 	{
 		auto* dvb = DevBenchAPI::GetDevBenchInterface001();
@@ -2142,7 +2182,11 @@ namespace DevBenchBridge
 			R"({"description":"Named runtime booleans guarding temporary candidate code paths (DEV_FLAG(\"tmp::name\") in C++), for screening a change on and off in one launch. Flags read false until set and reset at every launch. Action-dispatched. set: params flags (object of name -> boolean; all validated before any is applied). list (default): every flag a call site has read or set. reset: every flag false. All return {flags:{name:bool}}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["set","list","reset"]},"flags":{"type":"object","additionalProperties":{"type":"boolean"}}}}})";
 		dvb->RegisterTool("openshaders.devflags", devflagsDesc, &DevFlagsToolHandler, nullptr);
 
-		StartNoticeWatcher(dvb);
+		constexpr unsigned int kNoticeBuild = 13400;
+		if (dvb->GetBuildNumber() >= kNoticeBuild)
+			noticeHost.store(dvb, std::memory_order_release);
+		else
+			logger::info("DevBenchBridge: devbench build {} < {}; agent notices need 1.34.0", dvb->GetBuildNumber(), kNoticeBuild);
 	}
 
 	std::optional<Request> GetLastRequest()
@@ -2157,6 +2201,7 @@ namespace DevBenchBridge
 namespace DevBenchBridge
 {
 	void Install() {}  // inert until built with DEVBENCH_BRIDGE_ENABLED
+	void UpdateNotices() {}
 
 	std::optional<Request> GetLastRequest() { return std::nullopt; }
 }

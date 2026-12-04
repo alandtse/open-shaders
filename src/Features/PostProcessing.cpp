@@ -108,22 +108,24 @@ PostProcessFeature* PostProcessing::GetOpenEffectWithDebug() const
 
 void PostProcessing::DrawSettings()
 {
+	PostProcessingMode::DrawSelector();
+	ImGui::Spacing();
+	if (!IsPipelineReady()) {
+		Util::SettingHint(T("feature.post_processing.pipeline_unavailable", "Post Processing settings are available once the rendering pipeline has initialized."), false);
+		return;
+	}
+
 	json before;
 	// Unbound widgets (buttons, popup combos) bypass the interceptor, so a diff is their only edit signal.
 	const bool watchEdits = !SettingsControl::IsReplicating() && InputMayEditSettings();
 	if (watchEdits)
 		SaveSettings(before);
 
-	PostProcessingMode::DrawSelector();
-
-	ImGui::Spacing();
-
 	// The pipeline only runs in its own mode, so its controls would do nothing in the others.
 	const auto mode = PostProcessingMode::Get();
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing,
-		mode == PostProcessingMode::Mode::Effects11 ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-			T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
+		lockReason ? lockReason : T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
 
 	// Draws a read-only checkbox for a forced-on sub-feature and returns true. Otherwise callers bind
 	// `&feat->enabled` themselves: the scene catalog generator only recognises that form as a scene toggle.
@@ -471,6 +473,9 @@ void PostProcessing::SetupResources()
 {
 	resourcesReady = false;
 	postProcessingOutput = nullptr;
+	colorTargets.clear();
+	colorTargetLastUse.clear();
+	colorTargetRetry.clear();
 	D3D11_TEXTURE2D_DESC mainDesc;
 	globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture->GetDesc(Util::AsW32(&mainDesc));
 	if (Util::IsMinimizedExtent(mainDesc.Width, mainDesc.Height))
@@ -482,15 +487,8 @@ void PostProcessing::SetupResources()
 
 	try {
 		{
-			auto renderer = globals::game::renderer;
-			auto gameTexMain = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-			auto gameTexMainCopy = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY];
-
-			D3D11_TEXTURE2D_DESC texDesc;
-			D3D11_TEXTURE2D_DESC texMainDesc;
 			D3D11_TEXTURE2D_DESC texMainCopyDesc;
-			gameTexMain.texture->GetDesc(Util::AsW32(&texMainDesc));
-			gameTexMainCopy.texture->GetDesc(Util::AsW32(&texMainCopyDesc));
+			globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY].texture->GetDesc(Util::AsW32(&texMainCopyDesc));
 			engineDesc = texMainCopyDesc;
 			pipelineTextureDesc = texMainCopyDesc;
 			inputProvider = Feature::FindLoadedFeature([&](Feature* feature) {
@@ -501,33 +499,6 @@ void PostProcessing::SetupResources()
 				pipelineTextureDesc.Height = input.height;
 				return true;
 			});
-			texDesc = texMainDesc;
-
-			texDesc.MipLevels = 1;
-			texDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
-			texDesc.MiscFlags = 0;
-
-			D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {
-				.Format = texDesc.Format,
-				.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MipSlice = 0 }
-			};
-
-			texCopyMain = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::Copy Target");
-			texCopyMain->CreateRTV(rtvDesc);
-
-			if (texMainCopyDesc.Format != texMainDesc.Format) {
-				texDesc = texMainCopyDesc;
-				rtvDesc.Format = texDesc.Format;
-				texDesc.MipLevels = 1;
-				texDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
-				texDesc.MiscFlags = 0;
-
-				texCopyMainCopy = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::Copy Target");
-				texCopyMainCopy->CreateRTV(rtvDesc);
-			} else {
-				texCopyMainCopy = nullptr;
-			}
 		}
 
 		{
@@ -573,9 +544,9 @@ void PostProcessing::SetupResources()
 		}
 		pipeline.fill(nullptr);
 		alternatePipeline = {};
-		texCopyMain = nullptr;
-		texCopyMainCopy = nullptr;
-		texInput = nullptr;
+		colorTargets.clear();
+		colorTargetLastUse.clear();
+		colorTargetRetry.clear();
 		texOutput = nullptr;
 		copyCB = nullptr;
 		copySampler = nullptr;
@@ -592,9 +563,6 @@ void PostProcessing::CreatePipelineResources(bool fallback)
 	desc.MiscFlags = 0;
 	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-	texInput = std::make_unique<Texture2D>(desc, "PostProcessing::Linear Input");
-	texInput->CreateSRV({ .Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
-	texInput->CreateRTV({ .Format = desc.Format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
 	texOutput = nullptr;
 	if (inputProvider && !fallback) {
 		texOutput = std::make_unique<Texture2D>(desc, "PostProcessing::Output");
@@ -620,7 +588,6 @@ void PostProcessing::CreatePipelineResources(bool fallback)
 void PostProcessing::SwapPipelineResources()
 {
 	pipeline.swap(alternatePipeline.effects);
-	texInput.swap(alternatePipeline.input);
 	texOutput.swap(alternatePipeline.output);
 	std::swap(pipelineTextureDesc, alternatePipeline.desc);
 }
@@ -657,37 +624,140 @@ void PostProcessing::Reset()
 	isrefraction = false;
 }
 
-void PostProcessing::CopyToRenderTarget(
-	RE::BSGraphics::RenderTargetData& targetRT,
-	Texture2D* convertTex,
-	ID3D11Texture2D* srcTex,
-	ID3D11ShaderResourceView* srcSRV, const CopyCB& conversion)
+std::optional<PostProcessing::RenderTargetCopy> PostProcessing::PrepareRenderTargetCopy(
+	ID3D11Texture2D* target, PostProcessFeature::TextureInfo source, const CopyCB& conversion)
 {
-	const bool convert = conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut;
-	if (!targetRT.texture || !srcTex || (!convert && Util::AsReal(targetRT.texture) == srcTex))
-		return;
+	if (!target || !source.tex)
+		return std::nullopt;
 
-	auto context = globals::d3d::context;
-
+	const bool convert = conversion.scale != 1.f || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut;
 	D3D11_TEXTURE2D_DESC srcDesc;
-	srcTex->GetDesc(&srcDesc);
+	source.tex->GetDesc(&srcDesc);
 
 	D3D11_TEXTURE2D_DESC targetDesc;
-	targetRT.texture->GetDesc(Util::AsW32(&targetDesc));
+	target->GetDesc(&targetDesc);
 
-	if (!convert && srcDesc.Format == targetDesc.Format && srcDesc.Width == targetDesc.Width && srcDesc.Height == targetDesc.Height) {
-		CS_GPU_PASS("PostProcessing::CopyToTarget");
-		context->CopySubresourceRegion(Util::AsReal(targetRT.texture), 0, 0, 0, 0, srcTex, 0, nullptr);
+	if (!convert && srcDesc.Format == targetDesc.Format && srcDesc.Width == targetDesc.Width && srcDesc.Height == targetDesc.Height)
+		return RenderTargetCopy{ target, source, nullptr, conversion };
+
+	if (!copyPS || !fullscreenVS || !source.srv)
+		return std::nullopt;
+
+	auto* scratch = GetColorTarget(source.tex, targetDesc.Width, targetDesc.Height, targetDesc.Format);
+	if (!scratch)
+		return std::nullopt;
+
+	return RenderTargetCopy{ target, source, scratch, conversion };
+}
+
+void PostProcessing::CopyToRenderTarget(const RenderTargetCopy& copy)
+{
+	auto* context = globals::d3d::context;
+	if (!copy.scratch) {
+		if (copy.target != copy.source.tex) {
+			CS_GPU_PASS("PostProcessing::CopyToTarget");
+			context->CopySubresourceRegion(copy.target, 0, 0, 0, 0, copy.source.tex, 0, nullptr);
+		}
 		return;
 	}
 
-	if (!copyPS || !fullscreenVS || !convertTex || !convertTex->rtv || !convertTex->resource)
-		return;
-
 	CS_GPU_PASS("PostProcessing::ConvertToTarget");
-	DrawCopy(*convertTex, srcTex, srcSRV, conversion);
+	DrawCopy(*copy.scratch, copy.source.tex, copy.source.srv, copy.conversion);
+	context->CopySubresourceRegion(copy.target, 0, 0, 0, 0, copy.scratch->resource.get(), 0, nullptr);
+}
 
-	context->CopySubresourceRegion(Util::AsReal(targetRT.texture), 0, 0, 0, 0, convertTex->resource.get(), 0, nullptr);
+Texture2D* PostProcessing::GetColorTarget(ID3D11Texture2D* input, DXGI_FORMAT format)
+{
+	if (!input)
+		return nullptr;
+	D3D11_TEXTURE2D_DESC desc;
+	input->GetDesc(&desc);
+	return GetColorTarget(input, desc.Width, desc.Height,
+		format == DXGI_FORMAT_UNKNOWN ? pipelineTextureDesc.Format : format);
+}
+
+Texture2D* PostProcessing::GetColorTarget(ID3D11Texture2D* input, UINT width, UINT height, DXGI_FORMAT format)
+{
+	// Writeback can also target formats that only need an RTV.
+	const bool needsShaderViews = format == pipelineTextureDesc.Format || format == DXGI_FORMAT_R16G16B16A16_FLOAT || format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+	const UINT bindFlags = D3D11_BIND_RENDER_TARGET | (needsShaderViews ? D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS : 0u);
+
+	// Only the current input is live. Two targets per size and format suffice,
+	// even for a pass such as Camera that advances the chain twice.
+	const uint32_t frame = globals::state->frameCount;
+	for (size_t i = 0; i < colorTargets.size(); ++i) {
+		const auto& target = colorTargets[i];
+		if (target->resource.get() != input && target->desc.Width == width &&
+			target->desc.Height == height && target->desc.Format == format && target->desc.BindFlags == bindFlags) {
+			colorTargetLastUse[i] = frame;
+			return target.get();
+		}
+	}
+
+	const auto now = std::chrono::steady_clock::now();
+	const auto key = std::tuple{ width, height, format, bindFlags };
+	if (const auto retry = colorTargetRetry.find(key); retry != colorTargetRetry.end()) {
+		if (now < retry->second)
+			return nullptr;
+		colorTargetRetry.erase(retry);
+	}
+
+	try {
+		const D3D11_TEXTURE2D_DESC desc{
+			.Width = width,
+			.Height = height,
+			.MipLevels = 1,
+			.ArraySize = 1,
+			.Format = format,
+			.SampleDesc = { 1, 0 },
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = bindFlags
+		};
+		auto name = std::format("PostProcessing::ColorScratch{}", colorTargetSerial++);
+		auto target = std::make_unique<Texture2D>(desc, name.c_str());
+		target->CreateRTV({ .Format = format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
+		if (needsShaderViews) {
+			target->CreateSRV({ .Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
+			target->CreateUAV({ .Format = format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
+		}
+		colorTargetLastUse.push_back(frame);
+		return colorTargets.emplace_back(std::move(target)).get();
+	} catch (const std::exception& e) {
+		logger::error("[PostProcessing] Could not create a {}x{} color scratch target (format {}, bind flags {}): {}",
+			width, height, static_cast<uint>(format), bindFlags, e.what());
+		colorTargetRetry.emplace(key, now + std::chrono::seconds(5));
+		return nullptr;
+	}
+}
+
+void PostProcessing::ReleaseIdleColorTargets()
+{
+	constexpr uint32_t kIdleFrames = 600;
+	const uint32_t frame = globals::state->frameCount;
+	for (size_t i = colorTargets.size(); i-- > 0;) {
+		if (frame - colorTargetLastUse[i] > kIdleFrames) {
+			colorTargets.erase(colorTargets.begin() + static_cast<std::ptrdiff_t>(i));
+			colorTargetLastUse.erase(colorTargetLastUse.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+	}
+}
+
+bool PostProcessing::BeginLinearProcessing(PostProcessFeature::TextureInfo& texture, bool scene)
+{
+	const auto& ll = globals::features::linearLighting;
+	const bool linear = ll.IsLinearLightingActive();
+	if (scene && linear)
+		texture.gamut = ll.IsACEScgActive() ? Gamut::ACEScg : Gamut::Rec709;
+	if (!scene || linear)
+		return true;
+
+	auto* input = GetColorTarget(texture.tex, DXGI_FORMAT_R16G16B16A16_FLOAT);
+	if (!input)
+		return false;
+
+	DrawCopy(*input, texture.tex, texture.srv, CopyCB{ .inputGamut = texture.gamut, .outputGamut = texture.gamut, .gamma = kLegacySceneGamma });
+	texture = { input->resource.get(), input->srv.get(), texture.gamut };
+	return true;
 }
 
 void PostProcessing::DrawCopy(Texture2D& target, ID3D11Texture2D* source, ID3D11ShaderResourceView* srv, CopyCB conversion)
@@ -707,26 +777,6 @@ void PostProcessing::DrawCopy(Texture2D& target, ID3D11Texture2D* source, ID3D11
 	pass.SetTargets({ target.rtv.get() }, (float)target.desc.Width, (float)target.desc.Height);
 	pass.SetShaders(fullscreenVS.get(), copyPS.get());
 	pass.Draw();
-}
-
-void PostProcessing::BeginLinearProcessing(PostProcessFeature::TextureInfo& texture, bool scene)
-{
-	const auto& ll = globals::features::linearLighting;
-	const bool linear = ll.IsLinearLightingActive();
-	if (scene && linear)
-		texture.gamut = ll.settings.enableACEScg ? Gamut::ACEScg : Gamut::Rec709;
-	D3D11_TEXTURE2D_DESC desc;
-	texture.tex->GetDesc(&desc);
-	const auto matchesSource = [&](const Texture2D* candidate) {
-		return candidate && candidate->desc.Width == desc.Width && candidate->desc.Height == desc.Height;
-	};
-	auto* input = matchesSource(texInput.get()) || !matchesSource(alternatePipeline.input.get()) ? texInput.get() : alternatePipeline.input.get();
-	const float gamma = scene && !linear ? kLegacySceneGamma : 1.0f;
-	if (gamma == 1.0f && matchesSource(input))
-		return;
-
-	DrawCopy(*input, texture.tex, texture.srv, CopyCB{ .inputGamut = texture.gamut, .outputGamut = texture.gamut, .gamma = gamma });
-	texture = { input->resource.get(), input->srv.get(), texture.gamut };
 }
 
 void PostProcessing::DrawFeature(PostProcessFeature& feature, PostProcessFeature::TextureInfo& lastTexColor)
@@ -773,25 +823,29 @@ void PostProcessing::DrawBeforeUpscaling()
 			if (!processing) {
 				globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
 				globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
-				if (!inMainLoadingMenu)
-					BeginLinearProcessing(lastTexColor);
+				if (!inMainLoadingMenu && !BeginLinearProcessing(lastTexColor))
+					break;
 				processing = true;
 			}
 			DrawFeature(*pipe, lastTexColor);
 		}
 	}
 
-	if (processing)
-		CopyToRenderTarget(gameTexMain, texCopyMain.get(), lastTexColor.tex, lastTexColor.srv,
-			CopyCB{ .inputGamut = lastTexColor.gamut, .outputGamut = lastTexColor.gamut, .gamma = inMainLoadingMenu || globals::features::linearLighting.IsLinearLightingActive() ? 1.0f : 1.0f / kLegacySceneGamma });
+	if (processing) {
+		const CopyCB conversion{ .inputGamut = lastTexColor.gamut, .outputGamut = lastTexColor.gamut, .gamma = inMainLoadingMenu || globals::features::linearLighting.IsLinearLightingActive() ? 1.0f : 1.0f / kLegacySceneGamma };
+		if (const auto copy = PrepareRenderTargetCopy(Util::AsReal(gameTexMain.texture), lastTexColor, conversion))
+			CopyToRenderTarget(*copy);
+	}
 }
 
-void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
+std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 	CS_GPU_PASS("PostProcessing::Pipeline");
 	postProcessingOutput = nullptr;
 	if (!IsPipelineRunning())
-		return;
+		return std::nullopt;
+	const auto& ll = globals::features::linearLighting;
+	const bool linear = ll.IsLinearLightingActive();
 
 	auto renderer = globals::game::renderer;
 
@@ -800,6 +854,7 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 	// ISRefraction can leave kMAIN_COPY bound, which makes D3D11 null its SRV when sampled.
 	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+	const SKSE::stl::scope_exit restoreOutput([a_output] { globals::state->SetOutputRenderTarget(a_output); });
 
 	bool inMainLoadingMenu = globals::state->IsMainOrLoadingMenuOpen();
 
@@ -808,17 +863,18 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 
 	// The tonemap hook hands us the pass input directly, so no need to probe the bound RTV.
 	// Refraction still routes through kMAIN_COPY without that being reflected in a_input.
-	bool useMainCopy = isrefraction || a_input == RE::RENDER_TARGETS::kMAIN_COPY;
+	const bool useMainCopy = isrefraction || a_input == RE::RENDER_TARGETS::kMAIN_COPY;
+	const auto sceneTarget = useMainCopy ? RE::RENDER_TARGETS::kMAIN_COPY : RE::RENDER_TARGETS::kMAIN;
+	isrefraction = false;
 
 	auto gameTexMain = useMainCopy ? gameTexMainCopyRT : gameTexMainRT;
 	PostProcessFeature::TextureInfo lastTexColor = { Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV) };
-	const auto input = inputProvider && inputProvider->loaded ? inputProvider->GetPostProcessingInput() : PostProcessingInput{};
-	const bool hasInput = input.texture && input.srv;
+	const auto providedInput = inputProvider && inputProvider->loaded ? inputProvider->GetPostProcessingInput() : PostProcessingInput{};
+	const bool hasInput = providedInput.texture && providedInput.srv;
 	if (hasInput)
-		lastTexColor = { input.texture, input.srv };
-	if (!SelectPipelineResources(lastTexColor.tex))
-		return;
-	BeginLinearProcessing(lastTexColor, !inMainLoadingMenu);
+		lastTexColor = { providedInput.texture, providedInput.srv };
+	if (!SelectPipelineResources(lastTexColor.tex) || !BeginLinearProcessing(lastTexColor, !inMainLoadingMenu))
+		return sceneTarget;
 	auto gameTexMainAlt = useMainCopy ? gameTexMainRT : gameTexMainCopyRT;
 
 	// update auto-enabled features
@@ -832,80 +888,141 @@ void PostProcessing::PreProcess(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_o
 		       (!pipe->DrawBeforeUpscaling() || !upscaling.loaded);
 	};
 	const auto gradingIndex = static_cast<size_t>(FeaturePipelineIndex::ColorGrading);
+	const auto& grading = pipeline[gradingIndex];
+	const auto& composite = pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)];
+	const auto& border = pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)];
 	const auto firstLaterFeature = pipeline.begin() + gradingIndex + 1;
 	const auto canDrawAfterGrading = [&](const auto& pipe) { return canDraw(pipe) && pipe->DrawAfterColorGrading(); };
 	const bool directTarget = !hasInput && !inMainLoadingMenu &&
 	                          std::none_of(firstLaterFeature, pipeline.end(), canDraw) &&
 	                          std::none_of(pipeline.begin(), firstLaterFeature, canDrawAfterGrading);
-	bool gradingWroteAlternate = false;
 
-	// go through each fx
+	const bool sceneOutput = globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing;
+	const auto sceneGamut = ll.IsACEScgActive() ? Gamut::ACEScg : Gamut::Rec709;
+	const auto* gradingFeature = static_cast<const ColorGrading*>(grading.get());
+	const auto displayGamut = gradingFeature ? gradingFeature->GetDisplayGamut() : Gamut::Rec709;
+	const auto outputGamutFor = [&](Gamut inputGamut) { return inMainLoadingMenu ? inputGamut : (sceneOutput ? sceneGamut : displayGamut); };
+	const float outputGamma = !inMainLoadingMenu && sceneOutput && !linear ? 1.0f / kLegacySceneGamma : 1.0f;
+
+	ColorGrading* fusedGrading = nullptr;
+	Composite::ConversionTarget fusedConversion;
+	if (linear && canDraw(composite)) {
+		if (canDraw(grading)) {
+			fusedGrading = static_cast<ColorGrading*>(grading.get());
+		} else if (!hasInput && gameTexMain.texture && std::ranges::none_of(pipeline, canDrawAfterGrading)) {
+			// Composite takes a scratch target after the preceding effects have selected
+			// its input. Matching the game target lets writeback use a direct copy.
+			D3D11_TEXTURE2D_DESC targetDesc;
+			gameTexMain.texture->GetDesc(Util::AsW32(&targetDesc));
+			if (targetDesc.Width == pipelineTextureDesc.Width && targetDesc.Height == pipelineTextureDesc.Height &&
+				targetDesc.SampleDesc.Count == 1 && targetDesc.SampleDesc.Quality == 0) {
+				copyCB->Update(CopyCB{ .inputGamut = lastTexColor.gamut, .outputGamut = outputGamutFor(lastTexColor.gamut), .gamma = outputGamma });
+				fusedConversion = { targetDesc.Format, copyCB->CB() };
+			}
+		}
+	}
+
+	Composite::DirectTargets compositeTargets;
+	const bool fusedOutputIsFinal = fusedGrading ?
+	                                    !fusedGrading->saveImagesFlag && outputGamutFor(displayGamut) == displayGamut :
+	                                    fusedConversion.constants != nullptr;
+	if (directTarget && fusedOutputIsFinal && gameTexMain.texture && gameTexMainAlt.texture) {
+		D3D11_TEXTURE2D_DESC mainDesc, altDesc;
+		gameTexMain.texture->GetDesc(Util::AsW32(&mainDesc));
+		gameTexMainAlt.texture->GetDesc(Util::AsW32(&altDesc));
+		// Matching targets make both later writebacks plain copies, which cannot fail after the draw.
+		if (mainDesc.Width == altDesc.Width && mainDesc.Height == altDesc.Height && mainDesc.Format == altDesc.Format &&
+			mainDesc.SampleDesc.Count == 1 && altDesc.SampleDesc.Count == 1) {
+			compositeTargets = { { { Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV), Util::AsReal(gameTexMain.RTV) },
+				{ Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.SRV), Util::AsReal(gameTexMainAlt.RTV) } } };
+		}
+	}
+
+	bool colorGraded = false;
+	bool borderDrawn = false;
+	bool outputConverted = false;
+	bool wroteAlternate = false;
+	bool exposureResolved = !linear || globals::state->preExposure == 1.0f;
 	for (auto& pipe : pipeline) {
 		if (!canDraw(pipe) || pipe->DrawAfterColorGrading())
 			continue;
-		if (directTarget && pipe == pipeline[gradingIndex]) {
-			const auto gradingTarget = PostProcessFeature::TextureInfo{
-				Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV)
-			};
-			gradingWroteAlternate = static_cast<ColorGrading&>(*pipe).DrawToTarget(
-				lastTexColor, gradingTarget, Util::AsReal(gameTexMain.RTV),
-				Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.RTV));
-			continue;
-		}
-		DrawFeature(*pipe, lastTexColor);
-	}
-
-	for (auto& pipe : pipeline) {
-		if (canDraw(pipe) && pipe->DrawAfterColorGrading()) {
+		auto* const texBefore = lastTexColor.tex;
+		if (pipe == composite) {
+			const auto output = static_cast<Composite*>(pipe.get())->Draw(lastTexColor, fusedGrading, fusedConversion, compositeTargets);
+			wroteAlternate = lastTexColor.tex == compositeTargets[1].texture;
+			exposureResolved |= lastTexColor.tex != texBefore;
+			colorGraded = output == Composite::Output::Graded;
+			outputConverted = output == Composite::Output::Converted;
+		} else if (pipe == grading) {
+			if (colorGraded)
+				continue;
+			// ISHDR can decode the original scene when an enabled tone mapper cannot run.
+			if (!exposureResolved)
+				return sceneTarget;
+			if (directTarget) {
+				const auto gradingTarget = PostProcessFeature::TextureInfo{
+					Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV)
+				};
+				wroteAlternate = static_cast<ColorGrading&>(*pipe).DrawToTarget(
+					lastTexColor, gradingTarget, Util::AsReal(gameTexMain.RTV),
+					Util::AsReal(gameTexMainAlt.texture), Util::AsReal(gameTexMainAlt.RTV));
+			} else {
+				DrawFeature(*pipe, lastTexColor);
+			}
+			if (lastTexColor.tex == texBefore)
+				return sceneTarget;
+		} else {
 			DrawFeature(*pipe, lastTexColor);
 		}
 	}
 
-	Texture2D* mainConvertTex = texCopyMain.get();
-	Texture2D* mainCopyConvertTex = texCopyMainCopy ? texCopyMainCopy.get() : texCopyMain.get();
+	for (auto& pipe : pipeline) {
+		if (exposureResolved && canDraw(pipe) && pipe->DrawAfterColorGrading()) {
+			auto* const texBefore = lastTexColor.tex;
+			DrawFeature(*pipe, lastTexColor);
+			if (pipe == border)
+				borderDrawn = lastTexColor.tex != texBefore;
+		}
+	}
 
-	const bool sceneOutput = globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing;
-	const auto& ll = globals::features::linearLighting;
-	const bool linear = ll.IsLinearLightingActive();
-	const auto sceneGamut = linear && ll.settings.enableACEScg ? Gamut::ACEScg : Gamut::Rec709;
-	const auto* grading = GetPipelineFeature<ColorGrading>(FeaturePipelineIndex::ColorGrading);
-	const auto displayGamut = grading ? grading->GetDisplayGamut() : Gamut::Rec709;
-	const CopyCB conversion{
-		.inputGamut = lastTexColor.gamut,
-		.outputGamut = inMainLoadingMenu ? lastTexColor.gamut : (sceneOutput ? sceneGamut : displayGamut),
-		.gamma = !inMainLoadingMenu && sceneOutput && !linear ? 1.0f / kLegacySceneGamma : 1.0f
-	};
+	const CopyCB conversion = outputConverted ? CopyCB{} :
+	                                            CopyCB{
+													.inputGamut = lastTexColor.gamut,
+													.outputGamut = outputGamutFor(lastTexColor.gamut),
+													.gamma = outputGamma,
+													.scale = exposureResolved ? 1.f : 1.f / globals::state->preExposure
+												};
 	if (hasInput) {
-		if (conversion.gamma != 1.0f || conversion.inputGamut != conversion.outputGamut) {
+		if (conversion.scale != 1.0f || conversion.gamma != 1.0f || conversion.inputGamut != conversion.outputGamut) {
+			if (!texOutput)
+				return sceneTarget;
 			DrawCopy(*texOutput, lastTexColor.tex, lastTexColor.srv, conversion);
 			postProcessingOutput = texOutput->srv.get();
 		} else {
 			postProcessingOutput = lastTexColor.srv;
 		}
 	} else {
-		CopyToRenderTarget(gameTexMain, useMainCopy ? mainCopyConvertTex : mainConvertTex, lastTexColor.tex, lastTexColor.srv, conversion);
-		if (!gradingWroteAlternate || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut)
-			CopyToRenderTarget(gameTexMainAlt, useMainCopy ? mainConvertTex : mainCopyConvertTex,
-				Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV), CopyCB{});
+		// Both copies must be ready before either game target is modified. The
+		// alternate is derived from the committed main target, including its format.
+		const auto mainCopy = PrepareRenderTargetCopy(Util::AsReal(gameTexMain.texture), lastTexColor, conversion);
+		if (!mainCopy)
+			return sceneTarget;
+		std::optional<RenderTargetCopy> alternateCopy;
+		if (!wroteAlternate || conversion.gamma != 1.f || conversion.inputGamut != conversion.outputGamut) {
+			alternateCopy = PrepareRenderTargetCopy(Util::AsReal(gameTexMainAlt.texture),
+				{ Util::AsReal(gameTexMain.texture), Util::AsReal(gameTexMain.SRV) }, CopyCB{});
+			if (!alternateCopy)
+				return sceneTarget;
+		}
+		CopyToRenderTarget(*mainCopy);
+		if (alternateCopy)
+			CopyToRenderTarget(*alternateCopy);
 	}
 
-	isrefraction = false;
+	if (borderDrawn && globals::state->inScenePostProcessing && upscaling.ShouldUseFrameGenerationThisFrame())
+		static_cast<Border*>(border.get())->ClearMotionVectorsForFrameGen();
 
-	globals::state->SetOutputRenderTarget(a_output);
-}
-
-void PostProcessing::ClearBorderMotionVectorsForFrameGen()
-{
-	// Effects11 skips the letterbox, so its motion vectors must remain live scene data.
-	if (!IsPipelineRunning())
-		return;
-
-	auto borderIdx = static_cast<size_t>(FeaturePipelineIndex::Border);
-	auto& pipe = pipeline[borderIdx];
-	if (pipe && pipe->IsActive() && !(globals::state->IsMainOrLoadingMenuOpen() && pipe->DisableInMainLoadingMenu())) {
-		auto* border = static_cast<Border*>(pipe.get());
-		border->ClearMotionVectorsForFrameGen();
-	}
+	return std::nullopt;
 }
 
 bool PostProcessing::WantsTonemapOwnership() const
@@ -924,7 +1041,7 @@ bool PostProcessing::IsPipelineRunning() const
 PostProcessing::PerFrame PostProcessing::GetCommonBufferData() const
 {
 	// Only Post Processing may advertise its linear, already-tonemapped output to consumers.
-	return { .DisableVanillaTonemapping = globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing };
+	return { .DisableVanillaTonemapping = !globals::state->IsPostProcessingFallback() && globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing };
 }
 
 void PostProcessing::UpdateVanillaEffects(bool active)
@@ -977,7 +1094,8 @@ bool PostProcessing::GetSceneExposure(SceneExposure& a_out) const
 	const auto parameters = exposure->GetExposureParameters();
 	a_out.adaptedLuminance = exposure->GetAdaptationSRV();
 	a_out.luminanceRange = parameters.LuminanceRange;
-	a_out.compensationScale = parameters.CompensationScale();
+	// Consumers read pre-exposed scene color, so the published scale removes the pre-exposure.
+	a_out.compensationScale = parameters.TargetScale() / globals::state->preExposure;
 	return true;
 }
 
@@ -1004,6 +1122,7 @@ void PostProcessing::Prepass()
 	}
 	if (auto* grading = GetPipelineFeature<ColorGrading>(FeaturePipelineIndex::ColorGrading); grading && grading->recompileFlag)
 		grading->ReloadActiveShaders();
+	ReleaseIdleColorTargets();
 
 	// globals::game::imageSpaceManager isn't cached until OnDataLoaded(); skip
 	// the update rather than crash if Prepass() runs before that.
@@ -1070,7 +1189,7 @@ void PostProcessing::ApplyDefaultEnabledStates()
 
 bool PostProcessing::WantsAutoHDR() const
 {
-	if (globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing)
+	if (globals::state->IsPostProcessingFallback() || globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing)
 		return false;
 
 	auto* colorGrading = static_cast<const ColorGrading*>(pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)].get());
@@ -1086,7 +1205,7 @@ namespace
 		bool IsDefaultPipelineProvider() const override { return true; }
 		bool SetPipelineActive(bool active) override
 		{
-			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::PostProcessing : PostProcessingMode::Mode::Vanilla, false);
+			return PostProcessingMode::Set(active ? PostProcessingMode::Mode::PostProcessing : PostProcessingMode::Mode::Vanilla);
 		}
 		std::string_view GetDedicatedBaselineFeature() const override { return PostProcessingPresets::kFeatureShortName; }
 		bool CanExportBaseline(std::string_view type) const override

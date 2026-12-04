@@ -30,6 +30,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
+#include "Features/RemoteControl/DevBenchBridge.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/ScreenshotFeature.h"
@@ -509,13 +510,26 @@ namespace WeatherExtensions
 	};
 
 	// kVRWorldSpaceUIPass means something unrelated on SE/AE -- do not reuse this check outside VR.
-	struct VRUIPassAmbientFix_Hook
+	struct VRWorldSpaceUI_Hook
 	{
 		static void thunk(RE::BSGraphics::BSShaderAccumulator* shaderAccumulator, uint32_t renderFlags)
 		{
+			if (shaderAccumulator->GetRuntimeData().renderMode != RE::BSShaderAccumulator::RENDER_MODE::kVRWorldSpaceUIPass)
+				return func(shaderAccumulator, renderFlags);
+
+			auto& shadow = globals::game::shadowState->GetVRRuntimeData();
+			constexpr auto menuBG = RE::RENDER_TARGETS::kMENUBG;
+			if (shadow.renderTargets[0] == menuBG && shadow.setRenderTargetMode[0] == RE::BSGraphics::SRTM_CLEAR) {
+				auto* renderer = globals::game::renderer;
+				if (auto* view = renderer->GetRuntimeData().renderTargets[menuBG].RTV) {
+					// An empty UI batch never flushes the clear before Skyrim restores its previous clear color.
+					globals::d3d::context->ClearRenderTargetView(Util::AsReal(view), renderer->GetRendererData().clearColor);
+					shadow.setRenderTargetMode[0] = RE::BSGraphics::SRTM_NO_CLEAR;
+				}
+			}
 #if defined(ENABLE_EFFECTS11)
 			auto& effects11 = globals::features::effects11;
-			if (shaderAccumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kVRWorldSpaceUIPass && effects11.loaded && effects11.enableEffect && effects11.ambientGradeCacheValid) {
+			if (effects11.loaded && effects11.enableEffect && effects11.ambientGradeCacheValid) {
 				const bool savedEnableEffect = effects11.enableEffect;
 				RE::NiColor* const specularTint = effects11.ambientSpecularTintCacheValid ? &effects11.ambientSpecularTintCache : nullptr;
 				effects11.enableEffect = false;
@@ -536,6 +550,18 @@ namespace WeatherExtensions
 
 namespace PostProcessingExtensions
 {
+	struct Main_ScenePostProcessing
+	{
+		static void thunk(RE::ImageSpaceManager* a1, uint32_t a2, RE::RENDER_TARGET a3, void* a4, bool a5)
+		{
+			auto* state = globals::state;
+			const bool previous = std::exchange(state->inScenePostProcessing, true);
+			func(a1, a2, a3, a4, a5);
+			state->inScenePostProcessing = previous;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	struct Main_HDRTonemapBlendCinematic_Render
 	{
 		// a2 is a pointer on SE/VR but an array index on AE; keep it opaque, never reinterpret_cast.
@@ -557,11 +583,19 @@ namespace PostProcessingExtensions
 				return;
 
 			auto& postProcessing = globals::features::postProcessing;
-			if (postProcessing.loaded)
-				postProcessing.PreProcess(input, output);
+			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input, output) : std::nullopt;
 
-			if (!replacesTonemap)
-				func(a1, a2, a3, a4, a5, a6);
+			if (!replacesTonemap) {
+				const bool previousFallback = state->IsPostProcessingFallback();
+				state->SetPostProcessingFallback(fallback.has_value());
+				// On failure the scene is still in its original target. Refraction may
+				// have routed it through kMAIN_COPY independently of the hook input.
+				const auto source = fallback && *fallback != output ? static_cast<uint32_t>(*fallback) : a3;
+				func(a1, a2, source, a4, a5, a6);
+				// A menu model pass must not change what later consumers read about the scene.
+				if (!state->inScenePostProcessing)
+					state->SetPostProcessingFallback(previousFallback);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -622,6 +656,7 @@ struct IDXGISwapChain_Present
 
 		globals::state->Reset();
 
+		DevBenchBridge::UpdateNotices();
 		FrameRecorder::OnPresentEnd();
 
 		NvPerf::OnPresentEnd();
@@ -963,12 +998,13 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// The loading model uses the engine's jitter and temporal resolve before the menu text is drawn.
+	// Menu frames need shared data uploaded here; only the loading model keeps the engine's temporal resolve.
 	struct MenuManagerDrawInterfaceStart
 	{
 		static void thunk(int64_t a1)
 		{
 			const bool temporal = Util::GetTemporal();
+			globals::state->UpdateSharedData(false, false);
 			Util::SetTemporal(temporal && globals::state->isLoadingMenuOpen);
 			func(a1);
 			Util::SetTemporal(temporal);
@@ -1247,6 +1283,7 @@ namespace Hooks
 				auto state = globals::state;
 				auto shaderCache = globals::shaderCache;
 				auto& vl = globals::features::volumetricLighting;
+				bool isVLGenerate = false;
 
 				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
@@ -1256,6 +1293,8 @@ namespace Hooks
 							techniqueId = 0;
 							if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingGenerateCS"sv) {
 								isShader = vl.GetOrCreateGenerateCS(CurrentlyDispatchedComputeShader);
+								isVLGenerate = true;
+								vl.SetGenerateResources(true);
 							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
 								isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
 							}
@@ -1278,6 +1317,8 @@ namespace Hooks
 					}
 				}
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
+				if (isVLGenerate)
+					vl.SetGenerateResources(false);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -1545,7 +1586,7 @@ namespace Hooks
 		stl::detour_thunk<WeatherExtensions::Sky_UpdateWeather>(REL::RelocationID(25684, 26231, 25684));
 		stl::detour_thunk<WeatherExtensions::Sky_SetDirectionalAmbientColors>(REL::RelocationID(98989, 105643));
 		if (globals::game::isVR)
-			stl::write_vfunc<0x2A, WeatherExtensions::VRUIPassAmbientFix_Hook>(RE::VTABLE_BSShaderAccumulator[0]);
+			stl::write_vfunc<0x2A, WeatherExtensions::VRWorldSpaceUI_Hook>(RE::VTABLE_BSShaderAccumulator[0]);
 
 		logger::info("Hooking MenuManager::DrawInterfaceStart for menu TAA");
 		stl::detour_thunk<MenuManagerDrawInterfaceStart>(REL::RelocationID(79947, 82084));
@@ -1565,6 +1606,7 @@ namespace Hooks
 		// Only serves Effects11's tonemap takeover (HandlePostProcessing is a no-op
 		// without it), so it's installed on VR too.
 		logger::info("Installing post-processing hooks");
+		stl::write_thunk_call<PostProcessingExtensions::Main_ScenePostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 		// AE's a2 slot here is an effects-array index, not a pointer.
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674, 99023).address() + REL::Relocate(0x1EA, 0x178, 0x20E));
 		// SE and VR both have a second matching call site; AE's equivalent isn't identified.

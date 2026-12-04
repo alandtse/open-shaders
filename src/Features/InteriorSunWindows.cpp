@@ -12,9 +12,9 @@
 
 namespace
 {
-	constexpr UINT kReceiverSlot = 66;
+	constexpr UINT kReceiverSlot = 47;
 	constexpr UINT kCasterSlot = 69;
-	constexpr size_t kCascadeCount = kCasterSlot - kReceiverSlot;
+	constexpr size_t kCascadeCount = 3;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
 

@@ -25,9 +25,7 @@ void TerrainVariation::DrawSettings()
 
 	ImGui::Spacing();
 
-	bool lodTilingFix = settings.enableLODTerrainTilingFix != 0;
-	if (ImGui::Checkbox(T(TKEY("apply_to_lod_terrain"), "Apply to LOD Terrain"), &lodTilingFix)) {
-		settings.enableLODTerrainTilingFix = lodTilingFix ? 1u : 0u;
+	if (Util::CheckboxFlag(T(TKEY("apply_to_lod_terrain"), "Apply to LOD Terrain"), settings.enableLODTerrainTilingFix)) {
 		logger::info("TerrainVariation LOD setting changed to: {}", settings.enableLODTerrainTilingFix != 0);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -35,9 +33,7 @@ void TerrainVariation::DrawSettings()
 							  "Applies the tiling fix to LOD terrain objects.\nThis helps reduce the visible tiling effect on distant terrain."));
 	}
 
-	bool meshSupport = settings.enableMeshSupport != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_mesh_support"), "Enable Mesh Support"), &meshSupport)) {
-		settings.enableMeshSupport = meshSupport ? 1u : 0u;
+	if (Util::CheckboxFlag(T(TKEY("enable_mesh_support"), "Enable Mesh Support"), settings.enableMeshSupport)) {
 		logger::info("TerrainVariation mesh support setting changed to: {}", settings.enableMeshSupport != 0);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {

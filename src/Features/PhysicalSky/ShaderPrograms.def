@@ -1,0 +1,109 @@
+// The release cache builder reads each SKY_SHADER declaration on a single line.
+#define SKY_SHADER(queue, stage, target, source, entry, ...) \
+	queue.Add<ID3D11##stage##Shader>(target, L"Data\\Shaders\\PhysicalSky\\" source, { __VA_ARGS__ }, entry);
+
+#ifdef SKY_ATMOSPHERE
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csDiskPhaseLutGen, "DiskPhaseLut.cs.hlsl", "main")
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csTrLutGen, "LutGen.cs.hlsl", "main", { "LUTGEN", "0" })
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csMsLutGen, "LutGen.cs.hlsl", "main", { "LUTGEN", "1" })
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csSvLutGen, "LutGen.cs.hlsl", "main", { "LUTGEN", "2" })
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csSkyTailGen, "LutGen.cs.hlsl", "main", { "LUTGEN", "2" }, { "SKY_TAIL", "" })
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csApLutGen, "LutGen.cs.hlsl", "main", { "LUTGEN", "3" })
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csShadowAccum, "ShadowAccum.cs.hlsl", "main")
+SKY_SHADER(SKY_ATMOSPHERE, Compute, csShadowAccumHalfRes, "ShadowAccum.cs.hlsl", "main", { "HALF_RES", "" })
+#undef SKY_ATMOSPHERE
+#endif
+
+#ifdef SKY_CLOUDS
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudHeightBounds, "Volumetrics.cs.hlsl", "buildCloudHeightBounds")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudHeightBoundsReduce, "Volumetrics.cs.hlsl", "reduceCloudHeightBounds")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolAmbientSH, "Volumetrics.cs.hlsl", "buildCloudAmbientSH")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientReduce, "Volumetrics.cs.hlsl", "reduceCloudAmbientSH")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientLighting, "Volumetrics.cs.hlsl", "buildCloudAmbientLighting")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientDensity, "Volumetrics.cs.hlsl", "buildCloudAmbientDensity")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientBoundary, "Volumetrics.cs.hlsl", "buildCloudAmbientBoundary")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientSweep, "Volumetrics.cs.hlsl", "sweepCloudAmbient")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientSweepFar, "Volumetrics.cs.hlsl", "sweepCloudAmbient", { "CLOUD_AMBIENT_SWEEP_THREADS", "16" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientProject, "Volumetrics.cs.hlsl", "projectCloudAmbient")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientLayout, "Volumetrics.cs.hlsl", "updateCloudAmbientLayout")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientView, "Volumetrics.cs.hlsl", "resolveCloudAmbientView")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolMainView, "Volumetrics.cs.hlsl", "main", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_MAIN_DISPATCH", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csUpperSunDepth, "Volumetrics.cs.hlsl", "buildUpperSunDepth", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csUpperView, "Volumetrics.cs.hlsl", "renderUpperView", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csUpperTiles, "Volumetrics.cs.hlsl", "classifyUpperTiles", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csUpperViewTiles, "Volumetrics.cs.hlsl", "renderUpperTiles", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csMiddleBounds, "MidCloudBounds.cs.hlsl", "main")
+SKY_SHADER(SKY_CLOUDS, Compute, csMiddleBoundsReduce, "MidCloudBounds.cs.hlsl", "reduceBounds")
+SKY_SHADER(SKY_CLOUDS, Compute, csStormTiles, "Volumetrics.cs.hlsl", "classifyStormTiles")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolMainWithoutStorm, "Volumetrics.cs.hlsl", "main", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_MAIN_DISPATCH", "" }, { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolMainWeather, "Volumetrics.cs.hlsl", "main", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_MAIN_DISPATCH", "" }, { "NO_CLOUD_STORMS", "" }, { "NO_LOCAL_NDF", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolMainVolcanic, "Volumetrics.cs.hlsl", "main", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_MAIN_DISPATCH", "" }, { "VOLCANIC_STORMS_ONLY", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolMainSingleVolcanic, "Volumetrics.cs.hlsl", "main", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_MAIN_DISPATCH", "" }, { "VOLCANIC_STORMS_ONLY", "" }, { "SINGLE_CLOUD_STORM", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolCubemapVolcanic, "Volumetrics.cs.hlsl", "renderCubemap", { "CLOUD_REFLECTION", "" }, { "VOLCANIC_STORMS_ONLY", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowVolcanic, "Volumetrics.cs.hlsl", "renderShadowVolume", { "VOLCANIC_STORMS_ONLY", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientDensityVolcanic, "Volumetrics.cs.hlsl", "buildCloudAmbientDensity", { "VOLCANIC_STORMS_ONLY", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVoxelView, "Volumetrics.cs.hlsl", "renderVoxelView", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_VOXELS", "" }, { "CLOUD_VOXEL_VIEW", "" }, { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVoxelViewSingle, "Volumetrics.cs.hlsl", "renderVoxelView", { "CLOUD_AP_SHADOW", "" }, { "CLOUD_VOXELS", "" }, { "CLOUD_VOXEL_SINGLE", "" }, { "CLOUD_VOXEL_VIEW", "" }, { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVoxelLighting, "Volumetrics.cs.hlsl", "buildVoxelLighting", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolCubemapVoxel, "Volumetrics.cs.hlsl", "renderCubemap", { "CLOUD_REFLECTION", "" }, { "CLOUD_VOXELS", "" }, { "CLOUD_VOXEL_COARSE", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowVoxel, "Volumetrics.cs.hlsl", "renderShadowVolume", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudAmbientDensityVoxel, "Volumetrics.cs.hlsl", "buildCloudAmbientDensity", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolFilter, "Volumetrics.cs.hlsl", "filterCloud")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolFilterWide, "Volumetrics.cs.hlsl", "filterCloud", { "CLOUD_BLUR_RADIUS", "2" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolFilterWideFast, "Volumetrics.cs.hlsl", "filterCloudWideFast")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolReproject, "Volumetrics.cs.hlsl", "reproject")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolReprojectFast, "Volumetrics.cs.hlsl", "reproject", { "CLOUD_FAST_RECONSTRUCTION", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolCubeReproject, "Volumetrics.cs.hlsl", "reprojectCubemap")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowVolume, "Volumetrics.cs.hlsl", "renderShadowVolume")
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowWeather, "Volumetrics.cs.hlsl", "renderShadowVolume", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowColumns, "Volumetrics.cs.hlsl", "renderShadowColumns", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolShadowResample, "Volumetrics.cs.hlsl", "resampleShadowVolume")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudShadowMean, "Volumetrics.cs.hlsl", "buildCloudShadowMean")
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudShadowMeanWeather, "Volumetrics.cs.hlsl", "buildCloudShadowMean", { "NO_CLOUD_STORMS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudShadowMeanVolcanic, "Volumetrics.cs.hlsl", "buildCloudShadowMean", { "VOLCANIC_STORMS_ONLY", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudShadowMeanVoxel, "Volumetrics.cs.hlsl", "buildCloudShadowMean", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolCubemap, "Volumetrics.cs.hlsl", "renderCubemap", { "CLOUD_REFLECTION", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csVolCubemapUpper, "Volumetrics.cs.hlsl", "renderCubemapUpper", { "CLOUD_REFLECTION", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csCloudCrossSection, "CloudCrossSection.cs.hlsl", "main")
+SKY_SHADER(SKY_CLOUDS, Compute, csLightningQuery, "Volumetrics.cs.hlsl", "findLightningSource", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csLightningComposite, "Volumetrics.cs.hlsl", "compositeLightning", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Compute, csLightningCubeComposite, "Volumetrics.cs.hlsl", "compositeLightningCube", { "CLOUD_VOXELS", "" })
+SKY_SHADER(SKY_CLOUDS, Vertex, vsCloudBoundary, "CloudBoundary.hlsl", "vertexMain")
+SKY_SHADER(SKY_CLOUDS, Pixel, psCloudBoundary, "CloudBoundary.hlsl", "pixelMain")
+#undef SKY_CLOUDS
+#endif
+
+#ifdef SKY_STORMS
+SKY_SHADER(SKY_STORMS, Compute, program, "StormNdf.cs.hlsl", "main")
+#undef SKY_STORMS
+#endif
+
+#ifdef SKY_NDF
+SKY_SHADER(SKY_NDF, Compute, generatorProgram, "NdfGenerate.cs.hlsl", "main")
+SKY_SHADER(SKY_NDF, Compute, noiseProgram, "NdfNoise.cs.hlsl", "main")
+#undef SKY_NDF
+#endif
+
+#ifdef SKY_MID_CLOUD
+SKY_SHADER(SKY_MID_CLOUD, Compute, shader, "MidCloudGenerate.cs.hlsl", "main")
+#undef SKY_MID_CLOUD
+#endif
+
+#ifdef SKY_CIRRUS
+SKY_SHADER(SKY_CIRRUS, Compute, weatherProgram, "CirrusGenerate.cs.hlsl", "generateWeather")
+#undef SKY_CIRRUS
+#endif
+
+#ifdef SKY_LOCAL_NDF
+SKY_SHADER(SKY_LOCAL_NDF, Compute, program, "LocalNdf.cs.hlsl", "main")
+#undef SKY_LOCAL_NDF
+#endif
+
+#ifdef SKY_CLOUD_NOISE
+SKY_SHADER(SKY_CLOUD_NOISE, Compute, shapeProgram, "CloudNoiseGenerate.cs.hlsl", "generateShape")
+SKY_SHADER(SKY_CLOUD_NOISE, Compute, adjustmentProgram, "CloudNoiseGenerate.cs.hlsl", "generateAdjustment")
+SKY_SHADER(SKY_CLOUD_NOISE, Compute, adjustmentMipProgram, "CloudNoiseGenerate.cs.hlsl", "generateAdjustmentMip")
+#undef SKY_CLOUD_NOISE
+#endif
+
+#undef SKY_SHADER

@@ -2,6 +2,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <format>
 #include <functional>
 #include <ranges>
@@ -9,12 +10,15 @@
 #include <vector>
 
 #include "CSEditor/Browser/BrowserWidgets.h"
+#include "Feature.h"
 #include "FeatureConstraints.h"
 #include "FeatureIssues.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Menu/ThemeManager.h"
+#include "Presets/PresetProvider.h"
+#include "Presets/UnifiedPresetCatalog.h"
 #include "Util.h"
 
 namespace
@@ -34,21 +38,38 @@ namespace
 		return constraints;
 	}
 
-	/** @brief The constraints table; each "Constrained By" cell opens the first source feature. */
-	void RenderConstraintsTable(const ConstraintList& constraints)
+	struct ConstraintRow
 	{
-		ImGui::TextWrapped("%s", T("menu.home.constraints_desc", "Some settings are constrained by other features. Hover over rows for details."));
-		ImGui::Spacing();
+		std::string setting;
+		std::string forcedTo;
+		std::string constrainedBy;
+		std::string firstSourceShortName;  // For "navigate to feature" on click
+		std::string tooltip;
+		std::string handBackShortName;  // Feature the row's button hands back; empty for no button
+	};
 
-		struct ConstraintRow
-		{
-			std::string setting;
-			std::string forcedTo;
-			std::string constrainedBy;
-			std::string firstSourceShortName;  // For "navigate to feature" on click
-			std::string tooltip;
-		};
+	/** @brief One row per loaded feature whose settings another feature controls as a whole. */
+	void AppendSettingsLockRows(std::vector<ConstraintRow>& rows)
+	{
+		for (auto* feature : Feature::GetFeatureList()) {
+			if (!feature->loaded || !feature->IsInMenu() || feature->IsHiddenUnreleased())
+				continue;
+			const auto shortName = feature->GetShortName();
+			const auto lock = Feature::FindSettingsLock(shortName);
+			if (!lock)
+				continue;
+			const auto* provider = UnifiedPresetCatalog::FindHandoffProvider(shortName);
+			rows.push_back({ .setting = feature->GetDisplayName(),
+				.forcedTo = T("menu.home.constraint_all_settings", "All settings locked"),
+				.constrainedBy = lock.owner->GetDisplayName(),
+				.firstSourceShortName = lock.owner->GetShortName(),
+				.tooltip = lock.reason,
+				.handBackShortName = provider && !provider->IsFeatureHandedOff(shortName) ? shortName : std::string() });
+		}
+	}
 
+	std::vector<ConstraintRow> BuildConstraintRows(const ConstraintList& constraints)
+	{
 		std::vector<ConstraintRow> rows;
 		rows.reserve(constraints.size());
 		for (const auto& [settingId, result] : constraints) {
@@ -67,6 +88,15 @@ namespace
 			}
 			rows.push_back(std::move(row));
 		}
+		AppendSettingsLockRows(rows);
+		return rows;
+	}
+
+	/** @brief The constraints table; each "Constrained By" cell opens the first source feature. */
+	void RenderConstraintsTable(std::vector<ConstraintRow>& rows)
+	{
+		ImGui::TextWrapped("%s", T("menu.home.constraints_desc", "Some settings are constrained by other features. Hover over rows for details."));
+		ImGui::Spacing();
 
 		std::vector<std::string> headers = { T("menu.home.constraint_header_setting", "Setting"),
 			T("menu.home.constraint_header_forced_to", "Forced To"),
@@ -77,8 +107,14 @@ namespace
 			[](const ConstraintRow& a, const ConstraintRow& b, bool asc) { return Util::StringSortComparator(a.forcedTo, b.forcedTo, asc); },
 			[](const ConstraintRow& a, const ConstraintRow& b, bool asc) { return Util::StringSortComparator(a.constrainedBy, b.constrainedBy, asc); }
 		};
+		if (std::ranges::any_of(rows, [](const auto& row) { return !row.handBackShortName.empty(); })) {
+			headers.emplace_back("##HandBack");
+			customSorts.emplace_back([](const ConstraintRow& a, const ConstraintRow& b, bool asc) { return Util::StringSortComparator(a.handBackShortName, b.handBackShortName, asc); });
+		}
 
-		auto cellRender = [](int rowIdx, int colIdx, const ConstraintRow& row) {
+		// Applied after the table, so the rows stay consistent for this frame.
+		std::string handBack;
+		auto cellRender = [&handBack](int rowIdx, int colIdx, const ConstraintRow& row) {
 			if (colIdx == 0) {
 				Util::RenderTableCell(row.setting, "", "", nullptr, ImVec4(1, 1, 1, 1), true, Util::Colors::GetWarning());
 			} else if (colIdx == 1) {
@@ -100,6 +136,11 @@ namespace
 				} else {
 					Util::RenderTableCell(row.constrainedBy, "", row.tooltip, nullptr, ImVec4(1, 1, 1, 1), true);
 				}
+			} else if (!row.handBackShortName.empty()) {
+				ImGui::PushID(row.handBackShortName.c_str());
+				if (ImGui::SmallButton(T("cs_editor.e11_handoff", "Control with {brand}")))
+					handBack = row.handBackShortName;
+				ImGui::PopID();
 			}
 		};
 
@@ -111,6 +152,8 @@ namespace
 			true,  // ascending
 			customSorts,
 			cellRender);
+		if (!handBack.empty())
+			UnifiedPresetCatalog::GetSingleton().SetSceneControl(handBack, true);
 	}
 }
 
@@ -136,9 +179,13 @@ namespace IssuesPageRenderer
 		return GetIssueCount() > 0;
 	}
 
-	void RenderConstraintsSection()
+	bool RenderConstraintsSection()
 	{
+		auto rows = BuildConstraintRows(GetActiveConstraints());
+		if (rows.empty())
+			return false;
 		BrowserUI::SectionLabel(T("menu.home.active_constraints", "Active Setting Constraints"));
-		RenderConstraintsTable(GetActiveConstraints());
+		RenderConstraintsTable(rows);
+		return true;
 	}
 }

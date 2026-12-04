@@ -99,6 +99,17 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 	}
 }
 
+void DX12SwapChain::ReleaseD3D12Device()
+{
+	for (UINT i = 0; i < kMaxBackBuffers; i++) {
+		commandLists[i] = nullptr;
+		commandAllocators[i] = nullptr;
+	}
+	commandQueue = nullptr;
+	if (auto* device = d3d12Device.detach())
+		logger::info("[DX12SwapChain] Released unused D3D12 device ({} references remain)", device->Release());
+}
+
 void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC a_swapChainDesc)
 {
 	CreateD3D12Device(adapter);
@@ -408,6 +419,19 @@ template <bool WithAntiLag2>
 HRESULT DX12SwapChain::PresentImpl(UINT SyncInterval, UINT Flags)
 {
 	auto& upscaling = globals::features::upscaling;
+	auto* ui = globals::game::ui;
+	const bool presenting = !(Flags & DXGI_PRESENT_TEST);
+	const bool worldRendered = globals::state->worldRenderedThisFrame;
+	const bool loadingScreen = presenting && !worldRendered && ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+	if (presenting && lastPresentWasLoadingScreen && worldRendered && ui) {
+		const auto fader = ui->GetMenu<RE::FaderMenu>();
+		if (fader && fader->GetRuntimeData().isActive) {
+			// The outgoing world can reach the proxy before the first black fade is drawn.
+			constexpr float black[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
+			d3d11Context->ClearRenderTargetView(swapChainBufferWrapped->rtv, black);
+			upscaling.frameGenerationPrepared = false;
+		}
+	}
 
 	// Scale UI brightness BEFORE fence sync so the D3D11 UIBrightnessCS dispatch
 	// is covered by the D3D11→D3D12 fence. Without this, FidelityFX may read
@@ -515,6 +539,8 @@ HRESULT DX12SwapChain::PresentImpl(UINT SyncInterval, UINT Flags)
 
 	// Present the frame
 	DX::ThrowIfFailed(swapChain->Present(SyncInterval, Flags));
+	if (presenting)
+		lastPresentWasLoadingScreen = loadingScreen;
 
 	if (useDLSSG) {
 		upscaling.streamlineDX12.EmitPCLMarker(sl::PCLMarker::ePresentEnd);

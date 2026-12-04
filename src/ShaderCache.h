@@ -5,6 +5,7 @@
 #include <deque>
 #include <efsw/efsw.hpp>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -333,11 +334,16 @@ namespace SIE
 	 */
 	constexpr int kHeavyPriorityThreshold = 500;
 
+	class ShaderCache;
+
 	class CompilationSet
 	{
 		friend class ShaderCache;
 
 	public:
+		/** @brief Standalone compile work; returns a priority to be queued again at, or nothing when done. */
+		using AuxWork = std::function<std::optional<int>()>;
+
 		LARGE_INTEGER lastReset;
 		std::atomic<int64_t> lastResetQpc{ 0 };  // Lock-free mirror of lastReset.QuadPart for GetLastResetQpc().
 		LARGE_INTEGER lastCalculation;
@@ -354,11 +360,10 @@ namespace SIE
 			completionTime.store(0, std::memory_order_relaxed);
 		}
 
-		/** @brief Blocks until a dispatch slot and some work (a queued permutation-matrix
-		 *  task, or -- only once the matrix is empty -- a queued aux closure) are both
-		 *  available, or the stop token is signalled. The matrix always wins admission
-		 *  over aux when both are ready, preserving LPT priority ordering. */
-		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(std::stop_token stoken);
+		/** @brief Blocks until a dispatch slot and some work are both available, or the stop token
+		 *  is signalled. Matrix tasks and aux work are taken highest priority first, a tie going to
+		 *  the matrix, and demanded matrix tasks go before both. */
+		std::optional<std::variant<ShaderCompilationTask, AuxWork>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
 		/** @brief Enqueues a task for compilation. */
 		void Add(const ShaderCompilationTask& task);
 		/** @brief Marks a task as finished and records its timing metrics. */
@@ -366,11 +371,10 @@ namespace SIE
 		/** @brief Frees a dispatch slot and wakes TryTakeNext(). Call even on a stale-generation
 		 *  task -- it still held a real slot, and nothing else wakes a waiter blocked on it. */
 		void ReleaseDispatchSlot();
-		/** @brief Queues a compile closure that isn't a ShaderCompilationTask (currently:
-		 *  standalone compute-shader compiles from PostProcessFeature::CompileComputeShadersAsync)
-		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix,
-		 *  instead of being submitted to compilationPool independently of it. Wakes TryTakeNext(). */
-		void EnqueueAux(std::function<void()> work);
+		/** @brief Queues compile work that isn't a ShaderCompilationTask (standalone shaders) in the
+		 *  same priority order and dispatchedTasksInFlight budget as the permutation matrix. Work that
+		 *  returns a priority is queued again at it. Wakes TryTakeNext(). */
+		void EnqueueAux(int priority, AuxWork work);
 		/** @brief Latches the compilation-phase clock at the moment a real (non-disk-hit)
 		 *  compile begins, so ETA and the "started" log reflect the actual first compile
 		 *  rather than when it finishes. Logs once per phase. */
@@ -414,6 +418,7 @@ namespace SIE
 		std::atomic<uint64_t> digestComputeCount = 0;       // content-digest computations performed (disk-cache checks + post-compile manifest writes)
 		std::atomic<int64_t> digestComputeTimeUs = 0;       // cumulative microseconds spent computing content digests
 		std::atomic<uint64_t> digestHitTasks = 0;           // disk-cache validity checks where the manifest digest confirmed the cached blob is still valid
+		std::atomic<uint64_t> precompiledHitTasks = 0;
 		std::atomic<uint64_t> contentDedupeTasks = 0;       // compiles skipped because an identical-bytecode task had already compiled the blob this session
 		std::atomic<uint64_t> activeReuseTasks = 0;         // active-cache blobs retained after verifying identical preprocessed code
 		std::atomic<uint64_t> previousReuseTasks = 0;       // blobs copied from the previous cache because their recorded content key matches
@@ -429,7 +434,12 @@ namespace SIE
 		static constexpr uint64_t kTypeEpochMask = (uint64_t{ 1 } << kTypeEpochBits) - 1;
 		std::array<std::atomic<uint64_t>, RE::BSShader::Type::Total> typeEpoch{};  // bumped by ShaderCache::Clear(Type)
 		std::atomic<uint64_t> standaloneGeneration = 0;
+		std::atomic<uint64_t> standalonePendingCount = 0;
+		uint64_t standalonePendingWeight = 0;
 		mutable std::mutex compilationMutex;
+
+		/** @brief Records completion of a standalone shader task, updating weights and latching completionTime when all queues drain. */
+		void FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_weight, bool a_wasDiskHit);
 
 		/** Per-task timing record stored for post-mortem analysis and developer UI. */
 		struct SlowTaskRecord
@@ -496,6 +506,8 @@ namespace SIE
 
 		/** @brief Returns a copy of every task record collected for the current build. */
 		std::vector<SlowTaskRecord> GetAllTaskRecords() const;
+		/** @brief Appends a standalone shader timing record when its generation is still current. */
+		void RecordStandaloneTaskTiming(uint64_t a_standaloneGeneration, SlowTaskRecord a_record);
 		/** Returns current-generation records and their phase window from one locked snapshot. */
 		TaskTimingSnapshot GetTaskTimingSnapshot() const;
 		/** Returns cached duration buckets without copying the task records. */
@@ -512,6 +524,18 @@ namespace SIE
 		std::optional<ParallelismStats> GetParallelismStats() const;
 
 	private:
+		struct CompletionSummary
+		{
+			bool shouldEmit = false;
+			uint64_t completed = 0;
+			uint64_t failed = 0;
+			uint64_t total = 0;
+			double durationMs = 0.0;
+		};
+
+		bool TryLatchCompletionLocked(LARGE_INTEGER a_now, CompletionSummary& a_out);
+		void EmitCompletionSummary(const CompletionSummary& a_summary) const;
+		void RecordTaskTimingLocked(SlowTaskRecord a_record);
 		void RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record);
 		TaskDurationStats taskDurationStats;
 		uint64_t taskDurationGeneration = 0;
@@ -521,7 +545,7 @@ namespace SIE
 		std::set<ShaderCompilationTask, TaskPriorityLess> demandedTasks;
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
 		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
-		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TryTakeNext
+		std::multimap<int, AuxWork, std::greater<>> pendingAuxTasks;       // see EnqueueAux/TryTakeNext
 		std::condition_variable_any conditionVariable;
 	};
 
@@ -539,6 +563,12 @@ namespace SIE
 
 	namespace SShaderCache
 	{
+		/** @brief Extracts the technique field (bits 24-29) from a shader descriptor. */
+		constexpr uint32_t GetTechnique(uint32_t a_descriptor)
+		{
+			return 0x3F & (a_descriptor >> 24);
+		}
+
 		struct VertexShaderDeleter
 		{
 			void operator()(RE::BSGraphics::VertexShader* shader) const noexcept
@@ -928,6 +958,10 @@ namespace SIE
 			return { recentCompileFailures.begin(), recentCompileFailures.end() };
 		}
 		uint64_t GetTotalTasks();
+		/** @brief Standalone compiles queued or running in the current standalone generation. */
+		uint32_t GetStandalonePending();
+		/** @brief Returns completed and total standalone shader counts for the active generation. */
+		void GetStandaloneProgress(uint64_t& a_completed, uint64_t& a_total);
 		uint64_t GetDiskHitTasks();
 		uint64_t GetDigestComputeCount();
 		int64_t GetDigestComputeTimeUs();
@@ -941,6 +975,10 @@ namespace SIE
 		void MarkCompilationPhaseStarted();
 		void RecordDigestComputeTime(int64_t a_elapsedUs);
 		void IncDigestHitTasks();
+		/// Record a validated read from the installed precompiled cache.
+		void RecordPrecompiledHit();
+		/// Count engine and standalone shader hits from the installed pack.
+		uint64_t GetPrecompiledHitTasks() const { return compilationSet.precompiledHitTasks.load(); }
 		void IncContentDedupeTasks();
 		void IncActiveReuseTasks();
 		void IncPreviousReuseTasks();
@@ -1061,10 +1099,19 @@ namespace SIE
 			MTLandLODBlend = 19,
 		};
 
-		/** @brief The technique a Lighting descriptor selects. */
+		/** @brief Lighting pass enum of the first technique (None, no flags). */
+		static constexpr uint32_t LightingTechniqueStart = 0x4800002D;
+
+		/** @brief Decodes the lighting technique from a Lighting shader descriptor. */
 		static constexpr LightingShaderTechniques GetLightingTechnique(uint32_t a_descriptor)
 		{
-			return static_cast<LightingShaderTechniques>((a_descriptor >> 24) & 0x3F);
+			return static_cast<LightingShaderTechniques>(SShaderCache::GetTechnique(a_descriptor));
+		}
+
+		/** @brief Decodes the lighting technique from a Lighting shader pass enum. */
+		static constexpr LightingShaderTechniques GetLightingPassTechnique(uint32_t a_passEnum)
+		{
+			return GetLightingTechnique(a_passEnum - LightingTechniqueStart);
 		}
 
 		enum class LightingShaderFlags : uint32_t
@@ -1328,6 +1375,7 @@ namespace SIE
 		}
 
 		void StartActiveShaderCaptureWindow(ActiveShaderCaptureStage a_stage);
+		static void ExcludePrecompiledShader(const std::wstring& diskPath);
 
 		/** @brief Releases one runtime shader and, unless a_deleteDiskBlob is false, deletes
 		 *  its disk blob. Does not touch shaderMap; callers own the shared bytecode entry

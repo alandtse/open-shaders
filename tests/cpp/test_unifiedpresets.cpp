@@ -54,6 +54,32 @@ TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[p
 	CHECK(values == supported);
 }
 
+TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings", "[presets][baseline-compatibility]")
+{
+	const nlohmann::json supported{ { "volumetricFogEnabled", 0 }, { "volumetricFogStartDistance", 100.0 } };
+	auto values = supported;
+	values["volumetricDepthDistributionScale"] = 8.0;
+	values["volumetricFarGridPixelSize"] = 64;
+	values["volumetricFarGridSizeZ"] = 32;
+	values["volumetricFogDistance"] = 60000.0;
+	values["volumetricGridPixelSize"] = 16;
+	values["volumetricGridSizeZ"] = 64;
+	values["volumetricHistoryMissSampleCount"] = 4;
+	values["volumetricHistoryWeight"] = 0.96;
+	values["volumetricNearGridDistance"] = 8000.0;
+	values["volumetricSampleJitterMultiplier"] = 0.0;
+	values["volumetricShadowBias"] = 0.002;
+	values["volumetricUpsampleJitterMultiplier"] = 1.0;
+	values["volumetricGridSize"] = 64;
+
+	BaselineCompatibility::EraseIgnoredSettings("ExponentialHeightFog", values);
+	std::vector<std::string> unknown;
+	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
+	CHECK(unknown == std::vector<std::string>{ "volumetricGridSize" });
+	values.erase("volumetricGridSize");
+	CHECK(values == supported);
+}
+
 TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
 {
 	static constexpr std::string_view firstKeys[]{ "FirstKey" };
@@ -424,6 +450,22 @@ TEST_CASE("Preset file filters separate payload types without admitting other fi
 	}
 }
 
+TEST_CASE("Only feature settings in baseline and scene payloads select a pipeline", "[presets]")
+{
+	using PresetContent::HasFeatureSettings;
+	const std::optional settings{ nlohmann::json{ { "Enabled", false } } };
+	const std::optional declared{ nlohmann::json{ { "_feature", "Example" }, { "Amount", 0 } } };
+	REQUIRE(HasFeatureSettings({ "Baseline/Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Baseline/!Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/~Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "InteriorOnly/Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Weather/Day/One.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "InteriorOnly/Pack_Other.json", {}, declared }, "Other"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Forms/Plugin/Example.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::optional{ nlohmann::json{ { "_version", 1 } } } }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::nullopt }, "Example"));
+}
+
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")
 {
 	using PresetContent::Describe;
@@ -667,6 +709,38 @@ TEST_CASE("Scene drafts suspend and resume only their owned entries", "[presets]
 	REQUIRE_FALSE(draft.HasChanges(entries, matches));
 	draft.Suspend(entries, matches);
 	REQUIRE(entries[0].at("value") == 10);
+}
+
+TEST_CASE("Hidden toolbar undo and resume preserve other scene edits", "[presets][scene-draft]")
+{
+	using Entry = std::pair<int, int>;
+	std::vector<Entry> entries{ { 1, 10 }, { 2, 20 } };
+	const auto first = [](const Entry& entry) { return entry.first == 1; };
+	const auto second = [](const Entry& entry) { return entry.first == 2; };
+	SceneEntryDraft<Entry> a;
+	SceneEntryDraft<Entry> b;
+	a.Begin(entries, first);
+	const auto before = a.CaptureWorking(entries, first);
+	entries.front().second = 11;
+	a.Suspend(entries, first);
+	const auto after = a.CaptureWorking(entries, first);
+
+	b.Begin(entries, second);
+	entries.back().second = 21;
+	a.RestoreSelection(entries, before, first);
+	REQUIRE_FALSE(a.HasChanges(entries, first));
+	REQUIRE(entries.back().second == 21);
+	a.RestoreSelection(entries, after, first);
+	REQUIRE(entries.front().second == 10);
+	b.Accept(entries, second);
+	b.Suspend(entries, second);
+
+	entries.front().second = 12;
+	a.Resume(entries, first);
+	REQUIRE(entries.front().second == 11);
+	REQUIRE(entries.back().second == 21);
+	a.Suspend(entries, first);
+	REQUIRE(entries.front().second == 12);
 }
 
 TEST_CASE("Scene drafts retain unsaved additions and deletions until accepted", "[presets][scene-draft]")
@@ -1063,4 +1137,19 @@ TEST_CASE("Climate period midpoints preview the selected phase", "[presets]")
 			REQUIRE(factors[index] == Catch::Approx(1.0f));
 		}
 	}
+}
+
+TEST_CASE("Shipped default presets are never composed together", "[presets]")
+{
+	PresetActivation::Candidate sky{ "Default Physical Sky", { { "base/PostProcessing", 1 } } };
+	PresetActivation::Candidate post{ "Default Post Processing", { { "scene/PostProcessing", 2 } } };
+	const PresetActivation::Candidate addon{ "Addon", { { "scene/Other", 3 } } };
+	const std::vector<std::string> enabled{ sky.id, post.id, addon.id };
+	PresetActivation::MarkDefaultAlternative(sky.settings, sky.id);
+	PresetActivation::MarkDefaultAlternative(post.settings, post.id);
+
+	const auto selection = PresetActivation::Select({ sky, post, addon }, enabled, {}, false);
+
+	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
+	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
 }

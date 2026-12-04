@@ -3,9 +3,9 @@
 
 namespace WindowShadow
 {
-	Texture2D<float> NearEntry : register(t66);
-	Texture2D<float> FarEntry : register(t67);
-	Texture2D<float> DistantEntry : register(t68);
+	Texture2D<float> NearEntry : register(t47);
+	Texture2D<float> FarEntry : register(t48);
+	Texture2D<float> DistantEntry : register(t49);
 	Texture2D<float> CasterEntry : register(t69);
 
 	// Positive floats sort by depth under MAX blending. The low bit records whether the selected pane admits sun.

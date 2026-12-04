@@ -129,15 +129,22 @@ public:
 	/** Identifies the feature that owns the HDR tonemap pass for the current frame. */
 	enum class TonemapOwner
 	{
-		kVanilla,
-		kPostProcessing,
-		kEffects11
+		kVanilla = 0,                ///< Vanilla ISHDR tonemap runs unmodified.
+		kPostProcessing = 1,         ///< Post Processing pipeline drives tonemapping.
+		kEffects11 = 2,              ///< Effects11 (ENB-compatible) replaces the pass entirely.
+		kPostProcessingFallback = 3  ///< ISHDR receives raw scene color after a failed Post Processing pass.
 	};
 
 	/** Resolves and caches the tonemap owner for the current frame. */
 	TonemapOwner GetTonemapOwner();
 	/** Whether a feature replaces the vanilla tonemap that writes a_output this frame. */
 	bool ReplacesTonemap(RE::RENDER_TARGET a_output);
+
+	/// Publishes the tone pass result to ISHDR and HDR Display without changing frame ownership.
+	void SetPostProcessingFallback(bool fallback);
+	bool IsPostProcessingFallback() const { return postProcessingFallback; }
+	/// True during the scene's post-processing; false for the engine's 3D menu pass.
+	bool inScenePostProcessing = false;
 	/** Dispatches the HDR tonemap pass when a feature replaces vanilla rendering. */
 	bool HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
 	/** Binds a_output as the sole render target (no depth-stencil) and syncs shadowState's
@@ -229,6 +236,16 @@ public:
 	bool RestoreSavedFeatureSettings(Feature* feature, bool currentPage = false);
 	/** @brief Whether saved user values exist for the whole configuration or a feature's requested scope. */
 	bool HasSavedSettings(Feature* feature = nullptr, bool currentPage = false) const;
+	struct SettingsStatus
+	{
+		bool user = false;
+		bool preset = false;
+		bool restoreDefaults = false;
+		bool applyPreset = false;
+		bool restoreSaved = false;
+	};
+	/** @brief Effective edit sources and available actions for a tab, feature or the entire menu. */
+	SettingsStatus GetSettingsStatus(Feature* feature = nullptr, bool currentPage = false);
 	/** @brief Uses all enabled Base Settings values without saving unrelated personal edits. */
 	bool ReapplyBaseSettings();
 	/** @brief Copies selected Base Settings into saved personal settings without saving unrelated edits. */
@@ -249,9 +266,9 @@ public:
 
 	/** @brief Core settings, as JSON pointers into the user config, that save themselves when the menu closes and
 	 *  never count as unsaved. */
-	static constexpr std::array<std::string_view, 5> SELF_SAVING_SETTINGS = {
+	static constexpr std::array<std::string_view, 6> SELF_SAVING_SETTINGS = {
 		"/Menu/RecentFeatures", "/Menu/LastSettingsSection", "/Menu/FeatureListSort", "/Menu/SkipConstraintWarning",
-		"/Menu/SkipClearCacheConfirmation"
+		"/Menu/SkipClearCacheConfirmation", "/Menu/ShowPerformanceOverlay"
 	};
 
 	/**
@@ -480,6 +497,7 @@ public:
 		ProjectedTextureIsSRGB = 1 << 12,
 		GrassPBR = 1 << 13,
 		NoSkyScattering = 1 << 9,  ///< Cloud layer drawn without Effects11 cloud scattering
+		IsSecunda = 1 << 14,
 		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
 		IsEye = 1u << 31,
 		IsCharacterRainSurface = 1u << 30,
@@ -707,14 +725,20 @@ public:
 		uint HideSky;
 		float MipBias;
 		float WaterSystemHeight;  // TES::GetWaterHeight at eye-0 in camera-relative Z; -NI_INFINITY when no water body found (VR only)
-		float3 pad0;
+		uint PostWaterComposite;
+		uint ResetHistory;
+		uint TonemapOwner;
 		float4 AmbientSHR;
 		float4 AmbientSHG;
 		float4 AmbientSHB;
 		float4 VRFoveationData0;          // x=center coverage scale, y=feather, z=horizontal scale, w=SSR raymarch mode (0 off, 1 feathered, 2 hard cutoff)
 		float4 VRFoveationCenterOffsets;  // xy=left eye center offset, zw=right eye center offset
 		float4 HDRData;                   // xyz + menu scene encoding in w — see HDRDisplay::GetSharedDataHDR
-		float RefractionScale;            // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
+		float PreExposure = 1.0f;
+		float RcpPreExposure = 1.0f;
+		float PreviousPreExposure = 1.0f;
+		float PreExposureHistoryRatio = 1.0f;
+		float RefractionScale;  // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
 		float3 pad1;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;  // xyz: selected mean weather velocity, w: accumulated gust travel
@@ -761,6 +785,9 @@ public:
 	uint historyResetFrame = UINT_MAX;
 	void RequestHistoryReset() { historyResetFrame = frameCount + 1u; }
 	bool ShouldResetHistory() const { return frameCount == historyResetFrame; }
+	// Frozen for all views/passes in a frame, including reflection rendering.
+	float preExposure = 1.0f;
+	float previousPreExposure = 1.0f;
 	// Thread-safe mirror of frameCount maintained by the render thread.
 	// Off-thread readers (MCP listener, future telemetry) must read this
 	// instead of touching frameCount directly to avoid a data race.
@@ -854,7 +881,9 @@ private:
 	void SaveCoreToJson(json& settings);
 	/** @brief Captures core settings without serializing live feature values. */
 	json CaptureCoreSettings();
-	json BuildSettingsSnapshot();
+	json BuildSettingsSnapshot(json* live = nullptr);
+	std::unordered_map<Feature*, std::unordered_map<std::string, SettingsStatus>> settingsStatus;
+	SettingsStatus globalSettingsStatus;
 	json savedSettingsSnapshot;
 	void CaptureSavedSettingsFields(const json& document);
 	std::unordered_map<std::string, std::vector<std::string>> savedFeatureFields;
@@ -871,6 +900,8 @@ private:
 	json baseSettingsInvalidations = json::object();
 	json pendingBaseSettingsResets = json::object();
 	bool featureResourcesReady = false;
+	bool postProcessingFallback = false;
+	static SharedDataCB sharedData;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };

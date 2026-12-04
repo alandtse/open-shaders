@@ -292,8 +292,8 @@ namespace NR
 		[[nodiscard]] RuntimeCapability Capability() const;
 		/**
 		 * @brief Creates or evaluates a full-resolution display-referred proxy for one OS eye.
-		 * @param protection Optional graded protection resources; a null alpha leaves DLSSNR.UIAlpha
-		 *        and DLSSNR.Backbuffer unbound. A bound alpha writes its four UIAlphaSubrect and four
+		 * @param protection Optional graded protection resources; a null alpha clears DLSSNR.UIAlpha
+		 *        and DLSSNR.Backbuffer. A bound alpha writes its four UIAlphaSubrect and four
 		 *        BackbufferSubrect keys equal to the output subrect.
 		 */
 		bool Evaluate(ID3D12GraphicsCommandList* commands, uint32_t eye,

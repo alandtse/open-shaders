@@ -1,5 +1,7 @@
 #include "Utils/SettingsPatch.h"
 
+#include "Utils/SceneBlend.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -195,7 +197,8 @@ namespace Util::Settings
 				it = incoming.erase(it);
 				continue;
 			}
-			EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
+			if (!SceneBlend::IsValid(it.value()))
+				EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
 			++it;
 		}
 	}
@@ -211,7 +214,7 @@ namespace Util::Settings
 				if (key.starts_with('_'))
 					continue;
 				const auto path = parent / key;
-				if (value.is_object()) {
+				if (value.is_object() && !SceneBlend::IsValid(value)) {
 					auto nested = self(self, value, path);
 					if (!nested.empty())
 						result[key] = std::move(nested);
@@ -286,7 +289,22 @@ namespace Util::Settings
 		}
 	}
 
-	json BuildUserOverride(const json& a_current, const json& a_override)
+	bool ControlValuesEqual(const json& current, const json& target)
+	{
+		if (current == target)
+			return true;
+		if (current.is_number() && target.is_boolean())
+			return current.get<double>() == (target.get<bool>() ? 1.0 : 0.0);
+		if (current.is_boolean() && target.is_number())
+			return ControlValuesEqual(target, current);
+		if (current.is_number() && target.is_number() && (current.is_number_float() || target.is_number_float()))
+			return current.get<float>() == target.get<float>();
+		if (current.is_array() && target.is_array())
+			return std::ranges::equal(current, target, ControlValuesEqual);
+		return false;
+	}
+
+	static json BuildOverride(const json& a_current, const json& a_override, bool controlPrecision)
 	{
 		json userOverride = json::object();
 		if (!a_current.is_object() || !a_override.is_object())
@@ -298,9 +316,12 @@ namespace Util::Settings
 
 			const auto& currentValue = a_current[key];
 			if (currentValue.is_object() && overrideValue.is_object()) {
-				json nestedOverride = BuildUserOverride(currentValue, overrideValue);
+				json nestedOverride = BuildOverride(currentValue, overrideValue, controlPrecision);
 				if (!nestedOverride.empty())
 					userOverride[key] = std::move(nestedOverride);
+			} else if (controlPrecision) {
+				if (!ControlValuesEqual(currentValue, overrideValue))
+					userOverride[key] = currentValue;
 			} else if (currentValue.is_number() && overrideValue.is_number()) {
 				double current = currentValue.get<double>();
 				double overridden = overrideValue.get<double>();
@@ -313,6 +334,28 @@ namespace Util::Settings
 		}
 
 		return userOverride;
+	}
+
+	json BuildUserOverride(const json& a_current, const json& a_override)
+	{
+		return BuildOverride(a_current, a_override, false);
+	}
+
+	json BuildControlOverride(const json& current, const json& target)
+	{
+		return BuildOverride(current, target, true);
+	}
+
+	bool FavoritesDiffer(const json& current, const json& defaults)
+	{
+		const auto hasExtraPin = [](const json& a, const json& b) {
+			for (const auto& [name, pinned] : a.items()) {
+				if (pinned == true && (!b.contains(name) || b.at(name) != true))
+					return true;
+			}
+			return false;
+		};
+		return hasExtraPin(current, defaults) || hasExtraPin(defaults, current);
 	}
 
 	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)
@@ -370,21 +413,39 @@ namespace Util::Settings
 		return edits;
 	}
 
-	void CollectUnknownSettingKeys(const json& a_incoming, const json& a_known,
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out)
 	{
 		if (!a_incoming.is_object())
 			return;
-		for (auto it = a_incoming.begin(); it != a_incoming.end(); ++it) {
-			if (it.key().starts_with('_'))
+		for (auto it = a_incoming.begin(); it != a_incoming.end();) {
+			if (it.key().starts_with('_')) {
+				++it;
 				continue;
+			}
 			const std::string path = a_prefix.empty() ? it.key() : a_prefix + "." + it.key();
-			if (!a_known.is_object() || !a_known.contains(it.key()))
+			if (!a_known.is_object() || !a_known.contains(it.key())) {
 				a_out.push_back(path);
-			else if (!IsCompatibleSettingValue(a_known[it.key()], it.value()))
+				it = a_incoming.erase(it);
+				continue;
+			}
+			const auto& known = a_known[it.key()];
+			if (!IsCompatibleSettingValue(known, it.value())) {
 				a_out.push_back(path + " (wrong type)");
-			else if (it.value().is_object())
-				CollectUnknownSettingKeys(it.value(), a_known[it.key()], path, a_out);
+				it = a_incoming.erase(it);
+				continue;
+			}
+			// A null known value accepts any shape, so there is nothing to prune its children against.
+			if (it.value().is_object() && !known.is_null() && !SceneBlend::IsValid(it.value()))
+				PruneUnknownSettingKeys(it.value(), known, path, a_out);
+			++it;
 		}
+	}
+
+	void CollectUnknownSettingKeys(const json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out)
+	{
+		auto scratch = a_incoming;
+		PruneUnknownSettingKeys(scratch, a_known, a_prefix, a_out);
 	}
 }
