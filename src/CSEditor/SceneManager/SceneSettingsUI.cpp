@@ -739,10 +739,10 @@ namespace
 		const float height = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * kSceneTargetComboVisibleItems + style.WindowPadding.y * 2.0f;
 		// BeginComboPopup raises the minimum to the opener width before applying the size callback.
 		ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, height), [](ImGuiSizeCallbackData* data) { data->DesiredSize.x = *static_cast<const float*>(data->UserData); }, &width);
-		if (showStatus) {
+		if (showStatus || marker != SceneSettingMarker::None)
 			action.previewColor = ImGui::GetColorU32(GetScenePickerTextColor(marker));
+		if (showStatus)
 			action.previewFont = current ? MenuFonts::GetSectionHeadingFont() : nullptr;
-		}
 		const bool open = Util::BeginSearchableCombo(id, preview, ImGuiComboFlags_None, nullptr, kSceneTargetComboVisibleItems, scroll, &action);
 		if (showStatus && !open)
 			ReportScenePickerHint(current, marker);
@@ -799,12 +799,10 @@ namespace
 			ImGuiSelectableFlags_NoAutoClosePopups | (canManage ? ImGuiSelectableFlags_AllowOverlap : ImGuiSelectableFlags_None));
 		if (selected)
 			ImGui::SetItemDefaultFocus();
-		auto color = ImGui::GetColorU32(ImGuiCol_Text);
-		if (!feature.empty()) {
-			const auto marker = featureOnly ? GetFeatureSceneMarker(feature, context, false) : presentation.marker;
+		const auto marker = featureOnly ? GetFeatureSceneMarker(feature, context, false) : presentation.marker;
+		const auto color = ImGui::GetColorU32(GetScenePickerTextColor(marker));
+		if (!feature.empty())
 			ReportScenePickerHint(current, marker);
-			color = ImGui::GetColorU32(GetScenePickerTextColor(marker));
-		}
 		const auto& label = presentation.label;
 		const float textX = ImGui::GetItemRectMin().x + Util::Surface::ListHighlightTextInset() + ImGui::GetStyle().ItemInnerSpacing.x;
 		const ImVec4 clip(textX, start.y, canManage ? buttonX - ImGui::GetStyle().ItemSpacing.x : right,
@@ -891,12 +889,10 @@ namespace
 				selectedWeather = sky->currentWeather->GetFormID();
 		}
 		const auto selected = findWeather(selectedWeather);
-		const auto preview = selected != targets.end() ?
-		                         GetScenePickerPresentation({ .type = Type::Weather, .weatherId = selectedWeather }, GetWeatherTargetLabel(*selected)).label :
-		                         std::string(T("feature.scene_manager.weather.select_target", "Select a weather..."));
 		const Context previewContext{ .type = Type::Weather, .weatherId = selectedWeather };
-		const bool canManage = feature.empty() && selected != targets.end() &&
-		                       GetScenePickerPresentation(previewContext, GetWeatherTargetLabel(*selected)).configured;
+		const auto* previewPresentation = selected != targets.end() ? &GetScenePickerPresentation(previewContext, GetWeatherTargetLabel(*selected)) : nullptr;
+		const auto preview = previewPresentation ? previewPresentation->label : std::string(T("feature.scene_manager.weather.select_target", "Select a weather..."));
+		const bool canManage = feature.empty() && previewPresentation && previewPresentation->configured;
 		Util::ComboPreviewAction action{ .label = canManage ? GetSceneTargetManageLabel(Type::Weather) : nullptr };
 		const SKSE::stl::scope_exit drawPreviewManagement([&] {
 			if (action.pressed)
@@ -907,9 +903,9 @@ namespace
 			const auto* sky = globals::game::sky;
 			return sky && (sky->currentWeather == weather || sky->lastWeather == weather);
 		};
-		const auto marker = selected == targets.end() || feature.empty() ? SceneSettingMarker::None :
-		                    filter                                       ? GetFeatureSceneMarker(feature, previewContext, false) :
-		                                                                   GetScenePickerPresentation(previewContext, GetWeatherTargetLabel(*selected)).marker;
+		const auto marker = !previewPresentation ? SceneSettingMarker::None :
+		                    filter               ? GetFeatureSceneMarker(feature, previewContext, false) :
+		                                           previewPresentation->marker;
 		if (!BeginSceneTargetCombo("##SceneWeather", preview.c_str(), selected != targets.end() && isCurrent(*selected),
 				marker, Type::Weather, !feature.empty(), scroll ? scroll : &weatherPickerScroll, action, popupRight))
 			return false;
@@ -917,11 +913,12 @@ namespace
 		std::vector<RE::TESWeather*> configured;
 		std::vector<RE::TESWeather*> available;
 		for (auto* weather : targets) {
-			const auto& presentation = GetScenePickerPresentation({ .type = Type::Weather, .weatherId = weather->GetFormID() },
-				GetWeatherTargetLabel(weather));
-			(presentation.configured ? configured : isCurrent(weather) ? current :
-																		 available)
-				.push_back(weather);
+			if (isCurrent(weather))
+				current.push_back(weather);
+			else if (GetScenePickerPresentation({ .type = Type::Weather, .weatherId = weather->GetFormID() }, GetWeatherTargetLabel(weather)).configured)
+				configured.push_back(weather);
+			else
+				available.push_back(weather);
 		}
 		const auto drawGroup = [&](const char* label, const std::vector<RE::TESWeather*>& candidates) {
 			std::vector<RE::TESWeather*> visible;
@@ -1004,21 +1001,22 @@ namespace
 					selectedLocation = *configured;
 			}
 		}
-		const auto preview = selectedLocation ? getPresentation(*selectedLocation).label :
-		                                        std::string(T("feature.scene_manager.location.select_target", "Select a worldspace, region, location type, location, or cell..."));
+		const auto* previewPresentation = selectedLocation ? &getPresentation(*selectedLocation) : nullptr;
+		const auto preview = previewPresentation ? previewPresentation->label :
+		                                           std::string(T("feature.scene_manager.location.select_target", "Select a worldspace, region, location type, location, or cell..."));
 		const SceneSettingsManager::SceneContextId previewContext{ .type = ContextType::Location,
 			.locationType = selectedLocation ? selectedLocation->type : Type::Worldspace,
 			.locationFormKey = selectedLocation ? selectedLocation->formKey : std::string{} };
-		const bool canManage = feature.empty() && selectedLocation && getPresentation(*selectedLocation).configured;
+		const bool canManage = feature.empty() && previewPresentation && previewPresentation->configured;
 		Util::ComboPreviewAction action{ .label = canManage ? GetSceneTargetManageLabel(ContextType::Location) : nullptr };
 		const SKSE::stl::scope_exit drawPreviewManagement([&] {
 			if (action.pressed)
 				RequestTargetManagement(previewContext, preview, action.anchor);
 		});
 
-		const auto marker = !selectedLocation || feature.empty() ? SceneSettingMarker::None :
-		                    filter                               ? GetFeatureSceneMarker(feature, previewContext, false) :
-		                                                           getPresentation(*selectedLocation).marker;
+		const auto marker = !previewPresentation ? SceneSettingMarker::None :
+		                    filter               ? GetFeatureSceneMarker(feature, previewContext, false) :
+		                                           previewPresentation->marker;
 		if (!BeginSceneTargetCombo("##SceneLocation", preview.c_str(), selectedLocation && isCurrent(*selectedLocation),
 				marker, ContextType::Location, !feature.empty(), scroll ? scroll : &locationPickerScroll, action, popupRight))
 			return false;
@@ -1027,11 +1025,14 @@ namespace
 		std::vector<const Target*> locationTypes;
 		std::vector<const Target*> available;
 		for (const auto& target : targets) {
-			const auto& presentation = getPresentation(target);
-			(target.type == Type::LocationType ? locationTypes : presentation.configured ? configured :
-															 isCurrent(target)           ? currentTargets :
-																						   available)
-				.push_back(&target);
+			if (target.type == Type::LocationType)
+				locationTypes.push_back(&target);
+			else if (isCurrent(target))
+				currentTargets.push_back(&target);
+			else if (getPresentation(target).configured)
+				configured.push_back(&target);
+			else
+				available.push_back(&target);
 		}
 		std::ranges::sort(currentTargets, [&](const auto* lhs, const auto* rhs) {
 			const auto left = std::ranges::find_if(current, [&](const auto& target) { return IsSameLocationTarget(target, *lhs); });
