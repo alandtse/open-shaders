@@ -40,7 +40,7 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		globals::FrameBuffer camera{};
 		std::shared_ptr<const void> clusterOwner;
-		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
+		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, shadowSourceWords;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
@@ -57,6 +57,7 @@ namespace DX12Native
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		uint64_t uploadedInventoryRevision = 0;
+		bool clusterMappingValid = false;
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;

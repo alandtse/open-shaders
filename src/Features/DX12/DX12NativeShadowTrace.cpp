@@ -123,7 +123,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		D3D12_ROOT_PARAMETER params[6]{};
+		D3D12_ROOT_PARAMETER params[7]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -136,6 +136,8 @@ namespace DX12Native
 		params[4].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
 		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[5].DescriptorTable = { 1, &ranges[1] };  // t4 completed world cluster words
+		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[6].Descriptor.ShaderRegister = 5;  // t5 shadow source mask and compact prefix
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -321,6 +323,8 @@ namespace DX12Native
 				}
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+				replacement->shadowSourceWords = UploadBuffer(requested.d3d12Device.get(),
+					(kClusterLightLimit / 32u) * sizeof(std::array<uint32_t, 2>));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 					requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
@@ -362,11 +366,37 @@ namespace DX12Native
 			slot->maskHeight = maskHeight;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightSlotCount;
+			// Build one compact source-to-shadow bitset and rank prefix per inventory
+			// revision. Cluster membership can then be intersected word-wise instead
+			// of testing every shadow emitter in every receiver invocation.
+			if (slot->uploadedInventoryRevision != inventory.revision) {
+				WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
+				std::array<std::array<uint32_t, 2>, kClusterLightLimit / 32u> words{};
+				bool validMapping = true;
+				uint32_t previousSource = 0;
+				for (uint32_t i = 0; i < lightCount; ++i) {
+					const uint32_t source = std::bit_cast<uint32_t>(inventory.shadowEmitters[i][3][3]);
+					if (source >= kClusterLightLimit || (i != 0 && source <= previousSource)) {
+						validMapping = false;
+						break;
+					}
+					words[source >> 5u][0] |= 1u << (source & 31u);
+					previousSource = source;
+				}
+				uint32_t prefix = 0;
+				for (auto& word : words) {
+					word[1] = prefix;
+					prefix += uint32_t(std::popcount(word[0]));
+				}
+				WriteUpload(slot->shadowSourceWords.get(), words.data(), sizeof(words));
+				slot->clusterMappingValid = validMapping && prefix == lightCount;
+				slot->uploadedInventoryRevision = inventory.revision;
+			}
 			// Acquire only completed, compatible membership. Shared simultaneous-access
 			// textures may be implicitly promoted for read-only access and decay to COMMON.
 			// Hold the producer slot through our completion fence, even if DX11 retires it.
 			auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
-			const bool useClusters = controls.overdrive && cluster.resource && cluster.owner && cluster.size[0] &&
+			const bool useClusters = controls.overdrive && slot->clusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
 				lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 				(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 			slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
@@ -379,11 +409,6 @@ namespace DX12Native
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
-			// The asynchronous NativeLLF producer already packed the records.
-			if (slot->uploadedInventoryRevision != inventory.revision) {
-				WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
-				slot->uploadedInventoryRevision = inventory.revision;
-			}
 			slot->debugLights.clear();
 			slot->debugPreparedCount = 0;
 			if (controls.captureDebugLights) {
@@ -423,6 +448,7 @@ namespace DX12Native
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(5, gpu);
+			command->SetComputeRootShaderResourceView(6, slot->shadowSourceWords->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(2, slot->lightUpload->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());

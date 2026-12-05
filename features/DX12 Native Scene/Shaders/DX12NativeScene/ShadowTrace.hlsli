@@ -4,6 +4,7 @@ RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
+StructuredBuffer<uint2> ShadowSourceWords : register(t5);
 #ifdef NATIVE_LIGHT_SLICES
 RWTexture2DArray<uint> LightMask : register(u0);
 #endif
@@ -179,10 +180,11 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	bool clustered = false;
 	[branch] if (UseWorldClusters != 0u)
 		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
-	// The compact source mapping is monotonically ordered; reuse each fetched full
-	// inventory membership word across the shadow emitters represented by it.
-	uint cachedSourceWord = 0xffffffffu;
-	uint cachedSourceBits = 0u;
+	// The producer supplies a shadow eligibility bitset and compact rank prefix.
+	// Intersect the existing conservative world-cluster words and visit set bits.
+	uint sourceWord = 0u;
+	uint candidateBits = 0u;
+	uint2 shadowWord = 0u;
 	// Out-of-grid receivers deliberately retain the full candidate loop.
 	// Exactly one invocation owns this pixel. Accumulate in inventory order;
 	// the pre-dispatch clear supplies zero for untouched words and invalid pixels.
@@ -192,27 +194,32 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 #endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
-		if (tiled) {
-			const uint word = i / 32u;
-			const uint candidates = TileLightMask[word];
-			const uint remaining = candidates & (0xffffffffu << (i & 31u));
-			if (remaining == 0u) {
-				i = (word + 1u) * 32u;
-				continue;
-			}
-			i = word * 32u + uint(firstbitlow(remaining));
-		}
-		const uint lightIndex = i++;
-		// Cluster membership is indexed by the full lighting inventory, not the compact shadow slot.
+		uint lightIndex;
 		[branch] if (clustered) {
-			const uint sourceIndex = asuint(Lights[lightIndex * LightStride + 3u].w);
-			const uint sourceWord = sourceIndex >> 5u;
-			if (sourceWord != cachedSourceWord) {
-				cachedSourceWord = sourceWord;
-				cachedSourceBits = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
+			[loop] while (candidateBits == 0u && sourceWord < kClusterMaskWords) {
+				shadowWord = ShadowSourceWords[sourceWord];
+				if (shadowWord.x != 0u)
+					candidateBits = shadowWord.x & WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
+				++sourceWord;
 			}
-			if ((cachedSourceBits & (1u << (sourceIndex & 31u))) == 0u)
-				continue;
+			if (candidateBits == 0u)
+				break;
+			const uint bit = 1u << uint(firstbitlow(candidateBits));
+			lightIndex = shadowWord.y + countbits(shadowWord.x & (bit - 1u));
+			candidateBits &= candidateBits - 1u;
+			i = lightIndex + 1u;
+		} else {
+			if (tiled) {
+				const uint word = i / 32u;
+				const uint candidates = TileLightMask[word];
+				const uint remaining = candidates & (0xffffffffu << (i & 31u));
+				if (remaining == 0u) {
+					i = (word + 1u) * 32u;
+					continue;
+				}
+				i = word * 32u + uint(firstbitlow(remaining));
+			}
+			lightIndex = i++;
 		}
 #ifdef NATIVE_LIGHT_SLICES
 		const uint wordIndex = lightIndex >> 5u;
