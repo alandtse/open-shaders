@@ -20,13 +20,8 @@ read_preserved_runtime_prefixes(_preserve_runtime_prefixes)
 # Exclude AIO copies so they cannot overwrite or remove the deployed bytecode.
 set(_excluded_shader_relpaths)
 if(EXCLUDE_NATIVE_DXIL)
-    list(
-        APPEND _excluded_shader_relpaths
-        "DX12NativeScene/ShadowRTRawSlices.dxil"
-        "DX12NativeScene/BuildLightClusters.dxil"
-        "DX12NativeScene/TraceFogVisibility.dxil"
-        "DX12NativeScene/CharacterSkinning.dxil"
-    )
+    include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
+    set(_excluded_shader_relpaths ${NATIVE_DXIL_RELATIVE_PATHS})
 endif()
 
 file(MAKE_DIRECTORY "${DST_DIR}")

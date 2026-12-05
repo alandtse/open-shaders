@@ -8,10 +8,6 @@ set(_required
     "Shaders/Features/DX12Resources.ini"
     "Shaders/Features/DX12NativeScene.ini"
     "Shaders/Features/NativeLLF.ini"
-    "Shaders/DX12NativeScene/CharacterSkinning.dxil"
-    "Shaders/DX12NativeScene/BuildLightClusters.dxil"
-    "Shaders/DX12NativeScene/TraceFogVisibility.dxil"
-    "Shaders/DX12NativeScene/ShadowRTRawSlices.dxil"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_framegeneration_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_loader_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_upscaler_dx12.dll"
@@ -30,6 +26,10 @@ set(_required
     "Shaders/Upscaling/StreamlineDX12/sl.pcl.dll"
     "Shaders/Upscaling/StreamlineDX12/sl.reflex.dll"
 )
+include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
+foreach(_native_path IN LISTS NATIVE_DXIL_RELATIVE_PATHS)
+    list(APPEND _required "Shaders/${_native_path}")
+endforeach()
 foreach(_path IN LISTS _required)
     set(_full "${AIO_STAGE_DIR}/${_path}")
     if(NOT EXISTS "${_full}" OR IS_DIRECTORY "${_full}")

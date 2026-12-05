@@ -1467,6 +1467,15 @@ namespace NativeLLF
 		metadataFrame = 0;
 	}
 
+	json InventoryStatus(const Frame& inventory)
+	{
+		return { { "frame", inventory.frame }, { "input", inventory.inputCount },
+			{ "prepared", inventory.preparedCount }, { "unified", inventory.unifiedCount },
+			{ "excluded", inventory.excludedCount }, { "groupingPublications", inventory.groupingPublications },
+			{ "revision", inventory.revision }, { "rasterRevision", inventory.rasterRevision },
+			{ "reusedInputs", inventory.reusedInputs }, { "changedInputs", inventory.changedInputs } };
+	}
+
 	std::shared_ptr<const Frame> Producer::GetLatest() const
 	{
 		const auto state = async.load(std::memory_order_acquire);

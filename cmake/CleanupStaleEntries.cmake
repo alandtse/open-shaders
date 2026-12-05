@@ -106,6 +106,8 @@ elseif(MODE STREQUAL "SHADERS")
             endforeach()
         endif()
     endforeach()
+    include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
+    list(APPEND _current_shader_rels ${NATIVE_DXIL_RELATIVE_PATHS})
     list(REMOVE_DUPLICATES _current_shader_rels)
 
     file(

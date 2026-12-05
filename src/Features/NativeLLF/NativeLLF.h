@@ -139,4 +139,5 @@ namespace NativeLLF
 	/** @brief Install the native authored-light and gameplay luminance hooks at boot. */
 	void InstallEngineLightHooks();
 	Producer& Get();
+	json InventoryStatus(const Frame& inventory);
 }
