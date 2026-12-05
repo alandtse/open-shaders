@@ -7,6 +7,7 @@
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
+#include "WetnessEffects/PuddleFill.hlsli"
 #include "WetnessEffects/optimized-ggx.hlsli"
 
 namespace WetnessEffects
@@ -689,7 +690,8 @@ namespace WetnessEffects
 		float shoreWetness = shoreFactor * SharedData::wetnessEffectsSettings.MaxShoreWetness;
 		float wetness = max(shoreWetness, rainWetness);
 
-		float puddleWetness = enablePuddleEffects ? SharedData::wetnessEffectsSettings.PuddleWetness * minWetnessAngle : 0.0;
+		float puddleFill = SharedData::wetnessEffectsSettings.PuddleWetness;
+		float puddleWetness = enablePuddleEffects ? puddleFill * minWetnessAngle : 0.0;
 		float puddle = wetness;
 
 		[branch] if (enablePuddleEffects && (wetness > 0.0 || puddleWetness > 0.0))
@@ -697,7 +699,15 @@ namespace WetnessEffects
 			float3 puddleCoords = (puddlePosition * 0.5 + 0.5) * 0.01 / SharedData::wetnessEffectsSettings.PuddleRadius;
 			puddle = Random::perlinNoise(puddleCoords) * 0.5 + 0.5;
 			puddle = puddle * ((minWetnessAngle / SharedData::wetnessEffectsSettings.PuddleMaxAngle) * SharedData::wetnessEffectsSettings.MaxPuddleWetness * 0.25) + 0.5;
-			puddle *= lerp(wetness, puddleWetness, saturate(puddle - 0.25));
+			const float shape = puddle;
+			const float poolWeight = saturate(shape - 0.25);
+			puddle *= lerp(wetness, puddleWetness, poolWeight);
+			if (puddleFill > 0.0) {
+				const float fullRain = rainWetnessOverride >= 0.0 ? rainWetness :
+				                                                    max(minWetnessAngle * SharedData::wetnessEffectsSettings.MaxRainWetness, raindropInfo.w) + rainWetnessAdd;
+				const float fullPuddle = shape * lerp(max(shoreWetness, fullRain), minWetnessAngle, poolWeight);
+				puddle = ResolveWeatherPuddles(puddle, fullPuddle, puddleFill, SharedData::wetnessEffectsSettings.PuddleMinWetness);
+			}
 		}
 
 		puddle *= saturate(wetnessOcclusion * 2.0) * nearFactor;
