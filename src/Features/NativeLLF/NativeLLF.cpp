@@ -1232,30 +1232,54 @@ namespace NativeLLF
 						if (const auto key = proximityKey(source))
 							heldProximity.try_emplace(key, source.proximityStartFrame);
 			}
-			uint32_t proximityCount = 0, prewarmedCount = 0;
-			if (frame->rtShadowsOverdrive && observation->playerPosition) {
-				const auto& player = *observation->playerPosition;
-				for (size_t i = 0; i < frame->sources.size(); ++i) {
-					auto& source = frame->sources[i];
-					auto& light = source.light;
-					if (light.nativeShadowEligible || source.spot || !source.particleSources.empty())
-						continue;
-					const double dx = double(player.x) - light.position.x;
-					const double dy = double(player.y) - light.position.y;
-					const double dz = double(player.z) - light.position.z;
-					const auto key = proximityKey(source);
-					const double distanceSquared = dx * dx + dy * dy + dz * dz;
-					source.proximityPrewarmed = DX12Native::ProximityPrewarmEligible(distanceSquared, light.radius);
-					source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared,
-						light.radius, key != 0 && heldProximity.contains(key));
-					if (source.proximityShadowCaster) {
-						light.nativeShadowEligible = true;
-						const auto held = heldProximity.find(key);
-						source.proximityStartFrame = held != heldProximity.end() ? held->second : frame->frame;
-						++proximityCount;
+			const auto held = std::make_shared<const std::unordered_map<uint64_t, uint32_t>>(std::move(heldProximity));
+			frame->nativeLights.resize(frame->sources.size());
+			frame->packedEmitters.resize(frame->sources.size());
+			Parallel(Lane::LightCollection, frame->sources.size(), 64,
+				[held, proximityKey](Work& job, size_t first, size_t end) {
+					const auto& player = job.observation->playerPosition;
+					for (size_t i = first; i < end; ++i) {
+						auto& source = job.frame->sources[i];
+						auto& light = source.light;
+						auto& raster = job.frame->raster[i];
+						if (job.frame->rtShadowsOverdrive && player && !light.nativeShadowEligible &&
+							!source.spot && source.particleSources.empty()) {
+							const double dx = double(player->x) - light.position.x;
+							const double dy = double(player->y) - light.position.y;
+							const double dz = double(player->z) - light.position.z;
+							const double distanceSquared = dx * dx + dy * dy + dz * dz;
+							const auto key = proximityKey(source);
+							const auto prior = held->find(key);
+							const bool wasActive = key != 0 && prior != held->end();
+							source.proximityPrewarmed = DX12Native::ProximityPrewarmEligible(distanceSquared, light.radius);
+							source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared, light.radius, wasActive);
+							if (source.proximityShadowCaster) {
+								light.nativeShadowEligible = true;
+								source.proximityStartFrame = wasActive ? prior->second : job.frame->frame;
+							}
+						}
+						SetWorldPosition(raster, light.position);
+						job.frame->nativeLights[i] = light;
+						auto packed = DX12Native::PackNativeLight(light);
+						if (source.spot && !source.projectionValid)
+							packed[1][0] = 0.0f;
+						job.frame->packedEmitters[i] = packed;
 					}
-				}
-			}
+				},
+				[](Work& job) { job.PublishPackedInventory(); });
+		}
+
+		void PublishPackedInventory()
+		{
+			ZoneScopedN("NativeLLF::AssignVisibilitySlots");
+			const auto& previous = owner->previous;
+			const auto proximityKey = [](const Source& source) -> uint64_t {
+				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
+			};
+			const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
+				return source.proximityShadowCaster;
+			});
+			uint32_t prewarmedCount = 0;
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
 			// Prewarm only spare compact slots. A prepared-but-inactive light
 			// must not evict an existing active shadowcaster at the ABI limit.
@@ -1264,8 +1288,9 @@ namespace NativeLLF
 			});
 			uint32_t sparePrewarmSlots = activeSlots < DX12Native::kMaxLightVisibilitySlots ?
 				DX12Native::kMaxLightVisibilitySlots - uint32_t(activeSlots) : 0u;
-			frame->nativeLights.reserve(frame->sources.size());
-			frame->packedEmitters.reserve(frame->sources.size());
+			frame->shadowLights.reserve(frame->sources.size());
+			frame->shadowEmitters.reserve(frame->sources.size());
+			frame->shadowReachStartFrames.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
 				const auto& source = frame->sources[i];
 				const auto& light = source.light;
@@ -1295,12 +1320,7 @@ namespace NativeLLF
 				} else if (light.nativeShadowEligible) {
 					++frame->invalidShadowProjectionCount;
 				}
-				SetWorldPosition(raster, light.position);
-				frame->nativeLights.push_back(light);
-				auto packed = DX12Native::PackNativeLight(light);
-				// A malformed projection cannot be treated as an omnidirectional fog caster.
-				if (source.spot && !source.projectionValid)
-					packed[1][0] = 0.0f;
+				auto packed = frame->packedEmitters[i];
 				uint64_t token = 0;
 				if (previous && previous->scope == frame->scope && previous->cell == frame->cell &&
 					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch &&
@@ -1317,7 +1337,7 @@ namespace NativeLLF
 				raster.positionWS[1].pad0 = uint32_t(token >> 32);
 				packed[3][1] = std::bit_cast<float>(raster.positionWS[0].pad0);
 				packed[3][2] = std::bit_cast<float>(raster.positionWS[1].pad0);
-				frame->packedEmitters.push_back(packed);
+				frame->packedEmitters[i] = packed;
 				if (raster.nativeShadow != DX12Native::kNoLightShadow) {
 					// Compact surface indices refer to the full world-cluster inventory.
 					packed[3][3] = std::bit_cast<float>(i);
