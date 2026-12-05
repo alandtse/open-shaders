@@ -366,13 +366,13 @@ void DX12NativeScene::DispatchNativeVisibility()
 		halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
 		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	auto characters = characterCasters->Get(frame, built->scope);
-	constexpr float kNativeShadowReach = DX12Native::kNativeSurfaceShadowReach;
+	const float nativeShadowReach = nativeFrame->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f;
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
-		.reach = kNativeShadowReach,
+		.reach = nativeShadowReach,
 		.overdrive = true,
 		.characters = std::move(characters)
 	};

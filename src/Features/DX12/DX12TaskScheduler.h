@@ -259,6 +259,28 @@ namespace DX12
 		TaskLane SelectLocked()
 		{
 			using L = TaskLane;
+			// Relative admission deadlines (microseconds), not reserved workers.
+			// Aging bounds starvation; within an urgency class the oldest queued
+			// task wins. Running closures are never preempted or blocked here.
+			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
+			if (interactive) {
+				constexpr std::array<double, kTaskLaneCount> deadlineUs{
+					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500 };
+				const auto now = tick();
+				L best = L::Count;
+				double bestSlack = 0.0;
+				for (size_t i = 0; i < kTaskLaneCount; ++i) {
+					const auto lane = static_cast<L>(i);
+					if (!RunnableLocked(lane))
+						continue;
+					const double slack = deadlineUs[i] - Elapsed(pending[i].front().queued, now);
+					if (best == L::Count || slack < bestSlack) {
+						best = lane;
+						bestSlack = slack;
+					}
+				}
+				return best;
+			}
 			// Weighted round robin: latency-sensitive lighting during gameplay,
 			// residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
