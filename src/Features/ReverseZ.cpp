@@ -14,12 +14,8 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <span>
 #include <unordered_map>
 #include <unordered_set>
-
-// C4324: CameraStateEntry embeds the alignas(16) ViewData.
-#pragma warning(disable: 4324)
 
 #define I18N_KEY_PREFIX "feature.reverse_z."
 
@@ -44,22 +40,6 @@ namespace
 
 	constexpr DXGI_FORMAT kStandardDepthTypeless = DXGI_FORMAT_R24G8_TYPELESS;
 	constexpr DXGI_FORMAT kFloatDepthTypeless = DXGI_FORMAT_R32G8X24_TYPELESS;
-
-	// Flat layout of the entry BSGraphics::State::BuildCameraStateData fills. ViewData is
-	// alignas(16), so it lands at +0x10 after the NiCamera pointer, not at +0x08.
-	struct CameraStateEntry
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSGraphics::ViewData viewData;
-	};
-
-	// VR layout of the same entry: one ViewData per eye, which a universal CommonLib build compiles out.
-	struct CameraStateEntryVR
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSTArray<RE::BSGraphics::ViewData> viewData;
-	};
-	static_assert(offsetof(CameraStateEntryVR, viewData) == 0x08);
 
 	std::shared_mutex g_viewMutex;
 	struct ViewVerdict
@@ -650,15 +630,9 @@ void ReverseZ::ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCame
 	if (a_camera != RE::Main::WorldRootCamera())
 		return;
 
-	std::span<RE::BSGraphics::ViewData> eyes;
-	if (globals::game::isVR) {
-		auto& vrEyes = static_cast<CameraStateEntryVR*>(a_cameraStateEntry)->viewData;
-		eyes = { vrEyes.data(), vrEyes.size() };
-	} else {
-		eyes = { &static_cast<CameraStateEntry*>(a_cameraStateEntry)->viewData, 1 };
-	}
-
-	for (auto& viewData : eyes) {
+	auto* entry = static_cast<RE::BSGraphics::CameraStateData*>(a_cameraStateEntry);
+	for (std::uint32_t eye = 0; auto* eyeView = entry->GetViewData(eye); ++eye) {
+		auto& viewData = *eyeView;
 		const auto axis = DetectZAxis(viewData.projMat);
 		if (axis == ZAxis::kUnknown || AlreadyReversed(viewData.projMat, axis))
 			continue;
