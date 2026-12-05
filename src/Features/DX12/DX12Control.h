@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "DX12ControlMode.h"
 
 #include <atomic>
 
@@ -24,6 +25,10 @@ struct DX12Control final : Feature
 	bool IsActive() const { return loaded && bootActive.load(std::memory_order_acquire); }
 	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
+	uint64_t ShadowModeRevision() const { return shadowModeRevision.load(std::memory_order_acquire); }
+	bool IsOverdrive() const { return DX12Native::IsOverdriveRevision(ShadowModeRevision()); }
+	bool IsShadowOffload() const { return !IsOverdrive(); }
+	void SetShadowMode(DX12Native::ShadowMode mode);
 	void DrawSettings() override;
 	void LoadSettings(json& input) override;
 	void SaveSettings(json& output) override;
@@ -34,6 +39,7 @@ private:
 	std::atomic<bool> bootActive{ false };
 	bool bootCaptured = false;
 	std::atomic<bool> nativeLLFOwnership{ false };
+	std::atomic<uint64_t> shadowModeRevision{ 1 };
 	void DrawSimpleSettings();
 	Settings settings;
 };

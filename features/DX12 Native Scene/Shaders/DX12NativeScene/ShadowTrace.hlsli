@@ -326,7 +326,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		ReceiverDepth[packed] = valid ? receiverDepth : 0.0f;
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
-	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+	const bool tiled = NativeOverdrive != 0u && UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
@@ -346,13 +346,9 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 #endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
-		if (tiled || clustered) {
+		if (tiled) {
 			const uint word = i / 32u;
-			uint candidates;
-			[branch] if (clustered)
-				candidates = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * word), 0));
-			else
-				candidates = TileLightMask[word];
+			const uint candidates = TileLightMask[word];
 			const uint remaining = candidates & (0xffffffffu << (i & 31u));
 			if (remaining == 0u) {
 				i = (word + 1u) * 32u;
@@ -361,6 +357,13 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 			i = word * 32u + uint(firstbitlow(remaining));
 		}
 		const uint lightIndex = i++;
+		// Cluster membership is indexed by the full lighting inventory, not the compact shadow slot.
+		[branch] if (clustered) {
+			const uint sourceIndex = asuint(Lights[lightIndex * LightStride + 3u].w);
+			const uint word = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * (sourceIndex >> 5u)), 0));
+			if ((word & (1u << (sourceIndex & 31u))) == 0u)
+				continue;
+		}
 #ifdef NATIVE_LIGHT_SLICES
 		const uint wordIndex = lightIndex >> 5u;
 		if (wordIndex != outputWord) {

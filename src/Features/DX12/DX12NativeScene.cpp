@@ -38,6 +38,8 @@ void DX12NativeScene::DrawSettings()
 		if (ImGui::SliderInt(T("menu.dx12.scene.primary_receiver_resolution", "Primary DXR resolution"), &divisor,
 			1, int(DX12Native::kMaxPrimaryReceiverDivisor), T("menu.dx12.scene.primary_receiver_resolution_format", "Render/%d"), ImGuiSliderFlags_AlwaysClamp))
 			primaryReceiverDivisor.store(DX12Native::SanitizePrimaryReceiverDivisor(uint32_t(divisor)), std::memory_order_relaxed);
+		if (!control.IsOverdrive())
+			return;
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -333,8 +335,8 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.primaryDivisor = divisor,
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedCount,
-		.reach = kNativeShadowReach,
-		.overdrive = true,
+		.reach = nativeFrame->Overdrive() ? kNativeShadowReach : 1.0f,
+		.overdrive = nativeFrame->Overdrive(),
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*backend, *camera, built, *nativeFrame, frame, controls);
@@ -602,7 +604,10 @@ json DX12NativeScene::GetStatus() const
 				{ "unified", inventory->unifiedCount }, { "excluded", inventory->excludedCount },
 				{ "groupingPublications", inventory->groupingPublications }, { "revision", inventory->revision },
 				{ "rasterRevision", inventory->rasterRevision }, { "reusedInputs", inventory->reusedInputs },
-				{ "changedInputs", inventory->changedInputs } };
+				{ "changedInputs", inventory->changedInputs }, { "overdrive", inventory->Overdrive() },
+				{ "shadowEligible", inventory->shadowLights.size() }, { "authoredShadow", inventory->authoredShadowCount },
+				{ "inheritedShadow", inventory->inheritedShadowCount }, { "countPromotedShadow", inventory->promotedShadowCount },
+				{ "overflow", inventory->overflowCount } };
 	}
 	return status;
 }
@@ -731,9 +736,10 @@ uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
 {
 	const auto inventory = NativeLLF::Get().Get(frame);
 	if (!boundCurrent || boundCurrent->frame != frame || !inventory || inventory->revision != tracedInventoryRevision ||
-		index >= boundCurrent->visibilityLightCount || index >= inventory->raster.size())
+		index >= inventory->raster.size())
 		return DX12Native::kNoLightShadow;
-	return inventory->raster[index].nativeShadow;
+	const uint32_t slot = inventory->raster[index].nativeShadow;
+	return slot < boundCurrent->visibilityLightCount ? slot : DX12Native::kNoLightShadow;
 }
 
 uint32_t DX12NativeScene::NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const

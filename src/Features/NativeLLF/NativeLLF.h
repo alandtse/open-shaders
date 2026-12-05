@@ -25,6 +25,10 @@ namespace NativeLLF
 		DX12::PreparedLight light;
 		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
+		bool authoredShadowCaster = false;
+		// Observation-local emitter ordinals, not individual particle samples.
+		std::vector<uint32_t> particleSources;
+		uint32_t distinctSources = 1;
 	};
 
 	/** @brief Ordered spatial membership tied to prepared scene residency, not a render frame.
@@ -47,7 +51,8 @@ namespace NativeLLF
 	{
 		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
 		uint64_t revision = 0, rasterRevision = 0, previousRasterRevision = 0;
-		uint64_t contextEpoch = 0, settingsRevision = 0;
+		uint64_t contextEpoch = 0, settingsRevision = 0, modeRevision = 1;
+		bool Overdrive() const { return (modeRevision & 1u) != 0; }
 		uint32_t dirtyBegin = 0, dirtyEnd = 0;
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;
@@ -62,6 +67,10 @@ namespace NativeLLF
 		std::vector<Source> sources;
 		std::vector<DX12::PreparedLight> nativeLights;
 		std::vector<DX12Native::PackedNativeLight> packedEmitters;
+		// Full inventory above is used by fog and lighting; compact surface indices are independent.
+		std::vector<DX12::PreparedLight> shadowLights;
+		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
+		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::shared_ptr<const DX12Native::LightHierarchy::Publication> shadowHierarchy;
 		std::array<RE::NiPoint3, 2> eyePositions{};

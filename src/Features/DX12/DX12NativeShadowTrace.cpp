@@ -212,7 +212,7 @@ namespace DX12Native
 		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
 		const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls)
 	{
-		const auto& lights = inventory.nativeLights;
+		const auto& lights = inventory.shadowLights;
 		const uint32_t divisor = SanitizePrimaryReceiverDivisor(controls.primaryDivisor);
 		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight, divisor))
 			return;
@@ -228,7 +228,7 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
-		if (lights.empty() || inventory.packedEmitters.size() != lights.size()) {
+		if (lights.empty() || inventory.shadowEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
 		std::shared_ptr<ShadowMaskFrame> attempted;
@@ -383,7 +383,7 @@ namespace DX12Native
 			// textures may be implicitly promoted for read-only access and decay to COMMON.
 			// Hold the producer slot through our completion fence, even if DX11 retires it.
 			auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
-			const bool useClusters = cluster.resource && cluster.owner && cluster.size[0] &&
+			const bool useClusters = controls.overdrive && cluster.resource && cluster.owner && cluster.size[0] &&
 				lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 				(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 			slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
@@ -399,7 +399,7 @@ namespace DX12Native
 
 			// The asynchronous NativeLLF producer already packed the records.
 			if (slot->uploadedInventoryRevision != inventory.revision) {
-				WriteUpload(slot->lightUpload.get(), inventory.packedEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
+				WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
 				slot->uploadedInventoryRevision = inventory.revision;
 			}
 			slot->debugLights.clear();

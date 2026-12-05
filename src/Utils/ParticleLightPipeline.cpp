@@ -920,7 +920,8 @@ namespace ParticleLighting
 		return result;
 	}
 
-	std::vector<Pipeline::LightData> Pipeline::ExpandNative(const NativeSnapshot& input)
+	std::vector<Pipeline::LightData> Pipeline::ExpandNative(const NativeSnapshot& input,
+		std::vector<std::vector<uint32_t>>* provenance, bool baseline)
 	{
 		ZoneScopedN("NativeLLF::ExpandParticles");
 		std::vector<LightData> result;
@@ -929,7 +930,7 @@ namespace ParticleLighting
 		const auto& controls = *input.controls;
 		result.reserve(std::min<size_t>(input.emitters.size(), MAX_LIGHTS));
 		const float3 eye{ input.eye.x, input.eye.y, input.eye.z };
-		const auto append = [&](LightData light, float3 world) {
+		const auto append = [&](LightData light, float3 world, const std::vector<uint32_t>& members) {
 			if (result.size() >= MAX_LIGHTS || !std::isfinite(light.radius) || light.radius <= 1e-4f)
 				return;
 			const auto relative = world - eye;
@@ -952,8 +953,11 @@ namespace ParticleLighting
 			light.positionWS[0].data = world;
 			light.positionWS[1].data = world;
 			result.push_back(light);
+			if (provenance)
+				provenance->push_back(members);
 		};
 		LightData cluster{};
+		std::vector<uint32_t> members;
 		DX12Native::FullShadowDetail::PeakEmission peak;
 		float3 positionSum{};
 		uint32_t count = 0;
@@ -961,14 +965,17 @@ namespace ParticleLighting
 			if (!count)
 				return;
 			cluster.radius /= float(count);
-			peak.Apply(cluster);
-			append(cluster, positionSum / float(count) + eye);
+			if (!baseline)
+				peak.Apply(cluster);
+			append(cluster, positionSum / float(count) + eye, members);
+			members.clear();
 			cluster = {};
 			peak = {};
 			positionSum = {};
 			count = 0;
 		};
-		for (const auto& emitter : input.emitters) {
+		for (uint32_t ordinal = 0; ordinal < input.emitters.size(); ++ordinal) {
+			const auto& emitter = input.emitters[ordinal];
 			if (result.size() >= MAX_LIGHTS)
 				break;
 			if (input.directional)
@@ -978,7 +985,7 @@ namespace ParticleLighting
 					auto light = emitter.MakeLight();
 					light.color = sample.emission;
 					light.radius = sample.radius;
-					append(light, sample.position);
+					append(light, sample.position, std::vector<uint32_t>{ ordinal });
 					continue;
 				}
 				if (count) {
@@ -991,7 +998,12 @@ namespace ParticleLighting
 				}
 				if (!count)
 					cluster = emitter.MakeLight();
-				peak.Consider(sample.emission, emitter.fade);
+				if (baseline)
+					cluster.color += sample.emission;
+				else
+					peak.Consider(sample.emission, emitter.fade);
+				if (members.empty() || members.back() != ordinal)
+					members.push_back(ordinal);
 				cluster.radius += sample.radius;
 				positionSum += sample.position - eye;
 				++count;

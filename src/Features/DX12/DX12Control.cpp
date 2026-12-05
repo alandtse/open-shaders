@@ -19,6 +19,10 @@ void DX12Control::DrawSimpleSettings()
 	if (!IsActive())
 		return;
 
+	int mode = IsOverdrive() ? 1 : 0;
+	const char* modes[]{ T("menu.dx12.mode.offload", "DX12 Shadow Offload"), T("menu.dx12.mode.overdrive", "RT Shadows Overdrive") };
+	if (ImGui::Combo(T("menu.dx12.mode.label", "Shadow mode"), &mode, modes, int(std::size(modes))))
+		SetShadowMode(DX12Native::SanitizeShadowMode(uint32_t(mode)));
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
 	if (UsesNativeLLF() && globals::features::nativeLLF.loaded) {
@@ -57,6 +61,7 @@ void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
+	SetShadowMode(DX12Native::SanitizeShadowMode(input.value("ShadowMode", 1u)));
 	if (!bootCaptured) {
 		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
 		bootActive.store(settings.Enabled, std::memory_order_release);
@@ -66,13 +71,20 @@ void DX12Control::LoadSettings(json& input)
 
 void DX12Control::SaveSettings(json& output)
 {
-	output = { { "Enabled", settings.Enabled } };
+	output = { { "Enabled", settings.Enabled }, { "ShadowMode", IsOverdrive() ? 1u : 0u } };
 }
 
 void DX12Control::RestoreDefaultSettings()
 {
 	json defaults = json::object();
 	LoadSettings(defaults);
+}
+
+void DX12Control::SetShadowMode(DX12Native::ShadowMode mode)
+{
+	auto revision = shadowModeRevision.load(std::memory_order_relaxed);
+	while (!shadowModeRevision.compare_exchange_weak(revision, DX12Native::NextShadowModeRevision(revision, mode),
+		std::memory_order_acq_rel, std::memory_order_relaxed)) {}
 }
 
 void DX12Control::OnRuntimeDisabled()

@@ -103,7 +103,8 @@ namespace ParticleLighting
 		};
 		NativeSnapshot CaptureNative(const RE::NiPoint3& eye,
 			void (*classify)(LightData&, const RE::NiAVObject&), bool directional);
-		static std::vector<LightData> ExpandNative(const NativeSnapshot& input);
+		static std::vector<LightData> ExpandNative(const NativeSnapshot& input,
+			std::vector<std::vector<uint32_t>>* provenance = nullptr, bool baseline = false);
 
 		/** @brief Add baseline particle contributions to the gameplay light result. */
 		void AddBaselineLuminance(RE::NiPoint3& target, int& hits, float& luminance);
