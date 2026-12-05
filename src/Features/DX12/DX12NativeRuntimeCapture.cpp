@@ -279,6 +279,8 @@ namespace DX12Native
 		shape->runtimeObjectKey = packet.runtimeObjectKey;
 		shape->casterSource = packet.casterSource;
 		shape->transform = packet.transform;
+		if (!DX12::IsInvertibleTransform3x4(shape->transform))
+			return false;
 		shape->positions.reserve(packet.vertexCount);
 		bool usable = true;
 		for (uint32_t i = 0; i < packet.vertexCount; ++i) {

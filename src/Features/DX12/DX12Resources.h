@@ -159,6 +159,7 @@ namespace DX12
 		/** @brief Releases every in-memory tile at scene transition. */
 		void Clear();
 		void FlushRetiredCache();  // DRAM only; caller decides transition policy.
+		void ReleaseSpeculativeGeometry();
 		/** @brief Cancel a superseded predictive request and allow active work to preempt it. */
 		void CancelPending(std::optional<SubcellKey> key = std::nullopt);
 		/** @brief Retires runtime observations at loading boundaries while retaining prepared geometry. */

@@ -44,6 +44,29 @@ TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-
 	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
 }
 
+TEST_CASE("Whole interiors use enumeration and memory rather than spatial or light limits", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(CanConsolidateInterior(true, true, false));
+	CHECK_FALSE(CanConsolidateInterior(false, true, false));
+	CHECK_FALSE(CanConsolidateInterior(true, false, false));
+	CHECK_FALSE(CanConsolidateInterior(true, true, true));
+	CHECK(ClassifyTilePreparation(true, true, false, true) == TilePreparationOutcome::Partial);
+	CHECK_FALSE(ConsolidationHeadroomImproved(109, 100));
+	CHECK(ConsolidationHeadroomImproved(110, 100));
+	CHECK(ConsolidationHeadroomImproved(1, 0));
+	CHECK_FALSE(ConsolidationHeadroomImproved(0, 0));
+}
+
+TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
+	CHECK(TaskLaneLimit(TaskLane::SceneModel, 8) == 1);
+	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 2) == 8);
+	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
+}
+
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
 {
 	using namespace DX12;

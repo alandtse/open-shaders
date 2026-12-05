@@ -281,7 +281,7 @@ namespace DX12
 		                      publication.failedShapes == 0 && publication.unlocalizedRejections == 0 && publication.rejectedLights == 0 &&
 		                      publication.eligibleShapes == tile->shapes.size();
 		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty();
-		const bool consolidate = publication.wholeCell && publication.validated && publication.enumerationComplete;
+		const bool consolidate = publication.validated && CanConsolidateInterior(publication.wholeCell, publication.enumerationComplete, publication.memoryDeferred);
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
@@ -423,6 +423,27 @@ namespace DX12
 	{
 		std::scoped_lock lock(mutex);
 		recentTiles.clear();
+	}
+
+	void ResourceGrid::ReleaseSpeculativeGeometry()
+	{
+		std::scoped_lock lock(mutex);
+		recentTiles.clear();
+		const auto current = snapshot.load(std::memory_order_acquire);
+		auto next = std::make_shared<Grid>(*current);
+		bool changed = false;
+		for (auto& cached : next->predictiveResident) {
+			if (!cached || cached->shapes.empty())
+				continue;
+			auto deferred = std::make_shared<Tile>(*cached);
+			deferred->shapes.clear();
+			deferred->bytes = 0;
+			deferred->state = Tile::State::Deferred;
+			cached = std::move(deferred);
+			changed = true;
+		}
+		if (changed)
+			snapshot.store(std::move(next), std::memory_order_release);
 	}
 
 	void ResourceGrid::Clear()
@@ -1271,6 +1292,8 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		if (result->consolidationAttempt && !result->publication.wholeCell) {
 			deferConsolidation(result->publication.memoryDeferred, false,
 				result->failure.empty() ? "Whole-interior preparation unavailable; subdivided residency" : result->failure);
+			if (result->publication.memoryDeferred)
+				target.ReleaseSpeculativeGeometry();
 			target.CancelPending(key);
 			continue;
 		}
@@ -1324,15 +1347,12 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		const auto before = target.Snapshot();
 		bool requestWhole = settings.ConsolidateInterior && !world && !before->wholeCell && inFlight.empty() && cell && cell->IsAttached();
 		if (requestWhole && attemptScope == scope) {
-			requestWhole = retry.deadline && !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
+			requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
 			if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
 				const auto cpu = DX12::AvailablePreparationMemory();
 				const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
-				const auto improved = [](uint64_t now, uint64_t previous) {
-					return now > previous && now - previous >= std::max<uint64_t>(1, previous / 10u);
-				};
-				requestWhole = (!retry.cpuBlocked || improved(cpu, retry.cpuHeadroom)) &&
-					(!retry.gpuBlocked || improved(gpu, retry.gpuHeadroom));
+				requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
+					(!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
 				if (!requestWhole)
 					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
 			}
@@ -1396,6 +1416,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			if (consolidate) {
 				attemptScope = scope;
 				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
+				target.ReleaseSpeculativeGeometry();
 				target.CancelPending(*key);
 				break;
 			}

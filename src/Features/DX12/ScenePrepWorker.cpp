@@ -1095,7 +1095,7 @@ namespace DX12
 					a_request.spatialBounds.Include(lowX, lowY);
 					a_request.spatialBounds.Include(highX, highY);
 				}
-				pub.wholeCell = pub.enumerationComplete && !a_request.captureBudgetExceeded;
+				pub.wholeCell = CanConsolidateInterior(a_request.consolidate, pub.enumerationComplete, a_request.captureBudgetExceeded);
 			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
 			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
