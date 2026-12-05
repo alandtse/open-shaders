@@ -47,18 +47,14 @@ TEST_CASE("Rain detection checks for liquid precipitation before applying wetnes
 	CHECK(DetectWeather({ .rainFlag = true, .snowFlag = true, .hasParticleData = true }).intensity == 0.0f);
 }
 
-TEST_CASE("Storm detection ignores default lightning timing without thunder sounds", "[rain]")
+TEST_CASE("Only thunder makes rain a storm", "[rain]")
 {
 	using namespace Util::Rain;
 	using Kind = PrecipitationKind;
-	CHECK_FALSE(HasThunderTiming(0, 255, 255));
-	CHECK_FALSE(HasThunderTiming(0, 0, 255));
-	CHECK_FALSE(HasThunderTiming(102, 128, 0));
-	CHECK(HasThunderTiming(102, 128, 255));
-	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f, .thunder = HasThunderTiming(0, 255, 255) });
+	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f });
 	CHECK_FALSE(rain.storm);
 	CHECK(SurfaceTargets(rain.intensity, rain.storm).puddles == Catch::Approx(0.38087f).margin(0.0001f));
-	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .thunder = HasThunderTiming(102, 128, 255) });
+	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .thunder = true });
 	CHECK(storm.storm);
 	CHECK(SurfaceTargets(storm.intensity, storm.storm).puddles == 1.0f);
 }

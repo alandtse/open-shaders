@@ -62,13 +62,10 @@ namespace Util::Rain
 			}
 			if (observation.live != PrecipitationKind::Other && observation.authored != PrecipitationKind::Other &&
 				(observation.live == PrecipitationKind::Rain || observation.hasParticleData)) {
-				const auto start = static_cast<std::uint8_t>(weather->data.thunderLightningBeginFadeIn);
-				const auto end = static_cast<std::uint8_t>(weather->data.thunderLightningEndFadeOut);
-				const auto frequency = static_cast<std::uint8_t>(weather->data.thunderLightningFrequency);
-				observation.thunder = HasThunderTiming(start, end, frequency) ||
-				                      std::ranges::any_of(weather->sounds, [](const auto* sound) {
-										  return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
-									  });
+				// The engine reads the thunder timing bytes only for a weather's thunder sounds.
+				observation.thunder = std::ranges::any_of(weather->sounds, [](const auto* sound) {
+					return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
+				});
 			}
 		}
 		result.rain = DetectWeather(observation);

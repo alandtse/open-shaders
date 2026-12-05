@@ -28,12 +28,6 @@ namespace Util::Rain
 		Other
 	};
 
-	/// A full-range, maximum-byte window is common on ordinary weather with no thunder sounds.
-	constexpr bool HasThunderTiming(std::uint8_t start, std::uint8_t end, std::uint8_t frequency)
-	{
-		return end > start && frequency != 0 && !(start == 0 && end == 255 && frequency == 255);
-	}
-
 	struct RainObservation
 	{
 		PrecipitationKind live = PrecipitationKind::Unknown;
