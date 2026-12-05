@@ -116,6 +116,7 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingSurface);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
+				surface = movingSurface;
 				dynamicReceiver = true;
 			}
 		}

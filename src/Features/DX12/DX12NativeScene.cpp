@@ -589,11 +589,20 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
 		return;
-	auto* tri = geometry.AsTriShape();
-	if (!tri || geometry.AsDynamicTriShape())
-		return;
 	const auto& runtime = geometry.GetGeometryRuntimeData();
-	if (runtime.skinInstance || runtime.alphaProperty || !runtime.rendererData ||
+	if (runtime.skinInstance || geometry.AsDynamicTriShape()) {
+		if (globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState && !runtime.alphaProperty) {
+			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
+			if (scope) {
+				if (!characterCasters)
+					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+				characterCasters->ObserveDeforming(geometry, globals::game::graphicsState->GetFrameCount(), scope);
+			}
+		}
+		return;
+	}
+	auto* tri = geometry.AsTriShape();
+	if (!tri || runtime.alphaProperty || !runtime.rendererData ||
 		!runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData)
 		return;
 	// Ignore effects, sky, water and other non-lighting draws; geometry only.
