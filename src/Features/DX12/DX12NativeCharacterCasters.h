@@ -559,11 +559,11 @@ namespace DX12Native
 				if (!cell || !cell->IsAttached() || (cell->IsExteriorCell() && !world) ||
 					scope != (world ? world->GetFormID() : cell->GetFormID()))
 					continue;
-				const auto* root = reference->Get3D(false);
+				const auto* referenceRoot = reference->Get3D(false);
 				const RE::NiAVObject* ancestor = &geometry;
-				for (uint32_t depth = 0; ancestor && ancestor != root && depth < 16u; ++depth)
+				for (uint32_t depth = 0; ancestor && ancestor != referenceRoot && depth < 16u; ++depth)
 					ancestor = ancestor->parent;
-				if (!root || ancestor != root)
+				if (!referenceRoot || ancestor != referenceRoot)
 					continue;
 				// Use the previous observation only for identity; read the live transform now.
 				ObserveRigidMover(geometry, frame, scope, false);
