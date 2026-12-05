@@ -440,6 +440,7 @@ namespace DX12
 							++request.rejectedLights;
 					} else {
 						request.lightCapacityExceeded = true;
+						++request.rejectedLights;
 					}
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
@@ -1086,7 +1087,7 @@ namespace DX12
 			auto& a_request = request;
 			auto& pub = result.publication;
 			pub.validated = true;
-			pub.enumerationComplete = a_request.enumerationComplete && !a_request.lightCapacityExceeded;
+			pub.enumerationComplete = a_request.enumerationComplete;
 			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
 			                            !a_request.captureBudgetExceeded && !pub.rejectedLights;
 			if (a_request.consolidate) {
@@ -1094,7 +1095,7 @@ namespace DX12
 					a_request.spatialBounds.Include(lowX, lowY);
 					a_request.spatialBounds.Include(highX, highY);
 				}
-				pub.wholeCell = pub.spatialBoundsComplete && a_request.spatialBounds.FitsNeighborhood(a_request.size, kPredictiveRadius);
+				pub.wholeCell = pub.enumerationComplete && !a_request.captureBudgetExceeded;
 			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
 			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
@@ -1116,6 +1117,8 @@ namespace DX12
 					pub.eligibleShapes, pub.shapes.size(), pub.failedShapes, pub.unlocalizedRejections, pub.rejectedLights,
 					pub.enumerationComplete ? "yes" : "no");
 			}
+			if (a_request.consolidate && !pub.wholeCell)
+				result.failure = "Whole-interior enumeration incomplete";
 			Finish();
 		}
 	};

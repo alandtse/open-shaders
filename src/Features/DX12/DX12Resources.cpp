@@ -144,13 +144,20 @@ namespace DX12
 		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
-	std::optional<SubcellKey> ResourceGrid::NextRequest()
+	std::optional<SubcellKey> ResourceGrid::NextRequest(bool wholeInterior)
 	{
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		const auto center = current->requested.front();
 		if (!center.scope || current->wholeCell)
 			return std::nullopt;
+
+		if (wholeInterior) {
+			if (!pending.empty())
+				return std::nullopt;
+			pending.push_back(center);
+			return center;
+		}
 
 		// Sample QPC at most once, and only if a candidate is waiting for retry.
 		std::optional<int64_t> nowQpc;
@@ -257,7 +264,7 @@ namespace DX12
 		                      publication.failedShapes == 0 && publication.unlocalizedRejections == 0 && publication.rejectedLights == 0 &&
 		                      publication.eligibleShapes == tile->shapes.size();
 		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty();
-		const bool consolidate = publication.wholeCell && publication.validated && publication.spatialBoundsComplete;
+		const bool consolidate = publication.wholeCell && publication.validated && publication.enumerationComplete;
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
@@ -606,7 +613,7 @@ namespace
 		return {};
 	}
 
-	void DrawGeometryMemoryBudget()
+	DX12Native::VideoMemoryBudget::Snapshot QueryGeometryVideoBudget()
 	{
 		if (auto* device = globals::d3d::device) {
 			winrt::com_ptr<IDXGIDevice> dxgiDevice;
@@ -616,15 +623,23 @@ namespace
 				const auto adapter3 = adapter.try_as<IDXGIAdapter3>();
 				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
 				if (adapter3 && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget) {
-					const auto budget = DX12Native::VideoMemoryBudget::Evaluate(info.Budget, info.CurrentUsage, 0);
-					constexpr double mib = double(DX12Native::VideoMemoryBudget::kMiB);
-					ImGui::Text(T("menu.dx12.resources.dxgi_budget", "DXGI local memory: %.1f / %.1f MiB"),
-						double(budget.localUsage) / mib, double(budget.localBudget) / mib);
-					ImGui::ProgressBar(float(std::min(1.0, double(budget.localUsage) / double(budget.localBudget))));
-					ImGui::Text(T("menu.dx12.resources.dxgi_headroom", "Available after reserve: %.1f MiB"),
-						double(budget.effectiveBytes) / mib);
+					return DX12Native::VideoMemoryBudget::Evaluate(info.Budget, info.CurrentUsage, 0);
 				}
 			}
+		}
+		return {};
+	}
+
+	void DrawGeometryMemoryBudget()
+	{
+		const auto budget = QueryGeometryVideoBudget();
+		if (budget.localBudget) {
+			constexpr double mib = double(DX12Native::VideoMemoryBudget::kMiB);
+			ImGui::Text(T("menu.dx12.resources.dxgi_budget", "DXGI local memory: %.1f / %.1f MiB"),
+				double(budget.localUsage) / mib, double(budget.localBudget) / mib);
+			ImGui::ProgressBar(float(std::min(1.0, double(budget.localUsage) / double(budget.localBudget))));
+			ImGui::Text(T("menu.dx12.resources.dxgi_headroom", "Available after reserve: %.1f MiB"),
+				double(budget.effectiveBytes) / mib);
 		}
 		ImGui::Text(T("menu.dx12.resources.cpu_headroom", "Available preparation memory: %.1f MiB"),
 			double(DX12::AvailablePreparationMemory()) / (1024.0 * 1024.0));
@@ -858,6 +873,10 @@ void DX12Resources::ResetPreparation()
 	loadingGridSerial = 0;
 	loadingConsolidationAttemptScope = 0;
 	consolidationAttemptScope = 0;
+	liveConsolidationRetry = {};
+	loadingConsolidationRetry = {};
+	deferredWholeRevision = UINT64_MAX;
+	consolidationStatus.store(nullptr, std::memory_order_release);
 	grid.Clear();
 	preparationActive = false;
 	lastVisitedCell = previousVisitedCell = distinctTransitions = 0;
@@ -897,7 +916,7 @@ void DX12Resources::DrawSettings()
 		}
 	}
 
-	if (ImGui::Checkbox(T("menu.dx12.resources.consolidate_interior", "Consolidate small interior cells"), &settings.ConsolidateInterior))
+	if (ImGui::Checkbox(T("menu.dx12.resources.consolidate_interior", "Consolidate interior cells"), &settings.ConsolidateInterior))
 		ResetPreparation();
 }
 
@@ -958,6 +977,9 @@ void DX12Resources::DrawResourceStatus()
 	const auto snapshot = GetGrid();
 	const auto timing = GetPreparationStats();
 	DrawGeometryMemoryBudget();
+	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
+		(!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
+		ImGui::TextWrapped("%s", status->c_str());
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
 		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));
@@ -1110,6 +1132,25 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		return;
 	const auto neighborhood = target.Snapshot();
 	const auto scope = neighborhood->requested.front().scope;
+	auto& retry = loading ? loadingConsolidationRetry : liveConsolidationRetry;
+	if (retry.scope != scope) {
+		retry = {};
+		retry.scope = scope;
+		if (!loading)
+			consolidationStatus.store(nullptr, std::memory_order_release);
+	}
+	const auto reportConsolidation = [&](std::string status) {
+		if (!loading)
+			consolidationStatus.store(std::make_shared<const std::string>(std::move(status)), std::memory_order_release);
+	};
+	const auto deferConsolidation = [&](bool cpuBlocked, bool gpuBlocked, std::string reason) {
+		retry.cpuBlocked = cpuBlocked;
+		retry.gpuBlocked = gpuBlocked;
+		retry.cpuHeadroom = DX12::AvailablePreparationMemory();
+		retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
+		retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+		reportConsolidation(std::move(reason));
+	};
 	const auto reportUnavailable = [&] {
 		workerUnavailable = true;
 		RecordPublication(PublicationState::Invalid, neighborhood->requested.front(), false, false, "Scene preparation worker unavailable; restart limit reached");
@@ -1181,8 +1222,10 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			return false;
 		worker->Cancel(key);
 		target.CancelPending(key);
-		if (consolidationInFlight == key)
+		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
+			attemptScope = 0;
+		}
 		return true;
 	});
 
@@ -1203,8 +1246,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			result->interiorBatch->size == current->size && result->interiorBatch->loading == loading &&
 			Util::QpcDeadlinePending(Util::GetQpcTicks(), result->interiorBatch->expiresQpc))
 			interiorBatch = std::move(result->interiorBatch);
-		if ((!active && !predictive) || (!active && activeMissing()) ||
-			(result->consolidationAttempt && !result->publication.wholeCell && !result->publication.memoryDeferred)) {
+		if (result->consolidationAttempt && !result->publication.wholeCell) {
+			deferConsolidation(result->publication.memoryDeferred, false,
+				result->failure.empty() ? "Whole-interior preparation unavailable; subdivided residency" : result->failure);
+			target.CancelPending(key);
+			continue;
+		}
+		if ((!active && !predictive) || (!active && activeMissing())) {
 			target.CancelPending(key);
 			continue;
 		}
@@ -1213,6 +1261,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		result->publication.failureReason = result->failure.substr(0, 320);
 		const auto publishStarted = Util::GetQpcTicks();
 		if (target.Publish(std::move(result->publication))) {
+			if (wholeCell) {
+				retry = {};
+				retry.scope = scope;
+				reportConsolidation("Consolidated; acceleration publication pending");
+			}
 			if (valid && scheduler)
 				scheduler->RecordPublication(DX12::TaskLane::ScenePrepare);
 			const double publicationMs = Util::QpcElapsedUs(publishStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
@@ -1246,7 +1299,23 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	for (unsigned captured = 0; captured < captureLimit && worker->CanAccept(); ++captured) {
 		if (captured && Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= kLoadingCaptureSliceUs)
 			break;
-		const auto key = target.NextRequest();
+		const auto before = target.Snapshot();
+		bool requestWhole = settings.ConsolidateInterior && !world && !before->wholeCell && inFlight.empty() && cell && cell->IsAttached();
+		if (requestWhole && attemptScope == scope) {
+			requestWhole = retry.deadline && !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
+			if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
+				const auto cpu = DX12::AvailablePreparationMemory();
+				const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
+				const auto improved = [](uint64_t now, uint64_t previous) {
+					return now > previous && now - previous >= std::max<uint64_t>(1, previous / 10u);
+				};
+				requestWhole = (!retry.cpuBlocked || improved(cpu, retry.cpuHeadroom)) &&
+					(!retry.gpuBlocked || improved(gpu, retry.gpuHeadroom));
+				if (!requestWhole)
+					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+			}
+		}
+		const auto key = target.NextRequest(requestWhole);
 		if (!key) {
 			if (inFlight.empty())
 				interiorBatch.reset();
@@ -1257,8 +1326,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		const bool corner = predictive &&
 							std::ranges::find(requested->predictive.begin() + DX12::kPredictiveSideCount,
 								requested->predictive.end(), *key) != requested->predictive.end();
-		const bool consolidate = settings.ConsolidateInterior && !world && attemptScope != scope &&
-								 *key == requested->requested.front();
+		const bool consolidate = requestWhole;
 		if (consolidate && !inFlight.empty()) {
 			target.CancelPending(*key);
 			break;
@@ -1292,6 +1360,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					if (consolidate) {
 						attemptScope = scope;
 						consolidationInFlight = *key;
+						reportConsolidation("Consolidating whole interior");
 						break;
 					}
 					continue;
@@ -1302,6 +1371,12 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				break;
 			}
 		} catch (const std::bad_alloc&) {
+			if (consolidate) {
+				attemptScope = scope;
+				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
+				target.CancelPending(*key);
+				break;
+			}
 			DX12::TilePublication deferred;
 			deferred.key = *key;
 			deferred.memoryDeferred = true;
@@ -1315,6 +1390,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		}
 		if (consolidate) {
 			attemptScope = scope;
+			deferConsolidation(false, false, "Whole-interior capture unavailable; subdivided residency");
 			target.CancelPending(*key);
 			break;
 		}
@@ -1427,9 +1503,25 @@ void DX12Resources::PreShadowMaps()
 	if (consolidationAttemptScope && consolidationAttemptScope != scope)
 		consolidationAttemptScope = 0;
 	if (const auto current = grid.Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
-											  globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
-		grid.Clear();
-		consolidationAttemptScope = scope;
+		globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(current->geometryRevision)) {
+		const auto now = Util::GetQpcTicks();
+		if (deferredWholeRevision != current->geometryRevision) {
+			deferredWholeRevision = current->geometryRevision;
+			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000);
+			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
+		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
+			globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
+			grid.Clear();
+			consolidationAttemptScope = scope;
+			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000),
+				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
+			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; subdivided residency"), std::memory_order_release);
+			deferredWholeRevision = UINT64_MAX;
+		}
+	} else {
+		if (deferredWholeRevision != UINT64_MAX && current->wholeCell)
+			consolidationStatus.store(nullptr, std::memory_order_release);
+		deferredWholeRevision = UINT64_MAX;
 	}
 	preparationActive = true;
 	grid.Advance(scope, settings.SubcellSize, location->position.x, location->position.y);

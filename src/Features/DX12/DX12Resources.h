@@ -146,7 +146,7 @@ namespace DX12
 		/** @brief Recenters the live grid and retires unneeded tiles without saving geometry. */
 		void Advance(uint32_t scope, uint32_t size, double x, double y);
 		/** @brief Admit one unprepared tile while other independent tiles are in flight. */
-		std::optional<SubcellKey> NextRequest();
+		std::optional<SubcellKey> NextRequest(bool wholeInterior = false);
 		/** @brief Publishes one fully enumerated preparation subcell, otherwise marks it incomplete. */
 		bool Publish(TilePublication publication);
 		void RefreshUnattachedTiles();
@@ -265,6 +265,17 @@ private:
 	std::atomic<std::shared_ptr<const PublicationStatus>> latestPublication;
 	void RecordPublication(PublicationState state, DX12::SubcellKey key, bool predictive, bool wholeCell, std::string detail);
 	uint32_t consolidationAttemptScope = 0;
+	struct ConsolidationRetry
+	{
+		uint32_t scope = 0;
+		int64_t deadline = 0;
+		uint64_t cpuHeadroom = 0, gpuHeadroom = 0;
+		bool cpuBlocked = false, gpuBlocked = false;
+	};
+	ConsolidationRetry liveConsolidationRetry, loadingConsolidationRetry;
+	uint64_t deferredWholeRevision = UINT64_MAX;
+	int64_t deferredWholeDeadline = 0;
+	std::atomic<std::shared_ptr<const std::string>> consolidationStatus;
 	void ResetPreparation();
 	void SuspendPreparation();
 	uint32_t lastPreparationFrame = UINT32_MAX, lastPreparationCell = 0;

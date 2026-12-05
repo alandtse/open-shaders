@@ -53,6 +53,7 @@ struct DX12NativeScene final : OverlayFeature
 	/** @brief Prepares a loading destination through the same acceleration worker without scene ownership. */
 	void PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid);
 	/** @brief Retires a whole-cell build when it cannot fit the current DXGI budget. */
+	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return acceleration.WholeCellBudgetDeferred(revision); }
 	bool RetireBudgetDeferredWholeCell(uint64_t revision)
 	{
 		if (!acceleration.WholeCellBudgetDeferred(revision))

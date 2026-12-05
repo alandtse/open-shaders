@@ -6766,7 +6766,7 @@
     "menu.dx12.resources.active": "Active",
     "menu.dx12.resources.as_bytes": "AS allocation bytes: BLAS %llu | TLAS %llu",
     "menu.dx12.resources.as_counts": "Published BLAS: %zu | TLAS instances: %zu",
-    "menu.dx12.resources.consolidate_interior": "Consolidate small interior cells",
+    "menu.dx12.resources.consolidate_interior": "Consolidate interior cells",
     "menu.dx12.resources.cpu_headroom": "Available preparation memory: %.1f MiB",
     "menu.dx12.resources.dxgi_budget": "DXGI local memory: %.1f / %.1f MiB",
     "menu.dx12.resources.dxgi_headroom": "Available after reserve: %.1f MiB",
