@@ -33,7 +33,7 @@ namespace DX12Native
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0;
-		std::shared_ptr<const CharacterCasterFrame> actorSource;
+		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		winrt::com_ptr<ID3D12Resource> acceleration, bottom, positions, scratch, bind, palette, indices, instance;
@@ -319,12 +319,12 @@ namespace DX12Native
 			return true;
 		}
 
-		static Snapshot Capture()
+		static Snapshot Capture(bool playerOnly)
 		{
 			Snapshot result;
 			uint32_t actors = 0;
 			Util::ForEachLoadedActor([&](RE::Actor* actor) {
-				if (!actor || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
+				if (!actor || (actor == RE::PlayerCharacter::GetSingleton()) != playerOnly || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
 					return;
 				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
 				if (!root)
@@ -376,17 +376,19 @@ namespace DX12Native
 		~NativeCharacterCasters()
 		{
 			combined.reset();
-			current.reset();
+			for (auto& actor : actorFrames)
+				actor.reset();
 			for (auto& slot : moverSlots)
 				if (slot && !GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					const auto value = slot->readyValue;
 					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(completion.get(), value) });
 				}
-			for (auto& slot : slots)
-				if (slot && !GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
-					const auto value = slot->readyValue;
-					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(completion.get(), value) });
-				}
+			for (auto& group : actorSlots)
+				for (auto& slot : group)
+					if (slot && !GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
+						const auto value = slot->readyValue;
+						RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(completion.get(), value) });
+					}
 		}
 
 		// Alan's rigid mover approach: local-space immutable mesh BLASes,
@@ -445,7 +447,8 @@ namespace DX12Native
 		void Reset()
 		{
 			combined.reset();
-			current.reset();
+			for (auto& actor : actorFrames)
+				actor.reset();
 			attemptedFrame = UINT32_MAX;
 			attemptedScope = 0;
 			moverFrame = UINT32_MAX;
@@ -458,34 +461,45 @@ namespace DX12Native
 		{
 			if (combined && combined->Submitted(frame, scope))
 				return combined;
-			return current && current->Submitted(frame, scope) ? current : nullptr;
+			for (const auto& actor : actorFrames)
+				if (actor && actor->Submitted(frame, scope))
+					return actor;
+			return nullptr;
 		}
 		const std::string& Failure() const { return failure; }
 		uint32_t RejectedParts() const { return rejectedParts; }
 
-		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval)
+		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
 			if (!scope || (attemptedFrame == frame && attemptedScope == scope))
 				return;
 			attemptedFrame = frame;
 			attemptedScope = scope;
+			rejectedParts = 0;
 			combined.reset();
 			for (auto& slot : moverSlots)
 				if (slot && slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					slot->actorSource.reset();
+					slot->playerSource.reset();
 					slot->rigidResources.clear();
 				}
-			const bool reuseActor = interval == 2u && current && current->allowedAge == 1u &&
-			                        frame - current->frame == 1u && current->Submitted(frame, scope);
-			if (!reuseActor)
-				PublishActor(backend, frame, scope, interval);
+			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
+				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
+				const auto& actor = actorFrames[group];
+				const bool reuseActor = interval == 2u && actor && actor->allowedAge == 1u &&
+					frame - actor->frame == 1u && actor->Submitted(frame, scope);
+				if (!reuseActor)
+					PublishActor(backend, frame, scope, interval, group);
+			}
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
 
 	private:
-		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval)
+		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval, uint32_t group)
 		{
+			auto& current = actorFrames[group];
+			auto& slots = actorSlots[group];
 			current.reset();
 			std::shared_ptr<CharacterCasterFrame>* selected = nullptr;
 			bool reusedUnsubmitted = false;
@@ -506,8 +520,8 @@ namespace DX12Native
 					failure = "Character caster frame pool busy";
 					return;
 				}
-				auto snapshot = Capture();
-				rejectedParts = snapshot.rejected;
+				auto snapshot = Capture(group == 1u);
+				rejectedParts += snapshot.rejected;
 				if (snapshot.vertices.empty() || snapshot.indices.empty()) {
 					failure = "No admitted character parts";
 					return;
@@ -569,9 +583,10 @@ namespace DX12Native
 				                   fits((*selected)->bind, snapshot.vertices.size() * sizeof(Vertex)) && fits((*selected)->palette, snapshot.bones.size() * sizeof(Bone)) &&
 				                   fits((*selected)->indices, snapshot.indices.size() * sizeof(uint32_t)) && fits((*selected)->instance, sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
 				uint64_t tracked = 0;
-				for (const auto& slot : slots)
-					if (slot)
-						tracked += slot->allocationBytes;
+				for (const auto& pool : actorSlots)
+					for (const auto& slot : pool)
+						if (slot)
+							tracked += slot->allocationBytes;
 				const auto allowance = budget.Query(device.get(), tracked);
 				if (!reuse && (!allowance.localBudget || required > allowance.effectiveBytes ||
 								  tracked > allowance.effectiveBytes - required)) {
@@ -673,7 +688,10 @@ namespace DX12Native
 
 		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope)
 		{
-			if (moverFrame != frame || moverScope != scope || movers.empty())
+			const bool hasMovers = moverFrame == frame && moverScope == scope && !movers.empty();
+			const auto npc = actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? actorFrames[0] : nullptr;
+			const auto player = actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
+			if (!hasMovers && !(npc && player))
 				return;
 			try {
 				Initialize(backend);
@@ -689,10 +707,11 @@ namespace DX12Native
 				next->frame = frame;
 				next->scope = scope;
 				next->allowedAge = 0;
-				next->actorSource = current && current->Submitted(frame, scope) ? current : nullptr;
-				next->parts = next->actorSource ? next->actorSource->parts : 0;
-				next->vertices = next->actorSource ? next->actorSource->vertices : 0;
-				next->triangles = next->actorSource ? next->actorSource->triangles : 0;
+				next->actorSource = npc;
+				next->playerSource = player;
+				next->parts = (npc ? npc->parts : 0u) + (player ? player->parts : 0u);
+				next->vertices = (npc ? npc->vertices : 0u) + (player ? player->vertices : 0u);
+				next->triangles = (npc ? npc->triangles : 0u) + (player ? player->triangles : 0u);
 				next->rigidResources.clear();
 				next->rigidInstances = 0;
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -716,16 +735,21 @@ namespace DX12Native
 				*selected = next;
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-				instances.reserve(movers.size() + 1);
-				if (next->actorSource) {
+				instances.reserve((hasMovers ? movers.size() : 0u) + 2u);
+				for (const auto& actor : { npc, player }) {
+					if (!actor)
+						continue;
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
+					instance.InstanceID = UINT(instances.size());
 					instance.InstanceMask = 0xff;
-					instance.AccelerationStructure = next->actorSource->bottom->GetGPUVirtualAddress();
+					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
 				}
 				std::vector<std::pair<std::shared_ptr<RigidMesh>, winrt::com_ptr<ID3D12Resource>>> built;
 				for (const auto& mover : movers) {
+					if (!hasMovers)
+						break;
 					auto& mesh = *mover.mesh;
 					auto blas = mesh.blas;
 					if (!blas) {
@@ -779,7 +803,7 @@ namespace DX12Native
 					instances.push_back(instance);
 					++next->rigidInstances;
 				}
-				if (!next->rigidInstances) {
+				if (!next->rigidInstances && !(npc && player)) {
 					DX::ThrowIfFailed(cmd->Close());
 					return;
 				}
@@ -787,7 +811,7 @@ namespace DX12Native
 				top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				top.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
 				top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-				top.NumDescs = kMaxMovers + 1;
+				top.NumDescs = kMaxMovers + 2;
 				if (!next->acceleration || !next->scratch || !next->instance) {
 					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
 					device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &info);
@@ -795,7 +819,7 @@ namespace DX12Native
 						throw std::runtime_error("Rigid TLAS unsupported");
 					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
-					next->instance = makeBuffer(uint64_t(kMaxMovers + 1) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
+					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
 				}
 				UpdateTable(next->instance.get(), instances);
 				top.NumDescs = UINT(instances.size());
@@ -853,8 +877,8 @@ namespace DX12Native
 		uint32_t moverScope = 0, newMoverMeshes = 0;
 		GraphicsBackend owner;
 		VideoMemoryBudget budget;
-		std::array<std::shared_ptr<CharacterCasterFrame>, 3> slots;
-		std::shared_ptr<CharacterCasterFrame> current;
+		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
+		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion;

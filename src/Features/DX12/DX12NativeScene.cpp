@@ -39,6 +39,12 @@ void DX12NativeScene::DrawSettings()
 			T("menu.dx12.scene.preset.balance", "Balance"), T("menu.dx12.scene.preset.performance", "Performance") };
 		if (ImGui::Combo(T("menu.dx12.scene.preset.label", "Shadow quality"), &preset, presets, int(std::size(presets))))
 			shadowPreset.store(uint32_t(preset), std::memory_order_relaxed);
+		bool npc = halfRateNPC.load(std::memory_order_relaxed);
+		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_npc", "Update non-player casters every other frame"), &npc))
+			halfRateNPC.store(npc, std::memory_order_relaxed);
+		bool player = halfRatePlayer.load(std::memory_order_relaxed);
+		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_player", "Update player caster every other frame"), &player))
+			halfRatePlayer.store(player, std::memory_order_relaxed);
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -132,6 +138,8 @@ void DX12NativeScene::LoadSettings(json& input)
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
 	shadowPreset.store(static_cast<uint32_t>(DX12Native::SanitizeShadowPreset(profile.value("ShadowPreset", 0u))), std::memory_order_relaxed);
+	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
+	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
@@ -153,6 +161,8 @@ void DX12NativeScene::SaveSettings(json& output)
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 							   { "PeakPreparedEmission", true },
 							   { "ShadowPreset", shadowPreset.load(std::memory_order_relaxed) },
+							   { "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
+							   { "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() } } } };
 }
@@ -162,6 +172,8 @@ void DX12NativeScene::RestoreDefaultSettings()
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
 	shadowPreset.store(0u, std::memory_order_relaxed);
+	halfRateNPC.store(false, std::memory_order_relaxed);
+	halfRatePlayer.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
@@ -324,7 +336,9 @@ void DX12NativeScene::DispatchNativeVisibility()
 
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-	characterCasters->Publish(*backend, frame, built->scope, 1u);
+	characterCasters->Publish(*backend, frame, built->scope,
+		halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
+		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	auto characters = characterCasters->Get(frame, built->scope);
 	constexpr float kNativeShadowReach = DX12Native::kNativeSurfaceShadowReach;
 	const DX12Native::ShadowTraceControls controls{

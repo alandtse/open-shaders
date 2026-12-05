@@ -110,6 +110,7 @@ private:
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<uint32_t> shadowPreset{ static_cast<uint32_t>(DX12Native::ShadowPreset::Raw) };
+	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };

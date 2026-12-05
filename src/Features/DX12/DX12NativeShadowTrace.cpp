@@ -63,7 +63,6 @@ namespace DX12Native
 
 	void ShadowMaskTrace::Prepare(const GraphicsBackend& requested)
 	{
-		constexpr uint32_t variant = 0u;
 		if (completion || warmup)
 			return;
 		try {
