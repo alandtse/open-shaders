@@ -1,6 +1,7 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
+#include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
@@ -9,6 +10,7 @@
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
+#include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -20,6 +22,7 @@
 #include <memory>
 #include <thread>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
@@ -870,4 +873,97 @@ TEST_CASE("Compacted bottom levels pack at aligned offsets only when they commit
 	CHECK(PlanCompaction({ kPage, kPage }, 256, 2 * kPage, kPage).offsets.empty());
 	CHECK(PlanCompaction({ kPage, 0 }, 256, 8 * kPage, kPage).offsets.empty());
 	CHECK(PlanCompaction({}, 256, kPage, kPage).offsets.empty());
+}
+
+TEST_CASE("A drawn shape held at its exact pose is answered by its key", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::array<float, 13> pose{ 1.0f, 10.0f, 20.0f, 30.0f, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	const auto key = MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20);
+	CHECK(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20));
+
+	auto moved = pose;
+	moved[2] += 0.001f;
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, moved, 12, 20));
+	auto negativeZero = pose;
+	negativeZero[5] = -0.0f;
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, negativeZero, 12, 20));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1008, 0x2000, pose, 12, 20));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2008, pose, 12, 20));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 13, 20));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 21));
+}
+
+TEST_CASE("A held shape is answered only under the scope it was remembered in", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::array<float, 13> pose{ 1.0f, 10.0f, 20.0f, 30.0f, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	const auto key = MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20);
+	const HeldGeometryScope scope{ 5, 7, 3, -4, 4096 };
+
+	HeldGeometryCache cache;
+	CHECK_FALSE(cache.Holds(key, scope));
+	cache.Remember(key, scope);
+	CHECK(cache.Holds(key, scope));
+	auto moved = pose;
+	moved[2] += 0.001f;
+	CHECK_FALSE(cache.Holds(MakeHeldGeometryKey(0x1000, 0x2000, moved, 12, 20), scope));
+
+	auto newerEpoch = scope;
+	++newerEpoch.epoch;
+	CHECK_FALSE(cache.Holds(key, newerEpoch));
+	CHECK_FALSE(cache.Holds(key, scope));
+
+	cache.Remember(key, scope);
+	for (auto changed : { HeldGeometryScope{ 5, 8, 3, -4, 4096 }, HeldGeometryScope{ 5, 7, 4, -4, 4096 },
+			 HeldGeometryScope{ 5, 7, 3, -5, 4096 }, HeldGeometryScope{ 5, 7, 3, -4, 8192 } }) {
+		CHECK_FALSE(cache.Holds(key, changed));
+		cache.Remember(key, scope);
+	}
+	CHECK(cache.Holds(key, scope));
+}
+
+TEST_CASE("A key the held shape cache never saw is never answered as held", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::array<float, 13> pose{ 1.0f, 10.0f, 20.0f, 30.0f, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	const HeldGeometryScope scope{ 1, 1, 0, 0, 4096 };
+	HeldGeometryCache cache;
+	cache.Remember(MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20), scope);
+	for (uint64_t object = 0x2000; object < 0x2000 + 4096 * 16; object += 16)
+		REQUIRE_FALSE(cache.Holds(MakeHeldGeometryKey(object, 0x2000, pose, 12, 20), scope));
+	CHECK(cache.Holds(MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20), scope));
+	cache.Remember(MakeHeldGeometryKey(0, 0x2000, pose, 12, 20), scope);
+	CHECK_FALSE(cache.Holds(MakeHeldGeometryKey(0, 0x2000, pose, 12, 20), scope));
+}
+
+TEST_CASE("A full set of the held shape cache gives up one slot at a time", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::array<float, 13> pose{ 1.0f, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	const HeldGeometryScope scope{ 1, 1, 0, 0, 4096 };
+	std::vector<HeldGeometryKey> sameSet;
+	const auto first = MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20);
+	sameSet.push_back(first);
+	for (uint64_t object = 0x1010; sameSet.size() < HeldGeometryCache::kWays + 2; object += 16) {
+		const auto key = MakeHeldGeometryKey(object, 0x2000, pose, 12, 20);
+		if (HeldGeometryCache::SetOf(key) == HeldGeometryCache::SetOf(first))
+			sameSet.push_back(key);
+	}
+
+	HeldGeometryCache cache;
+	for (size_t n = 0; n < HeldGeometryCache::kWays; ++n)
+		cache.Remember(sameSet[n], scope);
+	for (size_t n = 0; n < HeldGeometryCache::kWays; ++n)
+		CHECK(cache.Holds(sameSet[n], scope));
+
+	cache.Remember(sameSet[HeldGeometryCache::kWays], scope);
+	size_t held = 0;
+	for (const auto& key : sameSet)
+		held += cache.Holds(key, scope) ? 1 : 0;
+	CHECK(held == HeldGeometryCache::kWays);
+	CHECK(cache.Holds(sameSet[HeldGeometryCache::kWays], scope));
+	CHECK_FALSE(cache.Holds(sameSet[HeldGeometryCache::kWays + 1], scope));
+	cache.Remember(sameSet[HeldGeometryCache::kWays], scope);
+	CHECK(cache.Holds(sameSet[HeldGeometryCache::kWays], scope));
 }

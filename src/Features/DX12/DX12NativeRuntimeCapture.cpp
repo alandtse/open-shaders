@@ -55,15 +55,37 @@ namespace DX12Native
 			return hash ? hash : 1;
 		}
 
+		uint64_t NextHoldEpoch() noexcept
+		{
+			static std::atomic<uint64_t> counter{ 0 };
+			return ++counter;
+		}
+
+		HeldGeometryCache& ThreadHeldCache()
+		{
+			thread_local HeldGeometryCache cache;
+			return cache;
+		}
+
+		HeldGeometryScope HoldScope(uint64_t epoch, const DX12::Grid& grid) noexcept
+		{
+			const auto& center = grid.requested.front();
+			return { epoch, center.scope, center.x, center.y, grid.size };
+		}
+
 	}
 
-	RuntimeGeometryCapture::RuntimeGeometryCapture() = default;
+	RuntimeGeometryCapture::RuntimeGeometryCapture()
+	{
+		holdEpoch.store(NextHoldEpoch(), std::memory_order_release);
+	}
 
 	RuntimeGeometryCapture::~RuntimeGeometryCapture()
 	{
 		std::unique_lock lock(mutex);
 		closing = true;
 		++generation;
+		Invalidate();
 		finished.wait(lock, [&] { return outstanding == 0; });
 	}
 
@@ -71,10 +93,22 @@ namespace DX12Native
 	{
 		std::scoped_lock lock(mutex);
 		++generation;
+		Invalidate();
 		captured.clear();
+		pending.clear();
 		stableObservations.clear();
 		activeCenter = {};
 		activeSize = 0;
+	}
+
+	void RuntimeGeometryCapture::Invalidate() noexcept
+	{
+		holdEpoch.store(NextHoldEpoch(), std::memory_order_release);
+	}
+
+	bool RuntimeGeometryCapture::Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const
+	{
+		return ThreadHeldCache().Holds(heldKey, HoldScope(holdEpoch.load(std::memory_order_acquire), grid));
 	}
 
 	void RuntimeGeometryCapture::Observe(const RuntimeGeometryCandidate& candidate, uint32_t frame,
@@ -100,9 +134,11 @@ namespace DX12Native
 				return;
 			if (activeCenter != center || activeSize != grid->size) {
 				++generation;
+				Invalidate();
 				activeCenter = center;
 				activeSize = grid->size;
 				captured.clear();
+				pending.clear();
 				stableObservations.clear();
 			}
 			if (!captured.contains(id)) {
@@ -126,10 +162,15 @@ namespace DX12Native
 				if (seen.second < 3)
 					return;
 			}
-			if (outstanding >= kPacketLimit || captured.contains(id) ||
-				!DX12::HasAvailableSystemMemory(bytes))
+			if (captured.contains(id)) {
+				if (candidate.heldKey && !pending.contains(id))
+					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid));
+				return;
+			}
+			if (outstanding >= kPacketLimit || !DX12::HasAvailableSystemMemory(bytes))
 				return;
 			captured.insert(id);
+			pending.insert(id);
 			++outstanding;
 			admittedGeneration = generation;
 		}
@@ -187,8 +228,11 @@ namespace DX12Native
 	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept
 	{
 		std::scoped_lock lock(mutex);
-		if (!keep && generation == epoch)
-			captured.erase(identity);
+		if (generation == epoch) {
+			pending.erase(identity);
+			if (!keep)
+				captured.erase(identity);
+		}
 		--outstanding;
 		finished.notify_all();
 	}
