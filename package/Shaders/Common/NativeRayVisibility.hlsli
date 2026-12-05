@@ -4,11 +4,24 @@
 static const float kNativeRayMinDistance = 0.5;
 static const float kNativeRayMaxDistance = 60000.0;
 
+#ifdef NATIVE_ALPHA_COVERAGE
+#include "Common/NativeAlphaCoverage.hlsli"
+#endif
 bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray)
 {
+#ifdef NATIVE_ALPHA_COVERAGE
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+	while (query.Proceed()) {
+		if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+			NativeAlphaAccept(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+			query.CommitNonOpaqueTriangleHit();
+	}
+#else
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
 	while (query.Proceed()) {}
+#endif
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 

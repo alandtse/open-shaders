@@ -591,7 +591,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		return;
 	const auto& runtime = geometry.GetGeometryRuntimeData();
 	if (runtime.skinInstance || geometry.AsDynamicTriShape()) {
-		if (globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState && !runtime.alphaProperty) {
+		if (globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
 				if (!characterCasters)

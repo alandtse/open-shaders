@@ -420,7 +420,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		D3D12_ROOT_PARAMETER params[7]{};
+		D3D12_ROOT_PARAMETER params[8]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -435,6 +435,8 @@ namespace DX12Native
 		params[5].DescriptorTable = { 1, &ranges[1] };  // t4 completed world cluster words
 		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[6].Descriptor.ShaderRegister = 5;  // t5 shadow source mask and compact prefix
+		params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[7].Descriptor.ShaderRegister = 6;  // t6 alpha triangle records and packed texels
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -733,6 +735,8 @@ namespace DX12Native
 						command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
 						command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
 						command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
+						auto* alpha = slot->characters ? slot->characters->AlphaCoverage() : nullptr;
+						command->SetComputeRootShaderResourceView(7, alpha ? alpha->GetGPUVirtualAddress() : prepared->sourceWords->GetGPUVirtualAddress());
 			
 			
 			#ifdef TRACY_ENABLE
