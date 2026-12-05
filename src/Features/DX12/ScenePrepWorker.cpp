@@ -1,6 +1,7 @@
 #include "ScenePrepWorker.h"
 #include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
+#include "AlphaBakeCapture.h"
 
 #include "Globals.h"
 #include "RE/B/BGSMovableStatic.h"
@@ -116,6 +117,7 @@ namespace DX12
 			uint32_t firstIndex = 0;
 			uint32_t indexCount = 0;
 			uint32_t stride = 0;
+			std::optional<AlphaBakeMaterial> alpha;
 		};
 
 		enum class GeometryInspectResult : uint8_t
@@ -148,8 +150,20 @@ namespace DX12
 					RE::BSShaderProperty::EShaderPropertyFlag::kTempRefraction)) {
 				return GeometryInspectResult::SkippedNonShadow;
 			}
-			if (runtime.alphaProperty) {
-				a_outReason = "alpha-dependent shape (textures required)";
+			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
+				if (runtime.alphaProperty->GetAlphaBlending() || !property->material ||
+					property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
+					a_outReason = "unsupported alpha material";
+					return GeometryInspectResult::Rejected;
+				}
+				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty,
+					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material), runtime.vertexDesc);
+				if (!a_out.alpha) {
+					a_outReason = "unsupported alpha material";
+					return GeometryInspectResult::Rejected;
+				}
+			} else if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending()) {
+				a_outReason = "alpha-blended geometry (not binary coverage)";
 				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
@@ -266,6 +280,15 @@ namespace DX12
 				a_cache.meshes.emplace(key, mesh);
 			}
 			// Only owned bytes cross the worker boundary.
+			if (extracted.alpha) {
+				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + extracted.alpha->path.size());
+				if (!reservation) {
+					a_request.captureBudgetExceeded = true;
+					return;
+				}
+				a_request.alphaShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows, std::move(*extracted.alpha) });
+				return;
+			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
 					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
@@ -289,6 +312,8 @@ namespace DX12
 		struct CachedModelExtraction
 		{
 			std::vector<ExtractedModelShape> shapes;
+			struct AlphaModelShape { uint32_t ordinal; std::shared_ptr<const CapturedMeshSlice> mesh; AffineTransform toModel; AlphaBakeMaterial material; };
+			std::vector<AlphaModelShape> alphaShapes;
 			uint32_t missing = 0;
 			std::vector<std::pair<std::string, uint32_t>> rejections;
 			uint64_t bytes = 0;
@@ -333,6 +358,22 @@ namespace DX12
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, "invalid NIF transform");
 				++a_out.missing;
+				return;
+			}
+			if (extracted.alpha) {
+				const uint64_t vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
+				const uint64_t bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
+				PreparationMemoryReservation reservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CachedModelExtraction::AlphaModelShape) + extracted.alpha->path.size());
+				if (!reservation)
+					throw PreparationMemoryDeferred{};
+				auto owned = std::make_shared<CapturedMeshSlice>();
+				owned->vertexCount = extracted.vertexCount;
+				owned->stride = extracted.stride;
+				owned->vertices.assign(extracted.rawVertices, extracted.rawVertices + size_t(vertexBytes));
+				const auto* first = extracted.rawIndices + extracted.firstIndex;
+				owned->indices.assign(first, first + extracted.indexCount);
+				a_out.bytes += bytes;
+				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha) });
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
@@ -1033,7 +1074,7 @@ namespace DX12
 				} else {
 					uint32_t ordinal = 0;
 					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh);
-					if (fresh->shapes.empty() && !fresh->missing) {
+					if (fresh->shapes.empty() && fresh->alphaShapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
 						RecordRejection(fresh->rejections, ignored, "no supported opaque rigid triangles");
 						++fresh->missing;
@@ -1064,6 +1105,17 @@ namespace DX12
 			}
 			pub.missingShapes = uint32_t(std::min<size_t>(kMaxMissingShapes, size_t(pub.missingShapes) + extraction->missing));
 
+			for (const auto& alpha : extraction->alphaShapes) {
+				const auto rows = TransformToRows3x4(ComposeAffine(placement.transform, alpha.toModel));
+				if (!IsInvertibleTransform3x4(rows)) {
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid alpha placement");
+					continue;
+				}
+				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + alpha.material.path.size());
+				if (!reservation)
+					throw PreparationMemoryDeferred{};
+				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material });
+			}
 			for (const auto& modelShape : extraction->shapes) {
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
 				const auto rows = TransformToRows3x4(worldAffine);
@@ -1087,6 +1139,8 @@ namespace DX12
 			auto& a_request = request;
 			auto& pub = result.publication;
 			pub.validated = true;
+			if (!a_request.alphaShapes.empty())
+				pub.alphaInputs = std::make_shared<const std::vector<AlphaBakeInput>>(std::move(a_request.alphaShapes));
 			pub.enumerationComplete = a_request.enumerationComplete;
 			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
 			                            !a_request.captureBudgetExceeded && !pub.rejectedLights;
@@ -1099,7 +1153,7 @@ namespace DX12
 			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
 			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
-					false, a_request.captureBudgetExceeded, pub.rejectedLights != 0, pub.eligibleShapes == pub.shapes.size())) {
+					false, a_request.captureBudgetExceeded, pub.rejectedLights != 0, !pub.alphaInputs && pub.eligibleShapes == pub.shapes.size())) {
 				auto batch = std::make_shared<InteriorPreparationBatch>();
 				batch->center = a_request.key;
 				batch->size = a_request.size;

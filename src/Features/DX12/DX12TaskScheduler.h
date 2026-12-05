@@ -32,18 +32,19 @@ namespace DX12
 		LightCollection,
 		FogVisibility,
 		SurfaceVisibility,
+		AlphaBake,
 		Count
 	};
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
 	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility"
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility", "AlphaBake"
 	};
 
 	// Only engine model database access requires global per-lane serialization; geometry publication is producer-owned.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
-		return lane == TaskLane::SceneModel ? 1u : capacity;
+		return lane == TaskLane::SceneModel || lane == TaskLane::AlphaBake ? 1u : capacity;
 	}
 
 	constexpr size_t TaskLaneQueueLimit(TaskLane lane, unsigned capacity = 1u)
@@ -254,7 +255,7 @@ namespace DX12
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
 				constexpr std::array<double, kTaskLaneCount> deadlineUs{
-					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500 };
+					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500, 48000 };
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
@@ -273,10 +274,10 @@ namespace DX12
 			// Weighted round robin: latency-sensitive lighting during gameplay, residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
 				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration };
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration, L::AlphaBake };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
-				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
+				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility, L::AlphaBake };
 			// Under engine/FXC pressure do not promote background residency over imminent render work, even during a load. Both schedules include every lane.
 			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {

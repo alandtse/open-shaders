@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12MeshKey.h"
+#include "AlphaBakeData.h"
 #include "Feature.h"
 #include "NativeCasterSource.h"
 #include "RE/B/BSTEvent.h"
@@ -81,6 +82,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;  // Bounded structured preparation rejection diagnoses.
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
+		size_t alphaCursor = 0;
+		AlphaBakeStats alphaStats;
 	};
 
 	/** @brief Preparation output with explicit enumeration coverage. */
@@ -103,6 +107,7 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
 	};
 
 	/** @brief Renderer-observed static geometry, never proof of full shadow coverage. */

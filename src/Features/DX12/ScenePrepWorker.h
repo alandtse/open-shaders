@@ -13,14 +13,6 @@
 
 namespace DX12
 {
-	struct CapturedMeshSlice
-	{
-		std::vector<uint8_t> vertices;
-		std::vector<uint16_t> indices;
-		uint32_t vertexCount = 0;
-		uint32_t stride = 0;
-	};
-
 	struct CapturedAttachedShape
 	{
 		uint64_t identity = 0;
@@ -73,6 +65,7 @@ namespace DX12
 		uint32_t unlocalizedRejections = 0;
 		double captureMs = 0.0;
 		std::vector<CapturedAttachedShape> attachedShapes;
+		std::vector<AlphaBakeInput> alphaShapes;
 		std::vector<UnattachedModelPlacement> unattachedPlacements;
 		std::vector<PreparedLight> lights;
 		uint32_t nifSources = 0, missingShapes = 0;
