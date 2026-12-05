@@ -260,13 +260,16 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 
 	const uint value = hit ? 1u : 0u;
 	const uint first = WaveReadLaneAt(value, start);
-	const bool uniform = WaveReadLaneAt(value, start + 3u) == first &&
-		WaveReadLaneAt(value, start + 24u) == first &&
-		WaveReadLaneAt(value, start + 27u) == first &&
-		WaveReadLaneAt(value, start + validation.y * 8u + validation.x) == first;
+	// Read all probes before comparing them. HLSL 2021 short-circuit
+	// evaluation must not deactivate lanes that another region reads.
+	const uint topRight = WaveReadLaneAt(value, start + 3u);
+	const uint bottomLeft = WaveReadLaneAt(value, start + 24u);
+	const uint bottomRight = WaveReadLaneAt(value, start + 27u);
+	const uint interior = WaveReadLaneAt(value, start + validation.y * 8u + validation.x);
+	const bool consistent = all(uint4(topRight, bottomLeft, bottomRight, interior) == first);
 	// Never interpolate mixed samples. Exact rays on both sides stabilize
 	// the boundary; probes already evaluated above do not run twice.
-	[branch] if (!WaveActiveAllTrue(uniform))
+	[branch] if (!WaveActiveAllTrue(consistent))
 		return probe ? hit : StaticOccluded(ray);
 	return first != 0u;
 }
