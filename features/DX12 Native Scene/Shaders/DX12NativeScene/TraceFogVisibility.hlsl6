@@ -2,7 +2,7 @@
 #include "Common/NativeFogPublication.hlsli"
 #include "Common/NativeLightCone.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
-#include "Common/NativeShadowOffload.hlsli"
+#include "Common/NativeShadowRT.hlsli"
 
 RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure Characters : register(t1);

@@ -1,17 +1,18 @@
 #ifndef NATIVE_SHADOW_RT_HLSLI
 #define NATIVE_SHADOW_RT_HLSLI
 #ifdef __cplusplus
-#	include "NativeShadowOffload.hlsli"
+#	include <cstdint>
 namespace DX12Native
 {
+	using uint = uint32_t;
 #	define RT_CONST inline constexpr
 #	define RT_FUNC inline constexpr
 #else
-#	include "Common/NativeShadowOffload.hlsli"
 #	define RT_CONST static const
 #	define RT_FUNC
 #endif
 
+	RT_CONST float kOffloadingNearRadius = 16.0f;
 	RT_CONST float kRayTracedFade = 0.5f;
 	RT_CONST float kNativeSurfaceShadowReach = 1.2f;
 	RT_CONST uint kMaxLightVisibilitySlots = 2048u;

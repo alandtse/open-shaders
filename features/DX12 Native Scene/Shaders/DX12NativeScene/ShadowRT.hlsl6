@@ -388,7 +388,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
-		if (visibility < 1.0f)
+		if (lightIndex < LightCount && visibility < 1.0f)
 			occludedBits |= 1u << (lightIndex & 31u);
 	}
 	[loop] while (outputWord < outputWords) {

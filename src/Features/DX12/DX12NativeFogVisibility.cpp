@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
 #include <directx/d3dx12.h>
 #include <stdexcept>
 #include <tuple>
@@ -33,6 +34,7 @@ namespace DX12Native
 			uint32_t cluster[3], hasCharacters;
 			uint32_t lightCount, wordsPerFroxel;
 		};
+		static_assert(offsetof(Constants, lightCount) == 320 && offsetof(Constants, wordsPerFroxel) == 324);
 		constexpr uint64_t kConstantAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		constexpr uint64_t kLightOffset = (sizeof(Constants) + kConstantAlignment - 1) & ~(kConstantAlignment - 1);
 		static_assert(kFogEmitterCapacity == kClusterLightLimit);

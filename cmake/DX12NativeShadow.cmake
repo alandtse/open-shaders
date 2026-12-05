@@ -10,12 +10,8 @@ find_program(
         "C:/Program Files (x86)/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
 )
 if(NATIVE_SHADOW_DXC)
-    set(_shadow_offload_contract
-        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowOffload.hlsli"
-    )
     set(_shadow_dir "${CMAKE_CURRENT_BINARY_DIR}/DX12NativeScene")
     set(_shadow_contracts
-        "${_shadow_offload_contract}"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
