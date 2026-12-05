@@ -101,12 +101,13 @@ namespace CSPluginAPI
 				return;
 
 			switch (action) {
-			case MenuAction::kMainMenu: {
-				const auto* editor = EditorWindow::GetSingleton();
-				if (!active || !editor || !editor->open)
-					menu.SetVisible(active);
-				break;
-			}
+			case MenuAction::kMainMenu:
+				{
+					const auto* editor = EditorWindow::GetSingleton();
+					if (!active || !editor || !editor->open)
+						menu.SetVisible(active);
+					break;
+				}
 			case MenuAction::kEditor:
 				if (active) {
 					if (!HomePageRenderer::ShouldShowFirstTimeSetup())

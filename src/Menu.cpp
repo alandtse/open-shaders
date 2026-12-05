@@ -1375,8 +1375,8 @@ static std::vector<InputCombo> DeriveCSEditorKey(const std::vector<InputCombo>& 
  */
 void Menu::ProcessInputEventQueue()
 {
-	using CSPluginAPI::MenuAction;
 	using CSPluginAPI::IsNativeMenuHotkeyEnabled;
+	using CSPluginAPI::MenuAction;
 
 	for (auto& task : renderTasks.TakePending()) {
 		try {
@@ -1536,7 +1536,8 @@ void Menu::ProcessInputEventQueue()
 						 } else {
 							 CSEditor::ToggleEditorWindow();
 						 }
-					 }, inEditorPreview ? MenuAction::kMainMenu : MenuAction::kEditor },
+					 },
+						inEditorPreview ? MenuAction::kMainMenu : MenuAction::kEditor },
 					{ settings.ToggleKey, [this]() {
 						 if (PresetExportPanel::IsOpen())
 							 PresetsPageRenderer::DismissPopups();
@@ -1550,7 +1551,8 @@ void Menu::ProcessInputEventQueue()
 						 } else if (HomePageRenderer::ShouldShowFirstTimeSetup()) {
 							 HomePageRenderer::MarkFirstTimeSetupComplete();
 						 }
-					 }, MenuAction::kMainMenu },
+					 },
+						MenuAction::kMainMenu },
 					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && shaderCache->IsCompiling()) shaderCache->SetBackgroundCompilation(true); } },
 					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); }, MenuAction::kEffects },
 					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
@@ -1565,7 +1567,8 @@ void Menu::ProcessInputEventQueue()
 						 if (globals::features::effects11.loaded)
 							 globals::features::effects11.ToggleEnabled();
 #endif
-					 }, MenuAction::kEffects11 },
+					 },
+						MenuAction::kEffects11 },
 					{ settings.Effects11EditorKey, [&effects11EditorToggled]() {
 #if defined(ENABLE_EFFECTS11)
 						 if (!HomePageRenderer::ShouldShowFirstTimeSetup()) {
@@ -1573,7 +1576,8 @@ void Menu::ProcessInputEventQueue()
 							 effects11EditorToggled = true;
 						 }
 #endif
-					 }, MenuAction::kEffects11Editor },
+					 },
+						MenuAction::kEffects11Editor },
 				};
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
 				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
