@@ -10,6 +10,7 @@
 #include "RE/N/NiSourceTexture.h"
 #include "RE/V/VertexDesc.h"
 #include <DirectXTex.h>
+#include <directx/d3d12.h>
 #include <DirectXPackedVector.h>
 #include <algorithm>
 #include <array>
