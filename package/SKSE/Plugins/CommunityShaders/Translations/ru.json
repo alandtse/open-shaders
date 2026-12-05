@@ -6670,7 +6670,7 @@
     "menu.advanced.infinite_core_efficiency": "Эффективность бесконечных ядер",
     "menu.advanced.infinite_core_efficiency_metric": "Эффективность бесконечных ядер (S/T_p): %.1f%%",
     "menu.advanced.infinite_core_efficiency_tooltip_1": "Насколько время выполнения близко к нижней границе бесконечных ядер.",
-    "menu.advanced.infinite_core_efficiency_tooltip_2": "100%% означает T_p == S.",
+    "menu.advanced.infinite_core_efficiency_tooltip_2": "100% означает T_p == S.",
     "menu.advanced.infinite_core_gap_metric": "Разрыв бесконечных ядер: %.1f%%",
     "menu.advanced.infinite_core_gap_tooltip_1": "Расстояние от идеального времени бесконечных ядер.",
     "menu.advanced.infinite_core_gap_tooltip_2": "Определяется как 100 * (1 - S / T_p). Меньше — лучше.",
