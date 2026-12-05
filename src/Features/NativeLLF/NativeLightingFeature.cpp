@@ -1,6 +1,7 @@
 #include "NativeLightingFeature.h"
 
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Globals.h"
 #include "NativeLLF.h"
 #include "NativeLightRenderer.h"
@@ -119,6 +120,21 @@ namespace NativeLLF
 		GetRenderer().SetupResources();
 	}
 
+	bool LightingFeature::WantsPreShadowMapsHook() const
+	{
+		return globals::features::dx12Control.UsesNativeLLF();
+	}
+
+	void LightingFeature::PreShadowMaps()
+	{
+		// The engine-owned observation hook feeds the native executor even
+		// before DX11 requests the light buffer or a shadow consumer runs.
+		if (auto* graphics = globals::game::graphicsState)
+			Get().ObserveFrame(graphics->GetFrameCount());
+		GetRenderer().PrepareClusters();
+		// Surface visibility submits first; fog retains its independent consumer offer.
+	}
+
 	void LightingFeature::Prepass()
 	{
 		GetRenderer().Prepass();
@@ -153,7 +169,9 @@ namespace NativeLLF
 					{ "unified", snapshot->unifiedCount },
 					{ "excluded", snapshot->excludedCount },
 					{ "groupingPublications", snapshot->groupingPublications },
-					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications }
+					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications },
+					{ "revision", snapshot->revision }, { "rasterRevision", snapshot->rasterRevision },
+					{ "reusedInputs", snapshot->reusedInputs }, { "changedInputs", snapshot->changedInputs }
 				};
 			}));
 	}

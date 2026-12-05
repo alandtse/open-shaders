@@ -5,12 +5,9 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -30,7 +27,7 @@ namespace DX12Native
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 	};
 
-	/** @brief Bounded CPU-only SCM capture, with a separate conversion/publication worker. */
+	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
 	class RuntimeGeometryCapture
 	{
 	public:
@@ -56,16 +53,17 @@ namespace DX12Native
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};
-		void Run(std::stop_token stop);
+		bool Process(const Packet& packet);
+		void Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept;
 
 		std::mutex mutex;
-		std::condition_variable_any wake;
-		std::deque<Packet> pending;
+		std::condition_variable finished;
+		size_t outstanding = 0;
+		bool closing = false;
 		std::unordered_set<uint64_t> captured;
 		std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> stableObservations;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
 		uint64_t generation = 0;
-		std::jthread worker;
 	};
 }

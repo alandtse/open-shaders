@@ -1,6 +1,9 @@
 #include "DX12Control.h"
 #include "DX12NativeScene.h"
 #include "DX12Resources.h"
+#include "DX12TaskScheduler.h"
+#include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightingFeature.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
@@ -18,6 +21,10 @@ void DX12Control::DrawSimpleSettings()
 
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
+	if (UsesNativeLLF() && globals::features::nativeLLF.loaded) {
+		ImGui::SeparatorText(T("feature.native_llf.name", "Native LLF"));
+		globals::features::nativeLLF.DrawSettings();
+	}
 	ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
 	globals::features::dx12Resources.DrawSettings();
 }
@@ -40,8 +47,7 @@ void DX12Control::DrawSettings()
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
 		globals::features::dx12Resources.DrawDevResourceStatus();
-		if (!UsesNativeLLF())
-			globals::features::dx12NativeScene.DrawDevSettings();
+		globals::features::dx12NativeScene.DrawDevSettings();
 		Util::EndPillTabItem();
 	}
 	Util::EndPillTabBar();
@@ -73,6 +79,8 @@ void DX12Control::OnRuntimeDisabled()
 {
 	if (!bootActive.exchange(false, std::memory_order_acq_rel))
 		return;
+	NativeLLF::Get().Reset();
 	globals::features::dx12NativeScene.OnRuntimeDisabled();
 	globals::features::dx12Resources.OnRuntimeDisabled();
+	DX12::ShutdownTaskScheduler();
 }

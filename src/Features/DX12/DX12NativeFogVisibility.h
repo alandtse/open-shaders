@@ -2,48 +2,53 @@
 
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "NativeFogAcceptance.h"
 #include "VideoMemoryBudget.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
+
+namespace NativeLLF
+{
+	struct Frame;
+}
 
 namespace DX12Native
 {
-	struct ShadowMaskFrame;
+	struct TopLevel;
+	struct CharacterCasterFrame;
 
-	/** @brief A finite volume receiver grid using view-Z or ray-distance slices. */
-	struct FogReceiverGrid
+	/** @brief Fog producer inputs, independent of the surface visibility pass. */
+	struct FogInputs
 	{
-		uint32_t width, height, depth;
-		float4 slices;
-		bool distanceSlices;
+		std::shared_ptr<const NativeLLF::Frame> inventory;
+		std::shared_ptr<const TopLevel> scene;
+		std::shared_ptr<const CharacterCasterFrame> characters;
+		float4x4 projectionInverse, viewInverse, viewProjection, view;
+		float4 eye;
+		std::shared_ptr<const void> clusterOwner;
+		uint32_t receiverFrame = UINT32_MAX;
 	};
 
-	/** @brief Fenced RayQuery visibility for volumetric local lighting. */
+	/** @brief Independent producer for one camera-space fog receiver stream. */
 	class FogVisibility
 	{
 	public:
 		~FogVisibility();
-		ID3D11ShaderResourceView* Begin(const GraphicsBackend& requested, const FogReceiverGrid& grid,
-			std::shared_ptr<const ShadowMaskFrame> surface, ID3D12Resource* clusters,
-			const uint32_t* clusterSize, uint32_t inventoryCount, float nearPlane, float farPlane);
+		void Request(ID3D11Device* device, ID3D11DeviceContext* context, const FogReceiverGrid& grid,
+			const FogInputs& inputs, ID3D12Resource* clusters, const uint32_t* clusterSize,
+			float nearPlane, float farPlane);
+		ID3D11ShaderResourceView* Acquire(const FogReceiverGrid& grid, const FogInputs& inputs);
 		void End();
-		/** @brief Release finished DX12 input references independently of the DX11 consumer. */
-		void RetireCompletedInputs();
 		void Reset();
+		json GetStatus() const;
 
 	private:
 		struct Slot;
-		void Initialize(const GraphicsBackend& requested);
-		std::shared_ptr<Slot> Allocate(uint32_t height, uint32_t layers);
-
-		GraphicsBackend backend;
-		SharedFence ready, consumed;
-		winrt::com_ptr<ID3D12RootSignature> root;
-		winrt::com_ptr<ID3D12PipelineState> pipeline;
-		std::array<std::shared_ptr<Slot>, 3> slots;
-		Slot* active = nullptr;
-		VideoMemoryBudget budget;
-		bool failureLogged = false;
+		struct State;
+		std::atomic<std::shared_ptr<State>> state{};
+		std::shared_ptr<State> activeState;
+		std::shared_ptr<Slot> active;
 	};
 }

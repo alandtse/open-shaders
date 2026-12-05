@@ -1464,12 +1464,12 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 
 #					else
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), input.HPosition.z, lightCount > 0 && inWorld && !inReflection);
+		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), lightCount > 0 && inWorld && !inReflection);
 #					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
-			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light)) {
 				continue;
 			}
@@ -1496,7 +1496,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float lightShadow = 1.0;
 #					if defined(NATIVE_LLF)
 			if (lobeVisible)
-				ResolveNativeLightVisibility(light.nativeShadow, nativeReceiver, input.WPosition.xyz, light.positionWS[eyeIndex].xyz, eyeIndex, lightShadow);
+				NativeLightVisibility(light.nativeShadow, nativeReceiver, lightShadow);
 #					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{

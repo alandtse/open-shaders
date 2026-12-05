@@ -1,12 +1,12 @@
 #include "Common/NativeRayVisibility.hlsli"
+#include "Common/NativeClusterLayout.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
-Texture2D<float> RasterDepth : register(t1);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
-RWTexture2D<float2> RawMask : register(u0);
+Texture2D<uint> WorldClusterWords : register(t4);
+StructuredBuffer<uint2> ShadowSourceWords : register(t5);
 #ifdef NATIVE_LIGHT_SLICES
-// Full-density visibility words, using the same receiver coordinates as RawMask.
-RWTexture2DArray<uint> LightMask : register(u1);
+RWTexture2DArray<uint> LightMask : register(u0);
 #endif
 cbuffer ShadowInputs : register(b0)
 {
@@ -15,23 +15,22 @@ cbuffer ShadowInputs : register(b0)
 	float4 PositionAdjust;
 	uint2 Size;
 	uint LightCount;
-	uint FrameIndex;
+	uint ProjectionMode;
 	uint2 PhysicalSize;
 	uint LightSlotCount;
 	float ShadowReach;
 	float NearExclusionRadius;
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
+	uint UseWorldClusters;
+	float4 DynamicBoundsMin;
+	float4 DynamicBoundsMax;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
 #include "Common/NativeShadowRT.hlsli"
-#ifndef NATIVE_RT_QUALITY
-#	define NATIVE_RT_QUALITY 2
-#endif
-static const uint QualityMode = NATIVE_RT_QUALITY;
-float GetReach() { return ShadowReach > 0.0f ? ShadowReach : (QualityMode == kShadowQualityOffloading ? 1.0f : kRayTracedReach); }
-static const float FadeRange = QualityMode == kShadowQualityOffloading ? kOffloadingFadeRange : kRayTracedFade;
+static const float FadeRange = kRayTracedFade;
+float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShadowReach; }
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
 static const uint kTileCullThreshold = 32u;
@@ -39,33 +38,92 @@ groupshared uint TileMinimumOrdered[3];
 groupshared uint TileMaximumOrdered[3];
 groupshared uint TileLightMask[kTileLightWordCount];
 
-bool ReadReceiver(uint2 packed, out uint2 p, out float3 world, out float receiverDistance)
+// The resident TLAS currently contains admitted opaque triangles. A closest
+// hit (not an any-hit shadow query) supplies the primary receiver position.
+// The current-frame visibility is consumed directly; no raster-depth gate.
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray)
 {
-	p = 0;
+	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
+	while (query.Proceed()) {}
+	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return -1.0f;
+	return query.CommittedRayT();
+}
+
+bool TraceReceiver(uint2 packed, out float3 world)
+{
 	world = 0;
-	receiverDistance = 0;
 	if (any(packed >= PhysicalSize))
 		return false;
-	const uint2 logicalSize = uint2(ShadowLogicalExtent(Size.x, QualityMode), ShadowLogicalExtent(Size.y, QualityMode));
-	if (any(packed >= logicalSize))
-		return false;
-	p = uint2(ShadowRenderCoordinate(packed.x, Size.x, QualityMode),
-		ShadowRenderCoordinate(packed.y, Size.y, QualityMode));
-	float z = RasterDepth.Load(int3(p, 0));
-	if (!isfinite(z) || z <= 0 || z >= 1)
-		return false;
+	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	float4 v = mul(InverseProjection, float4(clip, z, 1));
-	if (!all(isfinite(v)) || abs(v.w) < 1e-8f)
+	// The CPU classifies standard perspective/orthographic projections from
+	// the exact inverse matrix. Pixel-dependent projections use the same
+	// homogeneous endpoint test as before, independent of the Reverse Z toggle.
+	float4 nearView, directionView;
+	bool infiniteFar;
+	[branch] if (ProjectionMode != 0u) {
+		const bool reversed = (ProjectionMode & 1u) == 0u;
+		infiniteFar = ProjectionMode >= 3u;
+		nearView = mul(InverseProjection, float4(clip, reversed ? 1.0f : 0.0f, 1.0f));
+		directionView = mul(InverseProjection, float4(clip, infiniteFar ? 0.5f : (reversed ? 0.0f : 1.0f), 1.0f));
+	} else {
+		const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
+		const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
+		if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
+			return false;
+		const bool reversed = abs(endpoint0.z) * abs(endpoint1.w) > abs(endpoint1.z) * abs(endpoint0.w);
+		nearView = reversed ? endpoint1 : endpoint0;
+		const float4 farView = reversed ? endpoint0 : endpoint1;
+		infiniteFar = farView.w == 0.0f;
+		directionView = infiniteFar ? mul(InverseProjection, float4(clip, 0.5f, 1.0f)) : farView;
+	}
+	if (!all(isfinite(nearView)))
 		return false;
-	float4 w = mul(InverseView, float4(v.xyz / v.w, 1));
-	if (!all(isfinite(w)) || abs(w.w) < 1e-8f)
+	if (abs(nearView.w) < 1e-8f)
 		return false;
-	world = w.xyz / w.w + PositionAdjust.xyz;
-	receiverDistance = length(mul((float3x3)InverseView, v.xyz / v.w));
-	return isfinite(receiverDistance) && receiverDistance > 0.0f;
+	const float4 nearWorld = mul(InverseView, float4(nearView.xyz / nearView.w, 1.0f));
+	if (!all(isfinite(nearWorld)) || abs(nearWorld.w) < 1e-8f)
+		return false;
+	const float3 origin = nearWorld.xyz / nearWorld.w;
+	// For an infinite far plane, use an interior point to establish the
+	// outward direction and the largest finite DXR ray extent.
+	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
+		return false;
+	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));
+	if (!all(isfinite(directionWorld)) || abs(directionWorld.w) < 1e-8f)
+		return false;
+	const float3 segment = directionWorld.xyz / directionWorld.w - origin;
+	const float lengthSquared = dot(segment, segment);
+	if (!isfinite(lengthSquared) || lengthSquared <= 1e-8f)
+		return false;
+	RayDesc ray;
+	ray.Origin = origin + PositionAdjust.xyz;
+	ray.Direction = segment * rsqrt(lengthSquared);
+	ray.TMin = 0.0f;
+	ray.TMax = infiniteFar ? 3.402823466e+38f : sqrt(lengthSquared);
+	if (!all(isfinite(ray.Origin)))
+		return false;
+	const float primaryMax = ray.TMax;
+	float hit = ClosestReceiverDistance(Scene, ray);
+	if (CharacterCastersEnabled != 0u) {
+		if (hit >= 0.0f)
+			ray.TMax = min(ray.TMax, hit);
+		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
+			const float moving = ClosestReceiverDistance(CharacterScene, ray);
+			if (moving >= 0.0f && (hit < 0.0f || moving < hit))
+				hit = moving;
+		}
+	}
+	// The native ray segment already enforces the camera near/far clip bounds.
+	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
+		return false;
+	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
+	return all(isfinite(world));
 }
+
 
 uint OrderedFloat(float value)
 {
@@ -119,35 +177,77 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 }
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
-	uint2 p;
 	float3 world;
-	float receiverDistance;
-	const bool valid = ReadReceiver(packed, p, world, receiverDistance);
+	const bool valid = TraceReceiver(packed, world);
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
-	const bool tiled = LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+	const bool tiled = NativeOverdrive != 0u && UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
 		return;
+	// The texture has at least two words even for a single-light inventory.
+	const uint outputWords = max(2u, (LightSlotCount + 31u) / 32u);
 	if (!valid) {
-		RawMask[packed] = float2(1, 0);
+#ifdef NATIVE_LIGHT_SLICES
+		[loop] for (uint word = 0u; word < outputWords; ++word)
+			LightMask[uint3(packed, word)] = 0u;
+#endif
 		return;
 	}
-	// Valid receiver with no applicable light: neutral, not an unsampled pixel.
-	float total = 0, visible = 0;
+	uint cluster = 0u;
+	bool clustered = false;
+	[branch] if (UseWorldClusters != 0u)
+		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
+	// The producer supplies a shadow eligibility bitset and compact rank prefix.
+	// Intersect the existing conservative world-cluster words and visit set bits.
+	uint sourceWord = 0u;
+	uint candidateBits = 0u;
+	uint2 shadowWord = 0u;
+	// Out-of-grid receivers deliberately retain the full candidate loop.
+	// Exactly one invocation owns this pixel. Publish every word, including
+	// empty gaps and padding, without a separate full-array clear.
+#ifdef NATIVE_LIGHT_SLICES
+	uint outputWord = 0u;
+	uint occludedBits = 0u;
+#endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
-		if (tiled) {
-			const uint word = i / 32u;
-			const uint remaining = TileLightMask[word] & (0xffffffffu << (i & 31u));
-			if (remaining == 0u) {
-				i = (word + 1u) * 32u;
-				continue;
+		uint lightIndex;
+		[branch] if (clustered) {
+			[loop] while (candidateBits == 0u && sourceWord < kClusterMaskWords) {
+				shadowWord = ShadowSourceWords[sourceWord];
+				if (shadowWord.x != 0u)
+					candidateBits = shadowWord.x & WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
+				++sourceWord;
 			}
-			i = word * 32u + uint(firstbitlow(remaining));
+			if (candidateBits == 0u)
+				break;
+			const uint bit = 1u << uint(firstbitlow(candidateBits));
+			lightIndex = shadowWord.y + countbits(shadowWord.x & (bit - 1u));
+			candidateBits &= candidateBits - 1u;
+			i = lightIndex + 1u;
+		} else {
+			if (tiled) {
+				const uint word = i / 32u;
+				const uint candidates = TileLightMask[word];
+				const uint remaining = candidates & (0xffffffffu << (i & 31u));
+				if (remaining == 0u) {
+					i = (word + 1u) * 32u;
+					continue;
+				}
+				i = word * 32u + uint(firstbitlow(remaining));
+			}
+			lightIndex = i++;
 		}
-		const uint lightIndex = i++;
+#ifdef NATIVE_LIGHT_SLICES
+		const uint wordIndex = lightIndex >> 5u;
+		[loop] while (outputWord < wordIndex) {
+			LightMask[uint3(packed, outputWord)] = occludedBits;
+			++outputWord;
+			occludedBits = 0u;
+		}
+#endif
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
@@ -164,7 +264,6 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float fraction = FadeRange;
 		float fade = fraction <= 0.0f ? 1.0f :
 		                                saturate((radius - d) / max(radius * fraction, 1e-4f));
-		fade = fade * fade * (3.0f - 2.0f * fade);
 		const float gradualFalloff = fade;
 		float weight = emission.x * gradualFalloff / max(d2 + emission.y, 1.0f);
 		weight *= NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
@@ -174,15 +273,19 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float exclusionRadius = NativeOverdrive != 0u ?
 		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
 		                                  NearExclusionRadius;
-		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
-			world, delta / d, d, exclusionRadius);
+		const bool hit = NativeEmitterOccludedBounded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
+			world, delta / d, d, exclusionRadius, DynamicBoundsMin, DynamicBoundsMax);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
-			InterlockedOr(LightMask[uint3(packed, lightIndex / 32u)], 1u << (lightIndex & 31u));
+			occludedBits |= 1u << (lightIndex & 31u);
 #endif
-		total += weight;
-		visible += weight * visibility;
 	}
-	RawMask[packed] = float2(total > 1e-8f ? saturate(visible / total) : 1.0f, receiverDistance);
+#ifdef NATIVE_LIGHT_SLICES
+	[loop] while (outputWord < outputWords) {
+		LightMask[uint3(packed, outputWord)] = occludedBits;
+		++outputWord;
+		occludedBits = 0u;
+	}
+#endif
 }

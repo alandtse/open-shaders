@@ -703,6 +703,16 @@ namespace SIE
 		std::vector<uint8_t> bytes;
 	};
 
+	// NativeLLF uses FXC /O0, independently of the baseline compile policy.
+	static constexpr uint32_t ApplyNativeLLFOptimization(uint32_t flags, bool nativeLLF)
+	{
+		if (nativeLLF) {
+			constexpr uint32_t optimizationMask = D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_SKIP_OPTIMIZATION;
+			flags = (flags & ~optimizationMask) | D3DCOMPILE_OPTIMIZATION_LEVEL0;
+		}
+		return flags;
+	}
+
 	namespace SShaderCache
 	{
 		static std::string GetShaderString(ShaderClass, const RE::BSShader&, uint32_t, bool = false, const FeatureDefines* = nullptr);
@@ -2071,6 +2081,13 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
+		static bool HasNativeLLFDefine(std::span<const D3D_SHADER_MACRO> defines)
+		{
+			return std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+		}
+
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
 		{
 			const std::string_view name = shader.fxpFilename;
@@ -2081,7 +2098,17 @@ namespace SIE
 			}
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
-			const std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			// Use a distinct disk entry so legacy /O3 or /Od blobs cannot bypass /O0.
+			// Baseline permutations retain their original paths and manifest records.
+			std::array<D3D_SHADER_MACRO, 64> defines{};
+			GetShaderDefines(shader, descriptor, std::span{ defines });
+			const auto stateDefines = globals::state->GetDefines();
+			if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
+					return define.first == "NATIVE_LLF";
+				})) {
+				suffix += L"-NativeLLF-O0";
+			}
 
 			const std::wstring wname(name.begin(), name.end());
 			switch (shaderClass) {
@@ -2407,9 +2434,8 @@ namespace SIE
 			TrackingIncludeHandler includeHandler(path);
 
 			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
-			const bool nativeLLF = std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
-				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
-			});
+			const bool nativeLLF = HasNativeLLFDefine(defines);
+			flags = ApplyNativeLLFOptimization(flags, nativeLLF);
 			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
@@ -3120,13 +3146,6 @@ namespace SIE
 
 	ShaderCache::~ShaderCache()
 	{
-		CloseRuntimeTaskAdmission();
-		{
-			// Only terminal destruction drains the admitted runtime CPU job. Do
-			// not purge its closure or destroy the dispatch accounting underneath it.
-			std::unique_lock lock(compilationSet.compilationMutex);
-			compilationSet.conditionVariable.wait(lock, [this] { return !runtimeTaskInFlight; });
-		}
 		Clear();
 		StopFileWatcher();
 		// Signal management thread to stop dispatching; pool workers observe the same
@@ -3531,80 +3550,8 @@ namespace SIE
 		return a_taskGeneration && *a_taskGeneration != compilationSet.LiveGeneration(a_type);
 	}
 
-	std::shared_ptr<Util::RuntimeTaskGate> ShaderCache::GetRuntimeTaskGate()
-	{
-		std::scoped_lock lock(compilationSet.compilationMutex);
-		if (runtimeTaskAdmissionClosed)
-			return {};
-		if (!runtimeTaskGate)
-			runtimeTaskGate = std::make_shared<Util::RuntimeTaskGate>(
-				[this](std::function<void()> work) { return TrySubmitRuntimeTask(std::move(work)); });
-		return runtimeTaskGate;
-	}
-
-	void ShaderCache::CloseRuntimeTaskAdmission()
-	{
-		std::shared_ptr<Util::RuntimeTaskGate> gate;
-		{
-			std::scoped_lock lock(compilationSet.compilationMutex);
-			runtimeTaskAdmissionClosed = true;
-			gate = std::move(runtimeTaskGate);
-		}
-		// Never acquire the gate mutex while holding compilationMutex: submission
-		// takes the gate first and then the existing dispatch mutex.
-		if (gate)
-			gate->Close();
-	}
-
-	bool ShaderCache::TrySubmitRuntimeTask(std::function<void()> a_work)
-	{
-		if (!a_work)
-			return false;
-		std::scoped_lock lock(compilationSet.compilationMutex);
-		const auto limit = backgroundCompilation ? backgroundCompilationThreadCount : compilationThreadCount;
-		if (!Util::CanAdmitRuntimeTask(runtimeTaskAdmissionClosed, runtimeTaskInFlight,
-				!compilationSet.demandedTasks.empty(),
-				compilationSet.dispatchedTasksInFlight.load(std::memory_order_relaxed), limit))
-			return false;
-
-		// Reserve a slot before posting, exactly as the shader dispatcher does. No shader
-		// generation or auxiliary queue ownership is attached to a runtime task.
-		compilationSet.dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
-		runtimeTaskInFlight = true;
-		const auto queuedQpc = Util::GetQpcTicks();
-		try {
-			compilationPool.detach_task([this, queuedQpc, work = std::move(a_work)]() mutable {
-				const SKSE::stl::scope_exit releaseSlot([this]() noexcept {
-					{
-						std::scoped_lock lock(compilationSet.compilationMutex);
-						runtimeTaskInFlight = false;
-						compilationSet.dispatchedTasksInFlight.fetch_sub(1, std::memory_order_relaxed);
-					}
-					compilationSet.conditionVariable.notify_all();
-				});
-				ZoneScopedN("CS::RuntimePoolTask");
-				TracyPlot("CS::RuntimePoolQueueWaitUs",
-					Util::QpcElapsedUs(queuedQpc, Util::GetQpcTicks(), compilationSet.GetQpcFrequency()));
-				try {
-					work();
-				} catch (const std::exception& error) {
-					logger::error("Runtime task failed: {}", error.what());
-				} catch (...) {
-					logger::error("Runtime task failed with an unknown exception");
-				}
-			});
-		} catch (...) {
-			runtimeTaskInFlight = false;
-			compilationSet.dispatchedTasksInFlight.fetch_sub(1, std::memory_order_relaxed);
-			compilationSet.conditionVariable.notify_all();
-			return false;
-		}
-		return true;
-	}
-
 	void ShaderCache::StopCompilation()
 	{
-		CloseRuntimeTaskAdmission();
 		if (IsCompiling()) {
 			logger::info("Stopping {} remaining shader compilation tasks", compilationSet.totalTasks - compilationSet.completedTasks - compilationSet.failedTasks);
 		}
@@ -3728,9 +3675,12 @@ namespace SIE
 			ownedDefines.emplace_back("DX11", "");
 			if (useDiskCache)
 				flags |= D3DCOMPILE_SKIP_VALIDATION;
+			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
+			flags = ApplyNativeLLFOptimization(flags, std::ranges::any_of(ownedDefines, [](const auto& define) {
+				return define.first == "NATIVE_LLF";
+			}));
 			key.flags = flags;
 
-			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			const auto source = Util::StandaloneShaderCacheKey::SourceName(srcPath);
 			key.compileDigest = Util::StandaloneShaderCacheKey::MakeKey(source, entryPoint, profile, flags, ownedDefines);
 			if (spdlog::should_log(spdlog::level::debug)) {

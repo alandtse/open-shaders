@@ -5,6 +5,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "NativeLLF.h"
+#include "NativeLightDeliveryPolicy.h"
 #include "NativeLightingFeature.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -44,8 +45,8 @@ namespace NativeLLF
 	void LightingRenderer::SetupResources()
 	{
 		const auto desc = D3D11_BUFFER_DESC{
-			sizeof(ClusteredLighting::LightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DYNAMIC,
-			D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+			sizeof(ClusteredLighting::LightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DEFAULT,
+			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
 			sizeof(ClusteredLighting::LightData)
 		};
 		lightBuffer = std::make_unique<Buffer>(desc, nullptr, "NativeLLF::LightRecords");
@@ -54,6 +55,8 @@ namespace NativeLLF
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = ClusteredLighting::kMaxLights;
 		lightBuffer->CreateSRV(view);
+		uploadedRasterRevision = publishedInventoryRevision = 0;
+		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<ClusteredLighting::StrictLightDataCB>(), "NativeLLF::GeometryLights");
 	}
@@ -62,50 +65,55 @@ namespace NativeLLF
 	{
 		ClusteredLighting::ResetGeometryValidation();
 		geometryInventory.reset();
+		visibilityAttemptFrame = UINT32_MAX;
+	}
+
+	void LightingRenderer::PrepareClusters()
+	{
+		auto* graphics = globals::game::graphicsState;
+		const auto* cell = Util::GetPlayerCell();
+		if (!graphics || !cell || globals::features::dx12Resources.IsLoading() ||
+			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
+			return;
+		// The producer hook already submitted observations. Acquisition
+		// only pins a complete immutable publication for this render frame.
+		const auto frame = graphics->GetFrameCount();
+		clusters.Request(frame, Get().AcquireFrame(frame));
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
-		auto& scene = globals::features::dx12NativeScene;
-		const auto inventory = Get().CaptureFrame(frame);
-		if (!inventory || !lightBuffer || !globals::game::cameraNear || !globals::game::cameraFar)
+		const auto inventory = Get().AcquireFrame(frame);
+		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
-
-		const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-		if (!std::isfinite(renderSize.x) || !std::isfinite(renderSize.y) ||
-			renderSize.x < 1.0f || renderSize.y < 1.0f ||
-			renderSize.x > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || renderSize.y > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-			return false;
-
-		constexpr uint32_t tileSize = 64;
-		constexpr uint32_t depthSlices = 32;
-		const uint32_t size[3]{ (uint32_t(renderSize.x) + tileSize - 1) / tileSize,
-			(uint32_t(renderSize.y) + tileSize - 1) / tileSize, depthSlices };
-		const auto nearPlane = *globals::game::cameraNear;
-		const auto farPlane = *globals::game::cameraFar;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
 
-		scene.BindNativeVisibility(frame);
-		auto* context = globals::d3d::context;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(lightBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-			return false;
+		// The producer hook owns requests; DX11 only acquires completed
+		// spatial generations. Unculled delivery is correct on a cold start.
+		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
-		auto* bytes = static_cast<std::byte*>(mapped.pData);
-		for (uint32_t i = 0; i < count; ++i) {
-			auto light = inventory->raster[i];
-			light.nativeSourceIndex = i;
-			light.nativeShadow = scene.NativeShadowSlot(frame, i);
-			std::memcpy(bytes + sizeof(light) * i, &light, sizeof(light));
+		// Records are already packed in world space with source/visibility slots.
+		// Upload only the changed contiguous range when the exact predecessor is
+		// resident. If DX11 skipped a revision, replace the complete live range.
+		if (uploadedRasterRevision != inventory->rasterRevision) {
+			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
+				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
+			const uint32_t first = upload.first, uploadEnd = upload.last;
+			if (uploadEnd > count || first > uploadEnd)
+				return false;
+			if (first < uploadEnd) {
+				constexpr UINT stride = sizeof(ClusteredLighting::LightData);
+				const D3D11_BOX range{ first * stride, 0, 0, uploadEnd * stride, 1, 1 };
+				globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range,
+					inventory->raster.data() + first, 0, 0);
+			}
+			uploadedRasterRevision = inventory->rasterRevision;
 		}
-		context->Unmap(lightBuffer->resource.get(), 0);
+		publishedInventoryRevision = inventory->revision;
 
-		if (!scene.PublishLightClusters(frame, inventory->raster, size, nearPlane, farPlane))
-			return false;
 		common.ClusteredLightCount = count;
-		std::copy(std::begin(size), std::end(size), common.ClusterSize);
 		publishedFrame = frame;
 		return true;
 	}
@@ -115,10 +123,10 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		if (!graphics || !lightBuffer || !common.ClusteredLightCount || graphics->GetFrameCount() != publishedFrame)
 			return {};
-		auto* clusterView = globals::features::dx12NativeScene.GetLightClusterView(publishedFrame);
-		if (!clusterView)
+		const auto inventory = Get().Get(publishedFrame);
+		if (!inventory || inventory->revision != publishedInventoryRevision)
 			return {};
-		return { lightBuffer->srv.get(), clusterView, nullptr };
+		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
 	}
 
 	void LightingRenderer::Prepass()
@@ -127,6 +135,8 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		const auto previous = common;
 		common.ClusteredLightCount = 0;
+		std::fill_n(common.ClusterSize, 4, 0u);
+		publishedInventoryRevision = 0;
 		if (graphics)
 			PublishLights(graphics->GetFrameCount());
 		auto* focusMaps = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS].depthSRV);
@@ -136,8 +146,10 @@ namespace NativeLLF
 		common.ShadowMapSlots = focusDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? focusDesc.Texture2DArray.ArraySize : 0;
 		globals::d3d::context->PSSetShaderResources(103, 1, &focusMaps);
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
-			previous.ClusterSize[1] != common.ClusterSize[1])
+			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
+		// The geometry hook queues the visibility dependency immediately before
+		// the first eligible world lighting draw, after independent prepasses.
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}
@@ -160,18 +172,27 @@ namespace NativeLLF
 
 		auto* graphics = globals::game::graphicsState;
 		geometryInventory = graphics ? Get().Get(graphics->GetFrameCount()) : nullptr;
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		worldEye = { eye.x, eye.y, eye.z };
 		if (geometryInventory) {
 			if (auto* room = ClusteredLighting::GetParentRoomNode(pass->geometry))
 				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
 					geometry.RoomIndex = it->second;
-			worldEye = geometryInventory->eyePositions[0];
-		} else {
-			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-			worldEye = { eye.x, eye.y, eye.z };
 		}
-		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
+		const bool worldGeometry = IsWorldGeometry();
+		if (worldGeometry && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
+		}
+		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
+		const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
+		const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
+			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
+			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry &&
+			!geometry.FirstPerson && !reflection && property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+			visibilityAttemptFrame = frame;
+			globals::features::dx12NativeScene.BindNativeVisibility(frame);
 		}
 	}
 
@@ -211,6 +232,11 @@ namespace NativeLLF
 							continue;
 						collected[collectedCount++] = index;
 						auto value = geometryInventory->raster[index];
+						// Strict geometry records keep the baseline camera-relative ABI.
+						for (int eyeIndex = 0; eyeIndex < int(Util::EyeCount()); ++eyeIndex) {
+							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
+						}
 						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;

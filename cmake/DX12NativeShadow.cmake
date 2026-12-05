@@ -19,25 +19,50 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowTrace.hlsli"
     )
     set(_shadow_rt_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
     )
-    set(_slices_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
+    # Full-density deterministic surface visibility is the sole runtime kernel.
+    set(_raw_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
     add_custom_command(
-        OUTPUT "${_slices_dxil}"
+        OUTPUT "${_raw_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND
-            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
-            NATIVE_LIGHT_SLICES=1 -I
-            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
-            "${_shadow_rt_source}"
+        COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_LIGHT_SLICES=1
+            -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
+            -Fo "${_raw_dxil}" "${_shadow_rt_source}"
         DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
         VERBATIM
     )
-    list(APPEND _shadow_outputs "${_slices_dxil}")
+    list(APPEND _shadow_outputs "${_raw_dxil}")
+    # Sampled native shadow kernels. Runtime binding is introduced only after
+    # geometry/opacity residency and the combined-mask consumer are ready.
+    foreach(_sampled_shader IN ITEMS TraceNativeShadowMask ReconstructNativeShadowMask)
+        set(_sampled_source
+            "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/${_sampled_shader}.hlsl6")
+        set(_sampled_dxil "${_shadow_dir}/${_sampled_shader}.dxil")
+        add_custom_command(
+            OUTPUT "${_sampled_dxil}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+            COMMAND
+                "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo
+                "${_sampled_dxil}" "${_sampled_source}"
+            DEPENDS
+                "${_sampled_source}"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowReceiver.hlsli"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightSampling.hlsli"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowOutput.hlsli"
+            VERBATIM
+        )
+        list(APPEND _shadow_outputs "${_sampled_dxil}")
+    endforeach()
+
     set(_character_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/CharacterSkinning.hlsl6"
     )
@@ -86,6 +111,7 @@ if(NATIVE_SHADOW_DXC)
         DEPENDS
             "${_fog_source}"
             "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeFogPublication.hlsli"
             ${_shadow_contracts}
         VERBATIM
     )

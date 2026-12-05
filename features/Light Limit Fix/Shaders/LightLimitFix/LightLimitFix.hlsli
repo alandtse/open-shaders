@@ -24,19 +24,37 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
+
+	// Native records are persistent absolute-world emitters. Rebase at the
+	// consuming camera, not at the asynchronous observation's camera.
+	// Strict geometry and baseline clustered records retain their existing ABI.
+	Light LoadClusterLight(uint index, uint eyeIndex)
+	{
+		Light light = lights[index];
+#if defined(NATIVE_LLF)
+		light.positionWS[eyeIndex].xyz -= FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#endif
+		return light;
+	}
 #if defined(NATIVE_LLF)
 #	include "Common/NativeClusterLayout.hlsli"
 	Texture2D<uint> nativeClusterWords : register(t36);
 
 	LightGrid GetLightGrid(uint cluster)
 	{
-		const uint offset = cluster * kClusterStorageWords;
+		if (cluster == kNativeUnculledCluster) {
+			LightGrid unculled = { kNativeUnculledOffset, SharedData::lightLimitFixSettings.ClusteredLightCount, 0, 0 };
+			return unculled;
+		}
+		const uint offset = NativeClusterOffset(cluster);
 		LightGrid grid = { cluster * kClusterLightLimit, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
 		return grid;
 	}
 
 	uint GetLightIndex(uint index)
 	{
+		if (index & kNativeUnculledOffset)
+			return index & ~kNativeUnculledOffset;
 		return NativeClusterLightIndex(nativeClusterWords, index / kClusterLightLimit, index % kClusterLightLimit);
 	}
 #else
@@ -47,6 +65,28 @@ namespace LightLimitFix
 	uint GetLightIndex(uint index) { return lightList[index]; }
 #endif
 
+#if defined(NATIVE_LLF)
+	bool GetWorldClusterIndex(float3 world, inout uint clusterIndex)
+	{
+		if (!SharedData::lightLimitFixSettings.ClusteredLightCount)
+			return false;
+		// Exact full inventory on cold start or a changed light envelope. This
+		// never samples unfinished storage or loses lights waiting for DX12.
+		if (!SharedData::lightLimitFixSettings.ClusterSize.x) {
+			clusterIndex = kNativeUnculledCluster;
+			return true;
+		}
+		return NativeClusterWorldIndex(nativeClusterWords, world, clusterIndex);
+	}
+
+	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
+	{
+		const float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+		const float4 ray = mul(FrameBuffer::CameraProjInverse[0], float4(clip, 0.5, 1.0));
+		const float3 world = FrameBuffer::ViewToWorld(ray.xyz * (z / ray.z), true, 0) + FrameBuffer::CameraPosAdjust[0].xyz;
+		return GetWorldClusterIndex(world, clusterIndex);
+	}
+#else
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{
 		bool found = false;
@@ -69,6 +109,18 @@ namespace LightLimitFix
 			}
 		}
 		return found;
+	}
+#endif
+
+	// Native callers already have the actual receiver position. Baseline
+	// permutations retain their original screen/depth cluster lookup.
+	bool GetClusterIndex(float2 uv, float z, float3 relativePosition, uint eyeIndex, inout uint clusterIndex)
+	{
+#if defined(NATIVE_LLF)
+		return GetWorldClusterIndex(relativePosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, clusterIndex);
+#else
+		return GetClusterIndex(uv, z, clusterIndex);
+#endif
 	}
 
 	// Per-eye stereo-stable IGN coord. In VR we use screenUV (per-eye via

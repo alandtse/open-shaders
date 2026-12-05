@@ -415,6 +415,52 @@ namespace Util
 		return shadowState->GetVRRuntimeData().cameraData.getEye(eyeIndex);
 	}
 
+	const CameraStateEntry* GetWorldCameraStateEntry()
+	{
+		const auto* camera = RE::Main::WorldRootCamera();
+		if (globals::game::isVR || !camera || !globals::game::graphicsState)
+			return nullptr;
+		const auto& table = globals::game::graphicsState->GetRuntimeData().cameraDataCacheA;
+		const auto* entries = reinterpret_cast<const CameraStateEntry*>(table.data());
+		const CameraStateEntry* match = nullptr;
+		for (std::uint32_t i = 0; i < table.size(); ++i) {
+			const auto& entry = entries[i];
+			if (entry.referenceCamera != camera)
+				continue;
+			match = &entry;
+			if (entry.useJitter)
+				break;
+		}
+		return match;
+	}
+
+	std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer()
+	{
+		const auto* entry = GetWorldCameraStateEntry();
+		if (!entry)
+			return std::nullopt;
+		// The table holds row-vector matrices; the per-frame buffer holds their transposes.
+		const auto& view = entry->viewData;
+		const auto viewInverse = view.viewMat.Invert();
+		const auto projection = viewInverse * view.viewProjMat;
+		const auto projectionUnjittered = viewInverse * view.viewProjMatrixUnjittered;
+		auto frameBuffer = globals::game::frameBufferCached.nonVR;
+		frameBuffer.CameraView = view.viewMat.Transpose();
+		frameBuffer.CameraProj = projection.Transpose();
+		frameBuffer.CameraViewProj = view.viewProjMat.Transpose();
+		frameBuffer.CameraViewProjUnjittered = view.viewProjMatrixUnjittered.Transpose();
+		frameBuffer.CameraPreviousViewProjUnjittered = view.previousViewProjMatrixUnjittered.Transpose();
+		frameBuffer.CameraProjUnjittered = projectionUnjittered.Transpose();
+		frameBuffer.CameraProjUnjitteredInverse = projectionUnjittered.Invert().Transpose();
+		frameBuffer.CameraViewInverse = viewInverse.Transpose();
+		frameBuffer.CameraViewProjInverse = view.viewProjMat.Invert().Transpose();
+		frameBuffer.CameraProjInverse = projection.Invert().Transpose();
+		frameBuffer.CameraPosAdjust = float4(entry->posAdjust.x, entry->posAdjust.y, entry->posAdjust.z, frameBuffer.CameraPosAdjust.w);
+		frameBuffer.CameraPreviousPosAdjust = float4(entry->previousPosAdjust.x, entry->previousPosAdjust.y, entry->previousPosAdjust.z,
+			frameBuffer.CameraPreviousPosAdjust.w);
+		return frameBuffer;
+	}
+
 	float4 GetCameraData()
 	{
 		const float cameraNear = *globals::game::cameraNear;

@@ -1,0 +1,55 @@
+// Current-frame reconstruction only. Native identity and receiver distance
+// protect geometry boundaries; no camera-depth input and no history.
+#include "Common/NativeShadowOutput.hlsli"
+
+Texture2D<float2> RawMask : register(t0);
+Texture2D<float> ReceiverDistance : register(t1);
+Texture2D<uint2> ReceiverIdentity : register(t2);
+RWTexture2D<float2> OutputMask : register(u0);
+
+cbuffer NativeReconstructionInputs : register(b0)
+{
+	uint2 Size;
+	float AbsoluteTolerance;
+	float RelativeTolerance;
+};
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	uint2 pixel = id.xy;
+	if (any(pixel >= Size))
+		return;
+	float2 center = RawMask.Load(int3(pixel, 0));
+	uint state = uint(center.y);
+	OutputMask[pixel] = center;
+	if (state != kSampledShadowValid && state != kSampledShadowInsufficient)
+		return;
+	float distance = ReceiverDistance.Load(int3(pixel, 0));
+	uint2 identity = ReceiverIdentity.Load(int3(pixel, 0));
+	if (!isfinite(distance) || distance <= 0.0f || all(identity == 0u))
+		return;
+	float tolerance = max(max(AbsoluteTolerance, 0.0f), distance * max(RelativeTolerance, 0.0f));
+	float sum = 0.0f, weights = 0.0f;
+	[unroll] for (int dy = -1; dy <= 1; ++dy) {
+		[unroll] for (int dx = -1; dx <= 1; ++dx) {
+			int2 p = int2(pixel) + int2(dx, dy);
+			if (any(p < 0) || any(p >= int2(Size)))
+				continue;
+			float2 value = RawMask.Load(int3(p, 0));
+			if (uint(value.y) != kSampledShadowValid || !isfinite(value.x) ||
+				any(ReceiverIdentity.Load(int3(p, 0)) != identity))
+				continue;
+			float neighborDistance = ReceiverDistance.Load(int3(p, 0));
+			float delta = abs(neighborDistance - distance);
+			if (!isfinite(neighborDistance) || neighborDistance <= 0.0f || delta > tolerance)
+				continue;
+			float weight = rcp(1.0f + float(dx * dx + dy * dy)) *
+				(1.0f - 0.5f * saturate(delta / max(tolerance, 1e-4f)));
+			sum += saturate(value.x) * weight;
+			weights += weight;
+		}
+	}
+	if (weights > 0.0f)
+		OutputMask[pixel] = float2(sum / weights, float(kSampledShadowValid));
+}

@@ -2,59 +2,84 @@
 
 cbuffer ClusterFrame : register(b0)
 {
-	row_major float4x4 ProjectionInverse;
-	row_major float4x4 View;
+	float4 Origin;
+	float4 CellExtent;
 	uint3 ClusterSize;
 	uint LightCount;
-	float NearPlane;
-	float FarPlane;
+	uint FirstCluster;
+	uint ClusterCount;
+	uint PreparedCount;
+	uint UseDirtyIndices;
+	uint RebuildStatic;
 };
 
 StructuredBuffer<float4> LightSpheres : register(t0);
+StructuredBuffer<uint> DirtyClusters : register(t1);
 RWTexture2D<uint> ClusterWords : register(u0);
+RWStructuredBuffer<uint> StaticMasks : register(u1);
 
-groupshared float4 ViewSpheres[1024];
-
-float3 ViewRay(float2 uv)
-{
-	const float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-	const float4 p = mul(ProjectionInverse, float4(clip, 0.5, 1.0));
-	return p.xyz / p.z;
-}
+groupshared float4 WorldSpheres[kClusterLightLimit];
 
 [numthreads(NATIVE_CLUSTER_THREADS, 1, 1)] void main(uint lane : SV_GroupIndex, uint3 threadId : SV_DispatchThreadID) {
-	for (uint light = lane; light < LightCount; light += NATIVE_CLUSTER_THREADS) {
+	const uint firstLight = RebuildStatic != 0u ? 0u : PreparedCount;
+	for (uint light = firstLight + lane; light < LightCount; light += NATIVE_CLUSTER_THREADS) {
 		const float4 sphere = LightSpheres[light];
-		ViewSpheres[light] = float4(mul(View, float4(sphere.xyz, 1.0)).xyz, sphere.w * sphere.w);
+		WorldSpheres[light] = float4(sphere.xyz, sphere.w * sphere.w);
 	}
 	GroupMemoryBarrierWithGroupSync();
 
+	if (threadId.x >= ClusterCount)
+		return;
+	const uint work = FirstCluster + threadId.x;
+	const uint cluster = UseDirtyIndices != 0u ? DirtyClusters[work] : work;
 	const uint sliceSize = ClusterSize.x * ClusterSize.y;
-	const uint cluster = threadId.x;
 	if (cluster >= sliceSize * ClusterSize.z)
 		return;
 
-	const uint3 tile = uint3(cluster % ClusterSize.x, (cluster % sliceSize) / ClusterSize.x, cluster / sliceSize);
-	const float2 tileScale = rcp(float2(ClusterSize.xy));
-	const float3 ray0 = ViewRay(tile.xy * tileScale);
-	const float3 ray1 = ViewRay((tile.xy + 1) * tileScale);
-	const float2 z = NearPlane * pow(FarPlane / NearPlane, float2(tile.z, tile.z + 1) / ClusterSize.z);
-	const float3 lower = min(min(ray0 * z.x, ray1 * z.x), min(ray0 * z.y, ray1 * z.y));
-	const float3 upper = max(max(ray0 * z.x, ray1 * z.x), max(ray0 * z.y, ray1 * z.y));
+	if (cluster == 0) {
+		const uint3 origin = asuint(Origin.xyz);
+		const uint3 inverseCell = asuint(rcp(CellExtent.xyz));
+		[unroll] for (uint axis = 0; axis < 3; ++axis) {
+			ClusterWords[uint2(axis, 0)] = origin[axis];
+			ClusterWords[uint2(axis + 3, 0)] = inverseCell[axis];
+			ClusterWords[uint2(axis + 6, 0)] = ClusterSize[axis];
+		}
+	}
 
-	const uint offset = cluster * kClusterStorageWords;
+	const uint3 tile = uint3(cluster % ClusterSize.x, (cluster % sliceSize) / ClusterSize.x, cluster / sliceSize);
+	const float3 lower = Origin.xyz + float3(tile) * CellExtent.xyz;
+	const float3 upper = lower + CellExtent.xyz;
+	const uint offset = NativeClusterOffset(cluster);
 	uint visible = 0;
 	for (uint word = 0; word < kClusterMaskWords; ++word) {
-		uint mask = 0;
-		for (uint light = word * 32; light < min(LightCount, (word + 1) * 32); ++light) {
-			const float4 sphere = ViewSpheres[light];
-			const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
-			if (dot(delta, delta) <= sphere.w) {
-				uint ordinal = visible + countbits(mask);
-				if (ordinal < kClusterDirectIndices)
-					ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
-				mask |= 1u << (light & 31);
+		const uint staticIndex = cluster * kClusterMaskWords + word;
+		const uint wordStart = word * 32u;
+		const uint wordEnd = (word + 1u) * 32u;
+		uint mask = 0u;
+		if (RebuildStatic != 0u) {
+			for (uint light = wordStart; light < min(PreparedCount, wordEnd); ++light) {
+				const float4 sphere = WorldSpheres[light];
+				const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
+				if (dot(delta, delta) <= sphere.w)
+					mask |= 1u << (light & 31u);
 			}
+			StaticMasks[staticIndex] = mask;
+		} else {
+			mask = StaticMasks[staticIndex];
+		}
+		for (uint light = max(wordStart, PreparedCount); light < min(LightCount, wordEnd); ++light) {
+			const float4 sphere = WorldSpheres[light];
+			const float3 delta = sphere.xyz - clamp(sphere.xyz, lower, upper);
+			if (dot(delta, delta) <= sphere.w)
+				mask |= 1u << (light & 31u);
+		}
+		uint bits = mask;
+		uint ordinal = visible;
+		while (bits != 0u && ordinal < kClusterDirectIndices) {
+			const uint light = wordStart + uint(firstbitlow(bits));
+			ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
+			bits &= bits - 1u;
+			++ordinal;
 		}
 		visible += countbits(mask);
 		ClusterWords[NativeClusterTexel(offset + 1 + 2 * word)] = mask;

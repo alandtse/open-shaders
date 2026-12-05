@@ -308,7 +308,8 @@ void ViewAtmosphere::Render()
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
 	const auto localLightViews = ClusteredLighting::GetActiveClusterViews();
-	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && localLightViews[0] && localLightViews[1];
+	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && localLightViews[0] &&
+	                         (localLightViews[1] || globals::features::dx12Control.UsesNativeLLF());
 	const bool localShadows = localLights && !globals::features::dx12Control.UsesNativeLLF() && lights.BindShadowResourcesCS();
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();

@@ -4,13 +4,10 @@
 #include "ScenePrepMath.h"
 
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -106,7 +103,7 @@ namespace DX12
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading);
 
-	/** @brief Single bounded producer preparing immutable subcell geometry and lights off the render thread. */
+	/** @brief Bounded, revision-aware subcell preparation on the shared native executor. */
 	class ScenePrepWorker
 	{
 	public:
@@ -116,31 +113,19 @@ namespace DX12
 		ScenePrepWorker(const ScenePrepWorker&) = delete;
 		ScenePrepWorker& operator=(const ScenePrepWorker&) = delete;
 
-		bool Idle() const;
-		/** @brief A terminal worker failure is distinct from an idle worker. */
-		bool Failed() const { return failed.load(std::memory_order_acquire); }
+		bool CanAccept() const;
+		bool Failed() const;
+		unsigned Capacity() const;
 		bool Enqueue(ScenePrepRequest a_request);
 		std::optional<ScenePrepResult> Take();
 		void Cancel();
-		/** @brief Releases retained engine NiObjects on the game thread. */
+		void Cancel(SubcellKey key);
+		/** @brief Releases retained engine NiObjects only on the owning game thread. */
 		void DrainRetiredObjects();
 
 	private:
-		void Run(std::stop_token a_stop);
-		ScenePrepResult Prepare(
-			ScenePrepRequest a_request, uint64_t a_epoch, std::stop_token a_stop,
-			std::vector<RE::NiPointer<RE::NiObject>>& a_outRetired);
-		void RetireObjectsLocked(std::vector<RE::NiPointer<RE::NiObject>>& a_objects);
-
-		mutable std::mutex mutex;
-		std::condition_variable_any wake;
-		std::optional<ScenePrepRequest> queued;
-		std::optional<ScenePrepResult> completed;
-		std::vector<RE::NiPointer<RE::NiObject>> retiredObjects;
-		bool running = false;
-		std::atomic<bool> failed{ false };
-		bool errorLogged = false;
-		std::atomic<uint64_t> generation = 1;
-		std::jthread worker;
+		struct State;
+		struct Work;
+		std::shared_ptr<State> state;
 	};
 }

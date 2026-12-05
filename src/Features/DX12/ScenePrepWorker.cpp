@@ -1,4 +1,6 @@
 #include "ScenePrepWorker.h"
+#include "DX12TaskScheduler.h"
+#include "SystemMemoryBudget.h"
 
 #include "Globals.h"
 #include "RE/B/BGSMovableStatic.h"
@@ -27,6 +29,8 @@
 #include <ankerl/unordered_dense.h>
 
 #include <algorithm>
+#include <condition_variable>
+#include <stdexcept>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -613,224 +617,135 @@ namespace DX12
 		return request;
 	}
 
-	ScenePrepWorker::ScenePrepWorker() :
-		worker([this](std::stop_token a_stop) {
-			try {
-				Run(a_stop);
-			} catch (const std::exception& error) {
-				std::scoped_lock lock(mutex);
-				running = false;
-				failed.store(true, std::memory_order_release);
-				if (!errorLogged) {
-					errorLogged = true;
-					logger::error("[DX12] Scene preparation worker failed: {}", error.what());
-				}
-			} catch (...) {
-				std::scoped_lock lock(mutex);
-				running = false;
-				failed.store(true, std::memory_order_release);
-				if (!errorLogged) {
-					errorLogged = true;
-					logger::error("[DX12] Scene preparation worker failed with unknown exception");
-				}
-			}
-		})
-	{}
-
-	ScenePrepWorker::~ScenePrepWorker()
+	struct ScenePrepWorker::State
 	{
-		worker.request_stop();
-		wake.notify_all();
-		if (worker.joinable())
-			worker.join();
-		DrainRetiredObjects();
-	}
+		explicit State(std::shared_ptr<TaskScheduler> executor) : scheduler(std::move(executor)) {}
+		std::shared_ptr<TaskScheduler> scheduler;
+		mutable std::mutex mutex;
+		std::condition_variable finished;
+		std::vector<std::shared_ptr<Work>> jobs;
+		std::atomic<uint64_t> generation{ 1 };
+	};
 
-	bool ScenePrepWorker::Idle() const
+	// Frozen input, parallel immutable decoding, single-owner reductions.
+	// Engine model acquisition is admitted through the serial SceneModel lane.
+	struct ScenePrepWorker::Work : std::enable_shared_from_this<Work>
 	{
-		std::scoped_lock lock(mutex);
-		return PreparationWorkerAcceptsRequest(Failed(), running, queued.has_value(), completed.has_value());
-	}
-
-	bool ScenePrepWorker::Enqueue(ScenePrepRequest a_request)
-	{
-		std::scoped_lock lock(mutex);
-		if (!PreparationWorkerAcceptsRequest(Failed(), running, queued.has_value(), completed.has_value()))
-			return false;
-		queued = std::move(a_request);
-		wake.notify_one();
-		return true;
-	}
-
-	std::optional<ScenePrepResult> ScenePrepWorker::Take()
-	{
-		std::scoped_lock lock(mutex);
-		return std::exchange(completed, std::nullopt);
-	}
-
-	void ScenePrepWorker::Cancel()
-	{
-		std::scoped_lock lock(mutex);
-		generation.fetch_add(1, std::memory_order_acq_rel);
-		if (worker.joinable())
-			SetThreadPriority(worker.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
-		queued.reset();
-		completed.reset();
-		errorLogged = false;
-		wake.notify_all();
-	}
-
-	void ScenePrepWorker::DrainRetiredObjects()
-	{
-		std::vector<RE::NiPointer<RE::NiObject>> toRelease;
+		struct DecodeInput
 		{
-			std::scoped_lock lock(mutex);
-			toRelease.swap(retiredObjects);
-		}
-	}
-
-	void ScenePrepWorker::RetireObjectsLocked(std::vector<RE::NiPointer<RE::NiObject>>& a_objects)
-	{
-		if (a_objects.empty())
-			return;
-		retiredObjects.insert(
-			retiredObjects.end(),
-			std::make_move_iterator(a_objects.begin()),
-			std::make_move_iterator(a_objects.end()));
-		a_objects.clear();
-	}
-
-	void ScenePrepWorker::Run(std::stop_token a_stop)
-	{
-		uint64_t observedGeneration = generation.load(std::memory_order_acquire);
-		while (!a_stop.stop_requested()) {
-			std::optional<ScenePrepRequest> task;
-			uint64_t epoch = 0;
-			{
-				std::unique_lock lock(mutex);
-				wake.wait(lock, a_stop, [&] {
-					return queued.has_value() || generation.load(std::memory_order_acquire) != observedGeneration;
-				});
-				if (a_stop.stop_requested())
-					break;
-				if (generation.load(std::memory_order_acquire) != observedGeneration) {
-					observedGeneration = generation.load(std::memory_order_acquire);
-					continue;
-				}
-				task = std::move(*queued);
-				queued.reset();
-				running = true;
-				epoch = generation.load(std::memory_order_acquire);
-				SetThreadPriority(GetCurrentThread(), task->loading ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_BELOW_NORMAL);
-			}
-
-			ZoneScopedN("DX12::Preparation::Worker");
-			const auto started = Util::GetQpcTicks();
-			const bool consolidationAttempt = task->consolidate;
-			const bool reusedInterior = bool(task->interiorBatch);
-			const bool predictive = task->predictive;
-			const bool corner = task->corner;
-			const double captureMs = task->captureMs;
-			std::vector<RE::NiPointer<RE::NiObject>> localRetired;
-			ScenePrepResult result;
-			try {
-				result = Prepare(std::move(*task), epoch, a_stop, localRetired);
-			} catch (const std::exception& error) {
-				result.publication.key = task ? task->key : SubcellKey{};
-				result.failure = std::format("Scene preparation error: {}", std::string_view(error.what()).substr(0, 240));
-			} catch (...) {
-				result.publication.key = task ? task->key : SubcellKey{};
-				result.failure = "Unknown scene preparation failure";
-			}
-			result.consolidationAttempt = consolidationAttempt;
-			result.reusedInterior = reusedInterior;
-			result.predictive = predictive;
-			result.corner = corner;
-			result.captureMs = captureMs;
-			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
-			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-			{
-				std::scoped_lock lock(mutex);
-				RetireObjectsLocked(localRetired);
-				running = false;
-				if (!a_stop.stop_requested() && epoch == generation.load(std::memory_order_acquire))
-					completed = std::move(result);
-			}
-		}
-	}
-
-	ScenePrepResult ScenePrepWorker::Prepare(
-		ScenePrepRequest a_request, uint64_t a_epoch, std::stop_token a_stop,
-		std::vector<RE::NiPointer<RE::NiObject>>& a_outRetired)
-	{
-		ScenePrepResult result;
-		result.predictive = a_request.predictive;
-		result.corner = a_request.corner;
-		auto& pub = result.publication;
-		pub.key = a_request.key;
-		pub.lights = std::move(a_request.lights);
-		pub.nifSources = std::move(a_request.nifSources);
-		pub.missingShapes = std::move(a_request.missingShapes);
-		pub.rejectionReasons = std::move(a_request.rejectionReasons);
-		pub.failedShapes = a_request.failedShapes;
-		pub.unlocalizedRejections = a_request.unlocalizedRejections;
-		pub.rejectedLights = a_request.rejectedLights;
-		pub.hasUnattachedCells = a_request.hasUnattachedCells;
-
-		const auto canceled = [&] {
-			return a_stop.stop_requested() || generation.load(std::memory_order_acquire) != a_epoch;
+			std::shared_ptr<const CapturedMeshSlice> mesh;
+			std::shared_ptr<const CachedDecodedMesh> decoded;
 		};
 
-		if (a_request.interiorBatch) {
-			const auto& batch = *a_request.interiorBatch;
-			if (batch.center.scope != a_request.key.scope || batch.size != a_request.size || batch.loading != a_request.loading ||
-				a_request.worldspace || canceled())
-				return result;
-			for (const auto& item : batch.shapes) {
-				if (canceled())
-					return result;
-				if (!item.bounds.MayOverlap(pub.key.x, pub.key.y, a_request.size))
-					continue;
-				pub.shapes.push_back(item.shape);
-				pub.geometryBytes += item.bytes;
-			}
-			for (const auto& light : batch.lights)
-				if (InsideSubcellXY(light.position.x, light.position.y, pub.key.x, pub.key.y, a_request.size))
-					pub.lights.push_back(light);
-			pub.eligibleShapes = static_cast<uint32_t>(pub.shapes.size());
-			pub.unlocalizedRejections = batch.scopeRejections;
-			pub.rejectionReasons = batch.rejectionReasons;
-			pub.enumerationComplete = true;
-			pub.validated = true;
-			result.failure = std::format("Reused interior: {} extracted; {} scope-level rejection events (not tile-local)",
-				pub.shapes.size(), pub.unlocalizedRejections);
-			return result;
-		}
-
-		if (a_request.candidateOverflow) {
-			result.failure = "Candidate reference limit exceeded";
-			return result;
-		}
+		std::shared_ptr<State> owner;
+		ScenePrepRequest request;
+		ScenePrepResult result;
+		const uint64_t epoch;
+		const int64_t started = Util::GetQpcTicks();
+		std::atomic<bool> canceled{ false };
+		bool done = false;  // owner->mutex
+		std::vector<RE::NiPointer<RE::NiObject>> retired;
+		std::vector<DecodeInput> decodeInputs;
+		std::atomic<size_t> decodeRemaining{ 0 };
+		std::atomic<bool> decodeFailed{ false };
 
 		std::unordered_set<uint64_t> emittedIdentities;
 		double lowX = std::numeric_limits<double>::infinity(), lowY = lowX;
 		double highX = -lowX, highY = -lowY;
 		bool budgetExceeded = false;
 		std::vector<InteriorPreparationBatch::BoundedShape> batchShapes;
-		const auto include = [&](double x, double y) {
+		std::unordered_map<std::string, std::shared_ptr<const CachedModelExtraction>> modelCache;
+		uint64_t modelCacheBytes = 0;
+		size_t nextPlacement = 0;
+
+		Work(std::shared_ptr<State> state, ScenePrepRequest input) :
+			owner(std::move(state)), request(std::move(input)), epoch(owner->generation.load(std::memory_order_acquire))
+		{
+			result.publication.key = request.key;
+		}
+
+		bool Canceled() const
+		{
+			return globals::game::quitGame || canceled.load(std::memory_order_acquire) || epoch != owner->generation.load(std::memory_order_acquire);
+		}
+
+		// Terminal continuation only; no concurrent decode writes remain.
+		void Finish() noexcept
+		{
+			result.consolidationAttempt = request.consolidate;
+			result.reusedInterior = bool(request.interiorBatch);
+			result.predictive = request.predictive;
+			result.corner = request.corner;
+			result.captureMs = request.captureMs;
+			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
+			// Dispose of temporary CPU allocations on a worker; only the
+			// completed publication and retained engine objects reach the owner.
+			request.attachedShapes.clear();
+			request.unattachedPlacements.clear();
+			request.interiorBatch.reset();
+			decodeInputs.clear();
+			modelCache.clear();
+			batchShapes.clear();
+			emittedIdentities.clear();
+			if (Canceled())
+				owner->scheduler->RecordCancellation(TaskLane::ScenePrepare);
+			{
+				std::scoped_lock lock(owner->mutex);
+				done = true;
+			}
+			owner->finished.notify_all();
+		}
+
+		void Fail(std::string_view reason) noexcept
+		{
+			try {
+				result = {};
+				result.publication.key = request.key;
+				result.failure.assign(reason.substr(0, 240));
+			} catch (...) {
+				result.publication.validated = false;
+			}
+			Finish();
+		}
+
+		template <class Function>
+		bool Schedule(TaskLane lane, Function fn) noexcept
+		{
+			try {
+				return owner->scheduler->TrySubmit(lane, [self = shared_from_this(), fn = std::move(fn)]() mutable {
+					if (self->Canceled()) {
+						self->Finish();
+						return;
+					}
+					try {
+						fn(*self);
+					} catch (const std::exception& error) {
+						self->Fail(error.what());
+					} catch (...) {
+						self->Fail("Unknown scene preparation failure");
+					}
+				});
+			} catch (...) {
+				return false;
+			}
+		}
+
+		void Include(double x, double y)
+		{
 			lowX = std::min(lowX, x);
 			lowY = std::min(lowY, y);
 			highX = std::max(highX, x);
 			highY = std::max(highY, y);
-		};
-		if (a_request.consolidate)
-			for (const auto& light : pub.lights)
-				include(light.position.x, light.position.y);
-		const auto emitShape = [&](
+		}
+
+		void EmitShape(
 								   uint64_t a_identity, const std::vector<float3>& a_positions,
 								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
 								   std::string_view a_plugin, uint32_t a_localID, std::string_view a_nifPath,
-								   int32_t a_blockIndex, CasterSource a_source = {}) {
+								   int32_t a_blockIndex, CasterSource a_source = {})
+		{
+			const auto& a_request = request;
+			auto& pub = result.publication;
 			const auto overlaps = OverlapsSubcellXY(a_positions, a_transform, a_request.key.x, a_request.key.y, a_request.size);
 			if (!overlaps) {
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid placed bounds");
@@ -846,8 +761,8 @@ namespace DX12
 				for (const auto& p : a_positions)
 					shapeBounds.Include(double(a_transform[0]) * p.x + double(a_transform[1]) * p.y + double(a_transform[2]) * p.z + a_transform[3],
 						double(a_transform[4]) * p.x + double(a_transform[5]) * p.y + double(a_transform[6]) * p.z + a_transform[7]);
-				include(shapeBounds.minX, shapeBounds.minY);
-				include(shapeBounds.maxX, shapeBounds.maxY);
+				Include(shapeBounds.minX, shapeBounds.minY);
+				Include(shapeBounds.maxX, shapeBounds.maxY);
 			}
 
 			++pub.eligibleShapes;
@@ -873,57 +788,232 @@ namespace DX12
 			if (a_request.consolidate)
 				batchShapes.push_back({ shape, shapeBounds, bytes });
 			pub.shapes.push_back(std::move(shape));
-		};
+		}
 
-		std::unordered_map<const CapturedMeshSlice*, std::shared_ptr<const CachedDecodedMesh>> rawCache;
-		uint64_t rawCacheBytes = 0;
+		void Start()
+		{
+			ZoneScopedN("DX12::Preparation::Start");
+			auto& a_request = request;
+			result.predictive = a_request.predictive;
+			result.corner = a_request.corner;
+			auto& pub = result.publication;
+			pub.key = a_request.key;
+			pub.lights = std::move(a_request.lights);
+			pub.nifSources = std::move(a_request.nifSources);
+			pub.missingShapes = std::move(a_request.missingShapes);
+			pub.rejectionReasons = std::move(a_request.rejectionReasons);
+			pub.failedShapes = a_request.failedShapes;
+			pub.unlocalizedRejections = a_request.unlocalizedRejections;
+			pub.rejectedLights = a_request.rejectedLights;
+			pub.hasUnattachedCells = a_request.hasUnattachedCells;
 
-		for (const auto& attached : a_request.attachedShapes) {
-			if (canceled()) {
-				result.failure = "Preparation canceled by scene change";
-				return result;
+			if (a_request.interiorBatch) {
+				const auto& batch = *a_request.interiorBatch;
+				if (batch.center.scope != a_request.key.scope || batch.size != a_request.size || batch.loading != a_request.loading ||
+					a_request.worldspace || Canceled()) {
+					Finish();
+					return;
+				}
+				for (const auto& item : batch.shapes) {
+					if (Canceled()) {
+						Finish();
+						return;
+					}
+					if (!item.bounds.MayOverlap(pub.key.x, pub.key.y, a_request.size))
+						continue;
+					pub.shapes.push_back(item.shape);
+					pub.geometryBytes += item.bytes;
+				}
+				for (const auto& light : batch.lights)
+					if (InsideSubcellXY(light.position.x, light.position.y, pub.key.x, pub.key.y, a_request.size))
+						pub.lights.push_back(light);
+				pub.eligibleShapes = static_cast<uint32_t>(pub.shapes.size());
+				pub.unlocalizedRejections = batch.scopeRejections;
+				pub.rejectionReasons = batch.rejectionReasons;
+				pub.enumerationComplete = true;
+				pub.validated = true;
+				result.failure = std::format("Reused interior: {} extracted; {} scope-level rejection events (not tile-local)",
+					pub.shapes.size(), pub.unlocalizedRejections);
+				Finish();
+				return;
 			}
-			if (!attached.mesh) {
-				RecordRejection(pub.rejectionReasons, pub.failedShapes, "missing captured mesh");
-				continue;
+
+			if (a_request.candidateOverflow) {
+				result.failure = "Candidate reference limit exceeded";
+				Finish();
+				return;
 			}
-			const auto* sliceKey = attached.mesh.get();
-			std::shared_ptr<const CachedDecodedMesh> decoded;
-			if (const auto it = rawCache.find(sliceKey); it != rawCache.end()) {
-				decoded = it->second;
-			} else {
-				auto fresh = std::make_shared<CachedDecodedMesh>();
-				if (!DecodeRawMeshBuffers(
-						attached.mesh->vertices.data(), attached.mesh->vertexCount, attached.mesh->stride,
-						attached.mesh->indices.data(), 0, static_cast<uint32_t>(attached.mesh->indices.size()),
-						fresh->positions, fresh->indices)) {
+			if (a_request.consolidate)
+				for (const auto& light : pub.lights)
+					Include(light.position.x, light.position.y);
+
+			// Predecode unique immutable meshes in independent batches. Keep the
+			// original decoded-cache byte ceiling and deterministic emission order.
+			std::unordered_set<const CapturedMeshSlice*> seen;
+			uint64_t reserved = 0;
+			for (const auto& attached : request.attachedShapes) {
+				if (!attached.mesh || !seen.insert(attached.mesh.get()).second)
+					continue;
+				const auto& mesh = *attached.mesh;
+				const uint64_t bytes = uint64_t(mesh.vertexCount) * sizeof(float3) + uint64_t(mesh.indices.size()) * sizeof(uint32_t);
+				if (bytes > kMaxDecodedCacheBytes - reserved)
+					continue;
+				reserved += bytes;
+				decodeInputs.push_back({ attached.mesh, {} });
+			}
+			if (decodeInputs.empty()) {
+				PrepareAttached();
+				return;
+			}
+			constexpr size_t kMeshesPerBatch = 16;
+			constexpr uint64_t kDecodeBytesPerBatch = 512ull * 1024;
+			const size_t suggested = std::max((decodeInputs.size() + kMeshesPerBatch - 1) / kMeshesPerBatch,
+				size_t((reserved + kDecodeBytesPerBatch - 1) / kDecodeBytesPerBatch));
+			const size_t batches = std::min({ size_t(owner->scheduler->Capacity()), decodeInputs.size(), std::max<size_t>(1, suggested) });
+			const auto self = shared_from_this();
+			// Sentinel prevents the last worker publishing before all batches
+			// have been submitted. No pool worker waits for its children.
+			decodeRemaining.store(batches + 1, std::memory_order_relaxed);
+			for (size_t batch = 0; batch < batches; ++batch) {
+				const size_t first = decodeInputs.size() * batch / batches;
+				const size_t last = decodeInputs.size() * (batch + 1) / batches;
+				bool queued = false;
+				try {
+					queued = owner->scheduler->TrySubmit(TaskLane::SceneDecode, [self, first, last] { self->DecodeBatch(first, last); });
+				} catch (...) {}
+				// Backpressure never returns decoding to an engine thread.
+				if (!queued)
+					DecodeBatch(first, last);
+			}
+			DecodeDone();
+		}
+
+		void DecodeBatch(size_t first, size_t last) noexcept
+		{
+			try {
+				ZoneScopedN("DX12::Preparation::DecodeBatch");
+				for (size_t i = first; i < last && !Canceled(); ++i) {
+					auto& input = decodeInputs[i];
+					const auto& mesh = *input.mesh;
+					auto fresh = std::make_shared<CachedDecodedMesh>();
+					if (!DecodeRawMeshBuffers(mesh.vertices.data(), mesh.vertexCount, mesh.stride,
+							mesh.indices.data(), 0, static_cast<uint32_t>(mesh.indices.size()), fresh->positions, fresh->indices))
+						continue;
+					fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) + uint64_t(fresh->indices.size()) * sizeof(uint32_t);
+					input.decoded = std::move(fresh);
+				}
+			} catch (...) {
+				decodeFailed.store(true, std::memory_order_relaxed);
+			}
+			DecodeDone();
+		}
+
+		void DecodeDone() noexcept
+		{
+			if (decodeRemaining.fetch_sub(1, std::memory_order_acq_rel) != 1)
+				return;
+			if (Canceled()) {
+				Finish();
+				return;
+			}
+			if (decodeFailed.load(std::memory_order_relaxed)) {
+				Fail("Scene mesh decode batch failed");
+				return;
+			}
+			if (!Schedule(TaskLane::ScenePrepare, [](Work& work) { work.PrepareAttached(); }))
+				Fail("Scene preparation continuation unavailable");
+		}
+
+		void PrepareAttached()
+		{
+			ZoneScopedN("DX12::Preparation::PrepareAttached");
+			auto& a_request = request;
+			auto& pub = result.publication;
+			std::unordered_map<const CapturedMeshSlice*, std::shared_ptr<const CachedDecodedMesh>> rawCache;
+			uint64_t rawCacheBytes = 0;
+			for (auto& input : decodeInputs) {
+				if (input.decoded)
+					rawCacheBytes += input.decoded->bytes;
+				rawCache.emplace(input.mesh.get(), std::move(input.decoded));
+			}
+			decodeInputs.clear();
+
+			for (const auto& attached : a_request.attachedShapes) {
+				if (Canceled()) {
+					result.failure = "Preparation canceled by scene change";
+					Finish();
+					return;
+				}
+				if (!attached.mesh) {
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, "missing captured mesh");
+					continue;
+				}
+				const auto* sliceKey = attached.mesh.get();
+				std::shared_ptr<const CachedDecodedMesh> decoded;
+				if (const auto it = rawCache.find(sliceKey); it != rawCache.end()) {
+					decoded = it->second;
+				} else {
+					auto fresh = std::make_shared<CachedDecodedMesh>();
+					if (!DecodeRawMeshBuffers(
+							attached.mesh->vertices.data(), attached.mesh->vertexCount, attached.mesh->stride,
+							attached.mesh->indices.data(), 0, static_cast<uint32_t>(attached.mesh->indices.size()),
+							fresh->positions, fresh->indices)) {
+						RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
+						continue;
+					}
+					fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) +
+					               uint64_t(fresh->indices.size()) * sizeof(uint32_t);
+					decoded = fresh;
+					if (fresh->bytes <= kMaxDecodedCacheBytes - rawCacheBytes) {
+						rawCacheBytes += fresh->bytes;
+						rawCache.emplace(sliceKey, decoded);
+					}
+				}
+				if (!decoded) {
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
 					continue;
 				}
-				fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) +
-				               uint64_t(fresh->indices.size()) * sizeof(uint32_t);
-				decoded = fresh;
-				if (fresh->bytes <= kMaxDecodedCacheBytes - rawCacheBytes) {
-					rawCacheBytes += fresh->bytes;
-					rawCache.emplace(sliceKey, decoded);
-				}
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, 0, {}, -1, attached.casterSource);
 			}
-			emitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, 0, {}, -1, attached.casterSource);
+			rawCache.clear();
+			ContinueModels();
 		}
-		rawCache.clear();
 
-		std::unordered_map<std::string, std::shared_ptr<const CachedModelExtraction>> modelCache;
-		uint64_t modelCacheBytes = 0;
-
-		for (const auto& placement : a_request.unattachedPlacements) {
-			if (canceled()) {
-				result.failure = "Preparation canceled by scene change";
-				return result;
+		void ContinueModels()
+		{
+			ZoneScopedN("DX12::Preparation::PlaceModels");
+			constexpr size_t kPlacementsPerStep = 32;
+			size_t processed = 0;
+			while (nextPlacement < request.unattachedPlacements.size() && processed < kPlacementsPerStep) {
+				if (Canceled()) {
+					Finish();
+					return;
+				}
+				const auto& placement = request.unattachedPlacements[nextPlacement];
+				const auto cached = modelCache.find(placement.nifPath);
+				if (cached == modelCache.end()) {
+					if (!Schedule(TaskLane::SceneModel, [](Work& work) { work.ExtractModel(); }))
+						Fail("Scene model acquisition continuation unavailable");
+					return;
+				}
+				IntegrateModel(placement, cached->second);
+				++nextPlacement;
+				++processed;
 			}
+			if (nextPlacement == request.unattachedPlacements.size()) {
+				Finalize();
+				return;
+			}
+			if (!Schedule(TaskLane::ScenePrepare, [](Work& work) { work.ContinueModels(); }))
+				Fail("Scene model placement continuation unavailable");
+		}
+
+		void ExtractModel()
+		{
+			// Only this lane touches the model database or retained scene graph.
+			const auto& placement = request.unattachedPlacements[nextPlacement];
 			std::shared_ptr<const CachedModelExtraction> extraction;
-			if (const auto it = modelCache.find(placement.nifPath); it != modelCache.end()) {
-				extraction = it->second;
-			} else {
+			{
 				auto fresh = std::make_shared<CachedModelExtraction>();
 				RE::BSModelDB::DBTraits::ArgsType args{};
 				args.LODmult = 0;
@@ -932,11 +1022,14 @@ namespace DX12
 				args.unk9 = false;
 				args.unkA = false;
 				args.postProcess = false;
+				// Reserve before obtaining the retained engine object.
+				if (retired.size() == retired.capacity())
+					retired.reserve(std::max<size_t>(16, retired.capacity() * 2));
 				RE::NiPointer<RE::NiNode> modelRoot;
 				ZoneScopedN("DX12::Preparation::DemandModel");
 				const auto err = RE::BSModelDB::Demand(placement.nifPath.c_str(), modelRoot, args);
 				if (modelRoot)
-					a_outRetired.emplace_back(modelRoot.get());
+					retired.emplace_back(modelRoot.get());
 				if (err != RE::BSResource::ErrorCode::kNone || !modelRoot) {
 					uint32_t ignored = 0;
 					RecordRejection(fresh->rejections, ignored, "NIF unavailable or unsupported");
@@ -957,7 +1050,19 @@ namespace DX12
 					modelCache.emplace(placement.nifPath, extraction);
 				}
 			}
+			// Destroy local engine references before allowing the continuation
+			// to complete and the owning thread to drain retained references.
+			if (!Schedule(TaskLane::ScenePrepare, [extraction = std::move(extraction)](Work& work) {
+					work.IntegrateModel(work.request.unattachedPlacements[work.nextPlacement], extraction);
+					++work.nextPlacement;
+					work.ContinueModels();
+				}))
+				Fail("Scene model integration continuation unavailable");
+		}
 
+		void IntegrateModel(const UnattachedModelPlacement& placement, const std::shared_ptr<const CachedModelExtraction>& extraction)
+		{
+			auto& pub = result.publication;
 			for (const auto& [reason, count] : extraction->rejections) {
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, reason, count);
 				pub.unlocalizedRejections += count;
@@ -981,44 +1086,151 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid placed bounds");
 					continue;
 				}
-				emitShape(
+				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
 					placement.refPlugin, placement.refLocal, placement.nifPath, int32_t(modelShape.ordinal));
 			}
 		}
 
-		pub.validated = true;
-		pub.enumerationComplete = a_request.enumerationComplete && !a_request.lightCapacityExceeded && !a_request.candidateOverflow;
-		pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
-		                            !a_request.captureBudgetExceeded && !budgetExceeded && !pub.rejectedLights;
-		if (a_request.consolidate) {
-			if (std::isfinite(lowX) && std::isfinite(lowY)) {
-				a_request.spatialBounds.Include(lowX, lowY);
-				a_request.spatialBounds.Include(highX, highY);
+		void Finalize()
+		{
+			auto& a_request = request;
+			auto& pub = result.publication;
+			pub.validated = true;
+			pub.enumerationComplete = a_request.enumerationComplete && !a_request.lightCapacityExceeded && !a_request.candidateOverflow;
+			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
+			                            !a_request.captureBudgetExceeded && !budgetExceeded && !pub.rejectedLights;
+			if (a_request.consolidate) {
+				if (std::isfinite(lowX) && std::isfinite(lowY)) {
+					a_request.spatialBounds.Include(lowX, lowY);
+					a_request.spatialBounds.Include(highX, highY);
+				}
+				pub.wholeCell = pub.spatialBoundsComplete && a_request.spatialBounds.FitsNeighborhood(a_request.size, kPredictiveRadius);
 			}
-			pub.wholeCell = pub.spatialBoundsComplete && a_request.spatialBounds.FitsNeighborhood(a_request.size, kPredictiveRadius);
+			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
+			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
+					budgetExceeded, a_request.captureBudgetExceeded, pub.rejectedLights != 0, pub.eligibleShapes == pub.shapes.size())) {
+				auto batch = std::make_shared<InteriorPreparationBatch>();
+				batch->center = a_request.key;
+				batch->size = a_request.size;
+				batch->loading = a_request.loading;
+				batch->expiresQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kInteriorReuseLifetimeMs);
+				batch->shapes = std::move(batchShapes);
+				batch->lights = pub.lights;
+				batch->rejectionReasons = pub.rejectionReasons;
+				batch->scopeRejections = pub.failedShapes + pub.unlocalizedRejections;
+				result.interiorBatch = std::move(batch);
+			}
+			if (!pub.enumerationComplete || pub.failedShapes || pub.unlocalizedRejections || pub.rejectedLights || pub.eligibleShapes != pub.shapes.size()) {
+				result.failure = std::format(
+					"Request: {} eligible shapes, {} extracted; {} tile-local rejection events, {} unlocalized, {} rejected lights; enumeration complete: {}",
+					pub.eligibleShapes, pub.shapes.size(), pub.failedShapes, pub.unlocalizedRejections, pub.rejectedLights,
+					pub.enumerationComplete ? "yes" : "no");
+			}
+			Finish();
 		}
-		pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
-		if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
-				budgetExceeded, a_request.captureBudgetExceeded, pub.rejectedLights != 0, pub.eligibleShapes == pub.shapes.size())) {
-			auto batch = std::make_shared<InteriorPreparationBatch>();
-			batch->center = a_request.key;
-			batch->size = a_request.size;
-			batch->loading = a_request.loading;
-			batch->expiresQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kInteriorReuseLifetimeMs);
-			batch->shapes = std::move(batchShapes);
-			batch->lights = pub.lights;
-			batch->rejectionReasons = pub.rejectionReasons;
-			batch->scopeRejections = pub.failedShapes + pub.unlocalizedRejections;
-			result.interiorBatch = std::move(batch);
+	};
+
+	ScenePrepWorker::ScenePrepWorker()
+	{
+		auto scheduler = GetTaskScheduler();
+		if (!scheduler)
+			throw std::runtime_error("Independent DX12 executor unavailable");
+		state = std::make_shared<State>(std::move(scheduler));
+		state->jobs.reserve(Capacity());
+	}
+
+	ScenePrepWorker::~ScenePrepWorker()
+	{
+		Cancel();
+		{
+			std::unique_lock lock(state->mutex);
+			state->finished.wait(lock, [&] {
+				return std::ranges::all_of(state->jobs, [](const auto& work) { return work->done; });
+			});
 		}
-		if (!pub.enumerationComplete || pub.failedShapes || pub.unlocalizedRejections || pub.rejectedLights || pub.eligibleShapes != pub.shapes.size()) {
-			result.failure = std::format(
-				"Request: {} eligible shapes, {} extracted; {} tile-local rejection events, {} unlocalized, {} rejected lights; enumeration complete: {}",
-				pub.eligibleShapes, pub.shapes.size(), pub.failedShapes, pub.unlocalizedRejections, pub.rejectedLights,
-				pub.enumerationComplete ? "yes" : "no");
+		DrainRetiredObjects();
+	}
+
+	unsigned ScenePrepWorker::Capacity() const
+	{
+		return static_cast<unsigned>(std::min<size_t>(state->scheduler->Capacity(), kGridCapacity + kPredictiveCapacity));
+	}
+
+	bool ScenePrepWorker::Failed() const
+	{
+		return !state->scheduler->Snapshot().accepting;
+	}
+
+	bool ScenePrepWorker::CanAccept() const
+	{
+		{
+			std::scoped_lock lock(state->mutex);
+			if (!PreparationWorkerAcceptsRequest(Capacity(), state->jobs.size()))
+				return false;
+		}
+		return HasAvailableSystemMemory(kMaxCapturedMeshBytes + 2 * kMaxDecodedCacheBytes + kMaxTileGeometryBytes);
+	}
+
+	bool ScenePrepWorker::Enqueue(ScenePrepRequest a_request)
+	{
+		std::scoped_lock lock(state->mutex);
+		if (!PreparationWorkerAcceptsRequest(Capacity(), state->jobs.size()))
+			return false;
+		auto work = std::make_shared<Work>(state, std::move(a_request));
+		state->jobs.push_back(work);
+		if (work->Schedule(TaskLane::ScenePrepare, [](Work& job) { job.Start(); }))
+			return true;
+		state->jobs.pop_back();
+		return false;
+	}
+
+	std::optional<ScenePrepResult> ScenePrepWorker::Take()
+	{
+		std::vector<RE::NiPointer<RE::NiObject>> release;
+		std::optional<ScenePrepResult> result;
+		{
+			std::scoped_lock lock(state->mutex);
+			const auto found = std::ranges::find_if(state->jobs, [](const auto& work) { return work->done && !work->Canceled(); });
+			if (found == state->jobs.end())
+				return {};
+			release.swap((*found)->retired);
+			result = std::move((*found)->result);
+			state->jobs.erase(found);
 		}
 		return result;
+	}
+
+	void ScenePrepWorker::Cancel()
+	{
+		std::scoped_lock lock(state->mutex);
+		state->generation.fetch_add(1, std::memory_order_acq_rel);
+	}
+
+	void ScenePrepWorker::Cancel(SubcellKey key)
+	{
+		std::scoped_lock lock(state->mutex);
+		for (const auto& work : state->jobs)
+			if (work->request.key == key)
+				work->canceled.store(true, std::memory_order_release);
+	}
+
+	void ScenePrepWorker::DrainRetiredObjects()
+	{
+		for (;;) {
+			std::vector<RE::NiPointer<RE::NiObject>> release;
+			{
+				std::scoped_lock lock(state->mutex);
+				const auto found = std::ranges::find_if(state->jobs, [](const auto& work) {
+					return work->done && (work->Canceled() || !work->retired.empty());
+				});
+				if (found == state->jobs.end())
+					return;
+				release.swap((*found)->retired);
+				if ((*found)->Canceled())
+					state->jobs.erase(found);
+			}
+		}
 	}
 }

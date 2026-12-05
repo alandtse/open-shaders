@@ -1,4 +1,5 @@
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/NativeFogPublication.hlsli"
 #include "Common/NativeLightCone.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowOffload.hlsli"
@@ -13,6 +14,8 @@ cbuffer FogFrame : register(b0)
 {
 	row_major float4x4 ProjectionInverse;
 	row_major float4x4 ViewInverse;
+	row_major float4x4 ViewProjection;
+	row_major float4x4 View;
 	float4 EyePosition;
 	float4 SliceParameters;
 	uint3 GridSize;
@@ -28,9 +31,44 @@ cbuffer FogFrame : register(b0)
 static const uint kLightStride = 4;
 static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 
+void StoreFogWord(uint offset, uint value)
+{
+	Visibility[NativeFroxelTexel(offset)] = value;
+}
+
+void PublishFogMetadata(uint3 coord)
+{
+	const uint receiverIndex = coord.x + GridSize.x * (coord.y + GridSize.y * coord.z);
+	const uint receivers = GridSize.x * GridSize.y * GridSize.z;
+	if (receiverIndex == 0u) {
+		StoreFogWord(0u, kFogPublicationMagic);
+		StoreFogWord(1u, GridSize.x);
+		StoreFogWord(2u, GridSize.y);
+		StoreFogWord(3u, GridSize.z);
+		StoreFogWord(4u, LightCount);
+		StoreFogWord(5u, WordsPerFroxel);
+		StoreFogWord(6u, DistanceSlices);
+		StoreFogWord(7u, 0u);
+		[unroll] for (uint row = 0u; row < 4u; ++row) {
+			StoreFogWord(8u + row, asuint(EyePosition[row]));
+			StoreFogWord(12u + row, asuint(SliceParameters[row]));
+			[unroll] for (uint col = 0u; col < 4u; ++col) {
+				StoreFogWord(16u + row * 4u + col, asuint(ViewProjection[row][col]));
+				StoreFogWord(32u + row * 4u + col, asuint(View[row][col]));
+			}
+		}
+	}
+	for (uint light = receiverIndex; light < LightCount; light += receivers) {
+		const uint2 token = asuint(Lights[light * kLightStride + 3u].yz);
+		StoreFogWord(kFogHeaderWords + light * 2u, token.x);
+		StoreFogWord(kFogHeaderWords + light * 2u + 1u, token.y);
+	}
+}
+
 [numthreads(8, 8, 4)] void main(uint3 coord : SV_DispatchThreadID) {
 	if (any(coord >= GridSize))
 		return;
+	PublishFogMetadata(coord);
 
 	const float2 uv = (float2(coord.xy) + 0.5) / GridSize.xy;
 	const float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
@@ -48,16 +86,15 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 	}
 
 	const float3 world = mul(ViewInverse, float4(viewRay * viewDepth, 1)).xyz + EyePosition.xyz;
-	const uint z = uint(log(max(viewDepth, CameraNear) / CameraNear) * ClusterSize.z / log(CameraFar / CameraNear));
-	const uint3 tile = uint3(uint2(uv * ClusterSize.xy), z);
+	const bool unculled = ClusterSize.x == 0u;
+	uint cluster = 0;
 	uint words[kWordsPerFroxel];
 	for (uint word = 0; word < WordsPerFroxel; ++word) words[word] = 0;
-	if (all(tile < ClusterSize)) {
-		const uint cluster = tile.x + ClusterSize.x * (tile.y + ClusterSize.y * tile.z);
-		const uint clusterOffset = cluster * kClusterStorageWords;
-		const uint count = min(ClusterWords.Load(int3(NativeClusterTexel(clusterOffset), 0)), kClusterLightLimit);
+	if (unculled || NativeClusterWorldIndex(ClusterWords, world, cluster)) {
+		const uint count = unculled ? LightCount :
+			min(ClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0)), kClusterLightLimit);
 		for (uint ordinal = 0; ordinal < count; ++ordinal) {
-			const uint light = NativeClusterLightIndex(ClusterWords, cluster, ordinal);
+			const uint light = unculled ? ordinal : NativeClusterLightIndex(ClusterWords, cluster, ordinal);
 			if (light >= LightCount || Lights[light * kLightStride + 1].x <= 0.0)
 				continue;
 			const float4 emitter = Lights[light * kLightStride];
@@ -68,11 +105,11 @@ static const uint kWordsPerFroxel = (kClusterLightLimit + 31) / 32;
 				continue;
 			const float exclusion = kOffloadingNearRadius * max(1.0, Lights[light * kLightStride + 3].x);
 			if (NativeEmitterOccluded(Scene, Characters, HasCharacters != 0u, world, toLight / distance, distance, exclusion))
-				words[ordinal >> 5] |= 1u << (ordinal & 31u);
+				words[light >> 5] |= 1u << (light & 31u);
 		}
 	}
 
-	const uint offset = WordsPerFroxel * (coord.x + GridSize.x * (coord.y + GridSize.y * coord.z));
+	const uint offset = kFogMetadataWords + WordsPerFroxel * (coord.x + GridSize.x * (coord.y + GridSize.y * coord.z));
 	for (uint i = 0; i < WordsPerFroxel; ++i)
 		Visibility[NativeFroxelTexel(offset + i)] = words[i];
 }

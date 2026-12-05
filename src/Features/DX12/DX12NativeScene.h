@@ -3,13 +3,12 @@
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
-#include "DX12NativeClusters.h"
 #include "DX12NativeFogVisibility.h"
-#include "DX12NativeRasterCapture.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "NativeLightPublication.h"
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -18,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-/** @brief Independent early opaque raster capture for native DX12. */
+/** @brief Native primary DXR receiver and per-light surface visibility. */
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -33,8 +32,8 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawSettings() override;
 	void DrawDevSettings();
 	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
-	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
-	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load(), additivePreparedEmission.load(), false }; }
+	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
+	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
 	void RegisterUxActions() override;
 	json GetStatus() const;
@@ -77,17 +76,15 @@ struct DX12NativeScene final : OverlayFeature
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
-	/** @brief Dispatch native cluster culling and queue its renderer dependency. */
-	bool PublishLightClusters(uint32_t frame, std::span<const ClusteredLighting::LightData> lights,
-		const uint32_t (&size)[3], float nearPlane, float farPlane);
-	/** @brief View of this frame's DX12 cluster words for raster and compute lighting. */
-	ID3D11ShaderResourceView* GetLightClusterView(uint32_t frame) const { return lightClusters.Get(frame); }
-
-	/** @brief Trace visibility at native volume receivers and enqueue the compute-stage dependency. */
+	/** @brief Offer independently observed receiver grids to the native producer. */
+	void PrepareFogVisibility();
+	/** @brief Observe a receiver description and acquire only a completed fog publication. */
 	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
 	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
-	void EndFogVisibility() { fogVisibility.End(); }
+	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
+	/** @brief Submit once the world camera and ordered light inventory are available. */
+	void DispatchNativeVisibility();
 	void BindNativeVisibility(uint32_t frame);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
@@ -98,21 +95,23 @@ private:
 	bool nativeSessionStarted = false;  // Render/main-thread lifecycle.
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
-	std::optional<GraphicsBackend> backend;
-	DX12Native::NativeClusters lightClusters;
-	DX12Native::FogVisibility fogVisibility;
-	DX12Native::RasterCapture raster;
+	std::optional<GraphicsBackend> backend, shadowBackend;
+	bool EnsureShadowBackend();
+	std::array<DX12Native::FogVisibility, 2> fogVisibility;
+	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
+	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;
+	void RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs);
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
-	std::vector<uint32_t> boundSlots;
-	std::unordered_map<uintptr_t, uint32_t> boundSourceSlots;
+	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
-	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
+	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
+	std::atomic<bool> rtShadowsOverdrive{ false };
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
@@ -120,7 +119,6 @@ private:
 	bool WantsLightPreview() const;
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
-	std::atomic<bool> additivePreparedEmission{ true };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };

@@ -66,7 +66,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
 			winrt::com_ptr<ID3D12Resource> scratch;
-			std::shared_ptr<BottomLevel> bottom;
+			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
 			std::shared_ptr<TopLevel> top;
 			uint64_t fence = 0, generation = 0;
 		};
@@ -75,9 +75,9 @@ namespace DX12Native
 		void Begin(Build& a_build);
 		void Submit(Build& a_build);
 		void Retire();
-		bool BuildBottom(Build& a_build, const std::shared_ptr<const DX12::Shape>& a_shape);
+		/** @brief Records the leading shapes that fit the DXGI budget and the transient cap into one submission, stopping at the first invalid shape. */
+		bool BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes);
 		bool BuildTop(Build& a_build);
-		bool HasPendingBottom(uint64_t a_identity, const DX12::Shape* a_shape) const;
 
 		GraphicsBackend backend;
 		mutable VideoMemoryBudget videoBudget;

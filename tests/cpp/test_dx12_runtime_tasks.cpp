@@ -1,72 +1,222 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/DX12/NativeLightHierarchyPolicy.h"
+#include "Features/DX12/NativeShadowReceiverPolicy.h"
+#include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
+#include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
-#include "Utils/RuntimeTaskGate.h"
+#include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
-#include <latch>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stdexcept>
 #include <memory>
 #include <thread>
+#include <tuple>
 #include <vector>
 
-TEST_CASE("Runtime task admission shares the shader concurrency budget", "[dx12][runtime-task]")
+TEST_CASE("Primary receiver grid preserves partial edge chunks and runtime divisors", "[dx12][shadow]")
 {
-	using Util::CanAdmitRuntimeTask;
-
-	CHECK(CanAdmitRuntimeTask(false, false, false, 0, 1));
-	CHECK(CanAdmitRuntimeTask(false, false, false, 3, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 4, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 0, 0));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, false, 0, -1));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, false, true, 0, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(false, true, false, 0, 4));
-	CHECK_FALSE(CanAdmitRuntimeTask(true, false, false, 0, 4));
-}
-
-TEST_CASE("A closed runtime gate rejects late fence continuations", "[dx12][runtime-task]")
-{
-	int admitted = 0;
-	Util::RuntimeTaskGate gate([&](Util::RuntimeTaskGate::Task) {
-		++admitted;
-		return true;
-	});
-	CHECK_FALSE(gate.TrySubmit({}));
-	CHECK(gate.TrySubmit([] {}));
-	gate.Close();
-	CHECK_FALSE(gate.TrySubmit([] {}));
-	gate.Close();
-	CHECK_FALSE(gate.TrySubmit([] {}));
-	CHECK(admitted == 1);
-}
-
-TEST_CASE("Closing a runtime gate serializes against concurrent submitters", "[dx12][runtime-task]")
-{
-	std::atomic<bool> closed = false;
-	std::atomic<bool> submittedAfterClose = false;
-	Util::RuntimeTaskGate gate([&](Util::RuntimeTaskGate::Task) {
-		if (closed.load(std::memory_order_acquire))
-			submittedAfterClose.store(true, std::memory_order_release);
-		return true;
-	});
-	std::latch ready(5);
-	std::vector<std::jthread> submitters;
-	for (int i = 0; i < 4; ++i) {
-		submitters.emplace_back([&] {
-			ready.arrive_and_wait();
-			for (int attempt = 0; attempt < 256; ++attempt)
-				(void)gate.TrySubmit([] {});
-		});
+	using namespace DX12Native;
+	CHECK(SanitizePrimaryReceiverDivisor(0u) == 1u);
+	CHECK(SanitizePrimaryReceiverDivisor(99u) == 6u);
+	CHECK(kDefaultPrimaryReceiverDivisor == 3u);
+	for (uint32_t divisor = 1; divisor <= 6; ++divisor) {
+		const uint32_t extent = 1919;
+		const auto chunks = PrimaryReceiverExtent(extent, divisor);
+		CHECK(chunks == (extent + divisor - 1) / divisor);
+		for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
+			const auto center = PrimaryReceiverCenter(chunk, extent, divisor);
+			CHECK(center < extent);
+			CHECK(center / divisor == chunk);
+		}
 	}
-	ready.arrive_and_wait();
-	gate.Close();
-	closed.store(true, std::memory_order_release);
-	for (auto& thread : submitters)
-		thread.join();
-	CHECK_FALSE(submittedAfterClose.load(std::memory_order_acquire));
-	CHECK_FALSE(gate.TrySubmit([] {}));
+	CHECK(PrimaryReceiverExtent(1920, 3) == 640);
+	CHECK(PrimaryReceiverExtent(1080, 3) == 360);
+	CHECK(PrimaryReceiverCenter(2, 7, 3) == 6);
+	CHECK(PrimaryReceiverExtent(0, 6) == 0);
+}
+
+TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
+{
+	using DX12::TaskWorkerCount;
+	CHECK(TaskWorkerCount(0) == 1);
+	CHECK(TaskWorkerCount(1) == 1);
+	CHECK(TaskWorkerCount(3) == 2);
+	CHECK(TaskWorkerCount(4) == 2);
+	CHECK(TaskWorkerCount(5) == 3);
+	CHECK(TaskWorkerCount(6) == 3);
+	CHECK(TaskWorkerCount(8) == 4);
+	CHECK(TaskWorkerCount(12) == 6);
+	CHECK(TaskWorkerCount(16) == 8);
+	CHECK(TaskWorkerCount(24) == 12);
+	CHECK(TaskWorkerCount(32) == 16);
+	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
+	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
+	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
+}
+
+TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(2);
+	std::mutex mutex;
+	std::condition_variable cv;
+	unsigned entered = 0;
+	bool release = false;
+	const auto task = [&] {
+		std::unique_lock lock(mutex);
+		++entered;
+		cv.notify_all();
+		cv.wait(lock, [&] { return release; });
+	};
+	const bool first = scheduler.TrySubmit(TaskLane::Acceleration, task);
+	const bool second = scheduler.TrySubmit(TaskLane::Grouping, task);
+	bool concurrent = false;
+	{
+		std::unique_lock lock(mutex);
+		concurrent = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered == 2; });
+		release = true;
+	}
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(second);
+	CHECK(concurrent);
+	CHECK(scheduler.Snapshot().peakActive == 2);
+	CHECK_FALSE(scheduler.TrySubmit(TaskLane::Acceleration, [] {}));
+}
+
+TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(2);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool entered = false, release = false, independent = false;
+	std::atomic<unsigned> modelActive{ 0 }, overlap{ 0 }, completed{ 0 };
+	const bool first = scheduler.TrySubmit(TaskLane::SceneModel, [&] {
+		modelActive.fetch_add(1);
+		{
+			std::unique_lock lock(mutex);
+			entered = true;
+			cv.notify_all();
+			cv.wait(lock, [&] { return release; });
+		}
+		modelActive.fetch_sub(1);
+		completed.fetch_add(1);
+	});
+	const bool second = scheduler.TrySubmit(TaskLane::SceneModel, [&] {
+		if (modelActive.fetch_add(1) != 0)
+			overlap.fetch_add(1);
+		modelActive.fetch_sub(1);
+		completed.fetch_add(1);
+	});
+	const bool third = scheduler.TrySubmit(TaskLane::Clusters, [&] {
+		std::scoped_lock lock(mutex);
+		independent = true;
+		cv.notify_all();
+	});
+	bool progressed = false;
+	{
+		std::unique_lock lock(mutex);
+		progressed = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered && independent; });
+		release = true;
+	}
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(second);
+	CHECK(third);
+	CHECK(progressed);
+	CHECK(overlap.load() == 0);
+	CHECK(completed.load() == 2);
+}
+
+TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool release = false, entered = false;
+	std::atomic<size_t> completed{ 0 };
+	const bool first = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] {
+		std::unique_lock lock(mutex);
+		entered = true;
+		cv.notify_all();
+		cv.wait(lock, [&] { return release; });
+	});
+	bool started = false;
+	{
+		std::unique_lock lock(mutex);
+		started = cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered; });
+	}
+	const auto limit = TaskLaneQueueLimit(TaskLane::Grouping);
+	size_t admitted = 0;
+	for (size_t i = 0; i < limit; ++i)
+		admitted += scheduler.TrySubmit(TaskLane::Grouping, [&] { ++completed; });
+	const bool overflow = scheduler.TrySubmit(TaskLane::Grouping, [] {});
+	{
+		std::scoped_lock lock(mutex);
+		release = true;
+	}
+	cv.notify_all();
+	scheduler.Close();
+	CHECK(first);
+	CHECK(started);
+	CHECK(admitted == limit);
+	CHECK_FALSE(overflow);
+	CHECK(completed.load() == limit);
+	CHECK(scheduler.Snapshot().lanes[static_cast<size_t>(TaskLane::Grouping)].rejected == 1);
+}
+
+TEST_CASE("A native continuation does not require an additional waiting worker", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool submitted = false, finished = false;
+	const bool first = scheduler.TrySubmit(TaskLane::SceneDecode, [&] {
+		const bool accepted = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] {
+			std::scoped_lock lock(mutex);
+			finished = true;
+			cv.notify_all();
+		});
+		std::scoped_lock lock(mutex);
+		submitted = accepted;
+	});
+	bool progressed = false;
+	{
+		std::unique_lock lock(mutex);
+		progressed = cv.wait_for(lock, std::chrono::seconds(2), [&] { return finished; });
+	}
+	scheduler.Close();
+	CHECK(first);
+	CHECK(submitted);
+	CHECK(progressed);
+}
+
+TEST_CASE("Native task exceptions do not lose worker capacity", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler scheduler(1);
+	std::atomic<bool> completed{ false };
+	const bool failedTask = scheduler.TrySubmit(TaskLane::Grouping, [] { throw std::runtime_error("test failure"); });
+	const bool nextTask = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] { completed = true; });
+	scheduler.Close();
+	CHECK(failedTask);
+	CHECK(nextTask);
+	CHECK(completed.load());
+	CHECK(scheduler.Snapshot().lanes[static_cast<size_t>(TaskLane::Grouping)].failed == 1);
 }
 
 TEST_CASE("GPU retirement requires a real completion or device removal", "[dx12][fence]")
@@ -168,6 +318,8 @@ TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds arr
 	CHECK(ShadowVisibilityCount(0u, true) == 0u);
 	CHECK(ShadowVisibilityCount(1u, true) == 1u);
 	CHECK(ShadowVisibilityCount(4096u, true) == kMaxLightVisibilitySlots);
+	CHECK(kRayTracedFade == 0.5f);
+	CHECK(kNativeSurfaceShadowFalloffCurve == 1.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
@@ -189,109 +341,210 @@ namespace
 	};
 }
 
-TEST_CASE("Full-shadow consolidation preserves prepared authority", "[dx12][shadow]")
+namespace
 {
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> prepared{ { .referenceID = 10, .position = { 0, 0, 0 }, .fade = 2 } };
-	const std::vector<Light> runtime{
-		{ .referenceID = 20, .position = { 128, 0, 0 }, .runtimeIdentity = 1 },
-		{ .referenceID = 20, .position = { 132, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 20, .position = { 136, 0, 0 }, .runtimeIdentity = 3 }
-	};
-	auto result = ConsolidateFullShadowLights<Light>(prepared, runtime, 64, 128);
-	REQUIRE(result.size() == 2);
-	CHECK(SamePreparedShadowLight(result[0], prepared[0]));
-	CHECK(result[1].unifiedCount == 2);
-	CHECK(result[1].color.x * result[1].fade == 2);
-	CHECK(result[1].position.x == 134);
-	result = ConsolidateFullShadowLights<Light>(prepared, runtime, 0, 0);
-	CHECK(result.size() == 4);
-	CHECK(SanitizeFullShadowRadius(63) == 64);
-	CHECK(SanitizeFullShadowRadius(513) == 512);
-}
-
-TEST_CASE("Full-shadow runtime grouping is owner-aware and deterministic", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { -2, 0, 0 }, .color = { 1, 0, 0 }, .radius = 100, .fade = 2, .runtimeIdentity = 1 },
-		{ .referenceID = 7, .position = { 2, 0, 0 }, .color = { 0, 1, 0 }, .radius = 200, .fade = 3, .runtimeIdentity = 2 },
-		{ .referenceID = 7, .position = { 100, 0, 0 }, .runtimeIdentity = 3 },
-		{ .referenceID = 8, .position = { 0, 0, 0 }, .runtimeIdentity = 4 },
-		{ .referenceID = 0, .position = { 0, 0, 0 }, .runtimeIdentity = 5 },
-		{ .referenceID = 0, .position = { 0, 0, 0 }, .runtimeIdentity = 6 }
-	};
-	const auto result = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(result.size() == 5);
-	CHECK(result[0].unifiedCount == 2);
-	CHECK(result[0].color.x == 2);
-	CHECK(result[0].color.y == 3);
-	CHECK(result[0].color.z == 0);
-	CHECK(result[0].fade == 1);
-	CHECK(result[0].radius == 200);
-	CHECK(result[0].position.x > 0);
-	CHECK(result[0].position.x < 2);
-	std::ranges::reverse(runtime);
-	const auto reordered = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(reordered.size() == result.size());
-	for (size_t i = 0; i < result.size(); ++i) {
-		CHECK(SamePreparedShadowLight(result[i], reordered[i]));
-		CHECK(result[i].runtimeIdentity == reordered[i].runtimeIdentity);
+	DX12Native::FullShadowGrouping BuildTestGrouping(uint32_t unify, uint32_t exclude,
+		std::vector<NativeLLF::SpatialPolicy::Source> prepared, std::vector<NativeLLF::SpatialPolicy::Source> runtime)
+	{
+		NativeLLF::SpatialPolicy::Publication publication;
+		publication.signature.settings = { unify, exclude };
+		publication.signature.prepared = std::move(prepared);
+		publication.signature.runtime = std::move(runtime);
+		NativeLLF::SpatialPolicy::BuildGrouping(publication);
+		for (const size_t shards : { 1u, 2u, 8u }) {
+			NativeLLF::SpatialPolicy::ParallelGrouping parallel(publication.signature, shards);
+			parallel.BuildIndex(0);
+			parallel.BuildIndex(1);
+			parallel.FindAnchors(0, publication.signature.runtime.size());
+			for (size_t shard = 0; shard < shards; ++shard)
+				parallel.Discover(shard);
+			parallel.Finish();
+			CHECK(parallel.publication->grouping.preparedRuntime == publication.grouping.preparedRuntime);
+			CHECK(parallel.publication->grouping.runtimeGroups == publication.grouping.runtimeGroups);
+		}
+		return publication.grouping;
 	}
 }
 
-TEST_CASE("Four equal brazier emitters yield four times the native emission", "[dx12][shadow]")
+TEST_CASE("Native grouping gives a runtime light to its nearest prepared anchor", "[dx12][shadow]")
 {
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { -12, 0, 0 }, .runtimeIdentity = 1 },
-		{ .referenceID = 7, .position = { 12, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 7, .position = { 0, -12, 0 }, .runtimeIdentity = 3 },
-		{ .referenceID = 7, .position = { 0, 12, 0 }, .runtimeIdentity = 4 }
-	};
-	const auto result = ConsolidateFullShadowLights<Light>({}, runtime, 64, 0);
-	REQUIRE(result.size() == 1);
-	CHECK(result.front().unifiedCount == 4);
-	CHECK(result.front().color.x * result.front().fade == 4);
-	CHECK(result.front().position.x == 0);
-	CHECK(result.front().position.y == 0);
-	const std::vector<Light> prepared{ { .referenceID = 9, .position = { 0, 0, 0 } } };
-	const auto excluded = ConsolidateFullShadowLights<Light>(prepared, runtime, 64, 128);
-	REQUIRE(excluded.size() == 1);
-	CHECK(SamePreparedShadowLight(excluded.front(), prepared.front()));
-	CHECK(excluded.front().unifiedCount == 1);
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 128,
+		{ { .position = { 0, 0, 0 }, .referenceID = 1 }, { .position = { 100, 0, 0 }, .referenceID = 2 },
+			{ .position = { 10, 0, 0 }, .referenceID = 3, .spot = true } },
+		{ { .position = { 40, 0, 0 }, .runtimeIdentity = 1 }, { .position = { 90, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 5, 0, 0 }, .runtimeIdentity = 3, .spot = true }, { .position = { 1000, 0, 0 }, .runtimeIdentity = 4 },
+			{ .position = { 50, 0, 0 }, .runtimeIdentity = 5 } });
+	CHECK(grouping.preparedRuntime == Groups{ { 0, 4 }, { 1 }, {} });
+	CHECK(grouping.runtimeGroups == Groups{ { 2 }, { 3 } });
+	const auto unmerged = BuildTestGrouping(0, 0, { { .position = { 0, 0, 0 } } },
+		{ { .position = { 1, 0, 0 }, .runtimeIdentity = 1 }, { .position = { 2, 0, 0 }, .runtimeIdentity = 2 } });
+	CHECK(unmerged.preparedRuntime == Groups{ {} });
+	CHECK(unmerged.runtimeGroups == Groups{ { 0 }, { 1 } });
+	CHECK(DX12Native::SanitizeFullShadowRadius(63) == 64);
+	CHECK(DX12Native::SanitizeFullShadowRadius(513) == 512);
 }
 
-TEST_CASE("Prepared emission addition is opt-in and assigned once", "[dx12][shadow]")
+TEST_CASE("Native grouping joins nearby runtime lights whatever their owner, in any order", "[dx12][shadow]")
 {
-	using namespace DX12Native;
+	using Groups = std::vector<std::vector<size_t>>;
+	std::vector<NativeLLF::SpatialPolicy::Source> runtime{ { .position = { 0, 0, 0 }, .referenceID = 7, .runtimeIdentity = 1 },
+		{ .position = { 30, 0, 0 }, .referenceID = 8, .runtimeIdentity = 2 },
+		{ .position = { 500, 0, 0 }, .referenceID = 7, .runtimeIdentity = 3 },
+		{ .position = { 10, 0, 0 }, .referenceID = 7, .runtimeIdentity = 4, .spot = true } };
+	const auto grouping = BuildTestGrouping(64, 0, {}, runtime);
+	CHECK(grouping.runtimeGroups == Groups{ { 0, 1 }, { 2 }, { 3 } });
+	std::ranges::reverse(runtime);
+	auto reversed = BuildTestGrouping(64, 0, {}, runtime).runtimeGroups;
+	for (auto& group : reversed) {
+		for (auto& member : group) member = runtime.size() - 1 - member;
+		std::ranges::sort(group);
+	}
+	std::ranges::sort(reversed);
+	auto expected = grouping.runtimeGroups;
+	std::ranges::sort(expected);
+	CHECK(reversed == expected);
+}
+
+TEST_CASE("Native grouping keeps a carried light out of every group", "[dx12][shadow]")
+{
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 128, { { .position = { 0, 0, 0 }, .referenceID = 1 } },
+		{ { .position = { 10, 0, 0 }, .runtimeIdentity = 1, .carried = true }, { .position = { 300, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 310, 0, 0 }, .runtimeIdentity = 3, .carried = true }, { .position = { 320, 0, 0 }, .runtimeIdentity = 4 } });
+	CHECK(grouping.preparedRuntime == Groups{ {} });
+	CHECK(grouping.runtimeGroups == Groups{ { 0 }, { 1, 3 }, { 2 } });
+}
+
+TEST_CASE("Parallel grouping preserves transitive membership and prepared anchor boundaries", "[dx12][shadow]")
+{
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 32, { { .position = { 0, 0, 0 }, .referenceID = 1 } },
+		{ { .position = { 20, 0, 0 }, .runtimeIdentity = 1 },
+			{ .position = { 70, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 120, 0, 0 }, .runtimeIdentity = 3 },
+			{ .position = { 170, 0, 0 }, .runtimeIdentity = 4 },
+			{ .position = { 400, 0, 0 }, .runtimeIdentity = 5 } });
+	CHECK(grouping.preparedRuntime == Groups{ { 0 } });
+	CHECK(grouping.runtimeGroups == Groups{ { 1, 2, 3 }, { 4 } });
+}
+
+TEST_CASE("Equal merged emitters keep one emitter's intensity at their weighted centre", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
 	using Light = ConsolidationLight;
-	const std::vector<Light> prepared{
-		{ .referenceID = 1, .position = { 0, 0, 0 }, .color = { 1, 2, 3 }, .radius = 300, .fade = 2 },
-		{ .referenceID = 2, .position = { 100, 0, 0 }, .fade = 3 }
+	const std::array<Light, 4> braziers{ Light{ .position = { -12, 0, 0 } }, Light{ .position = { 12, 0, 0 } },
+		Light{ .position = { 0, -12, 0 } }, Light{ .position = { 0, 12, 0 } } };
+	PeakEmission peak;
+	WeightedCentre centre;
+	for (size_t i = 0; i < braziers.size(); ++i)
+		centre.Add(braziers[i].position, peak.Consider(braziers[i].color, braziers[i].fade, i));
+	Light merged{ .position = { 99, 99, 99 } };
+	peak.Apply(merged);
+	REQUIRE(centre.Apply(merged.position));
+	CHECK(peak.source == 0);
+	CHECK(merged.color.x * merged.fade == 1);
+	CHECK(merged.position.x == 0);
+	CHECK(merged.position.y == 0);
+	CHECK(merged.position.z == 0);
+}
+
+TEST_CASE("A merged centre leans toward the brighter emitter", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Position = ConsolidationLight::Vector;
+	WeightedCentre centre;
+	centre.Add(Position{ 0, 0, 0 }, 1.0);
+	centre.Add(Position{ 4, 8, 0 }, 3.0);
+	Position position{};
+	REQUIRE(centre.Apply(position));
+	CHECK(position.x == 3);
+	CHECK(position.y == 6);
+	WeightedCentre dark;
+	dark.Add(Position{ 5, 5, 5 }, 0.0);
+	Position kept{ 1, 2, 3 };
+	CHECK_FALSE(dark.Apply(kept));
+	CHECK(kept.x == 1);
+}
+
+TEST_CASE("Peak emission names the first strongest constituent", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Color = ConsolidationLight::Vector;
+	PeakEmission peak;
+	peak.Consider(Color{ 1, 1, 1 }, 3.0f, 4);
+	peak.Consider(Color{ 10, 10, 10 }, 2.0f, 7);
+	peak.Consider(Color{ 20, 20, 20 }, 1.0f, 9);
+	CHECK(peak.source == 7);
+	CHECK(peak.rgb[0] == 10);
+	CHECK(peak.fade == 2);
+}
+
+TEST_CASE("A merged light keeps its winner's authored colour and fade apart", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Light = ConsolidationLight;
+	PeakEmission peak;
+	peak.Consider(Light::Vector{ 0.827f, 0.557f, 0.263f }, 1.0f, 0);
+	peak.Consider(Light::Vector{ 0.62f, 0.314f, 0.106f }, 22.78f, 1);
+	Light merged{ .color = { 0.827f, 0.557f, 0.263f } };
+	peak.Apply(merged);
+	CHECK(peak.source == 1);
+	CHECK(merged.color.x == 0.62f);
+	CHECK(merged.color.z == 0.106f);
+	CHECK(merged.fade == 22.78f);
+}
+
+TEST_CASE("A prepared group is drawn at its winner's place and reach", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Light = ConsolidationLight;
+	struct Member
+	{
+		Light light;
+		bool flickers = false, prepared = false;
+		Light::Vector restPosition{};
 	};
-	const std::vector<Light> runtime{
-		{ .referenceID = 7, .position = { 10, 0, 0 }, .color = { 3, 1, 0 }, .fade = 2, .runtimeIdentity = 1 },
-		{ .referenceID = 8, .position = { 50, 0, 0 }, .runtimeIdentity = 2 },
-		{ .referenceID = 9, .position = { 99, 0, 0 }, .runtimeIdentity = 3 }
-	};
-	const auto disabled = ConsolidateFullShadowLights<Light>(prepared, runtime, 128, 256, false);
-	REQUIRE(disabled.size() == 2);
-	CHECK(SamePreparedShadowLight(disabled[0], prepared[0]));
-	CHECK(SamePreparedShadowLight(disabled[1], prepared[1]));
-	const auto enabled = ConsolidateFullShadowLights<Light>(prepared, runtime, 128, 256, true);
-	REQUIRE(enabled.size() == 2);
-	CHECK(enabled[0].color.x * enabled[0].fade == 9);
-	CHECK(enabled[0].color.y * enabled[0].fade == 7);
-	CHECK(enabled[0].color.z * enabled[0].fade == 7);
-	CHECK(enabled[1].color.x * enabled[1].fade == 4);
-	CHECK(enabled[0].position.x == prepared[0].position.x);
-	CHECK(enabled[0].radius == prepared[0].radius);
-	CHECK(enabled[0].referenceID == prepared[0].referenceID);
-	CHECK(ConsolidateFullShadowLights<Light>(prepared, runtime, 0, 0, true).size() == 5);
+	const Member anchor{ .light = { .position = { 0, 0, 0 }, .radius = 128, .emitterRadius = 2 }, .prepared = true, .restPosition = { 1, 2, 3 } };
+	Light group = anchor.light;
+
+	const Member live{ .light = { .position = { 40, 50, 60 }, .radius = 300, .emitterRadius = 7 } };
+	PlaceAtWinner(live, group);
+	CHECK(group.position.x == 40);
+	CHECK(group.position.z == 60);
+	CHECK(group.radius == 300);
+	CHECK(group.emitterRadius == 7);
+
+	const Member flicker{ .light = { .position = { 9, 9, 9 }, .radius = 90, .emitterRadius = 1 }, .flickers = true, .restPosition = { 10, 20, 30 } };
+	PlaceAtWinner(flicker, group);
+	CHECK(group.position.x == 10);
+	CHECK(group.position.y == 20);
+	CHECK(group.radius == 90);
+
+	PlaceAtWinner(anchor, group);
+	CHECK(group.position.x == 1);
+	CHECK(group.radius == 128);
+	CHECK(group.emitterRadius == 2);
+}
+
+TEST_CASE("A held peak re-reads only its emitter", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	using Color = ConsolidationLight::Vector;
+	const std::array colors{ Color{ 2.8f, 2.4f, 1.9f }, Color{ 0.95f, 0.78f, 0.45f } };
+	const std::array fades{ 1.0f, 3.3f };
+	const std::array<uint64_t, 2> identities{ 0x5703b, 0x5502fd11 };
+	const std::array<size_t, 2> members{ 0, 1 };
+	const auto read = [&](size_t i) { return std::tuple{ identities[i], colors[i], fades[i] }; };
+	PeakEmission peak;
+	for (size_t i : members)
+		peak.Consider(colors[i], fades[i], i);
+	REQUIRE(peak.source == 1);
+	CHECK(HoldPeak(peak, identities[0], members, read));
+	CHECK(peak.source == 0);
+	CHECK(peak.rgb[0] == double(colors[0].x));
+	CHECK_FALSE(HoldPeak(peak, 7, members, read));
+	CHECK(peak.source == 0);
 }
 
 TEST_CASE("Full RT restores the established game-unit defaults", "[dx12][shadow]")
@@ -370,4 +623,332 @@ TEST_CASE("Loading destination uses the established spatial priority groups", "[
 	CHECK_FALSE(LoadingPreparationOrder(0, 4096, 0, 0));
 	CHECK_FALSE(LoadingPreparationOrder(42, 1024, 0, 0));
 	CHECK_FALSE(LoadingPreparationOrder(42, 4096, std::numeric_limits<double>::infinity(), 0));
+}
+
+TEST_CASE("World clusters cover absolute light envelopes and remain camera independent", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::array spheres{
+		Envelope(Sphere{ { -4097, -1, 128 }, 300 }),
+		Envelope(Sphere{ { 8193, 4096, -512 }, 1200 })
+	};
+	const auto grid = MakeGrid(spheres);
+	REQUIRE(grid);
+	CHECK(grid->Count() <= kMaxAxisCells * kMaxAxisCells * kMaxAxisCells);
+	for (const auto& sphere : spheres)
+		for (uint32_t axis = 0; axis < 3; ++axis) {
+			CHECK(grid->origin[axis] <= sphere.center[axis] - sphere.radius);
+			CHECK(grid->origin[axis] + grid->extent[axis] * grid->size[axis] > sphere.center[axis] + sphere.radius);
+			CHECK(std::fmod(grid->origin[axis], grid->extent[axis]) == 0.0f);
+		}
+	CHECK_FALSE(MakeGrid({}));
+}
+
+TEST_CASE("World cluster reuse is conservative for every indexed emitter", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const Sphere observed{ { -1024, 512, 64 }, 256 };
+	const auto envelope = Envelope(observed);
+	auto moved = observed;
+	moved.center[0] += 32;
+	CHECK(Contains(envelope, moved));
+	moved.radius += 32;
+	CHECK(Contains(envelope, moved));
+	moved.center[0] += 1;
+	CHECK_FALSE(Contains(envelope, moved));
+	moved = observed;
+	moved.radius = envelope.radius + 1;
+	CHECK_FALSE(Contains(envelope, moved));
+}
+
+TEST_CASE("World cluster dispatch batches adapt to inventory throughput", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	CHECK(StepSize(32768, 1024) == 8192);
+	CHECK(StepSize(32768, 16) == kMaxClustersPerStep);
+	CHECK(StepSize(17, 1024) == 17);
+	CHECK(StepSize(0, 1024) == 0);
+}
+
+TEST_CASE("Native workload control adapts capture admission without reducing worker capacity", "[dx12][runtime-task]")
+{
+	DX12::TaskScheduler scheduler(5);
+	scheduler.RecordEngineCapture(1000);
+	CHECK(scheduler.CaptureAllowance(true, 4000) == 4);
+	scheduler.SetPressure(0.95, false);
+	CHECK(scheduler.CaptureAllowance(true, 4000) == 2);
+	CHECK(scheduler.CaptureAllowance(false, 4000) == 1);
+	CHECK(scheduler.Capacity() == 5);
+}
+
+TEST_CASE("Native light delivery uploads only changed live records against the exact predecessor", "[dx12][native-llf]")
+{
+	using namespace NativeLLF::DeliveryPolicy;
+	const auto equal = [](int a, int b) { return a == b; };
+	const std::array old{ 1, 2, 3, 4 };
+	const std::array edited{ 1, 8, 3, 4 };
+	const std::array grown{ 1, 2, 3, 4, 5 };
+	const std::array shrunk{ 1, 2 };
+	const auto same = Compare<int>(old, old, equal);
+	CHECK(same.identical);
+	CHECK(same.first == 4);
+	CHECK(same.last == 4);
+	const auto delta = Compare<int>(old, edited, equal);
+	CHECK_FALSE(delta.identical);
+	CHECK(delta.first == 1);
+	CHECK(delta.last == 2);
+	const auto append = Compare<int>(old, grown, equal);
+	CHECK(append.first == 4);
+	CHECK(append.last == 5);
+	const auto shrink = Compare<int>(old, shrunk, equal);
+	CHECK_FALSE(shrink.identical);
+	CHECK(shrink.first == 2);
+	CHECK(shrink.last == 2);
+	const auto exact = UploadRange(12, 12, 4, delta);
+	CHECK(exact.first == 1);
+	CHECK(exact.last == 2);
+	const auto skipped = UploadRange(11, 12, 4, delta);
+	CHECK(skipped.first == 0);
+	CHECK(skipped.last == 4);
+	const auto cold = UploadRange(0, 0, 4, delta);
+	CHECK(cold.first == 0);
+	CHECK(cold.last == 4);
+}
+
+TEST_CASE("Native publication compatibility is independent of render frame number", "[dx12][native-llf]")
+{
+	using NativeLLF::DeliveryPolicy::Compatible;
+	CHECK(Compatible(7, 7, 4, 4));
+	CHECK_FALSE(Compatible(7, 8, 4, 4));
+	CHECK_FALSE(Compatible(7, 7, 3, 4));
+	// Returning to the same cell advances the context epoch, so an old
+	// observation cannot become compatible through an ABA cell transition.
+	CHECK_FALSE(Compatible(7, 9, 4, 4));
+}
+
+
+TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::array observed{ Sphere{ { 0, 0, 0 }, 100 }, Sphere{ { 500, 0, 0 }, 100 } };
+	std::vector<Sphere> first, updated;
+	REQUIRE(UpdateEnvelopes(observed, {}, first));
+	CHECK(EnvelopesCover(first, observed));
+	auto moved = observed;
+	moved[1].center[0] += 32;
+	CHECK(EnvelopesCover(first, moved));
+	moved[1].center[0] += 100;
+	CHECK_FALSE(EnvelopesCover(first, moved));
+	REQUIRE(UpdateEnvelopes(moved, first, updated));
+	CHECK(updated[0].center == first[0].center);
+	CHECK(updated[0].radius == first[0].radius);
+	CHECK(updated[1].center == moved[1].center);
+	CHECK(EnvelopesCover(updated, moved));
+	CHECK_FALSE(EnvelopesCover(updated, std::span<const Sphere>(moved).first(1)));
+	moved[0].radius = 0;
+	CHECK_FALSE(UpdateEnvelopes(moved, updated, first));
+	CHECK(first.empty());
+}
+
+
+TEST_CASE("Resident clusters localize dynamic membership changes and preserve static masks", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const Grid grid{ { -1024, -1024, -1024 }, { 256, 256, 256 }, { 8, 8, 8 } };
+	const std::array old{ Sphere{ { -500, 0, 0 }, 100 }, Sphere{ { 100, 0, 0 }, 80 } };
+	REQUIRE(GridCovers(grid, old));
+	auto next = old;
+	CHECK(FindDirtyMembership(grid, old, 1, next, 1).cells.empty());
+	next[1].center[0] += 300;
+	const auto dynamic = FindDirtyMembership(grid, old, 1, next, 1);
+	CHECK_FALSE(dynamic.rebuildStatic);
+	CHECK_FALSE(dynamic.cells.empty());
+	CHECK(dynamic.cells.size() < grid.Count());
+	CHECK(std::ranges::is_sorted(dynamic.cells));
+	CHECK(std::adjacent_find(dynamic.cells.begin(), dynamic.cells.end()) == dynamic.cells.end());
+	next[0].center[1] += 300;
+	CHECK(FindDirtyMembership(grid, old, 1, next, 1).rebuildStatic);
+	CHECK(FindDirtyMembership(grid, old, 1, old, 2).rebuildStatic);
+	const auto removed = FindDirtyMembership(grid, old, 1, std::span<const Sphere>(old).first(1), 1);
+	CHECK_FALSE(removed.rebuildStatic);
+	CHECK_FALSE(removed.cells.empty());
+	next[1].center[0] = 1000;
+	CHECK_FALSE(GridCovers(grid, next));
+	CHECK(SameGrid(grid, grid));
+}
+
+
+TEST_CASE("Fog occlusion generations ignore positive intensity changes but reject changed rays", "[dx12][fog]")
+{
+	using namespace DX12Native;
+	PackedNativeLight first{};
+	first[0] = { 1, 2, 3, 500 };
+	first[1][0] = 2;
+	first[3][0] = 1;
+	auto next = first;
+	next[1][0] = 9;
+	CHECK(SameFogOcclusion(first, next));
+	next[1][0] = 0;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[0][0] += 1;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[2][3] = 1;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+	next = first;
+	next[3][0] = 2;
+	CHECK_FALSE(SameFogOcclusion(first, next));
+}
+
+TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t kPage = 64ull * 1024ull;
+	const auto committed = [](uint64_t bytes, bool) { return (bytes + kPage - 1) / kPage * kPage; };
+	const std::vector<BottomRequest> requests{ { 100, 300, kPage }, { 40, 20, kPage }, { 8, 8, kPage } };
+	const auto plan = [&](uint64_t a_allowance) {
+		BottomBatch batch;
+		for (const auto& request : requests)
+			if (!batch.Add(request, 256, a_allowance, committed))
+				break;
+		return batch;
+	};
+
+	const auto all = plan(1ull << 30);
+	REQUIRE(all.slices.size() == 3);
+	CHECK_FALSE(all.overBudget);
+	CHECK(all.slices[0].source == 0);
+	CHECK(all.slices[1].source == 256);
+	CHECK(all.slices[2].source == 512);
+	CHECK(all.slices[1].scratch == 512);
+	CHECK(all.slices[2].scratch == 768);
+	CHECK(all.sourceBytes == 520);
+	CHECK(all.scratchBytes == 776);
+	CHECK(all.resultBytes == 3 * kPage);
+
+	const auto two = plan(4 * kPage);
+	CHECK(two.slices.size() == 2);
+	CHECK(two.overBudget);
+	CHECK(two.sourceBytes == 296);
+
+	const auto none = plan(2 * kPage);
+	CHECK(none.slices.empty());
+	CHECK(none.overBudget);
+}
+
+TEST_CASE("Static bottom-level batches stop at the transient cap but always take their first build", "[dx12][acceleration]")
+{
+	using namespace DX12Native;
+	constexpr uint64_t kMiB = 1ull << 20;
+	const auto exact = [](uint64_t bytes, bool) { return bytes; };
+
+	BottomBatch large;
+	CHECK(large.Add({ kBottomBatchTransientBytes, 256, 256 }, 256, 1ull << 40, exact));
+	CHECK_FALSE(large.Add({ 256, 256, 256 }, 256, 1ull << 40, exact));
+	CHECK(large.slices.size() == 1);
+	CHECK_FALSE(large.overBudget);
+
+	BottomBatch filled;
+	while (filled.Add({ kMiB, kMiB, kMiB }, 256, 1ull << 40, exact)) {}
+	CHECK(filled.slices.size() == kBottomBatchTransientBytes / (2 * kMiB));
+	CHECK(filled.sourceBytes + filled.scratchBytes == kBottomBatchTransientBytes);
+	CHECK_FALSE(filled.overBudget);
+}
+
+TEST_CASE("Native receiver geometry preserves stable identity and exact triangle addressing", "[dx12][receiver]")
+{
+	using namespace DX12Native::ReceiverGeometry;
+	Table table;
+	const std::array<Vertex, 3> vertices{{
+		{ { 0, 0, 0 }, { 0, 0 }, 1 },
+		{ { 1, 0, 0 }, { 1, 0 }, 1 },
+		{ { 0, 1, 0 }, { 0, 1 }, 1 }
+	}};
+	const std::array<uint32_t, 3> triangles{ 0, 1, 2 };
+	Material opaque;
+	opaque.kind = MaterialKind::Opaque;
+	REQUIRE(table.Append(0x0123456789abcdefull, 7u, vertices, triangles, opaque, {}));
+	REQUIRE(table.records.size() == 1);
+	CHECK(table.records[0].identityLow == 0x89abcdefu);
+	CHECK(table.records[0].identityHigh == 0x01234567u);
+	CHECK(table.records[0].room == 7u);
+	CHECK(table.records[0].flags == (kOpaque | kReceiver | kCaster));
+	CHECK(table.alphaWords.empty());
+	CHECK_FALSE(table.Append(2, 7u, vertices, std::array<uint32_t, 3>{ 0, 1, 3 }, opaque, {}));
+	CHECK(table.records.size() == 1);
+}
+
+TEST_CASE("Native opacity contract distinguishes missing alpha from transparent texels", "[dx12][receiver]")
+{
+	using namespace DX12Native::ReceiverGeometry;
+	Table table;
+	const std::array<Vertex, 3> vertices{};
+	const std::array<uint32_t, 3> indices{ 0, 1, 2 };
+	Material alpha;
+	alpha.kind = MaterialKind::AlphaTest;
+	alpha.compare = 6;
+	alpha.threshold = 0.5f;
+	alpha.vertexAlpha = true;
+	CHECK_FALSE(table.Append(1, kInvalid, vertices, indices, alpha, {}));
+	CHECK(table.records.empty());
+	const std::array<uint8_t, 4> pixels{ 0, 127, 128, 255 };
+	REQUIRE(table.Append(1, kInvalid, vertices, indices, alpha, { 2, 2, pixels }));
+	CHECK(table.alphaWords[0] == 0xff807f00u);
+	CHECK((table.records[0].flags & kAlphaTest) != 0u);
+	CHECK((table.records[0].flags & kVertexAlpha) != 0u);
+	CHECK_FALSE(AlphaPass(127.0f / 255.0f, 0.5f, 6));
+	CHECK(AlphaPass(128.0f / 255.0f, 0.5f, 6));
+}
+
+TEST_CASE("Native light hierarchy probabilities include the prepared and dynamic root mixture", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	const std::array<Emitter, 3> lights{{
+		{ { 0, 0, 0 }, 20.0f, 3.0f, 0, 1 },
+		{ { 0, 0, 0 }, 20.0f, 1.0f, 1, 2 },
+		{ { 0, 0, 0 }, 20.0f, 0.0f, 2, 3 }
+	}};
+	const auto publication = Publish(10, 4, lights, 1);
+	REQUIRE(publication.prepared->nodes.size() == 1);
+	REQUIRE(publication.dynamic->nodes.size() == 1);
+	const auto a = Select(publication, { 0, 0, 1 }, 1, 0.5);
+	const auto b = Select(publication, { 0, 0, 1 }, 1, 0.9);
+	CHECK(a.inventoryIndex == 0);
+	CHECK(a.probability == 0.75);
+	CHECK(b.inventoryIndex == 1);
+	CHECK(b.probability == 0.25);
+	CHECK(Select(publication, { 1000, 0, 0 }, 1, 0.5).inventoryIndex == kInvalid);
+}
+
+TEST_CASE("Native light hierarchy retains unchanged prepared topology and refits moving emitters", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	std::array<Emitter, 4> lights{{
+		{ { 0, 0, 0 }, 10, 2, 0, 100 },
+		{ { 2, 0, 0 }, 10, 2, 1, 101 },
+		{ { 10, 0, 0 }, 10, 1, 2, 102 },
+		{ { 12, 0, 0 }, 10, 1, 3, 103 }
+	}};
+	const auto old = Publish(9, 1, lights, 2);
+	lights[2].center[0] = 11;
+	lights[2].strength = 3;
+	const auto next = Publish(9, 2, lights, 2, &old);
+	CHECK(next.prepared == old.prepared);
+	REQUIRE(next.dynamic != old.dynamic);
+	CHECK(next.dynamic->nodes.front().lower[0] == 11);
+	CHECK(next.dynamic->nodes.front().strength == 4);
+	CHECK(old.dynamic->nodes.front().lower[0] == 10);
+	const auto changedScope = Publish(10, 3, lights, 2, &next);
+	CHECK(changedScope.prepared != next.prepared);
+	CHECK(changedScope.dynamic != next.dynamic);
+}
+
+TEST_CASE("Native light hierarchy never zeroes a positive branch probability", "[dx12][light-hierarchy]")
+{
+	using namespace DX12Native::LightHierarchy;
+	CHECK(BranchProbability(1e-30, 1e30) > 0.0);
+	CHECK(BranchProbability(1e30, 1e-30) < 1.0);
+	CHECK(BranchProbability(0.0, 1.0) == 0.0);
+	CHECK(BranchProbability(1.0, 0.0) == 1.0);
 }
