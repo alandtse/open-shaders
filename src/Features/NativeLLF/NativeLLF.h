@@ -26,7 +26,7 @@ namespace NativeLLF
 		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
 		bool authoredShadowCaster = false;
-		bool proximityShadowCaster = false;
+		bool proximityShadowCaster = false, proximityPrewarmed = false;
 		uint32_t proximityStartFrame = 0;
 		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
@@ -71,6 +71,8 @@ namespace NativeLLF
 		// Full inventory above is used by fog and lighting; compact surface indices are independent.
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
+		// Parallel to compact shadowEmitters; UINT32_MAX means no reach ramp.
+		std::vector<uint32_t> shadowReachStartFrames;
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;

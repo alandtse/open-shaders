@@ -1197,7 +1197,7 @@ namespace NativeLLF
 						if (const auto key = proximityKey(source))
 							heldProximity.try_emplace(key, source.proximityStartFrame);
 			}
-			uint32_t proximityCount = 0;
+			uint32_t proximityCount = 0, prewarmedCount = 0;
 			if (frame->rtShadowsOverdrive && observation->playerPosition) {
 				const auto& player = *observation->playerPosition;
 				for (size_t i = 0; i < frame->sources.size(); ++i) {
@@ -1209,27 +1209,26 @@ namespace NativeLLF
 					const double dy = double(player.y) - light.position.y;
 					const double dz = double(player.z) - light.position.z;
 					const auto key = proximityKey(source);
-					source.proximityShadowCaster = DX12Native::ProximityShadowEligible(dx * dx + dy * dy + dz * dz,
+					const double distanceSquared = dx * dx + dy * dy + dz * dz;
+					source.proximityPrewarmed = DX12Native::ProximityPrewarmEligible(distanceSquared, light.radius);
+					source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared,
 						light.radius, key != 0 && heldProximity.contains(key));
 					if (source.proximityShadowCaster) {
 						light.nativeShadowEligible = true;
 						const auto held = heldProximity.find(key);
 						source.proximityStartFrame = held != heldProximity.end() ? held->second : frame->frame;
-						// Use elapsed rendered frame numbers, not worker invocation counts.
-						// Unknown identities cannot safely retain a fade across publications.
-						const uint32_t elapsed = frame->frame - source.proximityStartFrame;
-						const float scale = key ? DX12Native::ProximityEmissionScale(
-							std::min(elapsed, DX12Native::kProximityFadeFrames - 1u) + 1u) : 1.0f;
-						// Apply after consolidation/stationary stabilization and before
-						// packing either consumer. Never feed faded values back into the
-						// stationary cache or change radius/attenuation/slot encoding.
-						light.fade *= scale;
-						frame->raster[i].fade *= scale;
 						++proximityCount;
 					}
 				}
 			}
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
+			// Prewarm only spare compact slots. A prepared-but-inactive light
+			// must not evict an existing active shadowcaster at the ABI limit.
+			const auto activeSlots = std::ranges::count_if(frame->sources, [](const Source& source) {
+				return source.light.nativeShadowEligible && (!source.spot || source.projectionValid);
+			});
+			uint32_t sparePrewarmSlots = activeSlots < DX12Native::kMaxLightVisibilitySlots ?
+				DX12Native::kMaxLightVisibilitySlots - uint32_t(activeSlots) : 0u;
 			frame->nativeLights.reserve(frame->sources.size());
 			frame->packedEmitters.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
@@ -1246,11 +1245,18 @@ namespace NativeLLF
 				} else if (light.nativeShadowEligible) {
 					++frame->promotedShadowCount;
 				}
-				if (light.nativeShadowEligible && (!source.spot || source.projectionValid)) {
+				const bool activeShadow = light.nativeShadowEligible && (!source.spot || source.projectionValid);
+				const bool prewarmOnly = !activeShadow && source.proximityPrewarmed && sparePrewarmSlots != 0u;
+				if (activeShadow || prewarmOnly) {
 					raster.nativeShadow = uint32_t(frame->shadowLights.size());
 					frame->shadowLights.push_back(light);
-					if (source.prepared)
+					if (prewarmOnly) {
+						--sparePrewarmSlots;
+						++prewarmedCount;
+						frame->shadowLights.back().radius = 0.0f;
+					} else if (source.prepared) {
 						++frame->preparedShadowCount;
+					}
 				} else if (light.nativeShadowEligible) {
 					++frame->invalidShadowProjectionCount;
 				}
@@ -1280,9 +1286,18 @@ namespace NativeLLF
 				if (raster.nativeShadow != DX12Native::kNoLightShadow) {
 					// Compact surface indices refer to the full world-cluster inventory.
 					packed[3][3] = std::bit_cast<float>(i);
+					if (prewarmOnly) {
+						// The existing DXIL rejects zero-radius/zero-weight lights.
+						// No secondary rays, but slot and upload residency are ready.
+						packed[0][3] = 0.0f;
+						packed[1][0] = 0.0f;
+					}
 					frame->shadowEmitters.push_back(packed);
+					frame->shadowReachStartFrames.push_back(source.proximityShadowCaster && proximityKey(source) ?
+						source.proximityStartFrame : UINT32_MAX);
 				}
 			}
+			TracyPlot("NativeLLF.prewarmedShadowcasters", int64_t(prewarmedCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			// The active deterministic per-light path does not consume a sampling hierarchy.
 			// Do not rebuild experimental sampling tables on the publication critical path.

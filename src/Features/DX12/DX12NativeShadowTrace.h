@@ -58,6 +58,7 @@ namespace DX12Native
 		uint32_t debugPreparedCount = 0;
 		uint64_t uploadedInventoryRevision = 0;
 		bool clusterMappingValid = false;
+		bool uploadedReachRamping = false;
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;

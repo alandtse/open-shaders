@@ -4,6 +4,7 @@
 #include "SurfaceVisibilityDeadline.h"
 #include "DX12NativeCharacterCasters.h"
 #include "NativeLightPublication.h"
+#include "DX12ControlMode.h"
 #include "DX12TaskScheduler.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
@@ -396,9 +397,30 @@ namespace DX12Native
 			// Build one compact source-to-shadow bitset and rank prefix per inventory
 			// revision. Cluster membership can then be intersected word-wise instead
 			// of testing every shadow emitter in every receiver invocation.
-			const bool uploadChanged = slot->uploadedInventoryRevision != inventory.revision;
+			const bool hasReachMetadata = inventory.shadowReachStartFrames.size() == lights.size();
+			const auto ramping = [&](uint32_t start) {
+				return start != UINT32_MAX && uint32_t(frame - start) < kProximityReachFrames;
+			};
+			const bool reachRamping = hasReachMetadata && std::any_of(inventory.shadowReachStartFrames.begin(),
+				inventory.shadowReachStartFrames.begin() + lightCount, ramping);
+			const bool uploadChanged = slot->uploadedInventoryRevision != inventory.revision ||
+				reachRamping || slot->uploadedReachRamping;
 			if (uploadChanged) {
-				WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
+				if (reachRamping) {
+					std::vector<PackedNativeLight> records(inventory.shadowEmitters.begin(),
+						inventory.shadowEmitters.begin() + lightCount);
+					for (uint32_t i = 0; i < lightCount; ++i) {
+						const auto start = inventory.shadowReachStartFrames[i];
+						if (ramping(start))
+							records[i][0][3] *= ProximityReachScale(uint32_t(frame - start));
+					}
+					WriteUpload(slot->lightUpload.get(), records.data(), records.size() * sizeof(PackedNativeLight));
+				} else {
+					// Restore the full-radius record once a ramp finishes, including
+					// when this slot is reused without a new inventory publication.
+					WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
+				}
+				slot->uploadedReachRamping = reachRamping;
 				std::array<std::array<uint32_t, 2>, kClusterLightLimit / 32u> words{};
 				bool validMapping = true;
 				uint32_t previousSource = 0;

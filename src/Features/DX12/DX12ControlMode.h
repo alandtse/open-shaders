@@ -26,18 +26,23 @@ namespace DX12Native
 		const double boundary = radius * activationScale * (previouslyInside ? exitHysteresis : 1.0);
 		return distanceSquared <= boundary * boundary;
 	}
-	// The native light delivery ABI already includes an illumination multiplier.
-	// Ramp that value rather than changing the binary visibility consumer.
-	inline constexpr uint32_t kProximityFadeFrames = 20;
-	constexpr float ProximityEmissionScale(uint32_t elapsedFrames)
+	// Reserve a surface visibility slot before admission to the tracing radius.
+	inline bool ProximityPrewarmEligible(double distanceSquared, double radius)
 	{
-		const float t = elapsedFrames >= kProximityFadeFrames ? 1.0f :
-			float(elapsedFrames) / float(kProximityFadeFrames);
+		return std::isfinite(distanceSquared) && distanceSquared >= 0.0 &&
+			std::isfinite(radius) && radius > 0.0 && distanceSquared <= 4.0 * radius * radius;
+	}
+	// Scale only the surface shadow reach, never the light's illumination.
+	inline constexpr uint32_t kProximityReachFrames = 30;
+	constexpr float ProximityReachScale(uint32_t elapsedFrames)
+	{
+		const float t = elapsedFrames >= kProximityReachFrames ? 1.0f :
+			float(elapsedFrames) / float(kProximityReachFrames);
 		return t * t * (3.0f - 2.0f * t);
 	}
-	static_assert(ProximityEmissionScale(0) == 0.0f);
-	static_assert(ProximityEmissionScale(kProximityFadeFrames / 2) == 0.5f);
-	static_assert(ProximityEmissionScale(kProximityFadeFrames) == 1.0f);
+	static_assert(ProximityReachScale(0) == 0.0f);
+	static_assert(ProximityReachScale(kProximityReachFrames / 2) == 0.5f);
+	static_assert(ProximityReachScale(kProximityReachFrames) == 1.0f);
 	static_assert(!ShadowEligible(false, 0, true, false));
 	static_assert(ShadowEligible(false, 0, true, true));
 	static_assert(ShadowEligible(true, 0, true, false));
