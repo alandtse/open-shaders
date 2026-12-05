@@ -45,6 +45,15 @@ namespace DX12Native
 				&desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(result.put())));
 			return result;
 		}
+		winrt::com_ptr<ID3D12Resource> LocalBuffer(ID3D12Device* device, UINT64 bytes)
+		{
+			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes);
+			winrt::com_ptr<ID3D12Resource> result;
+			DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
+				&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(result.put())));
+			return result;
+		}
 		void WriteUpload(ID3D12Resource* resource, const void* bytes, size_t count)
 		{
 			const D3D12_RANGE noRead{ 0, 0 };
@@ -317,8 +326,10 @@ namespace DX12Native
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
-				replacement->shadowSourceWords = UploadBuffer(requested.d3d12Device.get(),
-					(kClusterLightLimit / 32u) * sizeof(std::array<uint32_t, 2>));
+				replacement->lightRecords = LocalBuffer(requested.d3d12Device.get(), lightBytes);
+				constexpr auto sourceBytes = (kClusterLightLimit / 32u) * sizeof(std::array<uint32_t, 2>);
+				replacement->shadowSourceUpload = UploadBuffer(requested.d3d12Device.get(), sourceBytes);
+				replacement->shadowSourceWords = LocalBuffer(requested.d3d12Device.get(), sourceBytes);
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 					requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
@@ -342,6 +353,7 @@ namespace DX12Native
 				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
 					slot->uploadedInventoryRevision = 0;
 					slot->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+					slot->lightRecords = LocalBuffer(requested.d3d12Device.get(), lightBytes);
 				}
 				DX::ThrowIfFailed(slot->allocator->Reset());
 				DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));
@@ -363,7 +375,8 @@ namespace DX12Native
 			// Build one compact source-to-shadow bitset and rank prefix per inventory
 			// revision. Cluster membership can then be intersected word-wise instead
 			// of testing every shadow emitter in every receiver invocation.
-			if (slot->uploadedInventoryRevision != inventory.revision) {
+			const bool uploadChanged = slot->uploadedInventoryRevision != inventory.revision;
+			if (uploadChanged) {
 				WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
 				std::array<std::array<uint32_t, 2>, kClusterLightLimit / 32u> words{};
 				bool validMapping = true;
@@ -382,7 +395,7 @@ namespace DX12Native
 					word[1] = prefix;
 					prefix += uint32_t(std::popcount(word[0]));
 				}
-				WriteUpload(slot->shadowSourceWords.get(), words.data(), sizeof(words));
+				WriteUpload(slot->shadowSourceUpload.get(), words.data(), sizeof(words));
 				slot->clusterMappingValid = validMapping && prefix == lightCount;
 				slot->uploadedInventoryRevision = inventory.revision;
 			}
@@ -440,7 +453,7 @@ namespace DX12Native
 			gpu.ptr += step;
 			command->SetComputeRootDescriptorTable(5, gpu);
 			command->SetComputeRootShaderResourceView(6, slot->shadowSourceWords->GetGPUVirtualAddress());
-			command->SetComputeRootShaderResourceView(2, slot->lightUpload->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(2, slot->lightRecords->GetGPUVirtualAddress());
 			command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
 			command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
@@ -450,6 +463,19 @@ namespace DX12Native
 			if (timed)
 				command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
 #endif
+			if (uploadChanged) {
+				// Default-heap buffers implicitly promote from COMMON to COPY_DEST.
+				// The transition orders the uploads before the dependent compute reads.
+				command->CopyBufferRegion(slot->lightRecords.get(), 0, slot->lightUpload.get(), 0,
+					size_t(lightCount) * sizeof(PackedNativeLight));
+				command->CopyBufferRegion(slot->shadowSourceWords.get(), 0, slot->shadowSourceUpload.get(), 0,
+					slot->shadowSourceWords->GetDesc().Width);
+				const D3D12_RESOURCE_BARRIER inputs[]{
+					CD3DX12_RESOURCE_BARRIER::Transition(slot->lightRecords.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+					CD3DX12_RESOURCE_BARRIER::Transition(slot->shadowSourceWords.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+				};
+				command->ResourceBarrier(UINT(std::size(inputs)), inputs);
+			}
 			if (slices) {
 				const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				command->ResourceBarrier(1, &start);

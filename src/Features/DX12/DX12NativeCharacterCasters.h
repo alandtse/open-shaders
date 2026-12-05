@@ -32,7 +32,8 @@ namespace DX12Native
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
-		uint32_t allowedAge = 0, rigidInstances = 0;
+		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0;
+		std::vector<uint32_t> topologyIndices;
 		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
 		winrt::com_ptr<ID3D12Fence> readyFence;
@@ -541,13 +542,15 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottomInput{};
 				bottomInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 				bottomInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-				bottomInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+				bottomInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD |
+					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				bottomInput.NumDescs = 1;
 				bottomInput.pGeometryDescs = &geometry;
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS topInput{};
 				topInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				topInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-				topInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+				topInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD |
+					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				topInput.NumDescs = 1;
 				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottomInfo{}, topInfo{};
 				device->GetRaytracingAccelerationStructurePrebuildInfo(&bottomInput, &bottomInfo);
@@ -555,7 +558,8 @@ namespace DX12Native
 				if (!bottomInfo.ResultDataMaxSizeInBytes || !topInfo.ResultDataMaxSizeInBytes ||
 					!bottomInfo.ScratchDataSizeInBytes || !topInfo.ScratchDataSizeInBytes)
 					throw std::runtime_error("Character caster AS unsupported");
-				const uint64_t scratchBytes = std::max(bottomInfo.ScratchDataSizeInBytes, topInfo.ScratchDataSizeInBytes);
+				const uint64_t scratchBytes = std::max({ bottomInfo.ScratchDataSizeInBytes, topInfo.ScratchDataSizeInBytes,
+					bottomInfo.UpdateScratchDataSizeInBytes, topInfo.UpdateScratchDataSizeInBytes });
 				const uint64_t positionBytes = snapshot.vertices.size() * 12ull;
 				uint64_t required = 0;
 				const auto add = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {
@@ -594,6 +598,12 @@ namespace DX12Native
 					return;
 				}
 
+				// Refits preserve identical triangle connectivity. Periodic full builds
+				// bound BVH quality loss from accumulated animated deformation.
+				constexpr uint32_t kMaxActorRefits = 16;
+				const bool refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
+					(*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
+					(*selected)->actorRefits < kMaxActorRefits;
 				reusedUnsubmitted = reuse;
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
@@ -621,7 +631,8 @@ namespace DX12Native
 				} else {
 					UpdateTable(next->bind.get(), snapshot.vertices);
 					UpdateTable(next->palette.get(), snapshot.bones);
-					UpdateTable(next->indices.get(), snapshot.indices);
+					if (!refit)
+						UpdateTable(next->indices.get(), snapshot.indices);
 				}
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
@@ -656,6 +667,10 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 				build.Inputs = bottomInput;
 				build.DestAccelerationStructureData = next->bottom->GetGPUVirtualAddress();
+				if (refit) {
+					build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+					build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+				}
 				build.ScratchAccelerationStructureData = next->scratch->GetGPUVirtualAddress();
 				cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 				const std::array barriers{ CD3DX12_RESOURCE_BARRIER::UAV(next->bottom.get()), CD3DX12_RESOURCE_BARRIER::UAV(next->scratch.get()) };
@@ -663,6 +678,11 @@ namespace DX12Native
 				build.Inputs = topInput;
 				build.Inputs.InstanceDescs = next->instance->GetGPUVirtualAddress();
 				build.DestAccelerationStructureData = next->acceleration->GetGPUVirtualAddress();
+				build.SourceAccelerationStructureData = 0;
+				if (refit) {
+					build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+					build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+				}
 				cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 				const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(next->acceleration.get());
 				cmd->ResourceBarrier(1, &ready);
@@ -675,6 +695,9 @@ namespace DX12Native
 				const auto value = ++nextFence;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
 				next->readyValue = value;
+				if (!refit)
+					next->topologyIndices = std::move(snapshot.indices);
+				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
 				current = std::move(next);
 				failure.clear();
 			} catch (const std::exception& e) {

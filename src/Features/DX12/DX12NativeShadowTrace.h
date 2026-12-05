@@ -40,7 +40,7 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		globals::FrameBuffer camera{};
 		std::shared_ptr<const void> clusterOwner;
-		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, shadowSourceWords;
+		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, lightRecords, shadowSourceUpload, shadowSourceWords;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
