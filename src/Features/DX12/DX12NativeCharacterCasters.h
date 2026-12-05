@@ -38,7 +38,7 @@ namespace DX12Native
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
-		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0, opaqueIndexCount = 0;
+		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0, opaqueIndexCount = 0, alphaGroup = UINT32_MAX;
 		std::vector<uint32_t> topologyIndices;
 		CasterBounds bounds;
 		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource, deformingSource;
@@ -50,9 +50,10 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 
-		ID3D12Resource* AlphaCoverage() const
+		ID3D12Resource* AlphaCoverage(uint32_t group) const
 		{
-			return deformingSource ? deformingSource->alphaCoverage.get() : alphaCoverage.get();
+			const auto& source = group == 0u ? actorSource : group == 1u ? playerSource : deformingSource;
+			return source ? source->alphaCoverage.get() : alphaGroup == group ? alphaCoverage.get() : nullptr;
 		}
 		bool Submitted(uint32_t expectedFrame, uint32_t expectedScope) const
 		{
@@ -357,93 +358,44 @@ namespace DX12Native
 			return true;
 		}
 
-		static Snapshot Capture(bool playerOnly)
+		struct AlphaPart
 		{
-			Snapshot result;
-			uint32_t actors = 0;
-			Util::ForEachLoadedActor([&](RE::Actor* actor) {
-				if (!actor || (actor == RE::PlayerCharacter::GetSingleton()) != playerOnly || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
-					return;
-				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
-				if (!root)
-					return;
-				++actors;
-				Util::ForEachGeometry(root.get(), [&](RE::BSGeometry* geometry) {
-					if (result.parts < kMaxParts && result.vertices.size() < kMaxVertices &&
-						!CapturePart(geometry, result))
-						++result.rejected;
-				});
-			});
-			return result;
+			size_t firstIndex, indexCount, firstVertex;
+			AlphaMaterial material;
+			std::shared_ptr<const AlphaImage> image;
+			std::vector<AlphaVertex> vertices;
+		};
+
+		static bool CaptureSnapshotPart(RE::BSGeometry* geometry, Snapshot& result, std::vector<AlphaPart>& alphaParts,
+			bool allowUnskinnedDynamic = false)
+		{
+			if (!geometry)
+				return false;
+			const auto& runtime = geometry->GetGeometryRuntimeData();
+			const bool tested = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting();
+			if (!tested)
+				return CapturePart(geometry, result, allowUnskinnedDynamic);
+			const auto* property = runtime.shaderProperty.get();
+			if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get() ||
+				!property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
+				return false;
+			auto material = CaptureAlphaMaterial(*runtime.alphaProperty,
+				*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material));
+			if (!material)
+				return false;
+			auto image = AlphaTextureCache::Shared().Request(material->path);
+			if (!image)
+				return false;
+			AlphaPart part{ result.indices.size(), 0, result.vertices.size(), std::move(*material), std::move(image), {} };
+			if (!CapturePart(geometry, result, allowUnskinnedDynamic, &part.material, &part.vertices))
+				return false;
+			part.indexCount = result.indices.size() - part.firstIndex;
+			alphaParts.push_back(std::move(part));
+			return true;
 		}
 
-		// Non-actor deforming surfaces reuse the existing skinning/refit path with their own full-rate snapshot.
-		Snapshot CaptureDeforming(uint32_t frame, uint32_t scope)
+		static Snapshot FinishSnapshot(Snapshot result, const std::vector<AlphaPart>& alphaParts)
 		{
-			Snapshot result;
-			struct AlphaPart
-			{
-				size_t firstIndex, indexCount, firstVertex;
-				AlphaMaterial material;
-				std::shared_ptr<const AlphaImage> image;
-				std::vector<AlphaVertex> vertices;
-			};
-			std::vector<AlphaPart> alphaParts;
-			if (deformingScope != scope)
-				return result;
-			std::erase_if(deformingMeshes, [frame](const auto& entry) { return frame - entry.second.second > 1u; });
-			for (const auto& entry : deformingMeshes) {
-				auto* geometry = entry.second.first.get();
-				if (!geometry || geometry->GetAppCulled() || result.parts >= kMaxParts || result.vertices.size() >= kMaxVertices)
-					continue;
-				bool read = false;
-				auto* reference = Util::FindSceneOwner(geometry, false, &read);
-				if (!read || !reference || reference->IsActor() || !reference->Is3DLoaded())
-					continue;
-				const auto* cell = reference->GetParentCell();
-				const auto* world = cell && cell->IsExteriorCell() ? reference->GetWorldspace() : nullptr;
-				if (!cell || !cell->IsAttached() || (cell->IsExteriorCell() && !world) ||
-					scope != (world ? world->GetFormID() : cell->GetFormID()))
-					continue;
-				const auto* referenceRoot = reference->Get3D(false);
-				const RE::NiAVObject* ancestor = geometry;
-				for (uint32_t depth = 0; ancestor && ancestor != referenceRoot && depth < 16u; ++depth)
-					ancestor = ancestor->parent;
-				if (!referenceRoot || ancestor != referenceRoot)
-					continue;
-				const auto& runtime = geometry->GetGeometryRuntimeData();
-				const bool tested = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting();
-				if ((!runtime.skinInstance && !geometry->AsDynamicTriShape() && !tested) ||
-					(runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !tested))
-					continue;
-				if (!tested) {
-					if (!CapturePart(geometry, result, true))
-						++result.rejected;
-					continue;
-				}
-				const auto* property = runtime.shaderProperty.get();
-				if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get() ||
-					!property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
-					++result.rejected;
-					continue;
-				}
-				auto material = CaptureAlphaMaterial(*runtime.alphaProperty,
-					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material));
-				if (!material) {
-					++result.rejected;
-					continue;
-				}
-				auto image = AlphaTextureCache::Shared().Request(material->path);
-				if (!image)
-					continue;
-				AlphaPart part{ result.indices.size(), 0, result.vertices.size(), std::move(*material), std::move(image), {} };
-				if (!CapturePart(geometry, result, true, &part.material, &part.vertices)) {
-					++result.rejected;
-					continue;
-				}
-				part.indexCount = result.indices.size() - part.firstIndex;
-				alphaParts.push_back(std::move(part));
-			}
 			if (alphaParts.empty()) {
 				result.opaqueIndexCount = uint32_t(result.indices.size());
 				return result;
@@ -480,6 +432,64 @@ namespace DX12Native
 			}
 			result.coverage.insert(result.coverage.end(), imageWords.begin(), imageWords.end());
 			return result;
+		}
+		static Snapshot Capture(bool playerOnly)
+		{
+			Snapshot result;
+			std::vector<AlphaPart> alphaParts;
+			uint32_t actors = 0;
+			Util::ForEachLoadedActor([&](RE::Actor* actor) {
+				if (!actor || (actor == RE::PlayerCharacter::GetSingleton()) != playerOnly || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
+					return;
+				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
+				if (!root)
+					return;
+				++actors;
+				Util::ForEachGeometry(root.get(), [&](RE::BSGeometry* geometry) {
+					if (result.parts < kMaxParts && result.vertices.size() < kMaxVertices &&
+						!CaptureSnapshotPart(geometry, result, alphaParts))
+						++result.rejected;
+				});
+			});
+			return FinishSnapshot(std::move(result), alphaParts);
+		}
+
+		// Non-actor deforming surfaces reuse the existing skinning/refit path with their own full-rate snapshot.
+		Snapshot CaptureDeforming(uint32_t frame, uint32_t scope)
+		{
+			Snapshot result;
+			std::vector<AlphaPart> alphaParts;
+			if (deformingScope != scope)
+				return result;
+			std::erase_if(deformingMeshes, [frame](const auto& entry) { return frame - entry.second.second > 1u; });
+			for (const auto& entry : deformingMeshes) {
+				auto* geometry = entry.second.first.get();
+				if (!geometry || geometry->GetAppCulled() || result.parts >= kMaxParts || result.vertices.size() >= kMaxVertices)
+					continue;
+				bool read = false;
+				auto* reference = Util::FindSceneOwner(geometry, false, &read);
+				if (!read || !reference || reference->IsActor() || !reference->Is3DLoaded())
+					continue;
+				const auto* cell = reference->GetParentCell();
+				const auto* world = cell && cell->IsExteriorCell() ? reference->GetWorldspace() : nullptr;
+				if (!cell || !cell->IsAttached() || (cell->IsExteriorCell() && !world) ||
+					scope != (world ? world->GetFormID() : cell->GetFormID()))
+					continue;
+				const auto* referenceRoot = reference->Get3D(false);
+				const RE::NiAVObject* ancestor = geometry;
+				for (uint32_t depth = 0; ancestor && ancestor != referenceRoot && depth < 16u; ++depth)
+					ancestor = ancestor->parent;
+				if (!referenceRoot || ancestor != referenceRoot)
+					continue;
+				const auto& runtime = geometry->GetGeometryRuntimeData();
+				const bool tested = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting();
+				if ((!runtime.skinInstance && !geometry->AsDynamicTriShape() && !tested) ||
+					(runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !tested))
+					continue;
+				if (!CaptureSnapshotPart(geometry, result, alphaParts, true))
+					++result.rejected;
+			}
+			return FinishSnapshot(std::move(result), alphaParts);
 		}
 
 		void Initialize(const GraphicsBackend& backend)
@@ -880,6 +890,7 @@ namespace DX12Native
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
 				next->bounds = snapshot.bounds;
 				next->opaqueIndexCount = opaqueCount;
+				next->alphaGroup = group;
 				if (!reuse)
 					next->allocationBytes = required;
 				next->root = root;
@@ -909,7 +920,7 @@ namespace DX12Native
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 				instance.InstanceMask = 0xff;
-				instance.InstanceID = hasAlpha ? kAlphaInstanceID : 0u;
+				instance.InstanceID = hasAlpha ? AlphaInstanceID(group) : 0u;
 				instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
 				if (reuse) {
 					UpdateTable(next->instance.get(), std::vector{ instance });
@@ -1043,7 +1054,7 @@ namespace DX12Native
 						continue;
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
-					instance.InstanceID = actor->alphaCoverage ? kAlphaInstanceID : UINT(instances.size());
+					instance.InstanceID = actor->alphaCoverage ? AlphaInstanceID(actor->alphaGroup) : UINT(instances.size());
 					instance.InstanceMask = 0xff;
 					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);

@@ -1,4 +1,5 @@
 #include "Features/DX12/DX12MeshKey.h"
+#include "Features/DX12/NativeAlphaCoverageData.h"
 #include "Features/DX12/NativeCasterSource.h"
 #include "Features/DX12/ScenePrepMath.h"
 
@@ -231,4 +232,47 @@ TEST_CASE("Meshes share a content key only when vertices and indices match", "[d
 	CHECK(key(positions, indices) == key(copy, indices));
 	CHECK_FALSE(key(positions, indices) == key(positions, flipped));
 	CHECK_FALSE(key(positions, indices) == key(moved, indices));
+}
+
+TEST_CASE("Alpha BLAS keys distinguish opaque triangles from cutouts", "[dx12][alpha]")
+{
+	const std::array<float, 9> positions{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+	const std::array<uint32_t, 3> indices{ 0, 1, 2 };
+	const auto p = std::as_bytes(std::span(positions)), i = std::as_bytes(std::span(indices));
+	CHECK_FALSE(DX12::MeshKey(p, i) == DX12::MeshKey(p, i, true));
+	CHECK(DX12::MeshKey(p, i, true) == DX12::MeshKey(p, i, true));
+}
+
+TEST_CASE("Native alpha records preserve texture coordinates and coverage state", "[dx12][alpha]")
+{
+	using namespace DX12Native;
+	AlphaMaterial material;
+	material.path = "textures/banner.dds";
+	material.threshold = 0.5f;
+	material.materialAlpha = 0.75f;
+	material.comparison = 4;
+	material.clampMode = 2;
+	const auto original = AlphaMaterialKey(material);
+	auto changed = material;
+	changed.threshold = 0.25f;
+	CHECK_FALSE(original == AlphaMaterialKey(changed));
+	changed = material;
+	changed.clampMode = 3;
+	CHECK_FALSE(original == AlphaMaterialKey(changed));
+	AlphaImage image;
+	image.width = 16;
+	image.height = 32;
+	const auto record = PackAlphaTriangle({ 0, 0, 1 }, { 1, 0, 0.5f }, { 0, 1, 0 }, material, image, 48);
+	CHECK(std::bit_cast<float>(record[2]) == 1.0f);
+	CHECK(std::bit_cast<float>(record[7]) == 0.5f);
+	CHECK(std::bit_cast<float>(record[9]) == 0.75f);
+	CHECK(std::bit_cast<float>(record[10]) == 0.5f);
+	CHECK(record[11] == 4u);
+	CHECK(record[12] == 2u);
+	CHECK(record[13] == 48u);
+	CHECK(record[14] == 16u);
+	CHECK(record[15] == 32u);
+	CHECK(AlphaInstanceID(0) != AlphaInstanceID(1));
+	CHECK(AlphaInstanceID(1) != AlphaInstanceID(2));
+	CHECK(AlphaInstanceID(0) != AlphaInstanceID(2));
 }

@@ -11,6 +11,7 @@
 namespace DX12Native
 {
 	inline constexpr uint32_t kAlphaInstanceID = 0x00ffffffu;
+	inline constexpr uint32_t AlphaInstanceID(uint32_t group) { return group == 2u ? kAlphaInstanceID : kAlphaInstanceID - 1u - group; }
 	inline constexpr uint64_t kAlphaCacheBytes = 256ull * 1024u * 1024u;
 	inline constexpr uint64_t kAlphaMaxAssetBytes = 64ull * 1024u * 1024u;
 	struct AlphaVertex { float u, v, alpha; };

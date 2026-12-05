@@ -3,6 +3,8 @@
 // Dynamic alpha triangles have a stable reserved InstanceID; primitive indices address 64-byte records.
 ByteAddressBuffer NativeAlphaWords : register(t6);
 ByteAddressBuffer NativeStaticAlphaWords : register(t7);
+ByteAddressBuffer NativeNpcAlphaWords : register(t8);
+ByteAddressBuffer NativePlayerAlphaWords : register(t9);
 static const uint kNativeAlphaInstanceID = 0x00ffffffu;
 int NativeAlphaAddress(int p, int n, bool wrap)
 {
@@ -52,6 +54,10 @@ bool NativeAlphaAccept(uint instance, uint primitive, float2 bary)
 {
 	if (instance == kNativeAlphaInstanceID)
 		return NativeAlphaAcceptFrom(NativeAlphaWords, primitive, bary);
+	if (instance == kNativeAlphaInstanceID - 1u)
+		return NativeAlphaAcceptFrom(NativeNpcAlphaWords, primitive, bary);
+	if (instance == kNativeAlphaInstanceID - 2u)
+		return NativeAlphaAcceptFrom(NativePlayerAlphaWords, primitive, bary);
 	return NativeAlphaAcceptFrom(NativeStaticAlphaWords, instance + primitive, bary);
 }
 #endif
