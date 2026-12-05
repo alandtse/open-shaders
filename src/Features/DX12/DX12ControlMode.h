@@ -9,4 +9,9 @@ namespace DX12Native
 	{
 		return authored || distinctSources >= kShadowPromotionThreshold;
 	}
+	// Particle provenance cannot promote a light when Overdrive is disabled.
+	constexpr bool ShadowEligible(bool authored, uint32_t nonParticleSources, bool hasParticles, bool overdrive)
+	{
+		return ShadowEligible(authored, nonParticleSources) || (hasParticles && overdrive);
+	}
 }

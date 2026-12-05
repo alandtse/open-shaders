@@ -56,7 +56,7 @@ namespace NativeLLF
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;
 		bool forcePortalStrict = false;
-		uint32_t particleMode = 0;
+		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;
@@ -94,7 +94,6 @@ namespace NativeLLF
 		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
 		/** @brief Build the native light record for first-person or menu geometry. */
 		ClusteredLighting::LightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
-		static void ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter);
 		/** @brief Engine-owned observation only. The native pool produces the inventory. */
 		void ObserveFrame(uint32_t frame);
 		/** @brief Immutable selection for all consumers of this render frame. */

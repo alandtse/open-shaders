@@ -43,10 +43,9 @@ void DX12NativeScene::DrawSettings()
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
-		int particleMode = int(ParticleLightMode());
-		const char* particleModes[]{ T("menu.dx12.overdrive.particle_original", "Original"), T("menu.dx12.overdrive.particle_point", "Point"), T("menu.dx12.overdrive.particle_spot", "Spot") };
-		if (ImGui::Combo(T("menu.dx12.overdrive.particle_type", "Particle light type"), &particleMode, particleModes, int(std::size(particleModes))))
-			particleLightMode.store(uint32_t(particleMode));
+		bool overdrive = RTShadowsOverdrive();
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.rt_shadows", "RT Shadows Overdrive"), &overdrive))
+			rtShadowsOverdrive.store(overdrive, std::memory_order_relaxed);
 	}
 }
 
@@ -130,7 +129,7 @@ void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
-	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
+	rtShadowsOverdrive.store(overdrive.value("RTShadowsOverdrive", false));
 	const auto profile = input.value("FullRT", json::object());
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
@@ -157,13 +156,13 @@ void DX12NativeScene::SaveSettings(json& output)
 							   { "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 							   { "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
-		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() } } } };
+		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
 }
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
 	forcePortalStrict.store(false);
-	particleLightMode.store(0u);
+	rtShadowsOverdrive.store(false);
 	halfRateNPC.store(false, std::memory_order_relaxed);
 	halfRatePlayer.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);

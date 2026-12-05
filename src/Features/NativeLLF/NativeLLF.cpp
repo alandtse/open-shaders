@@ -402,23 +402,6 @@ namespace NativeLLF
 		return value;
 	}
 
-	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter)
-	{
-		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
-		if (!mode)
-			return;
-		value.lightFlags.reset(F::Spot);
-		value.lightFlags.set(F::OmniDirectional);
-		value.nativeSpot = {};
-		if (mode == 2u) {
-			value.nativeSpot = EmitterCone(emitter, 90.0f);
-			if (value.nativeSpot.w > 0.0f) {
-				value.lightFlags.reset(F::OmniDirectional);
-				value.lightFlags.set(F::Spot);
-			}
-		}
-	}
-
 	std::optional<float> Producer::GetPointLuminance(const RE::NiLight* light, const RE::NiLight* reference, const RE::NiPoint3& target) const
 	{
 		if (light == reference)
@@ -456,13 +439,13 @@ namespace NativeLLF
 		for (uint32_t index = 0; index < frame->sources.size(); ++index) {
 			const auto& source = frame->sources[index];
 			const auto& data = frame->raster[index];
-			const bool particle = data.lightFlags.any(F::Particle);
+			const bool particle = !source.particleSources.empty();
 			if (source.light.runtimeIdentity ||
 				!(particle ? frame->particleDetectionEnabled : source.prepared) ||
 				(referenceEntry != frame->sourceIndices.end() && referenceEntry->second == index))
 				continue;
 
-			const float contribution = EvaluateEmitterLuminance(source, data, target, particle);
+			const float contribution = EvaluateEmitterLuminance(source, data, target, false);
 			if (contribution > 0.0f) {
 				luminance += contribution;
 				++hits;
@@ -489,7 +472,8 @@ namespace NativeLLF
 			float3 color{};
 			bool enabled = false;
 		};
-		uint32_t frame = 0, cell = 0, scope = 0, interval = 1, particleMode = 0;
+		uint32_t frame = 0, cell = 0, scope = 0, interval = 1;
+		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
 		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0;
 		bool forcePortalStrict = false, particleDetection = false;
@@ -696,7 +680,7 @@ namespace NativeLLF
 			frame->particleDetectionEnabled = input.particleDetection;
 			frame->settings = input.settings;
 			frame->forcePortalStrict = input.forcePortalStrict;
-			frame->particleMode = input.particleMode;
+			frame->rtShadowsOverdrive = input.rtShadowsOverdrive;
 			frame->contextEpoch = input.contextEpoch;
 			frame->settingsRevision = input.settingsRevision;
 
@@ -863,7 +847,14 @@ namespace NativeLLF
 			std::vector<std::vector<uint32_t>> provenance;
 			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance);
 			for (size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex) {
-				const auto& particle = particles[particleIndex];
+				auto particle = particles[particleIndex];
+				// NativeLLF publishes particle-derived emitters as ordinary point lights.
+				// Provenance remains CPU-side; do not select particle shading in FXC.
+				particle.lightFlags.reset(F::Particle);
+				particle.lightFlags.reset(F::Simple);
+				particle.lightFlags.reset(F::Spot);
+				particle.lightFlags.set(F::OmniDirectional);
+				particle.nativeSpot = {};
 				if (!Valid(particle))
 					continue;
 				Source record{};
@@ -904,7 +895,8 @@ namespace NativeLLF
 			originalIdentities.reserve(frame->sources.size());
 			for (size_t i = 0; i < frame->sources.size(); ++i) {
 				auto& source = frame->sources[i];
-				source.light.nativeShadowEligible = source.authoredShadowCaster;
+				source.light.nativeShadowEligible = DX12Native::ShadowEligible(source.authoredShadowCaster,
+					 source.particleSources.empty() ? 1u : 0u, !source.particleSources.empty(), frame->rtShadowsOverdrive);
 				originalIdentities.push_back(source.light.runtimeIdentity);
 				(source.prepared ? prepared : runtime).push_back(i);
 			}
@@ -978,7 +970,7 @@ namespace NativeLLF
 				DX12Native::FullShadowDetail::WeightedCentre centre;
 				bool stationary = source.flickers;
 				bool hasAuthored = false;
-				uint32_t distinct = 0;
+				uint32_t distinct = 0, nonParticleSources = 0;
 				std::unordered_set<uint32_t> particleMembers;
 				bool allStrict = raster.lightFlags.any(F::PortalStrict);
 				std::array<uint32_t, 4> rooms{};
@@ -993,9 +985,10 @@ namespace NativeLLF
 					const auto& value = member.light;
 					const auto& data = frame->raster[index];
 					hasAuthored |= member.authoredShadowCaster;
-					if (member.particleSources.empty())
+					if (member.particleSources.empty()) {
 						++distinct;
-					else
+						++nonParticleSources;
+					} else
 						for (uint32_t id : member.particleSources)
 							if (particleMembers.insert(id).second)
 								++distinct;
@@ -1034,7 +1027,8 @@ namespace NativeLLF
 				light.unifiedCount = count;
 				source.authoredShadowCaster = hasAuthored;
 				source.distinctSources = distinct;
-				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, distinct);
+				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, nonParticleSources,
+					!particleMembers.empty(), frame->rtShadowsOverdrive);
 				// A flickering cluster holds position, complete emission and radius for
 				// its stable membership. Do not let torch pulse change published radiance.
 				const uint64_t key = source.prepared && light.referenceID ?
@@ -1170,7 +1164,7 @@ namespace NativeLLF
 						continue;
 					}
 					outputIndex[i] = uint32_t(sources.size());
-					if (frame->raster[i].lightFlags.any(F::Particle))
+					if (!frame->sources[i].particleSources.empty())
 						++frame->particleCount;
 					sources.push_back(std::move(frame->sources[i]));
 					outputRaster.push_back(frame->raster[i]);
@@ -1415,7 +1409,7 @@ namespace NativeLLF
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings() &&
 			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
-			candidate->particleMode == scene.ParticleLightMode())
+			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive())
 			selected = candidate;
 		return selected;
 	}
@@ -1497,7 +1491,7 @@ namespace NativeLLF
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
 		input->forcePortalStrict = scene.ForcePortalStrict();
-		input->particleMode = scene.ParticleLightMode();
+		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
 		input->particleDetection = particleInput.DetectionEnabled();
 		const int eyeCount = static_cast<int>(Util::EyeCount());
 		for (int i = 0; i < eyeCount; ++i) {
@@ -1594,7 +1588,7 @@ namespace NativeLLF
 			}
 			input->prepared.push_back(std::move(entry));
 		}
-		input->particles = particleInput.CaptureNative(input->eyes[0], &Producer::ApplyParticleType, input->particleMode == 2u);
+		input->particles = particleInput.CaptureNative(input->eyes[0], nullptr, false);
 		return input;
 	}
 

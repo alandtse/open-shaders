@@ -32,7 +32,7 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawSettings() override;
 	void DrawDevSettings();
 	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
-	uint32_t ParticleLightMode() const { return particleLightMode.load(std::memory_order_relaxed); }
+	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
 	void RegisterUxActions() override;
@@ -110,7 +110,7 @@ private:
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
-	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
+	std::atomic<bool> rtShadowsOverdrive{ false };
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
