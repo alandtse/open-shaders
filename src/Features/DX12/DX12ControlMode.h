@@ -20,12 +20,24 @@ namespace DX12Native
 	{
 		if (!std::isfinite(distanceSquared) || distanceSquared < 0.0 || !std::isfinite(radius) || radius <= 0.0)
 			return false;
-		// Enter at 135% of the stabilized light radius; preserve 10% relative exit hysteresis.
-		constexpr double activationScale = 1.35;
+		// Enter at 150% of the stabilized light radius; preserve 10% relative exit hysteresis.
+		constexpr double activationScale = 1.50;
 		constexpr double exitHysteresis = 1.10;
 		const double boundary = radius * activationScale * (previouslyInside ? exitHysteresis : 1.0);
 		return distanceSquared <= boundary * boundary;
 	}
+	// The native light delivery ABI already includes an illumination multiplier.
+	// Ramp that value rather than changing the binary visibility consumer.
+	inline constexpr uint32_t kProximityFadeFrames = 6;
+	constexpr float ProximityEmissionScale(uint32_t elapsedFrames)
+	{
+		const float t = elapsedFrames >= kProximityFadeFrames ? 1.0f :
+			float(elapsedFrames) / float(kProximityFadeFrames);
+		return t * t * (3.0f - 2.0f * t);
+	}
+	static_assert(ProximityEmissionScale(0) == 0.0f);
+	static_assert(ProximityEmissionScale(3) == 0.5f);
+	static_assert(ProximityEmissionScale(6) == 1.0f);
 	static_assert(!ShadowEligible(false, 0, true, false));
 	static_assert(ShadowEligible(false, 0, true, true));
 	static_assert(ShadowEligible(true, 0, true, false));

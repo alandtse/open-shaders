@@ -27,6 +27,7 @@ namespace NativeLLF
 		float3 restPosition{};
 		bool authoredShadowCaster = false;
 		bool proximityShadowCaster = false;
+		uint32_t proximityStartFrame = 0;
 		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
 		uint32_t distinctSources = 1;

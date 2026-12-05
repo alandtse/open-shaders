@@ -202,8 +202,9 @@ bool StaticOccluded(RayDesc ray)
 	return ray.TMax > ray.TMin && IntersectsNativeScene(Scene, ray);
 }
 
-// A 4x4 region has four corner probes and one rotating interior validation
-// probe. All lanes first prove they are executing the same light and that
+// A 4x4 region has three rotating corner probes on ordinary frames and
+// all four corners plus an interior probe every fourth frame. All lanes
+// first prove they are executing the same light and that
 // the hardware wave contains complete, linearly mapped 4x4 regions.
 // If any region is mixed/uncertain, the entire wave is refined exactly;
 // this also supplies an edge guard inside that wave. No inactive lane is
@@ -238,22 +239,27 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const float span = max(length(u), length(v));
 	// A continuous, locally planar surface is required. Geometry identity,
 	// depth discontinuities, grazing or degenerate patches force exact rays.
-	const float tolerance = min(0.5f, max(0.02f, span * 0.02f));
+	const float tolerance = 1.05f * min(0.5f, max(0.02f, span * 0.02f));
 	const float2 uv = float2(inTile) / 3.0f;
 	const float3 expected = lerp(lerp(a, b, uv.x), lerp(c, d, uv.x), uv.y);
 	const float3 error = world - expected;
 	const bool receiverCoherent = all(surface == id) && isfinite(normal2) &&
 		normal2 > 1e-8f && isfinite(span) &&
 		abs(dot(world - a, normal)) <= tolerance * sqrt(normal2) &&
-		dot(error, error) <= max(0.25f, span * span * 0.04f);
+		dot(error, error) <= (1.05f * 1.05f) * max(0.25f, span * span * 0.04f);
 	[branch] if (!WaveActiveAllTrue(receiverCoherent))
 		return StaticOccluded(ray);
 
-	const uint phase = StaticValidationPhase & 3u;
-	const uint2 validation = uint2(1u + (phase & 1u), 1u + (phase >> 1u));
+	const uint phase = StaticValidationPhase & 15u;
+	const bool validate = (phase & 3u) == 0u;
+	const uint interiorPhase = phase >> 2u;
+	const uint2 validation = uint2(1u + (interiorPhase & 1u), 1u + (interiorPhase >> 1u));
+	const uint omitted = 1u + ((phase + interiorPhase) % 3u);
 	const bool corner = (inTile.x == 0u || inTile.x == 3u) &&
 		(inTile.y == 0u || inTile.y == 3u);
-	const bool probe = corner || all(inTile == validation);
+	const uint cornerIndex = (inTile.x == 3u ? 1u : 0u) + (inTile.y == 3u ? 2u : 0u);
+	const bool probe = (corner && (validate || cornerIndex != omitted)) ||
+		(validate && all(inTile == validation));
 	bool hit = false;
 	[branch] if (probe)
 		hit = StaticOccluded(ray);
@@ -266,7 +272,10 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const uint bottomLeft = WaveReadLaneAt(value, start + 24u);
 	const uint bottomRight = WaveReadLaneAt(value, start + 27u);
 	const uint interior = WaveReadLaneAt(value, start + validation.y * 8u + validation.x);
-	const bool consistent = all(uint4(topRight, bottomLeft, bottomRight, interior) == first);
+	const bool consistent = (topRight == first || (!validate && omitted == 1u)) &&
+		(bottomLeft == first || (!validate && omitted == 2u)) &&
+		(bottomRight == first || (!validate && omitted == 3u)) &&
+		(!validate || interior == first);
 	// Never interpolate mixed samples. Exact rays on both sides stabilize
 	// the boundary; probes already evaluated above do not run twice.
 	[branch] if (!WaveActiveAllTrue(consistent))

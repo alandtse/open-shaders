@@ -437,7 +437,7 @@ namespace DX12Native
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 				{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 				{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-				frame & 3u
+				frame & 15u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 

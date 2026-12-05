@@ -1189,18 +1189,19 @@ namespace NativeLLF
 			const auto proximityKey = [](const Source& source) -> uint64_t {
 				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
 			};
-			std::unordered_set<uint64_t> heldProximity;
+			std::unordered_map<uint64_t, uint32_t> heldProximity;
 			if (previous && previous->cell == frame->cell && previous->contextEpoch == frame->contextEpoch &&
 				previous->rtShadowsOverdrive) {
 				for (const auto& source : previous->sources)
 					if (source.proximityShadowCaster)
 						if (const auto key = proximityKey(source))
-							heldProximity.insert(key);
+							heldProximity.try_emplace(key, source.proximityStartFrame);
 			}
 			uint32_t proximityCount = 0;
 			if (frame->rtShadowsOverdrive && observation->playerPosition) {
 				const auto& player = *observation->playerPosition;
-				for (auto& source : frame->sources) {
+				for (size_t i = 0; i < frame->sources.size(); ++i) {
+					auto& source = frame->sources[i];
 					auto& light = source.light;
 					if (light.nativeShadowEligible || source.spot || !source.particleSources.empty())
 						continue;
@@ -1212,6 +1213,18 @@ namespace NativeLLF
 						light.radius, key != 0 && heldProximity.contains(key));
 					if (source.proximityShadowCaster) {
 						light.nativeShadowEligible = true;
+						const auto held = heldProximity.find(key);
+						source.proximityStartFrame = held != heldProximity.end() ? held->second : frame->frame;
+						// Use elapsed rendered frame numbers, not worker invocation counts.
+						// Unknown identities cannot safely retain a fade across publications.
+						const uint32_t elapsed = frame->frame - source.proximityStartFrame;
+						const float scale = key ? DX12Native::ProximityEmissionScale(
+							std::min(elapsed, DX12Native::kProximityFadeFrames - 1u) + 1u) : 1.0f;
+						// Apply after consolidation/stationary stabilization and before
+						// packing either consumer. Never feed faded values back into the
+						// stationary cache or change radius/attenuation/slot encoding.
+						light.fade *= scale;
+						frame->raster[i].fade *= scale;
 						++proximityCount;
 					}
 				}
