@@ -1,8 +1,6 @@
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
-// Receiver depth is an OUTPUT used only to validate the DX11 consumer.
-RWTexture2D<float> ReceiverDepth : register(u1);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
@@ -13,7 +11,6 @@ cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
 	row_major float4x4 InverseView;
-	row_major float4x4 ViewProjection;
 	float4 PositionAdjust;
 	uint2 Size;
 	uint LightCount;
@@ -40,28 +37,23 @@ groupshared uint TileLightMask[kTileLightWordCount];
 
 // The resident TLAS currently contains admitted opaque triangles. A closest
 // hit (not an any-hit shadow query) supplies the primary receiver position.
-// DX11 rejects the result if its actual raster receiver is not at this depth.
-float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, out uint3 identity)
+// The current-frame visibility is consumed directly; no raster-depth gate.
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray)
 {
-	identity = 0u;
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
 	while (query.Proceed()) {}
 	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
 		return -1.0f;
-	identity = uint3(query.CommittedInstanceIndex(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex());
 	return query.CommittedRayT();
 }
 
-bool TraceReceiver(uint2 packed, out uint2 p, out float3 world, out float depth, out uint3 identity)
+bool TraceReceiver(uint2 packed, out float3 world)
 {
-	p = 0;
 	world = 0;
-	depth = 0.0f;
-	identity = 0u;
 	if (any(packed >= PhysicalSize))
 		return false;
-	p = packed;
+	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
 	// Use the actual uploaded projection, not the Reverse Z feature setting.
@@ -103,31 +95,20 @@ bool TraceReceiver(uint2 packed, out uint2 p, out float3 world, out float depth,
 	ray.TMax = infiniteFar ? 3.402823466e+38f : sqrt(lengthSquared);
 	if (!all(isfinite(ray.Origin)))
 		return false;
-	float hit = ClosestReceiverDistance(Scene, ray, identity);
+	const float primaryMax = ray.TMax;
+	float hit = ClosestReceiverDistance(Scene, ray);
 	if (CharacterCastersEnabled != 0u) {
 		if (hit >= 0.0f)
 			ray.TMax = min(ray.TMax, hit);
-		uint3 movingIdentity;
-		const float moving = ClosestReceiverDistance(CharacterScene, ray, movingIdentity);
-		if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
+		const float moving = ClosestReceiverDistance(CharacterScene, ray);
+		if (moving >= 0.0f && (hit < 0.0f || moving < hit))
 			hit = moving;
-			identity = movingIdentity;
-			// Reserve the high bit to distinguish the two TLASes.
-			identity.x |= 0x80000000u;
-		}
 	}
-	if (!isfinite(hit) || hit < 0.0f)
+	// The native ray segment already enforces the camera near/far clip bounds.
+	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
-	const float3 relative = origin + ray.Direction * hit;
-	const float4 projected = mul(ViewProjection, float4(relative, 1.0f));
-	if (!all(isfinite(projected)) || abs(projected.w) < 1e-8f)
-		return false;
-	const float z = projected.z / projected.w;
-	world = relative + PositionAdjust.xyz;
-	if (!all(isfinite(world)) || !isfinite(z) || z <= 0.0f || z >= 1.0f)
-		return false;
-	depth = z;
-	return true;
+	world = ray.Origin + ray.Direction * hit;
+	return all(isfinite(world));
 }
 
 
@@ -183,13 +164,8 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 }
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
-	uint2 p;
 	float3 world;
-	float receiverDepth;
-	uint3 identity;
-	const bool valid = TraceReceiver(packed, p, world, receiverDepth, identity);
-	if (all(packed < PhysicalSize))
-		ReceiverDepth[packed] = valid ? receiverDepth : 0.0f;
+	const bool valid = TraceReceiver(packed, world);
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
 	const bool tiled = NativeOverdrive != 0u && UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;

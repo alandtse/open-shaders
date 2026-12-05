@@ -39,7 +39,6 @@ namespace DX12Native
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		globals::FrameBuffer camera{};
-		std::unique_ptr<WrappedResource> receiverDepth;
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -47,6 +46,12 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		uint64_t readyValue = 0, allocationBytes = 0;
+#ifdef TRACY_ENABLE
+		winrt::com_ptr<ID3D12QueryHeap> timestamps;
+		winrt::com_ptr<ID3D12Resource> timestampReadback;
+		uint64_t timestampFrequency = 0;
+		bool timingPending = false;
+#endif
 		uint32_t frame = 0, width = 0, height = 0;
 		uint32_t maskWidth = 0, maskHeight = 0;
 		std::vector<DX12::PreparedLight> debugLights;
@@ -123,6 +128,7 @@ namespace DX12Native
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		uint64_t nextFence = 0;
+		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
 		VideoMemoryBudget videoBudget;
 		bool initializationFailed = false;
 		bool failureLogged = false;

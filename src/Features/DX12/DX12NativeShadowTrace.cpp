@@ -28,7 +28,7 @@ namespace DX12Native
 		constexpr uint32_t kShadowThreadGroupSize = 8;
 		struct Constants
 		{
-			Matrix projectionInverse, viewInverse, viewProjection;
+			Matrix projectionInverse, viewInverse;
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, reserved;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
@@ -120,25 +120,22 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
-		D3D12_DESCRIPTOR_RANGE ranges[3]{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		D3D12_ROOT_PARAMETER params[7]{};
+		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
+		D3D12_ROOT_PARAMETER params[5]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[1].DescriptorTable = { 1, &ranges[0] };  // u1 primary receiver depth output
-		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable = { 1, &ranges[1] };  // u0 light visibility words
-		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[3].Descriptor.ShaderRegister = 2;  // t2 light records
-		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-		params[4].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
-		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[5].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
-		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[6].DescriptorTable = { 1, &ranges[2] };  // t4 completed world cluster words
+		params[1].DescriptorTable = { 1, &ranges[0] };  // u0 light visibility words
+		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[2].Descriptor.ShaderRegister = 2;  // t2 light records
+		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+		params[3].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
+		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[4].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
+		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[5].DescriptorTable = { 1, &ranges[1] };  // t4 completed world cluster words
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -176,6 +173,23 @@ namespace DX12Native
 		for (auto& slot : slots) {
 			if (!slot || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
 				continue;
+#ifdef TRACY_ENABLE
+			if (slot->timingPending && slot->timestampReadback && slot->timestampFrequency) {
+				void* mapped = nullptr;
+				const D3D12_RANGE read{ 0, 3 * sizeof(uint64_t) };
+				if (SUCCEEDED(slot->timestampReadback->Map(0, &read, &mapped))) {
+					const auto* ticks = static_cast<const uint64_t*>(mapped);
+					if (ticks[0] <= ticks[1] && ticks[1] <= ticks[2]) {
+						const double scale = 1000.0 / double(slot->timestampFrequency);
+						TracyPlot("NativeLLF.visibilityClearGpuMs", double(ticks[1] - ticks[0]) * scale);
+						TracyPlot("NativeLLF.visibilityTraceGpuMs", double(ticks[2] - ticks[1]) * scale);
+					}
+					const D3D12_RANGE noWrite{ 0, 0 };
+					slot->timestampReadback->Unmap(0, &noWrite);
+				}
+				slot->timingPending = false;
+			}
+#endif
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
 			slot->clusterOwner.reset();
@@ -252,12 +266,7 @@ namespace DX12Native
 			                   slot->lightVisibilityCapacity != lightCapacity;
 			if (fresh) {
 				auto replacement = std::make_shared<ShadowMaskFrame>();
-				const auto receiverDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, maskWidth, maskHeight,
-					1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
-				const auto receiverBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &receiverDesc).SizeInBytes;
-				if (!receiverBytes || receiverBytes == UINT64_MAX)
-					throw std::runtime_error("Native primary receiver allocation unsupported");
-				uint64_t allocation = receiverBytes;
+				uint64_t allocation = 0;
 				if (slices) {
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
@@ -286,10 +295,6 @@ namespace DX12Native
 					throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 				replacement->allocationBytes = allocation;
 				replacement->lightVisibilityCapacity = lightCapacity;
-				const D3D11_TEXTURE2D_DESC receiverTexture{ maskWidth, maskHeight, 1, 1, DXGI_FORMAT_R32_FLOAT,
-					{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
-				replacement->receiverDepth = std::make_unique<WrappedResource>(receiverTexture,
-					requested.d3d11Device.get(), requested.d3d12Device.get(), "DX12NativeScene::PrimaryReceiverDepth");
 				if (slices) {
 					D3D11_TEXTURE2D_DESC sliceDesc{};
 					sliceDesc.Width = maskWidth;
@@ -306,7 +311,7 @@ namespace DX12Native
 				D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 				descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-				descriptors.NumDescriptors = 3u;
+				descriptors.NumDescriptors = 2u;
 				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 				if (slices) {
@@ -321,6 +326,19 @@ namespace DX12Native
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
 					D3D12_COMMAND_LIST_TYPE_DIRECT, replacement->allocator.get(),
 					pipeline.get(), IID_PPV_ARGS(replacement->commands.put())));
+#ifdef TRACY_ENABLE
+				D3D12_QUERY_HEAP_DESC timing{};
+				timing.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+				timing.Count = 3;
+				const auto readHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+				const auto readBuffer = CD3DX12_RESOURCE_DESC::Buffer(3 * sizeof(uint64_t));
+				if (SUCCEEDED(requested.commandQueue->GetTimestampFrequency(&replacement->timestampFrequency)) &&
+					SUCCEEDED(requested.d3d12Device->CreateQueryHeap(&timing, IID_PPV_ARGS(replacement->timestamps.put())))) {
+					if (FAILED(requested.d3d12Device->CreateCommittedResource(&readHeap, D3D12_HEAP_FLAG_NONE, &readBuffer,
+						D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(replacement->timestampReadback.put()))))
+						replacement->timestamps = nullptr;
+				}
+#endif
 				slot = std::move(replacement);
 			} else {
 				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
@@ -355,7 +373,6 @@ namespace DX12Native
 			const Constants camera{
 				worldCamera.CameraProjInverse,
 				worldCamera.CameraViewInverse,
-				worldCamera.CameraViewProj,
 				worldCamera.CameraPosAdjust,
 				width, height, lightCount, 0u, maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
@@ -377,11 +394,6 @@ namespace DX12Native
 			const UINT step = requested.d3d12Device->GetDescriptorHandleIncrementSize(
 				D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
-			D3D12_UNORDERED_ACCESS_VIEW_DESC depth{};
-			depth.Format = DXGI_FORMAT_R32_FLOAT;
-			depth.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-			requested.d3d12Device->CreateUnorderedAccessView(slot->receiverDepth->resource.get(), nullptr, &depth, cpu);
-			cpu.ptr += step;
 
 			ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
 			D3D12_CPU_DESCRIPTOR_HANDLE clearCpu{};
@@ -410,40 +422,43 @@ namespace DX12Native
 			auto gpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
 			command->SetComputeRootDescriptorTable(1, gpu);
 			gpu.ptr += step;
-			command->SetComputeRootDescriptorTable(2, gpu);
-			gpu.ptr += step;
-			command->SetComputeRootDescriptorTable(6, gpu);
-			command->SetComputeRootShaderResourceView(3, slot->lightUpload->GetGPUVirtualAddress());
-			command->SetComputeRootConstantBufferView(4, slot->cameraUpload->GetGPUVirtualAddress());
-			command->SetComputeRootShaderResourceView(5, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
+			command->SetComputeRootDescriptorTable(5, gpu);
+			command->SetComputeRootShaderResourceView(2, slot->lightUpload->GetGPUVirtualAddress());
+			command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
+			command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 
-			const auto depthStart = CD3DX12_RESOURCE_BARRIER::Transition(
-				slot->receiverDepth->resource.get(), D3D12_RESOURCE_STATE_COMMON,
-				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			command->ResourceBarrier(1, &depthStart);
+#ifdef TRACY_ENABLE
+			const bool timed = slot->timestamps && slot->timestampReadback && slot->timestampFrequency;
+			if (timed)
+				command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+#endif
 			if (slices) {
 				const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				command->ResourceBarrier(1, &start);
 				auto lightGpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
-				lightGpu.ptr += step;
 				constexpr UINT lit[4]{};
 				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
 				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
 				command->ResourceBarrier(1, &cleared);
 			}
+#ifdef TRACY_ENABLE
+			if (timed)
+				command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+#endif
 			command->Dispatch((maskWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 				(maskHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+#ifdef TRACY_ENABLE
+			if (timed) {
+				command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+				command->ResolveQueryData(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, slot->timestampReadback.get(), 0);
+			}
+#endif
 			if (slices) {
 				// The UAV-to-COMMON transition orders the completed UAV writes.
 				const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 				command->ResourceBarrier(1, &end);
 			}
-			const std::array end{
-				CD3DX12_RESOURCE_BARRIER::Transition(slot->receiverDepth->resource.get(),
-					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
-			};
-			command->ResourceBarrier(UINT(end.size()), end.data());
 			DX::ThrowIfFailed(command->Close());
 
 			// These are queue-side dependencies, never CPU waits or render-thread stalls.
@@ -460,6 +475,14 @@ namespace DX12Native
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;
+#ifdef TRACY_ENABLE
+			slot->timingPending = timed;
+#endif
+			if (lastDispatchFrame != frame) {
+				lastDispatchFrame = frame;
+				dispatchesThisFrame = 0;
+			}
+			TracyPlot("NativeLLF.visibilityDispatchesPerFrame", int64_t(++dispatchesThisFrame));
 			if (slices) {
 				const auto ready = visibilityReady.Next();
 				DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityReady.fence12.get(), ready));
