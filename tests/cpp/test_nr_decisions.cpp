@@ -474,12 +474,12 @@ TEST_CASE("Only the values the model is created with ask for a rebuild", "[nr]")
 		change(changed);
 		return changed.CreationValuesDiffer(base);
 	};
-	REQUIRE(differs([](NR::Tuning& tuning) { tuning.style = 1; }));
-	REQUIRE(differs([](NR::Tuning& tuning) { tuning.intensity = 0.5f; }));
-	REQUIRE(differs([](NR::Tuning& tuning) { tuning.localToneStrength = 0.5f; }));
-	REQUIRE(differs([](NR::Tuning& tuning) { tuning.localStructureStrength = 0.5f; }));
-	REQUIRE(differs([](NR::Tuning& tuning) { tuning.skinStructureStrength = 0.5f; }));
 	REQUIRE(differs([](NR::Tuning& tuning) { tuning.useAutoMask = false; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.style = 1; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.intensity = 0.5f; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.localToneStrength = 0.5f; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.localStructureStrength = 0.5f; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.skinStructureStrength = 0.5f; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.colorStrength = 0.5f; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.skipFrameInterval = 3; }));
 }

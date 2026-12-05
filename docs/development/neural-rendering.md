@@ -67,9 +67,10 @@ The shift is rescaled in linear light to leave luminance alone and fades out as 
 display proxy approaches clipping (peak channel 0.85 to 0.98), because a clipped proxy carries no
 usable colour offset. It is multiplicative, so HDR range above the proxy's white is preserved.
 
-The six evaluation parameters are written in `NR::Runtime::Evaluate()`. Committing a tuning edit
-recreates the Feature 18 handles because the runtime can latch appearance tuning
-during creation. Existing config values are preserved when present. Missing or
+The six evaluation parameters are written in `NR::Runtime::Evaluate()`. The runtime reads style,
+intensity, tone, structure and skin at every evaluate (checked in game on 310.8 and 310.9.16), so
+editing them keeps the Feature 18 handles; only **Use NGX Automatic Mask** recreates them.
+Existing config values are preserved when present. Missing or
 invalid values use the defaults above and are bounded to the documented ranges.
 **Restore NR Defaults** resets all seven controls; **Reset NR History** invalidates
 both eye histories without changing tuning.

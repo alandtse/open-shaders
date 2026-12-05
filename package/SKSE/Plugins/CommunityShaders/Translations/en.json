@@ -6280,6 +6280,7 @@
     "feature.wetness_effects.rain_type_light_range": "Light: <2.5 mm/hr",
     "feature.wetness_effects.rain_type_moderate": "Moderate Rain",
     "feature.wetness_effects.rain_type_moderate_range": "Moderate: 2.5 - 7.5 mm/hr",
+    "feature.wetness_effects.rain_type_none": "No Rain",
     "feature.wetness_effects.rain_wetness": "Rain Wetness",
     "feature.wetness_effects.rain_wetness_analysis": "Rain & Wetness Analysis",
     "feature.wetness_effects.rain_wetness_default_format": "Rain Wetness: %.2f (default %.2f × %.1fx)",
