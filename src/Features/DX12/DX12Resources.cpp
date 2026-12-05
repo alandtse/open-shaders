@@ -22,6 +22,7 @@
 #include <array>
 #include <cmath>
 #include <magic_enum/magic_enum.hpp>
+#include <new>
 #include <ranges>
 #include <unordered_set>
 
@@ -559,6 +560,8 @@ namespace
 			return result;
 		}();
 		static_assert(std::ranges::all_of(labels, [](Label label) { return label != nullptr; }));
+		if (tile && tile->memoryDeferred)
+			return T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)");
 		const auto index = magic_enum::enum_index(tile ? tile->state : State::Requested);
 		return index ? labels[*index]() : T("menu.dx12.resources.status.unknown", "Unknown");
 	}
@@ -601,6 +604,30 @@ namespace
 					return grid.predictiveResident[i];
 		}
 		return {};
+	}
+
+	void DrawGeometryMemoryBudget()
+	{
+		if (auto* device = globals::d3d::device) {
+			winrt::com_ptr<IDXGIDevice> dxgiDevice;
+			winrt::com_ptr<IDXGIAdapter> adapter;
+			if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) &&
+				SUCCEEDED(dxgiDevice->GetAdapter(adapter.put()))) {
+				const auto adapter3 = adapter.try_as<IDXGIAdapter3>();
+				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+				if (adapter3 && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget) {
+					const auto budget = DX12Native::VideoMemoryBudget::Evaluate(info.Budget, info.CurrentUsage, 0);
+					constexpr double mib = double(DX12Native::VideoMemoryBudget::kMiB);
+					ImGui::Text(T("menu.dx12.resources.dxgi_budget", "DXGI local memory: %.1f / %.1f MiB"),
+						double(budget.localUsage) / mib, double(budget.localBudget) / mib);
+					ImGui::ProgressBar(float(std::min(1.0, double(budget.localUsage) / double(budget.localBudget))));
+					ImGui::Text(T("menu.dx12.resources.dxgi_headroom", "Available after reserve: %.1f MiB"),
+						double(budget.effectiveBytes) / mib);
+				}
+			}
+		}
+		ImGui::Text(T("menu.dx12.resources.cpu_headroom", "Available preparation memory: %.1f MiB"),
+			double(DX12::AvailablePreparationMemory()) / (1024.0 * 1024.0));
 	}
 
 	/** @brief A consolidated interior occupies one active tile, not a predictive grid. */
@@ -930,6 +957,7 @@ void DX12Resources::DrawResourceStatus()
 	}
 	const auto snapshot = GetGrid();
 	const auto timing = GetPreparationStats();
+	DrawGeometryMemoryBudget();
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
 		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));

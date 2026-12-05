@@ -167,7 +167,7 @@ namespace DX12Native
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid));
 				return;
 			}
-			if (outstanding >= kPacketLimit || !DX12::HasAvailableSystemMemory(bytes))
+			if (outstanding >= kPacketLimit)
 				return;
 			captured.insert(id);
 			pending.insert(id);
@@ -183,6 +183,9 @@ namespace DX12Native
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (!scheduler)
+				return;
+			DX12::PreparationMemoryReservation allocation(bytes + sizeof(Packet));
+			if (!allocation)
 				return;
 			Packet packet;
 			packet.identity = id;
@@ -244,6 +247,10 @@ namespace DX12Native
 			if (closing || packet.generation != generation)
 				return false;
 		}
+		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
+			uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
+		if (!allocation)
+			return false;
 		auto shape = std::make_shared<DX12::Shape>();
 		shape->identity = packet.identity;
 		shape->runtimeObjectKey = packet.runtimeObjectKey;

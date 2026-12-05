@@ -17,11 +17,11 @@ namespace DX12
 		memory.dwLength = sizeof(memory);
 		if (!GlobalMemoryStatusEx(&memory))
 			return 0;
-		const auto remaining = [](uint64_t available, uint64_t total) {
+		const auto remaining = [](uint64_t available, uint64_t total) -> uint64_t {
 			const auto reserve = (total / 100u) * 4u;
 			return available > reserve ? available - reserve : 0ull;
 		};
-		const uint64_t available = std::min(remaining(memory.ullAvailPhys, memory.ullTotalPhys),
+		const uint64_t available = (std::min)(remaining(memory.ullAvailPhys, memory.ullTotalPhys),
 			remaining(memory.ullAvailPageFile, memory.ullTotalPageFile));
 		return available > pendingPreparationBytes ? available - pendingPreparationBytes : 0;
 	}
@@ -42,6 +42,10 @@ namespace DX12
 	public:
 		explicit PreparationMemoryReservation(uint64_t bytes)
 		{
+			if (!bytes) {
+				admitted = true;
+				return;
+			}
 			std::scoped_lock lock(preparationMemoryMutex);
 			if (bytes <= AvailablePreparationMemoryLocked()) {
 				reserved = bytes;

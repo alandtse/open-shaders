@@ -35,6 +35,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <new>
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
@@ -236,7 +237,7 @@ namespace DX12
 				return;
 			}
 			const uint64_t shapeGrowth = a_request.attachedShapes.size() == a_request.attachedShapes.capacity() ?
-				uint64_t(std::max<size_t>(1, a_request.attachedShapes.capacity())) * sizeof(CapturedAttachedShape) * 2u : sizeof(CapturedAttachedShape);
+				uint64_t(std::max<size_t>(1, a_request.attachedShapes.capacity())) * sizeof(CapturedAttachedShape) * 2u : 0u;
 			PreparationMemoryReservation shapeReservation(shapeGrowth);
 			if (!shapeReservation) {
 				a_request.captureBudgetExceeded = true;
@@ -615,7 +616,7 @@ namespace DX12
 		std::vector<RE::NiPointer<RE::NiObject>> retired;
 		std::vector<DecodeInput> decodeInputs;
 		std::atomic<size_t> decodeRemaining{ 0 };
-		std::atomic<bool> decodeFailed{ false };
+		std::atomic<bool> decodeFailed{ false }, decodeMemoryDeferred{ false };
 
 		std::unordered_set<uint64_t> emittedIdentities;
 		double lowX = std::numeric_limits<double>::infinity(), lowY = lowX;
@@ -874,6 +875,8 @@ namespace DX12
 					fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) + uint64_t(fresh->indices.size()) * sizeof(uint32_t);
 					input.decoded = std::move(fresh);
 				}
+			} catch (const std::bad_alloc&) {
+				decodeMemoryDeferred.store(true, std::memory_order_relaxed);
 			} catch (...) {
 				decodeFailed.store(true, std::memory_order_relaxed);
 			}
@@ -886,6 +889,10 @@ namespace DX12
 				return;
 			if (Canceled()) {
 				Finish();
+				return;
+			}
+			if (decodeMemoryDeferred.load(std::memory_order_relaxed)) {
+				Fail("System memory allocation deferred during decode", true);
 				return;
 			}
 			if (decodeFailed.load(std::memory_order_relaxed)) {
