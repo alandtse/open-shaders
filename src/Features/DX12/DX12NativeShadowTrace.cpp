@@ -198,7 +198,7 @@ namespace DX12Native
 	struct ShadowMaskTrace::Pending
 	{
 		std::shared_ptr<ShadowMaskFrame> slot;
-		std::atomic<bool> done{ false };
+		std::atomic<bool> started{ false }, done{ false };
 		bool success = false, submitted = false;
 	};
 
@@ -208,11 +208,15 @@ namespace DX12Native
 			return;
 		if (wait && !pending->done.load(std::memory_order_acquire)) {
 			ZoneScopedN("NativeLLF::WaitForShadowCommandSubmission");
+			// Claim queued but unstarted work rather than waiting for a worker.
+			if (pendingWork)
+				pendingWork();
 			pending->done.wait(false, std::memory_order_acquire);
 		}
 		if (!pending->done.load(std::memory_order_acquire))
 			return;
 		auto job = std::move(pending);
+		pendingWork = {};
 		auto& slot = job->slot;
 		if (job->submitted) {
 			if (lastDispatchFrame != slot->frame) {
@@ -471,6 +475,8 @@ namespace DX12Native
 				rootSignature = root, pipelineState = pipeline, completionFence = completion,
 				visibilityFence = visibilityReady.fence12, visibilityValue, completionValue,
 				width, height, maskWidth, maskHeight, lightCount, lightSlotCount, lightCapacity, frame, slices] {
+				if (job->started.exchange(true, std::memory_order_acq_rel))
+					return;
 				struct Notify
 				{
 					Pending& job;
@@ -670,6 +676,7 @@ namespace DX12Native
 					try { logger::warn("[DX12NativeScene] Shadow command preparation failed: {}", Util::DescribeCurrentD3DException()); } catch (...) {}
 				}
 			};
+			pendingWork = work;
 			pending = job;
 			bool queued = false;
 			try {

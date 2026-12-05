@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -124,6 +125,7 @@ namespace DX12Native
 		struct Pending;
 		std::shared_ptr<Warmup> warmup;
 		std::shared_ptr<Pending> pending;
+		std::function<void()> pendingWork;
 		void AdoptWarmup();
 		void Initialize(const GraphicsBackend& requested);
 		GraphicsBackend backend;

@@ -44,18 +44,20 @@ TEST_CASE("Primary receiver grid preserves partial edge chunks and runtime divis
 	CHECK(PrimaryReceiverExtent(0, 6) == 0);
 }
 
-TEST_CASE("Native worker capacity rounds thirty percent upward", "[dx12][runtime-task]")
+TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
 	CHECK(TaskWorkerCount(0) == 1);
 	CHECK(TaskWorkerCount(1) == 1);
+	CHECK(TaskWorkerCount(3) == 2);
 	CHECK(TaskWorkerCount(4) == 2);
-	CHECK(TaskWorkerCount(6) == 2);
-	CHECK(TaskWorkerCount(8) == 3);
-	CHECK(TaskWorkerCount(12) == 4);
-	CHECK(TaskWorkerCount(16) == 5);
-	CHECK(TaskWorkerCount(24) == 8);
-	CHECK(TaskWorkerCount(32) == 10);
+	CHECK(TaskWorkerCount(5) == 3);
+	CHECK(TaskWorkerCount(6) == 3);
+	CHECK(TaskWorkerCount(8) == 4);
+	CHECK(TaskWorkerCount(12) == 6);
+	CHECK(TaskWorkerCount(16) == 8);
+	CHECK(TaskWorkerCount(24) == 12);
+	CHECK(TaskWorkerCount(32) == 16);
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
 	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
@@ -349,6 +351,17 @@ namespace
 		publication.signature.prepared = std::move(prepared);
 		publication.signature.runtime = std::move(runtime);
 		NativeLLF::SpatialPolicy::BuildGrouping(publication);
+		for (const size_t shards : { 1u, 2u, 8u }) {
+			NativeLLF::SpatialPolicy::ParallelGrouping parallel(publication.signature, shards);
+			parallel.BuildIndex(0);
+			parallel.BuildIndex(1);
+			parallel.FindAnchors(0, publication.signature.runtime.size());
+			for (size_t shard = 0; shard < shards; ++shard)
+				parallel.Discover(shard);
+			parallel.Finish();
+			CHECK(parallel.publication->grouping.preparedRuntime == publication.grouping.preparedRuntime);
+			CHECK(parallel.publication->grouping.runtimeGroups == publication.grouping.runtimeGroups);
+		}
 		return publication.grouping;
 	}
 }
@@ -401,6 +414,19 @@ TEST_CASE("Native grouping keeps a carried light out of every group", "[dx12][sh
 			{ .position = { 310, 0, 0 }, .runtimeIdentity = 3, .carried = true }, { .position = { 320, 0, 0 }, .runtimeIdentity = 4 } });
 	CHECK(grouping.preparedRuntime == Groups{ {} });
 	CHECK(grouping.runtimeGroups == Groups{ { 0 }, { 1, 3 }, { 2 } });
+}
+
+TEST_CASE("Parallel grouping preserves transitive membership and prepared anchor boundaries", "[dx12][shadow]")
+{
+	using Groups = std::vector<std::vector<size_t>>;
+	const auto grouping = BuildTestGrouping(64, 32, { { .position = { 0, 0, 0 }, .referenceID = 1 } },
+		{ { .position = { 20, 0, 0 }, .runtimeIdentity = 1 },
+			{ .position = { 70, 0, 0 }, .runtimeIdentity = 2 },
+			{ .position = { 120, 0, 0 }, .runtimeIdentity = 3 },
+			{ .position = { 170, 0, 0 }, .runtimeIdentity = 4 },
+			{ .position = { 400, 0, 0 }, .runtimeIdentity = 5 } });
+	CHECK(grouping.preparedRuntime == Groups{ { 0 } });
+	CHECK(grouping.runtimeGroups == Groups{ { 1, 2, 3 }, { 4 } });
 }
 
 TEST_CASE("Equal merged emitters keep one emitter's intensity at their weighted centre", "[dx12][shadow]")
