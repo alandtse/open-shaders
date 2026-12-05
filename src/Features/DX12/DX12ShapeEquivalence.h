@@ -8,8 +8,6 @@ namespace DX12
 {
 	[[nodiscard]] inline bool EquivalentGeometry(const Shape& a, const Shape& b)
 	{
-		if (bool(a.alpha) != bool(b.alpha) || (a.alpha && a.alpha->key != b.alpha->key))
-			return false;
 		if (a.positions.size() != b.positions.size() || a.indices.size() != b.indices.size())
 			return false;
 		constexpr float kTolerance = 0.01f;

@@ -3,7 +3,6 @@
 #include "DX12MeshKey.h"
 #include "Feature.h"
 #include "NativeCasterSource.h"
-#include "NativeAlphaCoverageData.h"
 #include "RE/B/BSTEvent.h"
 #include "RE/P/PositionPlayerEvent.h"
 #include "SpatialGrid.h"
@@ -39,7 +38,7 @@ namespace DX12
 		float4 nativeSpot{};
 	};
 
-	/** @brief Immutable triangle geometry; only cutouts carry additional alpha coverage. */
+	/** @brief The preparation publishes triangle geometry without textures or materials. */
 	struct Shape
 	{
 		uint64_t identity = 0;
@@ -47,9 +46,8 @@ namespace DX12
 		CasterSource casterSource;
 		std::vector<float3> positions;
 		std::vector<uint32_t> indices;
-		Util::ContentHash::Hash128 mesh;  // BLAS key includes opaque/non-opaque classification.
+		Util::ContentHash::Hash128 mesh;  // MeshKey of positions and indices.
 		std::array<float, 12> transform{};
-		std::shared_ptr<const DX12Native::AlphaGeometry> alpha;
 	};
 
 	struct Tile

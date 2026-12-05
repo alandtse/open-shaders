@@ -1,7 +1,6 @@
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/NativeFogPublication.hlsli"
 #include "Common/NativeLightCone.hlsli"
-#define NATIVE_ALPHA_COVERAGE 1
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 

@@ -45,15 +45,6 @@ namespace DX12Native
 				continue;
 			++inputs->observedShapes;
 			const auto prepared = std::span(inputs->geometry).first(preparedCount);
-			const auto live = std::ranges::find_if(prepared, [&](const auto& shape) {
-				return (shape->alpha || observed.shape->alpha) &&
-					DX12::SameCasterSource(shape->casterSource, observed.shape->casterSource, shape->transform, observed.shape->transform);
-			});
-			if (live != prepared.end()) {
-				*live = observed.shape;
-				++inputs->duplicateShapes;
-				continue;
-			}
 			if (std::ranges::any_of(prepared, [&](const auto& shape) {
 					return DX12::EquivalentGeometry(*shape, *observed.shape);
 				})) {

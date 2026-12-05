@@ -25,8 +25,7 @@ namespace DX12Native
 	{
 		std::shared_ptr<const SceneInputs> inputs;
 		std::vector<std::shared_ptr<const BottomLevel>> bottoms;
-		winrt::com_ptr<ID3D12Resource> acceleration, alphaCoverage;
-		std::vector<uint32_t> alphaInstanceIDs;
+		winrt::com_ptr<ID3D12Resource> acceleration;
 		winrt::com_ptr<ID3D12Fence> producerFence;
 		uint64_t producerValue = 0;
 		uint64_t blasBytes = 0, tlasBytes = 0;
@@ -66,7 +65,7 @@ namespace DX12Native
 		{
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
-			winrt::com_ptr<ID3D12Resource> sourceUpload, alphaUpload;
+			winrt::com_ptr<ID3D12Resource> sourceUpload;
 			winrt::com_ptr<ID3D12Resource> scratch;
 			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
 			/** @brief Set on a compaction submission, where bottomLevels[i] replaces compacted[i]. */

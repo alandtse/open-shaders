@@ -589,28 +589,16 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
 		return;
-	const auto& runtime = geometry.GetGeometryRuntimeData();
-	if (runtime.skinInstance || geometry.AsDynamicTriShape()) {
-		if (globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
-			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
-			if (scope) {
-				if (!characterCasters)
-					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-				characterCasters->ObserveDeforming(geometry, globals::game::graphicsState->GetFrameCount(), scope);
-			}
-		}
-		return;
-	}
 	auto* tri = geometry.AsTriShape();
-	if (!tri || !runtime.rendererData ||
+	if (!tri || geometry.AsDynamicTriShape())
+		return;
+	const auto& runtime = geometry.GetGeometryRuntimeData();
+	if (runtime.skinInstance || runtime.alphaProperty || !runtime.rendererData ||
 		!runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData)
 		return;
 	// Ignore effects, sky, water and other non-lighting draws; geometry only.
 	const auto* property = runtime.shaderProperty.get();
 	if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
-		return;
-	const bool tested = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting();
-	if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !tested)
 		return;
 	// A shape already held at this exact pose is drawn in every pass of every frame; its key answers it before the owner walk, the strings and the candidate.
 	const auto counts = tri->GetTrishapeRuntimeData();
@@ -622,34 +610,21 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
 		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount);
 	const auto grid = globals::features::dx12Resources.GetGrid();
-	if (!tested && grid && geometryCapture.Holds(heldKey, *grid))
+	if (grid && geometryCapture.Holds(heldKey, *grid))
 		return;
 	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const RE::TESForm* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
 	if (!ancestryRead)
 		return;
-	bool controlledCutout = false;
-	if (tested) {
-		uint32_t depth = 0;
-		for (auto* object = static_cast<RE::NiAVObject*>(&geometry); object && depth++ < 16u; object = object->parent) {
-			if (object->GetControllers()) {
-				controlledCutout = true;
-				break;
-			}
-		}
-	}
-	if (reference && (reference->IsDynamicForm() || reference->IsActor() || controlledCutout)) {
+	if (reference && (reference->IsDynamicForm() || reference->IsActor())) {
 		// Actor-owned rigid attachments are already captured with the skinned pose.
 		if (!reference->IsActor() && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
 				if (!characterCasters)
 					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-				if (tested)
-					characterCasters->ObserveDeforming(geometry, globals::game::graphicsState->GetFrameCount(), scope);
-				else
-					characterCasters->ObserveRigidMover(geometry, globals::game::graphicsState->GetFrameCount(), scope);
+				characterCasters->ObserveRigidMover(geometry, globals::game::graphicsState->GetFrameCount(), scope);
 			}
 		}
 		return;
@@ -669,20 +644,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
-	if (tested) {
-		if (!property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
-			return;
-		candidate.alpha = DX12Native::CaptureAlphaMaterial(*runtime.alphaProperty,
-			*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material));
-		if (!candidate.alpha)
-			return;
-		candidate.alphaImage = DX12Native::AlphaTextureCache::Shared().Request(candidate.alpha->path);
-		if (!candidate.alphaImage)
-			return;
-		candidate.alphaLayout = DX12Native::CaptureAlphaLayout(desc);
-	} else {
-		candidate.heldKey = heldKey;
-	}
+	candidate.heldKey = heldKey;
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
 	candidate.triangleCount = counts.triangleCount;
@@ -767,7 +729,7 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 		return false;
 	const auto* tri = geometry.AsTriShape();
 	const auto& rt = geometry.GetGeometryRuntimeData();
-	if (!tri || !rt.rendererData || rt.skinInstance || geometry.AsDynamicTriShape())
+	if (!tri || !rt.rendererData || rt.skinInstance || rt.alphaProperty || geometry.AsDynamicTriShape())
 		return false;
 	const auto counts = tri->GetTrishapeRuntimeData();
 	auto desc = rt.vertexDesc;
@@ -784,8 +746,7 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 	const auto [first, last] = scene->inputs->casterSources.equal_range(live.geometry);
 	for (auto it = first; it != last; ++it) {
 		const auto& shape = scene->inputs->geometry[it->second];
-		if (bool(shape->alpha) == bool(rt.alphaProperty && rt.alphaProperty->GetAlphaTesting()) &&
-			DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
+		if (DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
 			return true;
 	}
 	return false;

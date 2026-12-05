@@ -29,9 +29,6 @@ namespace DX12Native
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
-		std::optional<AlphaMaterial> alpha;
-		AlphaVertexLayout alphaLayout;
-		std::shared_ptr<const AlphaImage> alphaImage;
 	};
 
 	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
@@ -59,9 +56,6 @@ namespace DX12Native
 			std::array<float, 12> transform{};
 			uint32_t stride = 0, vertexCount = 0;
 			float centerX = 0, centerY = 0;
-			std::optional<AlphaMaterial> alpha;
-			AlphaVertexLayout alphaLayout;
-			std::shared_ptr<const AlphaImage> alphaImage;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};
