@@ -13,7 +13,7 @@ Texture2D<float> NativeLightReceiverDepth : register(NATIVE_LIGHT_REGISTER(NATIV
 
 // Additional receiver inheritance is a fixed world-space normal distance,
 // not a camera-depth bias or an expansion of the caster acceleration structures.
-static const float kNativeOutwardReceiverThickness = 1.0f;
+static const float kNativeOutwardReceiverThickness = 2.0f;
 
 bool NativeReceiverViewPosition(uint2 pixel, uint2 extent, float depth, out float3 position)
 {
