@@ -18,7 +18,8 @@ namespace CSPluginAPI
 	inline constexpr unsigned int CSInterfaceRevision002 = 2;
 	inline constexpr unsigned int CSInterfaceRevision003 = 3;
 	inline constexpr unsigned int CSInterfaceRevision004 = 4;
-	inline constexpr unsigned int CSInterfaceRevision = CSInterfaceRevision004;
+	inline constexpr unsigned int CSInterfaceRevision005 = 5;
+	inline constexpr unsigned int CSInterfaceRevision = CSInterfaceRevision005;
 	inline constexpr uint32_t CSWindMaximumBatchSize = 16384;
 	// Guidance for VR transition controllers that hide render-scale relatches
 	// behind a game fade. These constants are advisory only and do not change
@@ -120,6 +121,25 @@ namespace CSPluginAPI
 	static_assert(sizeof(WindSampleWithHavokExclusion) == 80);
 	static_assert(std::is_standard_layout_v<WindSampleWithHavokExclusion>);
 
+	/** @brief Actions with a native menu hotkey (revision 5). */
+	enum class MenuAction : uint32_t
+	{
+		kMainMenu = 0,
+		kEditor = 1,
+		kPerformanceOverlay = 2,
+		kEffects = 3,
+		kEffects11 = 4,
+		kEffects11Editor = 5
+	};
+
+	/** @brief Last applied state of a window or effect toggle. */
+	enum class MenuActionState : uint32_t
+	{
+		kUnavailable = 0,
+		kInactive = 1,
+		kActive = 2
+	};
+
 	// This object provides access to Community Shaders' mod support API.
 	struct ICSInterface001
 	{
@@ -183,6 +203,18 @@ namespace CSPluginAPI
 
 		/** @brief Samples full visual wind and wind excluding native-force transients from one frame. */
 		virtual bool SampleWindExcludingHavokImpulses(const WindVector* positions, WindSampleWithHavokExclusion* samples, uint32_t count) = 0;
+
+		/** @brief Returns the most recent render-frame state, or unavailable before the action is ready. */
+		virtual MenuActionState GetMenuActionState(MenuAction action) = 0;
+
+		/** @brief Queues open/close or enable/disable; true means queued, not that a UI guard allowed it. */
+		virtual bool SetMenuActionActive(MenuAction action, bool active) = 0;
+
+		/** @brief Reports whether this session allows the native binding to fire, not whether a key is assigned. */
+		virtual bool IsMenuHotkeyEnabled(MenuAction action) = 0;
+
+		/** @brief Allows or suppresses a native binding for this session without changing the saved keys. */
+		virtual bool SetMenuHotkeyEnabled(MenuAction action, bool enabled) = 0;
 	};
 }  // namespace CSPluginAPI
 

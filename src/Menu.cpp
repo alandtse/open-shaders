@@ -56,6 +56,7 @@
 #include "Utils/SettingsPatch.h"
 #include "Utils/UI.h"
 #include "Utils/UIHooks.h"
+#include "VRAPI/CSpluginapi.h"
 
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
@@ -1374,6 +1375,9 @@ static std::vector<InputCombo> DeriveCSEditorKey(const std::vector<InputCombo>& 
  */
 void Menu::ProcessInputEventQueue()
 {
+	using CSPluginAPI::MenuAction;
+	using CSPluginAPI::IsNativeMenuHotkeyEnabled;
+
 	for (auto& task : renderTasks.TakePending()) {
 		try {
 			task();
@@ -1516,11 +1520,13 @@ void Menu::ProcessInputEventQueue()
 				{
 					std::vector<InputCombo>& settingKey;
 					std::function<void()> action;
+					std::optional<MenuAction> managedAction;
 				};
 				auto shaderCache = globals::shaderCache;
 				auto* editorWindow = EditorWindow::GetSingleton();
+				const bool inEditorPreview = editorWindow && editorWindow->IsInPreviewMode();
 				KeyAction keyActions[] = {
-					{ editorWindow && editorWindow->IsInPreviewMode() ? settings.ToggleKey : settings.CSEditorToggleKey, [editorWindow]() {
+					{ inEditorPreview ? settings.ToggleKey : settings.CSEditorToggleKey, [editorWindow]() {
 						 if (!editorWindow)
 							 return;
 						 if (editorWindow->GetPreviewMode() == EditorWindow::PreviewMode::FreeCamera) {
@@ -1530,7 +1536,7 @@ void Menu::ProcessInputEventQueue()
 						 } else {
 							 CSEditor::ToggleEditorWindow();
 						 }
-					 } },
+					 }, inEditorPreview ? MenuAction::kMainMenu : MenuAction::kEditor },
 					{ settings.ToggleKey, [this]() {
 						 if (PresetExportPanel::IsOpen())
 							 PresetsPageRenderer::DismissPopups();
@@ -1544,12 +1550,12 @@ void Menu::ProcessInputEventQueue()
 						 } else if (HomePageRenderer::ShouldShowFirstTimeSetup()) {
 							 HomePageRenderer::MarkFirstTimeSetupComplete();
 						 }
-					 } },
+					 }, MenuAction::kMainMenu },
 					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && shaderCache->IsCompiling()) shaderCache->SetBackgroundCompilation(true); } },
-					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); } },
+					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); }, MenuAction::kEffects },
 					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
 					{ settings.ShaderBlockNextKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(false); } },
-					{ settings.OverlayToggleKey, []() { auto& overlay = globals::features::performanceOverlay; if (overlay.loaded) overlay.SetShowInOverlay(!overlay.IsOverlayVisible()); } },
+					{ settings.OverlayToggleKey, []() { auto& overlay = globals::features::performanceOverlay; if (overlay.loaded) overlay.SetShowInOverlay(!overlay.IsOverlayVisible()); }, MenuAction::kPerformanceOverlay },
 					{ settings.ScreenshotKey, []() {
 						 if (globals::features::screenshotFeature.loaded)
 							 globals::features::screenshotFeature.captureRequested = true;
@@ -1559,7 +1565,7 @@ void Menu::ProcessInputEventQueue()
 						 if (globals::features::effects11.loaded)
 							 globals::features::effects11.ToggleEnabled();
 #endif
-					 } },
+					 }, MenuAction::kEffects11 },
 					{ settings.Effects11EditorKey, [&effects11EditorToggled]() {
 #if defined(ENABLE_EFFECTS11)
 						 if (!HomePageRenderer::ShouldShowFirstTimeSetup()) {
@@ -1567,19 +1573,24 @@ void Menu::ProcessInputEventQueue()
 							 effects11EditorToggled = true;
 						 }
 #endif
-					 } },
+					 }, MenuAction::kEffects11Editor },
 				};
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
 				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
 					return true;
+				bool suppressedCombo = false;
 				for (const auto& ka : keyActions) {
 					const bool isCombo = ka.settingKey.size() > 1;
 					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(ka.settingKey, key)) {
+						if (ka.managedAction && !IsNativeMenuHotkeyEnabled(*ka.managedAction)) {
+							suppressedCombo |= isCombo;
+							continue;
+						}
 						ka.action();
 						return true;
 					}
 				}
-				return false;
+				return suppressedCombo;  // Releasing a disabled chord must not fire the plain-key action.
 			};
 
 			if (key == VK_ESCAPE && !wasCapturingHotkey && HomePageRenderer::ShouldShowFirstTimeSetup()) {
@@ -1654,7 +1665,7 @@ void Menu::ProcessInputEventQueue()
 				}
 				if (!handled) {
 					// Single-key hotkeys fire on key-up; combos already fired on key-down.
-					// If this key's key-down already fired a combo, suppress the single-key
+					// If this key's key-down already matched a combo, suppress the single-key
 					// binding so releasing the modifier first doesn't trigger it as well.
 					if (_comboFiredKeys.erase(key) == 0)
 						dispatchHotkeyActions(false);
@@ -1698,16 +1709,21 @@ void Menu::ProcessInputEventQueue()
 
 			// Don't forward hotkey events to ImGui when input is captured (prevents e.g. End key scrolling the feature list)
 			// SkipCompilationKey (ESC) is excluded â€” ESC must reach ImGui for menu/dialog close.
-			const std::vector<InputCombo>* hotkeys[] = {
-				&settings.ToggleKey, &settings.EffectToggleKey,
-				&settings.OverlayToggleKey, &settings.ShaderBlockPrevKey, &settings.ShaderBlockNextKey,
-				&settings.CSEditorToggleKey,
-				&settings.ScreenshotKey,
-				&settings.Effects11ToggleKey,
-				&settings.Effects11EditorKey
+			const std::pair<const std::vector<InputCombo>*, std::optional<MenuAction>> hotkeys[] = {
+				{ &settings.ToggleKey, MenuAction::kMainMenu },
+				{ &settings.EffectToggleKey, MenuAction::kEffects },
+				{ &settings.OverlayToggleKey, MenuAction::kPerformanceOverlay },
+				{ &settings.ShaderBlockPrevKey, std::nullopt },
+				{ &settings.ShaderBlockNextKey, std::nullopt },
+				{ &settings.CSEditorToggleKey, MenuAction::kEditor },
+				{ &settings.ScreenshotKey, std::nullopt },
+				{ &settings.Effects11ToggleKey, MenuAction::kEffects11 },
+				{ &settings.Effects11EditorKey, MenuAction::kEffects11Editor }
 			};
-			bool isHotkey = ShouldSwallowInput() && std::any_of(std::begin(hotkeys), std::end(hotkeys),
-														[key](const auto* combo) { return InputCombo::MatchesKeyboardCombo(*combo, key); });
+			const bool isHotkey = ShouldSwallowInput() && std::ranges::any_of(hotkeys, [key](const auto& binding) {
+				const auto& [combo, action] = binding;
+				return (!action || IsNativeMenuHotkeyEnabled(*action)) && InputCombo::MatchesKeyboardCombo(*combo, key);
+			});
 
 			// Always forward key-up events. Suppress key-down during active hotkeys and hotkey capture.
 			const bool isKeyDown = event.IsPressed();
@@ -1731,6 +1747,8 @@ void Menu::ProcessInputEventQueue()
 	const float wheelY = static_cast<float>(directInputWheelRaw) / static_cast<float>(WHEEL_DELTA);
 	if (wheelY != 0.0f)
 		io.AddMouseWheelEvent(0.0f, wheelY);
+
+	CSPluginAPI::PublishMenuActionStates(*this);
 }
 
 void Menu::RecordDirectInputWheelDelta(std::int32_t delta)

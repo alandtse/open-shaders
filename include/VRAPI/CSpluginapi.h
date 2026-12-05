@@ -5,6 +5,8 @@
 
 #include "VRAPI/CSinterface001.h"
 
+class Menu;
+
 // Build compatibility level reported by getBuildNumber().
 inline constexpr unsigned int CSBuildNumber = 9;
 
@@ -19,6 +21,12 @@ namespace CSPluginAPI
 	/// @brief Applies API setter writes staged from other plugins' threads.
 	/// Render thread only, once per frame, so writes land exactly like menu edits.
 	void ProcessStagedSettings();
+
+	/** @brief Updates action snapshots after the render thread has handled input. */
+	void PublishMenuActionStates(Menu& menu);
+
+	/** @brief Checks the session-only hotkey gate before dispatching native input. */
+	bool IsNativeMenuHotkeyEnabled(MenuAction action);
 
 	// This object provides access to Community Shaders' mod support API.
 	struct CSInterface001 : ICSInterface001
@@ -58,5 +66,10 @@ namespace CSPluginAPI
 
 		virtual bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count) override;
 		virtual bool SampleWindExcludingHavokImpulses(const WindVector* positions, WindSampleWithHavokExclusion* samples, uint32_t count) override;
+
+		MenuActionState GetMenuActionState(MenuAction action) override;
+		bool SetMenuActionActive(MenuAction action, bool active) override;
+		bool IsMenuHotkeyEnabled(MenuAction action) override;
+		bool SetMenuHotkeyEnabled(MenuAction action, bool enabled) override;
 	};
 }  // namespace CSPluginAPI
