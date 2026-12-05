@@ -34,11 +34,6 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
-		int preset = int(shadowPreset.load(std::memory_order_relaxed));
-		const char* presets[]{ T("menu.dx12.scene.preset.raw", "Raw"), T("menu.dx12.scene.preset.quality", "Quality"),
-			T("menu.dx12.scene.preset.balance", "Balance"), T("menu.dx12.scene.preset.performance", "Performance") };
-		if (ImGui::Combo(T("menu.dx12.scene.preset.label", "Shadow quality"), &preset, presets, int(std::size(presets))))
-			shadowPreset.store(uint32_t(preset), std::memory_order_relaxed);
 		bool npc = halfRateNPC.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_npc", "Update non-player casters every other frame"), &npc))
 			halfRateNPC.store(npc, std::memory_order_relaxed);
@@ -137,7 +132,6 @@ void DX12NativeScene::LoadSettings(json& input)
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
-	shadowPreset.store(static_cast<uint32_t>(DX12Native::SanitizeShadowPreset(profile.value("ShadowPreset", 0u))), std::memory_order_relaxed);
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
@@ -160,7 +154,6 @@ void DX12NativeScene::SaveSettings(json& output)
 							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 							   { "PeakPreparedEmission", true },
-							   { "ShadowPreset", shadowPreset.load(std::memory_order_relaxed) },
 							   { "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 							   { "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
@@ -171,7 +164,6 @@ void DX12NativeScene::RestoreDefaultSettings()
 {
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
-	shadowPreset.store(0u, std::memory_order_relaxed);
 	halfRateNPC.store(false, std::memory_order_relaxed);
 	halfRatePlayer.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
@@ -306,8 +298,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
 	const auto camera = Util::GetWorldCameraFrameBuffer();
-	const auto preset = DX12Native::SanitizeShadowPreset(shadowPreset.load(std::memory_order_relaxed));
-	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight, preset))
+	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight))
 		return;
 	// If the early camera was replaced (e.g. jitter changed), do not expose its result.
 	if (boundCurrent)
@@ -344,7 +335,6 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
-		.preset = preset,
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = kNativeShadowReach,
@@ -592,11 +582,9 @@ json DX12NativeScene::GetStatus() const
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
 		{ "producedVisibilitySlices", shadows.LastVisibilityCount() },
-		{ "preset", shadowPreset.load(std::memory_order_relaxed) } };
+		{ "preset", "Raw" } };
 	if (globals::game::graphicsState) {
 		if (const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount())) {
-			status["trace"]["samplePhase"] = mask->frame % DX12Native::ShadowPhaseCount(mask->preset);
-			status["trace"]["phaseCount"] = DX12Native::ShadowPhaseCount(mask->preset);
 			status["trace"]["secondaryWidth"] = mask->maskWidth;
 			status["trace"]["secondaryHeight"] = mask->maskHeight;
 		}

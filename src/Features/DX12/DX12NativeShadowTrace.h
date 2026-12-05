@@ -2,7 +2,6 @@
 
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "DX12NativeAcceleration.h"
-#include "NativeShadowPreset.h"
 #include "Globals.h"
 #include "GraphicsInterop.h"
 #include "VideoMemoryBudget.h"
@@ -26,7 +25,6 @@ namespace DX12Native
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
-		ShadowPreset preset = ShadowPreset::Raw;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
@@ -51,11 +49,9 @@ namespace DX12Native
 		uint64_t readyValue = 0, allocationBytes = 0;
 		uint32_t frame = 0, width = 0, height = 0;
 		uint32_t maskWidth = 0, maskHeight = 0;
-		ShadowPreset preset = ShadowPreset::Raw;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		uint64_t uploadedInventoryRevision = 0;
-		uint32_t pipelineVariant = 0;
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
@@ -96,7 +92,7 @@ namespace DX12Native
 		void BeginFrame(uint32_t frame);
 		/** @brief Prepare immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested);
-		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height, ShadowPreset preset) const;
+		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
 		void Discard(uint32_t frame) { if (current && current->frame == frame) current.reset(); }
 		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
 			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
@@ -110,7 +106,7 @@ namespace DX12Native
 			current.reset();
 			warmup.reset();
 			ReportSkipped(Outcome::None);
-			initializationFailed.fill(false);
+			initializationFailed = false;
 			failureLogged = false;
 		}
 
@@ -118,17 +114,17 @@ namespace DX12Native
 		struct Warmup;
 		std::shared_ptr<Warmup> warmup;
 		void AdoptWarmup();
-		void Initialize(const GraphicsBackend& requested, uint32_t variant);
+		void Initialize(const GraphicsBackend& requested);
 		GraphicsBackend backend;
 		winrt::com_ptr<ID3D12Fence> completion;
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
-		std::array<winrt::com_ptr<ID3D12PipelineState>, kNativeShadowPresetCount> pipelines;
+		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		uint64_t nextFence = 0;
 		VideoMemoryBudget videoBudget;
-		std::array<bool, kNativeShadowPresetCount> initializationFailed{};
+		bool initializationFailed = false;
 		bool failureLogged = false;
 		std::atomic<Outcome> lastOutcome{ Outcome::None };
 		std::atomic<uint32_t> lastLightCount{ 0 };

@@ -5,7 +5,6 @@
 #include "Features/DX12/SCMNativePolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/FullShadowLightConsolidation.h"
-#include "Features/DX12/NativeShadowPreset.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 
 #include <catch2/catch_approx.hpp>
@@ -663,26 +662,6 @@ TEST_CASE("Overdrive preserves authored shadow flags and promotes groups of four
 		CHECK(ShadowEligible(true, n));
 		CHECK(ShadowEligible(false, n) == (n >= 4));
 	}
-}
-
-TEST_CASE("Fused DXR presets have fixed phase counts and nominal sampling densities", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	constexpr uint32_t area = 12 * 12;
-	for (const auto preset : { ShadowPreset::Raw, ShadowPreset::Quality, ShadowPreset::Balance, ShadowPreset::Performance }) {
-		const auto phases = ShadowPhaseCount(preset);
-		const auto expected = preset == ShadowPreset::Performance ? area / 6 : area / phases;
-		for (uint32_t frame = 0; frame < phases; ++frame) {
-			uint32_t sampled = 0;
-			for (uint32_t y = 0; y < 12; ++y)
-				for (uint32_t x = 0; x < 12; ++x) {
-					sampled += ShadowSample(preset, x, y, frame);
-					CHECK(ShadowSample(preset, x, y, frame) == ShadowSample(preset, x, y, frame + phases));
-				}
-			CHECK(sampled == expected);
-		}
-	}
-	CHECK(SanitizeShadowPreset(999) == ShadowPreset::Raw);
 }
 
 TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")

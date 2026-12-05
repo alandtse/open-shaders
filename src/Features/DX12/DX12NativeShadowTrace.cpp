@@ -30,7 +30,7 @@ namespace DX12Native
 		{
 			Matrix projectionInverse, viewInverse, viewProjection;
 			float4 positionAdjust;
-			uint32_t width, height, lightCount, framePhase;
+			uint32_t width, height, lightCount, reserved;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters, useWorldClusters;
@@ -72,8 +72,7 @@ namespace DX12Native
 			auto job = std::make_shared<Warmup>();
 			if (scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, [job, requested] {
 				try {
-					for (uint32_t mode = 0; mode < kNativeShadowPresetCount; ++mode)
-						job->prepared.Initialize(requested, mode);
+					job->prepared.Initialize(requested);
 				} catch (...) {
 					// Direct initialization remains available on first use.
 				}
@@ -88,15 +87,14 @@ namespace DX12Native
 		if (!warmup)
 			return;
 		auto job = std::move(warmup);
-		constexpr uint32_t variant = 0u;
-		if (completion || !job->ready.load(std::memory_order_acquire) || !job->prepared.pipelines[variant])
+		if (completion || !job->ready.load(std::memory_order_acquire) || !job->prepared.pipeline)
 			return;
 		// Transfer only initialized, immutable resources. No worker waits or joins.
 		backend = std::move(job->prepared.backend);
 		completion = std::move(job->prepared.completion);
 		visibilityReady = std::move(job->prepared.visibilityReady);
 		root = std::move(job->prepared.root);
-		pipelines = std::move(job->prepared.pipelines);
+		pipeline = std::move(job->prepared.pipeline);
 	}
 
 	ShadowMaskTrace::~ShadowMaskTrace()
@@ -107,21 +105,20 @@ namespace DX12Native
 				continue;
 			std::vector<FenceDependency> dependencies;
 			dependencies.push_back(FencePoint(slot->readyFence ? slot->readyFence.get() : completion.get(), slot->readyValue));
-			RetireAfterFences(std::tuple{ root, pipelines[slot->pipelineVariant], std::move(slot) }, backend.d3d12Device, std::move(dependencies));
+			RetireAfterFences(std::tuple{ root, pipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
 		}
 	}
 
-	void ShadowMaskTrace::Initialize(const GraphicsBackend& requested, uint32_t variant)
+	void ShadowMaskTrace::Initialize(const GraphicsBackend& requested)
 	{
-		if (pipelines[variant])
+		if (pipeline)
 			return;
 		if (!completion)
 			backend = requested;
 		auto* device = backend.d3d12Device.get();
 		if (!device || !backend.commandQueue)
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
-		static constexpr const char* names[]{ "ShadowRTRawSlices.dxil", "ShadowRTQualitySlices.dxil", "ShadowRTBalanceSlices.dxil", "ShadowRTPerformanceSlices.dxil" };
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / names[variant], kMaxShadowBytecodeBytes);
+		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[3]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
@@ -163,7 +160,7 @@ namespace DX12Native
 		if (!visibilityReady.fence12)
 			visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
 		root = std::move(newRoot);
-		pipelines[variant] = std::move(newPipeline);
+		pipeline = std::move(newPipeline);
 		completion = std::move(newCompletion);
 	}
 
@@ -187,10 +184,10 @@ namespace DX12Native
 		}
 	}
 
-	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height, ShadowPreset preset) const
+	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const
 	{
 		const auto slot = Get(frame);
-		return slot && slot->width == width && slot->height == height && slot->preset == preset &&
+		return slot && slot->width == width && slot->height == height &&
 			std::memcmp(&slot->camera.CameraProjInverse, &camera.CameraProjInverse, sizeof(Matrix)) == 0 &&
 			std::memcmp(&slot->camera.CameraViewInverse, &camera.CameraViewInverse, sizeof(Matrix)) == 0 &&
 			std::memcmp(&slot->camera.CameraViewProj, &camera.CameraViewProj, sizeof(Matrix)) == 0 &&
@@ -204,15 +201,12 @@ namespace DX12Native
 		const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls)
 	{
 		const auto& lights = inventory.shadowLights;
-		const auto preset = SanitizeShadowPreset(static_cast<uint32_t>(controls.preset));
-		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight, preset))
+		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight))
 			return;
 		current.reset();
 		ReportSkipped(Outcome::None);
 		constexpr bool slices = true;
-		const auto variant = static_cast<uint32_t>(preset);
-		const auto& pipeline = pipelines[variant];
-		if (initializationFailed[variant]) {
+		if (initializationFailed) {
 			return ReportSkipped(Outcome::InitializationFailed);
 		}
 		if (!scene || !scene->acceleration || !scene->producerFence) {
@@ -225,7 +219,7 @@ namespace DX12Native
 		bool submitted = false;
 		try {
 			AdoptWarmup();
-			Initialize(requested, variant);
+			Initialize(requested);
 			const uint64_t finished = completion->GetCompletedValue();
 			if (finished == UINT64_MAX)
 				return ReportSkipped(Outcome::Failed);
@@ -291,7 +285,6 @@ namespace DX12Native
 				if (allocation > allowance || tracked > allowance - allocation)
 					throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 				replacement->allocationBytes = allocation;
-				replacement->pipelineVariant = variant;
 				replacement->lightVisibilityCapacity = lightCapacity;
 				const D3D11_TEXTURE2D_DESC receiverTexture{ maskWidth, maskHeight, 1, 1, DXGI_FORMAT_R32_FLOAT,
 					{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
@@ -349,8 +342,6 @@ namespace DX12Native
 			slot->height = height;
 			slot->maskWidth = maskWidth;
 			slot->maskHeight = maskHeight;
-			slot->preset = preset;
-			slot->pipelineVariant = variant;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightSlotCount;
 			// Acquire only completed, compatible membership. Shared simultaneous-access
@@ -366,7 +357,7 @@ namespace DX12Native
 				worldCamera.CameraViewInverse,
 				worldCamera.CameraViewProj,
 				worldCamera.CameraPosAdjust,
-				width, height, lightCount, frame, maskWidth, maskHeight, lightSlotCount,
+				width, height, lightCount, 0u, maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
@@ -488,7 +479,7 @@ namespace DX12Native
 			failureLogged = false;
 		} catch (...) {
 			ReportSkipped(Outcome::Failed);
-			initializationFailed[variant] = !pipeline;
+			initializationFailed = !pipeline;
 			if (attempted) {
 				if (submitted && completion && backend.commandQueue) {
 					// ExecuteCommandLists succeeded. A queue-tail marker retires the
