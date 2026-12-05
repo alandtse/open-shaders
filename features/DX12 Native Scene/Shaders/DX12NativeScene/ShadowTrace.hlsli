@@ -15,7 +15,7 @@ cbuffer ShadowInputs : register(b0)
 	float4 PositionAdjust;
 	uint2 Size;
 	uint LightCount;
-	uint Reserved;
+	uint ProjectionMode;
 	uint2 PhysicalSize;
 	uint LightSlotCount;
 	float ShadowReach;
@@ -57,18 +57,29 @@ bool TraceReceiver(uint2 packed, out float3 world)
 	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	// Use the actual uploaded projection, not the Reverse Z feature setting.
-	// Standard Z maps near/far to 0/1; reversed Z maps them to 1/0.
-	const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
-	const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
-	if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
+	// The CPU classifies standard perspective/orthographic projections from
+	// the exact inverse matrix. Pixel-dependent projections use the same
+	// homogeneous endpoint test as before, independent of the Reverse Z toggle.
+	float4 nearView, directionView;
+	bool infiniteFar;
+	[branch] if (ProjectionMode != 0u) {
+		const bool reversed = (ProjectionMode & 1u) == 0u;
+		infiniteFar = ProjectionMode >= 3u;
+		nearView = mul(InverseProjection, float4(clip, reversed ? 1.0f : 0.0f, 1.0f));
+		directionView = mul(InverseProjection, float4(clip, infiniteFar ? 0.5f : (reversed ? 0.0f : 1.0f), 1.0f));
+	} else {
+		const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
+		const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
+		if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
+			return false;
+		const bool reversed = abs(endpoint0.z) * abs(endpoint1.w) > abs(endpoint1.z) * abs(endpoint0.w);
+		nearView = reversed ? endpoint1 : endpoint0;
+		const float4 farView = reversed ? endpoint0 : endpoint1;
+		infiniteFar = farView.w == 0.0f;
+		directionView = infiniteFar ? mul(InverseProjection, float4(clip, 0.5f, 1.0f)) : farView;
+	}
+	if (!all(isfinite(nearView)))
 		return false;
-	// Compare absolute view-space axial depths without dividing by w.
-	// This also orders a homogeneous far endpoint at infinity correctly.
-	const bool reversed = abs(endpoint0.z) * abs(endpoint1.w) >
-	                      abs(endpoint1.z) * abs(endpoint0.w);
-	const float4 nearView = reversed ? endpoint1 : endpoint0;
-	const float4 farView = reversed ? endpoint0 : endpoint1;
 	if (abs(nearView.w) < 1e-8f)
 		return false;
 	const float4 nearWorld = mul(InverseView, float4(nearView.xyz / nearView.w, 1.0f));
@@ -77,9 +88,6 @@ bool TraceReceiver(uint2 packed, out float3 world)
 	const float3 origin = nearWorld.xyz / nearWorld.w;
 	// For an infinite far plane, use an interior point to establish the
 	// outward direction and the largest finite DXR ray extent.
-	const bool infiniteFar = farView.w == 0.0f;
-	const float4 directionView = infiniteFar ?
-		mul(InverseProjection, float4(clip, 0.5f, 1.0f)) : farView;
 	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
 		return false;
 	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));

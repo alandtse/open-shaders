@@ -14,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <cmath>
 #include <directx/d3dx12.h>
 #include <ranges>
 #include <stdexcept>
@@ -30,12 +31,27 @@ namespace DX12Native
 		{
 			Matrix projectionInverse, viewInverse;
 			float4 positionAdjust;
-			uint32_t width, height, lightCount, reserved;
+			uint32_t width, height, lightCount, projectionMode;
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters, useWorldClusters;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		// Modes 1/2 = finite normal/reversed; 3/4 = infinite normal/reversed.
+		// Oblique or otherwise pixel-dependent projective matrices retain the
+		// exact per-receiver homogeneous endpoint classification in the kernel.
+		uint32_t ProjectionMode(const Matrix& m)
+		{
+			if (m._31 != 0.0f || m._32 != 0.0f || m._41 != 0.0f || m._42 != 0.0f)
+				return 0;
+			const float z0 = m._34, w0 = m._44;
+			const float z1 = m._33 + m._34, w1 = m._43 + m._44;
+			const float order0 = std::abs(z0) * std::abs(w1), order1 = std::abs(z1) * std::abs(w0);
+			if (!std::isfinite(order0) || !std::isfinite(order1))
+				return 0;
+			const bool reversed = order0 > order1;
+			return ((reversed ? w0 : w1) == 0.0f ? 3u : 1u) + uint32_t(reversed);
+		}
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
 		{
 			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
@@ -350,10 +366,12 @@ namespace DX12Native
 #endif
 				slot = std::move(replacement);
 			} else {
-				if (!slot->lightUpload || slot->lightUpload->GetDesc().Width < lightBytes) {
+				if (!slot->lightUpload || !slot->lightRecords || slot->lightUpload->GetDesc().Width < lightBytes || slot->lightRecords->GetDesc().Width < lightBytes) {
+					auto upload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
+					auto records = LocalBuffer(requested.d3d12Device.get(), lightBytes);
 					slot->uploadedInventoryRevision = 0;
-					slot->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
-					slot->lightRecords = LocalBuffer(requested.d3d12Device.get(), lightBytes);
+					slot->lightUpload = std::move(upload);
+					slot->lightRecords = std::move(records);
 				}
 				DX::ThrowIfFailed(slot->allocator->Reset());
 				DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));
@@ -411,7 +429,7 @@ namespace DX12Native
 				worldCamera.CameraProjInverse,
 				worldCamera.CameraViewInverse,
 				worldCamera.CameraPosAdjust,
-				width, height, lightCount, 0u, maskWidth, maskHeight, lightSlotCount,
+				width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse), maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));

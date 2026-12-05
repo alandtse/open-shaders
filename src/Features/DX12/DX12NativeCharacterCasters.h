@@ -450,8 +450,8 @@ namespace DX12Native
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
-			attemptedFrame = UINT32_MAX;
-			attemptedScope = 0;
+			attemptedFrame = attemptedActorFrame = UINT32_MAX;
+			attemptedScope = attemptedActorScope = 0;
 			moverFrame = UINT32_MAX;
 			moverScope = 0;
 			movers.clear();
@@ -470,12 +470,14 @@ namespace DX12Native
 		const std::string& Failure() const { return failure; }
 		uint32_t RejectedParts() const { return rejectedParts; }
 
-		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
+		// Actor poses can submit at the early producer hook, independently of
+		// render-pass observation of rigid movers later in the same frame.
+		void PrepareActors(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
-			if (!scope || (attemptedFrame == frame && attemptedScope == scope))
+			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
 				return;
-			attemptedFrame = frame;
-			attemptedScope = scope;
+			attemptedActorFrame = frame;
+			attemptedActorScope = scope;
 			rejectedParts = 0;
 			combined.reset();
 			for (auto& slot : moverSlots)
@@ -492,6 +494,15 @@ namespace DX12Native
 				if (!reuseActor)
 					PublishActor(backend, frame, scope, interval, group);
 			}
+		}
+
+		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
+		{
+			if (!scope || (attemptedFrame == frame && attemptedScope == scope))
+				return;
+			attemptedFrame = frame;
+			attemptedScope = scope;
+			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
@@ -689,15 +700,15 @@ namespace DX12Native
 				DX::ThrowIfFailed(cmd->Close());
 				next->readyValue = UINT64_MAX;
 				*selected = next;
+				if (!refit)
+					next->topologyIndices = std::move(snapshot.indices);
+				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
 				reusedUnsubmitted = false;
 				ID3D12CommandList* lists[]{ cmd };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
 				const auto value = ++nextFence;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
 				next->readyValue = value;
-				if (!refit)
-					next->topologyIndices = std::move(snapshot.indices);
-				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
 				current = std::move(next);
 				failure.clear();
 			} catch (const std::exception& e) {
@@ -907,6 +918,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> completion;
 		uint64_t nextFence = 0;
 		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0;
+		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
 		uint32_t moverFrame = UINT32_MAX;
 		std::vector<const RE::BSGeometry*> seenMovers;
 		std::string failure;

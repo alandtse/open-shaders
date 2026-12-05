@@ -301,7 +301,7 @@ void DX12NativeScene::PreShadowMaps()
 		// Submit it at the producer hook, before the surface dispatch is admitted.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-		characterCasters->Publish(*backend, frame, scope,
+		characterCasters->PrepareActors(*backend, frame, scope,
 			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
 			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	}
