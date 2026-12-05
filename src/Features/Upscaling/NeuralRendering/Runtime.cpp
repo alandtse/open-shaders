@@ -529,6 +529,13 @@ namespace NR
 			eye.feature.reset(handle);
 			if (NVSDK_NGX_FAILED(result) || !handle) {
 				logger::error("[NeuralRendering] Eye {} HDR-proxy creation failed: 0x{:08X}", eyeIndex, static_cast<uint32_t>(result));
+				if (result == NVSDK_NGX_Result_FAIL_OutOfDate) {
+					auto capability = ReadCapability(parameters);
+					capability.reportsDriver = capability.needsUpdatedDriver = true;
+					capability.hasMemory = false;
+					std::scoped_lock lock(state.capabilityMutex);
+					state.capability = capability;
+				}
 				return false;
 			}
 			const auto capability = ReadCapability(parameters);
