@@ -60,17 +60,23 @@ namespace DX12Native
 			std::vector<uint16_t> indices;
 		};
 		bool Process(const Packet& packet);
-		void Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept;
+		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept;
 		void Invalidate() noexcept;
 
 		std::mutex mutex;
 		std::condition_variable finished;
 		size_t outstanding = 0;
 		bool closing = false;
-		std::unordered_set<uint64_t> captured;
+		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.
 		std::unordered_set<uint64_t> pending;
 		std::atomic<uint64_t> holdEpoch{ 0 };
-		std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> stableObservations;
+		struct Observation
+		{
+			uint64_t identity = 0;
+			uint32_t frame = 0, count = 0;
+		};
+		std::unordered_map<uint64_t, Observation> stableObservations;
+		uint32_t lastObservationPrune = 0;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
 		uint64_t generation = 0;

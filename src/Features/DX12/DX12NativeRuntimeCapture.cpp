@@ -15,7 +15,6 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr size_t kPacketLimit = 128;
 		constexpr uint64_t kFnvPrime = 1099511628211ull;
 		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
 
@@ -127,6 +126,7 @@ namespace DX12Native
 		const auto center = grid->requested.front();
 		const uint64_t id = Identity(candidate);
 		const uint64_t stableKey = StableObjectKey(candidate);
+		const uint64_t objectKey = stableKey ? stableKey : id;
 		uint64_t admittedGeneration = 0;
 		{
 			std::scoped_lock lock(mutex);
@@ -141,36 +141,52 @@ namespace DX12Native
 				pending.clear();
 				stableObservations.clear();
 			}
-			if (!captured.contains(id)) {
-				// Avoid freezing moving clutter and actor attachments into TLAS. One observation per engine frame, irrespective of pass multiplicity.
-				if (stableObservations.size() >= 8192 && !stableObservations.contains(id)) {
-					// Drop observations that have not been visible recently instead of permanently locking out later furniture in a large cell.
-					std::erase_if(stableObservations, [frame](const auto& entry) {
-						return frame - entry.second.first > 120u;
-					});
-					if (stableObservations.size() >= 8192)
-						return;
-				}
-				auto& seen = stableObservations[id];
-				if (seen.first != frame) {
-					// Require consecutive visible frames, not three observations scattered across unrelated camera positions.
-					if (frame - seen.first > 4u)
-						seen.second = 0;
-					seen.first = frame;
-					seen.second = std::min(seen.second + 1u, 3u);
-				}
-				if (seen.second < 3)
-					return;
-			}
-			if (captured.contains(id)) {
-				if (candidate.heldKey && !pending.contains(id))
+			if (pending.contains(objectKey))
+				return;
+			if (const auto held = captured.find(objectKey); held != captured.end() && held->second == id) {
+				if (candidate.heldKey)
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid));
 				return;
 			}
-			if (outstanding >= kPacketLimit)
+			if (frame - lastObservationPrune > 120u) {
+				lastObservationPrune = frame;
+				std::erase_if(stableObservations, [frame](const auto& entry) {
+					return frame - entry.second.frame > 120u;
+				});
+			}
+			if (!stableObservations.contains(objectKey)) {
+				DX12::PreparationMemoryReservation metadata(sizeof(Observation) + sizeof(uint64_t) * 8u);
+				if (!metadata)
+					return;
+				try {
+					stableObservations.try_emplace(objectKey);
+				} catch (...) {
+					return;
+				}
+			}
+			auto& seen = stableObservations.at(objectKey);
+			if (seen.identity != id) {
+				seen = { id, frame, 1u };
+			} else if (seen.frame != frame) {
+				if (frame - seen.frame > 4u)
+					seen.count = 0;
+				seen.frame = frame;
+				seen.count = std::min(seen.count + 1u, 3u);
+			}
+			if (seen.count < 3u)
 				return;
-			captured.insert(id);
-			pending.insert(id);
+			const auto scheduler = DX12::PeekTaskScheduler();
+			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())
+				return;
+			DX12::PreparationMemoryReservation metadata(sizeof(uint64_t) * 16u);
+			if (!metadata)
+				return;
+			try {
+				captured.try_emplace(objectKey, 0);
+				pending.insert(objectKey);
+			} catch (...) {
+				return;
+			}
 			++outstanding;
 			admittedGeneration = generation;
 		}
@@ -178,7 +194,7 @@ namespace DX12Native
 		bool transferred = false;
 		const SKSE::stl::scope_exit reservation([&]() noexcept {
 			if (!transferred)
-				Complete(admittedGeneration, id, false);
+				Complete(admittedGeneration, objectKey, id, false);
 		});
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -206,11 +222,11 @@ namespace DX12Native
 				std::scoped_lock lock(mutex);
 				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
-				// The serial native lane preserves observation order for the same physical object. Other native producers run independently.
-				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, packet = std::move(packet)] {
+				// One in-flight packet per object preserves pose order while independent meshes decode in parallel.
+				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, objectKey, packet = std::move(packet)] {
 					bool keep = false;
 					const SKSE::stl::scope_exit completion([&]() noexcept {
-						Complete(packet.generation, packet.identity, keep);
+						Complete(packet.generation, objectKey, packet.identity, keep);
 					});
 					try {
 						if (globals::game::quitGame) {
@@ -228,13 +244,20 @@ namespace DX12Native
 		}
 	}
 
-	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept
+	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept
 	{
 		std::scoped_lock lock(mutex);
 		if (generation == epoch) {
-			pending.erase(identity);
-			if (!keep)
-				captured.erase(identity);
+			pending.erase(objectKey);
+			if (auto it = captured.find(objectKey); it != captured.end()) {
+				if (keep) {
+					if (it->second && it->second != identity)
+						Invalidate();
+					it->second = identity;
+				} else if (!it->second) {
+					captured.erase(it);
+				}
+			}
 		}
 		--outstanding;
 		finished.notify_all();
@@ -277,11 +300,6 @@ namespace DX12Native
 		const auto grid = globals::features::dx12Resources.GetGrid();
 		if (!grid || !grid->requested.front().scope ||
 			grid->requested.front().scope != packet.sourceCenter.scope) {
-			return false;
-		}
-		const auto x = DX12::Coordinate(packet.centerX, grid->size);
-		const auto y = DX12::Coordinate(packet.centerY, grid->size);
-		if (!x || !y || (!grid->wholeCell && !std::ranges::contains(grid->requested, DX12::SubcellKey{ grid->requested.front().scope, *x, *y }))) {
 			return false;
 		}
 		bool preparedOwns = false;

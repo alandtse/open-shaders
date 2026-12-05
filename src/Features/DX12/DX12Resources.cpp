@@ -41,6 +41,18 @@ namespace DX12
 		return geometrySerial.fetch_add(1, std::memory_order_relaxed) + 1;
 	}
 
+	static std::optional<SubcellKey> FindRuntimeTile(const Grid& grid, const PreparationBounds& bounds)
+	{
+		if (!grid.requested.front().scope || !bounds.Valid())
+			return std::nullopt;
+		if (grid.wholeCell)
+			return grid.requested.front();
+		for (const auto& key : grid.requested)
+			if (key.scope && bounds.MayOverlap(key.x, key.y, grid.size))
+				return key;
+		return std::nullopt;
+	}
+
 	void ResourceGrid::Advance(uint32_t scope, uint32_t size, double x, double y)
 	{
 		const auto desired = Neighborhood(scope, size, x, y);
@@ -114,11 +126,16 @@ namespace DX12
 				next->predictiveResident[i] = std::move(tile);
 			}
 			// Runtime-only geometry follows the active neighborhood. Prune tiles that leave 3x3 without a disk flush or stale GPU ownership.
-			for (const auto& observed : current->runtimeShapes)
-				if (std::ranges::contains(next->requested, observed.tile)) {
-					next->runtimeShapes.push_back(observed);
+			for (const auto& observed : current->runtimeShapes) {
+				if (observed.tile.scope != scope)
+					continue;
+				if (const auto key = FindRuntimeTile(*next, observed.bounds)) {
+					auto retained = observed;
+					retained.tile = *key;
+					next->runtimeShapes.push_back(std::move(retained));
 					next->runtimeBytes += observed.bytes;
 				}
+			}
 		}
 		// Keep recently retired immutable cell publications in bounded DRAM. A -> B -> A must not repeat preparation processing.
 		if (current->size == size && !current->wholeCell) {
@@ -329,30 +346,35 @@ namespace DX12
 		return true;
 	}
 
-	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, float centerX, float centerY, uint32_t expectedScope)
+	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, float, float, uint32_t expectedScope)
 	{
 		if (!shape || !shape->identity || shape->positions.empty() || shape->indices.empty() ||
 			shape->indices.size() % 3)
 			return false;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
 		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
-		if (!shapeBytes)
+		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
 			return false;
+		PreparationBounds bounds;
+		const auto& t = shape->transform;
+		for (const auto& p : shape->positions) {
+			const double x = double(t[0]) * p.x + double(t[1]) * p.y + double(t[2]) * p.z + t[3];
+			const double y = double(t[4]) * p.x + double(t[5]) * p.y + double(t[6]) * p.z + t[7];
+			if (!std::isfinite(x) || !std::isfinite(y))
+				return false;
+			bounds.Include(x, y);
+		}
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		if (!current->requested.front().scope || (expectedScope && current->requested.front().scope != expectedScope))
 			return false;
-		const auto x = Coordinate(centerX, current->size);
-		const auto y = Coordinate(centerY, current->size);
-		if (!x || !y)
-			return false;
-		const SubcellKey key{ current->requested.front().scope, *x, *y };
-		if (!current->wholeCell && !std::ranges::contains(current->requested, key))
+		const auto key = FindRuntimeTile(*current, bounds);
+		if (!key)
 			return false;
 		if (std::ranges::any_of(current->runtimeShapes, [&](const RuntimeShape& item) {
 				return item.shape && item.shape->identity == shape->identity;
 			}))
-			return false;
+			return true;
 		auto next = std::make_shared<Grid>(*current);
 		if (shape->runtimeObjectKey) {
 			// Replace observed transforms without invalidating GPU snapshots still in flight.
@@ -365,7 +387,7 @@ namespace DX12
 		}
 		if (shapeBytes > UINT64_MAX - next->runtimeBytes)
 			return false;
-		next->runtimeShapes.push_back({ key, std::move(shape), shapeBytes });
+		next->runtimeShapes.push_back({ *key, std::move(shape), shapeBytes, bounds });
 		next->runtimeBytes += shapeBytes;
 		next->geometryRevision = NextGeometryRevision();
 		snapshot.store(std::move(next), std::memory_order_release);

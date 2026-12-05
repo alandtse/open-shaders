@@ -59,6 +59,7 @@ struct DX12NativeScene final : OverlayFeature
 		if (!acceleration.WholeCellBudgetDeferred(revision))
 			return false;
 		acceleration.Reset();
+		geometryCapture.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}

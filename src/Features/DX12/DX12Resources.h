@@ -6,6 +6,7 @@
 #include "RE/B/BSTEvent.h"
 #include "RE/P/PositionPlayerEvent.h"
 #include "SpatialGrid.h"
+#include "ScenePrepMath.h"
 
 #include <atomic>
 #include <cstdint>
@@ -110,6 +111,7 @@ namespace DX12
 		SubcellKey tile;
 		std::shared_ptr<const Shape> shape;
 		uint64_t bytes = 0;
+		PreparationBounds bounds;
 	};
 
 	/** @brief Immutable view of the nine resident runtime cells. */

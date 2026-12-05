@@ -620,9 +620,14 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		return;
 	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
-	const RE::TESForm* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
+	const auto* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
 	if (!ancestryRead)
 		return;
+	if (grid && grid->wholeCell && reference) {
+		const auto* cell = reference->GetParentCell();
+		if (cell && cell->GetFormID() != grid->requested.front().scope)
+			return;
+	}
 	if (reference && (reference->IsDynamicForm() || reference->IsActor())) {
 		// Actor-owned rigid attachments are already captured with the skinned pose.
 		if (!reference->IsActor() && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {

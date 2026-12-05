@@ -40,17 +40,17 @@ namespace DX12
 		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility"
 	};
 
-	// Only the model database and ordered runtime geometry publication require global per-lane serialization. Other conflicts are producer-owned.
+	// Only engine model database access requires global per-lane serialization; geometry publication is producer-owned.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
-		return lane == TaskLane::SceneModel || lane == TaskLane::RuntimeGeometry ? 1u : capacity;
+		return lane == TaskLane::SceneModel ? 1u : capacity;
 	}
 
-	constexpr size_t TaskLaneQueueLimit(TaskLane lane)
+	constexpr size_t TaskLaneQueueLimit(TaskLane lane, unsigned capacity = 1u)
 	{
 		switch (lane) {
-		case TaskLane::SceneDecode:
-		case TaskLane::RuntimeGeometry: return 128;
+		case TaskLane::SceneDecode: return 128;
+		case TaskLane::RuntimeGeometry: return size_t(std::max(1u, capacity)) * 4u;
 		case TaskLane::SceneModel:
 		case TaskLane::ScenePrepare:
 		case TaskLane::LightCollection:
@@ -111,7 +111,7 @@ namespace DX12
 			std::scoped_lock lock(mutex);
 			auto& queue = pending[i];
 			auto& stats = counters[i];
-			if (!accepting || queue.size() >= TaskLaneQueueLimit(lane)) {
+			if (!accepting || queue.size() >= TaskLaneQueueLimit(lane, capacity)) {
 				++stats.rejected;
 				return false;
 			}
