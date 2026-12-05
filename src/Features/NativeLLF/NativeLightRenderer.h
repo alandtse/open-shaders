@@ -50,7 +50,7 @@ namespace NativeLLF
 		int lastRoom = -1;
 		bool lastHadLights = false;
 		bool lastFirstPerson = false;
-		uint32_t publishedFrame = UINT32_MAX;
+		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;
 	};

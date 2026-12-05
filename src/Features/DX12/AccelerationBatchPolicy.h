@@ -7,6 +7,7 @@ namespace DX12Native
 {
 	/** @brief Committed upload plus scratch bytes a batch may reach past its first build, so one submission never takes the whole budget. */
 	inline constexpr uint64_t kBottomBatchTransientBytes = 32ull << 20;
+	inline constexpr uint64_t kBottomBatchDuringSurfaceBytes = kBottomBatchTransientBytes / 4;
 
 	/** @brief Bytes one bottom-level build needs: its vertices and indices, its scratch, and its committed result. */
 	struct BottomRequest
@@ -34,7 +35,7 @@ namespace DX12Native
 		 * size the device commits for a buffer; a_alignment is a power of two.
 		 */
 		template <class Allocation>
-		bool Add(const BottomRequest& a_request, uint64_t a_alignment, uint64_t a_allowance, Allocation&& a_allocation)
+		bool Add(const BottomRequest& a_request, uint64_t a_alignment, uint64_t a_allowance, Allocation&& a_allocation, uint64_t a_transientLimit = kBottomBatchTransientBytes)
 		{
 			const auto align = [&](uint64_t a_bytes) { return (a_bytes + a_alignment - 1) & ~(a_alignment - 1); };
 			const uint64_t source = align(sourceBytes);
@@ -44,7 +45,7 @@ namespace DX12Native
 				overBudget = true;
 				return false;
 			}
-			if (!slices.empty() && shared > kBottomBatchTransientBytes)
+			if (!slices.empty() && shared > a_transientLimit)
 				return false;
 			slices.push_back({ source, scratch });
 			sourceBytes = source + a_request.sourceBytes;

@@ -65,6 +65,7 @@ namespace NativeLLF
 	{
 		ClusteredLighting::ResetGeometryValidation();
 		geometryInventory.reset();
+		visibilityAttemptFrame = UINT32_MAX;
 	}
 
 	void LightingRenderer::PrepareClusters()
@@ -147,9 +148,8 @@ namespace NativeLLF
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
 			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
-		// Queue the visibility wait after light/feature uploads, just before rendering uses the SRVs.
-		if (graphics)
-			globals::features::dx12NativeScene.BindNativeVisibility(graphics->GetFrameCount());
+		// The geometry hook queues the visibility dependency immediately before
+		// the first eligible world lighting draw, after independent prepasses.
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}
@@ -179,9 +179,20 @@ namespace NativeLLF
 				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
 					geometry.RoomIndex = it->second;
 		}
-		if (IsWorldGeometry() && Util::IsFirstPersonPass()) {
+		const bool worldGeometry = IsWorldGeometry();
+		if (worldGeometry && Util::IsFirstPersonPass()) {
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
+		}
+		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
+		const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
+		const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
+			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
+			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry &&
+			!geometry.FirstPerson && !reflection && property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+			visibilityAttemptFrame = frame;
+			globals::features::dx12NativeScene.BindNativeVisibility(frame);
 		}
 	}
 

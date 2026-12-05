@@ -1,6 +1,7 @@
 #include "DX12NativeShadowTrace.h"
 #include "Utils/TracyZones.h"
 #include "DX12GpuRetirement.h"
+#include "SurfaceVisibilityDeadline.h"
 #include "DX12NativeCharacterCasters.h"
 #include "NativeLightPublication.h"
 #include "DX12TaskScheduler.h"
@@ -547,6 +548,7 @@ namespace DX12Native
 				DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityReady.fence12.get(), ready));
 				slot->lightVisibilityFence = visibilityReady.fence11;
 				slot->lightVisibilityValue = ready;
+				PublishSurfaceVisibilityDeadline(visibilityReady.fence12.get(), ready);
 			}
 			const uint64_t value = nextFence + 1;
 			DX::ThrowIfFailed(requested.commandQueue->Signal(completion.get(), value));

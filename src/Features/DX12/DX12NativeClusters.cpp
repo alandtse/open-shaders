@@ -3,6 +3,7 @@
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../NativeLLF/NativeLLF.h"
 #include "DX12GpuRetirement.h"
+#include "SurfaceVisibilityDeadline.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
 #include "Globals.h"
@@ -392,6 +393,24 @@ namespace DX12Native
 			Kick();
 		}
 
+		// Yield only between bounded submissions. The existing immutable
+		// conservative cluster remains usable while maintenance is deferred.
+		bool YieldToSurface()
+		{
+			const auto pending = PendingSurfaceVisibilityDeadline();
+			if (!pending)
+				return false;
+			try {
+				const auto self = shared_from_this();
+				if (NotifyOnFence(*pending, [self] {
+					self->scheduled.store(false, std::memory_order_release);
+					self->Kick();
+				}))
+					return true;
+			} catch (...) {}
+			return false;
+		}
+
 		void Kick()
 		{
 			if (closing.load(std::memory_order_acquire) || scheduled.exchange(true, std::memory_order_acq_rel))
@@ -405,6 +424,8 @@ namespace DX12Native
 					Kick();
 				return;
 			}
+			if (YieldToSurface())
+				return;
 			const auto self = shared_from_this();
 			try {
 				if (scheduler->TrySubmit(DX12::TaskLane::Clusters, [self] {
@@ -413,6 +434,8 @@ namespace DX12Native
 						self->scheduled.store(false, std::memory_order_release);
 						return;
 					}
+					if (self->YieldToSurface())
+						return;
 					const auto desired = self->requested.load(std::memory_order_acquire);
 					std::shared_ptr<const Submission> submission;
 					try {

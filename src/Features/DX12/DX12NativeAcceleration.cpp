@@ -1,4 +1,5 @@
 #include "DX12NativeAcceleration.h"
+#include "SurfaceVisibilityDeadline.h"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "Utils/TracyZones.h"
@@ -159,6 +160,7 @@ namespace DX12Native
 		std::vector<Planned> planned;
 		planned.reserve(a_shapes.size());
 		BottomBatch batch;
+		const uint64_t transientLimit = PendingSurfaceVisibilityDeadline() ? kBottomBatchDuringSurfaceBytes : kBottomBatchTransientBytes;
 		const uint64_t allowance = videoBudget.Query(device.get(), 0).effectiveBytes;
 		for (const auto& shape : a_shapes) {
 			if (!shape || !shape->identity || shape->positions.empty() ||
@@ -184,7 +186,7 @@ namespace DX12Native
 			if (!next.info.ResultDataMaxSizeInBytes || !next.info.ScratchDataSizeInBytes ||
 				!batch.Add({ next.vertexBytes + uint64_t(shape->indices.size()) * sizeof(uint32_t), next.info.ScratchDataSizeInBytes,
 							   allocation(next.info.ResultDataMaxSizeInBytes, true) },
-					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, allowance, allocation)) {
+					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, allowance, allocation, transientLimit)) {
 				planned.pop_back();
 				break;
 			}
