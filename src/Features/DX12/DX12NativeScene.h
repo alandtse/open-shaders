@@ -40,9 +40,9 @@ struct DX12NativeScene final : OverlayFeature
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
 	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
-	/** @brief The selected mode's exterior preparation and shadow contribution setting. */
+	/** @brief Whether native light ownership permits exterior preparation and contribution. */
 	bool AllowsOutdoorContribution() const;
-	/** @brief Comparison never admits native scene work, even for interiors. */
+	/** @brief Native scene work follows boot-latched NativeLLF ownership. */
 	bool AllowsNativeSceneWork() const;
 	bool AllowsScenePreparation(bool exterior) const { return AllowsNativeSceneWork() && (!exterior || AllowsOutdoorContribution()); }
 	void DrawOverlay() override;

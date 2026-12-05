@@ -28,7 +28,7 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
-		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
+		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;

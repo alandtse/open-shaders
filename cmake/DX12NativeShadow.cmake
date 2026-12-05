@@ -1,4 +1,4 @@
-# Native Scene SM6.5 RayQuery. FXC still handles only early DX11 depth capture.
+# Native Scene SM6.5 DXC shaders; DX11 consumers retain the separate FXC workflow.
 if(NOT DEFINED NATIVE_SHADER_SOURCE_ROOT)
     set(NATIVE_SHADER_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()

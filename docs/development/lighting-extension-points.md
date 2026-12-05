@@ -131,3 +131,23 @@ Runtime-affecting phases are verified in-game via devbench on VR plus one flat v
 | `PermutationCB` grows and every consumer (Utility, Grass, Sky) pays | Append only 32 B; measure upload cost before adding more                                                 |
 | Variant bit lost between `GetRenderPasses` and `BeginTechnique`     | Same pattern as `LandscapeSeamsFix`; covered by the in-game check                                        |
 | Upstream merge reintroduces a collision                             | Static asserts fail the build on bit-mask overlap; binding collisions await the planned reflection check |
+
+## Native DX12 lighting
+
+### CPU, scene geometry and acceleration
+
+Native work uses a separate, lazily initialized DX12 task pool to reduce contention with shader compilation and keep preparation off the render thread. Bounded lanes prioritize time-sensitive work; engine-owned acquisition stays on its valid thread and workers process owned snapshots. Prepared and observed rigid meshes feed the static BLAS/TLAS; character skinning and rigid movers have their own acceleration path. Static BLAS compaction follows initial TLAS publication and respects the memory budget. Scope changes invalidate stale publications; GPU resources retire by fence.
+
+Sources: [scheduler](../../src/Features/DX12/DX12TaskScheduler.h), [resources](../../src/Features/DX12/DX12Resources.h), [acceleration](../../src/Features/DX12/DX12NativeAcceleration.cpp), [character casters](../../src/Features/DX12/DX12NativeCharacterCasters.h).
+
+### NativeLLF and surface shadows
+
+With native DX12 selected at boot, NativeLLF replaces baseline LLF as the light producer while retaining the DX11 lighting delivery ABI. Prepared and runtime emitters are reconciled, consolidated and published asynchronously in immutable, ordered inventories; world-space cluster membership is reused across compatible revisions. Surface visibility uses a compact shadow inventory, primary camera DXR receiver intersections and per-light occlusion rays against static and character/mover acceleration structures. DX11 consumes packed visibility for the matching frame and inventory revision; pending CPU submission and the interop fence are joined at consumption when necessary. With native DX12 off, upstream LLF/SCM remains authoritative.
+
+Sources: [NativeLLF](../../src/Features/NativeLLF/NativeLLF.h), [DX11 delivery](../../src/Features/NativeLLF/NativeLightRenderer.cpp), [scene orchestration](../../src/Features/DX12/DX12NativeScene.cpp), [surface trace](../../src/Features/DX12/DX12NativeShadowTrace.cpp).
+
+### Fog visibility
+
+Replacing LLF also requires replacing its light and cluster delivery to fog: the DX11 fog consumers must use the same NativeLLF inventory as surface lighting rather than a separate baseline light list. Native height-fog and view-atmosphere visibility use their own receiver grids and compatible completed publications, independently of the surface mask. Background fog submission respects the surface visibility deadline.
+
+Sources: [fog producer](../../src/Features/DX12/DX12NativeFogVisibility.h), [acceptance policy](../../src/Features/DX12/NativeFogAcceptance.h), [scene orchestration](../../src/Features/DX12/DX12NativeScene.cpp).

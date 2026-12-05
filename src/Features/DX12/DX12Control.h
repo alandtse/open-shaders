@@ -9,7 +9,7 @@ struct DX12Control final : Feature
 {
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = true;  // Native activation is selected at boot; changing this requires a restart.
 	};
 
 	std::string GetName() override { return "DX12"; }

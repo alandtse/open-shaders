@@ -14,7 +14,7 @@
 
 namespace DX12
 {
-	// Soft partition only: Windows continues to schedule logical processors.
+	// Separate DX12 pool size is half the logical processors, rounded up; no CPU affinity.
 	constexpr unsigned TaskWorkerCount(unsigned logicalProcessors)
 	{
 		return std::max(1u, unsigned((uint64_t(logicalProcessors) + 1u) / 2u));

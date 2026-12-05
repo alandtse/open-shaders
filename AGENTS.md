@@ -61,7 +61,7 @@ Each rule is stated once, in the section named in brackets.
 - **Shared accessors:** always use `Util::SetResourceName`, `Util::GetGameSettingValue` and the cached `globals::game::*` pointers (`Globals.h`) instead of `RE::*::GetSingleton()` (e.g. `globals::game::player`); `Globals.cpp` itself calls it to fill that cache. Cached flags such as `globals::game::isVR` live there too.
 - **Feature boundaries:** no feature, core or not, may depend on a _non-core_ feature (calling it, reading its settings, `#include`ing its HLSL, or branching on its `IsEnabled()`/`loaded`), guarded or not: a non-core feature can be absent from a build. Depending on an `IsCore()` feature is fine. Central engine files (`Hooks.cpp`, `State.cpp`/`.h`, `Globals.h`) stay feature-agnostic beyond registration (`globals::features`) and generic hook points (`GetActiveConstraints()`, `DrawSettings`, `SetupResources`, `Draw`, `Prepass`); do not add a branch, field or hook wired to one feature's private need. A new interception point is exposed as a virtual any feature can use (see `docs/new-feature-template/`).
 - **Scene depth in shaders** goes through the `Common/ReverseZ.hlsli` helpers (convert, compare, reduce, far/near values) so reverse-Z builds stay correct: [Reverse-Z consumers](docs/development/reverse-z-consumers.md).
-- **Native HLSL:** keep DXC-only shaders in `.hlsl6` files and use the pinned repository ClangFormat (C++ style) for `.hlsl6` and `.hlsli`. Validate native shaders using `cmake/native-shaders` and DXC with the production profile/entry point; never route `.hlsl6` into FXC. Keep formatter-only changes separate and compare DXIL before/after using the same compiler and flags. See [Shader Development Workflow](docs/development/shader-workflow.md#native-dx12-shaders).
+- **Native HLSL:** keep DXC-only `.hlsl6` separate from FXC; validate production DXIL and legacy DXBC independently. See [Shader Development Workflow](docs/development/shader-workflow.md#native-dx12-shaders).
 - **New shared HLSL concerns get their own `.hlsli`** in `package/Shaders/Common/` rather than growing an existing shared header: a broad header makes every consumer's shader validation re-run and risks upstream merge conflicts. This does not mandate splitting existing headers.
 - **ImGui:** pair `BeginTable()` with `EndTable()`; use RAII for style changes; use central Theme constants for spacing; reach private methods through callbacks and keep UI state in `Menu`. Pinned imgui 1.92.6 docking: check signatures in the vcpkg-installed `imgui.h`, not older snippets. ImVec2/ImVec4 operators are not enabled (`PCH.h` includes `imgui.h` first), so write arithmetic component-wise.
 - **Translation keys:** never end a `TKEY` name in a plural suffix (`_zero`, `_one`, `_two`, `_few`, `_many`, `_other`): Weblate treats it as a plural form and writes the missing sibling into each locale as an empty key absent from `en.json`, which fails the sync check. `tools/extract-i18n.py` rejects such keys; use `_single`, `_else`, `_misc` or similar.
@@ -104,6 +104,16 @@ Each rule is stated once, in the section named in brackets.
 - **Failure is visible and recoverable:** a swallowed exception or failed initialisation logs once with its reason, and a latched failure has a reset path (device removed, setting toggled). Stale output stays unpublished after a failure.
 - **Mailboxes between processes or threads:** requests and replies carry an id that the receiver checks, the request is consumed before it is processed, and every field is validated and bounded.
 - **GPU lifetimes:** release anything the GPU may still read only after its fence retires, and treat a `UINT64_MAX` completed value as device removal.
+
+---
+
+## Native DX12
+
+- Preserve the DX12-off upstream LLF/SCM path; do not start native tasks, capture native inputs or submit native passes when disabled. Native DX12 is boot-gated and non-VR.
+- Use the dedicated DX12 scheduler for native CPU work; capture engine-owned data on its valid thread, process owned snapshots asynchronously, and never block a worker on another task or GPU fence.
+- NativeLLF owns light collection and ordered publications when selected; DX11 lighting, DXR surface shadows and fog consume compatible revisions. Do not duplicate light collection or silently switch light authority.
+- Preserve current-frame surface visibility, scope/identity checks and fence-based resource retirement. Do not add depth-prepass dependencies, speculative raster fallbacks or unnecessary synchronization.
+- Keep defaults, limits and ABI definitions in their owning code; use one-line comments only for non-obvious invariants. See [Lighting Extension Points](docs/development/lighting-extension-points.md#native-dx12-lighting).
 
 ---
 
