@@ -30,7 +30,7 @@ if(NATIVE_SHADOW_DXC)
         OUTPUT "${_raw_dxil}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
         COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_LIGHT_SLICES=1
+            ${NATIVE_SHADER_VALIDATION_FLAGS}
             -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
             -Fo "${_raw_dxil}" "${_shadow_rt_source}"
         DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}

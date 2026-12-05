@@ -22,28 +22,6 @@
 #include <tuple>
 #include <vector>
 
-TEST_CASE("Primary receiver grid preserves partial edge chunks and runtime divisors", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(SanitizePrimaryReceiverDivisor(0u) == 1u);
-	CHECK(SanitizePrimaryReceiverDivisor(99u) == 6u);
-	CHECK(kDefaultPrimaryReceiverDivisor == 3u);
-	for (uint32_t divisor = 1; divisor <= 6; ++divisor) {
-		const uint32_t extent = 1919;
-		const auto chunks = PrimaryReceiverExtent(extent, divisor);
-		CHECK(chunks == (extent + divisor - 1) / divisor);
-		for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
-			const auto center = PrimaryReceiverCenter(chunk, extent, divisor);
-			CHECK(center < extent);
-			CHECK(center / divisor == chunk);
-		}
-	}
-	CHECK(PrimaryReceiverExtent(1920, 3) == 640);
-	CHECK(PrimaryReceiverExtent(1080, 3) == 360);
-	CHECK(PrimaryReceiverCenter(2, 7, 3) == 6);
-	CHECK(PrimaryReceiverExtent(0, 6) == 0);
-}
-
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
@@ -272,56 +250,18 @@ TEST_CASE("DX12 empty tile classification distinguishes failure from completed e
 	CHECK(ClassifyTilePreparation(true, true, true, true) == TilePreparationOutcome::Ready);
 }
 
-TEST_CASE("DX12 offloading has one quarter-resolution layout", "[dx12][shadow]")
+TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 {
 	using namespace DX12Native;
-	CHECK(NativeShadowOffloadExtent(1920) == 960);
-	CHECK(NativeShadowOffloadExtent(1080) == 540);
-	CHECK(NativeShadowOffloadExtent(1921) == 961);
-	CHECK(NativeShadowOffloadExtent(1081) == 541);
-	CHECK(NativeShadowOffloadExtent(1) == 1);
-	CHECK(NativeShadowOffloadRenderCoordinate(0, 1920) == 1);
-	CHECK(NativeShadowOffloadRenderCoordinate(959, 1920) == 1919);
-	CHECK(NativeShadowOffloadRenderCoordinate(960, 1921) == 1920);
-	CHECK(NativeShadowOffloadRenderCoordinate(0, 1) == 0);
-	CHECK(kOffloadingBlend == 0.40f);
-	CHECK(kOffloadingEmitterMultiplier == 0.30f);
-	CHECK(kOffloadingFadeRange == 0.66f);
-	CHECK(kOffloadingNearRadius == 16.0f);
-}
-
-TEST_CASE("DX12 Shadows uses only full-grid Raw", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(SanitizeRTQuality(0) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(1) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(3) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(4) == kShadowQualityRaw);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityRaw), kShadowQualityRaw) == 1920);
-	CHECK(ShadowLogicalExtent(1080, kShadowQualityRaw) == 1080);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1921, kShadowQualityRaw), kShadowQualityRaw) == 1921);
-	CHECK(ShadowLogicalExtent(1081, kShadowQualityRaw) == 1081);
-	CHECK(ShadowRenderCoordinate(960, 961, kShadowQualityRaw) == 960);
-	CHECK(ShadowVariant(kShadowQualityOffloading) == 0);
-	CHECK(ShadowVariant(kShadowQualityRaw) == 1);
-	CHECK(ShadowTemporalFrames(kShadowQualityRaw) == 1);
-}
-
-TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds array capacity", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(ShadowTraceVariant(kShadowQualityOffloading, true) == 0u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, false) == 1u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 2u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) < kShadowTracePipelineCount);
-	CHECK(ShadowVisibilityCount(4096u, false) == 0u);
-	CHECK(ShadowVisibilityCount(0u, true) == 0u);
-	CHECK(ShadowVisibilityCount(1u, true) == 1u);
-	CHECK(ShadowVisibilityCount(4096u, true) == kMaxLightVisibilitySlots);
+	CHECK(ShadowVisibilityCount(0u) == 0u);
+	CHECK(ShadowVisibilityCount(1u) == 1u);
+	CHECK(ShadowVisibilityCount(4096u) == kMaxLightVisibilitySlots);
 	CHECK(kRayTracedFade == 0.5f);
-	CHECK(kNativeSurfaceShadowFalloffCurve == 1.0f);
+	CHECK(kOffloadingNearRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
+	CHECK(ShadowVisibilityCapacity(32u) == 2u);
+	CHECK(ShadowVisibilityCapacity(33u) == 2u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
 }
 

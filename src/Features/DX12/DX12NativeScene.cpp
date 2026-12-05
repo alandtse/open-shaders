@@ -368,7 +368,6 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
-		.overdrive = true,
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
@@ -608,12 +607,12 @@ json DX12NativeScene::GetStatus() const
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
-		{ "producedVisibilitySlices", shadows.LastVisibilityCount() },
+		{ "producedVisibilitySlices", shadows.LastLightCount() },
 		{ "preset", "Raw" } };
 	if (globals::game::graphicsState) {
 		if (const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount())) {
-			status["trace"]["secondaryWidth"] = mask->maskWidth;
-			status["trace"]["secondaryHeight"] = mask->maskHeight;
+			status["trace"]["secondaryWidth"] = mask->width;
+			status["trace"]["secondaryHeight"] = mask->height;
 		}
 	}
 	if (characterCasters) {

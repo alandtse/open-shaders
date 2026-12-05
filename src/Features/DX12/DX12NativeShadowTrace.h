@@ -30,7 +30,6 @@ namespace DX12Native
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
-		bool overdrive = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
@@ -54,7 +53,6 @@ namespace DX12Native
 		bool timingPending = false;
 #endif
 		uint32_t frame = 0, width = 0, height = 0;
-		uint32_t maskWidth = 0, maskHeight = 0;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
 		uint64_t uploadedInventoryRevision = 0;
@@ -86,11 +84,9 @@ namespace DX12Native
 		};
 		Outcome LastOutcome() const { return lastOutcome.load(std::memory_order_relaxed); }
 		uint32_t LastLightCount() const { return lastLightCount.load(std::memory_order_relaxed); }
-		uint32_t LastVisibilityCount() const { return lastVisibilityCount.load(std::memory_order_relaxed); }
 		void ReportSkipped(Outcome outcome)
 		{
 			lastLightCount.store(0, std::memory_order_relaxed);
-			lastVisibilityCount.store(0, std::memory_order_relaxed);
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
 		~ShadowMaskTrace();
@@ -141,6 +137,5 @@ namespace DX12Native
 		bool failureLogged = false;
 		std::atomic<Outcome> lastOutcome{ Outcome::None };
 		std::atomic<uint32_t> lastLightCount{ 0 };
-		std::atomic<uint32_t> lastVisibilityCount{ 0 };
 	};
 }

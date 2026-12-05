@@ -34,9 +34,8 @@ namespace DX12Native
 			Matrix projectionInverse, viewInverse;
 			float4 positionAdjust;
 			uint32_t width, height, lightCount, projectionMode;
-			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
-			uint32_t overdrive, characterCasters, useWorldClusters;
+			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
 			uint32_t staticValidationPhase;
 		};
@@ -226,7 +225,6 @@ namespace DX12Native
 		if (job->success) {
 			current = slot;
 			lastLightCount.store(slot->visibilityLightCount, std::memory_order_relaxed);
-			lastVisibilityCount.store(slot->visibilityLightCount, std::memory_order_relaxed);
 			TracyPlot("NativeLLF.visibilityWords", int64_t((slot->visibilityLightCount + 31u) / 32u));
 			TracyPlot("NativeLLF.tracedEmitters", int64_t(slot->visibilityLightCount));
 			lastOutcome.store(Outcome::Dispatched, std::memory_order_relaxed);
@@ -315,7 +313,6 @@ namespace DX12Native
 		FinishPending(true);
 		current.reset();
 		ReportSkipped(Outcome::None);
-		constexpr bool slices = true;
 		if (initializationFailed) {
 			return ReportSkipped(Outcome::InitializationFailed);
 		}
@@ -332,12 +329,6 @@ namespace DX12Native
 			const uint64_t finished = completion->GetCompletedValue();
 			if (finished == UINT64_MAX)
 				return ReportSkipped(Outcome::Failed);
-			// Retire idle experimental allocations when leaving the experiment.
-			if (!slices) {
-				for (auto& slot : slots)
-					if (slot && slot->lightVisibility && slot.use_count() == 1 && slot->readyValue <= finished)
-						slot.reset();
-			}
 			auto it = std::ranges::find_if(slots, [&](const auto& slot) {
 				if (!slot)
 					return true;
@@ -351,24 +342,22 @@ namespace DX12Native
 			if (!width || !height) {
 				return ReportSkipped(Outcome::ViewportMismatch);
 			}
-			const uint32_t maskWidth = width, maskHeight = height;
-			const uint32_t lightCount = ShadowVisibilityCount(uint32_t(std::min(lights.size(), size_t(kMaxShadowLights))), slices);
+			const uint32_t lightCount = ShadowVisibilityCount(uint32_t(std::min(lights.size(), size_t(kMaxShadowLights))));
 			const uint64_t lightBytes = uint64_t(std::bit_ceil(lightCount)) * kRecords * sizeof(std::array<float, 4>);
-			const uint32_t lightSlotCount = ShadowVisibilityCount(lightCount, slices);
 			// Always create an array SRV, including when only one light is submitted.
-			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightSlotCount);
-			const bool fresh = !slot || slot->maskWidth != maskWidth || slot->maskHeight != maskHeight ||
+			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightCount);
+			const bool fresh = !slot || slot->width != width || slot->height != height ||
 			                   slot->lightVisibilityCapacity != lightCapacity;
 			if (fresh) {
 				auto replacement = std::make_shared<ShadowMaskFrame>();
 				uint64_t allocation = 0;
-				if (slices) {
+				{
 					D3D12_FEATURE_DATA_FORMAT_SUPPORT sliceSupport{ DXGI_FORMAT_R32_UINT };
 					DX::ThrowIfFailed(requested.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &sliceSupport, sizeof(sliceSupport)));
 					if (!(sliceSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
 						!(sliceSupport.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_LOAD))
 						throw std::runtime_error("Native light visibility format unavailable");
-					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, maskWidth, maskHeight,
+					const auto sliceDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, width, height,
 						static_cast<UINT16>(lightCapacity), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS);
 					const uint64_t sliceBytes = requested.d3d12Device->GetResourceAllocationInfo(0, 1, &sliceDesc).SizeInBytes;
 					if (!sliceBytes || sliceBytes == UINT64_MAX)
@@ -390,10 +379,10 @@ namespace DX12Native
 					throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 				replacement->allocationBytes = allocation;
 				replacement->lightVisibilityCapacity = lightCapacity;
-				if (slices) {
+				{
 					D3D11_TEXTURE2D_DESC sliceDesc{};
-					sliceDesc.Width = maskWidth;
-					sliceDesc.Height = maskHeight;
+					sliceDesc.Width = width;
+					sliceDesc.Height = height;
 					sliceDesc.MipLevels = 1;
 					sliceDesc.ArraySize = lightCapacity;
 					sliceDesc.Format = DXGI_FORMAT_R32_UINT;
@@ -455,10 +444,8 @@ namespace DX12Native
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;
-			slot->maskWidth = maskWidth;
-			slot->maskHeight = maskHeight;
 			slot->lightVisibilityValue = 0;
-			slot->visibilityLightCount = lightSlotCount;
+			slot->visibilityLightCount = lightCount;
 			// Cluster acquisition stays on the render owner. The lease travels with the recording job and then the submitted slot.
 			auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
 			auto job = std::make_shared<Pending>();
@@ -470,7 +457,7 @@ namespace DX12Native
 			auto work = [job, requested, inventoryOwner, worldCamera, controls, cluster = std::move(cluster),
 				rootSignature = root, pipelineState = pipeline, completionFence = completion,
 				visibilityFence = visibilityReady.fence12, visibilityValue, completionValue,
-				width, height, maskWidth, maskHeight, lightCount, lightSlotCount, lightCapacity, frame, slices] {
+				width, height, lightCount, lightCapacity, frame] {
 				if (job->started.exchange(true, std::memory_order_acq_rel))
 					return;
 				struct Notify
@@ -529,7 +516,7 @@ namespace DX12Native
 							slot->uploadedInventoryRevision = inventory.revision;
 						}
 						// Acquire completed compatible membership; simultaneous-access reads decay to COMMON, and the slot survives our fence.
-						const bool useClusters = controls.overdrive && slot->clusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
+						const bool useClusters = slot->clusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
 							lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 							(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 						slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
@@ -538,8 +525,8 @@ namespace DX12Native
 							worldCamera.CameraProjInverse,
 							worldCamera.CameraViewInverse,
 							worldCamera.CameraPosAdjust,
-							width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse), maskWidth, maskHeight, lightSlotCount,
-							controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
+							width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse),
+							controls.reach, controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 							{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 							{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
 							frame & 15u
@@ -557,8 +544,8 @@ namespace DX12Native
 							D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 						auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
 			
-						ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
-						if (slices) {
+						ID3D12Resource* lightMask = slot->lightVisibility->resource.get();
+						{
 							D3D12_UNORDERED_ACCESS_VIEW_DESC lightUav{};
 							lightUav.Format = DXGI_FORMAT_R32_UINT;
 							lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -605,7 +592,7 @@ namespace DX12Native
 							};
 							command->ResourceBarrier(UINT(std::size(inputs)), inputs);
 						}
-						if (slices) {
+						{
 							const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 							command->ResourceBarrier(1, &start);
 						}
@@ -613,15 +600,15 @@ namespace DX12Native
 						if (timed)
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 			#endif
-						command->Dispatch((maskWidth + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
-							(maskHeight + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+						command->Dispatch((width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
+							(height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
 			#ifdef TRACY_ENABLE
 						if (timed) {
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
 							command->ResolveQueryData(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, slot->timestampReadback.get(), 0);
 						}
 			#endif
-						if (slices) {
+						{
 							// The UAV-to-COMMON transition orders the completed UAV writes.
 							const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 							command->ResourceBarrier(1, &end);
@@ -646,7 +633,7 @@ namespace DX12Native
 			#ifdef TRACY_ENABLE
 						slot->timingPending = timed;
 			#endif
-						if (slices) {
+						{
 							DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityFence.get(), visibilityValue));
 							PublishSurfaceVisibilityDeadline(visibilityFence.get(), visibilityValue);
 						}
@@ -685,7 +672,7 @@ namespace DX12Native
 					attempted->characters.reset();
 					attempted->clusterOwner.reset();
 					// The command list may still be open here, so reusing this slot would fail its Reset.
-					if (slices) {
+					{
 						for (auto& entry : slots)
 							if (entry == attempted)
 								entry.reset();
