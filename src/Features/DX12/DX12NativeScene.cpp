@@ -34,10 +34,11 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
-		int divisor = int(primaryReceiverDivisor.load(std::memory_order_relaxed));
-		if (ImGui::SliderInt(T("menu.dx12.scene.primary_receiver_resolution", "Primary DXR resolution"), &divisor,
-			1, int(DX12Native::kMaxPrimaryReceiverDivisor), T("menu.dx12.scene.primary_receiver_resolution_format", "Render/%d"), ImGuiSliderFlags_AlwaysClamp))
-			primaryReceiverDivisor.store(DX12Native::SanitizePrimaryReceiverDivisor(uint32_t(divisor)), std::memory_order_relaxed);
+		int preset = int(shadowPreset.load(std::memory_order_relaxed));
+		const char* presets[]{ T("menu.dx12.scene.preset.raw", "Raw"), T("menu.dx12.scene.preset.quality", "Quality"),
+			T("menu.dx12.scene.preset.balance", "Balance"), T("menu.dx12.scene.preset.performance", "Performance") };
+		if (ImGui::Combo(T("menu.dx12.scene.preset.label", "Shadow quality"), &preset, presets, int(std::size(presets))))
+			shadowPreset.store(uint32_t(preset), std::memory_order_relaxed);
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -112,8 +113,7 @@ void DX12NativeScene::DrawOverlay()
 		if (!Util::GetWorldFocusCoord(RE::NiPoint3{ light.position.x, light.position.y, light.position.z }, uv))
 			continue;
 		const ImVec2 point{ viewport->Pos.x + uv.x * viewport->Size.x, viewport->Pos.y + uv.y * viewport->Size.y };
-		const char* source = mask->quality == DX12Native::kShadowQualityOffloading ? "M" :
-		                                                                             (i < mask->debugPreparedCount ? "P" : "R");
+		const char* source = i < mask->debugPreparedCount ? "P" : "R";
 		const auto label = light.unifiedCount > 1 ?
 		                       std::format("DXR U x{} {:08X} #{}", light.unifiedCount, light.referenceID, i) :
 		                       std::format("DXR {} {:08X} #{}", source, light.referenceID, i);
@@ -131,7 +131,7 @@ void DX12NativeScene::LoadSettings(json& input)
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	particleLightMode.store(std::min(overdrive.value("ParticleLightMode", 0u), 2u));
 	const auto profile = input.value("FullRT", json::object());
-	primaryReceiverDivisor.store(DX12Native::SanitizePrimaryReceiverDivisor(profile.value("PrimaryReceiverDivisor", DX12Native::kDefaultPrimaryReceiverDivisor)), std::memory_order_relaxed);
+	shadowPreset.store(static_cast<uint32_t>(DX12Native::SanitizeShadowPreset(profile.value("ShadowPreset", 0u))), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
@@ -152,7 +152,7 @@ void DX12NativeScene::SaveSettings(json& output)
 							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 							   { "PeakPreparedEmission", true },
-							   { "PrimaryReceiverDivisor", primaryReceiverDivisor.load(std::memory_order_relaxed) },
+							   { "ShadowPreset", shadowPreset.load(std::memory_order_relaxed) },
 							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
 		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "ParticleLightMode", ParticleLightMode() } } } };
 }
@@ -161,7 +161,7 @@ void DX12NativeScene::RestoreDefaultSettings()
 {
 	forcePortalStrict.store(false);
 	particleLightMode.store(0u);
-	primaryReceiverDivisor.store(DX12Native::kDefaultPrimaryReceiverDivisor, std::memory_order_relaxed);
+	shadowPreset.store(0u, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
@@ -294,8 +294,8 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
 	const auto camera = Util::GetWorldCameraFrameBuffer();
-	const uint32_t divisor = primaryReceiverDivisor.load(std::memory_order_relaxed);
-	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight, divisor))
+	const auto preset = DX12Native::SanitizeShadowPreset(shadowPreset.load(std::memory_order_relaxed));
+	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight, preset))
 		return;
 	// If the early camera was replaced (e.g. jitter changed), do not expose its result.
 	if (boundCurrent)
@@ -330,7 +330,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
-		.primaryDivisor = divisor,
+		.preset = preset,
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = kNativeShadowReach,
@@ -578,11 +578,11 @@ json DX12NativeScene::GetStatus() const
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
 		{ "producedVisibilitySlices", shadows.LastVisibilityCount() },
-		{ "primaryReceiverDivisor", primaryReceiverDivisor.load(std::memory_order_relaxed) } };
+		{ "preset", shadowPreset.load(std::memory_order_relaxed) } };
 	if (globals::game::graphicsState) {
 		if (const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount())) {
-			status["trace"]["primaryWidth"] = mask->primaryWidth;
-			status["trace"]["primaryHeight"] = mask->primaryHeight;
+			status["trace"]["samplePhase"] = mask->frame % DX12Native::ShadowPhaseCount(mask->preset);
+			status["trace"]["phaseCount"] = DX12Native::ShadowPhaseCount(mask->preset);
 			status["trace"]["secondaryWidth"] = mask->maskWidth;
 			status["trace"]["secondaryHeight"] = mask->maskHeight;
 		}

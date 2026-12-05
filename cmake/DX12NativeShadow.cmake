@@ -25,34 +25,23 @@ if(NATIVE_SHADOW_DXC)
     set(_shadow_rt_source
         "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene/ShadowRT.hlsl6"
     )
-    set(_slices_dxil "${_shadow_dir}/ShadowRTRawSlices.dxil")
-    add_custom_command(
-        OUTPUT "${_slices_dxil}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND
-            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
-            NATIVE_LIGHT_SLICES=1 -I
-            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_slices_dxil}"
-            "${_shadow_rt_source}"
-        DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
-        VERBATIM
-    )
-    list(APPEND _shadow_outputs "${_slices_dxil}")
-    set(_primary_dxil "${_shadow_dir}/TracePrimaryReceiverGrid.dxil")
-    add_custom_command(
-        OUTPUT "${_primary_dxil}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-        COMMAND
-            "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E PrimaryMain -HV 2021 -O3
-            ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_RT_QUALITY=4 -D
-            NATIVE_LIGHT_SLICES=1 -I
-            "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_primary_dxil}"
-            "${_shadow_rt_source}"
-        DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
-        VERBATIM
-    )
-    list(APPEND _shadow_outputs "${_primary_dxil}")
+    # Four immutable DXC-only permutations. No FXC defines or shared includes change.
+    set(_fused_presets Raw Quality Balance Performance)
+    foreach(_mode RANGE 0 3)
+        list(GET _fused_presets ${_mode} _preset)
+        set(_fused_dxil "${_shadow_dir}/ShadowRT${_preset}Slices.dxil")
+        add_custom_command(
+            OUTPUT "${_fused_dxil}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
+            COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                ${NATIVE_SHADER_VALIDATION_FLAGS} -D NATIVE_FUSED_MODE=${_mode}
+                -D NATIVE_LIGHT_SLICES=1 -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
+                -Fo "${_fused_dxil}" "${_shadow_rt_source}"
+            DEPENDS "${_shadow_rt_source}" ${_shadow_contracts}
+            VERBATIM
+        )
+        list(APPEND _shadow_outputs "${_fused_dxil}")
+    endforeach()
     # Sampled native shadow kernels. Runtime binding is introduced only after
     # geometry/opacity residency and the combined-mask consumer are ready.
     foreach(_sampled_shader IN ITEMS TraceNativeShadowMask ReconstructNativeShadowMask)

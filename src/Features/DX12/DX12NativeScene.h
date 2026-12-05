@@ -109,7 +109,7 @@ private:
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
-	std::atomic<uint32_t> primaryReceiverDivisor{ DX12Native::kDefaultPrimaryReceiverDivisor };
+	std::atomic<uint32_t> shadowPreset{ static_cast<uint32_t>(DX12Native::ShadowPreset::Raw) };
 	std::atomic<uint32_t> particleLightMode{ 0u };  // 0 original, 1 point, 2 spot
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
