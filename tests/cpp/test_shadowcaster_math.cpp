@@ -654,18 +654,11 @@ TEST_CASE("A caster refresh preserves redraw admission while its shadow content 
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
 }
 
-TEST_CASE("DX12 shadow modes preserve flags and promote only Overdrive groups", "[dx12][shadow]")
+TEST_CASE("Overdrive preserves authored shadow flags and promotes groups of four distinct emitters", "[dx12][shadow]")
 {
 	using namespace DX12Native;
 	for (uint32_t n = 1; n <= 8; ++n) {
-		CHECK(ShadowEligible(false, true, n));
-		CHECK_FALSE(ShadowEligible(false, false, n));
-		CHECK(ShadowEligible(true, true, n));
-		CHECK(ShadowEligible(true, false, n) == (n >= 4));
+		CHECK(ShadowEligible(true, n));
+		CHECK(ShadowEligible(false, n) == (n >= 4));
 	}
-	CHECK(NextShadowModeRevision(1, ShadowMode::RTShadowsOverdrive) == 1);
-	CHECK(NextShadowModeRevision(1, ShadowMode::ShadowOffload) == 2);
-	CHECK(NextShadowModeRevision(2, ShadowMode::RTShadowsOverdrive) == 3);
-	CHECK_FALSE(IsOverdriveRevision(2));
-	CHECK(IsOverdriveRevision(3));
 }

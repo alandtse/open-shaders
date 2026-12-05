@@ -926,7 +926,7 @@ namespace ParticleLighting
 	}
 
 	std::vector<Pipeline::LightData> Pipeline::ExpandNative(const NativeSnapshot& input,
-		std::vector<std::vector<uint32_t>>* provenance, bool baseline)
+		std::vector<std::vector<uint32_t>>* provenance)
 	{
 		ZoneScopedN("NativeLLF::ExpandParticles");
 		std::vector<LightData> result;
@@ -970,8 +970,7 @@ namespace ParticleLighting
 			if (!count)
 				return;
 			cluster.radius /= float(count);
-			if (!baseline)
-				peak.Apply(cluster);
+			peak.Apply(cluster);
 			append(cluster, positionSum / float(count) + eye, members);
 			members.clear();
 			cluster = {};
@@ -1003,10 +1002,7 @@ namespace ParticleLighting
 				}
 				if (!count)
 					cluster = emitter.MakeLight();
-				if (baseline)
-					cluster.color += sample.emission;
-				else
-					peak.Consider(sample.emission, emitter.fade);
+				peak.Consider(sample.emission, emitter.fade);
 				if (members.empty() || members.back() != ordinal)
 					members.push_back(ordinal);
 				cluster.radius += sample.radius;

@@ -51,8 +51,8 @@ namespace NativeLLF
 	{
 		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
 		uint64_t revision = 0, rasterRevision = 0, previousRasterRevision = 0;
-		uint64_t contextEpoch = 0, settingsRevision = 0, modeRevision = 1;
-		bool Overdrive() const { return (modeRevision & 1u) != 0; }
+		uint64_t contextEpoch = 0, settingsRevision = 0;
+		static constexpr uint64_t modeRevision = 1; // Single native shadow policy; retained for fog stamp compatibility.
 		uint32_t dirtyBegin = 0, dirtyEnd = 0;
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;

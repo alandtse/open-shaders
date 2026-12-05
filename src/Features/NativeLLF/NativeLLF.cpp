@@ -4,6 +4,7 @@
 #include "Features/DX12/DX12NativeScene.h"
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12ControlMode.h"
 #include "Utils/TracyZones.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
@@ -403,7 +404,7 @@ namespace NativeLLF
 
 	void Producer::ApplyParticleType(ClusteredLighting::LightData& value, const RE::NiAVObject& emitter)
 	{
-		const uint32_t mode = globals::features::dx12Control.IsOverdrive() ? globals::features::dx12NativeScene.ParticleLightMode() : 0u;
+		const uint32_t mode = globals::features::dx12NativeScene.ParticleLightMode();
 		if (!mode)
 			return;
 		value.lightFlags.reset(F::Spot);
@@ -490,7 +491,7 @@ namespace NativeLLF
 		};
 		uint32_t frame = 0, cell = 0, scope = 0, interval = 1, particleMode = 0;
 		uintptr_t sceneIdentity = 0;
-		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0, modeRevision = 1;
+		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0;
 		bool forcePortalStrict = false, particleDetection = false;
 		DX12Native::NativeLightSettings settings;
 		std::array<RE::NiPoint3, 2> eyes{};
@@ -554,7 +555,7 @@ namespace NativeLLF
 		std::unordered_map<uint64_t, StationaryGroup> stationary;
 		std::shared_ptr<const Frame> previous;
 		uint32_t lastFrame = UINT32_MAX;
-		uint64_t processedEpoch = 0, processedMode = 0;
+		uint64_t processedEpoch = 0;
 		uint64_t groupingPublications = 0;
 
 		void TrySchedule();
@@ -601,8 +602,7 @@ namespace NativeLLF
 		bool Canceled() const
 		{
 			return owner->closing.load(std::memory_order_acquire) || globals::game::quitGame ||
-				owner->contextEpoch.load(std::memory_order_acquire) != observation->contextEpoch ||
-				globals::features::dx12Control.ShadowModeRevision() != observation->modeRevision;
+				owner->contextEpoch.load(std::memory_order_acquire) != observation->contextEpoch;
 		}
 
 		void Cancel()
@@ -685,16 +685,6 @@ namespace NativeLLF
 				owner->lastFrame = UINT32_MAX;
 				owner->processedEpoch = input.contextEpoch;
 			}
-			if (owner->processedMode != input.modeRevision) {
-				owner->stationary.clear();
-				owner->spatial.reset();
-				owner->previous.reset();
-				owner->live.clear();
-				owner->prepared.clear();
-				owner->lastFrame = UINT32_MAX;
-				owner->processedMode = input.modeRevision;
-			}
-			frame->modeRevision = input.modeRevision;
 			frame->frame = input.frame;
 			frame->cell = input.cell;
 			frame->scope = input.scope;
@@ -810,7 +800,7 @@ namespace NativeLLF
 				light.nativeSpot = result.raster.nativeSpot;
 				result.source.spot = result.raster.lightFlags.any(F::Spot);
 				result.source.projectionValid = light.nativeSpot.w > 0.0f;
-				result.valid = Valid(result.raster) && (!frame->Overdrive() || !result.source.spot || result.source.projectionValid);
+				result.valid = Valid(result.raster) && (!result.source.spot || result.source.projectionValid);
 			}
 		}
 
@@ -868,7 +858,7 @@ namespace NativeLLF
 			}
 
 			std::vector<std::vector<uint32_t>> provenance;
-			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance, !frame->Overdrive());
+			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance);
 			for (size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex) {
 				const auto& particle = particles[particleIndex];
 				if (!Valid(particle))
@@ -884,7 +874,7 @@ namespace NativeLLF
 				record.light.nativeSpot = particle.nativeSpot;
 				record.spot = particle.lightFlags.any(F::Spot);
 				record.projectionValid = particle.nativeSpot.w > 0.0f;
-				if (frame->Overdrive() && record.spot && !record.projectionValid)
+				if (record.spot && !record.projectionValid)
 					continue;
 				frame->sources.push_back(std::move(record));
 				frame->raster.push_back(particle);
@@ -912,7 +902,7 @@ namespace NativeLLF
 				originalIdentities.push_back(source.light.runtimeIdentity);
 				(source.prepared ? prepared : runtime).push_back(i);
 			}
-			if (frame->Overdrive() && (settings.unify || settings.exclude) && !runtime.empty()) {
+			if ((settings.unify || settings.exclude) && !runtime.empty()) {
 				SpatialPolicy::Signature signature;
 				signature.scope = frame->scope;
 				signature.revision = observation->preparedRevision;
@@ -1038,7 +1028,7 @@ namespace NativeLLF
 				light.unifiedCount = count;
 				source.authoredShadowCaster = hasAuthored;
 				source.distinctSources = distinct;
-				light.nativeShadowEligible = DX12Native::ShadowEligible(true, hasAuthored, distinct);
+				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, distinct);
 				// A flickering cluster is a stationary emitter for its stable membership, radius
 				// and emitting member; that member's emission is re-read every publication.
 				const uint64_t key = source.prepared && light.referenceID ?
@@ -1207,8 +1197,8 @@ namespace NativeLLF
 			// The active deterministic per-light path does not consume a sampling hierarchy.
 			// Do not rebuild experimental sampling tables on the publication critical path.
 			// Compute conservative spatial compatibility once on the native
-			// producer. Offload deliberately uses the full unculled inventory.
-			if (frame->Overdrive()) {
+			// producer, independently of camera position.
+			{
 				using namespace DX12Native::WorldClusters;
 				std::vector<Sphere> observed;
 				observed.reserve(frame->sources.size());
@@ -1316,8 +1306,7 @@ namespace NativeLLF
 		{
 			std::scoped_lock lock(mutex);
 			if (result && !closing.load(std::memory_order_acquire) &&
-				result->contextEpoch == contextEpoch.load(std::memory_order_acquire) &&
-				result->modeRevision == globals::features::dx12Control.ShadowModeRevision()) {
+				result->contextEpoch == contextEpoch.load(std::memory_order_acquire)) {
 				ready.store(std::move(result), std::memory_order_release);
 				scheduler->RecordPublication(DX12::TaskLane::LightCollection);
 			}
@@ -1353,8 +1342,7 @@ namespace NativeLLF
 		if (!state || state->closing.load(std::memory_order_acquire))
 			return {};
 		const auto result = state->ready.load(std::memory_order_acquire);
-		return result && result->modeRevision == globals::features::dx12Control.ShadowModeRevision() &&
-			DeliveryPolicy::Compatible(result->contextEpoch, state->contextEpoch.load(std::memory_order_acquire),
+		return result && DeliveryPolicy::Compatible(result->contextEpoch, state->contextEpoch.load(std::memory_order_acquire),
 			result->settingsRevision, inputSettingsRevision.load(std::memory_order_acquire)) ? result : nullptr;
 	}
 
@@ -1378,10 +1366,9 @@ namespace NativeLLF
 		const auto& scene = globals::features::dx12NativeScene;
 		if (candidate && cell && candidate->cell == cell->GetFormID() &&
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
-			candidate->modeRevision == globals::features::dx12Control.ShadowModeRevision() &&
-			(!candidate->Overdrive() || (candidate->settings == scene.NativeLLFSpatialSettings() &&
+			candidate->settings == scene.NativeLLFSpatialSettings() &&
 			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
-			candidate->particleMode == scene.ParticleLightMode())))
+			candidate->particleMode == scene.ParticleLightMode())
 			selected = candidate;
 		return selected;
 	}
@@ -1460,12 +1447,10 @@ namespace NativeLLF
 		input->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
 		const auto& scene = globals::features::dx12NativeScene;
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);
-		input->modeRevision = globals::features::dx12Control.ShadowModeRevision();
-		const bool overdrive = DX12Native::IsOverdriveRevision(input->modeRevision);
-		input->settings = overdrive ? scene.NativeLLFSpatialSettings() : DX12Native::NativeLightSettings{ 0, 0 };
+		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
-		input->forcePortalStrict = overdrive && scene.ForcePortalStrict();
-		input->particleMode = overdrive ? scene.ParticleLightMode() : 0u;
+		input->forcePortalStrict = scene.ForcePortalStrict();
+		input->particleMode = scene.ParticleLightMode();
 		input->particleDetection = particleInput.DetectionEnabled();
 		const int eyeCount = static_cast<int>(Util::EyeCount());
 		for (int i = 0; i < eyeCount; ++i) {
@@ -1476,10 +1461,7 @@ namespace NativeLLF
 		// observations. Avoid rescanning immutable tile arrays on unchanged residency.
 		const bool changedTiles = !observedGrid || !grid || observedGrid->resident != grid->resident ||
 			observedGrid->predictiveResident != grid->predictiveResident;
-		if (!overdrive) {
-			preparedCandidates.clear();
-			observedGrid.reset();
-		} else if (changedTiles) {
+		if (changedTiles) {
 			preparedCandidates = grid ? DX12Resources::CollectPreparedLights(*grid) : std::vector<DX12::PreparedLight>{};
 			observedGrid = grid;
 		}
@@ -1565,7 +1547,7 @@ namespace NativeLLF
 			}
 			input->prepared.push_back(std::move(entry));
 		}
-		input->particles = particleInput.CaptureNative(input->eyes[0], overdrive ? &Producer::ApplyParticleType : nullptr, input->particleMode == 2u);
+		input->particles = particleInput.CaptureNative(input->eyes[0], &Producer::ApplyParticleType, input->particleMode == 2u);
 		return input;
 	}
 

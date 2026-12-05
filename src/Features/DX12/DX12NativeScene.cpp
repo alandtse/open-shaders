@@ -38,8 +38,6 @@ void DX12NativeScene::DrawSettings()
 		if (ImGui::SliderInt(T("menu.dx12.scene.primary_receiver_resolution", "Primary DXR resolution"), &divisor,
 			1, int(DX12Native::kMaxPrimaryReceiverDivisor), T("menu.dx12.scene.primary_receiver_resolution_format", "Render/%d"), ImGuiSliderFlags_AlwaysClamp))
 			primaryReceiverDivisor.store(DX12Native::SanitizePrimaryReceiverDivisor(uint32_t(divisor)), std::memory_order_relaxed);
-		if (!control.IsOverdrive())
-			return;
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
@@ -335,8 +333,8 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.primaryDivisor = divisor,
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
-		.reach = nativeFrame->Overdrive() ? kNativeShadowReach : 1.0f,
-		.overdrive = nativeFrame->Overdrive(),
+		.reach = kNativeShadowReach,
+		.overdrive = true,
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*backend, *camera, built, *nativeFrame, frame, controls);
@@ -604,7 +602,7 @@ json DX12NativeScene::GetStatus() const
 				{ "unified", inventory->unifiedCount }, { "excluded", inventory->excludedCount },
 				{ "groupingPublications", inventory->groupingPublications }, { "revision", inventory->revision },
 				{ "rasterRevision", inventory->rasterRevision }, { "reusedInputs", inventory->reusedInputs },
-				{ "changedInputs", inventory->changedInputs }, { "overdrive", inventory->Overdrive() },
+				{ "changedInputs", inventory->changedInputs },
 				{ "shadowEligible", inventory->shadowLights.size() }, { "authoredShadow", inventory->authoredShadowCount },
 				{ "inheritedShadow", inventory->inheritedShadowCount }, { "countPromotedShadow", inventory->promotedShadowCount },
 				{ "overflow", inventory->overflowCount }, { "invalidShadowProjection", inventory->invalidShadowProjectionCount } };
