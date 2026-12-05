@@ -14,4 +14,9 @@ namespace DX12Native
 	{
 		return ShadowEligible(authored, nonParticleSources) || (hasParticles && overdrive);
 	}
+	static_assert(!ShadowEligible(false, 0, true, false));
+	static_assert(ShadowEligible(false, 0, true, true));
+	static_assert(ShadowEligible(true, 0, true, false));
+	static_assert(ShadowEligible(false, 4, true, false));
+	static_assert(!ShadowEligible(false, 3, true, false));
 }

@@ -107,7 +107,7 @@ bool TraceReceiver(uint2 packed, out float3 world)
 	// The native ray segment already enforces the camera near/far clip bounds.
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
-	world = ray.Origin + ray.Direction * hit;
+	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
 	return all(isfinite(world));
 }
 

@@ -441,7 +441,7 @@ namespace NativeLLF
 			const auto& data = frame->raster[index];
 			const bool particle = !source.particleSources.empty();
 			if (source.light.runtimeIdentity ||
-				!(particle ? frame->particleDetectionEnabled : source.prepared) ||
+				!(source.prepared || (particle && frame->particleDetectionEnabled)) ||
 				(referenceEntry != frame->sourceIndices.end() && referenceEntry->second == index))
 				continue;
 
@@ -1029,6 +1029,8 @@ namespace NativeLLF
 				source.distinctSources = distinct;
 				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, nonParticleSources,
 					!particleMembers.empty(), frame->rtShadowsOverdrive);
+				source.particleSources.assign(particleMembers.begin(), particleMembers.end());
+				std::ranges::sort(source.particleSources);
 				// A flickering cluster holds position, complete emission and radius for
 				// its stable membership. Do not let torch pulse change published radiance.
 				const uint64_t key = source.prepared && light.referenceID ?

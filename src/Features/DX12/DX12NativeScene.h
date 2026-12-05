@@ -95,7 +95,8 @@ private:
 	bool nativeSessionStarted = false;  // Render/main-thread lifecycle.
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
-	std::optional<GraphicsBackend> backend;
+	std::optional<GraphicsBackend> backend, shadowBackend;
+	bool EnsureShadowBackend();
 	std::array<DX12Native::FogVisibility, 2> fogVisibility;
 	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
 	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;

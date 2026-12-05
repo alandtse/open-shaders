@@ -132,7 +132,7 @@ namespace NativeLLF
 		if (auto* graphics = globals::game::graphicsState)
 			Get().ObserveFrame(graphics->GetFrameCount());
 		GetRenderer().PrepareClusters();
-		globals::features::dx12NativeScene.PrepareFogVisibility();
+		// Surface visibility submits first; fog retains its independent consumer offer.
 	}
 
 	void LightingFeature::Prepass()

@@ -227,6 +227,42 @@ void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid
 		acceleration.RequestStaged(std::move(grid));
 }
 
+bool DX12NativeScene::EnsureShadowBackend()
+{
+	if (shadowBackend)
+		return true;
+	if (!backend) {
+		std::string reason;
+		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
+		if (!backend)
+			return false;
+	}
+	// Keep the character builder on its direct queue. Surface visibility has
+	// an independent compute queue with an explicit character fence dependency.
+	auto native = *backend;
+	D3D12_COMMAND_QUEUE_DESC desc{};
+	desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+	D3D12_FEATURE_DATA_COMMAND_QUEUE_PRIORITY priority{ desc.Type, D3D12_COMMAND_QUEUE_PRIORITY_HIGH, FALSE };
+	if (SUCCEEDED(native.d3d12Device->CheckFeatureSupport(D3D12_FEATURE_COMMAND_QUEUE_PRIORITY, &priority, sizeof(priority))) &&
+		priority.PriorityForTypeIsSupported)
+		desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+	winrt::com_ptr<ID3D12CommandQueue> queue;
+	HRESULT hr = native.d3d12Device->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.put()));
+	if (FAILED(hr) && desc.Priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) {
+		desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+		hr = native.d3d12Device->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.put()));
+	}
+	if (SUCCEEDED(hr)) {
+		queue->SetName(L"NativeLLF::SurfaceShadowQueue");
+		native.commandQueue = std::move(queue);
+	} else {
+		// Scheduling compatibility only: execute the identical RAW kernel.
+		logger::warn("[DX12NativeScene] Dedicated compute queue unavailable; using direct queue for native visibility");
+	}
+	shadowBackend = std::move(native);
+	return true;
+}
+
 void DX12NativeScene::PreShadowMaps()
 {
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive()) {
@@ -253,19 +289,21 @@ void DX12NativeScene::PreShadowMaps()
 		shadowLightScope.store(0, std::memory_order_release);
 		return;
 	}
-	shadowLightScope.store(grid->requested.front().scope, std::memory_order_release);
+	const uint32_t scope = grid->requested.front().scope;
+	shadowLightScope.store(scope, std::memory_order_release);
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS
 	// allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
-	PrepareFogVisibility();
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (!backend) {
-			std::string reason;
-			backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
-		}
-		if (backend)
-			shadows.Prepare(*backend);
+	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
+		shadows.Prepare(*shadowBackend);
+		// Character acceleration does not require the camera or the light inventory.
+		// Submit it at the producer hook, before the surface dispatch is admitted.
+		if (!characterCasters)
+			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
+		characterCasters->Publish(*backend, frame, scope,
+			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
+			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	}
 }
 
@@ -319,12 +357,8 @@ void DX12NativeScene::DispatchNativeVisibility()
 	if (nativeFrame->sources.empty())
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
 
-	if (!backend) {
-		std::string reason;
-		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
-		if (!backend)
-			return;
-	}
+	if (!EnsureShadowBackend())
+		return;
 
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
@@ -342,7 +376,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.overdrive = true,
 		.characters = std::move(characters)
 	};
-	shadows.Dispatch(*backend, *camera, built, *nativeFrame, frame, controls);
+	shadows.Dispatch(*shadowBackend, *camera, built, *nativeFrame, frame, controls);
 	tracedInventoryRevision = shadows.Get(frame) ? nativeFrame->revision : 0;
 	// Fog is independent. Offer current caster data only after the critical surface submission.
 	PrepareFogVisibility();

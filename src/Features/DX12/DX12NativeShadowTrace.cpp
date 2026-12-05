@@ -105,7 +105,7 @@ namespace DX12Native
 				continue;
 			std::vector<FenceDependency> dependencies;
 			dependencies.push_back(FencePoint(slot->readyFence ? slot->readyFence.get() : completion.get(), slot->readyValue));
-			RetireAfterFences(std::tuple{ root, pipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
+			RetireAfterFences(std::tuple{ backend.commandQueue, root, pipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
 		}
 	}
 
@@ -322,9 +322,9 @@ namespace DX12Native
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
-					D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(replacement->allocator.put())));
+					requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
 				DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
-					D3D12_COMMAND_LIST_TYPE_DIRECT, replacement->allocator.get(),
+					requested.commandQueue->GetDesc().Type, replacement->allocator.get(),
 					pipeline.get(), IID_PPV_ARGS(replacement->commands.put())));
 #ifdef TRACY_ENABLE
 				D3D12_QUERY_HEAP_DESC timing{};
@@ -470,8 +470,10 @@ namespace DX12Native
 					DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
 			};
 			waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
-			// Character casters are submitted on this exact queue by the caller,
-			// before Dispatch. Queue order already provides the dependency.
+			// Character construction can run on a separate direct queue. Its
+			// immutable publication owns the exact producer fence and value.
+			if (slot->characters)
+				waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
 			ID3D12CommandList* lists[]{ command };
 			requested.commandQueue->ExecuteCommandLists(1, lists);
 			submitted = true;
@@ -482,7 +484,8 @@ namespace DX12Native
 				lastDispatchFrame = frame;
 				dispatchesThisFrame = 0;
 			}
-			TracyPlot("NativeLLF.visibilityDispatchesPerFrame", int64_t(++dispatchesThisFrame));
+			++dispatchesThisFrame;
+			TracyPlot("NativeLLF.visibilityDispatchesPerFrame", int64_t(dispatchesThisFrame));
 			if (slices) {
 				const auto ready = visibilityReady.Next();
 				DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityReady.fence12.get(), ready));
