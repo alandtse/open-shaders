@@ -578,6 +578,7 @@ namespace NativeLLF
 		std::vector<size_t> representative, prepared, runtime;
 		std::vector<uint64_t> originalIdentities;
 		std::vector<Group> groups;
+		std::unique_ptr<SpatialPolicy::ParallelGrouping> groupingWork;
 		std::atomic<size_t> remaining{ 0 };
 		std::atomic<bool> failed{ false };
 		DX12Native::NativeLightSettings settings;
@@ -928,12 +929,48 @@ namespace NativeLLF
 				fill(signature.prepared, prepared);
 				fill(signature.runtime, runtime);
 				if (!owner->spatial || !SpatialPolicy::CanReuseGrouping(owner->spatial->signature, signature, observation->interval)) {
-					auto computed = std::make_shared<SpatialPolicy::Publication>();
-					computed->signature = std::move(signature);
-					SpatialPolicy::BuildGrouping(*computed);
-					owner->spatial = std::move(computed);
-					++owner->groupingPublications;
+					groupingWork = std::make_unique<SpatialPolicy::ParallelGrouping>(std::move(signature),
+						std::min<size_t>(owner->scheduler->Capacity(), std::max<size_t>(1, (runtime.size() + 63) / 64)));
+					Parallel(Lane::Grouping, 2, 1,
+						[](Work& job, size_t first, size_t end) {
+							for (size_t i = first; i < end; ++i)
+								job.groupingWork->BuildIndex(i);
+						},
+						[](Work& job) { job.FindPreparedAnchors(); });
+					return;
 				}
+			} else {
+				owner->spatial.reset();
+			}
+			ReduceGroups();
+		}
+
+		void FindPreparedAnchors()
+		{
+			Parallel(Lane::Grouping, runtime.size(), 64,
+				[](Work& job, size_t first, size_t end) { job.groupingWork->FindAnchors(first, end); },
+				[](Work& job) { job.DiscoverRuntimeGroups(); });
+		}
+
+		void DiscoverRuntimeGroups()
+		{
+			Parallel(Lane::Grouping, groupingWork->forests.size(), 1,
+				[](Work& job, size_t first, size_t end) {
+					for (size_t i = first; i < end; ++i)
+						job.groupingWork->Discover(i);
+				},
+				[](Work& job) {
+					job.groupingWork->Finish();
+					job.owner->spatial = std::move(job.groupingWork->publication);
+					job.groupingWork.reset();
+					++job.owner->groupingPublications;
+					job.ReduceGroups();
+				});
+		}
+
+		void ReduceGroups()
+		{
+			if (owner->spatial) {
 				const auto& grouping = owner->spatial->grouping;
 				for (size_t i = 0; i < grouping.preparedRuntime.size(); ++i) {
 					const auto& members = grouping.preparedRuntime[i];
@@ -947,8 +984,6 @@ namespace NativeLLF
 					frame->unifiedCount += uint32_t(members.size() - 1);
 					groups.push_back({ runtime[members.front()], &members, true });
 				}
-			} else {
-				owner->spatial.reset();
 			}
 			Parallel(Lane::Grouping, groups.size(), 16,
 				[](Work& job, size_t first, size_t rangeEnd) {
