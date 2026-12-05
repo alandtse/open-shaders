@@ -40,8 +40,7 @@ namespace DX12
 		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility"
 	};
 
-	// Only the model database and ordered runtime geometry publication require
-	// global per-lane serialization. Other conflicts are producer-owned.
+	// Only the model database and ordered runtime geometry publication require global per-lane serialization. Other conflicts are producer-owned.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
 		return lane == TaskLane::SceneModel || lane == TaskLane::RuntimeGeometry ? 1u : capacity;
@@ -80,11 +79,7 @@ namespace DX12
 		double engineCpuFraction = 0, captureEmaUs = 0;
 	};
 
-	/** @brief Independent bounded DX12 CPU scheduler. A queued task does not
-	 * occupy a worker until runnable. Tasks must never wait for child tasks or
-	 * GPU fences. Conflicting engine acquisition is admitted by lane rather
-	 * than by blocking a worker on another worker's mutex.
-	 */
+	/** @brief Bounded native scheduler admits runnable tasks by lane; workers never wait on child tasks or GPU fences. */
 	class TaskScheduler
 	{
 	public:
@@ -126,8 +121,7 @@ namespace DX12
 				++stats.rejected;
 				return false;
 			}
-			// Start at most one runner per submission. An existing runner takes
-			// another ready task after completion, including fence continuations.
+			// Start at most one runner per submission. An existing runner takes another ready task after completion, including fence continuations.
 			if (runners < capacity && HasRunnableLocked()) {
 				++runners;
 				try {
@@ -145,8 +139,7 @@ namespace DX12
 			return true;
 		}
 
-		// Loading changes priority, not the physical worker budget. Both
-		// priority schedules contain every lane, preventing starvation.
+		// Loading changes priority, not the physical worker budget. Both priority schedules contain every lane, preventing starvation.
 		void SetLoading(bool value)
 		{
 			std::scoped_lock lock(mutex);
@@ -207,9 +200,7 @@ namespace DX12
 			return result;
 		}
 
-		// Only the subsystem owner closes the executor, never a worker.
-		// Producers invalidate their generations first. Drain accepted CPU
-		// closures so their lifetime/accounting cleanup always executes.
+		// Only the owner closes the executor after generation invalidation, draining accepted closures for cleanup.
 		void Close()
 		{
 			std::scoped_lock closing(closeMutex);
@@ -259,9 +250,7 @@ namespace DX12
 		TaskLane SelectLocked()
 		{
 			using L = TaskLane;
-			// Relative admission deadlines (microseconds), not reserved workers.
-			// Aging bounds starvation; within an urgency class the oldest queued
-			// task wins. Running closures are never preempted or blocked here.
+			// Use relative deadlines and FIFO within urgency classes; aging prevents starvation without preemption.
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
 				constexpr std::array<double, kTaskLaneCount> deadlineUs{
@@ -281,16 +270,14 @@ namespace DX12
 				}
 				return best;
 			}
-			// Weighted round robin: latency-sensitive lighting during gameplay,
-			// residency work during loads. Every eligible lane gets service.
+			// Weighted round robin: latency-sensitive lighting during gameplay, residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
 				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
 				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
 				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
-			// Under engine/FXC pressure do not promote background residency over imminent
-			// render work, even during a load. Both schedules include every lane.
+			// Under engine/FXC pressure do not promote background residency over imminent render work, even during a load. Both schedules include every lane.
 			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];
@@ -374,8 +361,7 @@ namespace DX12
 		std::unique_ptr<BS::thread_pool<>> pool;
 	};
 
-	// Lazy creation only when DX12 is actually active. Shutdown is terminal
-	// for the boot session and is independent of shader cache lifetime.
+	// Lazy creation only when DX12 is actually active. Shutdown is terminal for the boot session and is independent of shader cache lifetime.
 	std::shared_ptr<TaskScheduler> GetTaskScheduler();
 	std::shared_ptr<TaskScheduler> PeekTaskScheduler();
 	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading);

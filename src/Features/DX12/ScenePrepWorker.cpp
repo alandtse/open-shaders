@@ -627,8 +627,7 @@ namespace DX12
 		std::atomic<uint64_t> generation{ 1 };
 	};
 
-	// Frozen input, parallel immutable decoding, single-owner reductions.
-	// Engine model acquisition is admitted through the serial SceneModel lane.
+	// Frozen input, parallel immutable decoding, single-owner reductions. Engine model acquisition is admitted through the serial SceneModel lane.
 	struct ScenePrepWorker::Work : std::enable_shared_from_this<Work>
 	{
 		struct DecodeInput
@@ -678,8 +677,7 @@ namespace DX12
 			result.corner = request.corner;
 			result.captureMs = request.captureMs;
 			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
-			// Dispose of temporary CPU allocations on a worker; only the
-			// completed publication and retained engine objects reach the owner.
+			// Free temporary CPU allocations on workers; return only publications and retained engine objects.
 			request.attachedShapes.clear();
 			request.unattachedPlacements.clear();
 			request.interiorBatch.reset();
@@ -848,8 +846,7 @@ namespace DX12
 				for (const auto& light : pub.lights)
 					Include(light.position.x, light.position.y);
 
-			// Predecode unique immutable meshes in independent batches. Keep the
-			// original decoded-cache byte ceiling and deterministic emission order.
+			// Predecode unique immutable meshes in independent batches. Keep the original decoded-cache byte ceiling and deterministic emission order.
 			std::unordered_set<const CapturedMeshSlice*> seen;
 			uint64_t reserved = 0;
 			for (const auto& attached : request.attachedShapes) {
@@ -872,8 +869,7 @@ namespace DX12
 				size_t((reserved + kDecodeBytesPerBatch - 1) / kDecodeBytesPerBatch));
 			const size_t batches = std::min({ size_t(owner->scheduler->Capacity()), decodeInputs.size(), std::max<size_t>(1, suggested) });
 			const auto self = shared_from_this();
-			// Sentinel prevents the last worker publishing before all batches
-			// have been submitted. No pool worker waits for its children.
+			// Sentinel prevents the last worker publishing before all batches have been submitted. No pool worker waits for its children.
 			decodeRemaining.store(batches + 1, std::memory_order_relaxed);
 			for (size_t batch = 0; batch < batches; ++batch) {
 				const size_t first = decodeInputs.size() * batch / batches;
@@ -1051,8 +1047,7 @@ namespace DX12
 					modelCache.emplace(placement.nifPath, extraction);
 				}
 			}
-			// Destroy local engine references before allowing the continuation
-			// to complete and the owning thread to drain retained references.
+			// Destroy local engine references before allowing the continuation to complete and the owning thread to drain retained references.
 			if (!Schedule(TaskLane::ScenePrepare, [extraction = std::move(extraction)](Work& work) {
 					work.IntegrateModel(work.request.unattachedPlacements[work.nextPlacement], extraction);
 					++work.nextPlacement;

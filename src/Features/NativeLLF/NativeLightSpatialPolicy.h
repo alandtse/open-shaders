@@ -11,8 +11,7 @@ namespace NativeLLF::SpatialPolicy
 		bool operator==(const Position&) const = default;
 	};
 
-	// Spatial grouping knows only position, identity and whether an emitter
-	// is directional or carried. No LLF/SCM metadata can veto point-light grouping.
+	// Spatial grouping knows only position, identity and whether an emitter is directional or carried. No LLF/SCM metadata can veto point-light grouping.
 	struct Source
 	{
 		Position position;
@@ -65,8 +64,7 @@ namespace NativeLLF::SpatialPolicy
 		return !a.spot && !b.spot && !a.carried && !b.carried;
 	}
 
-	// Staged parallel discovery, followed by deterministic union. Each shard
-	// owns its forest; memory is O(shards * emitters), not O(neighbor pairs).
+	// Staged parallel discovery, followed by deterministic union. Each shard owns its forest; memory is O(shards * emitters), not O(neighbor pairs).
 	struct ParallelGrouping
 	{
 		using Index = DX12Native::FullShadowDetail::SpatialIndex<Source>;
@@ -180,8 +178,7 @@ namespace NativeLLF::SpatialPolicy
 				for (size_t i = 0; i < forest.size(); ++i)
 					if (forest[i] != i)
 						Join(parent, i, forest[i]);
-			// Lowest original ordinal is the anchor; both group and member
-			// ordering match the previous serial breadth-first construction.
+			// Lowest original ordinal is the anchor; both group and member ordering match the previous serial breadth-first construction.
 			for (size_t i = 0; i < parent.size(); ++i) {
 				if (nearest[i] != SIZE_MAX) {
 					result.preparedRuntime[nearest[i]].push_back(i);
@@ -197,9 +194,7 @@ namespace NativeLLF::SpatialPolicy
 		}
 	};
 
-	// Prepared anchors always win over compatible nearby runtime emitters.
-	// Keep all excluded ordinals for the peak-emission reduction.
-	// Runtime groups are spatially anchored, not tied to an engine owner.
+	// Prepared anchors win; retain excluded ordinals for peak emission and anchor runtime groups spatially.
 	inline void BuildGrouping(Publication& publication)
 	{
 		using namespace DX12Native::FullShadowDetail;

@@ -71,9 +71,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<Slot>, 3> slots;
 		std::shared_ptr<Slot> building;
-		// Freeze each submission's fence and completion flag. The same build
-		// slot can be reused by its next batch, even if an old OS callback
-		// arrives after the render owner already observed the earlier fence.
+		// Capture fence and completion flag per submission to prevent late callbacks from affecting reused slots.
 		struct Submission
 		{
 			std::shared_ptr<Slot> slot;
@@ -90,8 +88,7 @@ namespace DX12Native
 
 		~State()
 		{
-			// A reset invalidates publication immediately. The task retains this
-			// state and submitted GPU objects retire without blocking the caller.
+			// A reset invalidates publication immediately. The task retains this state and submitted GPU objects retire without blocking the caller.
 			for (auto& slot : slots) {
 				if (!slot)
 					continue;
@@ -269,8 +266,7 @@ namespace DX12Native
 					deviceRemovals.fetch_add(1, std::memory_order_relaxed);
 					return {};
 				}
-				// Supersede an obsolete spatial generation only between GPU
-				// batches, after the previous submission has completed.
+				// Supersede spatial generations only between completed GPU batches.
 				if (building && building->membership != membership) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
@@ -280,8 +276,7 @@ namespace DX12Native
 
 				auto& slot = *building;
 				const auto& grid = slot.grid;
-				// A residency-only change with identical indexed membership
-				// may republish the completed, unborrowed texture without GPU work.
+				// A residency-only change with identical indexed membership may republish the completed, unborrowed texture without GPU work.
 				if (!slot.workCount) {
 					auto submission = std::make_shared<const Submission>(Submission{ building, slot.produced, true });
 					building.reset();
@@ -355,8 +350,7 @@ namespace DX12Native
 					logger::warn("[NativeLLF] World cluster preparation failed");
 				failureLogged = true;
 				dispatchFailures.fetch_add(1, std::memory_order_relaxed);
-				// Retain submitted/untracked resources, and do not reset an open
-				// failed command list into a future build.
+				// Retain submitted/untracked resources and discard failed open command lists.
 				if (building) {
 					for (auto& slot : slots) {
 						if (slot != building)
@@ -372,8 +366,7 @@ namespace DX12Native
 			return {};
 		}
 
-		// Only the winner of the submitted-slot CAS may publish completion and
-		// release the next batch. A fence notification never occupies a BS worker.
+		// Only the winner of the submitted-slot CAS may publish completion and release the next batch. A fence notification never occupies a BS worker.
 		void Advance(std::shared_ptr<const Submission> submission = {})
 		{
 			if (!submission)
@@ -393,8 +386,7 @@ namespace DX12Native
 			Kick();
 		}
 
-		// Yield only between bounded submissions. The existing immutable
-		// conservative cluster remains usable while maintenance is deferred.
+		// Yield only between bounded submissions. The existing immutable conservative cluster remains usable while maintenance is deferred.
 		bool YieldToSurface()
 		{
 			const auto pending = PendingSurfaceVisibilityDeadline();
@@ -448,9 +440,7 @@ namespace DX12Native
 						self->scheduled.store(false, std::memory_order_release);
 						return;
 					}
-					// Keep the generation alive until the GPU reports completion.
-					// If registration fails, a later nonblocking Request can
-					// observe the fence and advance the same submitted slot.
+					// Retain the generation until completion; Request can advance it if fence registration fails.
 					try {
 						NotifyOnFence(FencePoint(self->ready.fence12.get(), submission->fence), [self, submission] { self->Advance(submission); });
 					} catch (...) {}

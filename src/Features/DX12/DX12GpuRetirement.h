@@ -41,8 +41,7 @@ namespace DX12Native
 
 	namespace Detail
 	{
-		// The OS wait owns this registration until a single completion callback.
-		// No plugin thread or BS pool slot waits on a GPU fence.
+		// The OS wait owns this registration until a single completion callback. No plugin thread or BS pool slot waits on a GPU fence.
 		struct FenceWait
 		{
 			FenceDependency dependency;
@@ -88,8 +87,7 @@ namespace DX12Native
 				registration->dependency.value, registration->event)))
 			return false;
 
-		// Transfer ownership before arming: an already-signalled fence may invoke
-		// its callback immediately. Neither handle is accessed after this call.
+		// Transfer ownership before arming: an already-signalled fence may invoke its callback immediately. Neither handle is accessed after this call.
 		auto* armed = registration.release();
 		SetThreadpoolWait(armed->wait, armed->event, nullptr);
 		return true;
@@ -116,8 +114,7 @@ namespace DX12Native
 						continue;
 					}
 
-					// A UINT64_MAX dependency is deliberately held until device removal:
-					// it represents submitted work for which no completion marker exists.
+					// A UINT64_MAX dependency is deliberately held until device removal: it represents submitted work for which no completion marker exists.
 					try {
 						if (NotifyOnFence(dependency, [pending] { Continue(pending); }))
 							return;
@@ -130,9 +127,7 @@ namespace DX12Native
 						continue;
 					}
 
-					// An untrackable submission or OS registration failure cannot be
-					// treated as completion. Quarantine for process lifetime rather than
-					// free resources the GPU may still access or start a polling thread.
+					// Quarantine untrackable submissions for process lifetime if completion cannot be registered safely.
 					OutputDebugStringA("DX12 GPU retirement registration failed; retaining resources until process exit\n");
 					(void)new std::shared_ptr<Retirement>(std::move(pending));
 					return;

@@ -41,9 +41,7 @@ namespace DX12Native
 			uint32_t staticValidationPhase;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-		// Modes 1/2 = finite normal/reversed; 3/4 = infinite normal/reversed.
-		// Oblique or otherwise pixel-dependent projective matrices retain the
-		// exact per-receiver homogeneous endpoint classification in the kernel.
+		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
 		{
 			if (m._31 != 0.0f || m._32 != 0.0f || m._41 != 0.0f || m._42 != 0.0f)
@@ -193,8 +191,7 @@ namespace DX12Native
 		completion = std::move(newCompletion);
 	}
 
-	// One outstanding recording job owns its slot until CPU submission is
-	// complete. It never touches the render owner's current pointer or slots.
+	// One outstanding recording job owns its slot until CPU submission is complete. It never touches the render owner's current pointer or slots.
 	struct ShadowMaskTrace::Pending
 	{
 		std::shared_ptr<ShadowMaskFrame> slot;
@@ -462,8 +459,7 @@ namespace DX12Native
 			slot->maskHeight = maskHeight;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightSlotCount;
-			// Cluster acquisition stays on the render owner. The lease travels
-			// with the recording job and then the submitted slot.
+			// Cluster acquisition stays on the render owner. The lease travels with the recording job and then the submitted slot.
 			auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
 			auto job = std::make_shared<Pending>();
 			job->slot = slot;
@@ -487,9 +483,7 @@ namespace DX12Native
 				const auto& inventory = *inventoryOwner;
 				const auto& lights = inventory.shadowLights;
 				try {
-						// Build one compact source-to-shadow bitset and rank prefix per inventory
-						// revision. Cluster membership can then be intersected word-wise instead
-						// of testing every shadow emitter in every receiver invocation.
+						// Cache source-to-shadow bitset/rank per revision for word-wise cluster intersection.
 						const bool hasReachMetadata = inventory.shadowReachStartFrames.size() == lights.size();
 						const auto ramping = [&](uint32_t start) {
 							return start != UINT32_MAX && uint32_t(frame - start) < kProximityReachFrames;
@@ -509,8 +503,7 @@ namespace DX12Native
 								}
 								WriteUpload(slot->lightUpload.get(), records.data(), records.size() * sizeof(PackedNativeLight));
 							} else {
-								// Restore the full-radius record once a ramp finishes, including
-								// when this slot is reused without a new inventory publication.
+								// Restore the full-radius record once a ramp finishes, including when this slot is reused without a new inventory publication.
 								WriteUpload(slot->lightUpload.get(), inventory.shadowEmitters.data(), size_t(lightCount) * sizeof(PackedNativeLight));
 							}
 							slot->uploadedReachRamping = reachRamping;
@@ -535,9 +528,7 @@ namespace DX12Native
 							slot->clusterMappingValid = validMapping && prefix == lightCount;
 							slot->uploadedInventoryRevision = inventory.revision;
 						}
-						// Acquire only completed, compatible membership. Shared simultaneous-access
-						// textures may be implicitly promoted for read-only access and decay to COMMON.
-						// Hold the producer slot through our completion fence, even if DX11 retires it.
+						// Acquire completed compatible membership; simultaneous-access reads decay to COMMON, and the slot survives our fence.
 						const bool useClusters = controls.overdrive && slot->clusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
 							lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 							(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
@@ -603,8 +594,7 @@ namespace DX12Native
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
 			#endif
 						if (uploadChanged) {
-							// Default-heap buffers implicitly promote from COMMON to COPY_DEST.
-							// The transition orders the uploads before the dependent compute reads.
+							// Default-heap buffers implicitly promote from COMMON to COPY_DEST. The transition orders the uploads before the dependent compute reads.
 							command->CopyBufferRegion(slot->lightRecords.get(), 0, slot->lightUpload.get(), 0,
 								size_t(lightCount) * sizeof(PackedNativeLight));
 							command->CopyBufferRegion(slot->shadowSourceWords.get(), 0, slot->shadowSourceUpload.get(), 0,
@@ -647,8 +637,7 @@ namespace DX12Native
 								DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
 						};
 						waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
-						// Character construction can run on a separate direct queue. Its
-						// immutable publication owns the exact producer fence and value.
+						// Character construction can run on a separate direct queue. Its immutable publication owns the exact producer fence and value.
 						if (slot->characters)
 							waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
 						ID3D12CommandList* lists[]{ command };
@@ -665,8 +654,7 @@ namespace DX12Native
 						slot->readyValue = completionValue;
 						job->success = true;
 				} catch (...) {
-					// Even a partially signaled submission must retain its inputs
-					// until the queue-tail fence retires. Do not publish it.
+					// Even a partially signaled submission must retain its inputs until the queue-tail fence retires. Do not publish it.
 					if (job->submitted) {
 						if (SUCCEEDED(requested.commandQueue->Signal(completionFence.get(), completionValue)))
 							slot->readyValue = completionValue;
@@ -683,8 +671,7 @@ namespace DX12Native
 				if (const auto scheduler = DX12::GetTaskScheduler())
 					queued = scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, work);
 			} catch (...) {}
-			// Backpressure never makes a valid frame silently lose its shadows.
-			// Run exactly the same native command preparation on the owner.
+			// Backpressure never makes a valid frame silently lose its shadows. Run exactly the same native command preparation on the owner.
 			if (!queued)
 				work();
 			FinishPending(false);

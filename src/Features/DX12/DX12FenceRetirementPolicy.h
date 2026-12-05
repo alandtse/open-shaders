@@ -5,8 +5,7 @@
 
 namespace DX12Native
 {
-	// An untracked submission has no ordinary completion marker. Device removal
-	// permits retirement, but must never be interpreted as a successful GPU build.
+	// An untracked submission has no ordinary completion marker. Device removal permits retirement, but must never be interpreted as a successful GPU build.
 	inline constexpr uint64_t kUntrackedFenceValue = std::numeric_limits<uint64_t>::max();
 
 	/** @brief Only a tracked fence value may prove successful GPU completion. */

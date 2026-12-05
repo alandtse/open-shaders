@@ -72,9 +72,7 @@ namespace DX12
 		next->size = size;
 		next->requested = *desired;
 		next->predictive = *predictive;
-		// A failed neighbor may be attempted at most three times while the player
-		// remains in the same center subcell. A center transition starts a new
-		// bounded retry window for those same neighboring keys.
+		// Reset the bounded neighbor retry window when the center subcell changes.
 		const bool playerChangedSubcell = current->requested.front() != next->requested.front();
 		if (current->size == size && !current->wholeCell) {
 			const auto lookup = [&](SubcellKey key) -> std::shared_ptr<const Tile> {
@@ -121,16 +119,14 @@ namespace DX12
 				}
 				next->predictiveResident[i] = std::move(tile);
 			}
-			// Runtime-only geometry follows the active neighborhood. Prune tiles
-			// that leave 3x3 without a disk flush or stale GPU ownership.
+			// Runtime-only geometry follows the active neighborhood. Prune tiles that leave 3x3 without a disk flush or stale GPU ownership.
 			for (const auto& observed : current->runtimeShapes)
 				if (std::ranges::contains(next->requested, observed.tile)) {
 					next->runtimeShapes.push_back(observed);
 					next->runtimeBytes += observed.bytes;
 				}
 		}
-		// Keep recently retired immutable cell publications in bounded DRAM.
-		// A -> B -> A must not repeat preparation processing.
+		// Keep recently retired immutable cell publications in bounded DRAM. A -> B -> A must not repeat preparation processing.
 		if (current->size == size && !current->wholeCell) {
 			const auto retain = [&](const auto& tile) {
 				if (!tile || (tile->state != Tile::State::Ready && tile->state != Tile::State::ReadyPartial &&
@@ -257,8 +253,7 @@ namespace DX12
 		tile->rejectionReasons = std::move(publication.rejectionReasons);
 		tile->nifSources = std::move(publication.nifSources);
 		tile->missingShapes = std::move(publication.missingShapes);
-		// The worker has already verified all positions, triangle indices, transforms, identities and budgets.
-		// Render-thread publication only transfers ownership of immutable GPU-scene inputs.
+		// Transfer validated immutable GPU-scene inputs without repeating worker validation.
 		tile->shapes = std::move(publication.shapes);
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
@@ -312,8 +307,7 @@ namespace DX12
 				tile->bytes = 0;
 				tile->state = Tile::State::Deferred;
 			}
-			// A ready predictive emitter can cast toward visible receivers even when
-			// the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
+			// A ready predictive emitter can cast toward visible receivers even when the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
 			next->predictiveResident[std::distance(current->predictive.begin(), predictive)] = std::move(tile);
 		}
 		snapshot.store(std::move(next), std::memory_order_release);
@@ -346,8 +340,7 @@ namespace DX12
 			return false;
 		auto next = std::make_shared<Grid>(*current);
 		if (shape->runtimeObjectKey) {
-			// A new transform replaces the prior observation of this physical mesh.
-			// Existing immutable GPU snapshots keep old geometry alive until retirement.
+			// Replace observed transforms without invalidating GPU snapshots still in flight.
 			std::erase_if(next->runtimeShapes, [&](const RuntimeShape& observed) {
 				if (!observed.shape || observed.shape->runtimeObjectKey != shape->runtimeObjectKey)
 					return false;
@@ -1106,8 +1099,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 							 !Util::QpcDeadlinePending(Util::GetQpcTicks(), interiorBatch->expiresQpc)))
 		interiorBatch.reset();
 
-	// A size change invalidates even requests whose world/cell coordinates
-	// happen to compare equal. Ordinary recentering cancels only obsolete work.
+	// A size change invalidates even requests whose world/cell coordinates happen to compare equal. Ordinary recentering cancels only obsolete work.
 	if (!inFlight.empty() && inFlightSize != neighborhood->size) {
 		worker->Cancel();
 		target.CancelPending();
@@ -1135,8 +1127,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		return true;
 	});
 
-	// Completed tiles may arrive in any order. Publication ownership stays
-	// on the engine thread and every result is checked against its own key.
+	// Completed tiles may arrive in any order. Publication ownership stays on the engine thread and every result is checked against its own key.
 	while (auto result = worker->Take()) {
 		ZoneScopedN("DX12::Preparation::Publish");
 		const auto key = result->publication.key;
@@ -1185,15 +1176,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		}
 	}
 
-	// A whole-interior consolidation attempt is the one indivisible tile
-	// publication: it may replace the entire neighborhood. Its internal
-	// preparation can still fan out over the whole executor.
+	// Whole-interior publication is atomic; internal preparation can fan out across the executor.
 	if (consolidationInFlight)
 		return;
 
-	// Engine observation is serialized and intentionally incremental during
-	// gameplay. During loading, use the available native worker capacity but
-	// bound the duration of consecutive engine-owned capture work per pump.
+	// Serialize engine observation and bound capture per pump, including loading-time preparation.
 	constexpr double kLoadingCaptureSliceUs = 4000.0;
 	const auto captureStarted = Util::GetQpcTicks();
 	const auto captureLimit = loading && scheduler ? std::min(worker->Capacity(), scheduler->CaptureAllowance(true, kLoadingCaptureSliceUs)) : 1u;
@@ -1251,8 +1238,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					continue;
 				}
 				inFlight.pop_back();
-				// Backpressure is not a failed tile; let the next capture
-				// retry when scheduler/memory capacity becomes available.
+				// Backpressure is not a failed tile; let the next capture retry when scheduler/memory capacity becomes available.
 				target.CancelPending(*key);
 				break;
 			}
@@ -1402,8 +1388,7 @@ void DX12Resources::PreShadowMaps()
 void DX12Resources::OnRuntimeDisabled()
 {
 	SuspendPreparation();
-	// Temporary preparation suspension must not close the native executor.
-	// Terminal master disable/exit does drain engine-owned retained objects.
+	// Keep the executor alive during suspension; terminal disable/exit drains retained engine objects.
 	if (!globals::features::dx12Control.IsActive() || globals::game::quitGame) {
 		CancelPreparationWork();
 		worker.reset();
@@ -1435,8 +1420,7 @@ std::vector<DX12::PreparedLight> DX12Resources::CollectPreparedLights(const DX12
 		}
 	};
 	append(current.resident);
-	// Screen-space receivers can be shadowed by emitters in the predictive ring.
-	// Source visibility inside the camera frustum is not a light-admission test.
+	// Screen-space receivers can be shadowed by emitters in the predictive ring. Source visibility inside the camera frustum is not a light-admission test.
 	append(current.predictiveResident);
 	return lights;
 }

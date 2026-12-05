@@ -13,8 +13,7 @@ namespace NativeLLF::DeliveryPolicy
 		bool identical = false;
 	};
 
-	// Compute one element-aligned contiguous dirty interval, including newly
-	// appended records. A shrinking inventory needs no write to its dead tail.
+	// Compute one element-aligned contiguous dirty interval, including newly appended records. A shrinking inventory needs no write to its dead tail.
 	template <class Record, class Equal>
 	DirtyRange Compare(std::span<const Record> previous, std::span<const Record> next, Equal equal)
 	{

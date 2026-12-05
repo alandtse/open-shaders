@@ -10,8 +10,7 @@
 
 namespace DX12Native::WorldClusters
 {
-	// Power-of-two world cells remain aligned across negative coordinates and
-	// are independent of viewport, projection, receiver depth and geometry AS.
+	// Power-of-two world cells remain aligned across negative coordinates and are independent of viewport, projection, receiver depth and geometry AS.
 	inline constexpr uint32_t kMaxAxisCells = 32;
 	inline constexpr float kMinCellExtent = 256.0f;
 	inline constexpr float kMinMotionMargin = 64.0f;
@@ -47,8 +46,7 @@ namespace DX12Native::WorldClusters
 		return sphere;
 	}
 
-	// A slot may be reused with different emitter metadata or camera matrices,
-	// but only if its indexed influence remains inside the conservative sphere.
+	// A slot may be reused with different emitter metadata or camera matrices, but only if its indexed influence remains inside the conservative sphere.
 	inline bool Contains(const Sphere& envelope, const Sphere& current)
 	{
 		if (!Valid(envelope) || !Valid(current) || envelope.radius < current.radius)
@@ -62,8 +60,7 @@ namespace DX12Native::WorldClusters
 		return distanceSquared <= margin * margin;
 	}
 
-	// Retain conservative envelopes at unchanged ordered indices. An emitter
-	// can move inside its envelope without invalidating the cluster publication.
+	// Retain conservative envelopes at unchanged ordered indices. An emitter can move inside its envelope without invalidating the cluster publication.
 	inline bool UpdateEnvelopes(std::span<const Sphere> observed, std::span<const Sphere> previous,
 		std::vector<Sphere>& output)
 	{
@@ -159,9 +156,7 @@ namespace DX12Native::WorldClusters
 		bool rebuildStatic = false;
 	};
 
-	// Mark the union of the old and new sphere bounds at changed ordered
-	// indices. Include cells touching a boundary conservatively; no cell
-	// outside this union can acquire or lose the corresponding mask bit.
+	// Mark boundary-inclusive old/new sphere unions at changed indices; other cells retain their bits.
 	inline DirtyMembership FindDirtyMembership(const Grid& grid,
 		std::span<const Sphere> previous, uint32_t previousPrepared,
 		std::span<const Sphere> next, uint32_t nextPrepared)
@@ -185,9 +180,7 @@ namespace DX12Native::WorldClusters
 					std::fill(marked.begin() + offset + lo[0], marked.begin() + offset + hi[0] + 1, uint8_t(1));
 				}
 		};
-		// The caller only uses incremental mode for validated, identical grids
-		// that cover both memberships. A changed prefix classification matters
-		// even when its sphere is unchanged: its persistent static bit changes.
+		// Incremental grids must match and cover both memberships; prefix changes invalidate static bits even without movement.
 		for (size_t i = 0; i < std::max(previous.size(), next.size()); ++i) {
 			const bool had = i < previous.size(), has = i < next.size();
 			const bool wasStatic = had && i < previousPrepared, isStatic = has && i < nextPrepared;

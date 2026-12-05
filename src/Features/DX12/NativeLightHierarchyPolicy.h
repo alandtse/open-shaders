@@ -25,8 +25,7 @@ namespace DX12Native::LightHierarchy
 		bool operator==(const Emitter&) const = default;
 	};
 
-	// StructuredBuffer ABI: three 16-byte rows. Node indices are local to
-	// a subtree; inventoryIndex is global to the paired NativeLLF snapshot.
+	// StructuredBuffer ABI: three 16-byte rows. Node indices are local to a subtree; inventoryIndex is global to the paired NativeLLF snapshot.
 	struct Node
 	{
 		std::array<float, 3> lower{};
@@ -136,8 +135,7 @@ namespace DX12Native::LightHierarchy
 		return result;
 	}
 
-	// All input is owned by the producer. No camera dependence, GPU calls,
-	// engine pointers, or renderer-thread traversal. Refit retains topology.
+	// All input is owned by the producer. No camera dependence, GPU calls, engine pointers, or renderer-thread traversal. Refit retains topology.
 	inline std::shared_ptr<const Subtree> Update(std::span<const Emitter> input, const std::shared_ptr<const Subtree>& previous = {})
 	{
 		std::vector<Emitter> emitters;
@@ -162,8 +160,7 @@ namespace DX12Native::LightHierarchy
 			else
 				node = Merge(result->nodes[node.left], result->nodes[node.right], node.left, node.right);
 		}
-		// Large movement can make a refitted tree ineffective. Rebuild only
-		// when the spatial cost has materially degraded from its last build.
+		// Large movement can make a refitted tree ineffective. Rebuild only when the spatial cost has materially degraded from its last build.
 		if (result->buildCost > 0.0 && Cost(*result) > 2.0 * result->buildCost)
 			return Build(std::move(result->emitters));
 		return result;
@@ -179,9 +176,7 @@ namespace DX12Native::LightHierarchy
 			Update(emitters.subspan(preparedCount), compatible ? previous->dynamic : nullptr) };
 	}
 
-	// Conservative nonzero support: only reject a subtree if every emitter
-	// is out of reach. Cone and normal tests belong to leaf evaluation, not
-	// to an optimistic internal-node approximation.
+	// Reject subtrees only when all emitters are out of reach; evaluate cones and normals at leaves.
 	inline double Importance(const Node& node, const std::array<float, 3>& receiver, float reach)
 	{
 		if (!(node.strength > 0.0f) || !(reach > 0.0f) || !std::isfinite(reach))

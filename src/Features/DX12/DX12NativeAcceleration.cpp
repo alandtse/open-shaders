@@ -50,8 +50,7 @@ namespace DX12Native
 		if (!inFlight)
 			return;
 
-		// A tail marker tracks any ExecuteCommandLists whose original Signal failed.
-		// If even the rescue marker fails, retain until device removal.
+		// A tail marker tracks any ExecuteCommandLists whose original Signal failed. If even the rescue marker fails, retain until device removal.
 		std::vector<FenceDependency> dependencies;
 		if (lastSignalled)
 			dependencies.push_back(FencePoint(completion.get(), lastSignalled));
@@ -130,8 +129,7 @@ namespace DX12Native
 		const uint64_t signalValue = nextFence + 1;
 		const HRESULT signalResult = backend.commandQueue->Signal(completion.get(), signalValue);
 		if (FAILED(signalResult)) {
-			// A queued submission has no valid completion marker. Retain Build
-			// and drain the direct queue during owned asynchronous retirement.
+			// A queued submission has no valid completion marker. Retain Build and drain the direct queue during owned asynchronous retirement.
 			a_build.fence = UINT64_MAX;
 			DX::ThrowIfFailed(signalResult);
 		}

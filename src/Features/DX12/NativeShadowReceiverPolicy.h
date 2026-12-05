@@ -39,8 +39,7 @@ namespace DX12Native::ReceiverGeometry
 		float alpha = 1.0f;
 	};
 
-	// Five 16-byte rows. InstanceID is an index into this immutable table,
-	// not a stable identity; stable shape identity is stored separately.
+	// Five 16-byte rows. InstanceID is an index into this immutable table, not a stable identity; stable shape identity is stored separately.
 	struct Record
 	{
 		uint32_t vertexOffset = 0, indexOffset = 0, indexCount = 0, vertexCount = 0;
@@ -74,9 +73,7 @@ namespace DX12Native::ReceiverGeometry
 		       image.texels.size() <= UINT32_MAX;
 	}
 
-	// Prepared CPU contract for native geometry publication. Keep the vertex
-	// position and UV/opacity streams separate so a skinned producer can
-	// replace positions without copying immutable texture attributes.
+	// Separate positions from immutable UV/opacity attributes so skinning replaces positions alone.
 	struct Table
 	{
 		std::vector<Record> records;

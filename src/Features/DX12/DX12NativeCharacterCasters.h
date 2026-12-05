@@ -27,8 +27,7 @@
 
 namespace DX12Native
 {
-	// A frame-local world-space caster-only scene. No material IDs are shared
-	// with the static TLAS, and this scene cannot supply primary receivers.
+	// A frame-local world-space caster-only scene. No material IDs are shared with the static TLAS, and this scene cannot supply primary receivers.
 	struct CharacterCasterFrame
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
@@ -207,16 +206,12 @@ namespace DX12Native
 				!skin->skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||
 				partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions)
 				return false;
-			// The skin's authored bone table is the index domain of the shared
-			// SSE vertex stream. numMatrices is a runtime matrix allocation,
-			// not a reason to reject a valid skin. Packed indices address bytes.
+			// Use the authored bone table for packed byte indices; numMatrices is runtime allocation, not an admission limit.
 			const uint32_t boneCount = std::min<uint32_t>(uint32_t(skin->skinData->GetBoneCount()), 256u);
 			if (out.bones.size() + boneCount > kMaxBones)
 				return false;
 
-			// SSE skin partitions share one full mesh vertex stream. Partition
-			// vertex counts are NOT buffer lengths and triangle indices already
-			// address that stream. Packed bone indices address the skin instance.
+			// Partition indices address the shared full vertex stream; partition counts are not buffer lengths.
 			const size_t count = partitions->vertexCount;
 			if (!count || count > 65535 || out.vertices.size() + count > kMaxVertices)
 				return false;
@@ -317,15 +312,11 @@ namespace DX12Native
 			}
 			if (indices.empty())
 				return false;
-			// Do not reject an entire body because an unused vertex or a
-			// conservative engine bound differs from the current skinned pose.
-			// Every referenced vertex has finite position and valid influences.
+			// Validate referenced vertices and influences, not unused vertices or conservative engine bounds.
 
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), bones.begin(), bones.end());
-			// Normalized positive skin weights form a convex combination of
-			// bone-transformed positions. Bound all admitted transforms without
-			// duplicating GPU skinning on the CPU.
+			// Bound admitted bone transforms conservatively without repeating GPU skinning on the CPU.
 			for (uint32_t bone = 0; bone < boneCount; ++bone)
 				if (validBones[bone])
 					out.bounds.Include(CasterBounds::Transform(localBounds, bones[bone]));
@@ -406,9 +397,7 @@ namespace DX12Native
 					}
 		}
 
-		// Alan's rigid mover approach: local-space immutable mesh BLASes,
-		// independent per-frame instance transforms. Capture missing meshes
-		// immediately, so raw engine pointers are never read at submission.
+		// Capture immutable local-space meshes before submission; update mover transforms per frame.
 		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope)
 		{
 			if (moverScope != scope) {
@@ -439,8 +428,6 @@ namespace DX12Native
 				return;
 			auto found = moverMeshes.find(key);
 			if (found == moverMeshes.end()) {
-				// Do not grow a cache of unbounded uploads. At most eight new
-				// rigid mesh captures/builds per frame, as in Alan's path.
 				if (moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
 					return;
 				Snapshot snapshot;
@@ -487,8 +474,7 @@ namespace DX12Native
 		const std::string& Failure() const { return failure; }
 		uint32_t RejectedParts() const { return rejectedParts; }
 
-		// Actor poses can submit at the early producer hook, independently of
-		// render-pass observation of rigid movers later in the same frame.
+		// Actor poses can submit at the early producer hook, independently of render-pass observation of rigid movers later in the same frame.
 		void PrepareActors(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
 			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
@@ -626,8 +612,7 @@ namespace DX12Native
 					return;
 				}
 
-				// Refits preserve identical triangle connectivity. Periodic full builds
-				// bound BVH quality loss from accumulated animated deformation.
+				// Refits preserve identical triangle connectivity. Periodic full builds bound BVH quality loss from accumulated animated deformation.
 				constexpr uint32_t kMaxActorRefits = 16;
 				const bool refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
 					(*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
@@ -730,8 +715,7 @@ namespace DX12Native
 				current = std::move(next);
 				failure.clear();
 			} catch (const std::exception& e) {
-				// A failed recording may leave the reused command list open. The
-				// old GPU work has retired; discard that slot rather than reset it again.
+				// A failed recording may leave the reused command list open. The old GPU work has retired; discard that slot rather than reset it again.
 				if (reusedUnsubmitted && selected)
 					selected->reset();
 				failure = e.what();
@@ -783,8 +767,7 @@ namespace DX12Native
 					DX::ThrowIfFailed(next->allocator->Reset());
 					DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), nullptr));
 				}
-				// Publish the slot before recording. A failed submission is
-				// never reused until a rescue fence retires the recorded work.
+				// Publish the slot before recording. A failed submission is never reused until a rescue fence retires the recorded work.
 				*selected = next;
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
@@ -902,8 +885,7 @@ namespace DX12Native
 				combined = std::move(next);
 			} catch (const std::exception& error) {
 				failure = error.what();
-				// Drop failed, unsubmitted recording contexts. Submitted but
-				// untracked ones stay quarantined until shutdown/device loss.
+				// Drop failed, unsubmitted recording contexts. Submitted but untracked ones stay quarantined until shutdown/device loss.
 				for (auto& slot : moverSlots)
 					if (slot && slot->frame == frame && slot->readyValue != UINT64_MAX)
 						slot.reset();

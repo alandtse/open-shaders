@@ -137,8 +137,7 @@ namespace DX12
 		std::array<std::shared_ptr<const Tile>, kGridCapacity> resident{};
 		std::array<SubcellKey, kPredictiveCapacity> predictive{};  // Preparation-only outer 5x5 ring.
 		std::array<std::shared_ptr<const Tile>, kPredictiveCapacity> predictiveResident{};
-		// Bounded, transient observations from existing engine render passes.
-		// No persistent cache, materials, or raster-shadow coverage authority.
+		// Bounded, transient observations from existing engine render passes. No persistent cache, materials, or raster-shadow coverage authority.
 		std::vector<RuntimeShape> runtimeShapes;
 		uint64_t runtimeBytes = 0;
 	};
@@ -193,8 +192,7 @@ namespace DX12
 /** @brief Memory-resident geometry and lights prepared in-process. */
 struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlayerEvent>
 {
-	// Keep construction and destruction out of this header: the unique_ptr
-	// pointee is forward-declared until ScenePrepWorker.h is included in the TU.
+	// Keep construction and destruction out of this header: the unique_ptr pointee is forward-declared until ScenePrepWorker.h is included in the TU.
 	DX12Resources();
 	~DX12Resources();
 	struct Settings

@@ -40,8 +40,7 @@ namespace DX12Native
 	{
 		using Cell = std::array<int64_t, 3>;
 
-		// Choose one member's complete authored colour and fade, never sum channels across lights.
-		// Luminance uses the same weights as the native packed-emitter ABI.
+		// Choose one member's complete authored colour and fade, never sum channels across lights. Luminance uses the same weights as the native packed-emitter ABI.
 		struct PeakEmission
 		{
 			double strength = -1.0;

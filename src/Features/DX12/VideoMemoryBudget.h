@@ -10,9 +10,7 @@ namespace DX12Native
 	struct VideoMemoryBudget
 	{
 		static constexpr uint64_t kMiB = 1024ull * 1024ull;
-		// One process-wide policy shared by every native DX12 budget consumer.
-		// DXGI CurrentUsage already includes all resources on this adapter:
-		// never sum independently tracked allocations to compute the reserve.
+		// Use shared DXGI CurrentUsage for the adapter reserve; summing local allocations double-counts resources.
 		static constexpr uint32_t kHeadroomPercent = 4;
 
 		struct Snapshot
@@ -27,16 +25,13 @@ namespace DX12Native
 		static Snapshot Evaluate(uint64_t budget, uint64_t usage, uint64_t trackedBytes)
 		{
 			Snapshot result{};
-			// Never guess a 512 MiB fallback without DXGI adapter telemetry.
-			// Consumers defer new allocations until the budget can be queried.
+			// Never guess a 512 MiB fallback without DXGI adapter telemetry. Consumers defer new allocations until the budget can be queried.
 			if (!budget)
 				return result;
 			result.localBudget = budget;
 			result.localUsage = usage;
 			const auto headroom = budget > usage ? budget - usage : 0ull;
-			// Reserve a fixed fraction of the *total* adapter
-			// budget, not a per-feature slice. Re-query each time so the
-			// existing shader, AS and material budgets adapt at runtime.
+			// Reserve a fixed fraction of the *total* adapter budget, not a per-feature slice. Re-query each time so the existing shader, AS and material budgets adapt at runtime.
 			const uint64_t percent = kHeadroomPercent;
 			const auto reserve = (budget / 100) * percent + ((budget % 100) * percent) / 100;
 			const auto usable = headroom > reserve ? headroom - reserve : 0ull;

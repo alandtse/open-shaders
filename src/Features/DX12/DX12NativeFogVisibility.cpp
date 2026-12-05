@@ -325,8 +325,7 @@ namespace DX12Native
 					logger::warn("[NativeLLF] Fog visibility dispatch failed");
 				failureLogged = true;
 				failures.fetch_add(1, std::memory_order_relaxed);
-				// A failed recording cannot be reset as though it completed. A
-				// submitted but untracked slot remains quarantined in the state.
+				// A failed recording cannot be reset as though it completed. A submitted but untracked slot remains quarantined in the state.
 				if (attempted && attempted->produced != kUntrackedFenceValue &&
 					GpuFenceRetired(ready.fence12.get(), attempted->produced))
 					for (auto& slot : slots)
@@ -348,8 +347,7 @@ namespace DX12Native
 				return;
 			if (!submitted.compare_exchange_strong(slot, nullptr, std::memory_order_acq_rel))
 				return;
-			// The GPU no longer reads its acceleration or cluster inputs.
-			// Publication retains only the texture and immutable metadata.
+			// The GPU no longer reads its acceleration or cluster inputs. Publication retains only the texture and immutable metadata.
 			slot->scene.reset();
 			slot->characters.reset();
 			slot->clusterOwner.reset();
@@ -461,9 +459,7 @@ namespace DX12Native
 			return nullptr;
 		const auto slot = worker->completed.load(std::memory_order_acquire);
 		const bool hasCharacters = HasCharacters(inputs);
-		// Camera-space visibility is reprojected in the shader. Scene/receiver
-		// discontinuities reject the publication, as does an old dynamic caster
-		// snapshot. Individual emitter changes are checked by GPU generation.
+		// Reproject camera-space fog visibility; reject scene/receiver or caster staleness and check emitter generations on GPU.
 		if (!slot || !SameReceiverGrid(slot->grid, grid) ||
 			!FogPublicationAccepted(slot->stamp, PublicationStamp(inputs, hasCharacters))) {
 			worker->misses.fetch_add(1, std::memory_order_relaxed);

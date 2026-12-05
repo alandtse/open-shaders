@@ -127,8 +127,7 @@ namespace DX12Native
 			context->CSSetShader(priorShader.get(), nullptr, 0);
 			const auto ready = producer.Next();
 			DX::ThrowIfFailed(backend.d3d11Context->Signal(producer.fence11.get(), ready));
-			// Submit the engine-owned capture; the independent surface queue
-			// waits on this fence only when it actually consumes the receiver.
+			// Submit the engine-owned capture; the independent surface queue waits on this fence only when it actually consumes the receiver.
 			slot->readyValue = ready;
 			backend.d3d11Context->Flush();
 			slot->cameraValid = a_camera != nullptr;
@@ -140,8 +139,7 @@ namespace DX12Native
 			current = slot;
 			failureLogged = false;
 		} catch (...) {
-			// A DX11 dispatch may still be queued if a later step fails.
-			// Attach a producer fence rather than quarantining the slot forever.
+			// A DX11 dispatch may still be queued if a later step fails. Attach a producer fence rather than quarantining the slot forever.
 			if (captureSlot && captureSlot->readyValue == UINT64_MAX) {
 				if (gpuCopyStarted && producer.fence11) {
 					const uint64_t rescue = producer.Next();
