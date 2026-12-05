@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12GpuRetirement.h"
+#include "NativeCasterBounds.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "RE/B/BSAtomic.h"
@@ -34,6 +35,7 @@ namespace DX12Native
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0;
 		std::vector<uint32_t> topologyIndices;
+		CasterBounds bounds;
 		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
 		winrt::com_ptr<ID3D12Fence> readyFence;
@@ -87,6 +89,7 @@ namespace DX12Native
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices;
 			uint32_t parts = 0, rejected = 0;
+			CasterBounds bounds;
 		};
 
 		static Bone Rows(const RE::NiTransform& transform)
@@ -146,6 +149,7 @@ namespace DX12Native
 				return false;
 			std::vector<Vertex> vertices;
 			vertices.reserve(count);
+			CasterBounds localBounds;
 			const uint32_t bone = uint32_t(out.bones.size()), base = uint32_t(out.vertices.size());
 			for (size_t i = 0; i < count; ++i) {
 				Vertex v{ {}, { bone, bone, bone, bone }, { 1, 0, 0, 0 } };
@@ -153,6 +157,7 @@ namespace DX12Native
 				if (!Finite(v.position))
 					return false;
 				vertices.push_back(v);
+				localBounds.IncludePoint(v.position);
 			}
 			const size_t step = std::max<size_t>(1, count / 32);
 			for (size_t i = 0; i < count; i += step) {
@@ -173,6 +178,7 @@ namespace DX12Native
 			}
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.push_back(transform);
+			out.bounds.Include(CasterBounds::Transform(localBounds, transform));
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			++out.parts;
 			return true;
@@ -259,6 +265,7 @@ namespace DX12Native
 			const uint32_t boneBase = uint32_t(out.bones.size()), vertexBase = uint32_t(out.vertices.size());
 			std::vector<Vertex> vertices(count);
 			std::vector<bool> validVertices(count, false);
+			CasterBounds localBounds;
 			for (size_t i = 0; i < count; ++i) {
 				auto& vertex = vertices[i];
 				const auto* data = raw + i * stride;
@@ -285,6 +292,7 @@ namespace DX12Native
 					continue;
 				for (auto& weight : vertex.weights) weight /= total;
 				validVertices[i] = true;
+				localBounds.IncludePoint(vertex.position);
 			}
 
 			std::vector<uint32_t> indices;
@@ -315,6 +323,12 @@ namespace DX12Native
 
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), bones.begin(), bones.end());
+			// Normalized positive skin weights form a convex combination of
+			// bone-transformed positions. Bound all admitted transforms without
+			// duplicating GPU skinning on the CPU.
+			for (uint32_t bone = 0; bone < boneCount; ++bone)
+				if (validBones[bone])
+					out.bounds.Include(CasterBounds::Transform(localBounds, bones[bone]));
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			++out.parts;
 			return true;
@@ -435,7 +449,10 @@ namespace DX12Native
 				auto mesh = std::make_shared<RigidMesh>();
 				mesh->geometry = RE::NiPointer<RE::BSGeometry>(&geometry);
 				mesh->positions.reserve(snapshot.vertices.size());
-				for (const auto& vertex : snapshot.vertices) mesh->positions.push_back(vertex.position);
+				for (const auto& vertex : snapshot.vertices) {
+					mesh->positions.push_back(vertex.position);
+					mesh->localBounds.IncludePoint(vertex.position);
+				}
 				mesh->indices = std::move(snapshot.indices);
 				found = moverMeshes.emplace(key, std::move(mesh)).first;
 				++newMoverMeshes;
@@ -623,6 +640,7 @@ namespace DX12Native
 				next->parts = snapshot.parts;
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
+				next->bounds = snapshot.bounds;
 				if (!reuse)
 					next->allocationBytes = required;
 				next->root = root;
@@ -748,6 +766,7 @@ namespace DX12Native
 				next->triangles = (npc ? npc->triangles : 0u) + (player ? player->triangles : 0u);
 				next->rigidResources.clear();
 				next->rigidInstances = 0;
+				next->bounds = {};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
 					const auto flags = heap == D3D12_HEAP_TYPE_DEFAULT ? uav : D3D12_RESOURCE_FLAG_NONE;
@@ -779,6 +798,7 @@ namespace DX12Native
 					instance.InstanceMask = 0xff;
 					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
+					next->bounds.Include(actor->bounds);
 				}
 				std::vector<std::pair<std::shared_ptr<RigidMesh>, winrt::com_ptr<ID3D12Resource>>> built;
 				for (const auto& mover : movers) {
@@ -835,6 +855,7 @@ namespace DX12Native
 					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
+					next->bounds.Include(CasterBounds::Transform(mesh.localBounds, mover.transform));
 					++next->rigidInstances;
 				}
 				if (!next->rigidInstances && !(npc && player)) {
@@ -895,6 +916,7 @@ namespace DX12Native
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;
 			std::vector<std::array<float, 3>> positions;
+			CasterBounds localBounds;
 			std::vector<uint32_t> indices;
 			winrt::com_ptr<ID3D12Resource> blas;
 			uint32_t lastFrame = 0;

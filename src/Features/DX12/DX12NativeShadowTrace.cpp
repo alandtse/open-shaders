@@ -36,6 +36,7 @@ namespace DX12Native
 			uint32_t physicalWidth, physicalHeight, lightSlotCount;
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters, useWorldClusters;
+			float4 dynamicBoundsMin, dynamicBoundsMax;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		// Modes 1/2 = finite normal/reversed; 3/4 = infinite normal/reversed.
@@ -426,12 +427,15 @@ namespace DX12Native
 				lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 				(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 			slot->clusterOwner = useClusters ? std::move(cluster.owner) : nullptr;
+			const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};
 			const Constants camera{
 				worldCamera.CameraProjInverse,
 				worldCamera.CameraViewInverse,
 				worldCamera.CameraPosAdjust,
 				width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse), maskWidth, maskHeight, lightSlotCount,
-				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u
+				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
+				{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
+				{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] }
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 

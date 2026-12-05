@@ -23,6 +23,8 @@ cbuffer ShadowInputs : register(b0)
 	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
 	uint UseWorldClusters;
+	float4 DynamicBoundsMin;
+	float4 DynamicBoundsMax;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
@@ -109,9 +111,11 @@ bool TraceReceiver(uint2 packed, out float3 world)
 	if (CharacterCastersEnabled != 0u) {
 		if (hit >= 0.0f)
 			ray.TMax = min(ray.TMax, hit);
-		const float moving = ClosestReceiverDistance(CharacterScene, ray);
-		if (moving >= 0.0f && (hit < 0.0f || moving < hit))
-			hit = moving;
+		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
+			const float moving = ClosestReceiverDistance(CharacterScene, ray);
+			if (moving >= 0.0f && (hit < 0.0f || moving < hit))
+				hit = moving;
+		}
 	}
 	// The native ray segment already enforces the camera near/far clip bounds.
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
@@ -269,8 +273,8 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		const float exclusionRadius = NativeOverdrive != 0u ?
 		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
 		                                  NearExclusionRadius;
-		const bool hit = NativeEmitterOccluded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
-			world, delta / d, d, exclusionRadius);
+		const bool hit = NativeEmitterOccludedBounded(Scene, CharacterScene, CharacterCastersEnabled != 0u,
+			world, delta / d, d, exclusionRadius, DynamicBoundsMin, DynamicBoundsMax);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 #ifdef NATIVE_LIGHT_SLICES
 		if (lightIndex < LightSlotCount && visibility < 1.0f)
