@@ -77,6 +77,7 @@ namespace ParticleLighting
 		struct NativeEmitter
 		{
 			std::vector<NativeSample> samples;
+			uint32_t sourceOrdinal = 0;
 			// Only the classification and initial fade belong to an observed
 			// emitter. Keep the aligned GPU record out of the CPU snapshot.
 			float4 nativeSpot{};

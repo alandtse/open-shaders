@@ -334,7 +334,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.viewportHeight = viewportHeight,
 		.primaryDivisor = divisor,
 		.captureDebugLights = WantsLightPreview(),
-		.debugPreparedCount = nativeFrame->preparedCount,
+		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeFrame->Overdrive() ? kNativeShadowReach : 1.0f,
 		.overdrive = nativeFrame->Overdrive(),
 		.characters = std::move(characters)
@@ -607,7 +607,7 @@ json DX12NativeScene::GetStatus() const
 				{ "changedInputs", inventory->changedInputs }, { "overdrive", inventory->Overdrive() },
 				{ "shadowEligible", inventory->shadowLights.size() }, { "authoredShadow", inventory->authoredShadowCount },
 				{ "inheritedShadow", inventory->inheritedShadowCount }, { "countPromotedShadow", inventory->promotedShadowCount },
-				{ "overflow", inventory->overflowCount } };
+				{ "overflow", inventory->overflowCount }, { "invalidShadowProjection", inventory->invalidShadowProjectionCount } };
 	}
 	return status;
 }
@@ -717,6 +717,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
 			const uint64_t completed = traced->lightVisibilityFence->GetCompletedValue();
+			TracyPlot("NativeLLF.visibilityQueueWait", int64_t(completed < traced->lightVisibilityValue));
 			if (completed == UINT64_MAX || (completed < traced->lightVisibilityValue &&
 				FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))))
 				return;

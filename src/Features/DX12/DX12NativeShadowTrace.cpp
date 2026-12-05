@@ -1,4 +1,5 @@
 #include "DX12NativeShadowTrace.h"
+#include "Utils/TracyZones.h"
 #include "DX12GpuRetirement.h"
 #include "DX12NativeCharacterCasters.h"
 #include "NativeLightPublication.h"
@@ -517,6 +518,8 @@ namespace DX12Native
 			current = slot;
 			lastLightCount.store(lightCount, std::memory_order_relaxed);
 			lastVisibilityCount.store(lightSlotCount, std::memory_order_relaxed);
+			TracyPlot("NativeLLF.visibilityWords", int64_t((lightSlotCount + 31u) / 32u));
+			TracyPlot("NativeLLF.tracedEmitters", int64_t(lightCount));
 			lastOutcome.store(Outcome::Dispatched, std::memory_order_relaxed);
 			failureLogged = false;
 		} catch (...) {

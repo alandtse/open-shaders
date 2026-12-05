@@ -16,6 +16,7 @@
 #include <limits>
 #include <numbers>
 #include <utility>
+#include <unordered_map>
 
 namespace
 {
@@ -853,12 +854,16 @@ namespace ParticleLighting
 		size_t sampleCount = 0;
 		std::scoped_lock lock(particleLightsQueueMutex);
 		result.emitters.reserve(std::min<size_t>(currentParticleLights.size(), MAX_LIGHTS));
+		// Several render passes can enqueue the same geometry. Preserve baseline
+		// expansion but count its physical emitter only once for shadow promotion.
+		std::unordered_map<const RE::NiAVObject*, uint32_t> emitterOrdinals;
 		for (const auto& observed : currentParticleLights) {
 			if (!observed.node)
 				continue;
 			if (sampleCount >= maxSamples)
 				break;
 			NativeEmitter emitter;
+			emitter.sourceOrdinal = emitterOrdinals.try_emplace(observed.node.get(), uint32_t(emitterOrdinals.size())).first->second;
 			emitter.billboard = observed.billboard;
 			if (classify) {
 				LightData classified{};
@@ -974,8 +979,8 @@ namespace ParticleLighting
 			positionSum = {};
 			count = 0;
 		};
-		for (uint32_t ordinal = 0; ordinal < input.emitters.size(); ++ordinal) {
-			const auto& emitter = input.emitters[ordinal];
+		for (const auto& emitter : input.emitters) {
+			const uint32_t ordinal = emitter.sourceOrdinal;
 			if (result.size() >= MAX_LIGHTS)
 				break;
 			if (input.directional)

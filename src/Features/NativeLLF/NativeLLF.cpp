@@ -1169,10 +1169,17 @@ namespace NativeLLF
 				if (light.nativeShadowEligible && (!source.spot || source.projectionValid)) {
 					raster.nativeShadow = uint32_t(frame->shadowLights.size());
 					frame->shadowLights.push_back(light);
+					if (source.prepared)
+						++frame->preparedShadowCount;
+				} else if (light.nativeShadowEligible) {
+					++frame->invalidShadowProjectionCount;
 				}
 				SetWorldPosition(raster, light.position);
 				frame->nativeLights.push_back(light);
 				auto packed = DX12Native::PackNativeLight(light);
+				// A malformed projection cannot be treated as an omnidirectional fog caster.
+				if (source.spot && !source.projectionValid)
+					packed[1][0] = 0.0f;
 				uint64_t token = 0;
 				if (previous && previous->scope == frame->scope && previous->cell == frame->cell &&
 					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch &&
@@ -1256,6 +1263,13 @@ namespace NativeLLF
 				Cancel();
 				return;
 			}
+			TracyPlot("NativeLLF.inputLights", int64_t(frame->inputCount));
+			TracyPlot("NativeLLF.publishedLights", int64_t(frame->sources.size()));
+			TracyPlot("NativeLLF.authoredShadow", int64_t(frame->authoredShadowCount));
+			TracyPlot("NativeLLF.inheritedShadow", int64_t(frame->inheritedShadowCount));
+			TracyPlot("NativeLLF.countPromotedShadow", int64_t(frame->promotedShadowCount));
+			TracyPlot("NativeLLF.shadowEligible", int64_t(frame->shadowLights.size()));
+			TracyPlot("NativeLLF.overflow", int64_t(frame->overflowCount));
 			owner->lastFrame = frame->frame;
 			owner->previous = frame;
 			owner->scheduler->RecordPublication(Lane::Grouping);

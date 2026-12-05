@@ -337,6 +337,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	bool clustered = false;
 	[branch] if (UseWorldClusters != 0u)
 		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
+	// The compact source mapping is monotonically ordered; reuse each fetched full
+	// inventory membership word across the shadow emitters represented by it.
+	uint cachedSourceWord = 0xffffffffu;
+	uint cachedSourceBits = 0u;
 	// Out-of-grid receivers deliberately retain the full candidate loop.
 	// Exactly one invocation owns this pixel. Accumulate in inventory order;
 	// the pre-dispatch clear supplies zero for untouched words and invalid pixels.
@@ -360,8 +364,12 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		// Cluster membership is indexed by the full lighting inventory, not the compact shadow slot.
 		[branch] if (clustered) {
 			const uint sourceIndex = asuint(Lights[lightIndex * LightStride + 3u].w);
-			const uint word = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * (sourceIndex >> 5u)), 0));
-			if ((word & (1u << (sourceIndex & 31u))) == 0u)
+			const uint sourceWord = sourceIndex >> 5u;
+			if (sourceWord != cachedSourceWord) {
+				cachedSourceWord = sourceWord;
+				cachedSourceBits = WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
+			}
+			if ((cachedSourceBits & (1u << (sourceIndex & 31u))) == 0u)
 				continue;
 		}
 #ifdef NATIVE_LIGHT_SLICES

@@ -81,3 +81,15 @@ TEST_CASE("Fog publications need the same, fresh character casters", "[dx12][fog
 	current.hasCharacters = false;
 	CHECK(FogPublicationAccepted(published, current));
 }
+
+TEST_CASE("Fog publications cannot cross shadow mode generations", "[dx12][fog]")
+{
+	auto published = Stamp(100);
+	published.modeRevision = 1;
+	auto current = published;
+	CHECK(FogPublicationAccepted(published, current));
+	current.modeRevision = 2;
+	CHECK_FALSE(FogPublicationAccepted(published, current));
+	current.modeRevision = 3;
+	CHECK_FALSE(FogPublicationAccepted(published, current));
+}

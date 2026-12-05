@@ -71,6 +71,7 @@ namespace NativeLLF
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
+		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::shared_ptr<const DX12Native::LightHierarchy::Publication> shadowHierarchy;
 		std::array<RE::NiPoint3, 2> eyePositions{};
