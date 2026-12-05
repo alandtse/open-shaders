@@ -335,8 +335,11 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
 	const auto camera = Util::GetWorldCameraFrameBuffer();
-	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight))
+	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight)) {
+		if (shadows.Get(frame))
+			PrepareFogVisibility();
 		return;
+	}
 	// If the early camera was replaced (e.g. jitter changed), do not expose its result.
 	if (shadows.Get(frame))
 		TracyPlot("NativeLLF.visibilityCameraMismatch", int64_t(1));
@@ -376,10 +379,11 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.overdrive = true,
 		.characters = std::move(characters)
 	};
-	shadows.Dispatch(*shadowBackend, *camera, built, *nativeFrame, frame, controls);
-	tracedInventoryRevision = shadows.Get(frame) ? nativeFrame->revision : 0;
-	// Fog is independent. Offer current caster data only after the critical surface submission.
-	PrepareFogVisibility();
+	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
+	tracedInventoryRevision = shadows.Matches(frame, *camera, viewportWidth, viewportHeight) ? nativeFrame->revision : 0;
+	// Never offer background fog before the surface command has been submitted.
+	if (shadows.Get(frame))
+		PrepareFogVisibility();
 }
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
@@ -737,6 +741,9 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		return;
 	// The first actual consumer is the last safe place to check camera freshness.
 	DispatchNativeVisibility();
+	// Wait for CPU submission only if the early recording is not ready yet.
+	// The existing DX11 queue fence remains the sole GPU synchronization.
+	shadows.FinishPending(true);
 	if (!backend)
 		return;
 	const auto traced = shadows.Get(frame);
@@ -746,6 +753,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		RetireNativeVisibility();
 		return;
 	}
+	PrepareFogVisibility();
 	if (boundCurrent != traced) {
 		try {
 			if (!nativeVisibilityConsumed.fence11)

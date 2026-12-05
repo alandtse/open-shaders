@@ -99,9 +99,11 @@ namespace DX12Native
 		/** @brief Prepare immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested);
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
-		void Discard(uint32_t frame) { if (current && current->frame == frame) current.reset(); }
+		void Discard(uint32_t frame);
+		// Poll at producer hooks, join CPU command submission only at consumption or reset.
+		void FinishPending(bool wait);
 		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
-			std::shared_ptr<const TopLevel> scene, const NativeLLF::Frame& inventory,
+			std::shared_ptr<const TopLevel> scene, std::shared_ptr<const NativeLLF::Frame> inventory,
 			uint32_t frame, const ShadowTraceControls& controls);
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const
 		{
@@ -109,6 +111,7 @@ namespace DX12Native
 		}
 		void Reset()
 		{
+			FinishPending(true);
 			current.reset();
 			warmup.reset();
 			ReportSkipped(Outcome::None);
@@ -118,7 +121,9 @@ namespace DX12Native
 
 	private:
 		struct Warmup;
+		struct Pending;
 		std::shared_ptr<Warmup> warmup;
+		std::shared_ptr<Pending> pending;
 		void AdoptWarmup();
 		void Initialize(const GraphicsBackend& requested);
 		GraphicsBackend backend;
