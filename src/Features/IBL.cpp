@@ -55,11 +55,11 @@ namespace
 
 		const auto* menuScene = RE::UI3DSceneManager::GetSingleton();
 		const auto* accumulator = *globals::game::currentAccumulator.get();
-		if (!menuScene || !menuScene->shadowSceneNode || !accumulator ||
-			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->shadowSceneNode)
+		if (!menuScene || !menuScene->GetRuntimeData().shadowSceneNode || !accumulator ||
+			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->GetRuntimeData().shadowSceneNode)
 			return;
 
-		const auto scheme = menuScene->currentlightScheme;
+		const auto scheme = menuScene->GetSchemeData().currentlightScheme;
 		if (scheme == RE::INTERFACE_LIGHT_SCHEME::kInventory || scheme == RE::INTERFACE_LIGHT_SCHEME::kInventoryMagic ||
 			scheme == RE::INTERFACE_LIGHT_SCHEME::kBook)
 			descriptor |= menuItem;

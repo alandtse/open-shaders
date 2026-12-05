@@ -58,8 +58,10 @@ public:
 	 * @param softLighting Whether soft lighting is enabled.
 	 * @param backLighting Whether back lighting is enabled.
 	 * @param MSN Whether model-space normals are used.
+	 * @param rootName Name of the root node the material was loaded under.
+	 * @param geometryName Name of the geometry the material belongs to.
 	 */
-	void ReceiveValuesFromRootMaterial(bool skinned, bool rimLighting, bool softLighting, bool backLighting, bool MSN) override;  // 0A
+	void ReceiveValuesFromRootMaterial(bool skinned, bool rimLighting, bool softLighting, bool backLighting, bool MSN, const char* rootName, const char* geometryName) override;  // 0A
 	/**
 	 * @brief Writes all non-null landscape textures into the output array.
 	 * @param textures Output array to fill with texture pointers.
