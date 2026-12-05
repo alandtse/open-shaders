@@ -7,8 +7,7 @@
 
 namespace DX12
 {
-	// Opaque identity values, never dereferenced by a worker. An absent stamp
-	// cannot establish ownership; address reuse remains a conservative limitation.
+	// Opaque identity values, never dereferenced by a worker. An absent stamp cannot establish ownership; address reuse remains a conservative limitation.
 	struct CasterSource
 	{
 		uintptr_t geometry = 0, vertices = 0, indices = 0;

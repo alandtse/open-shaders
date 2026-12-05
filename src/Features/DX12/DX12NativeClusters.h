@@ -44,8 +44,7 @@ namespace DX12Native
 		void RetireCurrent(const std::shared_ptr<State>& worker);
 
 		std::atomic<std::shared_ptr<State>> state{};
-		// These references are render-thread owned. The worker cannot reuse a
-		// slot while either reference (or a fog lease) exists.
+		// These references are render-thread owned. The worker cannot reuse a slot while either reference (or a fog lease) exists.
 		std::shared_ptr<Slot> current;
 		uint32_t currentFrame = UINT32_MAX;
 	};

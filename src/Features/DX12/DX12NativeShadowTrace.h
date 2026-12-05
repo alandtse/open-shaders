@@ -28,7 +28,7 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
-		float reach = 0.0f;  // Zero selects the retained shadow-offloading profile.
+		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool overdrive = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
@@ -60,8 +60,7 @@ namespace DX12Native
 		uint64_t uploadedInventoryRevision = 0;
 		bool clusterMappingValid = false;
 		bool uploadedReachRamping = false;
-		// Packed R32_UINT occlusion words, one bit per inventory index.
-		// The DX11 consumer retains this frame through its completion fence.
+		// Packed R32_UINT occlusion words, one bit per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
 		uint64_t lightVisibilityValue = 0;

@@ -7,8 +7,7 @@
 
 namespace DX12Native
 {
-	// Nonblocking admission hint for independent GPU producers. The shadow
-	// queue never waits for this hint; mandatory AS dependencies remain intact.
+	// Nonblocking admission hint for independent GPU producers. The shadow queue never waits for this hint; mandatory AS dependencies remain intact.
 	inline std::atomic<std::shared_ptr<const FenceDependency>> surfaceVisibilityDeadline{};
 
 	inline void PublishSurfaceVisibilityDeadline(ID3D12Fence* fence, uint64_t value) noexcept

@@ -40,11 +40,8 @@ struct DX12NativeScene final : OverlayFeature
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
 	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
-	/** @brief The selected mode's exterior preparation and shadow contribution setting. */
-	bool AllowsOutdoorContribution() const;
-	/** @brief Comparison never admits native scene work, even for interiors. */
+	/** @brief Native scene work follows boot-latched NativeLLF ownership. */
 	bool AllowsNativeSceneWork() const;
-	bool AllowsScenePreparation(bool exterior) const { return AllowsNativeSceneWork() && (!exterior || AllowsOutdoorContribution()); }
 	void DrawOverlay() override;
 	bool IsOverlayVisible() const override;
 	bool WantsRenderPassHook() const override;
@@ -87,7 +84,6 @@ struct DX12NativeScene final : OverlayFeature
 	void DispatchNativeVisibility();
 	void BindNativeVisibility(uint32_t frame);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
-	uint32_t NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const;
 
 private:
 	/** @brief Gates native scene work; never disables DX11 baseline shadows. */

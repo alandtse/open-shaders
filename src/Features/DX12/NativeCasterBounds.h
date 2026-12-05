@@ -7,8 +7,7 @@
 
 namespace DX12Native
 {
-	// Conservative bounds for all triangles represented by a dynamic TLAS.
-	// An uncertain envelope disables only the bounds test, never native tracing.
+	// Conservative bounds for all triangles represented by a dynamic TLAS. An uncertain envelope disables only the bounds test, never native tracing.
 	struct CasterBounds
 	{
 		static constexpr double infinity = std::numeric_limits<double>::infinity();

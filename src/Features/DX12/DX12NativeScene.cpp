@@ -176,17 +176,12 @@ bool DX12NativeScene::AllowsNativeSceneWork() const
 	return globals::features::dx12Control.UsesNativeLLF();
 }
 
-bool DX12NativeScene::AllowsOutdoorContribution() const
-{
-	return globals::features::dx12Control.UsesNativeLLF();
-}
-
 bool DX12NativeScene::CanOffloadShadowsInCurrentCell() const
 {
 	if (globals::game::ui && globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
 		return false;
 	const auto* cell = Util::GetPlayerCell();
-	return cell && AllowsScenePreparation(cell->IsExteriorCell());
+	return cell && AllowsNativeSceneWork();
 }
 
 bool DX12NativeScene::IsNativeFrameReady() const
@@ -237,8 +232,7 @@ bool DX12NativeScene::EnsureShadowBackend()
 		if (!backend)
 			return false;
 	}
-	// Keep the character builder on its direct queue. Surface visibility has
-	// an independent compute queue with an explicit character fence dependency.
+	// Keep the character builder on its direct queue. Surface visibility has an independent compute queue with an explicit character fence dependency.
 	auto native = *backend;
 	D3D12_COMMAND_QUEUE_DESC desc{};
 	desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -291,14 +285,12 @@ void DX12NativeScene::PreShadowMaps()
 	}
 	const uint32_t scope = grid->requested.front().scope;
 	shadowLightScope.store(scope, std::memory_order_release);
-	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS
-	// allocations and command recording run as bounded native-pool tasks.
+	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
 	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
 		shadows.Prepare(*shadowBackend);
-		// Character acceleration does not require the camera or the light inventory.
-		// Submit it at the producer hook, before the surface dispatch is admitted.
+		// Character acceleration does not require the camera or the light inventory. Submit it at the producer hook, before the surface dispatch is admitted.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->PrepareActors(*backend, frame, scope,
@@ -388,8 +380,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
-	// Observe visible static geometry already drawn by the existing opaque
-	// render path. This does not change render-pass state or DX11 draw behavior.
+	// Observe visible static geometry already drawn by the existing opaque render path. This does not change render-pass state or DX11 draw behavior.
 	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR ||
 		!pass || !pass->geometry ||
 		!IsNativeFrameReady() ||
@@ -404,8 +395,7 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 
 void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 {
-	// Opaque render passes feed this bounded
-	// CPU-only capture path. No scene traversal, readback or GPU wait.
+	// Opaque render passes feed this bounded CPU-only capture path. No scene traversal, readback or GPU wait.
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
 		return;
@@ -420,8 +410,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	const auto* property = runtime.shaderProperty.get();
 	if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 		return;
-	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the
-	// placed reference on an ancestor NiNode. Walk only the existing parent chain.
+	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const RE::TESForm* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
 	if (!ancestryRead)
@@ -703,8 +692,7 @@ ID3D11ShaderResourceView* DX12NativeScene::BeginFogVisibility(const DX12Native::
 {
 	EndFogVisibility();
 	const size_t stream = grid.distanceSlices ? 1u : 0u;
-	// Grid descriptions are engine observations. Persistent producers receive
-	// them at their early hooks; this offer also handles first use and resize.
+	// Grid descriptions are engine observations. Persistent producers receive them at their early hooks; this offer also handles first use and resize.
 	fogGrids[stream] = grid;
 	if (!globals::game::graphicsState)
 		return nullptr;
@@ -741,8 +729,7 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame)
 		return;
 	// The first actual consumer is the last safe place to check camera freshness.
 	DispatchNativeVisibility();
-	// Wait for CPU submission only if the early recording is not ready yet.
-	// The existing DX11 queue fence remains the sole GPU synchronization.
+	// Wait for CPU submission only if the early recording is not ready yet. The existing DX11 queue fence remains the sole GPU synchronization.
 	shadows.FinishPending(true);
 	if (!backend)
 		return;
@@ -781,13 +768,4 @@ uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
 		return DX12Native::kNoLightShadow;
 	const uint32_t slot = inventory->raster[index].nativeShadow;
 	return slot < boundCurrent->visibilityLightCount ? slot : DX12Native::kNoLightShadow;
-}
-
-uint32_t DX12NativeScene::NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const
-{
-	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!inventory)
-		return DX12Native::kNoLightShadow;
-	const auto it = inventory->sourceIndices.find(reinterpret_cast<uintptr_t>(source));
-	return it == inventory->sourceIndices.end() ? DX12Native::kNoLightShadow : NativeShadowSlot(frame, it->second);
 }

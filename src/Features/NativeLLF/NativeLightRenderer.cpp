@@ -75,8 +75,7 @@ namespace NativeLLF
 		if (!graphics || !cell || globals::features::dx12Resources.IsLoading() ||
 			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
 			return;
-		// The producer hook already submitted observations. Acquisition
-		// only pins a complete immutable publication for this render frame.
+		// The producer hook already submitted observations. Acquisition only pins a complete immutable publication for this render frame.
 		const auto frame = graphics->GetFrameCount();
 		clusters.Request(frame, Get().AcquireFrame(frame));
 	}
@@ -90,13 +89,10 @@ namespace NativeLLF
 		if (!count)
 			return false;
 
-		// The producer hook owns requests; DX11 only acquires completed
-		// spatial generations. Unculled delivery is correct on a cold start.
+		// DX11 acquires completed clusters from the producer; unculled cold-start delivery is valid.
 		clusters.Acquire(frame, *inventory, common.ClusterSize);
 
-		// Records are already packed in world space with source/visibility slots.
-		// Upload only the changed contiguous range when the exact predecessor is
-		// resident. If DX11 skipped a revision, replace the complete live range.
+		// Incremental uploads require the exact predecessor revision; otherwise replace the live range.
 		if (uploadedRasterRevision != inventory->rasterRevision) {
 			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
 				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
@@ -148,8 +144,7 @@ namespace NativeLLF
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
 			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
-		// The geometry hook queues the visibility dependency immediately before
-		// the first eligible world lighting draw, after independent prepasses.
+		// The geometry hook queues the visibility dependency immediately before the first eligible world lighting draw, after independent prepasses.
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}

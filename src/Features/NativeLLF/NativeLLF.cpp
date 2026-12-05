@@ -352,8 +352,7 @@ namespace NativeLLF
 		const bool inverse = result.lightFlags.any(F::InverseSquare);
 		if ((inverse && editor.disableInvSqLights) || (!inverse && editor.disableRegularLights))
 			result.lightFlags.set(F::Disabled);
-		// Engine frustum classification and authored spotlight metadata take
-		// precedence over stale extension flags (including OmniDirectional).
+		// Engine frustum classification and authored spotlight metadata take precedence over stale extension flags (including OmniDirectional).
 		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
 		                         (authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
@@ -620,8 +619,7 @@ namespace NativeLLF
 			}
 		}
 
-		// Fan out independent ranges, then enqueue one continuation. No CPU
-		// worker waits for another worker. A sentinel covers inline backpressure.
+		// Fan out independent ranges, then enqueue one continuation. No CPU worker waits for another worker. A sentinel covers inline backpressure.
 		template <class Function, class Next>
 		void Parallel(Lane lane, size_t count, size_t grain, Function fn, Next next)
 		{
@@ -666,8 +664,7 @@ namespace NativeLLF
 			ZoneScopedN("NativeLLF::Collection");
 			auto& input = *observation;
 			if (owner->processedEpoch != input.contextEpoch) {
-				// World-space caches survive an exterior subcell transition.
-				// Reconciliation removes observations absent in the new cell.
+				// World-space caches survive an exterior subcell transition. Reconciliation removes observations absent in the new cell.
 				owner->stationary.clear();
 				owner->stationarySingles.clear();
 				owner->spatial.reset();
@@ -796,8 +793,7 @@ namespace NativeLLF
 		void CommitCollection()
 		{
 			ZoneScopedN("NativeLLF::InventoryCommit");
-			// Reconcile the persistent world-space inventory. Missing observations
-			// retire their entries; unchanged records do not repeat evaluation.
+			// Reconcile the persistent world-space inventory. Missing observations retire their entries; unchanged records do not repeat evaluation.
 			owner->live.reserve(inputs.size());
 			owner->prepared.reserve(observation->prepared.size());
 			frame->sources.reserve(inputs.size());
@@ -850,8 +846,7 @@ namespace NativeLLF
 			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance);
 			for (size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex) {
 				auto particle = particles[particleIndex];
-				// NativeLLF publishes particle-derived emitters as ordinary point lights.
-				// Provenance remains CPU-side; do not select particle shading in FXC.
+				// NativeLLF publishes particle-derived emitters as ordinary point lights. Provenance remains CPU-side; do not select particle shading in FXC.
 				particle.lightFlags.reset(F::Particle);
 				particle.lightFlags.reset(F::Simple);
 				particle.lightFlags.reset(F::Spot);
@@ -920,8 +915,7 @@ namespace NativeLLF
 				};
 				const auto order = [&](size_t i) {
 					const auto& light = frame->sources[i].light;
-					// A live identifiable emitter is the stable representative of a
-					// mixed runtime group, rather than a transient particle sample.
+					// A live identifiable emitter is the stable representative of a mixed runtime group, rather than a transient particle sample.
 					return std::tuple{ light.runtimeIdentity == 0, light.referenceID, light.runtimeIdentity };
 				};
 				std::stable_sort(prepared.begin(), prepared.end(), [&](size_t a, size_t b) { return order(a) < order(b); });
@@ -1032,8 +1026,7 @@ namespace NativeLLF
 					centre.Add(DX12Native::FullShadowDetail::GroupPosition(member), weight);
 					stationary |= member.flickers;
 					const uint64_t id = identity(index);
-					// Anonymous particle samples can fluctuate in count without a
-					// different physical flickering emitter joining the group.
+					// Anonymous particle samples can fluctuate in count without a different physical flickering emitter joining the group.
 					if (id)
 						membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
 					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
@@ -1067,8 +1060,7 @@ namespace NativeLLF
 					!particleMembers.empty(), frame->rtShadowsOverdrive);
 				source.particleSources.assign(particleMembers.begin(), particleMembers.end());
 				std::ranges::sort(source.particleSources);
-				// A flickering cluster holds position, complete emission and radius for
-				// its stable membership. Do not let torch pulse change published radiance.
+				// A flickering cluster holds position, complete emission and radius for its stable membership. Do not let torch pulse change published radiance.
 				const uint64_t key = source.prepared && light.referenceID ?
 				                         (1ull << 63) | light.referenceID :
 				                         runtimeGroupKey;
@@ -1088,11 +1080,9 @@ namespace NativeLLF
 					if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
 						HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
 				}
-				// Preserve prepared geometry authority, but inherit only the strongest
-				// constituent emission, never the sum of neighboring lights.
+				// Preserve prepared geometry authority, but inherit only the strongest constituent emission, never the sum of neighboring lights.
 				peak.Apply(light);
-				// The inherited emission keeps its inverse-square, linear and size terms:
-				// an inverse-square fade drawn with legacy falloff is several times brighter.
+				// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
 				const auto& emitter = frame->raster[peak.source];
 				for (const auto falloff : { F::InverseSquare, F::Linear })
 					raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
@@ -1120,10 +1110,7 @@ namespace NativeLLF
 				raster.invRadius = 1.0f / light.radius;
 				if (raster.lightFlags.any(F::InverseSquare))
 					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-				// Prepared emitters retain their spatial and portal authority:
-				// absorbed lights can supply peak emission, not a new portal footprint.
-				// A runtime group combines the known rooms; Force Portal Strict
-				// keeps that footprint even when an anonymous particle has no room.
+				// Keep prepared spatial/portal authority; runtime groups merge known rooms, retaining them under Force Portal Strict.
 				if (moveOrigin) {
 					const bool hasRooms = std::ranges::any_of(rooms, [](uint32_t word) { return word != 0; });
 					if (allStrict || (frame->forcePortalStrict && hasRooms)) {
@@ -1147,9 +1134,7 @@ namespace NativeLLF
 			std::erase_if(owner->stationary, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
-			// A lone torch or spotlight must not bypass flicker stabilization merely
-			// because there are no neighboring emitters to merge. Keep its origin at
-			// the observed rest anchor, which may move with an actor or a real mover.
+			// Stabilize isolated flickering emitters at their moving rest anchor.
 			for (size_t i = 0; i < frame->sources.size(); ++i) {
 				auto& source = frame->sources[i];
 				auto& light = source.light;
@@ -1185,8 +1170,7 @@ namespace NativeLLF
 			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
-			// Build both outputs from the same representative order, with prepared
-			// anchors first. Original live identities survive merging as slot aliases.
+			// Build both outputs from the same representative order, with prepared anchors first. Original live identities survive merging as slot aliases.
 			std::vector<Source> sources;
 			std::vector<ClusteredLighting::LightData> outputRaster;
 			sources.reserve(frame->sources.size());
@@ -1219,8 +1203,7 @@ namespace NativeLLF
 			frame->groupingPublications = owner->groupingPublications;
 			frame->backgroundGroupingPublications = owner->groupingPublications;
 			const auto& previous = owner->previous;
-			// Use only the previous immutable publication from this context for
-			// hysteresis. Never key by a compact slot, which can change each frame.
+			// Key hysteresis by stable identity in the previous same-context publication, never compact slots.
 			const auto proximityKey = [](const Source& source) -> uint64_t {
 				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
 			};
@@ -1281,8 +1264,7 @@ namespace NativeLLF
 			});
 			uint32_t prewarmedCount = 0;
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
-			// Prewarm only spare compact slots. A prepared-but-inactive light
-			// must not evict an existing active shadowcaster at the ABI limit.
+			// Prewarm only spare compact slots. A prepared-but-inactive light must not evict an existing active shadowcaster at the ABI limit.
 			const auto activeSlots = std::ranges::count_if(frame->sources, [](const Source& source) {
 				return source.light.nativeShadowEligible && (!source.spot || source.projectionValid);
 			});
@@ -1331,8 +1313,7 @@ namespace NativeLLF
 				}
 				if (!token)
 					token = occlusionSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-				// Reuse existing padding and reserved packed-light lanes. The
-				// raster ABI remains 112 bytes and the native ABI remains 64.
+				// Reuse existing padding and reserved packed-light lanes. The raster ABI remains 112 bytes and the native ABI remains 64.
 				raster.positionWS[0].pad0 = uint32_t(token);
 				raster.positionWS[1].pad0 = uint32_t(token >> 32);
 				packed[3][1] = std::bit_cast<float>(raster.positionWS[0].pad0);
@@ -1342,8 +1323,7 @@ namespace NativeLLF
 					// Compact surface indices refer to the full world-cluster inventory.
 					packed[3][3] = std::bit_cast<float>(i);
 					if (prewarmOnly) {
-						// The existing DXIL rejects zero-radius/zero-weight lights.
-						// No secondary rays, but slot and upload residency are ready.
+						// The existing DXIL rejects zero-radius/zero-weight lights. No secondary rays, but slot and upload residency are ready.
 						packed[0][3] = 0.0f;
 						packed[1][0] = 0.0f;
 					}
@@ -1354,10 +1334,7 @@ namespace NativeLLF
 			}
 			TracyPlot("NativeLLF.prewarmedShadowcasters", int64_t(prewarmedCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-			// The active deterministic per-light path does not consume a sampling hierarchy.
-			// Do not rebuild experimental sampling tables on the publication critical path.
-			// Compute conservative spatial compatibility once on the native
-			// producer, independently of camera position.
+			// Compute camera-independent spatial compatibility; do not build unused sampling hierarchies.
 			{
 				using namespace DX12Native::WorldClusters;
 				std::vector<Sphere> observed;
@@ -1622,16 +1599,14 @@ namespace NativeLLF
 			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(i);
 			input->eyes[i] = { eye.x, eye.y, eye.z };
 		}
-		// Prepared geometry residency changes independently of per-frame
-		// observations. Avoid rescanning immutable tile arrays on unchanged residency.
+		// Prepared geometry residency changes independently of per-frame observations. Avoid rescanning immutable tile arrays on unchanged residency.
 		const bool changedTiles = !observedGrid || !grid || observedGrid->resident != grid->resident ||
 			observedGrid->predictiveResident != grid->predictiveResident;
 		if (changedTiles) {
 			preparedCandidates = grid ? DX12Resources::CollectPreparedLights(*grid) : std::vector<DX12::PreparedLight>{};
 			observedGrid = grid;
 		}
-		// Group compatibility depends on light topology, not runtime geometry
-		// revisions. Tile light values form the signature on the worker.
+		// Group compatibility depends on light topology, not runtime geometry revisions. Tile light values form the signature on the worker.
 		input->preparedRevision = scope;
 		const bool interior = Util::IsInterior();
 		std::unordered_set<uint64_t> seen;

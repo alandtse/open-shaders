@@ -42,8 +42,7 @@ namespace DX12Native
 			add(0);
 			for (unsigned char c : source.shapeName) add(c);
 			add(0);
-			// Sibling meshes may share a name, transform and triangle count.
-			// Pointer identity distinguishes those meshes for this runtime cell.
+			// Sibling meshes may share a name, transform and triangle count. Pointer identity distinguishes those meshes for this runtime cell.
 			for (unsigned n = 0; n < 8; ++n)
 				add(static_cast<unsigned char>(source.objectIdentity >> (n * 8)));
 			for (float value : source.transform) {
@@ -108,11 +107,9 @@ namespace DX12Native
 				stableObservations.clear();
 			}
 			if (candidate.requiresStability && !captured.contains(id)) {
-				// Avoid freezing moving clutter and actor attachments into TLAS.
-				// One observation per engine frame, irrespective of pass multiplicity.
+				// Avoid freezing moving clutter and actor attachments into TLAS. One observation per engine frame, irrespective of pass multiplicity.
 				if (stableObservations.size() >= 8192 && !stableObservations.contains(id)) {
-					// Drop observations that have not been visible recently instead
-					// of permanently locking out later furniture in a large cell.
+					// Drop observations that have not been visible recently instead of permanently locking out later furniture in a large cell.
 					std::erase_if(stableObservations, [frame](const auto& entry) {
 						return frame - entry.second.first > 120u;
 					});
@@ -121,8 +118,7 @@ namespace DX12Native
 				}
 				auto& seen = stableObservations[id];
 				if (seen.first != frame) {
-					// Require consecutive visible frames, not three observations
-					// scattered across unrelated camera positions.
+					// Require consecutive visible frames, not three observations scattered across unrelated camera positions.
 					if (frame - seen.first > 4u)
 						seen.second = 0;
 					seen.first = frame;
@@ -167,8 +163,7 @@ namespace DX12Native
 				std::scoped_lock lock(mutex);
 				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
-				// The serial native lane preserves observation order for the same
-				// physical object. Other native producers run independently.
+				// The serial native lane preserves observation order for the same physical object. Other native producers run independently.
 				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, packet = std::move(packet)] {
 					bool keep = false;
 					const SKSE::stl::scope_exit completion([&]() noexcept {
@@ -253,8 +248,7 @@ namespace DX12Native
 		}
 		if (preparedOwns)
 			return true;
-		// Serialize the final revision check with reset. The resource grid owns
-		// the immutable residency/geometry revision and its own publication lock.
+		// Serialize the final revision check with reset. The resource grid owns the immutable residency/geometry revision and its own publication lock.
 		std::scoped_lock lock(mutex);
 		if (closing || packet.generation != generation)
 			return false;

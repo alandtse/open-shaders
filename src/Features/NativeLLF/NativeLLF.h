@@ -2,7 +2,6 @@
 
 #include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
-#include "Features/DX12/NativeLightHierarchyPolicy.h"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
@@ -33,10 +32,7 @@ namespace NativeLLF
 		uint32_t distinctSources = 1;
 	};
 
-	/** @brief Ordered spatial membership tied to prepared scene residency, not a render frame.
-	 * Prepared emitters occupy the prefix; dynamic emitters occupy the suffix.
-	 * The producer retains this object across compatible light publications.
-	 */
+	/** @brief Reuse scene-resident membership across compatible publications, with prepared emitters before dynamic emitters. */
 	struct ClusterMembership
 	{
 		std::array<std::shared_ptr<const DX12::Tile>, DX12::kGridCapacity> resident{};
@@ -76,7 +72,6 @@ namespace NativeLLF
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
-		std::shared_ptr<const DX12Native::LightHierarchy::Publication> shadowHierarchy;
 		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.
@@ -126,8 +121,7 @@ namespace NativeLLF
 			uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
 		void InvalidateInventory();
 		std::atomic<std::shared_ptr<AsyncState>> async;
-		// Only the render owner touches this selection; gameplay callbacks use
-		// the atomic latest completed publication instead.
+		// Only the render owner touches this selection; gameplay callbacks use the atomic latest completed publication instead.
 		std::shared_ptr<const Frame> selected;
 		uint32_t selectedFrame = UINT32_MAX;
 		uint32_t observedFrame = UINT32_MAX;

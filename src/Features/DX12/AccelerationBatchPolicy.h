@@ -12,10 +12,7 @@ namespace DX12Native
 		uint64_t bytes = 0;
 	};
 
-	/**
-	 * @brief Packs compacted sizes at aligned offsets. Empty when a size is zero or the packed buffer would commit
-	 * no fewer pages than the buffer it replaces. Both alignments are powers of two.
-	 */
+	/** @brief Pack at power-of-two alignments; reject zero sizes or compaction that saves no committed pages. */
 	inline CompactedPlan PlanCompaction(const std::vector<uint64_t>& a_sizes, uint64_t a_alignment, uint64_t a_replacedBytes, uint64_t a_pageBytes)
 	{
 		const auto align = [](uint64_t a_bytes, uint64_t a_to) { return (a_bytes + a_to - 1) & ~(a_to - 1); };
@@ -54,12 +51,7 @@ namespace DX12Native
 		uint64_t sourceBytes = 0, scratchBytes = 0, resultBytes = 0;
 		bool overBudget = false;
 
-		/**
-		 * @brief Packs a request at the next aligned offsets of the three shared buffers. Refuses it when the
-		 * committed total would pass the allowance (setting overBudget), or when the batch already holds a build and
-		 * the shared buffers would pass kBottomBatchTransientBytes. a_allocation(bytes, unorderedAccess) returns the
-		 * size the device commits for a buffer; a_alignment is a power of two.
-		 */
+		/** @brief Pack aligned shared buffers using committed allocation sizes; reject over-budget or oversized nonempty batches. */
 		template <class Allocation>
 		bool Add(const BottomRequest& a_request, uint64_t a_alignment, uint64_t a_allowance, Allocation&& a_allocation, uint64_t a_transientLimit = kBottomBatchTransientBytes)
 		{

@@ -153,8 +153,7 @@ namespace DX12Native
 		if (a_state->closing || a_state->scheduled || !a_state->failure.empty() || !a_state->scheduler)
 			return;
 
-		// A fence callback marks readiness and queues a continuation. A frame
-		// remains the recovery path if OS fence registration itself fails.
+		// A fence callback marks readiness and queues a continuation. A frame remains the recovery path if OS fence registration itself fails.
 		const bool changed = a_state->epoch != a_state->processedEpoch;
 		const bool ready = a_state->needsAdvance &&
 		                   (!a_state->waitFence || a_state->waitReady ||
@@ -300,9 +299,7 @@ namespace DX12Native
 				}
 			}
 		}
-		// Revision changes arriving while a task was admitted must not wait
-		// for another render hook. Only an actual ready fence (or a new
-		// revision) triggers a continuation; no CPU polling on budget failure.
+		// Continue on a new revision or ready fence without waiting for a render hook or polling budget failure.
 		const bool reschedule = !a_state->closing && a_state->failure.empty() &&
 			(a_state->epoch != a_state->processedEpoch || (a_state->needsAdvance && a_state->waitReady));
 		lock.unlock();
