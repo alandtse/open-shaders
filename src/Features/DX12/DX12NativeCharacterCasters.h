@@ -11,6 +11,10 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SkinnedMesh.h"
+#include "Utils/Game.h"
+#include "RE/T/TESObjectREFR.h"
+#include "RE/T/TESObjectCELL.h"
+#include "RE/T/TESWorldSpace.h"
 #include "VideoMemoryBudget.h"
 #include <DirectXPackedVector.h>
 #include <directx/d3dx12.h>
@@ -398,20 +402,10 @@ namespace DX12Native
 		}
 
 		// Capture immutable local-space meshes before submission; update mover transforms per frame.
-		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope)
+		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true)
 		{
-			if (moverScope != scope) {
-				moverMeshes.clear();
-				moverScope = scope;
-				moverFrame = UINT32_MAX;
-			}
-			if (moverFrame != frame) {
-				movers.clear();
-				seenMovers.clear();
-				moverFrame = frame;
-				newMoverMeshes = 0;
-			}
-			if (movers.size() >= kMaxMovers || std::ranges::find(seenMovers, &geometry) != seenMovers.end())
+			BeginMoverFrame(frame, scope);
+			if (movers.size() >= kMaxMovers && std::ranges::find(seenMovers, &geometry) == seenMovers.end())
 				return;
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
@@ -428,7 +422,7 @@ namespace DX12Native
 				return;
 			auto found = moverMeshes.find(key);
 			if (found == moverMeshes.end()) {
-				if (moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
+				if (!observed || moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
 					return;
 				Snapshot snapshot;
 				if (!CapturePart(&geometry, snapshot) || snapshot.parts != 1)
@@ -444,13 +438,27 @@ namespace DX12Native
 				found = moverMeshes.emplace(key, std::move(mesh)).first;
 				++newMoverMeshes;
 			}
-			found->second->lastFrame = frame;
+			if (observed)
+				found->second->lastFrame = frame;
+			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
+			if (existing != movers.end()) {
+				if (existing->mesh != found->second || existing->transform != transform) {
+					*existing = { found->second, transform };
+					++moverRevision;
+				}
+				return;
+			}
 			seenMovers.push_back(&geometry);
 			movers.push_back({ found->second, transform });
+			++moverRevision;
 		}
+
+		uint64_t MoverRevision() const { return moverRevision; }
 
 		void Reset()
 		{
+			++moverRevision;
+			refreshedMoverFrame = UINT32_MAX;
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
@@ -501,16 +509,67 @@ namespace DX12Native
 
 		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
-			if (!scope || (attemptedFrame == frame && attemptedScope == scope))
+			if (!scope)
+				return;
+			RefreshKnownMovers(frame, scope);
+			if (attemptedFrame == frame && attemptedScope == scope && attemptedMoverRevision == moverRevision)
 				return;
 			attemptedFrame = frame;
 			attemptedScope = scope;
+			attemptedMoverRevision = moverRevision;
 			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
+			combined.reset();
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
 
 	private:
+		void BeginMoverFrame(uint32_t frame, uint32_t scope)
+		{
+			if (moverScope != scope) {
+				moverMeshes.clear();
+				moverScope = scope;
+				moverFrame = refreshedMoverFrame = UINT32_MAX;
+			}
+			if (moverFrame != frame) {
+				movers.clear();
+				seenMovers.clear();
+				moverFrame = frame;
+				newMoverMeshes = 0;
+				++moverRevision;
+			}
+		}
+
+		void RefreshKnownMovers(uint32_t frame, uint32_t scope)
+		{
+			BeginMoverFrame(frame, scope);
+			if (refreshedMoverFrame == frame)
+				return;
+			refreshedMoverFrame = frame;
+			for (const auto& [key, mesh] : moverMeshes) {
+				if (!mesh || frame - mesh->lastFrame != 1u || !mesh->geometry || mesh->geometry->GetAppCulled())
+					continue;
+				auto& geometry = *mesh->geometry.get();
+				bool read = false;
+				auto* reference = Util::FindSceneOwner(&geometry, false, &read);
+				if (!read || !reference || !reference->IsDynamicForm() || reference->IsActor() || !reference->Is3DLoaded())
+					continue;
+				const auto* cell = reference->GetParentCell();
+				const auto* world = cell && cell->IsExteriorCell() ? reference->GetWorldspace() : nullptr;
+				if (!cell || !cell->IsAttached() || (cell->IsExteriorCell() && !world) ||
+					scope != (world ? world->GetFormID() : cell->GetFormID()))
+					continue;
+				const auto* root = reference->Get3D(false);
+				const RE::NiAVObject* ancestor = &geometry;
+				for (uint32_t depth = 0; ancestor && ancestor != root && depth < 16u; ++depth)
+					ancestor = ancestor->parent;
+				if (!root || ancestor != root)
+					continue;
+				// Use the previous observation only for identity; read the live transform now.
+				ObserveRigidMover(geometry, frame, scope, false);
+			}
+		}
+
 		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval, uint32_t group)
 		{
 			auto& current = actorFrames[group];
@@ -923,7 +982,8 @@ namespace DX12Native
 		uint64_t nextFence = 0;
 		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0;
 		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
-		uint32_t moverFrame = UINT32_MAX;
+		uint32_t moverFrame = UINT32_MAX, refreshedMoverFrame = UINT32_MAX;
+		uint64_t moverRevision = 0, attemptedMoverRevision = 0;
 		std::vector<const RE::BSGeometry*> seenMovers;
 		std::string failure;
 	};

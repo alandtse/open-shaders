@@ -1510,11 +1510,11 @@ namespace NativeLLF
 		return selectedFrame == frame ? selected : nullptr;
 	}
 
-	std::shared_ptr<const Frame> Producer::AcquireFrame(uint32_t frame)
+	std::shared_ptr<const Frame> Producer::AcquireFrame(uint32_t frame, bool pinMissing)
 	{
 		if (selectedFrame == frame)
 			return selected;
-		selectedFrame = frame;
+		selectedFrame = pinMissing ? frame : UINT32_MAX;
 		selected.reset();
 		if (frame == UINT32_MAX || !globals::features::dx12Control.IsActive() ||
 			globals::features::dx12Resources.IsLoading() || !globals::state || globals::state->isMapMenuOpen)
@@ -1527,8 +1527,10 @@ namespace NativeLLF
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings() &&
 			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
-			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive())
+			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive()) {
+			selectedFrame = frame;
 			selected = candidate;
+		}
 		return selected;
 	}
 

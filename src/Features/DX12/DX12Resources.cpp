@@ -816,6 +816,8 @@ void DX12Resources::OnSceneTransitionReset(bool opening)
 
 void DX12Resources::ResetPreparation()
 {
+	lastPreparationFrame = UINT32_MAX;
+	lastPreparationCell = 0;
 	runtimePublicationEnabled.store(false, std::memory_order_release);
 	if (!preparationActive && !loadingGrid && inFlight.empty())
 		return;
@@ -1340,6 +1342,13 @@ void DX12Resources::PreShadowMaps()
 		return;
 	const auto cellID = cell->GetFormID();
 	const auto scope = world ? world->GetFormID() : cellID;
+	if (globals::game::graphicsState) {
+		const auto frame = globals::game::graphicsState->GetFrameCount();
+		if (lastPreparationFrame == frame && lastPreparationCell == cellID)
+			return;
+		lastPreparationFrame = frame;
+		lastPreparationCell = cellID;
+	}
 	if (lastVisitedCell && cellID && cellID != lastVisitedCell) {
 		if (cellID == previousVisitedCell)
 			distinctTransitions = 0;

@@ -2,6 +2,8 @@
 #include "../../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
+#include "Features/ReverseZ.h"
+#include "RE/T/TESWorldSpace.h"
 
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
@@ -24,11 +26,97 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
+
+namespace
+{
+	struct WorldCameraObservation
+	{
+		uint32_t frame = UINT32_MAX;
+		const RE::NiCamera* camera = nullptr;
+		Util::CameraStateEntry entry{};
+		float jitterX = 0.0f, jitterY = 0.0f;
+		bool jittered = false;
+	};
+	thread_local WorldCameraObservation worldCameraObservation;
+	thread_local bool cameraPublicationInProgress = false;
+
+	bool SameView(const RE::BSGraphics::ViewData& a, const RE::BSGraphics::ViewData& b)
+	{
+		return std::memcmp(&a.viewMat, &b.viewMat, sizeof(a.viewMat)) == 0 &&
+			std::memcmp(&a.viewProjMat, &b.viewProjMat, sizeof(a.viewProjMat)) == 0;
+	}
+
+	bool SamePublishedView(const RE::BSGraphics::ViewData& cache, const RE::BSGraphics::ViewData& published)
+	{
+		if (SameView(cache, published))
+			return true;
+		if (std::memcmp(&cache.viewMat, &published.viewMat, sizeof(cache.viewMat)) != 0)
+			return false;
+		// A published ReverseZ depth-only conversion does not change primary ray directions.
+		for (bool rowAxis : { false, true }) {
+			auto reversed = cache.viewProjMat;
+			for (uint32_t i = 0; i < 4; ++i) {
+				if (rowAxis)
+					reversed.m[2][i] = reversed.m[3][i] - reversed.m[2][i];
+				else
+					reversed.m[i][2] = reversed.m[i][3] - reversed.m[i][2];
+			}
+			if (std::memcmp(&reversed, &published.viewProjMat, sizeof(reversed)) == 0)
+				return true;
+		}
+		return false;
+	}
+
+	bool SamePosition(const RE::NiPoint3& a, const RE::NiPoint3& b)
+	{
+		return a.x == b.x && a.y == b.y && a.z == b.z;
+	}
+
+	bool IsWorldCameraContext()
+	{
+		return globals::state && globals::game::graphicsState && !globals::game::isVR && !globals::state->isMapMenuOpen &&
+			!(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	}
+
+	void RecordWorldCamera(const Util::CameraStateEntry& entry, bool jittered)
+	{
+		auto* graphics = globals::game::graphicsState;
+		worldCameraObservation = { graphics->GetFrameCount(), RE::Main::WorldRootCamera(), entry,
+			graphics->projectionPosScaleX, graphics->projectionPosScaleY, jittered };
+	}
+
+	bool RecordPublishedWorldCamera()
+	{
+		if (!IsWorldCameraContext() || !globals::game::shadowState)
+			return false;
+		const auto* entry = Util::GetWorldCameraStateEntry();
+		if (!entry || !SamePublishedView(entry->viewData, Util::GetCameraData(0)) || !SamePosition(entry->posAdjust, Util::GetEyePosition(0)))
+			return false;
+		RecordWorldCamera(*entry, entry->useJitter);
+		return true;
+	}
+
+	std::optional<globals::FrameBuffer> FreshWorldCamera(uint32_t frame)
+	{
+		if (!IsWorldCameraContext())
+			return std::nullopt;
+		auto* graphics = globals::game::graphicsState;
+		const auto& observed = worldCameraObservation;
+		const auto* entry = Util::GetWorldCameraStateEntry();
+		if (observed.frame != frame || observed.camera != RE::Main::WorldRootCamera() || !entry ||
+			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
+			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||
+			!SameView(observed.entry.viewData, entry->viewData) || !SamePosition(observed.entry.posAdjust, entry->posAdjust))
+			return std::nullopt;
+		return Util::BuildWorldCameraFrameBuffer(observed.entry);
+	}
+}
 
 void DX12NativeScene::DrawSettings()
 {
@@ -200,15 +288,67 @@ bool DX12NativeScene::WantsRenderPassHook() const
 
 bool DX12NativeScene::WantsPreShadowMapsHook() const { return WantsRenderPassHook(); }
 bool DX12NativeScene::WantsOpaqueRasterReadyHook() const { return WantsRenderPassHook(); }
-bool DX12NativeScene::WantsDepthPrepassReadyHook() const { return WantsRenderPassHook(); }
-
-void DX12NativeScene::OnDepthPrepassReady()
+void DX12NativeScene::PostPostLoad()
 {
-	if (!globals::features::dx12Control.UsesNativeLLF() ||
-		!IsNativeFrameReady())
+	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
+		ReverseZ::InstallCameraHooks();
+}
+
+bool DX12NativeScene::CanPrepareNativeFrame() const
+{
+	return loaded && globals::features::dx12Control.IsActive() && AllowsNativeSceneWork() &&
+		IsWorldCameraContext() && !globals::game::quitGame && !globals::features::dx12Resources.IsLoading() &&
+		globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) && CanTraceNativeShadowsInCurrentCell();
+}
+
+void DX12NativeScene::OnFrameJitterReady()
+{
+	ZoneScopedN("NativeLLF::WorldJitterReady");
+	if (!CanPrepareNativeFrame() || renderOwnerThread.load(std::memory_order_acquire) != GetCurrentThreadId())
 		return;
-	CS_GPU_PASS("DX12NativeScene::DepthPrepassReady");
-	// Recheck camera/resolution at the later hook without depending on raster depth.
+	const auto frame = globals::game::graphicsState->GetFrameCount();
+	TracyPlot("NativeLLF.cameraJitterFrame", int64_t(frame));
+	// Only camera-independent resources are safe before the world pose is published.
+	if (shadowBackend)
+		PrewarmShadowResources(frame, shadowLightScope.load(std::memory_order_acquire));
+}
+
+void DX12NativeScene::OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered)
+{
+	ZoneScopedN("NativeLLF::WorldCameraBuilt");
+	if (!IsWorldCameraContext())
+		return;
+	if (!jittered && worldCameraObservation.frame == globals::game::graphicsState->GetFrameCount() &&
+		worldCameraObservation.jittered)
+		return;
+	RecordWorldCamera(entry, jittered);
+	TracyPlot("NativeLLF.cameraBuiltFrame", int64_t(worldCameraObservation.frame));
+}
+
+void DX12NativeScene::OnWorldCameraPublished()
+{
+	ZoneScopedN("NativeLLF::WorldCameraPublished");
+	if (!RecordPublishedWorldCamera())
+		return;
+	TracyPlot("NativeLLF.cameraPublishedFrame", int64_t(worldCameraObservation.frame));
+	if (!CanPrepareNativeFrame() || cameraPublicationInProgress || preparingNativeFrame ||
+		renderOwnerThread.load(std::memory_order_acquire) != GetCurrentThreadId() || Util::IsFirstPersonPass())
+		return;
+	const auto frame = globals::game::graphicsState->GetFrameCount();
+	if (!FreshWorldCamera(frame) || (boundCurrent && boundCurrent->frame == frame))
+		return;
+	struct Guard { Guard() { cameraPublicationInProgress = true; } ~Guard() { cameraPublicationInProgress = false; } } guard;
+	// Advance only native producers; unrelated feature hooks retain their original boundary.
+	if (preparedNativeFrame != frame) {
+		if (globals::features::dx12Resources.loaded)
+			globals::features::dx12Resources.PreShadowMaps();
+		PrepareNativeFrame();
+		if (!IsNativeFrameReady() || !globals::features::nativeLLF.loaded)
+			return;
+		NativeLLF::Get().ObserveFrame(frame);
+		if (NativeLLF::Get().AcquireFrame(frame, false))
+			NativeLLF::GetRenderer().PrepareClusters();
+	}
 	DispatchNativeVisibility();
 }
 
@@ -261,6 +401,28 @@ bool DX12NativeScene::EnsureShadowBackend()
 
 void DX12NativeScene::PreShadowMaps()
 {
+	ZoneScopedN("NativeLLF::PreShadowMapsBoundary");
+	if (loaded && !globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
+		renderOwnerThread.store(GetCurrentThreadId(), std::memory_order_release);
+	PrepareNativeFrame();
+}
+
+void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
+{
+	if (!shadowBackend || !scope || !globals::state)
+		return;
+	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+	const auto inventory = NativeLLF::Get().GetLatest();
+	shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
+		std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
+		inventory && inventory->scope == scope ? inventory : nullptr, frame);
+}
+
+void DX12NativeScene::PrepareNativeFrame()
+{
+	if (preparingNativeFrame)
+		return;
+	struct Guard { bool& active; Guard(bool& value) : active(value) { active = true; } ~Guard() { active = false; } } guard{ preparingNativeFrame };
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive()) {
 		OnRuntimeDisabled();
 		return;
@@ -286,20 +448,26 @@ void DX12NativeScene::PreShadowMaps()
 		return;
 	}
 	const uint32_t scope = grid->requested.front().scope;
+	const auto location = Util::GetPlayerSpatialLocation();
+	if (!location || !location->cell->IsAttached() || (location->cell->IsExteriorCell() && !location->worldspace) ||
+		scope != (location->worldspace ? location->worldspace->GetFormID() : location->cell->GetFormID())) {
+		shadowLightScope.store(0, std::memory_order_release);
+		return;
+	}
 	shadowLightScope.store(scope, std::memory_order_release);
+	if (preparedNativeFrame == frame && preparedNativeScope == scope)
+		return;
+	preparedNativeFrame = frame;
+	preparedNativeScope = scope;
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
 	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
-		const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-		const auto inventory = NativeLLF::Get().GetLatest();
-		shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
-			std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
-			inventory && inventory->scope == scope ? inventory : nullptr, frame);
-		// Character acceleration does not require the camera or the light inventory. Submit it at the producer hook, before the surface dispatch is admitted.
+		PrewarmShadowResources(frame, scope);
+		// Capture current poses and refresh known live rigid movers before surface admission.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-		characterCasters->PrepareActors(*backend, frame, scope,
+		characterCasters->Publish(*backend, frame, scope,
 			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
 			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	}
@@ -312,17 +480,12 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
 		const auto frame = globals::game::graphicsState->GetFrameCount();
 		BindNativeVisibility(frame);
-		if (shadowBackend && IsNativeFrameReady()) {
-			const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-			const auto inventory = NativeLLF::Get().GetLatest();
-			shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
-				std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
-				inventory && inventory->scope == shadowLightScope.load(std::memory_order_acquire) ? inventory : nullptr, frame + 1u);
-		}
+		if (IsNativeFrameReady())
+			PrewarmShadowResources(frame + 1u, shadowLightScope.load(std::memory_order_acquire));
 	}
 }
 
-void DX12NativeScene::DispatchNativeVisibility()
+void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 {
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF())
 		return;
@@ -341,14 +504,15 @@ void DX12NativeScene::DispatchNativeVisibility()
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
-	const auto camera = Util::GetWorldCameraFrameBuffer();
-	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight)) {
+	const auto camera = FreshWorldCamera(frame);
+	const bool moversChanged = finalConsumer && characterCasters && tracedMoverRevision != characterCasters->MoverRevision();
+	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		if (shadows.Get(frame))
 			PrepareFogVisibility();
 		return;
 	}
-	// If the early camera was replaced (e.g. jitter changed), do not expose its result.
-	if (shadows.Get(frame))
+	// Reject an obsolete camera or changed pre-consumer mover inventory.
+	if (shadows.Get(frame) && !moversChanged)
 		TracyPlot("NativeLLF.visibilityCameraMismatch", int64_t(1));
 	if (boundCurrent)
 		RetireNativeVisibility();
@@ -359,7 +523,7 @@ void DX12NativeScene::DispatchNativeVisibility()
 		return shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoCamera);
 	shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
-	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame);
+	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame, finalConsumer);
 	const auto built = acceleration.GetScene();
 	if (!nativeFrame || !built || !built->acceleration ||
 		built->scope != shadowLightScope.load(std::memory_order_acquire) || nativeFrame->scope != built->scope)
@@ -386,7 +550,19 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
-	tracedInventoryRevision = shadows.Matches(frame, *camera, viewportWidth, viewportHeight) ? nativeFrame->revision : 0;
+	const bool offered = shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
+	tracedInventoryRevision = offered ? nativeFrame->revision : 0;
+	tracedMoverRevision = offered ? characterCasters->MoverRevision() : 0;
+#ifdef TRACY_ENABLE
+	if (offered && dispatchOfferFrame != frame) {
+		LARGE_INTEGER tick{};
+		if (QueryPerformanceCounter(&tick)) {
+			dispatchOfferFrame = frame;
+			dispatchOfferQpc = tick.QuadPart;
+		}
+		TracyPlot("NativeLLF.cameraDispatchFrame", int64_t(frame));
+	}
+#endif
 	// Never offer background fog before the surface command has been submitted.
 	if (shadows.Get(frame))
 		PrepareFogVisibility();
@@ -500,6 +676,9 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	if (characterCasters)
 		characterCasters->Reset();
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
+	preparedNativeFrame = UINT32_MAX;
+	preparedNativeScope = 0;
+	worldCameraObservation = {};
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
 		shadows.Reset();
@@ -518,6 +697,10 @@ void DX12NativeScene::OnRuntimeDisabled()
 	characterCasters.reset();
 	loadingResetPending.store(false, std::memory_order_release);
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
+	preparedNativeFrame = UINT32_MAX;
+	preparedNativeScope = 0;
+	worldCameraObservation = {};
+	renderOwnerThread.store(0, std::memory_order_release);
 	if (!nativeSessionStarted)
 		return;
 	nativeSessionStarted = false;
@@ -732,17 +915,28 @@ void DX12NativeScene::RetireNativeVisibility()
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
 	tracedInventoryRevision = 0;
+	tracedMoverRevision = 0;
 }
 
-void DX12NativeScene::BindNativeVisibility(uint32_t frame)
+void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 {
 	using namespace DX12Native;
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
 	if (!globals::features::dx12Control.UsesNativeLLF())
 		return;
-	// The first actual consumer is the last safe place to check camera freshness.
-	DispatchNativeVisibility();
+	// The actual world draw can confirm a cache-hit publication even if no camera build was needed.
+	if (worldConsumer)
+		RecordPublishedWorldCamera();
+	DispatchNativeVisibility(worldConsumer);
+#ifdef TRACY_ENABLE
+	if (worldConsumer && consumerTimingFrame != frame) {
+		consumerTimingFrame = frame;
+		LARGE_INTEGER now{}, frequency{};
+		if (dispatchOfferFrame == frame && QueryPerformanceCounter(&now) && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
+			TracyPlot("NativeLLF.dispatchOfferLeadMs", double(now.QuadPart - dispatchOfferQpc) * 1000.0 / double(frequency.QuadPart));
+	}
+#endif
 	// Wait for CPU submission only if the early recording is not ready yet. The existing DX11 queue fence remains the sole GPU synchronization.
 	shadows.FinishPending(true);
 	if (!backend)

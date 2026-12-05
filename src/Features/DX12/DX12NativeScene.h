@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace Util { struct CameraStateEntry; }
+
 /** @brief Native primary DXR receiver and per-light surface visibility. */
 struct DX12NativeScene final : OverlayFeature
 {
@@ -64,8 +66,10 @@ struct DX12NativeScene final : OverlayFeature
 	void RestoreDefaultSettings() override;
 	bool WantsOpaqueRasterReadyHook() const override;
 	void OnOpaqueRasterReady() override;
-	bool WantsDepthPrepassReadyHook() const override;
-	void OnDepthPrepassReady() override;
+	void PostPostLoad() override;
+	void OnFrameJitterReady();
+	void OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered);
+	void OnWorldCameraPublished();
 	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	/** @brief Frame-wide policy established before SCM scheduling. */
@@ -81,8 +85,8 @@ struct DX12NativeScene final : OverlayFeature
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
 	/** @brief Submit once the world camera and ordered light inventory are available. */
-	void DispatchNativeVisibility();
-	void BindNativeVisibility(uint32_t frame);
+	void DispatchNativeVisibility(bool finalConsumer = false);
+	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 
 private:
@@ -93,6 +97,15 @@ private:
 	void ApplyPendingLoadingReset();
 	std::optional<GraphicsBackend> backend, shadowBackend;
 	bool EnsureShadowBackend();
+	bool CanPrepareNativeFrame() const;
+	void PrepareNativeFrame();
+	void PrewarmShadowResources(uint32_t frame, uint32_t scope);
+	std::atomic<uint32_t> renderOwnerThread{ 0 };
+	uint32_t preparedNativeFrame = UINT32_MAX, preparedNativeScope = 0;
+	uint64_t tracedMoverRevision = 0;
+	bool preparingNativeFrame = false;
+	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
+	int64_t dispatchOfferQpc = 0;
 	std::array<DX12Native::FogVisibility, 2> fogVisibility;
 	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
 	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;

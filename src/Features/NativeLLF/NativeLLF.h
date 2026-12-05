@@ -96,7 +96,7 @@ namespace NativeLLF
 		/** @brief Engine-owned observation only. The native pool produces the inventory. */
 		void ObserveFrame(uint32_t frame);
 		/** @brief Immutable selection for all consumers of this render frame. */
-		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame);
+		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame, bool pinMissing = true);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		std::shared_ptr<const Frame> GetLatest() const;
 		/** @brief Evaluate a published point or spot emitter for the engine's gameplay light query. */
