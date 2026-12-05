@@ -1332,6 +1332,25 @@ namespace NativeLLF
 						source.proximityStartFrame : UINT32_MAX);
 				}
 			}
+			// Compact rank follows the exact capped surface inventory, not the full lighting inventory.
+			const uint32_t shadowCount = DX12Native::ShadowVisibilityCount(uint32_t(std::min(frame->shadowEmitters.size(), size_t(DX12::kMaxPreparedLights))), true);
+			bool validMapping = true;
+			uint32_t previousSource = 0;
+			for (uint32_t i = 0; i < shadowCount; ++i) {
+				const uint32_t source = std::bit_cast<uint32_t>(frame->shadowEmitters[i][3][3]);
+				if (source >= DX12Native::kClusterLightLimit || (i != 0 && source <= previousSource)) {
+					validMapping = false;
+					break;
+				}
+				frame->shadowSourceWords[source >> 5u][0] |= 1u << (source & 31u);
+				previousSource = source;
+			}
+			uint32_t prefix = 0;
+			for (auto& word : frame->shadowSourceWords) {
+				word[1] = prefix;
+				prefix += uint32_t(std::popcount(word[0]));
+			}
+			frame->shadowClusterMappingValid = validMapping && prefix == shadowCount;
 			TracyPlot("NativeLLF.prewarmedShadowcasters", int64_t(prewarmedCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			// Compute camera-independent spatial compatibility; do not build unused sampling hierarchies.

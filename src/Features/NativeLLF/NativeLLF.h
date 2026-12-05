@@ -2,6 +2,7 @@
 
 #include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
@@ -69,6 +70,8 @@ namespace NativeLLF
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
 		// Parallel to compact shadowEmitters; UINT32_MAX means no reach ramp.
 		std::vector<uint32_t> shadowReachStartFrames;
+		std::array<std::array<uint32_t, 2>, DX12Native::kClusterLightLimit / 32u> shadowSourceWords{};
+		bool shadowClusterMappingValid = false;
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;

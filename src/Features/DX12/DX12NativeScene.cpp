@@ -289,7 +289,11 @@ void DX12NativeScene::PreShadowMaps()
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
 	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
-		shadows.Prepare(*shadowBackend);
+		const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+		const auto inventory = NativeLLF::Get().GetLatest();
+		shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
+			std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
+			inventory && inventory->scope == scope ? inventory : nullptr, frame);
 		// Character acceleration does not require the camera or the light inventory. Submit it at the producer hook, before the surface dispatch is admitted.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
@@ -303,8 +307,17 @@ void DX12NativeScene::OnOpaqueRasterReady()
 {
 	DispatchNativeVisibility();
 	// Late fallback for consumers after opaque rendering.
-	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF())
-		BindNativeVisibility(globals::game::graphicsState->GetFrameCount());
+	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
+		const auto frame = globals::game::graphicsState->GetFrameCount();
+		BindNativeVisibility(frame);
+		if (shadowBackend && IsNativeFrameReady()) {
+			const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+			const auto inventory = NativeLLF::Get().GetLatest();
+			shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
+				std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
+				inventory && inventory->scope == shadowLightScope.load(std::memory_order_acquire) ? inventory : nullptr, frame + 1u);
+		}
+	}
 }
 
 void DX12NativeScene::DispatchNativeVisibility()
