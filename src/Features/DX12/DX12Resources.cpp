@@ -13,6 +13,7 @@
 #include "RE/T/TESWorldSpace.h"
 #include "RE/U/UI.h"
 #include "ScenePrepWorker.h"
+#include "AlphaBakeWorker.h"
 #include "State.h"
 #include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
@@ -275,12 +276,14 @@ namespace DX12
 		tile->missingShapes = publication.missingShapes;
 		// Transfer validated immutable GPU-scene inputs without repeating worker validation.
 		tile->shapes = std::move(publication.shapes);
+		tile->alphaInputs = std::move(publication.alphaInputs);
+		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
-		const bool complete = publication.validated && publication.enumerationComplete &&
+		const bool complete = !tile->alphaInputs && publication.validated && publication.enumerationComplete &&
 		                      publication.failedShapes == 0 && publication.unlocalizedRejections == 0 && publication.rejectedLights == 0 &&
 		                      publication.eligibleShapes == tile->shapes.size();
-		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty();
+		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty() || bool(tile->alphaInputs);
 		const bool consolidate = publication.validated && CanConsolidateInterior(publication.wholeCell, publication.enumerationComplete, publication.memoryDeferred);
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
@@ -344,6 +347,46 @@ namespace DX12
 		}
 		snapshot.store(std::move(next), std::memory_order_release);
 		return true;
+	}
+
+	bool ResourceGrid::PublishAlphaBake(const AlphaBakeJob& job)
+	{
+		std::scoped_lock lock(mutex);
+		const auto current=snapshot.load(std::memory_order_acquire);
+		if (current->size!=job.size || current->wholeCell!=job.wholeCell || current->requested.front().scope!=job.tile.scope)
+			return false;
+		for (size_t i=0;i<current->resident.size();++i) {
+			const auto& old=current->resident[i];
+			if (!old || old->alphaInputs!=job.inputs || old->alphaCursor!=job.cursor)
+				continue;
+			if (job.stats.bytes>UINT64_MAX-old->bytes)
+				return false;
+			PreparationMemoryReservation memory(uint64_t(old->shapes.size()+job.shapes.size())*sizeof(std::shared_ptr<const Shape>)+sizeof(Tile)+sizeof(Grid));
+			if (!memory) return false;
+			auto tile=std::make_shared<Tile>(*old);
+			tile->shapes.insert(tile->shapes.end(),job.shapes.begin(),job.shapes.end());
+			tile->bytes+=job.stats.bytes;
+			tile->eligibleShapes+=uint32_t(job.stats.completed-job.stats.transparent);
+			tile->alphaCursor+=job.processed;
+			auto& a=tile->alphaStats;
+			a.completed+=job.stats.completed; a.reused+=job.stats.reused; a.transparent+=job.stats.transparent; a.failed+=job.stats.failed;
+			a.originalTriangles+=job.stats.originalTriangles; a.generatedTriangles+=job.stats.generatedTriangles; a.bytes+=job.stats.bytes;
+			a.memoryDeferred=job.stats.memoryDeferred;
+			if (tile->alphaCursor>=tile->alphaInputs->size()) {
+				tile->alphaInputs.reset();
+				const bool complete=tile->preparationValidated && tile->enumerationComplete &&
+					!tile->failedShapes && !tile->unlocalizedRejections && !tile->rejectedLights && !a.failed;
+				if (tile->state==Tile::State::ReadyPartial || tile->state==Tile::State::EmptyPartial)
+					tile->state=tile->shapes.empty() && tile->lights.empty() ?
+						(complete?Tile::State::Empty:Tile::State::EmptyPartial) : (complete?Tile::State::Ready:Tile::State::ReadyPartial);
+			}
+			auto next=std::make_shared<Grid>(*current);
+			next->resident[i]=std::move(tile);
+			if (!job.shapes.empty()) next->geometryRevision=NextGeometryRevision();
+			snapshot.store(std::move(next),std::memory_order_release);
+			return true;
+		}
+		return false;
 	}
 
 	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, float, float, uint32_t expectedScope)
@@ -920,6 +963,10 @@ void DX12Resources::ResetPreparation()
 	loadingConsolidationRetry = {};
 	deferredWholeRevision = UINT64_MAX;
 	consolidationStatus.store(nullptr, std::memory_order_release);
+	alphaJob.reset();
+	alphaCache.reset();
+	alphaScope = 0;
+	alphaRetryAfter = 0;
 	grid.Clear();
 	preparationActive = false;
 	lastVisitedCell = previousVisitedCell = distinctTransitions = 0;
@@ -1020,6 +1067,28 @@ void DX12Resources::DrawResourceStatus()
 	const auto snapshot = GetGrid();
 	const auto timing = GetPreparationStats();
 	DrawGeometryMemoryBudget();
+	if (snapshot) {
+		DX12::AlphaBakeStats a;
+		for (const auto& tile:snapshot->resident) {
+			if (!tile) continue;
+			const auto& b=tile->alphaStats;
+			a.discovered+=b.discovered; a.completed+=b.completed; a.reused+=b.reused; a.transparent+=b.transparent;
+			a.failed+=b.failed; a.originalTriangles+=b.originalTriangles; a.generatedTriangles+=b.generatedTriangles;
+			a.bytes+=b.bytes; a.memoryDeferred|=b.memoryDeferred;
+		}
+		if (a.discovered) {
+			ImGui::SeparatorText(T("menu.dx12.resources.alpha_bake", "Alpha geometry baking"));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_counts", "Discovered: %llu | Pending: %llu | Completed: %llu"),
+				static_cast<unsigned long long>(a.discovered),static_cast<unsigned long long>(a.discovered-a.completed-a.failed),
+				static_cast<unsigned long long>(a.completed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_results", "Reused: %llu | Transparent: %llu | Failed: %llu"),
+				static_cast<unsigned long long>(a.reused),static_cast<unsigned long long>(a.transparent),static_cast<unsigned long long>(a.failed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_triangles", "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB"),
+				static_cast<unsigned long long>(a.originalTriangles),static_cast<unsigned long long>(a.generatedTriangles),
+				a.originalTriangles?double(a.generatedTriangles)/double(a.originalTriangles):0.0,double(a.bytes)/(1024.0*1024.0));
+			if (a.memoryDeferred) ImGui::TextUnformatted(T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)"));
+		}
+	}
 	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
 		(!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
 		ImGui::TextWrapped("%s", status->c_str());
@@ -1591,6 +1660,51 @@ void DX12Resources::PreShadowMaps()
 	}
 	runtimePublicationEnabled.store(true, std::memory_order_release);
 	PumpPreparation(grid, cell, world, consolidationAttemptScope, false);
+	PumpAlphaBake();
+}
+
+void DX12Resources::PumpAlphaBake()
+{
+	const auto current=grid.Snapshot();
+	const uint32_t scope=current->requested.front().scope;
+	if (scope!=alphaScope) {
+		alphaJob.reset();
+		alphaCache.reset();
+		alphaScope=scope;
+		alphaRetryAfter=0;
+	}
+	if (!scope) return;
+	if (alphaJob) {
+		if (!alphaJob->done.load(std::memory_order_acquire)) return;
+		const auto retained=alphaJob;
+		const bool stillResident=std::ranges::any_of(current->resident,[&](const auto& tile){
+			return tile && tile->alphaInputs==retained->inputs && tile->alphaCursor==retained->cursor &&
+				current->size==retained->size && current->wholeCell==retained->wholeCell;
+		});
+		if (stillResident) {
+			try {
+				if (!grid.PublishAlphaBake(*retained)) return;
+			} catch (const std::bad_alloc&) { return; }
+			if (const auto scheduler=DX12::PeekTaskScheduler()) scheduler->RecordPublication(DX12::TaskLane::AlphaBake);
+			if (retained->stats.memoryDeferred)
+				alphaRetryAfter=Util::QpcDeadlineAfterMs(Util::GetQpcTicks(),Util::GetQpcFrequency(),2000);
+		}
+		alphaJob.reset();
+	}
+	if (alphaRetryAfter && Util::QpcDeadlinePending(Util::GetQpcTicks(),alphaRetryAfter)) return;
+	for (const auto& tile:current->resident) {
+		if (!tile || !tile->alphaInputs || tile->alphaCursor>=tile->alphaInputs->size()) continue;
+		try {
+			const auto scheduler=DX12::PeekTaskScheduler();
+			if (!scheduler) return;
+			if (!alphaCache) alphaCache=std::make_shared<DX12::AlphaBakeCache>();
+			auto job=std::make_shared<DX12::AlphaBakeJob>();
+			job->inputs=tile->alphaInputs; job->cache=alphaCache; job->tile=tile->key;
+			job->size=current->size; job->wholeCell=current->wholeCell; job->cursor=tile->alphaCursor;
+			if (scheduler->TrySubmit(DX12::TaskLane::AlphaBake,[job]{job->Run();})) alphaJob=std::move(job);
+		} catch (const std::bad_alloc&) {}
+		return;
+	}
 }
 
 void DX12Resources::OnRuntimeDisabled()

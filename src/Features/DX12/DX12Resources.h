@@ -27,6 +27,8 @@ namespace DX12
 	inline constexpr uint32_t kMaxPreparedLights = 2048;
 
 	class ScenePrepWorker;
+	class AlphaBakeCache;
+	struct AlphaBakeJob;
 	struct InteriorPreparationBatch;
 	/** @brief Immutable light record discovered alongside preparation geometry. */
 	struct PreparedLight
@@ -50,6 +52,7 @@ namespace DX12
 		std::vector<uint32_t> indices;
 		Util::ContentHash::Hash128 mesh;  // MeshKey of positions and indices.
 		std::array<float, 12> transform{};
+		bool alphaBaked = false;
 	};
 
 	struct Tile
@@ -156,6 +159,7 @@ namespace DX12
 		std::optional<SubcellKey> NextRequest(bool wholeInterior = false);
 		/** @brief Publishes one fully enumerated preparation subcell, otherwise marks it incomplete. */
 		bool Publish(TilePublication publication);
+		bool PublishAlphaBake(const AlphaBakeJob& job);
 		void RefreshUnattachedTiles();
 		/** @brief Merges only compatible immutable prepared tiles, never runtime observations. */
 		void MergePrepared(const Grid& source);
@@ -285,6 +289,11 @@ private:
 	int64_t deferredWholeDeadline = 0;
 	std::atomic<std::shared_ptr<const std::string>> consolidationStatus;
 	void ResetPreparation();
+	void PumpAlphaBake();
+	std::shared_ptr<DX12::AlphaBakeJob> alphaJob;
+	std::shared_ptr<DX12::AlphaBakeCache> alphaCache;
+	uint32_t alphaScope = 0;
+	int64_t alphaRetryAfter = 0;
 	void SuspendPreparation();
 	uint32_t lastPreparationFrame = UINT32_MAX, lastPreparationCell = 0;
 	bool preparationSuspended = false;
