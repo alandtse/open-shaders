@@ -120,6 +120,7 @@ private:
 	void RetireNativeVisibility();
 	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
+	std::atomic<bool> adaptiveShadowTracing{ true };
 	std::atomic<bool> rtShadowsOverdrive{ false };
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };

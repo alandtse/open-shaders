@@ -6816,6 +6816,7 @@
     "menu.dx12.resources.unlocalized": "Unlocalized rejection events: %u",
     "menu.dx12.resources.whole_cell": "Whole-cell residency (subdivisions bypassed)",
     "menu.dx12.resources.whole_cell_counts": "Shapes: %zu | Lights: %zu",
+    "menu.dx12.scene.adaptive_shadow_tracing": "Adaptive shadow tracing (4x4)",
     "menu.dx12.scene.audit_caster_coverage": "Audit exact caster coverage",
     "menu.dx12.scene.caster_coverage_counts": "Covered: %llu | Unconfirmed: %llu",
     "menu.dx12.scene.debug_native_lights": "Preview native lights",

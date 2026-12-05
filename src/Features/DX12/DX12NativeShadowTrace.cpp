@@ -38,10 +38,11 @@ namespace DX12Native
 			float reach, nearExclusionRadius;
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
-			uint32_t staticValidationPhase;
+			uint32_t staticValidationPhase, adaptiveStaticTracing;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208);
+		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
+			offsetof(Constants, adaptiveStaticTracing) == 212);
 		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
 		{
@@ -696,7 +697,7 @@ namespace DX12Native
 							controls.reach, controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 							{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 							{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-							frame & 15u
+							frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u
 						};
 						WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 			

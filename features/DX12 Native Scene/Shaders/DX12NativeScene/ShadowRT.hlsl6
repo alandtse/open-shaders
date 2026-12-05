@@ -21,6 +21,7 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMin;
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
+	uint AdaptiveStaticTracing;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
@@ -282,8 +283,12 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius)
 {
 	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
-	if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
+	[branch] if (AdaptiveStaticTracing != 0u) {
+		if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
+			return true;
+	} else if (StaticOccluded(ray)) {
 		return true;
+	}
 
 	// Identical dynamic query and conservative bounds check to the existing
 	// NativeEmitterOccludedBounded path. No dynamic sampling or approximation.

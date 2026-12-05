@@ -30,6 +30,7 @@ namespace DX12Native
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
+		bool adaptiveStaticTracing = true;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 

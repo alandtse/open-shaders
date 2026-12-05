@@ -122,6 +122,9 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
+		bool adaptive = adaptiveShadowTracing.load(std::memory_order_relaxed);
+		if (ImGui::Checkbox(T("menu.dx12.scene.adaptive_shadow_tracing", "Adaptive shadow tracing (4x4)"), &adaptive))
+			adaptiveShadowTracing.store(adaptive, std::memory_order_relaxed);
 		bool npc = halfRateNPC.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_npc", "Update non-player casters every other frame"), &npc))
 			halfRateNPC.store(npc, std::memory_order_relaxed);
@@ -226,6 +229,7 @@ void DX12NativeScene::LoadSettings(json& input)
 			profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
 	}
 	profile.update(overdrive);
+	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
@@ -242,6 +246,7 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
+		{ "AdaptiveShadowTracing", adaptiveShadowTracing.load(std::memory_order_relaxed) },
 		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
@@ -547,6 +552,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
+		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
