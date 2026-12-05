@@ -2,6 +2,7 @@
 
 #include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
 #include "Utils/ClusteredLightData.h"
@@ -68,6 +69,8 @@ namespace NativeLLF
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
 		// Parallel to compact shadowEmitters; UINT32_MAX means no reach ramp.
 		std::vector<uint32_t> shadowReachStartFrames;
+		std::array<std::array<uint32_t, 2>, DX12Native::kClusterLightLimit / 32u> shadowSourceWords{};
+		bool shadowClusterMappingValid = false;
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
@@ -93,7 +96,7 @@ namespace NativeLLF
 		/** @brief Engine-owned observation only. The native pool produces the inventory. */
 		void ObserveFrame(uint32_t frame);
 		/** @brief Immutable selection for all consumers of this render frame. */
-		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame);
+		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame, bool pinMissing = true);
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		std::shared_ptr<const Frame> GetLatest() const;
 		/** @brief Evaluate a published point or spot emitter for the engine's gameplay light query. */

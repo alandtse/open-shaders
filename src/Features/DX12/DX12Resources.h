@@ -265,6 +265,7 @@ private:
 	uint32_t consolidationAttemptScope = 0;
 	void ResetPreparation();
 	void SuspendPreparation();
+	uint32_t lastPreparationFrame = UINT32_MAX, lastPreparationCell = 0;
 	bool preparationSuspended = false;
 	bool preparationActive = false;
 	std::atomic<bool> runtimePublicationEnabled{ false };

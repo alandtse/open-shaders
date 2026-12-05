@@ -40,7 +40,8 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		globals::FrameBuffer camera{};
 		std::shared_ptr<const void> clusterOwner;
-		winrt::com_ptr<ID3D12Resource> cameraUpload, lightUpload, lightRecords, shadowSourceUpload, shadowSourceWords;
+		winrt::com_ptr<ID3D12Resource> cameraUpload;
+		std::shared_ptr<const void> inputOwner;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
@@ -55,9 +56,6 @@ namespace DX12Native
 		uint32_t frame = 0, width = 0, height = 0;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
-		uint64_t uploadedInventoryRevision = 0;
-		bool clusterMappingValid = false;
-		bool uploadedReachRamping = false;
 		// Packed R32_UINT occlusion words, one bit per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
@@ -93,7 +91,8 @@ namespace DX12Native
 		/** @brief Release completed, unborrowed inputs before the next primary trace. */
 		void BeginFrame(uint32_t frame);
 		/** @brief Prepare immutable pipeline state on the native CPU executor. */
-		void Prepare(const GraphicsBackend& requested);
+		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
+			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
 		void Discard(uint32_t frame);
 		// Poll at producer hooks, join CPU command submission only at consumption or reset.
@@ -110,6 +109,7 @@ namespace DX12Native
 			FinishPending(true);
 			current.reset();
 			warmup.reset();
+			inputPreparation.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
 			failureLogged = false;
@@ -118,6 +118,14 @@ namespace DX12Native
 	private:
 		struct Warmup;
 		struct Pending;
+		struct InputPreparation;
+		struct SlotPreparation;
+		std::shared_ptr<InputPreparation> inputPreparation;
+		std::shared_ptr<SlotPreparation> slotPreparation;
+		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame);
+		void FinishSlotPreparation(bool wait);
+		uint64_t TrackedSlotBytes() const;
+		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
 		std::shared_ptr<Warmup> warmup;
 		std::shared_ptr<Pending> pending;
 		std::function<void()> pendingWork;
@@ -132,7 +140,6 @@ namespace DX12Native
 		std::shared_ptr<ShadowMaskFrame> current;
 		uint64_t nextFence = 0;
 		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
-		VideoMemoryBudget videoBudget;
 		bool initializationFailed = false;
 		bool failureLogged = false;
 		std::atomic<Outcome> lastOutcome{ Outcome::None };

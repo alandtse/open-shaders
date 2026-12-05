@@ -77,7 +77,7 @@ namespace NativeLLF
 			return;
 		// The producer hook already submitted observations. Acquisition only pins a complete immutable publication for this render frame.
 		const auto frame = graphics->GetFrameCount();
-		clusters.Request(Get().AcquireFrame(frame));
+		clusters.Request(Get().AcquireFrame(frame, false));
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
@@ -187,7 +187,7 @@ namespace NativeLLF
 			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry &&
 			!geometry.FirstPerson && !reflection && property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
 			visibilityAttemptFrame = frame;
-			globals::features::dx12NativeScene.BindNativeVisibility(frame);
+			globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
 		}
 	}
 

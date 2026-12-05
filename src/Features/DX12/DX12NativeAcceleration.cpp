@@ -177,7 +177,8 @@ namespace DX12Native
 			next.triangle.Triangles.IndexCount = UINT(shape->indices.size());
 			next.inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 			next.inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
-			                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+			                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION |
+			                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_MINIMIZE_MEMORY;
 			next.inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 			next.inputs.NumDescs = 1;
 			next.inputs.pGeometryDescs = &next.triangle;

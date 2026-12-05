@@ -434,13 +434,10 @@ namespace Util
 		return match;
 	}
 
-	std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer()
+	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
 	{
-		const auto* entry = GetWorldCameraStateEntry();
-		if (!entry)
-			return std::nullopt;
 		// The table holds row-vector matrices; the per-frame buffer holds their transposes.
-		const auto& view = entry->viewData;
+		const auto& view = entry.viewData;
 		const auto viewInverse = view.viewMat.Invert();
 		const auto projection = viewInverse * view.viewProjMat;
 		const auto projectionUnjittered = viewInverse * view.viewProjMatrixUnjittered;
@@ -455,10 +452,18 @@ namespace Util
 		frameBuffer.CameraViewInverse = viewInverse.Transpose();
 		frameBuffer.CameraViewProjInverse = view.viewProjMat.Invert().Transpose();
 		frameBuffer.CameraProjInverse = projection.Invert().Transpose();
-		frameBuffer.CameraPosAdjust = float4(entry->posAdjust.x, entry->posAdjust.y, entry->posAdjust.z, frameBuffer.CameraPosAdjust.w);
-		frameBuffer.CameraPreviousPosAdjust = float4(entry->previousPosAdjust.x, entry->previousPosAdjust.y, entry->previousPosAdjust.z,
+		frameBuffer.CameraPosAdjust = float4(entry.posAdjust.x, entry.posAdjust.y, entry.posAdjust.z, frameBuffer.CameraPosAdjust.w);
+		frameBuffer.CameraPreviousPosAdjust = float4(entry.previousPosAdjust.x, entry.previousPosAdjust.y, entry.previousPosAdjust.z,
 			frameBuffer.CameraPreviousPosAdjust.w);
 		return frameBuffer;
+	}
+
+	std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer()
+	{
+		const auto* entry = GetWorldCameraStateEntry();
+		if (!entry)
+			return std::nullopt;
+		return BuildWorldCameraFrameBuffer(*entry);
 	}
 
 	float4 GetCameraData()
