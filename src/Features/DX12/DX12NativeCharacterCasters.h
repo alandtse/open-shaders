@@ -413,7 +413,7 @@ namespace DX12Native
 					continue;
 				const auto& runtime = geometry->GetGeometryRuntimeData();
 				const bool tested = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting();
-				if ((!runtime.skinInstance && !geometry->AsDynamicTriShape()) ||
+				if ((!runtime.skinInstance && !geometry->AsDynamicTriShape() && !tested) ||
 					(runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !tested))
 					continue;
 				if (!tested) {
@@ -591,7 +591,7 @@ namespace DX12Native
 			if (!scope || geometry.GetAppCulled())
 				return;
 			const auto& runtime = geometry.GetGeometryRuntimeData();
-			if ((!runtime.skinInstance && !geometry.AsDynamicTriShape()) ||
+			if ((!runtime.skinInstance && !geometry.AsDynamicTriShape() && !(runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting())) ||
 				(runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !runtime.alphaProperty->GetAlphaTesting()))
 				return;
 			const auto* property = runtime.shaderProperty.get();

@@ -1,6 +1,7 @@
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12TaskScheduler.h"
 #include "DX12ShapeEquivalence.h"
+#include "NativeAlphaCoverage.h"
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
@@ -52,6 +53,11 @@ namespace DX12Native
 			for (uint32_t value : { source.vertexCount, source.triangleCount })
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(value >> (n * 8)));
+			if (source.alpha && source.alphaImage) {
+				const auto key = Util::ContentHash::CombineHashes(AlphaMaterialKey(*source.alpha), source.alphaImage->fingerprint);
+				for (auto byte : std::as_bytes(std::span(&key, 1)))
+					add(std::to_integer<unsigned char>(byte));
+			}
 			return hash ? hash : 1;
 		}
 
@@ -198,6 +204,9 @@ namespace DX12Native
 			packet.vertices.resize(static_cast<size_t>(vertexBytes));
 			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
+			packet.alpha = candidate.alpha;
+			packet.alphaLayout = candidate.alphaLayout;
+			packet.alphaImage = candidate.alphaImage;
 			packet.generation = admittedGeneration;
 			{
 				std::scoped_lock lock(mutex);
@@ -265,7 +274,12 @@ namespace DX12Native
 			return false;
 		}
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
-		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
+		if (packet.alpha) {
+			shape->alpha = BuildAlphaGeometry(packet.vertices.data(), packet.vertexCount, packet.alphaLayout, *packet.alpha, packet.alphaImage);
+			if (!shape->alpha)
+				return false;
+		}
+		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)), bool(shape->alpha));
 
 		const auto grid = globals::features::dx12Resources.GetGrid();
 		if (!grid || !grid->requested.front().scope ||
