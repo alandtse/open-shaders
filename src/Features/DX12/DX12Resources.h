@@ -79,6 +79,7 @@ namespace DX12
 		std::string failureReason;                                       // Last bounded preparation failure, retained for Dev and tile hover.
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;  // Bounded structured preparation rejection diagnoses.
 		uint32_t nifSources = 0, missingShapes = 0;
+		bool memoryDeferred = false;
 	};
 
 	/** @brief Preparation output with explicit enumeration coverage. */
@@ -100,6 +101,7 @@ namespace DX12
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
+		bool memoryDeferred = false;
 	};
 
 	/** @brief Renderer-observed static geometry, never proof of full shadow coverage. */

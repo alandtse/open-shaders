@@ -66,7 +66,6 @@ namespace DX12
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
 		bool lightCapacityExceeded = false;
-		bool candidateOverflow = false;
 		bool captureBudgetExceeded = false;
 		bool spatialBoundsKnown = true;
 		PreparationBounds spatialBounds;

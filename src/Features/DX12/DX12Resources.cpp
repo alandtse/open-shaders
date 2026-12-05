@@ -1,5 +1,6 @@
 #include "DX12Resources.h"
 #include "TilePreparationPolicy.h"
+#include "SystemMemoryBudget.h"
 
 #include "DX12Control.h"
 #include "DX12TaskScheduler.h"
@@ -27,7 +28,6 @@
 namespace DX12
 {
 	constexpr size_t kRetiredTileLimit = 32;
-	constexpr uint64_t kPredictiveTileBudgetBytes = 12ull * 1024 * 1024;
 	constexpr unsigned kPreparationAttemptLimit = 3;
 	constexpr uint32_t kFirstRetryDelayMs = 500;
 	constexpr uint32_t kSecondRetryDelayMs = 2000;
@@ -110,13 +110,6 @@ namespace DX12
 			for (size_t i = 0; i < kPredictiveCapacity; ++i) {
 				auto tile = lookup(next->predictive[i]);
 				resetFailedAfterMove(tile);
-				if (tile && tile->bytes > kPredictiveTileBudgetBytes) {
-					auto deferred = std::make_shared<Tile>(*tile);
-					deferred->shapes.clear();
-					deferred->bytes = 0;
-					deferred->state = Tile::State::Deferred;
-					tile = std::move(deferred);
-				}
 				next->predictiveResident[i] = std::move(tile);
 			}
 			// Runtime-only geometry follows the active neighborhood. Prune tiles that leave 3x3 without a disk flush or stale GPU ownership.
@@ -200,6 +193,8 @@ namespace DX12
 			if (const auto request = start(key, false, i))
 				return request;
 		}
+		if (std::ranges::any_of(current->resident, [](const auto& tile) { return tile && tile->memoryDeferred; }))
+			return std::nullopt;
 		std::array<size_t, kPredictiveCapacity> order{};
 		for (size_t i = 0; i < order.size(); ++i)
 			order[i] = i;
@@ -265,7 +260,12 @@ namespace DX12
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
-		if (outcome == TilePreparationOutcome::Ready)
+		tile->memoryDeferred = publication.memoryDeferred;
+		if (publication.memoryDeferred) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->preparationAttempts = existing ? existing->preparationAttempts : 0;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kSecondRetryDelayMs);
+		} else if (outcome == TilePreparationOutcome::Ready)
 			tile->state = Tile::State::Ready;
 		else if (outcome == TilePreparationOutcome::Partial)
 			tile->state = Tile::State::ReadyPartial;
@@ -287,6 +287,18 @@ namespace DX12
 			}
 		}
 		auto next = std::make_shared<Grid>(*current);
+		if (publication.memoryDeferred) {
+			recentTiles.clear();
+			for (auto& cached : next->predictiveResident) {
+				if (!cached || cached->shapes.empty())
+					continue;
+				auto deferred = std::make_shared<Tile>(*cached);
+				deferred->shapes.clear();
+				deferred->bytes = 0;
+				deferred->state = Tile::State::Deferred;
+				cached = std::move(deferred);
+			}
+		}
 		if (consolidate && active != current->requested.end()) {
 			pending.clear();
 			next->wholeCell = true;
@@ -302,11 +314,6 @@ namespace DX12
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
-			if (tile->bytes > kPredictiveTileBudgetBytes) {
-				tile->shapes.clear();
-				tile->bytes = 0;
-				tile->state = Tile::State::Deferred;
-			}
 			// A ready predictive emitter can cast toward visible receivers even when the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
 			next->predictiveResident[std::distance(current->predictive.begin(), predictive)] = std::move(tile);
 		}
@@ -431,22 +438,15 @@ namespace DX12
 						return tile;
 				return {};
 			};
-			const auto merge = [&](const auto& keys, auto& tiles, bool speculative) {
+			const auto merge = [&](const auto& keys, auto& tiles) {
 				for (size_t i = 0; i < keys.size(); ++i) {
 					if (auto tile = find(keys[i])) {
-						if (speculative && tile->bytes > kPredictiveTileBudgetBytes) {
-							auto deferred = std::make_shared<Tile>(*tile);
-							deferred->shapes.clear();
-							deferred->bytes = 0;
-							deferred->state = Tile::State::Deferred;
-							tile = std::move(deferred);
-						}
 						tiles[i] = std::move(tile);
 					}
 				}
 			};
-			merge(next->requested, next->resident, false);
-			merge(next->predictive, next->predictiveResident, true);
+			merge(next->requested, next->resident);
+			merge(next->predictive, next->predictiveResident);
 		} else {
 			return;
 		}
@@ -628,6 +628,11 @@ namespace
 			if (mouse.x >= p0.x && mouse.x <= p1.x) {
 				ImGui::BeginTooltip();
 				ImGui::TextUnformatted(TileStatus(tile));
+				if (tile) {
+					ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
+					for (const auto& [reason, count] : tile->rejectionReasons)
+						ImGui::Text("%s: %u", reason.c_str(), count);
+				}
 				if (tile && !tile->failureReason.empty())
 					ImGui::TextWrapped("%s", tile->failureReason.c_str());
 				ImGui::EndTooltip();
@@ -927,12 +932,36 @@ void DX12Resources::DrawResourceStatus()
 	const auto timing = GetPreparationStats();
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
+		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));
 		DrawWholeCellMap(snapshot->resident.front());
 		if (const auto& tile = snapshot->resident.front()) {
 			ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
 			ImGui::Text("%s", TileStatus(tile));
+			uint64_t triangles = 0;
+			for (const auto& shape : tile->shapes)
+				if (shape)
+					triangles += shape->indices.size() / 3u;
+			ImGui::Text(T("menu.dx12.resources.geometry_unique", "Unique shapes: %zu | triangles: %llu"),
+				tile->shapes.size(), static_cast<unsigned long long>(triangles));
+			ImGui::Text(T("menu.dx12.resources.prepared_cpu_bytes", "Prepared CPU geometry: %.1f MiB"), double(tile->bytes) / (1024.0 * 1024.0));
+			ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
+				tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
+			for (const auto& [reason, count] : tile->rejectionReasons)
+				ImGui::Text("%s: %u", reason.c_str(), count);
 			if (!tile->failureReason.empty())
 				ImGui::TextWrapped("%s", tile->failureReason.c_str());
+		}
+		const auto scene = globals::features::dx12NativeScene.GetPublishedScene();
+		if (scene && scene->inputs && scene->scope == snapshot->requested.front().scope) {
+			ImGui::TextUnformatted(scene->geometryRevision == snapshot->geometryRevision ?
+				T("menu.dx12.resources.tlas_current", "TLAS: current") :
+				T("menu.dx12.resources.tlas_previous", "TLAS: previous revision retained"));
+			ImGui::Text(T("menu.dx12.resources.as_counts", "Published BLAS: %zu | TLAS instances: %zu"),
+				scene->bottoms.size(), scene->inputs->geometry.size());
+			ImGui::Text(T("menu.dx12.resources.as_bytes", "AS allocation bytes: BLAS %llu | TLAS %llu"),
+				static_cast<unsigned long long>(scene->blasBytes), static_cast<unsigned long long>(scene->tlasBytes));
+		} else {
+			ImGui::TextDisabled("%s", T("menu.dx12.resources.tlas_pending", "TLAS: no published scene for this scope"));
 		}
 		return;
 	}
@@ -1113,7 +1142,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	const auto activeMissing = [&] {
 		const auto current = target.Snapshot();
 		return std::ranges::any_of(current->resident, [](const auto& tile) {
-			return !tile || tile->state == DX12::Tile::State::Requested;
+			return !tile || tile->state == DX12::Tile::State::Requested || tile->memoryDeferred;
 		});
 	};
 	const bool needActive = activeMissing();
@@ -1147,7 +1176,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			Util::QpcDeadlinePending(Util::GetQpcTicks(), result->interiorBatch->expiresQpc))
 			interiorBatch = std::move(result->interiorBatch);
 		if ((!active && !predictive) || (!active && activeMissing()) ||
-			(result->consolidationAttempt && !result->publication.wholeCell)) {
+			(result->consolidationAttempt && !result->publication.wholeCell && !result->publication.memoryDeferred)) {
 			target.CancelPending(key);
 			continue;
 		}
@@ -1244,6 +1273,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				target.CancelPending(*key);
 				break;
 			}
+		} catch (const std::bad_alloc&) {
+			DX12::TilePublication deferred;
+			deferred.key = *key;
+			deferred.memoryDeferred = true;
+			deferred.failureReason = "System memory allocation deferred during capture";
+			target.Publish(std::move(deferred));
+			break;
 		} catch (const std::exception& error) {
 			logger::warn("[DX12Resources] Native scene capture failed: {}", error.what());
 		} catch (...) {

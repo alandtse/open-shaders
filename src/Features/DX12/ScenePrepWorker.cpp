@@ -44,15 +44,9 @@ namespace DX12
 {
 	namespace
 	{
-		constexpr size_t kMaxCandidateRefs = 150'000;
-		constexpr size_t kMaxTileShapes = 384;
 		constexpr size_t kMaxNifSources = 4096;
 		constexpr size_t kMaxMissingShapes = 4096;
 		constexpr size_t kMaxRejectionReasons = 12;
-		constexpr uint64_t kMaxTileGeometryBytes = 48ull * 1024 * 1024;
-		constexpr uint64_t kMaxDecodedCacheBytes = 48ull * 1024 * 1024;
-		constexpr uint64_t kMaxCapturedMeshBytes = 96ull * 1024 * 1024;
-		constexpr size_t kMaxCapturedShapes = 8192;
 		constexpr uint32_t kInteriorReuseLifetimeMs = 2000;
 		constexpr uint32_t kMaxSceneGraphDepth = 32;
 		constexpr uint32_t kTerrainOrdinalBase = 0x10000u;
@@ -198,13 +192,12 @@ namespace DX12
 		{
 			using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
 			std::map<Key, std::shared_ptr<const CapturedMeshSlice>> meshes;
-			uint64_t bytes = 0;
 		};
 
 		void CaptureAttachedSubtree(
 			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
 		{
-			if (!a_obj || a_depth > kMaxSceneGraphDepth || a_obj->GetAppCulled())
+			if (a_request.captureBudgetExceeded || !a_obj || a_depth > kMaxSceneGraphDepth || a_obj->GetAppCulled())
 				return;
 			if (a_obj->GetControllers() != nullptr) {
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "controlled scene subtree");
@@ -237,11 +230,16 @@ namespace DX12
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
-			if (a_request.attachedShapes.size() >= kMaxCapturedShapes ||
-				extracted.vertexCount > 65535u || extracted.indexCount > 65535u * 3u) {
-				a_request.captureBudgetExceeded = true;
-				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "capture shape limit");
+			if (extracted.vertexCount > 65535u || extracted.indexCount > 65535u * 3u) {
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "unsupported mesh counts");
 				AddMissingShape(a_request.missingShapes, a_nifPath);
+				return;
+			}
+			const uint64_t shapeGrowth = a_request.attachedShapes.size() == a_request.attachedShapes.capacity() ?
+				uint64_t(std::max<size_t>(1, a_request.attachedShapes.capacity())) * sizeof(CapturedAttachedShape) * 2u : sizeof(CapturedAttachedShape);
+			PreparationMemoryReservation shapeReservation(shapeGrowth);
+			if (!shapeReservation) {
+				a_request.captureBudgetExceeded = true;
 				return;
 			}
 			const CaptureCache::Key key{ reinterpret_cast<uintptr_t>(extracted.rendererData),
@@ -252,10 +250,9 @@ namespace DX12
 			} else {
 				const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
-				if (bytes > kMaxCapturedMeshBytes - a_cache.bytes) {
+				PreparationMemoryReservation meshReservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CaptureCache::Key));
+				if (!meshReservation) {
 					a_request.captureBudgetExceeded = true;
-					RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "capture byte budget");
-					AddMissingShape(a_request.missingShapes, a_nifPath);
 					return;
 				}
 				auto owned = std::make_shared<CapturedMeshSlice>();
@@ -265,7 +262,6 @@ namespace DX12
 				const auto* first = extracted.rawIndices + extracted.firstIndex;
 				owned->indices.assign(first, first + extracted.indexCount);
 				mesh = std::move(owned);
-				a_cache.bytes += bytes;
 				a_cache.meshes.emplace(key, mesh);
 			}
 			// Only owned bytes cross the worker boundary.
@@ -338,6 +334,10 @@ namespace DX12
 				++a_out.missing;
 				return;
 			}
+			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
+				uint64_t(extracted.indexCount) * sizeof(uint32_t) + sizeof(CachedDecodedMesh) + sizeof(ExtractedModelShape));
+			if (!reservation)
+				throw PreparationMemoryDeferred{};
 			auto mesh = std::make_shared<CachedDecodedMesh>();
 			if (!DecodeRawMeshBuffers(extracted.rawVertices, extracted.vertexCount, extracted.stride,
 					extracted.rawIndices, extracted.firstIndex, extracted.indexCount,
@@ -378,23 +378,26 @@ namespace DX12
 		request.loading = a_loading;
 
 		ankerl::unordered_dense::set<uint32_t> visitedRefs;
-		size_t candidateCount = 0;
 
 		const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
+			if (request.captureBudgetExceeded)
+				return RE::BSContainer::ForEachResult::kStop;
 			if (!a_ref || a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())
 				return RE::BSContainer::ForEachResult::kContinue;
 			const uint32_t refID = a_ref->GetFormID();
-			if (!refID || !visitedRefs.insert(refID).second)
+			if (!refID || visitedRefs.contains(refID))
+				return RE::BSContainer::ForEachResult::kContinue;
+			if (visitedRefs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * (sizeof(uint32_t) + sizeof(UnattachedModelPlacement)))) {
+				request.captureBudgetExceeded = true;
+				return RE::BSContainer::ForEachResult::kStop;
+			}
+			if (!visitedRefs.insert(refID).second)
 				return RE::BSContainer::ForEachResult::kContinue;
 
 			const auto pos = a_ref->GetPosition();
 			if (request.worldspace && !InCandidateHaloXY(pos.x, pos.y, a_key.x, a_key.y, a_size))
 				return RE::BSContainer::ForEachResult::kContinue;
 
-			if (++candidateCount > kMaxCandidateRefs) {
-				request.candidateOverflow = true;
-				return RE::BSContainer::ForEachResult::kStop;
-			}
 
 			const auto* base = a_ref->GetBaseObject();
 			if (!base) {
@@ -532,8 +535,8 @@ namespace DX12
 				false);
 
 			if (const auto* gridCells = globals::game::tes->gridCells) {
-				for (uint32_t gx = 0; gx < gridCells->length && !request.candidateOverflow; ++gx) {
-					for (uint32_t gy = 0; gy < gridCells->length && !request.candidateOverflow; ++gy) {
+				for (uint32_t gx = 0; gx < gridCells->length && !request.captureBudgetExceeded; ++gx) {
+					for (uint32_t gy = 0; gy < gridCells->length && !request.captureBudgetExceeded; ++gy) {
 						auto* extCell = gridCells->GetCell(gx, gy);
 						if (!extCell || !extCell->IsAttached() || !extCell->IsExteriorCell())
 							continue;
@@ -555,7 +558,7 @@ namespace DX12
 
 						extCell->ForEachReference(visitRef);
 
-						if (inCore && !request.candidateOverflow) {
+						if (inCore && !request.captureBudgetExceeded) {
 							if (const auto* land = extCell->GetRuntimeData().cellLand; land && land->loadedData) {
 								const uint32_t landOwner = land->GetFormID() ? land->GetFormID() : extCell->GetFormID();
 								uint32_t landOrdinal = kTerrainOrdinalBase;
@@ -572,7 +575,7 @@ namespace DX12
 			}
 
 			request.hasUnattachedCells = coreAttached.empty() || !std::ranges::all_of(coreAttached, std::identity{});
-			if (!request.candidateOverflow && a_world->persistentCell)
+			if (!request.captureBudgetExceeded && a_world->persistentCell)
 				a_world->persistentCell->ForEachReference(visitRef);
 		}
 
@@ -617,7 +620,7 @@ namespace DX12
 		std::unordered_set<uint64_t> emittedIdentities;
 		double lowX = std::numeric_limits<double>::infinity(), lowY = lowX;
 		double highX = -lowX, highY = -lowY;
-		bool budgetExceeded = false;
+		uint64_t cacheAllowance = 0;
 		std::vector<InteriorPreparationBatch::BoundedShape> batchShapes;
 		std::unordered_map<std::string, std::shared_ptr<const CachedModelExtraction>> modelCache;
 		uint64_t modelCacheBytes = 0;
@@ -660,11 +663,12 @@ namespace DX12
 			owner->finished.notify_all();
 		}
 
-		void Fail(std::string_view reason) noexcept
+		void Fail(std::string_view reason, bool memoryDeferred = false) noexcept
 		{
 			try {
 				result = {};
 				result.publication.key = request.key;
+				result.publication.memoryDeferred = memoryDeferred;
 				result.failure.assign(reason.substr(0, 240));
 			} catch (...) {
 				result.publication.validated = false;
@@ -683,6 +687,10 @@ namespace DX12
 					}
 					try {
 						fn(*self);
+					} catch (const PreparationMemoryDeferred&) {
+						self->Fail("System memory budget deferred", true);
+					} catch (const std::bad_alloc&) {
+						self->Fail("System memory allocation deferred", true);
 					} catch (const std::exception& error) {
 						self->Fail(error.what());
 					} catch (...) {
@@ -729,16 +737,16 @@ namespace DX12
 			++pub.eligibleShapes;
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
 			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
-			if (pub.shapes.size() >= kMaxTileShapes || bytes > kMaxTileGeometryBytes - pub.geometryBytes) {
-				budgetExceeded = true;
-				RecordRejection(pub.rejectionReasons, pub.failedShapes, "tile shape or byte budget exceeded");
-				return;
-			}
 			if (!a_identity || !emittedIdentities.insert(a_identity).second) {
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, "duplicate shape identity");
 				return;
 			}
 
+			if (bytes > UINT64_MAX - pub.geometryBytes)
+				throw std::overflow_error("Prepared geometry byte count overflow");
+			PreparationMemoryReservation reservation(bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape));
+			if (!reservation)
+				throw PreparationMemoryDeferred{};
 			auto shape = std::make_shared<Shape>();
 			shape->identity = a_identity;
 			shape->casterSource = a_source;
@@ -800,16 +808,16 @@ namespace DX12
 				return;
 			}
 
-			if (a_request.candidateOverflow) {
-				result.failure = "Candidate reference limit exceeded";
-				Finish();
+			if (a_request.captureBudgetExceeded) {
+				Fail("System memory budget deferred during capture", true);
 				return;
 			}
+			cacheAllowance = AvailablePreparationMemory() / std::max<uint64_t>(1u, owner->scheduler->Capacity()) / 2u;
 			if (a_request.consolidate)
 				for (const auto& light : pub.lights)
 					Include(light.position.x, light.position.y);
 
-			// Predecode unique immutable meshes in independent batches. Keep the original decoded-cache byte ceiling and deterministic emission order.
+			// Predecode within a live per-worker cache allowance; uncached geometry is still decoded on demand.
 			std::unordered_set<const CapturedMeshSlice*> seen;
 			uint64_t reserved = 0;
 			for (const auto& attached : request.attachedShapes) {
@@ -817,7 +825,7 @@ namespace DX12
 					continue;
 				const auto& mesh = *attached.mesh;
 				const uint64_t bytes = uint64_t(mesh.vertexCount) * sizeof(float3) + uint64_t(mesh.indices.size()) * sizeof(uint32_t);
-				if (bytes > kMaxDecodedCacheBytes - reserved)
+				if (reserved > cacheAllowance || bytes > cacheAllowance - reserved)
 					continue;
 				reserved += bytes;
 				decodeInputs.push_back({ attached.mesh, {} });
@@ -855,6 +863,10 @@ namespace DX12
 				for (size_t i = first; i < last && !Canceled(); ++i) {
 					auto& input = decodeInputs[i];
 					const auto& mesh = *input.mesh;
+					PreparationMemoryReservation reservation(uint64_t(mesh.vertexCount) * sizeof(float3) +
+						uint64_t(mesh.indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh));
+					if (!reservation)
+						continue;
 					auto fresh = std::make_shared<CachedDecodedMesh>();
 					if (!DecodeRawMeshBuffers(mesh.vertices.data(), mesh.vertexCount, mesh.stride,
 							mesh.indices.data(), 0, static_cast<uint32_t>(mesh.indices.size()), fresh->positions, fresh->indices))
@@ -892,9 +904,10 @@ namespace DX12
 			std::unordered_map<const CapturedMeshSlice*, std::shared_ptr<const CachedDecodedMesh>> rawCache;
 			uint64_t rawCacheBytes = 0;
 			for (auto& input : decodeInputs) {
-				if (input.decoded)
+				if (input.decoded) {
 					rawCacheBytes += input.decoded->bytes;
-				rawCache.emplace(input.mesh.get(), std::move(input.decoded));
+					rawCache.emplace(input.mesh.get(), std::move(input.decoded));
+				}
 			}
 			decodeInputs.clear();
 
@@ -913,6 +926,15 @@ namespace DX12
 				if (const auto it = rawCache.find(sliceKey); it != rawCache.end()) {
 					decoded = it->second;
 				} else {
+					const uint64_t bytes = uint64_t(attached.mesh->vertexCount) * sizeof(float3) +
+						uint64_t(attached.mesh->indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh);
+					if (!HasAvailableSystemMemory(bytes)) {
+						rawCache.clear();
+						rawCacheBytes = 0;
+					}
+					PreparationMemoryReservation reservation(bytes);
+					if (!reservation)
+						throw PreparationMemoryDeferred{};
 					auto fresh = std::make_shared<CachedDecodedMesh>();
 					if (!DecodeRawMeshBuffers(
 							attached.mesh->vertices.data(), attached.mesh->vertexCount, attached.mesh->stride,
@@ -924,7 +946,7 @@ namespace DX12
 					fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) +
 					               uint64_t(fresh->indices.size()) * sizeof(uint32_t);
 					decoded = fresh;
-					if (fresh->bytes <= kMaxDecodedCacheBytes - rawCacheBytes) {
+					if (rawCacheBytes <= cacheAllowance && fresh->bytes <= cacheAllowance - rawCacheBytes) {
 						rawCacheBytes += fresh->bytes;
 						rawCache.emplace(sliceKey, decoded);
 					}
@@ -933,9 +955,14 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
 					continue;
 				}
+				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+					rawCache.clear();
+					rawCacheBytes = 0;
+				}
 				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource);
 			}
 			rawCache.clear();
+			a_request.attachedShapes.clear();
 			ContinueModels();
 		}
 
@@ -956,7 +983,8 @@ namespace DX12
 						Fail("Scene model acquisition continuation unavailable");
 					return;
 				}
-				IntegrateModel(placement, cached->second);
+				const auto extraction = cached->second;
+				IntegrateModel(placement, extraction);
 				++nextPlacement;
 				++processed;
 			}
@@ -1005,7 +1033,7 @@ namespace DX12
 				}
 				extraction = fresh;
 				fresh->bytes += 256ull + placement.nifPath.size();
-				if (fresh->bytes <= kMaxDecodedCacheBytes - modelCacheBytes) {
+				if (modelCacheBytes <= cacheAllowance && fresh->bytes <= cacheAllowance - modelCacheBytes && HasAvailableSystemMemory(fresh->bytes)) {
 					modelCacheBytes += fresh->bytes;
 					modelCache.emplace(placement.nifPath, extraction);
 				}
@@ -1035,6 +1063,10 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid placed bounds");
 					continue;
 				}
+				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+					modelCache.clear();
+					modelCacheBytes = 0;
+				}
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
@@ -1047,9 +1079,9 @@ namespace DX12
 			auto& a_request = request;
 			auto& pub = result.publication;
 			pub.validated = true;
-			pub.enumerationComplete = a_request.enumerationComplete && !a_request.lightCapacityExceeded && !a_request.candidateOverflow;
+			pub.enumerationComplete = a_request.enumerationComplete && !a_request.lightCapacityExceeded;
 			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
-			                            !a_request.captureBudgetExceeded && !budgetExceeded && !pub.rejectedLights;
+			                            !a_request.captureBudgetExceeded && !pub.rejectedLights;
 			if (a_request.consolidate) {
 				if (std::isfinite(lowX) && std::isfinite(lowY)) {
 					a_request.spatialBounds.Include(lowX, lowY);
@@ -1059,7 +1091,7 @@ namespace DX12
 			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
 			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
-					budgetExceeded, a_request.captureBudgetExceeded, pub.rejectedLights != 0, pub.eligibleShapes == pub.shapes.size())) {
+					false, a_request.captureBudgetExceeded, pub.rejectedLights != 0, pub.eligibleShapes == pub.shapes.size())) {
 				auto batch = std::make_shared<InteriorPreparationBatch>();
 				batch->center = a_request.key;
 				batch->size = a_request.size;
@@ -1119,7 +1151,7 @@ namespace DX12
 			if (!PreparationWorkerAcceptsRequest(Capacity(), state->jobs.size()))
 				return false;
 		}
-		return HasAvailableSystemMemory(kMaxCapturedMeshBytes + 2 * kMaxDecodedCacheBytes + kMaxTileGeometryBytes);
+		return AvailablePreparationMemory() > 0;
 	}
 
 	bool ScenePrepWorker::Enqueue(ScenePrepRequest a_request)
