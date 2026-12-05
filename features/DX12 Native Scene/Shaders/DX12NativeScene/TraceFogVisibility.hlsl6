@@ -22,8 +22,6 @@ cbuffer FogFrame : register(b0)
 	uint DistanceSlices;
 	uint3 ClusterSize;
 	uint HasCharacters;
-	float CameraNear;
-	float CameraFar;
 	uint LightCount;
 	uint WordsPerFroxel;
 };

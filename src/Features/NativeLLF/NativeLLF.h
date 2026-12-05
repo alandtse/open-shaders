@@ -29,7 +29,6 @@ namespace NativeLLF
 		uint32_t proximityStartFrame = 0;
 		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
-		uint32_t distinctSources = 1;
 	};
 
 	/** @brief Reuse scene-resident membership across compatible publications, with prepared emitters before dynamic emitters. */
@@ -72,7 +71,6 @@ namespace NativeLLF
 		uint32_t authoredShadowCount = 0, inheritedShadowCount = 0, promotedShadowCount = 0, overflowCount = 0;
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
-		std::array<RE::NiPoint3, 2> eyePositions{};
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
 		// Original live emitter identities map to the final, paired inventory.
 		std::unordered_map<uint64_t, uint32_t> sourceIndices;
@@ -88,7 +86,6 @@ namespace NativeLLF
 		void ConfigureInputs(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
 		/** @brief Promote the native emitter queue for the next render frame. */
 		void AdvanceParticleInput();
-		uint32_t ParticleEmitterCount() const { return particleInput.EmitterCount(); }
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
 		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
 		/** @brief Build the native light record for first-person or menu geometry. */

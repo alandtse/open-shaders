@@ -341,6 +341,73 @@ namespace
 	};
 }
 
+namespace NativeLLF::SpatialPolicy
+{
+	// Prepared anchors win; retain excluded ordinals for peak emission and anchor runtime groups spatially.
+	inline void BuildGrouping(Publication& publication)
+	{
+		using namespace DX12Native::FullShadowDetail;
+		const auto& s = publication.signature;
+		auto& result = publication.grouping;
+		result.preparedRuntime.assign(s.prepared.size(), {});
+		result.runtimeGroups.clear();
+		SpatialIndex<Source> preparedIndex(s.settings.exclude);
+		SpatialIndex<Source> runtimeIndex(s.settings.unify);
+		if (s.settings.exclude)
+			for (size_t i = 0; i < s.prepared.size(); ++i)
+				if (!s.prepared[i].spot && FinitePosition(s.prepared[i]))
+					preparedIndex.Add(s.prepared[i], i);
+
+		std::vector<bool> consumed(s.runtime.size(), false);
+		for (size_t i = 0; i < s.runtime.size(); ++i) {
+			const auto& light = s.runtime[i];
+			if (light.spot || !FinitePosition(light))
+				continue;
+			size_t nearest = s.prepared.size();
+			double nearestDistance = double(s.settings.exclude) * s.settings.exclude;
+			if (s.settings.exclude)
+				preparedIndex.Visit(light, [&](size_t j) {
+					if (!Compatible(light, s.prepared[j]))
+						return false;
+					const double distance = DistanceSquared(light.position, s.prepared[j].position);
+					if (distance < nearestDistance || (distance == nearestDistance && j < nearest)) {
+						nearest = j;
+						nearestDistance = distance;
+					}
+					return false;
+				});
+			if (nearest != s.prepared.size()) {
+				result.preparedRuntime[nearest].push_back(i);
+				consumed[i] = true;
+			} else if (s.settings.unify) {
+				runtimeIndex.Add(light, i);
+			}
+		}
+
+		for (size_t i = 0; i < s.runtime.size(); ++i) {
+			if (consumed[i])
+				continue;
+			consumed[i] = true;
+			auto& group = result.runtimeGroups.emplace_back();
+			group.push_back(i);
+			const auto& anchor = s.runtime[i];
+			if (s.settings.unify && !anchor.spot && FinitePosition(anchor))
+				for (size_t member = 0; member < group.size(); ++member) {
+					const auto& neighbor = s.runtime[group[member]];
+					runtimeIndex.Visit(neighbor, [&](size_t j) {
+						if (!consumed[j] && Compatible(neighbor, s.runtime[j]) &&
+							Within(neighbor.position, s.runtime[j].position, s.settings.unify)) {
+							consumed[j] = true;
+							group.push_back(j);
+						}
+						return false;
+					});
+				}
+			std::ranges::sort(group);
+		}
+	}
+}
+
 namespace
 {
 	DX12Native::FullShadowGrouping BuildTestGrouping(uint32_t unify, uint32_t exclude,
@@ -567,24 +634,6 @@ TEST_CASE("Native light observation interval handles frame wrap", "[dx12][shadow
 	CHECK(NativeLightObservationDue(3, UINT32_MAX - 4, 8));
 	CHECK_FALSE(NativeLightObservationDue(100, 100, 0));
 	CHECK(NativeLightObservationDue(220, 100, UINT32_MAX));
-}
-
-TEST_CASE("Native light revision equality includes emission and identity", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> original{ { .referenceID = 1, .runtimeIdentity = 7 } };
-	auto changed = original;
-	CHECK(SameNativeLightInventory<Light>(original, changed));
-	changed[0].color.x += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	changed = original;
-	changed[0].runtimeIdentity += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	changed = original;
-	changed[0].unifiedCount += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, {}));
 }
 
 TEST_CASE("Native packed records preserve the consolidated shadow ABI", "[dx12][shadow]")

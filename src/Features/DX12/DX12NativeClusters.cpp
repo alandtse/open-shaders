@@ -461,7 +461,7 @@ namespace DX12Native
 		return inventory.clusterMembership && slot.membership == inventory.clusterMembership;
 	}
 
-	void NativeClusters::Request(uint32_t, std::shared_ptr<const NativeLLF::Frame> inventory)
+	void NativeClusters::Request(std::shared_ptr<const NativeLLF::Frame> inventory)
 	{
 		const auto membership = inventory ? inventory->clusterMembership : nullptr;
 		auto worker = state.load(std::memory_order_acquire);
@@ -520,11 +520,6 @@ namespace DX12Native
 	ID3D11ShaderResourceView* NativeClusters::Get(uint32_t frame) const
 	{
 		return current && currentFrame == frame ? current->texture->srv : nullptr;
-	}
-
-	ClusterResource NativeClusters::GetResource(uint32_t frame) const
-	{
-		return current && currentFrame == frame ? ClusterResource{ current->texture->resource.get(), current, current->grid.size } : ClusterResource{};
 	}
 
 	ClusterResource NativeClusters::GetCompletedResource(const NativeLLF::Frame& inventory) const

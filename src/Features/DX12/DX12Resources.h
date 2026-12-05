@@ -38,21 +38,6 @@ namespace DX12
 		float4 nativeSpot{};
 	};
 
-	/** @brief Original installed NIF reference, not an embedded NIF binary. */
-	struct NifSourceDescriptor
-	{
-		std::string referencePlugin, nifPath;
-		uint32_t referenceLocal = 0;
-	};
-
-	/** @brief A shape or model unresolved during preparation; runtime rigid geometry may supplement it. */
-	struct MissingNifShapeDescriptor
-	{
-		std::string referencePlugin, nifPath, reason;
-		uint32_t referenceLocal = 0;
-		int32_t blockIndex = -1;  // -1: entire NIF/model unresolved.
-	};
-
 	/** @brief The preparation publishes triangle geometry without textures or materials. */
 	struct Shape
 	{
@@ -93,8 +78,7 @@ namespace DX12
 		bool hasUnattachedCells = false;
 		std::string failureReason;                                       // Last bounded preparation failure, retained for Dev and tile hover.
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;  // Bounded structured preparation rejection diagnoses.
-		std::vector<NifSourceDescriptor> nifSources;
-		std::vector<MissingNifShapeDescriptor> missingShapes;
+		uint32_t nifSources = 0, missingShapes = 0;
 	};
 
 	/** @brief Preparation output with explicit enumeration coverage. */
@@ -115,8 +99,7 @@ namespace DX12
 		bool hasUnattachedCells = false;
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
-		std::vector<NifSourceDescriptor> nifSources;
-		std::vector<MissingNifShapeDescriptor> missingShapes;
+		uint32_t nifSources = 0, missingShapes = 0;
 	};
 
 	/** @brief Renderer-observed static geometry, never proof of full shadow coverage. */

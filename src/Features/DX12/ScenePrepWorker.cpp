@@ -85,46 +85,16 @@ namespace DX12
 				a_reasons.emplace_back("other", a_count);
 		}
 
-		void AddMissingShapeEntry(
-			std::vector<MissingNifShapeDescriptor>& a_missing,
-			std::string_view a_plugin, uint32_t a_localID,
-			std::string_view a_nifPath, int32_t a_blockIndex, std::string_view a_reason)
+		void AddMissingShape(uint32_t& count, std::string_view nifPath)
 		{
-			if (a_nifPath.empty() || a_nifPath.size() > 260)
-				return;
-			if (a_missing.size() >= kMaxMissingShapes)
-				return;
-			MissingNifShapeDescriptor entry;
-			entry.referencePlugin = std::string(a_plugin.substr(0, 128));
-			entry.referenceLocal = a_localID;
-			entry.nifPath = std::string(a_nifPath);
-			entry.blockIndex = a_blockIndex;
-			entry.reason = std::string(a_reason.substr(0, 80));
-			a_missing.push_back(std::move(entry));
+			if (!nifPath.empty() && nifPath.size() <= 260 && count < kMaxMissingShapes)
+				++count;
 		}
 
-		void AddMissingShape(
-			ScenePrepRequest& a_request, std::string_view a_plugin, uint32_t a_localID,
-			std::string_view a_nifPath, int32_t a_blockIndex, std::string_view a_reason)
+		void AddNifSource(ScenePrepRequest& request, std::string_view plugin, std::string_view nifPath)
 		{
-			AddMissingShapeEntry(
-				a_request.missingShapes,
-				a_plugin, a_localID, a_nifPath, a_blockIndex, a_reason);
-		}
-
-		void AddNifSource(
-			ScenePrepRequest& a_request, std::string_view a_plugin, uint32_t a_localID,
-			std::string_view a_nifPath)
-		{
-			if (a_nifPath.empty() || a_nifPath.size() > 260 || a_plugin.empty())
-				return;
-			if (a_request.nifSources.size() >= kMaxNifSources)
-				return;
-			NifSourceDescriptor entry;
-			entry.referencePlugin = std::string(a_plugin.substr(0, 128));
-			entry.referenceLocal = a_localID;
-			entry.nifPath = std::string(a_nifPath);
-			a_request.nifSources.push_back(std::move(entry));
+			if (!nifPath.empty() && nifPath.size() <= 260 && !plugin.empty() && request.nifSources < kMaxNifSources)
+				++request.nifSources;
 		}
 
 		bool IsSupportedRigidGeometryType(RE::BSGeometry::Type a_type) noexcept
@@ -232,19 +202,18 @@ namespace DX12
 		};
 
 		void CaptureAttachedSubtree(
-			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_plugin, uint32_t a_localID,
-			std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
+			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
 		{
 			if (!a_obj || a_depth > kMaxSceneGraphDepth || a_obj->GetAppCulled())
 				return;
 			if (a_obj->GetControllers() != nullptr) {
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "controlled scene subtree");
-				AddMissingShape(a_request, a_plugin, a_localID, a_nifPath, -1, "controlled scene subtree");
+				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			if (auto* node = a_obj->AsNode()) {
 				for (const auto& child : node->GetChildren())
-					CaptureAttachedSubtree(child.get(), a_ownerFormID, a_plugin, a_localID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache);
+					CaptureAttachedSubtree(child.get(), a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache);
 				return;
 			}
 			auto* geom = a_obj->AsGeometry();
@@ -259,20 +228,20 @@ namespace DX12
 				return;
 			if (status == GeometryInspectResult::Rejected) {
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, rejectReason);
-				AddMissingShape(a_request, a_plugin, a_localID, a_nifPath, int32_t(ordinal), rejectReason);
+				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			const auto rows = TransformToRows3x4(FromNiTransform(geom->world));
 			if (!IsInvertibleTransform3x4(rows)) {
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "invalid NIF transform");
-				AddMissingShape(a_request, a_plugin, a_localID, a_nifPath, int32_t(ordinal), "invalid NIF transform");
+				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			if (a_request.attachedShapes.size() >= kMaxCapturedShapes ||
 				extracted.vertexCount > 65535u || extracted.indexCount > 65535u * 3u) {
 				a_request.captureBudgetExceeded = true;
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "capture shape limit");
-				AddMissingShape(a_request, a_plugin, a_localID, a_nifPath, int32_t(ordinal), "capture shape limit");
+				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			const CaptureCache::Key key{ reinterpret_cast<uintptr_t>(extracted.rendererData),
@@ -286,7 +255,7 @@ namespace DX12
 				if (bytes > kMaxCapturedMeshBytes - a_cache.bytes) {
 					a_request.captureBudgetExceeded = true;
 					RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "capture byte budget");
-					AddMissingShape(a_request, a_plugin, a_localID, a_nifPath, int32_t(ordinal), "capture byte budget");
+					AddMissingShape(a_request.missingShapes, a_nifPath);
 					return;
 				}
 				auto owned = std::make_shared<CapturedMeshSlice>();
@@ -323,7 +292,7 @@ namespace DX12
 		struct CachedModelExtraction
 		{
 			std::vector<ExtractedModelShape> shapes;
-			std::vector<std::tuple<int32_t, std::string>> missing;
+			uint32_t missing = 0;
 			std::vector<std::pair<std::string, uint32_t>> rejections;
 			uint64_t bytes = 0;
 		};
@@ -337,7 +306,7 @@ namespace DX12
 			if (a_obj->GetControllers() != nullptr) {
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, "controlled scene subtree");
-				a_out.missing.emplace_back(-1, "controlled scene subtree");
+				++a_out.missing;
 				return;
 			}
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
@@ -359,14 +328,14 @@ namespace DX12
 			if (status == GeometryInspectResult::Rejected) {
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, rejectReason);
-				a_out.missing.emplace_back(int32_t(ordinal), std::string(rejectReason));
+				++a_out.missing;
 				return;
 			}
 			const auto rows = TransformToRows3x4(currentTransform);
 			if (!IsInvertibleTransform3x4(rows)) {
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, "invalid NIF transform");
-				a_out.missing.emplace_back(int32_t(ordinal), "invalid NIF transform");
+				++a_out.missing;
 				return;
 			}
 			auto mesh = std::make_shared<CachedDecodedMesh>();
@@ -375,7 +344,7 @@ namespace DX12
 					mesh->positions, mesh->indices)) {
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, "invalid decoded mesh data");
-				a_out.missing.emplace_back(int32_t(ordinal), "invalid decoded mesh data");
+				++a_out.missing;
 				return;
 			}
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
@@ -474,7 +443,6 @@ namespace DX12
 
 			const auto* refFile = a_ref->GetFile(0);
 			const std::string_view plugin = refFile ? refFile->GetFilename() : std::string_view{};
-			const uint32_t localID = a_ref->GetLocalFormID();
 			const auto* modeled = base->As<RE::TESModel>();
 			const bool hasModelPath = modeled && modeled->GetModel() && modeled->GetModel()[0] != '\0';
 			const auto nifPath = hasModelPath ? NormalizeNifPath(modeled->GetModel()) : std::nullopt;
@@ -506,26 +474,26 @@ namespace DX12
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
 					RecordRejection(request.rejectionReasons, request.failedShapes, "unsupported modeled record");
-					AddNifSource(request, plugin, localID, nifView);
-					AddMissingShape(request, plugin, localID, nifView, -1, "unsupported modeled record");
+					AddNifSource(request, plugin, nifView);
+					AddMissingShape(request.missingShapes, nifView);
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (!nifView.empty())
-				AddNifSource(request, plugin, localID, nifView);
+				AddNifSource(request, plugin, nifView);
 
 			if (root) {
 				if (!request.consolidate && knownBounds && !bounds.MayOverlap(a_key.x, a_key.y, a_size))
 					return RE::BSContainer::ForEachResult::kContinue;
 				uint32_t ordinal = 0;
-				CaptureAttachedSubtree(root, refID, plugin, localID, nifView, ordinal, 0, request, captureCache);
+				CaptureAttachedSubtree(root, refID, nifView, ordinal, 0, request, captureCache);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (base->Is(RE::FormType::MovableStatic) || a_ref->HasVMAD()) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, "runtime-dependent placement");
-				AddMissingShape(request, plugin, localID, nifView, -1, "runtime-dependent placement");
+				AddMissingShape(request.missingShapes, nifView);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 			if (!nifPath) {
@@ -538,12 +506,10 @@ namespace DX12
 				a_ref->GetScale());
 			if (!placement) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, "invalid placement");
-				AddMissingShape(request, plugin, localID, nifView, -1, "invalid placement");
+				AddMissingShape(request.missingShapes, nifView);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 			request.unattachedPlacements.push_back({ refID,
-				localID,
-				std::string(plugin),
 				*nifPath,
 				*placement });
 			return RE::BSContainer::ForEachResult::kContinue;
@@ -739,17 +705,14 @@ namespace DX12
 		void EmitShape(
 								   uint64_t a_identity, const std::vector<float3>& a_positions,
 								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
-								   std::string_view a_plugin, uint32_t a_localID, std::string_view a_nifPath,
-								   int32_t a_blockIndex, CasterSource a_source = {})
+								   std::string_view a_nifPath, CasterSource a_source = {})
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
 			const auto overlaps = OverlapsSubcellXY(a_positions, a_transform, a_request.key.x, a_request.key.y, a_request.size);
 			if (!overlaps) {
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid placed bounds");
-				AddMissingShapeEntry(
-					pub.missingShapes,
-					a_plugin, a_localID, a_nifPath, a_blockIndex, "invalid placed bounds");
+				AddMissingShape(pub.missingShapes, a_nifPath);
 				return;
 			}
 			if (!*overlaps && !a_request.consolidate)
@@ -798,8 +761,8 @@ namespace DX12
 			auto& pub = result.publication;
 			pub.key = a_request.key;
 			pub.lights = std::move(a_request.lights);
-			pub.nifSources = std::move(a_request.nifSources);
-			pub.missingShapes = std::move(a_request.missingShapes);
+			pub.nifSources = a_request.nifSources;
+			pub.missingShapes = a_request.missingShapes;
 			pub.rejectionReasons = std::move(a_request.rejectionReasons);
 			pub.failedShapes = a_request.failedShapes;
 			pub.unlocalizedRejections = a_request.unlocalizedRejections;
@@ -970,7 +933,7 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
 					continue;
 				}
-				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, 0, {}, -1, attached.casterSource);
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource);
 			}
 			rawCache.clear();
 			ContinueModels();
@@ -1030,18 +993,18 @@ namespace DX12
 				if (err != RE::BSResource::ErrorCode::kNone || !modelRoot) {
 					uint32_t ignored = 0;
 					RecordRejection(fresh->rejections, ignored, "NIF unavailable or unsupported");
-					fresh->missing.emplace_back(-1, "NIF unavailable or unsupported");
+					++fresh->missing;
 				} else {
 					uint32_t ordinal = 0;
 					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh);
-					if (fresh->shapes.empty() && fresh->missing.empty()) {
+					if (fresh->shapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
 						RecordRejection(fresh->rejections, ignored, "no supported opaque rigid triangles");
-						fresh->missing.emplace_back(-1, "no supported opaque rigid triangles");
+						++fresh->missing;
 					}
 				}
 				extraction = fresh;
-				fresh->bytes += 256ull + placement.nifPath.size() + fresh->missing.size() * 96ull;
+				fresh->bytes += 256ull + placement.nifPath.size();
 				if (fresh->bytes <= kMaxDecodedCacheBytes - modelCacheBytes) {
 					modelCacheBytes += fresh->bytes;
 					modelCache.emplace(placement.nifPath, extraction);
@@ -1063,17 +1026,7 @@ namespace DX12
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, reason, count);
 				pub.unlocalizedRejections += count;
 			}
-			for (const auto& [blockIdx, reason] : extraction->missing) {
-				if (pub.missingShapes.size() >= kMaxMissingShapes)
-					break;
-				MissingNifShapeDescriptor entry;
-				entry.referencePlugin = placement.refPlugin.substr(0, 128);
-				entry.referenceLocal = placement.refLocal;
-				entry.nifPath = placement.nifPath;
-				entry.blockIndex = blockIdx;
-				entry.reason = reason.substr(0, 80);
-				pub.missingShapes.push_back(std::move(entry));
-			}
+			pub.missingShapes = uint32_t(std::min<size_t>(kMaxMissingShapes, size_t(pub.missingShapes) + extraction->missing));
 
 			for (const auto& modelShape : extraction->shapes) {
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
@@ -1085,7 +1038,7 @@ namespace DX12
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.refPlugin, placement.refLocal, placement.nifPath, int32_t(modelShape.ordinal));
+					placement.nifPath);
 			}
 		}
 

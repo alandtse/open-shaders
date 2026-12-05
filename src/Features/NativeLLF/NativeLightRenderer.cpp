@@ -77,7 +77,7 @@ namespace NativeLLF
 			return;
 		// The producer hook already submitted observations. Acquisition only pins a complete immutable publication for this render frame.
 		const auto frame = graphics->GetFrameCount();
-		clusters.Request(frame, Get().AcquireFrame(frame));
+		clusters.Request(Get().AcquireFrame(frame));
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)

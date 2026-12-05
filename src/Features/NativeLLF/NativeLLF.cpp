@@ -675,7 +675,6 @@ namespace NativeLLF
 			frame->cell = input.cell;
 			frame->scope = input.scope;
 			frame->sceneIdentity = input.sceneIdentity;
-			frame->eyePositions = input.eyes;
 			frame->particleDetectionEnabled = input.particleDetection;
 			frame->settings = input.settings;
 			frame->forcePortalStrict = input.forcePortalStrict;
@@ -863,10 +862,6 @@ namespace NativeLLF
 				record.light.radius = particle.radius;
 				record.light.flags = particle.lightFlags.underlying();
 				record.light.nativeSpot = particle.nativeSpot;
-				record.spot = particle.lightFlags.any(F::Spot);
-				record.projectionValid = particle.nativeSpot.w > 0.0f;
-				if (record.spot && !record.projectionValid)
-					continue;
 				frame->sources.push_back(std::move(record));
 				frame->raster.push_back(particle);
 			}
@@ -1055,7 +1050,6 @@ namespace NativeLLF
 					return;
 				light.unifiedCount = count;
 				source.authoredShadowCaster = hasAuthored;
-				source.distinctSources = distinct;
 				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, nonParticleSources,
 					!particleMembers.empty(), frame->rtShadowsOverdrive);
 				source.particleSources.assign(particleMembers.begin(), particleMembers.end());

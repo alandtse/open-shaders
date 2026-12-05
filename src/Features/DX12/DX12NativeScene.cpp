@@ -442,7 +442,6 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	                             std::format("{:06X}:{}", reference->GetLocalFormID(), file->GetFilename()) :
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
-	candidate.requiresStability = true;
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
@@ -670,13 +669,13 @@ std::optional<DX12Native::FogInputs> DX12NativeScene::CaptureFogInputs(uint32_t 
 
 void DX12NativeScene::RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs)
 {
-	if (!fogGrids[stream] || !globals::game::cameraNear || !globals::game::cameraFar)
+	if (!fogGrids[stream])
 		return;
 	const auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inputs.inventory);
 	auto observed = inputs;
 	observed.clusterOwner = cluster.owner;
 	fogVisibility[stream].Request(globals::d3d::device, globals::d3d::context, *fogGrids[stream], observed,
-		cluster.resource, cluster.size.data(), *globals::game::cameraNear, *globals::game::cameraFar);
+		cluster.resource, cluster.size.data());
 }
 
 void DX12NativeScene::PrepareFogVisibility()

@@ -251,8 +251,8 @@ namespace DX12
 		tile->hasUnattachedCells = publication.hasUnattachedCells;
 		tile->failureReason = std::move(publication.failureReason);
 		tile->rejectionReasons = std::move(publication.rejectionReasons);
-		tile->nifSources = std::move(publication.nifSources);
-		tile->missingShapes = std::move(publication.missingShapes);
+		tile->nifSources = publication.nifSources;
+		tile->missingShapes = publication.missingShapes;
 		// Transfer validated immutable GPU-scene inputs without repeating worker validation.
 		tile->shapes = std::move(publication.shapes);
 		tile->bytes = publication.geometryBytes;
@@ -698,9 +698,9 @@ namespace
 					if (globals::state && globals::state->IsDeveloperMode() && tile->unlocalizedRejections)
 						ImGui::Text(T("menu.dx12.resources.unlocalized", "Unlocalized rejection events: %u"), tile->unlocalizedRejections);
 				}
-				if (tile && (!tile->nifSources.empty() || !tile->missingShapes.empty()))
+				if (tile && (tile->nifSources || tile->missingShapes))
 					ImGui::Text(T("menu.dx12.resources.tooltip.nif_sources", "NIF sources: %zu | Missing shape references: %zu"),
-						tile->nifSources.size(), tile->missingShapes.size());
+						size_t(tile->nifSources), size_t(tile->missingShapes));
 				if (tile && !tile->failureReason.empty())
 					ImGui::TextWrapped(T("menu.dx12.resources.tooltip.last_reason", "Last reason: %s"), tile->failureReason.c_str());
 				if (tile && globals::state && globals::state->IsDeveloperMode())

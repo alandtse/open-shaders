@@ -28,11 +28,10 @@ namespace DX12Native
 		~NativeClusters();
 
 		/** @brief Offer an immutable scene membership; GPU completion schedules further batches. */
-		void Request(uint32_t frame, std::shared_ptr<const NativeLLF::Frame> inventory);
+		void Request(std::shared_ptr<const NativeLLF::Frame> inventory);
 		/** @brief Nonblocking acquisition for the current ordered inventory. */
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
-		ClusterResource GetResource(uint32_t frame) const;
 		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;
 		void Reset();
 		json GetStatus() const;
