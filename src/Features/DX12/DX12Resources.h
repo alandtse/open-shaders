@@ -236,8 +236,6 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 	bool IsActive() const;
 	/** @brief True while the main-thread loading menu notification is active. */
 	bool IsLoading() const { return loadingActive.load(std::memory_order_acquire); }
-	/** @brief Returns the most recent prepared-light publication. */
-	std::vector<DX12::PreparedLight> GetPreparedLights() const;
 	/** @brief Collect an immutable grid's ordered light selection without engine access. */
 	static std::vector<DX12::PreparedLight> CollectPreparedLights(const DX12::Grid& grid);
 	/** @brief In-memory generation timings for active 3x3, predictive sides and corners. */

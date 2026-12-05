@@ -1276,7 +1276,7 @@ void DX12Resources::Reset()
 	}
 	if (!destination)
 		return;
-	if (!globals::features::dx12NativeScene.AllowsScenePreparation(destination->worldspace)) {
+	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1326,7 +1326,7 @@ void DX12Resources::PreShadowMaps()
 	const auto location = Util::GetPlayerSpatialLocation();
 	if (!location)
 		return;
-	if (!globals::features::dx12NativeScene.AllowsScenePreparation(location->cell->IsExteriorCell())) {
+	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1393,11 +1393,6 @@ void DX12Resources::OnRuntimeDisabled()
 		CancelPreparationWork();
 		worker.reset();
 	}
-}
-
-std::vector<DX12::PreparedLight> DX12Resources::GetPreparedLights() const
-{
-	return CollectPreparedLights(*grid.Snapshot());
 }
 
 std::vector<DX12::PreparedLight> DX12Resources::CollectPreparedLights(const DX12::Grid& current)

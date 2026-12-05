@@ -176,17 +176,12 @@ bool DX12NativeScene::AllowsNativeSceneWork() const
 	return globals::features::dx12Control.UsesNativeLLF();
 }
 
-bool DX12NativeScene::AllowsOutdoorContribution() const
-{
-	return globals::features::dx12Control.UsesNativeLLF();
-}
-
 bool DX12NativeScene::CanOffloadShadowsInCurrentCell() const
 {
 	if (globals::game::ui && globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
 		return false;
 	const auto* cell = Util::GetPlayerCell();
-	return cell && AllowsScenePreparation(cell->IsExteriorCell());
+	return cell && AllowsNativeSceneWork();
 }
 
 bool DX12NativeScene::IsNativeFrameReady() const
@@ -773,13 +768,4 @@ uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
 		return DX12Native::kNoLightShadow;
 	const uint32_t slot = inventory->raster[index].nativeShadow;
 	return slot < boundCurrent->visibilityLightCount ? slot : DX12Native::kNoLightShadow;
-}
-
-uint32_t DX12NativeScene::NativeShadowSlotForSource(uint32_t frame, const RE::NiLight* source) const
-{
-	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!inventory)
-		return DX12Native::kNoLightShadow;
-	const auto it = inventory->sourceIndices.find(reinterpret_cast<uintptr_t>(source));
-	return it == inventory->sourceIndices.end() ? DX12Native::kNoLightShadow : NativeShadowSlot(frame, it->second);
 }
