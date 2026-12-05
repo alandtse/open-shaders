@@ -1181,7 +1181,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		refractionColor = Color::SceneGammaToLinear(refractionColor);
 #				if defined(EXP_HEIGHT_FOG)
 	// Match the dry bank's optional scene fade before mixing refraction with surface lighting.
-	if (SharedData::PostWaterComposite && !SharedData::physSkyData.enabled && SharedData::exponentialHeightFogSettings.respectVanillaFogFade)
+	if (SharedData::PostWaterComposite && !SharedData::physSkyData.enabled &&
+		(!SharedData::exponentialHeightFogSettings.enabled || SharedData::exponentialHeightFogSettings.respectVanillaFogFade))
 		refractionColor = Color::BlendFog(refractionColor, 0.0.xxx, 0.0, PosAdjust[eyeIndex].w, 1.0);
 #				endif
 
