@@ -37,6 +37,7 @@ namespace DX12Native
 			float reach, nearExclusionRadius;
 			uint32_t overdrive, characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
+			uint32_t staticValidationPhase;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		// Modes 1/2 = finite normal/reversed; 3/4 = infinite normal/reversed.
@@ -435,7 +436,8 @@ namespace DX12Native
 				width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse), maskWidth, maskHeight, lightSlotCount,
 				controls.reach, controls.nearExclusionRadius, controls.overdrive ? 1u : 0u, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 				{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
-				{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] }
+				{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
+				frame & 3u
 			};
 			WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 

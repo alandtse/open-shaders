@@ -1,1 +1,404 @@
-#include "ShadowTrace.hlsli"
+#include "Common/NativeRayVisibility.hlsli"
+#include "Common/NativeClusterLayout.hlsli"
+RaytracingAccelerationStructure Scene : register(t0);
+StructuredBuffer<float4> Lights : register(t2);
+RaytracingAccelerationStructure CharacterScene : register(t3);
+Texture2D<uint> WorldClusterWords : register(t4);
+StructuredBuffer<uint2> ShadowSourceWords : register(t5);
+#ifdef NATIVE_LIGHT_SLICES
+RWTexture2DArray<uint> LightMask : register(u0);
+#endif
+cbuffer ShadowInputs : register(b0)
+{
+	row_major float4x4 InverseProjection;
+	row_major float4x4 InverseView;
+	float4 PositionAdjust;
+	uint2 Size;
+	uint LightCount;
+	uint ProjectionMode;
+	uint2 PhysicalSize;
+	uint LightSlotCount;
+	float ShadowReach;
+	float NearExclusionRadius;
+	uint NativeOverdrive;
+	uint CharacterCastersEnabled;
+	uint UseWorldClusters;
+	float4 DynamicBoundsMin;
+	float4 DynamicBoundsMax;
+	uint StaticValidationPhase;
+};
+static const uint LightStride = 4u;
+#include "Common/NativeLightCone.hlsli"
+#include "Common/NativeShadowRT.hlsli"
+static const float FadeRange = kRayTracedFade;
+float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShadowReach; }
+static const uint kTileThreads = 64u;
+static const uint kTileLightWordCount = 128u;
+static const uint kTileCullThreshold = 32u;
+groupshared uint TileMinimumOrdered[3];
+groupshared uint TileMaximumOrdered[3];
+groupshared uint TileLightMask[kTileLightWordCount];
+
+// The resident TLAS currently contains admitted opaque triangles. A closest
+// hit (not an any-hit shadow query) supplies the primary receiver position.
+// The current-frame visibility is consumed directly; no raster-depth gate.
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, out uint2 surface)
+{
+	surface = uint2(0xffffffffu, 0xffffffffu);
+	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
+	while (query.Proceed()) {}
+	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return -1.0f;
+	surface = uint2(query.CommittedInstanceIndex(), query.CommittedGeometryIndex());
+	return query.CommittedRayT();
+}
+
+bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver)
+{
+	world = 0;
+	surface = uint2(0xffffffffu, 0xffffffffu);
+	dynamicReceiver = false;
+	if (any(packed >= PhysicalSize))
+		return false;
+	const uint2 p = packed;
+	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
+	clip.y = -clip.y;
+	// The CPU classifies standard perspective/orthographic projections from
+	// the exact inverse matrix. Pixel-dependent projections use the same
+	// homogeneous endpoint test as before, independent of the Reverse Z toggle.
+	float4 nearView, directionView;
+	bool infiniteFar;
+	[branch] if (ProjectionMode != 0u) {
+		const bool reversed = (ProjectionMode & 1u) == 0u;
+		infiniteFar = ProjectionMode >= 3u;
+		nearView = mul(InverseProjection, float4(clip, reversed ? 1.0f : 0.0f, 1.0f));
+		directionView = mul(InverseProjection, float4(clip, infiniteFar ? 0.5f : (reversed ? 0.0f : 1.0f), 1.0f));
+	} else {
+		const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
+		const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
+		if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
+			return false;
+		const bool reversed = abs(endpoint0.z) * abs(endpoint1.w) > abs(endpoint1.z) * abs(endpoint0.w);
+		nearView = reversed ? endpoint1 : endpoint0;
+		const float4 farView = reversed ? endpoint0 : endpoint1;
+		infiniteFar = farView.w == 0.0f;
+		directionView = infiniteFar ? mul(InverseProjection, float4(clip, 0.5f, 1.0f)) : farView;
+	}
+	if (!all(isfinite(nearView)))
+		return false;
+	if (abs(nearView.w) < 1e-8f)
+		return false;
+	const float4 nearWorld = mul(InverseView, float4(nearView.xyz / nearView.w, 1.0f));
+	if (!all(isfinite(nearWorld)) || abs(nearWorld.w) < 1e-8f)
+		return false;
+	const float3 origin = nearWorld.xyz / nearWorld.w;
+	// For an infinite far plane, use an interior point to establish the
+	// outward direction and the largest finite DXR ray extent.
+	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
+		return false;
+	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));
+	if (!all(isfinite(directionWorld)) || abs(directionWorld.w) < 1e-8f)
+		return false;
+	const float3 segment = directionWorld.xyz / directionWorld.w - origin;
+	const float lengthSquared = dot(segment, segment);
+	if (!isfinite(lengthSquared) || lengthSquared <= 1e-8f)
+		return false;
+	RayDesc ray;
+	ray.Origin = origin + PositionAdjust.xyz;
+	ray.Direction = segment * rsqrt(lengthSquared);
+	ray.TMin = 0.0f;
+	ray.TMax = infiniteFar ? 3.402823466e+38f : sqrt(lengthSquared);
+	if (!all(isfinite(ray.Origin)))
+		return false;
+	const float primaryMax = ray.TMax;
+	float hit = ClosestReceiverDistance(Scene, ray, surface);
+	if (CharacterCastersEnabled != 0u) {
+		if (hit >= 0.0f)
+			ray.TMax = min(ray.TMax, hit);
+		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
+			uint2 movingSurface;
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingSurface);
+			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
+				hit = moving;
+				dynamicReceiver = true;
+			}
+		}
+	}
+	// The native ray segment already enforces the camera near/far clip bounds.
+	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
+		return false;
+	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
+	return all(isfinite(world));
+}
+
+
+uint OrderedFloat(float value)
+{
+	const uint bits = asuint(value);
+	return bits ^ ((bits & 0x80000000u) != 0u ? 0xffffffffu : 0x80000000u);
+}
+
+float DecodeOrderedFloat(uint value)
+{
+	return asfloat(value ^ ((value & 0x80000000u) != 0u ? 0x80000000u : 0xffffffffu));
+}
+
+void BuildTileLightMask(uint lane, bool valid, float3 world)
+{
+	const float extreme = 3.402823466e+38f;
+	const bool finiteReceiver = valid && all(isfinite(world));
+	const uint wordCount = (LightCount + 31u) / 32u;
+	if (lane < 3u) {
+		TileMinimumOrdered[lane] = OrderedFloat(extreme);
+		TileMaximumOrdered[lane] = OrderedFloat(-extreme);
+	}
+	for (uint word = lane; word < wordCount; word += kTileThreads)
+		TileLightMask[word] = 0u;
+	GroupMemoryBarrierWithGroupSync();
+
+	const float3 waveLower = WaveActiveMin(finiteReceiver ? world : float3(extreme, extreme, extreme));
+	const float3 waveUpper = WaveActiveMax(finiteReceiver ? world : float3(-extreme, -extreme, -extreme));
+	if (WaveIsFirstLane()) {
+		[unroll] for (uint axis = 0u; axis < 3u; ++axis)
+		{
+			InterlockedMin(TileMinimumOrdered[axis], OrderedFloat(waveLower[axis]));
+			InterlockedMax(TileMaximumOrdered[axis], OrderedFloat(waveUpper[axis]));
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	const float3 lower = float3(DecodeOrderedFloat(TileMinimumOrdered[0]), DecodeOrderedFloat(TileMinimumOrdered[1]), DecodeOrderedFloat(TileMinimumOrdered[2]));
+	const float3 upper = float3(DecodeOrderedFloat(TileMaximumOrdered[0]), DecodeOrderedFloat(TileMaximumOrdered[1]), DecodeOrderedFloat(TileMaximumOrdered[2]));
+	if (all(lower <= upper)) {
+		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
+		{
+			const float4 light = Lights[lightIndex * LightStride];
+			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
+			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
+			const float distanceSquared = dot(delta, delta);
+			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
+				InterlockedOr(TileLightMask[lightIndex / 32u], 1u << (lightIndex & 31u));
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+}
+
+// Static and dynamic secondary rays retain their respective original ranges.
+// Only the static query is eligible for spatial approximation.
+RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, float exclusionRadius)
+{
+	RayDesc ray;
+	ray.Origin = receiver + direction * kNativeRayMinDistance;
+	ray.Direction = direction;
+	ray.TMin = kNativeRayMinDistance;
+	ray.TMax = min(min(distance - kNativeRayMinDistance, kNativeRayMaxDistance),
+		distance - exclusionRadius - kNativeRayMinDistance);
+	return ray;
+}
+
+bool StaticOccluded(RayDesc ray)
+{
+	return ray.TMax > ray.TMin && IntersectsNativeScene(Scene, ray);
+}
+
+// A 4x4 region has four corner probes and one rotating interior validation
+// probe. All lanes first prove they are executing the same light and that
+// the hardware wave contains complete, linearly mapped 4x4 regions.
+// If any region is mixed/uncertain, the entire wave is refined exactly;
+// this also supplies an edge guard inside that wave. No inactive lane is
+// read and no group barrier is placed inside the divergent light loop.
+bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
+	uint2 surface, bool dynamicReceiver)
+{
+	const uint width = WaveGetLaneCount();
+	const uint waveLane = WaveGetLaneIndex();
+	const uint base = WaveReadLaneFirst(lane);
+	const uint firstLight = WaveReadLaneFirst(lightIndex);
+	const bool layout = (width == 32u || width == 64u) &&
+		(base % 32u == 0u) && base + width <= kTileThreads;
+	const bool complete = WaveActiveCountBits(true) == width;
+	const bool coherent = WaveActiveAllTrue(lane == base + waveLane &&
+		lightIndex == firstLight && !dynamicReceiver && ray.TMax > ray.TMin);
+	[branch] if (!layout || !complete || !coherent)
+		return StaticOccluded(ray);
+
+	const uint2 local = uint2(lane & 7u, lane >> 3u);
+	const uint2 tile = local & ~3u;
+	const uint start = tile.y * 8u + tile.x - base;
+	const uint2 inTile = local & 3u;
+	const uint2 id = WaveReadLaneAt(surface, start);
+	const float3 a = WaveReadLaneAt(world, start);
+	const float3 b = WaveReadLaneAt(world, start + 3u);
+	const float3 c = WaveReadLaneAt(world, start + 24u);
+	const float3 d = WaveReadLaneAt(world, start + 27u);
+	const float3 u = b - a, v = c - a;
+	const float3 normal = cross(u, v);
+	const float normal2 = dot(normal, normal);
+	const float span = max(length(u), length(v));
+	// A continuous, locally planar surface is required. Geometry identity,
+	// depth discontinuities, grazing or degenerate patches force exact rays.
+	const float tolerance = min(0.5f, max(0.02f, span * 0.02f));
+	const float2 uv = float2(inTile) / 3.0f;
+	const float3 expected = lerp(lerp(a, b, uv.x), lerp(c, d, uv.x), uv.y);
+	const float3 error = world - expected;
+	const bool receiverCoherent = all(surface == id) && isfinite(normal2) &&
+		normal2 > 1e-8f && isfinite(span) &&
+		abs(dot(world - a, normal)) <= tolerance * sqrt(normal2) &&
+		dot(error, error) <= max(0.25f, span * span * 0.04f);
+	[branch] if (!WaveActiveAllTrue(receiverCoherent))
+		return StaticOccluded(ray);
+
+	const uint phase = StaticValidationPhase & 3u;
+	const uint2 validation = uint2(1u + (phase & 1u), 1u + (phase >> 1u));
+	const bool corner = (inTile.x == 0u || inTile.x == 3u) &&
+		(inTile.y == 0u || inTile.y == 3u);
+	const bool probe = corner || all(inTile == validation);
+	bool hit = false;
+	[branch] if (probe)
+		hit = StaticOccluded(ray);
+
+	const uint value = hit ? 1u : 0u;
+	const uint first = WaveReadLaneAt(value, start);
+	const bool uniform = WaveReadLaneAt(value, start + 3u) == first &&
+		WaveReadLaneAt(value, start + 24u) == first &&
+		WaveReadLaneAt(value, start + 27u) == first &&
+		WaveReadLaneAt(value, start + validation.y * 8u + validation.x) == first;
+	// Never interpolate mixed samples. Exact rays on both sides stabilize
+	// the boundary; probes already evaluated above do not run twice.
+	[branch] if (!WaveActiveAllTrue(uniform))
+		return probe ? hit : StaticOccluded(ray);
+	return first != 0u;
+}
+
+bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 surface,
+	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius)
+{
+	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
+	if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
+		return true;
+
+	// Identical dynamic query and conservative bounds check to the existing
+	// NativeEmitterOccludedBounded path. No dynamic sampling or approximation.
+	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
+	return CharacterCastersEnabled != 0u && ray.TMax > ray.TMin &&
+		NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
+		IntersectsNativeScene(CharacterScene, ray);
+}
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+	const uint2 packed = id.xy;
+	float3 world;
+	uint2 surface;
+	bool dynamicReceiver;
+	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver);
+	// All lanes participate before rejecting invalid receivers; large inventories
+	// fall back to the complete ordered light loop rather than dropping lights.
+	const bool tiled = NativeOverdrive != 0u && UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+	if (tiled)
+		BuildTileLightMask(lane, valid, world);
+	if (any(packed >= PhysicalSize))
+		return;
+	// The texture has at least two words even for a single-light inventory.
+	const uint outputWords = max(2u, (LightSlotCount + 31u) / 32u);
+	if (!valid) {
+#ifdef NATIVE_LIGHT_SLICES
+		[loop] for (uint word = 0u; word < outputWords; ++word)
+			LightMask[uint3(packed, word)] = 0u;
+#endif
+		return;
+	}
+	uint cluster = 0u;
+	bool clustered = false;
+	[branch] if (UseWorldClusters != 0u)
+		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
+	// The producer supplies a shadow eligibility bitset and compact rank prefix.
+	// Intersect the existing conservative world-cluster words and visit set bits.
+	uint sourceWord = 0u;
+	uint candidateBits = 0u;
+	uint2 shadowWord = 0u;
+	// Out-of-grid receivers deliberately retain the full candidate loop.
+	// Exactly one invocation owns this pixel. Publish every word, including
+	// empty gaps and padding, without a separate full-array clear.
+#ifdef NATIVE_LIGHT_SLICES
+	uint outputWord = 0u;
+	uint occludedBits = 0u;
+#endif
+	[loop] for (uint i = 0; i < LightCount;)
+	{
+		uint lightIndex;
+		[branch] if (clustered) {
+			[loop] while (candidateBits == 0u && sourceWord < kClusterMaskWords) {
+				shadowWord = ShadowSourceWords[sourceWord];
+				if (shadowWord.x != 0u)
+					candidateBits = shadowWord.x & WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
+				++sourceWord;
+			}
+			if (candidateBits == 0u)
+				break;
+			const uint bit = 1u << uint(firstbitlow(candidateBits));
+			lightIndex = shadowWord.y + countbits(shadowWord.x & (bit - 1u));
+			candidateBits &= candidateBits - 1u;
+			i = lightIndex + 1u;
+		} else {
+			if (tiled) {
+				const uint word = i / 32u;
+				const uint candidates = TileLightMask[word];
+				const uint remaining = candidates & (0xffffffffu << (i & 31u));
+				if (remaining == 0u) {
+					i = (word + 1u) * 32u;
+					continue;
+				}
+				i = word * 32u + uint(firstbitlow(remaining));
+			}
+			lightIndex = i++;
+		}
+#ifdef NATIVE_LIGHT_SLICES
+		const uint wordIndex = lightIndex >> 5u;
+		[loop] while (outputWord < wordIndex) {
+			LightMask[uint3(packed, outputWord)] = occludedBits;
+			++outputWord;
+			occludedBits = 0u;
+		}
+#endif
+		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
+		float3 delta = light.xyz - world;
+		float d2 = dot(delta, delta);
+		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
+			continue;
+		// Native reach is shadow-only; multiplier 1.0 preserves the light's vanilla radius.
+		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
+		if (d2 > radius * radius)
+			continue;
+		float d = sqrt(d2);
+		if (d >= radius)
+			continue;
+		const float4 emission = Lights[lightIndex * LightStride + 1u];
+		const float fraction = FadeRange;
+		float fade = fraction <= 0.0f ? 1.0f :
+		                                saturate((radius - d) / max(radius * fraction, 1e-4f));
+		const float gradualFalloff = fade;
+		float weight = emission.x * gradualFalloff / max(d2 + emission.y, 1.0f);
+		weight *= NativeConeFalloff(Lights[lightIndex * LightStride + 2u], delta);
+		if (weight <= 0 || !isfinite(weight))
+			continue;
+
+		const float exclusionRadius = NativeOverdrive != 0u ?
+		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
+		                                  NearExclusionRadius;
+		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
+			delta / d, d, exclusionRadius);
+		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
+#ifdef NATIVE_LIGHT_SLICES
+		if (lightIndex < LightSlotCount && visibility < 1.0f)
+			occludedBits |= 1u << (lightIndex & 31u);
+#endif
+	}
+#ifdef NATIVE_LIGHT_SLICES
+	[loop] while (outputWord < outputWords) {
+		LightMask[uint3(packed, outputWord)] = occludedBits;
+		++outputWord;
+		occludedBits = 0u;
+	}
+#endif
+}
