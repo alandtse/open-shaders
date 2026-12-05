@@ -631,7 +631,8 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		return;
 	bool controlledCutout = false;
 	if (tested) {
-		for (auto* object = static_cast<RE::NiAVObject*>(&geometry); object; object = object->parent) {
+		uint32_t depth = 0;
+		for (auto* object = static_cast<RE::NiAVObject*>(&geometry); object && depth++ < 16u; object = object->parent) {
 			if (object->GetControllers()) {
 				controlledCutout = true;
 				break;

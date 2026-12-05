@@ -40,6 +40,7 @@ namespace DX12Native
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0, opaqueIndexCount = 0, alphaGroup = UINT32_MAX;
 		std::vector<uint32_t> topologyIndices;
+		Util::ContentHash::Hash128 alphaCoverageKey{};
 		CasterBounds bounds;
 		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource, deformingSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
@@ -98,6 +99,10 @@ namespace DX12Native
 			std::vector<Vertex> vertices;
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices, coverage;
+			std::vector<std::shared_ptr<const AlphaImage>> alphaImages;
+			uint64_t alphaImageWords = 0;
+			Util::ContentHash::Hash128 alphaCoverageKey{};
+			uint64_t CoverageBytes() const { return (coverage.size() + alphaImageWords) * sizeof(uint32_t); }
 			uint32_t opaqueIndexCount = 0;
 			uint32_t parts = 0, rejected = 0;
 			CasterBounds bounds;
@@ -224,7 +229,7 @@ namespace DX12Native
 				property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 				return false;
 			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-			if ((!runtime.skinInstance && !property->flags.any(Flag::kCastShadows)) ||
+			if ((!allowUnskinnedDynamic && !runtime.skinInstance && !property->flags.any(Flag::kCastShadows)) ||
 				property->flags.any(Flag::kScreendoorAlphaFade) || property->flags.any(Flag::kRefraction) ||
 				property->flags.any(Flag::kTreeAnim) || property->flags.any(Flag::kDecal) ||
 				property->flags.any(Flag::kDynamicDecal))
@@ -404,15 +409,16 @@ namespace DX12Native
 			opaque.reserve(result.indices.size());
 			tested.reserve(result.indices.size());
 			std::vector<AlphaTriangle> records;
-			std::vector<uint32_t> imageWords;
 			std::map<const AlphaImage*, uint32_t> offsets;
 			size_t cursor = 0;
 			for (const auto& part : alphaParts) {
 				opaque.insert(opaque.end(), result.indices.begin() + cursor, result.indices.begin() + part.firstIndex);
 				cursor = part.firstIndex + part.indexCount;
-				const auto [found, inserted] = offsets.try_emplace(part.image.get(), uint32_t(imageWords.size()));
-				if (inserted)
-					imageWords.insert(imageWords.end(), part.image->words.begin(), part.image->words.end());
+				const auto [found, inserted] = offsets.try_emplace(part.image.get(), uint32_t(result.alphaImageWords));
+				if (inserted) {
+					result.alphaImages.push_back(part.image);
+					result.alphaImageWords += part.image->words.size();
+				}
 				for (size_t i = part.firstIndex; i < cursor; i += 3u) {
 					const auto a = result.indices[i], b = result.indices[i + 1u], c = result.indices[i + 2u];
 					tested.insert(tested.end(), { a, b, c });
@@ -425,14 +431,33 @@ namespace DX12Native
 			opaque.insert(opaque.end(), tested.begin(), tested.end());
 			result.indices = std::move(opaque);
 			const auto recordWords = uint32_t(records.size() * AlphaTriangle{}.size());
-			result.coverage.reserve(recordWords + imageWords.size());
+			result.coverage.reserve(recordWords);
 			for (auto& record : records) {
 				record[13] += recordWords;
 				result.coverage.insert(result.coverage.end(), record.begin(), record.end());
 			}
-			result.coverage.insert(result.coverage.end(), imageWords.begin(), imageWords.end());
+			result.alphaCoverageKey = Util::ContentHash::HashBytes(result.coverage.data(), result.coverage.size() * sizeof(uint32_t));
+			for (const auto& image : result.alphaImages)
+				result.alphaCoverageKey = Util::ContentHash::CombineHashes(result.alphaCoverageKey, image->fingerprint);
 			return result;
 		}
+		// Texture payloads remain shared until an immutable frame-slot table actually changes.
+		static void WriteAlphaCoverage(ID3D12Resource* resource, const Snapshot& snapshot)
+		{
+			void* mapped = nullptr;
+			const D3D12_RANGE noRead{};
+			DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
+			auto* cursor = static_cast<uint32_t*>(mapped);
+			std::memcpy(cursor, snapshot.coverage.data(), snapshot.coverage.size() * sizeof(uint32_t));
+			cursor += snapshot.coverage.size();
+			for (const auto& image : snapshot.alphaImages) {
+				std::memcpy(cursor, image->words.data(), image->words.size() * sizeof(uint32_t));
+				cursor += image->words.size();
+			}
+			const D3D12_RANGE written{ 0, static_cast<SIZE_T>(snapshot.CoverageBytes()) };
+			resource->Unmap(0, &written);
+		}
+
 		static Snapshot Capture(bool playerOnly)
 		{
 			Snapshot result;
@@ -850,7 +875,7 @@ namespace DX12Native
 				add(snapshot.bones.size() * sizeof(Bone), D3D12_RESOURCE_FLAG_NONE);
 				add(snapshot.indices.size() * sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE);
 				if (hasAlpha)
-					add(snapshot.coverage.size() * sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE);
+					add(snapshot.CoverageBytes(), D3D12_RESOURCE_FLAG_NONE);
 				add(sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_RESOURCE_FLAG_NONE);
 				const auto fits = [](const auto& resource, uint64_t bytes) {
 					return resource && resource->GetDesc().Width >= bytes;
@@ -861,7 +886,7 @@ namespace DX12Native
 				                   fits((*selected)->bind, snapshot.vertices.size() * sizeof(Vertex)) && fits((*selected)->palette, snapshot.bones.size() * sizeof(Bone)) &&
 				                   fits((*selected)->indices, snapshot.indices.size() * sizeof(uint32_t)) && fits((*selected)->instance, sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) &&
 				                   (hasAlpha == bool((*selected)->alphaCoverage)) &&
-				                   (!hasAlpha || fits((*selected)->alphaCoverage, snapshot.coverage.size() * sizeof(uint32_t)));
+				                   (!hasAlpha || fits((*selected)->alphaCoverage, snapshot.CoverageBytes()));
 				uint64_t tracked = 0;
 				for (const auto& pool : actorSlots)
 					for (const auto& slot : pool)
@@ -900,8 +925,12 @@ namespace DX12Native
 					next->bind = Table(device.get(), snapshot.vertices);
 					next->palette = Table(device.get(), snapshot.bones);
 					next->indices = Table(device.get(), snapshot.indices);
-					if (hasAlpha)
-						next->alphaCoverage = Table(device.get(), snapshot.coverage);
+					if (hasAlpha) {
+						next->alphaCoverage = Buffer(device.get(), snapshot.CoverageBytes(), D3D12_HEAP_TYPE_UPLOAD,
+							D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+						WriteAlphaCoverage(next->alphaCoverage.get(), snapshot);
+						next->alphaCoverageKey = snapshot.alphaCoverageKey;
+					}
 					const auto buffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state) {
 						return Buffer(device.get(), bytes, D3D12_HEAP_TYPE_DEFAULT, state, uav);
 					};
@@ -914,8 +943,10 @@ namespace DX12Native
 					UpdateTable(next->palette.get(), snapshot.bones);
 					if (!refit)
 						UpdateTable(next->indices.get(), snapshot.indices);
-					if (hasAlpha)
-						UpdateTable(next->alphaCoverage.get(), snapshot.coverage);
+					if (hasAlpha && next->alphaCoverageKey != snapshot.alphaCoverageKey) {
+						WriteAlphaCoverage(next->alphaCoverage.get(), snapshot);
+						next->alphaCoverageKey = snapshot.alphaCoverageKey;
+					}
 				}
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;

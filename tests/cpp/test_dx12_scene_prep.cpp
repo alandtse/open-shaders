@@ -238,7 +238,8 @@ TEST_CASE("Alpha BLAS keys distinguish opaque triangles from cutouts", "[dx12][a
 {
 	const std::array<float, 9> positions{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
 	const std::array<uint32_t, 3> indices{ 0, 1, 2 };
-	const auto p = std::as_bytes(std::span(positions)), i = std::as_bytes(std::span(indices));
+	const auto p = std::as_bytes(std::span(positions));
+	const auto i = std::as_bytes(std::span(indices));
 	CHECK_FALSE(DX12::MeshKey(p, i) == DX12::MeshKey(p, i, true));
 	CHECK(DX12::MeshKey(p, i, true) == DX12::MeshKey(p, i, true));
 }
