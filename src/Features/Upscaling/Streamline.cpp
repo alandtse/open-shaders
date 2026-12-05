@@ -31,18 +31,13 @@
 namespace
 {
 	/**
-	 * @brief The world camera's frame from the engine camera table, which keys entries on (camera, useJitter):
-	 * the jittered entry the scene draws with, else the unjittered one; nullopt in VR or when neither exists.
+	 * @brief The world camera's frame from the engine camera table; nullopt in VR or when the table has no entry.
 	 */
 	std::optional<UpscalingCamera::CameraFrame> GetWorldCameraFrame()
 	{
-		const auto* camera = RE::Main::WorldRootCamera();
-		if (globals::game::isVR || !camera)
+		if (globals::game::isVR)
 			return std::nullopt;
-		auto* state = globals::game::graphicsState;
-		auto* match = state->FindCameraDataCache(camera, true);
-		if (!match)
-			match = state->FindCameraDataCache(camera, false);
+		auto* match = Util::FindWorldCameraEntry();
 		if (!match)
 			return std::nullopt;
 		const auto& view = *match->GetViewData();
