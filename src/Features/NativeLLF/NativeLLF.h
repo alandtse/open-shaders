@@ -26,6 +26,7 @@ namespace NativeLLF
 		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
 		bool authoredShadowCaster = false;
+		bool proximityShadowCaster = false;
 		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
 		uint32_t distinctSources = 1;
@@ -56,7 +57,7 @@ namespace NativeLLF
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;
 		bool forcePortalStrict = false;
-		bool rtShadowsOverdrive = false;
+		bool rtShadowsOverdrive = false, dynamicProximityShadows = true;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint64_t groupingPublications = 0;

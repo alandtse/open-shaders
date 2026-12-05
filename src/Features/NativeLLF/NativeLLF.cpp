@@ -473,7 +473,8 @@ namespace NativeLLF
 			bool enabled = false;
 		};
 		uint32_t frame = 0, cell = 0, scope = 0, interval = 1;
-		bool rtShadowsOverdrive = false;
+		bool rtShadowsOverdrive = false, dynamicProximityShadows = true;
+		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
 		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0;
 		bool forcePortalStrict = false, particleDetection = false;
@@ -681,6 +682,7 @@ namespace NativeLLF
 			frame->settings = input.settings;
 			frame->forcePortalStrict = input.forcePortalStrict;
 			frame->rtShadowsOverdrive = input.rtShadowsOverdrive;
+			frame->dynamicProximityShadows = input.dynamicProximityShadows;
 			frame->contextEpoch = input.contextEpoch;
 			frame->settingsRevision = input.settingsRevision;
 
@@ -1183,6 +1185,39 @@ namespace NativeLLF
 			frame->groupingPublications = owner->groupingPublications;
 			frame->backgroundGroupingPublications = owner->groupingPublications;
 			const auto& previous = owner->previous;
+			// Use only the previous immutable publication from this context for
+			// hysteresis. Never key by a compact slot, which can change each frame.
+			const auto proximityKey = [](const Source& source) -> uint64_t {
+				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
+			};
+			std::unordered_set<uint64_t> heldProximity;
+			if (previous && previous->cell == frame->cell && previous->contextEpoch == frame->contextEpoch &&
+				previous->dynamicProximityShadows) {
+				for (const auto& source : previous->sources)
+					if (source.proximityShadowCaster)
+						if (const auto key = proximityKey(source))
+							heldProximity.insert(key);
+			}
+			uint32_t proximityCount = 0;
+			if (frame->dynamicProximityShadows && observation->playerPosition) {
+				const auto& player = *observation->playerPosition;
+				for (auto& source : frame->sources) {
+					auto& light = source.light;
+					if (light.nativeShadowEligible || source.spot || !source.particleSources.empty())
+						continue;
+					const double dx = double(player.x) - light.position.x;
+					const double dy = double(player.y) - light.position.y;
+					const double dz = double(player.z) - light.position.z;
+					const auto key = proximityKey(source);
+					source.proximityShadowCaster = DX12Native::ProximityShadowEligible(dx * dx + dy * dy + dz * dz,
+						light.radius, key != 0 && heldProximity.contains(key));
+					if (source.proximityShadowCaster) {
+						light.nativeShadowEligible = true;
+						++proximityCount;
+					}
+				}
+			}
+			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
 			frame->nativeLights.reserve(frame->sources.size());
 			frame->packedEmitters.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
@@ -1411,7 +1446,8 @@ namespace NativeLLF
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings() &&
 			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
-			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive())
+			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive() &&
+			candidate->dynamicProximityShadows == scene.DynamicProximityShadows())
 			selected = candidate;
 		return selected;
 	}
@@ -1494,6 +1530,12 @@ namespace NativeLLF
 		input->interval = scene.NativeLLFObservationInterval();
 		input->forcePortalStrict = scene.ForcePortalStrict();
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
+		input->dynamicProximityShadows = scene.DynamicProximityShadows();
+		if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
+			const auto position = player->GetPosition();
+			if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z))
+				input->playerPosition = position;
+		}
 		input->particleDetection = particleInput.DetectionEnabled();
 		const int eyeCount = static_cast<int>(Util::EyeCount());
 		for (int i = 0; i < eyeCount; ++i) {
