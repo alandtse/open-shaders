@@ -600,6 +600,18 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	const auto* property = runtime.shaderProperty.get();
 	if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 		return;
+	// A shape already held at this exact pose is drawn in every pass of every frame; its key answers it before the owner walk, the strings and the candidate.
+	const auto counts = tri->GetTrishapeRuntimeData();
+	const auto& world = geometry.world;
+	std::array<float, 13> pose{ world.scale, world.translate.x, world.translate.y, world.translate.z };
+	for (uint32_t row = 0; row < 3; ++row)
+		for (uint32_t col = 0; col < 3; ++col)
+			pose[4 + 3 * row + col] = world.rotate.entry[row][col];
+	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
+		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount);
+	const auto grid = globals::features::dx12Resources.GetGrid();
+	if (grid && geometryCapture.Holds(heldKey, *grid))
+		return;
 	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const RE::TESForm* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
@@ -621,7 +633,6 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	auto desc = runtime.vertexDesc;
 	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
 		return;
-	const auto counts = tri->GetTrishapeRuntimeData();
 	const uint32_t stride = desc.GetSize();
 	if (stride < 16 || stride > 256 || !counts.vertexCount || !counts.triangleCount ||
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
@@ -633,6 +644,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
+	candidate.heldKey = heldKey;
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
 	candidate.triangleCount = counts.triangleCount;
@@ -649,7 +661,7 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	const uint32_t frame = globals::game::graphicsState ?
 	                           globals::game::graphicsState->GetFrameCount() :
 	                           0;
-	geometryCapture.Observe(candidate, frame, globals::features::dx12Resources.GetGrid());
+	geometryCapture.Observe(candidate, frame, grid);
 }
 
 void DX12NativeScene::OnLoadingMenuEvent(bool opening)

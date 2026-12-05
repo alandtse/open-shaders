@@ -1,12 +1,15 @@
 #pragma once
 
 #include "DX12Resources.h"
+#include "HeldGeometryPolicy.h"
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,6 +27,8 @@ namespace DX12Native
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
 		float centerX = 0, centerY = 0;
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
+		// Key of the drawn shape, unset when not computed.
+		std::optional<HeldGeometryKey> heldKey;
 	};
 
 	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
@@ -38,6 +43,8 @@ namespace DX12Native
 		/** @brief No D3D calls, GPU readbacks or waits. */
 		void Observe(const RuntimeGeometryCandidate& candidate, uint32_t frame,
 			const std::shared_ptr<const DX12::Grid>& grid);
+		/** @brief True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock. */
+		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
 		void Reset();
 
 	private:
@@ -54,12 +61,15 @@ namespace DX12Native
 		};
 		bool Process(const Packet& packet);
 		void Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept;
+		void Invalidate() noexcept;
 
 		std::mutex mutex;
 		std::condition_variable finished;
 		size_t outstanding = 0;
 		bool closing = false;
 		std::unordered_set<uint64_t> captured;
+		std::unordered_set<uint64_t> pending;
+		std::atomic<uint64_t> holdEpoch{ 0 };
 		std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> stableObservations;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
