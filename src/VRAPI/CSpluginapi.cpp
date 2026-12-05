@@ -1,13 +1,25 @@
 #include "VRAPI/CSpluginapi.h"
 
+#include "CSEditor/EditorWindow.h"
 #include "Feature.h"
+#include "Features/CSEditor.h"
+#include "Features/Effects11.h"
+#if defined(ENABLE_EFFECTS11)
+#	include "Features/Effects11/Editor/Effects11Editor.h"
+#endif
 #include "Features/LightLimitFix.h"
+#include "Features/PerformanceOverlay.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/Wind/Wind.h"
 #include "Globals.h"
+#include "Menu.h"
+#include "Menu/HomePageRenderer.h"
+#include "Menu/MenuActionControls.h"
+#include "PostProcessingMode.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/SettingsPatch.h"
 
@@ -40,6 +52,91 @@ namespace CSPluginAPI
 		std::map<std::string, json> stagedPatches;
 
 		CSInterface001 g_interface001;
+		constexpr std::size_t kMenuActionCount = static_cast<std::size_t>(MenuAction::kEffects11Editor) + 1;
+		MenuActionControls<MenuActionState, kMenuActionCount> menuActions;
+		std::atomic<bool> publishMenuActions{ false };
+
+		MenuActionState ToActionState(bool active)
+		{
+			return active ? MenuActionState::kActive : MenuActionState::kInactive;
+		}
+
+		MenuActionState ReadMenuActionState(const Menu& menu, MenuAction action)
+		{
+			switch (action) {
+			case MenuAction::kMainMenu:
+				return ToActionState(menu.IsOpen());
+			case MenuAction::kEditor:
+				if (const auto* editor = EditorWindow::GetSingleton(); editor && globals::features::csEditor.loaded)
+					return ToActionState(editor->open);
+				break;
+			case MenuAction::kPerformanceOverlay:
+				if (auto& overlay = globals::features::performanceOverlay; overlay.loaded)
+					return ToActionState(overlay.IsOverlayVisible());
+				break;
+			case MenuAction::kEffects:
+				if (const auto* cache = globals::shaderCache)
+					return ToActionState(cache->IsEnabled());
+				break;
+			case MenuAction::kEffects11:
+#if defined(ENABLE_EFFECTS11)
+				if (globals::features::effects11.loaded)
+					return ToActionState(PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11);
+#endif
+				break;
+			case MenuAction::kEffects11Editor:
+#if defined(ENABLE_EFFECTS11)
+				if (globals::features::effects11.loaded)
+					return ToActionState(Effects11Editor::GetSingleton().IsOpen());
+#endif
+				break;
+			}
+			return MenuActionState::kUnavailable;
+		}
+
+		void ApplyMenuAction(Menu& menu, MenuAction action, bool active)
+		{
+			const auto state = ReadMenuActionState(menu, action);
+			if (state == MenuActionState::kUnavailable || state == ToActionState(active))
+				return;
+
+			switch (action) {
+			case MenuAction::kMainMenu:
+				{
+					const auto* editor = EditorWindow::GetSingleton();
+					if (!active || !editor || !editor->open)
+						menu.SetVisible(active);
+					break;
+				}
+			case MenuAction::kEditor:
+				if (active) {
+					if (!HomePageRenderer::ShouldShowFirstTimeSetup())
+						CSEditor::ToggleEditorWindow();
+				} else if (auto* editor = EditorWindow::GetSingleton()) {
+					if (editor->IsInPreviewMode())
+						editor->ExitPreviewMode();
+					editor->RequestClose();
+				}
+				break;
+			case MenuAction::kPerformanceOverlay:
+				globals::features::performanceOverlay.SetShowInOverlay(active);
+				break;
+			case MenuAction::kEffects:
+				globals::shaderCache->SetEnabled(active);
+				break;
+			case MenuAction::kEffects11:
+#if defined(ENABLE_EFFECTS11)
+				globals::features::effects11.ToggleEnabled();
+#endif
+				break;
+			case MenuAction::kEffects11Editor:
+#if defined(ENABLE_EFFECTS11)
+				if (!active || !HomePageRenderer::ShouldShowFirstTimeSetup())
+					Effects11Editor::GetSingleton().Toggle();
+#endif
+				break;
+			}
+		}
 
 		bool IsValidInterfaceRequest(const SKSE::MessagingInterface::Message* message)
 		{
@@ -176,11 +273,51 @@ namespace CSPluginAPI
 			revisionNumber != CSInterfaceRevision001 &&
 			revisionNumber != CSInterfaceRevision002 &&
 			revisionNumber != CSInterfaceRevision003 &&
+			revisionNumber != CSInterfaceRevision004 &&
 			revisionNumber != CSInterfaceRevision) {
 			return nullptr;
 		}
 
+		if (revisionNumber == 0 || revisionNumber == CSInterfaceRevision005)
+			publishMenuActions.store(true, std::memory_order_relaxed);
 		return &g_interface001;
+	}
+
+	void PublishMenuActionStates(Menu& menu)
+	{
+		if (!publishMenuActions.load(std::memory_order_relaxed))
+			return;
+		for (std::size_t index = 0; index < kMenuActionCount; ++index)
+			menuActions.Publish(index, ReadMenuActionState(menu, static_cast<MenuAction>(index)));
+	}
+
+	bool IsNativeMenuHotkeyEnabled(MenuAction action)
+	{
+		return menuActions.IsHotkeyEnabled(static_cast<std::size_t>(action));
+	}
+
+	MenuActionState CSInterface001::GetMenuActionState(MenuAction action)
+	{
+		return menuActions.Read(static_cast<std::size_t>(action));
+	}
+
+	bool CSInterface001::SetMenuActionActive(MenuAction action, bool active)
+	{
+		if (GetMenuActionState(action) == MenuActionState::kUnavailable)
+			return false;
+		auto* menu = Menu::GetSingleton();
+		menu->RequestRenderTask([menu, action, active]() { ApplyMenuAction(*menu, action, active); });
+		return true;
+	}
+
+	bool CSInterface001::IsMenuHotkeyEnabled(MenuAction action)
+	{
+		return IsNativeMenuHotkeyEnabled(action);
+	}
+
+	bool CSInterface001::SetMenuHotkeyEnabled(MenuAction action, bool enabled)
+	{
+		return menuActions.SetHotkeyEnabled(static_cast<std::size_t>(action), enabled);
 	}
 
 	void ModMessageHandler(SKSE::MessagingInterface::Message* message)
