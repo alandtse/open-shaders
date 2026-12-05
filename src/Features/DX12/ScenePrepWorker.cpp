@@ -561,9 +561,9 @@ namespace DX12
 								uint32_t landOrdinal = kTerrainOrdinalBase;
 								for (uint32_t q = 0; q < 4; ++q) {
 									if (auto* meshNode = land->loadedData->mesh[q])
-										CaptureAttachedSubtree(meshNode, landOwner, {}, 0, {}, landOrdinal, 0, request, captureCache);
+										CaptureAttachedSubtree(meshNode, landOwner, {}, landOrdinal, 0, request, captureCache);
 									else if (auto* geom = land->loadedData->geom[q].get())
-										CaptureAttachedSubtree(geom, landOwner, {}, 0, {}, landOrdinal, 0, request, captureCache);
+										CaptureAttachedSubtree(geom, landOwner, {}, landOrdinal, 0, request, captureCache);
 								}
 							}
 						}
