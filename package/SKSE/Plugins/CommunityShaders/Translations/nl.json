@@ -6627,13 +6627,5 @@
     "ui.vr.color_coding_primary": "",
     "ui.vr.color_coding_secondary": "",
     "ui.vr.primary_controller": "",
-    "ui.vr.secondary_controller": "",
-    "feature.wetness_effects.meteorological_rain_types": "",
-    "feature.wetness_effects.rain_label_current": "Huidig",
-    "feature.wetness_effects.rain_label_max_heavy": "",
-    "feature.wetness_effects.rain_type_extreme": "",
-    "feature.wetness_effects.rain_type_extreme_range": "",
-    "feature.wetness_effects.rain_type_heavy_range": "",
-    "feature.wetness_effects.rain_type_light_range": "",
-    "feature.wetness_effects.rain_type_moderate_range": ""
+    "ui.vr.secondary_controller": ""
 }

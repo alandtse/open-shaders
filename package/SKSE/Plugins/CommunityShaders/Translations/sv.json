@@ -7685,13 +7685,5 @@
     "ui.vr.color_coding_primary": "Gul = primär handkontroll",
     "ui.vr.color_coding_secondary": "Blå = sekundär handkontroll",
     "ui.vr.primary_controller": "(Primär handkontroll)",
-    "ui.vr.secondary_controller": "(Sekundär handkontroll)",
-    "feature.wetness_effects.meteorological_rain_types": "Meteorologiska regntyper:",
-    "feature.wetness_effects.rain_label_current": "Aktuell",
-    "feature.wetness_effects.rain_label_max_heavy": "Max (vid kraftigt regn)",
-    "feature.wetness_effects.rain_type_extreme": "Extremt regn",
-    "feature.wetness_effects.rain_type_extreme_range": "Extremt: >15 mm/h",
-    "feature.wetness_effects.rain_type_heavy_range": "Kraftigt: 7,5–15 mm/h",
-    "feature.wetness_effects.rain_type_light_range": "Lätt: <2,5 mm/h",
-    "feature.wetness_effects.rain_type_moderate_range": "Måttligt: 2,5–7,5 mm/h"
+    "ui.vr.secondary_controller": "(Sekundär handkontroll)"
 }

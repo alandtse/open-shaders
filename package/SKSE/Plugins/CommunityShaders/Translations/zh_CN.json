@@ -7738,13 +7738,5 @@
     "ui.vr.color_coding_primary": "黄色 = 主手柄",
     "ui.vr.color_coding_secondary": "蓝色 = 副手柄",
     "ui.vr.primary_controller": "（主手柄）",
-    "ui.vr.secondary_controller": "（副手柄）",
-    "feature.wetness_effects.meteorological_rain_types": "气象降雨类型：",
-    "feature.wetness_effects.rain_label_current": "当前",
-    "feature.wetness_effects.rain_label_max_heavy": "最大（大雨中）",
-    "feature.wetness_effects.rain_type_extreme": "暴雨",
-    "feature.wetness_effects.rain_type_extreme_range": "暴雨：>15 毫米/小时",
-    "feature.wetness_effects.rain_type_heavy_range": "大雨：7.5 - 15 毫米/小时",
-    "feature.wetness_effects.rain_type_light_range": "小雨：<2.5 毫米/小时",
-    "feature.wetness_effects.rain_type_moderate_range": "中雨：2.5 - 7.5 毫米/小时"
+    "ui.vr.secondary_controller": "（副手柄）"
 }
