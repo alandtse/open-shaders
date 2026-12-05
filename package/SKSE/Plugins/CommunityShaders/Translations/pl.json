@@ -7780,8 +7780,8 @@
     "ui.vr.color_coding_secondary": "Niebieski = kontroler pomocniczy",
     "ui.vr.primary_controller": "(Kontroler główny)",
     "ui.vr.secondary_controller": "(Kontroler pomocniczy)",
+    "feature.light_limit_fix.res_tier_high": "Wysoka (4096)",
     "feature.light_limit_fix.res_tier_low": "Niska (1024)",
     "feature.light_limit_fix.res_tier_medium": "Średnia (2048)",
-    "feature.light_limit_fix.res_tier_high": "Wysoka (4096)",
     "feature.light_limit_fix.res_tier_ultra": "Ultra (8192)"
 }
