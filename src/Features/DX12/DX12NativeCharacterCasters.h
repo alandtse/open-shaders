@@ -433,7 +433,7 @@ namespace DX12Native
 					++result.rejected;
 					continue;
 				}
-				auto image = alphaTextures.Request(material->path);
+				auto image = AlphaTextureCache::Shared().Request(material->path);
 				if (!image)
 					continue;
 				AlphaPart part{ result.indices.size(), 0, result.vertices.size(), std::move(*material), std::move(image), {} };
@@ -1186,7 +1186,6 @@ namespace DX12Native
 		std::map<RE::BSGeometry*, std::pair<RE::NiPointer<RE::BSGeometry>, uint32_t>> deformingMeshes;
 		std::unordered_set<RE::BSGeometry*> deformingObserved;
 		uint32_t deformingScope = 0, deformingObservedFrame = UINT32_MAX;
-		AlphaTextureCache alphaTextures;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion;

@@ -1,6 +1,7 @@
 #include "ScenePrepWorker.h"
 #include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
+#include "NativeAlphaCoverage.h"
 
 #include "Globals.h"
 #include "RE/B/BGSMovableStatic.h"
@@ -121,6 +122,8 @@ namespace DX12
 			uint32_t firstIndex = 0;
 			uint32_t indexCount = 0;
 			uint32_t stride = 0;
+			std::optional<DX12Native::AlphaMaterial> alpha;
+			DX12Native::AlphaVertexLayout alphaLayout;
 		};
 
 		enum class GeometryInspectResult : uint8_t
@@ -154,8 +157,20 @@ namespace DX12
 				return GeometryInspectResult::SkippedNonShadow;
 			}
 			if (runtime.alphaProperty) {
-				a_outReason = "alpha-dependent shape (textures required)";
-				return GeometryInspectResult::Rejected;
+				if (runtime.alphaProperty->GetAlphaTesting()) {
+					if (!property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
+						a_outReason = "alpha material unavailable";
+						return GeometryInspectResult::Rejected;
+					}
+					a_out.alpha = DX12Native::CaptureAlphaMaterial(*runtime.alphaProperty,
+						*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material));
+					if (!a_out.alpha) {
+						a_outReason = "unsupported alpha material";
+						return GeometryInspectResult::Rejected;
+					}
+				} else if (runtime.alphaProperty->GetAlphaBlending()) {
+					return GeometryInspectResult::SkippedNonShadow;
+				}
 			}
 			const auto* rendererData = runtime.rendererData;
 			if (!rendererData || !rendererData->rawVertexData || !rendererData->rawIndexData) {
@@ -191,6 +206,8 @@ namespace DX12
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
 			a_out.stride = stride;
+			if (a_out.alpha)
+				a_out.alphaLayout = DX12Native::CaptureAlphaLayout(desc);
 			return GeometryInspectResult::Accepted;
 		}
 
@@ -272,13 +289,14 @@ namespace DX12
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
 					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
-					extracted.stride, extracted.firstIndex } });
+					extracted.stride, extracted.firstIndex }, std::move(extracted.alpha), extracted.alphaLayout });
 		}
 
 		struct CachedDecodedMesh
 		{
 			std::vector<float3> positions;
 			std::vector<uint32_t> indices;
+			std::shared_ptr<const DX12Native::AlphaGeometry> alpha;
 			uint64_t bytes = 0;
 		};
 
@@ -347,8 +365,19 @@ namespace DX12
 				++a_out.missing;
 				return;
 			}
+			if (extracted.alpha) {
+				auto image = DX12Native::AlphaTextureCache::Shared().ResolveOnWorker(extracted.alpha->path);
+				mesh->alpha = DX12Native::BuildAlphaGeometry(extracted.rawVertices, extracted.vertexCount,
+					extracted.alphaLayout, *extracted.alpha, std::move(image));
+				if (!mesh->alpha) {
+					uint32_t ignored = 0;
+					RecordRejection(a_out.rejections, ignored, "alpha coverage unavailable");
+					++a_out.missing;
+					return;
+				}
+			}
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
-			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
+			              uint64_t(mesh->indices.size()) * sizeof(uint32_t) + (mesh->alpha ? mesh->alpha->ByteSize() : 0u);
 			a_out.bytes += 128ull + mesh->bytes;
 			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform });
 		}
@@ -705,7 +734,8 @@ namespace DX12
 		void EmitShape(
 								   uint64_t a_identity, const std::vector<float3>& a_positions,
 								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
-								   std::string_view a_nifPath, CasterSource a_source = {})
+								   std::string_view a_nifPath, CasterSource a_source = {},
+								   std::shared_ptr<const DX12Native::AlphaGeometry> a_alpha = {})
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
@@ -728,7 +758,7 @@ namespace DX12
 
 			++pub.eligibleShapes;
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
-			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
+			                       uint64_t(a_indices.size()) * sizeof(uint32_t) + (a_alpha ? a_alpha->ByteSize() : 0u);
 			if (pub.shapes.size() >= kMaxTileShapes || bytes > kMaxTileGeometryBytes - pub.geometryBytes) {
 				budgetExceeded = true;
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, "tile shape or byte budget exceeded");
@@ -744,7 +774,8 @@ namespace DX12
 			shape->casterSource = a_source;
 			shape->positions = a_positions;
 			shape->indices = a_indices;
-			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
+			shape->alpha = std::move(a_alpha);
+			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)), bool(shape->alpha));
 			shape->transform = a_transform;
 			pub.geometryBytes += bytes;
 			if (a_request.consolidate)
@@ -933,7 +964,17 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, "invalid decoded mesh data");
 					continue;
 				}
-				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource);
+				std::shared_ptr<const DX12Native::AlphaGeometry> alpha;
+				if (attached.alpha) {
+					auto image = DX12Native::AlphaTextureCache::Shared().ResolveOnWorker(attached.alpha->path);
+					alpha = DX12Native::BuildAlphaGeometry(attached.mesh->vertices.data(), attached.mesh->vertexCount,
+						attached.alphaLayout, *attached.alpha, std::move(image));
+					if (!alpha) {
+						RecordRejection(pub.rejectionReasons, pub.failedShapes, "alpha coverage unavailable");
+						continue;
+					}
+				}
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource, std::move(alpha));
 			}
 			rawCache.clear();
 			ContinueModels();
@@ -999,7 +1040,7 @@ namespace DX12
 					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh);
 					if (fresh->shapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
-						RecordRejection(fresh->rejections, ignored, "no supported opaque rigid triangles");
+						RecordRejection(fresh->rejections, ignored, "no supported rigid triangles");
 						++fresh->missing;
 					}
 				}
@@ -1038,7 +1079,7 @@ namespace DX12
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.nifPath);
+					placement.nifPath, {}, modelShape.mesh->alpha);
 			}
 		}
 

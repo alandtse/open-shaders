@@ -132,7 +132,7 @@ namespace DX12Native
 				{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 },
 				{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1 }
 			};
-			D3D12_ROOT_PARAMETER params[6]{};
+			D3D12_ROOT_PARAMETER params[7]{};
 			params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 			for (uint32_t slot = 0; slot < 3; ++slot) {
 				params[slot + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -142,6 +142,8 @@ namespace DX12Native
 			params[4].DescriptorTable = { UINT(std::size(ranges)), ranges };
 			params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 			params[5].Descriptor.ShaderRegister = 6;
+			params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+			params[6].Descriptor.ShaderRegister = 7;
 			const D3D12_ROOT_SIGNATURE_DESC signature{ UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 			winrt::com_ptr<ID3DBlob> serialized, errors;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
@@ -304,6 +306,7 @@ namespace DX12Native
 				commands->SetComputeRootDescriptorTable(4, slot->descriptors->GetGPUDescriptorHandleForHeapStart());
 				auto* alpha = slot->characters ? slot->characters->AlphaCoverage() : nullptr;
 				commands->SetComputeRootShaderResourceView(5, alpha ? alpha->GetGPUVirtualAddress() : slot->upload->GetGPUVirtualAddress());
+				commands->SetComputeRootShaderResourceView(6, slot->scene->alphaCoverage ? slot->scene->alphaCoverage->GetGPUVirtualAddress() : slot->upload->GetGPUVirtualAddress());
 				commands->Dispatch((grid.width + 7) / 8, (grid.height + 7) / 8, (grid.depth + 3) / 4);
 				const auto publish = CD3DX12_RESOURCE_BARRIER::Transition(slot->visibility->resource.get(),
 					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);

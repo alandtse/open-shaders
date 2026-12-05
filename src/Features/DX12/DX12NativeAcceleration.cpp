@@ -4,6 +4,7 @@
 #include "DX12GpuRetirement.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
+#include "SystemMemoryBudget.h"
 
 #include <algorithm>
 #include <cstring>
@@ -169,7 +170,7 @@ namespace DX12Native
 			next.shape = shape;
 			next.vertexBytes = uint64_t(shape->positions.size()) * sizeof(float3);
 			next.triangle.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-			next.triangle.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+			next.triangle.Flags = shape->alpha ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
 			next.triangle.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
 			next.triangle.Triangles.VertexCount = UINT(shape->positions.size());
 			next.triangle.Triangles.VertexBuffer.StrideInBytes = sizeof(float3);
@@ -346,6 +347,15 @@ namespace DX12Native
 
 		std::unordered_set<const BottomLevel*> counted;
 		std::unordered_set<const ID3D12Resource*> resident;
+		std::vector<AlphaTriangle> alphaRecords;
+		std::vector<uint32_t> alphaImages;
+		std::unordered_map<Util::ContentHash::Hash128, uint32_t, DX12::MeshKeyHash> coverageOffsets;
+		std::unordered_map<const AlphaImage*, uint32_t> imageOffsets;
+		const bool reuseAlpha = published && published->inputs == target && published->alphaCoverage;
+		if (reuseAlpha) {
+			top->alphaCoverage = published->alphaCoverage;
+			top->alphaInstanceIDs = published->alphaInstanceIDs;
+		}
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->mesh);
 			if (found == bottoms.end())
@@ -353,6 +363,37 @@ namespace DX12Native
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
 			desc.InstanceID = UINT(instances.size());
+			if (input->alpha) {
+				if (reuseAlpha) {
+					desc.InstanceID = top->alphaInstanceIDs[instances.size()];
+				} else {
+					if (top->alphaInstanceIDs.empty())
+						top->alphaInstanceIDs.resize(target->geometry.size());
+					const auto& alpha = *input->alpha;
+					const auto coverageKey = Util::ContentHash::CombineHashes(input->mesh, alpha.key);
+					const auto [offset, inserted] = coverageOffsets.try_emplace(coverageKey, uint32_t(alphaRecords.size()));
+					if (inserted) {
+						const size_t triangles = input->indices.size() / 3u;
+						if (triangles >= kAlphaInstanceID - 2u - alphaRecords.size() ||
+							alpha.vertices.size() != input->positions.size() || !alpha.image)
+							throw AllocationDeferred{};
+						const auto [image, newImage] = imageOffsets.try_emplace(alpha.image.get(), uint32_t(alphaImages.size()));
+						const auto required = uint64_t(alphaRecords.size() + triangles) * sizeof(AlphaTriangle) +
+							uint64_t(alphaImages.size() + (newImage ? alpha.image->words.size() : 0u)) * sizeof(uint32_t);
+						if (!DX12::HasAvailableSystemMemory(2u * required))
+							throw AllocationDeferred{};
+						if (newImage)
+							alphaImages.insert(alphaImages.end(), alpha.image->words.begin(), alpha.image->words.end());
+						for (size_t i = 0; i < input->indices.size(); i += 3u) {
+							alphaRecords.push_back(PackAlphaTriangle(alpha.vertices[input->indices[i]],
+								alpha.vertices[input->indices[i + 1u]], alpha.vertices[input->indices[i + 2u]],
+								alpha.material, *alpha.image, image->second));
+						}
+					}
+					desc.InstanceID = offset->second;
+					top->alphaInstanceIDs[instances.size()] = offset->second;
+				}
+			}
 			desc.InstanceMask = 0xFF;
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
@@ -373,6 +414,24 @@ namespace DX12Native
 		std::memcpy(mapped, instances.data(), size_t(bytes));
 		a_build.sourceUpload->Unmap(0, nullptr);
 
+		uint64_t alphaBytes = 0;
+		if (!alphaRecords.empty()) {
+			const auto recordBytes = uint64_t(alphaRecords.size()) * sizeof(AlphaTriangle);
+			const auto recordWords = uint32_t(recordBytes / sizeof(uint32_t));
+			alphaBytes = recordBytes + uint64_t(alphaImages.size()) * sizeof(uint32_t);
+			for (auto& record : alphaRecords)
+				record[13] += recordWords;
+			a_build.alphaUpload = Buffer(alphaBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+				L"DX12NativeScene::AlphaCoverageUpload");
+			top->alphaCoverage = Buffer(alphaBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST,
+				L"DX12NativeScene::AlphaCoverage");
+			void* alphaMapped = nullptr;
+			DX::ThrowIfFailed(a_build.alphaUpload->Map(0, &noRead, &alphaMapped));
+			std::memcpy(alphaMapped, alphaRecords.data(), size_t(recordBytes));
+			std::memcpy(static_cast<uint8_t*>(alphaMapped) + recordBytes, alphaImages.data(), alphaImages.size() * sizeof(uint32_t));
+			a_build.alphaUpload->Unmap(0, nullptr);
+		}
+
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
 		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
@@ -384,13 +443,19 @@ namespace DX12Native
 		if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 			return false;
 
-		top->tlasBytes = info.ResultDataMaxSizeInBytes;
+		top->tlasBytes = info.ResultDataMaxSizeInBytes + (top->alphaCoverage ? top->alphaCoverage->GetDesc().Width : 0u);
 		top->acceleration = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::TLAS");
 		a_build.scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
+		if (alphaBytes) {
+			a_build.commands->CopyBufferRegion(a_build.top->alphaCoverage.get(), 0, a_build.alphaUpload.get(), 0, alphaBytes);
+			const auto ready = CD3DX12_RESOURCE_BARRIER::Transition(a_build.top->alphaCoverage.get(),
+				D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			a_build.commands->ResourceBarrier(1, &ready);
+		}
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
 		build.DestAccelerationStructureData = a_build.top->acceleration->GetGPUVirtualAddress();

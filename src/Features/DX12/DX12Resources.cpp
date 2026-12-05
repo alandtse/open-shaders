@@ -320,7 +320,7 @@ namespace DX12
 			shape->indices.size() % 3)
 			return false;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
-		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
+		                            uint64_t(shape->indices.size()) * sizeof(uint32_t) + (shape->alpha ? shape->alpha->ByteSize() : 0u);
 		if (!shapeBytes)
 			return false;
 		std::scoped_lock lock(mutex);

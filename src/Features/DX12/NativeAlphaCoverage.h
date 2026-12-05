@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12TaskScheduler.h"
+#include "NativeAlphaCoverageData.h"
 #include "SystemMemoryBudget.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSResourceNiBinaryStream.h"
@@ -26,22 +27,6 @@
 
 namespace DX12Native
 {
-	inline constexpr uint32_t kAlphaInstanceID = 0x00ffffffu;
-	inline constexpr uint64_t kAlphaCacheBytes = 64ull * 1024u * 1024u;
-	struct AlphaVertex { float u, v, alpha; };
-	struct AlphaMaterial
-	{
-		std::string path;
-		float scaleU = 1, scaleV = 1, offsetU = 0, offsetV = 0;
-		float materialAlpha = 1, threshold = 0;
-		uint32_t comparison = 0, clampMode = 3;
-	};
-	struct AlphaImage
-	{
-		uint32_t width = 0, height = 0;
-		std::vector<uint32_t> words;
-	};
-
 	inline std::optional<AlphaMaterial> CaptureAlphaMaterial(const RE::NiAlphaProperty& alpha,
 		const RE::BSLightingShaderMaterialBase& material)
 	{
@@ -80,15 +65,18 @@ namespace DX12Native
 		return result;
 	}
 
-	inline bool DecodeAlphaVertices(const uint8_t* raw, uint32_t count, RE::BSGraphics::VertexDesc desc,
-		const AlphaMaterial& material, std::vector<AlphaVertex>& out)
+	inline AlphaVertexLayout CaptureAlphaLayout(RE::BSGraphics::VertexDesc desc)
 	{
 		using Vertex = RE::BSGraphics::Vertex;
-		const auto stride = desc.GetSize();
-		const auto uv = desc.GetAttributeOffset(Vertex::VA_TEXCOORD0);
-		const auto color = desc.GetAttributeOffset(Vertex::VA_COLOR);
-		const bool hasColor = desc.HasFlag(Vertex::VF_COLORS);
-		if (!raw || !count || !desc.HasFlag(Vertex::VF_UV) || stride < 4u || stride > 256u ||
+		return { desc.GetSize(), desc.GetAttributeOffset(Vertex::VA_TEXCOORD0), desc.GetAttributeOffset(Vertex::VA_COLOR),
+			desc.HasFlag(Vertex::VF_UV), desc.HasFlag(Vertex::VF_COLORS) };
+	}
+
+	inline bool DecodeAlphaVertices(const uint8_t* raw, uint32_t count, AlphaVertexLayout layout,
+		const AlphaMaterial& material, std::vector<AlphaVertex>& out)
+	{
+		const auto [stride, uv, color, hasUV, hasColor] = layout;
+		if (!raw || !count || !hasUV || stride < 4u || stride > 256u ||
 			uv > stride - 4u || (hasColor && color > stride - 4u))
 			return false;
 		out.resize(count);
@@ -104,6 +92,12 @@ namespace DX12Native
 				return false;
 		}
 		return true;
+	}
+
+	inline bool DecodeAlphaVertices(const uint8_t* raw, uint32_t count, RE::BSGraphics::VertexDesc desc,
+		const AlphaMaterial& material, std::vector<AlphaVertex>& out)
+	{
+		return DecodeAlphaVertices(raw, count, CaptureAlphaLayout(desc), material, out);
 	}
 
 	// Only the native pool performs asset IO and DDS expansion; no engine material survives capture.
@@ -129,7 +123,7 @@ namespace DX12Native
 		{
 			RE::BSResourceNiBinaryStream stream(path);
 			if (!stream.good() || !stream.stream || !stream.stream->totalSize ||
-				stream.stream->totalSize > kAlphaCacheBytes || !DX12::HasAvailableSystemMemory(8u * kAlphaCacheBytes))
+				stream.stream->totalSize > kAlphaMaxAssetBytes || !DX12::HasAvailableSystemMemory(8u * kAlphaMaxAssetBytes))
 				return {};
 			std::vector<uint8_t> bytes(stream.stream->totalSize);
 			if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<uint32_t>(bytes.size())))
@@ -138,7 +132,7 @@ namespace DX12Native
 			if (FAILED(DirectX::GetMetadataFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, meta)) ||
 				meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.arraySize != 1 || meta.IsCubemap() ||
 				!meta.width || !meta.height || meta.width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-				meta.height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || meta.width * meta.height > kAlphaCacheBytes)
+				meta.height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || meta.width * meta.height > kAlphaMaxAssetBytes)
 				return {};
 			DirectX::ScratchImage source, converted;
 			if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
@@ -169,6 +163,9 @@ namespace DX12Native
 					image->words[i / 4u] |= uint32_t(row[size_t(x) * 4u + 3u]) << ((i & 3u) * 8u);
 				}
 			}
+			const std::array<uint32_t, 2> dimensions{ image->width, image->height };
+			image->fingerprint = Util::ContentHash::CombineHashes(Util::ContentHash::HashBytes(dimensions.data(), sizeof(dimensions)),
+				Util::ContentHash::HashBytes(image->words.data(), image->words.size() * sizeof(uint32_t)));
 			return image;
 		}
 
@@ -190,71 +187,106 @@ namespace DX12Native
 			return true;
 		}
 
+		static std::shared_ptr<const AlphaImage> Complete(const std::shared_ptr<State>& cache,
+			const std::shared_ptr<Entry>& entry, std::shared_ptr<const AlphaImage> image)
+		{
+			std::scoped_lock lock(cache->mutex);
+			--cache->pending;
+			entry->pending = false;
+			entry->lastUse = Clock::now();
+			if (!image)
+				return {};
+			const auto bytes = image->words.size() * sizeof(uint32_t);
+			while (cache->bytes + bytes > kAlphaCacheBytes && EvictOne(*cache, entry.get())) {}
+			if (cache->bytes + bytes > kAlphaCacheBytes)
+				return {};
+			cache->bytes += bytes;
+			entry->image = std::move(image);
+			return entry->image;
+		}
+
+		std::shared_ptr<Entry> Begin(const std::string& path, std::shared_ptr<const AlphaImage>& ready)
+		{
+			std::scoped_lock lock(state->mutex);
+			const auto now = Clock::now();
+			std::shared_ptr<Entry> entry;
+			if (const auto found = state->entries.find(path); found != state->entries.end()) {
+				entry = found->second;
+				if (entry->image) {
+					entry->lastUse = now;
+					ready = entry->image;
+					return {};
+				}
+				if (entry->pending || now - entry->lastUse < std::chrono::seconds(5))
+					return {};
+			}
+			if (state->pending >= 2u)
+				return {};
+			if (!entry) {
+				if (state->entries.size() >= 512u && !EvictOne(*state))
+					return {};
+				entry = std::make_shared<Entry>();
+				state->entries.emplace(path, entry);
+			}
+			entry->lastUse = now;
+			entry->pending = true;
+			++state->pending;
+			return entry;
+		}
+
 	public:
+		static AlphaTextureCache& Shared()
+		{
+			static AlphaTextureCache cache;
+			return cache;
+		}
+
 		std::shared_ptr<const AlphaImage> Request(const std::string& path)
 		{
+			std::shared_ptr<const AlphaImage> ready;
+			const auto entry = Begin(path, ready);
+			if (!entry)
+				return ready;
 			const auto cache = state;
-			std::shared_ptr<Entry> entry;
-			{
-				std::scoped_lock lock(cache->mutex);
-				const auto now = Clock::now();
-				if (const auto found = cache->entries.find(path); found != cache->entries.end()) {
-					entry = found->second;
-					if (entry->image) {
-						entry->lastUse = now;
-						return entry->image;
-					}
-					if (entry->pending || now - entry->lastUse < std::chrono::seconds(5))
-						return {};
-				}
-				if (cache->pending >= 2u)
+			try {
+				const auto scheduler = DX12::GetTaskScheduler();
+				if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SceneDecode, [cache, entry, path] {
+					std::shared_ptr<const AlphaImage> image;
+					try { image = Load(path); } catch (...) {}
+					Complete(cache, entry, std::move(image));
+				}))
 					return {};
-				if (!entry) {
-					if (cache->entries.size() >= 128u && !EvictOne(*cache))
-						return {};
-					entry = std::make_shared<Entry>();
-					cache->entries.emplace(path, entry);
-				}
-				entry->lastUse = now;
-				entry->pending = true;
-				++cache->pending;
-			}
-			const auto scheduler = DX12::GetTaskScheduler();
-			if (scheduler && scheduler->TrySubmit(DX12::TaskLane::SceneDecode, [cache, entry, path] {
-				std::shared_ptr<const AlphaImage> image;
-				try { image = Load(path); } catch (...) {}
-				std::scoped_lock lock(cache->mutex);
-				--cache->pending;
-				entry->pending = false;
-				entry->lastUse = Clock::now();
-				if (!image)
-					return;
-				const auto bytes = image->words.size() * sizeof(uint32_t);
-				while (cache->bytes + bytes > kAlphaCacheBytes && EvictOne(*cache, entry.get())) {}
-				if (cache->bytes + bytes <= kAlphaCacheBytes) {
-					cache->bytes += bytes;
-					entry->image = std::move(image);
-				}
-			}))
-				return {};
+			} catch (...) {}
 			std::scoped_lock lock(cache->mutex);
 			--cache->pending;
 			entry->pending = false;
 			cache->entries.erase(path);
 			return {};
 		}
+
+		// Static conversion already runs on the pool; never wait for a queued child job.
+		std::shared_ptr<const AlphaImage> ResolveOnWorker(const std::string& path)
+		{
+			std::shared_ptr<const AlphaImage> ready;
+			const auto entry = Begin(path, ready);
+			if (!entry)
+				return ready;
+			try { ready = Load(path); } catch (...) {}
+			return Complete(state, entry, std::move(ready));
+		}
 	};
 
-	using AlphaTriangle = std::array<uint32_t, 16>;
-	inline AlphaTriangle PackAlphaTriangle(const AlphaVertex& a, const AlphaVertex& b, const AlphaVertex& c,
-		const AlphaMaterial& material, const AlphaImage& image, uint32_t wordOffset)
+	inline std::shared_ptr<const AlphaGeometry> BuildAlphaGeometry(const uint8_t* raw, uint32_t count,
+		AlphaVertexLayout layout, const AlphaMaterial& material, std::shared_ptr<const AlphaImage> image)
 	{
-		return { std::bit_cast<uint32_t>(a.u), std::bit_cast<uint32_t>(a.v),
-			std::bit_cast<uint32_t>(b.u), std::bit_cast<uint32_t>(b.v),
-			std::bit_cast<uint32_t>(c.u), std::bit_cast<uint32_t>(c.v),
-			std::bit_cast<uint32_t>(a.alpha), std::bit_cast<uint32_t>(b.alpha), std::bit_cast<uint32_t>(c.alpha),
-			std::bit_cast<uint32_t>(material.materialAlpha), std::bit_cast<uint32_t>(material.threshold),
-			material.comparison, material.clampMode, wordOffset, image.width, image.height };
+		if (!image)
+			return {};
+		auto result = std::make_shared<AlphaGeometry>();
+		result->material = material;
+		result->image = std::move(image);
+		if (!DecodeAlphaVertices(raw, count, layout, material, result->vertices))
+			return {};
+		result->key = AlphaGeometryKey(*result);
+		return result;
 	}
-	static_assert(sizeof(AlphaTriangle) == 64);
 }
