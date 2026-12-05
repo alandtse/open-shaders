@@ -87,7 +87,7 @@ struct DX12NativeScene final : OverlayFeature
 
 private:
 	/** @brief Gates native scene work; never disables DX11 baseline shadows. */
-	bool CanOffloadShadowsInCurrentCell() const;
+	bool CanTraceNativeShadowsInCurrentCell() const;
 	bool nativeSessionStarted = false;  // Render/main-thread lifecycle.
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();

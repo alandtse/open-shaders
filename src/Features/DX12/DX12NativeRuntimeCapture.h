@@ -23,7 +23,6 @@ namespace DX12Native
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
 		float centerX = 0, centerY = 0;
-		bool requiresStability = false;  // Render-pass-only shapes must be stationary for several frames.
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 	};
 

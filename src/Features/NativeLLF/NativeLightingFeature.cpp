@@ -159,19 +159,11 @@ namespace NativeLLF
 				const auto snapshot = Get().GetLatest();
 				if (!snapshot)
 					return json::object();
-				return json{
-					{ "frame", snapshot->frame },
-					{ "input", snapshot->inputCount },
-					{ "lights", snapshot->sources.size() },
-					{ "prepared", snapshot->preparedCount },
-					{ "particles", snapshot->particleCount },
-					{ "unified", snapshot->unifiedCount },
-					{ "excluded", snapshot->excludedCount },
-					{ "groupingPublications", snapshot->groupingPublications },
-					{ "backgroundGroupingPublications", snapshot->backgroundGroupingPublications },
-					{ "revision", snapshot->revision }, { "rasterRevision", snapshot->rasterRevision },
-					{ "reusedInputs", snapshot->reusedInputs }, { "changedInputs", snapshot->changedInputs }
-				};
+				auto status = InventoryStatus(*snapshot);
+				status["lights"] = snapshot->sources.size();
+				status["particles"] = snapshot->particleCount;
+				status["backgroundGroupingPublications"] = snapshot->backgroundGroupingPublications;
+				return status;
 			}));
 	}
 }

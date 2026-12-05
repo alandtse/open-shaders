@@ -32,8 +32,6 @@ namespace DX12
 	struct UnattachedModelPlacement
 	{
 		uint32_t refFormID = 0;
-		uint32_t refLocal = 0;
-		std::string refPlugin;
 		std::string nifPath;
 		AffineTransform transform{};
 	};
@@ -78,8 +76,7 @@ namespace DX12
 		std::vector<CapturedAttachedShape> attachedShapes;
 		std::vector<UnattachedModelPlacement> unattachedPlacements;
 		std::vector<PreparedLight> lights;
-		std::vector<NifSourceDescriptor> nifSources;
-		std::vector<MissingNifShapeDescriptor> missingShapes;
+		uint32_t nifSources = 0, missingShapes = 0;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t failedShapes = 0;
 		uint32_t rejectedLights = 0;

@@ -130,18 +130,19 @@ void DX12NativeScene::LoadSettings(json& input)
 	const auto overdrive = input.value("NativeLLF", json::object());
 	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	rtShadowsOverdrive.store(overdrive.value("RTShadowsOverdrive", false));
-	const auto profile = input.value("FullRT", json::object());
+	auto profile = input.value("FullRT", json::object());
+	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
+		if (profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius) == DX12Native::kLegacyRuntimeUnificationRadius)
+			profile["RuntimeUnificationRadius"] = DX12Native::kDefaultRuntimeUnificationRadius;
+		if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
+			profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
+	}
+	profile.update(overdrive);
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
-	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
-		if (unify == DX12Native::kLegacyRuntimeUnificationRadius)
-			unify = DX12Native::kDefaultRuntimeUnificationRadius;
-		if (exclude == DX12Native::kLegacyPreparedExclusionRadius)
-			exclude = DX12Native::kDefaultPreparedExclusionRadius;
-	}
 	runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(unify), std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(exclude), std::memory_order_relaxed);
 	lightObservationFrames.store(std::clamp(profile.value("LightObservationFrames", DX12Native::kDefaultLightObservationFrames), 1u, DX12Native::kMaxLightObservationFrames), std::memory_order_relaxed);
@@ -149,14 +150,15 @@ void DX12NativeScene::LoadSettings(json& input)
 
 void DX12NativeScene::SaveSettings(json& output)
 {
-	output = { { "FullRT", { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-							   { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
-							   { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-							   { "PeakPreparedEmission", true },
-							   { "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
-							   { "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
-							   { "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) } } },
-		{ "NativeLLF", { { "ForcePortalStrict", ForcePortalStrict() }, { "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
+	output = { { "NativeLLF", {
+		{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
+		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
+		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
+		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
+		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
+		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
+		{ "ForcePortalStrict", ForcePortalStrict() },
+		{ "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
 }
 
 void DX12NativeScene::RestoreDefaultSettings()
@@ -176,7 +178,7 @@ bool DX12NativeScene::AllowsNativeSceneWork() const
 	return globals::features::dx12Control.UsesNativeLLF();
 }
 
-bool DX12NativeScene::CanOffloadShadowsInCurrentCell() const
+bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
 {
 	if (globals::game::ui && globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
 		return false;
@@ -270,7 +272,7 @@ void DX12NativeScene::PreShadowMaps()
 		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 		return;
 	}
-	if (!CanOffloadShadowsInCurrentCell()) {
+	if (!CanTraceNativeShadowsInCurrentCell()) {
 		if (nativeSessionStarted)
 			OnRuntimeDisabled();
 		return;
@@ -381,7 +383,6 @@ void DX12NativeScene::DispatchNativeVisibility()
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
-		.overdrive = true,
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
@@ -455,7 +456,6 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	                             std::format("{:06X}:{}", reference->GetLocalFormID(), file->GetFilename()) :
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
-	candidate.requiresStability = true;
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
@@ -622,12 +622,12 @@ json DX12NativeScene::GetStatus() const
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(shadows.LastOutcome()) }, { "lights", shadows.LastLightCount() },
-		{ "producedVisibilitySlices", shadows.LastVisibilityCount() },
+		{ "producedVisibilitySlices", shadows.LastLightCount() },
 		{ "preset", "Raw" } };
 	if (globals::game::graphicsState) {
 		if (const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount())) {
-			status["trace"]["secondaryWidth"] = mask->maskWidth;
-			status["trace"]["secondaryHeight"] = mask->maskHeight;
+			status["trace"]["secondaryWidth"] = mask->width;
+			status["trace"]["secondaryHeight"] = mask->height;
 		}
 	}
 	if (characterCasters) {
@@ -639,16 +639,17 @@ json DX12NativeScene::GetStatus() const
 			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
 	}
 	if (globals::features::dx12Control.UsesNativeLLF()) {
-		if (const auto inventory = NativeLLF::Get().GetLatest())
-			status["nativeLLF"] = { { "frame", inventory->frame }, { "input", inventory->inputCount },
-				{ "published", inventory->sources.size() }, { "prepared", inventory->preparedCount },
-				{ "unified", inventory->unifiedCount }, { "excluded", inventory->excludedCount },
-				{ "groupingPublications", inventory->groupingPublications }, { "revision", inventory->revision },
-				{ "rasterRevision", inventory->rasterRevision }, { "reusedInputs", inventory->reusedInputs },
-				{ "changedInputs", inventory->changedInputs },
-				{ "shadowEligible", inventory->shadowLights.size() }, { "authoredShadow", inventory->authoredShadowCount },
-				{ "inheritedShadow", inventory->inheritedShadowCount }, { "countPromotedShadow", inventory->promotedShadowCount },
-				{ "overflow", inventory->overflowCount }, { "invalidShadowProjection", inventory->invalidShadowProjectionCount } };
+		if (const auto inventory = NativeLLF::Get().GetLatest()) {
+			auto lightStatus = NativeLLF::InventoryStatus(*inventory);
+			lightStatus["published"] = inventory->sources.size();
+			lightStatus["shadowEligible"] = inventory->shadowLights.size();
+			lightStatus["authoredShadow"] = inventory->authoredShadowCount;
+			lightStatus["inheritedShadow"] = inventory->inheritedShadowCount;
+			lightStatus["countPromotedShadow"] = inventory->promotedShadowCount;
+			lightStatus["overflow"] = inventory->overflowCount;
+			lightStatus["invalidShadowProjection"] = inventory->invalidShadowProjectionCount;
+			status["nativeLLF"] = std::move(lightStatus);
+		}
 	}
 	return status;
 }
@@ -683,13 +684,13 @@ std::optional<DX12Native::FogInputs> DX12NativeScene::CaptureFogInputs(uint32_t 
 
 void DX12NativeScene::RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs)
 {
-	if (!fogGrids[stream] || !globals::game::cameraNear || !globals::game::cameraFar)
+	if (!fogGrids[stream])
 		return;
 	const auto cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inputs.inventory);
 	auto observed = inputs;
 	observed.clusterOwner = cluster.owner;
 	fogVisibility[stream].Request(globals::d3d::device, globals::d3d::context, *fogGrids[stream], observed,
-		cluster.resource, cluster.size.data(), *globals::game::cameraNear, *globals::game::cameraFar);
+		cluster.resource, cluster.size.data());
 }
 
 void DX12NativeScene::PrepareFogVisibility()

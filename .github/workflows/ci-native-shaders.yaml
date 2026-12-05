@@ -8,6 +8,7 @@ on:
             - ".clang-format"
             - ".pre-commit-config.yaml"
             - "cmake/DX12Native*.cmake"
+            - "cmake/NativeDXILManifest.cmake"
             - "cmake/native-shaders/**"
             - ".github/workflows/ci-native-shaders.yaml"
     push:
@@ -18,6 +19,7 @@ on:
             - ".clang-format"
             - ".pre-commit-config.yaml"
             - "cmake/DX12Native*.cmake"
+            - "cmake/NativeDXILManifest.cmake"
             - "cmake/native-shaders/**"
             - ".github/workflows/ci-native-shaders.yaml"
     workflow_dispatch:
@@ -61,7 +63,8 @@ jobs:
               run: |
                   $ErrorActionPreference = 'Stop'
                   $build = 'build/native-shader-validation'
-                  $outputs = @('DX12NativeScene/CharacterSkinning.dxil', 'DX12NativeScene/BuildLightClusters.dxil', 'DX12NativeScene/TraceFogVisibility.dxil', 'DX12NativeScene/ShadowRTRawSlices.dxil')
+                  $outputs = @(Get-Content (Join-Path $build 'native-dxil-manifest.txt') | Where-Object { $_ })
+                  if ($outputs.Count -eq 0) { throw 'Native DXIL manifest is empty' }
                   $before = @{}
                   foreach ($output in $outputs) {
                       $before[$output] = (Get-FileHash (Join-Path $build $output)).Hash

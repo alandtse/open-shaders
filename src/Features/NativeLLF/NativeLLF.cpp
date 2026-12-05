@@ -675,7 +675,6 @@ namespace NativeLLF
 			frame->cell = input.cell;
 			frame->scope = input.scope;
 			frame->sceneIdentity = input.sceneIdentity;
-			frame->eyePositions = input.eyes;
 			frame->particleDetectionEnabled = input.particleDetection;
 			frame->settings = input.settings;
 			frame->forcePortalStrict = input.forcePortalStrict;
@@ -863,10 +862,6 @@ namespace NativeLLF
 				record.light.radius = particle.radius;
 				record.light.flags = particle.lightFlags.underlying();
 				record.light.nativeSpot = particle.nativeSpot;
-				record.spot = particle.lightFlags.any(F::Spot);
-				record.projectionValid = particle.nativeSpot.w > 0.0f;
-				if (record.spot && !record.projectionValid)
-					continue;
 				frame->sources.push_back(std::move(record));
 				frame->raster.push_back(particle);
 			}
@@ -1055,7 +1050,6 @@ namespace NativeLLF
 					return;
 				light.unifiedCount = count;
 				source.authoredShadowCaster = hasAuthored;
-				source.distinctSources = distinct;
 				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, nonParticleSources,
 					!particleMembers.empty(), frame->rtShadowsOverdrive);
 				source.particleSources.assign(particleMembers.begin(), particleMembers.end());
@@ -1333,7 +1327,7 @@ namespace NativeLLF
 				}
 			}
 			// Compact rank follows the exact capped surface inventory, not the full lighting inventory.
-			const uint32_t shadowCount = DX12Native::ShadowVisibilityCount(uint32_t(std::min(frame->shadowEmitters.size(), size_t(DX12::kMaxPreparedLights))), true);
+			const uint32_t shadowCount = DX12Native::ShadowVisibilityCount(uint32_t(std::min(frame->shadowEmitters.size(), size_t(DX12::kMaxPreparedLights))));
 			bool validMapping = true;
 			uint32_t previousSource = 0;
 			for (uint32_t i = 0; i < shadowCount; ++i) {
@@ -1490,6 +1484,15 @@ namespace NativeLLF
 		std::scoped_lock lock(metadataMutex);
 		metadata.clear();
 		metadataFrame = 0;
+	}
+
+	json InventoryStatus(const Frame& inventory)
+	{
+		return { { "frame", inventory.frame }, { "input", inventory.inputCount },
+			{ "prepared", inventory.preparedCount }, { "unified", inventory.unifiedCount },
+			{ "excluded", inventory.excludedCount }, { "groupingPublications", inventory.groupingPublications },
+			{ "revision", inventory.revision }, { "rasterRevision", inventory.rasterRevision },
+			{ "reusedInputs", inventory.reusedInputs }, { "changedInputs", inventory.changedInputs } };
 	}
 
 	std::shared_ptr<const Frame> Producer::GetLatest() const

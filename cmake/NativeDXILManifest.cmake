@@ -1,0 +1,10 @@
+set(NATIVE_DXIL_OUTPUT_NAMES
+    ShadowRTRawSlices
+    CharacterSkinning
+    BuildLightClusters
+    TraceFogVisibility
+)
+set(NATIVE_DXIL_RELATIVE_PATHS)
+foreach(_native_name IN LISTS NATIVE_DXIL_OUTPUT_NAMES)
+    list(APPEND NATIVE_DXIL_RELATIVE_PATHS "DX12NativeScene/${_native_name}.dxil")
+endforeach()

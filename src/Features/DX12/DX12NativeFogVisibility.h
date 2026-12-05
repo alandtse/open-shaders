@@ -37,8 +37,7 @@ namespace DX12Native
 	public:
 		~FogVisibility();
 		void Request(ID3D11Device* device, ID3D11DeviceContext* context, const FogReceiverGrid& grid,
-			const FogInputs& inputs, ID3D12Resource* clusters, const uint32_t* clusterSize,
-			float nearPlane, float farPlane);
+			const FogInputs& inputs, ID3D12Resource* clusters, const uint32_t* clusterSize);
 		ID3D11ShaderResourceView* Acquire(const FogReceiverGrid& grid, const FogInputs& inputs);
 		void End();
 		void Reset();

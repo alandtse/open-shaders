@@ -1324,6 +1324,7 @@ if(AUTO_PLUGIN_DEPLOYMENT)
                     ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
                     ${CMAKE_SOURCE_DIR}/cmake/SyncShaderDeploy.cmake
                     ${CMAKE_SOURCE_DIR}/cmake/PreservedRuntimePaths.cmake
+                    ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
                     ${_native_shader_only_deps}
                 COMMENT "Fast shader-only deploy to ${DEPLOY_TARGET}/Shaders"
             )
@@ -1362,6 +1363,7 @@ if(AUTO_PLUGIN_DEPLOYMENT)
                     ${_all_feature_shader_files}
                     ${CMAKE_SOURCE_DIR}/cmake/SyncShaderDeploy.cmake
                     ${CMAKE_SOURCE_DIR}/cmake/PreservedRuntimePaths.cmake
+                    ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
                     ${CMAKE_CURRENT_BINARY_DIR}/${DEPLOY_TARGET_HASH}_deploy.stamp
                     ${_native_shader_deploy_deps}
                 COMMENT
@@ -1651,6 +1653,7 @@ if(AIO_ZIP_TO_DIST)
             ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             ${_shadow_aio_outputs}
             ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
+            ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
         COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
     )
 
@@ -1881,6 +1884,7 @@ add_custom_command(
         ${FFX_RUNTIME_FILES}
         ${_shadow_outputs}
         ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
+        ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
         ${_aio_manual_cmds}
     COMMENT "Creating AIO zip package (manual)"
 )

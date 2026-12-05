@@ -5,9 +5,7 @@ StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
 StructuredBuffer<uint2> ShadowSourceWords : register(t5);
-#ifdef NATIVE_LIGHT_SLICES
 RWTexture2DArray<uint> LightMask : register(u0);
-#endif
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -16,11 +14,8 @@ cbuffer ShadowInputs : register(b0)
 	uint2 Size;
 	uint LightCount;
 	uint ProjectionMode;
-	uint2 PhysicalSize;
-	uint LightSlotCount;
 	float ShadowReach;
 	float NearExclusionRadius;
-	uint NativeOverdrive;
 	uint CharacterCastersEnabled;
 	uint UseWorldClusters;
 	float4 DynamicBoundsMin;
@@ -59,7 +54,7 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	world = 0;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	dynamicReceiver = false;
-	if (any(packed >= PhysicalSize))
+	if (any(packed >= Size))
 		return false;
 	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
@@ -306,18 +301,16 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver);
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
-	const bool tiled = NativeOverdrive != 0u && UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
-	if (any(packed >= PhysicalSize))
+	if (any(packed >= Size))
 		return;
 	// The texture has at least two words even for a single-light inventory.
-	const uint outputWords = max(2u, (LightSlotCount + 31u) / 32u);
+	const uint outputWords = max(2u, (LightCount + 31u) / 32u);
 	if (!valid) {
-#ifdef NATIVE_LIGHT_SLICES
 		[loop] for (uint word = 0u; word < outputWords; ++word)
 			LightMask[uint3(packed, word)] = 0u;
-#endif
 		return;
 	}
 	uint cluster = 0u;
@@ -332,10 +325,8 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	// Out-of-grid receivers deliberately retain the full candidate loop.
 	// Exactly one invocation owns this pixel. Publish every word, including
 	// empty gaps and padding, without a separate full-array clear.
-#ifdef NATIVE_LIGHT_SLICES
 	uint outputWord = 0u;
 	uint occludedBits = 0u;
-#endif
 	[loop] for (uint i = 0; i < LightCount;)
 	{
 		uint lightIndex;
@@ -365,14 +356,12 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 			}
 			lightIndex = i++;
 		}
-#ifdef NATIVE_LIGHT_SLICES
 		const uint wordIndex = lightIndex >> 5u;
 		[loop] while (outputWord < wordIndex) {
 			LightMask[uint3(packed, outputWord)] = occludedBits;
 			++outputWord;
 			occludedBits = 0u;
 		}
-#endif
 		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
@@ -395,22 +384,16 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 		if (weight <= 0 || !isfinite(weight))
 			continue;
 
-		const float exclusionRadius = NativeOverdrive != 0u ?
-		                                  NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x) :
-		                                  NearExclusionRadius;
+		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
-#ifdef NATIVE_LIGHT_SLICES
-		if (lightIndex < LightSlotCount && visibility < 1.0f)
+		if (lightIndex < LightCount && visibility < 1.0f)
 			occludedBits |= 1u << (lightIndex & 31u);
-#endif
 	}
-#ifdef NATIVE_LIGHT_SLICES
 	[loop] while (outputWord < outputWords) {
 		LightMask[uint3(packed, outputWord)] = occludedBits;
 		++outputWord;
 		occludedBits = 0u;
 	}
-#endif
 }

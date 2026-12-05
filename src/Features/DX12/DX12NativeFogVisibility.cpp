@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
 #include <directx/d3dx12.h>
 #include <stdexcept>
 #include <tuple>
@@ -31,9 +32,9 @@ namespace DX12Native
 			float4 eye, slices;
 			uint32_t grid[3], distanceSlices;
 			uint32_t cluster[3], hasCharacters;
-			float nearPlane, farPlane;
 			uint32_t lightCount, wordsPerFroxel;
 		};
+		static_assert(offsetof(Constants, lightCount) == 320 && offsetof(Constants, wordsPerFroxel) == 324);
 		constexpr uint64_t kConstantAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		constexpr uint64_t kLightOffset = (sizeof(Constants) + kConstantAlignment - 1) & ~(kConstantAlignment - 1);
 		static_assert(kFogEmitterCapacity == kClusterLightLimit);
@@ -92,7 +93,6 @@ namespace DX12Native
 			FogInputs inputs;
 			winrt::com_ptr<ID3D12Resource> clusters;
 			std::array<uint32_t, 3> clusterSize{};
-			float nearPlane = 0, farPlane = 0;
 			uint64_t serial = 0;
 		};
 		std::shared_ptr<DX12::TaskScheduler> scheduler;
@@ -205,7 +205,6 @@ namespace DX12Native
 			auto* clusters = request.clusters.get();
 			const auto* clusterSize = request.clusterSize.data();
 			const auto inventoryCount = inputs.inventory ? uint32_t(inputs.inventory->sources.size()) : 0u;
-			const auto nearPlane = request.nearPlane, farPlane = request.farPlane;
 			if (closing.load(std::memory_order_acquire))
 				return {};
 			if (!inputs.inventory || !inputs.scene || !inputs.scene->acceleration || !inputs.scene->producerFence ||
@@ -263,7 +262,7 @@ namespace DX12Native
 				const Constants constants{ inputs.projectionInverse, inputs.viewInverse, inputs.viewProjection, inputs.view, inputs.eye, grid.slices,
 					{ grid.width, grid.height, grid.depth }, grid.distanceSlices ? 1u : 0u,
 					{ clusterSize[0], clusterSize[1], clusterSize[2] }, hasCharacters ? 1u : 0u,
-					nearPlane, farPlane, inventoryCount, wordsPerFroxel };
+					inventoryCount, wordsPerFroxel };
 				const D3D12_RANGE noRead{ 0, 0 };
 				void* mapped = nullptr;
 				DX::ThrowIfFailed(slot->upload->Map(0, &noRead, &mapped));
@@ -410,7 +409,7 @@ namespace DX12Native
 	}
 
 	void FogVisibility::Request(ID3D11Device* device, ID3D11DeviceContext* context, const FogReceiverGrid& grid,
-		const FogInputs& inputs, ID3D12Resource* clusters, const uint32_t* clusterSize, float nearPlane, float farPlane)
+		const FogInputs& inputs, ID3D12Resource* clusters, const uint32_t* clusterSize)
 	{
 		if (!device || !context || !inputs.inventory || !inputs.scene || !clusterSize)
 			return;
@@ -431,14 +430,12 @@ namespace DX12Native
 				previous->inputs.inventory != inputs.inventory || previous->inputs.scene != inputs.scene ||
 				previous->inputs.characters != inputs.characters || previous->clusters.get() != clusters ||
 				!SameReceiverGrid(previous->grid, grid) || !SameCamera(previous->inputs, inputs) ||
-				previous->nearPlane != nearPlane || previous->farPlane != farPlane) {
+				!std::equal(previous->clusterSize.begin(), previous->clusterSize.end(), clusterSize)) {
 				auto request = std::make_shared<State::Input>();
 				request->grid = grid;
 				request->inputs = inputs;
 				request->clusters.copy_from(clusters);
 				std::copy_n(clusterSize, 3, request->clusterSize.begin());
-				request->nearPlane = nearPlane;
-				request->farPlane = farPlane;
 				request->serial = ++worker->nextSerial;
 				worker->requested.store(std::move(request), std::memory_order_release);
 			}

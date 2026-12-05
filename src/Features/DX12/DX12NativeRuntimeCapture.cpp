@@ -19,10 +19,8 @@ namespace DX12Native
 		constexpr uint64_t kFnvPrime = 1099511628211ull;
 		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
 
-		uint64_t StableObjectKey(const RuntimeGeometryCandidate& source)
+		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
-			if (!source.objectIdentity)
-				return 0;  // No reliable per-object key: never retire a similarly named sibling.
 			uint64_t hash = kFnvOffset;
 			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
 			for (unsigned char c : source.referenceKey) add(c);
@@ -31,20 +29,21 @@ namespace DX12Native
 			add(0);
 			for (unsigned n = 0; n < 8; ++n)
 				add(static_cast<unsigned char>(source.objectIdentity >> (n * 8)));
+			return hash;
+		}
+
+		uint64_t StableObjectKey(const RuntimeGeometryCandidate& source)
+		{
+			if (!source.objectIdentity)
+				return 0;
+			const auto hash = ObjectHash(source);
 			return hash ? hash : 1;
 		}
 
 		uint64_t Identity(const RuntimeGeometryCandidate& source)
 		{
-			uint64_t hash = kFnvOffset;
-			auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
-			for (unsigned char c : source.referenceKey) add(c);
-			add(0);
-			for (unsigned char c : source.shapeName) add(c);
-			add(0);
-			// Sibling meshes may share a name, transform and triangle count. Pointer identity distinguishes those meshes for this runtime cell.
-			for (unsigned n = 0; n < 8; ++n)
-				add(static_cast<unsigned char>(source.objectIdentity >> (n * 8)));
+			uint64_t hash = ObjectHash(source);
+			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
 			for (float value : source.transform) {
 				const uint32_t bits = std::bit_cast<uint32_t>(value);
 				for (unsigned n = 0; n < 4; ++n)
@@ -106,7 +105,7 @@ namespace DX12Native
 				captured.clear();
 				stableObservations.clear();
 			}
-			if (candidate.requiresStability && !captured.contains(id)) {
+			if (!captured.contains(id)) {
 				// Avoid freezing moving clutter and actor attachments into TLAS. One observation per engine frame, irrespective of pass multiplicity.
 				if (stableObservations.size() >= 8192 && !stableObservations.contains(id)) {
 					// Drop observations that have not been visible recently instead of permanently locking out later furniture in a large cell.

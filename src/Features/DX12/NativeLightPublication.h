@@ -31,18 +31,6 @@ namespace DX12Native
 		return uint32_t(frame - previous) >= std::clamp(interval, 1u, kMaxLightObservationFrames);
 	}
 
-	template <class Light>
-	bool SameNativeLightInventory(std::span<const Light> a, std::span<const Light> b)
-	{
-		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
-			if constexpr (requires { x.nativeSpot; x.nativeShadowEligible; }) {
-				if (x.nativeShadowEligible != y.nativeShadowEligible || x.nativeSpot.x != y.nativeSpot.x || x.nativeSpot.y != y.nativeSpot.y || x.nativeSpot.z != y.nativeSpot.z || x.nativeSpot.w != y.nativeSpot.w)
-					return false;
-			}
-			return SamePreparedShadowLight(x, y) && x.runtimeIdentity == y.runtimeIdentity && x.unifiedCount == y.unifiedCount;
-		});
-	}
-
 	/** @brief RayQuery t2 ABI: position, emission, cone and represented emitter count. */
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)

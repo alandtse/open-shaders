@@ -22,28 +22,6 @@
 #include <tuple>
 #include <vector>
 
-TEST_CASE("Primary receiver grid preserves partial edge chunks and runtime divisors", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(SanitizePrimaryReceiverDivisor(0u) == 1u);
-	CHECK(SanitizePrimaryReceiverDivisor(99u) == 6u);
-	CHECK(kDefaultPrimaryReceiverDivisor == 3u);
-	for (uint32_t divisor = 1; divisor <= 6; ++divisor) {
-		const uint32_t extent = 1919;
-		const auto chunks = PrimaryReceiverExtent(extent, divisor);
-		CHECK(chunks == (extent + divisor - 1) / divisor);
-		for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
-			const auto center = PrimaryReceiverCenter(chunk, extent, divisor);
-			CHECK(center < extent);
-			CHECK(center / divisor == chunk);
-		}
-	}
-	CHECK(PrimaryReceiverExtent(1920, 3) == 640);
-	CHECK(PrimaryReceiverExtent(1080, 3) == 360);
-	CHECK(PrimaryReceiverCenter(2, 7, 3) == 6);
-	CHECK(PrimaryReceiverExtent(0, 6) == 0);
-}
-
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
@@ -272,56 +250,18 @@ TEST_CASE("DX12 empty tile classification distinguishes failure from completed e
 	CHECK(ClassifyTilePreparation(true, true, true, true) == TilePreparationOutcome::Ready);
 }
 
-TEST_CASE("DX12 offloading has one quarter-resolution layout", "[dx12][shadow]")
+TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 {
 	using namespace DX12Native;
-	CHECK(NativeShadowOffloadExtent(1920) == 960);
-	CHECK(NativeShadowOffloadExtent(1080) == 540);
-	CHECK(NativeShadowOffloadExtent(1921) == 961);
-	CHECK(NativeShadowOffloadExtent(1081) == 541);
-	CHECK(NativeShadowOffloadExtent(1) == 1);
-	CHECK(NativeShadowOffloadRenderCoordinate(0, 1920) == 1);
-	CHECK(NativeShadowOffloadRenderCoordinate(959, 1920) == 1919);
-	CHECK(NativeShadowOffloadRenderCoordinate(960, 1921) == 1920);
-	CHECK(NativeShadowOffloadRenderCoordinate(0, 1) == 0);
-	CHECK(kOffloadingBlend == 0.40f);
-	CHECK(kOffloadingEmitterMultiplier == 0.30f);
-	CHECK(kOffloadingFadeRange == 0.66f);
-	CHECK(kOffloadingNearRadius == 16.0f);
-}
-
-TEST_CASE("DX12 Shadows uses only full-grid Raw", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(SanitizeRTQuality(0) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(1) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(3) == kShadowQualityRaw);
-	CHECK(SanitizeRTQuality(4) == kShadowQualityRaw);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1920, kShadowQualityRaw), kShadowQualityRaw) == 1920);
-	CHECK(ShadowLogicalExtent(1080, kShadowQualityRaw) == 1080);
-	CHECK(ShadowPhysicalWidth(ShadowLogicalExtent(1921, kShadowQualityRaw), kShadowQualityRaw) == 1921);
-	CHECK(ShadowLogicalExtent(1081, kShadowQualityRaw) == 1081);
-	CHECK(ShadowRenderCoordinate(960, 961, kShadowQualityRaw) == 960);
-	CHECK(ShadowVariant(kShadowQualityOffloading) == 0);
-	CHECK(ShadowVariant(kShadowQualityRaw) == 1);
-	CHECK(ShadowTemporalFrames(kShadowQualityRaw) == 1);
-}
-
-TEST_CASE("Per-light visibility preserves ordinary trace variants and bounds array capacity", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	CHECK(ShadowTraceVariant(kShadowQualityOffloading, true) == 0u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, false) == 1u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) == 2u);
-	CHECK(ShadowTraceVariant(kShadowQualityRaw, true) < kShadowTracePipelineCount);
-	CHECK(ShadowVisibilityCount(4096u, false) == 0u);
-	CHECK(ShadowVisibilityCount(0u, true) == 0u);
-	CHECK(ShadowVisibilityCount(1u, true) == 1u);
-	CHECK(ShadowVisibilityCount(4096u, true) == kMaxLightVisibilitySlots);
+	CHECK(ShadowVisibilityCount(0u) == 0u);
+	CHECK(ShadowVisibilityCount(1u) == 1u);
+	CHECK(ShadowVisibilityCount(4096u) == kMaxLightVisibilitySlots);
 	CHECK(kRayTracedFade == 0.5f);
-	CHECK(kNativeSurfaceShadowFalloffCurve == 1.0f);
+	CHECK(kOffloadingNearRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
+	CHECK(ShadowVisibilityCapacity(32u) == 2u);
+	CHECK(ShadowVisibilityCapacity(33u) == 2u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
 }
 
@@ -339,6 +279,73 @@ namespace
 		uint64_t runtimeIdentity = 0;
 		uint32_t unifiedCount = 1;
 	};
+}
+
+namespace NativeLLF::SpatialPolicy
+{
+	// Prepared anchors win; retain excluded ordinals for peak emission and anchor runtime groups spatially.
+	inline void BuildGrouping(Publication& publication)
+	{
+		using namespace DX12Native::FullShadowDetail;
+		const auto& s = publication.signature;
+		auto& result = publication.grouping;
+		result.preparedRuntime.assign(s.prepared.size(), {});
+		result.runtimeGroups.clear();
+		SpatialIndex<Source> preparedIndex(s.settings.exclude);
+		SpatialIndex<Source> runtimeIndex(s.settings.unify);
+		if (s.settings.exclude)
+			for (size_t i = 0; i < s.prepared.size(); ++i)
+				if (!s.prepared[i].spot && FinitePosition(s.prepared[i]))
+					preparedIndex.Add(s.prepared[i], i);
+
+		std::vector<bool> consumed(s.runtime.size(), false);
+		for (size_t i = 0; i < s.runtime.size(); ++i) {
+			const auto& light = s.runtime[i];
+			if (light.spot || !FinitePosition(light))
+				continue;
+			size_t nearest = s.prepared.size();
+			double nearestDistance = double(s.settings.exclude) * s.settings.exclude;
+			if (s.settings.exclude)
+				preparedIndex.Visit(light, [&](size_t j) {
+					if (!Compatible(light, s.prepared[j]))
+						return false;
+					const double distance = DistanceSquared(light.position, s.prepared[j].position);
+					if (distance < nearestDistance || (distance == nearestDistance && j < nearest)) {
+						nearest = j;
+						nearestDistance = distance;
+					}
+					return false;
+				});
+			if (nearest != s.prepared.size()) {
+				result.preparedRuntime[nearest].push_back(i);
+				consumed[i] = true;
+			} else if (s.settings.unify) {
+				runtimeIndex.Add(light, i);
+			}
+		}
+
+		for (size_t i = 0; i < s.runtime.size(); ++i) {
+			if (consumed[i])
+				continue;
+			consumed[i] = true;
+			auto& group = result.runtimeGroups.emplace_back();
+			group.push_back(i);
+			const auto& anchor = s.runtime[i];
+			if (s.settings.unify && !anchor.spot && FinitePosition(anchor))
+				for (size_t member = 0; member < group.size(); ++member) {
+					const auto& neighbor = s.runtime[group[member]];
+					runtimeIndex.Visit(neighbor, [&](size_t j) {
+						if (!consumed[j] && Compatible(neighbor, s.runtime[j]) &&
+							Within(neighbor.position, s.runtime[j].position, s.settings.unify)) {
+							consumed[j] = true;
+							group.push_back(j);
+						}
+						return false;
+					});
+				}
+			std::ranges::sort(group);
+		}
+	}
 }
 
 namespace
@@ -567,24 +574,6 @@ TEST_CASE("Native light observation interval handles frame wrap", "[dx12][shadow
 	CHECK(NativeLightObservationDue(3, UINT32_MAX - 4, 8));
 	CHECK_FALSE(NativeLightObservationDue(100, 100, 0));
 	CHECK(NativeLightObservationDue(220, 100, UINT32_MAX));
-}
-
-TEST_CASE("Native light revision equality includes emission and identity", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	using Light = ConsolidationLight;
-	const std::vector<Light> original{ { .referenceID = 1, .runtimeIdentity = 7 } };
-	auto changed = original;
-	CHECK(SameNativeLightInventory<Light>(original, changed));
-	changed[0].color.x += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	changed = original;
-	changed[0].runtimeIdentity += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	changed = original;
-	changed[0].unifiedCount += 1;
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, changed));
-	CHECK_FALSE(SameNativeLightInventory<Light>(original, {}));
 }
 
 TEST_CASE("Native packed records preserve the consolidated shadow ABI", "[dx12][shadow]")
