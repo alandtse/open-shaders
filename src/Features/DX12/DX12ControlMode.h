@@ -20,7 +20,10 @@ namespace DX12Native
 	{
 		if (!std::isfinite(distanceSquared) || distanceSquared < 0.0 || !std::isfinite(radius) || radius <= 0.0)
 			return false;
-		const double boundary = radius * (previouslyInside ? 1.1 : 1.0);
+		// Enter at 135% of the stabilized light radius; preserve 10% relative exit hysteresis.
+		constexpr double activationScale = 1.35;
+		constexpr double exitHysteresis = 1.10;
+		const double boundary = radius * activationScale * (previouslyInside ? exitHysteresis : 1.0);
 		return distanceSquared <= boundary * boundary;
 	}
 	static_assert(!ShadowEligible(false, 0, true, false));

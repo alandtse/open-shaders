@@ -473,7 +473,7 @@ namespace NativeLLF
 			bool enabled = false;
 		};
 		uint32_t frame = 0, cell = 0, scope = 0, interval = 1;
-		bool rtShadowsOverdrive = false, dynamicProximityShadows = true;
+		bool rtShadowsOverdrive = false;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
 		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0;
@@ -682,7 +682,6 @@ namespace NativeLLF
 			frame->settings = input.settings;
 			frame->forcePortalStrict = input.forcePortalStrict;
 			frame->rtShadowsOverdrive = input.rtShadowsOverdrive;
-			frame->dynamicProximityShadows = input.dynamicProximityShadows;
 			frame->contextEpoch = input.contextEpoch;
 			frame->settingsRevision = input.settingsRevision;
 
@@ -1192,14 +1191,14 @@ namespace NativeLLF
 			};
 			std::unordered_set<uint64_t> heldProximity;
 			if (previous && previous->cell == frame->cell && previous->contextEpoch == frame->contextEpoch &&
-				previous->dynamicProximityShadows) {
+				previous->rtShadowsOverdrive) {
 				for (const auto& source : previous->sources)
 					if (source.proximityShadowCaster)
 						if (const auto key = proximityKey(source))
 							heldProximity.insert(key);
 			}
 			uint32_t proximityCount = 0;
-			if (frame->dynamicProximityShadows && observation->playerPosition) {
+			if (frame->rtShadowsOverdrive && observation->playerPosition) {
 				const auto& player = *observation->playerPosition;
 				for (auto& source : frame->sources) {
 					auto& light = source.light;
@@ -1446,8 +1445,7 @@ namespace NativeLLF
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings() &&
 			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
-			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive() &&
-			candidate->dynamicProximityShadows == scene.DynamicProximityShadows())
+			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive())
 			selected = candidate;
 		return selected;
 	}
@@ -1530,7 +1528,6 @@ namespace NativeLLF
 		input->interval = scene.NativeLLFObservationInterval();
 		input->forcePortalStrict = scene.ForcePortalStrict();
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
-		input->dynamicProximityShadows = scene.DynamicProximityShadows();
 		if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
 			const auto position = player->GetPosition();
 			if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z))
