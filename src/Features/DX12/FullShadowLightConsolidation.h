@@ -98,6 +98,16 @@ namespace DX12Native
 			return false;
 		}
 
+		/** @brief Suppress authored flicker/pulse changes without freezing spatial ownership. */
+		template <class Light>
+		void HoldFlickerEmission(Light& light, const Light& held)
+		{
+			light.color = held.color;
+			light.fade = held.fade;
+			light.radius = held.radius;
+			light.emitterRadius = held.emitterRadius;
+		}
+
 		/** @brief Emission-weighted centre of a light group's members. */
 		struct WeightedCentre
 		{

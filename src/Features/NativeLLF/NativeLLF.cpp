@@ -535,6 +535,8 @@ namespace NativeLLF
 			uint64_t members = 0;
 			DX12::PreparedLight value;
 			uint64_t emitter = 0;
+			float sizeBias = 0.0f;
+			bool inverseSquare = false, linear = false;
 		};
 
 		explicit AsyncState(std::shared_ptr<DX12::TaskScheduler> executor, uint32_t scopeID, uintptr_t sceneID) :
@@ -552,7 +554,7 @@ namespace NativeLLF
 		// Exclusive owner is the active Work; during fan-out all maps are read-only.
 		std::unordered_map<uint64_t, Cached> live, prepared;
 		std::shared_ptr<const SpatialPolicy::Publication> spatial;
-		std::unordered_map<uint64_t, StationaryGroup> stationary;
+		std::unordered_map<uint64_t, StationaryGroup> stationary, stationarySingles;
 		std::shared_ptr<const Frame> previous;
 		uint32_t lastFrame = UINT32_MAX;
 		uint64_t processedEpoch = 0;
@@ -681,6 +683,7 @@ namespace NativeLLF
 				// World-space caches survive an exterior subcell transition.
 				// Reconciliation removes observations absent in the new cell.
 				owner->stationary.clear();
+				owner->stationarySingles.clear();
 				owner->spatial.reset();
 				owner->lastFrame = UINT32_MAX;
 				owner->processedEpoch = input.contextEpoch;
@@ -890,8 +893,11 @@ namespace NativeLLF
 		void BeginGrouping()
 		{
 			ZoneScopedN("NativeLLF::BuildGrouping");
-			if (owner->spatial && owner->spatial->signature.settings != settings)
+			if ((owner->spatial && owner->spatial->signature.settings != settings) ||
+				(owner->previous && owner->previous->settingsRevision != frame->settingsRevision)) {
 				owner->stationary.clear();
+				owner->stationarySingles.clear();
+			}
 			frame->inputCount = uint32_t(frame->sources.size());
 			representative.resize(frame->sources.size());
 			std::iota(representative.begin(), representative.end(), size_t{ 0 });
@@ -1029,8 +1035,8 @@ namespace NativeLLF
 				source.authoredShadowCaster = hasAuthored;
 				source.distinctSources = distinct;
 				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, distinct);
-				// A flickering cluster is a stationary emitter for its stable membership, radius
-				// and emitting member; that member's emission is re-read every publication.
+				// A flickering cluster holds position, complete emission and radius for
+				// its stable membership. Do not let torch pulse change published radiance.
 				const uint64_t key = source.prepared && light.referenceID ?
 				                         (1ull << 63) | light.referenceID :
 				                         runtimeGroupKey;
@@ -1066,12 +1072,15 @@ namespace NativeLLF
 
 				if (frozen) {
 					light.position = frozen->value.position;
-					light.radius = frozen->value.radius;
-					light.emitterRadius = frozen->value.emitterRadius;
+					DX12Native::FullShadowDetail::HoldFlickerEmission(light, frozen->value);
+					raster.lightFlags.set(frozen->inverseSquare, F::InverseSquare);
+					raster.lightFlags.set(frozen->linear, F::Linear);
+					raster.sizeBias = frozen->sizeBias;
 				}
 				if (stationary && key) {
 					job.stationaryKey = key;
-					job.stationary = { frame->cell, frame->frame, membership, light, identity(peak.source) };
+					job.stationary = { frame->cell, frame->frame, membership, light, frozen ? frozen->emitter : identity(peak.source),
+						raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) };
 				}
 				raster.color = light.color;
 				raster.fade = light.fade;
@@ -1104,6 +1113,44 @@ namespace NativeLLF
 				if (group.stationaryKey)
 					owner->stationary.insert_or_assign(group.stationaryKey, group.stationary);
 			std::erase_if(owner->stationary, [&](const auto& entry) {
+				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
+			});
+			// A lone torch or spotlight must not bypass flicker stabilization merely
+			// because there are no neighboring emitters to merge. Keep its origin at
+			// the observed rest anchor, which may move with an actor or a real mover.
+			for (size_t i = 0; i < frame->sources.size(); ++i) {
+				auto& source = frame->sources[i];
+				auto& light = source.light;
+				if (representative[i] != i || !source.flickers || light.unifiedCount != 1u)
+					continue;
+				const uint64_t key = source.prepared && light.referenceID ?
+					(1ull << 63) | light.referenceID : light.runtimeIdentity;
+				if (!key)
+					continue;
+				auto& raster = frame->raster[i];
+				light.position = source.restPosition;
+				const auto found = owner->stationarySingles.find(key);
+				if (found != owner->stationarySingles.end() && found->second.cell == frame->cell &&
+					found->second.frame == owner->lastFrame) {
+					const auto& held = found->second;
+					DX12Native::FullShadowDetail::HoldFlickerEmission(light, held.value);
+					raster.lightFlags.set(held.inverseSquare, F::InverseSquare);
+					raster.lightFlags.set(held.linear, F::Linear);
+					raster.sizeBias = held.sizeBias;
+				}
+				raster.color = light.color;
+				raster.fade = light.fade;
+				raster.radius = light.radius;
+				raster.invRadius = 1.0f / light.radius;
+				if (raster.lightFlags.any(F::InverseSquare))
+					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
+				light.flags = raster.lightFlags.underlying();
+				SetWorldPosition(raster, light.position);
+				owner->stationarySingles.insert_or_assign(key, AsyncState::StationaryGroup{
+					frame->cell, frame->frame, 0, light, light.runtimeIdentity, raster.sizeBias,
+					raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) });
+			}
+			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
 			// Build both outputs from the same representative order, with prepared

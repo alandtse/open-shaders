@@ -4,6 +4,7 @@
 
 #include "Features/DX12/SCMNativePolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
+#include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/DX12/NativeShadowPreset.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 
@@ -682,4 +683,26 @@ TEST_CASE("Fused DXR presets have fixed phase counts and nominal sampling densit
 		}
 	}
 	CHECK(SanitizeShadowPreset(999) == ShadowPreset::Raw);
+}
+
+TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
+{
+	struct Light
+	{
+		struct Vec { float x, y, z; };
+		Vec color, position;
+		float fade, radius, emitterRadius;
+		bool eligible;
+	};
+	const Light held{ { 1, 0.5f, 0.25f }, { 1, 2, 3 }, 0.8f, 100, 4, true };
+	Light live{ { 0.5f, 0.25f, 0.1f }, { 5, 6, 7 }, 0.4f, 50, 2, false };
+	DX12Native::FullShadowDetail::HoldFlickerEmission(live, held);
+	CHECK(live.color.x == held.color.x);
+	CHECK(live.color.y == held.color.y);
+	CHECK(live.color.z == held.color.z);
+	CHECK(live.fade == held.fade);
+	CHECK(live.radius == held.radius);
+	CHECK(live.emitterRadius == held.emitterRadius);
+	CHECK(live.position.x == 5);
+	CHECK_FALSE(live.eligible);
 }
