@@ -29,7 +29,6 @@ namespace DX12Native
 		uintptr_t sceneIdentity = 0;
 		uint32_t scope = 0, cell = 0, receiverFrame = UINT32_MAX, characterFrame = UINT32_MAX;
 		bool hasCharacters = false;
-		uint64_t modeRevision = 0;
 	};
 
 	/** @brief Whether a fog pass may read a publication: the same scope, scene, context, cell and character state, at most kMaxFogPublicationAge frames old. */
@@ -37,7 +36,6 @@ namespace DX12Native
 	{
 		return a_published.scope == a_current.scope && a_published.sceneIdentity == a_current.sceneIdentity &&
 		       a_published.contextEpoch == a_current.contextEpoch && a_published.cell == a_current.cell &&
-		       a_published.modeRevision == a_current.modeRevision &&
 		       a_current.receiverFrame - a_published.receiverFrame <= kMaxFogPublicationAge &&
 		       a_published.hasCharacters == a_current.hasCharacters &&
 		       (!a_current.hasCharacters || a_current.receiverFrame - a_published.characterFrame <= kMaxFogPublicationAge);

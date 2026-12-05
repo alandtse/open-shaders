@@ -54,7 +54,7 @@ namespace DX12Native
 				.cell = inputs.inventory->cell,
 				.receiverFrame = inputs.receiverFrame,
 				.characterFrame = hasCharacters ? inputs.characters->frame : UINT32_MAX,
-				.hasCharacters = hasCharacters, .modeRevision = inputs.inventory->modeRevision };
+				.hasCharacters = hasCharacters };
 		}
 
 		bool SameCamera(const FogInputs& a, const FogInputs& b)
