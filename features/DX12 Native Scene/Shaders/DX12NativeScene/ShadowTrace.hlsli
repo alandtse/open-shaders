@@ -174,8 +174,15 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= PhysicalSize))
 		return;
-	if (!valid)
+	// The texture has at least two words even for a single-light inventory.
+	const uint outputWords = max(2u, (LightSlotCount + 31u) / 32u);
+	if (!valid) {
+#ifdef NATIVE_LIGHT_SLICES
+		[loop] for (uint word = 0u; word < outputWords; ++word)
+			LightMask[uint3(packed, word)] = 0u;
+#endif
 		return;
+	}
 	uint cluster = 0u;
 	bool clustered = false;
 	[branch] if (UseWorldClusters != 0u)
@@ -186,10 +193,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	uint candidateBits = 0u;
 	uint2 shadowWord = 0u;
 	// Out-of-grid receivers deliberately retain the full candidate loop.
-	// Exactly one invocation owns this pixel. Accumulate in inventory order;
-	// the pre-dispatch clear supplies zero for untouched words and invalid pixels.
+	// Exactly one invocation owns this pixel. Publish every word, including
+	// empty gaps and padding, without a separate full-array clear.
 #ifdef NATIVE_LIGHT_SLICES
-	uint outputWord = 0xffffffffu;
+	uint outputWord = 0u;
 	uint occludedBits = 0u;
 #endif
 	[loop] for (uint i = 0; i < LightCount;)
@@ -223,10 +230,9 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		}
 #ifdef NATIVE_LIGHT_SLICES
 		const uint wordIndex = lightIndex >> 5u;
-		if (wordIndex != outputWord) {
-			if (occludedBits != 0u)
-				LightMask[uint3(packed, outputWord)] = occludedBits;
-			outputWord = wordIndex;
+		[loop] while (outputWord < wordIndex) {
+			LightMask[uint3(packed, outputWord)] = occludedBits;
+			++outputWord;
 			occludedBits = 0u;
 		}
 #endif
@@ -264,7 +270,10 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 #endif
 	}
 #ifdef NATIVE_LIGHT_SLICES
-	if (occludedBits != 0u)
+	[loop] while (outputWord < outputWords) {
 		LightMask[uint3(packed, outputWord)] = occludedBits;
+		++outputWord;
+		occludedBits = 0u;
+	}
 #endif
 }

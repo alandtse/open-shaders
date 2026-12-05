@@ -183,7 +183,7 @@ namespace DX12Native
 					const auto* ticks = static_cast<const uint64_t*>(mapped);
 					if (ticks[0] <= ticks[1] && ticks[1] <= ticks[2]) {
 						const double scale = 1000.0 / double(slot->timestampFrequency);
-						TracyPlot("NativeLLF.visibilityClearGpuMs", double(ticks[1] - ticks[0]) * scale);
+						TracyPlot("NativeLLF.visibilityOutputSetupGpuMs", double(ticks[1] - ticks[0]) * scale);
 						TracyPlot("NativeLLF.visibilityTraceGpuMs", double(ticks[2] - ticks[1]) * scale);
 					}
 					const D3D12_RANGE noWrite{ 0, 0 };
@@ -206,7 +206,6 @@ namespace DX12Native
 		return slot && slot->width == width && slot->height == height &&
 			std::memcmp(&slot->camera.CameraProjInverse, &camera.CameraProjInverse, sizeof(Matrix)) == 0 &&
 			std::memcmp(&slot->camera.CameraViewInverse, &camera.CameraViewInverse, sizeof(Matrix)) == 0 &&
-			std::memcmp(&slot->camera.CameraViewProj, &camera.CameraViewProj, sizeof(Matrix)) == 0 &&
 			slot->camera.CameraPosAdjust.x == camera.CameraPosAdjust.x &&
 			slot->camera.CameraPosAdjust.y == camera.CameraPosAdjust.y &&
 			slot->camera.CameraPosAdjust.z == camera.CameraPosAdjust.z;
@@ -316,11 +315,6 @@ namespace DX12Native
 				descriptors.NumDescriptors = 2u;
 				DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 					&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
-				if (slices) {
-					descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-					descriptors.NumDescriptors = 1;
-					DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(replacement->clearDescriptors.put())));
-				}
 				replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 				replacement->lightUpload = UploadBuffer(requested.d3d12Device.get(), lightBytes);
 				replacement->shadowSourceWords = UploadBuffer(requested.d3d12Device.get(),
@@ -421,15 +415,12 @@ namespace DX12Native
 			auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
 
 			ID3D12Resource* lightMask = slices ? slot->lightVisibility->resource.get() : nullptr;
-			D3D12_CPU_DESCRIPTOR_HANDLE clearCpu{};
 			if (slices) {
 				D3D12_UNORDERED_ACCESS_VIEW_DESC lightUav{};
 				lightUav.Format = DXGI_FORMAT_R32_UINT;
 				lightUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				lightUav.Texture2DArray.ArraySize = lightCapacity;
-				clearCpu = slot->clearDescriptors->GetCPUDescriptorHandleForHeapStart();
 				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, cpu);
-				requested.d3d12Device->CreateUnorderedAccessView(lightMask, nullptr, &lightUav, clearCpu);
 			}
 			cpu.ptr += step;
 			D3D12_SHADER_RESOURCE_VIEW_DESC clusterView{};
@@ -462,11 +453,6 @@ namespace DX12Native
 			if (slices) {
 				const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				command->ResourceBarrier(1, &start);
-				auto lightGpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
-				constexpr UINT lit[4]{};
-				command->ClearUnorderedAccessViewUint(lightGpu, clearCpu, lightMask, lit, 0, nullptr);
-				const auto cleared = CD3DX12_RESOURCE_BARRIER::UAV(lightMask);
-				command->ResourceBarrier(1, &cleared);
 			}
 #ifdef TRACY_ENABLE
 			if (timed)

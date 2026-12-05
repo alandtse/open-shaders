@@ -61,7 +61,6 @@ namespace DX12Native
 		// Packed R32_UINT occlusion words, one bit per inventory index.
 		// The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
-		winrt::com_ptr<ID3D12DescriptorHeap> clearDescriptors;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
 		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
