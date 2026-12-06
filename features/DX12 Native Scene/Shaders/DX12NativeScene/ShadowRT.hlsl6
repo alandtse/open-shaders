@@ -6,6 +6,7 @@ RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
 StructuredBuffer<uint2> ShadowSourceWords : register(t5);
 RWTexture2DArray<uint> LightMask : register(u0);
+RWByteAddressBuffer DiagnosticSamples : register(u1);
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -22,6 +23,9 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
 	uint AdaptiveStaticTracing;
+	uint DiagnosticStride;
+	uint DiagnosticLight;
+	uint StaticGeometryMask;
 };
 static const uint LightStride = 4u;
 #include "Common/NativeLightCone.hlsli"
@@ -38,11 +42,11 @@ groupshared uint TileLightMask[kTileLightWordCount];
 // The resident TLAS currently contains admitted opaque triangles. A closest
 // hit (not an any-hit shadow query) supplies the primary receiver position.
 // The current-frame visibility is consumed directly; no raster-depth gate.
-float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, out uint2 surface)
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint instanceMask, out uint2 surface)
 {
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, instanceMask, ray);
 	while (query.Proceed()) {}
 	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
 		return -1.0f;
@@ -50,9 +54,10 @@ float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray
 	return query.CommittedRayT();
 }
 
-bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver)
+bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
 {
 	world = 0;
+	receiverDistance = 0.0f;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	dynamicReceiver = false;
 	if (any(packed >= Size))
@@ -108,15 +113,16 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!all(isfinite(ray.Origin)))
 		return false;
 	const float primaryMax = ray.TMax;
-	float hit = ClosestReceiverDistance(Scene, ray, surface);
+	float hit = ClosestReceiverDistance(Scene, ray, StaticGeometryMask, surface);
 	if (CharacterCastersEnabled != 0u) {
 		if (hit >= 0.0f)
 			ray.TMax = min(ray.TMax, hit);
 		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
 			uint2 movingSurface;
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingSurface);
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, 0xffu, movingSurface);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
+				surface = movingSurface;
 				dynamicReceiver = true;
 			}
 		}
@@ -124,6 +130,7 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	// The native ray segment already enforces the camera near/far clip bounds.
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
+	receiverDistance = hit;
 	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
 	return all(isfinite(world));
 }
@@ -195,7 +202,12 @@ RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, flo
 
 bool StaticOccluded(RayDesc ray)
 {
-	return ray.TMax > ray.TMin && IntersectsNativeScene(Scene, ray);
+	if (!(ray.TMax > ray.TMin))
+		return false;
+	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, StaticGeometryMask, ray);
+	while (query.Proceed()) {}
+	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 // A 4x4 region has three rotating corner probes on ordinary frames and
@@ -298,12 +310,25 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 		IntersectsNativeScene(CharacterScene, ray);
 }
 
+void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicReceiver, uint state)
+{
+	if (DiagnosticStride == 0u)
+		return;
+	if (any(pixel % DiagnosticStride != 0u))
+		return;
+	const uint columns = (Size.x + DiagnosticStride - 1u) / DiagnosticStride;
+	const uint2 sampleCoord = pixel / DiagnosticStride;
+	const uint address = 16u * (sampleCoord.y * columns + sampleCoord.x);
+	DiagnosticSamples.Store4(address, uint4(asuint(distance), surface, state | (dynamicReceiver ? 0x80000000u : 0u)));
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
 	float3 world;
 	uint2 surface;
 	bool dynamicReceiver;
-	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver);
+	float receiverDistance;
+	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver, receiverDistance);
 	// All lanes participate before rejecting invalid receivers; large inventories
 	// fall back to the complete ordered light loop rather than dropping lights.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
@@ -316,6 +341,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	if (!valid) {
 		[loop] for (uint word = 0u; word < outputWords; ++word)
 			LightMask[uint3(packed, word)] = 0u;
+		WriteDiagnostic(packed, 0.0f, uint2(0xffffffffu, 0xffffffffu), false, 0u);
 		return;
 	}
 	uint cluster = 0u;
@@ -332,6 +358,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	// empty gaps and padding, without a separate full-array clear.
 	uint outputWord = 0u;
 	uint occludedBits = 0u;
+	uint diagnosticState = 1u;
 	[loop] for (uint i = 0; i < LightCount;)
 	{
 		uint lightIndex;
@@ -393,12 +420,16 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
-		if (lightIndex < LightCount && visibility < 1.0f)
+		const bool occluded = lightIndex < LightCount && visibility < 1.0f;
+		if (occluded)
 			occludedBits |= 1u << (lightIndex & 31u);
+		if (DiagnosticStride != 0u && lightIndex == DiagnosticLight)
+			diagnosticState = occluded ? 3u : 2u;
 	}
 	[loop] while (outputWord < outputWords) {
 		LightMask[uint3(packed, outputWord)] = occludedBits;
 		++outputWord;
 		occludedBits = 0u;
 	}
+	WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, diagnosticState);
 }

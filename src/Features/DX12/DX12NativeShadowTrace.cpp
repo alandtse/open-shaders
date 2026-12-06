@@ -39,10 +39,12 @@ namespace DX12Native
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
 			uint32_t staticValidationPhase, adaptiveStaticTracing;
+			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
-			offsetof(Constants, adaptiveStaticTracing) == 212);
+			offsetof(Constants, adaptiveStaticTracing) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
+			offsetof(Constants, staticGeometryMask) == 224);
 		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
 		{
@@ -267,7 +269,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 		descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-		descriptors.NumDescriptors = 2u;
+		descriptors.NumDescriptors = 3u;
 		DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 			&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
@@ -418,10 +420,11 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		D3D12_DESCRIPTOR_RANGE ranges[3]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		D3D12_ROOT_PARAMETER params[7]{};
+		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
+		D3D12_ROOT_PARAMETER params[8]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -436,6 +439,8 @@ namespace DX12Native
 		params[5].DescriptorTable = { 1, &ranges[1] };  // t4 completed world cluster words
 		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[6].Descriptor.ShaderRegister = 5;  // t5 shadow source mask and compact prefix
+		params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[7].DescriptorTable = { 1, &ranges[2] };  // u1 optional diagnostic samples
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -495,6 +500,7 @@ namespace DX12Native
 		}
 		if (job->success) {
 			current = slot;
+			slot->diagnosticPending = slot->diagnosticStride != 0;
 			lastLightCount.store(slot->visibilityLightCount, std::memory_order_relaxed);
 			TracyPlot("NativeLLF.visibilityWords", int64_t((slot->visibilityLightCount + 31u) / 32u));
 			TracyPlot("NativeLLF.tracedEmitters", int64_t(slot->visibilityLightCount));
@@ -552,6 +558,38 @@ namespace DX12Native
 				slot->timingPending = false;
 			}
 #endif
+			if (slot->diagnosticPending) {
+				slot->diagnosticPending = false;
+				if (slot->scene && slot->scene->inputs && slot->diagnosticReadback &&
+					(!diagnosticSnapshot || uint32_t(frame - slot->frame) <= uint32_t(frame - diagnosticSnapshot->frame))) {
+					const uint32_t stride = slot->diagnosticStride;
+					const size_t count = size_t((slot->width + stride - 1) / stride) * ((slot->height + stride - 1) / stride);
+					const D3D12_RANGE read{ 0, count * sizeof(ShadowDiagnosticPixel) };
+					ShadowDiagnosticSnapshot snapshot;
+					try {
+						snapshot.samples.resize(count);
+						void* mapped = nullptr;
+						if (SUCCEEDED(slot->diagnosticReadback->Map(0, &read, &mapped))) {
+							std::memcpy(snapshot.samples.data(), mapped, read.End);
+							const D3D12_RANGE noWrite{ 0, 0 };
+							slot->diagnosticReadback->Unmap(0, &noWrite);
+							snapshot.frame = slot->frame;
+							snapshot.scope = slot->scene->scope;
+							snapshot.width = slot->width;
+							snapshot.height = slot->height;
+							snapshot.stride = stride;
+							snapshot.light = slot->diagnosticLight;
+							snapshot.lightReference = slot->diagnosticReference;
+							snapshot.geometryMask = slot->diagnosticGeometryMask;
+							snapshot.geometryRevision = slot->scene->geometryRevision;
+							snapshot.preparedInstances = slot->scene->inputs->preparedInstanceCount;
+							diagnosticSnapshot = std::move(snapshot);
+						}
+					} catch (...) {
+						// A diagnostic allocation failure must not block frame preparation.
+					}
+				}
+			}
 			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
 			slot->clusterOwner.reset();
@@ -630,6 +668,44 @@ namespace DX12Native
 			auto& slot = *it;
 			if (!matching(slot))
 				slot = CreateSlot(requested, pipeline.get(), width, height, lightCapacity, TrackedSlotBytes());
+			slot->diagnosticStride = 0;
+			slot->diagnosticPending = false;
+			slot->diagnosticLight = controls.diagnosticLight;
+			slot->diagnosticReference = controls.diagnosticLight < lightCount ? lights[controls.diagnosticLight].referenceID : 0;
+			slot->diagnosticGeometryMask = controls.diagnosticGeometryMask;
+			if (controls.diagnosticOverlay) {
+				try {
+					if (!slot->diagnosticBuffer) {
+						auto* device = requested.d3d12Device.get();
+						const auto gpuDesc = CD3DX12_RESOURCE_DESC::Buffer(kShadowDiagnosticBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+						const auto cpuDesc = CD3DX12_RESOURCE_DESC::Buffer(kShadowDiagnosticBytes);
+						const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &gpuDesc).SizeInBytes;
+						const uint64_t tracked = TrackedSlotBytes();
+						const uint64_t allowance = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
+						if (!bytes || bytes == UINT64_MAX || bytes > allowance || tracked > allowance - bytes)
+							throw std::runtime_error("Shadow diagnostic allocation deferred by DXGI budget");
+						const auto gpuHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+						const auto cpuHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+						winrt::com_ptr<ID3D12Resource> gpu, readback;
+						DX::ThrowIfFailed(device->CreateCommittedResource(&gpuHeap, D3D12_HEAP_FLAG_NONE, &gpuDesc,
+							D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(gpu.put())));
+						DX::ThrowIfFailed(device->CreateCommittedResource(&cpuHeap, D3D12_HEAP_FLAG_NONE, &cpuDesc,
+							D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(readback.put())));
+						slot->diagnosticBuffer = std::move(gpu);
+						slot->diagnosticReadback = std::move(readback);
+						slot->allocationBytes += bytes;
+						slot->diagnosticAllocationBytes = bytes;
+					}
+					slot->diagnosticStride = (std::max(width, height) + kShadowDiagnosticAxis - 1) / kShadowDiagnosticAxis;
+				} catch (...) {
+					// Optional diagnostics must never prevent normal shadow publication.
+				}
+			} else if (slot->diagnosticBuffer) {
+				slot->allocationBytes -= slot->diagnosticAllocationBytes;
+				slot->diagnosticAllocationBytes = 0;
+				slot->diagnosticBuffer = nullptr;
+				slot->diagnosticReadback = nullptr;
+			}
 			DX::ThrowIfFailed(slot->allocator->Reset());
 			DX::ThrowIfFailed(slot->commands->Reset(slot->allocator.get(), pipeline.get()));
 			slot->readyValue = UINT64_MAX;
@@ -638,7 +714,7 @@ namespace DX12Native
 			// Keep the exact world camera associated with the primary visibility publication.
 			slot->camera = worldCamera;
 			slot->scene = scene;
-			slot->characters = controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
+			slot->characters = controls.diagnosticGeometryMask == 0xff && controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;
@@ -697,7 +773,8 @@ namespace DX12Native
 							controls.reach, controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 							{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 							{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-							frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u
+							frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u,
+							slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask
 						};
 						WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 			
@@ -720,6 +797,13 @@ namespace DX12Native
 						clusterView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 						clusterView.Texture2D.MipLevels = 1;
 						requested.d3d12Device->CreateShaderResourceView(useClusters ? cluster.resource : nullptr, &clusterView, cpu);
+						cpu.ptr += step;
+						D3D12_UNORDERED_ACCESS_VIEW_DESC diagnosticView{};
+						diagnosticView.Format = DXGI_FORMAT_R32_TYPELESS;
+						diagnosticView.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+						diagnosticView.Buffer.NumElements = UINT(kShadowDiagnosticBytes / sizeof(uint32_t));
+						diagnosticView.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+						requested.d3d12Device->CreateUnorderedAccessView(slot->diagnosticStride ? slot->diagnosticBuffer.get() : nullptr, nullptr, &diagnosticView, cpu);
 						auto* command = slot->commands.get();
 						ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
 						command->SetDescriptorHeaps(1, heaps);
@@ -730,6 +814,8 @@ namespace DX12Native
 						command->SetComputeRootDescriptorTable(1, gpu);
 						gpu.ptr += step;
 						command->SetComputeRootDescriptorTable(5, gpu);
+						gpu.ptr += step;
+						command->SetComputeRootDescriptorTable(7, gpu);
 						command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
 						command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
 						command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
@@ -749,6 +835,10 @@ namespace DX12Native
 						if (timed)
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 			#endif
+						if (slot->diagnosticStride) {
+							const auto start = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+							command->ResourceBarrier(1, &start);
+						}
 						command->Dispatch((width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 							(height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
 			#ifdef TRACY_ENABLE
@@ -760,6 +850,15 @@ namespace DX12Native
 						{
 							// The UAV-to-COMMON transition orders the completed UAV writes.
 							const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+							command->ResourceBarrier(1, &end);
+						}
+						if (slot->diagnosticStride) {
+							const auto copy = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+							command->ResourceBarrier(1, &copy);
+							const auto stride = slot->diagnosticStride;
+							const uint64_t bytes = uint64_t((width + stride - 1) / stride) * ((height + stride - 1) / stride) * sizeof(ShadowDiagnosticPixel);
+							command->CopyBufferRegion(slot->diagnosticReadback.get(), 0, slot->diagnosticBuffer.get(), 0, bytes);
+							const auto end = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 							command->ResourceBarrier(1, &end);
 						}
 						DX::ThrowIfFailed(command->Close());

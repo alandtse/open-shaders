@@ -24,6 +24,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -173,6 +174,22 @@ void DX12NativeScene::DrawDevSettings()
 	bool value = enabled.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.debug_native_lights", "Preview native lights"), &value))
 		enabled.store(value, std::memory_order_relaxed);
+	if (control.UsesNativeLLF()) {
+		const char* views[]{ T("menu.dx12.scene.diag_off", "Off"), T("menu.dx12.scene.diag_distance", "Primary hit distance"),
+			T("menu.dx12.scene.diag_identity", "Primary geometry identity"), T("menu.dx12.scene.diag_visibility", "Selected light raw visibility") };
+		int mode = int(shadowDiagnosticMode.load(std::memory_order_relaxed));
+		if (ImGui::Combo(T("menu.dx12.scene.diag_view", "Shadow diagnostic overlay"), &mode, views, IM_ARRAYSIZE(views)))
+			shadowDiagnosticMode.store(uint32_t(mode), std::memory_order_relaxed);
+		int light = int(shadowDiagnosticLight.load(std::memory_order_relaxed));
+		if (ImGui::InputInt(T("menu.dx12.scene.diag_light", "Diagnostic shadow slot"), &light))
+			shadowDiagnosticLight.store(uint32_t(std::clamp(light, 0, int(DX12Native::kMaxLightVisibilitySlots - 1))), std::memory_order_relaxed);
+		const char* geometry[]{ T("menu.dx12.scene.diag_all", "All geometry"), T("menu.dx12.scene.diag_prepared", "Prepared rigid only"), T("menu.dx12.scene.diag_runtime", "Runtime rigid supplements only") };
+		int filter = int(shadowDiagnosticGeometry.load(std::memory_order_relaxed));
+		if (ImGui::Combo(T("menu.dx12.scene.diag_geometry", "Diagnostic geometry isolation"), &filter, geometry, IM_ARRAYSIZE(geometry)))
+			shadowDiagnosticGeometry.store(uint32_t(filter), std::memory_order_relaxed);
+		if (filter != 0)
+			ImGui::TextWrapped("%s", T("menu.dx12.scene.diag_isolation_warning", "Isolation changes primary and secondary shadow rays; dynamic casters are excluded. Restore All geometry after testing."));
+	}
 }
 
 bool DX12NativeScene::WantsLightPreview() const
@@ -180,14 +197,24 @@ bool DX12NativeScene::WantsLightPreview() const
 	return IsNativeFrameReady() && debugRTLights.load(std::memory_order_relaxed) && globals::state && globals::state->IsDeveloperMode();
 }
 
+bool DX12NativeScene::WantsShadowDiagnostic() const
+{
+	return IsNativeFrameReady() && globals::state && globals::state->IsDeveloperMode() &&
+		shadowDiagnosticMode.load(std::memory_order_relaxed) != 0;
+}
+
 bool DX12NativeScene::IsOverlayVisible() const
 {
-	return WantsLightPreview();
+	return WantsLightPreview() || WantsShadowDiagnostic();
 }
 
 void DX12NativeScene::DrawOverlay()
 {
 	if (!IsOverlayVisible() || globals::state->isMapMenuOpen)
+		return;
+	if (WantsShadowDiagnostic())
+		DrawShadowDiagnostic();
+	if (!WantsLightPreview())
 		return;
 	const auto mask = shadows.Get(globals::game::graphicsState->GetFrameCount());
 	if (!mask || mask->debugLights.empty())
@@ -213,6 +240,83 @@ void DX12NativeScene::DrawOverlay()
 		draw->AddCircleFilled(point, markerRadius, color);
 		draw->AddRectFilled(text, ImVec2(text.x + size.x, text.y + size.y), background);
 		draw->AddText(text, color, label.c_str());
+	}
+}
+
+void DX12NativeScene::DrawShadowDiagnostic()
+{
+	const auto* viewport = ImGui::GetMainViewport();
+	auto* draw = ImGui::GetForegroundDrawList();
+	const ImVec2 origin = viewport->Pos;
+	const auto& capture = shadows.GetDiagnostic();
+	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
+	const uint32_t mode = shadowDiagnosticMode.load(std::memory_order_relaxed);
+	const uint32_t light = shadowDiagnosticLight.load(std::memory_order_relaxed);
+	const uint32_t filter = shadowDiagnosticGeometry.load(std::memory_order_relaxed);
+	const uint32_t mask = filter == 0 ? 0xff : filter;
+	if (!capture || capture->scope != shadowLightScope.load(std::memory_order_acquire) ||
+		uint32_t(frame - capture->frame) > 8u || capture->light != light || capture->geometryMask != mask) {
+		draw->AddText(ImVec2(origin.x + 12, origin.y + 44), IM_COL32(255, 220, 100, 255), "DXR diagnostic: waiting for completed sample");
+		return;
+	}
+	const uint32_t columns = (capture->width + capture->stride - 1) / capture->stride;
+	const uint32_t rows = (capture->height + capture->stride - 1) / capture->stride;
+	const float sx = viewport->Size.x / float(capture->width), sy = viewport->Size.y / float(capture->height);
+	const auto source = [&](const DX12Native::ShadowDiagnosticPixel& pixel) {
+		return (pixel[3] & 0x80000000u) ? "dynamic" : (pixel[1] < capture->preparedInstances ? "prepared" : "runtime");
+	};
+	for (uint32_t y = 0; y < rows; ++y) {
+		for (uint32_t x = 0; x < columns; ++x) {
+			const auto& pixel = capture->samples[size_t(y) * columns + x];
+			const uint32_t state = pixel[3] & 0x7fffffffu;
+			ImU32 color = IM_COL32(255, 0, 255, 220);
+			if (state != 0) {
+				if (mode == 1) {
+					const int value = int(255.0f * std::clamp(std::log2(1.0f + std::bit_cast<float>(pixel[0])) / 12.0f, 0.0f, 1.0f));
+					color = IM_COL32(value, value, value, 220);
+				} else if (mode == 2) {
+					const uint32_t hash = (pixel[1] * 0x9e3779b9u) ^ (pixel[2] * 0x85ebca6bu) ^ ((pixel[3] & 0x80000000u) ? 0x34a681d5u : 0u);
+					color = IM_COL32(48 + (hash & 0xaf), 48 + ((hash >> 8) & 0xaf), 48 + ((hash >> 16) & 0xaf), 220);
+				} else {
+					color = state == 3 ? IM_COL32(0, 0, 0, 230) : state == 2 ? IM_COL32(255, 255, 255, 220) : IM_COL32(255, 175, 0, 220);
+				}
+			}
+			const uint32_t px = x * capture->stride, py = y * capture->stride;
+			draw->AddRectFilled(ImVec2(origin.x + px * sx, origin.y + py * sy),
+				ImVec2(origin.x + std::min(px + capture->stride, capture->width) * sx,
+					origin.y + std::min(py + capture->stride, capture->height) * sy), color);
+		}
+	}
+	const auto header = std::format("DXR diagnostic | frame {} ({} old) | sample every {} px | slot {} / {:08X} | {}",
+		capture->frame, uint32_t(frame - capture->frame), capture->stride, capture->light, capture->lightReference,
+		mode == 3 ? "black occluded / white visible / amber not traced / magenta no receiver" : "magenta no receiver");
+	const auto text = [&](float y, const std::string& line) {
+		const ImVec2 p(origin.x + 12, origin.y + y);
+		const auto size = ImGui::CalcTextSize(line.c_str());
+		draw->AddRectFilled(p, ImVec2(p.x + size.x + 4, p.y + size.y + 2), IM_COL32(0, 0, 0, 235));
+		draw->AddText(p, IM_COL32(255, 255, 255, 255), line.c_str());
+	};
+	text(44, header);
+	const auto mouse = ImGui::GetMousePos();
+	if (mouse.x >= origin.x && mouse.y >= origin.y && mouse.x < origin.x + viewport->Size.x && mouse.y < origin.y + viewport->Size.y && sx > 0 && sy > 0) {
+		const uint32_t x = std::min(columns - 1, uint32_t((mouse.x - origin.x) / sx) / capture->stride);
+		const uint32_t y = std::min(rows - 1, uint32_t((mouse.y - origin.y) / sy) / capture->stride);
+		const auto& pixel = capture->samples[size_t(y) * columns + x];
+		const uint32_t state = pixel[3] & 0x7fffffffu;
+		if (state == 0) {
+			text(64, "Sample: no primary receiver");
+		} else {
+			auto detail = std::format("Sample ({}, {}) | hit {:.2f} | {} instance {} geometry {} | {}",
+				x * capture->stride, y * capture->stride, std::bit_cast<float>(pixel[0]), source(pixel), pixel[1], pixel[2],
+				state == 3 ? "occluded" : state == 2 ? "visible" : "not traced");
+			const auto scene = acceleration.GetScene();
+			if (!(pixel[3] & 0x80000000u) && scene && scene->scope == capture->scope && scene->geometryRevision == capture->geometryRevision &&
+				scene->inputs && pixel[1] < scene->inputs->geometry.size()) {
+				const auto& shape = scene->inputs->geometry[pixel[1]];
+				detail += std::format(" | shape {:016X} | alpha baked {}", shape->identity, shape->alphaBaked);
+			}
+			text(64, detail);
+		}
 	}
 }
 
@@ -546,6 +650,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const float nativeShadowReach = nativeFrame->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f;
+	const bool developer = globals::state && globals::state->IsDeveloperMode();
+	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
 	const DX12Native::ShadowTraceControls controls{
 		.viewportWidth = viewportWidth,
 		.viewportHeight = viewportHeight,
@@ -553,6 +659,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
 		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+		.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed),
+		.diagnosticGeometryMask = filter == 0 ? 0xffu : filter,
+		.diagnosticOverlay = WantsShadowDiagnostic(),
 		.characters = std::move(characters)
 	};
 	shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);

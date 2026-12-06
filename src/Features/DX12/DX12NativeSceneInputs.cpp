@@ -40,6 +40,7 @@ namespace DX12Native
 			}
 		}
 		const size_t preparedCount = inputs->geometry.size();
+		inputs->preparedInstanceCount = preparedCount;
 		for (const auto& observed : grid.runtimeShapes) {
 			if (!observed.shape)
 				continue;

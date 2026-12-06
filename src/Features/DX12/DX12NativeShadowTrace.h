@@ -10,6 +10,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -31,7 +32,21 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool adaptiveStaticTracing = true;
+		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
+		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+	};
+
+	inline constexpr uint32_t kShadowDiagnosticAxis = 128;
+	using ShadowDiagnosticPixel = std::array<uint32_t, 4>;
+	inline constexpr uint64_t kShadowDiagnosticBytes = uint64_t(kShadowDiagnosticAxis) * kShadowDiagnosticAxis * sizeof(ShadowDiagnosticPixel);
+	struct ShadowDiagnosticSnapshot
+	{
+		uint32_t frame = 0, scope = 0, width = 0, height = 0, stride = 0;
+		uint32_t light = 0, lightReference = 0, geometryMask = 0xff;
+		uint64_t geometryRevision = 0;
+		size_t preparedInstances = 0;
+		std::vector<ShadowDiagnosticPixel> samples;
 	};
 
 	/** @brief One trace dispatch: its per-light visibility words and the inputs it holds until its fence retires. */
@@ -57,6 +72,10 @@ namespace DX12Native
 		uint32_t frame = 0, width = 0, height = 0;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
+		winrt::com_ptr<ID3D12Resource> diagnosticBuffer, diagnosticReadback;
+		uint32_t diagnosticStride = 0, diagnosticLight = 0, diagnosticReference = 0, diagnosticGeometryMask = 0xff;
+		uint64_t diagnosticAllocationBytes = 0;
+		bool diagnosticPending = false;
 		// Packed R32_UINT occlusion words, one bit per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
@@ -105,10 +124,15 @@ namespace DX12Native
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
+		const std::optional<ShadowDiagnosticSnapshot>& GetDiagnostic() const { return diagnosticSnapshot; }
 		void Reset()
 		{
 			FinishPending(true);
 			current.reset();
+			diagnosticSnapshot.reset();
+			for (auto& slot : slots)
+				if (slot)
+					slot->diagnosticPending = false;
 			warmup.reset();
 			inputPreparation.reset();
 			ReportSkipped(Outcome::None);
@@ -139,6 +163,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
+		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;
 		uint64_t nextFence = 0;
 		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
 		bool initializationFailed = false;

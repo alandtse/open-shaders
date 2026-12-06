@@ -129,6 +129,9 @@ private:
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
 	std::atomic<bool> debugRTLights{ false };
 	bool WantsLightPreview() const;
+	bool WantsShadowDiagnostic() const;
+	void DrawShadowDiagnostic();
+	std::atomic<uint32_t> shadowDiagnosticMode{ 0 }, shadowDiagnosticLight{ 0 }, shadowDiagnosticGeometry{ 0 };
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
