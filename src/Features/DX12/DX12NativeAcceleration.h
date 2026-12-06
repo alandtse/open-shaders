@@ -29,6 +29,8 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> producerFence;
 		uint64_t producerValue = 0;
 		uint64_t blasBytes = 0, tlasBytes = 0;
+		uint64_t alphaBlasBytes = 0;
+		uint32_t alphaInstances = 0, alphaUniqueBlas = 0;
 		uint64_t geometryRevision = 0;
 		uint32_t scope = 0;
 	};

@@ -345,7 +345,8 @@ namespace DX12Native
 		top->bottoms.reserve(target->geometry.size());
 
 		std::unordered_set<const BottomLevel*> counted;
-		std::unordered_set<const ID3D12Resource*> resident;
+		std::unordered_set<const ID3D12Resource*> resident, alphaResident;
+		std::unordered_set<const BottomLevel*> alphaCounted;
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->mesh);
 			if (found == bottoms.end())
@@ -357,6 +358,13 @@ namespace DX12Native
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
 			instances.push_back(desc);
+			if (input->alphaBaked) {
+				++top->alphaInstances;
+				if (alphaCounted.insert(found->second.get()).second)
+					++top->alphaUniqueBlas;
+				if (alphaResident.insert(found->second->acceleration.get()).second)
+					top->alphaBlasBytes += found->second->acceleration->GetDesc().Width;
+			}
 			if (counted.insert(found->second.get()).second)
 				top->bottoms.push_back(found->second);
 			// A batch's result buffer stays resident while any of its meshes is used, so it is counted whole.

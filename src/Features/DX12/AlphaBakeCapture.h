@@ -40,7 +40,8 @@ namespace DX12
 		result.offsetV = material.texCoordOffset[0].y;
 		result.materialAlpha = material.materialAlpha;
 		result.threshold = float(alpha.alphaThreshold) / 255.0f;
-		result.comparison = (uint32_t(alpha.alphaFlags) >> 10u) & 7u;
+		// Lighting.hlsl uses alpha >= AlphaTestRefRS; blending above the cutoff is approximated as opaque.
+		result.comparison = 6u;
 		result.clampMode = uint32_t(material.textureClampMode) & 3u;
 		result.uvOffset = desc.GetAttributeOffset(Vertex::VA_TEXCOORD0);
 		result.colorOffset = desc.GetAttributeOffset(Vertex::VA_COLOR);

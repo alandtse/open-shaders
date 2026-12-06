@@ -151,7 +151,7 @@ namespace DX12
 				return GeometryInspectResult::SkippedNonShadow;
 			}
 			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
-				if (runtime.alphaProperty->GetAlphaBlending() || !property->material ||
+				if (!property->material ||
 					property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
 					a_outReason = "unsupported alpha material";
 					return GeometryInspectResult::Rejected;

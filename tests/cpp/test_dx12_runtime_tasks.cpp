@@ -1,5 +1,6 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
+#include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
@@ -989,4 +990,17 @@ TEST_CASE("A full set of the held shape cache gives up one slot at a time", "[dx
 	CHECK_FALSE(cache.Holds(sameSet[HeldGeometryCache::kWays + 1], scope));
 	cache.Remember(sameSet[HeldGeometryCache::kWays], scope);
 	CHECK(cache.Holds(sameSet[HeldGeometryCache::kWays], scope));
+}
+
+TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[dx12][alpha-bake]")
+{
+	using namespace DX12;
+	CHECK(AlphaRangeClass(0.7f, 1.0f, 0.5f, 6u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 0.4f, 0.5f, 6u) == -1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 6u) == 0);
+	CHECK(AlphaRangeClass(0.5f, 0.5f, 0.5f, 6u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 0u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 7u) == -1);
+	CHECK(TaskLaneLimit(TaskLane::AlphaBake, 16u) == 1u);
+	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
 }

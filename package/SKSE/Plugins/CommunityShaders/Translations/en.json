@@ -6766,6 +6766,7 @@
     "menu.dx12.resources.active": "Active",
     "menu.dx12.resources.alpha_bake": "Alpha geometry baking",
     "menu.dx12.resources.alpha_bake_counts": "Discovered: %llu | Pending: %llu | Completed: %llu",
+    "menu.dx12.resources.alpha_bake_gpu": "Published alpha instances: %u | BLAS: %u | Shared BLAS allocations: %.2f MiB",
     "menu.dx12.resources.alpha_bake_results": "Reused: %llu | Transparent: %llu | Failed: %llu",
     "menu.dx12.resources.alpha_bake_triangles": "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB",
     "menu.dx12.resources.as_bytes": "AS allocation bytes: BLAS %llu | TLAS %llu",

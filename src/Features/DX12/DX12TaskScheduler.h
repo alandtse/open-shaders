@@ -41,7 +41,7 @@ namespace DX12
 		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility", "AlphaBake"
 	};
 
-	// Only engine model database access requires global per-lane serialization; geometry publication is producer-owned.
+	// Engine model access and alpha baking each use one worker; ordinary geometry conversion remains parallel.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
 		return lane == TaskLane::SceneModel || lane == TaskLane::AlphaBake ? 1u : capacity;

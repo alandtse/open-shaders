@@ -289,7 +289,7 @@ private:
 	int64_t deferredWholeDeadline = 0;
 	std::atomic<std::shared_ptr<const std::string>> consolidationStatus;
 	void ResetPreparation();
-	void PumpAlphaBake();
+	void PumpAlphaBake(DX12::ResourceGrid& target);
 	std::shared_ptr<DX12::AlphaBakeJob> alphaJob;
 	std::shared_ptr<DX12::AlphaBakeCache> alphaCache;
 	uint32_t alphaScope = 0;

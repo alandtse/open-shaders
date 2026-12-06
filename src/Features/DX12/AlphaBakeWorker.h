@@ -1,5 +1,6 @@
 #pragma once
 #include "DX12Resources.h"
+#include "AlphaBakePolicy.h"
 #include "SystemMemoryBudget.h"
 #include "RE/B/BSResourceNiBinaryStream.h"
 #include <DirectXTex.h>
@@ -165,29 +166,6 @@ namespace DX12
 		return { { std::lerp(a.p.x,b.p.x,t), std::lerp(a.p.y,b.p.y,t), std::lerp(a.p.z,b.p.z,t) },
 			std::lerp(a.u,b.u,t), std::lerp(a.v,b.v,t), std::lerp(a.alpha,b.alpha,t) };
 	}
-	inline bool AlphaAccept(float a, float t, uint32_t compare)
-	{
-		switch (compare) {
-		case 0: return true;
-		case 1: return a < t;
-		case 2: return a == t;
-		case 3: return a <= t;
-		case 4: return a > t;
-		case 5: return a != t;
-		case 6: return a >= t;
-		default: return false;
-		}
-	}
-	inline int AlphaRangeClass(float lo, float hi, float threshold, uint32_t compare)
-	{
-		if (compare == 2u || compare == 5u) {
-			if (lo == hi) return AlphaAccept(lo, threshold, compare) ? 1 : -1;
-			if (threshold < lo || threshold > hi) return compare == 5u ? 1 : -1;
-			return 0;
-		}
-		const bool a = AlphaAccept(lo, threshold, compare), b = AlphaAccept(hi, threshold, compare);
-		return a == b ? (a ? 1 : -1) : 0;
-	}
 
 	struct AlphaBakeMesh
 	{
@@ -350,6 +328,7 @@ namespace DX12
 				v.alpha=m.vertexAlpha?float(data[m.colorOffset+3u])/255.0f:1.0f;
 				if (!std::isfinite(v.p.x)||!std::isfinite(v.p.y)||!std::isfinite(v.p.z)||!std::isfinite(v.u)||!std::isfinite(v.v)) return {};
 			}
+			// Bound expansion by coarsening contours, not by discarding geometry at the triangle allowance.
 			const size_t limit=std::max<size_t>(1024u,raw.indices.size()/3u*32u);
 			for (unsigned depth=7; ; --depth) {
 				AlphaTessellator tess(*imageIt->second,m,limit,depth);
@@ -379,7 +358,8 @@ namespace DX12
 		{
 			constexpr size_t kPlacementsPerBatch=8;
 			try {
-				for (; processed<kPlacementsPerBatch && cursor+processed<inputs->size(); ++processed) {
+				const size_t end = std::min(inputs->size() - cursor, processed + kPlacementsPerBatch);
+				for (; processed < end; ++processed) {
 					const auto& input=(*inputs)[cursor+processed];
 					bool reused=false;
 					auto mesh=cache->Resolve(input,reused);
@@ -393,7 +373,7 @@ namespace DX12
 					if (!wholeCell) {
 						const auto overlap=OverlapsSubcellXY(mesh->positions,input.transform,tile.x,tile.y,size);
 						if (!overlap) { ++stats.failed; continue; }
-						if (!*overlap) { ++stats.completed; continue; }
+						if (!*overlap) { ++stats.completed; stats.reused += reused; continue; }
 					}
 					const uint64_t bytes=uint64_t(mesh->positions.size())*sizeof(float3)+uint64_t(mesh->indices.size())*sizeof(uint32_t);
 					PreparationMemoryReservation memory(bytes+sizeof(Shape)+sizeof(std::shared_ptr<const Shape>));
