@@ -6,6 +6,7 @@
 #include "D3D.h"
 #include "Feature.h"
 #include "FileSystem.h"
+#include "Form.h"
 #include "Format.h"
 #include "IconsTabler.h"
 #include "MathUtils.h"
@@ -551,8 +552,8 @@ namespace Util
 
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace)
 	{
-		const char* editorID = a_worldspace ? a_worldspace->GetFormEditorID() : nullptr;
-		return editorID && std::ranges::any_of(a_list, [editorID](const std::string& listed) { return !_stricmp(listed.c_str(), editorID); });
+		const auto editorID = Util::GetFormEditorID(a_worldspace);
+		return !editorID.empty() && std::ranges::any_of(a_list, [&](const std::string& listed) { return !_stricmp(listed.c_str(), editorID.c_str()); });
 	}
 
 	bool WorldspaceListEditor(std::vector<std::string>& a_list)
@@ -583,7 +584,7 @@ namespace Util
 
 		const auto player = globals::game::player;
 		const auto worldspace = player ? player->GetWorldspace() : nullptr;
-		const std::string editorID = worldspace && worldspace->GetFormEditorID() ? worldspace->GetFormEditorID() : "";
+		const std::string editorID = Util::GetFormEditorID(worldspace);
 		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(a_list, worldspace));
 		const auto addLabel = I18n::GetSingleton()->Format("ui.worldspace_list.add_current", { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
 		if (Button(addLabel.c_str())) {

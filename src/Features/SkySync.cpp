@@ -788,7 +788,7 @@ std::optional<RE::NiPoint3> SkySync::GetCelestialDirection(Caster caster) const
 	if (!loaded || !settings.Enabled || !active || !sky || !sky->root || index >= std::size(rawDirections))
 		return std::nullopt;
 
-	auto direction = sky->root->world.rotate * rawDirections[index];
+	auto direction = GetComputedDirection(sky, caster);
 	if (direction.Unitize() <= FLT_EPSILON)
 		return std::nullopt;
 	return direction;

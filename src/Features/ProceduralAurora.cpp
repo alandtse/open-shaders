@@ -358,7 +358,7 @@ uint32_t ProceduralAurora::GetNightIndex()
 void ProceduralAurora::OnSkyUpdate(RE::Sky* a_sky)
 {
 	ZoneScoped;
-	const auto player = RE::PlayerCharacter::GetSingleton();
+	const auto* player = globals::game::player;
 	const auto worldspace = player ? player->GetWorldspace() : nullptr;
 	if (worldspace != lastWorldspace || realmListChanged.exchange(false)) {
 		lastWorldspace = worldspace;
