@@ -666,11 +666,12 @@ namespace WetnessEffects
 		                      SharedData::wetnessEffectsSettings.EnableWallRain &&
 		                      SharedData::wetnessEffectsSettings.WallRainDensity > 0.0;
 		float impactCoverage = wallRainActive ? smoothstep(0.5, 0.9, vertexNormal.z) : 1.0;
+		const float impactOcclusionCutoff = 0.5;
 		bool shouldCalculateRaindrops = (vertexNormal.z > 0.0) &&
 		                                (impactCoverage > 0.0) &&
 		                                (SharedData::wetnessEffectsSettings.Raining > 0.0) &&
 		                                (SharedData::wetnessEffectsSettings.EnableRaindropFx) &&
-		                                (wetnessOcclusion > 0.5) && (calculateRipples || calculateSplashes) &&
+		                                (wetnessOcclusion > impactOcclusionCutoff) && (calculateRipples || calculateSplashes) &&
 		                                enableRaindrops;
 
 		[branch] if (shouldCalculateRaindrops)
