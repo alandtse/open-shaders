@@ -88,12 +88,12 @@ namespace DX12
 		double captureMs = 0.0;
 	};
 
-	/** @brief Captures live references, terrain, lights, and unattached model descriptors on the game thread. */
+	// Captures live references, terrain, lights, and unattached model descriptors on the game thread.
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading);
 
-	/** @brief Bounded, revision-aware subcell preparation on the shared native executor. */
+	// Bounded, revision-aware subcell preparation on the shared native executor.
 	class ScenePrepWorker
 	{
 	public:
@@ -110,7 +110,7 @@ namespace DX12
 		std::optional<ScenePrepResult> Take();
 		void Cancel();
 		void Cancel(SubcellKey key);
-		/** @brief Releases retained engine NiObjects only on the owning game thread. */
+		// Releases retained engine NiObjects only on the owning game thread.
 		void DrainRetiredObjects();
 
 	private:

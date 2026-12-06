@@ -278,8 +278,6 @@ namespace DX12Native
 			packet.transform = candidate.transform;
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
-			packet.centerX = candidate.centerX;
-			packet.centerY = candidate.centerY;
 			packet.vertices.resize(static_cast<size_t>(vertexBytes));
 			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
@@ -393,7 +391,7 @@ namespace DX12Native
 		if (closing || packet.generation != generation || canceled.contains(packet.runtimeObjectKey))
 			return false;
 		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
-			std::move(shape), packet.centerX, packet.centerY, packet.sourceCenter.scope);
+			std::move(shape), packet.sourceCenter.scope);
 		if (published) {
 			if (const auto scheduler = DX12::PeekTaskScheduler())
 				scheduler->RecordPublication(DX12::TaskLane::RuntimeGeometry);

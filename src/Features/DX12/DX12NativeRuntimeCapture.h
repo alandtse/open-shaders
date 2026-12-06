@@ -17,7 +17,7 @@
 
 namespace DX12Native
 {
-	/** @brief Borrowed rigid CPU arrays, valid only inside the SCM cull callback. */
+	// Borrowed rigid CPU arrays, valid only inside the SCM cull callback.
 	struct RuntimeGeometryCandidate
 	{
 		std::string referenceKey, shapeName;
@@ -25,14 +25,13 @@ namespace DX12Native
 		const uint8_t* vertices = nullptr;
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
-		float centerX = 0, centerY = 0;
 		bool primaryReceiver = true, shadowCaster = true;
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
 	};
 
-	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
+	// Bounded CPU-only SCM capture, with ordered native-pool conversion/publication.
 	class RuntimeGeometryCapture
 	{
 	public:
@@ -41,10 +40,10 @@ namespace DX12Native
 		RuntimeGeometryCapture(const RuntimeGeometryCapture&) = delete;
 		RuntimeGeometryCapture& operator=(const RuntimeGeometryCapture&) = delete;
 
-		/** @brief No D3D calls, GPU readbacks or waits. */
+		// No D3D calls, GPU readbacks or waits.
 		void Observe(const RuntimeGeometryCandidate& candidate, uint32_t frame,
 			const std::shared_ptr<const DX12::Grid>& grid);
-		/** @brief True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock. */
+		// True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock.
 		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
 		void Reject(uintptr_t object);
 		void Reset();
@@ -58,7 +57,6 @@ namespace DX12Native
 			DX12::SubcellKey sourceCenter{};
 			std::array<float, 12> transform{};
 			uint32_t stride = 0, vertexCount = 0;
-			float centerX = 0, centerY = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};

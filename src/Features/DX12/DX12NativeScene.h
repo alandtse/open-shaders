@@ -19,7 +19,7 @@
 
 namespace Util { struct CameraStateEntry; }
 
-/** @brief Native primary DXR receiver and per-light surface visibility. */
+// Native primary DXR receiver and per-light surface visibility.
 struct DX12NativeScene final : OverlayFeature
 {
 	std::string GetName() override { return "DX12 Native Scene"; }
@@ -42,7 +42,7 @@ struct DX12NativeScene final : OverlayFeature
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
 	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
-	/** @brief Native scene work follows boot-latched NativeLLF ownership. */
+	// Native scene work follows boot-latched NativeLLF ownership.
 	bool AllowsNativeSceneWork() const;
 	void DrawOverlay() override;
 	bool IsOverlayVisible() const override;
@@ -50,9 +50,9 @@ struct DX12NativeScene final : OverlayFeature
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
 	bool WantsPreShadowMapsHook() const override;
 	void PreShadowMaps() override;
-	/** @brief Prepares a loading destination through the same acceleration worker without scene ownership. */
+	// Prepares a loading destination through the same acceleration worker without scene ownership.
 	void PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid);
-	/** @brief Retires a whole-cell build when it cannot fit the current DXGI budget. */
+	// Retires a whole-cell build when it cannot fit the current DXGI budget.
 	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return acceleration.WholeCellBudgetDeferred(revision); }
 	bool RetireBudgetDeferredWholeCell(uint64_t revision)
 	{
@@ -72,27 +72,27 @@ struct DX12NativeScene final : OverlayFeature
 	void OnFrameJitterReady();
 	void OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered);
 	void OnWorldCameraPublished();
-	/** @brief Observe CPU-backed opaque rigid geometry from SCM or normal render passes. */
+	// Observe CPU-backed opaque rigid geometry from SCM or normal render passes.
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
-	/** @brief Frame-wide policy established before SCM scheduling. */
+	// Frame-wide policy established before SCM scheduling.
 	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
-	/** @brief Offer independently observed receiver grids to the native producer. */
+	// Offer independently observed receiver grids to the native producer.
 	void PrepareFogVisibility();
-	/** @brief Observe a receiver description and acquire only a completed fog publication. */
+	// Observe a receiver description and acquire only a completed fog publication.
 	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
-	/** @brief Mark the last volume shading dispatch that used the visibility texture. */
+	// Mark the last volume shading dispatch that used the visibility texture.
 	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
 
-	/** @brief Submit once the world camera and ordered light inventory are available. */
+	// Submit once the world camera and ordered light inventory are available.
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
 
 private:
-	/** @brief Gates native scene work; never disables DX11 baseline shadows. */
+	// Gates native scene work; never disables DX11 baseline shadows.
 	bool CanTraceNativeShadowsInCurrentCell() const;
 	bool nativeSessionStarted = false;  // Render/main-thread lifecycle.
 	std::atomic<bool> loadingResetPending{ false };

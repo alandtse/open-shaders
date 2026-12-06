@@ -393,7 +393,7 @@ namespace DX12
 		return false;
 	}
 
-	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, float, float, uint32_t expectedScope)
+	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope)
 	{
 		if (!shape || !shape->identity || shape->positions.empty() || shape->indices.empty() ||
 			shape->indices.size() % 3)
@@ -758,7 +758,7 @@ namespace
 			double(DX12::AvailablePreparationMemory()) / (1024.0 * 1024.0));
 	}
 
-	/** @brief A consolidated interior occupies one active tile, not a predictive grid. */
+	// A consolidated interior occupies one active tile, not a predictive grid.
 	void DrawWholeCellMap(const std::shared_ptr<const DX12::Tile>& tile)
 	{
 		const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);

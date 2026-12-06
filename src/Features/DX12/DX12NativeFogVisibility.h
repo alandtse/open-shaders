@@ -19,7 +19,7 @@ namespace DX12Native
 	struct TopLevel;
 	struct CharacterCasterFrame;
 
-	/** @brief Fog producer inputs, independent of the surface visibility pass. */
+	// Fog producer inputs, independent of the surface visibility pass.
 	struct FogInputs
 	{
 		std::shared_ptr<const NativeLLF::Frame> inventory;
@@ -31,7 +31,7 @@ namespace DX12Native
 		uint32_t receiverFrame = UINT32_MAX;
 	};
 
-	/** @brief Independent producer for one camera-space fog receiver stream. */
+	// Independent producer for one camera-space fog receiver stream.
 	class FogVisibility
 	{
 	public:

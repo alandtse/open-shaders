@@ -27,7 +27,7 @@ namespace DX12
 	inline constexpr size_t kPredictiveCornerCount = 4;
 	inline constexpr size_t kPredictiveSideCount = kPredictiveCapacity - kPredictiveCornerCount;
 
-	/** @brief Identifies one runtime subcell, independent of any on-disk cache. */
+	// Identifies one runtime subcell, independent of any on-disk cache.
 	struct SubcellKey
 	{
 		uint32_t scope = 0;
@@ -35,7 +35,7 @@ namespace DX12
 		bool operator==(const SubcellKey&) const = default;
 	};
 
-	/** @brief Returns the containing tile even for negative game coordinates. */
+	// Returns the containing tile even for negative game coordinates.
 	inline std::optional<int64_t> Coordinate(double position, uint32_t size)
 	{
 		if (!std::isfinite(position) || !std::ranges::contains(kSubcellSizes, size))
@@ -47,7 +47,7 @@ namespace DX12
 		return int64_t(result);
 	}
 
-	/** @brief Calculates the nine live tiles around the player, closest first. */
+	// Calculates the nine live tiles around the player, closest first.
 	inline std::optional<std::array<SubcellKey, kGridCapacity>> Neighborhood(uint32_t scope, uint32_t size, double x, double y)
 	{
 		const auto centerX = Coordinate(x, size), centerY = Coordinate(y, size);
@@ -66,7 +66,7 @@ namespace DX12
 		return tiles;
 	}
 
-	/** @brief Preparation-only 5x5 outer ring. First twelve are sides, final four are corners. */
+	// Preparation-only 5x5 outer ring. First twelve are sides, final four are corners.
 	inline std::optional<std::array<SubcellKey, kPredictiveCapacity>> PredictiveNeighborhood(
 		uint32_t scope, uint32_t size, double x, double y)
 	{
@@ -93,7 +93,7 @@ namespace DX12
 		bool corner = false;
 	};
 
-	/** @brief Uses neutral movement and the existing active/sides/corners hierarchy for a queued destination. */
+	// Uses neutral movement and the existing active/sides/corners hierarchy for a queued destination.
 	inline std::optional<std::array<LoadingTileRequest, kGridCapacity + kPredictiveCapacity>> LoadingPreparationOrder(
 		uint32_t scope, uint32_t size, double x, double y)
 	{

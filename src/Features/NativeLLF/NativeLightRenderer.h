@@ -12,7 +12,7 @@ namespace NativeLLF
 {
 	struct Frame;
 
-	/** @brief Owns native clustered-light delivery and per-geometry scene lighting. */
+	// Owns native clustered-light delivery and per-geometry scene lighting.
 	class LightingRenderer
 	{
 	public:
@@ -24,7 +24,6 @@ namespace NativeLLF
 		void ResetClusterPublication() { clusters.Reset(); }
 		DX12Native::ClusterResource GetCompletedClusterResource(const Frame& inventory) const { return clusters.GetCompletedResource(inventory); }
 		json GetClusterStatus() const { return clusters.GetStatus(); }
-		void ConfigureDirectionalHair(bool enabled) { common.SunLitHair = enabled; }
 		bool SunLitHairEnabled() const { return common.SunLitHair != 0; }
 
 		ClusteredLighting::PerFrame GetCommonBufferData() const { return common; }

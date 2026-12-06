@@ -72,7 +72,7 @@ namespace NativeLLF
 	}
 
 	void LightingFeature::ImportLegacySettings(const ParticleLighting::Settings& particles,
-		const Util::PlacedLightSettings& placed, bool)
+		const Util::PlacedLightSettings& placed)
 	{
 		if (!loaded || hasNativeSettings)
 			return;
@@ -97,7 +97,6 @@ namespace NativeLLF
 		ParticleLighting::Sanitize(particleSettings);
 		Util::SanitizePlacedLightSettings(placedSettings);
 		Get().ConfigureInputs(particleSettings, placedSettings);
-		GetRenderer().ConfigureDirectionalHair(true);
 	}
 
 	void LightingFeature::PostPostLoad()

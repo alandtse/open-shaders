@@ -21,7 +21,7 @@ namespace DX12Native
 		winrt::com_ptr<IDXGIAdapter3> adapter;
 		LUID adapterLuid{};
 
-		/** @brief Applies DXGI headroom without double-counting tracked allocations. */
+		// Applies DXGI headroom without double-counting tracked allocations.
 		static Snapshot Evaluate(uint64_t budget, uint64_t usage, uint64_t trackedBytes)
 		{
 			Snapshot result{};

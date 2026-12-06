@@ -51,9 +51,7 @@ groupshared uint TileMinimumOrdered[3];
 groupshared uint TileMaximumOrdered[3];
 groupshared uint TileLightMask[kTileLightWordCount];
 
-// The resident TLAS currently contains admitted opaque triangles. A closest
-// hit (not an any-hit shadow query) supplies the primary receiver position.
-// The current-frame visibility is consumed directly; no raster-depth gate.
+// Closest DXR hit supplies the current receiver; raster depth never gates visibility.
 float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint instanceMask, out uint2 surface)
 {
 	surface = uint2(0xffffffffu, 0xffffffffu);
@@ -77,9 +75,7 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	// The CPU classifies standard perspective/orthographic projections from
-	// the exact inverse matrix. Pixel-dependent projections use the same
-	// homogeneous endpoint test as before, independent of the Reverse Z toggle.
+	// Classify projections from the inverse matrix; pixel-dependent endpoints remain Reverse-Z independent.
 	float4 nearView, directionView;
 	bool infiniteFar;
 	[branch] if (ProjectionMode != 0u) {
@@ -106,8 +102,7 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!all(isfinite(nearWorld)) || abs(nearWorld.w) < 1e-8f)
 		return false;
 	const float3 origin = nearWorld.xyz / nearWorld.w;
-	// For an infinite far plane, use an interior point to establish the
-	// outward direction and the largest finite DXR ray extent.
+	// For an infinite far plane, derive direction from an interior point and use finite DXR extent.
 	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
 		return false;
 	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));
@@ -200,8 +195,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	GroupMemoryBarrierWithGroupSync();
 }
 
-// Static and dynamic secondary rays retain their respective original ranges.
-// Only the static query is eligible for spatial approximation.
+// Preserve secondary ray ranges; approximate static visibility only.
 RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, float exclusionRadius)
 {
 	RayDesc ray;
@@ -223,13 +217,7 @@ bool StaticOccluded(RayDesc ray)
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-// A 4x4 region has three rotating corner probes on ordinary frames and
-// all four corners plus an interior probe every fourth frame. All lanes
-// first prove they are executing the same light and that
-// the hardware wave contains complete, linearly mapped 4x4 regions.
-// If any region is mixed/uncertain, the entire wave is refined exactly;
-// this also supplies an edge guard inside that wave. No inactive lane is
-// read and no group barrier is placed inside the divergent light loop.
+// Probe 4x4 regions with rotating corners and fourth-frame validation; refine uncertain waves without inactive-lane reads or divergent barriers.
 bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
 	uint2 surface, bool dynamicReceiver)
 {
@@ -258,8 +246,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const float3 normal = cross(u, v);
 	const float normal2 = dot(normal, normal);
 	const float span = max(length(u), length(v));
-	// A continuous, locally planar surface is required. Geometry identity,
-	// depth discontinuities, grazing or degenerate patches force exact rays.
+	// Require continuous planar geometry; discontinuities, grazing and degenerate patches force exact rays.
 	const float tolerance = 1.05f * min(0.5f, max(0.02f, span * 0.02f));
 	const float2 uv = float2(inTile) / 3.0f;
 	const float3 expected = lerp(lerp(a, b, uv.x), lerp(c, d, uv.x), uv.y);
@@ -287,8 +274,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 
 	const uint value = hit ? 1u : 0u;
 	const uint first = WaveReadLaneAt(value, start);
-	// Read all probes before comparing them. HLSL 2021 short-circuit
-	// evaluation must not deactivate lanes that another region reads.
+	// Read probes before comparisons to avoid inactive lanes from short-circuit evaluation.
 	const uint topRight = WaveReadLaneAt(value, start + 3u);
 	const uint bottomLeft = WaveReadLaneAt(value, start + 24u);
 	const uint bottomRight = WaveReadLaneAt(value, start + 27u);
@@ -297,8 +283,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 		(bottomLeft == first || (!validate && omitted == 2u)) &&
 		(bottomRight == first || (!validate && omitted == 3u)) &&
 		(!validate || interior == first);
-	// Never interpolate mixed samples. Exact rays on both sides stabilize
-	// the boundary; probes already evaluated above do not run twice.
+	// Refine mixed boundaries exactly without retracing completed probes.
 	[branch] if (!WaveActiveAllTrue(consistent))
 		return probe ? hit : StaticOccluded(ray);
 	return first != 0u;
@@ -315,8 +300,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 		return true;
 	}
 
-	// Identical dynamic query and conservative bounds check to the existing
-	// NativeEmitterOccludedBounded path. No dynamic sampling or approximation.
+	// Trace dynamic casters exactly with conservative bounds.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
 	return DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 		NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
@@ -342,8 +326,7 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 	bool dynamicReceiver;
 	float receiverDistance;
 	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver, receiverDistance);
-	// All lanes participate before rejecting invalid receivers; large inventories
-	// fall back to the complete ordered light loop rather than dropping lights.
+	// Keep lanes active until receiver rejection; large inventories retain the complete ordered light loop.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
@@ -361,14 +344,11 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 	bool clustered = false;
 	[branch] if (UseWorldClusters != 0u)
 		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
-	// The producer supplies a shadow eligibility bitset and compact rank prefix.
-	// Intersect the existing conservative world-cluster words and visit set bits.
+	// Intersect conservative cluster words with the eligibility bitset and compact rank prefix.
 	uint sourceWord = 0u;
 	uint candidateBits = 0u;
 	uint2 shadowWord = 0u;
-	// Out-of-grid receivers deliberately retain the full candidate loop.
-	// Exactly one invocation owns this pixel. Publish every word, including
-	// empty gaps and padding, without a separate full-array clear.
+	// Out-of-grid receivers visit all candidates; each pixel owner publishes every word without a separate clear.
 	uint outputWord = 0u;
 	uint occludedBits = 0u;
 	uint diagnosticState = 1u;

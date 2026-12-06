@@ -8,7 +8,7 @@
 
 namespace DX12Native
 {
-	/** @brief One drawn shape's object, name, pose and size, kept exactly so a match is never a hash coincidence. */
+	// Exact drawn-shape identity, pose and size.
 	struct HeldGeometryKey
 	{
 		uintptr_t object = 0;
@@ -21,7 +21,7 @@ namespace DX12Native
 		bool operator==(const HeldGeometryKey&) const noexcept = default;
 	};
 
-	/** @brief Builds the key of a drawn shape from values already in hand: no string, lock or lookup. */
+	// Builds the key of a drawn shape from values already in hand: no string, lock or lookup.
 	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount, uint8_t participation = 3) noexcept
 	{
 		HeldGeometryKey key{ a_object, a_name, {}, a_vertexCount, a_triangleCount, participation };
@@ -30,7 +30,7 @@ namespace DX12Native
 		return key;
 	}
 
-	/** @brief Spreads keys over the buckets; equality is always the exact key, so a hash collision costs a probe, never a wrong answer. */
+	// Hash only selects a bucket; equality compares the full key.
 	struct HeldGeometryKeyHash
 	{
 		size_t operator()(const HeldGeometryKey& a_key) const noexcept
@@ -50,7 +50,7 @@ namespace DX12Native
 		}
 	};
 
-	/** @brief What a recorded hold was true for: one capture's epoch, the grid center and tile size. A different scope answers nothing. */
+	// Hold validity is scoped to the capture epoch and grid.
 	struct HeldGeometryScope
 	{
 		uint64_t epoch = 0;
@@ -62,7 +62,7 @@ namespace DX12Native
 		bool operator==(const HeldGeometryScope&) const noexcept = default;
 	};
 
-	/** @brief Fixed-size set-associative record of shapes already held, owned by one thread so a lookup takes no lock. */
+	// Thread-local bounded held-key cache.
 	class HeldGeometryCache
 	{
 	public:
@@ -71,7 +71,7 @@ namespace DX12Native
 
 		[[nodiscard]] static size_t SetOf(const HeldGeometryKey& a_key) noexcept { return HeldGeometryKeyHash{}(a_key) & (kSets - 1); }
 
-		/** @brief True when this exact key was remembered under this exact scope; any other scope empties the record first. */
+		// Exact held-key lookup; scope changes clear the cache.
 		[[nodiscard]] bool Holds(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope)
 		{
 			if (a_scope != scope) {
@@ -84,7 +84,7 @@ namespace DX12Native
 			return false;
 		}
 
-		/** @brief Records a held shape; a full set gives up its oldest slot, so the record never grows and never empties at once. */
+		// Record a held key, replacing a slot when its set is full.
 		void Remember(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope)
 		{
 			if (!a_key.object)

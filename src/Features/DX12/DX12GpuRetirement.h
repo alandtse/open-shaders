@@ -69,7 +69,7 @@ namespace DX12Native
 		};
 	}
 
-	/** @brief Register a one-shot fence callback; false means no callback was registered. */
+	// Register a one-shot fence callback; false means no callback was registered.
 	inline bool NotifyOnFence(FenceDependency dependency, std::function<void()> complete)
 	{
 		if (!dependency.fence || !dependency.value || !complete)
@@ -136,7 +136,7 @@ namespace DX12Native
 		};
 	}
 
-	/** @brief Retain a GPU owner until every producer and consumer fence retires. */
+	// Retain a GPU owner until every producer and consumer fence retires.
 	template <class Owner>
 	void RetireAfterFences(Owner held, winrt::com_ptr<ID3D12Device> device,
 		std::vector<FenceDependency> dependencies)

@@ -19,7 +19,7 @@ namespace DX12Native
 	inline constexpr uint32_t kFullShadowRadiusMax = 512;
 	inline constexpr uint32_t kFullShadowRadiusStep = 4;
 
-	/** @brief Quantize the full-shadow spatial controls in game units. */
+	// Quantize the full-shadow spatial controls in game units.
 	inline uint32_t SanitizeFullShadowRadius(uint32_t radius)
 	{
 		return (std::min(radius, kFullShadowRadiusMax) + kFullShadowRadiusStep / 2) /
@@ -45,9 +45,9 @@ namespace DX12Native
 		{
 			double strength = -1.0;
 			std::array<double, 3> rgb{};
-			/** @brief The winner's own fade, kept apart from `rgb`: shaders decode an authored colour before fade scales it. */
+			// The winner's own fade, kept apart from `rgb`: shaders decode an authored colour before fade scales it.
 			double fade = 1.0;
-			/** @brief The index passed with the strongest emission considered so far. */
+			// The index passed with the strongest emission considered so far.
 			size_t source = 0;
 
 			template <class Color>
@@ -82,7 +82,7 @@ namespace DX12Native
 			}
 		};
 
-		/** @brief Narrows the peak to the first member whose identity is `held`; false leaves it as it was. */
+		// Narrows the peak to the first member whose identity is `held`; false leaves it as it was.
 		template <class Members, class Read>
 		bool HoldPeak(PeakEmission& peak, uint64_t held, const Members& members, const Read& read)
 		{
@@ -97,7 +97,7 @@ namespace DX12Native
 			return false;
 		}
 
-		/** @brief Suppress authored flicker/pulse changes without freezing spatial ownership. */
+		// Suppress authored flicker/pulse changes without freezing spatial ownership.
 		template <class Light>
 		void HoldFlickerEmission(Light& light, const Light& held)
 		{
@@ -107,7 +107,7 @@ namespace DX12Native
 			light.emitterRadius = held.emitterRadius;
 		}
 
-		/** @brief Emission-weighted centre of a light group's members. */
+		// Emission-weighted centre of a light group's members.
 		struct WeightedCentre
 		{
 			double x = 0, y = 0, z = 0, weight = 0;
@@ -121,7 +121,7 @@ namespace DX12Native
 				z += memberWeight * position.z;
 			}
 
-			/** @brief Writes the centre; false (position untouched) when no member emits. */
+			// Writes the centre; false (position untouched) when no member emits.
 			template <class Position>
 			bool Apply(Position& position) const
 			{
@@ -132,14 +132,14 @@ namespace DX12Native
 			}
 		};
 
-		/** @brief A flickering or prepared member counts at its rest position, any other where it is now. */
+		// A flickering or prepared member counts at its rest position, any other where it is now.
 		template <class Member>
 		auto GroupPosition(const Member& member)
 		{
 			return member.flickers || member.prepared ? member.restPosition : member.light.position;
 		}
 
-		/** @brief Draws a prepared group where its emitting member is, with that member's reach. */
+		// Draws a prepared group where its emitting member is, with that member's reach.
 		template <class Member, class Light>
 		void PlaceAtWinner(const Member& winner, Light& light)
 		{
@@ -209,7 +209,7 @@ namespace DX12Native
 		}
 	}
 
-	/** @brief Source ordinals for re-evaluating a spatial grouping with live radiance. */
+	// Source ordinals for re-evaluating a spatial grouping with live radiance.
 	struct FullShadowGrouping
 	{
 		std::vector<std::vector<size_t>> preparedRuntime;

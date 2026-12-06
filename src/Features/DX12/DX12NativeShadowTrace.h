@@ -23,7 +23,7 @@ namespace DX12Native
 	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
-	/** @brief Shadow-only behavior. Live matched values override companion fallbacks. */
+	// Shadow dispatch controls.
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
@@ -49,7 +49,7 @@ namespace DX12Native
 		std::vector<ShadowDiagnosticPixel> samples;
 	};
 
-	/** @brief One trace dispatch: its per-light visibility words and the inputs it holds until its fence retires. */
+	// Visibility publication and inputs retained until fence retirement.
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
@@ -84,7 +84,7 @@ namespace DX12Native
 		uint32_t visibilityLightCount = 0;
 	};
 
-	/** @brief Native Scene DXR1.1 RayQuery dispatch, independent of Native Lighting and FSR. */
+	// Native DXR 1.1 visibility dispatch.
 	class ShadowMaskTrace
 	{
 	public:
@@ -108,9 +108,9 @@ namespace DX12Native
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
 		~ShadowMaskTrace();
-		/** @brief Release completed, unborrowed inputs before the next primary trace. */
+		// Release completed, unborrowed inputs before the next primary trace.
 		void BeginFrame(uint32_t frame);
-		/** @brief Prepare immutable pipeline state on the native CPU executor. */
+		// Prepare immutable pipeline state on the native CPU executor.
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
 			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;

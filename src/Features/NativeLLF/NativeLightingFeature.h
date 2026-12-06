@@ -6,7 +6,7 @@
 
 namespace NativeLLF
 {
-	/** @brief Exclusive native replacement for baseline Light Limit Fix. */
+	// Exclusive native replacement for baseline Light Limit Fix.
 	class LightingFeature final : public Feature
 	{
 	public:
@@ -22,7 +22,6 @@ namespace NativeLLF
 		bool IsInMenu() const override { return false; }
 		bool IsInFeatureList() const override { return false; }
 		bool SupportsVR() override { return false; }
-		void DrawSettings() override {}
 		void RegisterUxActions() override;
 		void LoadSettings(json& input) override;
 		void SaveSettings(json& output) override;
@@ -37,8 +36,8 @@ namespace NativeLLF
 		void Reset() override;
 		void OnSceneTransitionReset(bool opening) override;
 
-		/** @brief Carry existing controls forward when the native settings section is absent. */
-		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed, bool directionalHair);
+		// Carry existing controls forward when the native settings section is absent.
+		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
 
 	private:
 		void ApplySettings();

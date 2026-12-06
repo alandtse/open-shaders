@@ -802,8 +802,6 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	candidate.transform[3] = geometry.world.translate.x;
 	candidate.transform[7] = geometry.world.translate.y;
 	candidate.transform[11] = geometry.world.translate.z;
-	candidate.centerX = geometry.worldBound.center.x;
-	candidate.centerY = geometry.worldBound.center.y;
 	geometryCapture.Observe(candidate, frame, grid);
 }
 

@@ -28,7 +28,7 @@ namespace DX12
 		return current > previous && current - previous >= (previous / 10u ? previous / 10u : 1u);
 	}
 
-	/** @brief Only a non-truncated whole-interior result can seed subdivided requests. */
+	// Only a non-truncated whole-interior result can seed subdivided requests.
 	constexpr bool CanReuseWholeInterior(bool attempted, bool consolidated, bool validated, bool enumerated,
 		bool budgetExceeded, bool captureBudgetExceeded, bool rejectedLights, bool allEligibleExtracted)
 	{
@@ -45,7 +45,7 @@ namespace DX12
 		EmptyPartial
 	};
 
-	/** @brief A finished empty enumeration is terminal, but only complete coverage proves emptiness. */
+	// A finished empty enumeration is terminal, but only complete coverage proves emptiness.
 	constexpr TilePreparationOutcome ClassifyTilePreparation(bool validated, bool enumerated, bool complete, bool hasContent)
 	{
 		if (!validated)

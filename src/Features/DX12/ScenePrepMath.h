@@ -16,7 +16,7 @@
 
 namespace DX12
 {
-	/** @brief Resolves the index slice {firstIndex, indexCount} for a BSMeshLODTriShape. */
+	// Resolves the index slice {firstIndex, indexCount} for a BSMeshLODTriShape.
 	[[nodiscard]] inline std::optional<std::pair<uint32_t, uint32_t>> ResolveMeshLODSlice(
 		uint8_t a_lodMode, std::span<const uint32_t, 3> a_lodTriangleCounts, uint32_t a_totalTriangles) noexcept
 	{
@@ -42,7 +42,7 @@ namespace DX12
 		return std::pair{ 0u, static_cast<uint32_t>(tris * 3u) };
 	}
 
-	/** @brief Decodes interleaved float3 positions and u16 triangle indices with bounds and finiteness checks. */
+	// Decodes interleaved float3 positions and u16 triangle indices with bounds and finiteness checks.
 	[[nodiscard]] inline bool DecodeRawMeshBuffers(
 		const uint8_t* a_rawVertices, uint32_t a_vertexCount, uint32_t a_stride,
 		const uint16_t* a_rawIndices, uint32_t a_firstIndex, uint32_t a_indexCount,
@@ -86,7 +86,7 @@ namespace DX12
 		float scale = 1.0f;
 	};
 
-	/** @brief Builds an affine transform matching RE::NiMatrix3::SetEulerAnglesXYZ placement order. */
+	// Builds an affine transform matching RE::NiMatrix3::SetEulerAnglesXYZ placement order.
 	[[nodiscard]] inline std::optional<AffineTransform> PlacementFromEulerXYZ(
 		const float3& a_position, const float3& a_rotation, float a_scale) noexcept
 	{
@@ -173,7 +173,7 @@ namespace DX12
 		       a_y >= double(a_tileY - a_haloTiles) * s && a_y < double(a_tileY + a_haloTiles + 1) * s;
 	}
 
-	/** @brief Returns nullopt if geometry/transform XY is empty or non-finite; otherwise whether AABB overlaps the subcell. */
+	// Returns nullopt if geometry/transform XY is empty or non-finite; otherwise whether AABB overlaps the subcell.
 	[[nodiscard]] inline std::optional<bool> OverlapsSubcellXY(
 		std::span<const float3> a_positions, const std::array<float, 12>& a_rows,
 		int64_t a_tileX, int64_t a_tileY, uint32_t a_size) noexcept

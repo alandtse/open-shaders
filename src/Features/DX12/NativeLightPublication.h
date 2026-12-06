@@ -25,13 +25,13 @@ namespace DX12Native
 		bool operator==(const NativeLightSettings&) const = default;
 	};
 
-	/** @brief Frame-wrap-safe periodic observation; zero is sanitized to one. */
+	// Frame-wrap-safe periodic observation; zero is sanitized to one.
 	constexpr bool NativeLightObservationDue(uint32_t frame, uint32_t previous, uint32_t interval)
 	{
 		return uint32_t(frame - previous) >= std::clamp(interval, 1u, kMaxLightObservationFrames);
 	}
 
-	/** @brief RayQuery t2 ABI: position, emission, cone and represented emitter count. */
+	// RayQuery t2 ABI: position, emission, cone and represented emitter count.
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)
 	{

@@ -80,7 +80,7 @@ namespace DX12
 		double engineCpuFraction = 0, captureEmaUs = 0;
 	};
 
-	/** @brief Bounded native scheduler admits runnable tasks by lane; workers never wait on child tasks or GPU fences. */
+	// Lane-bounded scheduler; workers never wait on children or GPU fences.
 	class TaskScheduler
 	{
 	public:

@@ -13,7 +13,7 @@ namespace NativeLLF
 
 namespace DX12Native
 {
-	/** @brief Keep a native read alive independently of the DX11 consumer. */
+	// Keep a native read alive independently of the DX11 consumer.
 	struct ClusterResource
 	{
 		ID3D12Resource* resource = nullptr;
@@ -21,15 +21,15 @@ namespace DX12Native
 		std::array<uint32_t, 3> size{};
 	};
 
-	/** @brief World-space cluster preparation; only completed compatible grids are exposed. */
+	// World-space cluster preparation; only completed compatible grids are exposed.
 	class NativeClusters
 	{
 	public:
 		~NativeClusters();
 
-		/** @brief Offer an immutable scene membership; GPU completion schedules further batches. */
+		// Offer an immutable scene membership; GPU completion schedules further batches.
 		void Request(std::shared_ptr<const NativeLLF::Frame> inventory);
-		/** @brief Nonblocking acquisition for the current ordered inventory. */
+		// Nonblocking acquisition for the current ordered inventory.
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
 		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;

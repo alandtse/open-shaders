@@ -3,13 +3,9 @@
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "../NativeLLF/NativeLLF.h"
-#include "../NativeLLF/NativeLightingFeature.h"
 #include "Globals.h"
 #include "State.h"
-#include "Utils/DevBenchUx.h"
 #include "Utils/UI.h"
-
-#include <algorithm>
 
 void DX12Control::DrawSimpleSettings()
 {
