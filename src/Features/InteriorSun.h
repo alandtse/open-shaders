@@ -19,24 +19,49 @@ public:
 
 	/** @brief Draws the ImGui settings UI for Interior Sun configuration. */
 	virtual void DrawSettings() override;
+	bool HasDebugSection() const override { return true; }
+	/** Shows the interior shadow map with admitted openings highlighted. */
+	void DrawDebugSection() override;
+	/** Releases preview resources after the last frame that displays them. */
+	void Reset() override;
 	virtual void LoadSettings(json& o_json) override;
+	void MigrateLegacySettings(json& config) const override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 	virtual bool SupportsVR() override { return true; }
 	virtual void PostPostLoad() override;
 	/** @brief Updates the interior sun state based on the current cell during the early prepass. */
 	virtual void EarlyPrepass() override;
+	bool WantsPreShadowMapsHook() const override { return true; }
+	void PreShadowMaps() override;
+	bool WantsPostShadowMapsHook() const override { return true; }
+	void PostShadowMaps() override;
+	bool WantsDrawHook() const override { return true; }
+	void OnDraw() override;
+	bool WantsRenderPassSkipHook() const override { return true; }
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
+	void ClearShaderCache() override;
+	void OnSceneTransitionReset(bool opening) override;
+	void RegisterUxActions() override;
 
 	/** @brief Registers the menu open/close event handler for tracking main menu state. */
 	virtual void DataLoaded() override
 	{
 		MenuOpenCloseEventHandler::Register();
+		LoadWindowTextures();
 	}
 
 	struct Settings
 	{
 		bool ForceDoubleSidedRendering = true;
 		float InteriorShadowDistance = 5000;
+		float WindowGlowMultiplier = 1.0f;
+		bool DetectOpenings = false;
+		bool TraceOpeningRims = false;
+		float MinimumOpeningWidth = 16.0f;
+		float MaximumOpeningWidth = 0.0f;
+		float MinimumDepthDrop = 64.0f;
+		int MinimumRimCoverage = 60;
 	};
 
 	Settings settings;
@@ -118,6 +143,14 @@ public:
 	virtual bool IsCore() const override { return true; };
 
 private:
+	struct StartShadowCamera
+	{
+		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	void LoadWindowTextures();
+	void InstallWindowGlowHooks();
+
 	enum class CellFlagExt : uint16_t
 	{
 		kSunlightShadows = 1 << 15,
@@ -146,5 +179,5 @@ private:
 
 	void PopulateReplacementJobArrays(RE::TESObjectCELL* cell, const RE::NiPointer<RE::BSPortalGraph>& portalGraph, const RE::BSShadowDirectionalLight* dirLight, RE::BSTArray<RE::BSTArray<RE::NiPointer<RE::NiAVObject>>>& jobArrays);
 
-	static void SetShadowDistance(bool inInterior);
+	void ApplyInteriorShadowDistance();
 };
