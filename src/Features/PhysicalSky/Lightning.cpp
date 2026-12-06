@@ -7,26 +7,13 @@
 
 namespace
 {
-	// The engine's SkySound is a sound handle followed by its weather and SNAM data.
-	// Type 3 is thunder; the layout matches SE, AE and VR.
-	struct WeatherSound
-	{
-		RE::BSSoundHandle handle;
-		uint32_t padding;
-		RE::TESWeather* weather;
-		uint32_t type;
-		RE::FormID descriptor;
-		uint32_t nextTick, flags;
-	};
-	static_assert(offsetof(WeatherSound, type) == 0x18 && sizeof(WeatherSound) == 0x28);
-
 	struct PlayWeatherSound
 	{
-		static void thunk(WeatherSound* sound, float volume)
+		static void thunk(RE::SkySound* sound, float volume)
 		{
-			if (sound && sound->type == 3 && globals::features::physicalSky.lightning.OwnsWeather()) {
-				if (sound->handle.IsPlaying())
-					sound->handle.Stop();
+			if (sound && sound->type.get() == RE::TESWeather::SoundType::kThunder && globals::features::physicalSky.lightning.OwnsWeather()) {
+				if (sound->sound.IsPlaying())
+					sound->sound.Stop();
 				return;
 			}
 			func(sound, volume);
@@ -139,10 +126,9 @@ void SkyLightning::SuppressVanilla(RE::Sky* sky) const
 		return;
 	sky->flash = 0.f;
 	if (sky->skySoundList)
-		for (auto* entry : *sky->skySoundList) {
-			auto* sound = reinterpret_cast<WeatherSound*>(entry);
-			if (sound && sound->type == 3 && sound->handle.IsPlaying())
-				sound->handle.Stop();
+		for (auto* sound : *sky->skySoundList) {
+			if (sound && sound->type.get() == RE::TESWeather::SoundType::kThunder && sound->sound.IsPlaying())
+				sound->sound.Stop();
 		}
 }
 

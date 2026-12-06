@@ -1569,12 +1569,7 @@ struct FaceGen_CopyRenderTarget
 			return nullptr;
 		}
 
-		// The render target manager is inline, while CommonLib's getter dereferences it.
-		static REL::Relocation<RE::BSGraphics::RenderTargetManager*> renderTargetManager{ REL::RelocationID(524970, 411451) };
-		constexpr size_t kVRRenderTargetPropertiesSize = 0x28;
-		const size_t propertyStride = globals::game::isVR ? kVRRenderTargetPropertiesSize : sizeof(RE::BSGraphics::RenderTargetProperties);
-		const auto& properties = *reinterpret_cast<const RE::BSGraphics::RenderTargetProperties*>(
-			renderTargetManager.address() + static_cast<size_t>(a_target) * propertyStride);
+		const auto& properties = RE::BSGraphics::RenderTargetManager::GetSingleton()->GetRenderTargetProperties(static_cast<std::uint32_t>(a_target));
 		using CreateTexture = RE::NiTexture::RendererData*(RE::BSGraphics::Renderer*, uint32_t, uint32_t, const void*, D3D11_USAGE, DXGI_FORMAT, bool);
 		static REL::Relocation<CreateTexture> createTexture{ REL::VariantID(75511, 77303, 0xDBFCF0) };
 		auto texture = createTexture(a_renderer, properties.width, properties.height, nullptr, a_usage, DXGI_FORMAT_R8G8B8A8_UNORM, false);
