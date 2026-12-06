@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <cwctype>
 #include <filesystem>
 #include <string>
 
@@ -14,15 +15,19 @@ namespace Util
 	 */
 	inline std::wstring FileSystemPathKey(const std::filesystem::path& a_path)
 	{
-		const std::wstring generic = a_path.lexically_normal().generic_wstring();
-		if (generic.empty())
-			return generic;
-		std::wstring key(generic.size(), L'\0');
-		const int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, generic.data(), static_cast<int>(generic.size()),
-			key.data(), static_cast<int>(key.size()), nullptr, nullptr, 0);
-		if (written <= 0)
-			return generic;
-		key.resize(static_cast<size_t>(written));
+		std::wstring key = a_path.lexically_normal().generic_wstring();
+		if (key.empty())
+			return key;
+		const auto map = [&](wchar_t* a_dest, int a_size) {
+			return LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, key.data(), static_cast<int>(key.size()), a_dest, a_size, nullptr, nullptr, 0);
+		};
+		if (const int size = map(nullptr, 0); size > 0) {
+			std::wstring mapped(static_cast<size_t>(size), L'\0');
+			if (map(mapped.data(), size) == size)
+				return mapped;
+		}
+		for (auto& c : key)
+			c = static_cast<wchar_t>(std::towupper(c));
 		return key;
 	}
 }
