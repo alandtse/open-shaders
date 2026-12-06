@@ -99,6 +99,7 @@ namespace
 		Cascade volumetricCasterEntry;
 		Cascade mergedEntry;
 		InteriorSunOpenings::Detector detector;
+		float3 shellMin{}, shellMax{};
 		std::unique_ptr<InteriorSunOpenings::ShadowMapPreview> preview;
 		RE::TESObjectCELL* cell{};
 		std::chrono::steady_clock::time_point nextScan{};
@@ -225,6 +226,7 @@ namespace
 	{
 		std::vector<Pane> panes;
 		std::vector<InteriorSunOpenings::ShellShape> shell;
+		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		if (windows.cell != cell)
 			windows.references.clear();
@@ -263,8 +265,13 @@ namespace
 				});
 			}
 			for (const auto& geometry : reference.shell)
-				if (geometry->GetGeometryRuntimeData().rendererData && !geometry->GetAppCulled())
+				if (geometry->GetGeometryRuntimeData().rendererData && !geometry->GetAppCulled()) {
 					shell.push_back({ geometry, geometry->world });
+					const auto& bound = geometry->worldBound;
+					const float3 center{ bound.center.x, bound.center.y, bound.center.z };
+					shellMin = float3::Min(shellMin, center - float3(bound.radius));
+					shellMax = float3::Max(shellMax, center + float3(bound.radius));
+				}
 			for (const auto& pane : reference.panes)
 				if (geometries.insert(pane.geometry.get()).second)
 					panes.push_back(pane);
@@ -275,6 +282,8 @@ namespace
 			reference.seen = false;
 		if (windows.cell != cell || geometries != windows.geometries)
 			logger::info("[Interior Sun] Cell {:08X}: {} mapped window shapes", cell->GetFormID(), panes.size());
+		windows.shellMin = shellMin;
+		windows.shellMax = shellMax;
 		windows.detector.SetShell(std::move(shell));
 		windows.cell = cell;
 		windows.panes = std::move(panes);
@@ -618,6 +627,42 @@ void InteriorSun::LoadWindowTextures()
 		windows.masks.emplace(key, std::move(rule));
 	}
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
+}
+
+void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light)
+{
+	if (globals::game::isVR || windows.cell != cell || windows.failed || windows.detectionFailed || windows.shellMin.x > windows.shellMax.x)
+		return;
+	auto& maps = light.GetRuntimeData().shadowmapDescriptors;
+	const auto count = std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) });
+	if (!count || !maps[0].camera || !globals::game::player)
+		return;
+	const auto& nearSplit = maps[0].camera->GetRuntimeData2().viewFrustum;
+	const float receiverReach = (nearSplit.fFar - nearSplit.fNear) * 0.5f;
+	const auto player = globals::game::player->GetPosition();
+	for (UINT i = 0; i < count; ++i) {
+		auto& map = maps[i];
+		if (!map.camera)
+			continue;
+		auto& camera = *map.camera;
+		auto& frustum = camera.GetRuntimeData2().viewFrustum;
+		auto& depth = camera.GetRuntimeData().worldToCam[2];
+		const float range = frustum.fFar - frustum.fNear;
+		if (!frustum.bOrtho || !(range > 0))
+			continue;
+		// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
+		const float3 axis{ depth[0], depth[1], depth[2] };
+		const float receiver = axis.Dot(float3{ player.x, player.y, player.z }) + depth[3] + receiverReach / range;
+		const auto farCorner = float3::Max(axis * windows.shellMin, axis * windows.shellMax);
+		const float shell = farCorner.x + farCorner.y + farCorner.z + depth[3];
+		constexpr float maxRangeScale = 2.0f;  // Limit shadow depth precision loss to one bit.
+		const float extent = std::min({ receiver, shell, maxRangeScale });
+		if (!(extent > 1.0f))
+			continue;
+		frustum.fFar = frustum.fNear + range * extent;
+		for (auto& value : depth)
+			value /= extent;
+	}
 }
 
 void InteriorSun::PreShadowMaps()
