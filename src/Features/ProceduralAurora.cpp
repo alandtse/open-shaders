@@ -262,7 +262,7 @@ void ProceduralAurora::DrawSettings()
 		if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
 			Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "No aurora here, so realms like Sovngarde keep their own sky."));
 
-			if (Util::WorldspaceListEditor(settings.DisabledWorldspaces))
+			if (Util::WorldspaceListEditor(settings.DisabledWorldspaces, worldspaceListMutex))
 				realmListChanged = true;
 
 			ImGui::TreePop();
@@ -272,6 +272,7 @@ void ProceduralAurora::DrawSettings()
 
 bool ProceduralAurora::IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const
 {
+	const std::scoped_lock lock(worldspaceListMutex);
 	return Util::IsWorldspaceListed(settings.DisabledWorldspaces, worldspace);
 }
 
@@ -428,7 +429,10 @@ ProceduralAurora::Night ProceduralAurora::GetNight() const
 
 void ProceduralAurora::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = o_json;
+	}
 
 	// Keep hand-edited values inside the slider ranges; a non-finite value (NaN, inf) falls back to its default
 	const Settings defaults{};
@@ -464,7 +468,10 @@ void ProceduralAurora::SaveSettings(json& o_json)
 
 void ProceduralAurora::RestoreDefaultSettings()
 {
-	settings = {};
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = {};
+	}
 	realmListChanged = true;
 }
 
