@@ -319,10 +319,11 @@ void SkyLightning::Update(PhysicalSky& physicalSky, const std::string& currentWo
 	const auto& settings = physicalSky.settings;
 	const float intensity = settings.lightningIntensity;
 	// Ownership follows the configured override, not source/shader readiness.
-	// A zero rate or a missing cloud must not bring vanilla lightning back.
+	// A zero rate or a missing cloud must not bring vanilla lightning back; with volumetric clouds
+	// turned off there is nothing to strike from, so vanilla lightning and thunder stay.
 	const bool detourInstalled = PlayWeatherSound::func.address() != 0;
 	// Without the sound detour a discharge would be silent while vanilla lightning is suppressed.
-	const bool overrideWeather = physicalSky.IsActive() && intensity > 0.f && detourInstalled;
+	const bool overrideWeather = physicalSky.IsActive() && intensity > 0.f && settings.enableVolumetricClouds && detourInstalled;
 	available &= overrideWeather && physicalSky.VolumetricCloudsEnabled() && candidates && segments && readback;
 	if (!available || worldspace != currentWorldspace) {
 		Cancel();

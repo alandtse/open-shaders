@@ -121,6 +121,12 @@ public:
 	std::optional<RE::NiPoint3> GetCelestialDirection(Caster caster) const;
 
 	/**
+	 * @brief Gets the world-space direction Sky Sync computed for a sun or moon this frame, without GetCelestialDirection's fallbacks.
+	 * @return The direction, or zero when the body has none this frame (hidden, or Sky Sync inactive).
+	 */
+	RE::NiPoint3 GetComputedDirection(const RE::Sky* sky, Caster caster) const;
+
+	/**
 	 * @brief Moon selected by the "Moon light source" setting, when it is currently visible.
 	 * While Sky Sync steers the light at night, this is the moon the shadow fader is moving to, so moon rays follow the shadows.
 	 * @return Caster::Masser or Caster::Secunda, or Caster::Zenith when the chosen moon is hidden or faded out.
@@ -133,13 +139,13 @@ public:
 		Caster source;
 		Caster target;
 		float targetWeight;      // follows the swing's progress, 1 when settled
-		RE::NiPoint3 direction;  // sky-local, between the two bodies' real directions; zero when neither has one
+		RE::NiPoint3 direction;  // world space, between the two bodies' real directions; zero when neither has one
 		Caster discBody;         // the source for the first half of the swing, then the target
 		float discWeight;        // fades the disc out at the source and back in at the target, 1 when settled
 	};
 
 	/** @brief Blend of the bodies the directional light comes from, for discs and transmittance that should follow the light rather than the shadow direction. */
-	DirectionalLightBlend GetDirectionalLightBlend() const;
+	DirectionalLightBlend GetDirectionalLightBlend(const RE::Sky* sky) const;
 
 private:
 	enum class CellFlagExt : uint16_t
@@ -226,8 +232,9 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	bool currentCellInterior = false;
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
-	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
-	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	std::atomic<bool> worldspaceDisabled{ false };  // currentCellWorldspace is in DisabledWorldspaces
+	mutable std::mutex worldspaceListMutex;         // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
+	bool active = false;                            // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	float cellNorthRotation = 0.0f;

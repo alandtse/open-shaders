@@ -442,6 +442,33 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertFalse(builder.skips_optimization("Water/1.pso"))
         self.assertFalse(builder.skips_optimization("Particle/1.pso"))
 
+    def test_skip_optimization_arguments_name_the_od_stages_and_policy(self):
+        self.assertEqual(builder.skip_optimization_arguments(), [
+            "--skip-optimization", "Effect.hlsl:PSHADER,Lighting.hlsl:PSHADER",
+            "--skip-optimization-suppress-warnings", "X1519,X4000",
+        ])
+
+    def test_filter_skipped_stages_keeps_only_od_permutations(self):
+        import yaml
+
+        stage = {"common_defines": [], "entries": [{"entry": "x", "defines": []}]}
+        cfg = {
+            "common_defines": ["VR"],
+            "shaders": [
+                {"file": "Lighting.hlsl", "configs": {"PSHADER": stage, "VSHADER": stage}},
+                {"file": "Effect.hlsl", "configs": {"PSHADER": stage}},
+                {"file": "Water.hlsl", "configs": {"PSHADER": stage}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / "in.yaml", Path(tmp) / "out.yaml"
+            source.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+            builder.filter_skipped_stages(source, out)
+            result = yaml.safe_load(out.read_text(encoding="utf-8"))
+        self.assertEqual(result["common_defines"], ["VR"])
+        self.assertEqual([(s["file"], sorted(s["configs"])) for s in result["shaders"]],
+                         [("Lighting.hlsl", ["PSHADER"]), ("Effect.hlsl", ["PSHADER"])])
+
     def test_digest_strings_match_the_runtime_policy(self):
         """These are the exact strings ShaderCache.cpp's GetGlobalDefinesDigest hashes."""
         from hlslkit.shader_digest import hash_string, to_hex

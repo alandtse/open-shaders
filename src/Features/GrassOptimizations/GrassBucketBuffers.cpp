@@ -95,8 +95,8 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 		data.geometryVR = data.geometry;
 		data.material = bucket->drawResources.key.material.constants;
 
-		const float canopyHeight = draw.boundCenter[2] > 1.0f ? 2.0f * draw.boundCenter[2] : std::max(draw.boundCenter[2] + draw.modelRadius, 1.0f);
-		float occlusionRadius = draw.modelRadius + std::hypot(draw.boundCenter[0], draw.boundCenter[1], draw.boundCenter[2] - 0.5f * canopyHeight);
+		const float canopyHeight = GrassLighting::GetCanopyHeight(draw.boundCenter[2], draw.modelRadius);
+		float occlusionRadius = draw.modelRadius + std::hypot(draw.boundCenter[0], draw.boundCenter[1], draw.boundCenter[2] - 0.5f * std::abs(canopyHeight));
 
 		for (const auto* lod : bucket->lodMeshes) {
 			if (lod)

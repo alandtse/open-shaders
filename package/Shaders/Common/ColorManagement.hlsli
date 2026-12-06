@@ -35,6 +35,11 @@ namespace ColorManagement
 
 	namespace SceneColor
 	{
+		float ScaleByLinear(float sceneColor, float linearScale)
+		{
+			return ENABLE_LL ? sceneColor * linearScale : abs(sceneColor) * Color::LinearToSkyrimGamma(linearScale);
+		}
+
 		float3 ScaleByLinear(float3 sceneColor, float linearScale)
 		{
 			return ENABLE_LL ? sceneColor * linearScale : abs(sceneColor) * Color::LinearToSkyrimGamma(linearScale);

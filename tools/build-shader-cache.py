@@ -10,7 +10,8 @@ Pipeline per runtime (SE and VR):
   1. Stage the merged shader tree (package/Shaders + every features/*/Shaders),
      mirroring the deployed Data/Shaders layout the game compiles against.
   2. hlslkit-compile with RELEASE-PARITY flags (--strip-debug-defines,
-     --optimization-level 3) over the game-log-derived validation config. The
+     --optimization-level 3, /Od for SKIPPED_OPTIMIZATION_STAGES) over the
+     game-log-derived validation config. The
      validation configs' own D3DCOMPILE_DEBUG/SKIP_OPTIMIZATION pseudo-defines
      are stripped by --strip-debug-defines; without /O3 the blobs would not
      match what the runtime produces for users.
@@ -658,6 +659,31 @@ _COMPILE_ONLY_DEFINES = {
     "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+def skip_optimization_arguments() -> list:
+    """hlslkit-compile arguments compiling SKIPPED_OPTIMIZATION_STAGES with /Od under the /Od warning policy."""
+    stages = ",".join(sorted(f"{shader}.hlsl:{_STAGE_BY_CLASS[shader_class]}" for shader, shader_class in SKIPPED_OPTIMIZATION_STAGES))
+    return ["--skip-optimization", stages, "--skip-optimization-suppress-warnings", ",".join(sorted(_UNOPTIMIZED_ACCEPTED_WARNINGS))]
+
+
+def filter_skipped_stages(config: Path, out: Path) -> Path:
+    """Write a copy of a compile config holding only the SKIPPED_OPTIMIZATION_STAGES permutations."""
+    import yaml
+
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    stages = {}
+    for shader, shader_class in SKIPPED_OPTIMIZATION_STAGES:
+        stages.setdefault(f"{shader}.hlsl", set()).add(_STAGE_BY_CLASS[shader_class])
+    kept = []
+    for entry in cfg.get("shaders") or []:
+        wanted = stages.get(entry.get("file"))
+        configs = {stage: value for stage, value in (entry.get("configs") or {}).items() if wanted and stage in wanted}
+        if configs:
+            kept.append({**entry, "configs": configs})
+    cfg["shaders"] = kept
+    out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return out
 
 
 # Cache suffix to the shader class a skipped stage is keyed on, derived from _SHADER_STAGES so a
@@ -1339,6 +1365,10 @@ def main() -> int:
         help="capture supplementary engine and standalone cache requests from a live debug log")
     ap.add_argument("--compile-extra", metavar="CACHE",
         help="compile captured supplementary cache requests into an existing release cache")
+    ap.add_argument("--print-skip-optimization", action="store_true",
+                    help="print the hlslkit-compile arguments that build the /Od stages with /Od, then exit")
+    ap.add_argument("--emit-skipped-stage-config", nargs=2, metavar=("IN", "OUT"),
+                    help="write IN reduced to the /Od stages' permutations to OUT (for an /O3 check of them), then exit")
     ap.add_argument("--fxc", help="fxc.exe used for supplementary release shader compilation")
     ap.add_argument("--source-root", help="repo checkout to take shaders/configs/version from (default: this repo; use a release-tag checkout to seed an old release)")
     ap.add_argument("--out", default="dist/shader-cache", help="output root")
@@ -1380,6 +1410,15 @@ def main() -> int:
             raise SystemExit("--compile-extra requires --shader-dir, --fxc and a single --runtime")
         compile_extra_shaders(Path(args.compile_extra), Path(args.shader_dir), args.runtime, args.fxc, args.jobs)
         return 0
+    if args.print_skip_optimization:
+        print(" ".join(skip_optimization_arguments()))
+        return 0
+
+    if args.emit_skipped_stage_config:
+        filter_skipped_stages(Path(args.emit_skipped_stage_config[0]), Path(args.emit_skipped_stage_config[1]))
+        print(f"skipped-stage config -> {args.emit_skipped_stage_config[1]}")
+        return 0
+
     if args.emit_profile_config:
         strip, _, _ = profile_strip_defines(REPO, args.profile)
         filter_profile_defines(Path(args.emit_profile_config[0]), Path(args.emit_profile_config[1]), strip)
@@ -1422,6 +1461,7 @@ def main() -> int:
                 "--config", str(config),
                 "--strip-debug-defines",
                 "--optimization-level", "3",
+                *skip_optimization_arguments(),
                 "--suppress-warnings", "X1519",
                 "--max-warnings", "0",
                 "--jobs", str(args.jobs),

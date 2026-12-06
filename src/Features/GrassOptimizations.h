@@ -7,6 +7,7 @@
 #include "GrassOptimizations/GrassBucketStore.h"
 #include "HiZPyramid.h"
 #include "Utils/LazyShader.h"
+#include "Utils/WorldCamera.h"
 
 /** @brief Renders grass buckets with indirect draws and instance culling. */
 struct GrassOptimizations : Feature
@@ -334,15 +335,18 @@ private:
 	/** @brief Test a coarse AABB and return the planes its children still need to test. */
 	static bool ClassifyAabb(const FrustumSoA& f, __m128 lo, __m128 hi, uint32_t& intersectingPlanes);
 
+	/** @brief The main camera's per-eye positions and view-projections, taken from one source so CPU and GPU culling agree. */
+	using CullView = Util::WorldCameraData;
+
 	/** @brief Uploads admitted data and culls grass once per frame using the validated main camera. */
-	void UpdateGrass(const RE::NiCamera* cam);
+	void UpdateGrass(const RE::NiCamera* cam, const CullView& view);
 
 	/** @brief Applies the enabled setting at a main-thread boundary. */
 	void ApplyActive(bool a_active);
 	void QueueEnabledSync();
 
 	/** @brief Builds visibility and dispatches culling for the validated main camera. */
-	void CullGrass(const RE::NiCamera* cam);
+	void CullGrass(const RE::NiCamera* cam, const CullView& view);
 
 	/** @brief Returns the exterior directional light used by optimized grass constants. */
 	static RE::NiDirectionalLight* GetSunLight();
@@ -382,7 +386,7 @@ private:
 	const GrassBucketStore::CullSnapshot* ActiveSnapshot() const { return OwnsGrass() ? bucketStore.GetCullSnapshot() : nullptr; }
 
 	/** @brief Returns whether PerFrame contains the main camera rather than a reflection, cubemap or shadow camera. */
-	static bool IsMainCameraPerFrame(const RE::NiPoint3& mainCameraPos);
+	static bool IsMainCameraPerFrame(const RE::NiPoint3& eyePosition);
 
 	/** @brief Uploads resources, builds Hi-Z, and dispatches grass culling. */
 	void UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB& params);
@@ -435,6 +439,8 @@ private:
 	GrassBucketStore bucketStore;
 
 	uint32_t lastFrame = UINT32_MAX;
+	// Last frame PerFrame matched the main camera.
+	uint32_t mainCameraFrame = 0;
 
 	std::atomic<bool> active{ false };
 	bool transitionQueued = false;
