@@ -20,6 +20,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/NightEye.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -101,5 +102,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralAurora.GetCommonBufferData(),
+		globals::features::nightEye.GetCommonBufferData(),
 		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

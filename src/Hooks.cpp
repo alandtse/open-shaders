@@ -28,6 +28,7 @@
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NightEye.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -286,6 +287,8 @@ namespace LightingExtensions
 			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
 			globals::deferred->BindForwardHairMasks();
+			if (globals::features::nightEye.loaded)
+				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -301,6 +304,8 @@ namespace EffectExtensions
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->UpdateEffectShaderPermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
+			if (globals::features::nightEye.loaded)
+				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -579,8 +584,10 @@ namespace PostProcessingExtensions
 			if (replacesTonemap)
 				func(a1, a2, a3, a4, a5, a6);
 
-			if (state->HandlePostProcessing(input, output))
+			if (state->HandlePostProcessing(input, output)) {
+				globals::features::nightEye.OnWorldPostProcessed(output);
 				return;
+			}
 
 			auto& postProcessing = globals::features::postProcessing;
 			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input, output) : std::nullopt;
@@ -596,6 +603,7 @@ namespace PostProcessingExtensions
 				if (!state->inScenePostProcessing)
 					state->SetPostProcessingFallback(previousFallback);
 			}
+			globals::features::nightEye.OnWorldPostProcessed(output);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

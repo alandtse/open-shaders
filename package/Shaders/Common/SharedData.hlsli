@@ -923,6 +923,15 @@ namespace SharedData
 		float3 BodyDisplayColor;  // main curtain color in display space
 	};
 
+	struct NightEyeSettings
+	{
+		float4 Eye;
+		float4 Actor;
+		float4 Enemy;
+		float4 Ally;
+		float4 Neutral;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -958,6 +967,7 @@ namespace SharedData
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
+		NightEyeSettings nightEyeSettings;
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 		SnowCoverSettings snowCoverSettings;
 #endif
