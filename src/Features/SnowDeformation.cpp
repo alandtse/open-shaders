@@ -1825,7 +1825,7 @@ namespace
 		if (!shape || !mesh || !mesh->rawVertexData || !mesh->rawIndexData)
 			return result;
 		const auto& data = shape->GetTrishapeRuntimeData();
-		const auto& desc = mesh->vertexDesc;
+		auto desc = mesh->vertexDesc;
 		using Vertex = RE::BSGraphics::Vertex;
 		const uint32_t stride = desc.GetSize();
 		const bool full = desc.HasFlag(Vertex::VF_FULLPREC) || (desc.HasFlag(Vertex::VF_UV) && desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) >= 16);
