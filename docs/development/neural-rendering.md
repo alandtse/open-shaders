@@ -567,7 +567,8 @@ The NVIDIA-signed 310.9.16.0 `nvngx_dlssnr.dll` (SHA-256
 `CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED`, the profile's reference output,
 also distributed as `nvngx_dlssnr_compat-fp16-310.9.16-cuda13.4.3`). That build is unsigned; it keeps
 NVIDIA's RTX 50 kernels and weights and adds the FP16 kernels RTX 20, 30 and 40 cards need, which the
-NVIDIA build lacks. Any other 310.9.x build is accepted by version only, so it loads in
+NVIDIA build lacks. Its in-game check ran on an RTX 5090, which uses those RTX 50 kernels, so the
+channel order of its RTX 20 to 40 kernels is not verified here. Any other 310.9.x build is accepted by version only, so it loads in
 developer mode or with **Use This Build Anyway**.
 
 No build is preferred automatically: the pass loads the one selected under **Runtime Build**, by default
