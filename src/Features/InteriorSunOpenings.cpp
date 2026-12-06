@@ -420,6 +420,38 @@ namespace InteriorSunOpenings
 	void Detector::BuildFace(Face& face, float3 axis, ID3D11RasterizerState* raster, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers)
 	{
 		FitGrid(axis, width);
+		auto ctx = globals::d3d::context;
+		auto cb = constants->CB();
+		winrt::com_ptr<ID3D11ComputeShader> savedShader;
+		winrt::com_ptr<ID3D11UnorderedAccessView> savedUAV;
+		winrt::com_ptr<ID3D11Buffer> savedCB;
+		ID3D11ShaderResourceView* savedInputs[4]{};
+		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
+		ctx->QueryInterface(IID_PPV_ARGS(ctx1.put()));
+		UINT first = 0, count = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT;
+		if (ctx1)
+			ctx1->CSGetConstantBuffers1(0, 1, savedCB.put(), &first, &count);
+		else
+			ctx->CSGetConstantBuffers(0, 1, savedCB.put());
+		ctx->CSGetShader(savedShader.put(), nullptr, nullptr);
+		ctx->CSGetUnorderedAccessViews(0, 1, savedUAV.put());
+		ctx->CSGetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
+		const SKSE::stl::scope_exit restoreCompute([&]() noexcept {
+			auto oldCB = savedCB.get();
+			if (ctx1)
+				ctx1->CSSetConstantBuffers1(0, 1, &oldCB, &first, &count);
+			else
+				ctx->CSSetConstantBuffers(0, 1, &oldCB);
+			ctx->CSSetShader(savedShader.get(), nullptr, 0);
+			auto oldUAV = savedUAV.get();
+			ctx->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
+			ctx->CSSetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
+			for (auto input : savedInputs)
+				if (input)
+					input->Release();
+		});
+		ctx->CSSetConstantBuffers(0, 1, &cb);
+
 		const auto& gridSize = grid.candidates->desc;
 		constants->Update(Constants{ .drop = drop / depthRange, .rimCoverage = coverage, .gridWidth = gridSize.Width, .gridHeight = gridSize.Height, .minimumSpan = width / pitch, .maximumSpan = maximumWidth / pitch, .traceRims = traceRims });
 		auto& base = grid.levels.front();
@@ -481,44 +513,20 @@ namespace InteriorSunOpenings
 		Util::FullscreenPassScope graphics(ctx);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
-		winrt::com_ptr<ID3D11ComputeShader> savedShader;
-		winrt::com_ptr<ID3D11UnorderedAccessView> savedUAV;
-		winrt::com_ptr<ID3D11Buffer> savedCB;
-		ID3D11ShaderResourceView* savedInputs[4]{};
-		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
-		ctx->QueryInterface(IID_PPV_ARGS(ctx1.put()));
-		UINT first = 0, count = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT;
-		if (ctx1)
-			ctx1->CSGetConstantBuffers1(0, 1, savedCB.put(), &first, &count);
-		else
-			ctx->CSGetConstantBuffers(0, 1, savedCB.put());
-		ctx->CSGetShader(savedShader.put(), nullptr, nullptr);
-		ctx->CSGetUnorderedAccessViews(0, 1, savedUAV.put());
-		ctx->CSGetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
-		const SKSE::stl::scope_exit restoreCompute([&]() noexcept {
-			auto oldCB = savedCB.get();
-			if (ctx1)
-				ctx1->CSSetConstantBuffers1(0, 1, &oldCB, &first, &count);
-			else
-				ctx->CSSetConstantBuffers(0, 1, &oldCB);
-			ctx->CSSetShader(savedShader.get(), nullptr, 0);
-			auto oldUAV = savedUAV.get();
-			ctx->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
-			ctx->CSSetShaderResources(0, ARRAYSIZE(savedInputs), savedInputs);
-			for (auto input : savedInputs)
-				if (input)
-					input->Release();
-		});
-		ctx->CSSetConstantBuffers(0, 1, &cb);
-
 		for (size_t i = 0; i < faces.size(); ++i)
 			if (projection.direction.Dot(kFaceAxes[i]) > 0 && !faces[i].drawArgs)
 				BuildFace(faces[i], kFaceAxes[i], raster, materialSamplers);
 
-		winrt::com_ptr<ID3D11Resource> authored, merged;
-		panes->GetResource(authored.put());
-		mergedTarget->GetResource(merged.put());
-		ctx->CopyResource(merged.get(), authored.get());
+		if (panes) {
+			winrt::com_ptr<ID3D11Resource> authored, merged;
+			panes->GetResource(authored.put());
+			mergedTarget->GetResource(merged.put());
+			ctx->CopyResource(merged.get(), authored.get());
+		} else {
+			// An unbound pane SRV reads as zero, so the openings can go straight into the cascade.
+			const float clear[4]{};
+			ctx->ClearRenderTargetView(mergedTarget, clear);
+		}
 		auto viewport = projection.viewport;
 		viewport.TopLeftX *= desc.Width;
 		viewport.TopLeftY *= desc.Height;
@@ -566,7 +574,6 @@ namespace InteriorSunOpenings
 
 		ID3D11ShaderResourceView* none[4]{};
 		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), none);
-		ctx->CSSetShaderResources(0, ARRAYSIZE(none), none);
 		ctx->OMSetRenderTargets(0, nullptr, Util::AsReal(stencil.views[projection.slice]));
 		ctx->OMSetDepthStencilState(writeDepth, 0);
 		ctx->PSSetShader(closeDepth.get(), nullptr, 0);

@@ -524,6 +524,8 @@ namespace
 		D3D11_TEXTURE2D_DESC desc;
 		Util::AsReal(targets[target].texture)->GetDesc(&desc);
 		const bool auxiliary = target == RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM;
+		if (auxiliary && windows.panes.empty())
+			return false;
 		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
 		SizeCascade(cascade, desc.Width, desc.Height);
 		const auto& settings = globals::features::interiorSun.settings;
@@ -533,7 +535,8 @@ namespace
 			cascade.openings.target = target;
 			cascade.openings.slice = slice;
 		}
-		if (!Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get()))
+		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
+		if (!written)
 			return false;
 		windows.current = &cascade;
 		windows.target = target;
@@ -749,7 +752,7 @@ void InteriorSun::OnDraw()
 
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	return renderThread && windows.shadowPhase && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
+	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
 }
 
 void InteriorSun::PostShadowMaps()
@@ -769,13 +772,17 @@ void InteriorSun::PostShadowMaps()
 		if (cascade.written) {
 			if (cascade.detectOpenings) {
 				try {
-					auto& merged = windows.mergedEntry;
-					SizeCascade(merged, cascade.width, cascade.height);
+					auto panes = windows.panes.empty() ? nullptr : cascade.srv.get();
+					auto& merged = panes ? windows.mergedEntry : cascade;
+					if (panes)
+						SizeCascade(merged, cascade.width, cascade.height);
 					auto& pipeline = windows.pipeline;
-					windows.detector.Draw(cascade.openings, cascade.srv.get(), merged.rtv.get(), merged.srv.get(),
+					windows.detector.Draw(cascade.openings, panes, merged.rtv.get(), merged.srv.get(),
 						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i);
-					std::swap(cascade.srv, merged.srv);
-					std::swap(cascade.rtv, merged.rtv);
+					if (panes) {
+						std::swap(cascade.srv, merged.srv);
+						std::swap(cascade.rtv, merged.rtv);
+					}
 				} catch (const std::exception& e) {
 					logger::error("[Interior Sun] Could not combine physical openings: {}", e.what());
 					windows.detectionFailed = true;

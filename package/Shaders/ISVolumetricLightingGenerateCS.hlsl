@@ -139,6 +139,11 @@ float InteriorSunCoverage(float3 cellCenter, float3 cellSize, uint eyeIndex)
 	[branch] if (SharedData::InInterior && SharedData::HasDirectionalShadows)
 	{
 		shadowContribution = InteriorSunCoverage(normalizedCoordinates, cellSize, eyeIndex);
+		[branch] if (shadowContribution == 0.0)
+		{
+			DensityRW[dispatchID.xyz] = 0.0;
+			return;
+		}
 	}
 	else
 	{
