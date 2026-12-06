@@ -1281,7 +1281,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		endif
 	[branch] if (applyLighting)
 	{
-		float3 unlitColor = useAmbientLighting || !isSkyObject ? baseColor.xyz : lightColor;
+		float3 unlitColor = (useAmbientLighting || !isSkyObject ? baseColor.xyz : lightColor) * (isSkyStatic ? 1.0 : particleIntensity);
 		bool relightSkyStatic = false;
 #		if defined(PHYSICAL_SKY)
 		relightSkyStatic = isSkyStatic && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics;
