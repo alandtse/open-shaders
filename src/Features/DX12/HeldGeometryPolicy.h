@@ -16,14 +16,15 @@ namespace DX12Native
 		std::array<uint32_t, 13> pose{};  // Bit patterns of scale, translation and the 3x3 rotation.
 		uint32_t vertexCount = 0;
 		uint32_t triangleCount = 0;
+		uint8_t participation = 3;
 
 		bool operator==(const HeldGeometryKey&) const noexcept = default;
 	};
 
 	/** @brief Builds the key of a drawn shape from values already in hand: no string, lock or lookup. */
-	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount) noexcept
+	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount, uint8_t participation = 3) noexcept
 	{
-		HeldGeometryKey key{ a_object, a_name, {}, a_vertexCount, a_triangleCount };
+		HeldGeometryKey key{ a_object, a_name, {}, a_vertexCount, a_triangleCount, participation };
 		for (size_t i = 0; i < a_pose.size(); ++i)
 			key.pose[i] = std::bit_cast<uint32_t>(a_pose[i]);
 		return key;
@@ -44,6 +45,7 @@ namespace DX12Native
 			for (const uint32_t word : a_key.pose)
 				add(word);
 			add((uint64_t(a_key.vertexCount) << 32) | a_key.triangleCount);
+			add(a_key.participation);
 			return static_cast<size_t>(hash);
 		}
 	};

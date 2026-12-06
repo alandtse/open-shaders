@@ -28,6 +28,18 @@ cbuffer ShadowInputs : register(b0)
 	uint StaticGeometryMask;
 };
 static const uint LightStride = 4u;
+uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
+bool ReceiverOnlyIsolation() { return (StaticGeometryMask & 0x100u) != 0u; }
+uint StaticReceiverMask() {
+	const uint filter = GeometryFilter();
+	return filter == 1u ? kPreparedReceiver : filter == 2u ? kRuntimeReceiver : filter == 3u ? 0u : kStaticReceivers;
+}
+uint StaticCasterMask() {
+	const uint filter = GeometryFilter();
+	return ReceiverOnlyIsolation() ? kStaticCasters : filter == 1u ? kPreparedCaster : filter == 2u ? kRuntimeCaster : filter == 3u ? 0u : kStaticCasters;
+}
+bool DynamicReceiverEnabled() { return CharacterCastersEnabled != 0u && (GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
+bool DynamicCasterEnabled() { return CharacterCastersEnabled != 0u && (ReceiverOnlyIsolation() || GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 #include "Common/NativeLightCone.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 static const float FadeRange = kRayTracedFade;
@@ -113,13 +125,14 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!all(isfinite(ray.Origin)))
 		return false;
 	const float primaryMax = ray.TMax;
-	float hit = ClosestReceiverDistance(Scene, ray, StaticGeometryMask, surface);
-	if (CharacterCastersEnabled != 0u) {
+	const uint receiverMask = StaticReceiverMask();
+	float hit = receiverMask != 0u ? ClosestReceiverDistance(Scene, ray, receiverMask, surface) : -1.0f;
+	if (DynamicReceiverEnabled()) {
 		if (hit >= 0.0f)
 			ray.TMax = min(ray.TMax, hit);
 		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
 			uint2 movingSurface;
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, 0xffu, movingSurface);
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, kDynamicReceiver, movingSurface);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
 				surface = movingSurface;
@@ -202,10 +215,10 @@ RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, flo
 
 bool StaticOccluded(RayDesc ray)
 {
-	if (!(ray.TMax > ray.TMin))
+	if (!(ray.TMax > ray.TMin) || StaticCasterMask() == 0u)
 		return false;
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	query.TraceRayInline(Scene, RAY_FLAG_NONE, StaticGeometryMask, ray);
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, StaticCasterMask(), ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -305,7 +318,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	// Identical dynamic query and conservative bounds check to the existing
 	// NativeEmitterOccludedBounded path. No dynamic sampling or approximation.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
-	return CharacterCastersEnabled != 0u && ray.TMax > ray.TMin &&
+	return DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 		NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
 		IntersectsNativeScene(CharacterScene, ray);
 }

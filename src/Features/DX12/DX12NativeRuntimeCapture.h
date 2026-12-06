@@ -26,6 +26,7 @@ namespace DX12Native
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
 		float centerX = 0, centerY = 0;
+		bool primaryReceiver = true, shadowCaster = true;
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
@@ -45,6 +46,7 @@ namespace DX12Native
 			const std::shared_ptr<const DX12::Grid>& grid);
 		/** @brief True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock. */
 		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
+		void Reject(uintptr_t object);
 		void Reset();
 
 	private:
@@ -52,6 +54,7 @@ namespace DX12Native
 		{
 			uint64_t identity = 0, runtimeObjectKey = 0, generation = 0;
 			DX12::CasterSource casterSource;
+			bool primaryReceiver = true, shadowCaster = true;
 			DX12::SubcellKey sourceCenter{};
 			std::array<float, 12> transform{};
 			uint32_t stride = 0, vertexCount = 0;
@@ -68,7 +71,13 @@ namespace DX12Native
 		size_t outstanding = 0;
 		bool closing = false;
 		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.
-		std::unordered_set<uint64_t> pending;
+		std::unordered_set<uint64_t> pending, canceled;
+		struct TrackedObject { uint64_t key; uint8_t participation; };
+		std::unordered_map<uintptr_t, TrackedObject> trackedObjects;
+		std::array<std::atomic<uint64_t>, 64> trackedFilter{};
+		void MarkTracked(uintptr_t object) noexcept;
+		bool MayTrack(uintptr_t object) const noexcept;
+		bool RejectLocked(uintptr_t object) noexcept;
 		std::atomic<uint64_t> holdEpoch{ 0 };
 		struct Observation
 		{

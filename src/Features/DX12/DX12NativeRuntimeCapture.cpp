@@ -48,7 +48,9 @@ namespace DX12Native
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(bits >> (n * 8)));
 			}
-			for (uint32_t value : { source.vertexCount, source.triangleCount })
+			add(source.primaryReceiver ? 1 : 0);
+		add(source.shadowCaster ? 1 : 0);
+		for (uint32_t value : { source.vertexCount, source.triangleCount })
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(value >> (n * 8)));
 			return hash ? hash : 1;
@@ -95,9 +97,53 @@ namespace DX12Native
 		Invalidate();
 		captured.clear();
 		pending.clear();
+		canceled.clear();
+		trackedObjects.clear();
+		for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
 		stableObservations.clear();
 		activeCenter = {};
 		activeSize = 0;
+	}
+
+	void RuntimeGeometryCapture::MarkTracked(uintptr_t object) noexcept
+	{
+		const auto bit = ((object >> 4) ^ (object >> 16)) % (trackedFilter.size() * 64);
+		trackedFilter[bit / 64].fetch_or(uint64_t(1) << (bit % 64), std::memory_order_release);
+	}
+
+	bool RuntimeGeometryCapture::MayTrack(uintptr_t object) const noexcept
+	{
+		const auto bit = ((object >> 4) ^ (object >> 16)) % (trackedFilter.size() * 64);
+		return (trackedFilter[bit / 64].load(std::memory_order_acquire) & (uint64_t(1) << (bit % 64))) != 0;
+	}
+
+	void RuntimeGeometryCapture::Reject(uintptr_t object)
+	{
+		if (!MayTrack(object))
+			return;
+		std::scoped_lock lock(mutex);
+		RejectLocked(object);
+	}
+
+	bool RuntimeGeometryCapture::RejectLocked(uintptr_t object) noexcept
+	{
+		const auto it = trackedObjects.find(object);
+		if (it == trackedObjects.end())
+			return true;
+		try {
+			const auto key = it->second.key;
+			if (pending.contains(key))
+				canceled.insert(key);
+			globals::features::dx12Resources.RemoveRuntimeShape(object, activeCenter.scope);
+			captured.erase(key);
+			stableObservations.erase(key);
+			trackedObjects.erase(it);
+			Invalidate();
+			return true;
+		} catch (...) {
+			// Preserve the tracked record so the next observation can retry eviction.
+			return false;
+		}
 	}
 
 	void RuntimeGeometryCapture::Invalidate() noexcept
@@ -139,8 +185,24 @@ namespace DX12Native
 				activeSize = grid->size;
 				captured.clear();
 				pending.clear();
+				canceled.clear();
+				trackedObjects.clear();
+				for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
+				for (const auto& item : grid->runtimeShapes) {
+					if (!item.shape || !item.shape->casterSource.geometry)
+						continue;
+					const auto& shape = *item.shape;
+					const auto object = shape.casterSource.geometry;
+					trackedObjects[object] = { shape.runtimeObjectKey, uint8_t(uint8_t(shape.primaryReceiver) | (uint8_t(shape.shadowCaster) << 1)) };
+					MarkTracked(object);
+				}
 				stableObservations.clear();
 			}
+			const uint8_t participation = uint8_t(candidate.primaryReceiver) | (uint8_t(candidate.shadowCaster) << 1);
+			if (const auto tracked = trackedObjects.find(uintptr_t(candidate.objectIdentity)); tracked != trackedObjects.end() &&
+				(tracked->second.key != objectKey || tracked->second.participation != participation) &&
+				!RejectLocked(uintptr_t(candidate.objectIdentity)))
+				return;
 			if (pending.contains(objectKey))
 				return;
 			if (const auto held = captured.find(objectKey); held != captured.end() && held->second == id) {
@@ -183,6 +245,8 @@ namespace DX12Native
 				return;
 			try {
 				captured.try_emplace(objectKey, 0);
+				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation };
+				MarkTracked(uintptr_t(candidate.objectIdentity));
 				pending.insert(objectKey);
 			} catch (...) {
 				return;
@@ -206,6 +270,8 @@ namespace DX12Native
 			Packet packet;
 			packet.identity = id;
 			packet.runtimeObjectKey = stableKey;
+			packet.primaryReceiver = candidate.primaryReceiver;
+			packet.shadowCaster = candidate.shadowCaster;
 			packet.casterSource = { uintptr_t(candidate.objectIdentity), reinterpret_cast<uintptr_t>(candidate.vertices),
 				reinterpret_cast<uintptr_t>(candidate.indices), candidate.vertexCount, uint32_t(indexCount), candidate.stride, 0 };
 			packet.sourceCenter = center;
@@ -249,6 +315,8 @@ namespace DX12Native
 		std::scoped_lock lock(mutex);
 		if (generation == epoch) {
 			pending.erase(objectKey);
+			if (canceled.erase(objectKey))
+				keep = false;
 			if (auto it = captured.find(objectKey); it != captured.end()) {
 				if (keep) {
 					if (it->second && it->second != identity)
@@ -278,6 +346,8 @@ namespace DX12Native
 		shape->identity = packet.identity;
 		shape->runtimeObjectKey = packet.runtimeObjectKey;
 		shape->casterSource = packet.casterSource;
+		shape->primaryReceiver = packet.primaryReceiver;
+		shape->shadowCaster = packet.shadowCaster;
 		shape->transform = packet.transform;
 		if (!DX12::IsInvertibleTransform3x4(shape->transform))
 			return false;
@@ -320,7 +390,7 @@ namespace DX12Native
 			return true;
 		// Serialize the final revision check with reset. The resource grid owns the immutable residency/geometry revision and its own publication lock.
 		std::scoped_lock lock(mutex);
-		if (closing || packet.generation != generation)
+		if (closing || packet.generation != generation || canceled.contains(packet.runtimeObjectKey))
 			return false;
 		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
 			std::move(shape), packet.centerX, packet.centerY, packet.sourceCenter.scope);

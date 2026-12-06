@@ -53,6 +53,7 @@ namespace DX12
 		Util::ContentHash::Hash128 mesh;  // MeshKey of positions and indices.
 		std::array<float, 12> transform{};
 		bool alphaBaked = false;
+		bool primaryReceiver = true, shadowCaster = true;
 	};
 
 	struct Tile
@@ -173,6 +174,7 @@ namespace DX12
 		void CancelPending(std::optional<SubcellKey> key = std::nullopt);
 		/** @brief Retires runtime observations at loading boundaries while retaining prepared geometry. */
 		void DiscardRuntimeShapes();
+		void RemoveRuntimeShape(uintptr_t object, uint32_t scope);
 		/** @brief Retains an immutable render-consumer snapshot. */
 		std::shared_ptr<const Grid> Snapshot() const { return snapshot.load(std::memory_order_acquire); }
 
@@ -230,6 +232,7 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 		return runtimePublicationEnabled.load(std::memory_order_acquire) &&
 		       grid.PublishRuntimeShape(std::move(shape), centerX, centerY, expectedScope);
 	}
+	void RemoveRuntimeShape(uintptr_t object, uint32_t scope) { grid.RemoveRuntimeShape(object, scope); }
 	bool IsActive() const;
 	/** @brief True while the main-thread loading menu notification is active. */
 	bool IsLoading() const { return loadingActive.load(std::memory_order_acquire); }

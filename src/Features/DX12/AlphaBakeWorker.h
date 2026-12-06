@@ -385,6 +385,8 @@ namespace DX12
 					shape->indices=mesh->indices;
 					shape->mesh=mesh->key;
 					shape->alphaBaked=true;
+					shape->primaryReceiver=input.primaryReceiver;
+					shape->shadowCaster=input.shadowCaster;
 					shapes.push_back(std::move(shape));
 					++stats.completed;
 					stats.reused+=reused;

@@ -19,6 +19,7 @@ namespace DX12
 		std::shared_ptr<const CapturedMeshSlice> mesh;
 		std::array<float, 12> transform{};
 		CasterSource casterSource;
+		bool primaryReceiver = true, shadowCaster = true;
 	};
 
 	struct UnattachedModelPlacement

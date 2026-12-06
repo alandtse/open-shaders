@@ -714,7 +714,9 @@ namespace DX12Native
 			// Keep the exact world camera associated with the primary visibility publication.
 			slot->camera = worldCamera;
 			slot->scene = scene;
-			slot->characters = controls.diagnosticGeometryMask == 0xff && controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
+			const uint32_t source = controls.diagnosticGeometryMask & 0xffu;
+			slot->characters = (source == 0xff || source == 3u || (controls.diagnosticGeometryMask & 0x100u)) &&
+				controls.characters && controls.characters->Submitted(frame, scene->scope) ? controls.characters : nullptr;
 			slot->frame = frame;
 			slot->width = width;
 			slot->height = height;

@@ -7,6 +7,8 @@
 #include "RE/B/BSAtomic.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
+#include "NativeGeometryPolicy.h"
+#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
@@ -187,20 +189,16 @@ namespace DX12Native
 			return true;
 		}
 
-		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out)
+		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false)
 		{
 			if (!geometry || geometry->GetAppCulled())
 				return false;
 			const auto& runtime = geometry->GetGeometryRuntimeData();
-			const auto* property = runtime.shaderProperty.get();
-			if ((runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending()) || !property ||
-				property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+			const auto participation = ClassifyGeometry(*geometry, false, !mover);
+			if (!participation || (!mover && (!participation.receiver || !participation.caster)))
 				return false;
-			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-			if ((!runtime.skinInstance && !property->flags.any(Flag::kCastShadows)) ||
-				property->flags.any(Flag::kScreendoorAlphaFade) || property->flags.any(Flag::kRefraction) ||
-				property->flags.any(Flag::kTreeAnim) || property->flags.any(Flag::kDecal) ||
-				property->flags.any(Flag::kDynamicDecal))
+			const auto* property = runtime.shaderProperty.get();
+			if (property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim))
 				return false;
 			if (!runtime.skinInstance)
 				return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out);
@@ -405,6 +403,14 @@ namespace DX12Native
 		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true)
 		{
 			BeginMoverFrame(frame, scope);
+			const auto participation = ClassifyGeometry(geometry, false);
+			if (!participation) {
+				if (std::erase_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; }))
+					++moverRevision;
+				std::erase(seenMovers, &geometry);
+				return;
+			}
+			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
 			if (movers.size() >= kMaxMovers && std::ranges::find(seenMovers, &geometry) == seenMovers.end())
 				return;
 			auto* tri = geometry.AsTriShape();
@@ -425,7 +431,7 @@ namespace DX12Native
 				if (!observed || moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
 					return;
 				Snapshot snapshot;
-				if (!CapturePart(&geometry, snapshot) || snapshot.parts != 1)
+				if (!CapturePart(&geometry, snapshot, true) || snapshot.parts != 1)
 					return;
 				auto mesh = std::make_shared<RigidMesh>();
 				mesh->geometry = RE::NiPointer<RE::BSGeometry>(&geometry);
@@ -442,14 +448,14 @@ namespace DX12Native
 				found->second->lastFrame = frame;
 			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
-				if (existing->mesh != found->second || existing->transform != transform) {
-					*existing = { found->second, transform };
+				if (existing->mesh != found->second || existing->transform != transform || existing->mask != mask) {
+					*existing = { found->second, transform, mask };
 					++moverRevision;
 				}
 				return;
 			}
 			seenMovers.push_back(&geometry);
-			movers.push_back({ found->second, transform });
+			movers.push_back({ found->second, transform, mask });
 			++moverRevision;
 		}
 
@@ -709,7 +715,7 @@ namespace DX12Native
 				}
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
 				instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
-				instance.InstanceMask = 0xff;
+				instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
 				instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
 				if (reuse) {
 					UpdateTable(next->instance.get(), std::vector{ instance });
@@ -837,7 +843,7 @@ namespace DX12Native
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 					instance.InstanceID = UINT(instances.size());
-					instance.InstanceMask = 0xff;
+					instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
 					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
 					next->bounds.Include(actor->bounds);
@@ -893,7 +899,7 @@ namespace DX12Native
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					std::memcpy(instance.Transform, mover.transform.data(), sizeof(instance.Transform));
 					instance.InstanceID = UINT(instances.size());
-					instance.InstanceMask = 0xff;
+					instance.InstanceMask = mover.mask;
 					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
@@ -966,6 +972,7 @@ namespace DX12Native
 		{
 			std::shared_ptr<RigidMesh> mesh;
 			Bone transform;
+			uint32_t mask = kDynamicReceiver | kDynamicCaster;
 		};
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;

@@ -30,6 +30,7 @@ namespace DX12
 		std::shared_ptr<const CapturedMeshSlice> mesh;
 		std::array<float, 12> transform{};
 		AlphaBakeMaterial material;
+		bool primaryReceiver = true, shadowCaster = true;
 	};
 
 	struct AlphaBakeStats

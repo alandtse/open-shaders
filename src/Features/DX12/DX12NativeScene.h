@@ -132,6 +132,8 @@ private:
 	bool WantsShadowDiagnostic() const;
 	void DrawShadowDiagnostic();
 	std::atomic<uint32_t> shadowDiagnosticMode{ 0 }, shadowDiagnosticLight{ 0 }, shadowDiagnosticGeometry{ 0 };
+	std::atomic<bool> shadowDiagnosticReceiverOnly{ false };
+	std::array<std::atomic<uint64_t>, 8> geometryRejectionCounts{};
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
 	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };

@@ -1,4 +1,5 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -916,6 +917,8 @@ TEST_CASE("A drawn shape held at its exact pose is answered by its key", "[dx12]
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2008, pose, 12, 20));
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 13, 20));
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 21));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20, 1));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20, 2));
 }
 
 TEST_CASE("A held shape is answered only under the scope it was remembered in", "[dx12][runtime-task]")
@@ -1003,4 +1006,18 @@ TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[d
 	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 7u) == -1);
 	CHECK(TaskLaneLimit(TaskLane::AlphaBake, 16u) == 1u);
 	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
+}
+
+TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	CHECK((kStaticReceivers & kAllCasters) == 0u);
+	CHECK((kPreparedReceiver & kRuntimeReceiver) == 0u);
+	CHECK((kPreparedCaster & kRuntimeCaster) == 0u);
+	CHECK((kDynamicReceiver & (kStaticReceivers | kAllCasters)) == 0u);
+	CHECK((kDynamicCaster & kStaticCasters) == 0u);
+	CHECK(((kPreparedReceiver | kPreparedCaster) & kRuntimeReceiver) == 0u);
+	CHECK(((kRuntimeReceiver | kRuntimeCaster) & kPreparedCaster) == 0u);
+	CHECK((kRuntimeReceiver & kStaticCasters) == 0u);
+	CHECK((kRuntimeCaster & kStaticReceivers) == 0u);
 }

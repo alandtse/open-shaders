@@ -563,6 +563,26 @@ namespace DX12
 		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
+	void ResourceGrid::RemoveRuntimeShape(uintptr_t object, uint32_t scope)
+	{
+		std::scoped_lock lock(mutex);
+		const auto current = snapshot.load(std::memory_order_acquire);
+		if (!scope || current->requested.front().scope != scope ||
+			std::ranges::none_of(current->runtimeShapes, [object](const auto& item) {
+				return item.shape && item.shape->casterSource.geometry == object;
+			}))
+			return;
+		auto next = std::make_shared<Grid>(*current);
+		std::erase_if(next->runtimeShapes, [&](const auto& item) {
+			if (!item.shape || item.shape->casterSource.geometry != object)
+				return false;
+			next->runtimeBytes -= item.bytes;
+			return true;
+		});
+		next->geometryRevision = NextGeometryRevision();
+		snapshot.store(std::move(next), std::memory_order_release);
+	}
+
 	void ResourceGrid::DiscardRuntimeShapes()
 	{
 		std::scoped_lock lock(mutex);

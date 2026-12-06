@@ -2,6 +2,7 @@
 #include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
 #include "AlphaBakeCapture.h"
+#include "NativeGeometryPolicy.h"
 
 #include "Globals.h"
 #include "RE/B/BGSMovableStatic.h"
@@ -118,6 +119,7 @@ namespace DX12
 			uint32_t indexCount = 0;
 			uint32_t stride = 0;
 			std::optional<AlphaBakeMaterial> alpha;
+			bool primaryReceiver = true, shadowCaster = true;
 		};
 
 		enum class GeometryInspectResult : uint8_t
@@ -144,12 +146,12 @@ namespace DX12
 				a_outReason = "skinned geometry";
 				return GeometryInspectResult::Rejected;
 			}
-			const auto* property = runtime.shaderProperty.get();
-			if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get() ||
-				property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kRefraction,
-					RE::BSShaderProperty::EShaderPropertyFlag::kTempRefraction)) {
+			const auto participation = DX12Native::ClassifyGeometry(a_geom, true);
+			if (!participation)
 				return GeometryInspectResult::SkippedNonShadow;
-			}
+			a_out.primaryReceiver = participation.receiver;
+			a_out.shadowCaster = participation.caster;
+			const auto* property = runtime.shaderProperty.get();
 			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
 				if (!property->material ||
 					property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
@@ -286,13 +288,13 @@ namespace DX12
 					a_request.captureBudgetExceeded = true;
 					return;
 				}
-				a_request.alphaShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows, std::move(*extracted.alpha) });
+				a_request.alphaShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster });
 				return;
 			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
 					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
-					extracted.stride, extracted.firstIndex } });
+					extracted.stride, extracted.firstIndex }, extracted.primaryReceiver, extracted.shadowCaster });
 		}
 
 		struct CachedDecodedMesh
@@ -307,12 +309,13 @@ namespace DX12
 			uint32_t ordinal = 0;
 			std::shared_ptr<const CachedDecodedMesh> mesh;
 			AffineTransform toModel{};
+			bool primaryReceiver = true, shadowCaster = true;
 		};
 
 		struct CachedModelExtraction
 		{
 			std::vector<ExtractedModelShape> shapes;
-			struct AlphaModelShape { uint32_t ordinal; std::shared_ptr<const CapturedMeshSlice> mesh; AffineTransform toModel; AlphaBakeMaterial material; };
+			struct AlphaModelShape { uint32_t ordinal; std::shared_ptr<const CapturedMeshSlice> mesh; AffineTransform toModel; AlphaBakeMaterial material; bool primaryReceiver, shadowCaster; };
 			std::vector<AlphaModelShape> alphaShapes;
 			uint32_t missing = 0;
 			std::vector<std::pair<std::string, uint32_t>> rejections;
@@ -373,7 +376,7 @@ namespace DX12
 				const auto* first = extracted.rawIndices + extracted.firstIndex;
 				owned->indices.assign(first, first + extracted.indexCount);
 				a_out.bytes += bytes;
-				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha) });
+				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster });
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
@@ -392,7 +395,7 @@ namespace DX12
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
 			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
 			a_out.bytes += 128ull + mesh->bytes;
-			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform });
+			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster });
 		}
 	}
 
@@ -756,7 +759,7 @@ namespace DX12
 		void EmitShape(
 								   uint64_t a_identity, const std::vector<float3>& a_positions,
 								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
-								   std::string_view a_nifPath, CasterSource a_source = {})
+								   std::string_view a_nifPath, CasterSource a_source = {}, bool primaryReceiver = true, bool shadowCaster = true)
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
@@ -793,6 +796,8 @@ namespace DX12
 			auto shape = std::make_shared<Shape>();
 			shape->identity = a_identity;
 			shape->casterSource = a_source;
+			shape->primaryReceiver = primaryReceiver;
+			shape->shadowCaster = shadowCaster;
 			shape->positions = a_positions;
 			shape->indices = a_indices;
 			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
@@ -1008,7 +1013,7 @@ namespace DX12
 					rawCache.clear();
 					rawCacheBytes = 0;
 				}
-				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource);
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource, attached.primaryReceiver, attached.shadowCaster);
 			}
 			rawCache.clear();
 			a_request.attachedShapes.clear();
@@ -1114,7 +1119,7 @@ namespace DX12
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + alpha.material.path.size());
 				if (!reservation)
 					throw PreparationMemoryDeferred{};
-				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material });
+				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material, alpha.primaryReceiver, alpha.shadowCaster });
 			}
 			for (const auto& modelShape : extraction->shapes) {
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
@@ -1130,7 +1135,7 @@ namespace DX12
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.nifPath);
+					placement.nifPath, {}, modelShape.primaryReceiver, modelShape.shadowCaster);
 			}
 		}
 
