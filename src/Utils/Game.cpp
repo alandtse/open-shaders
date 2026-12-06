@@ -387,6 +387,16 @@ namespace Util
 		return shadowState->GetVRRuntimeData().cameraData.getEye(eyeIndex);
 	}
 
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry()
+	{
+		const auto* camera = RE::Main::WorldRootCamera();
+		auto* state = globals::game::graphicsState;
+		if (!camera || !state)
+			return nullptr;
+		auto* entry = state->FindCameraDataCache(camera, true);
+		return entry ? entry : state->FindCameraDataCache(camera, false);
+	}
+
 	float4 GetCameraData()
 	{
 		const float cameraNear = *globals::game::cameraNear;

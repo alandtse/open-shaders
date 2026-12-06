@@ -152,44 +152,63 @@ namespace ImageBasedLighting
 	// High-level: compute the full diffuse ambient replacement
 	// ============================================================================
 
-	/// Compute diffuse IBL ambient (gamma-space) without directional occlusion.
-	/// Falls back toward ReflectionCubemap-only IBL at the configured distance.
-	float3 GetDiffuseIBL(float3 vanillaDALC, float3 rayDir, float3 positionMS = float3(0, 0, 0))
+	/// Env and sky terms shared by occluded and unoccluded ambient.
+	struct DiffuseIBLTerms
 	{
-		float3 linEnv;
-		float3 linSky = GetSkyIBLColor(rayDir);
+		float3 env;
+		float3 sky;
+#if defined(EFFECTS11)
+		float skyFalloff;
+#endif
+	};
+
+	DiffuseIBLTerms GetDiffuseIBLTerms(float3 vanillaDALC, float3 rayDir)
+	{
+		DiffuseIBLTerms terms;
 		[branch] if (SharedData::iblSettings.DALCMode >= 2)
 		{
-			linEnv = Color::IrradianceToLinear(vanillaDALC * SharedData::iblSettings.DALCAmount);
+			terms.env = Color::IrradianceToLinear(vanillaDALC * SharedData::iblSettings.DALCAmount);
 		}
 		else
 		{
-			linEnv = GetEnvIBLColor(rayDir);
+			terms.env = GetEnvIBLColor(rayDir);
 		}
+		terms.sky = GetSkyIBLColor(rayDir);
 #if defined(EFFECTS11)
-		if (SharedData::iblSettings.ENBSkyFalloff)
-			linSky *= saturate(-rayDir.z * 0.65 + 0.35);
+		terms.skyFalloff = SharedData::iblSettings.ENBSkyFalloff ? saturate(-rayDir.z * 0.65 + 0.35) : 1.0;
 #endif
-		return Color::IrradianceToGamma(ApplyAmbientReflectionFallback(linEnv, linSky, positionMS));
+		return terms;
+	}
+
+	/// Compute diffuse IBL ambient (gamma-space) without directional occlusion.
+	/// Falls back toward ReflectionCubemap-only IBL at the configured distance.
+	float3 GetDiffuseIBL(DiffuseIBLTerms terms, float3 positionMS = float3(0, 0, 0))
+	{
+		float3 linSky = terms.sky;
+#if defined(EFFECTS11)
+		linSky *= terms.skyFalloff;
+#endif
+		return Color::IrradianceToGamma(ApplyAmbientReflectionFallback(terms.env, linSky, positionMS));
+	}
+
+	float3 GetDiffuseIBL(float3 vanillaDALC, float3 rayDir, float3 positionMS = float3(0, 0, 0))
+	{
+		return GetDiffuseIBL(GetDiffuseIBLTerms(vanillaDALC, rayDir), positionMS);
 	}
 
 	/// Compute diffuse IBL ambient with a skylighting visibility factor applied per DALCMode
 	/// (mode 3 dims both DALC and sky; modes 0-2 dim only the sky contribution).
+	float3 GetDiffuseIBLOccluded(DiffuseIBLTerms terms, float visibility, float3 positionMS = float3(0, 0, 0))
+	{
+		float3 linEnv = terms.env;
+		if (SharedData::iblSettings.DALCMode == 3)
+			linEnv *= visibility;
+		return Color::IrradianceToGamma(ApplyAmbientReflectionFallback(linEnv, terms.sky * visibility, positionMS));
+	}
+
 	float3 GetDiffuseIBLOccluded(float3 vanillaDALC, float3 rayDir, float visibility, float3 positionMS = float3(0, 0, 0))
 	{
-		float3 linEnv;
-		float3 linSky = GetSkyIBLColor(rayDir) * visibility;
-		[branch] if (SharedData::iblSettings.DALCMode >= 2)
-		{
-			linEnv = Color::IrradianceToLinear(vanillaDALC * SharedData::iblSettings.DALCAmount);
-			if (SharedData::iblSettings.DALCMode == 3)
-				linEnv *= visibility;
-		}
-		else
-		{
-			linEnv = GetEnvIBLColor(rayDir);
-		}
-		return Color::IrradianceToGamma(ApplyAmbientReflectionFallback(linEnv, linSky, positionMS));
+		return GetDiffuseIBLOccluded(GetDiffuseIBLTerms(vanillaDALC, rayDir), visibility, positionMS);
 	}
 
 	void ComputeSpecularIBL(

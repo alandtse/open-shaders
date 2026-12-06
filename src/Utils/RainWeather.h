@@ -17,6 +17,34 @@ namespace Util::Rain
 		std::uint8_t fadeOut = 0;
 	};
 
+	/// Reads the weather record's particle type and density before any live-emitter fallback.
+	inline void ReadAuthoredPrecipitation(const RE::TESWeather& weather, bool isVR, RainObservation& observation)
+	{
+		using Flag = RE::TESWeather::WeatherDataFlag;
+		observation.rainFlag = weather.data.flags.any(Flag::kRainy);
+		observation.snowFlag = weather.data.flags.any(Flag::kSnow);
+		auto* particles = weather.precipitationData;
+		if (!particles)
+			return;
+
+		using Particle = RE::BGSShaderParticleGeometryData;
+		using Field = Particle::DataID;
+		const auto count = isVR ? particles->GetVRRuntimeData().data.size() : particles->GetRuntimeData().data.size();
+		observation.hasParticleData = count > 0;
+		if (count > static_cast<std::uint32_t>(Field::kParticleType)) {
+			const auto type = particles->GetSettingValue(Field::kParticleType).i;
+			observation.authored = type == static_cast<std::uint32_t>(Particle::ParticleType::kRain) ?
+			                           PrecipitationKind::Rain :
+			                           PrecipitationKind::Other;
+		}
+		// Skyrim also uses the rain particle type for upward-blowing debris.
+		if (count > static_cast<std::uint32_t>(Field::kGravityVelocity) &&
+			particles->GetSettingValue(Field::kGravityVelocity).f < 0.0f)
+			observation.authored = PrecipitationKind::Other;
+		if (count > static_cast<std::uint32_t>(Field::kParticleDensity))
+			observation.authoredDensity = particles->GetSettingValue(Field::kParticleDensity).f;
+	}
+
 	inline WeatherRain ReadWeatherRain(RE::TESWeather* weather, RE::BSGeometry* geometry, float liveDensity, bool isVR)
 	{
 		WeatherRain result;
@@ -37,36 +65,9 @@ namespace Util::Rain
 		}
 
 		if (weather) {
-			using Flag = RE::TESWeather::WeatherDataFlag;
 			result.fadeIn = static_cast<std::uint8_t>(weather->data.precipitationBeginFadeIn);
 			result.fadeOut = static_cast<std::uint8_t>(weather->data.precipitationEndFadeOut);
-			observation.rainFlag = weather->data.flags.any(Flag::kRainy);
-			observation.snowFlag = weather->data.flags.any(Flag::kSnow);
-			if (auto* particles = weather->precipitationData) {
-				using Particle = RE::BGSShaderParticleGeometryData;
-				using Field = Particle::DataID;
-				const auto count = isVR ? particles->GetVRRuntimeData().data.size() : particles->GetRuntimeData().data.size();
-				observation.hasParticleData = count > 0;
-				if (count > static_cast<std::uint32_t>(Field::kParticleType)) {
-					const auto type = particles->GetSettingValue(Field::kParticleType).i;
-					observation.authored = type == static_cast<std::uint32_t>(Particle::ParticleType::kRain) ?
-					                           PrecipitationKind::Rain :
-					                           PrecipitationKind::Other;
-				}
-				// Skyrim also uses the rain particle type for upward-blowing debris.
-				if (count > static_cast<std::uint32_t>(Field::kGravityVelocity) &&
-					particles->GetSettingValue(Field::kGravityVelocity).f < 0.0f)
-					observation.authored = PrecipitationKind::Other;
-				if (count > static_cast<std::uint32_t>(Field::kParticleDensity))
-					observation.authoredDensity = particles->GetSettingValue(Field::kParticleDensity).f;
-			}
-			if (observation.live != PrecipitationKind::Other && observation.authored != PrecipitationKind::Other &&
-				(observation.live == PrecipitationKind::Rain || observation.hasParticleData)) {
-				// The engine reads the thunder timing bytes only for a weather's thunder sounds.
-				observation.thunder = std::ranges::any_of(weather->sounds, [](const auto* sound) {
-					return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
-				});
-			}
+			ReadAuthoredPrecipitation(*weather, isVR, observation);
 		}
 		result.rain = DetectWeather(observation);
 		return result;
