@@ -1,4 +1,5 @@
 #include "Features/SnowDeformationMath.h"
+#include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +9,55 @@
 
 using Catch::Approx;
 namespace Math = SnowDeformationMath;
+
+TEST_CASE("Native landscape weights preserve base layer and missing texture semantics", "[snow-deformation]")
+{
+	namespace Weights = LandscapeMaterialWeights;
+	struct Texture {};
+	struct LoadedData
+	{
+		Texture* defQuadTextures[4]{};
+		Texture* quadTextures[4][Weights::EngineLayers - 1]{};
+		std::uint8_t percents[4][Weights::GridVertices][Weights::EngineLayers]{};
+	};
+	LoadedData data{};
+	Texture fallback, layerTexture;
+	data.quadTextures[0][0] = &layerTexture;
+	data.percents[0][0][0] = 64;
+	data.percents[0][0][1] = 32;  // missing texture slot
+	data.percents[0][1][0] = 255;
+	data.percents[0][1][1] = 255;  // malformed overfull weights
+	std::array<Texture*, Weights::EngineLayers> slots{};
+	Weights::NativeGrid grid{};
+	Weights::ReadNativeQuad(data, 0, &fallback, slots, grid);
+	REQUIRE(slots[0] == &fallback);
+	REQUIRE(slots[1] == &layerTexture);
+	REQUIRE(grid[0][0] == 159);
+	REQUIRE(grid[1][0] == 64);
+	REQUIRE(grid[2][0] == 0);
+	REQUIRE(grid[0][1] == 0);
+	REQUIRE(grid[0][2] == 255);
+}
+
+TEST_CASE("Material aggregation retains rigid coverage and combines duplicate classes", "[snow-deformation]")
+{
+	namespace Weights = LandscapeMaterialWeights;
+	const std::array<std::uint8_t, 6> native{ 51, 26, 25, 153, 0, 0 };
+	const std::array<std::uint8_t, 6> kinds{ 0, 4, 4, 255, 0, 0 };
+	const auto weights = Weights::Aggregate(native, kinds);
+	REQUIRE(weights[0] == Approx(0.2f));
+	REQUIRE(weights[4] == Approx(0.2f));
+	REQUIRE(weights[Weights::Rigid] == Approx(0.6f));
+	Weights::MaterialWeights response{};
+	response[0] = 6.0f;
+	response[4] = 2.0f;
+	response[Weights::Rigid] = 99.0f;  // rigid remains rigid
+	REQUIRE(Weights::WeightedResponse(weights, response) == Approx(1.6f));
+	response[4] = 0.0f;  // disabling dirt must not amplify snow
+	REQUIRE(Weights::WeightedResponse(weights, response) == Approx(1.2f));
+	const auto empty = Weights::Aggregate(std::array<std::uint8_t, 6>{}, kinds);
+	REQUIRE(empty[Weights::Rigid] == 1.0f);
+}
 
 TEST_CASE("Object snow probes expire by submission frame and support displacement", "[snow-deformation]")
 {

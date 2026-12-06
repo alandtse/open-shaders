@@ -170,6 +170,11 @@ struct SnowDeformation : Feature
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*) override;
 	};
 
+	struct LandSink : RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
+	{
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent*, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
+	};
+
 	struct EquipSink : RE::BSTEventSink<RE::TESEquipEvent>
 	{
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESEquipEvent* a_event, RE::BSTEventSource<RE::TESEquipEvent>*) override;
@@ -226,6 +231,12 @@ struct SnowDeformation : Feature
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		struct TESObjectLAND_SetupMaterial
+		{
+			static bool thunk(RE::TESObjectLAND* a_land);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		struct Main_Update
 		{
 			static void thunk();
@@ -277,17 +288,15 @@ private:
 		float rim = 0.0f;
 		float motionX = 0.0f;
 		float motionY = 0.0f;
-		float vanillaSnow = 0.0f;
 		float landZ = 0.0f;
 		float normalZ = 1.0f;
 		float clearance = 0.0f;
 		float ownDent = 0.0f;
 		RE::FormID owner = 0;
 		uint8_t kind = 0;
-		uint8_t ground = 0;
 		bool trail = false;
-		bool groundOnly = false;
 		bool noCarve = false;
+		bool snowOnly = false;
 		const void* probeSupport = nullptr;  // Identity only; never dereferenced by readback.
 		uint64_t probeGatherFrame = 0;
 	};
@@ -415,6 +424,7 @@ private:
 		float landZ = 0.0f;
 		float depression = 0.0f;
 		float ownDent = 0.0f;
+		float terrain = 0.0f;
 	};
 
 	struct Slot
@@ -423,7 +433,9 @@ private:
 		int32_t tileY = 0;
 		float bound = 0.0f;
 		bool active = false;
-		uint8_t surfaceMask = 1;
+		uint8_t surfaceMask = 0;
+		float blanketBound = 0.0f;
+		float terrainBound = 0.0f;
 	};
 
 	struct Level
@@ -487,7 +499,6 @@ private:
 	bool EnsureShaders();
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
-	float SnowCoverUpperBound(const Stamp& a_stamp, float a_reach) const;
 	void UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
 	bool InBlanketRange(const RE::NiBound& a_bound) const;
 	void ClearLevel(Level& a_level);
@@ -495,6 +506,10 @@ private:
 	void UpdateField();
 	void GatherStamps();
 	void MeasureBlanket();
+	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
+	void UploadMaterialCoverage(RE::FormID a_worldspace);
+	uint8_t CoverageMask(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
+	uint8_t ClassifyLandTexture(RE::TESLandTexture* a_texture) const;
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
 	const std::vector<CachedShape>& ActorCollisions(RE::Actor* a_actor, RE::NiAVObject* a_root);
 	void AppendObjectStamps(std::vector<Stamp>& a_stamps);
@@ -502,11 +517,10 @@ private:
 	void CollectObjectContacts(RE::NiAVObject* a_root, float a_weight);
 	bool SelectObjectSupport(RE::TES* a_tes, RE::FormID a_refID, float a_carve, float a_pressReach, Contact& a_support);
 	/** @return 0 no rigid body, 1 not dynamic, 2 nothing to change, 3 velocity written. */
-	uint8_t ApplySnowPhysics(const Contact& a_contact, float a_bottom, float a_landZ, float a_blanket, float a_depression, RE::FormID a_ref);
+	uint8_t ApplySnowPhysics(const Contact& a_contact, float a_bottom, float a_landZ, float a_blanket, float a_depression, float a_actualDepression, RE::FormID a_ref);
 	[[nodiscard]] float FloatRestHeight(const Contact& a_contact, float a_blanket, float a_depression) const;
 	void AppendHandStamps(std::vector<Stamp>& a_stamps);
 	[[nodiscard]] Stamp MakePressStamp(RE::TES* a_tes, const RE::NiPoint3& a_position, float a_radius, float a_landZ, float a_motionX, float a_motionY) const;
-	[[nodiscard]] uint8_t GroundKind(RE::TES* a_tes, const RE::NiPoint3& a_position) const;
 	void AppendHeatStamps(std::vector<Stamp>& a_stamps);
 	void AppendImpactStamps(std::vector<Stamp>& a_stamps);
 	void BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps);
@@ -519,7 +533,7 @@ private:
 	bool IsSinkBlocked(RE::Actor* a_actor) const;
 	void DispatchProbes(uint32_t a_stampCount);
 	void ReadProbes();
-	void PublishMeasurements(const std::vector<std::pair<RE::FormID, float>>& a_measurements, const std::vector<std::pair<RE::FormID, float>>& a_blankets = {});
+	void PublishMeasurements(const std::vector<std::pair<RE::FormID, float>>& a_measurements);
 	void UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_position, float a_decay, float a_deltaTime, float a_snowfall, bool a_sinking, bool a_gateSnowCover, bool a_skylightingReady);
 	void RebuildActivity(Level& a_level);
 	bool OverlapsLevel(const Level& a_level, const RE::NiBound& a_bound) const;
@@ -546,6 +560,28 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> copyCS;
 	winrt::com_ptr<ID3D11ComputeShader> probeCS;
 	winrt::com_ptr<ID3D11ComputeShader> blanketCS;
+	static constexpr int32_t kCoverageQuads = 8;
+	static constexpr int32_t kCoverageSize = kCoverageQuads * 17;
+	struct CoverageSnapshot
+	{
+		RE::FormID worldspace = 0;
+		uint64_t epoch = 0;
+		int32_t x = 0, y = 0;
+		std::array<std::vector<std::array<uint8_t, 4>>, 2> pixels;
+	};
+	LandSink landSink;
+	std::atomic_bool coverageDirty{ true };
+	CoverageSnapshot pendingCoverage;
+	CoverageSnapshot activeCoverage;
+	std::atomic_uint64_t coverageEpoch{ 1 };
+	uint64_t gatheredSeamRevision = 0;
+	bool coveragePending = false;
+	RE::FormID gatheredCoverageWorld = 0, uploadedCoverageWorld = 0;
+	int32_t gatheredCoverageX = 0, gatheredCoverageY = 0;
+	int32_t gatheredGridX = 0, gatheredGridY = 0;
+	uint32_t gatheredGridWidth = 0;
+	int32_t coverageX = 0, coverageY = 0;
+	std::array<Texture2D*, 2> coverageTextures{};
 	Texture2D* blanketLandTexture = nullptr;
 	Texture2D* blanketTexture = nullptr;
 	std::vector<std::array<float, 4>> blanketLand;
@@ -590,8 +626,7 @@ private:
 	uint64_t fieldSerial = 0;
 	uint32_t frameStampCount = 0;
 	std::array<PackedFloat4, 8> surfaceResponse{};
-	mutable std::unordered_map<std::string, uint8_t> groundPathCache;
-	std::vector<float> stampSnow;
+	std::vector<uint8_t> stampMasks;
 	std::vector<float> stampReach;
 	std::vector<WadeEmitter> wadeEmitters;
 	uint32_t wadeFrame = UINT32_MAX;

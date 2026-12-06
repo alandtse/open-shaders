@@ -544,6 +544,8 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif  // VR
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	vsout.WorldPosition.w = 0.0;
+	vsout.PreviousWorldPosition.w = 0.0;
 	vsout.ModelPosition = float4(input.Position.xyz, 0.0);  // Non-tessellated draws never reveal snow.
 #	else
 	vsout.ModelPosition = input.Position.xyz;
@@ -1334,6 +1336,12 @@ float3 CompositeLightingAerialPerspective(float3 color, float3 worldPosition, fl
 FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
+#	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	const float groundCompaction = input.WorldPosition.w;
+	const float authoredSnowCompaction = input.PreviousWorldPosition.w;
+	input.WorldPosition.w = 1.0;
+	input.PreviousWorldPosition.w = 1.0;
+#	endif
 	uint eyeIndex = Stereo::GetEyeIndexPS(input.Position, VPOSOffset);
 
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
@@ -2955,22 +2963,23 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // SNOW_COVER
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
-	[branch] if (input.LandBlendWeights2.z > 0.0)
+	[branch] if (input.LandBlendWeights2.z > 0.0 || authoredSnowCompaction > 0.0)
 	{
 		float packedSnow = saturate(input.LandBlendWeights2.z);
 #		if defined(SNOW_COVER)
 		// Do not tint fully exposed base material as compacted snow.
 		packedSnow *= 1.0 - snowDeformationReveal;
 #		endif
+		packedSnow = max(packedSnow, saturate(authoredSnowCompaction));
 		material.BaseColor *= lerp(1.0, PackedSnow::AlbedoTint, packedSnow);
 		material.Roughness *= lerp(1.0, PackedSnow::RoughnessScale, packedSnow);
 #		if !defined(TRUE_PBR)
 		material.Shininess *= lerp(1.0, PackedSnow::ShininessScale, packedSnow);
 #		endif
 	}
-	else if (input.LandBlendWeights2.z < 0.0)
+	[branch] if (groundCompaction > 0.0)
 	{
-		float pressedGround = saturate(-input.LandBlendWeights2.z);
+		float pressedGround = saturate(groundCompaction);
 #		if defined(SNOW_COVER)
 		// Attenuate the ground response by the snow material already applied above.
 		pressedGround *= 1.0 - saturate(snowFactor);

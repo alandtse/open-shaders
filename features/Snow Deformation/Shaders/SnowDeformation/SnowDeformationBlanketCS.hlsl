@@ -2,7 +2,7 @@
 #include "SnowDeformation/UpdateParams.hlsli"
 
 Texture2D<float4> LandGrid : register(t4);
-RWTexture2D<float> Blanket : register(u0);
+RWTexture2D<float4> Blanket : register(u0);
 
 float4 LandAt(int2 world)
 {
@@ -20,7 +20,7 @@ float NeighbourHeight(int2 world, float fallback)
 	const int2 world = BlanketCell.xy + ((slot - BlanketCell.xy) & (BLANKET_TEXELS - 1));
 	const float4 land = LandAt(world);
 
-	float raise = 0.0;
+	float4 raise = 0.0;
 	[branch] if (land.y >= 0.0)
 	{
 		const float slopeX = (NeighbourHeight(world + int2(1, 0), land.x) - NeighbourHeight(world - int2(1, 0), land.x)) / (2.0 * BLANKET_CELL);
@@ -29,11 +29,11 @@ float NeighbourHeight(int2 world, float fallback)
 
 		const float2 windowPosition = float2(world * BLANKET_CELL) - float2(OriginCell.xy) * Control.z;
 		const float2 worldPosition = float2(world) * BLANKET_CELL;
-		const float snow = max(land.y, SnowCoverAt(worldPosition, windowPosition, land.x, normalZ));
+		const float snow = SnowCoverAt(worldPosition, windowPosition, land.x, normalZ);
 
 		const float2 fromCentre = abs(windowPosition - BlanketFade.xy);
 		const float fade = 1.0 - saturate((max(fromCentre.x, fromCentre.y) - BlanketFade.z) * BlanketFade.w);
-		raise = min(BlanketShape.x * snow, BlanketShape.x * land.z) * fade;
+		raise = float4(BlanketShape.x * fade, BlanketShape.x * saturate(land.z) * fade, snow, 1.0);
 	}
 	Blanket[slot] = raise;
 }

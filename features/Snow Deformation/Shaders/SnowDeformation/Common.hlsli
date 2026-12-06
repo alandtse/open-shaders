@@ -2,6 +2,9 @@
 #define __SNOW_DEFORMATION_COMMON_HLSLI__
 
 #include "SnowDeformation/Surface.hlsli"
+#define SD_MATERIAL_REGISTER0 t5
+#define SD_MATERIAL_REGISTER1 t6
+#include "SnowDeformation/MaterialCoverage.hlsli"
 
 cbuffer DrawParams : register(b0)
 {
@@ -24,6 +27,7 @@ cbuffer DrawParams : register(b0)
 	int4 SlotParams1;
 	float4 BlanketWindow;
 	float4 DetailParams;
+	float4 MaterialOrigin;
 #if defined(VR)
 	float4 InverseRow0R;
 	float4 InverseRow1R;
@@ -48,10 +52,10 @@ cbuffer VRValues : register(b13)
 #	define EYE_VALUE(name, eye) (name)
 #endif
 
-Texture2D<float> Field : register(t0);
+Texture2D<float2> Field : register(t0);
 Texture2D<float> Activity : register(t1);
-Texture2D<float> Blanket : register(t2);
-Texture2D<float> Field1 : register(t3);
+Texture2D<float4> Blanket : register(t2);
+Texture2D<float2> Field1 : register(t3);
 Texture2D<float> Activity1 : register(t4);
 SamplerState FieldSampler : register(s0);
 
@@ -116,13 +120,13 @@ float WindowFade1(float2 windowPosition1)
 	return FadeParams1.w > 0.5 ? 1.0 - saturate((max(fromCentre.x, fromCentre.y) - FadeParams1.y) * FadeParams1.z) : 0.0;
 }
 
-float SampleField(float2 windowPosition)
+float2 SampleField(float2 windowPosition)
 {
 	float fade0 = WindowFade(windowPosition);
 	precise float2 windowPosition1 = windowPosition + WindowOffset1.xy;
 	float fade1 = WindowFade1(windowPosition1);
-	float fine = 0.0;
-	float coarse = 0.0;
+	float2 fine = 0.0;
+	float2 coarse = 0.0;
 	[branch] if (fade0 > 0.0)
 	{
 		precise float2 texel = windowPosition * FieldParams.x + FieldParams.yz + 0.5;
@@ -148,41 +152,23 @@ float BlanketAt(float2 windowPosition)
 	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
 	{
 		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		raise = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
+		raise = SDBlanketHeight(Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0), SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler));
 	}
 	return raise;
 }
 
-uint FieldKind(float2 windowPosition, float height)
+float2 SurfaceField(float2 windowPosition)
 {
-	if (height == 0.0)
-		return SD_SNOW;
-	const float fade = WindowFade(windowPosition);
-	const float2 windowPosition1 = windowPosition + WindowOffset1.xy;
-	const float fade1 = WindowFade1(windowPosition1);
-	float fine = 0.0;
-	float coarse = 0.0;
-	if (fade > 0.0) {
-		const float2 texel = windowPosition * FieldParams.x + FieldParams.yz + 0.5;
-		fine = SDDominantPackedValue(Field, texel);
-	}
-	if (fade < 1.0 && fade1 > 0.0) {
-		const float2 texel = windowPosition1 * FieldParams1.x + FieldParams1.yz + 0.5;
-		coarse = SDDominantPackedValue(Field1, texel);
-	}
-	return SDDecodeKind(abs(fine) * fade >= abs(coarse) * fade1 * (1.0 - fade) ? fine : coarse);
-}
-
-float SnowSurface(float raise, float field, uint kind)
-{
-	precise float surface = raise + field;
-	return BlanketParams.z > 0.5 && kind == SD_SNOW ? max(surface, 0.0) : surface;
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	float2 field = SampleField(windowPosition);
+	if (material.valid < 0.5 || material.second.w >= 0.999)
+		field.y = 0.0;
+	return field;
 }
 
 float SampleDisplacement(float2 windowPosition, float raise)
 {
-	const float field = SampleField(windowPosition);
-	return SnowSurface(raise, field, FieldKind(windowPosition, field));
+	return SDSurfaceHeight(raise, SurfaceField(windowPosition));
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)
