@@ -9,7 +9,6 @@
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/Game.h"
 #include "Utils/VersionedRelocation.h"
-#include "Utils/WorldCamera.h"
 #include "Wind/Wind.h"
 
 #define I18N_KEY_PREFIX "feature.grass_optimizations."
@@ -627,17 +626,21 @@ void GrassOptimizations::Hooks::BSGrassShader_SetupGeometry::thunk(RE::BSShader*
 		const bool hasWorldCamera = cam && Util::GetWorldCameraData(worldCamera);
 
 		// PerFrame receives the camera table's posAdjust, which can differ from the camera's world translation.
-		const bool mainCamera = !cam || IsMainCameraPerFrame(hasWorldCamera ? worldCamera.posAdjust : cam->world.translate);
+		const bool mainCamera = !cam || IsMainCameraPerFrame(hasWorldCamera ? worldCamera.eyes[0].posAdjust : cam->world.translate);
 		if (mainCamera)
 			self.mainCameraFrame = frame;
 
 		if (mainCamera) {
 			const auto& frameBuffer = globals::game::frameBufferCached;
-			const auto& posAdjust = frameBuffer.GetCameraPosAdjust();
-			self.UpdateGrass(cam, { { posAdjust.x, posAdjust.y, posAdjust.z }, frameBuffer.GetCameraViewProj() });
+			CullView view{};
+			for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye) {
+				const auto& posAdjust = frameBuffer.GetCameraPosAdjust(eye);
+				view.eyes[eye] = { { posAdjust.x, posAdjust.y, posAdjust.z }, frameBuffer.GetCameraViewProj(eye), frameBuffer.GetCameraViewProjUnjittered(eye) };
+			}
+			self.UpdateGrass(cam, view);
 			self.lastFrame = frame;
 		} else if (hasWorldCamera && frame - self.mainCameraFrame > 2) {
-			self.UpdateGrass(cam, { worldCamera.posAdjust, worldCamera.viewProj });
+			self.UpdateGrass(cam, worldCamera);
 			self.lastFrame = frame;
 		}
 	}

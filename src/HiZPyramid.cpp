@@ -3,6 +3,7 @@
 #include "Features/TerrainBlending.h"
 #include "GpuPass.h"
 #include "State.h"
+#include "Utils/RenderExtent.h"
 
 void HiZPyramid::SetupResources()
 {

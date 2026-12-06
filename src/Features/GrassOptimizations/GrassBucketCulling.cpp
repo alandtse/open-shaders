@@ -46,12 +46,12 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 	FrustumSoA frustumSoAs[2];
 	for (uint32_t eye = 0; eye < eyeCount; ++eye) {
 		auto transform = camera->world;
-		transform.translate = globals::game::isVR ? Util::GetEyePosition(eye) : view.eyePosition;
+		transform.translate = view.eyes[eye].posAdjust;
 		const auto& viewFrustum = globals::game::isVR ? camera->GetVRRuntimeData().eyeFrustums[eye] : camera->GetRuntimeData2().viewFrustum;
 		Util::ComputeFrustumPlanes(frustums[eye], viewFrustum, transform, frustumEdgePadding);
 		BuildFrustumSoA(frustumSoAs[eye], frustums[eye]);
 	}
-	const RE::NiPoint3 eyePosition = globals::game::isVR ? camera->world.translate : view.eyePosition;
+	const RE::NiPoint3 eyePosition = globals::game::isVR ? camera->world.translate : view.eyes[0].posAdjust;
 	const __m128 cameraPosition = _mm_setr_ps(eyePosition.x, eyePosition.y, eyePosition.z, 0.0f);
 	const auto& frameBuffer = globals::game::frameBufferCached;
 
@@ -59,15 +59,14 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 
 	params.eyeCount = eyeCount;
 	for (uint32_t eye = 0; eye < eyeCount; ++eye) {
-		const auto& viewProj = globals::game::isVR ? frameBuffer.GetCameraViewProj(eye) : view.viewProj;
-		const auto& posAdjust = frameBuffer.GetCameraPosAdjust(eye);
-		const RE::NiPoint3 position = globals::game::isVR ? RE::NiPoint3{ posAdjust.x, posAdjust.y, posAdjust.z } : view.eyePosition;
+		const auto& viewProj = view.eyes[eye].viewProj;
+		const auto& position = view.eyes[eye].posAdjust;
 		std::memcpy(params.cameraViewProj[eye], &viewProj, sizeof(params.cameraViewProj[eye]));
 		params.cameraPos[eye][0] = position.x;
 		params.cameraPos[eye][1] = position.y;
 		params.cameraPos[eye][2] = position.z;
 		if (globals::game::isVR) {
-			ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, frameBuffer.GetCameraViewProjUnjittered(eye));
+			ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, view.eyes[eye].viewProjUnjittered);
 		} else {
 			for (uint32_t plane = 0; plane < 6; ++plane) {
 				const auto& source = frustums[eye].cullingPlanes[plane];

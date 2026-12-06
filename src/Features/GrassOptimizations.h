@@ -7,6 +7,7 @@
 #include "GrassOptimizations/GrassBucketStore.h"
 #include "HiZPyramid.h"
 #include "Utils/LazyShader.h"
+#include "Utils/WorldCamera.h"
 
 /** @brief Renders grass buckets with indirect draws and instance culling. */
 struct GrassOptimizations : Feature
@@ -334,12 +335,8 @@ private:
 	/** @brief Test a coarse AABB and return the planes its children still need to test. */
 	static bool ClassifyAabb(const FrustumSoA& f, __m128 lo, __m128 hi, uint32_t& intersectingPlanes);
 
-	/** @brief The main camera's eye position and view-projection, taken from one source so CPU and GPU culling agree. */
-	struct CullView
-	{
-		RE::NiPoint3 eyePosition;
-		DirectX::SimpleMath::Matrix viewProj;  // PerFrame layout
-	};
+	/** @brief The main camera's per-eye positions and view-projections, taken from one source so CPU and GPU culling agree. */
+	using CullView = Util::WorldCameraData;
 
 	/** @brief Uploads admitted data and culls grass once per frame using the validated main camera. */
 	void UpdateGrass(const RE::NiCamera* cam, const CullView& view);

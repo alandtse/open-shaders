@@ -28,6 +28,7 @@
 #define I18N_KEY_PREFIX "feature.physical_sky."
 #include "Util.h"
 #include "Utils/DebugSection.h"
+#include "Utils/MathUtils.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PhysicalSky::WorldspaceInfo,
@@ -2115,7 +2116,7 @@ void PhysicalSky::Reset()
 	UpdateMoonPhotometry(moonPhotometry[1], sky ? sky->secunda : nullptr, linearLightingActive);
 	// Moonlight never drops below Sky Sync's New Moon Intensity, as the vanilla moonlight it replaces does.
 	// A moon with no direction this frame (hidden) lights nothing.
-	const float newMoonFloor = std::isfinite(skySync.settings.NewMoonIntensity) ? std::clamp(skySync.settings.NewMoonIntensity, 0.f, 1.f) : 0.f;
+	const float newMoonFloor = Util::ClampFinite(skySync.settings.NewMoonIntensity, 0.f, 1.f, 0.f);
 	const float3 masserLight = sRGBToWorkingGamut(settings.masserColor) * std::max(moonPhotometry[0].phase, newMoonFloor);
 	const float3 secundaLight = sRGBToWorkingGamut(settings.secundaColor) * std::max(moonPhotometry[1].phase, newMoonFloor);
 
