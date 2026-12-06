@@ -19,6 +19,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
+#include "Features/RadianceCascades.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
 #include "Features/SubsurfaceScattering.h"
@@ -457,6 +458,18 @@ void Deferred::DeferredPasses()
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
 	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
+	auto& radianceCascades = globals::features::radianceCascades;
+	if (radianceCascades.loaded && !globals::game::isVR) {
+		RadianceCascades::SkylightingInputs skyInputs{};
+		if (skylighting.loaded && skylighting.settings.EnableSkylighting && skylighting.texProbeArray && skylighting.texShadowVisibility) {
+			skyInputs.probes = skylighting.texProbeArray->srv.get();
+			skyInputs.shadows = skylighting.texShadowVisibility->srv.get();
+			std::copy(std::begin(skylighting.probeArrayDims), std::end(skylighting.probeArrayDims), std::begin(skyInputs.dimensions));
+		}
+		radianceCascades.Draw(ssgi.loaded && ssgi.settings.Enabled, skyInputs);
+	}
+	ID3D11ShaderResourceView* rcOutput = radianceCascades.loaded && !globals::game::isVR ? radianceCascades.GetCompositeSRV() : nullptr;
+
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
 	auto& sss = globals::features::subsurfaceScattering;
@@ -485,7 +498,7 @@ void Deferred::DeferredPasses()
 			Util::AsReal(albedo.SRV),                                                                        // t1  AlbedoTexture
 			Util::AsReal(normalRoughness.SRV),                                                               // t2  NormalRoughnessTexture
 			Util::AsReal(masks.SRV),                                                                         // t3  MasksTexture
-			dynamicCubemaps.loaded || globals::game::isVR ? Util::GetCurrentSceneDepthSRV(false) : nullptr,  // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
+			dynamicCubemaps.loaded || globals::game::isVR || rcOutput ? Util::GetCurrentSceneDepthSRV(false) : nullptr,  // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
 			dynamicCubemaps.loaded ? Util::AsReal(reflectance.SRV) : nullptr,                                // t5  ReflectanceTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,                        // t6  EnvTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,             // t7  EnvReflectionsTexture
@@ -520,6 +533,7 @@ void Deferred::DeferredPasses()
 
 		ID3D11ShaderResourceView* springDebugSRV = globals::features::wind.GetGrassWindSpringDebugSRV();
 		context->CSSetShaderResources(27, 1, &springDebugSRV);
+		context->CSSetShaderResources(28, 1, &rcOutput);
 
 		ID3D11UnorderedAccessView* uavs[3]{ Util::AsReal(main.UAV), Util::AsReal(normals.UAV), Util::AsReal(motionVectors.UAV) };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -532,6 +546,7 @@ void Deferred::DeferredPasses()
 
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		context->CSSetShaderResources(27, 1, &nullSRV);
+		context->CSSetShaderResources(28, 1, &nullSRV);
 	}
 
 	// VR: Bilateral stereo blend (the reprojection color-overwrite path is gone —
@@ -911,6 +926,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 	if (globals::features::skylighting.loaded)
 		defines.push_back({ "SKYLIGHTING", nullptr });
 
+	if (globals::features::radianceCascades.loaded && !globals::game::isVR)
+		defines.push_back({ "RADIANCE_CASCADES", nullptr });
+
 	if (globals::features::screenSpaceGI.loaded) {
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
@@ -941,6 +959,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 	if (globals::features::dynamicCubemaps.loaded)
 		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
+
+	if (globals::features::radianceCascades.loaded && !globals::game::isVR)
+		defines.push_back({ "RADIANCE_CASCADES", nullptr });
 
 	if (globals::features::screenSpaceGI.loaded) {
 		defines.push_back({ "SSGI", nullptr });

@@ -900,6 +900,18 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         if "ScreenSpaceGI" in enabled:
             add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_AO_ONLY": None})
 
+    if runtime != "VR" and (source_root / "features/Radiance Cascades/Shaders/Features/RadianceCascades.ini").is_file():
+        rc = {"RADIANCE_CASCADES": None}
+        for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
+            add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | rc)
+            without_ssgi = {k: v for k, v in composite.items() if k != "SSGI"}
+            add("DeferredCompositeCS.hlsl", "cs_5_0", without_ssgi | scene | rc)
+            if "ScreenSpaceGI" in enabled:
+                add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | rc | {"SSGI_AO_ONLY": None})
+        for name in ("PrepCS", "CascadeCS", "ResolveCS", "PackCS", "FarUpdateCS", "InteriorAgeCS",
+                     "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS"):
+            add(f"RadianceCascades/{name}.hlsl", "cs_5_0")
+
     shadows = loaded("TerrainShadows", "CloudShadows")
     if "ExponentialHeightFog" in enabled:
         scattering = shadows | loaded("LightLimitFix", "LODShadows", "PhysicalSky")

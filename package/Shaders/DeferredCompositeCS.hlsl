@@ -46,6 +46,10 @@ SamplerState LinearSampler : register(s0);
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
+#if defined(RADIANCE_CASCADES)
+Texture2D<float4> RcTexture : register(t28);
+#endif
+
 #if defined(SSGI)
 Texture2D<float4> SsgiAoTexture : register(t10);
 #	if !defined(SSGI_AO_ONLY)
@@ -155,60 +159,80 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
 #endif
 
-#if defined(SSGI)
-
-	float ssgiAo;
-	float3 ssgiIl;
-	SampleSSGI(dispatchID.xy, normalWS, ssgiAo, ssgiIl);
-
-	// Masks2.x stores 1 - vertexAO (Lighting.hlsl only); cleared to 0 for
-	// pixels with no vertex AO contribution, so vertexAO defaults to 1.
-	float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
-	ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
-
-	float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
-	float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
-
-	float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
-	float3 directionalAmbientColor = vanillaDALC;
-
-#	if defined(IBL)
-	[branch] if (SharedData::iblSettings.EnableIBL)
-	{
-#		if defined(SKYLIGHTING)
-		float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse, positionWS.xyz);
-#		else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS, positionWS.xyz);
-#		endif
+#if defined(SSGI) || defined(RADIANCE_CASCADES)
+	float ssgiAo = 1.0;
+	float3 ssgiIl = 0.0;
+	bool rcActive = false;
+#	if defined(RADIANCE_CASCADES)
+	uint rcWidth, rcHeight;
+	RcTexture.GetDimensions(rcWidth, rcHeight);
+	rcActive = rcWidth != 0 && rcHeight != 0;
+	if (rcActive && depth != FrameBuffer::FarPlaneDepth()) {
+		float4 rc = RcTexture[dispatchID.xy];
+		ssgiAo = rc.a;
+		ssgiIl = rc.rgb;
 	}
 #	endif
+#	if defined(SSGI)
+	if (!rcActive)
+		SampleSSGI(dispatchID.xy, normalWS, ssgiAo, ssgiIl);
+#	endif
+	// Keep the original SSGI path intact when RC is not providing this frame.
+	bool giAoActive = rcActive && depth != FrameBuffer::FarPlaneDepth();
+#	if defined(SSGI)
+	giAoActive = !rcActive || depth != FrameBuffer::FarPlaneDepth();
+#	endif
+	if (giAoActive) {
 
-	directionalAmbientColor *= albedo;
-	directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
-	directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
-	directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
-	directionalAmbientColor = max(0, directionalAmbientColor);
+		// Masks2.x stores 1 - vertexAO (Lighting.hlsl only); cleared to 0 for
+		// pixels with no vertex AO contribution, so vertexAO defaults to 1.
+		float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
+		ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
 
-	{
-		float maxScale = 1.0;
-		if (directionalAmbientColor.x > 0.0)
-			maxScale = min(maxScale, diffuseColor.x / directionalAmbientColor.x);
-		if (directionalAmbientColor.y > 0.0)
-			maxScale = min(maxScale, diffuseColor.y / directionalAmbientColor.y);
-		if (directionalAmbientColor.z > 0.0)
-			maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
-		directionalAmbientColor *= maxScale;
+		float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
+		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
-		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
-		linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
-		linDiffuseColor *= sqrt(multiBounceSSGIAo);
-		diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
-		diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * multiBounceSSGIAo);
-		linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
+		float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
+		float3 directionalAmbientColor = vanillaDALC;
+
+#	if defined(IBL)
+		[branch] if (SharedData::iblSettings.EnableIBL)
+		{
+#		if defined(SKYLIGHTING)
+			float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse, positionWS.xyz);
+#		else
+			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS, positionWS.xyz);
+#		endif
+		}
+#	endif
+
+		directionalAmbientColor *= albedo;
+		directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
+		directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
+		directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
+		directionalAmbientColor = max(0, directionalAmbientColor);
+
+		{
+			float maxScale = 1.0;
+			if (directionalAmbientColor.x > 0.0)
+				maxScale = min(maxScale, diffuseColor.x / directionalAmbientColor.x);
+			if (directionalAmbientColor.y > 0.0)
+				maxScale = min(maxScale, diffuseColor.y / directionalAmbientColor.y);
+			if (directionalAmbientColor.z > 0.0)
+				maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
+			directionalAmbientColor *= maxScale;
+
+			diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
+			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
+			linDiffuseColor *= sqrt(multiBounceSSGIAo);
+			diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
+			diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * multiBounceSSGIAo);
+			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
+		}
+
+		linDiffuseColor += ssgiIl * linAlbedo;
 	}
-
-	linDiffuseColor += ssgiIl * linAlbedo;
 #endif
 
 	float3 color = linDiffuseColor + specularColor;
@@ -298,20 +322,28 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	endif
 		}
 
-#	if defined(SSGI)
-		float3 ssgiIlSpecular;
-		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
-
-		finalIrradiance = (finalIrradiance * ssgiAo);
-
-		ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
-		if (ssgiIlSpecular.x > 0.0) {
-			ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
-		} else {
-			ssgiIlSpecular = 0;
+#	if defined(RADIANCE_CASCADES)
+		if (rcActive) {
+			if (giAoActive)
+				finalIrradiance *= SpecularOcclusion(saturate(dot(normalWS, V)), roughness * roughness, ssgiAo);
 		}
+#	endif
+#	if defined(SSGI)
+		if (!rcActive) {
+			float3 ssgiIlSpecular;
+			SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
 
-		finalIrradiance += ssgiIlSpecular;
+			finalIrradiance = (finalIrradiance * ssgiAo);
+
+			ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
+			if (ssgiIlSpecular.x > 0.0) {
+				ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
+			} else {
+				ssgiIlSpecular = 0;
+			}
+
+			finalIrradiance += ssgiIlSpecular;
+		}
 #	endif
 
 		color += reflectance * finalIrradiance;

@@ -28,6 +28,7 @@ struct FurShells;
 struct DetailMaps;
 struct PhysicalSky;
 struct RainRefraction;
+struct RadianceCascades;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
 struct Skylighting;
@@ -141,6 +142,7 @@ namespace globals
 		extern DetailMaps detailMaps;
 		extern PhysicalSky physicalSky;
 		extern RainRefraction rainRefraction;
+		extern RadianceCascades radianceCascades;
 		extern ScreenSpaceGI screenSpaceGI;
 		extern ScreenSpaceShadows screenSpaceShadows;
 		extern Skylighting skylighting;
