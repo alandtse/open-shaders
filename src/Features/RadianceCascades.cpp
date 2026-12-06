@@ -636,16 +636,20 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		}
 	}
 	const bool farActive = FarLayerActive();
+	const bool farZenithActive = farActive && skylighting.zenithDepth;
 	std::copy(std::begin(farDims), std::end(farDims), cb.FarDims);
 	cb.FarEnabled = farActive ? 1u : 0u;
 	cb.FarBounce = settings.FarBounce;
 	cb.FarSky = settings.FarSky;
+	cb.FarZenithEnabled = farZenithActive ? 1u : 0u;
 	const bool interiorActive = InteriorLayerActive();
 	const bool inInterior = Util::IsInterior();
-	if (inInterior != previousInterior || farActive != previousFarActive || interiorActive != previousInteriorActive)
+	if (inInterior != previousInterior || farActive != previousFarActive || farZenithActive != previousFarZenithActive ||
+		interiorActive != previousInteriorActive)
 		hasHistory = false;
 	previousInterior = inInterior;
 	previousFarActive = farActive;
+	previousFarZenithActive = farZenithActive;
 	previousInteriorActive = interiorActive;
 	cb.InteriorEnabled = interiorActive ? 1u : 0u;
 	cb.InteriorStrength = settings.InteriorStrength;
@@ -666,10 +670,10 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	auto* irradianceAO = texIrradianceAO[current].get();
 	auto* prevIrradianceAO = texIrradianceAO[current ^ 1].get();
 
-	ID3D11ShaderResourceView* nullSRVs[12] = {};
+	ID3D11ShaderResourceView* nullSRVs[13] = {};
 	ID3D11UnorderedAccessView* nullUAVs[2] = {};
 	auto unbind = [&]() {
-		context->CSSetShaderResources(0, 12, nullSRVs);
+		context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 	};
 
@@ -772,9 +776,10 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			interiorActive ? interiorFaces[3]->srv.get() : nullptr,
 			interiorActive ? interiorFaces[4]->srv.get() : nullptr,
 			interiorActive ? interiorFaces[5]->srv.get() : nullptr,
+			farZenithActive ? skylighting.zenithDepth : nullptr,
 		};
 		ID3D11UnorderedAccessView* uavs[] = { irradianceAO->uav.get() };
-		context->CSSetShaderResources(0, 12, srvs);
+		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		context->CSSetShader(resolveCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);

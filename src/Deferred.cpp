@@ -464,6 +464,8 @@ void Deferred::DeferredPasses()
 		if (skylighting.loaded && skylighting.settings.EnableSkylighting && skylighting.texProbeArray && skylighting.texShadowVisibility) {
 			skyInputs.probes = skylighting.texProbeArray->srv.get();
 			skyInputs.shadows = skylighting.texShadowVisibility->srv.get();
+			if (skylighting.zenithValid && skylighting.texZenithOcclusion)
+				skyInputs.zenithDepth = skylighting.texZenithOcclusion->srv.get();
 			std::copy(std::begin(skylighting.probeArrayDims), std::end(skylighting.probeArrayDims), std::begin(skyInputs.dimensions));
 		}
 		radianceCascades.Draw(ssgi.loaded && ssgi.settings.Enabled, skyInputs);

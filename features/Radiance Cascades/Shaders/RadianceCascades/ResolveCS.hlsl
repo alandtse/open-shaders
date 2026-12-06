@@ -10,6 +10,8 @@ Texture2D<float2> MotionVectors : register(t3);  // full resolution, uv units
 Texture2D<float4> PrevDepthNormal : register(t4);
 Texture3D<float3> FarRadiance : register(t5);  // exterior far layer, six ambient-cube faces stacked along z (FarUpdateCS)
 
+Texture2D<float> FarZenithDepth : register(t12);
+
 #include "RadianceCascades/FarLayer.hlsli"
 #include "RadianceCascades/Interior.hlsli"
 
