@@ -22,7 +22,7 @@ namespace NativeLLF
 		bool IsInMenu() const override { return false; }
 		bool IsInFeatureList() const override { return false; }
 		bool SupportsVR() override { return false; }
-		void DrawSettings() override;
+		void DrawSettings() override {}
 		void RegisterUxActions() override;
 		void LoadSettings(json& input) override;
 		void SaveSettings(json& output) override;
@@ -42,10 +42,10 @@ namespace NativeLLF
 
 	private:
 		void ApplySettings();
+		void EnforceFixedSettings();
 
 		ParticleLighting::Settings particleSettings;
 		Util::PlacedLightSettings placedSettings;
-		bool sunLitHair = true;
 		bool hasNativeSettings = false;
 	};
 }

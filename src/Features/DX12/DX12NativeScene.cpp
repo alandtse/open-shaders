@@ -124,6 +124,17 @@ void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
+		bool overdrive = RTShadowsOverdrive();
+		if (ImGui::Checkbox(T("menu.dx12.overdrive.rt_shadows", "RT Shadows Overdrive"), &overdrive))
+			rtShadowsOverdrive.store(overdrive, std::memory_order_relaxed);
+	}
+}
+
+void DX12NativeScene::DrawDevSettings()
+{
+	const auto& control = globals::features::dx12Control;
+	if (control.UsesNativeLLF()) {
+		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 		bool adaptive = adaptiveShadowTracing.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.adaptive_shadow_tracing", "Adaptive shadow tracing (4x4)"), &adaptive))
 			adaptiveShadowTracing.store(adaptive, std::memory_order_relaxed);
@@ -136,15 +147,7 @@ void DX12NativeScene::DrawSettings()
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
-		bool overdrive = RTShadowsOverdrive();
-		if (ImGui::Checkbox(T("menu.dx12.overdrive.rt_shadows", "RT Shadows Overdrive"), &overdrive))
-			rtShadowsOverdrive.store(overdrive, std::memory_order_relaxed);
 	}
-}
-
-void DX12NativeScene::DrawDevSettings()
-{
-	const auto& control = globals::features::dx12Control;
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
 		coverageAudit.store(audit, std::memory_order_relaxed);

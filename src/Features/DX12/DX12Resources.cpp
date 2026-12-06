@@ -785,11 +785,7 @@ namespace
 				ImGui::TextUnformatted(TileStatus(tile));
 				if (tile) {
 					ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
-					for (const auto& [reason, count] : tile->rejectionReasons)
-						ImGui::Text("%s: %u", reason.c_str(), count);
 				}
-				if (tile && !tile->failureReason.empty())
-					ImGui::TextWrapped("%s", tile->failureReason.c_str());
 				ImGui::EndTooltip();
 			}
 		}
@@ -1066,6 +1062,45 @@ void DX12Resources::DrawDevResourceStatus()
 	}
 	const auto snapshot = GetGrid();
 	if (snapshot) {
+		DX12::AlphaBakeStats a;
+		for (const auto& tile:snapshot->resident) {
+			if (!tile) continue;
+			const auto& b=tile->alphaStats;
+			a.discovered+=b.discovered; a.completed+=b.completed; a.reused+=b.reused; a.transparent+=b.transparent;
+			a.failed+=b.failed; a.originalTriangles+=b.originalTriangles; a.generatedTriangles+=b.generatedTriangles;
+			a.bytes+=b.bytes; a.memoryDeferred|=b.memoryDeferred;
+		}
+		if (a.discovered) {
+			ImGui::SeparatorText(T("menu.dx12.resources.alpha_bake", "Alpha geometry baking"));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_counts", "Discovered: %llu | Pending: %llu | Completed: %llu"),
+				static_cast<unsigned long long>(a.discovered),static_cast<unsigned long long>(a.discovered-a.completed-a.failed),
+				static_cast<unsigned long long>(a.completed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_results", "Reused: %llu | Transparent: %llu | Failed: %llu"),
+				static_cast<unsigned long long>(a.reused),static_cast<unsigned long long>(a.transparent),static_cast<unsigned long long>(a.failed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_triangles", "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB"),
+				static_cast<unsigned long long>(a.originalTriangles),static_cast<unsigned long long>(a.generatedTriangles),
+				a.originalTriangles?double(a.generatedTriangles)/double(a.originalTriangles):0.0,double(a.bytes)/(1024.0*1024.0));
+			if (const auto scene = globals::features::dx12NativeScene.GetPublishedScene(); scene && scene->scope == snapshot->requested.front().scope)
+				ImGui::Text(T("menu.dx12.resources.alpha_bake_gpu", "Published alpha instances: %u | BLAS: %u | Shared BLAS allocations: %.2f MiB"),
+					scene->alphaInstances, scene->alphaUniqueBlas, double(scene->alphaBlasBytes)/(1024.0*1024.0));
+			if (a.memoryDeferred) ImGui::TextUnformatted(T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)"));
+		}
+	}
+	if (snapshot) {
+		if (snapshot->wholeCell) {
+			ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
+			const auto& tile = snapshot->resident.front();
+			ImGui::TextUnformatted(TileStatus(tile));
+			if (tile) {
+				ImGui::Text(T("menu.dx12.resources.prepared_cpu_bytes", "Prepared CPU geometry: %.1f MiB"), double(tile->bytes) / (1024.0 * 1024.0));
+				ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
+					tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
+				for (const auto& [reason, count] : tile->rejectionReasons)
+					ImGui::Text("%s: %u", reason.c_str(), count);
+				if (!tile->failureReason.empty())
+					ImGui::TextWrapped("%s", tile->failureReason.c_str());
+			}
+		}
 		ImGui::SeparatorText(T("menu.dx12.resources.geometry_sources", "Native scene geometry"));
 		const auto scene = globals::features::dx12NativeScene.GetPublishedScene();
 		ImGui::Text(T("menu.dx12.resources.runtime_residency", "Grid observed shapes: %zu | CPU bytes: %llu"),
@@ -1098,31 +1133,6 @@ void DX12Resources::DrawResourceStatus()
 	const auto snapshot = GetGrid();
 	const auto timing = GetPreparationStats();
 	DrawGeometryMemoryBudget();
-	if (snapshot) {
-		DX12::AlphaBakeStats a;
-		for (const auto& tile:snapshot->resident) {
-			if (!tile) continue;
-			const auto& b=tile->alphaStats;
-			a.discovered+=b.discovered; a.completed+=b.completed; a.reused+=b.reused; a.transparent+=b.transparent;
-			a.failed+=b.failed; a.originalTriangles+=b.originalTriangles; a.generatedTriangles+=b.generatedTriangles;
-			a.bytes+=b.bytes; a.memoryDeferred|=b.memoryDeferred;
-		}
-		if (a.discovered) {
-			ImGui::SeparatorText(T("menu.dx12.resources.alpha_bake", "Alpha geometry baking"));
-			ImGui::Text(T("menu.dx12.resources.alpha_bake_counts", "Discovered: %llu | Pending: %llu | Completed: %llu"),
-				static_cast<unsigned long long>(a.discovered),static_cast<unsigned long long>(a.discovered-a.completed-a.failed),
-				static_cast<unsigned long long>(a.completed));
-			ImGui::Text(T("menu.dx12.resources.alpha_bake_results", "Reused: %llu | Transparent: %llu | Failed: %llu"),
-				static_cast<unsigned long long>(a.reused),static_cast<unsigned long long>(a.transparent),static_cast<unsigned long long>(a.failed));
-			ImGui::Text(T("menu.dx12.resources.alpha_bake_triangles", "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB"),
-				static_cast<unsigned long long>(a.originalTriangles),static_cast<unsigned long long>(a.generatedTriangles),
-				a.originalTriangles?double(a.generatedTriangles)/double(a.originalTriangles):0.0,double(a.bytes)/(1024.0*1024.0));
-			if (const auto scene = globals::features::dx12NativeScene.GetPublishedScene(); scene && scene->scope == snapshot->requested.front().scope)
-				ImGui::Text(T("menu.dx12.resources.alpha_bake_gpu", "Published alpha instances: %u | BLAS: %u | Shared BLAS allocations: %.2f MiB"),
-					scene->alphaInstances, scene->alphaUniqueBlas, double(scene->alphaBlasBytes)/(1024.0*1024.0));
-			if (a.memoryDeferred) ImGui::TextUnformatted(T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)"));
-		}
-	}
 	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
 		(!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
 		ImGui::TextWrapped("%s", status->c_str());
@@ -1132,32 +1142,12 @@ void DX12Resources::DrawResourceStatus()
 		DrawWholeCellMap(snapshot->resident.front());
 		if (const auto& tile = snapshot->resident.front()) {
 			ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
-			ImGui::Text("%s", TileStatus(tile));
 			uint64_t triangles = 0;
 			for (const auto& shape : tile->shapes)
 				if (shape)
 					triangles += shape->indices.size() / 3u;
 			ImGui::Text(T("menu.dx12.resources.geometry_unique", "Unique shapes: %zu | triangles: %llu"),
 				tile->shapes.size(), static_cast<unsigned long long>(triangles));
-			ImGui::Text(T("menu.dx12.resources.prepared_cpu_bytes", "Prepared CPU geometry: %.1f MiB"), double(tile->bytes) / (1024.0 * 1024.0));
-			ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
-				tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
-			for (const auto& [reason, count] : tile->rejectionReasons)
-				ImGui::Text("%s: %u", reason.c_str(), count);
-			if (!tile->failureReason.empty())
-				ImGui::TextWrapped("%s", tile->failureReason.c_str());
-		}
-		const auto scene = globals::features::dx12NativeScene.GetPublishedScene();
-		if (scene && scene->inputs && scene->scope == snapshot->requested.front().scope) {
-			ImGui::TextUnformatted(scene->geometryRevision == snapshot->geometryRevision ?
-				T("menu.dx12.resources.tlas_current", "TLAS: current") :
-				T("menu.dx12.resources.tlas_previous", "TLAS: previous revision retained"));
-			ImGui::Text(T("menu.dx12.resources.as_counts", "Published BLAS: %zu | TLAS instances: %zu"),
-				scene->bottoms.size(), scene->inputs->geometry.size());
-			ImGui::Text(T("menu.dx12.resources.as_bytes", "AS allocation bytes: BLAS %llu | TLAS %llu"),
-				static_cast<unsigned long long>(scene->blasBytes), static_cast<unsigned long long>(scene->tlasBytes));
-		} else {
-			ImGui::TextDisabled("%s", T("menu.dx12.resources.tlas_pending", "TLAS: no published scene for this scope"));
 		}
 		return;
 	}

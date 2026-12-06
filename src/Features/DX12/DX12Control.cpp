@@ -21,10 +21,6 @@ void DX12Control::DrawSimpleSettings()
 
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
-	if (UsesNativeLLF() && globals::features::nativeLLF.loaded) {
-		ImGui::SeparatorText(T("feature.native_llf.name", "Native LLF"));
-		globals::features::nativeLLF.DrawSettings();
-	}
 	ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
 	globals::features::dx12Resources.DrawSettings();
 }
@@ -34,7 +30,7 @@ void DX12Control::DrawSettings()
 	const bool developerMode = globals::state && globals::state->IsDeveloperMode();
 	if (!Util::BeginPillTabBar("##DX12Tabs"))
 		return;
-	if (Util::BeginPillTabItem(T("menu.dx12.tab.resources", "Resources"))) {
+	if (Util::BeginPillTabItem(T("menu.dx12.tab.stats", "Stats"))) {
 		if (IsActive())
 			globals::features::dx12Resources.DrawResourceStatus();
 		else

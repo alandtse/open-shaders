@@ -49,7 +49,7 @@ namespace NativeLLF
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
 		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
-		sunLitHair = input.value("SunLitHair", true);
+		EnforceFixedSettings();
 		hasNativeSettings = input.contains("ParticleLights") || input.contains("PlacedLights") || input.contains("SunLitHair");
 		loaded = globals::features::dx12Control.UsesNativeLLF();
 		if (loaded)
@@ -62,7 +62,7 @@ namespace NativeLLF
 			output = json::object();
 			return;
 		}
-		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings }, { "SunLitHair", sunLitHair } };
+		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings }, { "SunLitHair", true } };
 	}
 
 	void LightingFeature::RestoreDefaultSettings()
@@ -72,36 +72,32 @@ namespace NativeLLF
 	}
 
 	void LightingFeature::ImportLegacySettings(const ParticleLighting::Settings& particles,
-		const Util::PlacedLightSettings& placed, bool directionalHair)
+		const Util::PlacedLightSettings& placed, bool)
 	{
 		if (!loaded || hasNativeSettings)
 			return;
 		particleSettings = particles;
 		placedSettings = placed;
-		sunLitHair = directionalHair;
+		EnforceFixedSettings();
 		hasNativeSettings = true;
 		ApplySettings();
 	}
 
+	void LightingFeature::EnforceFixedSettings()
+	{
+		particleSettings.EnableParticleLights = true;
+		particleSettings.EnableParticleLightsCulling = true;
+		particleSettings.EnableParticleLightsDetection = true;
+		particleSettings.EnableParticleLightsOptimization = true;
+	}
+
 	void LightingFeature::ApplySettings()
 	{
+		EnforceFixedSettings();
 		ParticleLighting::Sanitize(particleSettings);
 		Util::SanitizePlacedLightSettings(placedSettings);
 		Get().ConfigureInputs(particleSettings, placedSettings);
-		GetRenderer().ConfigureDirectionalHair(sunLitHair);
-	}
-
-	void LightingFeature::DrawSettings()
-	{
-		bool changed = ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_lights", "Enable Particle Lights"), &particleSettings.EnableParticleLights);
-		changed |= ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_culling", "Enable Culling"), &particleSettings.EnableParticleLightsCulling);
-		changed |= ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_detection", "Enable Detection"), &particleSettings.EnableParticleLightsDetection);
-		changed |= ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_optimization", "Enable Optimization"), &particleSettings.EnableParticleLightsOptimization);
-		changed |= ImGui::Checkbox(T("feature.light_limit_fix.sun_lit_hair", "Sun-Lit Hair"), &sunLitHair);
-		if (changed) {
-			hasNativeSettings = true;
-			ApplySettings();
-		}
+		GetRenderer().ConfigureDirectionalHair(true);
 	}
 
 	void LightingFeature::PostPostLoad()
