@@ -3843,18 +3843,49 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 
 bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 {
+	if (!a_pass || !a_pass->geometry)
+		return false;
+	auto* geometry = a_pass->geometry;
 	auto property = a_pass->shaderProperty;
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	if (!property || !property->flags.any(Flag::kDecal, Flag::kDynamicDecal) || IsReflectionPass())
 		return false;
+
+	bool registered = false;
 	{
 		std::scoped_lock lock(decalLock);
-		if (!decalGeometries.contains(a_pass->geometry))
+		registered = decalGeometries.contains(geometry);
+	}
+
+	// Dynamic Bloodpool Framework uses skinned decal meshes rather than registered
+	// landscape geometry decals. Identify both pool layers by their mesh node names.
+	// Compatibility approach inspired by DTD commit 33e4f724 (ApocryphaRealm).
+	const auto* poolRoot = registered ? nullptr : geometry->parent;
+	if (!registered) {
+		const auto* shapeName = geometry->name.c_str();
+		const auto* rootName = poolRoot ? poolRoot->name.c_str() : nullptr;
+		if (!shapeName || !rootName || std::string_view(rootName) != "DynamicDecal")
+			return false;
+		const std::string_view shape(shapeName);
+		if (!shape.starts_with("Decal:") && !shape.starts_with("DecalExt:"))
 			return false;
 	}
-	const auto& bound = a_pass->geometry->worldBound;
+
+	const auto& bound = geometry->worldBound;
 	if (!(OverlapsActivity(bound) || InBlanketRange(bound)))
 		return false;
+
+	if (poolRoot) {
+		// Only route pools close to native landscape height. Do not move the
+		// scene graph or retain pool pointers beyond the current draw.
+		constexpr float kLandTolerance = 6.0f;
+		const auto& position = poolRoot->world.translate;
+		auto* tes = RE::TES::GetSingleton();
+		float landZ = 0.0f;
+		if (!tes || !IsFinite(position) || !tes->GetLandHeight(position, landZ) ||
+			!std::isfinite(landZ) || std::abs(position.z - landZ) > kLandTolerance)
+			return false;
+	}
 
 	ID3D11VertexShader* vertexShader = nullptr;
 	globals::d3d::context->VSGetShader(&vertexShader, nullptr, nullptr);
