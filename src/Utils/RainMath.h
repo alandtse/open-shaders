@@ -9,16 +9,16 @@
 namespace Util::Rain
 {
 	inline constexpr float kHalfIntensityDensity = 1.0f;
-	inline constexpr float kOrdinaryRainIntensityScale = 0.72f;
+	inline constexpr float kMinimumCalibratedWetness = 0.60f;
 	inline constexpr float kUnspecifiedFadeInStart = 0.1f;
 	inline constexpr float kMinimumSurfaceDryingFraction = 0.1f;
 
 	/// Preserves variation between dense rain presets inside the shader's intensity range.
-	inline float IntensityFromDensity(float density, bool thunder)
+	inline float IntensityFromDensity(float density)
 	{
 		if (!std::isfinite(density) || density <= 0.0f)
 			return 0.0f;
-		return (density / (density + kHalfIntensityDensity)) * (thunder ? 1.0f : kOrdinaryRainIntensityScale);
+		return density / (density + kHalfIntensityDensity);
 	}
 
 	enum class PrecipitationKind
@@ -37,16 +37,15 @@ namespace Util::Rain
 		bool rainFlag = false;
 		bool snowFlag = false;
 		bool hasParticleData = false;
-		bool thunder = false;
 	};
 
 	struct DetectedRain
 	{
 		float intensity = 0.0f;
-		bool storm = false;
+		float density = 0.0f;
 	};
 
-	/// Identifies liquid rain before using storm cues to interpret its severity.
+	/// Identifies liquid rain and resolves the effective particle density.
 	inline DetectedRain DetectWeather(const RainObservation& rain)
 	{
 		if (rain.live == PrecipitationKind::Other || rain.authored == PrecipitationKind::Other)
@@ -62,8 +61,26 @@ namespace Util::Rain
 		float density = validLiveDensity ? *rain.liveDensity : defaultDensity;
 		if (validAuthoredDensity && (*rain.authoredDensity > 0.0f || !validLiveDensity))
 			density = *rain.authoredDensity;
-		return { IntensityFromDensity(density, rain.thunder), rain.thunder };
+		return { IntensityFromDensity(density), density };
 	}
+
+	/// Authored particle-density bounds from regular rain weather records.
+	struct DensityRange
+	{
+		float minimum = std::numeric_limits<float>::infinity();
+		float maximum = 0.0f;
+
+		bool Include(float density)
+		{
+			if (!std::isfinite(density) || density <= 0.0f)
+				return false;
+			minimum = std::min(minimum, density);
+			maximum = std::max(maximum, density);
+			return true;
+		}
+
+		[[nodiscard]] bool HasSpread() const { return maximum > minimum; }
+	};
 
 	/// Converts a weather record's unsigned fade byte to transition progress.
 	constexpr float NormalizeWeatherFade(std::uint8_t value)
@@ -77,6 +94,40 @@ namespace Util::Rain
 		if (start >= end)
 			return progress >= end ? 1.0f : 0.0f;
 		return std::clamp((progress - start) / (end - start), 0.0f, 1.0f);
+	}
+
+	enum class RainStrength
+	{
+		None,
+		Rain,
+		Light,
+		Moderate,
+		Heavy
+	};
+
+	/// Splits the load order's regular rain density range into three strength bands.
+	inline RainStrength ClassifyRainStrength(DetectedRain rain, const DensityRange* regularRainRange)
+	{
+		if (!std::isfinite(rain.intensity) || rain.intensity <= 0.0f)
+			return RainStrength::None;
+		if (!regularRainRange || !regularRainRange->HasSpread())
+			return RainStrength::Rain;
+		constexpr float moderateThreshold = 1.0f / 3.0f;
+		constexpr float heavyThreshold = 2.0f / 3.0f;
+		const float relativeDensity = TransitionWeight(regularRainRange->minimum, regularRainRange->maximum, rain.density);
+		if (relativeDensity < moderateThreshold)
+			return RainStrength::Light;
+		if (relativeDensity < heavyThreshold)
+			return RainStrength::Moderate;
+		return RainStrength::Heavy;
+	}
+
+	/// One litre distributed over one square metre gives one millimetre of water depth.
+	constexpr float EstimateRainRateMmPerHour(float dropsPerSquareMeterPerSecond, float millilitresPerDrop)
+	{
+		constexpr float secondsPerHour = 3600.0f;
+		constexpr float millilitresPerLitre = 1000.0f;
+		return dropsPerSquareMeterPerSecond * millilitresPerDrop * (secondsPerHour / millilitresPerLitre);
 	}
 
 	/// Returns the incoming rain weight shared by rain effects and surface wetting.
@@ -99,13 +150,14 @@ namespace Util::Rain
 	};
 
 	/// Calculates the wetness and puddle fill when the weather is fully active.
-	inline SurfaceWetness SurfaceTargets(float rainIntensity, bool thunder)
+	inline SurfaceWetness SurfaceTargets(DetectedRain rain, const DensityRange* regularRainRange)
 	{
-		if (!std::isfinite(rainIntensity) || rainIntensity <= 0.0f)
+		if (!std::isfinite(rain.intensity) || rain.intensity <= 0.0f)
 			return {};
-		if (thunder)
+		if (!regularRainRange || !regularRainRange->HasSpread())
 			return { 1.0f, 1.0f };
-		const float wetness = std::min(rainIntensity, 1.0f);
+		const float relativeDensity = TransitionWeight(regularRainRange->minimum, regularRainRange->maximum, rain.density);
+		const float wetness = std::lerp(kMinimumCalibratedWetness, 1.0f, relativeDensity);
 		return { wetness, wetness * wetness };
 	}
 

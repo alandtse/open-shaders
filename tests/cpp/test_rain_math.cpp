@@ -4,21 +4,18 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <limits>
+#include <numeric>
 
-TEST_CASE("Wetness Effects distinguishes rain and storms at high particle densities", "[rain]")
+TEST_CASE("Rain intensity varies with particle density", "[rain]")
 {
 	using Util::Rain::IntensityFromDensity;
-	const float natRain = IntensityFromDensity(6.0f, false);
-	const float natStorm = IntensityFromDensity(8.0f, true);
-	CHECK(natRain == Catch::Approx(0.61714f));
-	CHECK(natStorm == Catch::Approx(0.88889f));
-	CHECK(natStorm * natStorm > 2.0f * natRain * natRain);
-	CHECK(IntensityFromDensity(8.0f, false) > natRain);
-	CHECK(IntensityFromDensity(6.0f, true) > natRain);
-	CHECK(IntensityFromDensity(2.0f, true) > IntensityFromDensity(1.0f, false));
-	CHECK(IntensityFromDensity(0.0f, true) == 0.0f);
-	CHECK(IntensityFromDensity(-1.0f, false) == 0.0f);
-	CHECK(IntensityFromDensity(std::numeric_limits<float>::infinity(), true) == 0.0f);
+	CHECK(IntensityFromDensity(6.0f) == Catch::Approx(6.0f / 7.0f));
+	CHECK(IntensityFromDensity(8.0f) == Catch::Approx(8.0f / 9.0f));
+	CHECK(IntensityFromDensity(8.0f) > IntensityFromDensity(6.0f));
+	CHECK(IntensityFromDensity(2.0f) > IntensityFromDensity(1.0f));
+	CHECK(IntensityFromDensity(0.0f) == 0.0f);
+	CHECK(IntensityFromDensity(-1.0f) == 0.0f);
+	CHECK(IntensityFromDensity(std::numeric_limits<float>::infinity()) == 0.0f);
 }
 
 TEST_CASE("Rain detection accepts modded weather without the rainy flag", "[rain]")
@@ -26,11 +23,11 @@ TEST_CASE("Rain detection accepts modded weather without the rainy flag", "[rain
 	using namespace Util::Rain;
 	using Kind = PrecipitationKind;
 	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f });
-	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .thunder = true });
-	CHECK(rain.intensity == Catch::Approx(0.61714f));
-	CHECK_FALSE(rain.storm);
-	CHECK(storm.storm);
-	CHECK(storm.intensity > rain.intensity);
+	const auto heavyRain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f });
+	CHECK(rain.intensity == IntensityFromDensity(6.0f));
+	CHECK(rain.density == 6.0f);
+	CHECK(heavyRain.density == 8.0f);
+	CHECK(heavyRain.intensity > rain.intensity);
 	CHECK(DetectWeather({ .live = Kind::Rain, .liveDensity = 6.0f }).intensity == rain.intensity);
 	CHECK(DetectWeather({ .rainFlag = true, .hasParticleData = true }).intensity > 0.0f);
 }
@@ -41,22 +38,27 @@ TEST_CASE("Rain detection checks for liquid precipitation before applying wetnes
 	using Kind = PrecipitationKind;
 	CHECK(DetectWeather({}).intensity == 0.0f);
 	CHECK(DetectWeather({ .rainFlag = true }).intensity == 0.0f);
-	CHECK(DetectWeather({ .hasParticleData = true, .thunder = true }).intensity == 0.0f);
-	CHECK(DetectWeather({ .authored = Kind::Other, .rainFlag = true, .hasParticleData = true, .thunder = true }).intensity == 0.0f);
+	CHECK(DetectWeather({ .hasParticleData = true }).intensity == 0.0f);
+	CHECK(DetectWeather({ .authored = Kind::Other, .rainFlag = true, .hasParticleData = true }).intensity == 0.0f);
 	CHECK(DetectWeather({ .live = Kind::Other, .authored = Kind::Rain, .rainFlag = true }).intensity == 0.0f);
 	CHECK(DetectWeather({ .rainFlag = true, .snowFlag = true, .hasParticleData = true }).intensity == 0.0f);
 }
 
-TEST_CASE("Only thunder makes rain a storm", "[rain]")
+TEST_CASE("Rain density calibration requires two distinct positive finite values", "[rain]")
 {
-	using namespace Util::Rain;
-	using Kind = PrecipitationKind;
-	const auto rain = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 6.0f });
-	CHECK_FALSE(rain.storm);
-	CHECK(SurfaceTargets(rain.intensity, rain.storm).puddles == Catch::Approx(0.38087f).margin(0.0001f));
-	const auto storm = DetectWeather({ .authored = Kind::Rain, .authoredDensity = 8.0f, .thunder = true });
-	CHECK(storm.storm);
-	CHECK(SurfaceTargets(storm.intensity, storm.storm).puddles == 1.0f);
+	Util::Rain::DensityRange range;
+	CHECK_FALSE(range.Include(std::numeric_limits<float>::infinity()));
+	CHECK_FALSE(range.Include(std::numeric_limits<float>::quiet_NaN()));
+	CHECK_FALSE(range.Include(-1.0f));
+	CHECK_FALSE(range.Include(0.0f));
+	CHECK_FALSE(range.HasSpread());
+	CHECK(range.Include(6.0f));
+	CHECK(range.Include(6.0f));
+	CHECK_FALSE(range.HasSpread());
+	CHECK(range.Include(8.0f));
+	CHECK(range.HasSpread());
+	CHECK(range.minimum == 6.0f);
+	CHECK(range.maximum == 8.0f);
 }
 
 TEST_CASE("Rain detection falls back to live density for scripted rain", "[rain]")
@@ -64,13 +66,16 @@ TEST_CASE("Rain detection falls back to live density for scripted rain", "[rain]
 	using namespace Util::Rain;
 	using Kind = PrecipitationKind;
 	const auto fallback = DetectWeather({ .live = Kind::Rain });
-	CHECK(fallback.intensity == Catch::Approx(0.36f));
+	CHECK(fallback.intensity == Catch::Approx(0.5f));
+	CHECK(fallback.density == 1.0f);
 	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = -1.0f }).intensity == fallback.intensity);
 	CHECK(DetectWeather({ .authored = Kind::Rain, .authoredDensity = 0.0f }).intensity == 0.0f);
 	const auto scriptedRain = DetectWeather({ .live = Kind::Rain, .liveDensity = 2.0f, .authoredDensity = 0.0f });
 	CHECK(scriptedRain.intensity > fallback.intensity);
+	CHECK(scriptedRain.density == 2.0f);
 	const auto transitioning = DetectWeather({ .live = Kind::Rain, .authored = Kind::Rain, .liveDensity = 0.25f, .authoredDensity = 3.0f });
-	CHECK(transitioning.intensity == IntensityFromDensity(3.0f, false));
+	CHECK(transitioning.intensity == IntensityFromDensity(3.0f));
+	CHECK(transitioning.density == 3.0f);
 }
 
 TEST_CASE("Rain follows the unsigned precipitation fade thresholds", "[rain]")
@@ -100,16 +105,57 @@ TEST_CASE("Rain effects and surface wetness share the default fade-in", "[rain]"
 	CHECK(surface.puddles == Catch::Approx(rainWeight * rainWeight));
 }
 
-TEST_CASE("Ordinary rain wets surfaces less than storms and fills fewer puddles", "[rain]")
+TEST_CASE("Regular rain reaches full wetness at the calibrated maximum density", "[rain]")
 {
 	using namespace Util::Rain;
-	const auto rain = SurfaceTargets(IntensityFromDensity(6.0f, false), false);
-	const auto storm = SurfaceTargets(IntensityFromDensity(8.0f, true), true);
-	CHECK(rain.wetness == Catch::Approx(0.61714f));
-	CHECK(rain.puddles == Catch::Approx(0.38087f).margin(0.0001f));
-	CHECK(storm.wetness == 1.0f);
-	CHECK(storm.puddles == 1.0f);
-	CHECK(SurfaceTargets(0.0f, true).wetness == 0.0f);
+	using Kind = PrecipitationKind;
+	const auto getRain = [](float density) {
+		return DetectWeather({ .authored = Kind::Rain, .authoredDensity = density });
+	};
+	for (const auto range : { DensityRange{ 1.0f, 2.0f }, DensityRange{ 6.0f, 8.0f } }) {
+		const auto light = SurfaceTargets(getRain(range.minimum), &range);
+		CHECK(light.wetness == Catch::Approx(0.60f));
+		CHECK(light.puddles == Catch::Approx(0.36f));
+		const auto medium = SurfaceTargets(getRain((range.minimum + range.maximum) / 2.0f), &range);
+		CHECK(medium.wetness == Catch::Approx(0.80f));
+		CHECK(medium.puddles == Catch::Approx(0.64f));
+		const auto heavy = SurfaceTargets(getRain(range.maximum), &range);
+		CHECK(heavy.wetness == 1.0f);
+		CHECK(heavy.puddles == 1.0f);
+		CHECK(SurfaceTargets(getRain(range.minimum / 2.0f), &range).wetness == light.wetness);
+		CHECK(SurfaceTargets(getRain(range.maximum + 1.0f), &range).wetness == heavy.wetness);
+		CHECK(SurfaceTargets(getRain(0.0f), &range).puddles == 0.0f);
+	}
+
+	const DensityRange singleValue{ 2.0f, 2.0f };
+	CHECK(SurfaceTargets(getRain(2.0f), &singleValue).wetness == 1.0f);
+	CHECK(SurfaceTargets(getRain(2.0f), &singleValue).puddles == 1.0f);
+	CHECK(SurfaceTargets(getRain(3.0f), nullptr).wetness == 1.0f);
+	CHECK(SurfaceTargets(getRain(0.0f), nullptr).puddles == 0.0f);
+}
+
+TEST_CASE("Rain strength uses the calibrated weather density range", "[rain]")
+{
+	using namespace Util::Rain;
+	const auto getRain = [](float density) {
+		return DetectWeather({ .authored = PrecipitationKind::Rain, .authoredDensity = density });
+	};
+	for (const auto range : { DensityRange{ 1.0f, 2.0f }, DensityRange{ 6.0f, 8.0f } }) {
+		CHECK(ClassifyRainStrength(getRain(range.minimum), &range) == RainStrength::Light);
+		CHECK(ClassifyRainStrength(getRain(std::midpoint(range.minimum, range.maximum)), &range) == RainStrength::Moderate);
+		CHECK(ClassifyRainStrength(getRain(range.maximum), &range) == RainStrength::Heavy);
+		CHECK(ClassifyRainStrength(getRain(0.0f), &range) == RainStrength::None);
+	}
+	const DensityRange singleValue{ 2.0f, 2.0f };
+	CHECK(ClassifyRainStrength(getRain(2.0f), &singleValue) == RainStrength::Rain);
+	CHECK(ClassifyRainStrength(getRain(3.0f), nullptr) == RainStrength::Rain);
+	CHECK(ClassifyRainStrength({}, nullptr) == RainStrength::None);
+}
+
+TEST_CASE("Rain rate converts millilitres per square metre per second to millimetres per hour", "[rain]")
+{
+	CHECK(Util::Rain::EstimateRainRateMmPerHour(100.0f, 0.01f) == Catch::Approx(3.6f));
+	CHECK(Util::Rain::EstimateRainRateMmPerHour(0.0f, 0.01f) == 0.0f);
 }
 
 TEST_CASE("Wetness crossfades between rainy weathers and retains puddles while drying", "[rain]")

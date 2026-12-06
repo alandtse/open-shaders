@@ -2,6 +2,9 @@
 
 #include "Buffer.h"
 #include "Utils/FrameLatch.h"
+#include "Utils/RainMath.h"
+
+#include <unordered_set>
 
 /** @brief Adds dynamic weather-driven wetness, puddle formation, shore wetness, and raindrop effects. */
 struct WetnessEffects : Feature
@@ -153,17 +156,23 @@ public:
 	static constexpr ClimatePreset defaultPreset = ClimatePreset::NordicStandard;
 	ClimatePreset climatePreset = defaultPreset;
 
+	struct RainAnalysis
+	{
+		Util::Rain::RainStrength strength = Util::Rain::RainStrength::None;
+		bool thunderstorm = false;
+	};
+
 	/**
 	 * @brief Builds the per-frame constant buffer data including weather state and settings.
 	 * Animation and retained-wetness state advance at most once per rendered frame, however often this is called.
 	 */
-	PerFrame GetCommonBufferData() const;
+	PerFrame GetCommonBufferData(RainAnalysis* rainAnalysis = nullptr) const;
 
 	/** @brief Updates wetness state and binds the per-frame constant buffer. */
 	virtual void Prepass() override;
 	/** @brief Detects Splashes of Storms mod presence for compatibility handling. */
 	virtual void PostPostLoad() override;
-	/** @brief Registers character geometry lifecycle listeners after data loading. */
+	/** @brief Registers character geometry listeners and calibrates rain density after data loading. */
 	virtual void DataLoaded() override;
 	/** @brief Queues actors already loaded with the current save. */
 	virtual void GameLoaded() override;
@@ -218,6 +227,9 @@ public:
 	}
 
 private:
+	/** @brief Collects authored densities from rain weathers in loaded climate and region weather lists. */
+	void CalibrateRainDensity();
+
 	/** @brief Draws the environment wetness settings. */
 	void DrawEnvironmentWetnessSettings();
 
@@ -237,5 +249,7 @@ private:
 	mutable bool classifyCharacterRainSurfaces = false;
 	mutable Util::FrameLatch characterWetnessFrame;
 	mutable Util::FrameLatch rainTimerFrame;
+	Util::Rain::DensityRange regularRainDensity;
+	std::unordered_set<RE::FormID> regularRainWeathers;
 	bool splashesOfStormsLoaded = false;
 };
