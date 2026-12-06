@@ -44,6 +44,7 @@ struct RadianceCascades : public Feature
 		ID3D11ShaderResourceView* probes = nullptr;
 		ID3D11ShaderResourceView* shadows = nullptr;
 		ID3D11ShaderResourceView* zenithDepth = nullptr;
+		ID3D11ShaderResourceView* coverage = nullptr;
 		uint dimensions[3] = {};
 	};
 	/** @brief Runs the GI layers after Screen Space GI. */
@@ -121,7 +122,7 @@ private:
 		float FarBounce;
 		float FarSky;
 		uint FarZenithEnabled;
-		float _pad3;
+		uint FarCoverageEnabled;
 		int InteriorBase[3];
 		uint InteriorEnabled;
 		float InteriorStrength;
@@ -166,6 +167,7 @@ private:
 	bool previousInterior = false;
 	bool previousFarActive = false;
 	bool previousFarZenithActive = false;
+	bool previousFarCoverageActive = false;
 	bool previousInteriorActive = false;
 	bool allocationFailed = false;
 	uint previousWorkSize[2] = {};

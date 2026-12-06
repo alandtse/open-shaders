@@ -14,9 +14,12 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "RadianceCascades/Common.hlsli"
+#include "Common/SkylightingZenith.hlsli"
 
 Texture3D<float4> SkyProbes : register(t0);         // Skylighting probe array (sky visibility, sh2)
 Texture3D<float> SunVisibilityProbes : register(t1);  // Skylighting shadow visibility, 1 = sunlit
+Texture2D<float> FarZenithDepth : register(t2);
+Texture3D<uint> FineProbeCoverage : register(t3);
 
 RWTexture3D<float3> OutFar : register(u0);
 
@@ -35,18 +38,54 @@ RWTexture3D<float3> OutFar : register(u0);
 	const float3 div = (float3)skyDims / FarDims;
 	const int3 base = (int3)floor((dtid + 0.5) * div) - 1;
 
+	// Classify the actual coarse centre, not one of its fine-grid contributors.
+	uint coarseCoverage = Skylighting::COVERAGE_UNKNOWN;
+	[branch] if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid) {
+		const float3 volumeSize = max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5);
+		const float3 centreMS = ((dtid + 0.5) / FarDims - 0.5) * volumeSize + SharedData::skylightingSettings.PosOffset.xyz;
+		coarseCoverage = Skylighting::GetZenithCoverage(FarZenithDepth, centreMS);
+	}
+
 	sh2 sky = 0;
 	float sun = 0;
+	float sampleCount = 0;
+	sh2 unknownSky = 0;
+	float unknownSun = 0;
+	float unknownCount = 0;
 	[unroll] for (uint k = 0; k < 8; ++k)
 	{
-		int3 cellID = clamp(base + int3(k & 1, (k >> 1) & 1, k >> 2), 0, (int3)skyDims - 1);
-		uint3 texID = ((uint3)cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % skyDims;
-		sky += SkyProbes[texID];
-		if (SharedData::skylightingSettings.ShadowDataAvailable)
-			sun += SunVisibilityProbes[texID];
+		const int3 cellID = clamp(base + int3(k & 1, (k >> 1) & 1, k >> 2), 0, (int3)skyDims - 1);
+		const uint3 texID = ((uint3)cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % skyDims;
+		uint fineCoverage = Skylighting::COVERAGE_UNKNOWN;
+		[branch] if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN) {
+			fineCoverage = FineProbeCoverage[texID];
+			// Reject both directions of cross-coverage mixing. An unknown tag is a fallback,
+			// not evidence that a fine probe lies on the same side of a roof.
+			if (fineCoverage != Skylighting::COVERAGE_UNKNOWN && fineCoverage != coarseCoverage)
+				continue;
+		}
+		const sh2 sampleSky = SkyProbes[texID];
+		const float sampleSun = SharedData::skylightingSettings.ShadowDataAvailable ? SunVisibilityProbes[texID] : 0;
+		if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN && fineCoverage == Skylighting::COVERAGE_UNKNOWN) {
+			unknownSky += sampleSky;
+			unknownSun += sampleSun;
+			unknownCount += 1;
+		} else {
+			sky += sampleSky;
+			sun += sampleSun;
+			sampleCount += 1;
+		}
 	}
-	sky *= 0.125;
-	sun *= 0.125;
+	// Prefer confirmed matches. If only unknown samples survive, use those rather than
+	// known incompatible probes. If none survive, both sums stay zero (no far light).
+	if (sampleCount == 0) {
+		sky = unknownSky;
+		sun = unknownSun;
+		sampleCount = unknownCount;
+	}
+	const float invCount = rcp(max(sampleCount, 1.0));
+	sky *= invCount;
+	sun *= invCount;
 
 	// Radiance of a sunlit horizontal surface of albedo FarBounce, worked out in the game's own
 	// lighting space (no 1/pi: the game's diffuse is albedo * light * cos) and then converted,

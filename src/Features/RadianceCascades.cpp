@@ -637,19 +637,22 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	}
 	const bool farActive = FarLayerActive();
 	const bool farZenithActive = farActive && skylighting.zenithDepth;
+	const bool farCoverageActive = farZenithActive && skylighting.coverage;
 	std::copy(std::begin(farDims), std::end(farDims), cb.FarDims);
 	cb.FarEnabled = farActive ? 1u : 0u;
 	cb.FarBounce = settings.FarBounce;
 	cb.FarSky = settings.FarSky;
 	cb.FarZenithEnabled = farZenithActive ? 1u : 0u;
+	cb.FarCoverageEnabled = farCoverageActive ? 1u : 0u;
 	const bool interiorActive = InteriorLayerActive();
 	const bool inInterior = Util::IsInterior();
 	if (inInterior != previousInterior || farActive != previousFarActive || farZenithActive != previousFarZenithActive ||
-		interiorActive != previousInteriorActive)
+		farCoverageActive != previousFarCoverageActive || interiorActive != previousInteriorActive)
 		hasHistory = false;
 	previousInterior = inInterior;
 	previousFarActive = farActive;
 	previousFarZenithActive = farZenithActive;
+	previousFarCoverageActive = farCoverageActive;
 	previousInteriorActive = interiorActive;
 	cb.InteriorEnabled = interiorActive ? 1u : 0u;
 	cb.InteriorStrength = settings.InteriorStrength;
@@ -705,9 +708,14 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	if (farActive) {
 		CS_GPU_PASS("RadianceCascades::FarLayer");
 		passCB->Update(&cb, sizeof(cb));
-		ID3D11ShaderResourceView* srvs[] = { skylighting.probes, skylighting.shadows };
+		ID3D11ShaderResourceView* srvs[] = {
+			skylighting.probes,
+			skylighting.shadows,
+			farCoverageActive ? skylighting.zenithDepth : nullptr,
+			farCoverageActive ? skylighting.coverage : nullptr,
+		};
 		ID3D11UnorderedAccessView* uavs[] = { texFar->uav.get() };
-		context->CSSetShaderResources(0, 2, srvs);
+		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		context->CSSetShader(farCS.get(), nullptr, 0);
 		context->Dispatch((farDims[0] + 3) / 4, (farDims[1] + 3) / 4, (farDims[2] + 3) / 4);

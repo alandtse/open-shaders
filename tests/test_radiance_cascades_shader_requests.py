@@ -38,6 +38,26 @@ class RadianceCascadesShaderRequestsTests(unittest.TestCase):
             self.assertFalse(any(r["source"].startswith("RadianceCascades/") or
                                  "RADIANCE_CASCADES" in dict(r["defines"]) for r in vr))
 
+    def test_far_generation_coverage_bindings_match_runtime(self):
+        # The far update and resolve share PassCB but use different SRV layouts.
+        # Guard against shifting the existing resolve bindings when extending generation.
+        shader_dir = ROOT / "features/Radiance Cascades/Shaders/RadianceCascades"
+        far = (shader_dir / "FarUpdateCS.hlsl").read_text(encoding="utf-8")
+        resolve = (shader_dir / "ResolveCS.hlsl").read_text(encoding="utf-8")
+        common = (shader_dir / "Common.hlsli").read_text(encoding="utf-8")
+        runtime = (ROOT / "src/Features/RadianceCascades.cpp").read_text(encoding="utf-8")
+        header = (ROOT / "src/Features/RadianceCascades.h").read_text(encoding="utf-8")
+        self.assertIn("FarZenithDepth : register(t2)", far)
+        self.assertIn("FineProbeCoverage : register(t3)", far)
+        self.assertIn("FarZenithDepth : register(t12)", resolve)
+        for layout in (common, header):
+            self.assertRegex(layout, r"uint FarZenithEnabled;\s+uint FarCoverageEnabled;")
+        self.assertIn("if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid)", far)
+        self.assertRegex(runtime, r"skylighting\.probes,\s+skylighting\.shadows,\s+"
+                                  r"farCoverageActive \? skylighting\.zenithDepth : nullptr,\s+"
+                                  r"farCoverageActive \? skylighting\.coverage : nullptr,")
+        self.assertIn("farCoverageActive != previousFarCoverageActive", runtime)
+
 
 if __name__ == "__main__":
     unittest.main()

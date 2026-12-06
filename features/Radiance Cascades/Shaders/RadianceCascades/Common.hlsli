@@ -45,7 +45,7 @@ cbuffer RCPerPass : register(b1)
 	float FarBounce;     // albedo of surfaces the far layer assumes around each cell
 	float FarSky;        // weight of sky light in the far layer; 0 while the game's ambient is kept
 	uint FarZenithEnabled;
-	float _pad3;
+	uint FarCoverageEnabled;  // fine Skylighting coverage available for coarse probe generation
 
 	int3 InteriorBase;       // world index of the clipmap's lowest probe this frame
 	uint InteriorEnabled;    // 1 when the interior layer ran this frame
