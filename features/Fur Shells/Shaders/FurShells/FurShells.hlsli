@@ -53,15 +53,15 @@ namespace FurShells
 		const float2 texelDx = ddx(uv) * uvToTexel;
 		const float2 texelDy = ddy(uv) * uvToTexel;
 		const float2 depthSlope = float2(ddx(rootPosition.w), ddy(rootPosition.w));
-		const float determinant = texelDx.x * texelDy.y - texelDx.y * texelDy.x;
+		const float jacobianDet = texelDx.x * texelDy.y - texelDx.y * texelDy.x;
 		const float maxStretch = max(dot(texelDx, texelDx), dot(texelDy, texelDy));
 		const int2 coord = int2(texel);
 
 		float rootDepth = rootPosition.w;
 		float slope = abs(depthSlope.x) + abs(depthSlope.y);
-		[flatten] if (determinant > RootTexelAreaMin && determinant < RootTexelAreaMax && determinant > RootTexelConditioningMin * maxStretch)
+		[flatten] if (jacobianDet > RootTexelAreaMin && jacobianDet < RootTexelAreaMax && jacobianDet > RootTexelConditioningMin * maxStretch)
 		{
-			const float2 gradient = float2(depthSlope.x * texelDy.y - depthSlope.y * texelDx.y, depthSlope.y * texelDx.x - depthSlope.x * texelDy.x) / determinant;
+			const float2 gradient = float2(depthSlope.x * texelDy.y - depthSlope.y * texelDx.y, depthSlope.y * texelDx.x - depthSlope.x * texelDy.x) / jacobianDet;
 			rootDepth += dot(gradient, float2(coord) + 0.5 - texel);
 			slope = RootSlopeBias * (abs(gradient.x) + abs(gradient.y));
 		}
