@@ -566,12 +566,6 @@ float GetAuthoredColorScale(float3 light)
 	return saturate(Color::RGBToLuminance(light));
 }
 
-// Alpha-blended particles without LIGHTING carry a lighting influence, but the engine's PropertyColor holds no light
-#	if defined(LIGHTING) || (defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && \
-								 !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV))
-#		define SCENE_LIT
-#	endif
-
 #	if defined(EFFECTS11)
 float3 ApplyEnbAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 {
@@ -650,7 +644,7 @@ void ExtractEffectLighting(float3 inputColor, float3 ambientLighting, out float3
 		ambientColor);
 }
 
-#	if defined(SCENE_LIT)
+#	if defined(LIGHTING)
 float3 GetLightingColor(
 	float3 msPosition,
 	float3 worldPosition,
@@ -696,10 +690,6 @@ float3 GetLightingColor(
 	float3 influencedAmbientColor = 0.0;
 	const bool useAmbientEffectLighting = UseAmbientEffectLighting();
 	bool useWeatherEffectLighting = !suppressExternalEmittance && !useAmbientEffectLighting;
-#		if !defined(LIGHTING)
-	// DLightColor is filled only for LIGHTING, and the weather effect colour only under Linear Lighting
-	useWeatherEffectLighting = useWeatherEffectLighting && ENABLE_LL && !SharedData::InInterior;
-#		endif
 	if (useWeatherEffectLighting) {
 		float3 weatherReference = Color::EffectLightToGamma(color);
 		float3 ambientReference = Color::EffectLightToGamma(sceneAmbientColor);
@@ -805,38 +795,28 @@ float3 GetLightingColor(
 		float brightness = isSkyObject ? SharedData::csUtilitySettings.skyStaticBrightness : SharedData::csUtilitySettings.effectBrightness;
 		color = Color::EffectLight(Color::EffectLightToGamma(Color::WeatherEffect(color, isSkyObject)) * brightness);
 	}
-#		if !defined(LIGHTING)
-	else if (!useWeatherEffectLighting) {
-		color = Color::EffectLight(Color::EffectLightToGamma(Color::WeatherEffect(color, false, true)) * SharedData::csUtilitySettings.effectBrightness);
-	}
-#		endif
 
-	// The engine fills the geometry point lights only for LIGHTING
-#		if defined(LIGHTING)
-#			if defined(LIGHT_LIMIT_FIX)
+#		if defined(LIGHT_LIMIT_FIX)
 	[branch] if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
-#			endif
+#		endif
 	{
 		float4 lightDistanceSquared = (PLightPositionX[eyeIndex] - msPosition.xxxx) * (PLightPositionX[eyeIndex] - msPosition.xxxx) + (PLightPositionY[eyeIndex] - msPosition.yyyy) * (PLightPositionY[eyeIndex] - msPosition.yyyy) + (PLightPositionZ[eyeIndex] - msPosition.zzzz) * (PLightPositionZ[eyeIndex] - msPosition.zzzz);
 		float4 lightFadeMul = 1.0.xxxx - saturate(PLightingRadiusInverseSquared * lightDistanceSquared);
-#			if defined(EFFECTS11)
+#		if defined(EFFECTS11)
 		float pointScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
-#			else
+#		else
 		float pointScale = 1.0;
-#			endif
+#		endif
 		[unroll] for (uint lightIndex = 0; lightIndex < 4; lightIndex++)
 		{
 			float3 pointColor = float3(PLightColorR[lightIndex], PLightColorG[lightIndex], PLightColorB[lightIndex]);
 			color += Color::EffectPointLight(pointColor) * Color::LegacyLightFalloff(lightFadeMul[lightIndex]) * pointScale;
 		}
 	}
-#		endif
 
 	return color;
 }
-#	endif
-
-#	if !defined(LIGHTING)
+#	else
 float GetViewRayShadow(float3 worldPosition, float depth, uint eyeIndex, float noise, bool sampleDistantShadow)
 {
 	static const uint sampleCount = 8;
@@ -1162,111 +1142,90 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition, true, eyeIndex);
 
-	bool sceneLit = false;
 	float unlitScale = 1.0;
-#	if defined(SCENE_LIT)
+#	if defined(LIGHTING)
+	propertyColor = GetLightingColor(
+		input.MSPosition.xyz,
+		input.WorldPosition.xyz,
+		input.Position.xy,
+		eyeIndex,
+		lightingInfluence,
+		shadowedWeatherReference,
+		shadowedInfluencedWeatherReference,
+		applyWeatherInfluenceToShadows,
+		shadowVariance,
+		sampleDistantShadow);
+
 #		if defined(LIGHT_LIMIT_FIX)
+	bool inWorld = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld;
+
 	uint numClusteredLights = 0;
-#		endif
-#		if defined(LIGHTING)
-	sceneLit = true;
-	const float3 msPosition = input.MSPosition.xyz;
-#		else
-	sceneLit = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) &&
-	           !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && lightingInfluence > 0.0;
-#			if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
-	sceneLit = sceneLit && !isEnbVolumetricFog;
-#			endif
-	const float3 msPosition = 0.0;
-#		endif
-	[branch] if (sceneLit)
-	{
-		propertyColor = GetLightingColor(
-			msPosition,
-			input.WorldPosition.xyz,
-			input.Position.xy,
-			eyeIndex,
-			lightingInfluence,
-			shadowedWeatherReference,
-			shadowedInfluencedWeatherReference,
-			applyWeatherInfluenceToShadows,
-			shadowVariance,
-			sampleDistantShadow);
-
-#		if defined(LIGHT_LIMIT_FIX)
-		bool inWorld = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld;
-
-		uint lightOffset = 0;
-		uint clusterIndex = 0;
-		uint numStrictLights = 0;
-		if (inWorld) {
-			// Gate strict lights behind inWorld too -- they live in
-			// LightLimitFix::StrictLights which is populated from world-space
-			// CB data. Including them on non-world passes (UI overlays, blood
-			// splatter on screen-space surfaces, etc.) leaks world lighting
-			// into effects that shouldn't be lit by point/spot lights at all.
-			// Clustered lights are already inWorld-gated below; strict needs
-			// the same treatment for symmetry.
-			numStrictLights = LightLimitFix::NumStrictLights;
-			[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
-			{
-				LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
-				numClusteredLights = clusterGrid.lightCount;
-				lightOffset = clusterGrid.offset;
-			}
+	uint lightOffset = 0;
+	uint clusterIndex = 0;
+	uint numStrictLights = 0;
+	if (inWorld) {
+		// Gate strict lights behind inWorld too -- they live in
+		// LightLimitFix::StrictLights which is populated from world-space
+		// CB data. Including them on non-world passes (UI overlays, blood
+		// splatter on screen-space surfaces, etc.) leaks world lighting
+		// into effects that shouldn't be lit by point/spot lights at all.
+		// Clustered lights are already inWorld-gated below; strict needs
+		// the same treatment for symmetry.
+		numStrictLights = LightLimitFix::NumStrictLights;
+		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
+		{
+			LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+			numClusteredLights = clusterGrid.lightCount;
+			lightOffset = clusterGrid.offset;
 		}
-		uint totalLightCount = numStrictLights + numClusteredLights;
+	}
+	uint totalLightCount = numStrictLights + numClusteredLights;
 
 #			if defined(EFFECTS11)
-		float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
+	float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #			else
-		float pointLightingScale = 1.0;
+	float pointLightingScale = 1.0;
 #			endif
 
-		[loop] for (uint i = 0; i < totalLightCount; i++)
-		{
-			LightLimitFix::Light light;
-			if (i < numStrictLights) {
-				light = LightLimitFix::StrictLights[i];
-			} else {
-				uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
-				light = LightLimitFix::lights[clusteredLightIndex];
-				if (LightLimitFix::IsLightIgnored(light))
-					continue;
-			}
-
-			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
-			float lightDist = length(lightDirection);
-
-			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
-			[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
-				intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			if (intensityMultiplier < 1e-5)
+	[loop] for (uint i = 0; i < totalLightCount; i++)
+	{
+		LightLimitFix::Light light;
+		if (i < numStrictLights) {
+			light = LightLimitFix::StrictLights[i];
+		} else {
+			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
+			light = LightLimitFix::lights[clusteredLightIndex];
+			if (LightLimitFix::IsLightIgnored(light))
 				continue;
-
-			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-			float3 lightColor = Color::EffectPointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade;
-			propertyColor += lightColor * pointLightingScale;
 		}
 
-#		endif
-		propertyColor = Color::EffectLightToGamma(propertyColor);
-		if (applyWeatherInfluenceToShadows) {
-			propertyColor = shadowedInfluencedWeatherReference +
-			                lightingInfluence * (propertyColor - shadowedWeatherReference);
-			lightingInfluence = 1.0;
-		}
-		propertyColor = Color::EffectLighting(propertyColor);
-		// Membranes may hold unfilled light constants, and a smaller multiply factor darkens the background
-#		if !defined(MEMBRANE) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
-			unlitScale = GetAuthoredColorScale(propertyColor);
-#		endif
-#		if defined(EFFECTS11) && !defined(LIGHTING) && !defined(IS_VOLUMETRIC_FOG)
-		if (SharedData::enbSettings.EnableParticle)
-			propertyColor *= SharedData::enbSettings.ParticleIntensity;
-#		endif
+		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
+		float lightDist = length(lightDirection);
+
+		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+		[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
+			intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		if (intensityMultiplier < 1e-5)
+			continue;
+
+		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
+		float3 lightColor = Color::EffectPointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade;
+		propertyColor += lightColor * pointLightingScale;
 	}
+
+#		endif
+	propertyColor = Color::EffectLightToGamma(propertyColor);
+	if (applyWeatherInfluenceToShadows) {
+		propertyColor = shadowedInfluencedWeatherReference +
+		                lightingInfluence * (propertyColor - shadowedWeatherReference);
+		lightingInfluence = 1.0;
+	}
+	propertyColor = Color::EffectLighting(propertyColor);
+	// Membranes may hold unfilled light constants, and a smaller multiply factor darkens the background
+#		if !defined(MEMBRANE) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
+		unlitScale = GetAuthoredColorScale(propertyColor);
+#		endif
 #	elif defined(MEMBRANE)
 	propertyColor *= 0;
 	lightingInfluence = 0;
@@ -1300,7 +1259,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	float3 lightColor = lerp(baseColor.xyz * unlitScale, propertyColor * baseColor.xyz, lightingInfluence);
 
 #	if !defined(LIGHTING) && defined(VC) && defined(TEXCOORD) && defined(NORMALS) && defined(TEXTURE) && defined(FALLOFF) && defined(SOFT)
-	const bool isSkyStatic = (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && (sceneLit ? LightingInfluence.x : lightingInfluence) == 1.0;
+	const bool isSkyStatic = (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && lightingInfluence == 1.0;
 #	else
 	const bool isSkyStatic = false;
 #	endif
@@ -1313,7 +1272,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	const bool useAmbientLighting = UseAmbientEffectLighting();
 	const bool useWeatherLighting = ENABLE_LL && !SharedData::InInterior && !isSkyObject && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 #		endif
-	bool applyLighting = !sceneLit && (isSkyStatic || (lightingInfluence > 0.0 && (useAmbientLighting || useWeatherLighting)));
+	bool applyLighting = isSkyStatic || (lightingInfluence > 0.0 && (useAmbientLighting || useWeatherLighting));
 #		if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
 	applyLighting = applyLighting && !isEnbVolumetricFog;
 #		endif
@@ -1328,7 +1287,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		lightColor = lerp(unlitColor, GetLightingShadow(lightColor, materialColor, input.WorldPosition.xyz, input.Position.xy, depth, eyeIndex, shadowVariance, screenNoise, isSkyObject, sampleDistantShadow, relightSkyStatic), lightingInfluence);
 	}
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-	else if (!sceneLit && !isSkyObject && lightingInfluence > 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
+	else if (!isSkyObject && lightingInfluence > 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 	{
 		float3 lighting = Color::EffectLightToGamma(Color::WeatherEffect(Color::EffectLight(propertyColor), false, true));
 		lighting = Color::EffectLighting(lighting) * SharedData::csUtilitySettings.effectBrightness;

@@ -5003,7 +5003,6 @@
     "feature.skin.wetness_perlin_noise_persistence": "Persistens för Perlinoise i fukt",
     "feature.skin.wetness_perlin_noise_scale": "Skala för Perlinoise i fukt",
     "feature.skin.workspace_textures": "Textur verktyg",
-    "feature.sky_sync.add_current_worldspace": "Lägg till aktuellt världsområde ({name})",
     "feature.sky_sync.crescent_intensity": "Månskärans intensitet",
     "feature.sky_sync.custom_angle": "Anpassad vinkel",
     "feature.sky_sync.custom_angle_tooltip": "Ange en anpassad vinkel för solens bana.",
@@ -5059,7 +5058,6 @@
     "feature.sky_sync.new_moon_intensity": "Nymånens intensitet",
     "feature.sky_sync.override_sky_north": "Ändra himlens nordriktning",
     "feature.sky_sync.override_sky_north_tooltip": "Anger nordriktningen för himlen och dess ljus. Kompassen behåller cellens ursprungliga nordriktning.",
-    "feature.sky_sync.remove_worldspace_tooltip": "Ta bort från listan",
     "feature.sky_sync.shadow_transition_duration": "Varaktighet för skuggövergång",
     "feature.sky_sync.shadow_transition_duration_tooltip": "Hur lång tid, i speltidsenheter, skuggriktningen behöver för att tona mellan källorna. 300 = cirka 15 sekunder vid tidsskalan 20.",
     "feature.sky_sync.sky_north_angle": "Vinkel för himlens nordriktning",
@@ -5071,7 +5069,6 @@
     "feature.sky_sync.sun_path_vanilla": "Vanlig",
     "feature.sky_sync.use_alternate_sun_path": "Använd alternativ solbana",
     "feature.sky_sync.use_alternate_sun_path_tooltip": "Beräkna solens position utifrån tid på dagen och årstid i stället för grundspelets rörelse.",
-    "feature.sky_sync.worldspace_editor_id": "Redigerar-ID för världsområde",
     "feature.skylighting.capture_interval": "Intervall för ocklusionsfångst",
     "feature.skylighting.capture_interval_tooltip": "Minsta antal bildrutor mellan fångster när spelaren står stilla. Högre värden minskar arbetet men gör belysningsuppdateringen långsammare. Kräver reducerad uppdateringsfrekvens.",
     "feature.skylighting.description": "Simulerar realistisk omgivningsbelysning genom att beräkna skyocklusion och riktad belysning, vilket ger mer exakt och naturlig belysning i utomhusmiljöer.",
@@ -7696,5 +7693,8 @@
     "ui.vr.color_coding_primary": "Gul = primär handkontroll",
     "ui.vr.color_coding_secondary": "Blå = sekundär handkontroll",
     "ui.vr.primary_controller": "(Primär handkontroll)",
-    "ui.vr.secondary_controller": "(Sekundär handkontroll)"
+    "ui.vr.secondary_controller": "(Sekundär handkontroll)",
+    "ui.worldspace_list.add_current": "Lägg till aktuellt världsområde ({name})",
+    "ui.worldspace_list.editor_id": "Redigerar-ID för världsområde",
+    "ui.worldspace_list.remove_tooltip": "Ta bort från listan"
 }

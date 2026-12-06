@@ -238,6 +238,12 @@ namespace Util
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
+	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
+	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
+
+	/** @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed. */
+	bool WorldspaceListEditor(std::vector<std::string>& a_list);
+
 	/** @brief ImGui::SeparatorText in the given font role. */
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role);
 
