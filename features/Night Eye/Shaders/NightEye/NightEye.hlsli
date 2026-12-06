@@ -7,7 +7,7 @@ namespace NightEye
 {
 	// Landscape Seams already uses t124 in its terrain permutations.
 #if !defined(LANDSCAPE)
-	Texture2D<float> EyeshineMask : register(t124);
+	Texture2D<float> EyeshineMask : register(t32);
 #endif
 
 	static const float kInfraredMode = 1.0;
