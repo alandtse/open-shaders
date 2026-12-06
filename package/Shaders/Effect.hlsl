@@ -1040,6 +1040,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 	float lightingInfluence = LightingInfluence.x;
 	float3 propertyColor = PropertyColor.xyz;
+	float particleIntensity = 1.0;
 #	if !defined(LIGHTING) && !defined(MEMBRANE)
 	propertyColor = Color::CompensateGammaInput(propertyColor, Color::GameGamma);
 #	endif
@@ -1081,8 +1082,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		endif
 
 #		if !defined(IS_VOLUMETRIC_FOG) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-	if (SharedData::enbSettings.EnableParticle && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && !isFire)
-		propertyColor *= SharedData::enbSettings.ParticleIntensity;
+	if (SharedData::enbSettings.EnableParticle && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && !isFire) {
+		particleIntensity = SharedData::enbSettings.ParticleIntensity;
+		propertyColor *= particleIntensity;
+	}
 #		endif
 #	endif
 
@@ -1283,7 +1286,8 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		if defined(PHYSICAL_SKY)
 		relightSkyStatic = isSkyStatic && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics;
 #		endif
-		float3 materialColor = baseColor.xyz * (useAmbientLighting || relightSkyStatic ? 1.0.xxx : propertyColor);
+		float3 materialColor = baseColor.xyz * (relightSkyStatic ? 1.0.xxx : useAmbientLighting ? particleIntensity.xxx :
+																								  propertyColor);
 		lightColor = lerp(unlitColor, GetLightingShadow(lightColor, materialColor, input.WorldPosition.xyz, input.Position.xy, depth, eyeIndex, shadowVariance, screenNoise, isSkyObject, sampleDistantShadow, relightSkyStatic), lightingInfluence);
 	}
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
