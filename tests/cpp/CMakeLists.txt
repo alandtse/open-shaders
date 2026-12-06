@@ -113,6 +113,7 @@ add_executable(
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp
+    test_pathkey.cpp
     test_settingspatch.cpp
     test_weatheridparser.cpp
     test_undohistory.cpp
