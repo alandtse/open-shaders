@@ -320,6 +320,13 @@ private:
 		uint64_t frame = 0;
 	};
 
+	struct LayerProbeDebug
+	{
+		uint64_t frame = 0;
+		float height = 0.0f, remaining = 0.0f, terrain = 0.0f, sink = 0.0f;
+	};
+	LayerProbeDebug playerLayerProbe;
+
 	struct ProbeFrame
 	{
 		std::vector<RE::FormID> owners;
@@ -567,7 +574,8 @@ private:
 		RE::FormID worldspace = 0;
 		uint64_t epoch = 0;
 		int32_t x = 0, y = 0;
-		std::array<std::vector<std::array<uint8_t, 4>>, 2> pixels;
+		std::array<std::vector<std::array<uint8_t, 4>>, 3> pixels;
+		uint32_t triangleQuads = 0, healedQuads = 0, fallbackQuads = 0;
 	};
 	LandSink landSink;
 	std::atomic_bool coverageDirty{ true };
@@ -581,7 +589,7 @@ private:
 	int32_t gatheredGridX = 0, gatheredGridY = 0;
 	uint32_t gatheredGridWidth = 0;
 	int32_t coverageX = 0, coverageY = 0;
-	std::array<Texture2D*, 2> coverageTextures{};
+	std::array<Texture2D*, 3> coverageTextures{};
 	Texture2D* blanketLandTexture = nullptr;
 	Texture2D* blanketTexture = nullptr;
 	std::vector<std::array<float, 4>> blanketLand;

@@ -62,6 +62,48 @@ namespace LandscapeMaterialWeights
 		return result;
 	}
 
+	using CellDiagonals = std::array<std::uint8_t, (GridSize - 1) * (GridSize - 1)>;
+	using GridPoint = std::array<int, 2>;
+
+	// Record actual triangle connectivity, not a guessed alternating diagonal.
+	// A cell is accepted only when both complementary triangles are present.
+	inline bool AddTriangle(std::array<std::uint8_t, (GridSize - 1) * (GridSize - 1)>& a_masks,
+		const std::array<GridPoint, 3>& a_points)
+	{
+		const int x = std::min({ a_points[0][0], a_points[1][0], a_points[2][0] });
+		const int y = std::min({ a_points[0][1], a_points[1][1], a_points[2][1] });
+		if (x < 0 || y < 0 || x >= 16 || y >= 16)
+			return false;
+		unsigned corners = 0;
+		for (const auto& point : a_points) {
+			const int dx = point[0] - x, dy = point[1] - y;
+			if (dx < 0 || dx > 1 || dy < 0 || dy > 1)
+				return false;
+			corners |= 1u << (dx + 2 * dy);
+		}
+		const unsigned bit = corners == 11 ? 1u : corners == 13 ? 2u : corners == 7 ? 4u : corners == 14 ? 8u : 0u;
+		if (!bit)
+			return false;
+		a_masks[y * 16 + x] |= static_cast<std::uint8_t>(bit);
+		return true;
+	}
+
+	inline std::uint8_t DecodeDiagonal(std::uint8_t a_mask)
+	{
+		return a_mask == 3 ? 1 : a_mask == 12 ? 2 : 0;
+	}
+
+	inline std::array<float, 4> InterpolationWeights(float x, float y, std::uint8_t a_diagonal)
+	{
+		x = std::clamp(x, 0.0f, 1.0f);
+		y = std::clamp(y, 0.0f, 1.0f);
+		if (a_diagonal == 1)
+			return x >= y ? std::array{ 1.0f - x, x - y, 0.0f, y } : std::array{ 1.0f - y, 0.0f, y - x, x };
+		if (a_diagonal == 2)
+			return x + y <= 1.0f ? std::array{ 1.0f - x - y, x, y, 0.0f } : std::array{ 0.0f, 1.0f - y, 1.0f - x, x + y - 1.0f };
+		return { (1.0f - x) * (1.0f - y), x * (1.0f - y), (1.0f - x) * y, x * y };
+	}
+
 	// Retain the contribution of rigid and disabled materials in the denominator.
 	inline float WeightedResponse(const MaterialWeights& a_weights, const MaterialWeights& a_response)
 	{

@@ -118,6 +118,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	const float raise = RaiseAt(worldPosition, FieldSampler);
 	float weightSum = 0.0;
 	float terrainKeep = 0.0;
+	float rimWeightSum = 0.0;
+	float rimKeep = 0.0;
 	float terrainSlope = 0.0;
 	float terrainRepose = 0.0;
 	float terrainRimLimit = 0.0;
@@ -125,16 +127,22 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float weight = SDMaterialWeight(material, kind) * SurfaceResponse[kind].x;
 		weightSum += weight;
 		terrainKeep += weight * SurfaceResponse[kind].w;
+		const float rimWeight = SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
+		rimWeightSum += rimWeight;
+		rimKeep += rimWeight * SurfaceResponse[kind].w;
 		terrainSlope += weight * (kind == 0 ? Shape.w : GroundReposeSlope[kind]);
 		terrainRepose += weight * GroundReposeRate[kind];
 		terrainRimLimit += SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
 	}
 	const float invWeight = weightSum > 0.0 ? rcp(weightSum) : 0.0;
 	const float2 retention = float2(SurfaceResponse[0].w, terrainKeep * invWeight);
+	const float rimRetention = rimWeightSum > 0.0 ? rimKeep / rimWeightSum : 0.0;
 	float2 height = 0.0;
 	if (!clear) {
-		if (!fresh)
-			height = BeforeAt(int2(texel)) * retention;
+		if (!fresh) {
+			height = BeforeAt(int2(texel));
+			height *= float2(retention.x, height.y > 0.0 ? rimRetention : retention.y);
+		}
 		else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
 			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) / FIELD_TEXELS;
 			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
@@ -248,15 +256,21 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	if (melt > 0.0 && Coarse.w > 0.0) {
 		const float remains = pow(max(1.0 - melt, 0.0), Coarse.w);
 		height.x = max(meltFloor, -raise) + (height.x - max(meltFloor, -raise)) * remains;
-		height.y *= lerp(1.0, remains, material.first.x);
+		// Melt the estimated snow share of the actual response, not its raw texture weight.
+		const float snowShare = height.y > 0.0 ? (rimWeightSum > 0.0 ? material.first.x * SurfaceResponse[0].z / rimWeightSum : 0.0) : material.first.x * SurfaceResponse[0].x * invWeight;
+		height.y *= lerp(1.0, remains, saturate(snowShare));
 	}
 
 	if (!clear && !fresh && Options.w > 0.0) {
 		const float2 maxStep = cellSize * float2(Shape.w, terrainSlope * invWeight);
-		const float2 n0 = BeforeAt(int2(texel) + int2(-1, 0)) * retention;
-		const float2 n1 = BeforeAt(int2(texel) + int2(1, 0)) * retention;
-		const float2 n2 = BeforeAt(int2(texel) + int2(0, -1)) * retention;
-		const float2 n3 = BeforeAt(int2(texel) + int2(0, 1)) * retention;
+		float2 n0 = BeforeAt(int2(texel) + int2(-1, 0));
+		n0 *= float2(retention.x, n0.y > 0.0 ? rimRetention : retention.y);
+		float2 n1 = BeforeAt(int2(texel) + int2(1, 0));
+		n1 *= float2(retention.x, n1.y > 0.0 ? rimRetention : retention.y);
+		float2 n2 = BeforeAt(int2(texel) + int2(0, -1));
+		n2 *= float2(retention.x, n2.y > 0.0 ? rimRetention : retention.y);
+		float2 n3 = BeforeAt(int2(texel) + int2(0, 1));
+		n3 *= float2(retention.x, n3.y > 0.0 ? rimRetention : retention.y);
 		float2 pull = sign(n0 - height) * max(abs(n0 - height) - maxStep, 0.0);
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);

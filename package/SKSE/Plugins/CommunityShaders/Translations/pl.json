@@ -5277,7 +5277,7 @@
     "feature.snow_deformation.name": "Snow Deformation",
     "feature.snow_deformation.response": "Reakcja",
     "feature.snow_deformation.sink_actors": "Zagłębianie postaci w śladach",
-    "feature.snow_deformation.sink_actors_tooltip": "Bez dodatkowej pokrywy śnieżnej obniża położenie postaci stojących w śladach o głębokość tych śladów, aby nie unosiły się nad nimi.",
+    "feature.snow_deformation.sink_actors_tooltip": "Obniża położenie postaci tylko wtedy, gdy końcowa odkształcona powierzchnia znajduje się poniżej pierwotnego terenu kolizji, również przy całkowicie ubitej pokrywie śnieżnej.",
     "feature.snow_deformation.snow_drag": "Śnieg spowalnia toczące się przedmioty",
     "feature.snow_deformation.snow_drag_strength": "Intensywność oporu śniegu",
     "feature.snow_deformation.snow_drag_tooltip": "Przedmioty zagrzebane w zaspie zwalniają i szybciej przestają się toczyć. Wymaga grubości pokrywy śnieżnej powyżej zera.",

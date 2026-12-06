@@ -4,6 +4,7 @@
 #include "SnowDeformation/Surface.hlsli"
 #define SD_MATERIAL_REGISTER0 t5
 #define SD_MATERIAL_REGISTER1 t6
+#define SD_MATERIAL_TOPOLOGY_REGISTER t7
 #include "SnowDeformation/MaterialCoverage.hlsli"
 
 cbuffer DrawParams : register(b0)

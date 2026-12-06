@@ -42,6 +42,7 @@ float2 FieldAt(float2 windowPosition)
 		Depths[i] = raise > 0.0 ? min(max(-field.x, 0.0), raise) : 0.0;
 		Depths[MAX_STAMPS + i] = raise;
 		Depths[2 * MAX_STAMPS + i] = field.y;
+		Depths[3 * MAX_STAMPS + i] = raise;
 		return;
 	}
 	const float4 shape = StampShape[i];
@@ -58,12 +59,14 @@ float2 FieldAt(float2 windowPosition)
 			const float2 offset = (float2(x, y) - 1.5) * (Probe.w / 1.5);
 			const float2 position = stamp.xy + forward * (offset.x * halfLength) + right * (offset.y * halfWidth);
 			const float raise = RaiseAt(position + float2(OriginCell.xy) * Control.z, FieldSampler);
-			height += SDSurfaceHeight(raise, FieldAt(position));
+			// Sink only below the original Havok terrain, not relative to the blanket top.
+			height += max(-SDSurfaceHeight(raise, FieldAt(position)), 0.0);
 		}
 	}
-	Depths[i] = max(-height / 16.0, 0.0);
+	Depths[i] = height / 16.0;
 	const float raise = RaiseAt(stamp.xy + float2(OriginCell.xy) * Control.z, FieldSampler);
 	const float2 centre = FieldAt(stamp.xy);
 	Depths[MAX_STAMPS + i] = raise > 0.0 ? max(raise + centre.x, 0.0) : 0.0;
 	Depths[2 * MAX_STAMPS + i] = centre.y;
+	Depths[3 * MAX_STAMPS + i] = raise;
 }

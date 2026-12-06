@@ -5213,7 +5213,7 @@
     "feature.snow_deformation.lifetime_tooltip": "Sekunder tills ett avtryck har fyllts igen till en tiondel av sitt djup. Avtryck fylls igen snabbare medan det snöar.",
     "feature.snow_deformation.name": "Snödeformation",
     "feature.snow_deformation.sink_actors": "Sjunka ner i avtryck",
-    "feature.snow_deformation.sink_actors_tooltip": "Utan snötäcke sänker tecken som står i utskrifter med utskriftsdjupet så att de inte flyter ovanför dem.",
+    "feature.snow_deformation.sink_actors_tooltip": "Sänker karaktärer endast där den deformerade ytan ligger under den ursprungliga kollisionsmarken, även vid helt sammanpressade snötäcken.",
     "feature.snow_deformation.snow_drag": "Snö saktar ner rullande föremål",
     "feature.snow_deformation.snow_drag_strength": "Drastyrka",
     "feature.snow_deformation.snow_drag_tooltip": "Föremål begravda i en snödriva saktar ner och slutar rulla tidigare. Behöver ett snötäcke över noll.",
