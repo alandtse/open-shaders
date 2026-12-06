@@ -13,11 +13,11 @@ TEST_CASE("FileSystemPathKey folds ASCII case and separators", "[pathkey]")
 
 TEST_CASE("FileSystemPathKey folds non-ASCII case like a case-insensitive volume", "[pathkey]")
 {
-	CHECK(FileSystemPathKey(L"files/Ω.dds") == FileSystemPathKey(L"files/ω.dds"));      // Omega
-	CHECK(FileSystemPathKey(L"files/Été.dds") == FileSystemPathKey(L"files/éTÉ.dds"));  // Ete
-	CHECK(FileSystemPathKey(L"files/Ж.dds") == FileSystemPathKey(L"files/ж.dds"));      // Zhe
-	CHECK(FileSystemPathKey(L"files/Ω.dds") != FileSystemPathKey(L"files/Ж.dds"));
-	CHECK(FileSystemPathKey(L"files/straße_é.dds") == FileSystemPathKey(L"files/straße_É.dds"));  // Sharp s
+	CHECK(FileSystemPathKey(L"files/\u03A9.dds") == FileSystemPathKey(L"files/\u03C9.dds"));                // Omega
+	CHECK(FileSystemPathKey(L"files/\u00C9t\u00E9.dds") == FileSystemPathKey(L"files/\u00E9T\u00C9.dds"));  // Ete
+	CHECK(FileSystemPathKey(L"files/\u0416.dds") == FileSystemPathKey(L"files/\u0436.dds"));                // Zhe
+	CHECK(FileSystemPathKey(L"files/\u03A9.dds") != FileSystemPathKey(L"files/\u0416.dds"));
+	CHECK(FileSystemPathKey(L"files/stra\u00DFe_\u00E9.dds") == FileSystemPathKey(L"files/stra\u00DFe_\u00C9.dds"));  // Sharp s
 }
 
 TEST_CASE("FileSystemPathKey is locale-independent", "[pathkey]")
