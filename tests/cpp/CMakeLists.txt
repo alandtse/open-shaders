@@ -73,6 +73,7 @@ add_executable(
     test_restartsettings.cpp
     test_sphericalharmonics.cpp
     test_input.cpp
+    test_menu_action_controls.cpp
     test_stringutils.cpp
     test_isl_radiusmath.cpp
     test_shadowcaster_math.cpp
