@@ -222,6 +222,8 @@ namespace Util
 	RE::NiPoint3 GetAverageEyePosition();
 	RE::NiPoint3 GetEyePosition(int eyeIndex);
 	RE::BSGraphics::ViewData GetCameraData(int eyeIndex);
+	/** @brief The world camera's camera-table entry: the jittered one the scene draws with, else the unjittered one; null if neither exists. */
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry();
 
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();
