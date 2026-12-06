@@ -5064,7 +5064,6 @@
     "feature.skin.wetness_perlin_noise_persistence": "Persistence szumu Perlina (zwilżenie)",
     "feature.skin.wetness_perlin_noise_scale": "Skala szumu Perlina (zwilżenie)",
     "feature.skin.workspace_textures": "Narzędzia tekstur",
-    "feature.sky_sync.add_current_worldspace": "Dodaj bieżący Worldspace ({name})",
     "feature.sky_sync.crescent_intensity": "Intensywność światła księżyca w fazie sierpa",
     "feature.sky_sync.custom_angle": "Własny kąt",
     "feature.sky_sync.custom_angle_tooltip": "Ustaw własny kąt toru ruchu słońca.",
@@ -5120,7 +5119,6 @@
     "feature.sky_sync.new_moon_intensity": "Intensywność światła księżyca w nowiu",
     "feature.sky_sync.override_sky_north": "Zmień kierunek północy na niebie",
     "feature.sky_sync.override_sky_north_tooltip": "Ustawia kierunek północy dla nieba i jego oświetlenia. Kompas zachowuje pierwotny kierunek północy komórki.",
-    "feature.sky_sync.remove_worldspace_tooltip": "Usuń z listy",
     "feature.sky_sync.shadow_transition_duration": "Czas zmiany kierunku cieni",
     "feature.sky_sync.shadow_transition_duration_tooltip": "Czas płynnej zmiany kierunku cieni między źródłami (w jednostkach czasu gry). 300 = ok. 15 sekund przy skali czasu 20.",
     "feature.sky_sync.sky_north_angle": "Kąt północy na niebie",
@@ -5132,7 +5130,6 @@
     "feature.sky_sync.sun_path_vanilla": "Podstawowa gra",
     "feature.sky_sync.use_alternate_sun_path": "Użyj alternatywnego toru ruchu słońca",
     "feature.sky_sync.use_alternate_sun_path_tooltip": "Oblicza położenie słońca na podstawie pory dnia i pory roku zamiast korzystać z oryginalnego ruchu słońca w grze.",
-    "feature.sky_sync.worldspace_editor_id": "Editor ID obszaru (Worldspace)",
     "feature.skylighting.capture_interval": "Odstęp między pomiarami okluzji",
     "feature.skylighting.capture_interval_tooltip": "Minimalna liczba klatek między pomiarami, gdy gracz pozostaje w miejscu. Wyższe wartości zmniejszają koszt obliczeniowy, ale spowalniają odświeżanie oświetlenia. Wymaga opcji „Zmniejszona częstotliwość aktualizacji”.",
     "feature.skylighting.description": "Symuluje realistyczne oświetlenie otoczenia, uwzględniając zasłonięcie nieba i kierunek światła, aby dokładniej i naturalniej oświetlać tereny otwarte.",
@@ -7782,5 +7779,8 @@
     "ui.vr.color_coding_primary": "Żółty = kontroler główny",
     "ui.vr.color_coding_secondary": "Niebieski = kontroler pomocniczy",
     "ui.vr.primary_controller": "(Kontroler główny)",
-    "ui.vr.secondary_controller": "(Kontroler pomocniczy)"
+    "ui.vr.secondary_controller": "(Kontroler pomocniczy)",
+    "ui.worldspace_list.add_current": "Dodaj bieżący świat ({name})",
+    "ui.worldspace_list.editor_id": "ID edytora świata",
+    "ui.worldspace_list.remove_tooltip": "Usuń z listy"
 }
