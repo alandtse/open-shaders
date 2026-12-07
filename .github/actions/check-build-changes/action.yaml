@@ -87,6 +87,8 @@ runs:
                     - 'tools/*.py'
                   cpp_tests:
                     - 'tests/cpp/**'
+                    - 'include/VRAPI/**'
+                    - 'src/VRAPI/**'
                     - 'src/Utils/RainMath.h'
                     - 'tests/ci-python-suites.txt'
                     - 'features/Skylighting/Shaders/Skylighting/UpdateProbesCS.hlsl'

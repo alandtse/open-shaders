@@ -1971,6 +1971,10 @@ namespace
 				 return json{ { "staged", true } }; } },
 			{ "GetVRUpscalingApplyBlockReasons", [](auto* i, const json&) { return json{ { "result", i->GetVRUpscalingApplyBlockReasons() } }; } },
 			{ "IsVRUpscalingProfileApplyAllowed", [](auto* i, const json&) { return json{ { "result", i->IsVRUpscalingProfileApplyAllowed() } }; } },
+			{ "GetVRUpscalingTransitionProfileDecision", [](auto* i, const json& p) {
+				 const auto decision = i->GetVRUpscalingTransitionProfileDecision(static_cast<UpscaleMethod>(p.at("method").get<uint32_t>()), p.at("renderScaleModeEnabled").get<bool>(), static_cast<UpscalePreset>(p.at("preset").get<uint32_t>()), static_cast<DLSSProfile>(p.at("profile").get<uint32_t>()));
+				 return json{ { "result", static_cast<uint32_t>(decision) } };
+			 } },
 			{ "SampleWind", [](auto* i, const json& p) {
 				 const CSPluginAPI::WindVector position{
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)

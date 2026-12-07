@@ -5,6 +5,8 @@
 
 #include "VRAPI/CSinterface001.h"
 
+#include <SKSE/SKSE.h>
+
 // Build compatibility level reported by getBuildNumber().
 inline constexpr unsigned int CSBuildNumber = 9;
 
@@ -55,6 +57,8 @@ namespace CSPluginAPI
 
 		virtual uint32_t GetVRUpscalingApplyBlockReasons() override;
 		virtual bool IsVRUpscalingProfileApplyAllowed() override;
+
+		virtual VRUpscalingTransitionProfileDecision GetVRUpscalingTransitionProfileDecision(UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile) override;
 
 		virtual bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count) override;
 		virtual bool SampleWindExcludingHavokImpulses(const WindVector* positions, WindSampleWithHavokExclusion* samples, uint32_t count) override;
