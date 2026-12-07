@@ -123,37 +123,58 @@ namespace NativeLLF
 			return { axis.x * inverseLength, axis.y * inverseLength, axis.z * inverseLength, scaleSquared };
 		}
 
-		float4 EmitterCone(const RE::NiAVObject& emitter, float fov)
+		struct SpotObservation
 		{
-			// Skyrim's local forward is +Y. Particle systems lack authored light cones.
-			const auto& r = emitter.world.rotate.entry;
-			const float tangent = std::tan(fov * std::numbers::pi_v<float> / 360.0f);
-			return MakeCone({ r[0][1], r[1][1], r[2][1] }, 1.0f / (tangent * tangent));
+			std::array<float, 16> projection{};
+			float3 fallbackAxis{};
+			float fallbackFov = 90.0f;
+			bool hasProjection = false;
+
+			bool Same(const SpotObservation& other) const
+			{
+				return hasProjection == other.hasProjection && projection == other.projection &&
+					fallbackAxis == other.fallbackAxis && fallbackFov == other.fallbackFov;
+			}
+		};
+
+		SpotObservation ObserveSpot(RE::BSShadowLight* spot, bool frustum, const RE::NiLight& light,
+			const std::optional<AuthoredLight>& authored)
+		{
+			SpotObservation input;
+			const auto& r = light.world.rotate.entry;
+			input.fallbackAxis = { r[0][1], r[1][1], r[2][1] };
+			input.fallbackFov = authored && authored->spot ? authored->coneFov : 90.0f;
+			if (frustum) {
+				std::array<float, 16> inverse{};
+				input.hasProjection = Util::GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
+					std::ranges::all_of(input.projection, [](float x) { return std::isfinite(x); });
+				if (!input.hasProjection)
+					input.projection = {};
+			}
+			return input;
 		}
 
-		float4 LiveSpotCone(RE::BSLight* source, RE::NiLight* light, const std::optional<AuthoredLight>& authored)
+		float4 EvaluateSpot(const SpotObservation& input)
 		{
-			if (auto* spot = skyrim_cast<RE::BSShadowLight*>(source); spot && spot->GetIsFrustumLight()) {
-				std::array<float, 16> projection{}, inverse{};
-				if (Util::GetEngineLightProjection(spot, projection.data(), inverse.data()) &&
-					std::ranges::all_of(projection, [](float x) { return std::isfinite(x); })) {
-					// Engine matrices multiply a row-vector: the W column gives the forward axis.
-					const float3 axis{ projection[3], projection[7], projection[11] };
-					const float3 x{ projection[0], projection[4], projection[8] };
-					const float3 y{ projection[1], projection[5], projection[9] };
-					const auto dot = [](const float3& a, const float3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
-					const float forward2 = dot(axis, axis);
-					if (forward2 > 1e-8f) {
-						const float x2 = std::max(0.0f, dot(x, x) - dot(x, axis) * dot(x, axis) / forward2);
-						const float y2 = std::max(0.0f, dot(y, y) - dot(y, axis) * dot(y, axis) / forward2);
-						const auto cone = MakeCone(axis, (x2 + y2) / (2.0f * forward2));
-						if (cone.w > 0.0f)
-							return cone;
-					}
+			if (input.hasProjection) {
+				const auto& projection = input.projection;
+				// Engine matrices multiply a row-vector: the W column gives the forward axis.
+				const float3 axis{ projection[3], projection[7], projection[11] };
+				const float3 x{ projection[0], projection[4], projection[8] };
+				const float3 y{ projection[1], projection[5], projection[9] };
+				const auto dot = [](const float3& a, const float3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+				const float forward2 = dot(axis, axis);
+				if (forward2 > 1e-8f) {
+					const float x2 = std::max(0.0f, dot(x, x) - dot(x, axis) * dot(x, axis) / forward2);
+					const float y2 = std::max(0.0f, dot(y, y) - dot(y, axis) * dot(y, axis) / forward2);
+					const auto cone = MakeCone(axis, (x2 + y2) / (2.0f * forward2));
+					if (cone.w > 0.0f)
+						return cone;
 				}
 			}
-			// An engine frustum without a populated shadow descriptor is still a spotlight.
-			return EmitterCone(*light, authored && authored->spot ? authored->coneFov : 90.0f);
+			// Skyrim's local forward is +Y, including frustums without a populated shadow descriptor.
+			const float tangent = std::tan(input.fallbackFov * std::numbers::pi_v<float> / 360.0f);
+			return MakeCone(input.fallbackAxis, 1.0f / (tangent * tangent));
 		}
 
 		void SetWorldPosition(ClusteredLighting::LightData& light, const float3& position)
@@ -300,6 +321,7 @@ namespace NativeLLF
 	struct Producer::LightInput
 	{
 		ClusteredLighting::LightData value{};
+		SpotObservation spot;
 		float cutoff = 1.0f, size = 1.0f;
 		float lodDimmer = 1.0f, placedScale = 1.0f;
 		bool castsShadow = false;
@@ -308,6 +330,7 @@ namespace NativeLLF
 		{
 			return cutoff == other.cutoff && size == other.size && castsShadow == other.castsShadow &&
 				lodDimmer == other.lodDimmer && placedScale == other.placedScale &&
+				(!value.lightFlags.any(F::Spot) || spot.Same(other.spot)) &&
 				std::memcmp(&value, &other.value, sizeof(value)) == 0;
 		}
 	};
@@ -353,12 +376,12 @@ namespace NativeLLF
 		if ((inverse && editor.disableInvSqLights) || (!inverse && editor.disableRegularLights))
 			result.lightFlags.set(F::Disabled);
 		// Engine frustum classification and authored spotlight metadata take precedence over stale extension flags (including OmniDirectional).
-		const bool directional = (shadowLight && shadowLight->GetIsFrustumLight()) ||
-		                         (authored && authored->spot) || result.lightFlags.any(F::Spot);
+		const bool frustum = shadowLight && shadowLight->GetIsFrustumLight();
+		const bool directional = frustum || (authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
 			result.lightFlags.set(F::Spot);
 			result.lightFlags.reset(F::OmniDirectional);
-			result.nativeSpot = LiveSpotCone(source, light, authored);
+			input.spot = ObserveSpot(shadowLight, frustum, *light, authored);
 		} else {
 			result.lightFlags.reset(F::Spot);
 			PointLightFlags::SetPointLightTypeFlags(result.lightFlags, source);
@@ -372,6 +395,8 @@ namespace NativeLLF
 	ClusteredLighting::LightData Producer::EvaluateLight(const LightInput& input)
 	{
 		auto result = input.value;
+		if (result.lightFlags.any(F::Spot))
+			result.nativeSpot = EvaluateSpot(input.spot);
 		if (result.lightFlags.any(F::InverseSquare)) {
 			result.fade *= 4.0f;
 			result.radius = ISLMath::CalculateRadius(result.fade, input.castsShadow, input.cutoff, input.size);
