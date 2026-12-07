@@ -1,12 +1,4 @@
-// Interior layer, step 3: update an eighth of the probe clipmap. Each probe traces eight rays per
-// ambient-cube face through the surface cache and blends what they hit into its record. Rays walk
-// the cache cell by cell: fine cells near the probe, tested against the slabs their surfaces occupy,
-// coarser cells further out; empty coarse cells are skipped whole. A hit takes its radiance from the
-// cache level whose cells match the width of the ray's cone there. A ray that reaches a surface from
-// behind is left out of its face's average and counts against the probe's validity.
-// Each face also keeps its reach (free distance along its axis), and probes relocate out of walls as in DDGI.
-// A probe whose texel now belongs to a different world position (the clipmap scrolled) starts over
-// instead of blending.
+// Interior layer, step 4: trace an eighth of the probe clipmap through the surface cache and blend whole eight-update cycles.
 
 #include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Interior.hlsli"
@@ -15,6 +7,7 @@ StructuredBuffer<uint> CacheKeys : register(t0);
 StructuredBuffer<CacheBin> CacheBins : register(t1);
 
 RWStructuredBuffer<ProbeRecord> Probes : register(u0);
+RWStructuredBuffer<ProbeRecord> Cycles : register(u1);  // running mean of the current cycle; offset.x = updates in it
 
 static const uint kMaxIterations = 64;
 static const float kFineReach = 768.0;  // level 0 up to here
@@ -36,31 +29,10 @@ static const float kReturnMargin = 0.25 * kProbeSpacing;     // room past kMinFr
 static const float kRelocateStep = 0.25 * kProbeSpacing;     // furthest a probe moves toward open space per update
 static const float kRestartDistance = 0.25 * kProbeSpacing;  // a move this long starts the probe's history over
 
-int FindSlot(uint level, int3 cell)
-{
-	const uint key = CacheKey(cell);
-	uint slot = CacheHash(key);
-	[loop] for (uint i = 0; i < kCacheMaxProbe; ++i, slot = (slot + 1) & (kCacheSlots - 1))
-	{
-		const uint index = level * kCacheSlots + slot;
-		const uint stored = CacheKeys[index];
-		if (stored == key)
-			return (int)index;
-		if (stored == 0u)
-			return -1;
-	}
-	return -1;
-}
-
 float ExitDistance(float3 origin, float3 dir, float3 invDir, int3 cell, float size)
 {
 	const float3 t = ((cell + (dir > 0 ? 1.0 : 0.0)) * size - origin) * invDir;
 	return min(t.x, min(t.y, t.z));
-}
-
-bool Live(CacheBin bin)
-{
-	return (bin.state & 0xFFFFu) < kCacheEvictAge;
 }
 
 uint HitFine(uint index, int3 cell, float3 origin, float3 dir, float3 invDir, float tIn, float tOut, out float3 radiance, out float nearest, out uint face)
@@ -81,7 +53,7 @@ uint HitFine(uint index, int3 cell, float3 origin, float3 dir, float3 invDir, fl
 		{
 			const uint side = order == 0 ? frontSide : 1 - frontSide;
 			const CacheBin bin = CacheBins[index * kCacheFaces + axis * 2 + side];
-			const uint crossed = Live(bin) ? ((bin.state >> 16) | (bin.state >> 24)) & 0xFFu & range : 0u;
+			const uint crossed = LiveBin(bin) ? ((bin.state >> 16) | (bin.state >> 24)) & 0xFFu & range : 0u;
 			if (crossed != 0u) {
 				const uint slab = dir[axis] > 0 ? firstbitlow(crossed) : firstbithigh(crossed);
 				const float t = clamp(((cell[axis] + (slab + 0.5) / kCacheSlabs) * size - origin[axis]) * invDir[axis], tIn, tOut);
@@ -104,7 +76,7 @@ uint HitCoarse(uint index, float3 dir, out float3 radiance)
 	[unroll] for (uint axis = 0; axis < 3; ++axis)
 	{
 		const CacheBin bin = CacheBins[index * kCacheFaces + axis * 2 + (dir[axis] > 0 ? 1 : 0)];
-		if (Live(bin)) {
+		if (LiveBin(bin)) {
 			sum += abs(dir[axis]) * UnpackRadiance(bin.radiance);
 			weight += abs(dir[axis]);
 		}
@@ -115,11 +87,11 @@ uint HitCoarse(uint index, float3 dir, out float3 radiance)
 
 float3 WiderFace(uint level, int3 cell, uint face, float3 fallback)
 {
-	const int index = FindSlot(level, cell);
+	const int index = FindCacheSlot(CacheKeys, level, cell);
 	if (index < 0)
 		return fallback;
 	const CacheBin bin = CacheBins[(uint)index * kCacheFaces + face];
-	return Live(bin) ? UnpackRadiance(bin.radiance) : fallback;
+	return LiveBin(bin) ? UnpackRadiance(bin.radiance) : fallback;
 }
 
 float3 Footprint(float3 fine, int3 cell, uint face, float t)
@@ -151,7 +123,7 @@ uint Trace(float3 origin, float3 dir, out float3 radiance, out float distance)
 			const float parentSize = kCacheCellSize[level + 1];
 			const int3 parent = (int3)floor(p / parentSize);
 			if (knownLevel != level || any(knownParent != parent)) {
-				if (FindSlot(level + 1, parent) < 0) {
+				if (FindCacheSlot(CacheKeys, level + 1, parent) < 0) {
 					t = max(ExitDistance(origin, dir, invDir, parent, parentSize), t + kStepBias);
 					continue;
 				}
@@ -163,7 +135,7 @@ uint Trace(float3 origin, float3 dir, out float3 radiance, out float distance)
 		const float size = kCacheCellSize[level];
 		const int3 cell = (int3)floor(p / size);
 		const float tOut = max(ExitDistance(origin, dir, invDir, cell, size), t + kStepBias);
-		const int index = FindSlot(level, cell);
+		const int index = FindCacheSlot(CacheKeys, level, cell);
 		if (index >= 0) {
 			uint kind;
 			float tHit = t;
@@ -175,7 +147,7 @@ uint Trace(float3 origin, float3 dir, out float3 radiance, out float distance)
 			} else {
 				kind = HitCoarse((uint)index, dir, radiance);
 				if (kind != kMiss && level == 1) {
-					const int wide = FindSlot(2, cell >> 2);
+					const int wide = FindCacheSlot(CacheKeys, 2, cell >> 2);
 					float3 wideRadiance;
 					if (wide >= 0 && HitCoarse((uint)wide, dir, wideRadiance) != kMiss)
 						radiance = wideRadiance;
@@ -219,12 +191,18 @@ ProbeRecord PackFaces(float3 faces[6], float reach[6], uint tag, float valid, fl
 	return r;
 }
 
-[numthreads(4, 4, 4)] void main(uint3 dtid : SV_DispatchThreadID) {
-	if (any(dtid >= kProbeDim))
-		return;
+static const uint kRaysPerProbe = 6 * kRaysPerFace;
+static const uint kProbesPerGroup = 8;  // a 2x2x2 block of the probes updated this frame
+
+// One thread per ray; the probe's first thread folds the rays into its record.
+groupshared float4 gHit[kProbesPerGroup * kRaysPerProbe];  // radiance (0 for a back hit), distance
+groupshared float4 gDir[kProbesPerGroup * kRaysPerProbe];  // direction, hit kind
+
+[numthreads(kProbesPerGroup * kRaysPerProbe, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
 	// An eighth of the probes per frame, interleaved so every region updates at the same rate.
-	if (((dtid.x & 1) | ((dtid.y & 1) << 1) | ((dtid.z & 1) << 2)) != (FrameIndex & 7))
-		return;
+	const uint local = gi / kRaysPerProbe;
+	const uint parity = FrameIndex & 7u;
+	const uint3 dtid = (gid * 2 + uint3(local & 1u, (local >> 1) & 1u, local >> 2)) * 2 + uint3(parity & 1u, (parity >> 1) & 1u, parity >> 2);
 
 	const int3 base = InteriorBase;
 	const int3 wi = ClipmapWorldIndex(dtid, base);
@@ -238,17 +216,11 @@ ProbeRecord PackFaces(float3 faces[6], float reach[6], uint tag, float valid, fl
 	const float3 originWS = (wi + 0.5) * kProbeSpacing + offset;
 
 	static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
-	// Each update turns both rings within their quarter turn, through eight evenly spaced angles in
-	// bit-reversed order: an exact period, so the blended probe does not slowly rotate with the sequence.
-	const float spin = (reversebits((FrameIndex >> 3) & 7u) >> 29) / 8.0;
-	float3 faces[6] = { float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0) };
-	float seen[6] = { 0, 0, 0, 0, 0, 0 };
-	float reach[6] = { 0, 0, 0, 0, 0, 0 };
-	uint backHits = 0;
-	float closestBack = 1e30, closestFront = 1e30, farthest = -1.0;
-	float3 closestBackDir = 0, closestFrontDir = 0, farthestDir = 0;
-	[loop] for (uint ray = 0; ray < 6 * kRaysPerFace; ++ray)
+// Both rings step through eight bit-reversed angles, phase-offset per probe.
+	const uint phase = ((FrameIndex >> 3) + CacheHash(tag)) & 7u;
+	const float spin = (reversebits(phase) >> 29) / 8.0;
 	{
+		const uint ray = gi - local * kRaysPerProbe;
 		const uint f = ray / kRaysPerFace;
 		const uint ring = (ray >> 2) & 1;
 		const float3 n = kFaces[f];
@@ -260,48 +232,91 @@ ProbeRecord PackFaces(float3 faces[6], float reach[6], uint tag, float valid, fl
 		float3 L;
 		float distance;
 		const uint kind = Trace(originWS, dir, L, distance);
-		const bool back = kind == kBack;
-		faces[f] += back ? 0.0 : L;
-		seen[f] += back ? 0.0 : 1.0;
-		reach[f] += distance * dot(dir, n) / kRaysPerFace;
-		backHits += back ? 1u : 0u;
-		if (back && distance < closestBack) {
-			closestBack = distance;
-			closestBackDir = dir;
-		}
-		if (!back && distance < closestFront) {
-			closestFront = distance;
-			closestFrontDir = dir;
-		}
-		if (!back && distance > farthest) {
-			farthest = distance;
-			farthestDir = dir;
+		gHit[gi] = float4(kind == kBack ? 0.0 : L, distance);
+		gDir[gi] = float4(dir, kind);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (gi != local * kRaysPerProbe)
+		return;
+
+	float3 faces[6] = { float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0) };
+	float seen[6] = { 0, 0, 0, 0, 0, 0 };
+	float reach[6] = { 0, 0, 0, 0, 0, 0 };
+	uint backHits = 0;
+	float closestBack = 1e30, closestFront = 1e30, farthest = -1.0;
+	float3 closestBackDir = 0, closestFrontDir = 0, farthestDir = 0;
+	[unroll] for (uint f = 0; f < 6; ++f)
+	{
+		[unroll] for (uint k = 0; k < kRaysPerFace; ++k)
+		{
+			const uint ray = gi + f * kRaysPerFace + k;
+			const float4 hit = gHit[ray];
+			const float4 traced = gDir[ray];
+			const float3 dir = traced.xyz;
+			const float distance = hit.w;
+			const bool back = (uint)traced.w == kBack;
+			faces[f] += hit.rgb;
+			seen[f] += back ? 0.0 : 1.0;
+			reach[f] += distance * dot(dir, kFaces[f]) / kRaysPerFace;
+			backHits += back ? 1u : 0u;
+			if (back && distance < closestBack) {
+				closestBack = distance;
+				closestBackDir = dir;
+			}
+			if (!back && distance < closestFront) {
+				closestFront = distance;
+				closestFrontDir = dir;
+			}
+			if (!back && distance > farthest) {
+				farthest = distance;
+				farthestDir = dir;
+			}
 		}
 	}
 
-	float3 next = offset;
-	if (backHits * 4 > 6 * kRaysPerFace)
-		next += closestBackDir * (closestBack + 0.5 * kMinFront);
-	else if (closestFront < kMinFront) {
-		if (dot(closestFrontDir, farthestDir) <= 0)
-			next += farthestDir * min(farthest, kRelocateStep);
-	} else if (closestFront > kMinFront + kReturnMargin && dot(offset, offset) > 1e-4)
-		next -= normalize(offset) * min(closestFront - kMinFront - kReturnMargin, length(offset));
-	if (dot(next, next) > kMaxProbeOffset * kMaxProbeOffset)
-		next = offset;
-	const bool moved = length(next - offset) > kRestartDistance;
 	[unroll] for (uint face = 0; face < 6; ++face)
 		faces[face] = seen[face] > 0 ? faces[face] / seen[face] : (keep ? RecordFace(old, face) : 0.0);
 
 	// Fully valid while at most a twelfth of the rays reach a surface from behind, invalid from a quarter.
 	float valid = saturate(1.5 - backHits / (float)kRaysPerFace);
-	if (keep) {
-		valid = lerp(old.valid, valid, InteriorBlend);
-		[unroll] for (uint f = 0; f < 6; ++f)
-		{
-			faces[f] = lerp(RecordFace(old, f), faces[f], InteriorBlend);
-			reach[f] = lerp(RecordReach(old, f), reach[f], InteriorBlend);
-		}
+
+	// Selects rather than branches keep the arrays in registers.
+	const ProbeRecord cycle = Cycles[index];
+	const uint done = keep && phase != 0 && cycle.tag == tag ? min(cycle.offset.x, 7u) : 0u;
+	const float share = 1.0 / (done + 1.0);
+	valid = done > 0 ? lerp(cycle.valid, valid, share) : valid;
+	[unroll] for (uint c = 0; c < 6; ++c)
+	{
+		faces[c] = done > 0 ? lerp(RecordFace(cycle, c), faces[c], share) : faces[c];
+		reach[c] = done > 0 ? lerp(RecordReach(cycle, c), reach[c], share) : reach[c];
+	}
+	// offset.y of the running record: closest front hit of the cycle (half) and its back-hit count
+	const float cycleClosest = min(done > 0 ? f16tof32(cycle.offset.y & 0xFFFFu) : 65504.0, min(closestFront, 65504.0));
+	const uint cycleBack = (done > 0 ? cycle.offset.y >> 16 : 0u) + backHits;
+	ProbeRecord running = PackFaces(faces, reach, tag, valid, 0.0, false);
+	running.offset = uint2(done + 1u, f32tof16(cycleClosest) | (cycleBack << 16));
+	Cycles[index] = running;
+
+	// Relocation follows the whole cycle, as the light does: one rotation alone sees a different closest surface.
+	const bool cycleEnd = phase == 7u;
+	const bool buried = cycleEnd && backHits > 0 && cycleBack * 4 > 6 * kRaysPerFace * (done + 1u);
+	const bool tooClose = cycleEnd && !buried && cycleClosest < kMinFront && closestFront < 1e29 && dot(closestFrontDir, farthestDir) <= 0;
+	const bool drift = cycleEnd && !buried && cycleClosest > kMinFront + kReturnMargin && dot(offset, offset) > 1e-4;
+	float3 next = offset;
+	next += buried ? closestBackDir * (closestBack + 0.5 * kMinFront) : 0.0;
+	next += tooClose ? farthestDir * min(farthest, kRelocateStep) : 0.0;
+	next -= drift ? offset * rsqrt(max(dot(offset, offset), 1e-8)) * min(cycleClosest - kMinFront - kReturnMargin, length(offset)) : 0.0;
+	next = dot(next, next) > kMaxProbeOffset * kMaxProbeOffset ? offset : next;
+	// only leaving geometry makes the old light wrong; a step along open space keeps it
+	const bool moved = buried && length(next - offset) > kRestartDistance;
+
+	// InteriorBlend is the share replaced per update; a whole cycle replaces eight updates' worth.
+	const float blend = phase == 7u ? 1.0 - pow(1.0 - InteriorBlend, 8.0) : 0.0;
+	valid = keep ? lerp(old.valid, valid, blend) : valid;
+	[unroll] for (uint g = 0; g < 6; ++g)
+	{
+		faces[g] = keep ? lerp(RecordFace(old, g), faces[g], blend) : faces[g];
+		reach[g] = keep ? lerp(RecordReach(old, g), reach[g], blend) : reach[g];
 	}
 	Probes[index] = PackFaces(faces, reach, tag, valid, next, moved);
 }

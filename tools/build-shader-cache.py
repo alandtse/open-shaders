@@ -915,9 +915,11 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
                     for physical in ({}, {"PHYSICAL_SKY": ""}):
                         add(f"RadianceCascades/{name}.hlsl", "cs_5_0", sky | ibl | physical)
         for name in ("ResolveCS", "PackCS", "InteriorAgeCS", "InteriorInjectCS", "InteriorProbeCS",
-                     "InteriorPublishCS", "DownsampleCS", "OffscreenFilterCS", "AlbedoSplatCS", "AlbedoMapCS",
+                     "InteriorPublishCS", "DownsampleCS", "AlbedoSplatCS", "AlbedoMapCS",
                      "CORTAO/PrepassCS", "CORTAO/FilterCS", "CORTAO/TemporalCS"):
             add(f"RadianceCascades/{name}.hlsl", "cs_5_0")
+        for level in ("1", "2"):
+            add("RadianceCascades/InteriorCoarsenCS.hlsl", "cs_5_0", {"COARSE_LEVEL": level})
         for samples in ("8", "12", "16", "24"):
             add("RadianceCascades/CORTAO/MainCS.hlsl", "cs_5_0", {"CORTAO_SAMPLE_COUNT": samples})
 

@@ -1,21 +1,4 @@
-// One cascade of screen-space radiance cascades. Run from the top cascade down to 0.
-// Each thread is one direction of one probe: it marches its screen interval in equal strata, takes
-// each sample as a flat patch of surface spanning its stratum, gathers the light the patches show
-// with a visibility bitmask, then merges the remaining transmittance with the four child
-// directions of the cascade above (its four nearest probes, weighted toward those on the same surface;
-// the next ring out when none of the four is).
-// A probe's directions are stored in Morton order, so those four are one filtered read.
-// The top cascade has no parent: the share its rays leave open is merged down, and cascade 0 fills it
-// indoors from the interior layer's probes (surfaces the camera has seen), outdoors from off-screen
-// light the top probes store per world direction.
-// Outdoors the top probes store only the terrain they reach; directions that reach none take the far
-// layer at cascade 0's own probe, so the far layer is read at every pixel rather than at the sparse,
-// screen-anchored top probes.
-// Indoors the screen trace only counts surfaces within InteriorReach of the probe; past it every
-// direction stays open for the probes, so distant light does not change with what is on screen.
-// Outdoors each stored direction is a world-space ray over the terrain heightmap that falls back to
-// the far layer when it reaches no terrain.
-// Output: rgb merged radiance (cosine-weighted at the probe), a merged near-field visibility for AO.
+// One radiance cascade per dispatch, top down; rgb = merged radiance, a = near-field visibility for AO.
 
 #include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Environment.hlsli"
@@ -48,13 +31,11 @@ Texture2D<float4> AlbedoMap : register(t24);           // AlbedoMapCS
 Texture3D<float> SunVisibilityProbes : register(t18);  // Skylighting's sun visibility, 1 = sunlit
 #include "RadianceCascades/Terrain.hlsli"
 
-Texture2D<float4> OffscreenField : register(t19);
 Texture2D<float> ParentShare : register(t20);
 
 RWTexture2D<float4> OutCascade : register(u0);
 RWTexture2D<float4> OutMoment : register(u1);  // luminance arriving: xyz summed by view direction, w total, not cosine-weighted
 RWTexture2D<float4> OutEnv : register(u2);     // a: this direction's share of the probe's unoccluded environment light, rgb: a times the part of it left unblocked
-RWTexture2D<float4> OutOffscreen : register(u3);
 RWTexture2D<float> OutShare : register(u4);
 
 // Linear luminance above which a single sample is compressed (lit diffuse surfaces sit well below).
@@ -223,52 +204,6 @@ float3 SliceTangent(float3 P, float3 N, float3 rayStep)
 static const float kMeanCosine = 0.65625;  // cosine-weighted mean of the four elevation bands below
 static const float3 kLuminance = float3(0.2126, 0.7152, 0.0722);
 
-float2 OctEncode(float3 n)
-{
-	n /= abs(n.x) + abs(n.y) + abs(n.z);
-	const float2 o = n.z >= 0 ? n.xy : (1.0 - abs(n.yx)) * (n.xy >= 0 ? 1.0 : -1.0);
-	return o * 0.5 + 0.5;
-}
-
-float3 OctDecode(float2 uv)
-{
-	const float2 f = uv * 2.0 - 1.0;
-	float3 n = float3(f, 1.0 - abs(f.x) - abs(f.y));
-	const float t = saturate(-n.z);
-	n.xy += n.xy >= 0 ? -t : t;
-	return normalize(n);
-}
-
-// The top probes' terrain light toward direction (rgb) and the share of it that reached no terrain (a),
-// bilinear over the four nearest top probes, weighted toward those on the plane of the surface at P.
-float4 OffscreenFieldAt(float2 probePos, float3 P, float3 N, float viewZ, float3 direction)
-{
-	const uint topSpacing = kProbeSpacing0 << (CascadeCount - 1);
-	const float cells = min(kTile0 << (CascadeCount - 1), kFieldCells);
-	const int2 topProbes = (int2)((WorkSize + topSpacing - 1) / topSpacing);
-	float2 fieldSize;
-	OffscreenField.GetDimensions(fieldSize.x, fieldSize.y);
-	const float2 cell = clamp(OctEncode(normalize(FrameBuffer::ViewToWorld(direction, false))) * cells, 0.5, cells - 0.5);
-	const float2 grid = probePos / topSpacing - 0.5;
-	const int2 base = (int2)floor(grid);
-	const float2 f = grid - base;
-	const float tolerance = max(viewZ * 0.05, 1.0);
-	float4 sum = 0;
-	float wsum = 0;
-	[unroll] for (uint k = 0; k < 4; ++k)
-	{
-		const int2 q = clamp(base + int2(k & 1, k >> 1), 0, topProbes - 1);
-		const uint2 probePixel = (uint2)clamp(ProbeCentre((uint2)q, topSpacing), 0.5, (float2)WorkSize - 0.5);
-		const float probeZ = DepthNormal[probePixel].x;
-		const float valid = probeZ > SharedData::CameraData.y && probeZ <= 1e6;
-		const float3 Q = WorkToViewPosition(probePixel + 0.5, probeZ);
-		const float w = valid * ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y) * (exp(-abs(dot(Q - P, N)) / tolerance) + 1e-3);
-		sum += w * OffscreenField.SampleLevel(samplerLinearClamp, (q * cells + cell) / fieldSize, 0);
-		wsum += w;
-	}
-	return wsum > 1e-6 ? sum / wsum : float4(0, 0, 0, 1);
-}
-
 static const float kParentRingThreshold = 0.25;  // weight of same-surface parents below which the outer ring is read
 static const float kParentRingWeight = 0.5;
 
@@ -326,7 +261,6 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		OutCascade[dtid.xy] = float4(0, 0, 0, 1);
 		OutMoment[dtid.xy] = 0;
 		OutEnv[dtid.xy] = 0.5;
-		OutOffscreen[dtid.xy] = 0;
 		OutShare[dtid.xy] = 0;
 		return;
 	}
@@ -362,7 +296,6 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		OutCascade[dtid.xy] = float4(0, 0, 0, 1);
 		OutMoment[dtid.xy] = 0;
 		OutEnv[dtid.xy] = 0.5;
-		OutOffscreen[dtid.xy] = 0;
 		OutShare[dtid.xy] = 0;
 		return;
 	}
@@ -545,11 +478,6 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 			}
 			else share = openCosine;
 		}
-		[branch] if (outdoorOffscreen && CascadeIndex > 0)
-		{
-			const float3 direction = FrameBuffer::WorldToView(OctDecode((local + 0.5) / tile), false);
-			OutOffscreen[dtid.xy] = TerrainLight(P, FrameBuffer::WorldToView(float3(0, 0, 1), false), direction, 3.5449077 / tile);
-		}
 		[branch] if (traceAmbient)
 			env = TopEnvironment(P, N, rayStep, mask);
 	}
@@ -563,10 +491,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 			L = InteriorRadiance(P, N, direction);
 		else if (outdoorOffscreen)
 		{
-			const float4 field = OffscreenFieldAt(probePos, P, N, viewZ, direction);
-			L = field.rgb;
-			[branch] if (FarEnabled && field.a > 1e-3)
-				L += field.a * FarLight(P, N, direction);
+			L = OffscreenRadiance(P, N, direction, max(Math::TAU / dirCount, share * Math::HALF_PI));
 		}
 		if (OutdoorCacheActive)
 			L += InteriorRadiance(P, N, direction);

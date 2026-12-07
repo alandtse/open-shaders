@@ -137,7 +137,7 @@ struct RadianceCascades : public Feature
 		float FarBounce = 0.2f;              ///< Albedo assumed for the surfaces the far layer bounces sunlight from.
 		bool InteriorLayer = true;           ///< Interior layer: world-space surface cache and probe clipmap.
 		float InteriorStrength = 1.0f;       ///< Multiplier on interior-layer light.
-		float InteriorBlend = 0.2f;          ///< Share of a probe replaced per update; lower is steadier, higher reacts faster.
+		float InteriorBlend = 0.2f;          ///< Share of a probe replaced per update (applied per cycle of eight updates); lower is steadier, higher reacts faster.
 		float InteriorScreenReach = 256.0f;  ///< Indoors, distance in game units past which screen rays leave light to the probes; 0 = whole screen.
 		float InteriorAmbientBounce = 0.0f;  ///< Share of the game's ambient term that bounces indoors.
 		float FarSky = 0.01f;                ///< Sky light in the far layer; leave at 0 while the game's ambient is kept.
@@ -156,7 +156,6 @@ private:
 	static constexpr uint kProbeSpacing0 = 2;  ///< Work pixels between cascade-0 probes.
 	static constexpr uint kTile0 = 2;          ///< Cascade 0 traces 2x2 = 4 directions per probe.
 	static constexpr int kMaxCascades = 6;
-	static constexpr uint kFieldCells = 4;
 	static constexpr int kAlbedoCells = 256;         ///< Albedo map cells per axis; mirrors Common.hlsli, a power of two.
 	static constexpr float kAlbedoCellSize = 64.0f;  ///< Game units per albedo map cell; mirrors Common.hlsli.
 
@@ -218,7 +217,7 @@ private:
 	void ValidateSettings();
 	void ReleaseResources();
 	bool EnsureResources();
-	bool ShadersReady() const { return prepCS && cascadeCS && resolveCS && packCS && offscreenFilterCS; }
+	bool ShadersReady() const { return prepCS && cascadeCS && resolveCS && packCS; }
 	/// Whether the albedo map's shaders compiled, so the measured bounce albedo can be kept per world cell.
 	bool AlbedoMapReady() const { return albedoSplatCS && albedoMapCS && texAlbedoSplat; }
 	/// Builds the radiance mip chain: tent-filtered when the downsample shader compiled, else GenerateMips.
@@ -289,8 +288,6 @@ private:
 	eastl::unique_ptr<Texture2D> texCascade[2] = { nullptr, nullptr };        ///< Ping-pong merged cascades.
 	eastl::unique_ptr<Texture2D> texCascadeMoment[2] = { nullptr, nullptr };  ///< Ping-pong direction of the merged light, alongside texCascade.
 	eastl::unique_ptr<Texture2D> texCascadeShare[2] = { nullptr, nullptr };
-	eastl::unique_ptr<Texture2D> texOffscreen = nullptr;
-	eastl::unique_ptr<Texture2D> texOffscreenField = nullptr;
 	eastl::unique_ptr<Texture2D> texIrradianceAO[2] = { nullptr, nullptr };  ///< Half res near-layer output; this frame and last.
 	eastl::unique_ptr<Texture2D> texHistoryStats[2] = { nullptr, nullptr };  ///< Half res frames accumulated and temporal spread; this frame and last.
 	eastl::unique_ptr<Texture2D> texMoment[2] = { nullptr, nullptr };        ///< Half res direction of the near-layer light; this frame and last.
@@ -344,10 +341,9 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> downsampleCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> farCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> offscreenFilterCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> albedoSplatCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> albedoMapCS = nullptr;
-	eastl::unique_ptr<Texture2D> texAlbedoSplat = nullptr;                ///< Per-frame fixed-point albedo sums, four texels per map cell.
+	eastl::unique_ptr<Texture2D> texAlbedoSplat = nullptr;                ///< Per-frame fixed-point albedo sums, five texels per map cell.
 	eastl::unique_ptr<Texture2D> texAlbedoMap[2] = { nullptr, nullptr };  ///< Ping-pong top-down albedo per world cell, plus a row for the screen-wide average.
 	int albedoMapCurrent = 0;                                             ///< Which albedo map holds this frame's result.
 	int albedoOrigin[2] = { 0, 0 };                                       ///< World cell of the map's lowest corner when it was last updated.
@@ -366,11 +362,13 @@ private:
 	eastl::unique_ptr<StructuredBuffer> interiorAccums = nullptr;
 	eastl::unique_ptr<StructuredBuffer> interiorBins = nullptr;
 	eastl::unique_ptr<StructuredBuffer> interiorProbes = nullptr;
+	eastl::unique_ptr<StructuredBuffer> interiorCycles = nullptr;  ///< per probe: running mean of its current cycle of eight ray rotations
 	eastl::unique_ptr<Texture3D> interiorFaces[6];
 	eastl::unique_ptr<Texture3D> interiorInfo = nullptr;  ///< per probe: face reaches, validity and offset
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> interiorAgeCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> interiorInjectCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> interiorCoarsenCS[2];  ///< cache levels 1 and 2 rebuilt from the level below
 	winrt::com_ptr<ID3D11ComputeShader> interiorProbeCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> interiorPublishCS = nullptr;
 	const void* interiorOwner = nullptr;  ///< Interior cell (or no-sky worldspace) the caches were filled in; a change resets them.

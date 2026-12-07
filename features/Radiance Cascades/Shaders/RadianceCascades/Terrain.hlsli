@@ -44,8 +44,11 @@ float3 BounceAlbedoAt(float3 positionMS)
 		{
 			const int2 cell = base + int2(k & 1, k >> 1);
 			const float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
-			if (AlbedoCellInMap(cell))
-				sum += w * AlbedoMap.Load(int3(AlbedoTexel(cell), 0));
+			if (AlbedoCellInMap(cell)) {
+				const float4 stored = AlbedoMap.Load(int3(AlbedoTexel(cell), 0));
+				const float confidence = saturate(stored.a / kAlbedoConfident);
+				sum += w * float4(stored.rgb * confidence, confidence);
+			}
 		}
 		albedo = sum.rgb + saturate(1.0 - sum.a) * albedo;
 	}

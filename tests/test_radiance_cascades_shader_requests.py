@@ -27,9 +27,11 @@ class RadianceCascadesShaderRequestsTests(unittest.TestCase):
             rc_shaders = {r["source"] for r in se if r["source"].startswith("RadianceCascades/")}
             expected = {f"RadianceCascades/{name}.hlsl" for name in (
                 "PrepCS", "CascadeCS", "ResolveCS", "PackCS", "FarUpdateCS", "InteriorAgeCS",
-                "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS", "DownsampleCS", "OffscreenFilterCS",
+                "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS", "DownsampleCS", "InteriorCoarsenCS",
                 "AlbedoSplatCS", "AlbedoMapCS", "CORTAO/PrepassCS", "CORTAO/MainCS", "CORTAO/FilterCS", "CORTAO/TemporalCS")}
             self.assertEqual(rc_shaders, expected)
+            self.assertEqual({dict(r["defines"])["COARSE_LEVEL"] for r in se
+                              if r["source"] == "RadianceCascades/InteriorCoarsenCS.hlsl"}, {"1", "2"})
             self.assertEqual({dict(r["defines"])["CORTAO_SAMPLE_COUNT"] for r in se
                               if r["source"] == "RadianceCascades/CORTAO/MainCS.hlsl"}, {"8", "12", "16", "24"})
             self.assertEqual((root / "features/Radiance Cascades/Shaders/RadianceCascades/CORTAO/OccluderLUT16.dds").read_bytes()[:4], b"DDS ")

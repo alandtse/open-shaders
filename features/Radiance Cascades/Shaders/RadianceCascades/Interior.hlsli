@@ -85,6 +85,28 @@ uint CacheHash(uint key)
 	return key & (kCacheSlots - 1);
 }
 
+bool LiveBin(CacheBin bin)
+{
+	return (bin.state & 0xFFFFu) < kCacheEvictAge;
+}
+
+// Slot index (level * kCacheSlots + slot) holding cell at level, or -1 when the cell is not cached.
+int FindCacheSlot(StructuredBuffer<uint> keys, uint level, int3 cell)
+{
+	const uint key = CacheKey(cell);
+	uint slot = CacheHash(key);
+	[loop] for (uint i = 0; i < kCacheMaxProbe; ++i, slot = (slot + 1) & (kCacheSlots - 1))
+	{
+		const uint index = level * kCacheSlots + slot;
+		const uint stored = keys[index];
+		if (stored == key)
+			return (int)index;
+		if (stored == 0u)
+			return -1;
+	}
+	return -1;
+}
+
 uint PackWorldIndex(int3 wi)
 {
 	uint3 c = (uint3)wi & 1023u;

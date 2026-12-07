@@ -1,6 +1,4 @@
-// Interior layer, step 4: copy the probe records into six float 3D textures, one per ambient-cube
-// face, plus their reaches, validity and offset, so the cascades can read them per probe (the clipmap is toroidal).
-// Faces are stored times validity; readers divide by the weighted validity.
+// Interior layer, step 5: publish probe records to per-face 3D textures, faces premultiplied by validity.
 
 #include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Interior.hlsli"

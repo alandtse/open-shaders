@@ -346,8 +346,6 @@ void RadianceCascades::ReleaseResources()
 		item.reset();
 	for (auto& item : texCascadeShare)
 		item.reset();
-	texOffscreen.reset();
-	texOffscreenField.reset();
 	for (auto& item : texIrradianceAO)
 		item.reset();
 	for (auto& item : texHistoryStats)
@@ -379,6 +377,7 @@ void RadianceCascades::ReleaseResources()
 	interiorAccums.reset();
 	interiorBins.reset();
 	interiorProbes.reset();
+	interiorCycles.reset();
 	for (auto& item : interiorFaces)
 		item.reset();
 	interiorInfo.reset();
@@ -457,9 +456,9 @@ bool RadianceCascades::EnsureResources()
 			Util::SetResourceName(uavGroundAlbedoMip0.get(), "RadianceCascades::GroundAlbedo UAV mip0");
 		}
 
-		// Albedo map: four fixed-point sums per world cell for the splat, and the ping-ponged running
+		// Albedo map: five fixed-point sums per world cell for the splat, and the ping-ponged running
 		// averages with one extra row for the screen-wide average.
-		texAlbedoSplat = MakeTexture(kAlbedoCells * 4, kAlbedoCells, DXGI_FORMAT_R32_UINT, 1, "RadianceCascades::AlbedoSplat");
+		texAlbedoSplat = MakeTexture(kAlbedoCells * 5, kAlbedoCells, DXGI_FORMAT_R32_UINT, 1, "RadianceCascades::AlbedoSplat");
 		texAlbedoMap[0] = MakeTexture(kAlbedoCells, kAlbedoCells + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AlbedoMapA");
 		texAlbedoMap[1] = MakeTexture(kAlbedoCells, kAlbedoCells + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AlbedoMapB");
 		albedoMapValid = false;
@@ -475,8 +474,6 @@ bool RadianceCascades::EnsureResources()
 		texCascadeMoment[1] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::CascadeMomentB");
 		texCascadeShare[0] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16_FLOAT, 1, "RadianceCascades::CascadeShareA");
 		texCascadeShare[1] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16_FLOAT, 1, "RadianceCascades::CascadeShareB");
-		texOffscreen = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::Offscreen");
-		texOffscreenField = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::OffscreenField");
 
 		D3D11_SAMPLER_DESC samplerDesc = {
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
@@ -540,6 +537,7 @@ void RadianceCascades::SetupInteriorResources()
 	interiorAccums = make(bins, StructuredBufferDesc<Accum>((uint64_t)bins, true, false), "RadianceCascades::InteriorCacheAccums");
 	interiorBins = make(bins, StructuredBufferDesc<Bin>((uint64_t)bins, true, false), "RadianceCascades::InteriorCacheBins");
 	interiorProbes = make(probes, StructuredBufferDesc<Probe>((uint64_t)probes, true, false), "RadianceCascades::InteriorProbes");
+	interiorCycles = make(probes, StructuredBufferDesc<Probe>((uint64_t)probes, true, false), "RadianceCascades::InteriorProbeCycles");
 
 	D3D11_TEXTURE3D_DESC desc = {
 		.Width = kInteriorProbeDim,
@@ -739,8 +737,8 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 
 bool RadianceCascades::InteriorLayerActive() const
 {
-	return (Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorProbeCS && interiorPublishCS &&
-	       interiorKeys && interiorAccums && interiorBins && interiorProbes && interiorFaces[5] && interiorInfo;
+	return (Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS &&
+	       interiorKeys && interiorAccums && interiorBins && interiorProbes && interiorCycles && interiorFaces[5] && interiorInfo;
 }
 
 void RadianceCascades::DrawInterior(PassCB& cb)
@@ -771,13 +769,13 @@ void RadianceCascades::DrawInterior(PassCB& cb)
 	// Age (and on reset, clear) the cache bins and probe records.
 	{
 		ID3D11ShaderResourceView* srvs[] = { texDepthNormal[current]->srv.get() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorKeys->UAV(), interiorAccums->UAV(), interiorBins->UAV(), interiorProbes->UAV() };
+		ID3D11UnorderedAccessView* uavs[] = { interiorKeys->UAV(), interiorAccums->UAV(), interiorBins->UAV(), interiorProbes->UAV(), interiorCycles->UAV() };
 		context->CSSetShaderResources(0, 1, srvs);
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 		context->CSSetShader(interiorAgeCS.get(), nullptr, 0);
 		context->Dispatch((slots + 63) / 64, 1, 1);
 		context->CSSetShaderResources(0, 1, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
 	}
 	// Inject a sixteenth of this frame's pixels.
 	{
@@ -790,16 +788,29 @@ void RadianceCascades::DrawInterior(PassCB& cb)
 		context->CSSetShaderResources(0, 2, nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
 	}
-	// Trace an eighth of the probes through the cache.
+	// Rebuild the coarse cache levels from the level below, finest first.
+	{
+		ID3D11ShaderResourceView* srvs[] = { interiorKeys->SRV() };
+		ID3D11UnorderedAccessView* uavs[] = { interiorBins->UAV() };
+		context->CSSetShaderResources(0, 1, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		for (auto& coarsen : interiorCoarsenCS) {
+			context->CSSetShader(coarsen.get(), nullptr, 0);
+			context->Dispatch((kInteriorCacheSlots + 63) / 64, 1, 1);
+		}
+		context->CSSetShaderResources(0, 1, nullSRVs);
+		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+	}
+	// Trace an eighth of the probes through the cache: one group per 2x2x2 block of them, one thread per ray.
 	{
 		ID3D11ShaderResourceView* srvs[] = { interiorKeys->SRV(), interiorBins->SRV() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorProbes->UAV() };
+		ID3D11UnorderedAccessView* uavs[] = { interiorProbes->UAV(), interiorCycles->UAV() };
 		context->CSSetShaderResources(0, 2, srvs);
-		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		context->CSSetShader(interiorProbeCS.get(), nullptr, 0);
 		context->Dispatch(probeGroups, probeGroups, probeGroups);
 		context->CSSetShaderResources(0, 2, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 	}
 	// Publish the records to the face textures the cascades filter.
 	{
@@ -906,12 +917,13 @@ void RadianceCascades::CompileShaders()
 	if (!downsampleCS)
 		logger::warn("[RadianceCascades] The radiance downsample shader failed to compile; mips fall back to GenerateMips.");
 	farCS = compile(L"Data\\Shaders\\RadianceCascades\\FarUpdateCS.hlsl", environmentDefines);
-	offscreenFilterCS = compile(L"Data\\Shaders\\RadianceCascades\\OffscreenFilterCS.hlsl");
 	albedoSplatCS = compile(L"Data\\Shaders\\RadianceCascades\\AlbedoSplatCS.hlsl");
 	albedoMapCS = compile(L"Data\\Shaders\\RadianceCascades\\AlbedoMapCS.hlsl");
 	albedoMapValid = false;
 	interiorAgeCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorAgeCS.hlsl");
 	interiorInjectCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorInjectCS.hlsl");
+	interiorCoarsenCS[0] = compile(L"Data\\Shaders\\RadianceCascades\\InteriorCoarsenCS.hlsl", { { "COARSE_LEVEL", "1" } });
+	interiorCoarsenCS[1] = compile(L"Data\\Shaders\\RadianceCascades\\InteriorCoarsenCS.hlsl", { { "COARSE_LEVEL", "2" } });
 	interiorProbeCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorProbeCS.hlsl");
 	interiorPublishCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorPublishCS.hlsl");
 	aoPrepassCS = compile(L"Data\\Shaders\\RadianceCascades\\CORTAO\\PrepassCS.hlsl");
@@ -921,7 +933,7 @@ void RadianceCascades::CompileShaders()
 	aoTemporalCS = compile(L"Data\\Shaders\\RadianceCascades\\CORTAO\\TemporalCS.hlsl");
 	if (!TracedAOAvailable())
 		logger::warn("[RadianceCascades] The traced AO cannot run (shader compile or occluder table); AO falls back to the cascades.");
-	if (!(interiorAgeCS && interiorInjectCS && interiorProbeCS && interiorPublishCS))
+	if (!(interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS))
 		logger::warn("[RadianceCascades] An interior layer shader failed to compile; the near layer runs without it.");
 	if (!farCS)
 		logger::warn("[RadianceCascades] The far layer shader failed to compile; the near layer runs without it.");
@@ -1109,7 +1121,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	} else if (!settings.FarLayer) {
 		texFar.reset();
 	}
-	if ((Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorProbeCS && interiorPublishCS && !interiorKeys) {
+	if ((Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && !interiorKeys) {
 		try {
 			SetupInteriorResources();
 		} catch (...) {
@@ -1117,6 +1129,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			interiorAccums.reset();
 			interiorBins.reset();
 			interiorProbes.reset();
+			interiorCycles.reset();
 			interiorInfo.reset();
 			for (auto& tex : interiorFaces)
 				tex.reset();
@@ -1370,9 +1383,9 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 				srvs[13] = skylighting.probes;
 			if (farActive && (top || c == 0))
 				srvs[14] = texFar->srv.get();
-			if (offscreenActive && top)
+			if (offscreenActive && (top || c == 0))
 				srvs[24] = texAlbedoMap[albedoMapCurrent]->srv.get();
-			if (terrainActive && top) {
+			if (terrainActive && (top || c == 0)) {
 				srvs[15] = terrainShadows.texHeightMap->srv.get();
 				srvs[16] = terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight->srv.get() : nullptr;
 				if (sunProbes)
@@ -1381,27 +1394,14 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			srvs[21] = farZenithActive ? skylighting.zenithDepth : nullptr;
 			srvs[22] = skylighting.coverage;
 			srvs[23] = skylighting.zenithDepth;
-			if (c == 0 && settings.CascadeCount > 1 && offscreenActive)
-				srvs[19] = texOffscreenField->srv.get();
 			if (!top)
 				srvs[20] = texCascadeShare[write ^ 1]->srv.get();
 			ID3D11UnorderedAccessView* uavs[] = { texCascade[write]->uav.get(), texCascadeMoment[write]->uav.get(), ambientActive ? texCascadeEnv[write]->uav.get() : nullptr,
-				top ? texOffscreen->uav.get() : nullptr, texCascadeShare[write]->uav.get() };
+				nullptr, texCascadeShare[write]->uav.get() };
 			context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 			context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			context->Dispatch((texW + 7) / 8, (texH + 7) / 8, 1);
 			unbind();
-			if (top && c > 0 && offscreenActive) {
-				const uint cells = std::min(tile, kFieldCells);
-				ID3D11ShaderResourceView* filterSRVs[] = { depthNormal->srv.get(), texOffscreen->srv.get() };
-				ID3D11UnorderedAccessView* filterUAVs[] = { texOffscreenField->uav.get() };
-				context->CSSetShaderResources(0, 2, filterSRVs);
-				context->CSSetUnorderedAccessViews(0, 1, filterUAVs, nullptr);
-				context->CSSetShader(offscreenFilterCS.get(), nullptr, 0);
-				context->Dispatch((probesX * cells + 7) / 8, (probesY * cells + 7) / 8, 1);
-				unbind();
-				context->CSSetShader(cascadeCS.get(), nullptr, 0);
-			}
 			write ^= 1;
 		}
 		context->CSSetShaderResources(61, 1, nullPair);

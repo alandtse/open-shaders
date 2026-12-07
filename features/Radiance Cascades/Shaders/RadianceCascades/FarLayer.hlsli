@@ -20,15 +20,18 @@ float3 SampleFarFace(float3 uvw, uint face)
 // A tiny surviving weight must not amplify a lone probe at the roof boundary.
 static const float kMinCoveredWeight = 0.05;
 
-float3 LoadFarCube(int3 probe, uint3 faces, float3 weights)
+float3 LoadFarCube(int3 probe, uint3 faces, float3 weights, float aboveHorizon)
 {
-	float3 L = weights.x * FarRadiance.Load(int4(probe.xy, probe.z + faces.x * FarDims.z, 0));
-	L += weights.y * FarRadiance.Load(int4(probe.xy, probe.z + faces.y * FarDims.z, 0));
-	L += weights.z * FarRadiance.Load(int4(probe.xy, probe.z + faces.z * FarDims.z, 0));
+	const float3 vertical = FarRadiance.Load(int4(probe.xy, probe.z + faces.z * FarDims.z, 0));
+	const float3 sideX = FarRadiance.Load(int4(probe.xy, probe.z + faces.x * FarDims.z, 0));
+	const float3 sideY = FarRadiance.Load(int4(probe.xy, probe.z + faces.y * FarDims.z, 0));
+	float3 L = weights.x * lerp(sideX, min(sideX, vertical), aboveHorizon);
+	L += weights.y * lerp(sideY, min(sideY, vertical), aboveHorizon);
+	L += weights.z * vertical;
 	return L;
 }
 
-float3 SampleCoveredFar(float3 uvw, float3 volumeSize, uint3 faces, float3 weights, float roofDepth)
+float3 SampleCoveredFar(float3 uvw, float3 volumeSize, uint3 faces, float3 weights, float roofDepth, float aboveHorizon)
 {
 	const float3 grid = clamp(uvw * FarDims - 0.5, 0.0, (float3)FarDims - 1.0);
 	const int3 base = (int3)floor(grid);
@@ -50,7 +53,7 @@ float3 SampleCoveredFar(float3 uvw, float3 volumeSize, uint3 faces, float3 weigh
 			probeDepth <= probeRoofDepth && probeDepth < roofDepth)
 			continue;
 
-		sum += weight * LoadFarCube(probe, faces, weights);
+		sum += weight * LoadFarCube(probe, faces, weights, aboveHorizon);
 		weightSum += weight;
 	}
 	return sum / max(weightSum, kMinCoveredWeight);
@@ -83,11 +86,15 @@ float3 FarLightMS(float3 receiverMS, float3 nWS, float3 dWS)
 	const float3 w = dWS * dWS;
 	const uint3 faces = uint3(dWS.x >= 0 ? 0 : 1, dWS.y >= 0 ? 2 : 3, dWS.z >= 0 ? 4 : 5);
 	[branch] if (covered)
-		return SampleCoveredFar(uvw, volumeSize, faces, w, roofDepth) * fade;
+		return SampleCoveredFar(uvw, volumeSize, faces, w, roofDepth, saturate(dWS.z * 4.0)) * fade;
 
-	float3 L = w.x * SampleFarFace(uvw, faces.x);
-	L += w.y * SampleFarFace(uvw, faces.y);
-	L += w.z * SampleFarFace(uvw, faces.z);
+	const float3 vertical = SampleFarFace(uvw, faces.z);
+	const float3 sideX = SampleFarFace(uvw, faces.x);
+	const float3 sideY = SampleFarFace(uvw, faces.y);
+	const float aboveHorizon = saturate(dWS.z * 4.0);
+	float3 L = w.x * lerp(sideX, min(sideX, vertical), aboveHorizon);
+	L += w.y * lerp(sideY, min(sideY, vertical), aboveHorizon);
+	L += w.z * vertical;
 	return L * fade + (1 - fade) * skyFallback;
 }
 

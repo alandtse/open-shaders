@@ -157,7 +157,11 @@ float3 ReflectionTerrainAlbedo(Texture2D<float4> map, float2 absoluteXY, int2 or
 	[unroll] for (uint k = 0; k < 4; ++k) {
 		int2 c = cell + int2(k & 1, k >> 1);
 		float weight = ((k & 1) ? f.x : 1-f.x) * ((k & 2) ? f.y : 1-f.y);
-		if (all(c >= originCell) && all(c < originCell + 256)) sum += weight * map.Load(int3(c & 255, 0));
+		if (all(c >= originCell) && all(c < originCell + 256)) {
+			const float4 stored = map.Load(int3(c & 255, 0));
+			const float confidence = saturate(stored.a / 8.0);
+			sum += weight * float4(stored.rgb * confidence, confidence);
+		}
 	}
 	return max(0, sum.rgb + saturate(1-sum.a) * base);
 }

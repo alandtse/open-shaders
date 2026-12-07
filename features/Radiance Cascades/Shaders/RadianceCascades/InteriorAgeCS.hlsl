@@ -13,6 +13,7 @@ RWStructuredBuffer<uint> CacheKeys : register(u0);
 RWStructuredBuffer<CacheAccum> CacheAccums : register(u1);
 RWStructuredBuffer<CacheBin> CacheBins : register(u2);
 RWStructuredBuffer<ProbeRecord> Probes : register(u3);
+RWStructuredBuffer<ProbeRecord> Cycles : register(u4);
 
 // Share of a bin's stored radiance replaced by each frame that sees it.
 static const float kCacheBlend = 0.25;
@@ -47,8 +48,10 @@ bool SeenThrough(uint key, uint level)
 			CacheAccums[index * kCacheFaces + f] = (CacheAccum)0;
 			CacheBins[index * kCacheFaces + f] = empty;
 		}
-		if (index < kProbeDim * kProbeDim * kProbeDim)
+		if (index < kProbeDim * kProbeDim * kProbeDim) {
 			Probes[index] = (ProbeRecord)0;
+			Cycles[index] = (ProbeRecord)0;
+		}
 		return;
 	}
 
