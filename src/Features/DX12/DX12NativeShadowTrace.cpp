@@ -430,7 +430,7 @@ namespace DX12Native
 	};
 
 	std::shared_ptr<ShadowMaskTrace::InputPreparation> ShadowMaskTrace::SelectInputs(const GraphicsBackend& requested,
-		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame)
+		std::shared_ptr<const NativeLLF::Frame> inventory)
 	{
 		if (inputPreparation && inputPreparation->inventory == inventory &&
 			(!inputPreparation->done.load(std::memory_order_acquire) || inputPreparation->lightRecords)) {
@@ -569,7 +569,7 @@ namespace DX12Native
 	};
 
 	void ShadowMaskTrace::Prepare(const GraphicsBackend& requested, uint32_t width, uint32_t height,
-		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame)
+		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t)
 	{
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -588,7 +588,7 @@ namespace DX12Native
 			if (!inventory || !InputPreparation::Count(*inventory) || !width || !height)
 				return;
 			if (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire))
-				SelectInputs(requested, inventory, frame);
+				SelectInputs(requested, inventory);
 			FinishSlotPreparation(false);
 			if (!pipeline || !completion || slotPreparation)
 				return;
@@ -911,7 +911,7 @@ namespace DX12Native
 				return ReportSkipped(Outcome::ViewportMismatch);
 			const uint32_t lightCount = InputPreparation::Count(inventory);
 			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightCount);
-			auto inputs = SelectInputs(requested, inventoryOwner, frame);
+			auto inputs = SelectInputs(requested, inventoryOwner);
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
 				if (controls.adaptiveStaticTracing && controls.staticLightGuides && controls.diagnosticGeometryMask == 0xffu) {

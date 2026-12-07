@@ -154,7 +154,7 @@ namespace DX12Native
 		std::shared_ptr<StaticGuideCache> staticGuides;
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
-		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame);
+		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
 		void FinishSlotPreparation(bool wait);
 		uint64_t TrackedSlotBytes() const;
 		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);

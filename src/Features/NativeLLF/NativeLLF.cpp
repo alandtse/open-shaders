@@ -1227,7 +1227,6 @@ namespace NativeLLF
 								source.activeGridShadowCaster = grid->wholeCell ||
 									(x && y && std::ranges::contains(grid->requested, DX12::SubcellKey{ job.frame->scope, *x, *y }));
 							}
-							source.proximityPrewarmed = source.activeGridShadowCaster;
 							if (player) {
 								const double dx = double(player->x) - light.position.x;
 								const double dy = double(player->y) - light.position.y;
@@ -1284,7 +1283,7 @@ namespace NativeLLF
 					raster.nativeShadow = uint32_t(frame->shadowLights.size());
 					frame->shadowLights.push_back(light);
 					frame->shadowLights.back().nativeShadowEligible = true;
-					if (source.proximityPrewarmed)
+					if (source.activeGridShadowCaster)
 						++prewarmedCount;
 					if (source.prepared)
 						++frame->preparedShadowCount;

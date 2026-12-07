@@ -26,7 +26,7 @@ namespace NativeLLF
 		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
 		bool authoredShadowCaster = false;
-		bool proximityShadowCaster = false, proximityPrewarmed = false;
+		bool proximityShadowCaster = false;
 		bool activeGridShadowCaster = false;
 		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
