@@ -24,6 +24,8 @@
 #include <stdexcept>
 #include <tuple>
 #include <utility>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace DX12Native
 {
@@ -93,7 +95,7 @@ namespace DX12Native
 	struct ShadowMaskTrace::StaticGuideCache
 	{
 		static constexpr uint32_t kResolution = 128u;
-		static constexpr uint32_t kSlots = 32u;
+		static constexpr uint32_t kGuideDescriptors = kMaxLightVisibilitySlots;
 		static constexpr uint32_t kBuildInterval = 4u;
 		struct Key
 		{
@@ -102,6 +104,23 @@ namespace DX12Native
 			uint32_t scope, mask;
 			uint64_t revision;
 			bool operator==(const Key&) const = default;
+		};
+		struct KeyHash
+		{
+			size_t operator()(const Key& key) const noexcept
+			{
+				size_t value = std::hash<uint64_t>{}(key.revision);
+				const auto add = [&value](size_t part) { value ^= part + (value << 6) + (value >> 2); };
+				for (float component : key.light)
+					add(std::hash<float>{}(component));
+				for (float component : key.cone)
+					add(std::hash<float>{}(component));
+				add(std::hash<float>{}(key.exclusion));
+				add(std::hash<float>{}(key.reach));
+				add(std::hash<uint32_t>{}(key.scope));
+				add(std::hash<uint32_t>{}(key.mask));
+				return value;
+			}
 		};
 		struct Pipeline
 		{
@@ -148,6 +167,7 @@ namespace DX12Native
 		struct Entry
 		{
 			Key key{};
+			uint64_t allocationBytes = 0;
 			winrt::com_ptr<ID3D12Resource> texture;
 		};
 		struct Build
@@ -183,6 +203,7 @@ namespace DX12Native
 					const auto properties = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
 					DX::ThrowIfFailed(nativeDevice->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(entry->texture.put())));
 					entry->texture->SetName(L"NativeLLF::StaticGuideDepth");
+					entry->allocationBytes = bytes;
 					lights = UploadBuffer(nativeDevice, sizeof(record));
 					lights->SetName(L"NativeLLF::StaticGuideLight");
 					WriteUpload(lights.get(), &record, sizeof(record));
@@ -254,12 +275,14 @@ namespace DX12Native
 		};
 		struct Selection
 		{
-			std::array<std::shared_ptr<const Entry>, kSlots> entries{};
+			std::vector<std::shared_ptr<const Entry>> entries;
 			std::vector<uint32_t> mapping;
 		};
 		std::shared_ptr<Pipeline> pipeline = std::make_shared<Pipeline>();
 		std::shared_ptr<Build> pending;
-		std::vector<std::shared_ptr<const Entry>> entries;
+		std::unordered_map<Key, std::shared_ptr<const Entry>, KeyHash> entries;
+		VideoMemoryBudget guideBudget;
+		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
 		bool failed = false;
 		~StaticGuideCache()
@@ -292,7 +315,7 @@ namespace DX12Native
 						}
 					}
 #endif
-					entries.push_back(pending->entry);
+					entries.insert_or_assign(pending->entry->key, pending->entry);
 					pending.reset();
 				} else if (!pending->submitted) {
 					pending.reset();
@@ -304,39 +327,74 @@ namespace DX12Native
 			const auto keyFor = [&](const PackedNativeLight& r) {
 				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, scene->geometryRevision };
 			};
-			std::vector<Key> keys;
-			keys.reserve(count);
-			for (uint32_t i = 0; i < count; ++i)
-				keys.push_back(keyFor(inventory.shadowEmitters[i]));
-			std::erase_if(entries, [&](const auto& entry) { return std::ranges::find(keys, entry->key) == keys.end(); });
-			uint32_t used = 0, next = UINT32_MAX, matched = 0;
+			std::vector<std::optional<Key>> keys(count);
+			std::unordered_set<Key, KeyHash> wanted;
+			wanted.reserve(count);
 			for (uint32_t i = 0; i < count; ++i) {
 				const auto& record = inventory.shadowEmitters[i];
 				if (!(record[1][0] > 0.0f))
 					continue;
-				const auto found = std::ranges::find_if(entries, [&](const auto& entry) { return entry->key == keys[i]; });
+				const auto key = keyFor(record);
+				if (!std::ranges::all_of(key.light, [](float v) { return std::isfinite(v); }) ||
+					!std::ranges::all_of(key.cone, [](float v) { return std::isfinite(v); }) ||
+					!std::isfinite(key.exclusion) || !std::isfinite(key.reach))
+					continue;
+				keys[i] = key;
+				wanted.insert(key);
+			}
+			std::erase_if(entries, [&](const auto& entry) { return !wanted.contains(entry.first); });
+			// Evict lower-priority lights under memory pressure; submitted readers retain their immutable leases.
+			if (lastBudgetFrame != frame) {
+				lastBudgetFrame = frame;
+				const auto budget = guideBudget.Query(device.get(), 0);
+				if (budget.localBudget) {
+					const auto reserve = (budget.localBudget / 100u) * VideoMemoryBudget::kHeadroomPercent +
+						((budget.localBudget % 100u) * VideoMemoryBudget::kHeadroomPercent) / 100u;
+					const auto target = budget.localBudget - reserve;
+					uint64_t excess = budget.localUsage > target ? budget.localUsage - target : 0;
+					for (size_t i = keys.size(); i > 0 && excess; --i) {
+						if (!keys[i - 1])
+							continue;
+						const auto found = entries.find(*keys[i - 1]);
+						if (found == entries.end())
+							continue;
+						const auto bytes = found->second->allocationBytes;
+						entries.erase(found);
+						excess = excess > bytes ? excess - bytes : 0;
+					}
+				}
+			}
+			selection->entries.reserve(entries.size());
+			std::unordered_map<Key, uint32_t, KeyHash> mapped;
+			mapped.reserve(entries.size());
+			uint32_t next = UINT32_MAX, matched = 0;
+			for (uint32_t i = 0; i < count; ++i) {
+				if (!keys[i])
+					continue;
+				const auto& key = *keys[i];
+				const auto found = entries.find(key);
 				if (found == entries.end()) {
 					if (next == UINT32_MAX)
 						next = i;
 					continue;
 				}
-				auto existing = std::find(selection->entries.begin(), selection->entries.begin() + used, *found);
-				if (existing != selection->entries.begin() + used) {
-					selection->mapping[i] = uint32_t(existing - selection->entries.begin());
-					++matched;
-				} else if (used < kSlots) {
-					selection->mapping[i] = used;
-					selection->entries[used++] = *found;
-					++matched;
-				}
+				const auto [slot, inserted] = mapped.try_emplace(key, uint32_t(selection->entries.size()));
+				if (inserted)
+					selection->entries.push_back(found->second);
+				selection->mapping[i] = slot->second;
+				++matched;
 			}
+			uint64_t residentBytes = 0;
+			for (const auto& entry : entries)
+				residentBytes += entry.second->allocationBytes;
 			TracyPlot("NativeLLF.staticGuideResident", int64_t(entries.size()));
+			TracyPlot("NativeLLF.staticGuideResidentBytes", int64_t(residentBytes));
 			TracyPlot("NativeLLF.staticGuideMappedLights", int64_t(matched));
-			if (!failed && !pending && entries.size() < kSlots && next != UINT32_MAX &&
+			if (!failed && !pending && next != UINT32_MAX &&
 				(lastRequest == UINT32_MAX || uint32_t(frame - lastRequest) >= kBuildInterval)) {
 				lastRequest = frame;
 				auto job = std::make_shared<Build>();
-				job->entry->key = keys[next];
+				job->entry->key = *keys[next];
 				job->scene = scene;
 				job->pipeline = pipeline;
 				if (auto scheduler = DX12::GetTaskScheduler()) {
@@ -513,9 +571,23 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 		descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-		descriptors.NumDescriptors = 3u + StaticGuideCache::kSlots;
+		descriptors.NumDescriptors = 3u + StaticGuideCache::kGuideDescriptors;
 		DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 			&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
+		// Initialize unused table entries once; later recordings update only the used prefix and clear retired entries.
+		D3D12_SHADER_RESOURCE_VIEW_DESC nullGuide{};
+		nullGuide.Format = DXGI_FORMAT_R32_FLOAT;
+		nullGuide.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		nullGuide.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+		nullGuide.Texture2DArray.MipLevels = 1;
+		nullGuide.Texture2DArray.ArraySize = 1;
+		const auto descriptorStep = requested.d3d12Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		auto guideHandle = replacement->descriptors->GetCPUDescriptorHandleForHeapStart();
+		guideHandle.ptr += SIZE_T(3u) * descriptorStep;
+		for (uint32_t i = 0; i < StaticGuideCache::kGuideDescriptors; ++i) {
+			requested.d3d12Device->CreateShaderResourceView(nullptr, &nullGuide, guideHandle);
+			guideHandle.ptr += descriptorStep;
+		}
 		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 			requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
@@ -668,7 +740,7 @@ namespace DX12Native
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0 };
-		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, StaticGuideCache::kSlots, 7, 0, 0 };
+		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, StaticGuideCache::kGuideDescriptors, 7, 0, 0 };
 		D3D12_ROOT_PARAMETER params[10]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
@@ -1097,11 +1169,14 @@ namespace DX12Native
 						guideView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
 						guideView.Texture2DArray.MipLevels = 1;
 						guideView.Texture2DArray.ArraySize = 1;
-						for (uint32_t guideIndex = 0; guideIndex < StaticGuideCache::kSlots; ++guideIndex) {
+						const uint32_t guideCount = useGuides ? uint32_t(guides->entries.size()) : 0u;
+						const uint32_t rewriteCount = std::max(slot->boundGuideDescriptors, guideCount);
+						for (uint32_t guideIndex = 0; guideIndex < rewriteCount; ++guideIndex) {
 							cpu.ptr += step;
-							const auto entry = useGuides ? guides->entries[guideIndex] : nullptr;
+							const auto* entry = guideIndex < guideCount ? guides->entries[guideIndex].get() : nullptr;
 							requested.d3d12Device->CreateShaderResourceView(entry ? entry->texture.get() : nullptr, &guideView, cpu);
 						}
+						slot->boundGuideDescriptors = guideCount;
 						auto* command = slot->commands.get();
 						ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
 						command->SetDescriptorHeaps(1, heaps);

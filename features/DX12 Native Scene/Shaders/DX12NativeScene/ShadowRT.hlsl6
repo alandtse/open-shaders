@@ -1,12 +1,13 @@
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/NativeShadowRT.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
 StructuredBuffer<uint2> ShadowSourceWords : register(t5);
 StructuredBuffer<uint> StaticGuideSlots : register(t6);
-Texture2DArray<float> StaticGuides[32] : register(t7);
+Texture2DArray<float> StaticGuides[kMaxLightVisibilitySlots] : register(t7);
 RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
 cbuffer ShadowInputs : register(b0)
@@ -221,14 +222,13 @@ bool StaticOccluded(RayDesc ray)
 }
 
 
-static const uint kStaticGuideSlots = 32u;
 static const uint kStaticGuideResolution = 128u;
 
 // The depth guide is advisory and never supplies final visibility.
 int GuidePrediction(uint lightIndex, float3 receiver)
 {
 	const uint slot = StaticGuideSlots[lightIndex];
-	if (slot >= kStaticGuideSlots)
+	if (slot >= kMaxLightVisibilitySlots)
 		return -1;
 	const float4 light = Lights[lightIndex * LightStride];
 	const float4 cone = Lights[lightIndex * LightStride + 2u];
@@ -320,7 +320,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	[branch] if (!WaveActiveAllTrue(receiverCoherent))
 		return StaticOccluded(ray);
 
-	const bool guided = StaticGuideEnabled != 0u && StaticGuideSlots[lightIndex] < kStaticGuideSlots;
+	const bool guided = StaticGuideEnabled != 0u && StaticGuideSlots[lightIndex] < kMaxLightVisibilitySlots;
 	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
 	const int tilePrediction = WaveReadLaneAt(prediction, start);
 	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
