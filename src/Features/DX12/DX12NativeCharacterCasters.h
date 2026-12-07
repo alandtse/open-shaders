@@ -89,6 +89,87 @@ namespace DX12Native
 		using Bone = std::array<float, 12>;
 		static_assert(sizeof(Vertex) == 44 && sizeof(Bone) == 48);
 
+		struct CachedInfluence
+		{
+			std::array<uint8_t, 12> packed{};
+			std::array<uint32_t, 4> bones{};
+			std::array<float, 4> weights{};
+			uint8_t acceptedLanes = 0;
+			bool initialized = false, valid = false;
+		};
+
+		struct InfluenceCache
+		{
+			struct Part
+			{
+				uintptr_t geometry = 0;
+				std::vector<bool> validBones;
+				std::vector<CachedInfluence> vertices;
+			};
+			std::array<Part, kMaxParts> parts;
+			size_t vertexCount = 0;
+
+			Part* Prepare(uint32_t ordinal, uintptr_t geometry, size_t count, const std::vector<bool>& validBones)
+			{
+				if (ordinal >= parts.size())
+					return nullptr;
+				auto& part = parts[ordinal];
+				if (part.geometry == geometry && part.vertices.size() == count && part.validBones == validBones)
+					return &part;
+				vertexCount -= part.vertices.size();
+				part = {};
+				if (count > kMaxVertices - vertexCount)
+					return nullptr;
+				try {
+					part.validBones = validBones;
+					part.vertices.resize(count);
+					part.geometry = geometry;
+					vertexCount += count;
+					return &part;
+				} catch (...) {
+					part = {};
+					return nullptr;
+				}
+			}
+
+			void Trim(uint32_t usedParts)
+			{
+				for (size_t i = usedParts; i < parts.size(); ++i) {
+					vertexCount -= parts[i].vertices.size();
+					parts[i] = {};
+				}
+			}
+		};
+
+		static void DecodeInfluence(CachedInfluence& influence, const uint8_t* data, const std::vector<bool>& validBones)
+		{
+			std::memcpy(influence.packed.data(), data, influence.packed.size());
+			influence.initialized = true;
+			influence.valid = false;
+			influence.bones = {};
+			influence.weights = {};
+			influence.acceptedLanes = 0;
+			std::array<uint16_t, 4> packedWeights{};
+			std::memcpy(packedWeights.data(), data, sizeof(packedWeights));
+			const auto* indices = data + sizeof(packedWeights);
+			float total = 0;
+			for (size_t lane = 0; lane < influence.weights.size(); ++lane) {
+				const auto bone = indices[lane];
+				const float weight = DirectX::PackedVector::XMConvertHalfToFloat(packedWeights[lane]);
+				if (!std::isfinite(weight) || weight <= 0 || bone >= validBones.size() || !validBones[bone])
+					continue;
+				influence.acceptedLanes |= uint8_t(1u << lane);
+				influence.bones[lane] = bone;
+				influence.weights[lane] = weight;
+				total += weight;
+			}
+			if (!std::isfinite(total) || total <= 1e-6f)
+				return;
+			for (auto& weight : influence.weights)
+				weight /= total;
+			influence.valid = true;
+		}
+
 		struct ActorBuildSizing
 		{
 			uint32_t vertices = 0, indices = 0, bones = 0;
@@ -197,7 +278,7 @@ namespace DX12Native
 			return true;
 		}
 
-		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false)
+		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, InfluenceCache* cache = nullptr)
 		{
 			if (!geometry || geometry->GetAppCulled())
 				return false;
@@ -268,6 +349,7 @@ namespace DX12Native
 				validBones[i] = Finite(bones[i]);
 			}
 			const uint32_t boneBase = uint32_t(out.bones.size()), vertexBase = uint32_t(out.vertices.size());
+			auto* cached = cache ? cache->Prepare(out.parts, reinterpret_cast<uintptr_t>(geometry), count, validBones) : nullptr;
 			std::vector<Vertex> vertices(count);
 			std::vector<bool> validVertices(count, false);
 			CasterBounds localBounds;
@@ -280,22 +362,16 @@ namespace DX12Native
 					std::memcpy(vertex.position.data(), data, sizeof(vertex.position));
 				if (!Finite(vertex.position))
 					continue;
-				std::array<uint16_t, 4> packedWeights{};
-				std::memcpy(packedWeights.data(), data + offset, sizeof(packedWeights));
-				const auto* indices = data + offset + sizeof(packedWeights);
-				float total = 0;
-				for (size_t lane = 0; lane < vertex.weights.size(); ++lane) {
-					const auto bone = indices[lane];
-					const float weight = DirectX::PackedVector::XMConvertHalfToFloat(packedWeights[lane]);
-					if (!std::isfinite(weight) || weight <= 0 || bone >= validBones.size() || !validBones[bone])
-						continue;
-					vertex.bones[lane] = boneBase + bone;
-					vertex.weights[lane] = weight;
-					total += weight;
-				}
-				if (!std::isfinite(total) || total <= 1e-6f)
+				CachedInfluence temporary;
+				auto& influence = cached ? cached->vertices[i] : temporary;
+				if (!influence.initialized || std::memcmp(influence.packed.data(), data + offset, influence.packed.size()) != 0)
+					DecodeInfluence(influence, data + offset, validBones);
+				vertex.weights = influence.weights;
+				for (size_t lane = 0; lane < vertex.weights.size(); ++lane)
+					if (influence.acceptedLanes & (1u << lane))
+						vertex.bones[lane] = boneBase + influence.bones[lane];
+				if (!influence.valid)
 					continue;
-				for (auto& weight : vertex.weights) weight /= total;
 				validVertices[i] = true;
 				localBounds.IncludePoint(vertex.position);
 			}
@@ -335,7 +411,7 @@ namespace DX12Native
 			return true;
 		}
 
-		static Snapshot Capture(bool playerOnly)
+		static Snapshot Capture(bool playerOnly, InfluenceCache& cache)
 		{
 			ZoneScopedN("DX12::Characters::EngineCapture");
 			Snapshot result;
@@ -350,7 +426,7 @@ namespace DX12Native
 				++actors;
 				Util::ForEachGeometry(root.get(), [&](RE::BSGeometry* geometry) {
 					if (result.parts < kMaxParts && result.vertices.size() < kMaxVertices &&
-						!CapturePart(geometry, result))
+						!CapturePart(geometry, result, false, &cache))
 						++result.rejected;
 				});
 			};
@@ -366,6 +442,7 @@ namespace DX12Native
 				});
 				TracyPlot("DX12.Characters.NPCActorsCaptured", int64_t(actors));
 			}
+			cache.Trim(result.parts);
 			return result;
 		}
 
@@ -497,6 +574,8 @@ namespace DX12Native
 			movers.clear();
 			seenMovers.clear();
 			moverMeshes.clear();
+			for (auto& cache : actorInfluences)
+				cache.Trim(0);
 		}
 		std::shared_ptr<const CharacterCasterFrame> Get(uint32_t frame, uint32_t scope) const
 		{
@@ -623,7 +702,7 @@ namespace DX12Native
 					failure = "Character caster frame pool busy";
 					return;
 				}
-				auto snapshot = Capture(group == 1u);
+				auto snapshot = Capture(group == 1u, actorInfluences[group]);
 				rejectedParts += snapshot.rejected;
 				if (snapshot.vertices.empty() || snapshot.indices.empty()) {
 					failure = "No admitted character parts";
@@ -1021,6 +1100,7 @@ namespace DX12Native
 		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
+		std::array<InfluenceCache, 2> actorInfluences{};
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion;
