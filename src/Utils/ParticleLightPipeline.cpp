@@ -865,6 +865,7 @@ namespace ParticleLighting
 			NativeEmitter emitter;
 			emitter.sourceOrdinal = emitterOrdinals.try_emplace(observed.node.get(), uint32_t(emitterOrdinals.size())).first->second;
 			emitter.billboard = observed.billboard;
+			emitter.radiusMultiplier = observed.radiusMult;
 			if (classify) {
 				LightData classified{};
 				classify(classified, *observed.node);
@@ -914,8 +915,7 @@ namespace ParticleLighting
 					// Feature overrides may read engine/UI state; apply at the
 					// observation boundary, not from arbitrary pool threads.
 					Feature::ApplyPointLightColorOverrides(color);
-					emitter.samples.push_back({ { p.x, p.y, p.z }, color * alpha * controls.ParticleBrightness,
-						raw.radii[i] * raw.sizes[i] * observed.radiusMult * controls.ParticleRadius, raw.radii[i] * raw.sizes[i] });
+					emitter.samples.push_back({ { p.x, p.y, p.z }, color, raw.radii[i] * raw.sizes[i], alpha });
 				}
 			}
 			sampleCount += emitter.samples.size();
@@ -995,17 +995,17 @@ namespace ParticleLighting
 				if (count) {
 					const auto average = positionSum / float(count);
 					const auto delta = (sample.position - eye) - average;
-					const float radiusDiff = std::abs(cluster.radius / float(count) - sample.comparisonRadius);
+					const float radiusDiff = std::abs(cluster.radius / float(count) - sample.radius);
 					if (radiusDiff + std::sqrt(delta.Dot(delta)) > controls.ParticleClusterThreshold ||
 						!controls.EnableParticleLightsOptimization)
 						flush();
 				}
 				if (!count)
 					cluster = emitter.MakeLight();
-				peak.Consider(sample.emission, emitter.fade);
+				peak.Consider(sample.emission * sample.alpha * controls.ParticleBrightness, emitter.fade);
 				if (members.empty() || members.back() != ordinal)
 					members.push_back(ordinal);
-				cluster.radius += sample.radius;
+				cluster.radius += sample.radius * emitter.radiusMultiplier * controls.ParticleRadius;
 				positionSum += sample.position - eye;
 				++count;
 			}

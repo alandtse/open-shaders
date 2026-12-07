@@ -72,7 +72,7 @@ namespace ParticleLighting
 		struct NativeSample
 		{
 			float3 position{}, emission{};
-			float radius = 0.0f, comparisonRadius = 0.0f;
+			float radius = 0.0f, alpha = 1.0f;
 		};
 		struct NativeEmitter
 		{
@@ -82,7 +82,7 @@ namespace ParticleLighting
 			// emitter. Keep the aligned GPU record out of the CPU snapshot.
 			float4 nativeSpot{};
 			decltype(LightData::lightFlags) lightFlags{};
-			float fade = 1.0f;
+			float fade = 1.0f, radiusMultiplier = 1.0f;
 			bool billboard = false;
 
 			LightData MakeLight() const
