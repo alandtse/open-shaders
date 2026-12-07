@@ -1,5 +1,6 @@
 #include "SnowDeformation/BlanketRaise.hlsli"
 #include "SnowDeformation/Coverage.hlsli"
+#include "SnowDeformation/Surface.hlsli"
 #include "SnowDeformation/UpdateParams.hlsli"
 
 #define STAMP_WORDS 3
@@ -13,6 +14,12 @@ Texture2D<float> CoarseField : register(t6);
 SamplerState FieldSampler : register(s1);
 
 RWTexture2D<float> Field : register(u0);
+
+static const float GroundShoulder[8] = { 0.4, 0.35, 0.15, 0.2, 0.45, 0.45, 0.35, 0.4 };
+static const float GroundChurn[8] = { 1.0, 0.55, 0.4, 0.6, 0.5, 0.3, 0.4, 0.0 };
+static const float GroundRimNoise[8] = { 1.0, 0.3, 0.6, 0.4, 0.5, 0.2, 0.5, 0.0 };
+static const float GroundReposeSlope[8] = { 1.19175, 2.0, 0.67, 1.0, 1.4, 1.4, 1.3, 1.0 };
+static const float GroundReposeRate[8] = { 1.0, 0.3, 1.5, 1.0, 0.5, 0.5, 0.7, 0.0 };
 
 float BeforeAt(int2 texel)
 {
@@ -108,18 +115,27 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	GroupMemoryBarrierWithGroupSync();
 
 	float height = 0.0;
+	uint kind = SD_SNOW;
 	[branch] if (!clear)
 	{
 		[branch] if (!fresh)
-			height = BeforeAt(int2(texel)) * Control.x;
+		{
+			const float before = BeforeAt(int2(texel));
+			kind = SDDecodeKind(before);
+			height = SDDecodeHeight(before) * SurfaceResponse[kind].w;
+		}
 		else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5)
 		{
 			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) * (1.0 / FIELD_TEXELS);
 			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
+			kind = height == 0.0 ? SD_SNOW : SDDecodeKind(SDDominantPackedValue(CoarseField, coarseTexel * FIELD_TEXELS));
+			if (SurfaceResponse[kind].w == 0.0)
+				height = 0.0;
 		}
 	}
 
 	float target = 0.0;
+	uint targetKind = SD_SNOW;
 	float snowCover = -1.0;
 	float raise = -1.0;
 	float churn = 0.0;
@@ -147,12 +163,15 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float4 shape = StampShape[i];
 		const float4 motion = StampMotion[i];
 		const float4 surface = StampSurface[i];
+		if (surface.w == -1.0)
+			continue;
+		const bool groundOnly = surface.w == -2.0;
 
 		const float halfLength = max(stamp.z, 1e-3);
 		const float distance = StampDistance(SweptDelta(windowPosition, stamp.xy, motion.xy), stamp, shape);
 		const float press = 1.0 - smoothstep(halfLength * Control.w, halfLength, distance);
 
-		[branch] if (surface.z > 0.5)
+		[branch] if (surface.z > 0.5 && surface.z < 1.5)
 		{
 			const float meltHere = stamp.w * press;
 			if (meltHere > melt) {
@@ -171,7 +190,20 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 			rim = shape.w * bump * bump;
 		}
 
-		if (press <= 0.0 && rim <= 0.0)
+		const uint ground = surface.z > 1.5 ? min((uint)(surface.z - 1.0), 7u) : SD_SNOW;
+		const float4 response = SurfaceResponse[ground];
+		float groundPress = 0.0;
+		float groundRim = 0.0;
+		if (ground != SD_SNOW && response.x > 0.0) {
+			const float groundDistance = distance / max(response.y, 0.25);
+			groundPress = 1.0 - smoothstep(halfLength * GroundShoulder[ground], halfLength, groundDistance);
+			if (shape.w > 0.0 && rimSpan > 0.0) {
+				const float u = (groundDistance - halfLength) / (groundDistance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
+				const float bump = saturate(1.0 - u * u);
+				groundRim = shape.w * bump * bump;
+			}
+		}
+		if (press <= 0.0 && rim <= 0.0 && groundPress <= 0.0 && groundRim <= 0.0)
 			continue;
 
 		if (!noiseReady) {
@@ -191,17 +223,33 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 				raise = RaiseAt(worldPosition, FieldSampler);
 			carve = surface.w > 0.5 ? max(raise - (surface.w - 1.0), 0.0) : min(carve, raise);
 		}
-		const float profile = (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
-		if (abs(profile) > abs(target))
+		if (groundOnly && snow >= 0.5)
+			continue;
+		const float snowProfile = groundOnly ? 0.0 : (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
+		const float groundProfile = ground == SD_SNOW ? 0.0 :
+		                                                (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[ground] * rimNoise, 0.0) -
+															stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[ground] * churn, 0.0)) *
+		                                                    (1.0 - saturate(snow));
+		const float profile = snowProfile + groundProfile;
+		if (abs(profile) > abs(target)) {
 			target = profile;
+			targetKind = ground != SD_SNOW && snow < 0.5 && abs(groundProfile) > 0.0 ? ground : SD_SNOW;
+		}
 	}
 
-	if (target < 0.0 && target < height)
+	if (target != 0.0 && kind != targetKind && abs(target) >= 0.02) {
+		height = 0.0;
+		kind = targetKind;
+	}
+	if (target < 0.0 && target < height) {
 		height = target;
-	else if (target > 0.0 && target > height && height >= 0.0)
+		kind = targetKind;
+	} else if (target > 0.0 && target > height && height >= 0.0) {
 		height = target;
+		kind = targetKind;
+	}
 
-	[branch] if (melt > 0.0 && Coarse.w > 0.0)
+	[branch] if (melt > 0.0 && Coarse.w > 0.0 && kind == SD_SNOW)
 	{
 		const float remains = pow(max(1.0 - melt, 0.0), Coarse.w);
 		height = meltFloor + (height - meltFloor) * remains;
@@ -209,17 +257,21 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 
 	[branch] if (!clear && !fresh && target == 0.0 && Options.w > 0.0)
 	{
-		const float maxStep = cellSize * Shape.w;
-		const float n0 = BeforeAt(int2(texel) + int2(-1, 0));
-		const float n1 = BeforeAt(int2(texel) + int2(1, 0));
-		const float n2 = BeforeAt(int2(texel) + int2(0, -1));
-		const float n3 = BeforeAt(int2(texel) + int2(0, 1));
+		const float maxStep = cellSize * (kind == SD_SNOW ? Shape.w : GroundReposeSlope[kind]);
+		const float v0 = BeforeAt(int2(texel) + int2(-1, 0));
+		const float v1 = BeforeAt(int2(texel) + int2(1, 0));
+		const float v2 = BeforeAt(int2(texel) + int2(0, -1));
+		const float v3 = BeforeAt(int2(texel) + int2(0, 1));
+		const float n0 = v0 != 0.0 && SDDecodeKind(v0) != kind ? height : SDDecodeHeight(v0) * SurfaceResponse[kind].w;
+		const float n1 = v1 != 0.0 && SDDecodeKind(v1) != kind ? height : SDDecodeHeight(v1) * SurfaceResponse[kind].w;
+		const float n2 = v2 != 0.0 && SDDecodeKind(v2) != kind ? height : SDDecodeHeight(v2) * SurfaceResponse[kind].w;
+		const float n3 = v3 != 0.0 && SDDecodeKind(v3) != kind ? height : SDDecodeHeight(v3) * SurfaceResponse[kind].w;
 		float pull = sign(n0 - height) * max(abs(n0 - height) - maxStep, 0.0);
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);
 		pull += sign(n3 - height) * max(abs(n3 - height) - maxStep, 0.0);
-		height += pull * 0.25 * Options.w;
+		height += pull * 0.25 * saturate(Options.w * GroundReposeRate[kind]);
 	}
 
-	Field[texel] = clear ? 0.0 : height;
+	Field[texel] = clear || SurfaceResponse[kind].w == 0.0 ? 0.0 : SDPackSurface(height, kind);
 }

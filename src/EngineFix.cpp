@@ -8,6 +8,7 @@
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
+#include "EngineFixes/ShadowCasterFlagFix.h"
 #include "EngineFixes/ShadowParabolicNullAccumulatorFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
@@ -23,6 +24,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static LightListSearchFix lightListSearchFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
 	static EmptyOverlayCullFix emptyOverlayCullFix;
+	static ShadowCasterFlagFix shadowCasterFlagFix;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 	static ShadowParabolicNullAccumulatorFix shadowParabolicNullAccumulatorFix;
@@ -39,6 +41,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&LODBlendRingFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
+		&shadowCasterFlagFix,
 		&shadowmapCascadeCullingFix,
 		&shadowmapRasterizerFix,
 		&shadowParabolicNullAccumulatorFix,

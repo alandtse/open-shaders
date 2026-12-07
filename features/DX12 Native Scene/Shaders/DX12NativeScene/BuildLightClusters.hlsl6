@@ -11,6 +11,8 @@ cbuffer ClusterFrame : register(b0)
 	uint PreparedCount;
 	uint UseDirtyIndices;
 	uint RebuildStatic;
+	uint DirectBase;
+	uint DirectStride;
 };
 
 StructuredBuffer<float4> LightSpheres : register(t0);
@@ -51,6 +53,8 @@ groupshared float4 WorldSpheres[kClusterLightLimit];
 	const float3 upper = lower + CellExtent.xyz;
 	const uint offset = NativeClusterOffset(cluster);
 	uint visible = 0;
+	const uint directOffset = DirectBase + cluster * DirectStride;
+	uint pendingIndex = 0u;
 	for (uint word = 0; word < kClusterMaskWords; ++word) {
 		const uint staticIndex = cluster * kClusterMaskWords + word;
 		const uint wordStart = word * 32u;
@@ -75,9 +79,14 @@ groupshared float4 WorldSpheres[kClusterLightLimit];
 		}
 		uint bits = mask;
 		uint ordinal = visible;
-		while (bits != 0u && ordinal < kClusterDirectIndices) {
+		while (bits != 0u) {
 			const uint light = wordStart + uint(firstbitlow(bits));
-			ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
+			if (ordinal < kClusterDirectIndices)
+				ClusterWords[NativeClusterTexel(offset + 1 + 2 * kClusterMaskWords + ordinal)] = light;
+			if ((ordinal & 1u) == 0u)
+				pendingIndex = light;
+			else
+				ClusterWords[NativeClusterTexel(directOffset + ordinal / 2u)] = pendingIndex | (light << 16u);
 			bits &= bits - 1u;
 			++ordinal;
 		}
@@ -85,5 +94,7 @@ groupshared float4 WorldSpheres[kClusterLightLimit];
 		ClusterWords[NativeClusterTexel(offset + 1 + 2 * word)] = mask;
 		ClusterWords[NativeClusterTexel(offset + 2 + 2 * word)] = visible;
 	}
+	if ((visible & 1u) != 0u)
+		ClusterWords[NativeClusterTexel(directOffset + visible / 2u)] = pendingIndex;
 	ClusterWords[NativeClusterTexel(offset)] = visible;
 }

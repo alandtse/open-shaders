@@ -100,7 +100,9 @@ class ArtifactTests(unittest.TestCase):
         from hlslkit.shader_digest import combine_hashes, compute_shader_content_digest, hash_string, to_hex
 
         digest = combine_hashes(compute_shader_content_digest(self.shaders / "Sky.hlsl", self.shaders), hash_string(""))
-        (self.cache / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": {"Sky/1.pso": to_hex(digest)}}))
+        manifest = json.loads((self.cache / "Manifest.json").read_text())
+        manifest["entries"]["Sky/1.pso"] = to_hex(digest)
+        (self.cache / "Manifest.json").write_text(json.dumps(manifest))
         with self.assertRaisesRegex(ValueError, "permutation digests"):
             self.verify()
 
@@ -127,6 +129,15 @@ class ArtifactTests(unittest.TestCase):
     def test_source_changed_after_compilation_is_rejected(self):
         (self.shaders / "Sky.hlsl").write_text("changed source")
         with self.assertRaisesRegex(ValueError, "permutation digests"):
+            self.verify()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
+    def test_intact_replacement_bytecode_fails_the_pack_hash(self):
+        blob = self.cache / "Sky/1.pso"
+        data = bytearray(blob.read_bytes())
+        data[4] ^= 1
+        blob.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Recorded bytecode hashes"):
             self.verify()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
@@ -163,13 +174,21 @@ class ArtifactTests(unittest.TestCase):
         log.write_text("previous session")
         reference = self.root / "reference"
         shutil.copytree(self.cache, reference)
+        installed = self.root / verifier.PACK_PATH
+        installed.parent.mkdir(parents=True)
+        self.cache.rename(installed)
         snapshot = verifier.take_snapshot(self.root, reference, log, "SE")
         self.assertEqual(snapshot["previousLogStart"], "previous session")
         self.assertIn("SKSE/Plugins/CommunityShaders.dll", snapshot["installation"])
+        writable = self.root / "overwrite/ShaderCache"
+        writable.mkdir(parents=True)
+        (writable / "local.pso").write_bytes(dxbc())
+        with self.assertRaisesRegex(ValueError, "Writable shader cache"):
+            verifier.take_snapshot(self.root, reference, log, "SE", writable)
         with self.assertRaisesRegex(ValueError, "separate fresh build"):
-            verifier.take_snapshot(self.root, self.cache, log, "SE")
-        (self.cache / "Sky/1.pso").write_bytes(dxbc() + b"rewritten")
-        with self.assertRaisesRegex(ValueError, "Installed vs shipped bytecode"):
+            verifier.take_snapshot(self.root, installed, log, "SE")
+        (installed / "Sky/1.pso").write_bytes(dxbc() + b"rewritten")
+        with self.assertRaisesRegex(ValueError, "Installed vs shipped files"):
             verifier.take_snapshot(self.root, reference, log, "SE")
 
     @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
@@ -218,7 +237,7 @@ class RuntimeTests(unittest.TestCase):
         self.log = "[19:00:00] [I] [XSEPlugin.cpp:55] Loaded CommunityShaders 2-13-0-0\n[I] Using disk cache\n"
         self.status = {"compiling": False, "failedTasks": 0, "currentFailedCount": 0,
                        "digestMissTasks": 0, "totalTasks": 10, "completedTasks": 10,
-                       "diskHitTasks": 10, "digestHitTasks": 10, "cacheMismatches": [],
+                       "diskHitTasks": 10, "digestHitTasks": 10, "precompiledHitTasks": 10, "cacheMismatches": [],
                        "diskCacheHeld": False, "featureSetChanged": False, "featureSetRevertPending": False}
 
     def test_clean_session_and_unrelated_effect_error(self):
@@ -250,7 +269,7 @@ class RuntimeTests(unittest.TestCase):
     def test_live_cache_counters_must_prove_reuse(self):
         for key, value in {"compiling": True, "failedTasks": 1, "currentFailedCount": 1,
                            "digestMissTasks": 1, "totalTasks": 0, "completedTasks": 9,
-                           "diskHitTasks": 9, "digestHitTasks": 0, "diskCacheHeld": True,
+                           "diskHitTasks": 9, "digestHitTasks": 0, "precompiledHitTasks": 0, "diskCacheHeld": True,
                            "cacheMismatches": [{"shortName": "FutureFeature"}]}.items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 verifier.check_runtime_status({**self.status, key: value})
@@ -296,16 +315,16 @@ class RuntimeTests(unittest.TestCase):
             log = root / "CommunityShaders.log"
             log.write_text(self.log)
             cache = {"entries": {"Sky/1.pso": "a" * 32}, "info": self.snapshot["cache"]["info"],
-                     "blobs": {"Sky/1.pso": {"sha256": "same", "mtime_ns": 1}}}
-            snapshot = {**self.snapshot, "schemaVersion": 1, "runtime": "SE", "data": str(root),
+                     "files": {"Sky/1.pso": {"sha256": "same", "mtime_ns": 1}}}
+            snapshot = {**self.snapshot, "schemaVersion": 2, "runtime": "SE", "data": str(root), "writableCache": str(root / "ShaderCache"),
                         "log": str(log), "cache": cache, "installation": {"Shaders/Sky.hlsl": "same"}}
             with patch.object(verifier, "live_status", return_value=self.status), \
                     patch.object(verifier, "installation_hashes", return_value=snapshot["installation"]), \
                     patch.object(verifier, "cache_snapshot", return_value=cache):
                 self.assertEqual(verifier.verify_session(snapshot, "http://localhost:8920")["unchangedEntries"], 1)
                 for label, value in (("entries", {"Sky/1.pso": "b" * 32}),
-                                     ("blobs", {"Sky/1.pso": {"sha256": "same", "mtime_ns": 2}}),
-                                     ("blobs", {**cache["blobs"], "Sky/2.pso": {"sha256": "new", "mtime_ns": 2}})):
+                                     ("files", {"Sky/1.pso": {"sha256": "same", "mtime_ns": 2}}),
+                                     ("files", {**cache["files"], "Sky/2.pso": {"sha256": "new", "mtime_ns": 2}})):
                     with patch.object(verifier, "cache_snapshot", return_value={**cache, label: value}), \
                             self.assertRaisesRegex(ValueError, "changed during game session"):
                         verifier.verify_session(snapshot, "http://localhost:8920")
@@ -336,10 +355,18 @@ class StructureTests(unittest.TestCase):
         self.write_manifest({"Sky/1.pso": self.DIGEST})
 
     def write_manifest(self, entries):
-        (self.cache / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries}), encoding="utf-8")
+        (self.cache / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries, "bytecodeHashes": dict.fromkeys(entries, self.DIGEST)}), encoding="utf-8")
 
     def test_consistent_cache_passes(self):
         self.assertEqual(verifier.verify_structure(self.cache), {"entries": 1})
+
+    def test_standalone_tessellation_uses_the_shared_cso_extension(self):
+        path = self.cache / f"Snow.hlsl.main.{self.DIGEST}.cso"
+        for stage in (3, 4, 5):
+            path.write_bytes(dxbc(stage))
+            verifier.check_dxbc(path)
+        with self.assertRaisesRegex(ValueError, "Wrong shader stage"):
+            verifier.check_dxbc(path, "ds_5_0")
 
     def test_missing_info_ini_fails(self):
         (self.cache / "Info.ini").unlink()

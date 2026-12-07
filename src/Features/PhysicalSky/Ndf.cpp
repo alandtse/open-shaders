@@ -174,8 +174,8 @@ void NdfManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 	noiseInputs.fill(nullptr);
 	for (auto& resource : noiseInputResources)
 		resource = nullptr;
-	a_shaders.Add(generatorProgram, L"Data\\Shaders\\PhysicalSky\\NdfGenerate.cs.hlsl");
-	a_shaders.Add(noiseProgram, L"Data\\Shaders\\PhysicalSky\\NdfNoise.cs.hlsl");
+#define SKY_NDF a_shaders
+#include "ShaderPrograms.def"
 }
 
 const char* NdfManager::GetSettingsTypeName(const NdfSettings& settings)
@@ -309,9 +309,7 @@ static void DrawNdfParameters(NdfGenerationParameters& parameters)
 	ImGui::SliderFloat2(T(TKEY("ndf_base_height_rg"), "Base height RG"), &parameters.baseHeight.x, 0.f, 1.f);
 	Util::HoverTip(T(TKEY("ndf_base_height_rg_tooltip"), "Normalized cloud bottom and top before height variation, as fractions of NDF Height Span above NDF Base Altitude."));
 	if (!SceneWidgetInterceptor::IsArmed()) {
-		bool fromCoverage = parameters.heightFromCoverage != 0u;
-		if (ImGui::Checkbox(T(TKEY("ndf_height_from_coverage"), "Height variation from coverage"), &fromCoverage))
-			parameters.heightFromCoverage = fromCoverage ? 1u : 0u;
+		Util::CheckboxFlag(T(TKEY("ndf_height_from_coverage"), "Height variation from coverage"), parameters.heightFromCoverage);
 		Util::HoverTip(T(TKEY("ndf_height_from_coverage_tooltip"), "Drives bottom height variation from the final coverage instead of its own noise, so base height follows cloud density rather than an independent pattern."));
 	}
 	DrawNdfLayer(T(TKEY("ndf_bottom_height_variation"), "Bottom height variation"), parameters.heightVariation, NdfPower::BeforeRemap);
@@ -742,7 +740,8 @@ void MidCloudMapManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 {
 	valid = false;
 	output = nullptr;
-	a_shaders.Add(shader, L"Data\\Shaders\\PhysicalSky\\MidCloudGenerate.cs.hlsl");
+#define SKY_MID_CLOUD a_shaders
+#include "ShaderPrograms.def"
 }
 
 bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager& textures, const NdfManager& ndf)
@@ -855,7 +854,8 @@ void CirrusMapManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 	outputs = {};
 	for (auto& resource : outputResources)
 		resource = nullptr;
-	a_shaders.Add(weatherProgram, L"Data\\Shaders\\PhysicalSky\\CirrusGenerate.cs.hlsl", {}, "generateWeather");
+#define SKY_CIRRUS a_shaders
+#include "ShaderPrograms.def"
 }
 
 bool CirrusMapManager::ShadersReady(const CirrusSettings&) const

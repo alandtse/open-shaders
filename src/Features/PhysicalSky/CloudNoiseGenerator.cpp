@@ -47,10 +47,8 @@ void CloudNoiseGenerator::SetupResources()
 void CloudNoiseGenerator::CompileShaders(Util::AsyncShaderSet& a_shaders)
 {
 	valid = pending = false;
-	const std::array programs = { std::pair{ &shapeProgram, "generateShape" },
-		std::pair{ &adjustmentProgram, "generateAdjustment" }, std::pair{ &adjustmentMipProgram, "generateAdjustmentMip" } };
-	for (const auto& [program, entry] : programs)
-		a_shaders.Add(*program, L"Data\\Shaders\\PhysicalSky\\CloudNoiseGenerate.cs.hlsl", {}, entry);
+#define SKY_CLOUD_NOISE a_shaders
+#include "ShaderPrograms.def"
 }
 
 bool CloudNoiseGenerator::Update(const CloudNoiseSettings& settings, ID3D11ShaderResourceView* source)

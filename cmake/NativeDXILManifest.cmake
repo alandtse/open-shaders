@@ -1,8 +1,9 @@
 set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTRawSlices
+    ShadowRTSoftSlices
     CharacterSkinning
     BuildLightClusters
-    TraceFogVisibility
+    BuildStaticLightGuide
 )
 set(NATIVE_DXIL_RELATIVE_PATHS)
 foreach(_native_name IN LISTS NATIVE_DXIL_OUTPUT_NAMES)

@@ -4,7 +4,7 @@
 
 #include <atomic>
 
-/** @brief Session-wide opt-in for DX12 Resources and future native features. */
+// Session-wide native DX12 opt-in.
 struct DX12Control final : Feature
 {
 	struct Settings
@@ -19,9 +19,9 @@ struct DX12Control final : Feature
 	// The boot-latched master is the sole activation control.
 	bool IsAlwaysEnabled() const override { return true; }
 	bool SupportsVR() override { return false; }
-	/** @brief Whether native work may be submitted this frame. */
+	// Whether native work may be submitted this frame.
 	bool IsActive() const { return loaded && bootActive.load(std::memory_order_acquire); }
-	/** @brief Light producer ownership is latched at boot, including after a DX12 device failure. */
+	// Light producer ownership is latched at boot, including after a DX12 device failure.
 	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
 	void DrawSettings() override;
 	void LoadSettings(json& input) override;

@@ -6,7 +6,7 @@
 
 namespace NativeLLF
 {
-	/** @brief Exclusive native replacement for baseline Light Limit Fix. */
+	// Exclusive native replacement for baseline Light Limit Fix.
 	class LightingFeature final : public Feature
 	{
 	public:
@@ -16,13 +16,12 @@ namespace NativeLLF
 		std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 		std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-		bool HasShaderDefine(RE::BSShader::Type) override { return true; }
+		bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Lighting; }
 		bool IsCore() const override { return true; }
 		bool IsAlwaysEnabled() const override { return true; }
 		bool IsInMenu() const override { return false; }
 		bool IsInFeatureList() const override { return false; }
 		bool SupportsVR() override { return false; }
-		void DrawSettings() override;
 		void RegisterUxActions() override;
 		void LoadSettings(json& input) override;
 		void SaveSettings(json& output) override;
@@ -37,15 +36,15 @@ namespace NativeLLF
 		void Reset() override;
 		void OnSceneTransitionReset(bool opening) override;
 
-		/** @brief Carry existing controls forward when the native settings section is absent. */
-		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed, bool directionalHair);
+		// Carry existing controls forward when the native settings section is absent.
+		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
 
 	private:
 		void ApplySettings();
+		void EnforceFixedSettings();
 
 		ParticleLighting::Settings particleSettings;
 		Util::PlacedLightSettings placedSettings;
-		bool sunLitHair = true;
 		bool hasNativeSettings = false;
 	};
 }

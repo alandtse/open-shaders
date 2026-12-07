@@ -235,7 +235,9 @@ public:
 		static constexpr float WIND_MESH_MIN_CONTROL_WIDTH_EM = 5.0f;
 		static constexpr float PRESET_BROWSER_MIN_WIDTH = 720.0f;
 		static constexpr float PRESET_DIALOG_WIDTH = 900.0f;
+		static constexpr float PRESET_CREATE_DIALOG_WIDTH = 960.0f;
 		static constexpr float PRESET_DIALOG_HEIGHT = 720.0f;
+		static constexpr float PRESET_EXPORT_LIST_HEIGHT_RATIO = 0.55f;
 		static constexpr float PRESET_STACKED_LIST_RATIO = 0.5f;
 		static constexpr float PALETTE_SWATCH_SIZE = 24.0f;
 		static constexpr float PALETTE_SWATCH_SPACING = 4.0f;
@@ -353,6 +355,8 @@ public:
 		static constexpr float FEATURE_ROW_CATEGORY_ICON_SCALE = 0.95f;  // Category icon edge in the Alphabetical list, relative to the line height
 		static constexpr float FEATURE_ROW_CATEGORY_ICON_ALPHA = 0.55f;  // ... and its dimming
 		static constexpr float FEATURE_ROW_PIN_SCALE = 0.75f;            // Pin glyph beside a pinned feature's name, as a share of the font size
+		static constexpr float FEATURE_ROW_EDIT_ALPHA = 0.38f;
+		static constexpr float FEATURE_ROW_EDIT_FADE_LIMIT = 0.20f;
 
 		// Settings page constants (sizes are 1080p baseline, scaled by Util::GetUIScale())
 		static constexpr float SETTINGS_NAV_GROUP_SPACING = 6.0f;  // Gap above each group label after the first

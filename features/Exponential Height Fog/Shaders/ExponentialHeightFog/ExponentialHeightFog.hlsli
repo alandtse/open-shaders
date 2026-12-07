@@ -25,16 +25,11 @@ Texture3D<float4> ExponentialHeightFogIntegratedLightScatteringFar : register(t2
 
 namespace ExponentialHeightFog
 {
-	static const float MinDistanceHazeFadeDistance = 1.0f;
-
 	float4 ApplyDistanceHaze(float4 heightFog, float3 hazeColor, float3 viewToPos)
 	{
 		[branch] if (SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0f)
 		{
-			float horizontalDistance = length(viewToPos.xy);
-			float hazeDistance = max(horizontalDistance - SharedData::exponentialHeightFogSettings.distanceHazeStartDistance, 0.0f);
-			float fadeDistance = max(SharedData::exponentialHeightFogSettings.distanceHazeFadeDistance, MinDistanceHazeFadeDistance);
-			float hazeOpacity = saturate(SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity) * smoothstep(0.0f, fadeDistance, hazeDistance);
+			float hazeOpacity = GetDistanceHazeOpacity(viewToPos);
 			float visibleHazeOpacity = hazeOpacity * (1.0f - heightFog.a);
 			float combinedOpacity = heightFog.a + visibleHazeOpacity;
 			if (visibleHazeOpacity > 0.0f)
@@ -43,20 +38,14 @@ namespace ExponentialHeightFog
 		return heightFog;
 	}
 
-	float GetVanillaFogFade(float vanillaFogFade)
-	{
-		return SharedData::exponentialHeightFogSettings.respectVanillaFogFade != 0 ? vanillaFogFade : 1.0f;
-	}
-
-	float GetLinearVanillaFogFade(float vanillaFogFade)
-	{
-		float fogFade = GetVanillaFogFade(vanillaFogFade);
-		return ENABLE_LL ? Color::AuthoredGammaToLinear(fogFade.xxx).x : fogFade;
-	}
-
 	bool ShouldDisableVanillaFog()
 	{
 		return SharedData::exponentialHeightFogSettings.enabled && SharedData::exponentialHeightFogSettings.disableVanillaFog != 0;
+	}
+
+	bool ShouldLayerVanillaFog()
+	{
+		return SharedData::exponentialHeightFogSettings.enabled && !ShouldDisableVanillaFog();
 	}
 
 	uint GetEyeIndexFromCameraWS(float3 cameraWS)
@@ -182,6 +171,8 @@ namespace ExponentialHeightFog
 		return CompositeFogScattering(analyticalFog, volume);
 	}
 
+	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor);
+
 	float4 GetExponentialHeightFogInternal(float3 positionWS, float3 cameraWS, float3 fogColor, bool useScreenPosition, float4 screenPosition, bool applyVolumetricFog)
 	{
 #if defined(PHYSICAL_SKY)
@@ -190,11 +181,9 @@ namespace ExponentialHeightFog
 			return 0.0;
 #endif
 		float fogHeightFalloff = SharedData::exponentialHeightFogSettings.fogHeightFalloff * 0.001f;
-		float fogDensity = GetHeightFogDensity();
-		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0)
-			fogDensity *= SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale;
+		float fogDensity = GetAnalyticalFogDensity();
 		float fogHeightFalloff2 = SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
-		float fogDensity2 = SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+		float fogDensity2 = GetAnalyticalFogDensity2();
 		uint eyeIndex = GetEyeIndexFromCameraWS(cameraWS);
 		if (fogDensity <= 0.0f && fogDensity2 <= 0.0f && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity <= 0.0f)
 			return 0.0f.xxxx;
@@ -236,21 +225,27 @@ namespace ExponentialHeightFog
 
 		float expFogFactor = (fogDensity > 0.0f || fogDensity2 > 0.0f) ? saturate(exp2(-exponentialHeightLineIntegral)) : 1.0f;
 
-		float3 fogInscatteringColor = 0.0f.xxx;
-		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0) {
-			fogInscatteringColor = GetFogAmbientColor(viewToPosLength);
-		} else if (SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f) {
-			if (!SharedData::InInterior) {
-				fogColor = Color::Fog(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb);
-#if defined(IBL)
-				if (SharedData::iblSettings.EnableIBL)
-					fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
-#endif
-			}
-			float3 originalFogColor = lerp(fogColor, Color::GamutTransform(SharedData::exponentialHeightFogSettings.originalFogColorOverride.rgb), SharedData::exponentialHeightFogSettings.originalFogColorOverride.a);
-			fogInscatteringColor = originalFogColor * SharedData::exponentialHeightFogSettings.originalFogColorAmount;
+		fogColor = GetInscatteringColor(positionWS, viewToPosLength, fogColor);
+		float4 analyticalFog = float4(fogColor * (1.0f - expFogFactor), 1.0f - expFogFactor);
+		float4 combinedFog;
+		if (!applyVolumetricFog) {
+			combinedFog = float4(analyticalFog.a > EPSILON_DIVISION ? analyticalFog.rgb / analyticalFog.a : 0.0f.xxx, analyticalFog.a);
+		} else {
+			combinedFog = useScreenPosition ? CombineVolumetricFog(analyticalFog, screenPosition, volumeSize) : CombineVolumetricFog(analyticalFog, positionWS, eyeIndex, volumeSize);
 		}
-		fogInscatteringColor += Color::GamutTransform(SharedData::exponentialHeightFogSettings.fogInscatteringColor.rgb) * SharedData::exponentialHeightFogSettings.fogInscatteringColor.a;
+		return ApplyDistanceHaze(combinedFog, fogColor, viewToPos);
+	}
+
+	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor)
+	{
+		if (!SharedData::InInterior && !SharedData::exponentialHeightFogSettings.useVanillaFogSettings && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f) {
+			fogColor = Color::Fog(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb);
+#if defined(IBL)
+			if (SharedData::iblSettings.EnableIBL)
+				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
+#endif
+		}
+		float3 fogInscatteringColor = GetBaseInscatteringColor(viewToPosLength, fogColor);
 
 #if defined(IBL) || defined(DYNAMIC_CUBEMAPS)
 		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0) {
@@ -279,7 +274,7 @@ namespace ExponentialHeightFog
 
 		float3 directionalInscattering = 0;
 
-		float3 viewDirection = viewToPos * viewToPosLengthInv;
+		float3 viewDirection = positionWS * rcp(max(viewToPosLength, 1e-4f));
 
 		// Calculate directional light inscattering using Henyey-Greenstein phase function
 		if (SharedData::exponentialHeightFogSettings.directionalInscatteringMultiplier > 0) {
@@ -300,14 +295,7 @@ namespace ExponentialHeightFog
 		}
 
 		fogColor += directionalInscattering;
-		float4 analyticalFog = float4(fogColor * (1.0f - expFogFactor), 1.0f - expFogFactor);
-		float4 combinedFog;
-		if (!applyVolumetricFog) {
-			combinedFog = float4(analyticalFog.a > EPSILON_DIVISION ? analyticalFog.rgb / analyticalFog.a : 0.0f.xxx, analyticalFog.a);
-		} else {
-			combinedFog = useScreenPosition ? CombineVolumetricFog(analyticalFog, screenPosition, volumeSize) : CombineVolumetricFog(analyticalFog, positionWS, eyeIndex, volumeSize);
-		}
-		return ApplyDistanceHaze(combinedFog, fogColor, viewToPos);
+		return fogColor;
 	}
 
 	float4 GetExponentialHeightFog(float3 positionWS, float3 cameraWS, float3 fogColor)
@@ -333,11 +321,9 @@ namespace ExponentialHeightFog
 	float GetSunlightFogAttenuation(float3 positionWS, float3 cameraWS)
 	{
 		float fogHeightFalloff = SharedData::exponentialHeightFogSettings.fogHeightFalloff * 0.001f;
-		float fogDensity = GetHeightFogDensity();
-		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0)
-			fogDensity *= SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale;
+		float fogDensity = GetAnalyticalFogDensity();
 		float fogHeightFalloff2 = SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
-		float fogDensity2 = SharedData::exponentialHeightFogSettings.fogDensity2 * 0.001f;
+		float fogDensity2 = GetAnalyticalFogDensity2();
 		if (fogDensity <= 0.0f && fogDensity2 <= 0.0f) {
 			return 1.0f;
 		}

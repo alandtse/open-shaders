@@ -1582,7 +1582,10 @@ void Menu::ProcessInputEventQueue()
 				return false;
 			};
 
-			if (!event.IsPressed()) {
+			if (key == VK_ESCAPE && !wasCapturingHotkey && HomePageRenderer::ShouldShowFirstTimeSetup()) {
+				if (!event.IsPressed() && !settings.ToggleKey.empty())
+					HomePageRenderer::MarkFirstTimeSetupComplete();
+			} else if (!event.IsPressed()) {
 				struct HotkeyAction
 				{
 					std::vector<InputCombo>* settingKey;

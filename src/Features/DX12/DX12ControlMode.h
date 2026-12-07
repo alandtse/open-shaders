@@ -1,51 +1,56 @@
 #pragma once
 
-#include <cstdint>
+#include <algorithm>
 #include <cmath>
 
 namespace DX12Native
 {
-	inline constexpr uint32_t kShadowPromotionThreshold = 4;
-	constexpr bool ShadowEligible(bool authored, uint32_t distinctSources)
+	inline constexpr float kOverdriveStaticShadowReach = 1.2f;
+
+	struct ShadowExecutionPolicy
 	{
-		return authored || distinctSources >= kShadowPromotionThreshold;
-	}
-	// Particle provenance cannot promote a light when Overdrive is disabled.
-	constexpr bool ShadowEligible(bool authored, uint32_t nonParticleSources, bool hasParticles, bool overdrive)
+		bool authoredOnly;
+		float staticReach;
+		float dynamicReach;
+		float proximityScale;
+
+		constexpr bool AcceptsSource(bool authored) const { return !authoredOnly || authored; }
+		constexpr bool Admit(bool authored, bool spatiallyRelevant, bool dynamicallyRelevant) const
+		{
+			return AcceptsSource(authored) && (spatiallyRelevant || dynamicallyRelevant);
+		}
+	};
+
+	constexpr ShadowExecutionPolicy ExecutionPolicy(bool overdrive)
 	{
-		return ShadowEligible(authored, nonParticleSources) || (hasParticles && overdrive);
+		const float reach = overdrive ? kOverdriveStaticShadowReach : 1.0f;
+		return { !overdrive, reach, reach, 1.0f };
 	}
-	// Admission follows the emitter's own illumination volume, not camera reach.
-	inline bool ProximityShadowEligible(double distanceSquared, double radius, bool previouslyInside)
+
+	constexpr float StaticShadowReach(bool overdrive) { return ExecutionPolicy(overdrive).staticReach; }
+
+	// The same stabilized illumination radius governs entry and exit, independently of shadow reach.
+	inline bool ProximityShadowEligible(double distanceSquared, double radius, const ShadowExecutionPolicy& policy)
 	{
 		if (!std::isfinite(distanceSquared) || distanceSquared < 0.0 || !std::isfinite(radius) || radius <= 0.0)
 			return false;
-		// Enter at 150% of the stabilized light radius; preserve 10% relative exit hysteresis.
-		constexpr double activationScale = 1.50;
-		constexpr double exitHysteresis = 1.10;
-		const double boundary = radius * activationScale * (previouslyInside ? exitHysteresis : 1.0);
+		const double boundary = radius * policy.proximityScale;
 		return distanceSquared <= boundary * boundary;
 	}
-	// Reserve a surface visibility slot before admission to the tracing radius.
-	inline bool ProximityPrewarmEligible(double distanceSquared, double radius)
+
+	// Test influence overlap, not just the cell containing the emitter's origin.
+	inline bool ShadowInfluenceIntersectsTile(double x, double y, double radius, double tileX, double tileY, double size)
 	{
-		return std::isfinite(distanceSquared) && distanceSquared >= 0.0 &&
-			std::isfinite(radius) && radius > 0.0 && distanceSquared <= 4.0 * radius * radius;
+		if (!(size > 0.0) || !(radius > 0.0) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius))
+			return false;
+		const double left = tileX * size, bottom = tileY * size;
+		const double dx = x - std::clamp(x, left, left + size);
+		const double dy = y - std::clamp(y, bottom, bottom + size);
+		return dx * dx + dy * dy <= radius * radius;
 	}
-	// Scale only the surface shadow reach, never the light's illumination.
-	inline constexpr uint32_t kProximityReachFrames = 30;
-	constexpr float ProximityReachScale(uint32_t elapsedFrames)
-	{
-		const float t = elapsedFrames >= kProximityReachFrames ? 1.0f :
-			float(elapsedFrames) / float(kProximityReachFrames);
-		return t * t * (3.0f - 2.0f * t);
-	}
-	static_assert(ProximityReachScale(0) == 0.0f);
-	static_assert(ProximityReachScale(kProximityReachFrames / 2) == 0.5f);
-	static_assert(ProximityReachScale(kProximityReachFrames) == 1.0f);
-	static_assert(!ShadowEligible(false, 0, true, false));
-	static_assert(ShadowEligible(false, 0, true, true));
-	static_assert(ShadowEligible(true, 0, true, false));
-	static_assert(ShadowEligible(false, 4, true, false));
-	static_assert(!ShadowEligible(false, 3, true, false));
+
+	static_assert(ExecutionPolicy(false).authoredOnly);
+	static_assert(!ExecutionPolicy(true).authoredOnly);
+	static_assert(ExecutionPolicy(false).staticReach == 1.0f && ExecutionPolicy(false).dynamicReach == 1.0f);
+	static_assert(ExecutionPolicy(true).staticReach == 1.2f && ExecutionPolicy(true).dynamicReach == 1.2f);
 }

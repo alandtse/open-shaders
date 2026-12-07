@@ -17,7 +17,7 @@
 
 namespace DX12Native
 {
-	/** @brief Borrowed rigid CPU arrays, valid only inside the SCM cull callback. */
+	// Borrowed rigid CPU arrays, valid only inside the SCM cull callback.
 	struct RuntimeGeometryCandidate
 	{
 		std::string referenceKey, shapeName;
@@ -25,13 +25,13 @@ namespace DX12Native
 		const uint8_t* vertices = nullptr;
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
-		float centerX = 0, centerY = 0;
+		bool primaryReceiver = true, shadowCaster = true;
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
 	};
 
-	/** @brief Bounded CPU-only SCM capture, with ordered native-pool conversion/publication. */
+	// Bounded CPU-only SCM capture, with ordered native-pool conversion/publication.
 	class RuntimeGeometryCapture
 	{
 	public:
@@ -40,11 +40,12 @@ namespace DX12Native
 		RuntimeGeometryCapture(const RuntimeGeometryCapture&) = delete;
 		RuntimeGeometryCapture& operator=(const RuntimeGeometryCapture&) = delete;
 
-		/** @brief No D3D calls, GPU readbacks or waits. */
+		// No D3D calls, GPU readbacks or waits.
 		void Observe(const RuntimeGeometryCandidate& candidate, uint32_t frame,
 			const std::shared_ptr<const DX12::Grid>& grid);
-		/** @brief True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock. */
+		// True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock.
 		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
+		void Reject(uintptr_t object);
 		void Reset();
 
 	private:
@@ -52,25 +53,37 @@ namespace DX12Native
 		{
 			uint64_t identity = 0, runtimeObjectKey = 0, generation = 0;
 			DX12::CasterSource casterSource;
+			bool primaryReceiver = true, shadowCaster = true;
 			DX12::SubcellKey sourceCenter{};
 			std::array<float, 12> transform{};
 			uint32_t stride = 0, vertexCount = 0;
-			float centerX = 0, centerY = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};
 		bool Process(const Packet& packet);
-		void Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept;
+		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept;
 		void Invalidate() noexcept;
 
 		std::mutex mutex;
 		std::condition_variable finished;
 		size_t outstanding = 0;
 		bool closing = false;
-		std::unordered_set<uint64_t> captured;
-		std::unordered_set<uint64_t> pending;
+		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.
+		std::unordered_set<uint64_t> pending, canceled;
+		struct TrackedObject { uint64_t key; uint8_t participation; };
+		std::unordered_map<uintptr_t, TrackedObject> trackedObjects;
+		std::array<std::atomic<uint64_t>, 64> trackedFilter{};
+		void MarkTracked(uintptr_t object) noexcept;
+		bool MayTrack(uintptr_t object) const noexcept;
+		bool RejectLocked(uintptr_t object) noexcept;
 		std::atomic<uint64_t> holdEpoch{ 0 };
-		std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> stableObservations;
+		struct Observation
+		{
+			uint64_t identity = 0;
+			uint32_t frame = 0, count = 0;
+		};
+		std::unordered_map<uint64_t, Observation> stableObservations;
+		uint32_t lastObservationPrune = 0;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
 		uint64_t generation = 0;

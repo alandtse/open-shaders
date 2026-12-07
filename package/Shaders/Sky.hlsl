@@ -38,6 +38,14 @@ bool IsProceduralSunActive()
 }
 #endif
 
+#if defined(PHYSICAL_SKY)
+/** @brief True when Physical Sky replaces the vanilla cloud layers, which then draw nothing. */
+bool AreVanillaCloudsHidden()
+{
+	return SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds;
+}
+#endif
+
 #if defined(VSHADER)
 struct VS_INPUT
 {
@@ -281,7 +289,7 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.CullDistance.x = VRout.CullDistance;
 #	endif  // VR
 #	if defined(PHYSICAL_SKY) && defined(TEX) && defined(CLOUDS)
-	if (SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds &&
+	if (AreVanillaCloudsHidden() &&
 		(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		vsout.Position = float4(2, 0, 0, 1);
 #	endif
@@ -657,10 +665,10 @@ PS_OUTPUT main(PS_INPUT input)
 		baseColor.rgb = PhysSky::RelightCloud(baseColor, viewDir, float3(0, 0, 0) + viewDir * psCloudDist, PhysSky::SampTr, SampBaseSampler);
 		if (composeAuthoredSky)
 			baseColor.rgb = Color::EncodeAuthoredColor(baseColor.rgb);
-	} else if (SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds)
+	} else if (AreVanillaCloudsHidden())
 		baseColor.a = 0;  // Hide vanilla clouds when disabled
 #		elif defined(PS_CLOUDS)
-	if (SharedData::physSkyData.enabled && !SharedData::physSkyData.enableVanillaClouds)
+	if (AreVanillaCloudsHidden())
 		baseColor.a = 0;  // Hide vanilla clouds when disabled (no cloud shadows)
 #		endif
 

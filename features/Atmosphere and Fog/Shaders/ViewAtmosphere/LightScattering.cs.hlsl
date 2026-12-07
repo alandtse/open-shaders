@@ -88,20 +88,22 @@ float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visib
 	if (length(materialPosition) < fog.startDistance)
 		return 0.0;
 	const float height = materialPosition.z + FrameBuffer::CameraPosAdjust[eyeIndex].z;
-	const float density = 0.001 * (fog.fogDensity * exp2(-fog.fogHeightFalloff * 0.001 * max(height - fog.fogHeight, 0.0)) +
-									  fog.fogDensity2 * exp2(-fog.fogHeightFalloff2 * 0.001 * max(height - fog.fogHeight2, 0.0)));
+	const float density = ExponentialHeightFog::GetAnalyticalFogDensity() * exp2(-fog.fogHeightFalloff * 0.001 * max(height - fog.fogHeight, 0.0)) +
+	                      ExponentialHeightFog::GetAnalyticalFogDensity2() * exp2(-fog.fogHeightFalloff2 * 0.001 * max(height - fog.fogHeight2, 0.0));
 	const float extinction = density * 0.48045301392;
 	if (extinction <= 0.0)
 		return 0.0;
-	float3 color = fog.fogInscatteringColor.rgb * fog.fogInscatteringColor.a;
+	float3 color = ExponentialHeightFog::GetBaseInscatteringColor(length(position), Color::Fog(fog.vanillaFogNearColor.rgb));
 	const float3 direction = normalize(position);
 	const float3 cubeDirection = normalize(lerp(position, float3(0, 0, 1), saturate((fog.cubemapMipLevel + 1.0) / 9.0)));
 	float3 environment = 0.0;
-	if (!SharedData::InInterior && fog.useSkyIBL && VolumetricFogHasIBL)
+	if (!fog.useVanillaFogSettings && !SharedData::InInterior && fog.useSkyIBL && VolumetricFogHasIBL)
 		environment = ImageBasedLighting::GetSkyIBLColor(cubeDirection);
-	if (SharedData::InInterior && fog.useDynamicCubemaps && (ViewAtmosphere::Data[0].flags.z & 1024u))
+	if (!fog.useVanillaFogSettings && SharedData::InInterior && fog.useDynamicCubemaps && (ViewAtmosphere::Data[0].flags.z & 1024u))
 		environment = MediumEnvironment.SampleLevel(LinearSampler, cubeDirection, fog.cubemapMipLevel).rgb;
-	color += environment * fog.inscatteringTint.rgb * fog.inscatteringTint.a;
+	color += Color::ApplyLinearSrgbTint(environment, fog.inscatteringTint.rgb) * fog.inscatteringTint.a;
+	if (fog.useVanillaFogSettings)
+		visibility *= fog.fogLightingInfluence;
 	color += ComputeDirectionalLightColor(position, eyeIndex) * ExponentialHeightFog::HenyeyGreenstein(dot(GetFogLightDirection(), direction), fog.directionalInscatteringAnisotropy) * fog.directionalInscatteringMultiplier * visibility;
 	return float4(max(ColorManagement::SceneToLinear(color), 0.0) * extinction, extinction);
 }
@@ -160,14 +162,14 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 		float4 fog;
 		if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled) {
 			fog = ComputeLightScattering(coord, offset, visibility, center);
-			const float fade = saturate((length(center) - SharedData::exponentialHeightFogSettings.volumetricFogStartDistance) /
+			const float fade = saturate((length(center) - ExponentialHeightFog::GetVolumetricStartDistance()) /
 										max(SharedData::exponentialHeightFogSettings.volumetricFogNearFadeInDistance, 1.0));
 			fog *= fade;
 		} else {
 			fog = AnalyticalFogSource(position, center, visibility, eye.index);
 		}
 		fog *= 1000.0 / GAME_UNIT_TO_M;
-		light += fog.rgb;
+		light += fog.rgb * ExponentialHeightFog::GetMediumFogFade();
 		fogExtinction = fog.a;
 	}
 #endif

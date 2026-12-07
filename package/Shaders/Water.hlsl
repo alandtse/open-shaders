@@ -577,12 +577,21 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 float GetWaterFogFade(uint eyeIndex)
 {
+	float fogFade = PosAdjust[eyeIndex].w;
 #			if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		return ExponentialHeightFog::GetVanillaFogFade(PosAdjust[eyeIndex].w);
-	}
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		fogFade = ExponentialHeightFog::GetVanillaFogFade(fogFade);
 #			endif
-	return PosAdjust[eyeIndex].w;
+	return fogFade;
+}
+
+bool ShouldApplyWaterFog()
+{
+#			if defined(EXP_HEIGHT_FOG)
+	if (ExponentialHeightFog::ShouldLayerVanillaFog())
+		return true;
+#			endif
+	return !SharedData::PostWaterComposite;
 }
 
 #			if defined(FLOWMAP)
@@ -1170,6 +1179,12 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float3 refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, refractionUV).xyz);
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		refractionColor = Color::SceneGammaToLinear(refractionColor);
+#				if defined(EXP_HEIGHT_FOG)
+	// Match the dry bank's optional scene fade before mixing refraction with surface lighting.
+	if (SharedData::PostWaterComposite && !SharedData::physSkyData.enabled &&
+		(!SharedData::exponentialHeightFogSettings.enabled || SharedData::exponentialHeightFogSettings.respectVanillaFogFade))
+		refractionColor = Color::BlendFog(refractionColor, 0.0.xxx, 0.0, PosAdjust[eyeIndex].w, 1.0);
+#				endif
 
 #				if defined(UNDERWATER)
 	float refractionMul = 0;
@@ -1367,7 +1382,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float LdotN = saturate(dot(lightDirection, normal));
 		uint lightFlags = Color::GetVanillaPointLightFlags(lightIndex);
 		bool isPointLightLinear = (lightFlags & Color::PointLightFlagLinear) != 0;
-		float3 lightColor = (Color::PointLight(LightColor[lightIndex].xyz, isPointLightLinear, lightFlags) * pow(LdotN, FresnelRI.z)) * lightColorMul;
+		float3 lightColor = (Color::PointLight(LightColor[lightIndex].xyz, isPointLightLinear, lightFlags) * (FresnelRI.z > 0.0 ? pow(LdotN, FresnelRI.z) : 1.0)) * lightColorMul;
 		finalColor += lightColor;
 	}
 #				endif
@@ -1485,7 +1500,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float HdotN = saturate(dot(H, normal));
 
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * pow(HdotN, FresnelRI.z) * light.fade * intensityMultiplier;
+			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * (FresnelRI.z > 0.0 ? pow(HdotN, FresnelRI.z) : 1.0) * light.fade * intensityMultiplier;
 
 			// Water lights only with its narrow specular lobe, which a lamp's reflection fills on a few pixels: shadows
 			// are only read where the lobe adds something.
@@ -1572,7 +1587,7 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #						endif
 
-	if (!SharedData::PostWaterComposite) {
+	if (ShouldApplyWaterFog()) {
 #						if !defined(UNIFIED_WATER)
 		float fogDistanceFactor = input.FogParam.w;
 		float3 fogColor = Color::Fog(input.FogParam.xyz);
@@ -1587,7 +1602,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 #						endif
 #						if defined(EXP_HEIGHT_FOG)
-		if (SharedData::exponentialHeightFogSettings.enabled) {
+		if (SharedData::exponentialHeightFogSettings.enabled && !SharedData::PostWaterComposite) {
 			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.HPosition.xy * FrameBuffer::DynamicResolutionParams2.xy, input.HPosition.z, 1));
 			float linearFogFade = ExponentialHeightFog::GetLinearVanillaFogFade(PosAdjust[eyeIndex].w);
 			if (ExponentialHeightFog::ShouldDisableVanillaFog()) {
@@ -1641,7 +1656,7 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #						endif
 
-	if (!SharedData::PostWaterComposite) {
+	if (ShouldApplyWaterFog()) {
 #						if !defined(UNIFIED_WATER)
 		float fogDistanceFactor = input.FogParam.w;
 		float3 preFogColor = Color::Fog(input.FogParam.xyz);
@@ -1656,7 +1671,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 #						endif
 #						if defined(EXP_HEIGHT_FOG)
-		if (SharedData::exponentialHeightFogSettings.enabled) {
+		if (SharedData::exponentialHeightFogSettings.enabled && !SharedData::PostWaterComposite) {
 			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, preFogColor, float4(input.HPosition.xy * FrameBuffer::DynamicResolutionParams2.xy, input.HPosition.z, 1));
 			float linearFogFade = ExponentialHeightFog::GetLinearVanillaFogFade(PosAdjust[eyeIndex].w);
 			if (ExponentialHeightFog::ShouldDisableVanillaFog()) {
@@ -1678,7 +1693,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 refractionColor = diffuseOutput.refractionColor;
 
-	if (!SharedData::PostWaterComposite) {
+	if (ShouldApplyWaterFog()) {
 		float fogFactor = min(FogParam.w, pow(saturate(-diffuseOutput.depth * FogParam.y - FogParam.x), FogParam.z));
 		float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor));
 #						if defined(EXP_HEIGHT_FOG)

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace NativeLLF
@@ -39,7 +40,7 @@ namespace NativeLLF
 		ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::nativeLLF.loaded; },
 			[](RE::BSRenderPass* pass) { GetRenderer().BeginGeometry(pass); },
 			[](RE::BSRenderPass* pass) { GetRenderer().PopulateGeometry(pass); },
-			[](RE::BSRenderPass* pass) { GetRenderer().EndGeometry(pass); } });
+			[](RE::BSRenderPass* pass) { GetRenderer().EndGeometry(pass); }, false, true });
 	}
 
 	void LightingRenderer::SetupResources()
@@ -55,16 +56,26 @@ namespace NativeLLF
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = ClusteredLighting::kMaxLights;
 		lightBuffer->CreateSRV(view);
+		const D3D11_BUFFER_DESC metadataDesc{ sizeof(uint32_t) * 12u, D3D11_USAGE_DEFAULT,
+			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(uint32_t) * 4u };
+		clusterMetadataBuffer = std::make_unique<Buffer>(metadataDesc, nullptr, "NativeLLF::ClusterConsumerMetadata");
+		view.Buffer.NumElements = 3;
+		clusterMetadataBuffer->CreateSRV(view);
+		uploadedClusterMetadata = {};
 		uploadedRasterRevision = publishedInventoryRevision = 0;
 		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<ClusteredLighting::StrictLightDataCB>(), "NativeLLF::GeometryLights");
+		uploadedGeometry.Reset();
+		geometryFrame = {};
 	}
 
 	void LightingRenderer::Reset()
 	{
 		ClusteredLighting::ResetGeometryValidation();
 		geometryInventory.reset();
+		uploadedGeometry.Reset();
+		geometryFrame = {};
 		visibilityAttemptFrame = UINT32_MAX;
 	}
 
@@ -83,14 +94,20 @@ namespace NativeLLF
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
 		const auto inventory = Get().AcquireFrame(frame);
-		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
+		if (!inventory || !lightBuffer || !clusterMetadataBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
 
 		// DX11 acquires completed clusters from the producer; unculled cold-start delivery is valid.
-		clusters.Acquire(frame, *inventory, common.ClusterSize);
+		if (clusters.Acquire(frame, *inventory, common.ClusterSize)) {
+			const auto metadata = clusters.GetConsumerMetadata(frame);
+			if (metadata != uploadedClusterMetadata) {
+				globals::d3d::context->UpdateSubresource(clusterMetadataBuffer->resource.get(), 0, nullptr, metadata.data(), 0, 0);
+				uploadedClusterMetadata = metadata;
+			}
+		}
 
 		// Incremental uploads require the exact predecessor revision; otherwise replace the live range.
 		if (uploadedRasterRevision != inventory->rasterRevision) {
@@ -122,7 +139,8 @@ namespace NativeLLF
 		const auto inventory = Get().Get(publishedFrame);
 		if (!inventory || inventory->revision != publishedInventoryRevision)
 			return {};
-		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
+		auto* clusterView = clusters.Get(publishedFrame);
+		return { lightBuffer->srv.get(), clusterView, clusterView && clusterMetadataBuffer ? clusterMetadataBuffer->srv.get() : nullptr };
 	}
 
 	void LightingRenderer::Prepass()
@@ -166,35 +184,38 @@ namespace NativeLLF
 			return;
 
 		auto* graphics = globals::game::graphicsState;
-		geometryInventory = graphics ? Get().Get(graphics->GetFrameCount()) : nullptr;
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-		worldEye = { eye.x, eye.y, eye.z };
-		if (geometryInventory) {
+		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
+		geometryInventory = graphics ? Get().Get(frame) : nullptr;
+		if (geometryInventory && !geometryInventory->roomIndices.empty()) {
 			if (auto* room = ClusteredLighting::GetParentRoomNode(pass->geometry))
 				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
 					geometry.RoomIndex = it->second;
 		}
 		const bool worldGeometry = IsWorldGeometry();
 		if (worldGeometry && Util::IsFirstPersonPass()) {
+			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+			worldEye = { eye.x, eye.y, eye.z };
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		}
-		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
-		const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
-		const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
-			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
-			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry &&
-			!geometry.FirstPerson && !reflection && property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
-			visibilityAttemptFrame = frame;
-			globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
+			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry && !geometry.FirstPerson) {
+			const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
+				static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+			if (!reflection) {
+				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
+				if (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+					visibilityAttemptFrame = frame;
+					globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
+				}
+			}
 		}
 	}
 
 	void LightingRenderer::PopulateGeometry(RE::BSRenderPass* pass)
 	{
 		ClearGeometryLights();
-		if (!pass || !pass->sceneLights)
+		if (!pass || !pass->sceneLights || pass->numLights <= 1)
 			return;
 
 		const bool inWorld = IsWorldGeometry();
@@ -203,7 +224,7 @@ namespace NativeLLF
 
 		const auto eye = inWorld ? worldEye : Util::GetEyePosition(0);
 		const auto capacity = ClusteredLighting::kStrictLightCapacity;
-		const auto count = pass->numLights ? std::min(uint32_t(pass->numLights - 1), capacity) : 0u;
+		const auto count = std::min(uint32_t(pass->numLights - 1), capacity);
 		const bool interior = Util::IsInterior();
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
@@ -255,16 +276,12 @@ namespace NativeLLF
 	{
 		if (!globals::shaderCache->IsEnabled() || !geometryBuffer)
 			return;
-		const bool hasLights = geometry.NumStrictLights != 0;
-		const bool firstPerson = geometry.FirstPerson != 0;
 		const bool newFrame = geometryFrame.IsNewFrame();
-		if (newFrame || hasLights || lastHadLights || geometry.RoomIndex != lastRoom ||
-			firstPerson != lastFirstPerson || (firstPerson && worldEye != lastWorldEye)) {
+		const auto activeBytes = offsetof(ClusteredLighting::StrictLightDataCB, StrictLights) +
+			size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::LightData);
+		if (newFrame || uploadedGeometry.DiffersPrefix(geometry, activeBytes)) {
 			geometryBuffer->Update(geometry);
-			lastHadLights = hasLights;
-			lastRoom = geometry.RoomIndex;
-			lastFirstPerson = firstPerson;
-			lastWorldEye = worldEye;
+			uploadedGeometry.Record(geometry);
 		}
 		if (newFrame) {
 			auto* buffer = geometryBuffer->CB();

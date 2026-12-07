@@ -14,7 +14,9 @@ if(NATIVE_SHADOW_DXC)
     set(_shadow_contracts
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeLightCone.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeGeometryMasks.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowVisibilityABI.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
     )
     include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
@@ -27,10 +29,12 @@ if(NATIVE_SHADOW_DXC)
         if(_name STREQUAL "ShadowRTRawSlices")
             set(_source_name "ShadowRT")
             set(_contracts ${_shadow_contracts})
+        elseif(_name STREQUAL "ShadowRTSoftSlices")
+            set(_contracts ${_shadow_contracts} "${_native_source_dir}/ShadowRT.hlsl6")
+        elseif(_name STREQUAL "BuildStaticLightGuide")
+            set(_contracts "${_native_common_dir}/NativeRayVisibility.hlsli" "${_native_common_dir}/NativeGeometryMasks.hlsli")
         elseif(_name STREQUAL "BuildLightClusters")
             set(_contracts "${_native_common_dir}/NativeClusterLayout.hlsli")
-        elseif(_name STREQUAL "TraceFogVisibility")
-            set(_contracts ${_shadow_contracts} "${_native_common_dir}/NativeFogPublication.hlsli")
         endif()
         set(_source "${_native_source_dir}/${_source_name}.hlsl6")
         set(_dxil "${_shadow_dir}/${_name}.dxil")

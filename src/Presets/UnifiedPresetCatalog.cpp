@@ -416,8 +416,9 @@ std::vector<std::string> UnifiedPresetCatalog::GetConflictingPacks(const std::st
 	return result;
 }
 
-std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(const std::filesystem::path& path) const
+std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(std::string_view utf8Path) const
 {
+	const auto path = Util::PathHelpers::FromUtf8(utf8Path);
 	std::error_code ec;
 	if (path.empty() || path.is_absolute() || std::filesystem::exists(path, ec))
 		return path;
@@ -726,16 +727,33 @@ void UnifiedPresetCatalog::DiscoverLegacyScenes()
 void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic)
 {
 	sceneFootprints.clear();
+	std::string_view pipelineFeature;
+	for (auto* provider : GetProviders())
+		if (provider->IsDefaultPipelineProvider())
+			pipelineFeature = provider->GetDedicatedBaselineFeature();
 	std::vector<PresetActivation::Candidate> candidates;
 	for (auto& pack : packs) {
-		if (!pack.valid || (!pack.hasCSPresets && !pack.hasFormEdits && !pack.hasEffects11))
+		if (!pack.valid)
 			continue;
+		if (!pack.hasCSPresets && !pack.hasFormEdits && !pack.hasEffects11) {
+			if (std::ranges::contains(pack.baselineFeatures, pipelineFeature))
+				pack.hasBaselinePipelineSettings = std::ranges::any_of(PresetContent::List(pack.id), [&](const auto& file) {
+					return PresetContent::HasFeatureSettings(file, pipelineFeature);
+				});
+			continue;
+		}
 		PresetActivation::Footprint footprint;
 		bool readable = true;
 		for (const auto& file : PresetContent::List(pack.id)) {
 			if (!file.document) {
 				readable = false;
 				break;
+			}
+			if (PresetContent::HasFeatureSettings(file, pipelineFeature)) {
+				if (PresetContent::IsBaselineFile(file.relative))
+					pack.hasBaselinePipelineSettings = true;
+				else
+					pack.hasScenePipelineSettings = true;
 			}
 			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document))
 				footprint.try_emplace(key, value);
@@ -762,7 +780,6 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic)
 		if (!automatic || !IsDefaultPackId(pack.id) || IsScenePackEnabled(pack.id))
 			candidates.push_back({ pack.id, std::move(footprint) });
 	}
-	const auto previousActive = activePackId;
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
 	const auto preferred = PresetState::ReadIds(preservedState, PresetState::kPreferredScenePacksKey);
 	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred);
@@ -776,8 +793,26 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic)
 	for (const auto& id : enabledScenePackIds)
 		if (const auto* pack = FindPack(id); pack && pack->hasBaseline && !IsBaselineEnabled(id) && std::ranges::find(disabledBases, id) == disabledBases.end())
 			baselinePackIds.push_back(id);
-	if (previousActive != activePackId && !activePackId.empty()) {
-		activePipeline = FindPack(activePackId)->IsE11() ? PostProcessingMode::Mode::Effects11 : PostProcessingMode::Mode::PostProcessing;
+	UpdatePackPipeline();
+}
+
+void UnifiedPresetCatalog::UpdatePackPipeline()
+{
+	using PostProcessingMode::Mode;
+	Mode mode = Mode::Vanilla;
+	for (const auto& pack : packs) {
+		if (!pack.valid)
+			continue;
+		const bool scene = IsScenePackEnabled(pack.id);
+		if (scene && pack.hasEffects11 && pack.IsE11()) {
+			mode = Mode::Effects11;
+			break;
+		}
+		if ((scene && pack.hasScenePipelineSettings) || (pack.hasBaselinePipelineSettings && IsBaselineEnabled(pack.id)))
+			mode = Mode::PostProcessing;
+	}
+	if (mode != activePipeline.value_or(Mode::Vanilla)) {
+		activePipeline = mode;
 		++pipelineRevision;
 	}
 }
@@ -1050,6 +1085,11 @@ try {
 	bool formReloadAttempted = false;
 	try {
 		if (change()) {
+			UpdatePackPipeline();
+			if (pipelineRevision != previousPipelineRevision && activePipeline) {
+				PostProcessingMode::Load(json::object());
+				PostProcessingMode::ApplyPending();
+			}
 			const bool reloadFormEdits = forceFormReload || previousFormRoots != GetActiveFormPackRoots();
 			if (reloadFormEdits && !FormEditSources::CanChangePacks())
 				throw std::runtime_error("Save or discard unsaved OS Editor record edits before changing preset record sources");
@@ -1134,13 +1174,13 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 			activePackId = id;
 			const bool providerOwnsPipeline = payloadApplied && (!pack->type ||
 																	Util::IEquals(pack->provider->GetManifestType(), GetPresetTypeName(*pack->type)));
-			if (!(providerOwnsPipeline && UsePackPipeline(*pack->provider)))
-				for (auto* provider : GetProviders())
-					if (provider->IsDefaultPipelineProvider() && UsePackPipeline(*provider))
-						break;
+			if (providerOwnsPipeline)
+				UsePackPipeline(*pack->provider);
 		}
 		if (pack->hasBaseline)
 			EnableBaseline(*pack);
+		if (activePipeline == PostProcessingMode::Mode::PostProcessing && (pack->hasScenePipelineSettings || pack->hasBaselinePipelineSettings))
+			++pipelineRevision;
 		return hasActivePayload || pack->hasBaseline;
 	},
 		{}, reloadFormEdits);

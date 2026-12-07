@@ -258,8 +258,7 @@ namespace DX12Native
 			a_state->waitReady = false;
 		}
 		if (!a_state->closing && epoch == a_state->epoch) {
-			if (deferredRevision != UINT64_MAX)
-				a_state->budgetDeferredRevision.store(deferredRevision, std::memory_order_release);
+			a_state->budgetDeferredRevision.store(deferredRevision, std::memory_order_release);
 			if (!failure.empty()) {
 				a_state->failure = std::move(failure);
 				a_state->published.store(nullptr, std::memory_order_release);

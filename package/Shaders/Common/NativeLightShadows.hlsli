@@ -3,7 +3,7 @@
 #include "Common/NativeLightShadowSlot.hlsli"
 
 #ifdef NATIVE_LLF
-#include "Common/NativeShadowRT.hlsli"
+#include "Common/NativeShadowVisibilityABI.hlsli"
 #	define NATIVE_LIGHT_REGISTER_IMPL(slot) t##slot
 #	define NATIVE_LIGHT_REGISTER(slot) NATIVE_LIGHT_REGISTER_IMPL(slot)
 Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NATIVE_LIGHT_VISIBILITY_SLOT));
@@ -38,21 +38,22 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
 // a screen-space ray, raster shadow map or another light's visibility.
 bool NativeLightVisibility(uint index, NativeVisibilityContext context, out float value)
 {
-	const bool valid = context.valid && index != kNoLightShadow && index < kMaxLightVisibilitySlots && (index >> 5u) < context.wordCount;
+	const bool valid = context.valid && index != kNoLightShadow && index < kMaxLightVisibilitySlots && (index / kSurfaceLightsPerWord) < context.wordCount;
 	value = 1.0f;
 	[branch] if (valid)
 	{
-		const uint word = NativeLightShadowWords.Load(int4(context.pixel, index >> 5u, 0));
-		value = (word & (1u << (index & 31u))) == 0u ? 1.0f : 0.0f;
+		const uint word = NativeLightShadowWords.Load(int4(context.pixel, index / kSurfaceLightsPerWord, 0));
+		const uint occlusion = (word >> ((index % kSurfaceLightsPerWord) * kSurfaceVisibilityBits)) & kSurfaceOcclusionMax;
+		value = 1.0f - float(occlusion) / float(kSurfaceOcclusionMax);
 	}
 	return valid;
 }
 
-// The per-light mask stores binary occlusion; preserve the existing radius fade.
+// The per-light mask stores quantized occlusion; preserve the existing radius fade.
 float NativeSurfaceShadowStrength(float distance, float radius)
 {
-	const float reach = radius * kNativeSurfaceShadowReach;
-	return saturate((reach - distance) / max(reach * kRayTracedFade, 1e-4f));
+	const float reach = radius * SharedData::lightLimitFixSettings.NativeShadowReach;
+	return saturate((reach - distance) / max(reach * SharedData::lightLimitFixSettings.NativeShadowFade, 1e-4f));
 }
 #else
 struct NativeVisibilityContext

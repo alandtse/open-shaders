@@ -1,6 +1,12 @@
 #ifndef PHYSICAL_SKY_CLOUD_STORM_HLSLI
 #define PHYSICAL_SKY_CLOUD_STORM_HLSLI
 
+#ifdef SINGLE_CLOUD_STORM
+#	define CLOUD_STORM_LOOP [unroll]
+#else
+#	define CLOUD_STORM_LOOP [loop]
+#endif
+
 float2 StormRotate(float2 value, float angle)
 {
 	float sine, cosine;
@@ -152,25 +158,9 @@ float4 StormRingNoise(float3 position, float radius, uint band, float height, fl
 	return band == 0u ? pow(noise, 0.8) : noise;
 }
 
-float4 SampleCloudStormNoise(float3 positionMeters, float height, float mip, uint index, NDFInfo ndf)
+float4 SampleSupercellNoise(float3 positionMeters, float height, float mip, CloudStormData storm)
 {
 	const VolumetricCloudData info = VolumetricCloudBuffer[0];
-	const CloudStormData storm = CloudStorms[index];
-#ifndef NO_CLOUD_STORMS
-	[branch] if (IsVolcanic(storm))
-	{
-		const uint firstIndex = min((uint)ndf.plumeCoordinate, 6u);
-		const float blend = smoothstep(0.0, 1.0, saturate(ndf.plumeCoordinate - firstIndex));
-		// Evaluate each rigid field immediately, keeping temporary coordinates dead.
-		const float4 a = TexCloudShapeNoise.SampleLevel(TileableSampler, PlumeNoisePosition(positionMeters, index, firstIndex) * .0010, mip);
-		const float4 b = TexCloudShapeNoise.SampleLevel(TileableSampler, PlumeNoisePosition(positionMeters, index, firstIndex + 1u) * .0010, mip);
-		float4 noise = lerp(a, b, blend);
-		// G sculpts the large carrier lobes; B supplies independent, smaller
-		// billows, and A retains the finest erosion without another texture fetch.
-		noise.r = lerp(noise.r, sqrt(noise.b), 0.65);
-		return noise;
-	}
-#endif
 	// Rotate noise in world XY. The instance's height-dependent NDF displacement must
 	// not bend the noise field and stretch its billows along the plume.
 	const float2 relative = positionMeters.xy - storm.centerRadiusStrength.xy;
@@ -220,6 +210,32 @@ float4 SampleCloudStormNoise(float3 positionMeters, float height, float mip, uin
 	return result;
 }
 
+float4 SampleCloudStormNoise(float3 positionMeters, float height, float mip, uint index, NDFInfo ndf)
+{
+	const CloudStormData storm = CloudStorms[index];
+	float4 result;
+#ifndef NO_CLOUD_STORMS
+	[branch] if (IsVolcanic(storm))
+	{
+		const uint firstIndex = min((uint)ndf.plumeCoordinate, 6u);
+		const float blend = smoothstep(0.0, 1.0, saturate(ndf.plumeCoordinate - firstIndex));
+		// Evaluate each rigid field immediately, keeping temporary coordinates dead.
+		const float4 a = TexCloudShapeNoise.SampleLevel(TileableSampler, PlumeNoisePosition(positionMeters, index, firstIndex) * .0010, mip);
+		const float4 b = TexCloudShapeNoise.SampleLevel(TileableSampler, PlumeNoisePosition(positionMeters, index, firstIndex + 1u) * .0010, mip);
+		float4 noise = lerp(a, b, blend);
+		// G sculpts the large carrier lobes; B supplies independent, smaller
+		// billows, and A retains the finest erosion without another texture fetch.
+		noise.r = lerp(noise.r, sqrt(noise.b), 0.65);
+		result = noise;
+	}
+	else
+#endif
+	{
+		result = SampleSupercellNoise(positionMeters, height, mip, storm);
+	}
+	return result;
+}
+
 #if !defined(NO_CLOUD_STORMS) && !defined(VOLCANIC_STORMS_ONLY)
 void FinalizeStormNdf(inout NDFInfo ndf, float stormStrength)
 {
@@ -242,45 +258,42 @@ NDFInfo SampleVolcanicNdf(float3 positionMeters, uint index)
 	NDFInfo ndf;
 	initNDFInfo(ndf);
 #ifndef NO_CLOUD_STORMS
-	[branch] if (IsVolcanic(storm))
+	[branch] if (IsVolcanic(storm) && all(positionMeters >= storm.plumeLower.xyz) && all(positionMeters <= storm.plumeUpper.xyz))
 	{
-		if (any(positionMeters < storm.plumeLower.xyz) || any(positionMeters > storm.plumeUpper.xyz))
-			return ndf;
 		const float profile = VolcanoCoreProfile(positionMeters, index, ndf.plumeCoordinate, ndf.plumeEnvelope);
-		if (profile <= 0.0)
-			return ndf;
-		const uint first = min((uint)ndf.plumeCoordinate, 6u);
-		const float blend = smoothstep(0.0, 1.0, saturate(ndf.plumeCoordinate - first));
-		const float3 centre = lerp(CloudStorms[index].parcels[first].sphere.xyz, CloudStorms[index].parcels[first + 1u].sphere.xyz, blend);
-		// Transport the authored modeling with the local section. The old fixed
-		// Height footprint must not slice off a wind-displaced or spreading parcel.
-		const float3 uv = float3((positionMeters.xy - centre.xy) / (2.0 * storm.animation.z) + .5, index);
-		const float4 model = saturate(TexStormModeling.SampleLevel(TransmittanceSampler, uv, 0));
-		ndf.altitude = float2(storm.altitudeMotion.x, storm.altitudeMotion.x + storm.altitudeMotion.y) * GAME_UNITS_PER_METER;
-		ndf.height_fraction = StormHeight(positionMeters.z, storm);
-		ndf.coverage = model.r;
-		ndf.top_type = model.g * saturate(model.r * 10.0);
-		ndf.bottom_type = model.b;
-		ndf.rawStorm = model.a;
-		ndf.storm = model.a;
-		ndf.stormVolume = true;
-		ndf.stormIndex = index;
-		ndf.stormBlend = 1.0;
+		if (profile > 0.0) {
+			const uint first = min((uint)ndf.plumeCoordinate, 6u);
+			const float blend = smoothstep(0.0, 1.0, saturate(ndf.plumeCoordinate - first));
+			const float3 centre = lerp(CloudStorms[index].parcels[first].sphere.xyz, CloudStorms[index].parcels[first + 1u].sphere.xyz, blend);
+			// Transport the authored modeling with the local section. The old fixed
+			// Height footprint must not slice off a wind-displaced or spreading parcel.
+			const float3 uv = float3((positionMeters.xy - centre.xy) / (2.0 * storm.animation.z) + .5, index);
+			const float4 model = saturate(TexStormModeling.SampleLevel(TransmittanceSampler, uv, 0));
+			ndf.altitude = float2(storm.altitudeMotion.x, storm.altitudeMotion.x + storm.altitudeMotion.y) * GAME_UNITS_PER_METER;
+			ndf.height_fraction = StormHeight(positionMeters.z, storm);
+			ndf.coverage = model.r;
+			ndf.top_type = model.g * saturate(model.r * 10.0);
+			ndf.bottom_type = model.b;
+			ndf.rawStorm = model.a;
+			ndf.storm = model.a;
+			ndf.stormVolume = true;
+			ndf.stormIndex = index;
+			ndf.stormBlend = 1.0;
 #	ifndef VOLCANIC_STORMS_ONLY
-		ndf.stormDensity = storm.driftDensity.z;
-		ndf.stormAlbedo = storm.driftDensity.w;
-		ndf.stormAmbientPhase = storm.ambientPhase.xy;
-		ndf.stormEmission = any(storm.emission.rgb > 0.0) ? storm.emission.rgb * exp(-ndf.height_fraction / storm.emission.w) : 0.0;
+			ndf.stormDensity = storm.driftDensity.z;
+			ndf.stormAlbedo = storm.driftDensity.w;
+			ndf.stormAmbientPhase = storm.ambientPhase.xy;
+			ndf.stormEmission = any(storm.emission.rgb > 0.0) ? storm.emission.rgb * exp(-ndf.height_fraction / storm.emission.w) : 0.0;
 #	endif
-		ndf.plumeDensity = lerp(CloudStorms[index].parcels[first].flow.w, CloudStorms[index].parcels[first + 1u].flow.w, blend);
-		const float age = saturate((ndf.plumeCoordinate - 4.0) / 3.0);
-		ndf.dimension_profile = profile * lerp(1.0, .55, age);
-		ndf.dimension_profile *= smoothstep(0.0, .025, ndf.height_fraction);
-		ndf.in_layer = ndf.dimension_profile > 0.0;
-		// Ownership follows the un-eroded three-dimensional carrier, not sampled
-		// density. Blend across its surface without clearing the whole XY column.
-		ndf.replacement = storm.centerRadiusStrength.w * (1.0 - smoothstep(-90.0, 90.0, ndf.plumeEnvelope.x)) * smoothstep(0.0, .025, ndf.height_fraction);
-		return ndf;
+			ndf.plumeDensity = lerp(CloudStorms[index].parcels[first].flow.w, CloudStorms[index].parcels[first + 1u].flow.w, blend);
+			const float age = saturate((ndf.plumeCoordinate - 4.0) / 3.0);
+			ndf.dimension_profile = profile * lerp(1.0, .55, age);
+			ndf.dimension_profile *= smoothstep(0.0, .025, ndf.height_fraction);
+			ndf.in_layer = ndf.dimension_profile > 0.0;
+			// Ownership follows the un-eroded three-dimensional carrier, not sampled
+			// density. Blend across its surface without clearing the whole XY column.
+			ndf.replacement = storm.centerRadiusStrength.w * (1.0 - smoothstep(-90.0, 90.0, ndf.plumeEnvelope.x)) * smoothstep(0.0, .025, ndf.height_fraction);
+		}
 	}
 #endif
 	return ndf;
@@ -398,30 +411,34 @@ float sampleSupercellWeatherDensity(float3 pos, CloudLayer cloud, float mipBias,
 		}
 		applied = true;
 	}
-	if (!applied)
-		return sampleWeatherCloudDensity(pos, cloud, mipBias, viewDistance, minimumMip, context);
-	ndf.stormVolume = true;
-	ndf.stormBlend = influence;
-	ndf.stormAmbientPhase.y = stormAmbientScattering / max(ndf.stormAmbientPhase.x, 1e-6);
-	ndf.stormSecondaryIndex = secondaryIndex;
-	ndf.stormSecondaryBlend = secondaryWeight > 0.0 ? secondaryWeight / (dominantWeight + secondaryWeight) : 0.0;
-	context = (CloudDensityContext)0;
-	context.ndf = ndf;
-	// Clip only AFTER replacement: never fall back to weather outside these heights.
-	if (ndf.altitude.y <= ndf.altitude.x || pos.z <= ndf.altitude.x || pos.z >= ndf.altitude.y)
-		return 0.0;
-	ndf.height_fraction = saturate((pos.z - ndf.altitude.x) / (ndf.altitude.y - ndf.altitude.x));
-	ndf.coverage = saturate(ndf.coverage);
-	ndf.top_type = saturate(ndf.top_type);
-	ndf.bottom_type = saturate(ndf.bottom_type);
-	FinalizeStormNdf(ndf, stormStrength);
-	if (authoredBlend > 0.0)
-		ndf.dimension_profile *= lerp(1.0, smoothstep(0.0, 0.3, min(ndf.height_fraction, 1.0 - ndf.height_fraction)), authoredBlend);
-	context.ndf = ndf;
-	context.noise_coordinates = pos * GAME_UNIT_TO_M;
-	context.eye_distance = viewDistance;
-	context.weather_height_fraction = ndf.height_fraction;
-	return sampleCloudDensityFromContext(context, mipBias, minimumMip);
+	float density = 0.0;
+	if (applied) {
+		ndf.stormVolume = true;
+		ndf.stormBlend = influence;
+		ndf.stormAmbientPhase.y = stormAmbientScattering / max(ndf.stormAmbientPhase.x, 1e-6);
+		ndf.stormSecondaryIndex = secondaryIndex;
+		ndf.stormSecondaryBlend = secondaryWeight > 0.0 ? secondaryWeight / (dominantWeight + secondaryWeight) : 0.0;
+		context = (CloudDensityContext)0;
+		context.ndf = ndf;
+		// Clip only AFTER replacement: never fall back to weather outside these heights.
+		if (pos.z > ndf.altitude.x && pos.z < ndf.altitude.y) {
+			ndf.height_fraction = saturate((pos.z - ndf.altitude.x) / (ndf.altitude.y - ndf.altitude.x));
+			ndf.coverage = saturate(ndf.coverage);
+			ndf.top_type = saturate(ndf.top_type);
+			ndf.bottom_type = saturate(ndf.bottom_type);
+			FinalizeStormNdf(ndf, stormStrength);
+			if (authoredBlend > 0.0)
+				ndf.dimension_profile *= lerp(1.0, smoothstep(0.0, 0.3, min(ndf.height_fraction, 1.0 - ndf.height_fraction)), authoredBlend);
+			context.ndf = ndf;
+			context.noise_coordinates = pos * GAME_UNIT_TO_M;
+			context.eye_distance = viewDistance;
+			context.weather_height_fraction = ndf.height_fraction;
+			density = sampleCloudDensityFromContext(context, mipBias, minimumMip);
+		}
+	} else {
+		density = sampleWeatherCloudDensity(pos, cloud, mipBias, viewDistance, minimumMip, context);
+	}
+	return density;
 #endif
 }
 
@@ -441,7 +458,7 @@ float sampleCloudDensity(float3 pos, CloudLayer cloud, float mipBias, float view
 	float3 stormMotion = 0.0;
 	// Instances are ordered overlays. Full replacement avoids evaluating the
 	// background at all; partial replacement blends extinction, not its maximum.
-	[loop] for (uint index = 0u; index < CloudStormCount(); ++index)
+	CLOUD_STORM_LOOP for (uint index = 0u; index < CloudStormCount(); ++index)
 	{
 		if (!IsVolcanic(CloudStorms[index]))
 			continue;
@@ -539,31 +556,35 @@ void SupercellInfluenceBounds(CloudStormData storm, out float3 lower, out float3
 float2 CloudStormInstanceInterval(float3 eye, float3 direction, uint index)
 {
 	const CloudStormData storm = CloudStorms[index];
-	if (IsVolcanic(storm))
-		return PlumeRayInterval(eye, direction, index, 0.0, false);
-	float3 lower, upper;
-	SupercellInfluenceBounds(storm, lower, upper);
-	float2 interval = float2(0.0, VolumetricCloudBuffer[0].rayMarchRange * GAME_UNIT_TO_M);
-	const float3 origin = eye * GAME_UNIT_TO_M;
-	[unroll] for (uint axis = 0u; axis < 3u; ++axis)
-	{
-		if (abs(direction[axis]) < 1e-8) {
-			if (origin[axis] < lower[axis] || origin[axis] > upper[axis])
-				return 0.0;
-		} else {
-			const float2 roots = (float2(lower[axis], upper[axis]) - origin[axis]) / direction[axis];
-			interval.x = max(interval.x, min(roots.x, roots.y));
-			interval.y = min(interval.y, max(roots.x, roots.y));
+	float2 result;
+	if (IsVolcanic(storm)) {
+		result = PlumeRayInterval(eye, direction, index, 0.0, false);
+	} else {
+		float3 lower, upper;
+		SupercellInfluenceBounds(storm, lower, upper);
+		float2 interval = float2(0.0, VolumetricCloudBuffer[0].rayMarchRange * GAME_UNIT_TO_M);
+		const float3 origin = eye * GAME_UNIT_TO_M;
+		[unroll] for (uint axis = 0u; axis < 3u; ++axis)
+		{
+			if (abs(direction[axis]) < 1e-8) {
+				if (origin[axis] < lower[axis] || origin[axis] > upper[axis])
+					interval = 0.0;
+			} else {
+				const float2 roots = (float2(lower[axis], upper[axis]) - origin[axis]) / direction[axis];
+				interval.x = max(interval.x, min(roots.x, roots.y));
+				interval.y = min(interval.y, max(roots.x, roots.y));
+			}
 		}
+		result = interval.y > interval.x ? interval * GAME_UNITS_PER_METER : 0.0;
 	}
-	return interval.y > interval.x ? interval * GAME_UNITS_PER_METER : 0.0;
+	return result;
 }
 
 float2 CloudStormRayInterval(float3 eye, float3 direction)
 {
 	float2 result = 0.0;
 #ifndef NO_CLOUD_STORMS
-	[loop] for (uint index = 0u; index < CloudStormCount(); ++index)
+	CLOUD_STORM_LOOP for (uint index = 0u; index < CloudStormCount(); ++index)
 	{
 		const float2 interval = CloudStormInstanceInterval(eye, direction, index);
 		if (interval.y > interval.x) {
@@ -581,7 +602,7 @@ float2 CloudStormNextInterval(float3 eye, float3 direction, float start)
 {
 	float2 result = 0.0;
 #ifndef NO_CLOUD_STORMS
-	[loop] for (uint index = 0u; index < CloudStormCount(); ++index)
+	CLOUD_STORM_LOOP for (uint index = 0u; index < CloudStormCount(); ++index)
 	{
 		float2 segment = IsVolcanic(CloudStorms[index]) ? PlumeRayInterval(eye, direction, index, start, true) : CloudStormInstanceInterval(eye, direction, index);
 		segment.x = max(segment.x, start);
@@ -634,5 +655,7 @@ float3 CloudStormDisplacement(float3 worldPositionMeters, NDFInfo ndf)
 	displacement.xy = lerp(displacement.xy, VolumetricCloudBuffer[0].cloudWindDelta, windWeight);
 	return displacement;
 }
+
+#undef CLOUD_STORM_LOOP
 
 #endif

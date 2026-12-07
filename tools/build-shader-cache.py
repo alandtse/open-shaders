@@ -10,7 +10,8 @@ Pipeline per runtime (SE and VR):
   1. Stage the merged shader tree (package/Shaders + every features/*/Shaders),
      mirroring the deployed Data/Shaders layout the game compiles against.
   2. hlslkit-compile with RELEASE-PARITY flags (--strip-debug-defines,
-     --optimization-level 3) over the game-log-derived validation config. The
+     --optimization-level 3, /Od for SKIPPED_OPTIMIZATION_STAGES) over the
+     game-log-derived validation config. The
      validation configs' own D3DCOMPILE_DEBUG/SKIP_OPTIMIZATION pseudo-defines
      are stripped by --strip-debug-defines; without /O3 the blobs would not
      match what the runtime produces for users.
@@ -81,6 +82,12 @@ RUNTIME_EXCLUDED_FEATURES = {"SE": {"VR"}, "VR": set()}
 # Must match Util::CacheInvalidation::BuildCompileFlagsTag(false, false): the shipped cache is built with default flags.
 DEFAULT_COMPILE_FLAGS_TAG = "pp=0;afc=0"
 DEFAULT_STANDALONE_FLAGS = 34818  # Strictness, optimization level 3 and skip validation.
+BLOB_SUFFIXES = {".pso", ".vso", ".gso", ".cso"}
+
+# Must match Util::ShaderCompileFlags::SkipsOptimization / DigestTag: these permutations compile
+# with fxc /Od and fold "opt=skip;" into their digest instead of the empty optimized tag.
+SKIPPED_OPTIMIZATION_STAGES = {("Effect", "Pixel"), ("Lighting", "Pixel")}
+SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
 
 # Features whose required companion DLL is not bundled with the AIO.
@@ -109,9 +116,21 @@ def static_feature_defines(source_root: Path) -> dict:
         r'HasShaderDefine\(RE::BSShader::Type\s*(\w*)\)\s+override\s*'
         r'\{\s*return\s+([^;]+);\s*\}')
     defines = {}
-    for _, define, text in feature_declarations(source_root):
+    for short, define, text in feature_declarations(source_root):
         match = predicate.search(text)
-        if not define or not match:
+        if not define:
+            continue
+        if not match:
+            implementation = source_root / "src/Features" / f"{short}.cpp"
+            if implementation.is_file():
+                switch = re.search(
+                    rf'bool {short}::HasShaderDefine\(RE::BSShader::Type (\w+)\)\s*'
+                    r'\{\s*switch\s*\(\1\)\s*\{\s*((?:case RE::BSShader::Type::\w+:\s*)+)'
+                    r'return true;\s*default:\s*return false;\s*\}\s*\}',
+                    implementation.read_text(encoding="utf-8-sig"))
+                if switch:
+                    for shader_type in re.findall(r'Type::(\w+):', switch.group(2)):
+                        defines.setdefault(shader_type, set()).add(define)
             continue
         variable, expression = match.groups()
         if expression.strip() == "true":
@@ -134,6 +153,9 @@ def default_feature_option_defines(source_root: Path) -> tuple:
     for source in sorted((source_root / "src/Features").rglob("*.cpp")):
         text = source.read_text(encoding="utf-8", errors="replace")
         if "::GetShaderDefineOptions()" not in text:
+            continue
+        # NativeLLF is an exclusive boot owner, not a default feature option.
+        if source.name == "NativeLightingFeature.cpp" and 'return { { "NATIVE_LLF", "1" } };' in text:
             continue
         header = source.with_suffix(".h").read_text(encoding="utf-8", errors="replace")
         owner = re.search(r'GetShaderDefineName\(\)[^{]*\{\s*return\s+"(\w+)"', header)
@@ -565,7 +587,7 @@ def filter_profile_defines(config: Path, out: Path, drop: set, source_root: Path
     if reverse_z and reverse_z not in global_defines:
         drop = drop | {reverse_z}
     drop = drop | {feature_names[name] for name in unsupported_runtime_features(source_root, runtime)
-                   if feature_names.get(name)}
+                   if feature_names.get(name) and name != "NativeLLF"}
 
     def scrub(node):
         if isinstance(node, dict):
@@ -634,10 +656,70 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
 
 
 _SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
+_STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
 _COMPILE_ONLY_DEFINES = {
     "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+def skip_optimization_arguments() -> list:
+    """hlslkit-compile arguments compiling SKIPPED_OPTIMIZATION_STAGES with /Od under the /Od warning policy."""
+    stages = ",".join(sorted(f"{shader}.hlsl:{_STAGE_BY_CLASS[shader_class]}" for shader, shader_class in SKIPPED_OPTIMIZATION_STAGES))
+    return ["--skip-optimization", stages, "--skip-optimization-suppress-warnings", ",".join(sorted(_UNOPTIMIZED_ACCEPTED_WARNINGS))]
+
+
+def filter_skipped_stages(config: Path, out: Path) -> Path:
+    """Write a copy of a compile config holding only the SKIPPED_OPTIMIZATION_STAGES permutations."""
+    import yaml
+
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    stages = {}
+    for shader, shader_class in SKIPPED_OPTIMIZATION_STAGES:
+        stages.setdefault(f"{shader}.hlsl", set()).add(_STAGE_BY_CLASS[shader_class])
+    kept = []
+    for entry in cfg.get("shaders") or []:
+        wanted = stages.get(entry.get("file"))
+        configs = {stage: value for stage, value in (entry.get("configs") or {}).items() if wanted and stage in wanted}
+        if configs:
+            kept.append({**entry, "configs": configs})
+    cfg["shaders"] = kept
+    out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return out
+
+
+# Cache suffix to the shader class a skipped stage is keyed on, derived from _SHADER_STAGES so a
+# new stage cannot be added in one place and silently skipped in skips_optimization().
+_CLASS_BY_SUFFIX = {suffix: shader_class for shader_class, suffix in _SHADER_STAGES.values()}
+
+# hlslkit's release pass strips these (compile_shader's debug_defines default) so /O3 blobs never see
+# them; a /Od command that emitted them would compile against macros the shipped cache never had.
+_RELEASE_STRIPPED_DEFINES = {
+    "DEBUG", "_DEBUG", "D3D_DEBUG_INFO", "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION",
+}
+
+
+def skips_optimization(relative_path: str) -> bool:
+    """Whether this cache blob's permutation compiles with fxc /Od rather than /O3."""
+    path = Path(relative_path)
+    shader_class = _CLASS_BY_SUFFIX.get(path.suffix.lower())
+    return (path.parent.as_posix(), shader_class) in SKIPPED_OPTIMIZATION_STAGES
+
+
+def skipped_permutation_present(cache_dir: Path, config: Path, runtime: str) -> bool:
+    """Whether this compile config contains any permutation the runtime builds unoptimized."""
+    return any(Path(source).stem in {name for name, _ in SKIPPED_OPTIMIZATION_STAGES}
+               for source, _ in release_shader_permutations(config, runtime, REPO).values())
+
+
+def permutation_identity(source: str, defines) -> dict:
+    """Reconstruct one permutation's compile inputs from a recorded request or a config entry.
+
+    Both a CompileConfig entry and a supplementary request describe the same four things, so a
+    single command builder can re-emit either.
+    """
+    return {"source": source, "defines": list(defines)}
 
 
 def cache_shader_permutations(config: Path, runtime: str) -> dict:
@@ -680,9 +762,85 @@ def standalone_compile_key(source: str, entry: str, profile: str, flags: int, de
     return to_hex(hash_string("\0".join(parts)))
 
 
-def default_standalone_requests(requests: list, runtime: str, source_root: Path) -> list:
-    """Expand resolution-dependent default shadows and the VR-only standalone paths."""
-    result = []
+def physical_sky_shader_requests(source_root: Path, runtime: str) -> list:
+    """Read the same shader declarations Physical Sky queues at boot."""
+    programs = source_root / "src/Features/PhysicalSky/ShaderPrograms.def"
+    if not programs.is_file():
+        return []
+    stages = {"Compute": ("cs_5_0", "COMPUTESHADER"), "Vertex": ("vs_5_0", "VSHADER"), "Pixel": ("ps_5_0", "PSHADER")}
+    requests = []
+    for line in programs.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line.startswith("SKY_SHADER("):
+            continue
+        _, stage, _, arguments = line.removeprefix("SKY_SHADER(").removesuffix(")").split(",", 3)
+        source, entry, *options = json.loads("[" + arguments.replace("{", "[").replace("}", "]") + "]")
+        profile, stage_define = stages[stage.strip()]
+        defines = {**dict(options), stage_define: "", "WINPC": "", "DX11": ""}
+        requests.append({"kind": "standalone", "runtime": runtime, "source": f"PhysicalSky/{source}",
+                         "profile": profile, "entryPoint": entry, "flags": DEFAULT_STANDALONE_FLAGS,
+                         "defines": sorted(defines.items())})
+    return requests
+
+
+def engine_macros(key: str) -> dict:
+    return {name: value or None for name, _, value in
+            (define.partition("=") for define in key.split(":", 2)[2].split())}
+
+
+def post_processing_requests(add):
+    """Cover the pipeline programs created at startup and the default graded composite."""
+    def program(source, entry="main", defines=None):
+        stage = entry[:2].lower() if entry != "main" else source.split(".")[-2]
+        add("PostProcessing/" + source, stage + "_5_0", defines or {}, entry=entry)
+
+    add("PostProcessing/fullscreen.hlsli", "vs_5_0", entry="FullscreenTriangleVS")
+    for source in ("copy.ps", "Border/border.cs", "Border/border_clear_mv.cs", "Camera/camera.ps",
+                   "Camera/camera_finish.ps", "LUT/lut.ps", "Vignette/vignette.ps"):
+        program(source + ".hlsl")
+    for direction in ("horizontal", "vertical", "neighbor", "blur"):
+        program(f"MotionBlur/motionblur_{direction}pass.cs.hlsl")
+    for entry in ("Threshold", "Downsample", "Upsample", "Composite"):
+        program("CODBloom/bloom.ps.hlsl", "PS_" + entry)
+    program("CODBloom/bloom.ps.hlsl", "PS_Downsample", {"FIRST_MIP": ""})
+    for entry in ("CSLUTGen", "VSColorGrading", "PSColorGrading", "PSColorGradingMirror"):
+        for tone in ("GT7ToneMapping", "OpenDRTTransform"):
+            program("ColorGrading/colorgrading.hlsl", entry, {"TONEMAP_FUNC": tone})
+    flags = ("HAS_BLOOM", "HAS_LENS_FLARE", "HAS_GLARE", "HAS_EXPOSURE", "HAS_LOCAL_EXPOSURE")
+    for mask in range(1 << len(flags)):
+        defines = {name: "" for bit, name in enumerate(flags) if mask & (1 << bit)}
+        program("Composite/composite.ps.hlsl", "PSComposite", defines)
+    graded = dict.fromkeys(set(flags) - {"HAS_GLARE"}, "")
+    program("Composite/composite.ps.hlsl", "PSComposite", graded | {"COMPOSITE_APPLY_LUT": ""})
+    for entry in ("UpdateFocus", "CalculateCoC", "CoCTileFlatten", "CoCTileDilateH", "CoCTileDilateV",
+                  "Downsample", "DownsampleLegacy", "ReduceColorCoC", "ReduceColor", "FarBlur", "NearBlur",
+                  "GatherPostfilter", "Combiner", "PostSmoothing1", "PostSmoothing2AndFocusing"):
+        program("DoF/dof.cs.hlsl", "CS_" + entry)
+    for entry in ("CS_FarGather", "CS_NearGather"):
+        for rings in ("4", "5"):
+            program("DoF/dof.cs.hlsl", entry, {"GATHER_RING_COUNT": rings})
+    for entry in ("CS_Histogram", "CS_Average"):
+        program("HistogramAutoExposure/histogram.cs.hlsl", entry)
+    for entry in ("CSSetupLogLuminance", "CSDownsampleLogLuminance", "CSBlurHorizontal", "CSBlurVertical", "CSBuildLuminanceGrid"):
+        program("LocalExposure/localexposure.cs.hlsl", entry)
+    for entry in ("CSThreshold", "CSGhostHalo", "CSFlareDown", "CSFlareUp"):
+        program("LensFlare/lensflare.cs.hlsl", entry)
+    for entry in ("CSBokehPrepare", "CSFFTThreshold", "CSFFTGhostCompose", "CS_Multiply"):
+        program("LensFlare/lensflare_fft.cs.hlsl", entry)
+    program("LensFlare/lensflare_fft.cs.hlsl", "CSFFTGhostCompose", {"FIRST_GROUP": ""})
+    for entry in ("Threshold", "Aperture", "TearFilm", "Multiply", "Pack", "Composite"):
+        program(f"PhysicalGlare/{entry.lower()}.cs.hlsl", "CS_" + entry)
+    program("PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur")
+    for source in ("PhysicalGlare/fft.cs.hlsl", "LensFlare/lensflare_fft.cs.hlsl"):
+        for size in ("128", "256", "512", "1024"):
+            for axis in ("ROW_PASS", "COL_PASS"):
+                for direction in ("FORWARD", "INVERSE"):
+                    program(source, "CS_FFT", {"FFT_SIZE": size, axis: "", direction: ""})
+
+
+def default_standalone_requests(requests: list, runtime: str, source_root: Path, enabled: set, utility: set) -> list:
+    """Include boot-loaded Physical Sky shaders, shadow variants, and runtime-specific requests."""
+    result = physical_sky_shader_requests(source_root, runtime)
     for request in requests:
         if request["kind"] != "standalone" or request["source"] != "ScreenSpaceShadows/RaymarchCS.hlsl":
             result.append(request)
@@ -696,25 +854,99 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path)
                 if right:
                     defines["RIGHT"] = ""
                 result.append({**request, "defines": sorted(defines.items())})
-    additional = {
-        "Upscaling/CameraMotionVectorsPS.hlsl": ("ps_5_0", [{}]),
-        "SubsurfaceScattering/DiffuseExtractionCS.hlsl": ("cs_5_0", [{}, {"BURLEY": ""}]),
-        "SubsurfaceScattering/SeparableSSSCS.hlsl": ("cs_5_0", [{}, {"HORIZONTAL": ""}, {"BURLEY": ""}]),
-    }
-    if runtime == "VR":
-        additional.update({
-            "ScreenSpaceShadows/StereoSyncCS.hlsl": ("cs_5_0", [{"FRAMEBUFFER": "", "TERRAIN_BLENDING": ""}]),
-            "Upscaling/ClearHMDMaskCS.hlsl": ("cs_5_0", [{}]),
-        })
-    for source, (profile, variants) in additional.items():
+
+    def add(source, profile, *variants, entry="main"):
         if not (source_root / "package/Shaders" / source).is_file() and not any(
                 (directory / "Shaders" / source).is_file() for directory in (source_root / "features").iterdir()):
-            continue
-        stage = "PSHADER" if profile.startswith("ps_") else "COMPUTESHADER"
-        for defines in variants:
-            defines.update({stage: "", "WINPC": "", "DX11": ""})
+            return
+        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": "COMPUTESHADER",
+                 "gs_5_0": "GEOMETRYSHADER"}[profile]
+        for variant in variants or ({},):
+            defines = {**variant, stage: "", "WINPC": "", "DX11": ""}
             result.append({"kind": "standalone", "runtime": runtime, "source": source, "profile": profile,
-                           "entryPoint": "main", "flags": DEFAULT_STANDALONE_FLAGS, "defines": sorted(defines.items())})
+                           "entryPoint": entry, "flags": DEFAULT_STANDALONE_FLAGS, "defines": sorted(defines.items())})
+
+    # GetParaboloidClipShader uses the corresponding Utility vertex permutation's macros.
+    config = source_root / ".github/configs" / CONFIGS[runtime].name
+    if config.is_file():
+        for source, key in cache_shader_permutations(config, runtime).values():
+            if key.startswith("Utility:Vertex:") and "RENDER_SHADOWMAP_PB " in key:
+                add(source, "gs_5_0", engine_macros(key) | dict.fromkeys(utility))
+
+    add("Upscaling/CameraMotionVectorsPS.hlsl", "ps_5_0")
+    add("SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, {"BURLEY": ""})
+    add("SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, {"HORIZONTAL": ""}, {"BURLEY": ""})
+    add("Upscaling/CompositeRainCS.hlsl", "cs_5_0")
+    add("Screenshot/CompositeCS.hlsl", "cs_5_0")
+    if "PostProcessing" in enabled:
+        post_processing_requests(add)
+    add("Effects11/CopyPS.hlsl", "ps_5_0", {"BROADCAST_FIRST_TEXEL": ""})
+    add("UnderwaterFogToDepthOfField.hlsl", "vs_5_0")
+    add("UnderwaterFogToDepthOfField.hlsl", "ps_5_0")
+    for entry in ("UpdateField", "UpdateAmbientField"):
+        add("TreeWindSpringCS.hlsl", "cs_5_0", entry=entry)
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0", {"CSHADER": ""})
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "ps_5_0")
+
+    feature_defines = feature_define_map(source_root)
+
+    def loaded(*features):
+        return {feature_defines[name]: "" for name in features if name in enabled}
+
+    composite = dict.fromkeys(loaded("DynamicCubemaps", "ImageBasedLighting", "TerrainBlending"))
+    if "ScreenSpaceGI" in enabled:
+        composite["SSGI"] = None
+    if runtime == "VR":
+        composite["FRAMEBUFFER"] = None
+    for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
+        add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene)
+        if "ScreenSpaceGI" in enabled:
+            add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_AO_ONLY": None})
+
+    shadows = loaded("TerrainShadows", "CloudShadows")
+    if "ExponentialHeightFog" in enabled:
+        scattering = shadows | loaded("LightLimitFix", "LODShadows", "PhysicalSky")
+        for grid in ({}, {"VOLUMETRIC_FOG_FAR_GRID": ""}):
+            add("ExponentialHeightFog/VolumetricFogMaterialCS.hlsl", "cs_5_0", grid)
+            add("ExponentialHeightFog/VolumetricFogIntegrationCS.hlsl", "cs_5_0", grid)
+            add("ExponentialHeightFog/VolumetricFogConservativeDepthCS.hlsl", "cs_5_0", grid, grid | {"GROUP_REDUCE": ""})
+            add("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "cs_5_0", grid | scattering)
+    if "ViewAtmosphere" in enabled:
+        atmosphere = loaded("PhysicalSky", "ExponentialHeightFog")
+        add("ViewAtmosphere/Composite.cs.hlsl", "cs_5_0",
+            atmosphere | loaded("ImageBasedLighting", "DynamicCubemaps", "HorizonFix"))
+        if "PhysicalSky" in enabled:
+            reflection = atmosphere | shadows
+            add("ViewAtmosphere/LightScattering.cs.hlsl", "cs_5_0", reflection | loaded("LightLimitFix"))
+            add("ViewAtmosphere/Integrate.cs.hlsl", "cs_5_0", loaded("PhysicalSky"))
+            add("ViewAtmosphere/Reflection.cs.hlsl", "cs_5_0", reflection, reflection | {"REFLECTION_SKY_SH": ""})
+
+    if runtime == "VR":
+        add("ScreenSpaceShadows/StereoSyncCS.hlsl", "cs_5_0", {"FRAMEBUFFER": "", "TERRAIN_BLENDING": ""})
+        add("Upscaling/ClearHMDMaskCS.hlsl", "cs_5_0")
+        add("Effects11/EyeCropCopyPS.hlsl", "ps_5_0")
+        add("Effects11/EyeCropCopyDepthPS.hlsl", "ps_5_0")
+        # VR defaults to AO-only; the flat capture enables GI.
+        ao = {"HALF_RES": "", "TEMPORAL_DENOISER": ""}
+        add("ScreenSpaceGI/prefilterDepths.cs.hlsl", "cs_5_0", ao | {"LINEAR_FILTER": ""})
+        for name in ("prefilterNormal", "radianceDisocc", "gi", "upsample"):
+            add(f"ScreenSpaceGI/{name}.cs.hlsl", "cs_5_0", ao)
+        stereo = ao | {"FRAMEBUFFER": ""}
+        add("ScreenSpaceGI/stereoSync.cs.hlsl", "cs_5_0", stereo)
+        add("ScreenSpaceGI/reproject.cs.hlsl", "cs_5_0", stereo, stereo | {"DEBUG_DISOCCLUSION": ""})
+        add("ScreenSpaceGI/gi.cs.hlsl", "cs_5_0", stereo | {"STEREO_EYE0_ONLY": ""})
+        add("VR/DynamicNearClipCS.hlsl", "cs_5_0")
+        for debug in ({}, {"DEBUG_BACKCHECK": ""}, {"DEBUG_BLEND_WEIGHT": ""}, {"DEBUG_EDGE_DETECTION": ""}):
+            add("VR/StereoBlendCS.hlsl", "cs_5_0", {"FRAMEBUFFER": ""} | debug)
+        # Stereo classification passes nullptr, which hashes differently from an empty macro value.
+        framebuffer = {"FRAMEBUFFER": None}
+        add("VRStereoOptimizations/StencilCS.hlsl", "cs_5_0", framebuffer,
+            framebuffer | {"DEBUG_DEPTH_MAP": None}, framebuffer | {"CLASSIFY_WITH_HISTORY": None})
+        for program in ("DepthScatterCS", "GBufferFillCS", "UnrepairableMaskCS"):
+            add(f"VRStereoOptimizations/{program}.hlsl", "cs_5_0", framebuffer)
+        add("VRStereoOptimizations/StencilWriteVS.hlsl", "vs_5_0")
+        add("VRStereoOptimizations/StencilWritePS.hlsl", "ps_5_0")
+        add("VRStereoOptimizations/DepthFillPS.hlsl", "ps_5_0")
     return result
 
 
@@ -727,7 +959,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
     if capture.get("schemaVersion") != 1 or capture.get("runtime") not in ("SE", "VR"):
         raise ValueError("Invalid shader-cache input capture")
     captured_runtime = capture["runtime"]
-    strip, _, _ = profile_strip_defines(source_root, "aio", runtime)
+    strip, include, disabled = profile_strip_defines(source_root, "aio", runtime)
     static = static_feature_defines(source_root)
     option_defaults, option_names = default_feature_option_defines(source_root)
     global_defines = default_reverse_z_defines(source_root)
@@ -738,7 +970,8 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             excluded_sources.update(file.relative_to(directory / "Shaders").as_posix()
                                     for file in (directory / "Shaders").rglob("*.hlsl"))
     requests = {}
-    for original in default_standalone_requests(capture["requests"], runtime, source_root):
+    utility = static.get("Utility", set()) - strip
+    for original in default_standalone_requests(capture["requests"], runtime, source_root, include - disabled, utility):
         request = dict(original)
         source = request["source"]
         if Path(source).is_absolute() or ":" in source or ".." in Path(source).parts or "\\" in source:
@@ -749,21 +982,20 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             if request["flags"] != DEFAULT_STANDALONE_FLAGS:
                 raise ValueError("Captured standalone shaders must use default release disk-cache flags")
             defines = {name: value for name, value in request["defines"]
-                       if name not in {"VR", "REVERSE_Z"} and name not in _COMPILE_ONLY_DEFINES - {"PSHADER", "VSHADER"}}
+                       if name not in {"VR", "REVERSE_Z"} and name not in _COMPILE_ONLY_DEFINES - _SHADER_STAGES.keys()}
             if runtime == "VR":
                 defines["VR"] = ""
             defines.update(dict.fromkeys(global_defines, ""))
             request["defines"] = sorted(defines.items())
             digest = standalone_compile_key(source, request["entryPoint"], request["profile"],
                                             request["flags"], request["defines"])
-            suffix = ".vso" if request["profile"].startswith("vs_") else ".pso" if request["profile"].startswith("ps_") else ".cso"
+            suffix = {"vs": ".vso", "ps": ".pso", "gs": ".gso"}.get(request["profile"].split("_", 1)[0], ".cso")
             relative = (Path(source).parent / f"{Path(source).name}.{request['entryPoint']}.{digest}{suffix}").as_posix()
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
             stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "CSHADER"}[stage]
-            names = {define.partition("=")[0]: define.partition("=")[2] or None
-                     for define in request["key"].split(":", 2)[2].split()}
+            names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:
                 names.pop(name, None)
@@ -802,6 +1034,30 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
     return requests
 
 
+NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
+
+
+def native_llf_cache_path(relative: str) -> str:
+    path = Path(relative)
+    return (path.parent / (path.stem + NATIVE_LLF_CACHE_SUFFIX + path.suffix)).as_posix()
+
+
+def native_llf_available(source_root: Path, runtime: str) -> bool:
+    return runtime == "SE" and (source_root / "src/Features/NativeLLF/NativeLightingFeature.cpp").is_file()
+
+
+def native_llf_key(key: str) -> str:
+    names = engine_macros(key)
+    names.update({"LIGHT_LIMIT_FIX": None, "NATIVE_LLF": "1"})
+    return key.split(":", 2)[0] + ":Pixel:" + "".join(
+        name + (f"={value}" if value else "") + " " for name, value in sorted(names.items()))
+
+
+def native_llf_candidate(relative: str, source: str) -> bool:
+    path = Path(relative)
+    return source == "Lighting.hlsl" and path.parent.as_posix() == "Lighting" and path.suffix == ".pso" and NATIVE_LLF_CACHE_SUFFIX not in path.stem
+
+
 def release_shader_permutations(config: Path, runtime: str, source_root: Path) -> dict:
     """Combine the validation matrix with separately captured cache coverage."""
     permutations = cache_shader_permutations(config, runtime)
@@ -810,6 +1066,10 @@ def release_shader_permutations(config: Path, runtime: str, source_root: Path) -
         if relative in permutations and permutations[relative] != permutation:
             raise ValueError(f"Captured shader conflicts with validation matrix: {relative}")
         permutations[relative] = permutation
+    if native_llf_available(source_root, runtime):
+        for relative, (source, key) in list(permutations.items()):
+            if native_llf_candidate(relative, source):
+                permutations[native_llf_cache_path(relative)] = (source, native_llf_key(key))
     return permutations
 
 
@@ -826,6 +1086,10 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory() as directory:
         config = filter_profile_defines(CONFIGS[runtime], Path(directory) / "profile.yaml", strip)
         base = cache_shader_permutations(config, runtime)
+        if native_llf_available(REPO, runtime):
+            for relative, (source, key) in list(base.items()):
+                if native_llf_candidate(relative, source):
+                    base[native_llf_cache_path(relative)] = (source, native_llf_key(key))
     requests = {}
     for record in records:
         if record["kind"] == "standalone":
@@ -833,7 +1097,7 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
                 raise ValueError("Capture uses nondefault compiler flags or has disk caching disabled")
             record["flags"] = DEFAULT_STANDALONE_FLAGS
             record["defines"] = [[name, value] for name, value in record["defines"]
-                                 if name not in _COMPILE_ONLY_DEFINES - {"PSHADER", "VSHADER"}]
+                                 if name not in _COMPILE_ONLY_DEFINES - _SHADER_STAGES.keys()]
         if record["kind"] == "engine" and record["path"] in base:
             if base[record["path"]] != (record["source"], record["key"]):
                 raise ValueError(f"Live feature profile differs from the release profile: {record['path']}")
@@ -846,6 +1110,16 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
     print(f"Captured {len(requests)} supplementary shader requests -> {output}")
 
 
+# Existing FXC diagnostics on standalone programs compiled with the runtime's release flags.
+STANDALONE_WARNINGS = {
+    ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "main"): "X4714",
+    ("PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "CS_Average"): "X4714",
+    ("PostProcessing/PhysicalGlare/aperture.cs.hlsl", "CS_Aperture"): "X3556",
+    ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
+    ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
+}
+
+
 def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int) -> None:
     """Compile the missing engine permutations and standalone feature shaders with release flags."""
     requests = extra_shader_requests(REPO, runtime)
@@ -853,22 +1127,143 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         relative, request = item
         destination = cache / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
+        native = NATIVE_LLF_CACHE_SUFFIX in destination.stem
         command = [fxc, "/nologo", "/T", request["profile"], "/E", request["entryPoint"],
-                   "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
+                   "/Od" if native else "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
         for name, value in request["defines"]:
             # FXC consumes the next argument when an empty macro ends immediately after '='.
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
         result = subprocess.run(command + [str(shaders / request["source"])], capture_output=True, text=True)
         diagnostics = result.stdout + result.stderr
         warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
-        if result.returncode or any(code != "X1519" for code in warnings):
+        known = STANDALONE_WARNINGS.get((request["source"], request["entryPoint"]))
+        if (request["source"] == "PostProcessing/ColorGrading/colorgrading.hlsl"
+                and dict(request["defines"]).get("TONEMAP_FUNC") == "OpenDRTTransform"):
+            known = "X3571"
+        accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if native else {"X1519", known}
+        if result.returncode or set(warnings) - accepted:
             return f"Supplementary shader failed release validation: {relative}\n{diagnostics}"
+        if known in warnings:
+            print(f"{relative}: known FXC warning {known}")
         return None
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         failures = [failure for failure in pool.map(compile_one, requests.items()) if failure]
     if failures:
         raise ValueError("\n".join(failures))
     print(f"{runtime}: compiled {len(requests)} supplementary cache shaders")
+
+
+# /Od surfaces optimizer-dependent diagnostics the /O3 release gate never sees: X4000 reports a value
+# the optimizer proved initialized. The /O3 leg stays --max-warnings 0, so these are accepted only
+# here and the cache build remains the stricter of the two.
+_UNOPTIMIZED_ACCEPTED_WARNINGS = {"X1519", "X4000"}
+
+
+def standalone_blob(relative_path: str, request: dict) -> bool:
+    """Whether a cache path is a standalone feature shader rather than an engine permutation.
+
+    Standalone blobs are named <source>.<entry>.<digest><suffix> and their descriptor slot holds a
+    32-hex-digit key, while engine permutations are <Shader>/<descriptor:HEX><suffix>.
+    """
+    stem = Path(relative_path).stem
+    _, _, digest = stem.rpartition(".")
+    return len(digest) == 32 and all(char in "0123456789abcdef" for char in digest)
+
+
+def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str) -> list:
+    """The /Od recompile targets already present in the cache, from both compile sources.
+
+    hlslkit applies one /O level per run, so the release-parity pass leaves /O3 bytes in the
+    permutations the runtime builds with D3DCOMPILE_SKIP_OPTIMIZATION. Reading them back off the
+    cache rather than off CompileConfig.yaml also covers the supplementary engine permutations that
+    --compile-extra writes, which that config never lists.
+    """
+    from hlslkit.compile_shaders import parse_shader_configs
+
+    candidates = {}
+    for source, stage, entry, defines in parse_shader_configs(str(config)):
+        shader_class, suffix = _SHADER_STAGES[stage]
+        relative = f"{Path(source).stem}/{entry.rsplit(':', 1)[1]}{suffix}"
+        candidates[relative] = (stage, permutation_identity(source, sorted(defines)))
+    for relative, request in extra_shader_requests(REPO, runtime).items():
+        if not standalone_blob(relative, request):
+            # A captured engine request names the stage class; a config entry names the define.
+            candidates[relative] = (_STAGE_BY_CLASS[request["stage"]], permutation_identity(
+                request["source"], [f"{name}={value or ''}" for name, value in request["defines"]]))
+
+    tasks = []
+    for relative, (stage, identity) in sorted(candidates.items()):
+        if skips_optimization(relative) and (cache_dir / relative).is_file():
+            tasks.append((stage, identity, cache_dir / relative))
+            if native_llf_available(REPO, runtime) and native_llf_candidate(relative, identity["source"]):
+                defines = {define.partition("=")[0]: define for define in identity["defines"]}
+                defines.update({"LIGHT_LIMIT_FIX": "LIGHT_LIMIT_FIX", "NATIVE_LLF": "NATIVE_LLF=1"})
+                native_identity = permutation_identity(identity["source"], sorted(defines.values()))
+                tasks.append((stage, native_identity, cache_dir / native_llf_cache_path(relative)))
+    return tasks
+
+
+def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, include_dirs: list) -> list:
+    """The runtime's unoptimized compile, minus strictness and disk-cache validation."""
+    command = [fxc, "/nologo", "/T", _PROFILE_BY_STAGE[stage], "/E", "main", "/Od",
+               "/Fo", str(destination)]
+    if NATIVE_LLF_CACHE_SUFFIX in destination.stem:
+        command.extend(("/Ges", "/Vd"))
+    for directory in include_dirs:
+        command.extend(("/I", directory))
+    for define in identity["defines"]:
+        name, _, value = define.partition("=")
+        if name.upper() in _RELEASE_STRIPPED_DEFINES:
+            continue
+        # FXC consumes the next argument when an empty macro ends immediately after '='.
+        command.append("/D" + (name if not value else f"{name}={value or ' '}"))
+    return command
+
+
+def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
+        config: Path = None) -> None:
+    """Recompile the permutations the runtime builds with fxc /Od.
+
+    hlslkit applies one /O level to a whole run, so the release-parity pass above produces /O3
+    blobs for Effect and Lighting pixel shaders while the runtime compiles those with
+    D3DCOMPILE_SKIP_OPTIMIZATION. Without this pass the shipped cache would never be reused for
+    them and every user would recompile ~1150 permutations per runtime on first boot."""
+    config = config or cache / "CompileConfig.yaml"
+    if not config.is_file():
+        raise ValueError("Compiled cache is missing CompileConfig.yaml")
+    include_dirs = [str(shaders)] + [str(path) for path in sorted(shaders.iterdir()) if path.is_dir()]
+    tasks = unoptimized_permutation_requests(cache, config, runtime)
+
+    def recompile(task):
+        stage, identity, destination = task
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        command = _fxc_command(fxc, stage, identity, destination, include_dirs)
+        result = subprocess.run(command + [str(shaders / identity["source"])], capture_output=True, text=True)
+        diagnostics = result.stdout + result.stderr
+        warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
+        if result.returncode or any(code not in _UNOPTIMIZED_ACCEPTED_WARNINGS for code in warnings):
+            return (f"Unoptimized shader failed release validation: {destination}"
+                    + "\n" + diagnostics)
+        return None
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        failures = [failure for failure in pool.map(recompile, tasks) if failure]
+    if failures:
+        raise ValueError("\n".join(failures))
+    # Pixel shaders only: the skip set is defined over (feature, Pixel) and nothing else.
+    print(f"{runtime}: compiled {len(tasks)} pixel-shader permutations with /Od (including NativeLLF where available)")
+
+
+def global_digest_table(runtime: str) -> dict:
+    """Per-permutation global digest input, keyed by whether the permutation skips optimization.
+
+    Must mirror ShaderCache.cpp's GetGlobalDefinesDigest: one string is hashed, so the runtime tag
+    and the optimization policy are concatenated, never combined as hashes."""
+    from hlslkit.shader_digest import hash_string
+
+    runtime_tag = "VR;" if runtime == "VR" else ""
+    return {skips: hash_string(runtime_tag + (SKIPPED_OPTIMIZATION_TAG if skips else ""))
+            for skips in (False, True)}
 
 
 def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: str, config: Path) -> dict:
@@ -878,26 +1273,30 @@ def shader_cache_manifest_entries(cache_dir: Path, shader_root: Path, runtime: s
     if sys.platform != "win32":
         raise RuntimeError("Shader cache manifests require Windows to match the runtime's include sort order")
     permutations = release_shader_permutations(config, runtime, REPO)
-    global_digest = hash_string("VR;" if runtime == "VR" else "")
+    global_digests = global_digest_table(runtime)
     source_digests = {}
     entries = {}
     for blob in sorted(cache_dir.rglob("*")):
-        if not blob.is_file() or blob.suffix not in (".pso", ".vso", ".cso"):
+        if not blob.is_file() or blob.suffix not in BLOB_SUFFIXES:
             continue
         relative_path = blob.relative_to(cache_dir).as_posix()
         if relative_path not in permutations:
             raise ValueError(f"No compile configuration for cache blob {relative_path}")
         source, key = permutations[relative_path]
-        if source not in source_digests:
+        skips = skips_optimization(relative_path)
+        if (source, skips) not in source_digests:
             digest = compute_shader_content_digest(shader_root / source, shader_root)
             if digest is None:
                 raise ValueError(f"Cannot hash shader source {source}")
-            source_digests[source] = combine_hashes(digest, global_digest)
+            source_digests[(source, skips)] = combine_hashes(digest, global_digests[skips])
+        source_digest = source_digests[(source, skips)]
         if key.startswith("standalone:"):
             digest = compute_shader_content_digest(shader_root / source, shader_root)
+            # Standalone shaders name no engine shader type, so they never take the skipped
+            # policy and their key already encodes the flag word.
             entries[relative_path] = to_hex(combine_hashes(digest, int(key.split(":", 1)[1], 16)))
         else:
-            entries[relative_path] = to_hex(combine_hashes(source_digests[source], hash_string(key)))
+            entries[relative_path] = to_hex(combine_hashes(source_digest, hash_string(key)))
     return entries
 
 
@@ -943,16 +1342,15 @@ def profile_strip_defines(source_root: Path, profile: str, runtime: str = "SE") 
     all_stems = {p.stem for p in (source_root / "features").glob("*/Shaders/Features/*.ini")}
     include = aio_feature_stems(source_root) if profile == "aio" else all_stems
     excluded = (all_stems - include) | disabled
-    strip = {defines[stem] for stem in excluded if defines.get(stem)}
+    strip = {defines[stem] for stem in excluded if defines.get(stem) and stem != "NativeLLF"}
     return strip, include, disabled
 
 
 def prune_non_cache_files(cache_dir: Path) -> None:
     """hlslkit may emit logs/sidecars; ship only DXBC blobs + Info.ini + Manifest.json."""
-    keep = {".pso", ".vso", ".cso"}
     keep_names = {"Info.ini", "Manifest.json"}
     for p in cache_dir.rglob("*"):
-        if p.is_file() and p.suffix.lower() not in keep and p.name not in keep_names:
+        if p.is_file() and p.suffix.lower() not in BLOB_SUFFIXES and p.name not in keep_names:
             p.unlink()
     for d in sorted((p for p in cache_dir.rglob("*") if p.is_dir()), reverse=True):
         if not any(d.iterdir()):
@@ -988,7 +1386,7 @@ def finalize_existing(cache_dir: Path, shaders: Path, plugin_version: str, runti
     write_shader_cache_manifest(cache_dir, shaders, runtime, config)
     n = write_info_ini(cache_dir, shaders, plugin_version, runtime, include, disabled)
     prune_non_cache_files(cache_dir)
-    blobs = sum(1 for p in cache_dir.rglob("*") if p.suffix in (".pso", ".vso", ".cso"))
+    blobs = sum(1 for p in cache_dir.rglob("*") if p.suffix in BLOB_SUFFIXES)
     print(f"{runtime}: finalized {blobs} cache blobs, Info.ini with {n} feature sections -> {cache_dir}")
     return 0
 
@@ -998,6 +1396,8 @@ def main() -> int:
     ap.add_argument("--plugin-version", help='Plugin::VERSION string, e.g. "1-7-1-0" (default: derived from CMakeLists.txt)')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--finalize-existing", help="finalize an already-compiled cache dir (from CI shader validation) instead of compiling")
+    mode.add_argument("--recompile-unoptimized", metavar="CACHE",
+        help="recompile only the /Od permutations this cache already holds (see SKIPPED_OPTIMIZATION_STAGES), then exit")
     mode.add_argument("--record-compile", help="record inputs immediately after compiling this cache dir for later finalization")
     ap.add_argument("--shader-dir", help="merged shader tree used for --record-compile/--finalize-existing (e.g. build/ALL/aio/Shaders)")
     ap.add_argument("--runtime", choices=["SE", "VR", "both"], default="both")
@@ -1009,6 +1409,10 @@ def main() -> int:
         help="capture supplementary engine and standalone cache requests from a live debug log")
     ap.add_argument("--compile-extra", metavar="CACHE",
         help="compile captured supplementary cache requests into an existing release cache")
+    ap.add_argument("--print-skip-optimization", action="store_true",
+                    help="print the hlslkit-compile arguments that build the /Od stages with /Od, then exit")
+    ap.add_argument("--emit-skipped-stage-config", nargs=2, metavar=("IN", "OUT"),
+                    help="write IN reduced to the /Od stages' permutations to OUT (for an /O3 check of them), then exit")
     ap.add_argument("--fxc", help="fxc.exe used for supplementary release shader compilation")
     ap.add_argument("--source-root", help="repo checkout to take shaders/configs/version from (default: this repo; use a release-tag checkout to seed an old release)")
     ap.add_argument("--out", default="dist/shader-cache", help="output root")
@@ -1050,12 +1454,30 @@ def main() -> int:
             raise SystemExit("--compile-extra requires --shader-dir, --fxc and a single --runtime")
         compile_extra_shaders(Path(args.compile_extra), Path(args.shader_dir), args.runtime, args.fxc, args.jobs)
         return 0
+    if args.print_skip_optimization:
+        print(" ".join(skip_optimization_arguments()))
+        return 0
+
+    if args.emit_skipped_stage_config:
+        filter_skipped_stages(Path(args.emit_skipped_stage_config[0]), Path(args.emit_skipped_stage_config[1]))
+        print(f"skipped-stage config -> {args.emit_skipped_stage_config[1]}")
+        return 0
+
     if args.emit_profile_config:
         strip, _, _ = profile_strip_defines(REPO, args.profile)
         filter_profile_defines(Path(args.emit_profile_config[0]), Path(args.emit_profile_config[1]), strip)
         print(f"profile config ({args.profile}) -> {args.emit_profile_config[1]}; stripped: {sorted(strip)}")
         return 0
 
+    if args.recompile_unoptimized:
+        if not args.shader_dir or not args.fxc or args.runtime == "both":
+            raise SystemExit("--recompile-unoptimized requires --shader-dir, --fxc and a single --runtime")
+        cache_dir = Path(args.recompile_unoptimized)
+        config = cache_dir / "CompileConfig.yaml"
+        if not config.is_file():
+            raise ValueError("Cannot recompile unoptimized permutations: cache is missing CompileConfig.yaml")
+        compile_unoptimized_permutations(cache_dir, Path(args.shader_dir), args.runtime, args.fxc, args.jobs)
+        return 0
     if args.finalize_existing or args.record_compile:
         if not args.shader_dir or args.runtime == "both":
             raise SystemExit("--finalize-existing/--record-compile requires --shader-dir and a single --runtime")
@@ -1083,6 +1505,7 @@ def main() -> int:
                 "--config", str(config),
                 "--strip-debug-defines",
                 "--optimization-level", "3",
+                *skip_optimization_arguments(),
                 "--suppress-warnings", "X1519",
                 "--max-warnings", "0",
                 "--jobs", str(args.jobs),
@@ -1101,10 +1524,14 @@ def main() -> int:
                 compile_extra_shaders(cache_dir, stage, rt, compiler, args.jobs)
             prune_non_cache_files(cache_dir)
             remap_imagespace_dirs(cache_dir, rt)
+            if skipped_permutation_present(cache_dir, config, rt):
+                if not compiler:
+                    raise ValueError("Unoptimized permutation compilation requires --fxc")
+                compile_unoptimized_permutations(cache_dir, stage, rt, compiler, args.jobs, config)
             write_shader_cache_manifest(cache_dir, stage, rt, config)
         _, include, disabled = profile_strip_defines(REPO, args.profile, rt)
         n = write_info_ini(cache_dir, stage, plugin_version, rt, include, disabled)
-        blobs = sum(1 for _ in cache_dir.rglob("*") if _.suffix in (".pso", ".vso", ".cso"))
+        blobs = sum(1 for _ in cache_dir.rglob("*") if _.suffix in BLOB_SUFFIXES)
         print(f"{rt}: {blobs} cache blobs, Info.ini with {n} feature sections -> {cache_dir}")
     return 0
 

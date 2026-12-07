@@ -6,27 +6,23 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+#include <ankerl/unordered_dense.h>
 
 namespace DX12
 {
-	struct CapturedMeshSlice
-	{
-		std::vector<uint8_t> vertices;
-		std::vector<uint16_t> indices;
-		uint32_t vertexCount = 0;
-		uint32_t stride = 0;
-	};
-
 	struct CapturedAttachedShape
 	{
 		uint64_t identity = 0;
 		std::shared_ptr<const CapturedMeshSlice> mesh;
 		std::array<float, 12> transform{};
 		CasterSource casterSource;
+		bool primaryReceiver = true, shadowCaster = true;
 	};
 
 	struct UnattachedModelPlacement
@@ -66,7 +62,6 @@ namespace DX12
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
 		bool lightCapacityExceeded = false;
-		bool candidateOverflow = false;
 		bool captureBudgetExceeded = false;
 		bool spatialBoundsKnown = true;
 		PreparationBounds spatialBounds;
@@ -74,12 +69,52 @@ namespace DX12
 		uint32_t unlocalizedRejections = 0;
 		double captureMs = 0.0;
 		std::vector<CapturedAttachedShape> attachedShapes;
+		std::vector<AlphaBakeInput> alphaShapes;
 		std::vector<UnattachedModelPlacement> unattachedPlacements;
 		std::vector<PreparedLight> lights;
 		uint32_t nifSources = 0, missingShapes = 0;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t failedShapes = 0;
 		uint32_t rejectedLights = 0;
+	};
+
+	struct SceneCaptureMeshCache
+	{
+		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+		std::map<Key, std::weak_ptr<const CapturedMeshSlice>> meshes;
+		bool verifyBytes = false;
+
+		void Prune()
+		{
+			std::erase_if(meshes, [](const auto& entry) { return entry.second.expired(); });
+		}
+	};
+
+	// Game-phase continuation; no retained engine pointers or iterators.
+	struct SceneCaptureProgress
+	{
+		struct Reference
+		{
+			uint32_t formID = 0;
+			uintptr_t identity = 0;
+			bool eligible = false;
+			bool operator==(const Reference&) const = default;
+		};
+		struct ExteriorCell
+		{
+			uint32_t formID = 0;
+			uintptr_t identity = 0, terrainIdentity = 0;
+			bool core = false, persistent = false;
+			bool operator==(const ExteriorCell&) const = default;
+		};
+		ScenePrepRequest request;
+		SceneCaptureMeshCache meshCache;
+		ankerl::unordered_dense::set<uint32_t> visitedRefs;
+		std::vector<Reference> references;
+		std::vector<ExteriorCell> exteriorCells;
+		std::vector<std::vector<Reference>> exteriorReferences;
+		size_t next = 0, nextReference = 0;
+		bool initialized = false, sliced = false, cellEnumerated = false;
 	};
 
 	struct ScenePrepResult
@@ -95,12 +130,13 @@ namespace DX12
 		double captureMs = 0.0;
 	};
 
-	/** @brief Captures live references, terrain, lights, and unattached model descriptors on the game thread. */
+	// Captures live references, terrain, lights, and unattached model descriptors on the game thread.
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
-		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading);
+		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
+		SceneCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0, SceneCaptureMeshCache* a_sharedCache = nullptr);
 
-	/** @brief Bounded, revision-aware subcell preparation on the shared native executor. */
+	// Bounded, revision-aware subcell preparation on the shared native executor.
 	class ScenePrepWorker
 	{
 	public:
@@ -117,7 +153,7 @@ namespace DX12
 		std::optional<ScenePrepResult> Take();
 		void Cancel();
 		void Cancel(SubcellKey key);
-		/** @brief Releases retained engine NiObjects only on the owning game thread. */
+		// Releases retained engine NiObjects only on the owning game thread.
 		void DrainRetiredObjects();
 
 	private:

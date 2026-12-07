@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+struct ImGuiStorage;
+
 namespace SceneFilesPanel
 {
 	/** @brief Selects one installed preset in the contents browser. */
@@ -16,7 +18,7 @@ namespace SceneFilesPanel
 	void Draw();
 	/** @brief Draws the exporter's optional individual scene-setting selection. */
 	void DrawExportSelection(std::optional<std::set<std::string>>& selected, bool fromPreset,
-		std::string_view search, std::optional<bool> selectAll, float visibleLines);
+		std::string_view search, std::optional<bool> selectAll, float listHeight, ImGuiStorage& rowState);
 	struct ExportFileCounts
 	{
 		size_t selected;

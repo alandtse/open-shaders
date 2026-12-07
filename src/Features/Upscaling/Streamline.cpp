@@ -30,16 +30,21 @@
 
 namespace
 {
-	/** @brief The world camera's frame from Util::GetWorldCameraStateEntry(); nullopt in VR or when the table has no entry. */
+	/**
+	 * @brief The world camera's frame from the engine camera table; nullopt in VR or when the table has no entry.
+	 */
 	std::optional<UpscalingCamera::CameraFrame> GetWorldCameraFrame()
 	{
-		const auto* match = Util::GetWorldCameraStateEntry();
+		if (globals::game::isVR)
+			return std::nullopt;
+		auto* match = Util::FindWorldCameraEntry();
 		if (!match)
 			return std::nullopt;
-		const auto& view = match->viewData;
+		const auto& view = *match->GetViewData();
+		const auto& runtime = *match->GetFlatRuntimeData();
 		return UpscalingCamera::FromCameraTable(view.viewMat, view.viewProjMatrixUnjittered, view.previousViewProjMatrixUnjittered,
-			float3(match->posAdjust.x, match->posAdjust.y, match->posAdjust.z),
-			float3(match->previousPosAdjust.x, match->previousPosAdjust.y, match->previousPosAdjust.z));
+			float3(runtime.posAdjust.x, runtime.posAdjust.y, runtime.posAdjust.z),
+			float3(runtime.previousPosAdjust.x, runtime.previousPosAdjust.y, runtime.previousPosAdjust.z));
 	}
 }
 

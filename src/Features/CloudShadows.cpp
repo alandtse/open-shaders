@@ -5,6 +5,7 @@
 #	include "Effects11/SettingManager.h"
 #endif
 #include "../I18n/I18n.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "State.h"
@@ -199,7 +200,7 @@ void CloudShadows::SkyShaderHacks()
 		context->PSSetShaderResources(17, 1, &cubemapDepthSRV);
 
 		renderedLayersMask[side] |= 1u << layer;
-		captureWindow.Record(globals::state->frameCount);
+		captureWindow.Record(WaterReflectionCubemapFix::GetCaptureFrame());
 		occlusionChanged = true;
 	}
 
@@ -283,7 +284,7 @@ void CloudShadows::ReflectionsPrepass()
 
 void CloudShadows::BindOcclusion()
 {
-	ID3D11ShaderResourceView* srv = captureWindow.IsCurrent(globals::state->frameCount) ? texCubemapCloudOccCopy->srv.get() : nullptr;
+	ID3D11ShaderResourceView* srv = captureWindow.IsCurrent(WaterReflectionCubemapFix::GetCaptureFrame()) ? texCubemapCloudOccCopy->srv.get() : nullptr;
 	auto context = globals::d3d::context;
 	context->PSSetShaderResources(25, 1, &srv);
 	context->CSSetShaderResources(25, 1, &srv);
@@ -298,7 +299,7 @@ void CloudShadows::EarlyPrepass()
 	globalRenderedMask = 0;
 
 	// Draws outside the reflections pass read t25 too
-	if (captureWindow.IsCurrent(globals::state->frameCount) && std::exchange(occlusionChanged, false)) {
+	if (captureWindow.IsCurrent(WaterReflectionCubemapFix::GetCaptureFrame()) && std::exchange(occlusionChanged, false)) {
 		CS_GPU_PASS("CloudShadows::OcclusionCopy");
 		globals::d3d::context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[kMaxCloudLayers - 1]->resource.get());
 	}

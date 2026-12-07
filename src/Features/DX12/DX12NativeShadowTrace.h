@@ -10,6 +10,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -22,7 +23,7 @@ namespace DX12Native
 	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
-	/** @brief Shadow-only behavior. Live matched values override companion fallbacks. */
+	// Shadow dispatch controls.
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
@@ -30,10 +31,27 @@ namespace DX12Native
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
+		bool adaptiveStaticTracing = true;
+		bool staticLightGuides = true;
+		float softness = 0.0f;
+		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
+		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 	};
 
-	/** @brief One trace dispatch: its per-light visibility words and the inputs it holds until its fence retires. */
+	inline constexpr uint32_t kShadowDiagnosticAxis = 128;
+	using ShadowDiagnosticPixel = std::array<uint32_t, 4>;
+	inline constexpr uint64_t kShadowDiagnosticBytes = uint64_t(kShadowDiagnosticAxis) * kShadowDiagnosticAxis * sizeof(ShadowDiagnosticPixel);
+	struct ShadowDiagnosticSnapshot
+	{
+		uint32_t frame = 0, scope = 0, width = 0, height = 0, stride = 0;
+		uint32_t light = 0, lightReference = 0, geometryMask = 0xff;
+		uint64_t geometryRevision = 0;
+		size_t preparedInstances = 0;
+		std::vector<ShadowDiagnosticPixel> samples;
+	};
+
+	// Visibility publication and inputs retained until fence retirement.
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
@@ -42,6 +60,9 @@ namespace DX12Native
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
 		std::shared_ptr<const void> inputOwner;
+		std::shared_ptr<const void> guideOwner;
+		winrt::com_ptr<ID3D12Resource> guideMapping;
+		uint32_t boundGuideDescriptors = 0;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
@@ -56,7 +77,11 @@ namespace DX12Native
 		uint32_t frame = 0, width = 0, height = 0;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
-		// Packed R32_UINT occlusion words, one bit per inventory index. The DX11 consumer retains this frame through its completion fence.
+		winrt::com_ptr<ID3D12Resource> diagnosticBuffer, diagnosticReadback;
+		uint32_t diagnosticStride = 0, diagnosticLight = 0, diagnosticReference = 0, diagnosticGeometryMask = 0xff;
+		uint64_t diagnosticAllocationBytes = 0;
+		bool diagnosticPending = false;
+		// Packed R32_UINT occlusion words, two bits per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
 		uint64_t lightVisibilityValue = 0;
@@ -64,7 +89,7 @@ namespace DX12Native
 		uint32_t visibilityLightCount = 0;
 	};
 
-	/** @brief Native Scene DXR1.1 RayQuery dispatch, independent of Native Lighting and FSR. */
+	// Native DXR 1.1 visibility dispatch.
 	class ShadowMaskTrace
 	{
 	public:
@@ -88,11 +113,12 @@ namespace DX12Native
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
 		~ShadowMaskTrace();
-		/** @brief Release completed, unborrowed inputs before the next primary trace. */
+		// Release completed, unborrowed inputs before the next primary trace.
 		void BeginFrame(uint32_t frame);
-		/** @brief Prepare immutable pipeline state on the native CPU executor. */
+		// Prepare immutable pipeline state on the native CPU executor.
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
 			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
+		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
 		void Discard(uint32_t frame);
 		// Poll at producer hooks, join CPU command submission only at consumption or reset.
@@ -104,12 +130,18 @@ namespace DX12Native
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
+		const std::optional<ShadowDiagnosticSnapshot>& GetDiagnostic() const { return diagnosticSnapshot; }
 		void Reset()
 		{
 			FinishPending(true);
 			current.reset();
+			diagnosticSnapshot.reset();
+			for (auto& slot : slots)
+				if (slot)
+					slot->diagnosticPending = false;
 			warmup.reset();
 			inputPreparation.reset();
+			staticGuides.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
 			failureLogged = false;
@@ -120,9 +152,11 @@ namespace DX12Native
 		struct Pending;
 		struct InputPreparation;
 		struct SlotPreparation;
+		struct StaticGuideCache;
+		std::shared_ptr<StaticGuideCache> staticGuides;
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
-		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame);
+		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
 		void FinishSlotPreparation(bool wait);
 		uint64_t TrackedSlotBytes() const;
 		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
@@ -135,9 +169,10 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> completion;
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
-		winrt::com_ptr<ID3D12PipelineState> pipeline;
+		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
+		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;
 		uint64_t nextFence = 0;
 		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
 		bool initializationFailed = false;

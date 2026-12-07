@@ -1,5 +1,6 @@
 #ifndef NATIVE_RAY_VISIBILITY_HLSLI
 #define NATIVE_RAY_VISIBILITY_HLSLI
+#include "Common/NativeGeometryMasks.hlsli"
 
 static const float kNativeRayMinDistance = 0.5;
 static const float kNativeRayMaxDistance = 60000.0;
@@ -7,7 +8,7 @@ static const float kNativeRayMaxDistance = 60000.0;
 bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray)
 {
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, kAllCasters, ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }

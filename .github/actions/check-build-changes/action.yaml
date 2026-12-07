@@ -89,6 +89,7 @@ runs:
                     - 'tools/*.py'
                   cpp_tests:
                     - 'tests/cpp/**'
+                    - 'src/Utils/RainMath.h'
                     - 'tests/ci-python-suites.txt'
                     - 'features/Skylighting/Shaders/Skylighting/UpdateProbesCS.hlsl'
                     - 'tools/feature-flip-impact.py'

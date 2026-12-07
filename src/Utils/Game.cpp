@@ -415,23 +415,36 @@ namespace Util
 		return shadowState->GetVRRuntimeData().cameraData.getEye(eyeIndex);
 	}
 
-	const CameraStateEntry* GetWorldCameraStateEntry()
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry()
 	{
 		const auto* camera = RE::Main::WorldRootCamera();
-		if (globals::game::isVR || !camera || !globals::game::graphicsState)
+		auto* state = globals::game::graphicsState;
+		if (!camera || !state)
 			return nullptr;
-		const auto& table = globals::game::graphicsState->GetRuntimeData().cameraDataCacheA;
-		const auto* entries = reinterpret_cast<const CameraStateEntry*>(table.data());
-		const CameraStateEntry* match = nullptr;
-		for (std::uint32_t i = 0; i < table.size(); ++i) {
-			const auto& entry = entries[i];
-			if (entry.referenceCamera != camera)
-				continue;
-			match = &entry;
-			if (entry.useJitter)
-				break;
-		}
-		return match;
+		auto* entry = state->FindCameraDataCache(camera, true);
+		return entry ? entry : state->FindCameraDataCache(camera, false);
+	}
+
+	std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered)
+	{
+		if (globals::game::isVR)
+			return std::nullopt;
+		const auto* view = entry.GetViewData();
+		const auto* runtime = entry.GetFlatRuntimeData();
+		if (!view || !runtime)
+			return std::nullopt;
+		return CameraStateEntry{ *view, runtime->posAdjust, runtime->previousPosAdjust, jittered };
+	}
+
+	std::optional<CameraStateEntry> GetWorldCameraStateEntry()
+	{
+		if (globals::game::isVR)
+			return std::nullopt;
+		auto* entry = FindWorldCameraEntry();
+		if (!entry)
+			return std::nullopt;
+		const bool jittered = globals::game::graphicsState->FindCameraDataCache(RE::Main::WorldRootCamera(), true) == entry;
+		return ReadCameraStateEntry(*entry, jittered);
 	}
 
 	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
@@ -460,7 +473,7 @@ namespace Util
 
 	std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer()
 	{
-		const auto* entry = GetWorldCameraStateEntry();
+		const auto entry = GetWorldCameraStateEntry();
 		if (!entry)
 			return std::nullopt;
 		return BuildWorldCameraFrameBuffer(*entry);

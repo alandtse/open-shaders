@@ -1005,12 +1005,6 @@ void PresetsPageRenderer::RenderScreenshotLightbox()
 void PresetsPageRenderer::OpenExport()
 {
 	requestedPopup = PresetPopup::Create;
-	auto* editor = EditorWindow::GetSingleton();
-	if (editor->open)
-		editor->ShowMenuBrowser();
-	else
-		globals::menu->IsEnabled = true;
-	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kPresets));
 }
 
 void PresetsPageRenderer::OpenContents(const std::string& id)
@@ -1022,6 +1016,12 @@ void PresetsPageRenderer::OpenContents(const std::string& id)
 void PresetsPageRenderer::ShowLibrary()
 {
 	closePopup = true;
+	auto* editor = EditorWindow::GetSingleton();
+	if (editor->open)
+		editor->ShowMenuBrowser();
+	else
+		globals::menu->IsEnabled = true;
+	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kPresets));
 }
 
 bool PresetsPageRenderer::IsPopupOpen()
@@ -1056,10 +1056,14 @@ void PresetsPageRenderer::DrawPopups()
 		const float scale = Util::GetUIScale();
 		const ImVec2 maximum(viewport->WorkSize.x - ImGui::GetStyle().WindowPadding.x * 2.0f,
 			viewport->WorkSize.y - ImGui::GetStyle().WindowPadding.y * 2.0f);
-		ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_DIALOG_WIDTH * scale, maximum.x),
-									 std::min(ThemeManager::Constants::PRESET_DIALOG_HEIGHT * scale, maximum.y)),
-			ImGuiCond_Appearing);
-		ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), maximum);
+		if (kind == PresetPopup::Create) {
+			ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_CREATE_DIALOG_WIDTH * scale, maximum.x), maximum.y));
+		} else {
+			ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_DIALOG_WIDTH * scale, maximum.x),
+										 std::min(ThemeManager::Constants::PRESET_DIALOG_HEIGHT * scale, maximum.y)),
+				ImGuiCond_Appearing);
+			ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), maximum);
+		}
 		const auto title = std::string(kind == PresetPopup::Create ? T("menu.presets.create", "Create Preset...") :
 																	 T("menu.presets.manage_contents", "Manage Preset...")) +
 		                   id;

@@ -27,6 +27,7 @@ Texture3D<float> TexShadowVolume : register(t14);
 #include "PhysicalSky/CloudNoise.hlsli"
 #include "PhysicalSky/Common.hlsli"
 #include "PhysicalSky/Lightning.hlsli"
+#include "PhysicalSky/PeriodicGrid.hlsli"
 #ifdef CLOUD_AP_SHADOW
 #	include "PhysicalSky/ApShadow.hlsli"
 #endif
@@ -271,6 +272,7 @@ LocalNdfModelSample SampleLocalNdfModel(float2 worldXY, VolumetricCloudData info
 float3 ApplyLocalNdfModel(float3 model, LocalNdfModelSample local)
 {
 	float3 result = model;
+#ifndef NO_LOCAL_NDF
 	[loop] for (uint i = 0u; i < local.count; ++i)
 	{
 		const float4 endpoint = LocalNdfWeights[i];
@@ -284,11 +286,13 @@ float3 ApplyLocalNdfModel(float3 model, LocalNdfModelSample local)
 		}
 		result += endpoint.x * (shaped - model);
 	}
+#endif
 	return saturate(result);
 }
 
 bool HasLocalNdfInfluence(LocalNdfModelSample local)
 {
+#ifndef NO_LOCAL_NDF
 	[loop] for (uint i = 0u; i < local.count; ++i)
 	{
 		[branch] if (LocalNdfWeights[i].y > 0.0)
@@ -298,6 +302,7 @@ bool HasLocalNdfInfluence(LocalNdfModelSample local)
 		}
 		else if (TexLocalNdfModeling.SampleLevel(TransmittanceSampler, float3(local.uv, i), 0).a > 0.0) return true;
 	}
+#endif
 	return false;
 }
 
@@ -735,7 +740,7 @@ float CloudNdfProfile(inout NDFInfo ndf)
 	const float verticalProfile = max(topProfile * bottom, 0.0);
 	const float heightFade = saturate(ndf.height_fraction / info.coverageHeightRange);
 	const float exponent = lerp(lerp(lerp(info.coverageBottomPower, 1.0, heightFade), 1.0, saturate((ndf.storm - 0.15) * 20.0)), 1.0, heightFade);
-	const float coverageProfile = pow(ndf.coverage, exponent);
+	const float coverageProfile = pow(abs(ndf.coverage), exponent);
 	return verticalProfile * coverageProfile;
 }
 
@@ -781,19 +786,19 @@ NDFInfo sampleNDF(float2 worldXY, float2 anchoredXY, float profileAltitude)
 	const float3 heights = SampleCloudHeights(worldXY, anchoredXY);
 	const float minAltitude = heights.r;
 	const float maxAltitude = heights.g;
-	if (maxAltitude <= minAltitude || profileAltitude <= minAltitude || profileAltitude >= maxAltitude)
-		return ndf;
-	ndf.shaping_start = SampleCloudShapingStart(worldXY, anchoredXY, heights.b, info);
-	ndf.altitude = heights.rg;
-	ndf.height_fraction = saturate((profileAltitude - minAltitude) / (maxAltitude - minAltitude));
-	const float3 model = SampleWeatherCloudModel(worldXY, anchoredXY, ndf.height_fraction, info);
-	ndf.coverage = model.r;
-	if (ndf.coverage < 1e-8)
-		return ndf;
-	ndf.in_layer = true;
-	ndf.top_type = model.g * saturate(ndf.coverage * 10.0);
-	ndf.bottom_type = model.b;
-	ndf.dimension_profile = CloudNdfProfile(ndf);
+	if (profileAltitude > minAltitude && profileAltitude < maxAltitude) {
+		ndf.shaping_start = SampleCloudShapingStart(worldXY, anchoredXY, heights.b, info);
+		ndf.altitude = heights.rg;
+		ndf.height_fraction = saturate((profileAltitude - minAltitude) / (maxAltitude - minAltitude));
+		const float3 model = SampleWeatherCloudModel(worldXY, anchoredXY, ndf.height_fraction, info);
+		ndf.coverage = model.r;
+		if (ndf.coverage >= 1e-8) {
+			ndf.in_layer = true;
+			ndf.top_type = model.g * saturate(ndf.coverage * 10.0);
+			ndf.bottom_type = model.b;
+			ndf.dimension_profile = CloudNdfProfile(ndf);
+		}
+	}
 	return ndf;
 }
 
@@ -1119,7 +1124,7 @@ float2 CloudReflectionInterval(float3 eye, float3 direction, float begin, float 
 	{
 		[unroll] for (int x = -1; x <= 1; ++x)
 		{
-			const int2 address = ((cell + int2(x, y)) % int2(tiles) + int2(tiles)) % int2(tiles);
+			const int2 address = int2(WrapPeriodicCell(cell + int2(x, y), tiles));
 			const float2 tile = TexCloudHeightBoundsTiles.Load(int3(address, 0)).xy;
 			heights = float2(min(heights.x, tile.x), max(heights.y, tile.y));
 		}
@@ -1149,23 +1154,17 @@ float2 ClipCloudBoundary(float2 segment, float4 boundary)
 	return segment;
 }
 
-VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, float sceneDistance, float2 jitter, float apShadow, float4 boundary, float angularFootprint, float2 raySegment = float2(0.0, 1.0))
+void RenderVolumetricCloudRay(out VolumetricCloudResult result, float3 direction, float3 eye, float sceneDistance, float2 jitter, float apShadow, float4 boundary, float angularFootprint, float2 raySegment = float2(0.0, 1.0))
 {
 	const VolumetricCloudData info = VolumetricCloudBuffer[0];
-	VolumetricCloudResult result;
-	result.lightning = 0.0;
+	result = (VolumetricCloudResult)0;
 	result.transmittance = 1.0;
-	result.lum = 0.0;
 #ifdef CLOUD_REFLECTION
-	result.transportLum = 0.0;
 	result.rawTransmission = 1.0;
-	result.integralWeights = 0.0;
 	const float stopTransmission = 0.0001;
 #else
 	const float stopTransmission = 0.1;
 #endif
-	result.motionMetadata = 0.0;
-	result.stormMotion = 0.0;
 	bool sceneLimited = sceneDistance > 0.0;
 	const float3 planetEye = eye + float3(-FrameBuffer::CameraPosAdjust[0].xy, info.planetRadius);
 	const float2 ground = IntersectSpherePair(planetEye, direction, info.planetRadius);
@@ -1263,10 +1262,10 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 	// No weather support intersects this ray. Keep the boundary/depth metadata
 	// above, but avoid walking the empty shell and setting up its lighting.
 	if (info.localNdfAltitude.z <= 0.0 && weatherCandidate.length <= 0.0)
-		return result;
+		return;
 #endif
 	if (low.length <= 0.0 && !cirrusPending)
-		return result;
+		return;
 
 	// Split the volume at the sheet so camera altitude and NDF bounds cannot reverse compositing order.
 	float4 boundaries = float4(low.nearSegment, low.farSegment);
@@ -1325,6 +1324,7 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 		float reflectionEnd = begin;
 		float2 stormPiece = 0.0;
 		float2 voxelPiece = 0.0;
+		float emptyRun = 0.0;
 		[loop] while (distance < end && max(transmittance, ambientEnabled ? ambientTransmittance : 0.0) > stopTransmission)
 		{
 #ifdef CLOUD_REFLECTION
@@ -1429,7 +1429,14 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 			const float extinction = sampleCloudDensity(pos, layer, 0.0, viewDistance, minimumMip, densityContext);
 #	endif
 			const float depthDistance = distance;
-			distance += step * (densityContext.ndf.dimension_profile > 0.05 || voxelRay ? 1.0 : 2.0);
+			// Count this sample first, so a sample with density never advances on a stretched step.
+			emptyRun = extinction <= 0.0 ? emptyRun + 1.0 : 0.0;
+			// Each earlier empty sample in a row stretches the step by half, up to 3x. Voxel rays keep
+			// their step, which already ends at the next voxel, weather or storm boundary. Storm rays
+			// keep it too: storm pieces are looked up outside weather, so a stretched step leaving a
+			// weather segment could cross a short storm piece unseen.
+			const float stretch = voxelRay || stormRay ? 1.0 : 1.0 + clamp(emptyRun - 1.0, 0.0, 4.0) * 0.5;
+			distance += step * (densityContext.ndf.dimension_profile > 0.05 || voxelRay ? 1.0 : 2.0) * stretch;
 			if (angularFootprint > 0.0 && !localRay && !stormRay)
 				distance = min(distance, marchEnd);
 #endif
@@ -1551,7 +1558,6 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 #	endif
 	}
 #endif
-	return result;
 }
 
 // clang-format off

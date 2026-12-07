@@ -94,7 +94,8 @@ void LocalNdfManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 {
 	key.clear();
 	altitude = float4{};
-	a_shaders.Add(program, L"Data\\Shaders\\PhysicalSky\\LocalNdf.cs.hlsl");
+#define SKY_LOCAL_NDF a_shaders
+#include "ShaderPrograms.def"
 }
 
 NdfTextureSet LocalNdfManager::GetTextures() const

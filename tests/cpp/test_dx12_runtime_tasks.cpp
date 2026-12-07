@@ -1,5 +1,9 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
+#include "Features/DX12/CharacterTopologyPolicy.h"
+#include "Features/DX12/DX12ControlMode.h"
+#include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
@@ -42,6 +46,31 @@ TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 0));
 	CHECK(DX12::PreparationWorkerAcceptsRequest(5, 4));
 	CHECK_FALSE(DX12::PreparationWorkerAcceptsRequest(5, 5));
+}
+
+TEST_CASE("Whole interiors use enumeration and memory rather than spatial or light limits", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(CanConsolidateInterior(true, true, false));
+	CHECK_FALSE(CanConsolidateInterior(false, true, false));
+	CHECK_FALSE(CanConsolidateInterior(true, false, false));
+	CHECK_FALSE(CanConsolidateInterior(true, true, true));
+	CHECK(ClassifyTilePreparation(true, true, false, true) == TilePreparationOutcome::Partial);
+	CHECK_FALSE(ConsolidationHeadroomImproved(109, 100));
+	CHECK(ConsolidationHeadroomImproved(110, 100));
+	CHECK(ConsolidationHeadroomImproved(1, 0));
+	CHECK_FALSE(ConsolidationHeadroomImproved(0, 0));
+}
+
+TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
+	CHECK(TaskLaneLimit(TaskLane::SceneModel, 8) == 1);
+	CHECK(TaskLaneLimit(TaskLane::CharacterPrepare, 8) == 1);
+	CHECK(TaskLaneQueueLimit(TaskLane::CharacterPrepare, 8) == 2);
+	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 2) == 8);
+	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
 }
 
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
@@ -770,29 +799,6 @@ TEST_CASE("Resident clusters localize dynamic membership changes and preserve st
 }
 
 
-TEST_CASE("Fog occlusion generations ignore positive intensity changes but reject changed rays", "[dx12][fog]")
-{
-	using namespace DX12Native;
-	PackedNativeLight first{};
-	first[0] = { 1, 2, 3, 500 };
-	first[1][0] = 2;
-	first[3][0] = 1;
-	auto next = first;
-	next[1][0] = 9;
-	CHECK(SameFogOcclusion(first, next));
-	next[1][0] = 0;
-	CHECK_FALSE(SameFogOcclusion(first, next));
-	next = first;
-	next[0][0] += 1;
-	CHECK_FALSE(SameFogOcclusion(first, next));
-	next = first;
-	next[2][3] = 1;
-	CHECK_FALSE(SameFogOcclusion(first, next));
-	next = first;
-	next[3][0] = 2;
-	CHECK_FALSE(SameFogOcclusion(first, next));
-}
-
 TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
 {
 	using namespace DX12Native;
@@ -892,6 +898,8 @@ TEST_CASE("A drawn shape held at its exact pose is answered by its key", "[dx12]
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2008, pose, 12, 20));
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 13, 20));
 	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 21));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20, 1));
+	CHECK_FALSE(key == MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20, 2));
 }
 
 TEST_CASE("A held shape is answered only under the scope it was remembered in", "[dx12][runtime-task]")
@@ -966,4 +974,133 @@ TEST_CASE("A full set of the held shape cache gives up one slot at a time", "[dx
 	CHECK_FALSE(cache.Holds(sameSet[HeldGeometryCache::kWays + 1], scope));
 	cache.Remember(sameSet[HeldGeometryCache::kWays], scope);
 	CHECK(cache.Holds(sameSet[HeldGeometryCache::kWays], scope));
+}
+
+TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[dx12][alpha-bake]")
+{
+	using namespace DX12;
+	CHECK(AlphaRangeClass(0.7f, 1.0f, 0.5f, 6u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 0.4f, 0.5f, 6u) == -1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 6u) == 0);
+	CHECK(AlphaRangeClass(0.5f, 0.5f, 0.5f, 6u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 0u) == 1);
+	CHECK(AlphaRangeClass(0.0f, 1.0f, 0.5f, 7u) == -1);
+	CHECK(TaskLaneLimit(TaskLane::AlphaBake, 16u) == 1u);
+	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
+}
+
+TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	CHECK((kStaticReceivers & kAllCasters) == 0u);
+	CHECK((kPreparedReceiver & kRuntimeReceiver) == 0u);
+	CHECK((kPreparedCaster & kRuntimeCaster) == 0u);
+	CHECK((kDynamicReceiver & (kStaticReceivers | kAllCasters)) == 0u);
+	CHECK((kDynamicCaster & kStaticCasters) == 0u);
+	CHECK(((kPreparedReceiver | kPreparedCaster) & kRuntimeReceiver) == 0u);
+	CHECK(((kRuntimeReceiver | kRuntimeCaster) & kPreparedCaster) == 0u);
+	CHECK((kRuntimeReceiver & kStaticCasters) == 0u);
+	CHECK((kRuntimeCaster & kStaticReceivers) == 0u);
+}
+
+TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	const auto normal = ExecutionPolicy(false), overdrive = ExecutionPolicy(true);
+	CHECK(normal.staticReach == 1.0f);
+	CHECK(normal.dynamicReach == 1.0f);
+	CHECK(overdrive.staticReach == 1.2f);
+	CHECK(overdrive.dynamicReach == 1.2f);
+	CHECK(normal.Admit(true, true, false));
+	CHECK(normal.Admit(true, false, true));
+	CHECK_FALSE(normal.Admit(false, true, true));
+	CHECK_FALSE(normal.Admit(true, false, false));
+	CHECK(overdrive.Admit(false, true, false));
+	CHECK(overdrive.Admit(false, false, true));
+	CHECK_FALSE(overdrive.Admit(true, false, false));
+	for (const auto policy : { normal, overdrive }) {
+		CHECK(ProximityShadowEligible(99.0 * 99.0, 100.0, policy));
+		CHECK(ProximityShadowEligible(100.0 * 100.0, 100.0, policy));
+		CHECK_FALSE(ProximityShadowEligible(101.0 * 101.0, 100.0, policy));
+		CHECK_FALSE(ProximityShadowEligible(0.0, 0.0, policy));
+	}
+	CHECK(ShadowInfluenceIntersectsTile(-50.0, 100.0, 50.0, 0.0, 0.0, 4096.0));
+	CHECK_FALSE(ShadowInfluenceIntersectsTile(-51.0, 100.0, 50.0, 0.0, 0.0, 4096.0));
+	CHECK(ShadowInfluenceIntersectsTile(-100.0, -100.0, 1.0, -1.0, -1.0, 4096.0));
+}
+
+TEST_CASE("Engine phase requests coalesce and stay with their owning phase", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	EngineRequestQueue<2> queue;
+	EngineRequest first{ { .owner = 1, .revision = 7, .scope = 42 }, 1, 200 };
+	EngineRequest other{ { .owner = 2, .phase = EnginePhase::Render }, 2, 100 };
+	REQUIRE(queue.Request(first));
+	first.priority = 4;
+	first.deadline = 50;
+	REQUIRE(queue.Request(first));
+	REQUIRE(queue.Request(other));
+	CHECK_FALSE(queue.Request({ { .owner = 3 } }));
+	CHECK_FALSE(queue.Take(1, EnginePhase::Render));
+	auto taken = queue.Take(1, EnginePhase::Game);
+	REQUIRE(taken);
+	CHECK(taken->key.revision == 7);
+	CHECK(taken->priority == 4);
+	CHECK(taken->deadline == 50);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game));
+	REQUIRE(queue.Take(2, EnginePhase::Render));
+	const auto stats = queue.Snapshot();
+	CHECK(stats.pending == 0);
+	CHECK(stats.submitted == 2);
+	CHECK(stats.coalesced == 1);
+	CHECK(stats.rejected == 1);
+	CHECK(stats.consumed == 2);
+}
+
+TEST_CASE("Character topology reuse requires identical partition bytes", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::vector<bool> valid{ true, true, true, false };
+	const std::array<uint16_t, 12> source{ 0, 1, 2, 0, 0, 2, 0, 1, 3, 0, 1, 5 };
+	const auto validated = ValidateCharacterTriangles(source, valid);
+	CHECK(validated == std::vector<uint16_t>{ 0, 1, 2 });
+	CharacterPartitionCache cache{ std::vector<uint16_t>(source.begin(), source.end()), validated };
+	CHECK(cache.Matches(source));
+	auto changed = source;
+	changed[0] = 2;
+	CHECK_FALSE(cache.Matches(changed));
+	CHECK_FALSE(cache.Matches(std::span<const uint16_t>(source).first(3)));
+	CHECK(ValidateCharacterTriangles(source, std::vector<bool>{ true, true, false, false }).empty());
+}
+
+TEST_CASE("Interior capture watches only relevant lifecycle events after enumeration", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	const std::array<uint32_t, 3> references{ 12, 14, 17 };
+	CHECK(CaptureAffected({}, 14));
+	CHECK_FALSE(CaptureAffected({}, 0));
+	CHECK(CaptureAffected(references, 14));
+	CHECK_FALSE(CaptureAffected(references, 15));
+	CHECK(EngineCaptureBudget(4000.0, 0.5, false) == 4000.0);
+	CHECK(EngineCaptureBudget(4000.0, 0.95, false) == 2000.0);
+	CHECK(EngineCaptureBudget(2000.0, 0.5, true) == 1000.0);
+}
+
+TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	EngineRequestQueue<4> queue;
+	REQUIRE(queue.Request({ { .owner = 1, .operation = EngineOperation::RetireSceneModels }, 8 }));
+	REQUIRE(queue.Request({ { .owner = 1, .operation = EngineOperation::PublishPreparedScene }, 1 }));
+	REQUIRE(queue.Request({ { .owner = 2, .operation = EngineOperation::PublishPreparedScene }, 10 }));
+	CHECK_FALSE(queue.Take(1, EnginePhase::Render, EngineOperation::PublishPreparedScene));
+	auto publication = queue.Take(1, EnginePhase::Game, EngineOperation::PublishPreparedScene);
+	REQUIRE(publication);
+	CHECK(publication->key.operation == EngineOperation::PublishPreparedScene);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game, EngineOperation::PublishPreparedScene));
+	queue.CancelOwner(1);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game));
+	REQUIRE(queue.Take(2, EnginePhase::Game, EngineOperation::PublishPreparedScene));
+	CHECK(queue.Snapshot().pending == 0);
+	CHECK(queue.Snapshot().canceled == 1);
 }

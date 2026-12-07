@@ -1,5 +1,8 @@
 #pragma once
 
+#include "DX12EngineRequests.h"
+#include "SceneCapturePolicy.h"
+
 #include <BS_thread_pool.hpp>
 #include <algorithm>
 #include <array>
@@ -30,27 +33,30 @@ namespace DX12
 		SceneModel,
 		ScenePrepare,
 		LightCollection,
-		FogVisibility,
+		StaticGuide,
 		SurfaceVisibility,
+		AlphaBake,
+		CharacterPrepare,
 		Count
 	};
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
 	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility"
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "StaticGuide", "SurfaceVisibility", "AlphaBake", "CharacterPrepare"
 	};
 
-	// Only the model database and ordered runtime geometry publication require global per-lane serialization. Other conflicts are producer-owned.
+	// Engine resources and the single character publication producer are serialized; ordinary geometry conversion remains parallel.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
-		return lane == TaskLane::SceneModel || lane == TaskLane::RuntimeGeometry ? 1u : capacity;
+		return lane == TaskLane::SceneModel || lane == TaskLane::AlphaBake || lane == TaskLane::CharacterPrepare ? 1u : capacity;
 	}
 
-	constexpr size_t TaskLaneQueueLimit(TaskLane lane)
+	constexpr size_t TaskLaneQueueLimit(TaskLane lane, unsigned capacity = 1u)
 	{
 		switch (lane) {
-		case TaskLane::SceneDecode:
-		case TaskLane::RuntimeGeometry: return 128;
+		case TaskLane::CharacterPrepare: return 2;
+		case TaskLane::SceneDecode: return 128;
+		case TaskLane::RuntimeGeometry: return size_t(std::max(1u, capacity)) * 4u;
 		case TaskLane::SceneModel:
 		case TaskLane::ScenePrepare:
 		case TaskLane::LightCollection:
@@ -77,9 +83,10 @@ namespace DX12
 		std::array<TaskLaneStats, kTaskLaneCount> lanes{};
 		bool loading = false, shaderCompiling = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
+		EngineRequestStats engineRequests;
 	};
 
-	/** @brief Bounded native scheduler admits runnable tasks by lane; workers never wait on child tasks or GPU fences. */
+	// Lane-bounded scheduler; workers never wait on children or GPU fences.
 	class TaskScheduler
 	{
 	public:
@@ -102,6 +109,7 @@ namespace DX12
 		TaskScheduler& operator=(const TaskScheduler&) = delete;
 
 		unsigned Capacity() const { return capacity; }
+		EngineRequestQueue<>& EngineRequests() { return engineRequests; }
 
 		bool TrySubmit(TaskLane lane, Task task)
 		{
@@ -111,7 +119,7 @@ namespace DX12
 			std::scoped_lock lock(mutex);
 			auto& queue = pending[i];
 			auto& stats = counters[i];
-			if (!accepting || queue.size() >= TaskLaneQueueLimit(lane)) {
+			if (!accepting || queue.size() >= TaskLaneQueueLimit(lane, capacity)) {
 				++stats.rejected;
 				return false;
 			}
@@ -161,12 +169,18 @@ namespace DX12
 			captureEmaUs = captureEmaUs > 0 ? 0.8 * captureEmaUs + 0.2 * us : us;
 		}
 
+		double CaptureBudgetUs(double requestedUs) const
+		{
+			std::scoped_lock lock(mutex);
+			return EngineCaptureBudget(requestedUs, engineCpuFraction, shaderCompiling);
+		}
+
 		unsigned CaptureAllowance(bool isLoading, double sliceUs) const
 		{
 			std::scoped_lock lock(mutex);
 			if (!isLoading)
 				return 1;
-			const double budget = engineCpuFraction > 0.9 || shaderCompiling ? sliceUs * 0.5 : sliceUs;
+			const double budget = EngineCaptureBudget(sliceUs, engineCpuFraction, shaderCompiling);
 			return captureEmaUs > 0 ? unsigned(std::clamp(budget / captureEmaUs, 1.0, double(capacity))) : capacity;
 		}
 
@@ -192,6 +206,7 @@ namespace DX12
 			result.shaderCompiling = shaderCompiling;
 			result.engineCpuFraction = engineCpuFraction;
 			result.captureEmaUs = captureEmaUs;
+			result.engineRequests = engineRequests.Snapshot();
 			const auto now = tick();
 			for (size_t i = 0; i < kTaskLaneCount; ++i) {
 				result.lanes[i].pending = pending[i].size();
@@ -254,7 +269,7 @@ namespace DX12
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
 				constexpr std::array<double, kTaskLaneCount> deadlineUs{
-					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500 };
+					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500, 48000, 1000 };
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
@@ -273,10 +288,10 @@ namespace DX12
 			// Weighted round robin: latency-sensitive lighting during gameplay, residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
 				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration };
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::StaticGuide, L::Acceleration, L::AlphaBake, L::CharacterPrepare };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
-				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility };
+				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare };
 			// Under engine/FXC pressure do not promote background residency over imminent render work, even during a load. Both schedules include every lane.
 			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
@@ -358,6 +373,7 @@ namespace DX12
 		unsigned runners = 0, active = 0, peakActive = 0;
 		bool accepting = true, loading = false, shaderCompiling = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
+		EngineRequestQueue<> engineRequests;
 		std::unique_ptr<BS::thread_pool<>> pool;
 	};
 

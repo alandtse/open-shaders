@@ -11,7 +11,8 @@
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
 	precise float raise = BlanketAt(windowPosition);
 	precise float field = SampleField(windowPosition);
-	precise float displacement = SnowSurface(raise, field);
+	const uint kind = FieldKind(windowPosition, field);
+	precise float displacement = SnowSurface(raise, field, kind);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)
@@ -36,15 +37,17 @@
 
 	output.WorldPosition.z += displacement;
 	output.PreviousWorldPosition.z += displacement;
-	output.LandBlendWeights2.z = PackedSnow::Amount(displacement - raise);
+	const float amount = PackedSnow::Amount(displacement - raise);
+	output.LandBlendWeights2.z = kind == SD_SNOW ? amount : -amount * PackedSnow::GroundWetness[kind];
+	output.ModelPosition.w = kind == SD_SNOW ? PackedSnow::BlanketPenetration(raise, displacement) : 0.0;
 
 	float2 gradient = 0.0;
 	[branch] if (ActivityAt(windowPosition) > 0.0)
 	{
 		float gradientStep = GradientStep(windowPosition);
 		gradient = float2(
-					   SnowSurface(raise, SampleField(windowPosition + float2(gradientStep, 0.0))) - SnowSurface(raise, SampleField(windowPosition - float2(gradientStep, 0.0))),
-					   SnowSurface(raise, SampleField(windowPosition + float2(0.0, gradientStep))) - SnowSurface(raise, SampleField(windowPosition - float2(0.0, gradientStep)))) *
+					   SampleDisplacement(windowPosition + float2(gradientStep, 0.0), raise) - SampleDisplacement(windowPosition - float2(gradientStep, 0.0), raise),
+					   SampleDisplacement(windowPosition + float2(0.0, gradientStep), raise) - SampleDisplacement(windowPosition - float2(0.0, gradientStep), raise)) *
 		           (0.5 / gradientStep);
 	}
 

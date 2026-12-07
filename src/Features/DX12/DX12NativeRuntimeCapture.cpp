@@ -15,7 +15,6 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr size_t kPacketLimit = 128;
 		constexpr uint64_t kFnvPrime = 1099511628211ull;
 		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
 
@@ -49,7 +48,9 @@ namespace DX12Native
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(bits >> (n * 8)));
 			}
-			for (uint32_t value : { source.vertexCount, source.triangleCount })
+			add(source.primaryReceiver ? 1 : 0);
+		add(source.shadowCaster ? 1 : 0);
+		for (uint32_t value : { source.vertexCount, source.triangleCount })
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(value >> (n * 8)));
 			return hash ? hash : 1;
@@ -96,9 +97,53 @@ namespace DX12Native
 		Invalidate();
 		captured.clear();
 		pending.clear();
+		canceled.clear();
+		trackedObjects.clear();
+		for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
 		stableObservations.clear();
 		activeCenter = {};
 		activeSize = 0;
+	}
+
+	void RuntimeGeometryCapture::MarkTracked(uintptr_t object) noexcept
+	{
+		const auto bit = ((object >> 4) ^ (object >> 16)) % (trackedFilter.size() * 64);
+		trackedFilter[bit / 64].fetch_or(uint64_t(1) << (bit % 64), std::memory_order_release);
+	}
+
+	bool RuntimeGeometryCapture::MayTrack(uintptr_t object) const noexcept
+	{
+		const auto bit = ((object >> 4) ^ (object >> 16)) % (trackedFilter.size() * 64);
+		return (trackedFilter[bit / 64].load(std::memory_order_acquire) & (uint64_t(1) << (bit % 64))) != 0;
+	}
+
+	void RuntimeGeometryCapture::Reject(uintptr_t object)
+	{
+		if (!MayTrack(object))
+			return;
+		std::scoped_lock lock(mutex);
+		RejectLocked(object);
+	}
+
+	bool RuntimeGeometryCapture::RejectLocked(uintptr_t object) noexcept
+	{
+		const auto it = trackedObjects.find(object);
+		if (it == trackedObjects.end())
+			return true;
+		try {
+			const auto key = it->second.key;
+			if (pending.contains(key))
+				canceled.insert(key);
+			globals::features::dx12Resources.RemoveRuntimeShape(object, activeCenter.scope);
+			captured.erase(key);
+			stableObservations.erase(key);
+			trackedObjects.erase(it);
+			Invalidate();
+			return true;
+		} catch (...) {
+			// Preserve the tracked record so the next observation can retry eviction.
+			return false;
+		}
 	}
 
 	void RuntimeGeometryCapture::Invalidate() noexcept
@@ -127,6 +172,7 @@ namespace DX12Native
 		const auto center = grid->requested.front();
 		const uint64_t id = Identity(candidate);
 		const uint64_t stableKey = StableObjectKey(candidate);
+		const uint64_t objectKey = stableKey ? stableKey : id;
 		uint64_t admittedGeneration = 0;
 		{
 			std::scoped_lock lock(mutex);
@@ -139,38 +185,72 @@ namespace DX12Native
 				activeSize = grid->size;
 				captured.clear();
 				pending.clear();
+				canceled.clear();
+				trackedObjects.clear();
+				for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
+				for (const auto& item : grid->runtimeShapes) {
+					if (!item.shape || !item.shape->casterSource.geometry)
+						continue;
+					const auto& shape = *item.shape;
+					const auto object = shape.casterSource.geometry;
+					trackedObjects[object] = { shape.runtimeObjectKey, uint8_t(uint8_t(shape.primaryReceiver) | (uint8_t(shape.shadowCaster) << 1)) };
+					MarkTracked(object);
+				}
 				stableObservations.clear();
 			}
-			if (!captured.contains(id)) {
-				// Avoid freezing moving clutter and actor attachments into TLAS. One observation per engine frame, irrespective of pass multiplicity.
-				if (stableObservations.size() >= 8192 && !stableObservations.contains(id)) {
-					// Drop observations that have not been visible recently instead of permanently locking out later furniture in a large cell.
-					std::erase_if(stableObservations, [frame](const auto& entry) {
-						return frame - entry.second.first > 120u;
-					});
-					if (stableObservations.size() >= 8192)
-						return;
-				}
-				auto& seen = stableObservations[id];
-				if (seen.first != frame) {
-					// Require consecutive visible frames, not three observations scattered across unrelated camera positions.
-					if (frame - seen.first > 4u)
-						seen.second = 0;
-					seen.first = frame;
-					seen.second = std::min(seen.second + 1u, 3u);
-				}
-				if (seen.second < 3)
-					return;
-			}
-			if (captured.contains(id)) {
-				if (candidate.heldKey && !pending.contains(id))
+			const uint8_t participation = uint8_t(candidate.primaryReceiver) | (uint8_t(candidate.shadowCaster) << 1);
+			if (const auto tracked = trackedObjects.find(uintptr_t(candidate.objectIdentity)); tracked != trackedObjects.end() &&
+				(tracked->second.key != objectKey || tracked->second.participation != participation) &&
+				!RejectLocked(uintptr_t(candidate.objectIdentity)))
+				return;
+			if (pending.contains(objectKey))
+				return;
+			if (const auto held = captured.find(objectKey); held != captured.end() && held->second == id) {
+				if (candidate.heldKey)
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid));
 				return;
 			}
-			if (outstanding >= kPacketLimit || !DX12::HasAvailableSystemMemory(bytes))
+			if (frame - lastObservationPrune > 120u) {
+				lastObservationPrune = frame;
+				std::erase_if(stableObservations, [frame](const auto& entry) {
+					return frame - entry.second.frame > 120u;
+				});
+			}
+			if (!stableObservations.contains(objectKey)) {
+				DX12::PreparationMemoryReservation metadata(sizeof(Observation) + sizeof(uint64_t) * 8u);
+				if (!metadata)
+					return;
+				try {
+					stableObservations.try_emplace(objectKey);
+				} catch (...) {
+					return;
+				}
+			}
+			auto& seen = stableObservations.at(objectKey);
+			if (seen.identity != id) {
+				seen = { id, frame, 1u };
+			} else if (seen.frame != frame) {
+				if (frame - seen.frame > 4u)
+					seen.count = 0;
+				seen.frame = frame;
+				seen.count = std::min(seen.count + 1u, 3u);
+			}
+			if (seen.count < 3u)
 				return;
-			captured.insert(id);
-			pending.insert(id);
+			const auto scheduler = DX12::PeekTaskScheduler();
+			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())
+				return;
+			DX12::PreparationMemoryReservation metadata(sizeof(uint64_t) * 16u);
+			if (!metadata)
+				return;
+			try {
+				captured.try_emplace(objectKey, 0);
+				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation };
+				MarkTracked(uintptr_t(candidate.objectIdentity));
+				pending.insert(objectKey);
+			} catch (...) {
+				return;
+			}
 			++outstanding;
 			admittedGeneration = generation;
 		}
@@ -178,23 +258,26 @@ namespace DX12Native
 		bool transferred = false;
 		const SKSE::stl::scope_exit reservation([&]() noexcept {
 			if (!transferred)
-				Complete(admittedGeneration, id, false);
+				Complete(admittedGeneration, objectKey, id, false);
 		});
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (!scheduler)
 				return;
+			DX12::PreparationMemoryReservation allocation(bytes + sizeof(Packet));
+			if (!allocation)
+				return;
 			Packet packet;
 			packet.identity = id;
 			packet.runtimeObjectKey = stableKey;
+			packet.primaryReceiver = candidate.primaryReceiver;
+			packet.shadowCaster = candidate.shadowCaster;
 			packet.casterSource = { uintptr_t(candidate.objectIdentity), reinterpret_cast<uintptr_t>(candidate.vertices),
 				reinterpret_cast<uintptr_t>(candidate.indices), candidate.vertexCount, uint32_t(indexCount), candidate.stride, 0 };
 			packet.sourceCenter = center;
 			packet.transform = candidate.transform;
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
-			packet.centerX = candidate.centerX;
-			packet.centerY = candidate.centerY;
 			packet.vertices.resize(static_cast<size_t>(vertexBytes));
 			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
@@ -203,11 +286,11 @@ namespace DX12Native
 				std::scoped_lock lock(mutex);
 				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
-				// The serial native lane preserves observation order for the same physical object. Other native producers run independently.
-				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, packet = std::move(packet)] {
+				// One in-flight packet per object preserves pose order while independent meshes decode in parallel.
+				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, objectKey, packet = std::move(packet)] {
 					bool keep = false;
 					const SKSE::stl::scope_exit completion([&]() noexcept {
-						Complete(packet.generation, packet.identity, keep);
+						Complete(packet.generation, objectKey, packet.identity, keep);
 					});
 					try {
 						if (globals::game::quitGame) {
@@ -225,13 +308,22 @@ namespace DX12Native
 		}
 	}
 
-	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t identity, bool keep) noexcept
+	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept
 	{
 		std::scoped_lock lock(mutex);
 		if (generation == epoch) {
-			pending.erase(identity);
-			if (!keep)
-				captured.erase(identity);
+			pending.erase(objectKey);
+			if (canceled.erase(objectKey))
+				keep = false;
+			if (auto it = captured.find(objectKey); it != captured.end()) {
+				if (keep) {
+					if (it->second && it->second != identity)
+						Invalidate();
+					it->second = identity;
+				} else if (!it->second) {
+					captured.erase(it);
+				}
+			}
 		}
 		--outstanding;
 		finished.notify_all();
@@ -244,11 +336,19 @@ namespace DX12Native
 			if (closing || packet.generation != generation)
 				return false;
 		}
+		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
+			uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
+		if (!allocation)
+			return false;
 		auto shape = std::make_shared<DX12::Shape>();
 		shape->identity = packet.identity;
 		shape->runtimeObjectKey = packet.runtimeObjectKey;
 		shape->casterSource = packet.casterSource;
+		shape->primaryReceiver = packet.primaryReceiver;
+		shape->shadowCaster = packet.shadowCaster;
 		shape->transform = packet.transform;
+		if (!DX12::IsInvertibleTransform3x4(shape->transform))
+			return false;
 		shape->positions.reserve(packet.vertexCount);
 		bool usable = true;
 		for (uint32_t i = 0; i < packet.vertexCount; ++i) {
@@ -272,11 +372,6 @@ namespace DX12Native
 			grid->requested.front().scope != packet.sourceCenter.scope) {
 			return false;
 		}
-		const auto x = DX12::Coordinate(packet.centerX, grid->size);
-		const auto y = DX12::Coordinate(packet.centerY, grid->size);
-		if (!x || !y || (!grid->wholeCell && !std::ranges::contains(grid->requested, DX12::SubcellKey{ grid->requested.front().scope, *x, *y }))) {
-			return false;
-		}
 		bool preparedOwns = false;
 		for (const auto& tile : grid->resident) {
 			if (!tile)
@@ -293,10 +388,10 @@ namespace DX12Native
 			return true;
 		// Serialize the final revision check with reset. The resource grid owns the immutable residency/geometry revision and its own publication lock.
 		std::scoped_lock lock(mutex);
-		if (closing || packet.generation != generation)
+		if (closing || packet.generation != generation || canceled.contains(packet.runtimeObjectKey))
 			return false;
 		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
-			std::move(shape), packet.centerX, packet.centerY, packet.sourceCenter.scope);
+			std::move(shape), packet.sourceCenter.scope);
 		if (published) {
 			if (const auto scheduler = DX12::PeekTaskScheduler())
 				scheduler->RecordPublication(DX12::TaskLane::RuntimeGeometry);

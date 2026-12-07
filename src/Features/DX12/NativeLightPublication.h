@@ -11,13 +11,6 @@ namespace DX12Native
 	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
-	// Invalidate fog bits when eligibility or ray geometry changes, not for positive emission changes.
-	inline bool SameFogOcclusion(const PackedNativeLight& a, const PackedNativeLight& b)
-	{
-		return a[0] == b[0] && a[2] == b[2] && a[3][0] == b[3][0] &&
-			(a[1][0] > 0.0f) == (b[1][0] > 0.0f);
-	}
-
 	struct NativeLightSettings
 	{
 		uint32_t unify = kDefaultRuntimeUnificationRadius;
@@ -25,13 +18,13 @@ namespace DX12Native
 		bool operator==(const NativeLightSettings&) const = default;
 	};
 
-	/** @brief Frame-wrap-safe periodic observation; zero is sanitized to one. */
+	// Frame-wrap-safe periodic observation; zero is sanitized to one.
 	constexpr bool NativeLightObservationDue(uint32_t frame, uint32_t previous, uint32_t interval)
 	{
 		return uint32_t(frame - previous) >= std::clamp(interval, 1u, kMaxLightObservationFrames);
 	}
 
-	/** @brief RayQuery t2 ABI: position, emission, cone and represented emitter count. */
+	// RayQuery t2 ABI: position, emission, cone and represented emitter count.
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)
 	{

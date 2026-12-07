@@ -5,6 +5,46 @@
 #include <imgui_internal.h>
 #include <memory>
 
+TEST_CASE("Short progress fills follow the rounded track corners", "[imguilayout][progress]")
+{
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	ImGui::GetDrawListSharedData()->SetCircleTessellationMaxError(ImGui::GetStyle().CircleTessellationMaxError);
+	const ImRect track(52.0f, 98.0f, 722.0f, 160.0f);
+	for (const float rounding : { 0.0f, 12.0f, 40.0f }) {
+		for (const float fraction : { 0.0f, 3.0f / 3398, 1.0f / 195, 25.0f / 3398, 9.0f / 197, 0.5f, 1.0f }) {
+			CAPTURE(rounding, fraction);
+			ImDrawList list(ImGui::GetDrawListSharedData());
+			list._ResetForNewFrame();
+			list.Flags &= ~ImDrawListFlags_AntiAliasedFill;
+			list.PushClipRect(track.Min, track.Max);
+			list.AddRectFilled(track.Min, track.Max, IM_COL32_WHITE, rounding);
+			const int start = list.VtxBuffer.Size;
+			Util::ImGuiLayout::DrawProgressFill(&list, track, fraction, IM_COL32_WHITE, rounding);
+			if (fraction == 0.0f) {
+				CHECK(list.VtxBuffer.Size == start);
+				continue;
+			}
+			REQUIRE(list.VtxBuffer.Size > start);
+			float right = track.Min.x;
+			for (int i = start; i < list.VtxBuffer.Size; ++i) {
+				const auto p = list.VtxBuffer[i].pos;
+				right = std::max(right, p.x);
+				for (int j = 0; j < start; ++j) {
+					const auto a = list.VtxBuffer[j].pos;
+					const auto b = list.VtxBuffer[(j + 1) % start].pos;
+					REQUIRE((b.x - a.x) * (p.y - a.y) >= (b.y - a.y) * (p.x - a.x) - 0.001f);
+				}
+			}
+			for (const auto& cmd : list.CmdBuffer)
+				if (cmd.ElemCount)
+					right = std::min(right, cmd.ClipRect.z);
+			CHECK(right > track.Min.x);
+			CHECK(right == Catch::Approx(track.Min.x + track.GetWidth() * fraction).margin(1.0));
+			CHECK(list.GetClipRectMax().x == track.Max.x);
+		}
+	}
+}
+
 TEST_CASE("Selectable text keeps its inset when labels overflow", "[imguilayout][selectable]")
 {
 	for (const float scale : { 0.707f, 1.0f, 1.414f }) {

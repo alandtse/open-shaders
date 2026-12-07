@@ -24,8 +24,6 @@ NativeLLF replaces baseline LLF when native DX12 is enabled at boot; DX11 retain
 
 Sources: [NativeLLF](../../src/Features/NativeLLF/NativeLLF.h), [DX11 delivery](../../src/Features/NativeLLF/NativeLightRenderer.cpp), [surface trace](../../src/Features/DX12/DX12NativeShadowTrace.cpp).
 
-### Fog visibility
+### Consumer scope
 
-Replacing LLF requires fog to consume the same native light inventory and clusters as surface lighting. Height fog and view-atmosphere fog use independent receiver grids and compatible completed visibility publications; background fog respects the surface visibility deadline.
-
-Sources: [fog producer](../../src/Features/DX12/DX12NativeFogVisibility.h), [acceptance policy](../../src/Features/DX12/NativeFogAcceptance.h), [scene orchestration](../../src/Features/DX12/DX12NativeScene.cpp).
+NativeLLF is exclusive to Lighting shaders. Water, effects, particles and fog use their existing non-LLF paths; only baseline LLF provides local volumetric lighting. Native Lighting samples the shared atmosphere when available and otherwise uses vanilla fog.

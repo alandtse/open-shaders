@@ -6,8 +6,6 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
-#include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
@@ -89,9 +87,7 @@ std::pair<std::string, std::vector<std::string>> ViewAtmosphere::GetFeatureSumma
 void ViewAtmosphere::DrawSettings()
 {
 	ImGui::TextWrapped("%s", T(TKEY("ownership_hint"), "These settings control rendering quality, not the weather. Configure atmosphere and cloud appearance in Physical Sky, and fog density and lighting in Exponential Height Fog."));
-	bool enabled = settings.enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), &enabled)) {
-		settings.enabled = enabled;
+	if (Util::CheckboxFlag(T(TKEY("shared_volume"), "Use Shared Atmosphere and Fog Volume"), settings.enabled)) {
 		lastFrame = UINT32_MAX;
 	}
 	ImGui::TextWrapped("%s", T(TKEY("shared_hint"), "The shared volume requires active Physical Sky. Otherwise aerial perspective uses its LUT and volumetric fog uses separate volumes. Quality settings below also apply to standalone volumetric fog. Reflections use a separate low-resolution atmosphere and fog cache when the shared volume is enabled."));
@@ -99,8 +95,10 @@ void ViewAtmosphere::DrawSettings()
 
 	const uint32_t minPixels = 4, maxPixels = 64, minSlices = 16, maxSlices = 160;
 	const auto distanceSlider = [](const char* label, float& value, float minimum, float maximum) {
+		SettingsControl::ProxyScope proxy(&value, Util::Units::GAME_UNIT_TO_M);
+		proxy.CompareStoredNumber(value);
 		float meters = value * Util::Units::GAME_UNIT_TO_M;
-		if (ImGui::SliderFloat(label, &meters, minimum, maximum, "%.1f m", ImGuiSliderFlags_AlwaysClamp))
+		if (ImGui::SliderFloat(label, &meters, minimum, maximum, "%.1f m", ImGuiSliderFlags_AlwaysClamp) && !SettingsControl::IsReplicating())
 			value = meters / Util::Units::GAME_UNIT_TO_M;
 	};
 	ImGui::SeparatorText(T(TKEY("grid_quality"), "Grid Quality"));
@@ -114,7 +112,7 @@ void ViewAtmosphere::DrawSettings()
 	ImGui::SliderScalar(T(TKEY("near_slices"), "Near Grid Depth Slices"), ImGuiDataType_U32, &settings.nearSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderScalar(T(TKEY("middle_pixels"), "Middle Grid Pixel Size"), ImGuiDataType_U32, &settings.middlePixelSize, &settings.nearPixelSize, &maxPixels, "%u", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderScalar(T(TKEY("middle_slices"), "Middle Grid Depth Slices"), ImGuiDataType_U32, &settings.middleSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
-	if (enabled && globals::features::physicalSky.loaded && globals::features::physicalSky.cbData.enabled) {
+	if (settings.enabled && globals::features::physicalSky.loaded && globals::features::physicalSky.cbData.enabled) {
 		ImGui::SliderScalar(T(TKEY("distant_pixels"), "Distant Atmosphere Pixel Size"), ImGuiDataType_U32, &settings.distantPixelSize, &settings.nearPixelSize, &maxPixels, "%u", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderScalar(T(TKEY("distant_slices"), "Distant Atmosphere Depth Slices"), ImGuiDataType_U32, &settings.distantSlices, &minSlices, &maxSlices, "%u", ImGuiSliderFlags_AlwaysClamp);
 	}
@@ -167,10 +165,8 @@ bool ViewAtmosphere::Prepare()
 		std::vector<std::pair<const char*, const char*>> defines{ { "PHYSICAL_SKY", "" } };
 		if (globals::features::exponentialHeightFog.loaded)
 			defines.emplace_back("EXP_HEIGHT_FOG", "");
-		if (ClusteredLighting::IsActive())
+		if (globals::features::lightLimitFix.loaded)
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		if (globals::features::dx12Control.UsesNativeLLF())
-			defines.emplace_back("NATIVE_LLF", "1");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
@@ -307,10 +303,10 @@ void ViewAtmosphere::Render()
 	auto& lights = globals::features::lightLimitFix;
 	auto& cubemaps = globals::features::dynamicCubemaps;
 	auto* environment = cubemaps.loaded && cubemaps.cubemapValid[0] && cubemaps.envTextureBC6H ? cubemaps.envTextureBC6H->srv.get() : nullptr;
-	const auto localLightViews = ClusteredLighting::GetActiveClusterViews();
+	const auto localLightViews = lights.loaded ? ClusteredLighting::GetActiveClusterViews() : std::array<ID3D11ShaderResourceView*, 3>{};
 	const bool localLights = data.flags.y && fog.settings.volumetricFogEnabled && localLightViews[0] &&
-	                         (localLightViews[1] || globals::features::dx12Control.UsesNativeLLF());
-	const bool localShadows = localLights && !globals::features::dx12Control.UsesNativeLLF() && lights.BindShadowResourcesCS();
+	                         localLightViews[1];
+	const bool localShadows = localLights && lights.BindShadowResourcesCS();
 	const bool useIBL = data.flags.y && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture && ibl.skyIBLTexture;
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();
 	auto* shadowData = globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
@@ -360,15 +356,7 @@ void ViewAtmosphere::Render()
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(injectCS.get(), nullptr, 0);
 			const auto size = data.grids[level].size;
-			ID3D11ShaderResourceView* nativeFog = nullptr;
-			if (level == 0 && localLights && globals::features::dx12Control.UsesNativeLLF())
-				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({ size.x, size.y, size.z, data.grids[level].depth, true });
-			bind(38, nativeFog);
 			context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 3u) / 4u);
-			if (nativeFog) {
-				bind(38, nullptr);
-				globals::features::dx12NativeScene.EndFogVisibility();
-			}
 			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 		}
 	}
@@ -674,11 +662,12 @@ void ViewAtmosphere::CompositeAfterWater()
 	context->CSSetShaderResources(110, 3, clouds.data());
 	auto* lightningChannels = sky.texLightningChannels ? sky.texLightningChannels->srv.get() : nullptr;
 	context->CSSetShaderResources(113, 1, &lightningChannels);
-	std::array<ID3D11ShaderResourceView*, 2> depths = {
+	std::array<ID3D11ShaderResourceView*, 3> depths = {
 		Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV),
-		sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr
+		sky.texVolFilteredAux ? sky.texVolFilteredAux->srv.get() : nullptr,
+		Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV)
 	};
-	context->CSSetShaderResources(40, 2, depths.data());
+	context->CSSetShaderResources(40, static_cast<uint32_t>(depths.size()), depths.data());
 	std::array<ID3D11SamplerState*, 5> samplers = { linearSampler.get(), nullptr, nullptr, linearSampler.get(), linearSampler.get() };
 	context->CSSetSamplers(0, 5, samplers.data());
 	auto* mainUav = Util::AsReal(main.UAV);

@@ -3,8 +3,6 @@
 #include "Deferred.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
-#include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/LODShadows.h"
@@ -186,10 +184,8 @@ namespace
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_far)
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (ClusteredLighting::IsActive())
+		if (globals::features::lightLimitFix.loaded)
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		if (globals::features::dx12Control.UsesNativeLLF())
-			defines.emplace_back("NATIVE_LLF", "1");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::lodShadows.loaded)
@@ -254,6 +250,8 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 		data.vanillaFogFarColor = sanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogFar)], kFallbackFogColor);
 		data.vanillaFogNearColor = sanitizeColor(sky->skyColor[static_cast<uint32_t>(RE::TESWeather::ColorTypes::kFogNear)], kFallbackFogColor);
 	}
+	if (const auto* state = globals::game::smState; state && std::isfinite(state->invFrameBufferRange) && state->invFrameBufferRange > 0.0f)
+		data.vanillaFogNearColor.w = state->invFrameBufferRange;
 	if (!data.useVanillaFogSettings)
 		return data;
 
@@ -317,6 +315,21 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("use_vanilla_fog_settings_tooltip"), "Derives fog density, start distance, and colors from the active weather while keeping exponential height falloff. Weather Fog Strength scales density. Replaces vanilla distance fog."));
 	}
+	const float checkboxWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+	const char* fadeLabel = T(TKEY("apply_vanilla_fade"), "Apply Vanilla Fade");
+	Util::SameLineIfFits(checkboxWidth + ImGui::CalcTextSize(fadeLabel).x);
+	Util::CheckboxFlag(fadeLabel, settings.respectVanillaFogFade);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("apply_vanilla_fade_tooltip"), "Applies vanilla fade brightness to exponential height fog."));
+	}
+	const char* disableLabel = T(TKEY("disable_vanilla_fog"), "Disable Vanilla Fog");
+	Util::SameLineIfFits(checkboxWidth + ImGui::CalcTextSize(disableLabel).x);
+	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
+	Util::CheckboxFlag(disableLabel, settings.disableVanillaFog);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("disable_vanilla_fog_tooltip"), "Disables the vanilla fog entirely. Only exponential height fog will be applied."));
+	}
+	ImGui::EndDisabled();
 	ImGui::BeginDisabled(settings.useVanillaFogSettings == 0);
 	ImGui::SliderFloat(T(TKEY("vanilla_strength"), "Weather Fog Strength"), &settings.vanillaFogStrength, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("lighting_influence"), "Weather Lighting Influence"), &settings.fogLightingInfluence, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -385,18 +398,6 @@ void ExponentialHeightFog::DrawGeneralSettings()
 	ImGui::SliderFloat(T(TKEY("sunlight_attenuation"), "Sunlight Attenuation Amount"), &settings.sunlightAttenuationAmount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("sunlight_attenuation_tooltip"), "How much the fog dims sunlight reaching surfaces inside it. Low-lying objects in dense fog receive less direct light."));
 	ImGui::EndDisabled();
-
-	ImGui::SeparatorText(T(TKEY("vanilla_fog"), "Vanilla Fog"));
-	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0);
-	Util::CheckboxFlag(T(TKEY("disable_vanilla_fog"), "Disable Vanilla Fog"), settings.disableVanillaFog);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("disable_vanilla_fog_tooltip"), "Disables the vanilla fog entirely. Only exponential height fog will be applied."));
-	}
-	ImGui::EndDisabled();
-	Util::CheckboxFlag(T(TKEY("apply_vanilla_fade"), "Apply Vanilla Fade"), settings.respectVanillaFogFade);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("apply_vanilla_fade_tooltip"), "Applies vanilla fade brightness to exponential height fog."));
-	}
 
 	ImGui::SeparatorText(T("feature.dynamic_cubemaps.name", "Dynamic Cubemaps"));
 	ImGui::BeginDisabled(settings.useVanillaFogSettings != 0 || !globals::features::dynamicCubemaps.loaded);
@@ -504,12 +505,12 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("directional_scattering_intensity_tooltip"), "Strength of sun and moon light scattered by the volumetric fog, which forms the shadowed light shafts."));
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(!ClusteredLighting::IsActive());
+	ImGui::BeginDisabled(!globals::features::lightLimitFix.loaded);
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("local_light_scattering_intensity_tooltip"), "Strength of local light scattered by the volumetric fog, giving halos around torches, lamps and other light sources."));
 	ImGui::EndDisabled();
 	const bool hasScattering = settings.volumetricDirectionalScatteringIntensity > 0.0f || settings.volumetricSkyLightingIntensity > 0.0f ||
-	                           (ClusteredLighting::IsActive() && settings.volumetricLocalLightScatteringIntensity > 0.0f);
+	                           (globals::features::lightLimitFix.loaded && settings.volumetricLocalLightScatteringIntensity > 0.0f);
 	ImGui::BeginDisabled(!hasScattering);
 	ImGui::SliderFloat(T(TKEY("volumetric_scattering_distribution"), "Volumetric Scattering Distribution"), &settings.volumetricFogScatteringDistribution, -0.9f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("volumetric_scattering_distribution_tooltip"), "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even."));
@@ -911,9 +912,9 @@ void ExponentialHeightFog::Prepass()
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
-	const bool hasLocalLightData = localLightSrvs[0] && (localLightSrvs[1] || globals::features::dx12Control.UsesNativeLLF());
-	const bool hasLocalShadowData = hasLocalLightData && !globals::features::dx12Control.UsesNativeLLF() && lightLimitFix.BindShadowResourcesCS();
+	auto localLightSrvs = lightLimitFix.loaded ? ClusteredLighting::GetActiveClusterViews() : std::array<ID3D11ShaderResourceView*, 3>{};
+	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1];
+	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
 	auto& physicalSky = globals::features::physicalSky;
@@ -1145,11 +1146,6 @@ void ExponentialHeightFog::Prepass()
 			ID3D11UnorderedAccessView* uavs[1]{ p.scattering->uav.get() };
 			context->CSSetShaderResources(0, 5, srvs);
 			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
-			ID3D11ShaderResourceView* nativeFog = nullptr;
-			if (!p.isFar && hasLocalLightData && globals::features::dx12Control.UsesNativeLLF()) {
-				nativeFog = globals::features::dx12NativeScene.BeginFogVisibility({ p.gridSize.x, p.gridSize.y, p.gridSize.z, cb.gridZParams, false });
-			}
-			context->CSSetShaderResources(38, 1, &nativeFog);
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			if (p.lightScatteringCS) {
@@ -1157,11 +1153,6 @@ void ExponentialHeightFog::Prepass()
 				context->Dispatch(groupX, groupY, groupZ);
 			} else {
 				allStagesOk = false;
-			}
-			if (nativeFog) {
-				ID3D11ShaderResourceView* empty = nullptr;
-				context->CSSetShaderResources(38, 1, &empty);
-				globals::features::dx12NativeScene.EndFogVisibility();
 			}
 			uavs[0] = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);

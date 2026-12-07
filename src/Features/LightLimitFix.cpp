@@ -736,7 +736,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 	settings = o_json;
 	SanitizeSettings(settings);
 	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings, settings.SunLitHair);
+		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
 		return;
 	}
@@ -769,7 +769,7 @@ void LightLimitFix::RestoreDefaultSettings()
 	settings = {};
 	SanitizeSettings(settings);
 	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings, settings.SunLitHair);
+		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
 	}
 }

@@ -1,5 +1,8 @@
 #include "DX12Resources.h"
 #include "TilePreparationPolicy.h"
+#include "SystemMemoryBudget.h"
+#include "SceneCapturePolicy.h"
+#include "RE/S/ScriptEventSourceHolder.h"
 
 #include "DX12Control.h"
 #include "DX12TaskScheduler.h"
@@ -12,6 +15,7 @@
 #include "RE/T/TESWorldSpace.h"
 #include "RE/U/UI.h"
 #include "ScenePrepWorker.h"
+#include "AlphaBakeWorker.h"
 #include "State.h"
 #include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
@@ -21,13 +25,13 @@
 #include <array>
 #include <cmath>
 #include <magic_enum/magic_enum.hpp>
+#include <new>
 #include <ranges>
 #include <unordered_set>
 
 namespace DX12
 {
 	constexpr size_t kRetiredTileLimit = 32;
-	constexpr uint64_t kPredictiveTileBudgetBytes = 12ull * 1024 * 1024;
 	constexpr unsigned kPreparationAttemptLimit = 3;
 	constexpr uint32_t kFirstRetryDelayMs = 500;
 	constexpr uint32_t kSecondRetryDelayMs = 2000;
@@ -38,6 +42,18 @@ namespace DX12
 	uint64_t NextGeometryRevision()
 	{
 		return geometrySerial.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
+
+	static std::optional<SubcellKey> FindRuntimeTile(const Grid& grid, const PreparationBounds& bounds)
+	{
+		if (!grid.requested.front().scope || !bounds.Valid())
+			return std::nullopt;
+		if (grid.wholeCell)
+			return grid.requested.front();
+		for (const auto& key : grid.requested)
+			if (key.scope && bounds.MayOverlap(key.x, key.y, grid.size))
+				return key;
+		return std::nullopt;
 	}
 
 	void ResourceGrid::Advance(uint32_t scope, uint32_t size, double x, double y)
@@ -110,21 +126,19 @@ namespace DX12
 			for (size_t i = 0; i < kPredictiveCapacity; ++i) {
 				auto tile = lookup(next->predictive[i]);
 				resetFailedAfterMove(tile);
-				if (tile && tile->bytes > kPredictiveTileBudgetBytes) {
-					auto deferred = std::make_shared<Tile>(*tile);
-					deferred->shapes.clear();
-					deferred->bytes = 0;
-					deferred->state = Tile::State::Deferred;
-					tile = std::move(deferred);
-				}
 				next->predictiveResident[i] = std::move(tile);
 			}
 			// Runtime-only geometry follows the active neighborhood. Prune tiles that leave 3x3 without a disk flush or stale GPU ownership.
-			for (const auto& observed : current->runtimeShapes)
-				if (std::ranges::contains(next->requested, observed.tile)) {
-					next->runtimeShapes.push_back(observed);
+			for (const auto& observed : current->runtimeShapes) {
+				if (observed.tile.scope != scope)
+					continue;
+				if (const auto key = FindRuntimeTile(*next, observed.bounds)) {
+					auto retained = observed;
+					retained.tile = *key;
+					next->runtimeShapes.push_back(std::move(retained));
 					next->runtimeBytes += observed.bytes;
 				}
+			}
 		}
 		// Keep recently retired immutable cell publications in bounded DRAM. A -> B -> A must not repeat preparation processing.
 		if (current->size == size && !current->wholeCell) {
@@ -150,13 +164,20 @@ namespace DX12
 		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
-	std::optional<SubcellKey> ResourceGrid::NextRequest()
+	std::optional<SubcellKey> ResourceGrid::NextRequest(bool wholeInterior)
 	{
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		const auto center = current->requested.front();
 		if (!center.scope || current->wholeCell)
 			return std::nullopt;
+
+		if (wholeInterior) {
+			if (!pending.empty())
+				return std::nullopt;
+			pending.push_back(center);
+			return center;
+		}
 
 		// Sample QPC at most once, and only if a candidate is waiting for retry.
 		std::optional<int64_t> nowQpc;
@@ -200,6 +221,8 @@ namespace DX12
 			if (const auto request = start(key, false, i))
 				return request;
 		}
+		if (std::ranges::any_of(current->resident, [](const auto& tile) { return tile && tile->memoryDeferred; }))
+			return std::nullopt;
 		std::array<size_t, kPredictiveCapacity> order{};
 		for (size_t i = 0; i < order.size(); ++i)
 			order[i] = i;
@@ -255,17 +278,24 @@ namespace DX12
 		tile->missingShapes = publication.missingShapes;
 		// Transfer validated immutable GPU-scene inputs without repeating worker validation.
 		tile->shapes = std::move(publication.shapes);
+		tile->alphaInputs = std::move(publication.alphaInputs);
+		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
-		const bool complete = publication.validated && publication.enumerationComplete &&
+		const bool complete = !tile->alphaInputs && publication.validated && publication.enumerationComplete &&
 		                      publication.failedShapes == 0 && publication.unlocalizedRejections == 0 && publication.rejectedLights == 0 &&
 		                      publication.eligibleShapes == tile->shapes.size();
-		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty();
-		const bool consolidate = publication.wholeCell && publication.validated && publication.spatialBoundsComplete;
+		const bool hasContent = !tile->shapes.empty() || !tile->lights.empty() || bool(tile->alphaInputs);
+		const bool consolidate = publication.validated && CanConsolidateInterior(publication.wholeCell, publication.enumerationComplete, publication.memoryDeferred);
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
-		if (outcome == TilePreparationOutcome::Ready)
+		tile->memoryDeferred = publication.memoryDeferred;
+		if (publication.memoryDeferred) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->preparationAttempts = existing ? existing->preparationAttempts : 0;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kSecondRetryDelayMs);
+		} else if (outcome == TilePreparationOutcome::Ready)
 			tile->state = Tile::State::Ready;
 		else if (outcome == TilePreparationOutcome::Partial)
 			tile->state = Tile::State::ReadyPartial;
@@ -287,6 +317,21 @@ namespace DX12
 			}
 		}
 		auto next = std::make_shared<Grid>(*current);
+		if (publication.memoryDeferred) {
+			recentTiles.clear();
+			for (auto& cached : next->predictiveResident) {
+				if (!cached || (cached->shapes.empty() && !cached->alphaInputs))
+					continue;
+				auto deferred = std::make_shared<Tile>(*cached);
+				deferred->shapes.clear();
+				deferred->alphaInputs.reset();
+				deferred->alphaCursor = 0;
+				deferred->alphaStats = {};
+				deferred->bytes = 0;
+				deferred->state = Tile::State::Deferred;
+				cached = std::move(deferred);
+			}
+		}
 		if (consolidate && active != current->requested.end()) {
 			pending.clear();
 			next->wholeCell = true;
@@ -302,11 +347,6 @@ namespace DX12
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
-			if (tile->bytes > kPredictiveTileBudgetBytes) {
-				tile->shapes.clear();
-				tile->bytes = 0;
-				tile->state = Tile::State::Deferred;
-			}
 			// A ready predictive emitter can cast toward visible receivers even when the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
 			next->predictiveResident[std::distance(current->predictive.begin(), predictive)] = std::move(tile);
 		}
@@ -314,30 +354,76 @@ namespace DX12
 		return true;
 	}
 
-	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, float centerX, float centerY, uint32_t expectedScope)
+	bool ResourceGrid::PublishAlphaBake(const AlphaBakeJob& job)
+	{
+		std::scoped_lock lock(mutex);
+		const auto current=snapshot.load(std::memory_order_acquire);
+		if (current->size!=job.size || current->wholeCell!=job.wholeCell || current->requested.front().scope!=job.tile.scope)
+			return false;
+		for (size_t i=0;i<current->resident.size();++i) {
+			const auto& old=current->resident[i];
+			if (!old || old->alphaInputs!=job.inputs || old->alphaCursor!=job.cursor)
+				continue;
+			if (job.stats.bytes>UINT64_MAX-old->bytes)
+				return false;
+			PreparationMemoryReservation memory(uint64_t(old->shapes.size()+job.shapes.size())*sizeof(std::shared_ptr<const Shape>)+sizeof(Tile)+sizeof(Grid));
+			if (!memory) return false;
+			auto tile=std::make_shared<Tile>(*old);
+			tile->shapes.insert(tile->shapes.end(),job.shapes.begin(),job.shapes.end());
+			tile->bytes+=job.stats.bytes;
+			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size());
+			tile->alphaCursor+=job.processed;
+			auto& a=tile->alphaStats;
+			a.completed+=job.stats.completed; a.reused+=job.stats.reused; a.transparent+=job.stats.transparent; a.failed+=job.stats.failed;
+			a.originalTriangles+=job.stats.originalTriangles; a.generatedTriangles+=job.stats.generatedTriangles; a.bytes+=job.stats.bytes;
+			a.memoryDeferred=job.stats.memoryDeferred;
+			if (tile->alphaCursor>=tile->alphaInputs->size()) {
+				tile->alphaInputs.reset();
+				const bool complete=tile->preparationValidated && tile->enumerationComplete &&
+					!tile->failedShapes && !tile->unlocalizedRejections && !tile->rejectedLights && !a.failed &&
+					tile->eligibleShapes == tile->shapes.size();
+				if (tile->state==Tile::State::ReadyPartial || tile->state==Tile::State::EmptyPartial)
+					tile->state=tile->shapes.empty() && tile->lights.empty() ?
+						(complete?Tile::State::Empty:Tile::State::EmptyPartial) : (complete?Tile::State::Ready:Tile::State::ReadyPartial);
+			}
+			auto next=std::make_shared<Grid>(*current);
+			next->resident[i]=std::move(tile);
+			if (!job.shapes.empty()) next->geometryRevision=NextGeometryRevision();
+			snapshot.store(std::move(next),std::memory_order_release);
+			return true;
+		}
+		return false;
+	}
+
+	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope)
 	{
 		if (!shape || !shape->identity || shape->positions.empty() || shape->indices.empty() ||
 			shape->indices.size() % 3)
 			return false;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
 		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
-		if (!shapeBytes)
+		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
 			return false;
+		PreparationBounds bounds;
+		const auto& t = shape->transform;
+		for (const auto& p : shape->positions) {
+			const double x = double(t[0]) * p.x + double(t[1]) * p.y + double(t[2]) * p.z + t[3];
+			const double y = double(t[4]) * p.x + double(t[5]) * p.y + double(t[6]) * p.z + t[7];
+			if (!std::isfinite(x) || !std::isfinite(y))
+				return false;
+			bounds.Include(x, y);
+		}
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		if (!current->requested.front().scope || (expectedScope && current->requested.front().scope != expectedScope))
 			return false;
-		const auto x = Coordinate(centerX, current->size);
-		const auto y = Coordinate(centerY, current->size);
-		if (!x || !y)
-			return false;
-		const SubcellKey key{ current->requested.front().scope, *x, *y };
-		if (!current->wholeCell && !std::ranges::contains(current->requested, key))
+		const auto key = FindRuntimeTile(*current, bounds);
+		if (!key)
 			return false;
 		if (std::ranges::any_of(current->runtimeShapes, [&](const RuntimeShape& item) {
 				return item.shape && item.shape->identity == shape->identity;
 			}))
-			return false;
+			return true;
 		auto next = std::make_shared<Grid>(*current);
 		if (shape->runtimeObjectKey) {
 			// Replace observed transforms without invalidating GPU snapshots still in flight.
@@ -350,7 +436,7 @@ namespace DX12
 		}
 		if (shapeBytes > UINT64_MAX - next->runtimeBytes)
 			return false;
-		next->runtimeShapes.push_back({ key, std::move(shape), shapeBytes });
+		next->runtimeShapes.push_back({ *key, std::move(shape), shapeBytes, bounds });
 		next->runtimeBytes += shapeBytes;
 		next->geometryRevision = NextGeometryRevision();
 		snapshot.store(std::move(next), std::memory_order_release);
@@ -386,6 +472,30 @@ namespace DX12
 	{
 		std::scoped_lock lock(mutex);
 		recentTiles.clear();
+	}
+
+	void ResourceGrid::ReleaseSpeculativeGeometry()
+	{
+		std::scoped_lock lock(mutex);
+		recentTiles.clear();
+		const auto current = snapshot.load(std::memory_order_acquire);
+		auto next = std::make_shared<Grid>(*current);
+		bool changed = false;
+		for (auto& cached : next->predictiveResident) {
+			if (!cached || (cached->shapes.empty() && !cached->alphaInputs))
+				continue;
+			auto deferred = std::make_shared<Tile>(*cached);
+			deferred->shapes.clear();
+				deferred->alphaInputs.reset();
+				deferred->alphaCursor = 0;
+				deferred->alphaStats = {};
+			deferred->bytes = 0;
+			deferred->state = Tile::State::Deferred;
+			cached = std::move(deferred);
+			changed = true;
+		}
+		if (changed)
+			snapshot.store(std::move(next), std::memory_order_release);
 	}
 
 	void ResourceGrid::Clear()
@@ -431,22 +541,15 @@ namespace DX12
 						return tile;
 				return {};
 			};
-			const auto merge = [&](const auto& keys, auto& tiles, bool speculative) {
+			const auto merge = [&](const auto& keys, auto& tiles) {
 				for (size_t i = 0; i < keys.size(); ++i) {
 					if (auto tile = find(keys[i])) {
-						if (speculative && tile->bytes > kPredictiveTileBudgetBytes) {
-							auto deferred = std::make_shared<Tile>(*tile);
-							deferred->shapes.clear();
-							deferred->bytes = 0;
-							deferred->state = Tile::State::Deferred;
-							tile = std::move(deferred);
-						}
 						tiles[i] = std::move(tile);
 					}
 				}
 			};
-			merge(next->requested, next->resident, false);
-			merge(next->predictive, next->predictiveResident, true);
+			merge(next->requested, next->resident);
+			merge(next->predictive, next->predictiveResident);
 		} else {
 			return;
 		}
@@ -459,6 +562,26 @@ namespace DX12
 			                               (!left || left->shapes.empty()) && (!right || right->shapes.empty());
 		}
 		next->geometryRevision = sameGeometry ? source.geometryRevision : NextGeometryRevision();
+		snapshot.store(std::move(next), std::memory_order_release);
+	}
+
+	void ResourceGrid::RemoveRuntimeShape(uintptr_t object, uint32_t scope)
+	{
+		std::scoped_lock lock(mutex);
+		const auto current = snapshot.load(std::memory_order_acquire);
+		if (!scope || current->requested.front().scope != scope ||
+			std::ranges::none_of(current->runtimeShapes, [object](const auto& item) {
+				return item.shape && item.shape->casterSource.geometry == object;
+			}))
+			return;
+		auto next = std::make_shared<Grid>(*current);
+		std::erase_if(next->runtimeShapes, [&](const auto& item) {
+			if (!item.shape || item.shape->casterSource.geometry != object)
+				return false;
+			next->runtimeBytes -= item.bytes;
+			return true;
+		});
+		next->geometryRevision = NextGeometryRevision();
 		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
@@ -559,6 +682,8 @@ namespace
 			return result;
 		}();
 		static_assert(std::ranges::all_of(labels, [](Label label) { return label != nullptr; }));
+		if (tile && tile->memoryDeferred)
+			return T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)");
 		const auto index = magic_enum::enum_index(tile ? tile->state : State::Requested);
 		return index ? labels[*index]() : T("menu.dx12.resources.status.unknown", "Unknown");
 	}
@@ -603,7 +728,39 @@ namespace
 		return {};
 	}
 
-	/** @brief A consolidated interior occupies one active tile, not a predictive grid. */
+	DX12Native::VideoMemoryBudget::Snapshot QueryGeometryVideoBudget()
+	{
+		if (auto* device = globals::d3d::device) {
+			winrt::com_ptr<IDXGIDevice> dxgiDevice;
+			winrt::com_ptr<IDXGIAdapter> adapter;
+			if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) &&
+				SUCCEEDED(dxgiDevice->GetAdapter(adapter.put()))) {
+				const auto adapter3 = adapter.try_as<IDXGIAdapter3>();
+				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+				if (adapter3 && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget) {
+					return DX12Native::VideoMemoryBudget::Evaluate(info.Budget, info.CurrentUsage, 0);
+				}
+			}
+		}
+		return {};
+	}
+
+	void DrawGeometryMemoryBudget()
+	{
+		const auto budget = QueryGeometryVideoBudget();
+		if (budget.localBudget) {
+			constexpr double mib = double(DX12Native::VideoMemoryBudget::kMiB);
+			ImGui::Text(T("menu.dx12.resources.dxgi_budget", "DXGI local memory: %.1f / %.1f MiB"),
+				double(budget.localUsage) / mib, double(budget.localBudget) / mib);
+			ImGui::ProgressBar(float(std::min(1.0, double(budget.localUsage) / double(budget.localBudget))));
+			ImGui::Text(T("menu.dx12.resources.dxgi_headroom", "Available after reserve: %.1f MiB"),
+				double(budget.effectiveBytes) / mib);
+		}
+		ImGui::Text(T("menu.dx12.resources.cpu_headroom", "Available preparation memory: %.1f MiB"),
+			double(DX12::AvailablePreparationMemory()) / (1024.0 * 1024.0));
+	}
+
+	// A consolidated interior occupies one active tile, not a predictive grid.
 	void DrawWholeCellMap(const std::shared_ptr<const DX12::Tile>& tile)
 	{
 		const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -628,8 +785,9 @@ namespace
 			if (mouse.x >= p0.x && mouse.x <= p1.x) {
 				ImGui::BeginTooltip();
 				ImGui::TextUnformatted(TileStatus(tile));
-				if (tile && !tile->failureReason.empty())
-					ImGui::TextWrapped("%s", tile->failureReason.c_str());
+				if (tile) {
+					ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
+				}
 				ImGui::EndTooltip();
 			}
 		}
@@ -728,6 +886,78 @@ void DX12Resources::DataLoaded()
 	Feature::RegisterSceneTransitionEvents();
 	if (globals::game::player)
 		globals::game::player->AsPositionPlayerEventSource()->AddEventSink(this);
+	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+		events->AddEventSink<RE::TESObjectLoadedEvent>(this);
+		events->AddEventSink<RE::TESFormDeleteEvent>(this);
+	}
+}
+
+void DX12Resources::InvalidateCapturedReference(uint32_t formID)
+{
+	const auto invalidate = [formID](const auto& watch) {
+		if (watch && DX12::CaptureAffected(watch->sortedReferences, formID))
+			watch->invalidated->store(true, std::memory_order_release);
+	};
+	invalidate(captureWatch.load(std::memory_order_acquire));
+	if (hasSubmittedCaptureWatches.load(std::memory_order_acquire)) {
+		std::scoped_lock lock(submittedCaptureMutex);
+		for (const auto& entry : submittedCaptureWatches)
+			invalidate(entry.second);
+	}
+}
+
+void DX12Resources::TrackSubmittedCapture(DX12::SubcellKey key, std::shared_ptr<const CaptureWatch> watch)
+{
+	if (!watch)
+		return;
+	std::scoped_lock lock(submittedCaptureMutex);
+	submittedCaptureWatches.emplace_back(key, std::move(watch));
+	hasSubmittedCaptureWatches.store(true, std::memory_order_release);
+}
+
+bool DX12Resources::SubmittedCaptureInvalidated(DX12::SubcellKey key, bool consume)
+{
+	if (!hasSubmittedCaptureWatches.load(std::memory_order_acquire))
+		return false;
+	std::scoped_lock lock(submittedCaptureMutex);
+	const auto found = std::ranges::find_if(submittedCaptureWatches, [&](const auto& entry) { return entry.first == key; });
+	if (found == submittedCaptureWatches.end())
+		return false;
+	const bool invalidated = found->second->invalidated->load(std::memory_order_acquire);
+	if (consume) {
+		submittedCaptureWatches.erase(found);
+		hasSubmittedCaptureWatches.store(!submittedCaptureWatches.empty(), std::memory_order_release);
+	}
+	return invalidated;
+}
+
+void DX12Resources::ClearSubmittedCaptureWatches()
+{
+	std::scoped_lock lock(submittedCaptureMutex);
+	submittedCaptureWatches.clear();
+	hasSubmittedCaptureWatches.store(false, std::memory_order_release);
+}
+
+bool DX12Resources::CaptureInvalidated() const
+{
+	const auto watch = captureWatch.load(std::memory_order_acquire);
+	return watch && watch->invalidated->load(std::memory_order_acquire);
+}
+
+RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESObjectLoadedEvent* event,
+	RE::BSTEventSource<RE::TESObjectLoadedEvent>*)
+{
+	if (event)
+		InvalidateCapturedReference(event->formID);
+	return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESFormDeleteEvent* event,
+	RE::BSTEventSource<RE::TESFormDeleteEvent>*)
+{
+	if (event)
+		InvalidateCapturedReference(event->formID);
+	return RE::BSEventNotifyControl::kContinue;
 }
 
 std::optional<DX12Resources::LoadingDestination> DX12Resources::CaptureLoadingDestination()
@@ -787,6 +1017,11 @@ void DX12Resources::OnLoadingMenuEvent(bool opening)
 void DX12Resources::CancelPreparationWork()
 {
 	interiorBatch.reset();
+	sceneCapture.reset();
+	sceneCaptureMeshes.reset();
+	sceneCaptureMeshScope = 0;
+	captureWatch.store(nullptr, std::memory_order_release);
+	ClearSubmittedCaptureWatches();
 	workerRestarts = 0;
 	workerUnavailable = false;
 	if (worker) {
@@ -807,6 +1042,10 @@ void DX12Resources::OnSceneTransitionReset(bool opening)
 		return;
 	runtimePublicationEnabled.store(false, std::memory_order_release);
 	CancelPreparationWork();
+	alphaJob.reset();
+	alphaCache.reset();
+	alphaScope = 0;
+	alphaRetryAfter = 0;
 	if (preparationActive)
 		grid.DiscardRuntimeShapes();
 	loadingGrid.reset();
@@ -826,6 +1065,14 @@ void DX12Resources::ResetPreparation()
 	loadingGridSerial = 0;
 	loadingConsolidationAttemptScope = 0;
 	consolidationAttemptScope = 0;
+	liveConsolidationRetry = {};
+	loadingConsolidationRetry = {};
+	deferredWholeRevision = UINT64_MAX;
+	consolidationStatus.store(nullptr, std::memory_order_release);
+	alphaJob.reset();
+	alphaCache.reset();
+	alphaScope = 0;
+	alphaRetryAfter = 0;
 	grid.Clear();
 	preparationActive = false;
 	lastVisitedCell = previousVisitedCell = distinctTransitions = 0;
@@ -865,7 +1112,7 @@ void DX12Resources::DrawSettings()
 		}
 	}
 
-	if (ImGui::Checkbox(T("menu.dx12.resources.consolidate_interior", "Consolidate small interior cells"), &settings.ConsolidateInterior))
+	if (ImGui::Checkbox(T("menu.dx12.resources.consolidate_interior", "Consolidate interior cells"), &settings.ConsolidateInterior))
 		ResetPreparation();
 }
 
@@ -894,6 +1141,45 @@ void DX12Resources::DrawDevResourceStatus()
 	}
 	const auto snapshot = GetGrid();
 	if (snapshot) {
+		DX12::AlphaBakeStats a;
+		for (const auto& tile:snapshot->resident) {
+			if (!tile) continue;
+			const auto& b=tile->alphaStats;
+			a.discovered+=b.discovered; a.completed+=b.completed; a.reused+=b.reused; a.transparent+=b.transparent;
+			a.failed+=b.failed; a.originalTriangles+=b.originalTriangles; a.generatedTriangles+=b.generatedTriangles;
+			a.bytes+=b.bytes; a.memoryDeferred|=b.memoryDeferred;
+		}
+		if (a.discovered) {
+			ImGui::SeparatorText(T("menu.dx12.resources.alpha_bake", "Alpha geometry baking"));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_counts", "Discovered: %llu | Pending: %llu | Completed: %llu"),
+				static_cast<unsigned long long>(a.discovered),static_cast<unsigned long long>(a.discovered-a.completed-a.failed),
+				static_cast<unsigned long long>(a.completed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_results", "Reused: %llu | Transparent: %llu | Failed: %llu"),
+				static_cast<unsigned long long>(a.reused),static_cast<unsigned long long>(a.transparent),static_cast<unsigned long long>(a.failed));
+			ImGui::Text(T("menu.dx12.resources.alpha_bake_triangles", "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB"),
+				static_cast<unsigned long long>(a.originalTriangles),static_cast<unsigned long long>(a.generatedTriangles),
+				a.originalTriangles?double(a.generatedTriangles)/double(a.originalTriangles):0.0,double(a.bytes)/(1024.0*1024.0));
+			if (const auto scene = globals::features::dx12NativeScene.GetPublishedScene(); scene && scene->scope == snapshot->requested.front().scope)
+				ImGui::Text(T("menu.dx12.resources.alpha_bake_gpu", "Published alpha instances: %u | BLAS: %u | Shared BLAS allocations: %.2f MiB"),
+					scene->alphaInstances, scene->alphaUniqueBlas, double(scene->alphaBlasBytes)/(1024.0*1024.0));
+			if (a.memoryDeferred) ImGui::TextUnformatted(T("menu.dx12.resources.status.memory_deferred", "Memory budget deferred (retry pending)"));
+		}
+	}
+	if (snapshot) {
+		if (snapshot->wholeCell) {
+			ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
+			const auto& tile = snapshot->resident.front();
+			ImGui::TextUnformatted(TileStatus(tile));
+			if (tile) {
+				ImGui::Text(T("menu.dx12.resources.prepared_cpu_bytes", "Prepared CPU geometry: %.1f MiB"), double(tile->bytes) / (1024.0 * 1024.0));
+				ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
+					tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
+				for (const auto& [reason, count] : tile->rejectionReasons)
+					ImGui::Text("%s: %u", reason.c_str(), count);
+				if (!tile->failureReason.empty())
+					ImGui::TextWrapped("%s", tile->failureReason.c_str());
+			}
+		}
 		ImGui::SeparatorText(T("menu.dx12.resources.geometry_sources", "Native scene geometry"));
 		const auto scene = globals::features::dx12NativeScene.GetPublishedScene();
 		ImGui::Text(T("menu.dx12.resources.runtime_residency", "Grid observed shapes: %zu | CPU bytes: %llu"),
@@ -925,14 +1211,22 @@ void DX12Resources::DrawResourceStatus()
 	}
 	const auto snapshot = GetGrid();
 	const auto timing = GetPreparationStats();
+	DrawGeometryMemoryBudget();
+	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
+		(!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
+		ImGui::TextWrapped("%s", status->c_str());
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
+		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));
 		DrawWholeCellMap(snapshot->resident.front());
 		if (const auto& tile = snapshot->resident.front()) {
 			ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
-			ImGui::Text("%s", TileStatus(tile));
-			if (!tile->failureReason.empty())
-				ImGui::TextWrapped("%s", tile->failureReason.c_str());
+			uint64_t triangles = 0;
+			for (const auto& shape : tile->shapes)
+				if (shape)
+					triangles += shape->indices.size() / 3u;
+			ImGui::Text(T("menu.dx12.resources.geometry_unique", "Unique shapes: %zu | triangles: %llu"),
+				tile->shapes.size(), static_cast<unsigned long long>(triangles));
 		}
 		return;
 	}
@@ -1053,6 +1347,25 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		return;
 	const auto neighborhood = target.Snapshot();
 	const auto scope = neighborhood->requested.front().scope;
+	auto& retry = loading ? loadingConsolidationRetry : liveConsolidationRetry;
+	if (retry.scope != scope) {
+		retry = {};
+		retry.scope = scope;
+		if (!loading)
+			consolidationStatus.store(nullptr, std::memory_order_release);
+	}
+	const auto reportConsolidation = [&](std::string status) {
+		if (!loading)
+			consolidationStatus.store(std::make_shared<const std::string>(std::move(status)), std::memory_order_release);
+	};
+	const auto deferConsolidation = [&](bool cpuBlocked, bool gpuBlocked, std::string reason) {
+		retry.cpuBlocked = cpuBlocked;
+		retry.gpuBlocked = gpuBlocked;
+		retry.cpuHeadroom = DX12::AvailablePreparationMemory();
+		retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
+		retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+		reportConsolidation(std::move(reason));
+	};
 	const auto reportUnavailable = [&] {
 		workerUnavailable = true;
 		RecordPublication(PublicationState::Invalid, neighborhood->requested.front(), false, false, "Scene preparation worker unavailable; restart limit reached");
@@ -1088,6 +1401,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		consolidationInFlight.reset();
 		target.CancelPending();
 		interiorBatch.reset();
+		sceneCapture.reset();
+		sceneCaptureMeshes.reset();
+		sceneCaptureMeshScope = 0;
+		captureWatch.store(nullptr, std::memory_order_release);
+		ClearSubmittedCaptureWatches();
 		if (!DX12::CanRestartPreparationWorker(workerRestarts)) {
 			reportUnavailable();
 			return;
@@ -1108,27 +1426,45 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		inFlight.clear();
 		consolidationInFlight.reset();
 		interiorBatch.reset();
+		sceneCapture.reset();
+		sceneCaptureMeshes.reset();
+		sceneCaptureMeshScope = 0;
+		captureWatch.store(nullptr, std::memory_order_release);
+		ClearSubmittedCaptureWatches();
 	}
 	inFlightSize = neighborhood->size;
 	const auto activeMissing = [&] {
 		const auto current = target.Snapshot();
 		return std::ranges::any_of(current->resident, [](const auto& tile) {
-			return !tile || tile->state == DX12::Tile::State::Requested;
+			return !tile || tile->state == DX12::Tile::State::Requested || tile->memoryDeferred;
 		});
 	};
 	const bool needActive = activeMissing();
 	std::erase_if(inFlight, [&](const auto& key) {
 		const bool active = std::ranges::contains(neighborhood->requested, key);
 		const bool predictive = std::ranges::contains(neighborhood->predictive, key);
-		if (active || (predictive && !needActive))
+		if ((active || (predictive && !needActive)) && !SubmittedCaptureInvalidated(key, false))
 			return false;
 		worker->Cancel(key);
 		target.CancelPending(key);
-		if (consolidationInFlight == key)
+		SubmittedCaptureInvalidated(key, true);
+		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
+			attemptScope = 0;
+		}
 		return true;
 	});
 
+	if (consolidationInFlight && CaptureInvalidated()) {
+		worker->Cancel(*consolidationInFlight);
+		target.CancelPending(*consolidationInFlight);
+		std::erase(inFlight, *consolidationInFlight);
+		consolidationInFlight.reset();
+		captureWatch.store(nullptr, std::memory_order_release);
+		attemptScope = scope;
+		deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+	}
 	// Completed tiles may arrive in any order. Publication ownership stays on the engine thread and every result is checked against its own key.
 	while (auto result = worker->Take()) {
 		ZoneScopedN("DX12::Preparation::Publish");
@@ -1137,8 +1473,20 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		if (admitted == inFlight.end())
 			continue;
 		inFlight.erase(admitted);
-		if (consolidationInFlight == key)
+		if (SubmittedCaptureInvalidated(key, true)) {
+			target.CancelPending(key);
+			continue;
+		}
+		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
+			const bool invalidated = CaptureInvalidated();
+			captureWatch.store(nullptr, std::memory_order_release);
+			if (invalidated) {
+				target.CancelPending(key);
+				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+				continue;
+			}
+		}
 		const auto current = target.Snapshot();
 		const bool active = std::ranges::contains(current->requested, key);
 		const bool predictive = std::ranges::contains(current->predictive, key);
@@ -1146,8 +1494,15 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			result->interiorBatch->size == current->size && result->interiorBatch->loading == loading &&
 			Util::QpcDeadlinePending(Util::GetQpcTicks(), result->interiorBatch->expiresQpc))
 			interiorBatch = std::move(result->interiorBatch);
-		if ((!active && !predictive) || (!active && activeMissing()) ||
-			(result->consolidationAttempt && !result->publication.wholeCell)) {
+		if (result->consolidationAttempt && !result->publication.wholeCell) {
+			deferConsolidation(result->publication.memoryDeferred, false,
+				result->failure.empty() ? "Whole-interior preparation unavailable; subdivided residency" : result->failure);
+			if (result->publication.memoryDeferred)
+				target.ReleaseSpeculativeGeometry();
+			target.CancelPending(key);
+			continue;
+		}
+		if ((!active && !predictive) || (!active && activeMissing())) {
 			target.CancelPending(key);
 			continue;
 		}
@@ -1156,6 +1511,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		result->publication.failureReason = result->failure.substr(0, 320);
 		const auto publishStarted = Util::GetQpcTicks();
 		if (target.Publish(std::move(result->publication))) {
+			if (wholeCell) {
+				retry = {};
+				retry.scope = scope;
+				reportConsolidation("Consolidated; acceleration publication pending");
+			}
 			if (valid && scheduler)
 				scheduler->RecordPublication(DX12::TaskLane::ScenePrepare);
 			const double publicationMs = Util::QpcElapsedUs(publishStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
@@ -1181,15 +1541,51 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	// Whole-interior publication is atomic; internal preparation can fan out across the executor.
 	if (consolidationInFlight)
 		return;
+	if (sceneCapture) {
+		const auto& captured = sceneCapture->request;
+		const bool invalidated = CaptureInvalidated();
+		const bool active = std::ranges::contains(neighborhood->requested, captured.key);
+		const bool predictive = std::ranges::contains(neighborhood->predictive, captured.key);
+		if (!cell || !cell->IsAttached() || captured.worldspace != bool(world) ||
+			(captured.consolidate && (!settings.ConsolidateInterior || captured.key != neighborhood->requested.front())) ||
+			(!active && (!predictive || needActive)) || captured.size != neighborhood->size ||
+			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
+			const bool retrySameScope = captured.consolidate && invalidated && captured.key.scope == scope;
+			target.CancelPending(captured.key);
+			sceneCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
+			attemptScope = retrySameScope ? scope : 0;
+			if (retrySameScope)
+				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+		}
+	}
 
 	// Serialize engine observation and bound capture per pump, including loading-time preparation.
 	constexpr double kLoadingCaptureSliceUs = 4000.0;
+	constexpr double kGameplayCaptureSliceUs = 2000.0;
 	const auto captureStarted = Util::GetQpcTicks();
+	const double requestedSliceUs = loading ? kLoadingCaptureSliceUs : kGameplayCaptureSliceUs;
+	const double effectiveSliceUs = scheduler ? scheduler->CaptureBudgetUs(requestedSliceUs) : requestedSliceUs;
 	const auto captureLimit = loading && scheduler ? std::min(worker->Capacity(), scheduler->CaptureAllowance(true, kLoadingCaptureSliceUs)) : 1u;
 	for (unsigned captured = 0; captured < captureLimit && worker->CanAccept(); ++captured) {
-		if (captured && Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= kLoadingCaptureSliceUs)
+		if (captured && Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= effectiveSliceUs)
 			break;
-		const auto key = target.NextRequest();
+		const auto before = target.Snapshot();
+		bool requestWhole = settings.ConsolidateInterior && !world && !before->wholeCell && inFlight.empty() && cell && cell->IsAttached();
+		if (requestWhole && attemptScope == scope) {
+			requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
+			if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
+				const auto cpu = DX12::AvailablePreparationMemory();
+				const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
+				requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
+					(!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
+				if (!requestWhole)
+					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+			}
+		}
+		if (sceneCapture)
+			requestWhole = sceneCapture->request.consolidate;
+		const auto key = sceneCapture ? std::optional{ sceneCapture->request.key } : target.NextRequest(requestWhole);
 		if (!key) {
 			if (inFlight.empty())
 				interiorBatch.reset();
@@ -1200,14 +1596,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		const bool corner = predictive &&
 							std::ranges::find(requested->predictive.begin() + DX12::kPredictiveSideCount,
 								requested->predictive.end(), *key) != requested->predictive.end();
-		const bool consolidate = settings.ConsolidateInterior && !world && attemptScope != scope &&
-								 *key == requested->requested.front();
+		const bool consolidate = requestWhole;
 		if (consolidate && !inFlight.empty()) {
 			target.CancelPending(*key);
 			break;
 		}
 		try {
 			std::optional<DX12::ScenePrepRequest> task;
+			std::shared_ptr<const CaptureWatch> completedWatch;
 			if (interiorBatch && !consolidate) {
 				task.emplace();
 				task->key = *key;
@@ -1218,11 +1614,89 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading);
+				const bool startingCapture = (consolidate || world) && !sceneCapture;
+				if (sceneCaptureMeshScope != scope) {
+					sceneCaptureMeshes.reset();
+					sceneCaptureMeshScope = scope;
+				}
+				if (!sceneCaptureMeshes)
+					sceneCaptureMeshes = std::make_unique<DX12::SceneCaptureMeshCache>();
+				if (!sceneCapture)
+					sceneCaptureMeshes->Prune();
+				if (startingCapture) {
+					sceneCapture = std::make_unique<DX12::SceneCaptureProgress>();
+					auto watch = std::make_shared<CaptureWatch>();
+					watch->invalidated = std::make_shared<std::atomic<bool>>(false);
+					captureWatch.store(std::move(watch), std::memory_order_release);
+				}
+				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
+					sceneCapture.get(), std::max(1.0, effectiveSliceUs -
+						Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())), sceneCaptureMeshes.get());
+				if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
+					const auto previous = captureWatch.load(std::memory_order_acquire);
+					size_t observedCount = sceneCapture->references.size() + sceneCapture->exteriorCells.size();
+					for (const auto& refs : sceneCapture->exteriorReferences)
+						observedCount += refs.size();
+					if (previous && observedCount != previous->observedCount) {
+						auto watch = std::make_shared<CaptureWatch>();
+						watch->invalidated = previous->invalidated;
+						watch->observedCount = observedCount;
+						watch->sortedReferences.reserve(observedCount);
+						for (const auto& reference : sceneCapture->references)
+							watch->sortedReferences.push_back(reference.formID);
+						for (const auto& entry : sceneCapture->exteriorCells)
+							watch->sortedReferences.push_back(entry.formID);
+						for (const auto& refs : sceneCapture->exteriorReferences)
+							for (const auto& reference : refs)
+								watch->sortedReferences.push_back(reference.formID);
+						std::ranges::sort(watch->sortedReferences);
+						watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
+						captureWatch.store(std::move(watch), std::memory_order_release);
+					}
+				}
+				if (sceneCapture && CaptureInvalidated()) {
+					sceneCapture.reset();
+					captureWatch.store(nullptr, std::memory_order_release);
+					task.reset();
+					if (!consolidate) {
+						target.CancelPending(*key);
+						break;
+					}
+				}
+				const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
+				TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
+				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > effectiveSliceUs));
+				TracyPlot("DX12.SceneCapture.BudgetUs", effectiveSliceUs);
 				if (scheduler)
-					scheduler->RecordEngineCapture(Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()));
+					scheduler->RecordEngineCapture(captureUs);
+				if (!task && sceneCapture && sceneCapture->initialized) {
+					if (world) {
+						TracyPlot("DX12.SceneCapture.RemainingCells", int64_t(sceneCapture->exteriorCells.size() - sceneCapture->next));
+						if (sceneCapture->next < sceneCapture->exteriorReferences.size())
+							TracyPlot("DX12.SceneCapture.RemainingReferences",
+								int64_t(sceneCapture->exteriorReferences[sceneCapture->next].size() - sceneCapture->nextReference));
+					} else {
+						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
+						reportConsolidation("Capturing whole interior");
+					}
+					break;
+				}
+				const bool retryExterior = world && sceneCapture && !task;
+				sceneCapture.reset();
+				if (!consolidate && task)
+					completedWatch = captureWatch.load(std::memory_order_acquire);
+				else if (!consolidate)
+					captureWatch.store(nullptr, std::memory_order_release);
+				if (retryExterior) {
+					target.CancelPending(*key);
+					break;
+				}
 			}
 			if (task) {
+				if (completedWatch) {
+					TrackSubmittedCapture(*key, completedWatch);
+					captureWatch.store(nullptr, std::memory_order_release);
+				}
 				inFlight.push_back(*key);
 				bool admitted = false;
 				try {
@@ -1235,22 +1709,51 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					if (consolidate) {
 						attemptScope = scope;
 						consolidationInFlight = *key;
+						reportConsolidation("Consolidating whole interior");
 						break;
 					}
 					continue;
 				}
 				inFlight.pop_back();
+				SubmittedCaptureInvalidated(*key, true);
+				captureWatch.store(nullptr, std::memory_order_release);
 				// Backpressure is not a failed tile; let the next capture retry when scheduler/memory capacity becomes available.
 				target.CancelPending(*key);
 				break;
 			}
+		} catch (const std::bad_alloc&) {
+			SubmittedCaptureInvalidated(*key, true);
+			sceneCapture.reset();
+			sceneCaptureMeshes.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
+			if (consolidate) {
+				attemptScope = scope;
+				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
+				target.ReleaseSpeculativeGeometry();
+				target.CancelPending(*key);
+				break;
+			}
+			DX12::TilePublication deferred;
+			deferred.key = *key;
+			deferred.memoryDeferred = true;
+			deferred.failureReason = "System memory allocation deferred during capture";
+			target.Publish(std::move(deferred));
+			break;
 		} catch (const std::exception& error) {
+			SubmittedCaptureInvalidated(*key, true);
+			sceneCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed: {}", error.what());
 		} catch (...) {
+			SubmittedCaptureInvalidated(*key, true);
+			sceneCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed");
 		}
 		if (consolidate) {
+			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = scope;
+			deferConsolidation(false, false, "Whole-interior capture unavailable; subdivided residency");
 			target.CancelPending(*key);
 			break;
 		}
@@ -1303,6 +1806,7 @@ void DX12Resources::Reset()
 	preparationSuspended = false;
 	loadingGrid->Advance(scope, settings.SubcellSize, destination->position[0], destination->position[1]);
 	PumpPreparation(*loadingGrid, location->cell, location->worldspace, loadingConsolidationAttemptScope, true);
+	PumpAlphaBake(*loadingGrid);
 	if (loadingSerial.load(std::memory_order_acquire) == serial && IsLoading())
 		globals::features::dx12NativeScene.PrepareLoadingScene(loadingGrid->Snapshot());
 }
@@ -1363,9 +1867,25 @@ void DX12Resources::PreShadowMaps()
 	if (consolidationAttemptScope && consolidationAttemptScope != scope)
 		consolidationAttemptScope = 0;
 	if (const auto current = grid.Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
-											  globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
-		grid.Clear();
-		consolidationAttemptScope = scope;
+		globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(current->geometryRevision)) {
+		const auto now = Util::GetQpcTicks();
+		if (deferredWholeRevision != current->geometryRevision) {
+			deferredWholeRevision = current->geometryRevision;
+			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000);
+			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
+		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
+			globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
+			grid.Clear();
+			consolidationAttemptScope = scope;
+			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000),
+				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
+			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; subdivided residency"), std::memory_order_release);
+			deferredWholeRevision = UINT64_MAX;
+		}
+	} else {
+		if (deferredWholeRevision != UINT64_MAX && current->wholeCell)
+			consolidationStatus.store(nullptr, std::memory_order_release);
+		deferredWholeRevision = UINT64_MAX;
 	}
 	preparationActive = true;
 	grid.Advance(scope, settings.SubcellSize, location->position.x, location->position.y);
@@ -1392,6 +1912,66 @@ void DX12Resources::PreShadowMaps()
 	}
 	runtimePublicationEnabled.store(true, std::memory_order_release);
 	PumpPreparation(grid, cell, world, consolidationAttemptScope, false);
+	PumpAlphaBake(grid);
+}
+
+void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
+{
+	auto current = target.Snapshot();
+	const uint32_t scope=current->requested.front().scope;
+	if (scope!=alphaScope) {
+		alphaJob.reset();
+		alphaCache.reset();
+		alphaScope=scope;
+		alphaRetryAfter=0;
+	}
+	if (!scope) return;
+	if (alphaJob) {
+		if (!alphaJob->done.load(std::memory_order_acquire)) return;
+		const auto retained=alphaJob;
+		const bool stillResident=std::ranges::any_of(current->resident,[&](const auto& tile){
+			return tile && tile->alphaInputs==retained->inputs && tile->alphaCursor==retained->cursor &&
+				current->size==retained->size && current->wholeCell==retained->wholeCell;
+		});
+		if (stillResident) {
+			// Accumulate bounded worker slices into one tile publication; do not restart acceleration for every eight placements.
+			if (!retained->stats.memoryDeferred && retained->cursor + retained->processed < retained->inputs->size()) {
+				const auto scheduler = DX12::PeekTaskScheduler();
+				if (!scheduler) return;
+				retained->done.store(false, std::memory_order_release);
+				try {
+					if (scheduler->TrySubmit(DX12::TaskLane::AlphaBake, [retained] { retained->Run(); }))
+						return;
+				} catch (...) {}
+				retained->done.store(true, std::memory_order_release);
+				return;
+			}
+			try {
+				if (!target.PublishAlphaBake(*retained)) return;
+			} catch (const std::bad_alloc&) { return; }
+			if (const auto scheduler=DX12::PeekTaskScheduler()) scheduler->RecordPublication(DX12::TaskLane::AlphaBake);
+			if (retained->stats.memoryDeferred)
+				alphaRetryAfter=Util::QpcDeadlineAfterMs(Util::GetQpcTicks(),Util::GetQpcFrequency(),2000);
+		}
+		alphaJob.reset();
+		current = target.Snapshot();
+	}
+	if (alphaRetryAfter && Util::QpcDeadlinePending(Util::GetQpcTicks(),alphaRetryAfter)) return;
+	for (const auto& tile:current->resident) {
+		if (!tile || !tile->alphaInputs || tile->alphaCursor>=tile->alphaInputs->size()) continue;
+		try {
+			const auto scheduler=DX12::PeekTaskScheduler();
+			if (!scheduler) return;
+			if (!alphaCache) alphaCache=std::make_shared<DX12::AlphaBakeCache>();
+			auto job=std::make_shared<DX12::AlphaBakeJob>();
+			job->inputs=tile->alphaInputs; job->cache=alphaCache; job->tile=tile->key;
+			job->size=current->size; job->wholeCell=current->wholeCell; job->cursor=tile->alphaCursor;
+			if (scheduler->TrySubmit(DX12::TaskLane::AlphaBake,[job]{job->Run();})) alphaJob=std::move(job);
+		} catch (const std::bad_alloc&) {}
+		return;
+	}
+	// No pending work retains decoded textures or duplicate baked mesh storage.
+	alphaCache.reset();
 }
 
 void DX12Resources::OnRuntimeDisabled()

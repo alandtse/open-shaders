@@ -15,6 +15,7 @@
 #include "VideoMemoryBudget.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <directx/d3dx12.h>
@@ -31,13 +32,15 @@ namespace DX12Native
 		{
 			float4 origin, extent;
 			uint32_t size[3], lightCount;
-			uint32_t firstCluster, clusterCount, preparedCount, useDirtyIndices, rebuildStatic;
+			uint32_t firstCluster, clusterCount, preparedCount, useDirtyIndices, rebuildStatic, directBase, directStride;
 		};
 		constexpr uint64_t kSphereOffset = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		constexpr uint64_t kDirtyOffset = kSphereOffset + uint64_t(kClusterLightLimit) * sizeof(WorldClusters::Sphere);
 		constexpr uint32_t kMaxClusterCount = WorldClusters::kMaxAxisCells * WorldClusters::kMaxAxisCells * WorldClusters::kMaxAxisCells;
 		static_assert(offsetof(Constants, size) == 32);
 		static_assert(offsetof(Constants, firstCluster) == 48);
+		static_assert(offsetof(Constants, directBase) == 68);
+		static_assert(kClusterLightLimit <= 65536u);
 		static_assert(sizeof(Constants) <= kSphereOffset);
 		static_assert(ClusteredLighting::kMaxLights == kClusterLightLimit);
 		static_assert(WorldClusters::kThreadGroupSize == kClusterThreads);
@@ -54,7 +57,7 @@ namespace DX12Native
 		WorldClusters::Grid grid;
 		std::shared_ptr<const NativeLLF::ClusterMembership> membership;
 		std::vector<uint32_t> dirtyCells;
-		uint32_t height = 0, nextCluster = 0, workCount = 0;
+		uint32_t clusterCapacity = 0, directBase = 0, directStride = 0, nextCluster = 0, workCount = 0;
 		bool validMembership = false, incremental = false, rebuildStatic = true;
 		uint64_t allocationBytes = 0, produced = 0;
 		std::atomic<uint64_t> read{ 0 };
@@ -84,6 +87,7 @@ namespace DX12Native
 		std::atomic<bool> scheduled{ false }, inProgress{ false }, closing{ false };
 		std::atomic<uint64_t> publications{}, busy{}, budgetDenied{}, invalidInputs{}, dispatchFailures{}, deviceRemovals{}, reusedFrames{}, unculledFrames{}, steps{};
 		std::atomic<uint64_t> dirtyClusters{}, fullClusters{}, staticMaskRebuilds{};
+		std::atomic<uint64_t> unculledNoPublication{}, unculledIncompatible{};
 		bool failureLogged = false;
 
 		~State()
@@ -137,14 +141,18 @@ namespace DX12Native
 			pipeline = std::move(newPipeline);
 		}
 
-		std::shared_ptr<Slot> Allocate(uint32_t height)
+		std::shared_ptr<Slot> Allocate(uint32_t capacity, uint32_t directStride)
 		{
+			const uint64_t directBase = kClusterHeaderWords + uint64_t(capacity) * kClusterStorageWords;
+			const uint64_t words = directBase + uint64_t(capacity) * directStride;
+			const uint64_t height64 = (words + kClusterTextureWidth - 1) / kClusterTextureWidth;
+			if (!capacity || capacity > kMaxClusterCount || !directStride || height64 > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || words >= (uint64_t(1) << 30))
+				return {};
+			const auto height = uint32_t(height64);
 			auto* native = backend.d3d12Device.get();
 			const auto texture = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, kClusterTextureWidth, height,
 				1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-			const auto capacity = std::min(uint64_t(kMaxClusterCount),
-				(uint64_t(height) * kClusterTextureWidth - kClusterHeaderWords) / kClusterStorageWords);
-			const auto staticDesc = CD3DX12_RESOURCE_DESC::Buffer(capacity * (kClusterLightLimit / 32u) * sizeof(uint32_t),
+			const auto staticDesc = CD3DX12_RESOURCE_DESC::Buffer(uint64_t(capacity) * (kClusterLightLimit / 32u) * sizeof(uint32_t),
 				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 			const auto textureBytes = native->GetResourceAllocationInfo(0, 1, &texture).SizeInBytes;
 			const auto maskBytes = native->GetResourceAllocationInfo(0, 1, &staticDesc).SizeInBytes;
@@ -161,7 +169,9 @@ namespace DX12Native
 				return {};
 			}
 			auto next = std::make_shared<Slot>();
-			next->height = height;
+			next->clusterCapacity = capacity;
+			next->directBase = uint32_t(directBase);
+			next->directStride = directStride;
 			next->allocationBytes = allocation;
 			const D3D11_TEXTURE2D_DESC desc{ kClusterTextureWidth, height, 1, 1, DXGI_FORMAT_R32_UINT,
 				{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
@@ -208,25 +218,28 @@ namespace DX12Native
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
-			const uint64_t words = kClusterHeaderWords + uint64_t(grid->Count()) * kClusterStorageWords;
-			const auto height = uint32_t((words + kClusterTextureWidth - 1) / kClusterTextureWidth);
-			if (height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-				return false;
+			// Two 16-bit indices per word, with capacity rounded in 32-light increments for slot reuse.
+			const uint32_t directStride = ((uint32_t(envelopes.size()) + 31u) / 32u) * 16u;
+			const auto fits = [&](const auto& slot) {
+				return slot && slot->clusterCapacity >= grid->Count() && slot->directStride >= directStride;
+			};
 			const auto free = [&](const auto& slot) {
 				return !slot || (slot.use_count() == 1 && GpuFenceRetired(ready.fence12.get(), slot->produced) &&
 					GpuFenceRetired(consumed.fence12.get(), slot->read.load(std::memory_order_acquire)));
 			};
 			auto available = std::ranges::find_if(slots, [&](const auto& slot) {
-				return slot && free(slot) && sameWorld(slot) && WorldClusters::SameGrid(slot->grid, *grid);
+				return fits(slot) && free(slot) && sameWorld(slot) && WorldClusters::SameGrid(slot->grid, *grid);
 			});
+			if (available == slots.end())
+				available = std::ranges::find_if(slots, [&](const auto& slot) { return free(slot) && fits(slot); });
 			if (available == slots.end())
 				available = std::ranges::find_if(slots, free);
 			if (available == slots.end()) {
 				busy.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
-			if (!*available || (*available)->height < height) {
-				auto replacement = Allocate(height);
+			if (!fits(*available)) {
+				auto replacement = Allocate(grid->Count(), directStride);
 				if (!replacement)
 					return false;
 				*available = std::move(replacement);
@@ -291,7 +304,8 @@ namespace DX12Native
 					{ grid.origin[0], grid.origin[1], grid.origin[2], 0 },
 					{ grid.extent[0], grid.extent[1], grid.extent[2], 0 },
 					{ grid.size[0], grid.size[1], grid.size[2] }, lightCount, slot.nextCluster, count,
-					slot.membership->preparedCount, slot.incremental ? 1u : 0u, slot.rebuildStatic ? 1u : 0u
+					slot.membership->preparedCount, slot.incremental ? 1u : 0u, slot.rebuildStatic ? 1u : 0u,
+					slot.directBase, slot.directStride
 				};
 				const D3D12_RANGE noRead{ 0, 0 };
 				void* mapped = nullptr;
@@ -505,21 +519,41 @@ namespace DX12Native
 			current && Compatible(*current, inventory) ? current : nullptr;
 		if (candidate != current)
 			RetireCurrent(worker);
+		TracyPlot("NativeLLF.unculledCandidates", int64_t(candidate ? 0 : inventory.raster.size()));
 		if (!candidate) {
-			if (worker)
+			TracyPlot("NativeLLF.directIndexBytes", int64_t(0));
+			if (worker) {
 				worker->unculledFrames.fetch_add(1, std::memory_order_relaxed);
+				(published ? worker->unculledIncompatible : worker->unculledNoPublication).fetch_add(1, std::memory_order_relaxed);
+			}
 			return false;
 		}
 		current = candidate;
 		currentFrame = frame;
 		std::copy(current->grid.size.begin(), current->grid.size.end(), size);
 		worker->reusedFrames.fetch_add(1, std::memory_order_relaxed);
+		TracyPlot("NativeLLF.directIndexBytes", int64_t(uint64_t(current->clusterCapacity) * current->directStride * sizeof(uint32_t)));
 		return true;
 	}
 
 	ID3D11ShaderResourceView* NativeClusters::Get(uint32_t frame) const
 	{
 		return current && currentFrame == frame ? current->texture->srv : nullptr;
+	}
+
+	std::array<uint32_t, 12> NativeClusters::GetConsumerMetadata(uint32_t frame) const
+	{
+		std::array<uint32_t, 12> data{};
+		if (!current || currentFrame != frame)
+			return data;
+		for (uint32_t axis = 0; axis < 3; ++axis) {
+			data[axis] = std::bit_cast<uint32_t>(current->grid.origin[axis]);
+			data[4 + axis] = std::bit_cast<uint32_t>(1.0f / current->grid.extent[axis]);
+			data[8 + axis] = current->grid.size[axis];
+		}
+		data[3] = current->directBase;
+		data[7] = current->directStride;
+		return data;
 	}
 
 	ClusterResource NativeClusters::GetCompletedResource(const NativeLLF::Frame& inventory) const
@@ -555,6 +589,8 @@ namespace DX12Native
 			{ "deviceRemovals", worker->deviceRemovals.load(std::memory_order_relaxed) },
 			{ "reusedFrames", worker->reusedFrames.load(std::memory_order_relaxed) },
 			{ "unculledFrames", worker->unculledFrames.load(std::memory_order_relaxed) },
+			{ "unculledNoPublication", worker->unculledNoPublication.load(std::memory_order_relaxed) },
+			{ "unculledIncompatible", worker->unculledIncompatible.load(std::memory_order_relaxed) },
 			{ "workerBusy", worker->scheduled.load(std::memory_order_relaxed) },
 			{ "inProgress", worker->inProgress.load(std::memory_order_relaxed) } };
 	}

@@ -146,6 +146,11 @@ void Example::DrawExtra() {
         {
             j = { { "other", value.field } };
         }
+        void Example::SaveSettings(json& output)
+        {
+            auto profile = BuildProfile();
+            output = { { "gain", settings.gain }, { "profile", profile } };
+        }
         void to_json(nlohmann::json& j, const Transformed& value)
         {
             j = { { "amount", value.amount * 2 } };
@@ -160,7 +165,11 @@ void Example::DrawExtra() {
             path = Path(directory) / "Settings.cpp"
             path.write_text(source, encoding="utf-8")
             schemas = GENERATOR.collect_json_initializer_fields([path])
-        self.assertEqual(schemas, {"MapSettings": ["type", "layers"]})
+        self.assertEqual(schemas, {
+            "MapSettings": {"type": "type", "layers": "layers"},
+            "Renamed": {"field": "other"},
+            "Example::Settings": {"gain": "gain"},
+        })
 
     def test_parameter_origins_accept_only_constant_array_indices(self):
         parameters = (("Settings", "value", None),)
@@ -1645,8 +1654,11 @@ void Synthetic::DrawSettings() {
         self.assertEqual((binding.minimum, binding.maximum), (2.0, 8.0))
         self.assertEqual(binding.control_kind, "SliderFloat")
 
-    def test_integral_checkbox_adapter_is_a_toggle(self):
-        source = 'void Synthetic::DrawSettings() { Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled); }'
+    def test_checkbox_adapters_are_toggles(self):
+        source = '''void Synthetic::DrawSettings() {
+            Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled);
+            Util::InvertedCheckbox(T("show", "Show"), &settings.hidden);
+        }'''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Synthetic.cpp"
             path.write_text(source, encoding="utf-8")
@@ -1654,6 +1666,10 @@ void Synthetic::DrawSettings() {
         binding = index.bindings[("Synthetic", ("enabled",))]
         self.assertEqual(GENERATOR.resolve_editor_semantic(binding, "Integer"), "Toggle")
         self.assertEqual(binding.source_widget, "Checkbox")
+        inverted = index.bindings[("Synthetic", ("hidden",))]
+        self.assertEqual(inverted.control_kind, "InvertedCheckbox")
+        self.assertEqual(GENERATOR.resolve_editor_semantic(inverted, "Boolean"), "Toggle")
+        self.assertEqual(GENERATOR.SOURCE_WIDGET_ENTRY_POINTS[inverted.source_widget], ("Checkbox",))
 
     def test_custom_path_controls_are_discovered_from_the_shared_contract(self):
         source = r'''
@@ -2197,6 +2213,30 @@ void SyntheticFeature::SaveSettings(json& output) { output = settings; }
         self.assertIn("static_cast<ExampleComponent*>", adapters)
         self.assertNotIn("FindSettingsComponent", adapters)
 
+    def test_features_without_addressable_settings_have_no_control_resolver(self):
+        template = next(entry for entry in self.entries if not entry["componentClass"])
+        direct = dict(template, featureClass="AddressableFeature", feature="AddressableFeature",
+                      featureName="Addressable Feature", include="AddressableFeature.h",
+                      path="settings", key="visible", access="settings.visible", addressable=True)
+        hidden = dict(direct, featureClass="MetadataOnlyFeature", feature="MetadataOnlyFeature",
+                      featureName="Metadata Only Feature", include="MetadataOnlyFeature.h",
+                      key="hidden", access="settings.hidden", addressable=False)
+        component = dict(hidden, key="component", componentClass="PrivateComponent",
+                         componentType="Private", componentContainer="components")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            GENERATOR.write_catalog([direct, hidden, component], output)
+            catalog = (output / "SceneSettingsCatalog.generated.cpp").read_text(encoding="utf-8")
+            adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
+                encoding="utf-8")
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "hidden"', catalog)
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "component"', catalog)
+        self.assertNotIn("ResolveMetadataOnlyFeatureSceneSettingControl", adapters)
+        self.assertNotIn("registeredMetadataOnlyFeatureSceneSettings", adapters)
+        self.assertIn("ResolveAddressableFeatureSceneSettingControl", adapters)
+        self.assertIn("registeredAddressableFeatureSceneSettings", adapters)
+        self.assertIn("&typedFeature->settings.visible", adapters)
+
     def test_persisted_vectors_and_arrays_are_cataloged_as_scalar_components(self):
         vector_entries = [
             entry for entry in self.entries
@@ -2341,6 +2381,7 @@ namespace First
     {
         float gain = 1.0f;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, gain)
 }
 
 namespace Second::Inner
@@ -2351,12 +2392,15 @@ namespace Second::Inner
         float plainA, plainB;
         bool enabled = false;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, enabled)
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Tuning.h"
             path.write_text(header, encoding="utf-8")
             bodies = GENERATOR.collect_struct_bodies([path])
+            self.assertEqual(GENERATOR.collect_nlohmann_macros([path]), {
+                "First::Tuning": ["gain"], "Second::Inner::Tuning": ["enabled"]})
         self.assertEqual(
             GENERATOR.parse_struct_fields(bodies["First::Tuning"][0]), {"gain": "float"})
         self.assertEqual(

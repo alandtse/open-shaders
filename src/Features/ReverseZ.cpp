@@ -16,7 +16,6 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -43,14 +42,6 @@ namespace
 
 	constexpr DXGI_FORMAT kStandardDepthTypeless = DXGI_FORMAT_R24G8_TYPELESS;
 	constexpr DXGI_FORMAT kFloatDepthTypeless = DXGI_FORMAT_R32G8X24_TYPELESS;
-
-	// VR layout of Util::CameraStateEntry: one ViewData per eye, which a universal CommonLib build compiles out.
-	struct CameraStateEntryVR
-	{
-		RE::NiCamera* referenceCamera;
-		RE::BSTArray<RE::BSGraphics::ViewData> viewData;
-	};
-	static_assert(offsetof(CameraStateEntryVR, viewData) == 0x08);
 
 	std::shared_mutex g_viewMutex;
 	struct ViewVerdict
@@ -641,15 +632,9 @@ void ReverseZ::ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCame
 	if (a_camera != RE::Main::WorldRootCamera())
 		return;
 
-	std::span<RE::BSGraphics::ViewData> eyes;
-	if (globals::game::isVR) {
-		auto& vrEyes = static_cast<CameraStateEntryVR*>(a_cameraStateEntry)->viewData;
-		eyes = { vrEyes.data(), vrEyes.size() };
-	} else {
-		eyes = { &static_cast<Util::CameraStateEntry*>(a_cameraStateEntry)->viewData, 1 };
-	}
-
-	for (auto& viewData : eyes) {
+	auto* entry = static_cast<RE::BSGraphics::CameraStateData*>(a_cameraStateEntry);
+	for (std::uint32_t eye = 0; auto* eyeView = entry->GetViewData(eye); ++eye) {
+		auto& viewData = *eyeView;
 		const auto axis = DetectZAxis(viewData.projMat);
 		if (axis == ZAxis::kUnknown || AlreadyReversed(viewData.projMat, axis))
 			continue;
@@ -776,8 +761,10 @@ namespace
 			if (globals::features::reverseZ.IsActive())
 				globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
 			if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF() &&
-				a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry)
-				globals::features::dx12NativeScene.OnWorldCameraBuilt(*static_cast<const Util::CameraStateEntry*>(a_entry), a_jitter != 0);
+				a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry) {
+				if (auto entry = Util::ReadCameraStateEntry(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0))
+					globals::features::dx12NativeScene.OnWorldCameraBuilt(*entry, a_jitter != 0);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
