@@ -20,7 +20,7 @@ cbuffer RRPerPass : register(b1)
 	float2 RcpTextureSize;  // 1 / allocated size of the work-grid textures; WorkSize may cover only part of them
 
 	float MaxDistance;      // longest reflection ray, game units
-	uint StepCount;         // depth samples along a ray before refinement
+	uint StepCount;         // maximum closest-depth pyramid steps per ray
 	float Thickness;        // assumed depth of surfaces seen on screen, game units
 	float RoughnessCutoff;  // surfaces rougher than this are not traced
 
@@ -29,7 +29,7 @@ cbuffer RRPerPass : register(b1)
 	float OcclusionStrength;  // how much back-facing hits darken the cubemap, 0..1
 	uint PrevSceneValid;      // 1 when last frame's composited scene was captured (CaptureCS)
 
-	float HistoryWeight;  // share of last frame kept by the temporal pass, 0 = denoiser's temporal step off
+	float HistoryWeight;  // caps accumulated frames at 1 / (1 - HistoryWeight); 0 disables history
 	uint FrameIndex;
 	uint SpatialStep;     // pixel step of this a-trous pass
 	uint ProbeFlags;      // Radiance Cascades world probes bound: 1 interior layer, 2 far layer (Probes.hlsli)
@@ -76,6 +76,44 @@ float ContactSpread(float hitT, float roughness, float viewZ)
 		return 1;
 	const float footprint = hitT * roughness * roughness * WorkSize.y / (abs(NDCToViewMul.y) * max(viewZ, 1.0));
 	return saturate(footprint / 3.0);
+}
+
+static const float kMirrorRoughness = 0.05;  // below this a pixel traces the mirror direction and reuses no neighbour rays
+static const uint kHiZMips = 7;
+static const float kSkipRoughness = 2.0;
+
+float GgxD(float alpha2, float NdotH)
+{
+	const float d = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
+	return alpha2 / (Math::PI * d * d);
+}
+
+float SmithG1(float alpha2, float NdotX)
+{
+	return 2.0 * NdotX / (NdotX + sqrt(alpha2 + (1.0 - alpha2) * NdotX * NdotX));
+}
+
+float VndfReflectionPdf(float alpha2, float NdotV, float NdotH)
+{
+	return GgxD(alpha2, NdotH) * SmithG1(alpha2, NdotV) / (4.0 * NdotV);
+}
+
+float SpecularLobe(float alpha2, float NdotV, float NdotL, float NdotH)
+{
+	const float g2 = 2.0 * NdotL * NdotV / (NdotV * sqrt(alpha2 + (1.0 - alpha2) * NdotL * NdotL) + NdotL * sqrt(alpha2 + (1.0 - alpha2) * NdotV * NdotV));
+	return GgxD(alpha2, NdotH) * g2 / (4.0 * NdotV);
+}
+
+float3 ViewToScreen(float3 p)
+{
+	const float4 clip = mul(FrameBuffer::CameraProj[0], float4(p, 1));
+	return float3(clip.xy / clip.w * float2(0.5, -0.5) + 0.5, FrameBuffer::ToStandardClipZ(clip) / clip.w);
+}
+
+float3 ScreenToView(float3 s)
+{
+	const float4 clip = mul(FrameBuffer::CameraProjInverse[0], float4(s.xy * float2(2, -2) + float2(-1, 1), (FrameBuffer::IsReverseProjection() ? 1.0 - s.z : s.z), 1));
+	return clip.xyz / clip.w;
 }
 
 float3 UVToViewPosition(float2 uv, float viewZ)

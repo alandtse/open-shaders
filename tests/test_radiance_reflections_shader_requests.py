@@ -26,10 +26,11 @@ class RadianceReflectionsTests(unittest.TestCase):
             se = builder.default_standalone_requests([], 'SE', root, enabled, set())
             vr = builder.default_standalone_requests([], 'VR', root, enabled, set())
             self.assertEqual({r['source'] for r in se if r['source'].startswith('RadianceReflections/')},
-                             {f'RadianceReflections/{n}CS.hlsl' for n in ('Trace', 'Prep', 'Temporal', 'Spatial', 'Pack', 'Capture', 'Downsample', 'TerrainBounds')})
-            trace = [dict(r['defines']) for r in se if r['source'] == 'RadianceReflections/TraceCS.hlsl']
-            self.assertEqual({('IBL' in d, 'PHYSICAL_SKY' in d) for d in trace}, {(a,b) for a in (False,True) for b in (False,True)})
-            self.assertTrue(any('MOMENTS' in dict(r['defines']) for r in se if r['source'] == 'RadianceReflections/DownsampleCS.hlsl'))
+                             {f'RadianceReflections/{n}CS.hlsl' for n in ('Trace', 'Prep', 'Temporal', 'Spatial', 'Pack', 'Capture', 'HiZ', 'Resolve', 'TerrainBounds')})
+            resolve = [dict(r['defines']) for r in se if r['source'] == 'RadianceReflections/ResolveCS.hlsl']
+            self.assertEqual({('IBL' in d, 'PHYSICAL_SKY' in d) for d in resolve}, {(a,b) for a in (False,True) for b in (False,True)})
+            self.assertEqual(sum(r['source'] == 'RadianceReflections/TraceCS.hlsl' for r in se), 1)
+            self.assertFalse(any('MOMENTS' in dict(r['defines']) for r in se if r['source'].startswith('RadianceReflections/')))
             composite = [dict(r['defines']) for r in se if r['source'] == 'DeferredCompositeCS.hlsl' and 'RADIANCE_REFLECTIONS' in dict(r['defines'])]
             self.assertEqual(len(composite), 12)
             self.assertEqual({('RADIANCE_CASCADES' in d, 'SSGI' in d, 'SSGI_AO_ONLY' in d, 'INTERIOR' in d) for d in composite},
@@ -45,7 +46,7 @@ class RadianceReflectionsTests(unittest.TestCase):
         hlsl = [(ty,n,int(count or 1)) for ty,count,n in re.findall(r'\b(float|uint|int)([234]?)\s+(\w+);', hlsl_layout)]
         self.assertEqual(cpp, hlsl)
         self.assertEqual(sum(n * 4 for _,_,n in cpp), 176)
-        texts = '\n'.join((SHADERS / n).read_text() for n in ('TraceCS.hlsl','Probes.hlsli','Terrain.hlsli'))
+        texts = '\n'.join((SHADERS / n).read_text() for n in ('ResolveCS.hlsl','Probes.hlsli','Terrain.hlsli'))
         slots = re.findall(r'register\(t(\d+)\)', texts)
         self.assertEqual(len(slots), len(set(slots)))
         self.assertNotIn('17', slots) # native shared depth
@@ -104,7 +105,7 @@ class RadianceReflectionsTests(unittest.TestCase):
     def test_bounds_and_terrain_history(self):
         shader = (SHADERS/'TerrainBoundsCS.hlsl').read_text()
         shared = (ROOT/'package/Shaders/Common/ReflectionTerrain.hlsli').read_text()
-        trace = (SHADERS/'TraceCS.hlsl').read_text()
+        trace = (SHADERS/'ResolveCS.hlsl').read_text()
         temporal = (SHADERS/'TemporalCS.hlsl').read_text()
         runtime = (ROOT/'src/Features/RadianceReflections.cpp').read_text()
         self.assertIn('local.x==15 && local.y==15',shader)
@@ -123,15 +124,15 @@ class RadianceReflectionsTests(unittest.TestCase):
         self.assertNotIn('TerrainHit : register',temporal)
         self.assertNotIn('texTerrainHit',runtime)
         self.assertNotIn('texTerrainHit', (ROOT/'src/Features/RadianceReflections.h').read_text())
-        self.assertEqual(trace.count('EncodeTerrainSource('), 2)
-        self.assertIn('TerrainHeight : register(t10)',temporal)
+        self.assertEqual(trace.count('EncodeTerrainSource('), 1)
+        self.assertIn('TerrainHeight : register(t12)',temporal)
         self.assertIn('hit-2*n*dot(hit-surface,n)',temporal)
         self.assertIn('TerrainRayOriginMS(P, normalVS) + TerrainRayDirectionWS(rayVS) * hitT',temporal)
         self.assertIn('ReflectionSourceKind(previousSource)',temporal)
         self.assertIn('ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ)',temporal)
         self.assertIn('length(float3(nowXY - oldXY, nowZ - oldZ))',temporal)
         self.assertIn('texSource[current ^ 1]->srv.get(), terrainHeight',runtime)
-        self.assertIn('context->CSSetShaderResources(0, 11, srvs)',runtime)
+        self.assertIn('context->CSSetShaderResources(0, 13, srvs)',runtime)
         self.assertIn('texSource[current]->uav.get() };',runtime)
         self.assertIn('context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr)',runtime)
         self.assertIn('context->Dispatch(desc.Width,desc.Height,1)',runtime)

@@ -1,5 +1,5 @@
-// Builds the half-resolution inputs: view depth, view normal + roughness, and radiance (mip 0).
-// The radiance mips the trace reads for rough surfaces are built afterwards (DownsampleCS).
+// Builds the half-resolution inputs: view depth, view normal + roughness, radiance, the closest-depth
+// pyramid's base level and the world normal kept for next frame's history tests.
 //
 // Radiance is last frame's composited scene (CaptureCS) reprojected to this frame, so reflections
 // carry the GI and specular the surfaces show on screen. Where it has no match (first frame,
@@ -22,11 +22,16 @@ Texture2D<float4> SrcRadiance : register(t2);
 Texture2D<float4> PrevScene : register(t3);      // work grid, linear
 Texture2D<float2> MotionVectors : register(t4);  // full resolution, uv units
 Texture2D<float> PrevDepth : register(t5);       // last frame's work-grid view z
+Texture2D<float4> PrevNormalWS : register(t6);   // last frame's work-grid world normal
+Texture2D<float3> SrcReflectance : register(t7);
 
 RWTexture2D<float> OutDepth : register(u0);         // view z
 RWTexture2D<float4> OutNormalRough : register(u1);  // xyz view normal, w roughness
 RWTexture2D<float4> OutRadiance : register(u2);
-RWTexture2D<float2> OutMoments : register(u3);      // view z, view z^2; mip 0 of the depth moments
+RWTexture2D<float> OutHiZ : register(u3);  // closest standard depth of the 2x2 full-resolution pixels
+RWTexture2D<float4> OutNormalWS : register(u4);
+
+static const float kMaxSlope = 0.2;
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= WorkSize))
@@ -36,46 +41,73 @@ RWTexture2D<float2> OutMoments : register(u3);      // view z, view z^2; mip 0 o
 	const float depth = SrcDepth.SampleLevel(samplerPointClamp, fullUV, 0);
 	const float viewZ = SharedData::GetScreenDepth(depth);
 	OutDepth[dtid.xy] = viewZ;
-	OutMoments[dtid.xy] = float2(viewZ, viewZ * viewZ);
 
 	// The four full-resolution pixels under this work pixel (the dynamic-resolution region maps 2:1).
-	uint2 srcSize;
+	uint2 srcSize, depthSize, reflectanceSize;
 	SrcNormalRoughness.GetDimensions(srcSize.x, srcSize.y);
+	SrcDepth.GetDimensions(depthSize.x, depthSize.y);
+	SrcReflectance.GetDimensions(reflectanceSize.x, reflectanceSize.y);
 	float3 normalSum = 0;
 	float glossSum = 0;
+	bool reflective = false;
+	float closest = 1.0;
+	float quadZ[4];
 	[unroll] for (uint k = 0; k < 4; ++k)
 	{
-		const float4 nr = SrcNormalRoughness.Load(int3(min(dtid.xy * 2 + uint2(k & 1, k >> 1), min(srcSize, FullSize) - 1), 0));
+		const uint2 offset = uint2(k & 1, k >> 1);
+		const float4 nr = SrcNormalRoughness.Load(int3(min(dtid.xy * 2 + offset, min(srcSize, FullSize) - 1), 0));
 		normalSum += normalize(GBuffer::DecodeNormal(nr.xy));
 		glossSum += nr.z;
+		reflective = reflective || any(SrcReflectance.Load(int3(min(dtid.xy * 2 + offset, min(reflectanceSize, FullSize) - 1), 0)) > 0.0);
+		const float d = SrcDepth.Load(int3(min(dtid.xy * 2 + offset, min(depthSize, FullSize) - 1), 0));
+		closest = min(closest, FrameBuffer::ToStandardDepth(d));
+		quadZ[k] = SharedData::GetScreenDepth(d);
 	}
+	OutHiZ[dtid.xy] = closest;
 	const float len = length(normalSum) * 0.25;
 	const float3 N = normalSum / max(len * 4.0, 1e-4);
-	const float roughness = 1.0 - glossSum * 0.25;
+	const float roughness = saturate(1.0 - glossSum * 0.25);
 
 	// Toksvig: widen GGX alpha^2 by the normal variance the averaging removed.
 	const float alpha2 = roughness * roughness * roughness * roughness;
 	const float variance = saturate((1.0 - len) / max(len, 1e-3));
 	const float filtered = sqrt(sqrt(saturate(alpha2 + 2.0 * variance)));
 
-	// Sky pixels are marked fully rough so the trace skips them.
+	// Sky and pixels the composite gives no reflection get roughness kSkipRoughness, which every pass skips.
 	const bool sky = abs(depth - FrameBuffer::FarPlaneDepth()) < 1e-6;
-	OutNormalRough[dtid.xy] = float4(N, sky ? 1.0 : filtered);
+	OutNormalRough[dtid.xy] = float4(N, sky || !reflective || dot(N,N) < 0.25 ? kSkipRoughness : filtered);
+	const float3 nWS = dot(N,N) > 0.25 ? normalize(FrameBuffer::ViewToWorld(N, false)) : float3(0,0,1);
+	OutNormalWS[dtid.xy] = float4(nWS, 0);
 
 	// The lit diffuse target is pre-exposed and in scene encoding; reflections are composited in linear light.
 	float3 radiance = ColorManagement::SceneToLinear(PreExposure::Decode(SrcRadiance.SampleLevel(samplerLinearClamp, fullUV, 0).rgb));
 	[branch] if (PrevSceneValid && !sky)
 	{
-		const float2 prevUV = (dtid.xy + 0.5) * RcpWorkSize + MotionVectors.SampleLevel(samplerPointClamp, fullUV, 0);
-		if (all(prevUV > 0) && all(prevUV < 1)) {
-			const float prevZ = PrevDepth.SampleLevel(samplerPointClamp, WorkToTexUV(prevUV), 0);
-			if (abs(prevZ - viewZ) < max(viewZ * 0.05, 1.0))
-				{
-				float3 reflected = max(0, PrevScene.SampleLevel(samplerLinearClamp, WorkToTexUV(prevUV), 0).rgb);
-				reflected *= min(1.0, 32.0 / max(max(reflected.r, reflected.g), max(reflected.b, 1e-4)));
-				radiance = lerp(radiance, reflected, 0.90);
+		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.SampleLevel(samplerPointClamp, fullUV, 0)) * WorkSize - 0.5;
+		const float3 prevWS = FrameBuffer::ViewToWorld(UVToViewPosition((dtid.xy + 0.5) * RcpWorkSize, viewZ)) + FrameBuffer::CameraPosAdjust[0].xyz - FrameBuffer::CameraPreviousPosAdjust[0].xyz;
+		const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered[0], float4(prevWS, 1)).w;
+		float2 slope = float2(quadZ[1] - quadZ[0] + quadZ[3] - quadZ[2], quadZ[2] - quadZ[0] + quadZ[3] - quadZ[1]) / max(viewZ, 1e-3);
+		slope = abs(slope) < kMaxSlope ? slope : 0.0;
+		const float tolerance = max(viewZ * 0.05, 1.0);
+		const int2 centre = (int2)floor(prevPos + 0.5);
+		float3 sum = 0;
+		float weight = 0;
+		[unroll] for (uint t = 0; t < 9; ++t)
+		{
+			const int2 tap = centre + int2(t % 3u, t / 3u) - 1;
+			[branch] if (all(tap >= 0) && all(tap < (int2)WorkSize))
+			{
+				const float2 d = tap - prevPos;
+				const float prevZ = PrevDepth[tap];
+				const float change = min(abs(prevZ - viewZ), abs(prevZ - stillZ));
+				const float match = saturate(1.0 - change / (tolerance + viewZ * abs(dot(slope, d)))) * saturate((dot(PrevNormalWS[tap].xyz, nWS) - 0.5) / 0.3);
+				const float w = match * exp(-2.0 * dot(d, d));
+				sum += w * PrevScene[tap].rgb;
+				weight += w;
 			}
 		}
+		if (weight > 1e-4)
+			radiance = lerp(radiance, sum / weight, 0.90);
 	}
 	OutRadiance[dtid.xy] = float4(max(radiance, 0), 1);
 }

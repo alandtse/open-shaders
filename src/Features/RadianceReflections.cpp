@@ -60,14 +60,14 @@ void RadianceReflections::SaveSettings(json& o_json)
 
 void RadianceReflections::ValidateSettings()
 {
-	settings.MaxDistance = std::clamp(settings.MaxDistance, 50.0f, 10000.0f);
+	settings.MaxDistance = Util::ClampFiniteOrDefault(settings.MaxDistance, 50.0f, 10000.0f, 1500.0f);
 	settings.StepCount = std::clamp(settings.StepCount, 4, 64);
-	settings.Thickness = std::clamp(settings.Thickness, 1.0f, 500.0f);
-	settings.RoughnessCutoff = std::clamp(settings.RoughnessCutoff, 0.05f, 1.0f);
-	settings.EdgeFade = std::clamp(settings.EdgeFade, 0.01f, 0.5f);
-	settings.Strength = std::clamp(settings.Strength, 0.0f, 4.0f);
-	settings.Occlusion = std::clamp(settings.Occlusion, 0.0f, 1.0f);
-	settings.Temporal = std::clamp(settings.Temporal, 0.0f, 0.95f);
+	settings.Thickness = Util::ClampFiniteOrDefault(settings.Thickness, 1.0f, 500.0f, 20.0f);
+	settings.RoughnessCutoff = Util::ClampFiniteOrDefault(settings.RoughnessCutoff, 0.05f, 1.0f, 0.5f);
+	settings.EdgeFade = Util::ClampFiniteOrDefault(settings.EdgeFade, 0.01f, 0.5f, 0.1f);
+	settings.Strength = Util::ClampFiniteOrDefault(settings.Strength, 0.0f, 1.0f, 1.0f);
+	settings.Occlusion = Util::ClampFiniteOrDefault(settings.Occlusion, 0.0f, 1.0f, 1.0f);
+	settings.Temporal = Util::ClampFiniteOrDefault(settings.Temporal, 0.0f, 0.95f, 0.92f);
 	settings.SpatialPasses = std::clamp(settings.SpatialPasses, 0, kMaxSpatialPasses);
 	settings.TerrainDistance = Util::ClampFiniteOrDefault(settings.TerrainDistance, 512.0f, 32768.0f, 16384.0f);
 	settings.TerrainRoughness = Util::ClampFiniteOrDefault(settings.TerrainRoughness, 0.05f, 1.0f, 0.35f);
@@ -79,7 +79,7 @@ void RadianceReflections::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Experimental low-cost reflections."));
+		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Experimental GGX reflections."));
 	if (settings.Enabled && !Reflects() && ShadersReady())
 		ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_PlotHistogram], "%s", T(TKEY("ssr_on"), "Not reflecting: opaque SSGI specular tracing takes priority, or Dynamic Cubemaps is unavailable."));
 
@@ -88,7 +88,7 @@ void RadianceReflections::DrawSettings()
 		ImGui::Text("%s", T(TKEY("max_distance_tooltip"), "Longest reflection ray, in game units. Longer reaches distant objects but spreads the samples thinner."));
 	ImGui::SliderInt(T(TKEY("step_count"), "Steps"), &settings.StepCount, 4, 64);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("step_count_tooltip"), "Depth samples per ray. The main cost control."));
+		ImGui::Text("%s", T(TKEY("step_count_tooltip"), "Maximum depth-pyramid steps per ray. The main cost control."));
 	ImGui::SliderFloat(T(TKEY("thickness"), "Thickness"), &settings.Thickness, 1.0f, 500.0f, "%.0f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("thickness_tooltip"), "How deep surfaces on screen are assumed to be, in game units. Higher catches more hits but can reflect through thin objects."));
@@ -98,7 +98,7 @@ void RadianceReflections::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("edge_fade"), "Edge Fade"), &settings.EdgeFade, 0.01f, 0.5f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("edge_fade_tooltip"), "How far from the screen borders reflections fade into the cubemap."));
-	ImGui::SliderFloat(T(TKEY("strength"), "Strength"), &settings.Strength, 0.0f, 4.0f, "%.2f");
+	ImGui::SliderFloat(T(TKEY("strength"), "Strength"), &settings.Strength, 0.0f, 1.0f, "%.2f");
 	ImGui::SliderFloat(T(TKEY("occlusion"), "Occlusion"), &settings.Occlusion, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("occlusion_tooltip"), "Darkens cubemap reflections where rays run into the back of an object, so they do not shine through walls or from under furniture."));
@@ -109,7 +109,7 @@ void RadianceReflections::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("denoiser"), "Denoiser"));
 	ImGui::SliderFloat(T(TKEY("temporal"), "Temporal Smoothing"), &settings.Temporal, 0.0f, 0.95f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("temporal_tooltip"), "How much of the previous frame is kept. Higher is smoother and lets fewer Steps look clean, but trails more in motion; 0 turns it off."));
+		ImGui::Text("%s", T(TKEY("temporal_tooltip"), "Limits the accumulated frame count. Higher is smoother but trails more in motion; 0 turns it off."));
 	ImGui::SliderInt(T(TKEY("spatial_passes"), "Spatial Passes"), &settings.SpatialPasses, 0, kMaxSpatialPasses);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("spatial_passes_tooltip"), "Edge-aware blur passes, each twice as wide as the last. Mirror-like surfaces stay sharp; rougher ones are smoothed more."));
@@ -169,16 +169,15 @@ void RadianceReflections::ReleaseResources()
 	for (auto& t : texDepth) t.reset();
 	for (auto& t : texHistory) t.reset();
 	for (auto& t : texFiltered) t.reset();
-	for (auto& t : texTemporalSigma) t.reset();
+	for (auto& t : texStats) t.reset();
+	for (auto& t : texNormalWS) t.reset();
 	for (auto& t : texSource) t.reset();
 	terrainBounds.reset(); boundsSource = nullptr;
 	waterCB.reset(); waterCBValid = false;
 	for (auto& sampler : waterSamplers) sampler = nullptr;
-	for (auto& v : uavRadianceMips) v = nullptr;
-	for (auto& v : srvRadianceMips) v = nullptr;
-	for (auto& v : uavMomentMips) v = nullptr;
-	for (auto& v : srvMomentMips) v = nullptr;
-	texNormalRough.reset(); texRadiance.reset(); texMoments.reset(); texReflection.reset();
+	for (auto& v : uavHiZMips) v = nullptr;
+	for (auto& v : srvHiZMips) v = nullptr;
+	texNormalRough.reset(); texRadiance.reset(); texHiZ.reset(); texRay.reset(); texRayInfo.reset(); texReflection.reset();
 	texHitDist.reset(); texPrevScene.reset(); texPacked.reset();
 	pointSampler = nullptr; linearSampler = nullptr; wrapSampler = nullptr;
 	resourcesReady = hasHistory = prevSceneValid = packedReady = drawnThisFrame = false;
@@ -226,8 +225,8 @@ void RadianceReflections::AllocateResources(const D3D11_TEXTURE2D_DESC& mainDesc
 	texDepth[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32_FLOAT, 1, "RadianceReflections::DepthB");
 	texHistory[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::HistoryA");
 	texHistory[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::HistoryB");
-	texTemporalSigma[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceReflections::TemporalSigmaA");
-	texTemporalSigma[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceReflections::TemporalSigmaB");
+	texStats[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::StatsA");
+	texStats[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::StatsB");
 	texFiltered[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::FilteredA");
 	texFiltered[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::FilteredB");
 	texNormalRough = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::NormalRough");
@@ -239,14 +238,17 @@ void RadianceReflections::AllocateResources(const D3D11_TEXTURE2D_DESC& mainDesc
 	texPrevScene = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::PrevScene");
 	prevSceneValid = false;
 
-	// Radiance keeps its render-target binding for the GenerateMips fallback; per-mip views feed the downsample.
-	texRadiance = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, kRadianceMips, "RadianceReflections::Radiance", true);
-	// Depth moments: float32, since z^2 in game units overflows half floats.
-	texMoments = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32G32_FLOAT, kRadianceMips, "RadianceReflections::Moments");
+	texRadiance = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::Radiance");
+	// Pad only HiZ to 64 pixels so each of its seven mip levels maps exactly to base-grid cells.
+	texHiZ = makeTex((outputSize[0] + 63u) & ~63u, (outputSize[1] + 63u) & ~63u, DXGI_FORMAT_R32_FLOAT, kHiZMips, "RadianceReflections::HiZ");
+	texRay = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32G32B32A32_FLOAT, 1, "RadianceReflections::Ray");
+	texRayInfo = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceReflections::RayInfo");
+	texNormalWS[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::NormalWSA");
+	texNormalWS[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::NormalWSB");
 
 	auto makeMipViews = [&](Texture2D* tex, DXGI_FORMAT fmt, const char* name,
 							winrt::com_ptr<ID3D11UnorderedAccessView>* uavs, winrt::com_ptr<ID3D11ShaderResourceView>* srvs) {
-		for (uint mip = 0; mip < kRadianceMips; ++mip) {
+		for (uint mip = 0; mip < kHiZMips; ++mip) {
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
 				.Format = fmt,
 				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -266,8 +268,7 @@ void RadianceReflections::AllocateResources(const D3D11_TEXTURE2D_DESC& mainDesc
 			Util::SetResourceName(srvs[mip].get(), (viewName + " SRV").c_str());
 		}
 	};
-	makeMipViews(texRadiance.get(), DXGI_FORMAT_R16G16B16A16_FLOAT, "Radiance", uavRadianceMips, srvRadianceMips);
-	makeMipViews(texMoments.get(), DXGI_FORMAT_R32G32_FLOAT, "Moments", uavMomentMips, srvMomentMips);
+	makeMipViews(texHiZ.get(), DXGI_FORMAT_R32_FLOAT, "HiZ", uavHiZMips, srvHiZMips);
 
 	D3D11_SAMPLER_DESC samplerDesc = {
 		.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
@@ -307,15 +308,15 @@ void RadianceReflections::CompileShaders()
 			cs.attach(raw);
 		return cs;
 	};
-	downsampleCS = compile(L"Data\\Shaders\\RadianceReflections\\DownsampleCS.hlsl");
-	downsampleMomentsCS = compile(L"Data\\Shaders\\RadianceReflections\\DownsampleCS.hlsl", { { "MOMENTS", "" } });
 	captureCS = compile(L"Data\\Shaders\\RadianceReflections\\CaptureCS.hlsl");
 	prepCS = compile(L"Data\\Shaders\\RadianceReflections\\PrepCS.hlsl");
 	terrainBoundsCS = compile(L"Data\\Shaders\\RadianceReflections\\TerrainBoundsCS.hlsl");
 	std::vector<std::pair<const char*, const char*>> envDefines;
 	if (globals::features::ibl.loaded) envDefines.push_back({ "IBL", "" });
 	if (globals::features::physicalSky.loaded) envDefines.push_back({ "PHYSICAL_SKY", "" });
-	traceCS = compile(L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl", envDefines);
+	traceCS = compile(L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl");
+	resolveCS = compile(L"Data\\Shaders\\RadianceReflections\\ResolveCS.hlsl", envDefines);
+	hizCS = compile(L"Data\\Shaders\\RadianceReflections\\HiZCS.hlsl");
 	temporalCS = compile(L"Data\\Shaders\\RadianceReflections\\TemporalCS.hlsl");
 	spatialCS = compile(L"Data\\Shaders\\RadianceReflections\\SpatialCS.hlsl");
 	packCS = compile(L"Data\\Shaders\\RadianceReflections\\PackCS.hlsl");
@@ -323,31 +324,23 @@ void RadianceReflections::CompileShaders()
 		logger::warn("[RadianceReflections] A shader failed to compile; the feature stays inactive.");
 }
 
-void RadianceReflections::BuildRadianceMips()
+void RadianceReflections::BuildHiZMips()
 {
 	auto context = globals::d3d::context;
-	// Expects the linear clamp sampler at s1, as Draw binds it.
-	auto chain = [&](ID3D11ComputeShader* cs, winrt::com_ptr<ID3D11ShaderResourceView>* srvs, winrt::com_ptr<ID3D11UnorderedAccessView>* uavs) {
-		context->CSSetShader(cs, nullptr, 0);
-		ID3D11ShaderResourceView* nullSRV = nullptr;
-		ID3D11UnorderedAccessView* nullUAV = nullptr;
-		for (uint mip = 1; mip < kRadianceMips; ++mip) {
-			const uint w = std::max(1u, (uint)texRadiance->desc.Width >> mip);
-			const uint h = std::max(1u, (uint)texRadiance->desc.Height >> mip);
-			ID3D11ShaderResourceView* source = srvs[mip - 1].get();
-			ID3D11UnorderedAccessView* output = uavs[mip].get();
-			context->CSSetShaderResources(0, 1, &source);
-			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			context->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-			context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-			context->CSSetShaderResources(0, 1, &nullSRV);
-		}
-	};
-	if (downsampleCS)
-		chain(downsampleCS.get(), srvRadianceMips, uavRadianceMips);
-	else
-		context->GenerateMips(texRadiance->srv.get());
-	chain(downsampleMomentsCS.get(), srvMomentMips, uavMomentMips);
+	context->CSSetShader(hizCS.get(), nullptr, 0);
+	ID3D11ShaderResourceView* nullSRV = nullptr;
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	for (uint mip = 1; mip < kHiZMips; ++mip) {
+		const uint w = std::max(1u, (uint)texHiZ->desc.Width >> mip);
+		const uint h = std::max(1u, (uint)texHiZ->desc.Height >> mip);
+		ID3D11ShaderResourceView* source = srvHiZMips[mip - 1].get();
+		ID3D11UnorderedAccessView* output = uavHiZMips[mip].get();
+		context->CSSetShaderResources(0, 1, &source);
+		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+		context->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+		context->CSSetShaderResources(0, 1, &nullSRV);
+	}
 }
 
 bool RadianceReflections::Reflects() const
@@ -545,13 +538,13 @@ void RadianceReflections::Draw()
 	context->CSSetSamplers(0, 3, samplers);
 
 	ID3D11ShaderResourceView* nullSRVs[17] = {};
-	ID3D11UnorderedAccessView* nullUAVs[4] = {};
+	ID3D11UnorderedAccessView* nullUAVs[5] = {};
 	auto unbind = [&]() {
 		context->CSSetShaderResources(0, 17, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
 	};
 
-	// Prep: half-resolution depth, normal, roughness and radiance, then the radiance mips.
+	// Prep: half-resolution depth, normal, roughness and radiance, then the closest-depth pyramid.
 	{
 		CS_GPU_PASS("RadianceReflections::Prep");
 		ID3D11ShaderResourceView* srvs[] = {
@@ -561,28 +554,39 @@ void RadianceReflections::Draw()
 			texPrevScene->srv.get(),
 			Util::AsReal(rts[RE::RENDER_TARGET::kMOTION_VECTOR].SRV),
 			prevDepth->srv.get(),
+			texNormalWS[current ^ 1]->srv.get(), Util::AsReal(rts[REFLECTANCE].SRV),
 		};
-		ID3D11UnorderedAccessView* uavs[] = { depth->uav.get(), texNormalRough->uav.get(), uavRadianceMips[0].get(), uavMomentMips[0].get() };
-		context->CSSetShaderResources(0, 6, srvs);
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		// Under dynamic resolution only the top-left WorkSize region is written; clear the rest so
-		// its stale contents never reach the mip chain.
-		if (workW < outputSize[0] || workH < outputSize[1]) {
-			const float zero[4] = {};
-			context->ClearUnorderedAccessViewFloat(uavRadianceMips[0].get(), zero);
-			context->ClearUnorderedAccessViewFloat(uavMomentMips[0].get(), zero);
+		ID3D11UnorderedAccessView* uavs[] = { depth->uav.get(), texNormalRough->uav.get(), texRadiance->uav.get(), uavHiZMips[0].get(), texNormalWS[current]->uav.get() };
+		context->CSSetShaderResources(0, 8, srvs);
+		context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
+		// The inactive region (including padding) must not contribute near depths.
+		if (workW != texHiZ->desc.Width || workH != texHiZ->desc.Height) {
+			const float farDepth[4] = {1, 1, 1, 1};
+			context->ClearUnorderedAccessViewFloat(uavHiZMips[0].get(), farDepth);
 		}
 		context->CSSetShader(prepCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
 		unbind();
-		BuildRadianceMips();
+		BuildHiZMips();
 	}
 
-	// Trace one ray per work pixel.
+	// Trace one lobe-sampled ray per work pixel.
 	{
 		CS_GPU_PASS("RadianceReflections::Trace");
+		ID3D11ShaderResourceView* srvs[] = { depth->srv.get(), texNormalRough->srv.get(), texHiZ->srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { texRay->uav.get(), texRayInfo->uav.get() };
+		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+		context->CSSetShader(traceCS.get(), nullptr, 0);
+		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
+		unbind();
+	}
+
+	// Resolve reused rays and the existing off-screen fallback.
+	{
+		CS_GPU_PASS("RadianceReflections::Resolve");
 		ID3D11ShaderResourceView* srvs[] = {
-			depth->srv.get(), texNormalRough->srv.get(), texRadiance->srv.get(), texMoments->srv.get(),
+			depth->srv.get(), texNormalRough->srv.get(), texRadiance->srv.get(), texRay->srv.get(),
 			probes.interiorFaces[0], probes.interiorFaces[1], probes.interiorFaces[2],
 			probes.interiorFaces[3], probes.interiorFaces[4], probes.interiorFaces[5],
 			probes.interiorInfo, probes.farLayer, rcLight, terrainHeight, terrainShadow, probes.albedoMap, probes.zenithDepth
@@ -590,14 +594,14 @@ void RadianceReflections::Draw()
 		ID3D11UnorderedAccessView* uavs[] = { texReflection->uav.get(), texHitDist->uav.get(), texSource[current]->uav.get() };
 		context->CSSetShaderResources(0, 17, srvs);
 		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-		ID3D11ShaderResourceView* extras[] = {sunProbes,bounds,capturePos,captureRaw};
-		context->CSSetShaderResources(18, 4, extras);
+		ID3D11ShaderResourceView* extras[] = {sunProbes,bounds,capturePos,captureRaw,texRayInfo->srv.get()};
+		context->CSSetShaderResources(18, 5, extras);
 		context->CSSetShaderResources(61, 1, &sunTr);
 		context->CSSetShaderResources(76, 2, iblViews);
-		context->CSSetShader(traceCS.get(), nullptr, 0);
+		context->CSSetShader(resolveCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
 		unbind();
-		context->CSSetShaderResources(18, 4, nullSRVs);
+		context->CSSetShaderResources(18, 5, nullSRVs);
 		context->CSSetShaderResources(61, 1, nullSRVs);
 		context->CSSetShaderResources(76, 2, nullSRVs);
 	}
@@ -609,18 +613,21 @@ void RadianceReflections::Draw()
 		auto* history = texHistory[current].get();
 		ID3D11ShaderResourceView* srvs[] = {
 			texReflection->srv.get(), texHistory[current ^ 1]->srv.get(), Util::AsReal(rts[RE::RENDER_TARGET::kMOTION_VECTOR].SRV), depth->srv.get(), prevDepth->srv.get(),
-			texHitDist->srv.get(), texNormalRough->srv.get(), texTemporalSigma[current ^ 1]->srv.get(), texSource[current]->srv.get(), texSource[current ^ 1]->srv.get(), terrainHeight
+			texHitDist->srv.get(), texNormalRough->srv.get(), texStats[current ^ 1]->srv.get(), texNormalWS[current]->srv.get(), texNormalWS[current ^ 1]->srv.get(), texSource[current]->srv.get(), texSource[current ^ 1]->srv.get(), terrainHeight
 		};
-		ID3D11UnorderedAccessView* uavs[] = { history->uav.get(), texTemporalSigma[current]->uav.get() };
-		context->CSSetShaderResources(0, 11, srvs);
+		ID3D11UnorderedAccessView* uavs[] = { history->uav.get(), texStats[current]->uav.get() };
+		context->CSSetShaderResources(0, 13, srvs);
 		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		context->CSSetShader(temporalCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
 		unbind();
 		result = history;
 		hasHistory = true;
-	} else
+	} else {
+		const float zero[4] = {};
+		context->ClearUnorderedAccessViewFloat(texStats[current]->uav.get(), zero);
 		hasHistory = false;
+	}
 
 	if (settings.SpatialPasses > 0) {
 		CS_GPU_PASS("RadianceReflections::Spatial");
@@ -629,9 +636,9 @@ void RadianceReflections::Draw()
 			cb.SpatialStep = 1u << pass;
 			passCB->Update(&cb, sizeof(cb));
 			auto* target = texFiltered[pass & 1].get();
-			ID3D11ShaderResourceView* srvs[] = { result->srv.get(), depth->srv.get(), texNormalRough->srv.get(), texHitDist->srv.get() };
+			ID3D11ShaderResourceView* srvs[] = { result->srv.get(), depth->srv.get(), texNormalRough->srv.get(), texHitDist->srv.get(), texStats[current]->srv.get() };
 			ID3D11UnorderedAccessView* uavs[] = { target->uav.get() };
-			context->CSSetShaderResources(0, 4, srvs);
+			context->CSSetShaderResources(0, 5, srvs);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
 			unbind();

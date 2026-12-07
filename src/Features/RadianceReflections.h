@@ -3,11 +3,7 @@
 #include "Buffer.h"
 #include <atomic>
 
-/// Cheap, stable specular reflections: one deterministic screen-space ray per half-resolution
-/// pixel along the mirror direction, with roughness from a mipped radiance chain instead of
-/// stochastic sampling, so no denoiser is needed. Hits fade by confidence into the cubemap the
-/// composite already computes. Sits beside Screen Space Reflections: it reflects only while
-/// that feature is off.
+/// Stochastic screen-space GGX reflections with temporal and spatial reconstruction.
 struct RadianceReflections : public Feature
 {
 	bool SupportsVR() override { return false; }
@@ -25,10 +21,10 @@ struct RadianceReflections : public Feature
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return {
-			"Experimental low-cost reflections without a denoiser.",
+			"Experimental GGX reflections with their own denoiser.",
 			{
-				"One stable ray per pixel, no noise or smearing",
-				"Roughness from blurred scene mips",
+				"Visible-normal ray sampling and reuse",
+				"Adaptive temporal and spatial reconstruction",
 				"Fades smoothly into cubemap reflections",
 			}
 		};
@@ -60,13 +56,13 @@ struct RadianceReflections : public Feature
 	{
 		bool Enabled = false;          ///< Off by default while the feature is in alpha.
 		float MaxDistance = 1500.0f;   ///< Longest reflection ray, game units.
-		int StepCount = 16;            ///< Depth samples per ray before refinement; the main cost control.
+		int StepCount = 48;            ///< Maximum depth-pyramid steps per ray; the main cost control.
 		float Thickness = 20.0f;       ///< Assumed depth of surfaces seen on screen, game units.
 		float RoughnessCutoff = 0.5f;  ///< Surfaces rougher than this keep the cubemap.
 		float EdgeFade = 0.1f;         ///< Share of the screen, from each border, over which reflections fade out.
 		float Strength = 1.0f;         ///< Multiplier on the traced reflection.
 		float Occlusion = 1.0f;        ///< How much rays that hit the back of a surface darken the cubemap fallback.
-		float Temporal = 0.85f;        ///< Share of last frame kept each frame by the denoiser; 0 turns its temporal step off.
+		float Temporal = 0.92f;        ///< Caps accumulated frames at 1 / (1 - Temporal); 0 disables temporal accumulation.
 		int SpatialPasses = 2;         ///< Edge-aware a-trous passes after the temporal step; 0 turns them off.
 		bool Terrain = true;
 		bool WaterTerrain = false;
@@ -79,7 +75,7 @@ struct RadianceReflections : public Feature
 	} settings;
 
 private:
-	static constexpr uint kRadianceMips = 6;  ///< Mirrors kRadianceMips in TraceCS.hlsl.
+	static constexpr uint kHiZMips = 7;  ///< Mirrors kHiZMips in Common.hlsli.
 
 	struct alignas(16) PassCB
 	{
@@ -155,26 +151,24 @@ private:
 	const void* previousWorld = nullptr;
 	ID3D11ShaderResourceView* previousTerrain = nullptr;
 	std::atomic_bool queuedHistoryReset = false;
-	/// Builds the radiance and depth-moment mips from mip 0. Radiance falls back to GenerateMips if the tent shader failed.
-	void BuildRadianceMips();
+	/// Builds the closest-depth pyramid from mip 0.
+	void BuildHiZMips();
 	/// Clamps settings read from disk or the menu into their valid ranges.
 	void ValidateSettings();
-	bool ShadersReady() const { return prepCS && traceCS && temporalCS && spatialCS && packCS && downsampleMomentsCS; }
+	bool ShadersReady() const { return prepCS && traceCS && temporalCS && spatialCS && packCS && resolveCS && hizCS; }
 	static constexpr int kMaxSpatialPasses = 3;
 
 	eastl::unique_ptr<ConstantBuffer> passCB = nullptr;
 	eastl::unique_ptr<Texture2D> texDepth[2] = { nullptr, nullptr };  ///< Half res view z; this frame and last.
 	eastl::unique_ptr<Texture2D> texNormalRough = nullptr;  ///< Half res view normal and roughness.
-	eastl::unique_ptr<Texture2D> texRadiance = nullptr;     ///< Half res lit radiance with a mip chain.
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavRadianceMips[kRadianceMips];  ///< One per mip, for the downsample.
-	winrt::com_ptr<ID3D11ShaderResourceView> srvRadianceMips[kRadianceMips];   ///< One per mip, for the downsample.
-	eastl::unique_ptr<Texture2D> texMoments = nullptr;  ///< Half res view z and z^2 with the radiance's mip chain, so the trace can tell what each radiance mip averaged.
-	winrt::com_ptr<ID3D11UnorderedAccessView> uavMomentMips[kRadianceMips];  ///< One per mip, for the downsample.
-	winrt::com_ptr<ID3D11ShaderResourceView> srvMomentMips[kRadianceMips];   ///< One per mip, for the downsample.
+	eastl::unique_ptr<Texture2D> texRadiance, texHiZ, texRay, texRayInfo;
+	winrt::com_ptr<ID3D11UnorderedAccessView> uavHiZMips[kHiZMips];
+	winrt::com_ptr<ID3D11ShaderResourceView> srvHiZMips[kHiZMips];
+	eastl::unique_ptr<Texture2D> texNormalWS[2];
 	eastl::unique_ptr<Texture2D> texReflection = nullptr;   ///< Half res traced reflection (premultiplied) and cubemap weight, this frame.
 	eastl::unique_ptr<Texture2D> texHistory[2] = { nullptr, nullptr };   ///< Half res temporal accumulation; this frame and last.
 	eastl::unique_ptr<Texture2D> texFiltered[2] = { nullptr, nullptr };  ///< Ping-pong targets of the spatial passes.
-	eastl::unique_ptr<Texture2D> texTemporalSigma[2] = { nullptr, nullptr };  ///< Half res spread of the history over time (luminance, cubemap weight); this frame and last.
+	eastl::unique_ptr<Texture2D> texStats[2] = { nullptr, nullptr };  ///< Half res accumulated frames and temporal spread (luminance, cubemap weight).
 	int current = 0;  ///< Which of the history pairs is written this frame.
 	bool hasHistory = false;
 	eastl::unique_ptr<Texture2D> texSource[2];  // source kind + distance, or packed terrain world XY
@@ -192,8 +186,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> temporalCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> spatialCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> downsampleCS = nullptr;         ///< Tent-filtered radiance mips; GenerateMips stands in when it fails to compile.
-	winrt::com_ptr<ID3D11ComputeShader> downsampleMomentsCS = nullptr;  ///< The same tent over the depth moments; required.
+	winrt::com_ptr<ID3D11ComputeShader> resolveCS, hizCS;
 	winrt::com_ptr<ID3D11ComputeShader> captureCS = nullptr;            ///< Optional: without it reflections show the lit diffuse target.
 	uint outputSize[2] = { 0, 0 };
 	uint captureSize[2] = { 0, 0 };  ///< Work grid of the frame last traced, for the capture.

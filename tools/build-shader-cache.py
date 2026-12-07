@@ -931,10 +931,9 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
                     add("DeferredCompositeCS.hlsl", "cs_5_0", {k: v for k, v in composite.items() if k != "SSGI"} | scene | rc | rr | gi)
         for ibl in ({}, {"IBL": ""}):
             for physical in ({}, {"PHYSICAL_SKY": ""}):
-                add("RadianceReflections/TraceCS.hlsl", "cs_5_0", ibl | physical)
-        for name in ("PrepCS", "TemporalCS", "SpatialCS", "PackCS", "CaptureCS", "DownsampleCS", "TerrainBoundsCS"):
+                add("RadianceReflections/ResolveCS.hlsl", "cs_5_0", ibl | physical)
+        for name in ("PrepCS", "TemporalCS", "SpatialCS", "PackCS", "CaptureCS", "TraceCS", "HiZCS", "TerrainBoundsCS"):
             add(f"RadianceReflections/{name}.hlsl", "cs_5_0")
-        add("RadianceReflections/DownsampleCS.hlsl", "cs_5_0", {"MOMENTS": ""})
 
     shadows = loaded("TerrainShadows", "CloudShadows")
     if "ExponentialHeightFog" in enabled:
