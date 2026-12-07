@@ -536,6 +536,13 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 	shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
 		std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
 		inventory && inventory->scope == scope ? inventory : nullptr, frame);
+	if (inventory && inventory->scope == scope) {
+		const DX12Native::ShadowTraceControls controls{
+			.reach = inventory->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f,
+			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed)
+		};
+		shadows.PrewarmStaticGuides(*shadowBackend, acceleration.GetScene(), inventory, frame, controls);
+	}
 }
 
 void DX12NativeScene::PrepareNativeFrame()

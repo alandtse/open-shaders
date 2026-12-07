@@ -9,6 +9,7 @@
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
+#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 
@@ -39,7 +40,7 @@ namespace DX12Native
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
 			uint32_t staticValidationPhase, adaptiveStaticTracing;
-			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask;
+			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
@@ -161,6 +162,11 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Fence> fence;
 			std::atomic<bool> done{ false };
 			bool submitted = false, success = false;
+#ifdef TRACY_ENABLE
+			winrt::com_ptr<ID3D12QueryHeap> timestamps;
+			winrt::com_ptr<ID3D12Resource> timestampReadback;
+			uint64_t timestampFrequency = 0;
+#endif
 			void Run(const GraphicsBackend& backend, PackedNativeLight record, float nearRadius)
 			{
 				ZoneScopedN("NativeLLF::BuildStaticGuide");
@@ -205,7 +211,29 @@ namespace DX12Native
 					commands->SetComputeRootShaderResourceView(1, lights->GetGPUVirtualAddress());
 					commands->SetComputeRoot32BitConstants(2, UINT(std::size(constants)), constants, 0);
 					commands->SetComputeRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
+					#ifdef TRACY_ENABLE
+					D3D12_QUERY_HEAP_DESC queryDesc{};
+					queryDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+					queryDesc.Count = 2;
+					const auto readHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+					const auto readDesc = CD3DX12_RESOURCE_DESC::Buffer(2 * sizeof(uint64_t));
+					if (SUCCEEDED(pipeline->queue->GetTimestampFrequency(&timestampFrequency)) &&
+						SUCCEEDED(device->CreateQueryHeap(&queryDesc, IID_PPV_ARGS(timestamps.put()))) &&
+						SUCCEEDED(device->CreateCommittedResource(&readHeap, D3D12_HEAP_FLAG_NONE, &readDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(timestampReadback.put())))) {
+						timestamps->SetName(L"NativeLLF::StaticGuideTimestamps");
+						timestampReadback->SetName(L"NativeLLF::StaticGuideTimestampReadback");
+						commands->EndQuery(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+					} else {
+						timestamps = nullptr;
+					}
+#endif
 					commands->Dispatch(kResolution / 8u, kResolution / 8u, 1);
+#ifdef TRACY_ENABLE
+					if (timestamps) {
+						commands->EndQuery(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+						commands->ResolveQueryData(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, timestampReadback.get(), 0);
+					}
+#endif
 					const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(entry->texture.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					commands->ResourceBarrier(1, &barrier);
 					DX::ThrowIfFailed(commands->Close());
@@ -251,6 +279,19 @@ namespace DX12Native
 			if (pending && pending->done.load(std::memory_order_acquire)) {
 				const auto finished = pending->submitted ? pending->fence->GetCompletedValue() : 0u;
 				if (pending->success && finished != UINT64_MAX && finished >= 1u) {
+#ifdef TRACY_ENABLE
+					if (pending->timestamps && pending->timestampReadback && pending->timestampFrequency) {
+						void* mapped = nullptr;
+						const D3D12_RANGE read{ 0, 2 * sizeof(uint64_t) };
+						if (SUCCEEDED(pending->timestampReadback->Map(0, &read, &mapped))) {
+							const auto* ticks = static_cast<const uint64_t*>(mapped);
+							if (ticks[1] >= ticks[0])
+								TracyPlot("NativeLLF.staticGuideBuildGpuMs", double(ticks[1] - ticks[0]) * 1000.0 / double(pending->timestampFrequency));
+							const D3D12_RANGE noWrite{ 0, 0 };
+							pending->timestampReadback->Unmap(0, &noWrite);
+						}
+					}
+#endif
 					entries.push_back(pending->entry);
 					pending.reset();
 				} else if (!pending->submitted) {
@@ -261,7 +302,7 @@ namespace DX12Native
 			}
 			const float reach = controls.reach > 0.0f ? controls.reach : kNativeSurfaceShadowReach;
 			const auto keyFor = [&](const PackedNativeLight& r) {
-				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, 0xau, scene->geometryRevision };
+				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, scene->geometryRevision };
 			};
 			std::vector<Key> keys;
 			keys.reserve(count);
@@ -845,6 +886,22 @@ namespace DX12Native
 			slot->camera.CameraPosAdjust.z == camera.CameraPosAdjust.z;
 	}
 
+	void ShadowMaskTrace::PrewarmStaticGuides(const GraphicsBackend& requested, std::shared_ptr<const TopLevel> scene,
+		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame, const ShadowTraceControls& controls)
+	{
+		if (!scene || !inventory || scene->scope != inventory->scope || !scene->acceleration || !scene->producerFence)
+			return;
+		if (!controls.adaptiveStaticTracing || controls.diagnosticGeometryMask != 0xffu)
+			return;
+		try {
+			if (!staticGuides)
+				staticGuides = std::make_shared<StaticGuideCache>();
+			staticGuides->Select(requested, scene, *inventory, frame, controls, InputPreparation::Count(*inventory));
+		} catch (...) {
+			// Optional guide preparation never blocks the surface visibility path.
+		}
+	}
+
 	void ShadowMaskTrace::Dispatch(const GraphicsBackend& requested,
 		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventoryOwner, uint32_t frame, const ShadowTraceControls& controls)
@@ -881,9 +938,14 @@ namespace DX12Native
 			const uint32_t lightCount = InputPreparation::Count(inventory);
 			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightCount);
 			auto inputs = SelectInputs(requested, inventoryOwner, frame);
-			if (!staticGuides)
-				staticGuides = std::make_shared<StaticGuideCache>();
-			auto guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
+			std::shared_ptr<StaticGuideCache::Selection> guides;
+			try {
+				if (controls.adaptiveStaticTracing && controls.diagnosticGeometryMask == 0xffu) {
+					if (!staticGuides)
+						staticGuides = std::make_shared<StaticGuideCache>();
+					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
+				}
+			} catch (...) {}
 			FinishSlotPreparation(false);
 			const auto idle = [&](const auto& slot) {
 				if (slotPreparation && &slot == &slots[slotPreparation->index])
@@ -1005,6 +1067,17 @@ namespace DX12Native
 							(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 						slot->clusterOwner = useClusters ? cluster.owner : nullptr;
 						const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};
+						bool useGuides = guides && std::ranges::any_of(guides->entries, [](const auto& entry) { return bool(entry); });
+						if (useGuides) {
+							try {
+								const auto guideBytes = uint64_t(guides->mapping.size()) * sizeof(uint32_t);
+								if (!slot->guideMapping || slot->guideMapping->GetDesc().Width < guideBytes) {
+									slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes);
+									slot->guideMapping->SetName(L"NativeLLF::StaticGuideMapping");
+								}
+								WriteUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
+							} catch (...) { useGuides = false; }
+						}
 						const Constants camera{
 							worldCamera.CameraProjInverse,
 							worldCamera.CameraViewInverse,
@@ -1014,7 +1087,7 @@ namespace DX12Native
 							{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 							{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
 							frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u,
-							slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask
+							slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u
 						};
 						WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 			
@@ -1044,21 +1117,16 @@ namespace DX12Native
 						diagnosticView.Buffer.NumElements = UINT(kShadowDiagnosticBytes / sizeof(uint32_t));
 						diagnosticView.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
 						requested.d3d12Device->CreateUnorderedAccessView(slot->diagnosticStride ? slot->diagnosticBuffer.get() : nullptr, nullptr, &diagnosticView, cpu);
-						const auto guideBytes = uint64_t(guides->mapping.size()) * sizeof(uint32_t);
-						if (!slot->guideMapping || slot->guideMapping->GetDesc().Width < guideBytes) {
-							slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes);
-							slot->guideMapping->SetName(L"NativeLLF::StaticGuideMapping");
-						}
-						WriteUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
-						slot->guideOwner = guides;
+						slot->guideOwner = useGuides ? guides : nullptr;
 						D3D12_SHADER_RESOURCE_VIEW_DESC guideView{};
 						guideView.Format = DXGI_FORMAT_R32_FLOAT;
 						guideView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 						guideView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
 						guideView.Texture2DArray.MipLevels = 1;
 						guideView.Texture2DArray.ArraySize = 1;
-						for (const auto& entry : guides->entries) {
+						for (uint32_t guideIndex = 0; guideIndex < StaticGuideCache::kSlots; ++guideIndex) {
 							cpu.ptr += step;
+							const auto entry = useGuides ? guides->entries[guideIndex] : nullptr;
 							requested.d3d12Device->CreateShaderResourceView(entry ? entry->texture.get() : nullptr, &guideView, cpu);
 						}
 						auto* command = slot->commands.get();
@@ -1075,7 +1143,7 @@ namespace DX12Native
 						command->SetComputeRootDescriptorTable(7, gpu);
 						gpu.ptr += step;
 						command->SetComputeRootDescriptorTable(9, gpu);
-						command->SetComputeRootShaderResourceView(8, slot->guideMapping->GetGPUVirtualAddress());
+						command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
 						command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
 						command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
 						command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());

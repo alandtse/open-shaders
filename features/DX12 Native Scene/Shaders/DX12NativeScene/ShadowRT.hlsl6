@@ -28,6 +28,7 @@ cbuffer ShadowInputs : register(b0)
 	uint DiagnosticStride;
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
+	uint StaticGuideEnabled;
 };
 static const uint LightStride = 4u;
 uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
@@ -319,7 +320,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	[branch] if (!WaveActiveAllTrue(receiverCoherent))
 		return StaticOccluded(ray);
 
-	const bool guided = StaticGuideSlots[lightIndex] < kStaticGuideSlots;
+	const bool guided = StaticGuideEnabled != 0u && StaticGuideSlots[lightIndex] < kStaticGuideSlots;
 	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
 	const int tilePrediction = WaveReadLaneAt(prediction, start);
 	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
