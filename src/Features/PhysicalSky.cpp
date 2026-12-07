@@ -2048,7 +2048,7 @@ void PhysicalSky::Reset()
 
 	auto& linearLighting = globals::features::linearLighting;
 
-	bool allGood = IsActive() && ShadersOK() && skySync.loaded && skySync.settings.Enabled && skySync.active;
+	bool allGood = IsActive() && ShadersOK() && skySync.loaded && skySync.settings.Enabled;
 
 	// check worldspace
 	bool worldspaceEnabled = false;
@@ -2075,8 +2075,11 @@ void PhysicalSky::Reset()
 		}
 	}
 	allGood &= (inInterior || worldspaceEnabled || settings.enableAllExteriorCells) && !menuArtOpen;
+	skySync.interiorCelestialsRequested.store(allGood && inInterior, std::memory_order_relaxed);
 
-	if (!allGood) {
+	const auto* sky = globals::game::sky;
+	const auto sunDir = allGood ? skySync.GetComputedDirection(sky, SkySync::Caster::Sun) : RE::NiPoint3{};
+	if (!allGood || sunDir.SqrLength() == 0.0f) {
 		lightning.Update(*this, worldspaceID, false);
 		if (skySync.loaded && skySync.settings.Enabled)
 			skySync.workingLightColors = std::nullopt;
@@ -2092,8 +2095,6 @@ void PhysicalSky::Reset()
 	float2 dynres = Util::ConvertToDynamic(res);
 	dynres = float2{ floor(dynres.x), floor(dynres.y) };
 
-	const auto* sky = globals::game::sky;
-	auto sunDir = skySync.GetComputedDirection(sky, SkySync::Caster::Sun);
 	auto masserDir = skySync.GetComputedDirection(sky, SkySync::Caster::Masser);
 	auto secundaDir = skySync.GetComputedDirection(sky, SkySync::Caster::Secunda);
 
@@ -2182,7 +2183,7 @@ void PhysicalSky::Reset()
 	cbData.lightningColorIntensity.y = lightningColor.y;
 	cbData.lightningColorIntensity.z = lightningColor.z;
 
-	if (settings.overrideDirLight) {
+	if (settings.overrideDirLight && skySync.active) {
 		const float pbrCompensationMult = linearLighting.IsLinearLightingActive() ? 1.0f : RE::NI_PI;  // Colors should match PBR values when not using linear lighting
 		auto LightConvFn = [pbrCompensationMult](float3 color) {
 			color /= pbrCompensationMult;
