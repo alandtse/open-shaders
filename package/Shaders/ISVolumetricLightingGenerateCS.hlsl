@@ -92,13 +92,15 @@ float SunVisibility(float3 positionWS, float shadowMapDepth, uint eyeIndex)
 		float3 positionLS = mul(transpose(ShadowMapProj[eyeIndex][cascade]), float4(positionWS, 1)).xyz;
 		[branch] if (SharedData::InInterior)
 		{
-			if (WindowShadow::Visibility(cascade, positionLS, false) == 0)
-				return 0;
+			lit = WindowShadow::Visibility(cascade, positionLS, false) != 0;
 		}
-		float receiver = positionLS.z - (cascade == 0 ? 0.01f : 0.0f);
-		lit = ShadowmapTex.SampleLevel(ShadowmapSampler, float3(positionLS.xy, cascade), 0) >= receiver;
-		if (EnableShadowCasting < 0.5)
-			lit = lit && ShadowmapVLTex.SampleLevel(ShadowmapVLSampler, float3(positionLS.xy, cascade), 0) >= receiver;
+		[branch] if (lit)
+		{
+			float receiver = positionLS.z - (cascade == 0 ? 0.01f : 0.0f);
+			lit = ShadowmapTex.SampleLevel(ShadowmapSampler, float3(positionLS.xy, cascade), 0) >= receiver;
+			if (EnableShadowCasting < 0.5)
+				lit = lit && ShadowmapVLTex.SampleLevel(ShadowmapVLSampler, float3(positionLS.xy, cascade), 0) >= receiver;
+		}
 	}
 	return lit;
 }
