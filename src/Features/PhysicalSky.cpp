@@ -630,7 +630,8 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 
 bool PhysicalSky::IsActive() const
 {
-	return loaded && settings.enabled && globals::features::linearLighting.IsLinearLightingActive();
+	return loaded && settings.enabled && globals::features::linearLighting.IsLinearLightingActive() &&
+	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }
 
 void PhysicalSky::DrawSettings()
@@ -2073,8 +2074,7 @@ void PhysicalSky::Reset()
 				zBottom = worldspaceIt->second.zBottom;
 		}
 	}
-	bool allowForcedInterior = inInterior && settings.forceEnableAllInteriorCells;
-	allGood &= (worldspaceEnabled || settings.enableAllExteriorCells || allowForcedInterior) && (!inInterior || allowForcedInterior) && !menuArtOpen;
+	allGood &= (inInterior || worldspaceEnabled || settings.enableAllExteriorCells) && !menuArtOpen;
 
 	if (!allGood) {
 		lightning.Update(*this, worldspaceID, false);
