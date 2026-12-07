@@ -203,7 +203,8 @@ json BaselineManager::BuildCustomizationSources()
 			return;
 		auto recognized = values;
 		std::vector<std::string> unknown;
-		Util::Settings::PruneUnknownSettingKeys(recognized, *defaults, "", unknown);
+		const auto schema = Util::Settings::BuildSettingsSchema(*defaults, values, feature->GetSettingMapEntrySchemas());
+		Util::Settings::PruneUnknownSettingKeys(recognized, schema, "", unknown);
 		if (!recognized.empty())
 			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), recognized } });
 	};
@@ -323,7 +324,8 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 		baselineFile->enabled = metadata->value("enabled", true);
 	}
 
-	baselineFile->values = SanitizeJsonData(*fileJson);
+	const auto* feature = Feature::FindRegisteredFeatureByShortName(baselineFile->featureName);
+	baselineFile->values = SanitizeJsonData(*fileJson, feature ? feature->GetSettingMapEntrySchemas() : json{});
 	Util::Settings::EraseMetadataKeys(baselineFile->values);
 	BaselineCompatibility::EraseIgnoredSettings(baselineFile->featureName, baselineFile->values);
 	return baselineFile;
@@ -517,7 +519,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 	}
 }
 
-json BaselineManager::SanitizeJsonData(const json& jsonData)
+json BaselineManager::SanitizeJsonData(const json& jsonData, const json& mapEntries)
 {
 	try {
 		json sanitized = jsonData;
@@ -525,7 +527,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 		// Remove any potentially dangerous keys that start with system prefixes
 		std::vector<std::string> dangerousPrefixes = { "__", "System", "Windows", "HKEY_", "C:\\" };
 
-		std::function<void(json&)> sanitizeRecursive = [&](json& data) {
+		std::function<void(json&, bool)> sanitizeRecursive = [&](json& data, bool namedEntries) {
 			if (data.is_object()) {
 				auto it = data.begin();
 				while (it != data.end()) {
@@ -541,18 +543,18 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 						}
 					}
 
-					if (isDangerous) {
+					if (isDangerous && !namedEntries) {
 						logger::info("Removing potentially dangerous key from file: {}", key);
 						it = data.erase(it);
 					} else {
 						// Recursively sanitize the value
-						sanitizeRecursive(it.value());
+						sanitizeRecursive(it.value(), &data == &sanitized && mapEntries.contains(key));
 						++it;
 					}
 				}
 			} else if (data.is_array()) {
 				for (auto& element : data) {
-					sanitizeRecursive(element);
+					sanitizeRecursive(element, false);
 				}
 			} else if (data.is_string()) {
 				// Lengths and numeric ranges were checked by ValidateJsonDataTypes; only control characters remain to strip.
@@ -561,7 +563,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 			}
 		};
 
-		sanitizeRecursive(sanitized);
+		sanitizeRecursive(sanitized, false);
 		return sanitized;
 
 	} catch (const std::exception& e) {
@@ -576,7 +578,9 @@ void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJs
 	if (!featureJson.is_object() || featureJson.empty())
 		return;
 	std::vector<std::string> pruned;
-	Util::Settings::PruneUnknownSettingKeys(file.values, featureJson, "", pruned);
+	const auto* feature = Feature::FindRegisteredFeatureByShortName(file.featureName);
+	const auto schema = Util::Settings::BuildSettingsSchema(featureJson, file.values, feature ? feature->GetSettingMapEntrySchemas() : json{});
+	Util::Settings::PruneUnknownSettingKeys(file.values, schema, "", pruned);
 	if (pruned.empty())
 		return;
 	std::string keys;
