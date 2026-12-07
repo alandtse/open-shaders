@@ -55,6 +55,12 @@ namespace NativeLLF
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = ClusteredLighting::kMaxLights;
 		lightBuffer->CreateSRV(view);
+		const D3D11_BUFFER_DESC metadataDesc{ sizeof(uint32_t) * 12u, D3D11_USAGE_DEFAULT,
+			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(uint32_t) * 4u };
+		clusterMetadataBuffer = std::make_unique<Buffer>(metadataDesc, nullptr, "NativeLLF::ClusterConsumerMetadata");
+		view.Buffer.NumElements = 3;
+		clusterMetadataBuffer->CreateSRV(view);
+		uploadedClusterMetadata = {};
 		uploadedRasterRevision = publishedInventoryRevision = 0;
 		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
@@ -83,14 +89,20 @@ namespace NativeLLF
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
 		const auto inventory = Get().AcquireFrame(frame);
-		if (!inventory || !lightBuffer || inventory->raster.size() != inventory->sources.size())
+		if (!inventory || !lightBuffer || !clusterMetadataBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
 		if (!count)
 			return false;
 
 		// DX11 acquires completed clusters from the producer; unculled cold-start delivery is valid.
-		clusters.Acquire(frame, *inventory, common.ClusterSize);
+		if (clusters.Acquire(frame, *inventory, common.ClusterSize)) {
+			const auto metadata = clusters.GetConsumerMetadata(frame);
+			if (metadata != uploadedClusterMetadata) {
+				globals::d3d::context->UpdateSubresource(clusterMetadataBuffer->resource.get(), 0, nullptr, metadata.data(), 0, 0);
+				uploadedClusterMetadata = metadata;
+			}
+		}
 
 		// Incremental uploads require the exact predecessor revision; otherwise replace the live range.
 		if (uploadedRasterRevision != inventory->rasterRevision) {
@@ -122,7 +134,8 @@ namespace NativeLLF
 		const auto inventory = Get().Get(publishedFrame);
 		if (!inventory || inventory->revision != publishedInventoryRevision)
 			return {};
-		return { lightBuffer->srv.get(), clusters.Get(publishedFrame), nullptr };
+		auto* clusterView = clusters.Get(publishedFrame);
+		return { lightBuffer->srv.get(), clusterView, clusterView && clusterMetadataBuffer ? clusterMetadataBuffer->srv.get() : nullptr };
 	}
 
 	void LightingRenderer::Prepass()

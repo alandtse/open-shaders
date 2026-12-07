@@ -37,7 +37,8 @@ namespace NativeLLF
 		void ClearGeometryLights();
 
 		DX12Native::NativeClusters clusters;
-		std::unique_ptr<Buffer> lightBuffer;
+		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
+		std::array<uint32_t, 12> uploadedClusterMetadata{};
 		std::unique_ptr<ConstantBuffer> geometryBuffer;
 		ClusteredLighting::PerFrame common{ .SunLitHair = 1u };
 		ClusteredLighting::StrictLightDataCB geometry{};

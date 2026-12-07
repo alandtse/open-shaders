@@ -39,6 +39,7 @@ namespace LightLimitFix
 #if defined(NATIVE_LLF)
 #	include "Common/NativeClusterLayout.hlsli"
 	Texture2D<uint> nativeClusterWords : register(t36);
+	StructuredBuffer<uint4> nativeClusterMetadata : register(t37);
 
 	LightGrid GetLightGrid(uint cluster)
 	{
@@ -47,7 +48,8 @@ namespace LightLimitFix
 			return unculled;
 		}
 		const uint offset = NativeClusterOffset(cluster);
-		LightGrid grid = { cluster * kClusterLightLimit, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
+		const uint directOffset = nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w;
+		LightGrid grid = { directOffset * 2u, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
 		return grid;
 	}
 
@@ -55,7 +57,8 @@ namespace LightLimitFix
 	{
 		if (index & kNativeUnculledOffset)
 			return index & ~kNativeUnculledOffset;
-		return NativeClusterLightIndex(nativeClusterWords, index / kClusterLightLimit, index % kClusterLightLimit);
+		const uint pair = nativeClusterWords.Load(int3(NativeClusterTexel(index >> 1u), 0));
+		return (pair >> ((index & 1u) * 16u)) & 0xffffu;
 	}
 #else
 	StructuredBuffer<uint> lightList : register(t36);
@@ -76,7 +79,15 @@ namespace LightLimitFix
 			clusterIndex = kNativeUnculledCluster;
 			return true;
 		}
-		return NativeClusterWorldIndex(nativeClusterWords, world, clusterIndex);
+		const float3 origin = asfloat(nativeClusterMetadata[0].xyz);
+		const float3 inverseCell = asfloat(nativeClusterMetadata[1].xyz);
+		const uint3 size = nativeClusterMetadata[2].xyz;
+		const float3 tile = floor((world - origin) * inverseCell);
+		if (!all(isfinite(tile)) || any(tile < 0.0) || any(tile >= float3(size)))
+			return false;
+		const uint3 index = uint3(tile);
+		clusterIndex = index.x + size.x * (index.y + size.y * index.z);
+		return true;
 	}
 
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)

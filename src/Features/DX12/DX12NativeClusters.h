@@ -32,6 +32,7 @@ namespace DX12Native
 		// Nonblocking acquisition for the current ordered inventory.
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
+		std::array<uint32_t, 12> GetConsumerMetadata(uint32_t frame) const;
 		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;
 		void Reset();
 		json GetStatus() const;
