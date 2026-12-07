@@ -1,4 +1,5 @@
 #include "/Shaders/Common/Math.hlsli"
+#include "/Shaders/Common/WindConstants.hlsli"
 #include "/Shaders/Common/WindField.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
