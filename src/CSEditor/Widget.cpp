@@ -131,7 +131,7 @@ bool Widget::HasSettingsSource(SettingsSource source) const
 {
 	switch (source) {
 	case SettingsSource::Game:
-		return true;
+		return CanRevertChanges();
 	case SettingsSource::Preset:
 		return FormEditSources::GetPackFormKeys().contains(GetFormKey());
 	case SettingsSource::Saved:
@@ -250,8 +250,8 @@ void Widget::DrawMenu()
 			if (Util::RoundedMenuItem(T(TKEY("delete_saved_file"), "Delete Saved File"))) {
 				ImGui::OpenPopup("DeleteConfirmation");
 			}
-			if (Util::RoundedMenuItem(T(TKEY("revert_to_game_values"), "Revert to Record Values"))) {
-				RevertChanges();
+			if (Util::RoundedMenuItem(T(TKEY("revert_to_game_values"), "Revert to Record Values"), nullptr, false, CanRevertChanges())) {
+				RestoreSettings(SettingsSource::Game);
 			}
 
 			ImGui::EndMenu();

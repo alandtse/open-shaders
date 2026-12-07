@@ -238,6 +238,15 @@ namespace Util
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
+	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
+	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
+
+	/**
+	 * @brief Draws an editable list of worldspace editor IDs with an Add Current button; true when it changed.
+	 * Edits a copy and writes it back under a_mutex, so readers holding a_mutex never see the list change mid-scan.
+	 */
+	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex);
+
 	/** @brief ImGui::SeparatorText in the given font role. */
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role);
 
@@ -1089,11 +1098,14 @@ namespace Util
 	}
 
 	bool InvertedCheckbox(const char* label, bool* storedValue);
+
+	/** @brief Tint a custom control from its numeric setting without changing how it handles edits. */
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw);
 	/** @brief Draws a checkbox whose clipped label expands on hover. */
 	bool CheckboxWithClippedText(const char* label, bool* value);
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue);
 	/** @brief Draws ImGui::Combo over @p displayIndex while reporting @p storageAddress as the edited setting, so scene-setting and benchmark menus find it. */
-	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount);
+	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount, std::span<const int> choices = {});
 	/**
 	 * @brief Draws a dropdown that edits an integral or enum setting in place, one item per value starting at 0.
 	 *
@@ -1143,7 +1155,10 @@ namespace Util
 			return false;
 		const int shownIndex = ComboValueIndex(*storedValue, values, fallbackIndex);
 		int displayIndex = shownIndex;
-		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount)))
+		std::array<int, ItemCount> choices;
+		for (size_t i = 0; i < ItemCount; ++i)
+			choices[i] = static_cast<int>(values[i]);
+		if (!ComboAtStorage(label, storedValue, &displayIndex, items, static_cast<int>(ItemCount), choices))
 			return false;
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*storedValue, shownIndex, displayIndex, [&values](int index) { return values[index]; });

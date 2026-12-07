@@ -19,6 +19,20 @@ TEST_CASE("Water reflections rotate all six faces and clear once per update", "[
 	CHECK(masks == std::vector<int>{ 1, 2, 16, 4, 8, 32, 1 });
 }
 
+TEST_CASE("Relocation starts a complete rotation at the ground face", "[water-reflections]")
+{
+	WaterReflectionSchedule schedule;
+	std::vector<int> masks;
+	const auto render = [&](WaterReflectionSchedule::Draw draw) { masks.push_back(draw.faceMask); };
+	for (int frame = 0; frame < 9; ++frame) {
+		schedule.Submit({ 1, true, false, false }, render);
+		if (frame == 3)
+			schedule.RestartAtGround();
+		schedule.Submit({ 2, true, true, false }, render);
+	}
+	CHECK(masks == std::vector<int>{ 1, 2, 16, 32, 1, 2, 16, 4, 8 });
+}
+
 TEST_CASE("Water reflections forward native draws for other batch shapes", "[water-reflections]")
 {
 	WaterReflectionSchedule schedule;

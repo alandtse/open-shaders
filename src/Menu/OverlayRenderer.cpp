@@ -40,6 +40,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ImGuiLayout.h"
 #include "Utils/UISurface.h"
 
 #include "Features/PerformanceOverlay.h"
@@ -62,19 +63,41 @@ namespace
 		s_featureShaderBatchSize = s_featureShadersPending ? (std::max)(s_featureShaderBatchSize, s_featureShadersPending) : 0;
 	}
 
+	/** @brief Draws shader compilation progress with a centered label. */
+	void DrawShaderProgressBar(float percent, float barWidth, const char* overlay)
+	{
+		const auto& style = ImGui::GetStyle();
+		const float width = std::max(1.0f, barWidth > 0.0f ? barWidth : ImGui::CalcItemWidth());
+		const float height = ImGui::GetFrameHeight();
+		ImGui::Dummy(ImVec2(width, height));
+		const ImVec2 bbMin = ImGui::GetItemRectMin();
+		const ImVec2 bbMax = ImGui::GetItemRectMax();
+		auto* drawList = ImGui::GetWindowDrawList();
+		drawList->AddRectFilled(bbMin, bbMax, ImGui::GetColorU32(ImGuiCol_FrameBg), style.FrameRounding);
+
+		Util::ImGuiLayout::DrawProgressFill(drawList, ImRect(bbMin, bbMax), percent,
+			ImGui::GetColorU32(ImGuiCol_PlotHistogram), style.FrameRounding);
+
+		const ImVec2 textSize = ImGui::CalcTextSize(overlay);
+		const ImVec2 textPos(bbMin.x + std::max(style.FramePadding.x, (width - textSize.x) * 0.5f),
+			bbMin.y + std::max(0.0f, (height - textSize.y) * 0.5f));
+		drawList->PushClipRect(bbMin, bbMax, true);
+		drawList->AddText(textPos, ImGui::GetColorU32(ImGuiCol_Text), overlay);
+		drawList->PopClipRect();
+	}
+
 	/** @brief Progress of the current standalone compile batch. */
-	void DrawFeatureShaderProgress()
+	void DrawFeatureShaderProgress(float barWidth = 0.0f)
 	{
 		const uint32_t completed = s_featureShaderBatchSize - s_featureShadersPending;
 		const float percent = static_cast<float>(completed) / static_cast<float>(s_featureShaderBatchSize);
 		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, s_featureShaderBatchSize, 100 * percent);
 		const char* title = T("overlay.compiling_feature_shaders", "Compiling Feature Shaders");
 		const char* hint = T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes.");
-		const float maxWidth = std::max(1.0f, ImGui::GetMainViewport()->WorkPos.x + ImGui::GetMainViewport()->WorkSize.x - ImGui::GetCursorScreenPos().x - ImGui::GetStyle().WindowPadding.x);
-		const float width = std::min(maxWidth, std::max({ ImGui::CalcTextSize(title).x, ImGui::CalcTextSize(hint).x, ImGui::CalcTextSize(progressOverlay.c_str()).x + 2.0f * ImGui::GetStyle().FramePadding.x }));
+		const float width = std::max(1.0f, barWidth > 0.0f ? barWidth : ImGui::CalcItemWidth());
 		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
 		ImGui::TextUnformatted(title);
-		ImGui::ProgressBar(percent, ImVec2(width, 0.0f), progressOverlay.c_str());
+		DrawShaderProgressBar(percent, width, progressOverlay.c_str());
 		ImGui::TextUnformatted(hint);
 		ImGui::PopTextWrapPos();
 	}
@@ -433,6 +456,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			EndShaderStatusCard(accent);
 			return;
 		}
+		const float barWidth = ImGui::CalcItemWidth();
 		if (!hideRoutineHud) {
 			std::string compilePrefix = shaderCache->backgroundCompilation ? T("overlay.background_prefix", "Background ") : "";
 			std::string shaderStats = shaderCache->GetShaderStatsString(!state->IsDeveloperMode());
@@ -441,10 +465,10 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			const float percent = totalShaders > 0 ? static_cast<float>(compiledShaders) / static_cast<float>(totalShaders) : 0.0f;
 			auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", compiledShaders, totalShaders, 100 * percent);
 			ImGui::TextUnformatted(progressTitle.c_str());
-			ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
+			DrawShaderProgressBar(percent, barWidth, progressOverlay.c_str());
 		}
 		if (showFeatureProgress)
-			DrawFeatureShaderProgress();
+			DrawFeatureShaderProgress(barWidth);
 		if (shaderCache->HasFeatureSetRevertPending()) {
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s",
 				T("overlay.revert_pending",

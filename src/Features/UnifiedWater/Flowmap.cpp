@@ -351,11 +351,13 @@ bool Flowmap::GenerateFlowmap(bool useMips)
 	}
 
 	{
-		LoadWatchdog::SetStep("saving the flowmap", "GPU readback is not completing (driver or frame generation), or the file write is blocked");
+		LoadWatchdog::SetStep("submitting the flowmap", "another plugin holds the engine's renderer lock (frame generation, overlays or capture tools)");
 		{
 			const Util::RendererLock lock(*renderer);
 			ctx->ExecuteCommandList(commandList.get(), TRUE);
 		}
+
+		LoadWatchdog::SetStep("saving the flowmap", "GPU readback is not completing (driver or frame generation), or the file write is blocked");
 
 		const auto filename = std::format(L"Tamriel-Flowmap.{}.{}.{}.{}.dds", width, height, offsetX, offsetY);
 		const auto path = Util::PathHelpers::GetDataPath() / "textures" / "water" / "flowmaps" / filename;

@@ -5,6 +5,7 @@
 
 #include "LinearLighting.h"
 #include "Utils/Climate.h"
+#include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.sky_sync."
@@ -14,6 +15,8 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
 	Enabled,
+	OverrideSkyNorth,
+	SkyNorthAngle,
 	UseAlternateSunPath,
 	MoonLightSource,
 	SunPath,
@@ -116,45 +119,17 @@ void SkySync::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("crescent_intensity"), "Crescent Intensity"), &settings.CrescentMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("full_moon_intensity"), "Full Moon Intensity"), &settings.FullMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 
+	ImGui::Checkbox(T(TKEY("override_sky_north"), "Override Sky North"), &settings.OverrideSkyNorth);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("override_sky_north_tooltip"), "Set the north heading for the sky and its lighting. The compass keeps the cell's original north."));
+	if (settings.OverrideSkyNorth)
+		ImGui::SliderFloat(T(TKEY("sky_north_angle"), "Sky North Angle"), &settings.SkyNorthAngle, 0.0f, 360.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+
 	if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
 		Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "Sky Sync leaves lighting to vanilla in these worldspaces."));
 
-		auto& worldspaces = settings.DisabledWorldspaces;
-		std::optional<size_t> removed;
-		if (ImGui::BeginTable("##DisabledWorldspaces", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-			ImGui::TableSetupColumn(T(TKEY("worldspace_editor_id"), "Worldspace Editor ID"), ImGuiTableColumnFlags_WidthStretch);
-			ImGui::TableSetupColumn("##Remove", ImGuiTableColumnFlags_WidthFixed);
-			ImGui::TableHeadersRow();
-			for (size_t i = 0; i < worldspaces.size(); ++i) {
-				// By index, since a hand-edited list may hold duplicates
-				ImGui::PushID(static_cast<int>(i));
-				ImGui::TableNextRow();
-				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(worldspaces[i].c_str());
-				ImGui::TableNextColumn();
-				if (ImGui::SmallButton("X"))
-					removed = i;
-				Util::AddTooltip(T(TKEY("remove_worldspace_tooltip"), "Remove from the list"));
-				ImGui::PopID();
-			}
-			ImGui::EndTable();
-		}
-		if (removed) {
-			worldspaces.erase(worldspaces.begin() + *removed);
+		if (Util::WorldspaceListEditor(settings.DisabledWorldspaces, worldspaceListMutex))
 			UpdateWorldspaceDisabled();
-		}
-
-		const auto player = globals::game::player;
-		const auto worldspace = player ? player->GetWorldspace() : nullptr;
-		const std::string editorID = worldspace && worldspace->GetFormEditorID() ? worldspace->GetFormEditorID() : "";
-		{
-			auto addGuard = Util::DisableGuard(editorID.empty() || IsWorldspaceDisabled(worldspace));
-			const auto addLabel = I18n::GetSingleton()->Format(TKEY("add_current_worldspace"), { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
-			if (Util::Button(addLabel.c_str())) {
-				worldspaces.push_back(editorID);
-				UpdateWorldspaceDisabled();
-			}
-		}
 
 		ImGui::TreePop();
 	}
@@ -162,7 +137,11 @@ void SkySync::DrawSettings()
 
 void SkySync::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = o_json;
+	}
+	settings.SkyNorthAngle = std::clamp(settings.SkyNorthAngle, 0.0f, 360.0f);
 	settings.MoonLightSource = std::clamp(settings.MoonLightSource, static_cast<int32_t>(MoonLightSource::Brightest), static_cast<int32_t>(MoonLightSource::Secunda));
 	settings.SunPath = std::clamp(settings.SunPath, static_cast<int32_t>(SunPath::Southern), static_cast<int32_t>(SunPath::Custom));
 	settings.CustomAngle = std::clamp(settings.CustomAngle, -90.0f, 90.0f);
@@ -179,9 +158,29 @@ void SkySync::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
+void SkySync::RegisterUxActions()
+{
+	FEATURE_QUERY("skyNorth", "Report the cell and applied sky north headings in degrees and the synchronized world-space sun direction.", [](const Feature* feature, const json&) -> json {
+		const auto self = static_cast<const SkySync*>(feature);
+		auto result = json::object();
+		auto* player = globals::game::player;
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		if (cell && cell == self->currentCell && self->skyRotationApplied) {
+			result["cellNorthDegrees"] = DirectX::XMConvertToDegrees(cell->GetNorthRotation());
+			result["skyNorthDegrees"] = DirectX::XMConvertToDegrees(self->currentSkyRotation);
+		}
+		if (const auto sun = self->GetCelestialDirection(Caster::Sun))
+			result["sunDirection"] = json::array({ sun->x, sun->y, sun->z });
+		return result;
+	});
+}
+
 void SkySync::RestoreDefaultSettings()
 {
-	settings = {};
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = {};
+	}
 	SetSunAngle();
 	UpdateWorldspaceDisabled();
 }
@@ -244,7 +243,8 @@ void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) + flashLight;
 	directionalFlashActive = flashLight.red > 0.0f || flashLight.green > 0.0f || flashLight.blue > 0.0f;
 
-	if (gVolumetricLighting)
+	// Only dim VL when fade toggle is enabled.
+	if (gVolumetricLighting && settings.DimVolumetricLighting)
 		gVolumetricLighting->intensity *= GetLightFactor(settings.DimVolumetricLighting);
 }
 
@@ -415,21 +415,23 @@ bool SkySync::Update(const RE::Sky* sky)
 	const auto cell = player->GetParentCell();
 	bool resetTransition = false;
 
-	if (cell != currentCell) {
+	const bool cellChanged = cell != currentCell;
+	if (cellChanged) {
 		const auto prevCell = currentCell;
 		const bool resetFaderForCellChange = cell && prevCell &&
 		                                     (cell->IsInteriorCell() != currentCellInterior ||
 												 cell->GetRuntimeData().worldSpace != currentCellWorldspace);
 		// Crossing exterior cells must not cut a sun/moon fade short; only a new space or a first cell snaps it
 		resetTransition = !prevCell || resetFaderForCellChange;
-		if (cell)
-			SetSkyRotation(sky, cell);
-		else
+		if (!cell)
 			currentCell = nullptr;  // keep the cache in sync so a cell-less frame doesn't reset every frame
 		if (resetFaderForCellChange)
 			shadowFader.Reset();
-		UpdateWorldspaceDisabled();
 	}
+	if (cell)
+		SetSkyRotation(sky, cell);
+	if (cellChanged)
+		UpdateWorldspaceDisabled();
 
 	auto& physicalSky = globals::features::physicalSky;
 	bool physicalSkyInteriorOverride = physicalSky.IsActive() && physicalSky.settings.forceEnableAllInteriorCells;
@@ -639,14 +641,18 @@ void SkySync::SetSunAngle()
 
 void SkySync::SetSkyRotation(const RE::Sky* sky, RE::TESObjectCELL* cell)
 {
-	// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
-	if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
-		return;
+	if (cell != currentCell) {
+		// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
+		if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
+			return;
 
-	currentCell = cell;
-	currentCellInterior = cell->IsInteriorCell();
-	currentCellWorldspace = cell->GetRuntimeData().worldSpace;
-	const float rotation = cell->GetNorthRotation();
+		currentCell = cell;
+		currentCellInterior = cell->IsInteriorCell();
+		currentCellWorldspace = cell->GetRuntimeData().worldSpace;
+		cellNorthRotation = cell->GetNorthRotation();
+	}
+	// A north marker's Z angle has the opposite sign to the cell's north rotation.
+	const float rotation = settings.OverrideSkyNorth ? -DirectX::XMConvertToRadians(settings.SkyNorthAngle) : cellNorthRotation;
 	if (rotation == currentSkyRotation)
 		return;
 
@@ -673,9 +679,8 @@ void SkySync::ResetSkyRotation(const RE::Sky* sky)
 
 bool SkySync::IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const
 {
-	const char* editorID = worldspace ? worldspace->GetFormEditorID() : nullptr;
-	// Editor IDs are case-insensitive in the engine
-	return editorID && std::ranges::any_of(settings.DisabledWorldspaces, [editorID](const std::string& listed) { return !_stricmp(listed.c_str(), editorID); });
+	const std::scoped_lock lock(worldspaceListMutex);
+	return Util::IsWorldspaceListed(settings.DisabledWorldspaces, worldspace);
 }
 
 std::pair<float, float> SkySync::GetSunHorizonHours(const RE::TESClimate::Timing& timing) const
@@ -772,6 +777,14 @@ void SkySync::ProcessMoon(const RE::Sky* sky, const Caster type, RE::NiPoint3 di
 	intensities[idx] = color.w * GetHorizonDim(GetHeightAboveHorizon(dirs[idx]));
 }
 
+RE::NiPoint3 SkySync::GetComputedDirection(const RE::Sky* sky, const Caster caster) const
+{
+	const auto idx = static_cast<size_t>(caster);
+	assert(idx < std::size(rawDirections));
+	const auto& dir = rawDirections[idx];
+	return sky && sky->root ? sky->root->world.rotate * dir : dir;
+}
+
 std::optional<RE::NiPoint3> SkySync::GetCelestialDirection(Caster caster) const
 {
 	if (caster == Caster::Zenith)
@@ -782,7 +795,7 @@ std::optional<RE::NiPoint3> SkySync::GetCelestialDirection(Caster caster) const
 	if (!loaded || !settings.Enabled || !active || !sky || !sky->root || index >= std::size(rawDirections))
 		return std::nullopt;
 
-	auto direction = sky->root->world.rotate * rawDirections[index];
+	auto direction = GetComputedDirection(sky, caster);
 	if (direction.Unitize() <= FLT_EPSILON)
 		return std::nullopt;
 	return direction;
@@ -815,13 +828,13 @@ SkySync::Caster SkySync::GetMoonLightCaster(const RE::Sky* sky) const
 	return moon == sky->secunda ? Caster::Secunda : Caster::Masser;
 }
 
-SkySync::DirectionalLightBlend SkySync::GetDirectionalLightBlend() const
+SkySync::DirectionalLightBlend SkySync::GetDirectionalLightBlend(const RE::Sky* sky) const
 {
 	const auto [source, target] = active ? GetLightBodies() : std::pair{ Caster::Sun, Caster::Sun };
 	assert(source != Caster::Zenith && target != Caster::Zenith);
 	const float targetWeight = active ? 1.0f - shadowFader.sourceShare : 1.0f;
 	// A hidden moon has no direction, so the blend leans entirely on the other body
-	RE::NiPoint3 direction = rawDirections[static_cast<size_t>(source)] * (1.0f - targetWeight) + rawDirections[static_cast<size_t>(target)] * targetWeight;
+	RE::NiPoint3 direction = GetComputedDirection(sky, source) * (1.0f - targetWeight) + GetComputedDirection(sky, target) * targetWeight;
 	direction.Unitize();
 	return { source, target, targetWeight, direction, targetWeight < 0.5f ? source : target, std::abs(2.0f * targetWeight - 1.0f) };
 }

@@ -2,7 +2,7 @@
 
 float EdgeFactor(float3 a, float3 b, uint eye)
 {
-	[flatten] if (a.x > b.x || (a.x == b.x && a.y > b.y))
+	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
 	{
 		float3 swap = a;
 		a = b;

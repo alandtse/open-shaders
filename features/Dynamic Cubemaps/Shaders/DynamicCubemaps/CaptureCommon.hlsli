@@ -3,6 +3,7 @@
 
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/HorizonFix.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
@@ -66,13 +67,14 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 
 	float2 sampleUV = Stereo::ConvertToStereoUV(FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv), 0);
 #if defined(REFLECTIONS)
-	bool excludeSky = SharedData::PostWaterComposite != 0;
+	bool excludeSky = SharedData::PostWaterComposite && SharedData::physSkyData.enabled;
 #else
 	bool excludeSky = true;
 #endif
 	if (excludeSky) {
 		float4 depths = DepthTexture.GatherRed(LinearSampler, sampleUV);
-		if (FrameBuffer::FarthestDepth(depths) == FrameBuffer::FarPlaneDepth())
+		// The moon mask writes just inside the far plane and must still count as sky.
+		if (FrameBuffer::ToStandardDepth(FrameBuffer::FarthestDepth(depths)) > HorizonFix::SkyDepthThreshold)
 			return false;
 	}
 	float depth = DepthTexture.SampleLevel(LinearSampler, sampleUV, 0);

@@ -81,7 +81,7 @@ void GrassOptimizations::DrawSettings()
 	Util::PercentageSlider(T(TKEY("mesh_cost_bias"), "Mesh Cost Bias"), &settings.MeshCostBias);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("mesh_cost_bias_tooltip"),
-							  "Culls or removes grass meshes based on their complexity (performance impact). At 0, removal is identical between all grass types regardless of complexity. At 1, heavier and more complex meshes are culled 2-6x sooner than simple ones. Only applies beyond the Cost Bias Start Distance, so nearby grass is never thinned."));
+							  "Culls or removes grass meshes based on their complexity (performance impact). At 0, removal is identical between all grass types regardless of complexity. At 1, heavier and more complex meshes are culled 2-6x sooner than simple ones. Only applies beyond the Cost Bias Start Distance, which means everywhere when that is zero."));
 	}
 
 	ImGui::SliderFloat(T(TKEY("cost_bias_start_distance"), "Cost Bias Start Distance"), &settings.CostBiasStartDistance, 0.0f, 20000.0f, "%.0f");
@@ -97,7 +97,7 @@ void GrassOptimizations::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("render_distance_override"), "Grass Render Distance"), &settings.RenderDistanceOverride, 0.0f, 100000.0f, "%.0f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("render_distance_override_tooltip"),
-							  "Max grass render distance in units. 0 = use the game's INI cap (fGrassStartFadeDistance + fGrassFadeRange). Any grass beyond the vanilla range or this range will be removed."));
+							  "Max grass render distance in units. 0 = use the game's INI cap (fGrassStartFadeDistance + fGrassFadeRange). A value above that cap extends the distance. Grass beyond the selected distance is removed."));
 	}
 
 	Util::PercentageSlider(T(TKEY("edge_fade_start"), "Edge Fade Start"), &settings.EdgeFadeStart);
@@ -224,7 +224,7 @@ RE::NiDirectionalLight* GrassOptimizations::GetSunLight()
 	return sun ? skyrim_cast<RE::NiDirectionalLight*>(sun->light.get()) : nullptr;
 }
 
-void GrassOptimizations::UpdateGrass(const RE::NiCamera* cam)
+void GrassOptimizations::UpdateGrass(const RE::NiCamera* cam, const CullView& view)
 {
 	auto* ctx = globals::d3d::context;
 
@@ -274,7 +274,7 @@ void GrassOptimizations::UpdateGrass(const RE::NiCamera* cam)
 		return;
 	}
 
-	CullGrass(cam);
+	CullGrass(cam, view);
 }
 
 GrassOptimizations::GrassPassSetup GrassOptimizations::SetupGrassPass(RE::BSShader* shader, RE::BSRenderPass* pass)
@@ -616,13 +616,31 @@ void GrassOptimizations::Hooks::BSGrassShader_SetupGeometry::thunk(RE::BSShader*
 {
 	auto& self = globals::features::grassOptimizations;
 
-	// Cull with main-camera PerFrame data so shadows cannot change occlusion or fades.
+	// Cull with main-camera PerFrame data so shadows cannot change occlusion or fades. When no PerFrame
+	// has matched the main camera for a few frames, cull from its camera-table entry instead.
 	const auto frame = globals::game::graphicsState->GetFrameCount();
 	if (self.lastFrame != frame) {
 		self.QueueEnabledSync();
 		const auto* cam = RE::Main::WorldRootCamera();
-		if (!cam || IsMainCameraPerFrame(cam->world.translate)) {
-			self.UpdateGrass(cam);
+		Util::WorldCameraData worldCamera{};
+		const bool hasWorldCamera = cam && Util::GetWorldCameraData(worldCamera);
+
+		// PerFrame receives the camera table's posAdjust, which can differ from the camera's world translation.
+		const bool mainCamera = !cam || IsMainCameraPerFrame(hasWorldCamera ? worldCamera.eyes[0].posAdjust : cam->world.translate);
+		if (mainCamera)
+			self.mainCameraFrame = frame;
+
+		if (mainCamera) {
+			const auto& frameBuffer = globals::game::frameBufferCached;
+			CullView view{};
+			for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye) {
+				const auto& posAdjust = frameBuffer.GetCameraPosAdjust(eye);
+				view.eyes[eye] = { { posAdjust.x, posAdjust.y, posAdjust.z }, frameBuffer.GetCameraViewProj(eye), frameBuffer.GetCameraViewProjUnjittered(eye) };
+			}
+			self.UpdateGrass(cam, view);
+			self.lastFrame = frame;
+		} else if (hasWorldCamera && frame - self.mainCameraFrame > 2) {
+			self.UpdateGrass(cam, worldCamera);
 			self.lastFrame = frame;
 		}
 	}

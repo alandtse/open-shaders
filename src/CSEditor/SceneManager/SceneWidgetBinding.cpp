@@ -724,7 +724,9 @@ SceneWidgetBinding::BaselineLayer SceneWidgetBinding::Guard::ResolveBaselineLaye
 			a_packId = std::move(packId);
 		if (!beneath)
 			continue;
-		if (!SceneSettingsManager::AppliedValuesEqual(*beneath, ReadEditedValue(component)))
+		const auto* proxy = SceneWidgetInterceptor::GetArmedProxy();
+		const auto current = proxy && proxy->storedNumber ? json(*proxy->storedNumber) : ReadEditedValue(component);
+		if (!Util::Settings::ControlValuesEqual(current, *beneath))
 			return BaselineLayer::Edited;
 		fromPack |= packValue != nullptr;
 	}
@@ -1063,6 +1065,10 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		*static_cast<bool*>(a_storage) = checked != a_component.setting->invertedDisplay;
 		return;
 	}
+	if (value.kind == Kind::Int && a_stored.is_boolean()) {
+		*static_cast<int*>(a_storage) = a_stored.get<bool>() ? 1 : 0;
+		return;
+	}
 	if (!a_stored.is_number())
 		return;
 
@@ -1071,6 +1077,12 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		return;
 	switch (value.kind) {
 	case Kind::Int:
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto choice = std::ranges::find(proxy->choices, number);
+			if (choice == proxy->choices.end())
+				return;
+			number = static_cast<double>(choice - proxy->choices.begin());
+		}
 		*static_cast<int*>(a_storage) = static_cast<int>(number);
 		break;
 	case Kind::Float:
@@ -1106,6 +1118,12 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 	switch (value.kind) {
 	case Kind::Int:
 		number = *static_cast<const int*>(edited);
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto index = static_cast<size_t>(*static_cast<const int*>(edited));
+			if (index >= proxy->choices.size())
+				return {};
+			number = proxy->choices[index];
+		}
 		break;
 	case Kind::Float:
 	case Kind::FloatVector:
@@ -1122,6 +1140,8 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 		return {};
 
 	// The catalog owns the persisted type, so an integer setting never lands as a float literal.
+	if (value.kind == Kind::Int && a_component.setting->valueType == SceneSettingsCatalog::ValueType::Boolean)
+		return json(number != 0.0);
 	return a_component.setting->valueType == SceneSettingsCatalog::ValueType::Integer ?
 	           json(static_cast<std::int64_t>(number)) :
 	           json(number);

@@ -758,6 +758,10 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 		DirectX::XMStoreFloat4x4(&dd.InvShadowProj[i], invProj);
 	}
 
+	dd.FocusShadowCount = 0;
+	if (!lightData.drawFocusShadows)
+		return;
+
 	// Focus shadow matrices (one per active focus actor; engine writes them
 	// to focusShadowmapDescriptors[i].lightTransform during its per-cascade
 	// render). The shader samples kSHADOWMAPS slice (4 + i) for each entry
@@ -775,7 +779,6 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 	// this slice" and skips sampling. FocusShadowCount is the upper iteration
 	// bound (last enabled index + 1) so the shader still exits early when
 	// trailing slots are empty.
-	dd.FocusShadowCount = 0;
 	for (uint32_t i = 0; i < focusCount; i++) {
 		const auto& desc = lightData.focusShadowmapDescriptors[i];
 		if (!desc.isEnabled)
@@ -1053,11 +1056,14 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 			[](Feature* feature) { return feature->OnReflectionsRenderBegin(); });
 		state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 		func(camera, draw.faceMask, draw.arg3, draw.clearScenes, draw.arg5);
+		WaterReflectionCubemapFix::OnCubemapRendered();
 		globals::features::viewAtmosphere.Unbind();
 		state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 	};
 	const WaterReflectionSchedule::Draw draw{ faceMask, a3, clearScenes, a5 };
 	if (auto* schedule = GetWaterReflectionSchedule(camera)) {
+		if (draw.clearScenes && WaterReflectionCubemapFix::UpdateCaptureOrigin(camera))
+			schedule->RestartAtGround();
 		schedule->Submit(draw, render);
 	} else {
 		render(draw);

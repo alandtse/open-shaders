@@ -232,30 +232,20 @@ namespace Util
 	RE::NiPoint3 GetAverageEyePosition();
 	RE::NiPoint3 GetEyePosition(int eyeIndex);
 	RE::BSGraphics::ViewData GetCameraData(int eyeIndex);
+	/** @brief The world camera's camera-table entry: the jittered one the scene draws with, else the unjittered one; null if neither exists. */
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry();
 
-	/** @brief Flat (SE/AE) layout of a BSGraphics::State::cameraDataCacheA entry; the universal CommonLib build compiles these fields out. */
+	// Flat world-camera snapshot copied from CommonLib's typed camera table for native scene publication.
 	struct CameraStateEntry
 	{
-		RE::NiCamera* referenceCamera;
-		std::uint64_t pad08;
 		RE::BSGraphics::ViewData viewData;
 		RE::NiPoint3 posAdjust;
-		RE::NiPoint3 currentPosAdjust;
 		RE::NiPoint3 previousPosAdjust;
 		bool useJitter;
-		std::uint32_t numData;
-		std::uint32_t pad28C;
 	};
-	static_assert(offsetof(CameraStateEntry, viewData) == 0x10);
-	static_assert(offsetof(CameraStateEntry, posAdjust) == 0x260);
-	static_assert(offsetof(CameraStateEntry, previousPosAdjust) == 0x278);
-	static_assert(sizeof(CameraStateEntry) == 0x290);
 
-	/**
-	 * @brief The world camera's entry in the engine camera table, which keys entries on (camera, useJitter):
-	 * the jittered entry the scene draws with, else the unjittered one; nullptr in VR, without a graphics state, or when neither exists.
-	 */
-	[[nodiscard]] const CameraStateEntry* GetWorldCameraStateEntry();
+	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
+	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
 
 	/**
 	 * @brief The world camera's per-frame constants rebuilt from its camera-table entry, for work that runs while

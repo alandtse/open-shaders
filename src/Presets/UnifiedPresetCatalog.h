@@ -63,6 +63,8 @@ public:
 		bool hasEffects11 = false;
 		bool hasCSPresets = false;
 		bool hasBaseline = false;
+		bool hasScenePipelineSettings = false;
+		bool hasBaselinePipelineSettings = false;
 		bool hasFormEdits = false;  ///< Ships CS Editor form edits under Forms/; applied as CS content.
 		/// Feature short names the pack's Baseline folder sets, sorted; empty without a baseline payload.
 		std::vector<std::string> baselineFeatures;
@@ -173,9 +175,9 @@ public:
 	/** @brief Enabled presets whose settings conflict with the requested pack. */
 	std::vector<std::string> GetConflictingPacks(const std::string& id) const;
 
-	/** @brief Resolves a relative path against the game directory first, then the active pack root.
+	/** @brief Resolves a UTF-8 settings path against the game directory first, then the active pack root.
 	 *  @return The first existing candidate, or the path unchanged when neither exists. */
-	std::filesystem::path ResolveActivePackPath(const std::filesystem::path& path) const;
+	std::filesystem::path ResolveActivePackPath(std::string_view utf8Path) const;
 
 	/** @brief The pack with this id, or null. */
 	PackInfo* FindPack(const std::string& id);
@@ -290,6 +292,8 @@ private:
 	void ScanInstalledPacks(bool automatic);
 	/** @brief Discovers setting conflicts and selects new scene presets. */
 	void DiscoverSceneActivation(bool automatic);
+	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
+	void UpdatePackPipeline();
 	/** @brief Adds provider-owned library and legacy payloads not covered by unified packs. */
 	void DiscoverProviderPresets();
 	/** @brief Switches to the pipeline a pack chose, recording it as the pack layer's choice; the caller persists.

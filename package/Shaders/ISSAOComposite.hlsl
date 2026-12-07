@@ -186,7 +186,11 @@ PS_OUTPUT main(PS_INPUT input)
 	bool isGeometryDepth = depth < GeometryDepthMax;
 
 #	if defined(APPLY_FOG)
-	if (!SharedData::PostWaterComposite) {
+	bool applyFog = !SharedData::PostWaterComposite;
+#		if defined(EXP_HEIGHT_FOG)
+	applyFog = applyFog || (isGeometryDepth && ExponentialHeightFog::ShouldLayerVanillaFog());
+#		endif
+	if (applyFog) {
 		// Fog colours are linear radiance, matching the forward Lighting path which fogs before encoding.
 		composedColor.xyz = PreExposure::Decode(composedColor.xyz);
 		float fogDistanceFactor = (2 * CameraNearFar.x * CameraNearFar.y) / ((CameraNearFar.y + CameraNearFar.x) - (2 * (1.01 * depth - 0.01) - 1) * (CameraNearFar.y - CameraNearFar.x));
@@ -207,7 +211,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(EXP_HEIGHT_FOG)
 		bool exponentialHeightFogEnabled = SharedData::exponentialHeightFogSettings.enabled && !SharedData::InMapMenu;
 		float4 exponentialHeightFog = (float4)0;
-		if (exponentialHeightFogEnabled) {
+		if (exponentialHeightFogEnabled && !SharedData::PostWaterComposite) {
 #			if defined(HORIZON_FIX)
 			// The HorizonFix plugin's far water meets the sky at its own horizon, far beyond the far
 			// plane, so the sky is fogged out to that distance to match the water it sits on.
@@ -219,7 +223,9 @@ PS_OUTPUT main(PS_INPUT input)
 			float4 fogScreenPosition = float4(Stereo::ConvertToStereoUV(monoUV, eyeIndex) * SharedData::BufferDim.xy, nativeDepth, 1.0f);
 			exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(positionWS.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, fogScreenPosition);
 		}
-		if (isGeometryDepth || exponentialHeightFogEnabled) {
+		if (SharedData::PostWaterComposite) {
+			composedColor.xyz = Color::BlendFog(composedColor.xyz, fogColor, fogFactor);
+		} else if (isGeometryDepth || exponentialHeightFogEnabled) {
 			float fogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetVanillaFogFade(FogNearColor.w) : FogNearColor.w;
 			float linearFogFade = exponentialHeightFogEnabled ? ExponentialHeightFog::GetLinearVanillaFogFade(FogNearColor.w) : fogFade;
 			float fogSourceScale = exponentialHeightFogEnabled && !isGeometryDepth ? 1.0 : linearFogFade;

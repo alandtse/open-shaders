@@ -7,7 +7,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"({"description":")"
 		R"(Manage {brand}' compiled shader cache. clear, deleteDisk, activeOnly, acceptRebuild, and discardPrevious are queued onto the main thread. restorePrevious queues onto the render thread, matching the UI and its saved configuration access. )"
 		R"(These queued operations are fire-and-forget. backgroundCompile and contentStore apply immediately on the calling (devbench listener) thread. clear: drop the IN-MEMORY cache only; )"
-		R"(with the disk cache enabled shaders reload from Data/ShaderCache rather than recompiling, so this does NOT guarantee a recompile. deleteDisk: delete the on-disk cache AND drop the in-memory cache, )"
+		R"(with the disk cache enabled shaders can reload from the writable cache or the installed precompiled pack. deleteDisk: delete the writable disk caches, bypass the precompiled pack until restart, and drop the in-memory cache, )"
 		R"(forcing a full cold recompile (use this for compile benchmarks). activeOnly: the in-game 'smart clear' -- captures whatever shaders are on screen over two windows, )"
 		R"(then evicts+recompiles just those (needs something rendering; )"
 		R"(a menu-only screen may capture nothing). backgroundCompile: skip the boot-time wait and discard unstarted startup precompiles -- same effect as the in-game 'Skip Compilation' hotkey. Only rendering-requested permutations are queued afterward, with fewer threads; )"

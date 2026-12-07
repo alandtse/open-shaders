@@ -39,7 +39,6 @@ using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
 using ShadowCasterManager::ObjectMotion;
 using ShadowCasterManager::ObjectMovingUntil;
-using ShadowCasterManager::PlayerProtectionCap;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
@@ -573,14 +572,6 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	// A light coming back on is ranked at its live fade at once, not ramped up from its average.
 	REQUIRE(SteadyScoreFade(0.0f, 1.0f) == 1.0f);
 	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
-}
-
-TEST_CASE("PlayerProtectionCap leaves half the slots to the lights in view", "[scm]")
-{
-	REQUIRE(PlayerProtectionCap(16) == 8);
-	REQUIRE(PlayerProtectionCap(127) == 63);
-	REQUIRE(PlayerProtectionCap(1) == 1);
-	REQUIRE(PlayerProtectionCap(0) == 1);
 }
 
 TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")

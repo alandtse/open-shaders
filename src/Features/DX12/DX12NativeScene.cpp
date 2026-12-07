@@ -97,7 +97,7 @@ namespace
 	{
 		if (!IsWorldCameraContext() || !globals::game::shadowState)
 			return false;
-		const auto* entry = Util::GetWorldCameraStateEntry();
+		const auto entry = Util::GetWorldCameraStateEntry();
 		if (!entry || !SamePublishedView(entry->viewData, Util::GetCameraData(0)) || !SamePosition(entry->posAdjust, Util::GetEyePosition(0)))
 			return false;
 		RecordWorldCamera(*entry, entry->useJitter);
@@ -110,7 +110,7 @@ namespace
 			return std::nullopt;
 		auto* graphics = globals::game::graphicsState;
 		const auto& observed = worldCameraObservation;
-		const auto* entry = Util::GetWorldCameraStateEntry();
+		const auto entry = Util::GetWorldCameraStateEntry();
 		if (observed.frame != frame || observed.camera != RE::Main::WorldRootCamera() || !entry ||
 			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
 			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||

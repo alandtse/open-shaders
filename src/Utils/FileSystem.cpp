@@ -657,7 +657,7 @@ namespace Util
 			std::filesystem::directory_iterator iterator(
 				directory, std::filesystem::directory_options::skip_permission_denied, ec);
 			if (ec) {
-				logger::error("[FileSystem] Failed to enumerate {} '{}': {}", context, directory.string(), ec.message());
+				logger::error("[FileSystem] Failed to enumerate {} '{}': {}", context, Util::PathHelpers::ToUtf8(directory), ec.message());
 				return paths;
 			}
 
@@ -667,21 +667,19 @@ namespace Util
 				std::error_code statusError;
 				const bool matches = directories ? entry.is_directory(statusError) : entry.is_regular_file(statusError);
 				if (statusError) {
-					logger::warn("[FileSystem] Could not inspect '{}': {}", entry.path().string(), statusError.message());
+					logger::warn("[FileSystem] Could not inspect '{}': {}", Util::PathHelpers::ToUtf8(entry.path()), statusError.message());
 				} else if (matches) {
 					paths.push_back(entry.path());
 				}
 
 				iterator.increment(ec);
 				if (ec) {
-					logger::error("[FileSystem] Failed while enumerating {} '{}': {}", context, directory.string(), ec.message());
+					logger::error("[FileSystem] Failed while enumerating {} '{}': {}", context, Util::PathHelpers::ToUtf8(directory), ec.message());
 					break;
 				}
 			}
 
-			std::sort(paths.begin(), paths.end(), [](const auto& lhs, const auto& rhs) {
-				return lhs.generic_string() < rhs.generic_string();
-			});
+			std::sort(paths.begin(), paths.end());
 			return paths;
 		}
 

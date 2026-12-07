@@ -1,10 +1,12 @@
 #include "UI.h"
 
 #include "../I18n/I18n.h"
+#include "CSEditor/SceneManager/SceneWidgetBinding.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "D3D.h"
 #include "Feature.h"
 #include "FileSystem.h"
+#include "Form.h"
 #include "Format.h"
 #include "IconsTabler.h"
 #include "MathUtils.h"
@@ -546,6 +548,61 @@ namespace Util
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::max(style.WindowPadding.x, style.PopupRounding), std::max(style.WindowPadding.y, style.PopupRounding)));
 		const SKSE::stl::scope_exit restorePadding([] { ImGui::PopStyleVar(); });
 		return DrawRoundedMenuEntry(false, enabled, true, [&] { return ImGui::BeginMenu(label, enabled); });
+	}
+
+	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace)
+	{
+		const auto editorID = Util::GetFormEditorID(a_worldspace);
+		return !editorID.empty() && std::ranges::any_of(a_list, [&](const std::string& listed) { return !_stricmp(listed.c_str(), editorID.c_str()); });
+	}
+
+	bool WorldspaceListEditor(std::vector<std::string>& a_list, std::mutex& a_mutex)
+	{
+		std::vector<std::string> list;
+		{
+			const std::scoped_lock lock(a_mutex);
+			list = a_list;
+		}
+		const auto commit = [&] {
+			const std::scoped_lock lock(a_mutex);
+			a_list = std::move(list);
+			return true;
+		};
+
+		std::optional<size_t> removed;
+		if (ImGui::BeginTable("##WorldspaceList", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+			ImGui::TableSetupColumn(T("ui.worldspace_list.editor_id", "Worldspace Editor ID"), ImGuiTableColumnFlags_WidthStretch);
+			ImGui::TableSetupColumn("##Remove", ImGuiTableColumnFlags_WidthFixed);
+			ImGui::TableHeadersRow();
+			for (size_t i = 0; i < list.size(); ++i) {
+				// By index, since a hand-edited list may hold duplicates
+				ImGui::PushID(static_cast<int>(i));
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(list[i].c_str());
+				ImGui::TableNextColumn();
+				if (ImGui::SmallButton("X"))
+					removed = i;
+				AddTooltip(T("ui.worldspace_list.remove_tooltip", "Remove from the list"));
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+		if (removed) {
+			list.erase(list.begin() + *removed);
+			return commit();
+		}
+
+		const auto player = globals::game::player;
+		const auto worldspace = player ? player->GetWorldspace() : nullptr;
+		const std::string editorID = Util::GetFormEditorID(worldspace);
+		auto addGuard = DisableGuard(editorID.empty() || IsWorldspaceListed(list, worldspace));
+		const auto addLabel = I18n::GetSingleton()->Format("ui.worldspace_list.add_current", { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
+		if (Button(addLabel.c_str())) {
+			list.push_back(editorID);
+			return commit();
+		}
+		return false;
 	}
 
 	void SeparatorTextWithFont(const char* a_text, Menu::FontRole a_role)
@@ -1301,10 +1358,10 @@ namespace Util
 			return;
 		}
 
-		shaderCache->Clear();
 		if (shaderCache->IsDiskCache()) {
 			shaderCache->DeleteDiskCache();
 		}
+		shaderCache->Clear();
 		shaderCache->ClearContentStore();
 	}
 
@@ -1648,6 +1705,15 @@ namespace Util
 		return changed;
 	}
 
+	bool DrawSettingPreview(const char* label, ImGuiDataType type, void* member, const std::function<bool(const char*)>& draw)
+	{
+		const auto* context = SceneWidgetInterceptor::GetArmedContext();
+		if (!context || !context->baseline)
+			return draw(label);
+		const SceneWidgetBinding::Guard tint(label, SceneWidgetBinding::Value::Scalar(member, type));
+		return draw(label);
+	}
+
 	bool RadioButton(const char* label, unsigned int* storedValue, unsigned int buttonValue)
 	{
 		if (!storedValue)
@@ -1662,10 +1728,10 @@ namespace Util
 		return changed;
 	}
 
-	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount)
+	bool ComboAtStorage(const char* label, const void* storageAddress, int* displayIndex, const char* const* items, int itemCount, std::span<const int> choices)
 	{
 		ActiveControlStorageGuard storageGuard(storageAddress);
-		SettingsControl::ProxyScope sceneProxy(storageAddress, 1.0f);
+		SettingsControl::ProxyScope sceneProxy(storageAddress, 1.0f, choices);
 		return ImGui::Combo(label, displayIndex, items, itemCount);
 	}
 

@@ -124,10 +124,10 @@ pip install git+https://github.com/alandtse/hlslkit.git
 cmake --build ./build/ALL --target prepare_shaders
 
 # Full shader suite validation
-hlslkit-compile --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation.yaml --max-warnings 0 --suppress-warnings X1519
+hlslkit-compile --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation.yaml $(python tools/build-shader-cache.py --print-skip-optimization) --max-warnings 0 --suppress-warnings X1519
 
 # VR-specific validation
-hlslkit-compile --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation-vr.yaml --max-warnings 0 --suppress-warnings X1519
+hlslkit-compile --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation-vr.yaml $(python tools/build-shader-cache.py --print-skip-optimization) --max-warnings 0 --suppress-warnings X1519
 
 # Targeted testing for faster development
 # Test specific base shader

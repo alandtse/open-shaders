@@ -55,22 +55,14 @@ namespace
 
 		const auto* menuScene = RE::UI3DSceneManager::GetSingleton();
 		const auto* accumulator = *globals::game::currentAccumulator.get();
-		if (!menuScene || !menuScene->shadowSceneNode || !accumulator ||
-			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->shadowSceneNode)
+		if (!menuScene || !menuScene->GetRuntimeData().shadowSceneNode || !accumulator ||
+			accumulator->GetRuntimeData().activeShadowSceneNode != menuScene->GetRuntimeData().shadowSceneNode)
 			return;
 
-		const auto scheme = menuScene->currentlightScheme;
+		const auto scheme = menuScene->GetSchemeData().currentlightScheme;
 		if (scheme == RE::INTERFACE_LIGHT_SCHEME::kInventory || scheme == RE::INTERFACE_LIGHT_SCHEME::kInventoryMagic ||
 			scheme == RE::INTERFACE_LIGHT_SCHEME::kBook)
 			descriptor |= menuItem;
-	}
-
-	void DrawEnableCheckbox(const char* label, bool& disableSetting)
-	{
-		bool enableSetting = !disableSetting;
-		if (ImGui::Checkbox(label, &enableSetting)) {
-			disableSetting = !enableSetting;
-		}
 	}
 }
 
@@ -103,15 +95,15 @@ void IBL::DrawSettings()
 		ImGui::Text("%s", T(TKEY("enable_ibl_tooltip"), "Toggle IBL. When enabled, ambient lighting is derived from cubemap spherical harmonics instead of the vanilla system."));
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("enable_ibl_options"), "Enable IBL Options"), ImGuiTreeNodeFlags_None)) {
-		DrawEnableCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), settings.DisableInInteriors);
+		Util::InvertedCheckbox(T(TKEY("enable_in_interiors"), "Enable Interior IBL"), &settings.DisableInInteriors);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_interiors_tooltip"), "Enables IBL in interior cells."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), settings.DisableInWorldMap);
+		Util::InvertedCheckbox(T(TKEY("enable_in_world_map"), "Enable World Map IBL"), &settings.DisableInWorldMap);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_world_map_tooltip"), "Enables IBL while the world map is open."));
 		}
-		DrawEnableCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), settings.DisableInLoadingScreen);
+		Util::InvertedCheckbox(T(TKEY("enable_in_loading_screen"), "Enable Loading Screen IBL"), &settings.DisableInLoadingScreen);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_in_loading_screen_tooltip"), "Enables IBL during loading screens and the main menu."));
 		}
@@ -156,7 +148,6 @@ void IBL::DrawSettings()
 				{ kDALCPlusSkyDirectionalMode, T(TKEY("dalc_mode_dalc_plus_sky_directional"), "DALC + Sky (Directional)") },
 			},
 		};
-		int dalcMode = static_cast<int>(settings.DALCMode);
 
 		auto showDALCModeTooltip = []() {
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -176,9 +167,7 @@ void IBL::DrawSettings()
 			for (const auto& row : dalcModeOptions) {
 				for (const auto& option : row) {
 					ImGui::TableNextColumn();
-					if (ImGui::RadioButton(option.label, &dalcMode, static_cast<int>(option.value))) {
-						settings.DALCMode = static_cast<uint>(dalcMode);
-					}
+					Util::RadioButton(option.label, &settings.DALCMode, option.value);
 					showDALCModeTooltip();
 				}
 			}
@@ -323,7 +312,7 @@ void IBL::ReflectionsPrepass()
 ID3D11ShaderResourceView* IBL::RequestSkyRadiance()
 {
 	lastRadianceRequestFrame = globals::state->frameCount;
-	if (validFaces == kAllCubeFaces)
+	if (validFaces & (1u << D3D11_TEXTURECUBE_FACE_NEGATIVE_Z))
 		return reflectionRadiance->srv.get();
 	if (globals::features::lodShadows.ReplacesTerrainShadows())
 		return nullptr;

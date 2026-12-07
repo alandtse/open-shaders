@@ -24,8 +24,6 @@ public:
 	// First-time setup dialog layout (1080p baseline, scaled by GetUIScale)
 	static constexpr float DIALOG_MIN_WIDTH = 390.0f;
 	static constexpr float DIALOG_MAX_WIDTH = 470.0f;
-	static constexpr float DIALOG_CORNER_ROUNDING = 6.0f;
-	static constexpr float DIALOG_LINE_TIGHTEN = 3.0f;
 
 	// Discord banner scaling constants
 	static constexpr float DISCORD_BANNER_TARGET_WIDTH_RATIO = 0.85f;

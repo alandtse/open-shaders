@@ -257,6 +257,7 @@ namespace SIE
 				if (evictSharedBytecode)
 					shaderMap.erase(entry.key);
 			}
+			ExcludePrecompiledShader(entry.diskPath);
 			EvictShaderResources(entry.shaderType, entry.descriptor, entry.shaderClass, entry.diskPath, IsDiskCache());
 			taskIds.insert(taskId);
 			clearedThisCaptureCycle.insert(taskId);

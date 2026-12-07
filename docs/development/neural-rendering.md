@@ -67,9 +67,10 @@ The shift is rescaled in linear light to leave luminance alone and fades out as 
 display proxy approaches clipping (peak channel 0.85 to 0.98), because a clipped proxy carries no
 usable colour offset. It is multiplicative, so HDR range above the proxy's white is preserved.
 
-The six evaluation parameters are written in `NR::Runtime::Evaluate()`. Committing a tuning edit
-recreates the Feature 18 handles because the runtime can latch appearance tuning
-during creation. Existing config values are preserved when present. Missing or
+The six evaluation parameters are written in `NR::Runtime::Evaluate()`. The runtime reads style,
+intensity, tone, structure and skin at every evaluate (checked in game on 310.8 and 310.9.16), so
+editing them keeps the Feature 18 handles; only **Use NGX Automatic Mask** recreates them.
+Existing config values are preserved when present. Missing or
 invalid values use the defaults above and are bounded to the documented ranges.
 **Restore NR Defaults** resets all seven controls; **Reset NR History** invalidates
 both eye histories without changing tuning.
@@ -561,8 +562,18 @@ unless developer mode forces it through for evaluation as described under
 
 The NVIDIA-signed 310.9.16.0 `nvngx_dlssnr.dll` (SHA-256
 `2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F`) is pinned in
-`NR::kValidatedRuntimeSha256`. Any other 310.9.x build is accepted by version only, so it loads in developer
-mode or with **Use This Build Anyway**.
+`NR::kValidatedRuntimeSha256`, and so is the
+[openNR](https://github.com/clshortfuse/openNR) `compat-fp16-310.9.16` rebuild of it (SHA-256
+`CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED`, the profile's reference output,
+also distributed as `nvngx_dlssnr_compat-fp16-310.9.16-cuda13.4.3`). That build is unsigned; it keeps
+NVIDIA's RTX 50 kernels and weights and adds the FP16 kernels RTX 20, 30 and 40 cards need, which the
+NVIDIA build lacks. Its in-game check ran on an RTX 5090, which uses those RTX 50 kernels, so the
+channel order of its RTX 20 to 40 kernels is not verified here. Any other 310.9.x build is accepted by version only, so it loads in
+developer mode or with **Use This Build Anyway**.
+
+No build is preferred automatically: the pass loads the one selected under **Runtime Build**, by default
+the file directly in the Streamline folder. On RTX 50 cards prefer the NVIDIA-signed build; on RTX 20
+to 40 cards use the compat build.
 
 The runtime ships two networks chosen at feature creation by `DLSSNR.Hint.Render.Preset`.
 `Tuning::modelPreset` writes 1 (the original 310.8 network, the default) or 2 (the newest, faster one), and

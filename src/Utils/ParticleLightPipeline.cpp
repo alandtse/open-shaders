@@ -731,7 +731,7 @@ namespace ParticleLighting
 						continue;
 
 					std::uint32_t numVertices = static_cast<std::uint32_t>(particleData->GetActiveVertexCount());
-					const std::uint32_t runtimeMaxVertices = static_cast<std::uint32_t>(particleRuntimeData.maxNumVertices);
+					const std::uint32_t runtimeMaxVertices = static_cast<std::uint32_t>(particleData->maxNumVertices);
 					const std::uint32_t runtimeNumVertices = static_cast<std::uint32_t>(particleRuntimeData.numVertices);
 					if (runtimeMaxVertices == 0)
 						continue;
@@ -885,9 +885,9 @@ namespace ParticleLighting
 				if (!data)
 					continue;
 				auto& raw = data->GetParticlesRuntimeData();
-				if (!raw.radii || !raw.sizes || !raw.positions || !raw.maxNumVertices)
+				if (!raw.radii || !raw.sizes || !raw.positions || !data->maxNumVertices)
 					continue;
-				uint32_t count = std::min(uint32_t(data->GetActiveVertexCount()), uint32_t(raw.maxNumVertices));
+				uint32_t count = std::min(uint32_t(data->GetActiveVertexCount()), uint32_t(data->maxNumVertices));
 				if (raw.numVertices)
 					count = std::min(count, uint32_t(raw.numVertices));
 				count = std::min(count, uint32_t(std::max(1, controls.MaxParticlesPerEmitter)));
