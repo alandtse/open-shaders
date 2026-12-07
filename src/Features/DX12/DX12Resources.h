@@ -266,10 +266,17 @@ private:
 	{
 		std::shared_ptr<std::atomic<bool>> invalidated;
 		std::vector<uint32_t> sortedReferences;
+		size_t observedCount = 0;
 	};
 	std::atomic<std::shared_ptr<const CaptureWatch>> captureWatch;
+	std::mutex submittedCaptureMutex;
+	std::vector<std::pair<DX12::SubcellKey, std::shared_ptr<const CaptureWatch>>> submittedCaptureWatches;
+	std::atomic<bool> hasSubmittedCaptureWatches{ false };
 	void InvalidateCapturedReference(uint32_t formID);
 	bool CaptureInvalidated() const;
+	void TrackSubmittedCapture(DX12::SubcellKey key, std::shared_ptr<const CaptureWatch> watch);
+	bool SubmittedCaptureInvalidated(DX12::SubcellKey key, bool consume);
+	void ClearSubmittedCaptureWatches();
 	std::optional<LoadingDestination> queuedDestination;
 	std::atomic<std::shared_ptr<const LoadingDestination>> loadingDestination;
 	std::atomic<bool> loadingActive{ false };

@@ -894,9 +894,48 @@ void DX12Resources::DataLoaded()
 
 void DX12Resources::InvalidateCapturedReference(uint32_t formID)
 {
-	const auto watch = captureWatch.load(std::memory_order_acquire);
-	if (watch && DX12::CaptureAffected(watch->sortedReferences, formID))
-		watch->invalidated->store(true, std::memory_order_release);
+	const auto invalidate = [formID](const auto& watch) {
+		if (watch && DX12::CaptureAffected(watch->sortedReferences, formID))
+			watch->invalidated->store(true, std::memory_order_release);
+	};
+	invalidate(captureWatch.load(std::memory_order_acquire));
+	if (hasSubmittedCaptureWatches.load(std::memory_order_acquire)) {
+		std::scoped_lock lock(submittedCaptureMutex);
+		for (const auto& entry : submittedCaptureWatches)
+			invalidate(entry.second);
+	}
+}
+
+void DX12Resources::TrackSubmittedCapture(DX12::SubcellKey key, std::shared_ptr<const CaptureWatch> watch)
+{
+	if (!watch)
+		return;
+	std::scoped_lock lock(submittedCaptureMutex);
+	submittedCaptureWatches.emplace_back(key, std::move(watch));
+	hasSubmittedCaptureWatches.store(true, std::memory_order_release);
+}
+
+bool DX12Resources::SubmittedCaptureInvalidated(DX12::SubcellKey key, bool consume)
+{
+	if (!hasSubmittedCaptureWatches.load(std::memory_order_acquire))
+		return false;
+	std::scoped_lock lock(submittedCaptureMutex);
+	const auto found = std::ranges::find_if(submittedCaptureWatches, [&](const auto& entry) { return entry.first == key; });
+	if (found == submittedCaptureWatches.end())
+		return false;
+	const bool invalidated = found->second->invalidated->load(std::memory_order_acquire);
+	if (consume) {
+		submittedCaptureWatches.erase(found);
+		hasSubmittedCaptureWatches.store(!submittedCaptureWatches.empty(), std::memory_order_release);
+	}
+	return invalidated;
+}
+
+void DX12Resources::ClearSubmittedCaptureWatches()
+{
+	std::scoped_lock lock(submittedCaptureMutex);
+	submittedCaptureWatches.clear();
+	hasSubmittedCaptureWatches.store(false, std::memory_order_release);
 }
 
 bool DX12Resources::CaptureInvalidated() const
@@ -980,6 +1019,7 @@ void DX12Resources::CancelPreparationWork()
 	interiorBatch.reset();
 	sceneCapture.reset();
 	captureWatch.store(nullptr, std::memory_order_release);
+	ClearSubmittedCaptureWatches();
 	workerRestarts = 0;
 	workerUnavailable = false;
 	if (worker) {
@@ -1361,6 +1401,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		interiorBatch.reset();
 		sceneCapture.reset();
 		captureWatch.store(nullptr, std::memory_order_release);
+		ClearSubmittedCaptureWatches();
 		if (!DX12::CanRestartPreparationWorker(workerRestarts)) {
 			reportUnavailable();
 			return;
@@ -1383,6 +1424,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		interiorBatch.reset();
 		sceneCapture.reset();
 		captureWatch.store(nullptr, std::memory_order_release);
+		ClearSubmittedCaptureWatches();
 	}
 	inFlightSize = neighborhood->size;
 	const auto activeMissing = [&] {
@@ -1395,10 +1437,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	std::erase_if(inFlight, [&](const auto& key) {
 		const bool active = std::ranges::contains(neighborhood->requested, key);
 		const bool predictive = std::ranges::contains(neighborhood->predictive, key);
-		if (active || (predictive && !needActive))
+		if ((active || (predictive && !needActive)) && !SubmittedCaptureInvalidated(key, false))
 			return false;
 		worker->Cancel(key);
 		target.CancelPending(key);
+		SubmittedCaptureInvalidated(key, true);
 		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
@@ -1424,6 +1467,10 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		if (admitted == inFlight.end())
 			continue;
 		inFlight.erase(admitted);
+		if (SubmittedCaptureInvalidated(key, true)) {
+			target.CancelPending(key);
+			continue;
+		}
 		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
 			const bool invalidated = CaptureInvalidated();
@@ -1550,6 +1597,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		}
 		try {
 			std::optional<DX12::ScenePrepRequest> task;
+			std::shared_ptr<const CaptureWatch> completedWatch;
 			if (interiorBatch && !consolidate) {
 				task.emplace();
 				task->key = *key;
@@ -1571,18 +1619,26 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					sceneCapture.get(), std::max(1.0, effectiveSliceUs -
 						Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())));
 				if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
-					auto watch = std::make_shared<CaptureWatch>();
-					watch->invalidated = captureWatch.load(std::memory_order_acquire)->invalidated;
-					for (const auto& reference : sceneCapture->references)
-						watch->sortedReferences.push_back(reference.formID);
-					for (const auto& entry : sceneCapture->exteriorCells)
-						watch->sortedReferences.push_back(entry.formID);
+					const auto previous = captureWatch.load(std::memory_order_acquire);
+					size_t observedCount = sceneCapture->references.size() + sceneCapture->exteriorCells.size();
 					for (const auto& refs : sceneCapture->exteriorReferences)
-						for (const auto& reference : refs)
+						observedCount += refs.size();
+					if (previous && observedCount != previous->observedCount) {
+						auto watch = std::make_shared<CaptureWatch>();
+						watch->invalidated = previous->invalidated;
+						watch->observedCount = observedCount;
+						watch->sortedReferences.reserve(observedCount);
+						for (const auto& reference : sceneCapture->references)
 							watch->sortedReferences.push_back(reference.formID);
-					std::ranges::sort(watch->sortedReferences);
-					watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
-					captureWatch.store(std::move(watch), std::memory_order_release);
+						for (const auto& entry : sceneCapture->exteriorCells)
+							watch->sortedReferences.push_back(entry.formID);
+						for (const auto& refs : sceneCapture->exteriorReferences)
+							for (const auto& reference : refs)
+								watch->sortedReferences.push_back(reference.formID);
+						std::ranges::sort(watch->sortedReferences);
+						watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
+						captureWatch.store(std::move(watch), std::memory_order_release);
+					}
 				}
 				if (sceneCapture && CaptureInvalidated()) {
 					sceneCapture.reset();
@@ -1613,7 +1669,9 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				}
 				const bool retryExterior = world && sceneCapture && !task;
 				sceneCapture.reset();
-				if (!consolidate)
+				if (!consolidate && task)
+					completedWatch = captureWatch.load(std::memory_order_acquire);
+				else if (!consolidate)
 					captureWatch.store(nullptr, std::memory_order_release);
 				if (retryExterior) {
 					target.CancelPending(*key);
@@ -1621,6 +1679,10 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				}
 			}
 			if (task) {
+				if (completedWatch) {
+					TrackSubmittedCapture(*key, completedWatch);
+					captureWatch.store(nullptr, std::memory_order_release);
+				}
 				inFlight.push_back(*key);
 				bool admitted = false;
 				try {
@@ -1639,12 +1701,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					continue;
 				}
 				inFlight.pop_back();
+				SubmittedCaptureInvalidated(*key, true);
 				captureWatch.store(nullptr, std::memory_order_release);
 				// Backpressure is not a failed tile; let the next capture retry when scheduler/memory capacity becomes available.
 				target.CancelPending(*key);
 				break;
 			}
 		} catch (const std::bad_alloc&) {
+			SubmittedCaptureInvalidated(*key, true);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
 			if (consolidate) {
@@ -1661,10 +1725,12 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			target.Publish(std::move(deferred));
 			break;
 		} catch (const std::exception& error) {
+			SubmittedCaptureInvalidated(*key, true);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed: {}", error.what());
 		} catch (...) {
+			SubmittedCaptureInvalidated(*key, true);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed");
