@@ -179,7 +179,8 @@ namespace NativeLLF
 			return;
 
 		auto* graphics = globals::game::graphicsState;
-		geometryInventory = graphics ? Get().Get(graphics->GetFrameCount()) : nullptr;
+		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
+		geometryInventory = graphics ? Get().Get(frame) : nullptr;
 		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
 		worldEye = { eye.x, eye.y, eye.z };
 		if (geometryInventory) {
@@ -192,22 +193,24 @@ namespace NativeLLF
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		}
-		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
-		const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
-		const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
-			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
-			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry &&
-			!geometry.FirstPerson && !reflection && property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
-			visibilityAttemptFrame = frame;
-			globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
+			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry && !geometry.FirstPerson) {
+			const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
+				static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+			if (!reflection) {
+				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
+				if (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+					visibilityAttemptFrame = frame;
+					globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
+				}
+			}
 		}
 	}
 
 	void LightingRenderer::PopulateGeometry(RE::BSRenderPass* pass)
 	{
 		ClearGeometryLights();
-		if (!pass || !pass->sceneLights)
+		if (!pass || !pass->sceneLights || pass->numLights <= 1)
 			return;
 
 		const bool inWorld = IsWorldGeometry();
@@ -216,7 +219,7 @@ namespace NativeLLF
 
 		const auto eye = inWorld ? worldEye : Util::GetEyePosition(0);
 		const auto capacity = ClusteredLighting::kStrictLightCapacity;
-		const auto count = pass->numLights ? std::min(uint32_t(pass->numLights - 1), capacity) : 0u;
+		const auto count = std::min(uint32_t(pass->numLights - 1), capacity);
 		const bool interior = Util::IsInterior();
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
