@@ -100,7 +100,7 @@ namespace NativeLLF
 			return result;
 		}
 
-		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, uint32_t& authoredBase, bool* carried = nullptr) noexcept
+		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, const RE::TESObjectLIGH*& authoredBase, bool* carried = nullptr) noexcept
 		{
 			__try {
 				if (auto* ref = Util::FindSceneOwner(light)) {
@@ -110,7 +110,7 @@ namespace NativeLLF
 					auto* base = ref->GetObjectReference();
 					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {
 						placed = owner;
-						authoredBase = form->GetFormID();
+						authoredBase = form;
 					}
 				}
 			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
@@ -294,7 +294,7 @@ namespace NativeLLF
 		}
 	}
 
-	std::optional<AuthoredLight> Producer::FindMetadata(RE::NiLight* light, std::optional<uint32_t> authoredBaseHint)
+	std::optional<AuthoredLight> Producer::FindMetadata(RE::NiLight* light, std::optional<const RE::TESObjectLIGH*> authoredBaseHint)
 	{
 		{
 			std::scoped_lock lock(metadataMutex);
@@ -304,12 +304,14 @@ namespace NativeLLF
 			}
 		}
 		const auto formID = PointLightFlags::GetRuntimeLightFormID(light);
-		const auto* form = formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr;
+		const auto* base = authoredBaseHint.value_or(nullptr);
+		const auto* form = formID && base && base->GetFormID() == formID ? base :
+			(formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr);
 		if (!form) {
-			uint32_t owner = 0, placed = 0, authoredBase = authoredBaseHint.value_or(0);
+			uint32_t owner = 0, placed = 0;
 			if (!authoredBaseHint)
-				ReadOwner(light, owner, placed, authoredBase);
-			form = authoredBase ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(authoredBase) : nullptr;
+				ReadOwner(light, owner, placed, base);
+			form = base;
 		}
 		if (!form)
 			return std::nullopt;
@@ -1625,7 +1627,7 @@ namespace NativeLLF
 				return;
 			Observation::Live observed;
 			observed.identity = identity;
-			uint32_t authoredBase = 0;
+			const RE::TESObjectLIGH* authoredBase = nullptr;
 			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
 			if (observed.placedID && !preparedCandidates.empty())
 				livePlaced.insert(observed.placedID);

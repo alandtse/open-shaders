@@ -438,7 +438,7 @@ namespace DX12
 			request.loading = a_loading;
 		}
 		const auto elapsedUs = [&] { return Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()); };
-		std::unordered_set<uint32_t> localVisitedRefs;
+		ankerl::unordered_dense::set<uint32_t> localVisitedRefs;
 		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
 
 		const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
@@ -689,7 +689,7 @@ namespace DX12
 							continue;
 						const auto* land = inCore ? extCell->GetRuntimeData().cellLand : nullptr;
 						cells.push_back({ { extCell->GetFormID(), reinterpret_cast<uintptr_t>(extCell),
-							land ? reinterpret_cast<uintptr_t>(land->loadedData) : 0, inCore, false }, extCell });
+							land && land->loadedData ? reinterpret_cast<uintptr_t>(std::addressof(*land->loadedData)) : 0, inCore, false }, extCell });
 					}
 				}
 			}

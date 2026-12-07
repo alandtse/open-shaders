@@ -12,7 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <unordered_set>
+#include <ankerl/unordered_dense.h>
 
 namespace DX12
 {
@@ -104,7 +104,7 @@ namespace DX12
 		};
 		ScenePrepRequest request;
 		SceneCaptureMeshCache meshCache;
-		std::unordered_set<uint32_t> visitedRefs;
+		ankerl::unordered_dense::set<uint32_t> visitedRefs;
 		std::vector<Reference> references;
 		std::vector<ExteriorCell> exteriorCells;
 		std::vector<std::vector<Reference>> exteriorReferences;

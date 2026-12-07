@@ -784,9 +784,10 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		if (cell && cell->GetFormID() != grid->requested.front().scope)
 			return;
 	}
-	if (reference && (reference->IsDynamicForm() || reference->IsActor())) {
+	const bool actorOwned = reference && reference->IsActor();
+	if (reference && (actorOwned || reference->IsDynamicForm())) {
 		// Actor-owned rigid attachments are already captured with the skinned pose.
-		if (!reference->IsActor() && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
+		if (!actorOwned && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
 				if (!characterCasters)

@@ -34,6 +34,8 @@
 #include <ranges>
 #include <stdexcept>
 #include <vector>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace DX12Native
 {
@@ -401,7 +403,7 @@ namespace DX12Native
 
 		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, SkinPartInput* deferred = nullptr)
 		{
-			if (!geometry || geometry->GetAppCulled())
+			if (!geometry)
 				return false;
 			const auto& runtime = geometry->GetGeometryRuntimeData();
 			const auto participation = ClassifyGeometryWithRuntime(*geometry, runtime, false, !mover, UINT32_MAX);
@@ -414,12 +416,14 @@ namespace DX12Native
 				return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out, !mover);
 			const auto* skin = runtime.skinInstance.get();
 			const auto* partitions = skin->skinPartition.get();
-			if (!partitions || !skin->skinData || !skin->bones || !skin->skinData->GetBoneCount() ||
-				!skin->skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||
+			const auto* skinData = skin->skinData.get();
+			const auto authoredBoneCount = skinData ? skinData->GetBoneCount() : 0u;
+			if (!partitions || !skinData || !skin->bones || !authoredBoneCount ||
+				!skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||
 				partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions)
 				return false;
 			// Use the authored bone table for packed byte indices; numMatrices is runtime allocation, not an admission limit.
-			const uint32_t boneCount = std::min<uint32_t>(uint32_t(skin->skinData->GetBoneCount()), 256u);
+			const uint32_t boneCount = std::min<uint32_t>(uint32_t(authoredBoneCount), 256u);
 			if (out.bones.size() + boneCount > kMaxBones)
 				return false;
 
@@ -465,7 +469,7 @@ namespace DX12Native
 			for (uint32_t i = 0; i < boneCount; ++i) {
 				if (!skin->bones[i])
 					continue;
-				const auto transform = skin->bones[i]->world * skin->skinData->GetBoneDataSkinToBone(i);
+				const auto transform = skin->bones[i]->world * skinData->GetBoneDataSkinToBone(i);
 				bones[i] = Rows(transform);
 				validBones[i] = Finite(bones[i]);
 			}
@@ -737,7 +741,9 @@ namespace DX12Native
 				if (!observed || moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
 					return;
 				Snapshot snapshot;
-				if (!CapturePart(&geometry, snapshot, true) || snapshot.parts != 1)
+				const auto* property = runtime.shaderProperty.get();
+				if (!property || property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim) ||
+					!CaptureRigid(geometry, snapshot, false) || snapshot.parts != 1)
 					return;
 				auto mesh = std::make_shared<RigidMesh>();
 				mesh->geometry = RE::NiPointer<RE::BSGeometry>(&geometry);
@@ -904,28 +910,39 @@ namespace DX12Native
 			if (refreshedMoverFrame == frame)
 				return;
 			refreshedMoverFrame = frame;
+			std::unordered_set<const RE::BSGeometry*> observed;
+			std::unordered_map<const RE::TESObjectREFR*, const RE::NiAVObject*> ownerRoots;
 			for (const auto& [key, mesh] : moverMeshes) {
-				if (!mesh || frame - mesh->lastFrame != 1u || !mesh->geometry || mesh->geometry->GetAppCulled())
+				if (!mesh || frame - mesh->lastFrame != 1u || !mesh->geometry ||
+					!observed.insert(mesh->geometry.get()).second || mesh->geometry->GetAppCulled())
 					continue;
 				auto& geometry = *mesh->geometry.get();
 				bool read = false;
 				auto* reference = Util::FindSceneOwner(&geometry, false, &read);
-				if (!read || !reference || !reference->IsDynamicForm() || reference->IsActor() || !reference->Is3DLoaded())
+				if (!read || !reference)
 					continue;
-				const auto* cell = reference->GetParentCell();
-				const auto* world = cell && cell->IsExteriorCell() ? reference->GetWorldspace() : nullptr;
-				if (!cell || !cell->IsAttached() || (cell->IsExteriorCell() && !world) ||
-					scope != (world ? world->GetFormID() : cell->GetFormID()))
+				const auto [owner, inserted] = ownerRoots.try_emplace(reference, nullptr);
+				if (inserted && reference->IsDynamicForm() && !reference->IsActor() && reference->Is3DLoaded()) {
+					const auto* cell = reference->GetParentCell();
+					const bool exterior = cell && cell->IsExteriorCell();
+					const auto* world = exterior ? reference->GetWorldspace() : nullptr;
+					if (cell && cell->IsAttached() && (!exterior || world) &&
+						scope == (world ? world->GetFormID() : cell->GetFormID()))
+						owner->second = reference->Get3D(false);
+				}
+				const auto* referenceRoot = owner->second;
+				if (!referenceRoot)
 					continue;
-				const auto* referenceRoot = reference->Get3D(false);
 				const RE::NiAVObject* ancestor = &geometry;
 				for (uint32_t depth = 0; ancestor && ancestor != referenceRoot && depth < 16u; ++depth)
 					ancestor = ancestor->parent;
-				if (!referenceRoot || ancestor != referenceRoot)
+				if (ancestor != referenceRoot)
 					continue;
 				// Use the previous observation only for identity; read the live transform now.
 				ObserveRigidMover(geometry, frame, scope, false);
 			}
+			TracyPlot("DX12.Characters.MoverOwnerChecks", int64_t(ownerRoots.size()));
+			TracyPlot("DX12.Characters.MoverGeometryChecks", int64_t(observed.size()));
 		}
 
 		void CaptureActorInput(const GraphicsBackend& backend, uint32_t group, uint32_t interval, ActorInput& input)

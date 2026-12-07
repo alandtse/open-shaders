@@ -1568,7 +1568,8 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					captureWatch.store(std::move(watch), std::memory_order_release);
 				}
 				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
-					sceneCapture.get(), effectiveSliceUs);
+					sceneCapture.get(), std::max(1.0, effectiveSliceUs -
+						Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())));
 				if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
 					auto watch = std::make_shared<CaptureWatch>();
 					watch->invalidated = captureWatch.load(std::memory_order_acquire)->invalidated;
