@@ -227,6 +227,7 @@ namespace DX12Native
 		struct ActorWork
 		{
 			NativeActorBackend backend;
+			std::weak_ptr<DX12::TaskScheduler> scheduler;
 			uint32_t frame = 0, scope = 0;
 			std::array<ActorInput, 2> inputs;
 			std::atomic<bool> started{ false }, done{ false };
@@ -649,6 +650,15 @@ namespace DX12Native
 					slot->playerSource.reset();
 					slot->rigidResources.clear();
 				}
+			std::array<bool, 2> capture{};
+			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
+				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
+				const auto& actor = actorFrames[group];
+				capture[group] = !(interval == 2u && actor && actor->allowedAge == 1u &&
+					frame - actor->frame == 1u && actor->Submitted(frame, scope));
+			}
+			if (!capture[0] && !capture[1])
+				return;
 			std::shared_ptr<ActorWork> work;
 			try {
 				work = std::make_shared<ActorWork>();
@@ -662,10 +672,7 @@ namespace DX12Native
 			bool admitted = false;
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
 				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
-				const auto& actor = actorFrames[group];
-				const bool reuseActor = interval == 2u && actor && actor->allowedAge == 1u &&
-					frame - actor->frame == 1u && actor->Submitted(frame, scope);
-				if (!reuseActor) {
+				if (capture[group]) {
 					CaptureActorInput(backend, group, interval, work->inputs[group]);
 					admitted |= work->inputs[group].admitted;
 				}
@@ -677,9 +684,11 @@ namespace DX12Native
 				return;
 			}
 			try {
-				if (auto scheduler = DX12::GetTaskScheduler(); scheduler &&
-					scheduler->TrySubmit(DX12::TaskLane::CharacterPrepare, [owner = this, work] { RunActorWork(owner, work); }))
-					return;
+				if (auto scheduler = DX12::GetTaskScheduler()) {
+					work->scheduler = scheduler;
+					if (scheduler->TrySubmit(DX12::TaskLane::CharacterPrepare, [owner = this, work] { RunActorWork(owner, work); }))
+						return;
+				}
 			} catch (...) {}
 			RunActorWork(this, work);
 		}
@@ -824,7 +833,7 @@ namespace DX12Native
 							input.snapshot = {};
 						work->done.store(true, std::memory_order_release);
 						work->done.notify_all();
-						if (auto scheduler = DX12::PeekTaskScheduler())
+						if (auto scheduler = work->scheduler.lock())
 							scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
 					}
 				} else {
