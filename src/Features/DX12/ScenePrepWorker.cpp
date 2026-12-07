@@ -260,13 +260,14 @@ namespace DX12
 			const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
 			const auto* first = extracted.rawIndices + extracted.firstIndex;
 			std::shared_ptr<const CapturedMeshSlice> mesh;
-			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end() &&
-				(!a_cache.verifyBytes || (found->second->vertices.size() == vertexBytes &&
-					found->second->indices.size() == extracted.indexCount &&
-					std::memcmp(found->second->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) == 0 &&
-					std::memcmp(found->second->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) == 0))) {
-				mesh = found->second;
-			} else {
+			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end())
+				mesh = found->second.lock();
+			if (mesh && a_cache.verifyBytes && (mesh->vertices.size() != vertexBytes ||
+				mesh->indices.size() != extracted.indexCount ||
+				std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 ||
+				std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
+				mesh.reset();
+			if (!mesh) {
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
 				PreparationMemoryReservation meshReservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CaptureCache::Key));
 				if (!meshReservation) {
@@ -402,7 +403,7 @@ namespace DX12
 	std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
-		SceneCaptureProgress* a_progress, double a_sliceUs)
+		SceneCaptureProgress* a_progress, double a_sliceUs, SceneCaptureMeshCache* a_sharedCache)
 	{
 		if (!a_key.scope || !std::ranges::contains(kSubcellSizes, a_size) || !a_cell)
 			return std::nullopt;
@@ -420,8 +421,8 @@ namespace DX12
 		ScenePrepRequest local;
 		auto& request = a_progress ? a_progress->request : local;
 		CaptureCache localCache;
-		auto& captureCache = a_progress ? a_progress->meshCache : localCache;
-		captureCache.verifyBytes = a_progress != nullptr;
+		auto& captureCache = a_sharedCache ? *a_sharedCache : (a_progress ? a_progress->meshCache : localCache);
+		captureCache.verifyBytes = a_sharedCache || a_progress;
 		if (a_progress && a_progress->initialized) {
 			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
 				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {

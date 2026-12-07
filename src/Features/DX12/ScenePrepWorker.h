@@ -81,8 +81,13 @@ namespace DX12
 	struct SceneCaptureMeshCache
 	{
 		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
-		std::map<Key, std::shared_ptr<const CapturedMeshSlice>> meshes;
+		std::map<Key, std::weak_ptr<const CapturedMeshSlice>> meshes;
 		bool verifyBytes = false;
+
+		void Prune()
+		{
+			std::erase_if(meshes, [](const auto& entry) { return entry.second.expired(); });
+		}
 	};
 
 	// Game-phase continuation; no retained engine pointers or iterators.
@@ -129,7 +134,7 @@ namespace DX12
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
-		SceneCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0);
+		SceneCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0, SceneCaptureMeshCache* a_sharedCache = nullptr);
 
 	// Bounded, revision-aware subcell preparation on the shared native executor.
 	class ScenePrepWorker

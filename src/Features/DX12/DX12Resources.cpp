@@ -1018,6 +1018,8 @@ void DX12Resources::CancelPreparationWork()
 {
 	interiorBatch.reset();
 	sceneCapture.reset();
+	sceneCaptureMeshes.reset();
+	sceneCaptureMeshScope = 0;
 	captureWatch.store(nullptr, std::memory_order_release);
 	ClearSubmittedCaptureWatches();
 	workerRestarts = 0;
@@ -1400,6 +1402,8 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		target.CancelPending();
 		interiorBatch.reset();
 		sceneCapture.reset();
+		sceneCaptureMeshes.reset();
+		sceneCaptureMeshScope = 0;
 		captureWatch.store(nullptr, std::memory_order_release);
 		ClearSubmittedCaptureWatches();
 		if (!DX12::CanRestartPreparationWorker(workerRestarts)) {
@@ -1423,6 +1427,8 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		consolidationInFlight.reset();
 		interiorBatch.reset();
 		sceneCapture.reset();
+		sceneCaptureMeshes.reset();
+		sceneCaptureMeshScope = 0;
 		captureWatch.store(nullptr, std::memory_order_release);
 		ClearSubmittedCaptureWatches();
 	}
@@ -1609,6 +1615,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			} else {
 				const auto started = Util::GetQpcTicks();
 				const bool startingCapture = (consolidate || world) && !sceneCapture;
+				if (sceneCaptureMeshScope != scope) {
+					sceneCaptureMeshes.reset();
+					sceneCaptureMeshScope = scope;
+				}
+				if (!sceneCaptureMeshes)
+					sceneCaptureMeshes = std::make_unique<DX12::SceneCaptureMeshCache>();
+				if (!sceneCapture)
+					sceneCaptureMeshes->Prune();
 				if (startingCapture) {
 					sceneCapture = std::make_unique<DX12::SceneCaptureProgress>();
 					auto watch = std::make_shared<CaptureWatch>();
@@ -1617,7 +1631,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				}
 				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
 					sceneCapture.get(), std::max(1.0, effectiveSliceUs -
-						Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())));
+						Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())), sceneCaptureMeshes.get());
 				if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
 					const auto previous = captureWatch.load(std::memory_order_acquire);
 					size_t observedCount = sceneCapture->references.size() + sceneCapture->exteriorCells.size();
@@ -1710,6 +1724,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		} catch (const std::bad_alloc&) {
 			SubmittedCaptureInvalidated(*key, true);
 			sceneCapture.reset();
+			sceneCaptureMeshes.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
 			if (consolidate) {
 				attemptScope = scope;
