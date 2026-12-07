@@ -32,7 +32,6 @@ struct DX12NativeScene final : OverlayFeature
 
 	void DrawSettings() override;
 	void DrawDevSettings();
-	bool ForcePortalStrict() const { return forcePortalStrict.load(std::memory_order_relaxed); }
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
 	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
@@ -108,7 +107,6 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
-	std::atomic<bool> forcePortalStrict{ false };
 	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
 	std::atomic<bool> adaptiveShadowTracing{ true };
 	std::atomic<bool> staticLightGuides{ true };

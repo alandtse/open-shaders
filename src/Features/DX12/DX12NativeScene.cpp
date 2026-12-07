@@ -153,11 +153,6 @@ void DX12NativeScene::DrawDevSettings()
 		bool player = halfRatePlayer.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_player", "Update player caster every other frame"), &player))
 			halfRatePlayer.store(player, std::memory_order_relaxed);
-		ImGui::BeginDisabled(!RTShadowsOverdrive());
-		bool portalStrict = ForcePortalStrict();
-		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
-			forcePortalStrict.store(portalStrict);
-		ImGui::EndDisabled();
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
@@ -345,7 +340,6 @@ void DX12NativeScene::DrawShadowDiagnostic()
 void DX12NativeScene::LoadSettings(json& input)
 {
 	const auto overdrive = input.value("NativeLLF", json::object());
-	forcePortalStrict.store(overdrive.value("ForcePortalStrict", false));
 	rtShadowsOverdrive.store(overdrive.value("RTShadowsOverdrive", false));
 	auto profile = input.value("FullRT", json::object());
 	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
@@ -383,7 +377,6 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
-		{ "ForcePortalStrict", ForcePortalStrict() },
 		{ "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
 }
 
@@ -392,7 +385,6 @@ void DX12NativeScene::RestoreDefaultSettings()
 	staticLightGuides.store(true, std::memory_order_relaxed);
 	softShadows.store(true, std::memory_order_relaxed);
 	shadowSoftness.store(0.65f, std::memory_order_relaxed);
-	forcePortalStrict.store(false);
 	rtShadowsOverdrive.store(false);
 	halfRateNPC.store(false, std::memory_order_relaxed);
 	halfRatePlayer.store(false, std::memory_order_relaxed);
@@ -997,6 +989,11 @@ json DX12NativeScene::GetStatus() const
 			auto lightStatus = NativeLLF::InventoryStatus(*inventory);
 			lightStatus["published"] = inventory->sources.size();
 			lightStatus["shadowEligible"] = inventory->shadowLights.size();
+			const auto policy = DX12Native::ExecutionPolicy(inventory->rtShadowsOverdrive);
+			lightStatus["overdrive"] = inventory->rtShadowsOverdrive;
+			lightStatus["staticReach"] = policy.staticReach;
+			lightStatus["dynamicReach"] = policy.dynamicReach;
+			lightStatus["proximityPercent"] = policy.proximityScale * 100.0f;
 			lightStatus["authoredShadow"] = inventory->authoredShadowCount;
 			lightStatus["inheritedShadow"] = inventory->inheritedShadowCount;
 			lightStatus["countPromotedShadow"] = inventory->promotedShadowCount;

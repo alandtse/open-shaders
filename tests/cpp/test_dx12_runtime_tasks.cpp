@@ -1000,18 +1000,28 @@ TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][r
 	CHECK((kRuntimeCaster & kStaticReceivers) == 0u);
 }
 
-TEST_CASE("Native shadow mode policy separates static reach and dynamic admission", "[dx12][shadow]")
+TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][shadow]")
 {
 	using namespace DX12Native;
-	CHECK(StaticShadowReach(false) == 1.0f);
-	CHECK(StaticShadowReach(true) == 2.0f);
-	CHECK(ShadowEligible(true, false, false));
-	CHECK_FALSE(ShadowEligible(false, false, false));
-	CHECK_FALSE(ShadowEligible(false, true, false));
-	CHECK(ShadowEligible(false, true, true));
-	CHECK(ProximityShadowEligible(109.0 * 109.0, 100.0, false));
-	CHECK_FALSE(ProximityShadowEligible(111.0 * 111.0, 100.0, false));
-	CHECK(ProximityShadowEligible(120.0 * 120.0, 100.0, true));
-	CHECK_FALSE(ProximityShadowEligible(122.0 * 122.0, 100.0, true));
-	CHECK_FALSE(ProximityShadowEligible(0.0, 0.0, false));
+	const auto normal = ExecutionPolicy(false), overdrive = ExecutionPolicy(true);
+	CHECK(normal.staticReach == 1.0f);
+	CHECK(normal.dynamicReach == 1.0f);
+	CHECK(overdrive.staticReach == 2.0f);
+	CHECK(overdrive.dynamicReach == 2.0f);
+	CHECK(normal.Admit(true, true, false));
+	CHECK(normal.Admit(true, false, true));
+	CHECK_FALSE(normal.Admit(false, true, true));
+	CHECK_FALSE(normal.Admit(true, false, false));
+	CHECK(overdrive.Admit(false, true, false));
+	CHECK(overdrive.Admit(false, false, true));
+	CHECK_FALSE(overdrive.Admit(true, false, false));
+	for (const auto policy : { normal, overdrive }) {
+		CHECK(ProximityShadowEligible(99.0 * 99.0, 100.0, policy));
+		CHECK(ProximityShadowEligible(100.0 * 100.0, 100.0, policy));
+		CHECK_FALSE(ProximityShadowEligible(101.0 * 101.0, 100.0, policy));
+		CHECK_FALSE(ProximityShadowEligible(0.0, 0.0, policy));
+	}
+	CHECK(ShadowInfluenceIntersectsTile(-50.0, 100.0, 50.0, 0.0, 0.0, 4096.0));
+	CHECK_FALSE(ShadowInfluenceIntersectsTile(-51.0, 100.0, 50.0, 0.0, 0.0, 4096.0));
+	CHECK(ShadowInfluenceIntersectsTile(-100.0, -100.0, 1.0, -1.0, -1.0, 4096.0));
 }

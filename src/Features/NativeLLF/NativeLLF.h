@@ -53,7 +53,6 @@ namespace NativeLLF
 		uint32_t dirtyBegin = 0, dirtyEnd = 0;
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;
-		bool forcePortalStrict = false;
 		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;

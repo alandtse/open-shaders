@@ -281,10 +281,12 @@ namespace DX12Native
 		};
 		std::shared_ptr<Pipeline> pipeline = std::make_shared<Pipeline>();
 		std::shared_ptr<Build> pending;
-		std::unordered_map<Key, std::shared_ptr<const Entry>, KeyHash> entries;
+		struct CachedEntry { std::shared_ptr<const Entry> entry; uint32_t lastUsed; };
+		std::unordered_map<Key, CachedEntry, KeyHash> entries;
 		VideoMemoryBudget guideBudget;
 		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
+		bool budgetAllowsBuild = true;
 		bool failed = false;
 		~StaticGuideCache()
 		{
@@ -316,7 +318,7 @@ namespace DX12Native
 						}
 					}
 #endif
-					entries.insert_or_assign(pending->entry->key, pending->entry);
+					entries.insert_or_assign(pending->entry->key, CachedEntry{ pending->entry, frame });
 					pending.reset();
 				} else if (!pending->submitted) {
 					pending.reset();
@@ -343,8 +345,14 @@ namespace DX12Native
 				keys[i] = key;
 				wanted.insert(key);
 			}
-			std::erase_if(entries, [&](const auto& entry) { return !wanted.contains(entry.first); });
-			// Evict lower-priority lights under memory pressure; submitted readers retain their immutable leases.
+			// Admission and mode changes do not invalidate compatible static geometry guides.
+			std::erase_if(entries, [&](const auto& item) {
+				return item.first.scope != scene->scope || item.first.revision != scene->geometryRevision;
+			});
+			for (const auto& key : wanted)
+				if (const auto found = entries.find(key); found != entries.end())
+					found->second.lastUsed = frame;
+			uint64_t excess = 0;
 			if (lastBudgetFrame != frame) {
 				lastBudgetFrame = frame;
 				const auto budget = guideBudget.Query(device.get(), 0);
@@ -352,17 +360,28 @@ namespace DX12Native
 					const auto reserve = (budget.localBudget / 100u) * VideoMemoryBudget::kHeadroomPercent +
 						((budget.localBudget % 100u) * VideoMemoryBudget::kHeadroomPercent) / 100u;
 					const auto target = budget.localBudget - reserve;
-					uint64_t excess = budget.localUsage > target ? budget.localUsage - target : 0;
-					for (size_t i = keys.size(); i > 0 && excess; --i) {
-						if (!keys[i - 1])
-							continue;
-						const auto found = entries.find(*keys[i - 1]);
-						if (found == entries.end())
-							continue;
-						const auto bytes = found->second->allocationBytes;
-						entries.erase(found);
-						excess = excess > bytes ? excess - bytes : 0;
-					}
+					excess = budget.localUsage > target ? budget.localUsage - target : 0;
+				}
+				budgetAllowsBuild = excess == 0;
+			}
+			if (excess || entries.size() > kGuideDescriptors) {
+				std::vector<Key> evictionOrder;
+				evictionOrder.reserve(entries.size());
+				for (const auto& item : entries)
+					evictionOrder.push_back(item.first);
+				std::ranges::sort(evictionOrder, [&](const Key& left, const Key& right) {
+					const bool leftWanted = wanted.contains(left), rightWanted = wanted.contains(right);
+					if (leftWanted != rightWanted)
+						return !leftWanted;
+					return uint32_t(frame - entries.at(left).lastUsed) > uint32_t(frame - entries.at(right).lastUsed);
+				});
+				for (const auto& key : evictionOrder) {
+					if (!excess && entries.size() <= kGuideDescriptors)
+						break;
+					const auto found = entries.find(key);
+					const auto bytes = found->second.entry->allocationBytes;
+					entries.erase(found);
+					excess = excess > bytes ? excess - bytes : 0;
 				}
 			}
 			selection->entries.reserve(entries.size());
@@ -375,23 +394,23 @@ namespace DX12Native
 				const auto& key = *keys[i];
 				const auto found = entries.find(key);
 				if (found == entries.end()) {
-					if (next == UINT32_MAX)
+					if (next == UINT32_MAX && inventory.shadowEmitters[i][1][2] > 0.0f)
 						next = i;
 					continue;
 				}
 				const auto [slot, inserted] = mapped.try_emplace(key, uint32_t(selection->entries.size()));
 				if (inserted)
-					selection->entries.push_back(found->second);
+					selection->entries.push_back(found->second.entry);
 				selection->mapping[i] = slot->second;
 				++matched;
 			}
 			uint64_t residentBytes = 0;
 			for (const auto& entry : entries)
-				residentBytes += entry.second->allocationBytes;
+				residentBytes += entry.second.entry->allocationBytes;
 			TracyPlot("NativeLLF.staticGuideResident", int64_t(entries.size()));
 			TracyPlot("NativeLLF.staticGuideResidentBytes", int64_t(residentBytes));
 			TracyPlot("NativeLLF.staticGuideMappedLights", int64_t(matched));
-			if (!failed && !pending && next != UINT32_MAX &&
+			if (!failed && !pending && budgetAllowsBuild && next != UINT32_MAX &&
 				(lastRequest == UINT32_MAX || uint32_t(frame - lastRequest) >= kBuildInterval)) {
 				lastRequest = frame;
 				auto job = std::make_shared<Build>();
