@@ -345,6 +345,7 @@ void DX12NativeScene::LoadSettings(json& input)
 	}
 	profile.update(overdrive);
 	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
+	staticLightGuides.store(profile.value("StaticLightGuides", true), std::memory_order_relaxed);
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
@@ -362,6 +363,7 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 		{ "AdaptiveShadowTracing", adaptiveShadowTracing.load(std::memory_order_relaxed) },
+		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
 		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
@@ -371,6 +373,7 @@ void DX12NativeScene::SaveSettings(json& output)
 
 void DX12NativeScene::RestoreDefaultSettings()
 {
+	staticLightGuides.store(true, std::memory_order_relaxed);
 	forcePortalStrict.store(false);
 	rtShadowsOverdrive.store(false);
 	halfRateNPC.store(false, std::memory_order_relaxed);
@@ -539,7 +542,8 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 	if (inventory && inventory->scope == scope) {
 		const DX12Native::ShadowTraceControls controls{
 			.reach = inventory->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f,
-			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed)
+			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+			.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed)
 		};
 		shadows.PrewarmStaticGuides(*shadowBackend, acceleration.GetScene(), inventory, frame, controls);
 	}
@@ -677,6 +681,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
 		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
 		.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed),
 		.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u),
 		.diagnosticOverlay = WantsShadowDiagnostic(),

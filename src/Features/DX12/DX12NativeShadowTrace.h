@@ -32,6 +32,7 @@ namespace DX12Native
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool adaptiveStaticTracing = true;
+		bool staticLightGuides = true;
 		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
 		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;

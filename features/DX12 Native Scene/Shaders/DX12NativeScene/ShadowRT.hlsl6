@@ -329,6 +329,42 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 		return StaticOccluded(ray);
 	const uint phase = StaticValidationPhase & 15u;
 	const bool validate = (phase & 3u) == 0u;
+
+	// Wave64 admits an 8x8 region only when all 4x4 tiles agree on one continuous receiver and prediction.
+	[branch] if (guided && !validate && width == 64u) {
+		const uint2 wholeId = WaveReadLaneAt(surface, 0u);
+		const int wholePrediction = WaveReadLaneAt(prediction, 0u);
+		const float3 wa = WaveReadLaneAt(world, 0u);
+		const float3 wb = WaveReadLaneAt(world, 7u);
+		const float3 wc = WaveReadLaneAt(world, 56u);
+		const float3 wd = WaveReadLaneAt(world, 63u);
+		const float3 wu = wb - wa, wv = wc - wa;
+		const float3 wn = cross(wu, wv);
+		const float wn2 = dot(wn, wn);
+		const float ws = max(length(wu), length(wv));
+		const float wt = 1.05f * min(0.5f, max(0.02f, ws * 0.02f));
+		const float2 wholeUV = float2(local) / 7.0f;
+		const float3 wholeExpected = lerp(lerp(wa, wb, wholeUV.x), lerp(wc, wd, wholeUV.x), wholeUV.y);
+		const float3 we = world - wholeExpected;
+		const bool wholeCoherent = all(surface == wholeId) && prediction == wholePrediction && isfinite(wn2) &&
+			wn2 > 1e-8f && isfinite(ws) && abs(dot(world - wa, wn)) <= wt * sqrt(wn2) &&
+			dot(we, we) <= (1.05f * 1.05f) * max(0.25f, ws * ws * 0.04f);
+		[branch] if (WaveActiveAllTrue(wholeCoherent)) {
+			const bool wholeProbe = (local.x == 0u || local.x == 7u) && (local.y == 0u || local.y == 7u);
+			bool wholeHit = false;
+			[branch] if (wholeProbe)
+				wholeHit = StaticOccluded(ray);
+			const uint wholeValue = wholeHit ? 1u : 0u;
+			const uint p0 = WaveReadLaneAt(wholeValue, 0u);
+			const uint p1 = WaveReadLaneAt(wholeValue, 7u);
+			const uint p2 = WaveReadLaneAt(wholeValue, 56u);
+			const uint p3 = WaveReadLaneAt(wholeValue, 63u);
+			if (p0 == p1 && p0 == p2 && p0 == p3 && p0 == uint(wholePrediction))
+				return p0 != 0u;
+			return wholeProbe ? wholeHit : StaticOccluded(ray);
+		}
+	}
+
 	const uint interiorPhase = phase >> 2u;
 	const uint2 validation = uint2(1u + (interiorPhase & 1u), 1u + (interiorPhase >> 1u));
 	const uint omitted = 1u + ((phase + interiorPhase) % 3u);

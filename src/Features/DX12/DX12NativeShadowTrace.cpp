@@ -273,7 +273,7 @@ namespace DX12Native
 		{
 			auto selection = std::make_shared<Selection>();
 			selection->mapping.resize(count, UINT32_MAX);
-			if (!controls.adaptiveStaticTracing || controls.diagnosticGeometryMask != 0xffu)
+			if (!controls.adaptiveStaticTracing || !controls.staticLightGuides || controls.diagnosticGeometryMask != 0xffu)
 				return selection;
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
@@ -891,7 +891,7 @@ namespace DX12Native
 	{
 		if (!scene || !inventory || scene->scope != inventory->scope || !scene->acceleration || !scene->producerFence)
 			return;
-		if (!controls.adaptiveStaticTracing || controls.diagnosticGeometryMask != 0xffu)
+		if (!controls.adaptiveStaticTracing || !controls.staticLightGuides || controls.diagnosticGeometryMask != 0xffu)
 			return;
 		try {
 			if (!staticGuides)
@@ -940,7 +940,7 @@ namespace DX12Native
 			auto inputs = SelectInputs(requested, inventoryOwner, frame);
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
-				if (controls.adaptiveStaticTracing && controls.diagnosticGeometryMask == 0xffu) {
+				if (controls.adaptiveStaticTracing && controls.staticLightGuides && controls.diagnosticGeometryMask == 0xffu) {
 					if (!staticGuides)
 						staticGuides = std::make_shared<StaticGuideCache>();
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
