@@ -92,6 +92,7 @@ private:
 	bool EnsureShadowBackend();
 	bool CanPrepareNativeFrame() const;
 	void PrepareNativeFrame();
+	void ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t frame, const RE::BSShaderProperty* verifiedProperty);
 	void PrewarmShadowResources(uint32_t frame, uint32_t scope);
 	std::atomic<uint32_t> renderOwnerThread{ 0 };
 	uint32_t preparedNativeFrame = UINT32_MAX, preparedNativeScope = 0;

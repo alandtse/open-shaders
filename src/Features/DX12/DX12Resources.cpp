@@ -1479,8 +1479,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			} else {
 				const auto started = Util::GetQpcTicks();
 				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading);
+				const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
+				TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
+				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > kLoadingCaptureSliceUs));
 				if (scheduler)
-					scheduler->RecordEngineCapture(Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()));
+					scheduler->RecordEngineCapture(captureUs);
 			}
 			if (task) {
 				inFlight.push_back(*key);

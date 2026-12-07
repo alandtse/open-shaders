@@ -44,13 +44,13 @@ namespace DX12Native
 		return result;
 	}
 
-	inline GeometryParticipation ClassifyGeometry(RE::BSGeometry& geometry, bool allowAlphaBake, bool actor = false, uint32_t frame = UINT32_MAX)
+	inline GeometryParticipation ClassifyGeometryWithRuntime(RE::BSGeometry& geometry, const auto& runtime,
+		bool allowAlphaBake, bool actor, uint32_t frame, bool verifiedLightingProperty = false)
 	{
 		if (geometry.GetAppCulled())
 			return { false, false, GeometryRejection::Hidden };
-		const auto& runtime = geometry.GetGeometryRuntimeData();
 		const auto* property = runtime.shaderProperty.get();
-		if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+		if (!property || (!verifiedLightingProperty && property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get()))
 			return { false, false, GeometryRejection::NonLighting };
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		if (property->flags.any(Flag::kRefraction, Flag::kTempRefraction, Flag::kDecal, Flag::kDynamicDecal,
@@ -71,5 +71,10 @@ namespace DX12Native
 		if (!depthWriting && !caster)
 			return { false, false, GeometryRejection::NonSolid };
 		return { depthWriting, caster, GeometryRejection::None };
+	}
+
+	inline GeometryParticipation ClassifyGeometry(RE::BSGeometry& geometry, bool allowAlphaBake, bool actor = false, uint32_t frame = UINT32_MAX)
+	{
+		return ClassifyGeometryWithRuntime(geometry, geometry.GetGeometryRuntimeData(), allowAlphaBake, actor, frame);
 	}
 }

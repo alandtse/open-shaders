@@ -526,10 +526,11 @@ namespace DX12Native
 		}
 
 		// Capture immutable local-space meshes before submission; update mover transforms per frame.
-		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true)
+		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true,
+			const GeometryParticipation* observedParticipation = nullptr)
 		{
 			BeginMoverFrame(frame, scope);
-			const auto participation = ClassifyGeometry(geometry, false);
+			const auto participation = observedParticipation ? *observedParticipation : ClassifyGeometry(geometry, false);
 			if (!participation) {
 				if (std::erase_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; }))
 					++moverRevision;

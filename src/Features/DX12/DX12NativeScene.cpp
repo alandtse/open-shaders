@@ -726,7 +726,7 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	if (!pass->shaderProperty || pass->shaderProperty != pass->geometry->GetGeometryRuntimeData().shaderProperty.get() ||
 		pass->shaderProperty->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 		return nullptr;
-	ObserveRigidCaster(*pass->geometry);
+	ObserveRigidCasterReady(*pass->geometry, globals::game::graphicsState->GetFrameCount(), pass->shaderProperty);
 	AuditCasterCoverage(*pass->geometry);
 	return nullptr;
 }
@@ -737,6 +737,11 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
 		return;
+	ObserveRigidCasterReady(geometry, globals::game::graphicsState->GetFrameCount(), nullptr);
+}
+
+void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t frame, const RE::BSShaderProperty* verifiedProperty)
+{
 	auto* tri = geometry.AsTriShape();
 	if (!tri || geometry.AsDynamicTriShape()) {
 		geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
@@ -748,8 +753,8 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	const uint32_t frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : 0;
-	const auto participation = DX12Native::ClassifyGeometry(geometry, false, false, frame);
+	const auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, runtime, false, false, frame,
+		verifiedProperty && runtime.shaderProperty.get() == verifiedProperty);
 	if (!participation) {
 		if (globals::state && globals::state->IsDeveloperMode())
 			geometryRejectionCounts[size_t(participation.rejection)].fetch_add(1, std::memory_order_relaxed);
@@ -786,12 +791,11 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 			if (scope) {
 				if (!characterCasters)
 					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-				characterCasters->ObserveRigidMover(geometry, globals::game::graphicsState->GetFrameCount(), scope);
+				characterCasters->ObserveRigidMover(geometry, frame, scope, true, &participation);
 			}
 		}
 		return;
 	}
-	const auto* file = reference ? reference->GetFile(0) : nullptr;
 	auto desc = runtime.vertexDesc;
 	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
 		return;
@@ -800,9 +804,11 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
 		return;
 
+	const auto* file = reference ? reference->GetFile(0) : nullptr;
+	const std::string_view filename = file ? file->GetFilename() : std::string_view{};
 	DX12Native::RuntimeGeometryCandidate candidate;
-	candidate.referenceKey = reference && file && !file->GetFilename().empty() ?
-	                             std::format("{:06X}:{}", reference->GetLocalFormID(), file->GetFilename()) :
+	candidate.referenceKey = reference && !filename.empty() ?
+	                             std::format("{:06X}:{}", reference->GetLocalFormID(), filename) :
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
@@ -816,10 +822,10 @@ void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 	candidate.indices = runtime.rendererData->rawIndexData;
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
-			candidate.transform[4 * row + col] = geometry.world.rotate.entry[row][col] * geometry.world.scale;
-	candidate.transform[3] = geometry.world.translate.x;
-	candidate.transform[7] = geometry.world.translate.y;
-	candidate.transform[11] = geometry.world.translate.z;
+			candidate.transform[4 * row + col] = pose[4 + 3 * row + col] * pose[0];
+	candidate.transform[3] = pose[1];
+	candidate.transform[7] = pose[2];
+	candidate.transform[11] = pose[3];
 	geometryCapture.Observe(candidate, frame, grid);
 }
 

@@ -493,8 +493,9 @@ namespace DX12
 			const auto* refFile = a_ref->GetFile(0);
 			const std::string_view plugin = refFile ? refFile->GetFilename() : std::string_view{};
 			const auto* modeled = base->As<RE::TESModel>();
-			const bool hasModelPath = modeled && modeled->GetModel() && modeled->GetModel()[0] != '\0';
-			const auto nifPath = hasModelPath ? NormalizeNifPath(modeled->GetModel()) : std::nullopt;
+			const auto* modelPath = modeled ? modeled->GetModel() : nullptr;
+			const bool hasModelPath = modelPath && modelPath[0] != '\0';
+			const auto nifPath = hasModelPath ? NormalizeNifPath(modelPath) : std::nullopt;
 			const std::string_view nifView = nifPath ? std::string_view(*nifPath) : std::string_view{};
 
 			const auto* stat = base->As<RE::TESObjectSTAT>();
@@ -606,7 +607,8 @@ namespace DX12
 
 						if (inCore && !request.captureBudgetExceeded) {
 							if (const auto* land = extCell->GetRuntimeData().cellLand; land && land->loadedData) {
-								const uint32_t landOwner = land->GetFormID() ? land->GetFormID() : extCell->GetFormID();
+								const uint32_t landID = land->GetFormID();
+								const uint32_t landOwner = landID ? landID : extCell->GetFormID();
 								uint32_t landOrdinal = kTerrainOrdinalBase;
 								for (uint32_t q = 0; q < 4; ++q) {
 									if (auto* meshNode = land->loadedData->mesh[q])
