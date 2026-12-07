@@ -608,7 +608,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		// Capture current poses and refresh known live rigid movers before surface admission.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-		characterCasters->Publish(*backend, frame, scope,
+		characterCasters->Prepare(*backend, frame, scope,
 			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
 			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	}
