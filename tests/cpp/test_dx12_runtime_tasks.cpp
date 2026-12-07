@@ -1027,3 +1027,31 @@ TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][
 	CHECK_FALSE(ShadowInfluenceIntersectsTile(-51.0, 100.0, 50.0, 0.0, 0.0, 4096.0));
 	CHECK(ShadowInfluenceIntersectsTile(-100.0, -100.0, 1.0, -1.0, -1.0, 4096.0));
 }
+
+TEST_CASE("Engine phase requests coalesce and stay with their owning phase", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	EngineRequestQueue<2> queue;
+	EngineRequest first{ { .owner = 1, .revision = 7, .scope = 42 }, 1, 200 };
+	EngineRequest other{ { .owner = 2, .phase = EnginePhase::Render }, 2, 100 };
+	REQUIRE(queue.Request(first));
+	first.priority = 4;
+	first.deadline = 50;
+	REQUIRE(queue.Request(first));
+	REQUIRE(queue.Request(other));
+	CHECK_FALSE(queue.Request({ { .owner = 3 } }));
+	CHECK_FALSE(queue.Take(1, EnginePhase::Render));
+	auto taken = queue.Take(1, EnginePhase::Game);
+	REQUIRE(taken);
+	CHECK(taken->key.revision == 7);
+	CHECK(taken->priority == 4);
+	CHECK(taken->deadline == 50);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game));
+	REQUIRE(queue.Take(2, EnginePhase::Render));
+	const auto stats = queue.Snapshot();
+	CHECK(stats.pending == 0);
+	CHECK(stats.submitted == 2);
+	CHECK(stats.coalesced == 1);
+	CHECK(stats.rejected == 1);
+	CHECK(stats.consumed == 2);
+}

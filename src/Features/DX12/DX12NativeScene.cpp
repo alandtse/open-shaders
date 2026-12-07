@@ -932,7 +932,9 @@ json DX12NativeScene::GetStatus() const
 		status["taskPool"] = { { "capacity", pool.capacity }, { "active", pool.active },
 			{ "peakActive", pool.peakActive }, { "accepting", pool.accepting }, { "loading", pool.loading },
 			{ "shaderCompiling", pool.shaderCompiling }, { "engineCpuFraction", pool.engineCpuFraction },
-			{ "captureEmaUs", pool.captureEmaUs }, { "lanes", std::move(lanes) } };
+			{ "captureEmaUs", pool.captureEmaUs }, { "lanes", std::move(lanes) },
+			{ "engineRequests", { { "pending", pool.engineRequests.pending }, { "submitted", pool.engineRequests.submitted },
+				{ "coalesced", pool.engineRequests.coalesced }, { "rejected", pool.engineRequests.rejected }, { "consumed", pool.engineRequests.consumed } } } };
 	}
 	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
 		json active = json::array();

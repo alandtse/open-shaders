@@ -1,5 +1,7 @@
 #pragma once
 
+#include "DX12EngineRequests.h"
+
 #include <BS_thread_pool.hpp>
 #include <algorithm>
 #include <array>
@@ -80,6 +82,7 @@ namespace DX12
 		std::array<TaskLaneStats, kTaskLaneCount> lanes{};
 		bool loading = false, shaderCompiling = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
+		EngineRequestStats engineRequests;
 	};
 
 	// Lane-bounded scheduler; workers never wait on children or GPU fences.
@@ -105,6 +108,7 @@ namespace DX12
 		TaskScheduler& operator=(const TaskScheduler&) = delete;
 
 		unsigned Capacity() const { return capacity; }
+		EngineRequestQueue<>& EngineRequests() { return engineRequests; }
 
 		bool TrySubmit(TaskLane lane, Task task)
 		{
@@ -195,6 +199,7 @@ namespace DX12
 			result.shaderCompiling = shaderCompiling;
 			result.engineCpuFraction = engineCpuFraction;
 			result.captureEmaUs = captureEmaUs;
+			result.engineRequests = engineRequests.Snapshot();
 			const auto now = tick();
 			for (size_t i = 0; i < kTaskLaneCount; ++i) {
 				result.lanes[i].pending = pending[i].size();
@@ -361,6 +366,7 @@ namespace DX12
 		unsigned runners = 0, active = 0, peakActive = 0;
 		bool accepting = true, loading = false, shaderCompiling = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
+		EngineRequestQueue<> engineRequests;
 		std::unique_ptr<BS::thread_pool<>> pool;
 	};
 

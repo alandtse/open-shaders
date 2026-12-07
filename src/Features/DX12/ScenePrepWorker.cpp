@@ -634,8 +634,26 @@ namespace DX12
 
 	struct ScenePrepWorker::State
 	{
-		explicit State(std::shared_ptr<TaskScheduler> executor) : scheduler(std::move(executor)) {}
+		explicit State(std::shared_ptr<TaskScheduler> executor) : scheduler(std::move(executor)),
+			engineOwner(nextEngineOwner.fetch_add(1, std::memory_order_relaxed)) {}
 		std::shared_ptr<TaskScheduler> scheduler;
+		inline static std::atomic<uint64_t> nextEngineOwner{ 1 };
+		const uint64_t engineOwner;
+		std::atomic<bool> retireFallback{ false };
+
+		void RequestRetirement()
+		{
+			const EngineRequest request{ { .owner = engineOwner, .phase = EnginePhase::Game, .operation = EngineOperation::RetireSceneModels } };
+			if (!scheduler->EngineRequests().Request(request))
+				retireFallback.store(true, std::memory_order_release);
+		}
+
+		bool TakeRetirement()
+		{
+			const bool requested = scheduler->EngineRequests().Take(engineOwner, EnginePhase::Game).has_value();
+			const bool fallback = retireFallback.exchange(false, std::memory_order_acq_rel);
+			return requested || fallback;
+		}
 		mutable std::mutex mutex;
 		std::condition_variable finished;
 		std::vector<std::shared_ptr<Work>> jobs;
@@ -705,6 +723,8 @@ namespace DX12
 			{
 				std::scoped_lock lock(owner->mutex);
 				done = true;
+				if (!retired.empty() || Canceled())
+					owner->RequestRetirement();
 			}
 			owner->finished.notify_all();
 		}
@@ -1256,6 +1276,7 @@ namespace DX12
 	{
 		std::scoped_lock lock(state->mutex);
 		state->generation.fetch_add(1, std::memory_order_acq_rel);
+		state->RequestRetirement();
 	}
 
 	void ScenePrepWorker::Cancel(SubcellKey key)
@@ -1264,10 +1285,14 @@ namespace DX12
 		for (const auto& work : state->jobs)
 			if (work->request.key == key)
 				work->canceled.store(true, std::memory_order_release);
+		state->RequestRetirement();
 	}
 
 	void ScenePrepWorker::DrainRetiredObjects()
 	{
+		if (!state->TakeRetirement())
+			return;
+		ZoneScopedN("DX12::Preparation::EngineRetirement");
 		for (;;) {
 			std::vector<RE::NiPointer<RE::NiObject>> release;
 			{
