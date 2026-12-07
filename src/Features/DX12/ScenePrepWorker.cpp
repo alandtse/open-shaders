@@ -401,7 +401,8 @@ namespace DX12
 
 	std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
-		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading)
+		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
+		InteriorCaptureProgress* a_progress, double a_sliceUs)
 	{
 		if (!a_key.scope || !std::ranges::contains(kSubcellSizes, a_size) || !a_cell)
 			return std::nullopt;
@@ -412,16 +413,24 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		ScenePrepRequest request;
+		if (a_progress && (a_world || !a_consolidate || !a_cell->IsAttached()))
+			return std::nullopt;
+		ScenePrepRequest local;
+		auto& request = a_progress ? a_progress->request : local;
 		CaptureCache captureCache;
-		request.key = a_key;
-		request.size = a_size;
-		request.worldspace = a_world != nullptr;
-		request.predictive = a_predictive;
-		request.corner = a_corner;
-		request.consolidate = a_consolidate && !a_world;
-		request.loading = a_loading;
-
+		if (a_progress && a_progress->initialized) {
+			if (request.key != a_key || request.size != a_size || request.loading != a_loading)
+				return std::nullopt;
+		} else {
+			request.key = a_key;
+			request.size = a_size;
+			request.worldspace = a_world != nullptr;
+			request.predictive = a_predictive;
+			request.corner = a_corner;
+			request.consolidate = a_consolidate && !a_world;
+			request.loading = a_loading;
+		}
+		const auto elapsedUs = [&] { return Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()); };
 		ankerl::unordered_dense::set<uint32_t> visitedRefs;
 
 		const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
@@ -565,7 +574,58 @@ namespace DX12
 			return RE::BSContainer::ForEachResult::kContinue;
 		};
 
-		if (!request.worldspace) {
+		if (a_progress) {
+			using Reference = InteriorCaptureProgress::Reference;
+			const auto enumerate = [&](std::vector<Reference>& refs) {
+				ankerl::unordered_dense::set<uint32_t> seen;
+				a_cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+					if (!ref || ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm())
+						return RE::BSContainer::ForEachResult::kContinue;
+					const auto id = ref->GetFormID();
+					if (!id || seen.contains(id))
+						return RE::BSContainer::ForEachResult::kContinue;
+					if (refs.size() % 256u == 0u &&
+						!HasAvailableSystemMemory(256u * (sizeof(Reference) + 4u * sizeof(uint32_t)))) {
+						request.captureBudgetExceeded = true;
+						return RE::BSContainer::ForEachResult::kStop;
+					}
+					seen.insert(id);
+					refs.push_back({ id, reinterpret_cast<uintptr_t>(ref) });
+					return RE::BSContainer::ForEachResult::kContinue;
+				});
+			};
+			if (!a_progress->initialized) {
+				enumerate(a_progress->references);
+				a_progress->initialized = true;
+			}
+			const auto first = a_progress->next;
+			while (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
+				if (a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
+					break;
+				const auto& entry = a_progress->references[a_progress->next++];
+				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(entry.formID);
+				if (reinterpret_cast<uintptr_t>(ref) != entry.identity || !ref ||
+					ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
+					// An altered inventory cannot certify a whole interior.
+					*a_progress = {};
+					return std::nullopt;
+				}
+				visitRef(ref);
+			}
+			if (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
+				request.captureMs += elapsedUs() / 1000.0;
+				return std::nullopt;
+			}
+			if (!request.captureBudgetExceeded) {
+				std::vector<Reference> current;
+				enumerate(current);
+				if (!request.captureBudgetExceeded && (current != a_progress->references || !a_cell->IsAttached())) {
+					*a_progress = {};
+					return std::nullopt;
+				}
+			}
+			request.enumerationComplete = !request.captureBudgetExceeded && a_cell->IsAttached();
+		} else if (!request.worldspace) {
 			request.enumerationComplete = a_cell->IsAttached();
 			a_cell->ForEachReference(visitRef);
 		} else {
@@ -630,8 +690,8 @@ namespace DX12
 		if (request.lightCapacityExceeded && request.rejectionReasons.size() < kMaxRejectionReasons)
 			request.rejectionReasons.emplace_back("tile light capacity", 1u);
 
-		request.captureMs = Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
-		return request;
+		request.captureMs += elapsedUs() / 1000.0;
+		return std::move(request);
 	}
 
 	struct ScenePrepWorker::State

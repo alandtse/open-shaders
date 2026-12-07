@@ -75,6 +75,21 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 	};
 
+	// Game-phase continuation; no retained engine pointers or iterators.
+	struct InteriorCaptureProgress
+	{
+		struct Reference
+		{
+			uint32_t formID = 0;
+			uintptr_t identity = 0;
+			bool operator==(const Reference&) const = default;
+		};
+		ScenePrepRequest request;
+		std::vector<Reference> references;
+		size_t next = 0;
+		bool initialized = false;
+	};
+
 	struct ScenePrepResult
 	{
 		TilePublication publication;
@@ -91,7 +106,8 @@ namespace DX12
 	// Captures live references, terrain, lights, and unattached model descriptors on the game thread.
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
-		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading);
+		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
+		InteriorCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0);
 
 	// Bounded, revision-aware subcell preparation on the shared native executor.
 	class ScenePrepWorker

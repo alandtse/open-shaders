@@ -943,6 +943,7 @@ void DX12Resources::OnLoadingMenuEvent(bool opening)
 void DX12Resources::CancelPreparationWork()
 {
 	interiorBatch.reset();
+	interiorCapture.reset();
 	workerRestarts = 0;
 	workerUnavailable = false;
 	if (worker) {
@@ -1322,6 +1323,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		consolidationInFlight.reset();
 		target.CancelPending();
 		interiorBatch.reset();
+		interiorCapture.reset();
 		if (!DX12::CanRestartPreparationWorker(workerRestarts)) {
 			reportUnavailable();
 			return;
@@ -1429,9 +1431,20 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	// Whole-interior publication is atomic; internal preparation can fan out across the executor.
 	if (consolidationInFlight)
 		return;
+	if (interiorCapture) {
+		const auto& captured = interiorCapture->request;
+		if (world || !cell || !cell->IsAttached() || !settings.ConsolidateInterior ||
+			captured.key != neighborhood->requested.front() || captured.size != neighborhood->size ||
+			captured.loading != loading || !DX12::AvailablePreparationMemory()) {
+			target.CancelPending(captured.key);
+			interiorCapture.reset();
+			attemptScope = 0;
+		}
+	}
 
 	// Serialize engine observation and bound capture per pump, including loading-time preparation.
 	constexpr double kLoadingCaptureSliceUs = 4000.0;
+	constexpr double kGameplayCaptureSliceUs = 2000.0;
 	const auto captureStarted = Util::GetQpcTicks();
 	const auto captureLimit = loading && scheduler ? std::min(worker->Capacity(), scheduler->CaptureAllowance(true, kLoadingCaptureSliceUs)) : 1u;
 	for (unsigned captured = 0; captured < captureLimit && worker->CanAccept(); ++captured) {
@@ -1450,7 +1463,9 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
 			}
 		}
-		const auto key = target.NextRequest(requestWhole);
+		if (interiorCapture)
+			requestWhole = true;
+		const auto key = interiorCapture ? std::optional{ interiorCapture->request.key } : target.NextRequest(requestWhole);
 		if (!key) {
 			if (inFlight.empty())
 				interiorBatch.reset();
@@ -1478,12 +1493,21 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading);
+				if (consolidate && !interiorCapture)
+					interiorCapture = std::make_unique<DX12::InteriorCaptureProgress>();
+				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
+					interiorCapture.get(), loading ? kLoadingCaptureSliceUs : kGameplayCaptureSliceUs);
 				const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
 				TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
 				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > kLoadingCaptureSliceUs));
 				if (scheduler)
 					scheduler->RecordEngineCapture(captureUs);
+				if (!task && interiorCapture && interiorCapture->initialized) {
+					TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(interiorCapture->references.size() - interiorCapture->next));
+					reportConsolidation("Capturing whole interior");
+					break;
+				}
+				interiorCapture.reset();
 			}
 			if (task) {
 				inFlight.push_back(*key);
@@ -1509,6 +1533,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				break;
 			}
 		} catch (const std::bad_alloc&) {
+			interiorCapture.reset();
 			if (consolidate) {
 				attemptScope = scope;
 				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
@@ -1523,8 +1548,10 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			target.Publish(std::move(deferred));
 			break;
 		} catch (const std::exception& error) {
+			interiorCapture.reset();
 			logger::warn("[DX12Resources] Native scene capture failed: {}", error.what());
 		} catch (...) {
+			interiorCapture.reset();
 			logger::warn("[DX12Resources] Native scene capture failed");
 		}
 		if (consolidate) {
