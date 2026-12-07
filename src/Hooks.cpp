@@ -562,6 +562,9 @@ namespace PostProcessingExtensions
 			auto* state = globals::state;
 			const bool previous = std::exchange(state->inScenePostProcessing, true);
 			func(a1, a2, a3, a4, a5);
+			// The finished scene is available only after the entire image-space pass.
+			// Tonemapping alone is too early: later postprocess passes may replace it.
+			globals::features::nightEye.OnWorldPostProcessed(a3);
 			state->inScenePostProcessing = previous;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -584,10 +587,8 @@ namespace PostProcessingExtensions
 			if (replacesTonemap)
 				func(a1, a2, a3, a4, a5, a6);
 
-			if (state->HandlePostProcessing(input, output)) {
-				globals::features::nightEye.OnWorldPostProcessed(output);
+			if (state->HandlePostProcessing(input, output))
 				return;
-			}
 
 			auto& postProcessing = globals::features::postProcessing;
 			const auto fallback = postProcessing.loaded ? postProcessing.PreProcess(input, output) : std::nullopt;
@@ -603,7 +604,6 @@ namespace PostProcessingExtensions
 				if (!state->inScenePostProcessing)
 					state->SetPostProcessingFallback(previousFallback);
 			}
-			globals::features::nightEye.OnWorldPostProcessed(output);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

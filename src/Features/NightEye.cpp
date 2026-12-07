@@ -486,7 +486,14 @@ void NightEye::DataLoaded()
 
 bool NightEye::ReplacesImageSpaceModifier(const RE::TESImageSpaceModifier* a_modifier) const
 {
-	return loaded && settings.Enabled && postProcessReady.load(std::memory_order_acquire) && a_modifier &&
+	// Do not suppress vanilla until the replacement has actually drawn successfully.
+	// This preserves vanilla Night Eye on missing assets, incompatible targets,
+	// failed compilation, or a postprocessing hook that never runs.
+	const auto* state = globals::state;
+	const bool recentlyDrawn = state && lastDrawnFrame != UINT32_MAX &&
+	                           (state->frameCount == lastDrawnFrame || state->frameCount - lastDrawnFrame == 1);
+	return loaded && settings.Enabled && postProcessReady.load(std::memory_order_acquire) &&
+	       active.load(std::memory_order_acquire) && activation > 0.0f && recentlyDrawn && a_modifier &&
 	       std::ranges::find(imageSpaceModifiers, a_modifier) != imageSpaceModifiers.end();
 }
 
@@ -508,8 +515,14 @@ void NightEye::OnWorldPostProcessed(RE::RENDER_TARGET a_output)
 	const auto& target = globals::game::renderer->GetRuntimeData().renderTargets[a_output];
 	if (!target.texture || !target.RTV)
 		return;
-	lastDrawnFrame = state->frameCount;
-	RenderPostProcess(reinterpret_cast<ID3D11Texture2D*>(target.texture), reinterpret_cast<ID3D11RenderTargetView*>(target.RTV));
+	if (RenderPostProcess(reinterpret_cast<ID3D11Texture2D*>(target.texture), reinterpret_cast<ID3D11RenderTargetView*>(target.RTV))) {
+		lastDrawnFrame = state->frameCount;
+		static bool loggedFirstDraw = false;
+		if (!loggedFirstDraw) {
+			logger::info("[NightEye] First successful fullscreen composite on frame {}", state->frameCount);
+			loggedFirstDraw = true;
+		}
+	}
 }
 
 void NightEye::GameLoaded()
@@ -562,7 +575,9 @@ void NightEye::QueryGame(bool a_actorVision)
 	}
 
 	affiliations.store(std::move(snapshot), std::memory_order_release);
-	active.store(found, std::memory_order_release);
+	const bool wasActive = active.exchange(found, std::memory_order_acq_rel);
+	if (found != wasActive)
+		logger::info("[NightEye] Player Night Eye detection changed: {}", found ? "ACTIVE" : "INACTIVE");
 	queryPending.store(false, std::memory_order_release);
 }
 
@@ -651,15 +666,21 @@ void NightEye::SetupGeometry(RE::BSRenderPass* a_pass)
 	}
 }
 
-void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view)
+bool NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view)
 {
 	if (!loaded || !parameters || !sampler || !blendState || !rasterizerState || !depthStencilState || activation <= 0.0f || !PrepareShaders())
-		return;
+		return false;
 
 	auto* texture = a_texture;
 	auto* view = a_view;
-	if (!texture || !view || !PrepareInput(texture, view))
-		return;
+	if (!texture || !view || !PrepareInput(texture, view)) {
+		static bool warnedTarget = false;
+		if (!warnedTarget) {
+			logger::warn("[NightEye] Fullscreen effect skipped: scene output target is unavailable or incompatible");
+			warnedTarget = true;
+		}
+		return false;
+	}
 
 	const float direction = settings.AnaglyphSwap ? -1.0f : 1.0f;
 	const bool floatInput = inputFormat == DXGI_FORMAT_R16G16B16A16_FLOAT || inputFormat == DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -707,6 +728,7 @@ void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetV
 		context->Draw(3, 0);
 	}
 	globals::profiler->EndPass();
+	return true;
 }
 
 void NightEye::LoadEyeshineMaskTable()
