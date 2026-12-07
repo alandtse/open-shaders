@@ -684,5 +684,16 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(manifest.read_text(), "original")
 
 
+class NativeLLFCachePolicyTests(unittest.TestCase):
+    def test_native_cache_identity(self):
+        self.assertEqual(builder.native_llf_cache_path("Lighting/ABC.pso"), "Lighting/ABC-NativeLLF-Od.pso")
+        self.assertEqual(builder.native_llf_key("Lighting:Pixel:DEFERRED TRUE_PBR "),
+                         "Lighting:Pixel:DEFERRED LIGHT_LIMIT_FIX NATIVE_LLF=1 TRUE_PBR ")
+        self.assertTrue(builder.skips_optimization("Lighting/ABC-NativeLLF-Od.pso"))
+        self.assertTrue(builder.native_llf_candidate("Lighting/ABC.pso", "Lighting.hlsl"))
+        self.assertFalse(builder.native_llf_candidate("Lighting/ABC.vso", "Lighting.hlsl"))
+        self.assertFalse(builder.native_llf_available(ROOT, "VR"))
+
+
 if __name__ == "__main__":
     unittest.main()

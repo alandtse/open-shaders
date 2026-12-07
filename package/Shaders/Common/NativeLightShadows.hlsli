@@ -3,7 +3,7 @@
 #include "Common/NativeLightShadowSlot.hlsli"
 
 #ifdef NATIVE_LLF
-#include "Common/NativeShadowRT.hlsli"
+#include "Common/NativeShadowVisibilityABI.hlsli"
 #	define NATIVE_LIGHT_REGISTER_IMPL(slot) t##slot
 #	define NATIVE_LIGHT_REGISTER(slot) NATIVE_LIGHT_REGISTER_IMPL(slot)
 Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NATIVE_LIGHT_VISIBILITY_SLOT));

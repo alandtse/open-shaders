@@ -780,16 +780,6 @@ namespace SIE
 	// User defines sit in front of the generated ones; cap them so the generated set always fits behind.
 	constexpr size_t kMaxUserShaderDefines = 32;
 
-	// NativeLLF uses FXC /O0, independently of the baseline compile policy.
-	static constexpr uint32_t ApplyNativeLLFOptimization(uint32_t flags, bool nativeLLF)
-	{
-		if (nativeLLF) {
-			constexpr uint32_t optimizationMask = D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_SKIP_OPTIMIZATION;
-			flags = (flags & ~optimizationMask) | D3DCOMPILE_OPTIMIZATION_LEVEL0;
-		}
-		return flags;
-	}
-
 	namespace SShaderCache
 	{
 		static std::string GetShaderString(ShaderClass, const RE::BSShader&, uint32_t, bool = false, const FeatureDefines* = nullptr);
@@ -2165,6 +2155,17 @@ namespace SIE
 			});
 		}
 
+		// NativeLLF is a Lighting pixel-shader consumer; vertex bytecode retains baseline identity.
+		static void RestrictNativeLLFDefine(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
+		{
+			if (shaderClass == ShaderClass::Pixel)
+				return;
+			const auto end = std::remove_if(defines.begin(), defines.end(), [](const auto& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+			std::fill(end, defines.end(), D3D_SHADER_MACRO{});
+		}
+
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
 		{
 			const std::string_view name = shader.fxpFilename;
@@ -2176,15 +2177,16 @@ namespace SIE
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
-			// Use a distinct disk entry so legacy /O3 or /Od blobs cannot bypass /O0.
-			// Baseline permutations retain their original paths and manifest records.
-			std::array<D3D_SHADER_MACRO, 64> defines{};
-			GetShaderDefines(shader, descriptor, std::span{ defines });
-			const auto stateDefines = globals::state->GetDefines();
-			if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
-					return define.first == "NATIVE_LLF";
-				})) {
-				suffix += L"-NativeLLF-O0";
+			// Only native Lighting pixel permutations need a separate /Od cache entry.
+			if (shaderClass == ShaderClass::Pixel && shader.shaderType.get() == RE::BSShader::Type::Lighting) {
+				std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
+				GetShaderDefines(shader, descriptor, std::span{ defines });
+				const auto stateDefines = globals::state->GetDefines();
+				if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
+						return define.first == "NATIVE_LLF";
+					})) {
+					suffix += L"-NativeLLF-Od";
+				}
 			}
 
 			const std::wstring wname(name.begin(), name.end());
@@ -2206,6 +2208,7 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
+			RestrictNativeLLFDefine(shaderClass, defines);
 			if (exclude) {
 				for (auto& define : defines)
 					if (define.Name && exclude->contains(define.Name))
@@ -2507,6 +2510,7 @@ namespace SIE
 			}
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
+			RestrictNativeLLFDefine(shaderClass, std::span{ defines }.subspan(lastIndex));
 
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {
@@ -2536,7 +2540,6 @@ namespace SIE
 
 			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
 			const bool nativeLLF = HasNativeLLFDefine(defines);
-			flags = ApplyNativeLLFOptimization(flags, nativeLLF);
 			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
@@ -3788,9 +3791,6 @@ namespace SIE
 			ownedDefines.emplace_back("WINPC", "");
 			ownedDefines.emplace_back("DX11", "");
 			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
-			flags = ApplyNativeLLFOptimization(flags, std::ranges::any_of(ownedDefines, [](const auto& define) {
-				return define.first == "NATIVE_LLF";
-			}));
 			key.flags = flags;
 
 			const auto source = Util::StandaloneShaderCacheKey::SourceName(srcPath);
