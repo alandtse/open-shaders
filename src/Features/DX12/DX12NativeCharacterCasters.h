@@ -13,6 +13,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SkinnedMesh.h"
+#include "Utils/TracyZones.h"
 #include "Utils/Game.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TESObjectCELL.h"
@@ -329,10 +330,12 @@ namespace DX12Native
 
 		static Snapshot Capture(bool playerOnly)
 		{
+			ZoneScopedN("DX12::Characters::EngineCapture");
 			Snapshot result;
 			uint32_t actors = 0;
-			Util::ForEachLoadedActor([&](RE::Actor* actor) {
-				if (!actor || (actor == RE::PlayerCharacter::GetSingleton()) != playerOnly || !actor->Is3DLoaded() || actors >= kMaxActors || result.parts >= kMaxParts)
+			auto* player = globals::game::player;
+			const auto captureActor = [&](RE::Actor* actor) {
+				if (!actor || actors >= kMaxActors || result.parts >= kMaxParts || !actor->Is3DLoaded())
 					return;
 				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
 				if (!root)
@@ -343,7 +346,19 @@ namespace DX12Native
 						!CapturePart(geometry, result))
 						++result.rejected;
 				});
-			});
+			};
+			if (playerOnly) {
+				ZoneScopedN("DX12::Characters::PlayerCapture");
+				captureActor(player);
+				TracyPlot("DX12.Characters.PlayerActorsCaptured", int64_t(actors));
+			} else {
+				ZoneScopedN("DX12::Characters::NPCCapture");
+				Util::ForEachLoadedActor([&](RE::Actor* actor) {
+					if (actor != player)
+						captureActor(actor);
+				});
+				TracyPlot("DX12.Characters.NPCActorsCaptured", int64_t(actors));
+			}
 			return result;
 		}
 
@@ -578,6 +593,7 @@ namespace DX12Native
 
 		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval, uint32_t group)
 		{
+			ZoneScopedN("DX12::Characters::PublishActor");
 			auto& current = actorFrames[group];
 			auto& slots = actorSlots[group];
 			current.reset();
