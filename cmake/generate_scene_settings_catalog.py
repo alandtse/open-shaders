@@ -5745,6 +5745,8 @@ namespace SceneSettingsCatalog
                 f'\t\t\tif (!candidate)\n\t\t\t\tcontinue;\n'
                 f'{joined_type_checks}\n\t\t}}')
         checks = "\n".join(part for part in [direct_checks, *component_checks] if part)
+        if not checks:
+            continue
         resolver_name = f"Resolve{feature_class}SceneSettingControl"
         feature_blocks.append(f'''\tconst SceneSettingsCatalog::SettingMetadata* {resolver_name}(
 \t\tFeature* feature, const void* valueAddress)

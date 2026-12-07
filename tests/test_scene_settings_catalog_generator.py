@@ -2213,6 +2213,30 @@ void SyntheticFeature::SaveSettings(json& output) { output = settings; }
         self.assertIn("static_cast<ExampleComponent*>", adapters)
         self.assertNotIn("FindSettingsComponent", adapters)
 
+    def test_features_without_addressable_settings_have_no_control_resolver(self):
+        template = next(entry for entry in self.entries if not entry["componentClass"])
+        direct = dict(template, featureClass="AddressableFeature", feature="AddressableFeature",
+                      featureName="Addressable Feature", include="AddressableFeature.h",
+                      path="settings", key="visible", access="settings.visible", addressable=True)
+        hidden = dict(direct, featureClass="MetadataOnlyFeature", feature="MetadataOnlyFeature",
+                      featureName="Metadata Only Feature", include="MetadataOnlyFeature.h",
+                      key="hidden", access="settings.hidden", addressable=False)
+        component = dict(hidden, key="component", componentClass="PrivateComponent",
+                         componentType="Private", componentContainer="components")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            GENERATOR.write_catalog([direct, hidden, component], output)
+            catalog = (output / "SceneSettingsCatalog.generated.cpp").read_text(encoding="utf-8")
+            adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
+                encoding="utf-8")
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "hidden"', catalog)
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "component"', catalog)
+        self.assertNotIn("ResolveMetadataOnlyFeatureSceneSettingControl", adapters)
+        self.assertNotIn("registeredMetadataOnlyFeatureSceneSettings", adapters)
+        self.assertIn("ResolveAddressableFeatureSceneSettingControl", adapters)
+        self.assertIn("registeredAddressableFeatureSceneSettings", adapters)
+        self.assertIn("&typedFeature->settings.visible", adapters)
+
     def test_persisted_vectors_and_arrays_are_cataloged_as_scalar_components(self):
         vector_entries = [
             entry for entry in self.entries
