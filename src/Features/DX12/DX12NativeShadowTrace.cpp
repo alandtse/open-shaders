@@ -1276,13 +1276,16 @@ namespace DX12Native
 							const auto completed = fence->GetCompletedValue();
 							if (completed == UINT64_MAX)
 								throw std::runtime_error("Native shadow producer device removed");
-							if (completed < value)
+							const bool pending = completed < value;
+							if (pending)
 								DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
+							return pending;
 						};
-						waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
+						[[maybe_unused]] const bool sceneWait = waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
 						// Character construction can run on a separate direct queue. Its immutable publication owns the exact producer fence and value.
-						if (slot->characters)
-							waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
+						[[maybe_unused]] const bool characterWait = slot->characters && waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
+						TracyPlot("NativeLLF.sceneProducerQueueWait", int64_t(sceneWait));
+						TracyPlot("NativeLLF.characterProducerQueueWait", int64_t(characterWait));
 						ID3D12CommandList* lists[]{ command };
 						requested.commandQueue->ExecuteCommandLists(1, lists);
 						job->submitted = true;

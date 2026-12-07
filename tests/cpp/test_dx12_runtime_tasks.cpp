@@ -73,6 +73,23 @@ TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with c
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
 }
 
+TEST_CASE("Normal reserves worker headroom while Overdrive preserves full background concurrency", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(BackgroundTaskLimit(1, false, 1.0, true, false) == 1);
+	CHECK(BackgroundTaskLimit(4, false, 0.0, false, false) == 2);
+	CHECK(BackgroundTaskLimit(4, true, 0.0, false, false) == 4);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false) == 8);
+	CHECK(BackgroundTaskLimit(8, false, 0.95, false, false) == 4);
+	CHECK(BackgroundTaskLimit(8, true, 0.0, true, false) == 2);
+	CHECK(BackgroundTaskLimit(8, false, 0.95, true, true) == 8);
+	CHECK(IsBackgroundTask(TaskLane::ScenePrepare));
+	CHECK(IsBackgroundTask(TaskLane::StaticGuide));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::Acceleration));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::SurfaceVisibility));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::CharacterPrepare));
+}
+
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
 {
 	using namespace DX12;

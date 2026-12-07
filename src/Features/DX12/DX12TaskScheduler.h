@@ -51,6 +51,25 @@ namespace DX12
 		return lane == TaskLane::SceneModel || lane == TaskLane::AlphaBake || lane == TaskLane::CharacterPrepare ? 1u : capacity;
 	}
 
+	// Reserve native worker headroom for frame-critical producers without changing shadow admission or the physical pool.
+	constexpr bool IsBackgroundTask(TaskLane lane)
+	{
+		return lane == TaskLane::SceneDecode || lane == TaskLane::SceneModel || lane == TaskLane::ScenePrepare ||
+			lane == TaskLane::StaticGuide || lane == TaskLane::AlphaBake;
+	}
+
+	constexpr unsigned BackgroundTaskLimit(unsigned capacity, bool loading, double engineCpu, bool compiling, bool overdrive)
+	{
+		capacity = std::max(1u, capacity);
+		if (overdrive)
+			return capacity;
+		if (compiling)
+			return std::max(1u, capacity / 4u);
+		if (engineCpu >= 0.9 || (!loading && capacity <= 4u))
+			return std::max(1u, capacity / 2u);
+		return capacity;
+	}
+
 	constexpr size_t TaskLaneQueueLimit(TaskLane lane, unsigned capacity = 1u)
 	{
 		switch (lane) {
@@ -84,6 +103,7 @@ namespace DX12
 		bool loading = false, shaderCompiling = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
 		EngineRequestStats engineRequests;
+		unsigned backgroundLimit = 0, backgroundActive = 0;
 	};
 
 	// Lane-bounded scheduler; workers never wait on children or GPU fences.
@@ -154,11 +174,13 @@ namespace DX12
 			loading = value;
 		}
 
-		void SetPressure(double engineCpu, bool compiling)
+		unsigned SetPressure(double engineCpu, bool compiling, bool overdriveMode = false)
 		{
 			std::scoped_lock lock(mutex);
 			engineCpuFraction = std::clamp(engineCpu, 0.0, 1.0);
 			shaderCompiling = compiling;
+			overdrive = overdriveMode;
+			return BackgroundLimitLocked();
 		}
 
 		void RecordEngineCapture(double us)
@@ -207,6 +229,8 @@ namespace DX12
 			result.engineCpuFraction = engineCpuFraction;
 			result.captureEmaUs = captureEmaUs;
 			result.engineRequests = engineRequests.Snapshot();
+			result.backgroundLimit = BackgroundLimitLocked();
+			result.backgroundActive = backgroundActive;
 			const auto now = tick();
 			for (size_t i = 0; i < kTaskLaneCount; ++i) {
 				result.lanes[i].pending = pending[i].size();
@@ -248,10 +272,16 @@ namespace DX12
 				double(end - start) * 1'000'000.0 / double(ticksPerSecond) : 0.0;
 		}
 
+		unsigned BackgroundLimitLocked() const
+		{
+			return BackgroundTaskLimit(capacity, loading, engineCpuFraction, shaderCompiling, overdrive);
+		}
+
 		bool RunnableLocked(TaskLane lane) const
 		{
 			const auto i = static_cast<size_t>(lane);
-			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity);
+			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity) &&
+				(!IsBackgroundTask(lane) || backgroundActive < BackgroundLimitLocked());
 		}
 
 		bool HasRunnableLocked() const
@@ -320,6 +350,8 @@ namespace DX12
 					entry = std::move(pending[i].front());
 					pending[i].pop_front();
 					++counters[i].active;
+					if (IsBackgroundTask(lane))
+						++backgroundActive;
 					concurrent = ++active;
 					peakActive = std::max(peakActive, concurrent);
 					isLoading = loading && engineCpuFraction < 0.9 && !shaderCompiling;
@@ -346,6 +378,8 @@ namespace DX12
 					std::scoped_lock lock(mutex);
 					auto& stats = counters[static_cast<size_t>(lane)];
 					--stats.active;
+					if (IsBackgroundTask(lane))
+						--backgroundActive;
 					--active;
 					++stats.completed;
 					stats.failed += failed;
@@ -370,8 +404,8 @@ namespace DX12
 		std::array<std::deque<Entry>, kTaskLaneCount> pending;
 		std::array<TaskLaneStats, kTaskLaneCount> counters{};
 		size_t cursor = 0;
-		unsigned runners = 0, active = 0, peakActive = 0;
-		bool accepting = true, loading = false, shaderCompiling = false;
+		unsigned runners = 0, active = 0, peakActive = 0, backgroundActive = 0;
+		bool accepting = true, loading = false, shaderCompiling = false, overdrive = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
 		EngineRequestQueue<> engineRequests;
 		std::unique_ptr<BS::thread_pool<>> pool;

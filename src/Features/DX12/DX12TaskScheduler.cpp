@@ -1,6 +1,7 @@
 #include "DX12TaskScheduler.h"
 
 #include "DX12Control.h"
+#include "DX12NativeScene.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "Utils/PerfUtils.h"
@@ -83,6 +84,7 @@ namespace DX12
 				const auto logical = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 				service.scheduler = std::make_shared<TaskScheduler>(TaskWorkerCount(logical),
 					Util::GetQpcTicks, Util::GetQpcFrequency(), ConfigureWorker, ReportError, ReportSample);
+				service.scheduler->SetPressure(0.0, false, globals::features::dx12NativeScene.RTShadowsOverdrive());
 				logger::info("[DX12] Independent task pool initialized with {} workers", service.scheduler->Capacity());
 			} catch (const std::exception& error) {
 				logger::error("[DX12] Task pool initialization failed: {}", error.what());
@@ -116,7 +118,8 @@ namespace DX12
 		previousTick = now;
 		previousCpu = cpu;
 		const bool compiling = globals::shaderCache && globals::shaderCache->GetDispatchedCompilationCount() != 0;
-		scheduler.SetPressure(pressure, compiling);
+		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(pressure, compiling, globals::features::dx12NativeScene.RTShadowsOverdrive());
+		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
 	}
 
