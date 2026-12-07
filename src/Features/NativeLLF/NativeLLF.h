@@ -8,6 +8,7 @@
 #include "Utils/ClusteredLightData.h"
 #include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
+#include "RE/B/BSPointerHandle.h"
 
 #include <array>
 #include <atomic>
@@ -123,6 +124,7 @@ namespace NativeLLF
 		uint32_t observedFrame = UINT32_MAX;
 		std::shared_ptr<const DX12::Grid> observedGrid;
 		std::vector<DX12::PreparedLight> preparedCandidates;
+		std::unordered_map<uint32_t, RE::ObjectRefHandle> preparedHandles;
 		struct MetadataEntry
 		{
 			RE::NiPointer<RE::NiLight> identity;

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace NativeLLF
@@ -276,7 +277,9 @@ namespace NativeLLF
 		if (!globals::shaderCache->IsEnabled() || !geometryBuffer)
 			return;
 		const bool newFrame = geometryFrame.IsNewFrame();
-		if (newFrame || uploadedGeometry.Differs(geometry)) {
+		const auto activeBytes = offsetof(ClusteredLighting::StrictLightDataCB, StrictLights) +
+			size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::LightData);
+		if (newFrame || uploadedGeometry.DiffersPrefix(geometry, activeBytes)) {
 			geometryBuffer->Update(geometry);
 			uploadedGeometry.Record(geometry);
 		}

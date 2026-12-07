@@ -1445,6 +1445,7 @@ namespace NativeLLF
 		selectedFrame = observedFrame = UINT32_MAX;
 		observedGrid.reset();
 		preparedCandidates.clear();
+		preparedHandles.clear();
 	}
 
 	void Producer::Reset()
@@ -1596,6 +1597,12 @@ namespace NativeLLF
 			observedGrid->predictiveResident != grid->predictiveResident;
 		if (changedTiles) {
 			preparedCandidates = grid ? DX12Resources::CollectPreparedLights(*grid) : std::vector<DX12::PreparedLight>{};
+			std::unordered_set<uint32_t> resident;
+			resident.reserve(preparedCandidates.size());
+			for (const auto& light : preparedCandidates)
+				if (light.referenceID)
+					resident.insert(light.referenceID);
+			std::erase_if(preparedHandles, [&](const auto& entry) { return !resident.contains(entry.first); });
 			observedGrid = grid;
 		}
 		// Group compatibility depends on light topology, not runtime geometry revisions. Tile light values form the signature on the worker.
@@ -1664,13 +1671,30 @@ namespace NativeLLF
 			collect(light.get());
 		input->prepared.reserve(preparedCandidates.size());
 		std::unordered_map<uint32_t, AuthoredLight> observedForms;
-		[[maybe_unused]] uint32_t preparedLookups = 0;
+		[[maybe_unused]] uint32_t preparedLookups = 0, preparedHandleHits = 0;
 		for (const auto& value : preparedCandidates) {
 			Observation::Prepared entry;
 			entry.value = value;
 			if (value.referenceID && !livePlaced.contains(value.referenceID)) {
-				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(value.referenceID);
-				++preparedLookups;
+				RE::NiPointer<RE::TESObjectREFR> retained;
+				if (const auto found = preparedHandles.find(value.referenceID); found != preparedHandles.end()) {
+					retained = found->second.get();
+					if (!retained || retained->GetFormID() != value.referenceID) {
+						retained.reset();
+						preparedHandles.erase(found);
+					} else
+						++preparedHandleHits;
+				}
+				auto* ref = retained.get();
+				if (!ref) {
+					ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(value.referenceID);
+					++preparedLookups;
+					if (ref && !ref->IsDeleted()) {
+						const auto handle = ref->GetHandle();
+						if (handle)
+							preparedHandles.insert_or_assign(value.referenceID, handle);
+					}
+				}
 				if (ref && !ref->IsDisabled() && !ref->IsDeleted()) {
 					auto* base = ref->GetObjectReference();
 					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {
@@ -1691,6 +1715,7 @@ namespace NativeLLF
 		}
 		TracyPlot("NativeLLF.liveOwnerObservations", int64_t(input->live.size()));
 		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
+		TracyPlot("NativeLLF.preparedReferenceHandleHits", int64_t(preparedHandleHits));
 		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
 		input->particles = particleInput.CaptureNative(input->eyes[0], nullptr, false);
 		return input;
