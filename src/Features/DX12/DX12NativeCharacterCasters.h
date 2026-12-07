@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12GpuRetirement.h"
+#include "DX12TaskScheduler.h"
 #include "NativeCasterBounds.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -184,6 +186,24 @@ namespace DX12Native
 			std::vector<uint32_t> indices;
 			uint32_t parts = 0, rejected = 0;
 			CasterBounds bounds;
+		};
+
+		struct ActorInput
+		{
+			Snapshot snapshot;
+			size_t slot = 0;
+			uint32_t interval = 0;
+			bool attempted = false, admitted = false;
+			std::shared_ptr<CharacterCasterFrame> result;
+			std::string failure;
+		};
+
+		struct ActorWork
+		{
+			GraphicsBackend backend;
+			uint32_t frame = 0, scope = 0;
+			std::array<ActorInput, 2> inputs;
+			std::atomic<bool> started{ false }, done{ false };
 		};
 
 		static Bone Rows(const RE::NiTransform& transform)
@@ -482,6 +502,7 @@ namespace DX12Native
 	public:
 		~NativeCharacterCasters()
 		{
+			FinishActorWork();
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
@@ -562,6 +583,7 @@ namespace DX12Native
 
 		void Reset()
 		{
+			FinishActorWork();
 			++moverRevision;
 			refreshedMoverFrame = UINT32_MAX;
 			combined.reset();
@@ -594,6 +616,7 @@ namespace DX12Native
 		{
 			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
 				return;
+			FinishActorWork();
 			attemptedActorFrame = frame;
 			attemptedActorScope = scope;
 			rejectedParts = 0;
@@ -604,14 +627,47 @@ namespace DX12Native
 					slot->playerSource.reset();
 					slot->rigidResources.clear();
 				}
+			std::shared_ptr<ActorWork> work;
+			try {
+				work = std::make_shared<ActorWork>();
+				work->backend = backend;
+				work->frame = frame;
+				work->scope = scope;
+			} catch (...) {
+				failure = "Character work allocation failed";
+				return;
+			}
+			bool admitted = false;
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
 				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
 				const auto& actor = actorFrames[group];
 				const bool reuseActor = interval == 2u && actor && actor->allowedAge == 1u &&
 					frame - actor->frame == 1u && actor->Submitted(frame, scope);
-				if (!reuseActor)
-					PublishActor(backend, frame, scope, interval, group);
+				if (!reuseActor) {
+					CaptureActorInput(backend, group, interval, work->inputs[group]);
+					admitted |= work->inputs[group].admitted;
+				}
 			}
+			pendingActors = work;
+			if (!admitted) {
+				RunActorWork(this, work);
+				FinishActorWork();
+				return;
+			}
+			try {
+				if (auto scheduler = DX12::GetTaskScheduler(); scheduler &&
+					scheduler->TrySubmit(DX12::TaskLane::Acceleration, [owner = this, work] { RunActorWork(owner, work); }))
+					return;
+			} catch (...) {}
+			RunActorWork(this, work);
+		}
+
+		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
+		{
+			if (!scope)
+				return;
+			RefreshKnownMovers(frame, scope);
+			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
 		}
 
 		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
@@ -625,6 +681,7 @@ namespace DX12Native
 			attemptedScope = scope;
 			attemptedMoverRevision = moverRevision;
 			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
+			FinishActorWork();
 			combined.reset();
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
@@ -677,18 +734,17 @@ namespace DX12Native
 			}
 		}
 
-		void PublishActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t interval, uint32_t group)
+		void CaptureActorInput(const GraphicsBackend& backend, uint32_t group, uint32_t interval, ActorInput& input)
 		{
-			ZoneScopedN("DX12::Characters::PublishActor");
-			auto& current = actorFrames[group];
-			auto& slots = actorSlots[group];
-			current.reset();
-			std::shared_ptr<CharacterCasterFrame>* selected = nullptr;
-			bool reusedUnsubmitted = false;
+			input.attempted = true;
+			input.interval = interval;
+			actorFrames[group].reset();
 			try {
 				Initialize(backend);
 				if (completion->GetCompletedValue() == UINT64_MAX)
 					return;
+				auto& slots = actorSlots[group];
+				std::shared_ptr<CharacterCasterFrame>* selected = nullptr;
 				for (auto& slot : slots) {
 					if (slot && slot->readyValue == UINT64_MAX) {
 						const auto rescue = ++nextFence;
@@ -699,15 +755,68 @@ namespace DX12Native
 						selected = &slot;
 				}
 				if (!selected) {
-					failure = "Character caster frame pool busy";
+					input.failure = "Character caster frame pool busy";
 					return;
 				}
-				auto snapshot = Capture(group == 1u, actorInfluences[group]);
-				rejectedParts += snapshot.rejected;
-				if (snapshot.vertices.empty() || snapshot.indices.empty()) {
-					failure = "No admitted character parts";
+				input.snapshot = Capture(group == 1u, actorInfluences[group]);
+				rejectedParts += input.snapshot.rejected;
+				if (input.snapshot.vertices.empty() || input.snapshot.indices.empty()) {
+					input.failure = "No admitted character parts";
 					return;
 				}
+				input.slot = size_t(selected - slots.data());
+				input.admitted = true;
+			} catch (const std::exception& e) {
+				input.failure = e.what();
+			}
+		}
+
+		static void RunActorWork(NativeCharacterCasters* owner, const std::shared_ptr<ActorWork>& work) noexcept
+		{
+			if (work->started.exchange(true, std::memory_order_acq_rel))
+				return;
+			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+				auto& input = work->inputs[group];
+				if (input.admitted) {
+					try {
+						owner->RecordActor(work->backend, work->frame, work->scope, group, input);
+					} catch (...) {
+						try { input.failure = "Character native preparation failed"; } catch (...) {}
+					}
+				}
+				input.snapshot = {};
+			}
+			work->done.store(true, std::memory_order_release);
+			work->done.notify_all();
+		}
+
+		void FinishActorWork()
+		{
+			if (!pendingActors)
+				return;
+			auto work = std::move(pendingActors);
+			if (!work->done.load(std::memory_order_acquire)) {
+				ZoneScopedN("DX12::Characters::WaitForSubmission");
+				RunActorWork(this, work);
+				work->done.wait(false, std::memory_order_acquire);
+			}
+			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+				auto& input = work->inputs[group];
+				if (input.attempted) {
+					actorFrames[group] = std::move(input.result);
+					failure = std::move(input.failure);
+				}
+			}
+		}
+
+		void RecordActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t group, ActorInput& input)
+		{
+			ZoneScopedN("DX12::Characters::NativePrepare");
+			auto* selected = &actorSlots[group][input.slot];
+			auto& snapshot = input.snapshot;
+			const auto interval = input.interval;
+			bool reusedUnsubmitted = false;
+			try {
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
 				if (!device)
 					throw std::runtime_error("DXR device unavailable");
@@ -789,7 +898,7 @@ namespace DX12Native
 					const auto allowance = budget.Query(device.get(), tracked);
 					if (!allowance.localBudget || required > allowance.effectiveBytes ||
 						tracked > allowance.effectiveBytes - required) {
-						failure = "Character caster DXGI budget deferred";
+						input.failure = "Character caster DXGI budget deferred";
 						return;
 					}
 				}
@@ -893,13 +1002,13 @@ namespace DX12Native
 				const auto value = ++nextFence;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
 				next->readyValue = value;
-				current = std::move(next);
-				failure.clear();
+				input.result = std::move(next);
+				input.failure.clear();
 			} catch (const std::exception& e) {
 				// A failed recording may leave the reused command list open. The old GPU work has retired; discard that slot rather than reset it again.
 				if (reusedUnsubmitted && selected)
 					selected->reset();
-				failure = e.what();
+				input.failure = e.what();
 			}
 		}
 
@@ -1101,6 +1210,7 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};
+		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion;
