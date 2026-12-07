@@ -20,6 +20,7 @@ public:
 	/** @brief Draws the ImGui settings UI for Interior Sun configuration. */
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
+	void MigrateLegacySettings(json& config) const override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 	virtual bool SupportsVR() override { return true; }
@@ -48,6 +49,7 @@ public:
 	{
 		bool ForceDoubleSidedRendering = true;
 		float InteriorShadowDistance = 5000;
+		float WindowGlowMultiplier = 1.0f;
 	};
 
 	Settings settings;
@@ -135,6 +137,7 @@ private:
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 	void LoadWindowTextures();
+	void InstallWindowGlowHooks();
 
 	enum class CellFlagExt : uint16_t
 	{
