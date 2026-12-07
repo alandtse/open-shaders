@@ -91,6 +91,7 @@ namespace DX12
 		{
 			uint32_t formID = 0;
 			uintptr_t identity = 0;
+			bool eligible = false;
 			bool operator==(const Reference&) const = default;
 		};
 		ScenePrepRequest request;

@@ -1488,13 +1488,17 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		return;
 	if (interiorCapture) {
 		const auto& captured = interiorCapture->request;
+		const bool invalidated = CaptureInvalidated();
 		if (world || !cell || !cell->IsAttached() || !settings.ConsolidateInterior ||
 			captured.key != neighborhood->requested.front() || captured.size != neighborhood->size ||
-			captured.loading != loading || CaptureInvalidated() || !DX12::AvailablePreparationMemory()) {
+			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
+			const bool retrySameScope = invalidated && captured.key.scope == scope;
 			target.CancelPending(captured.key);
 			interiorCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
-			attemptScope = 0;
+			attemptScope = retrySameScope ? scope : 0;
+			if (retrySameScope)
+				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
 		}
 	}
 

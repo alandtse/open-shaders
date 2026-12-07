@@ -413,16 +413,20 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (a_world || !a_consolidate || !a_cell->IsAttached()))
+		if (a_progress && (a_world || !a_consolidate || !a_cell->IsAttached())) {
+			*a_progress = {};
 			return std::nullopt;
+		}
 		ScenePrepRequest local;
 		auto& request = a_progress ? a_progress->request : local;
 		CaptureCache localCache;
 		auto& captureCache = a_progress ? a_progress->meshCache : localCache;
 		captureCache.verifyBytes = a_progress != nullptr;
 		if (a_progress && a_progress->initialized) {
-			if (request.key != a_key || request.size != a_size || request.loading != a_loading)
+			if (request.key != a_key || request.size != a_size || request.loading != a_loading) {
+				*a_progress = {};
 				return std::nullopt;
+			}
 		} else {
 			request.key = a_key;
 			request.size = a_size;
@@ -578,10 +582,10 @@ namespace DX12
 
 		if (a_progress) {
 			using Reference = InteriorCaptureProgress::Reference;
-			const auto enumerate = [&](std::vector<Reference>& refs) {
+			const auto enumerate = [&](std::vector<Reference>& refs, bool capturePrefix) {
 				ankerl::unordered_dense::set<uint32_t> seen;
 				a_cell->ForEachReference([&](RE::TESObjectREFR* ref) {
-					if (!ref || ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm())
+					if (!ref || ref->IsDynamicForm())
 						return RE::BSContainer::ForEachResult::kContinue;
 					const auto id = ref->GetFormID();
 					if (!id || seen.contains(id))
@@ -592,19 +596,33 @@ namespace DX12
 						return RE::BSContainer::ForEachResult::kStop;
 					}
 					seen.insert(id);
-					refs.push_back({ id, reinterpret_cast<uintptr_t>(ref) });
-					return RE::BSContainer::ForEachResult::kContinue;
+					const bool eligible = !ref->IsDeleted() && !ref->IsDisabled();
+					refs.push_back({ id, reinterpret_cast<uintptr_t>(ref), eligible });
+					if (capturePrefix && a_progress->next + 1 == refs.size() &&
+						(!a_progress->next || a_sliceUs <= 0.0 || elapsedUs() < a_sliceUs)) {
+						++a_progress->next;
+						if (eligible)
+							visitRef(ref);
+					}
+					return request.captureBudgetExceeded ? RE::BSContainer::ForEachResult::kStop : RE::BSContainer::ForEachResult::kContinue;
 				});
 			};
-			if (!a_progress->initialized) {
-				enumerate(a_progress->references);
+			const bool firstSlice = !a_progress->initialized;
+			if (firstSlice) {
+				enumerate(a_progress->references, true);
 				a_progress->initialized = true;
+				if (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
+					request.captureMs += elapsedUs() / 1000.0;
+					return std::nullopt;
+				}
 			}
 			const auto first = a_progress->next;
 			while (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
 				if (a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
 					break;
 				const auto& entry = a_progress->references[a_progress->next++];
+				if (!entry.eligible)
+					continue;
 				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(entry.formID);
 				if (reinterpret_cast<uintptr_t>(ref) != entry.identity || !ref ||
 					ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
@@ -614,13 +632,16 @@ namespace DX12
 				}
 				visitRef(ref);
 			}
-			if (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
+			if (!request.captureBudgetExceeded && (a_progress->next < a_progress->references.size() ||
+				(!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs))) {
 				request.captureMs += elapsedUs() / 1000.0;
 				return std::nullopt;
 			}
-			if (!request.captureBudgetExceeded) {
+			if (!request.captureBudgetExceeded && !firstSlice) {
 				std::vector<Reference> current;
-				enumerate(current);
+				enumerate(current, false);
+				std::ranges::sort(current, {}, &Reference::formID);
+				std::ranges::sort(a_progress->references, {}, &Reference::formID);
 				if (!request.captureBudgetExceeded && (current != a_progress->references || !a_cell->IsAttached())) {
 					*a_progress = {};
 					return std::nullopt;
