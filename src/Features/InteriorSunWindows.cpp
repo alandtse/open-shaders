@@ -1,4 +1,5 @@
 #include "InteriorSun.h"
+#include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
 #include "GpuPass.h"
@@ -28,6 +29,7 @@ namespace
 	{
 		RE::NiPointer<RE::NiAVObject> root;
 		std::vector<Pane> panes;
+		std::vector<RE::NiPointer<RE::BSGeometry>> shell;
 		std::string meshPath;
 		bool seen{};
 	};
@@ -60,6 +62,8 @@ namespace
 		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		UINT width{}, height{};
 		bool written{};
+		bool detectOpenings{};
+		InteriorSunOpenings::Projection openings;
 	};
 
 	struct Pipeline
@@ -88,9 +92,13 @@ namespace
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		std::array<Cascade, kCascadeCount> cascades;
 		Cascade volumetricCasterEntry;
+		Cascade mergedEntry;
+		InteriorSunOpenings::Detector detector;
+		float3 shellMin{}, shellMax{};
 		RE::TESObjectCELL* cell{};
 		std::chrono::steady_clock::time_point nextScan{};
 		Pipeline pipeline;
+		bool detectionFailed{};
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
@@ -211,6 +219,8 @@ namespace
 	void CollectPanes(RE::TESObjectCELL* cell)
 	{
 		std::vector<Pane> panes;
+		std::vector<InteriorSunOpenings::ShellShape> shell;
+		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		if (windows.cell != cell)
 			windows.references.clear();
@@ -223,6 +233,8 @@ namespace
 			if (reference.root.get() != root) {
 				reference.root.reset(root);
 				reference.panes.clear();
+				reference.shell.clear();
+				auto base = ref->GetBaseObject();
 				reference.meshPath = MeshPath(ref);
 				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* geometry) {
 					auto& data = geometry->GetGeometryRuntimeData();
@@ -238,9 +250,22 @@ namespace
 								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path) });
 						}
 					}
+					if (base && base->Is(RE::FormType::Static, RE::FormType::StaticCollection) && !data.skinInstance &&
+						geometry->AsTriShape() && property && property->material && property->material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
+						property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows) && geometry->worldBound.radius > 0 &&
+						(!data.alphaProperty || !data.alphaProperty->GetAlphaBlending() || data.alphaProperty->GetAlphaTesting()))
+						reference.shell.emplace_back(geometry);
 					return RE::BSVisit::BSVisitControl::kContinue;
 				});
 			}
+			for (const auto& geometry : reference.shell)
+				if (geometry->GetGeometryRuntimeData().rendererData && !geometry->GetAppCulled()) {
+					shell.push_back({ geometry, geometry->world });
+					const auto& bound = geometry->worldBound;
+					const float3 center{ bound.center.x, bound.center.y, bound.center.z };
+					shellMin = float3::Min(shellMin, center - float3(bound.radius));
+					shellMax = float3::Max(shellMax, center + float3(bound.radius));
+				}
 			for (const auto& pane : reference.panes)
 				if (geometries.insert(pane.geometry.get()).second)
 					panes.push_back(pane);
@@ -251,6 +276,9 @@ namespace
 			reference.seen = false;
 		if (windows.cell != cell || geometries != windows.geometries)
 			logger::info("[Interior Sun] Cell {:08X}: {} mapped window shapes", cell->GetFormID(), panes.size());
+		windows.shellMin = shellMin;
+		windows.shellMax = shellMax;
+		windows.detector.SetShell(std::move(shell));
 		windows.cell = cell;
 		windows.panes = std::move(panes);
 		windows.geometries = std::move(geometries);
@@ -463,8 +491,8 @@ namespace
 		for (auto& pane : windows.panes)
 			drew |= DrawPane(pane, eye, adjust);
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
-		if (!drew || !dsv)
-			return drew;
+		if (cascade.detectOpenings || !drew || !dsv)
+			return drew || cascade.detectOpenings;
 
 		context->OMSetRenderTargets(0, nullptr, dsv);
 		context->OMSetDepthStencilState(pipeline.writeDepth.get(), 0);
@@ -490,9 +518,15 @@ namespace
 		D3D11_TEXTURE2D_DESC desc;
 		Util::AsReal(targets[target].texture)->GetDesc(&desc);
 		const bool auxiliary = target == RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM;
+		if (auxiliary && windows.panes.empty())
+			return false;
 		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
 		SizeCascade(cascade, desc.Width, desc.Height);
-		if (!Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get()))
+		const auto& settings = globals::features::interiorSun.settings;
+		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
+		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
+		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
+		if (!written)
 			return false;
 		windows.current = &cascade;
 		windows.target = target;
@@ -588,6 +622,42 @@ void InteriorSun::LoadWindowTextures()
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
 
+void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light)
+{
+	if (globals::game::isVR || windows.cell != cell || windows.failed || windows.detectionFailed || windows.shellMin.x > windows.shellMax.x)
+		return;
+	auto& maps = light.GetRuntimeData().shadowmapDescriptors;
+	const auto count = std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) });
+	if (!count || !maps[0].camera || !globals::game::player)
+		return;
+	const auto& nearSplit = maps[0].camera->GetRuntimeData2().viewFrustum;
+	const float receiverReach = (nearSplit.fFar - nearSplit.fNear) * 0.5f;
+	const auto player = globals::game::player->GetPosition();
+	for (UINT i = 0; i < count; ++i) {
+		auto& map = maps[i];
+		if (!map.camera)
+			continue;
+		auto& camera = *map.camera;
+		auto& frustum = camera.GetRuntimeData2().viewFrustum;
+		auto& depth = camera.GetRuntimeData().worldToCam[2];
+		const float range = frustum.fFar - frustum.fNear;
+		if (!frustum.bOrtho || !(range > 0))
+			continue;
+		// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
+		const float3 axis{ depth[0], depth[1], depth[2] };
+		const float receiver = axis.Dot(float3{ player.x, player.y, player.z }) + depth[3] + receiverReach / range;
+		const auto farCorner = float3::Max(axis * windows.shellMin, axis * windows.shellMax);
+		const float shell = farCorner.x + farCorner.y + farCorner.z + depth[3];
+		constexpr float maxRangeScale = 2.0f;  // Limit shadow depth precision loss to one bit.
+		const float extent = std::min({ receiver, shell, maxRangeScale });
+		if (!(extent > 1.0f))
+			continue;
+		frustum.fFar = frustum.fNear + range * extent;
+		for (auto& value : depth)
+			value /= extent;
+	}
+}
+
 void InteriorSun::PreShadowMaps()
 {
 	renderThread = true;
@@ -607,7 +677,7 @@ void InteriorSun::PreShadowMaps()
 	}
 	if (windows.cell != cell || std::chrono::steady_clock::now() >= windows.nextScan)
 		CollectPanes(cell);
-	if (windows.panes.empty() || windows.failed)
+	if ((windows.panes.empty() && !settings.DetectOpenings) || windows.failed)
 		return;
 	try {
 		if (!windows.pipeline.constants && !windows.pipeline.Initialize()) {
@@ -686,6 +756,27 @@ void InteriorSun::PostShadowMaps()
 	for (size_t i = 0; i < kCascadeCount; ++i) {
 		auto& cascade = windows.cascades[i];
 		if (cascade.written) {
+			if (cascade.detectOpenings) {
+				try {
+					auto panes = windows.panes.empty() ? nullptr : cascade.srv.get();
+					auto& merged = panes ? windows.mergedEntry : cascade;
+					if (panes)
+						SizeCascade(merged, cascade.width, cascade.height);
+					auto& pipeline = windows.pipeline;
+					windows.detector.Draw(cascade.openings, panes, merged.rtv.get(), merged.srv.get(),
+						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers);
+					if (panes) {
+						std::swap(cascade.srv, merged.srv);
+						std::swap(cascade.rtv, merged.rtv);
+					}
+				} catch (const std::exception& e) {
+					logger::error("[Interior Sun] Could not combine physical openings: {}", e.what());
+					windows.detectionFailed = true;
+					cascade.detectOpenings = false;
+					if (windows.panes.empty())
+						continue;
+				}
+			}
 			entries[i] = cascade.srv.get();
 			windows.receiverBound = true;
 		}
@@ -698,6 +789,7 @@ void InteriorSun::OnSceneTransitionReset(bool)
 {
 	windows.cell = nullptr;
 	windows.references.clear();
+	windows.detector.SetShell({});
 	windows.panes.clear();
 	windows.geometries.clear();
 }
@@ -706,6 +798,8 @@ void InteriorSun::ClearShaderCache()
 {
 	UnbindCaster();
 	windows.pipeline = {};
+	windows.detector = {};
 	windows.nextScan = {};
+	windows.detectionFailed = false;
 	windows.failed = false;
 }
