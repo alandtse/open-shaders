@@ -1339,6 +1339,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	const float groundCompaction = input.WorldPosition.w;
 	const float authoredSnowCompaction = input.PreviousWorldPosition.w;
+	const float snowBlanketBlend = clamp(input.ModelPosition.w, -1.0, 1.0);
+	const float snowBurial = saturate(snowBlanketBlend);
 	input.WorldPosition.w = 1.0;
 	input.PreviousWorldPosition.w = 1.0;
 #	endif
@@ -1799,6 +1801,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		displacementParams[5].HeightScale *= LandscapeTexture6PBRParams.y;
 #			endif
 
+#			if defined(SNOW_COVER) && defined(SNOW_DEFORMATION)
+		[unroll] for (uint layer = 0; layer < 6; ++layer)
+			displacementParams[layer].HeightScale *= 1.0 - snowBurial;
+#			endif
 		float weights[6];
 		weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
 
@@ -2925,14 +2931,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 #		endif
 #		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
-		// Attenuate the procedural material before either PBR or legacy blending, including normals and glints.
-		snowDeformationReveal = PackedSnow::Reveal(input.ModelPosition.w);
-		snowOcclusion *= 1.0 - snowDeformationReveal;
+		// Signed override is zero for ordinary non-tessellated landscape.
+		snowDeformationReveal = saturate(-snowBlanketBlend);
+		const float blanketBlend = snowBlanketBlend;
+#		else
+		const float blanketBlend = 0.0;
 #		endif
 #		if defined(TRUE_PBR)
-		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift, blanketBlend);
 #		else
-		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift);
+		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift, blanketBlend);
 #		endif
 		if (snowFactor > 0) {
 #		if defined(MODELSPACENORMALS) && !defined(SKINNED)
@@ -2947,7 +2955,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			else
 				float3 snowShadingNormal = normalize(mul(tbn, snowNormal));
 #			endif
-				worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * SnowCover::NormalBlendStrength));
+				worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * lerp(SnowCover::NormalBlendStrength, 1.0, saturate(blanketBlend))));
 			}
 #		endif
 		}

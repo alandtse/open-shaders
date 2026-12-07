@@ -159,6 +159,12 @@ struct SnowDeformation : Feature
 		int32_t blanketMinY = 0;
 		int32_t fieldTileX = 0;
 		int32_t fieldTileY = 0;
+		// Blanket is raw; consumers apply the world-space distance fade themselves.
+		float blanketCentreX = 0.0f;
+		float blanketCentreY = 0.0f;
+		float blanketFadeScale = 0.0f;
+		float blanketFadeBias = 0.0f;
+		uint64_t blanketGeneration = 0;
 	};
 
 	const std::vector<WadeEmitter>& GetWadeEmitters() const { return wadeEmitters; }
@@ -604,6 +610,11 @@ private:
 	int32_t blanketMinX = 0;
 	int32_t blanketMinY = 0;
 	RE::NiPoint3 blanketCentre;
+	RE::NiPoint3 blanketTextureCentre{};
+	int32_t blanketTextureMinX = 0;
+	int32_t blanketTextureMinY = 0;
+	uint64_t blanketTextureGeneration = 0;
+	bool blanketTextureValid = false;
 	float blanketHeight = 0.0f;
 	bool blanketActive = false;
 	uint32_t blanketReady = 0;

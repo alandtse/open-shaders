@@ -31,9 +31,8 @@ float NeighbourHeight(int2 world, float fallback)
 		const float2 worldPosition = float2(world) * BLANKET_CELL;
 		const float snow = SnowCoverAt(worldPosition, windowPosition, land.x, normalZ);
 
-		const float2 fromCentre = abs(windowPosition - BlanketFade.xy);
-		const float fade = 1.0 - saturate((max(fromCentre.x, fromCentre.y) - BlanketFade.z) * BlanketFade.w);
-		raise = float4(BlanketShape.x * fade, BlanketShape.x * saturate(land.z) * fade, snow, 1.0);
+		// Store physical coverage; the presentation fade is evaluated by readers.
+		raise = float4(BlanketShape.x, BlanketShape.x * saturate(land.z), snow, 1.0);
 	}
 	Blanket[slot] = raise;
 }

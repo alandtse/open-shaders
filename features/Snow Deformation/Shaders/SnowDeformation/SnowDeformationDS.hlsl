@@ -9,9 +9,10 @@
 	uint eye = PatchEye(constants);
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
-	precise float raise = BlanketAt(windowPosition);
+	precise float raise = BlanketRawAt(windowPosition);
+	precise float fade = BlanketFadeAt(windowPosition);
 	precise float2 field = SurfaceField(windowPosition);
-	precise float displacement = SDSurfaceHeight(raise, field);
+	precise float displacement = SDSurfaceHeight(raise, field, fade);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)
@@ -41,10 +42,11 @@
 	float groundAmount = 0.0;
 	[unroll] for (uint kind = 1; kind < 7; ++kind)
 		groundAmount += SDMaterialWeight(material, kind) * PackedSnow::GroundWetness[kind];
-	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) : 0.0;
+	const float remainingSnow = SDRemainingSnow(raise, field.x);
+	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : 0.0;
 	output.LandBlendWeights2.z = blanketAmount;
 	output.PreviousWorldPosition.w = baseAmount * material.first.x;
-	output.ModelPosition.w = PackedSnow::BlanketPenetration(raise, SDRemainingSnow(raise, field.x));
+	output.ModelPosition.w = SDBurialBlend(raise, remainingSnow, fade);
 	output.WorldPosition.w = baseAmount * groundAmount;
 
 	float2 gradient = 0.0;
@@ -52,8 +54,8 @@
 	{
 		float gradientStep = GradientStep(windowPosition);
 		gradient = float2(
-					   SampleDisplacement(windowPosition + float2(gradientStep, 0.0), BlanketAt(windowPosition + float2(gradientStep, 0.0))) - SampleDisplacement(windowPosition - float2(gradientStep, 0.0), BlanketAt(windowPosition - float2(gradientStep, 0.0))),
-					   SampleDisplacement(windowPosition + float2(0.0, gradientStep), BlanketAt(windowPosition + float2(0.0, gradientStep))) - SampleDisplacement(windowPosition - float2(0.0, gradientStep), BlanketAt(windowPosition - float2(0.0, gradientStep)))) *
+					   SampleDisplacement(windowPosition + float2(gradientStep, 0.0)) - SampleDisplacement(windowPosition - float2(gradientStep, 0.0)),
+					   SampleDisplacement(windowPosition + float2(0.0, gradientStep)) - SampleDisplacement(windowPosition - float2(0.0, gradientStep))) *
 		           (0.5 / gradientStep);
 	}
 

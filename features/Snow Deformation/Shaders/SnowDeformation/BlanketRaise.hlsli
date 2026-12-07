@@ -3,18 +3,41 @@
 
 #include "SnowDeformation/UpdateParams.hlsli"
 #include "SnowDeformation/MaterialCoverage.hlsli"
+#include "SnowDeformation/Surface.hlsli"
 
 Texture2D<float4> BlanketRaise : register(t4);
 
-/** Height of the rendered snow blanket at a world position, 0 outside the blanket window. */
-float RaiseAt(float2 worldPosition, SamplerState raiseSampler)
+float RaiseFadeAt(float2 worldPosition)
+{
+	return SDBlanketFade(worldPosition - float2(OriginCell.xy) * Control.z, BlanketFade);
+}
+
+// Unknown cells are not evidence of melted snow (e.g. during grid scrolling).
+float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known)
 {
 	const float2 cell = worldPosition * (1.0 / BLANKET_CELL);
 	const int2 inside = (int2)floor(cell) - BlanketCell.xy;
+	known = false;
 	float raise = 0.0;
 	[branch] if (MaterialOrigin.w > 0.5 && all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
-		raise = SDBlanketHeight(BlanketRaise.SampleLevel(raiseSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0), SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler));
+	{
+		const float4 data = BlanketRaise.SampleLevel(raiseSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0);
+		const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler);
+		known = data.w >= 0.999 && material.valid > 0.5;
+		raise = SDBlanketHeight(data, material);
+	}
 	return raise;
+}
+
+float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler)
+{
+	bool known;
+	return RawRaiseAt(worldPosition, raiseSampler, known);
+}
+
+float RaiseAt(float2 worldPosition, SamplerState raiseSampler)
+{
+	return RawRaiseAt(worldPosition, raiseSampler) * RaiseFadeAt(worldPosition);
 }
 
 #endif

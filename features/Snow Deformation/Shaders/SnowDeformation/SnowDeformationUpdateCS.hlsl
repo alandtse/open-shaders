@@ -115,7 +115,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	GroupMemoryBarrierWithGroupSync();
 
 	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
-	const float raise = RaiseAt(worldPosition, FieldSampler);
+	bool blanketKnown;
+	const float raise = RawRaiseAt(worldPosition, FieldSampler, blanketKnown);
 	float weightSum = 0.0;
 	float terrainKeep = 0.0;
 	float rimWeightSum = 0.0;
@@ -279,7 +280,11 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		height += pull * 0.25 * reposeStep * float2(target.x == 0.0 ? 1.0 : 0.0, target.y == 0.0 ? 1.0 : 0.0);
 	}
 
-	height.x = raise > 0.0 ? max(height.x, -raise) : 0.0;
+	// Only measured physical loss can erase history. Never clamp to the camera fade.
+	if (blanketKnown)
+		height.x = raise > 0.0 ? max(height.x, -raise) : 0.0;
+	else if (BlanketShape.x <= 0.0)
+		height.x = 0.0;
 	height.y = clamp(height.y, -64.0 * (1.0 + Shape.z) * weightSum, 64.0 * (1.0 + Shape.y) * terrainRimLimit);
 	Field[texel] = clear ? float2(0.0, 0.0) : height;
 }

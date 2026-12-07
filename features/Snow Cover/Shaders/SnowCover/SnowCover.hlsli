@@ -204,7 +204,7 @@ namespace SnowCover
 #	endif
 
 #	if !defined(BASIC_SNOW_COVER)
-	float ApplySnowBase(float3 worldNormal, inout float2 uv, out bool alt, float disp, float3 p, float skylight, float waterDist, float viewDist, float lift)
+	float ApplySnowBase(float3 worldNormal, inout float2 uv, out bool alt, float disp, float3 p, float skylight, float waterDist, float viewDist, float lift, float blanketBlend = 0.0)
 	{
 		waterDist = smoothstep(-WaterFadeDepth, WaterFadeHeight, -waterDist - disp);
 		float weatherMult = GetWeatherRange(p, viewDist) * (SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing) * max(WeatherDensityScale, SharedData::snowCoverSettings.SnowingDensity) / WeatherDensityScale;
@@ -218,6 +218,9 @@ namespace SnowCover
 		float mult = distMult * skylight * env_mult * smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, worldNormal.z);
 		[branch] if (mult > 0)
 			mult *= 1 - GetFireMelt(p);
+		// The physical blanket was already masked by its coverage, water and fires.
+		mult = lerp(mult, 0.0, saturate(-blanketBlend));
+		mult = lerp(mult, 1.0, saturate(blanketBlend));
 		if (mult <= 0) {
 			alt = false;
 			return 0;
@@ -270,10 +273,10 @@ namespace SnowCover
 	}
 
 #		if defined(TRUE_PBR)
-	float ApplySnowPBR(inout MaterialProperties material, inout float3 worldNormal, float disp, float3 p, float skylight, float waterDist, float viewDist, float2 uv, float lift)
+	float ApplySnowPBR(inout MaterialProperties material, inout float3 worldNormal, float disp, float3 p, float skylight, float waterDist, float viewDist, float2 uv, float lift, float blanketBlend = 0.0)
 	{
 		bool alt;
-		float mult = ApplySnowBase(worldNormal, uv, alt, disp, p, skylight, waterDist, viewDist, lift);
+		float mult = ApplySnowBase(worldNormal, uv, alt, disp, p, skylight, waterDist, viewDist, lift, blanketBlend);
 		if (mult <= 0)
 			return mult;
 		float4 rmaos;
@@ -281,7 +284,7 @@ namespace SnowCover
 			rmaos = IceRmaos.Sample(SampColorSampler, uv);
 			float3 albedo = IceAlbedo.Sample(SampColorSampler, uv).rgb;
 			albedo = SurfaceSnowAlbedo(albedo, Color::Diffuse(albedo), p.xy) * SharedData::snowCoverSettings.AltTint.rgb;
-			material.BaseColor = lerp(material.BaseColor, albedo, mult * SharedData::snowCoverSettings.AltTint.w);
+			material.BaseColor = lerp(material.BaseColor, albedo, max(mult * SharedData::snowCoverSettings.AltTint.w, saturate(blanketBlend)));
 			worldNormal = TransformNormal(IceNormal.Sample(SampNormalSampler, uv).rgb);
 			material.F0 = lerp(material.F0, rmaos.w * SharedData::snowCoverSettings.altSpec, mult);
 
@@ -289,13 +292,13 @@ namespace SnowCover
 			rmaos = SnowRmaos.Sample(SampColorSampler, uv);
 			float3 albedo = SnowAlbedo.Sample(SampColorSampler, uv).rgb;
 			albedo = SurfaceSnowAlbedo(albedo, Color::Diffuse(albedo), p.xy) * SharedData::snowCoverSettings.MainTint.rgb;
-			material.BaseColor = lerp(material.BaseColor, albedo, mult * SharedData::snowCoverSettings.MainTint.w);
+			material.BaseColor = lerp(material.BaseColor, albedo, max(mult * SharedData::snowCoverSettings.MainTint.w, saturate(blanketBlend)));
 			worldNormal = TransformNormal(SnowNormal.Sample(SampNormalSampler, uv).rgb);
 			material.F0 = lerp(material.F0, rmaos.w * SharedData::snowCoverSettings.mainSpec, mult);
 		}
 		material.Roughness = lerp(material.Roughness, rmaos.x, mult);
 		material.Metallic = lerp(material.Metallic, rmaos.y, mult);
-		material.AO = lerp(material.AO, rmaos.z, mult * 0.5);
+		material.AO = lerp(material.AO, rmaos.z, mult * lerp(0.5, 1.0, saturate(blanketBlend)));
 		if (material.GlintLogMicrofacetDensity > GlintEnableThreshold) {
 			material.GlintScreenSpaceScale = lerp(material.GlintScreenSpaceScale, SharedData::snowCoverSettings.Glint.x, mult);
 			material.GlintLogMicrofacetDensity = lerp(material.GlintLogMicrofacetDensity, SharedData::snowCoverSettings.Glint.y, mult);
@@ -311,10 +314,10 @@ namespace SnowCover
 	}
 #		else
 
-	float ApplySnow(inout MaterialProperties material, inout float3 worldNormal, float disp, float3 p, float skylight, float waterDist, float viewDist, float2 uv, float lift)
+	float ApplySnow(inout MaterialProperties material, inout float3 worldNormal, float disp, float3 p, float skylight, float waterDist, float viewDist, float2 uv, float lift, float blanketBlend = 0.0)
 	{
 		bool alt;
-		float mult = ApplySnowBase(worldNormal, uv, alt, disp, p, skylight, waterDist, viewDist, lift);
+		float mult = ApplySnowBase(worldNormal, uv, alt, disp, p, skylight, waterDist, viewDist, lift, blanketBlend);
 		if (mult <= 0.0)
 			return 0;
 		float4 rmaos;
@@ -327,7 +330,7 @@ namespace SnowCover
 			material.Roughness = lerp(material.Roughness, rmaos.x, mult);
 			material.Shininess = lerp(material.Shininess, LegacySpecularScale * SharedData::snowCoverSettings.altSpec * rmaos.w, mult);
 			worldNormal = TransformNormal(IceNormal.Sample(SampNormalSampler, uv).rgb);
-			material.BaseColor = lerp(material.BaseColor, rmaos.z * baseAlbedo, mult * SharedData::snowCoverSettings.AltTint.w);
+			material.BaseColor = lerp(material.BaseColor, rmaos.z * baseAlbedo, max(mult * SharedData::snowCoverSettings.AltTint.w, saturate(blanketBlend)));
 			material.SpecularColor = lerp(material.SpecularColor, rmaos.y * albedo + float3(1, 1, 1) * (1 - rmaos.y), mult);
 			material.F0 = lerp(material.F0, rmaos.w * SharedData::snowCoverSettings.altSpec, mult);
 		} else {
@@ -339,7 +342,7 @@ namespace SnowCover
 			material.Roughness = lerp(material.Roughness, rmaos.x, mult);
 			material.Shininess = lerp(material.Shininess, LegacySpecularScale * SharedData::snowCoverSettings.mainSpec * rmaos.w, mult);
 			worldNormal = TransformNormal(SnowNormal.Sample(SampNormalSampler, uv).rgb);
-			material.BaseColor = lerp(material.BaseColor, rmaos.z * baseAlbedo, mult * SharedData::snowCoverSettings.MainTint.w);
+			material.BaseColor = lerp(material.BaseColor, rmaos.z * baseAlbedo, max(mult * SharedData::snowCoverSettings.MainTint.w, saturate(blanketBlend)));
 			material.SpecularColor = lerp(material.SpecularColor, rmaos.y * albedo + float3(1, 1, 1) * (1 - rmaos.y), mult);
 			material.F0 = lerp(material.F0, rmaos.w * SharedData::snowCoverSettings.mainSpec, mult);
 		}

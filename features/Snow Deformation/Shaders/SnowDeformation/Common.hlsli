@@ -27,6 +27,7 @@ cbuffer DrawParams : register(b0)
 	float4 FadeParams1;
 	int4 SlotParams1;
 	float4 BlanketWindow;
+	float4 BlanketFade;
 	float4 DetailParams;
 	float4 MaterialOrigin;
 #if defined(VR)
@@ -146,7 +147,12 @@ float GradientStep(float2 windowPosition)
 	return lerp(FieldParams1.w, FadeParams.w, WindowFade(windowPosition));
 }
 
-float BlanketAt(float2 windowPosition)
+float BlanketFadeAt(float2 windowPosition)
+{
+	return SDBlanketFade(windowPosition, BlanketFade);
+}
+
+float BlanketRawAt(float2 windowPosition)
 {
 	float raise = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
@@ -158,6 +164,11 @@ float BlanketAt(float2 windowPosition)
 	return raise;
 }
 
+float BlanketAt(float2 windowPosition)
+{
+	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
+}
+
 float2 SurfaceField(float2 windowPosition)
 {
 	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
@@ -167,9 +178,9 @@ float2 SurfaceField(float2 windowPosition)
 	return field;
 }
 
-float SampleDisplacement(float2 windowPosition, float raise)
+float SampleDisplacement(float2 windowPosition)
 {
-	return SDSurfaceHeight(raise, SurfaceField(windowPosition));
+	return SDSurfaceHeight(BlanketRawAt(windowPosition), SurfaceField(windowPosition), BlanketFadeAt(windowPosition));
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)

@@ -221,6 +221,7 @@ namespace
 		PackedFloat4 FadeParams1;
 		int32_t SlotParams1[4];
 		PackedFloat4 BlanketWindow;
+		PackedFloat4 BlanketFade;
 		PackedFloat4 DetailParams;
 		PackedFloat4 MaterialOrigin;
 		PackedFloat4 InverseRow0R;
@@ -232,7 +233,7 @@ namespace
 		PackedFloat4 EyePositionR;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DrawParams);
-	static_assert(sizeof(DrawParams) == 27 * 16);
+	static_assert(sizeof(DrawParams) == 28 * 16);
 
 	struct TileEntry
 	{
@@ -1386,6 +1387,7 @@ void SnowDeformation::ClearLevel(Level& a_level)
 
 void SnowDeformation::ClearField()
 {
+	blanketTextureValid = false;
 	coverageDirty.store(true, std::memory_order_release);
 	for (auto& level : levels)
 		ClearLevel(level);
@@ -3196,13 +3198,16 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		updateParams.OriginCell[1] = tileY * static_cast<int32_t>(kTileTexels);
 		updateParams.OriginCell[2] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileX) & (kSlots - 1)) * kTileTexels) : 0;
 		updateParams.OriginCell[3] = coarse ? static_cast<int32_t>((static_cast<uint32_t>(coarse->windowTileY) & (kSlots - 1)) * kTileTexels) : 0;
-		updateParams.BlanketCell[0] = blanketMinX;
-		updateParams.BlanketCell[1] = blanketMinY;
+		const bool readBlanket = runBlanket || (blanketActive && blanketTextureValid);
+		const auto& readCentre = runBlanket ? blanketCentre : blanketTextureCentre;
+		updateParams.BlanketCell[0] = runBlanket ? blanketMinX : blanketTextureMinX;
+		updateParams.BlanketCell[1] = runBlanket ? blanketMinY : blanketTextureMinY;
 		updateParams.BlanketShape = { blanketHeight, 0.0f, 0.0f, 0.0f };
-		updateParams.BlanketFade = { static_cast<float>(static_cast<double>(blanketCentre.x) - originX), static_cast<float>(static_cast<double>(blanketCentre.y) - originY),
-			kBlanketFadeStart, 1.0f / (kBlanketFadeEnd - kBlanketFadeStart) };
+		constexpr float blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
+		updateParams.BlanketFade = { static_cast<float>(static_cast<double>(readCentre.x) - originX), static_cast<float>(static_cast<double>(readCentre.y) - originY),
+			blanketFadeScale, 1.0f - kBlanketFadeStart * blanketFadeScale };
 		updateParams.Coarse = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse ? 1.0f / coarse->cellSize : 0.0f, a_deltaTime };
-		updateParams.MaterialOrigin = { static_cast<float>(coverageX) * 2048.0f, static_cast<float>(coverageY) * 2048.0f, uploadedCoverageWorld == windowWorldspace ? 1.0f : 0.0f, blanketActive ? 1.0f : 0.0f };
+		updateParams.MaterialOrigin = { static_cast<float>(coverageX) * 2048.0f, static_cast<float>(coverageY) * 2048.0f, uploadedCoverageWorld == windowWorldspace ? 1.0f : 0.0f, readBlanket ? 1.0f : 0.0f };
 		std::copy(surfaceResponse.begin(), surfaceResponse.end(), updateParams.SurfaceResponse);
 		updateConstants->Update(updateParams);
 
@@ -3231,6 +3236,11 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(blanketCS.get(), nullptr, 0);
 			context->Dispatch(kBlanketTexels / 8, kBlanketTexels / 8, 1);
+			blanketTextureCentre = blanketCentre;
+			blanketTextureMinX = blanketMinX;
+			blanketTextureMinY = blanketMinY;
+			blanketTextureValid = true;
+			++blanketTextureGeneration;
 			ID3D11UnorderedAccessView* nullRaiseUAV = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, &nullRaiseUAV, nullptr);
 		}
@@ -3250,7 +3260,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 				context->CSSetShaderResources(0, 1, &nullSource);
 				context->CSSetUnorderedAccessViews(0, 1, &nullCopyUAV, nullptr);
 			}
-			ID3D11ShaderResourceView* raise = blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr;
+			ID3D11ShaderResourceView* raise = readBlanket && blanketTexture ? blanketTexture->srv.get() : nullptr;
 			ID3D11ShaderResourceView* resources[7] = { nullptr, snowMap, probes, tileList->SRV(), raise, beforeTexture->srv.get(), seeding ? coarse->texture->srv.get() : nullptr };
 			ID3D11UnorderedAccessView* uav = level.texture->uav.get();
 			context->CSSetShaderResources(0, 7, resources);
@@ -3310,6 +3320,7 @@ void SnowDeformation::UpdateField()
 	const bool coverChanged = active && lastSnowCoverState != 0xFF && lastSnowCoverState != coverState;
 	lastSnowCoverState = active ? coverState : static_cast<uint8_t>(0xFF);
 	if (coverChanged) {
+		blanketTextureValid = false;
 		playerLayerProbe = {};
 		for (auto& frame : probeFrames)
 			frame.pending = false;
@@ -3576,6 +3587,8 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 			(IsSnowCoverActive() || std::ranges::any_of(activeCoverage.pixels[0], [](const auto& pixel) { return pixel[0] != 0; }));
 	}
 
+	if (!blanketActive)
+		blanketTextureValid = false;
 	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight))
 		++fieldSerial;
 }
@@ -3583,10 +3596,15 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 SnowDeformation::SurfaceView SnowDeformation::GetSurfaceView() const
 {
 	SurfaceView view{};
-	if (blanketActive && blanketTexture) {
+	if (blanketActive && blanketTextureValid && blanketTexture) {
 		view.blanket = blanketTexture->srv.get();
-		view.blanketMinX = blanketMinX;
-		view.blanketMinY = blanketMinY;
+		view.blanketMinX = blanketTextureMinX;
+		view.blanketMinY = blanketTextureMinY;
+		view.blanketCentreX = blanketTextureCentre.x;
+		view.blanketCentreY = blanketTextureCentre.y;
+		view.blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
+		view.blanketFadeBias = 1.0f - kBlanketFadeStart * view.blanketFadeScale;
+		view.blanketGeneration = blanketTextureGeneration;
 	}
 	const auto& fine = levels[0];
 	if (windowValid && fine.windowValid && fine.texture) {
@@ -3616,7 +3634,7 @@ void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
 	ID3D11UnorderedAccessView* uav = probeBuffer->uav.get();
 	ID3D11ShaderResourceView* field = levels[0].texture->srv.get();
 	ID3D11SamplerState* sampler = fieldSampler.get();
-	ID3D11ShaderResourceView* blanket = blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr;
+	ID3D11ShaderResourceView* blanket = blanketActive && blanketTextureValid && blanketTexture ? blanketTexture->srv.get() : nullptr;
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	context->CSSetShaderResources(0, 1, &field);
 	context->CSSetShaderResources(4, 1, &blanket);
@@ -3936,14 +3954,16 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 	params.TessParams = { kMaxTessellation, 1.0f / (kMinSpacing * spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
 	params.MaterialOrigin = { static_cast<float>(originX - static_cast<double>(coverageX) * 2048.0), static_cast<float>(originY - static_cast<double>(coverageY) * 2048.0), uploadedCoverageWorld == windowWorldspace ? 1.0f : 0.0f, 0.0f };
 	params.DetailParams = { mainPixelScale, 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * spacingScale), 1.0f / kAmplitudePixels, 0.0f };
-	const bool blanket = blanketActive;
+	const bool blanket = blanketActive && blanketTextureValid;
 	params.RangeParams = { maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
 	const double blanketPeriod = static_cast<double>(kBlanketTexels);
 	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
 	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
 	params.BlanketParams = { static_cast<float>(blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX),
-		static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
-	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), 0.0f, 0.0f };
+		static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / kBlanketSpacing };
+	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketTextureMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketTextureMinY) * kBlanketCell - originY), 0.0f, 0.0f };
+	constexpr float blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
+	params.BlanketFade = blanket ? PackedFloat4{ static_cast<float>(static_cast<double>(blanketTextureCentre.x) - originX), static_cast<float>(static_cast<double>(blanketTextureCentre.y) - originY), blanketFadeScale, 1.0f - kBlanketFadeStart * blanketFadeScale } : PackedFloat4{};
 	params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
 	params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
 	params.SlotParams[2] = kWindowTiles;
