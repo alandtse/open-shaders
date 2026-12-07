@@ -17,8 +17,6 @@ void DX12Control::DrawSimpleSettings()
 
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
-	ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
-	globals::features::dx12Resources.DrawSettings();
 }
 
 void DX12Control::DrawSettings()
@@ -38,6 +36,8 @@ void DX12Control::DrawSettings()
 		Util::EndPillTabItem();
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
+		ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
+		globals::features::dx12Resources.DrawSettings();
 		globals::features::dx12Resources.DrawDevResourceStatus();
 		globals::features::dx12NativeScene.DrawDevSettings();
 		Util::EndPillTabItem();

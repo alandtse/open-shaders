@@ -1121,7 +1121,7 @@ namespace DX12Native
 							throw std::runtime_error("Native shadow inventory preparation failed");
 						slot->inputOwner = prepared;
 						const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
-							lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
+							lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kOverdriveStaticShadowReach &&
 							(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 						slot->clusterOwner = useClusters ? cluster.owner : nullptr;
 						const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};

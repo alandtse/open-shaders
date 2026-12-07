@@ -1,6 +1,7 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
+#include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
@@ -997,4 +998,20 @@ TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][r
 	CHECK(((kRuntimeReceiver | kRuntimeCaster) & kPreparedCaster) == 0u);
 	CHECK((kRuntimeReceiver & kStaticCasters) == 0u);
 	CHECK((kRuntimeCaster & kStaticReceivers) == 0u);
+}
+
+TEST_CASE("Native shadow mode policy separates static reach and dynamic admission", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	CHECK(StaticShadowReach(false) == 1.0f);
+	CHECK(StaticShadowReach(true) == 2.0f);
+	CHECK(ShadowEligible(true, false, false));
+	CHECK_FALSE(ShadowEligible(false, false, false));
+	CHECK_FALSE(ShadowEligible(false, true, false));
+	CHECK(ShadowEligible(false, true, true));
+	CHECK(ProximityShadowEligible(109.0 * 109.0, 100.0, false));
+	CHECK_FALSE(ProximityShadowEligible(111.0 * 111.0, 100.0, false));
+	CHECK(ProximityShadowEligible(120.0 * 120.0, 100.0, true));
+	CHECK_FALSE(ProximityShadowEligible(122.0 * 122.0, 100.0, true));
+	CHECK_FALSE(ProximityShadowEligible(0.0, 0.0, false));
 }

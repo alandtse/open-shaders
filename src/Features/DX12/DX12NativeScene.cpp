@@ -10,6 +10,7 @@
 #include "../NativeLLF/NativeLightRenderer.h"
 #include "../NativeLLF/NativeLightingFeature.h"
 #include "DX12Control.h"
+#include "DX12ControlMode.h"
 #include "DX12Resources.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -152,9 +153,11 @@ void DX12NativeScene::DrawDevSettings()
 		bool player = halfRatePlayer.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_player", "Update player caster every other frame"), &player))
 			halfRatePlayer.store(player, std::memory_order_relaxed);
+		ImGui::BeginDisabled(!RTShadowsOverdrive());
 		bool portalStrict = ForcePortalStrict();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.force_portal_strict", "Force portal strict"), &portalStrict))
 			forcePortalStrict.store(portalStrict);
+		ImGui::EndDisabled();
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
@@ -556,7 +559,7 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 		inventory && inventory->scope == scope ? inventory : nullptr, frame);
 	if (inventory && inventory->scope == scope) {
 		const DX12Native::ShadowTraceControls controls{
-			.reach = inventory->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f,
+			.reach = DX12Native::StaticShadowReach(inventory->rtShadowsOverdrive),
 			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
 			.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed)
 		};
@@ -684,7 +687,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
 		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
 	auto characters = characterCasters->Get(frame, built->scope);
-	const float nativeShadowReach = nativeFrame->rtShadowsOverdrive ? DX12Native::kNativeSurfaceShadowReach : 1.0f;
+	const float nativeShadowReach = DX12Native::StaticShadowReach(nativeFrame->rtShadowsOverdrive);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
 	const DX12Native::ShadowTraceControls controls{

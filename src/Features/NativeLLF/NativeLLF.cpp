@@ -888,7 +888,7 @@ namespace NativeLLF
 			for (size_t i = 0; i < frame->sources.size(); ++i) {
 				auto& source = frame->sources[i];
 				source.light.nativeShadowEligible = DX12Native::ShadowEligible(source.authoredShadowCaster,
-					 source.particleSources.empty() ? 1u : 0u, !source.particleSources.empty(), frame->rtShadowsOverdrive);
+					 !source.particleSources.empty(), frame->rtShadowsOverdrive);
 				originalIdentities.push_back(source.light.runtimeIdentity);
 				(source.prepared ? prepared : runtime).push_back(i);
 			}
@@ -995,7 +995,6 @@ namespace NativeLLF
 				DX12Native::FullShadowDetail::WeightedCentre centre;
 				bool stationary = source.flickers;
 				bool hasAuthored = false;
-				uint32_t distinct = 0, nonParticleSources = 0;
 				std::unordered_set<uint32_t> particleMembers;
 				bool allStrict = raster.lightFlags.any(F::PortalStrict);
 				std::array<uint32_t, 4> rooms{};
@@ -1010,13 +1009,7 @@ namespace NativeLLF
 					const auto& value = member.light;
 					const auto& data = frame->raster[index];
 					hasAuthored |= member.authoredShadowCaster;
-					if (member.particleSources.empty()) {
-						++distinct;
-						++nonParticleSources;
-					} else
-						for (uint32_t id : member.particleSources)
-							if (particleMembers.insert(id).second)
-								++distinct;
+					particleMembers.insert(member.particleSources.begin(), member.particleSources.end());
 					const double weight = peak.Consider(value.color, value.fade, index);
 					centre.Add(DX12Native::FullShadowDetail::GroupPosition(member), weight);
 					stationary |= member.flickers;
@@ -1050,7 +1043,7 @@ namespace NativeLLF
 					return;
 				light.unifiedCount = count;
 				source.authoredShadowCaster = hasAuthored;
-				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored, nonParticleSources,
+				light.nativeShadowEligible = DX12Native::ShadowEligible(hasAuthored,
 					!particleMembers.empty(), frame->rtShadowsOverdrive);
 				source.particleSources.assign(particleMembers.begin(), particleMembers.end());
 				std::ranges::sort(source.particleSources);
@@ -1251,7 +1244,7 @@ namespace NativeLLF
 			const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
 				return source.proximityShadowCaster;
 			});
-			uint32_t prewarmedCount = 0;
+			uint32_t residentStaticCount = 0;
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
 			frame->shadowLights.reserve(frame->sources.size());
 			frame->shadowEmitters.reserve(frame->sources.size());
@@ -1276,7 +1269,7 @@ namespace NativeLLF
 					frame->shadowLights.push_back(light);
 					frame->shadowLights.back().nativeShadowEligible = true;
 					if (source.activeGridShadowCaster)
-						++prewarmedCount;
+						++residentStaticCount;
 					if (source.prepared)
 						++frame->preparedShadowCount;
 				} else if (surfaceEligible) {
@@ -1308,7 +1301,7 @@ namespace NativeLLF
 				prefix += uint32_t(std::popcount(word[0]));
 			}
 			frame->shadowClusterMappingValid = validMapping && prefix == shadowCount;
-			TracyPlot("NativeLLF.prewarmedShadowcasters", int64_t(prewarmedCount));
+			TracyPlot("NativeLLF.residentStaticShadowcasters", int64_t(residentStaticCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			// Compute camera-independent spatial compatibility; do not build unused sampling hierarchies.
 			{
@@ -1319,7 +1312,7 @@ namespace NativeLLF
 					const auto& p = frame->sources[i].light.position;
 					// Cover both raster influence and the larger deterministic shadow reach.
 					const float radius = std::max(frame->raster[i].radius,
-						frame->nativeLights[i].radius * DX12Native::kNativeSurfaceShadowReach * 1.00001f);
+						frame->nativeLights[i].radius * DX12Native::StaticShadowReach(frame->rtShadowsOverdrive) * 1.00001f);
 					observed.push_back({ { p.x, p.y, p.z }, radius });
 				}
 				const auto& residency = observation->residency;
@@ -1489,7 +1482,7 @@ namespace NativeLLF
 		if (candidate && cell && candidate->cell == cell->GetFormID() &&
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings() &&
-			candidate->forcePortalStrict == scene.ForcePortalStrict() &&
+			candidate->forcePortalStrict == (scene.RTShadowsOverdrive() && scene.ForcePortalStrict()) &&
 			candidate->rtShadowsOverdrive == scene.RTShadowsOverdrive()) {
 			selectedFrame = frame;
 			selected = candidate;
@@ -1573,8 +1566,8 @@ namespace NativeLLF
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
-		input->forcePortalStrict = scene.ForcePortalStrict();
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
+		input->forcePortalStrict = input->rtShadowsOverdrive && scene.ForcePortalStrict();
 		if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
 			const auto position = player->GetPosition();
 			if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z))
