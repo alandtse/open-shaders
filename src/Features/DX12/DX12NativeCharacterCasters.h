@@ -928,16 +928,16 @@ namespace DX12Native
 				auto* reference = Util::FindSceneOwner(&geometry, false, &read);
 				if (!read || !reference)
 					continue;
-				const auto [owner, inserted] = ownerRoots.try_emplace(reference, nullptr);
+				const auto [ownerEntry, inserted] = ownerRoots.try_emplace(reference, nullptr);
 				if (inserted && reference->IsDynamicForm() && !reference->IsActor() && reference->Is3DLoaded()) {
 					const auto* cell = reference->GetParentCell();
 					const bool exterior = cell && cell->IsExteriorCell();
 					const auto* world = exterior ? reference->GetWorldspace() : nullptr;
 					if (cell && cell->IsAttached() && (!exterior || world) &&
 						scope == (world ? world->GetFormID() : cell->GetFormID()))
-						owner->second = reference->Get3D(false);
+						ownerEntry->second = reference->Get3D(false);
 				}
-				const auto* referenceRoot = owner->second;
+				const auto* referenceRoot = ownerEntry->second;
 				if (!referenceRoot)
 					continue;
 				const RE::NiAVObject* ancestor = &geometry;

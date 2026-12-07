@@ -933,10 +933,10 @@ namespace DX12
 			{
 				std::scoped_lock lock(owner->mutex);
 				done = true;
-				const bool canceled = Canceled();
-				if (!retired.empty() || canceled)
+				const bool wasCanceled = Canceled();
+				if (!retired.empty() || wasCanceled)
 					owner->RequestRetirement();
-				if (!canceled)
+				if (!wasCanceled)
 					owner->RequestPublication();
 			}
 			owner->finished.notify_all();
