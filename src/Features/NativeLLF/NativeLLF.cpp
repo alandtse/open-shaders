@@ -162,7 +162,7 @@ namespace NativeLLF
 			light.positionWS[1].data = position;
 		}
 
-		std::atomic<uint64_t> publicationSerial{ 0 }, rasterSerial{ 0 }, occlusionSerial{ 0 };
+		std::atomic<uint64_t> publicationSerial{ 0 }, rasterSerial{ 0 };
 
 		float ConeFalloff(const Source& source, const float3& direction, float distanceSquared)
 		{
@@ -1211,7 +1211,6 @@ namespace NativeLLF
 			}
 			const auto held = std::make_shared<const std::unordered_set<uint64_t>>(std::move(heldProximity));
 			frame->nativeLights.resize(frame->sources.size());
-			frame->packedEmitters.resize(frame->sources.size());
 			Parallel(Lane::LightCollection, frame->sources.size(), 64,
 				[held, proximityKey](Work& job, size_t first, size_t end) {
 					const auto& player = job.observation->playerPosition;
@@ -1236,17 +1235,10 @@ namespace NativeLLF
 								const auto prior = held->find(key);
 								const bool wasActive = key != 0 && prior != held->end();
 								source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared, light.radius, wasActive);
-								// Keep the full fog inventory's existing authored/promotion/proximity policy.
-								if (!light.nativeShadowEligible && !source.spot && source.particleSources.empty() && source.proximityShadowCaster)
-									light.nativeShadowEligible = true;
 							}
 						}
 						SetWorldPosition(raster, light.position);
 						job.frame->nativeLights[i] = light;
-						auto packed = DX12Native::PackNativeLight(light);
-						if (source.spot && !source.projectionValid)
-							packed[1][0] = 0.0f;
-						job.frame->packedEmitters[i] = packed;
 					}
 				},
 				[](Work& job) { job.PublishPackedInventory(); });
@@ -1290,28 +1282,9 @@ namespace NativeLLF
 				} else if (surfaceEligible) {
 					++frame->invalidShadowProjectionCount;
 				}
-				auto packed = frame->packedEmitters[i];
-				uint64_t token = 0;
-				if (previous && previous->scope == frame->scope && previous->cell == frame->cell &&
-					previous->sceneIdentity == frame->sceneIdentity && previous->contextEpoch == frame->contextEpoch &&
-					i < previous->packedEmitters.size() && i < previous->raster.size() &&
-					DX12Native::SameFogOcclusion(previous->packedEmitters[i], packed)) {
-					const auto& old = previous->raster[i];
-					token = uint64_t(old.positionWS[0].pad0) | (uint64_t(old.positionWS[1].pad0) << 32);
-				}
-				if (!token)
-					token = occlusionSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-				// Reuse existing padding and reserved packed-light lanes. The raster ABI remains 112 bytes and the native ABI remains 64.
-				raster.positionWS[0].pad0 = uint32_t(token);
-				raster.positionWS[1].pad0 = uint32_t(token >> 32);
-				packed[3][1] = std::bit_cast<float>(raster.positionWS[0].pad0);
-				packed[3][2] = std::bit_cast<float>(raster.positionWS[1].pad0);
-				frame->packedEmitters[i] = packed;
 				if (raster.nativeShadow != DX12Native::kNoLightShadow) {
-					// Compact surface indices refer to the full world-cluster inventory.
+					auto packed = DX12Native::PackNativeLight(frame->shadowLights.back());
 					packed[3][3] = std::bit_cast<float>(i);
-					// The compact surface record alone uses emission.z for dynamic eligibility; the fog record remains unchanged.
-					packed[1][0] = DX12Native::PackNativeLight(frame->shadowLights.back())[1][0];
 					packed[1][2] = !frame->rtShadowsOverdrive || source.proximityShadowCaster ? 1.0f : 0.0f;
 					frame->shadowEmitters.push_back(packed);
 				}

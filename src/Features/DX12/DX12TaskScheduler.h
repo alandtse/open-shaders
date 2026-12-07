@@ -30,7 +30,7 @@ namespace DX12
 		SceneModel,
 		ScenePrepare,
 		LightCollection,
-		FogVisibility,
+		StaticGuide,
 		SurfaceVisibility,
 		AlphaBake,
 		Count
@@ -38,7 +38,7 @@ namespace DX12
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
 	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "FogVisibility", "SurfaceVisibility", "AlphaBake"
+		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "StaticGuide", "SurfaceVisibility", "AlphaBake"
 	};
 
 	// Engine model access and alpha baking each use one worker; ordinary geometry conversion remains parallel.
@@ -274,10 +274,10 @@ namespace DX12
 			// Weighted round robin: latency-sensitive lighting during gameplay, residency work during loads. Every eligible lane gets service.
 			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
 				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::FogVisibility, L::Acceleration, L::AlphaBake };
+				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::StaticGuide, L::Acceleration, L::AlphaBake };
 			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
-				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::FogVisibility, L::SurfaceVisibility, L::AlphaBake };
+				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake };
 			// Under engine/FXC pressure do not promote background residency over imminent render work, even during a load. Both schedules include every lane.
 			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {

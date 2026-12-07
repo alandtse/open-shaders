@@ -3,7 +3,6 @@ set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTSoftSlices
     CharacterSkinning
     BuildLightClusters
-    TraceFogVisibility
     BuildStaticLightGuide
 )
 set(NATIVE_DXIL_RELATIVE_PATHS)

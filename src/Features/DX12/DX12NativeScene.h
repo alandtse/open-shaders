@@ -3,7 +3,6 @@
 #include "../OverlayFeature.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
-#include "DX12NativeFogVisibility.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "NativeLightPublication.h"
@@ -79,13 +78,6 @@ struct DX12NativeScene final : OverlayFeature
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
-	// Offer independently observed receiver grids to the native producer.
-	void PrepareFogVisibility();
-	// Observe a receiver description and acquire only a completed fog publication.
-	ID3D11ShaderResourceView* BeginFogVisibility(const DX12Native::FogReceiverGrid& grid);
-	// Mark the last volume shading dispatch that used the visibility texture.
-	void EndFogVisibility() { for (auto& stream : fogVisibility) stream.End(); }
-
 	// Submit once the world camera and ordered light inventory are available.
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
@@ -108,10 +100,6 @@ private:
 	bool preparingNativeFrame = false;
 	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
 	int64_t dispatchOfferQpc = 0;
-	std::array<DX12Native::FogVisibility, 2> fogVisibility;
-	std::array<std::optional<DX12Native::FogReceiverGrid>, 2> fogGrids;
-	std::optional<DX12Native::FogInputs> CaptureFogInputs(uint32_t frame) const;
-	void RequestFogVisibility(size_t stream, const DX12Native::FogInputs& inputs);
 	DX12Native::RuntimeGeometryCapture geometryCapture;
 	DX12Native::AccelerationWorker acceleration;
 	DX12Native::ShadowMaskTrace shadows;

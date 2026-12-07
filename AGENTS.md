@@ -89,7 +89,7 @@ Act as an experienced graphics-programming and Skyrim-modding engineer: performa
 
 - Preserve upstream LLF/SCM with native DX12 off; no native capture, tasks or dispatch. Native activation is boot-gated and non-VR.
 - Use the dedicated scheduler and owned snapshots; preserve scope/revision checks, current-frame surface visibility and fence retirement. Do not add depth-prepass dependencies, speculative raster fallbacks or unnecessary waits.
-- NativeLLF owns light collection and ordered publications for DX11 lighting, DXR shadows and fog; keep defaults, limits and ABI in code. See [Lighting Extension Points](docs/development/lighting-extension-points.md#native-dx12-lighting).
+- NativeLLF owns light collection and ordered publications for DX11 surface lighting and DXR shadows; keep defaults, limits and ABI in code. See [Lighting Extension Points](docs/development/lighting-extension-points.md#native-dx12-lighting).
 
 ---
 

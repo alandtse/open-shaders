@@ -401,7 +401,7 @@ namespace DX12Native
 				if (auto scheduler = DX12::GetTaskScheduler()) {
 					const auto record = inventory.shadowEmitters[next];
 					const float nearRadius = controls.nearExclusionRadius;
-					if (scheduler->TrySubmit(DX12::TaskLane::FogVisibility, [job, backend, record, nearRadius] {
+					if (scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [job, backend, record, nearRadius] {
 						job->Run(backend, record, nearRadius);
 						if (job->submitted)
 							RetireAfterFences(job, backend.d3d12Device, { FencePoint(job->fence.get(), job->success ? 1u : UINT64_MAX) });

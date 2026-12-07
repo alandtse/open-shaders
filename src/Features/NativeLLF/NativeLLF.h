@@ -63,8 +63,7 @@ namespace NativeLLF
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
 		std::vector<DX12::PreparedLight> nativeLights;
-		std::vector<DX12Native::PackedNativeLight> packedEmitters;
-		// Full inventory above is used by fog and lighting; compact surface indices are independent.
+		// Compact surface indices refer to the full lighting inventory.
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
 		std::array<std::array<uint32_t, 2>, DX12Native::kClusterLightLimit / 32u> shadowSourceWords{};

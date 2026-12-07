@@ -16,7 +16,7 @@ namespace NativeLLF
 		std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 		std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 		std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-		bool HasShaderDefine(RE::BSShader::Type) override { return true; }
+		bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Lighting; }
 		bool IsCore() const override { return true; }
 		bool IsAlwaysEnabled() const override { return true; }
 		bool IsInMenu() const override { return false; }
