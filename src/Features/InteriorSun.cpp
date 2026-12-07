@@ -1,6 +1,7 @@
 ﻿#include "InteriorSun.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/MathUtils.h"
 
 #include "PhysicalSky.h"
 
@@ -8,10 +9,19 @@
 
 #include <numbers>
 
+namespace
+{
+	constexpr float kMaxIntensity = 5.0f;
+}
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorSun::Settings,
 	ForceDoubleSidedRendering,
-	InteriorShadowDistance)
+	InteriorShadowDistance,
+	GlobalDirectionalIntensity,
+	InteriorDirectionalIntensity,
+	GlobalVolumetricIntensity,
+	InteriorVolumetricIntensity)
 
 void InteriorSun::DrawSettings()
 {
@@ -31,11 +41,21 @@ void InteriorSun::DrawSettings()
 							  "Sets the distance shadows are rendered at in interiors. "
 							  "Lower values provide higher quality shadows and improved performance but may cause distant interior spaces to light up incorrectly. "));
 	}
+
+	ImGui::SeparatorText(T(TKEY("light_intensity"), "Light Intensity"));
+	ImGui::SliderFloat(T(TKEY("global_directional_intensity"), "Global Directional Light"), &settings.GlobalDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_directional_intensity"), "Directional Light"), &settings.InteriorDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_directional_intensity_tooltip"), "Multiplies Global Directional Light. Set this in a scene preset to tune sunlight on surfaces in one interior."));
+	ImGui::SliderFloat(T(TKEY("global_volumetric_intensity"), "Global Volumetric Light"), &settings.GlobalVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_volumetric_intensity"), "Volumetric Light"), &settings.InteriorVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
 }
 
 void InteriorSun::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	for (auto* intensity : { &settings.GlobalDirectionalIntensity, &settings.InteriorDirectionalIntensity, &settings.GlobalVolumetricIntensity, &settings.InteriorVolumetricIntensity })
+		*intensity = Util::ClampFiniteOrDefault(*intensity, 0.0f, kMaxIntensity, 1.0f);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
 }

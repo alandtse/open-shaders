@@ -37,6 +37,10 @@ public:
 	{
 		bool ForceDoubleSidedRendering = true;
 		float InteriorShadowDistance = 5000;
+		float GlobalDirectionalIntensity = 1.0f;
+		float InteriorDirectionalIntensity = 1.0f;
+		float GlobalVolumetricIntensity = 1.0f;
+		float InteriorVolumetricIntensity = 1.0f;
 	};
 
 	Settings settings;
@@ -115,6 +119,10 @@ public:
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Surface directional-light multiplier for the current cell. */
+	float GetDirectionalIntensity() const { return IsActiveInteriorSun() ? settings.GlobalDirectionalIntensity * settings.InteriorDirectionalIntensity : 1.0f; }
+	/** @brief Directional scattering multiplier for the current cell. */
+	float GetVolumetricIntensity() const { return IsActiveInteriorSun() ? settings.GlobalVolumetricIntensity * settings.InteriorVolumetricIntensity : 1.0f; }
 	virtual bool IsCore() const override { return true; };
 
 private:

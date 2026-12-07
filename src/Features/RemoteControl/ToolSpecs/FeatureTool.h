@@ -72,7 +72,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(Lens.FNumber and Exposure.ISO. Linear Lighting is optional in Post Processing mode and required by Physical Sky. LinearLighting keys: enableLinearLighting (integer, 0/1, default 1), enableACEScg (integer, 0/1), conversionSaturation (number, 0-1, default 0.92), ambientMult (number, 0-5, )"
 		R"(default 0.32). CSUtility atmosphere keys: useAmbientEffectLighting (boolean), skyBrightness, cloudBrightness, skySaturation, cloudSaturation, skyGammaOffset, cloudGammaOffset, effectBrightness, )"
 		R"(skyStaticBrightness, skyStaticTransparency, fogGammaOffset, fogAlphaGammaOffset, fogIntensity, vlGammaOffset, vlIntensity, )"
-		R"(sunGlareIntensity. CSUtility Light and Materials color controls are nested objects containing saturation (0-2, default 1) and gammaOffset (-1 to 1, default 0): sceneColor, ambientLightColor, )"
+		R"(sunGlareIntensity. CSUtility directionalLightMult and vlIntensity apply only in exterior cells. CSUtility Light and Materials color controls are nested objects containing saturation (0-2, default 1) and gammaOffset (-1 to 1, default 0): sceneColor, ambientLightColor, )"
 		R"(directionalLightColor, pointLightColor, linearPointLightColor, spotlightColor, linearSpotlightColor, omnidirectionalBulbColor, linearOmnidirectionalBulbColor, emitColor, )"
 		R"(and glowmapColor. Atmosphere > Effects exposes effectLightingMult, effectLightingColor (combined lighting) and effectColor (source lighting). sceneColor adjusts the lighting and atmosphere inputs. The atmosphere also exposes )"
 		R"(skyStaticColor and sunGlareColor with the same object shape, plus fogSaturation and vlSaturation (0-2, default 1). Existing sky/cloud saturation, )"

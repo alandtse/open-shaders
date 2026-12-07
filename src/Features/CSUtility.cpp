@@ -3,6 +3,7 @@
 #include "Bloom.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "InteriorSun.h"
 #include "LightLimitFix.h"
 #include "LinearLighting.h"
 #include "PostProcessingMode.h"
@@ -605,6 +606,9 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	Settings sanitizedSettings = settings;
 	SanitizeSettings(sanitizedSettings);
 
+	const auto* playerCell = globals::game::player ? globals::game::player->GetParentCell() : nullptr;
+	const bool exterior = playerCell && !playerCell->IsInteriorCell() && !(globals::game::tes && globals::game::tes->interiorCell);
+
 	const float brightnessDelta = sanitizedSettings.sceneBrightness - 1.0f;
 	const float gammaOffset = -brightnessDelta * kSceneGammaWeight;
 	const auto scaleMultiplier = [&](float a_value, float a_weight) {
@@ -624,7 +628,9 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.skyBrightness = sanitizedSettings.skyBrightness;
 	data.cloudBrightness = sanitizedSettings.cloudBrightness;
 	data.ambientLightMult = scaleMultiplier(sanitizedSettings.ambientLightMult, kSceneAmbientWeight);
-	data.directionalLightMult = scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight);
+	data.directionalLightMult = exterior ?
+	                                scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight) :
+	                                scaleMultiplier(1.0f, kSceneDirectionalWeight) * globals::features::interiorSun.GetDirectionalIntensity();
 	data.pointLightMult = scaleMultiplier(sanitizedSettings.pointLightMult, kScenePointWeight);
 	data.linearPointLightMult = scaleMultiplier(sanitizedSettings.linearPointLightMult, kScenePointWeight);
 	data.spotlightMult = sanitizedSettings.spotlightMult;
@@ -650,7 +656,7 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.fogIntensity = sanitizedSettings.fogIntensity;
 	data.waterGammaOffset = sanitizedSettings.waterGammaOffset + sanitizedSettings.sceneColor.gammaOffset + gammaOffset * kSceneWaterGammaWeight;
 	data.vlGammaOffset = sanitizedSettings.vlGammaOffset + sanitizedSettings.sceneColor.gammaOffset + gammaOffset * kSceneVolumetricGammaWeight;
-	data.vlIntensity = sanitizedSettings.vlIntensity;
+	data.vlIntensity = exterior ? sanitizedSettings.vlIntensity : globals::features::interiorSun.GetVolumetricIntensity();
 	data.sunGlareIntensity = sanitizedSettings.sunGlareIntensity;
 	data.waterCausticsStrength = sanitizedSettings.water.causticsStrength;
 	data.waterCausticsTiling = sanitizedSettings.water.causticsTiling;
