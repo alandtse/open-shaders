@@ -181,11 +181,31 @@ namespace DX12Native
 
 		struct Snapshot
 		{
+			struct BoundPart
+			{
+				uint32_t firstVertex = 0, vertexCount = 0, firstBone = 0, boneCount = 0;
+				std::vector<bool> validVertices, validBones;
+			};
 			std::vector<Vertex> vertices;
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices;
+			std::vector<BoundPart> boundParts;
 			uint32_t parts = 0, rejected = 0;
-			CasterBounds bounds;
+
+			CasterBounds Bounds() const
+			{
+				CasterBounds bounds;
+				for (const auto& part : boundParts) {
+					CasterBounds local;
+					for (uint32_t i = 0; i < part.vertexCount; ++i)
+						if (part.validVertices.empty() || part.validVertices[i])
+							local.IncludePoint(vertices[part.firstVertex + i].position);
+					for (uint32_t i = 0; i < part.boneCount; ++i)
+						if (part.validBones.empty() || part.validBones[i])
+							bounds.Include(CasterBounds::Transform(local, bones[part.firstBone + i]));
+				}
+				return bounds;
+			}
 		};
 
 		struct ActorInput
@@ -249,7 +269,7 @@ namespace DX12Native
 			return std::isfinite(tolerance) && x * x + y * y + z * z <= tolerance * tolerance;
 		}
 
-		static bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out)
+		static bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds)
 		{
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
@@ -269,7 +289,6 @@ namespace DX12Native
 				return false;
 			std::vector<Vertex> vertices;
 			vertices.reserve(count);
-			CasterBounds localBounds;
 			const uint32_t bone = uint32_t(out.bones.size()), base = uint32_t(out.vertices.size());
 			for (size_t i = 0; i < count; ++i) {
 				Vertex v{ {}, { bone, bone, bone, bone }, { 1, 0, 0, 0 } };
@@ -277,7 +296,6 @@ namespace DX12Native
 				if (!Finite(v.position))
 					return false;
 				vertices.push_back(v);
-				localBounds.IncludePoint(v.position);
 			}
 			const size_t step = std::max<size_t>(1, count / 32);
 			for (size_t i = 0; i < count; i += step) {
@@ -298,7 +316,8 @@ namespace DX12Native
 			}
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.push_back(transform);
-			out.bounds.Include(CasterBounds::Transform(localBounds, transform));
+			if (captureBounds)
+				out.boundParts.push_back({ base, uint32_t(count), bone, 1u, {}, {} });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			++out.parts;
 			return true;
@@ -316,7 +335,7 @@ namespace DX12Native
 			if (property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim))
 				return false;
 			if (!runtime.skinInstance)
-				return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out);
+				return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out, !mover);
 			const auto* skin = runtime.skinInstance.get();
 			const auto* partitions = skin->skinPartition.get();
 			if (!partitions || !skin->skinData || !skin->bones || !skin->skinData->GetBoneCount() ||
@@ -378,7 +397,6 @@ namespace DX12Native
 			auto* cached = cache ? cache->Prepare(out.parts, reinterpret_cast<uintptr_t>(geometry), count, validBones) : nullptr;
 			std::vector<Vertex> vertices(count);
 			std::vector<bool> validVertices(count, false);
-			CasterBounds localBounds;
 			for (size_t i = 0; i < count; ++i) {
 				auto& vertex = vertices[i];
 				const auto* data = raw + i * stride;
@@ -399,7 +417,6 @@ namespace DX12Native
 				if (!influence.valid)
 					continue;
 				validVertices[i] = true;
-				localBounds.IncludePoint(vertex.position);
 			}
 
 			std::vector<uint32_t> indices;
@@ -428,10 +445,8 @@ namespace DX12Native
 
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), bones.begin(), bones.end());
-			// Bound admitted bone transforms conservatively without repeating GPU skinning on the CPU.
-			for (uint32_t bone = 0; bone < boneCount; ++bone)
-				if (validBones[bone])
-					out.bounds.Include(CasterBounds::Transform(localBounds, bones[bone]));
+			if (!mover)
+				out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, std::move(validVertices), std::move(validBones) });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			++out.parts;
 			return true;
@@ -938,7 +953,7 @@ namespace DX12Native
 				next->parts = snapshot.parts;
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
-				next->bounds = snapshot.bounds;
+				next->bounds = snapshot.Bounds();
 				if (!reuse)
 					next->allocationBytes = required;
 				next->root = root;
