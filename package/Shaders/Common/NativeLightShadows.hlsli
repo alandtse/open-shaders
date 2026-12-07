@@ -52,8 +52,8 @@ bool NativeLightVisibility(uint index, NativeVisibilityContext context, out floa
 // The per-light mask stores quantized occlusion; preserve the existing radius fade.
 float NativeSurfaceShadowStrength(float distance, float radius)
 {
-	const float reach = radius * kNativeSurfaceShadowReach;
-	return saturate((reach - distance) / max(reach * kRayTracedFade, 1e-4f));
+	const float reach = radius * SharedData::lightLimitFixSettings.NativeShadowReach;
+	return saturate((reach - distance) / max(reach * SharedData::lightLimitFixSettings.NativeShadowFade, 1e-4f));
 }
 #else
 struct NativeVisibilityContext

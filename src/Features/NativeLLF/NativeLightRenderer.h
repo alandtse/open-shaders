@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/DX12NativeClusters.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/Game.h"
@@ -41,7 +42,7 @@ namespace NativeLLF
 		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
 		std::array<uint32_t, 12> uploadedClusterMetadata{};
 		std::unique_ptr<ConstantBuffer> geometryBuffer;
-		ClusteredLighting::PerFrame common{ .SunLitHair = 1u };
+		ClusteredLighting::PerFrame common{ .SunLitHair = 1u, .NativeShadowReach = DX12Native::kNativeSurfaceShadowReach, .NativeShadowFade = DX12Native::kRayTracedFade };
 		ClusteredLighting::StrictLightDataCB geometry{};
 		Util::FrameChecker geometryFrame;
 		std::shared_ptr<const Frame> geometryInventory;

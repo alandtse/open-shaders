@@ -1086,6 +1086,10 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory() as directory:
         config = filter_profile_defines(CONFIGS[runtime], Path(directory) / "profile.yaml", strip)
         base = cache_shader_permutations(config, runtime)
+        if native_llf_available(REPO, runtime):
+            for relative, (source, key) in list(base.items()):
+                if native_llf_candidate(relative, source):
+                    base[native_llf_cache_path(relative)] = (source, native_llf_key(key))
     requests = {}
     for record in records:
         if record["kind"] == "standalone":
@@ -1123,8 +1127,9 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         relative, request = item
         destination = cache / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
+        native = NATIVE_LLF_CACHE_SUFFIX in destination.stem
         command = [fxc, "/nologo", "/T", request["profile"], "/E", request["entryPoint"],
-                   "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
+                   "/Od" if native else "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
         for name, value in request["defines"]:
             # FXC consumes the next argument when an empty macro ends immediately after '='.
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
@@ -1135,7 +1140,8 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         if (request["source"] == "PostProcessing/ColorGrading/colorgrading.hlsl"
                 and dict(request["defines"]).get("TONEMAP_FUNC") == "OpenDRTTransform"):
             known = "X3571"
-        if result.returncode or set(warnings) - {"X1519", known}:
+        accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if native else {"X1519", known}
+        if result.returncode or set(warnings) - accepted:
             return f"Supplementary shader failed release validation: {relative}\n{diagnostics}"
         if known in warnings:
             print(f"{relative}: known FXC warning {known}")

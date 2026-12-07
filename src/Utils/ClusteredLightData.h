@@ -52,7 +52,9 @@ namespace ClusteredLighting
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		uint pad0[3];
+		float NativeShadowReach;
+		float NativeShadowFade;
+		uint pad0;
 	};
 	static_assert(sizeof(PerFrame) == 80);
 

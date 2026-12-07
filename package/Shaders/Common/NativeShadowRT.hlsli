@@ -4,9 +4,30 @@
 #ifdef __cplusplus
 namespace DX12Native
 {
-	inline constexpr float kOffloadingNearRadius = 16.0f;
-}
+#	define NATIVE_POLICY_CONST inline constexpr
+#	define NATIVE_POLICY_FUNC inline constexpr
 #else
-static const float kOffloadingNearRadius = 16.0f;
+#	define NATIVE_POLICY_CONST static const
+#	define NATIVE_POLICY_FUNC
 #endif
+	NATIVE_POLICY_CONST float kOffloadingNearRadius = 16.0f;
+	NATIVE_POLICY_CONST float kRayTracedFade = 0.5f;
+	NATIVE_POLICY_CONST float kNativeSurfaceShadowReach = 1.2f;
+
+	NATIVE_POLICY_FUNC uint ShadowVisibilityCount(uint lightCount)
+	{
+		return lightCount < kMaxLightVisibilitySlots ? lightCount : kMaxLightVisibilitySlots;
+	}
+
+	NATIVE_POLICY_FUNC uint ShadowVisibilityCapacity(uint count)
+	{
+		// Keep a texture array for even a single visibility word.
+		const uint words = (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
+		return words == 1u ? 2u : words;
+	}
+#ifdef __cplusplus
+}
+#endif
+#undef NATIVE_POLICY_CONST
+#undef NATIVE_POLICY_FUNC
 #endif
