@@ -130,7 +130,7 @@ namespace NativeLLF
 			uint32_t lastSeen = 0;
 		};
 		void CacheMetadata(RE::NiLight* light, const Policy::AuthoredLight& authored);
-		std::optional<Policy::AuthoredLight> FindMetadata(RE::NiLight* light, std::optional<uint32_t> placedHint = std::nullopt);
+		std::optional<Policy::AuthoredLight> FindMetadata(RE::NiLight* light, std::optional<uint32_t> authoredBaseHint = std::nullopt);
 		std::mutex metadataMutex;
 		std::unordered_map<const RE::NiLight*, MetadataEntry> metadata;
 		uint32_t metadataFrame = 0;

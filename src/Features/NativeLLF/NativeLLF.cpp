@@ -100,7 +100,7 @@ namespace NativeLLF
 			return result;
 		}
 
-		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, bool* carried = nullptr) noexcept
+		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, uint32_t& authoredBase, bool* carried = nullptr) noexcept
 		{
 			__try {
 				if (auto* ref = Util::FindSceneOwner(light)) {
@@ -108,8 +108,10 @@ namespace NativeLLF
 					if (carried)
 						*carried = ref->IsActor();
 					auto* base = ref->GetObjectReference();
-					if (base && base->As<RE::TESObjectLIGH>())
+					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {
 						placed = owner;
+						authoredBase = form->GetFormID();
+					}
 				}
 			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
 		}
@@ -292,7 +294,7 @@ namespace NativeLLF
 		}
 	}
 
-	std::optional<AuthoredLight> Producer::FindMetadata(RE::NiLight* light, std::optional<uint32_t> placedHint)
+	std::optional<AuthoredLight> Producer::FindMetadata(RE::NiLight* light, std::optional<uint32_t> authoredBaseHint)
 	{
 		{
 			std::scoped_lock lock(metadataMutex);
@@ -303,13 +305,11 @@ namespace NativeLLF
 		}
 		const auto formID = PointLightFlags::GetRuntimeLightFormID(light);
 		const auto* form = formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr;
-		uint32_t owner = 0, placed = placedHint.value_or(0);
 		if (!form) {
-			if (!placedHint)
-				ReadOwner(light, owner, placed);
-			auto* ref = placed ? RE::TESForm::LookupByID<RE::TESObjectREFR>(placed) : nullptr;
-			auto* base = ref ? ref->GetObjectReference() : nullptr;
-			form = base ? base->As<RE::TESObjectLIGH>() : nullptr;
+			uint32_t owner = 0, placed = 0, authoredBase = authoredBaseHint.value_or(0);
+			if (!authoredBaseHint)
+				ReadOwner(light, owner, placed, authoredBase);
+			form = authoredBase ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(authoredBase) : nullptr;
 		}
 		if (!form)
 			return std::nullopt;
@@ -1618,14 +1618,15 @@ namespace NativeLLF
 				return;
 			Observation::Live observed;
 			observed.identity = identity;
-			ReadOwner(ni, observed.ownerID, observed.placedID, &observed.carried);
+			uint32_t authoredBase = 0;
+			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
 			if (observed.placedID && !preparedCandidates.empty())
 				livePlaced.insert(observed.placedID);
 			const auto& p = ni->world.translate;
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
 				!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
 			if (!observed.hidden) {
-				const auto authored = FindMetadata(ni, observed.placedID);
+				const auto authored = FindMetadata(ni, authoredBase);
 				observed.input = ObserveLight(source, ni, authored);
 				auto& value = observed.input.value;
 				Feature::ApplyPointLightColorOverrides(value.color);
@@ -1662,15 +1663,24 @@ namespace NativeLLF
 		for (const auto& light : runtimeData.activeLights)
 			collect(light.get());
 		input->prepared.reserve(preparedCandidates.size());
+		std::unordered_map<uint32_t, AuthoredLight> observedForms;
+		[[maybe_unused]] uint32_t preparedLookups = 0;
 		for (const auto& value : preparedCandidates) {
 			Observation::Prepared entry;
 			entry.value = value;
 			if (value.referenceID && !livePlaced.contains(value.referenceID)) {
 				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(value.referenceID);
+				++preparedLookups;
 				if (ref && !ref->IsDisabled() && !ref->IsDeleted()) {
 					auto* base = ref->GetObjectReference();
 					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {
-						entry.authored = ReadAuthored(*form);
+						const auto formID = form->GetFormID();
+						if (const auto found = observedForms.find(formID); found != observedForms.end())
+							entry.authored = found->second;
+						else {
+							entry.authored = ReadAuthored(*form);
+							observedForms.emplace(formID, entry.authored);
+						}
 						entry.color = value.color;
 						Feature::ApplyPointLightColorOverrides(entry.color);
 						entry.enabled = true;
@@ -1679,6 +1689,9 @@ namespace NativeLLF
 			}
 			input->prepared.push_back(std::move(entry));
 		}
+		TracyPlot("NativeLLF.liveOwnerObservations", int64_t(input->live.size()));
+		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
+		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
 		input->particles = particleInput.CaptureNative(input->eyes[0], nullptr, false);
 		return input;
 	}
