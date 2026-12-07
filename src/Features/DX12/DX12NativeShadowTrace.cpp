@@ -174,32 +174,32 @@ namespace DX12Native
 				try {
 					if (PendingSurfaceVisibilityDeadline())
 						return;
-					auto* device = backend.d3d12Device.get();
+					auto* nativeDevice = backend.d3d12Device.get();
 					const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, kResolution, kResolution, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-					const auto bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget{}.Query(device, 0).effectiveBytes)
+					const auto bytes = nativeDevice->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget{}.Query(nativeDevice, 0).effectiveBytes)
 						return;
-					pipeline->Initialize(device);
+					pipeline->Initialize(nativeDevice);
 					const auto properties = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-					DX::ThrowIfFailed(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(entry->texture.put())));
+					DX::ThrowIfFailed(nativeDevice->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(entry->texture.put())));
 					entry->texture->SetName(L"NativeLLF::StaticGuideDepth");
-					lights = UploadBuffer(device, sizeof(record));
+					lights = UploadBuffer(nativeDevice, sizeof(record));
 					lights->SetName(L"NativeLLF::StaticGuideLight");
 					WriteUpload(lights.get(), &record, sizeof(record));
 					D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 					heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 					heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 					heapDesc.NumDescriptors = 1;
-					DX::ThrowIfFailed(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(heap.put())));
+					DX::ThrowIfFailed(nativeDevice->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(heap.put())));
 					heap->SetName(L"NativeLLF::StaticGuideDescriptors");
 					D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
 					view.Format = DXGI_FORMAT_R32_FLOAT;
 					view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 					view.Texture2DArray.ArraySize = 1;
-					device->CreateUnorderedAccessView(entry->texture.get(), nullptr, &view, heap->GetCPUDescriptorHandleForHeapStart());
-					DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator.put())));
-					DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.get(), pipeline->state.get(), IID_PPV_ARGS(commands.put())));
-					DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())));
+					nativeDevice->CreateUnorderedAccessView(entry->texture.get(), nullptr, &view, heap->GetCPUDescriptorHandleForHeapStart());
+					DX::ThrowIfFailed(nativeDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(allocator.put())));
+					DX::ThrowIfFailed(nativeDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.get(), pipeline->state.get(), IID_PPV_ARGS(commands.put())));
+					DX::ThrowIfFailed(nativeDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())));
 					allocator->SetName(L"NativeLLF::StaticGuideAllocator");
 					commands->SetName(L"NativeLLF::StaticGuideCommands");
 					fence->SetName(L"NativeLLF::StaticGuideFence");
@@ -218,8 +218,8 @@ namespace DX12Native
 					const auto readHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
 					const auto readDesc = CD3DX12_RESOURCE_DESC::Buffer(2 * sizeof(uint64_t));
 					if (SUCCEEDED(pipeline->queue->GetTimestampFrequency(&timestampFrequency)) &&
-						SUCCEEDED(device->CreateQueryHeap(&queryDesc, IID_PPV_ARGS(timestamps.put()))) &&
-						SUCCEEDED(device->CreateCommittedResource(&readHeap, D3D12_HEAP_FLAG_NONE, &readDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(timestampReadback.put())))) {
+						SUCCEEDED(nativeDevice->CreateQueryHeap(&queryDesc, IID_PPV_ARGS(timestamps.put()))) &&
+						SUCCEEDED(nativeDevice->CreateCommittedResource(&readHeap, D3D12_HEAP_FLAG_NONE, &readDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(timestampReadback.put())))) {
 						timestamps->SetName(L"NativeLLF::StaticGuideTimestamps");
 						timestampReadback->SetName(L"NativeLLF::StaticGuideTimestampReadback");
 						commands->EndQuery(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
