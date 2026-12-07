@@ -200,6 +200,19 @@ namespace Util::Settings
 		return schema;
 	}
 
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries)
+	{
+		for (const auto& [key, entryDefaults] : mapEntries.items()) {
+			const auto entries = values.find(key);
+			const auto builtIn = defaults.find(key);
+			if (entries == values.end() || !entries->is_object() || builtIn == defaults.end())
+				continue;
+			for (auto& [name, entry] : entries->items())
+				if (entry.is_object() && entry.empty() && !builtIn->contains(name))
+					entry = entryDefaults;
+		}
+	}
+
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys)
 	{
 		if (!incoming.is_object() || !known.is_object())

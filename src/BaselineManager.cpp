@@ -189,6 +189,9 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 		}
 	}
 
+	if (appliedCount)
+		if (const auto* feature = Feature::FindRegisteredFeatureByShortName(featureName))
+			Util::Settings::FillEmptySettingMapEntries(featureJson, canonicalShape, feature->GetSettingMapEntrySchemas());
 	return appliedCount;
 }
 
@@ -203,8 +206,10 @@ json BaselineManager::BuildCustomizationSources()
 			return;
 		auto recognized = values;
 		std::vector<std::string> unknown;
-		const auto schema = Util::Settings::BuildSettingsSchema(*defaults, values, feature->GetSettingMapEntrySchemas());
+		const auto mapEntries = feature->GetSettingMapEntrySchemas();
+		const auto schema = Util::Settings::BuildSettingsSchema(*defaults, values, mapEntries);
 		Util::Settings::PruneUnknownSettingKeys(recognized, schema, "", unknown);
+		Util::Settings::FillEmptySettingMapEntries(recognized, *defaults, mapEntries);
 		if (!recognized.empty())
 			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), recognized } });
 	};
@@ -262,6 +267,9 @@ json BaselineManager::BuildFeatureBaseline(const std::string& featureName, const
 		PruneUnknownKeys(file, known);
 		Util::Settings::MergeSettings(result, file.values);
 	}
+	if (auto* feature = Feature::FindRegisteredFeatureByShortName(featureName))
+		if (const auto* defaults = globals::state->GetFeatureDefaults(feature->GetName()))
+			Util::Settings::FillEmptySettingMapEntries(result, *defaults, feature->GetSettingMapEntrySchemas());
 	return result;
 }
 

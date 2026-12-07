@@ -55,6 +55,8 @@ namespace Util::Settings
 	bool IsCompatibleSettingValue(const json& known, const json& value);
 	/** @brief Selects schema fields for an incoming document, using declared entry types for named maps. */
 	json BuildSettingsSchema(const json& known, const json& values, const json& mapEntries);
+	/** @brief Fills empty declarations of new map entries after preset layers have merged. */
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries);
 	/** @brief Removes known settings with incompatible types while preserving unknown keys. */
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys);
 

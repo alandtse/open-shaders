@@ -716,6 +716,32 @@ TEST_CASE("Presets import named map entries and validate their fields", "[settin
 	CHECK(sources.at("/Physical Sky/worldspaceWhitelist/_ModWorld/zBottom").at("Preset") == -100);
 }
 
+TEST_CASE("Disabling a preset removes the worldspace it supplied with an empty entry", "[settingspatch][presets]")
+{
+	const auto empty = json::object();
+	const json defaults{ { "worldspaceWhitelist", { { "Solstheim", { { "zBottom", 256 } } } } } };
+	const json entryTypes{ { "worldspaceWhitelist", { { "zBottom", -14500.0 } } } };
+	json preset{ { "worldspaceWhitelist", { { "Solstheim", empty }, { "Blackreach", empty } } } };
+	json earlier{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 42 } } } } } };
+	Util::Settings::MergeSettings(earlier, preset);
+	Util::Settings::FillEmptySettingMapEntries(earlier, defaults, entryTypes);
+	CHECK(earlier.at("worldspaceWhitelist").at("Blackreach").at("zBottom") == 42);
+
+	Util::Settings::FillEmptySettingMapEntries(preset, defaults, entryTypes);
+	const auto active = json{ { "Physical Sky", preset } };
+	json sources = empty;
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	REQUIRE(sources == json{ { "/Physical Sky/worldspaceWhitelist/Blackreach/zBottom", { { "Pack", -14500.0 } } } });
+	const auto enabled = BaseSettingsCustomization::Reconcile(empty, sources, active);
+	const auto disabled = BaseSettingsCustomization::Reconcile(enabled.state, sources, empty);
+	json live{ { "Physical Sky", defaults } };
+	Util::Settings::MergeSettings(live, active);
+	live["Physical Sky"]["worldspaceWhitelist"]["Sovngarde"] = { { "zBottom", 321 } };
+	Util::Settings::RestoreSettings(live, empty, disabled.removed);
+	CHECK(live.at("Physical Sky").at("worldspaceWhitelist") == json{
+																   { "Solstheim", { { "zBottom", 256 } } }, { "Sovngarde", { { "zBottom", 321 } } } });
+}
+
 TEST_CASE("Settings array validation preserves lists and rejects malformed fixed vectors", "[settingspatch]")
 {
 	const json known{ { "Tint", { 1.0, 1.0, 1.0 } }, { "Ids", { 1, 2 } } };
