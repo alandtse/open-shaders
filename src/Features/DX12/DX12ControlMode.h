@@ -5,7 +5,7 @@
 
 namespace DX12Native
 {
-	inline constexpr float kOverdriveStaticShadowReach = 2.0f;
+	inline constexpr float kOverdriveStaticShadowReach = 1.2f;
 
 	struct ShadowExecutionPolicy
 	{
@@ -52,5 +52,5 @@ namespace DX12Native
 	static_assert(ExecutionPolicy(false).authoredOnly);
 	static_assert(!ExecutionPolicy(true).authoredOnly);
 	static_assert(ExecutionPolicy(false).staticReach == 1.0f && ExecutionPolicy(false).dynamicReach == 1.0f);
-	static_assert(ExecutionPolicy(true).staticReach == 2.0f && ExecutionPolicy(true).dynamicReach == 2.0f);
+	static_assert(ExecutionPolicy(true).staticReach == 1.2f && ExecutionPolicy(true).dynamicReach == 1.2f);
 }
