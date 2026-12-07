@@ -416,7 +416,7 @@ namespace DX12Native
 				return !geometry->AsDynamicTriShape() && CaptureRigid(*geometry, out, !mover);
 			const auto* skin = runtime.skinInstance.get();
 			const auto* partitions = skin->skinPartition.get();
-			const auto* skinData = skin->skinData.get();
+			auto* skinData = skin->skinData.get();
 			const auto authoredBoneCount = skinData ? skinData->GetBoneCount() : 0u;
 			if (!partitions || !skinData || !skin->bones || !authoredBoneCount ||
 				!skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||

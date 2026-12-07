@@ -801,20 +801,33 @@ namespace DX12
 		std::shared_ptr<TaskScheduler> scheduler;
 		inline static std::atomic<uint64_t> nextEngineOwner{ 1 };
 		const uint64_t engineOwner;
-		std::atomic<bool> retireFallback{ false };
+		std::atomic<bool> retirementPending{ false }, publicationPending{ false };
 
-		void RequestRetirement()
+		void RequestEngine(std::atomic<bool>& pending, EngineOperation operation)
 		{
-			const EngineRequest request{ { .owner = engineOwner, .phase = EnginePhase::Game, .operation = EngineOperation::RetireSceneModels } };
-			if (!scheduler->EngineRequests().Request(request))
-				retireFallback.store(true, std::memory_order_release);
+			// The latch is lossless even when the shared mailbox is full.
+			if (pending.exchange(true, std::memory_order_acq_rel))
+				return;
+			const EngineRequest request{ { .owner = engineOwner, .phase = EnginePhase::Game, .operation = operation } };
+			scheduler->EngineRequests().Request(request);
 		}
+
+		void RequestRetirement() { RequestEngine(retirementPending, EngineOperation::RetireSceneModels); }
+		void RequestPublication() { RequestEngine(publicationPending, EngineOperation::PublishPreparedScene); }
 
 		bool TakeRetirement()
 		{
-			const bool requested = scheduler->EngineRequests().Take(engineOwner, EnginePhase::Game).has_value();
-			const bool fallback = retireFallback.exchange(false, std::memory_order_acq_rel);
-			return requested || fallback;
+			if (!retirementPending.exchange(false, std::memory_order_acq_rel))
+				return false;
+			scheduler->EngineRequests().Take(engineOwner, EnginePhase::Game, EngineOperation::RetireSceneModels);
+			return true;
+		}
+
+		// Called under mutex, serialized with completion so clearing the latch cannot lose a publication.
+		void ClearPublication()
+		{
+			publicationPending.store(false, std::memory_order_release);
+			scheduler->EngineRequests().Take(engineOwner, EnginePhase::Game, EngineOperation::PublishPreparedScene);
 		}
 		mutable std::mutex mutex;
 		std::condition_variable finished;
@@ -885,8 +898,11 @@ namespace DX12
 			{
 				std::scoped_lock lock(owner->mutex);
 				done = true;
-				if (!retired.empty() || Canceled())
+				const bool canceled = Canceled();
+				if (!retired.empty() || canceled)
 					owner->RequestRetirement();
+				if (!canceled)
+					owner->RequestPublication();
 			}
 			owner->finished.notify_all();
 		}
@@ -1383,6 +1399,7 @@ namespace DX12
 			});
 		}
 		DrainRetiredObjects();
+		state->scheduler->EngineRequests().CancelOwner(state->engineOwner);
 	}
 
 	unsigned ScenePrepWorker::Capacity() const
@@ -1420,13 +1437,17 @@ namespace DX12
 
 	std::optional<ScenePrepResult> ScenePrepWorker::Take()
 	{
+		if (!state->publicationPending.load(std::memory_order_acquire))
+			return {};
 		std::vector<RE::NiPointer<RE::NiObject>> release;
 		std::optional<ScenePrepResult> result;
 		{
 			std::scoped_lock lock(state->mutex);
 			const auto found = std::ranges::find_if(state->jobs, [](const auto& work) { return work->done && !work->Canceled(); });
-			if (found == state->jobs.end())
+			if (found == state->jobs.end()) {
+				state->ClearPublication();
 				return {};
+			}
 			release.swap((*found)->retired);
 			result = std::move((*found)->result);
 			state->jobs.erase(found);

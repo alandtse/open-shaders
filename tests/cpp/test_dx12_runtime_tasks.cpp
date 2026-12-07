@@ -1085,3 +1085,22 @@ TEST_CASE("Interior capture watches only relevant lifecycle events after enumera
 	CHECK(EngineCaptureBudget(4000.0, 0.95, false) == 2000.0);
 	CHECK(EngineCaptureBudget(2000.0, 0.5, true) == 1000.0);
 }
+
+TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	EngineRequestQueue<4> queue;
+	REQUIRE(queue.Request({ { .owner = 1, .operation = EngineOperation::RetireSceneModels }, 8 }));
+	REQUIRE(queue.Request({ { .owner = 1, .operation = EngineOperation::PublishPreparedScene }, 1 }));
+	REQUIRE(queue.Request({ { .owner = 2, .operation = EngineOperation::PublishPreparedScene }, 10 }));
+	CHECK_FALSE(queue.Take(1, EnginePhase::Render, EngineOperation::PublishPreparedScene));
+	auto publication = queue.Take(1, EnginePhase::Game, EngineOperation::PublishPreparedScene);
+	REQUIRE(publication);
+	CHECK(publication->key.operation == EngineOperation::PublishPreparedScene);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game, EngineOperation::PublishPreparedScene));
+	queue.CancelOwner(1);
+	CHECK_FALSE(queue.Take(1, EnginePhase::Game));
+	REQUIRE(queue.Take(2, EnginePhase::Game, EngineOperation::PublishPreparedScene));
+	CHECK(queue.Snapshot().pending == 0);
+	CHECK(queue.Snapshot().canceled == 1);
+}

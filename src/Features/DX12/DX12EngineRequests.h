@@ -10,7 +10,7 @@
 namespace DX12
 {
 	enum class EnginePhase : uint8_t { Game, Render };
-	enum class EngineOperation : uint8_t { RetireSceneModels };
+	enum class EngineOperation : uint8_t { RetireSceneModels, PublishPreparedScene };
 
 	struct EngineRequestKey
 	{
@@ -30,7 +30,7 @@ namespace DX12
 
 	struct EngineRequestStats
 	{
-		uint64_t submitted = 0, coalesced = 0, rejected = 0, consumed = 0;
+		uint64_t submitted = 0, coalesced = 0, rejected = 0, consumed = 0, canceled = 0;
 		size_t pending = 0;
 	};
 
@@ -64,13 +64,13 @@ namespace DX12
 			return true;
 		}
 
-		std::optional<EngineRequest> Take(uint64_t owner, EnginePhase phase)
+		std::optional<EngineRequest> Take(uint64_t owner, EnginePhase phase, std::optional<EngineOperation> operation = {})
 		{
 			std::scoped_lock lock(mutex);
 			size_t best = count;
 			for (size_t i = 0; i < count; ++i) {
 				const auto& entry = pending[i];
-				if (entry.key.owner != owner || entry.key.phase != phase)
+				if (entry.key.owner != owner || entry.key.phase != phase || (operation && entry.key.operation != *operation))
 					continue;
 				if (best == count || entry.priority > pending[best].priority ||
 					(entry.priority == pending[best].priority && entry.deadline < pending[best].deadline))
@@ -84,6 +84,19 @@ namespace DX12
 			--count;
 			++stats.consumed;
 			return result;
+		}
+
+		void CancelOwner(uint64_t owner)
+		{
+			std::scoped_lock lock(mutex);
+			size_t kept = 0;
+			for (size_t i = 0; i < count; ++i) {
+				if (pending[i].key.owner == owner)
+					++stats.canceled;
+				else
+					pending[kept++] = pending[i];
+			}
+			count = kept;
 		}
 
 		EngineRequestStats Snapshot() const
