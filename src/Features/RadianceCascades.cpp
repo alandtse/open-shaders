@@ -139,22 +139,22 @@ void RadianceCascades::ValidateSettings()
 	settings.Thickness = std::clamp(settings.Thickness, 1.0f, 500.0f);
 	settings.Strength = std::clamp(settings.Strength, 0.0f, 10.0f);
 	settings.AOCascades = std::clamp(settings.AOCascades, 1, kMaxCascades);
-	settings.AOPower = Util::ClampFinite(settings.AOPower, 1.0f, 0.0f, 6.0f);
+	settings.AOPower = Util::ClampFinite(settings.AOPower, 0.0f, 6.0f, Settings{}.AOPower);
 	settings.AOSource = std::clamp(settings.AOSource, (int)kAOCascades, (int)kAOSourceCount - 1);
 	settings.AOQuality = std::clamp(settings.AOQuality, (int)kAOQualityLow, (int)kAOQualityCount - 1);
-	settings.AORadius = Util::ClampFinite(settings.AORadius, 150.0f, 16.0f, 1000.0f);
+	settings.AORadius = Util::ClampFinite(settings.AORadius, 16.0f, 1000.0f, Settings{}.AORadius);
 	settings.Temporal = std::clamp(settings.Temporal, 0.0f, 0.95f);
 	settings.FarBounce = std::clamp(settings.FarBounce, 0.0f, 1.0f);
 	settings.FarSky = std::clamp(settings.FarSky, 0.0f, 1.0f);
-	settings.TracedAmbient = Util::ClampFinite(settings.TracedAmbient, 1.0f, 0.0f, 1.0f);
-	settings.InteriorAmbient = Util::ClampFinite(settings.InteriorAmbient, 0.25f, 0.0f, 1.0f);
-	settings.ExteriorAmbient = Util::ClampFinite(settings.ExteriorAmbient, 1.0f, 0.0f, 1.0f);
-	settings.MultiBounce = Util::ClampFinite(settings.MultiBounce, 0.5f, 0.0f, 1.0f);
+	settings.TracedAmbient = Util::ClampFinite(settings.TracedAmbient, 0.0f, 1.0f, Settings{}.TracedAmbient);
+	settings.InteriorAmbient = Util::ClampFinite(settings.InteriorAmbient, 0.0f, 1.0f, Settings{}.InteriorAmbient);
+	settings.ExteriorAmbient = Util::ClampFinite(settings.ExteriorAmbient, 0.0f, 1.0f, Settings{}.ExteriorAmbient);
+	settings.MultiBounce = Util::ClampFinite(settings.MultiBounce, 0.0f, 1.0f, Settings{}.MultiBounce);
 	settings.InteriorStrength = std::clamp(settings.InteriorStrength, 0.0f, 10.0f);
 	settings.InteriorBlend = std::clamp(settings.InteriorBlend, 0.02f, 1.0f);
-	settings.OutdoorStrength = Util::ClampFinite(settings.OutdoorStrength, 0.25f, 0.0f, 1.0f);
-	settings.InteriorScreenReach = Util::ClampFinite(settings.InteriorScreenReach, 256.0f, 0.0f, 2048.0f);
-	settings.InteriorAmbientBounce = Util::ClampFinite(settings.InteriorAmbientBounce, 0.0f, 0.0f, 1.0f);
+	settings.OutdoorStrength = Util::ClampFinite(settings.OutdoorStrength, 0.0f, 1.0f, Settings{}.OutdoorStrength);
+	settings.InteriorScreenReach = Util::ClampFinite(settings.InteriorScreenReach, 0.0f, 2048.0f, Settings{}.InteriorScreenReach);
+	settings.InteriorAmbientBounce = Util::ClampFinite(settings.InteriorAmbientBounce, 0.0f, 1.0f, Settings{}.InteriorAmbientBounce);
 }
 
 void RadianceCascades::DrawSettings()
