@@ -612,32 +612,38 @@ namespace DX12Native
 			size_t stagedBytes = 0;
 			uint32_t actors = 0;
 			auto* player = globals::game::player;
+			const auto needsMore = [&] { return result.parts < kMaxParts && result.vertices.size() < kMaxVertices; };
 			const auto captureActor = [&](RE::Actor* actor) {
-				if (!actor || actors >= kMaxActors || result.parts >= kMaxParts || !actor->Is3DLoaded())
+				if (!actor || actors >= kMaxActors || !needsMore() || !actor->Is3DLoaded())
 					return;
 				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
 				if (!root)
 					return;
 				++actors;
-				Util::ForEachGeometry(root.get(), [&](RE::BSGeometry* geometry) {
-					if (result.parts >= kMaxParts || result.vertices.size() >= kMaxVertices)
-						return;
+				Util::ForEachGeometryWhile(root.get(), [&](RE::BSGeometry* geometry) {
+					if (input.pendingParts.size() >= kMaxParts) {
+						DecodeActorParts(input, cache);
+						stagedBytes = 0;
+					}
+					if (!needsMore())
+						return false;
 					ActorPartInput part;
 					part.valid = CapturePart(geometry, part.rigid, false, &part.skin);
 					const auto bytes = part.Bytes();
 					// Flush only at the existing admitted-size scale; preserve ordered admission rather than dropping excess candidates.
-					if (input.pendingParts.size() >= kMaxParts || bytes > kStagingBytes - stagedBytes) {
+					if (bytes > kStagingBytes - stagedBytes) {
 						DecodeActorParts(input, cache);
 						stagedBytes = 0;
 					}
 					if (bytes > kStagingBytes) {
 						DecodeActorPart(part, result, cache);
-						return;
+						return needsMore();
 					}
-					if (result.parts < kMaxParts && result.vertices.size() < kMaxVertices) {
+					if (needsMore()) {
 						stagedBytes += bytes;
 						input.pendingParts.push_back(std::move(part));
 					}
+					return needsMore();
 				});
 			};
 			if (playerOnly) {
@@ -646,9 +652,10 @@ namespace DX12Native
 				TracyPlot("DX12.Characters.PlayerActorsCaptured", int64_t(actors));
 			} else {
 				ZoneScopedN("DX12::Characters::NPCCapture");
-				Util::ForEachLoadedActor([&](RE::Actor* actor) {
+				Util::ForEachLoadedActorWhile([&](RE::Actor* actor) {
 					if (actor != player)
 						captureActor(actor);
+					return actors < kMaxActors && needsMore();
 				});
 				TracyPlot("DX12.Characters.NPCActorsCaptured", int64_t(actors));
 			}
@@ -972,6 +979,7 @@ namespace DX12Native
 				Capture(group == 1u, actorInfluences[group], input);
 				input.rejected = input.snapshot.rejected;
 				if (input.pendingParts.empty() && (input.snapshot.vertices.empty() || input.snapshot.indices.empty())) {
+					actorInfluences[group].Trim(input.snapshot.parts);
 					input.failure = "No admitted character parts";
 					return;
 				}
