@@ -1,3 +1,4 @@
+#include "Common/Math.hlsli"
 #include "Common/PreExposure.hlsli"
 // Physical Glare — Scene composite with energy conservation
 // Community Shaders / Post Processing — Author: Jiaye, 2026
@@ -16,11 +17,6 @@
 // References:
 //   [1] Delavennat (2021), Physically-based Real-time Glare, LiU.
 //   [4] Jimenez (2012), Filmic SMAA, SIGGRAPH — bicubic via HW bilinear.
-
-namespace PhysicalGlare
-{
-	static const uint kFloatExponentMask = 0x7f800000u;
-}
 
 Texture2D<float4> TexScene : register(t0);     // Original scene (full resolution)
 Texture2D<float4> TexIFFT_RGB : register(t1);  // Packed RGB real components (FFT resolution)
@@ -168,7 +164,7 @@ float3 LoadGlare(int2 position)
 
 	// Check the raw sample before min()/max() -- both return the non-NaN/
 	// non-infinite operand, which would launder NaN/+Inf away unnoticed below.
-	float3 glare = any((asuint(rawGlare) & PhysicalGlare::kFloatExponentMask) == PhysicalGlare::kFloatExponentMask) ? float3(0, 0, 0) : rawGlare;
+	float3 glare = !all(Math::IsFinite(rawGlare)) ? float3(0, 0, 0) : rawGlare;
 	glare = max(0, glare);
 	glare = min(glare, 65000.0);
 
