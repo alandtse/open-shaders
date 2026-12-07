@@ -1,6 +1,7 @@
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
+#include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -1054,4 +1055,20 @@ TEST_CASE("Engine phase requests coalesce and stay with their owning phase", "[d
 	CHECK(stats.coalesced == 1);
 	CHECK(stats.rejected == 1);
 	CHECK(stats.consumed == 2);
+}
+
+TEST_CASE("Character topology reuse requires identical partition bytes", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	const std::vector<bool> valid{ true, true, true, false };
+	const std::array<uint16_t, 12> source{ 0, 1, 2, 0, 0, 2, 0, 1, 3, 0, 1, 5 };
+	const auto validated = ValidateCharacterTriangles(source, valid);
+	CHECK(validated == std::vector<uint16_t>{ 0, 1, 2 });
+	CharacterPartitionCache cache{ std::vector<uint16_t>(source.begin(), source.end()), validated };
+	CHECK(cache.Matches(source));
+	auto changed = source;
+	changed[0] = 2;
+	CHECK_FALSE(cache.Matches(changed));
+	CHECK_FALSE(cache.Matches(std::span<const uint16_t>(source).first(3)));
+	CHECK(ValidateCharacterTriangles(source, std::vector<bool>{ true, true, false, false }).empty());
 }

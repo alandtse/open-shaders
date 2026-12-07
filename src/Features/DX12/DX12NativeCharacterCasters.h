@@ -2,6 +2,7 @@
 
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
+#include "CharacterTopologyPolicy.h"
 #include "NativeCasterBounds.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
@@ -105,11 +106,50 @@ namespace DX12Native
 			struct Part
 			{
 				uintptr_t geometry = 0;
-				std::vector<bool> validBones;
+				std::vector<bool> validBones, validVertices;
 				std::vector<CachedInfluence> vertices;
+				std::vector<CharacterPartitionCache> partitions;
+				size_t indexCount = 0;
 			};
 			std::array<Part, kMaxParts> parts;
-			size_t vertexCount = 0;
+			size_t vertexCount = 0, indexCount = 0;
+
+			void ClearTopology(Part& part)
+			{
+				indexCount -= part.indexCount;
+				part.indexCount = 0;
+				part.partitions.clear();
+				part.validVertices.clear();
+			}
+
+			void PrepareTopology(Part& part, uint32_t partitionCount, const std::vector<bool>& valid)
+			{
+				if (part.partitions.size() == partitionCount && part.validVertices == valid)
+					return;
+				ClearTopology(part);
+				try {
+					part.validVertices = valid;
+					part.partitions.resize(partitionCount);
+				} catch (...) {
+					ClearTopology(part);
+				}
+			}
+
+			void Remember(Part& part, uint32_t ordinal, std::span<const uint16_t> source, std::vector<uint16_t>& validated)
+			{
+				auto& partition = part.partitions[ordinal];
+				const size_t oldCount = partition.source.size();
+				if (source.size() > kMaxIndices - (indexCount - oldCount))
+					return;
+				try {
+					CharacterPartitionCache next;
+					next.source.assign(source.begin(), source.end());
+					next.validated = validated;
+					partition = std::move(next);
+					indexCount = indexCount - oldCount + source.size();
+					part.indexCount = part.indexCount - oldCount + source.size();
+				} catch (...) {}
+			}
 
 			Part* Prepare(uint32_t ordinal, uintptr_t geometry, size_t count, const std::vector<bool>& validBones)
 			{
@@ -119,6 +159,7 @@ namespace DX12Native
 				if (part.geometry == geometry && part.vertices.size() == count && part.validBones == validBones)
 					return &part;
 				vertexCount -= part.vertices.size();
+				ClearTopology(part);
 				part = {};
 				if (count > kMaxVertices - vertexCount)
 					return nullptr;
@@ -138,6 +179,7 @@ namespace DX12Native
 			{
 				for (size_t i = usedParts; i < parts.size(); ++i) {
 					vertexCount -= parts[i].vertices.size();
+					ClearTopology(parts[i]);
 					parts[i] = {};
 				}
 			}
@@ -420,6 +462,8 @@ namespace DX12Native
 				validVertices[i] = true;
 			}
 
+			if (cached)
+				cache->PrepareTopology(*cached, partitions->numPartitions, validVertices);
 			std::vector<uint32_t> indices;
 			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
 				const auto& part = partitions->partitions[i];
@@ -432,12 +476,18 @@ namespace DX12Native
 				const size_t indexCount = size_t(part.triangles) * 3u;
 				if (out.indices.size() + indices.size() + indexCount > kMaxIndices)
 					continue;
-				for (size_t j = 0; j < indexCount; j += 3) {
-					const uint32_t a = triangles[j], b = triangles[j + 1], c = triangles[j + 2];
-					if (a >= count || b >= count || c >= count || a == b || b == c || a == c ||
-						!validVertices[a] || !validVertices[b] || !validVertices[c])
-						continue;
-					indices.insert(indices.end(), { vertexBase + a, vertexBase + b, vertexBase + c });
+				const std::span<const uint16_t> source(triangles, indexCount);
+				auto* partition = cached && i < cached->partitions.size() ? &cached->partitions[i] : nullptr;
+				std::vector<uint16_t> validated;
+				if (partition && partition->Matches(source)) {
+					for (const auto index : partition->validated)
+						indices.push_back(vertexBase + index);
+				} else {
+					validated = ValidateCharacterTriangles(source, validVertices);
+					if (partition)
+						cache->Remember(*cached, i, source, validated);
+					for (const auto index : validated)
+						indices.push_back(vertexBase + index);
 				}
 			}
 			if (indices.empty())
