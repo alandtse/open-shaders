@@ -441,12 +441,13 @@ namespace DX12
 		ankerl::unordered_dense::set<uint32_t> localVisitedRefs;
 		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
 
-		const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
+		const auto visitRef = [&](RE::TESObjectREFR* a_ref, uint32_t observedID = 0,
+			const RE::NiPoint3* observedPosition = nullptr) -> RE::BSContainer::ForEachResult {
 			if (request.captureBudgetExceeded)
 				return RE::BSContainer::ForEachResult::kStop;
-			if (!a_ref || a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())
+			if (!a_ref || (!observedID && (a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())))
 				return RE::BSContainer::ForEachResult::kContinue;
-			const uint32_t refID = a_ref->GetFormID();
+			const uint32_t refID = observedID ? observedID : a_ref->GetFormID();
 			if (!refID || visitedRefs.contains(refID))
 				return RE::BSContainer::ForEachResult::kContinue;
 			if (visitedRefs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * (sizeof(uint32_t) + sizeof(UnattachedModelPlacement)))) {
@@ -456,7 +457,7 @@ namespace DX12
 			if (!visitedRefs.insert(refID).second)
 				return RE::BSContainer::ForEachResult::kContinue;
 
-			const auto pos = a_ref->GetPosition();
+			const auto pos = observedPosition ? *observedPosition : a_ref->GetPosition();
 			if (request.worldspace && !InCandidateHaloXY(pos.x, pos.y, a_key.x, a_key.y, a_size))
 				return RE::BSContainer::ForEachResult::kContinue;
 
@@ -604,7 +605,7 @@ namespace DX12
 						(!a_progress->next || a_sliceUs <= 0.0 || elapsedUs() < a_sliceUs)) {
 						++a_progress->next;
 						if (eligible)
-							visitRef(ref);
+							visitRef(ref, id);
 					}
 					return request.captureBudgetExceeded ? RE::BSContainer::ForEachResult::kStop : RE::BSContainer::ForEachResult::kContinue;
 				});
@@ -632,7 +633,7 @@ namespace DX12
 					*a_progress = {};
 					return std::nullopt;
 				}
-				visitRef(ref);
+				visitRef(ref, entry.formID);
 			}
 			if (!request.captureBudgetExceeded && (a_progress->next < a_progress->references.size() ||
 				(!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs))) {
@@ -713,24 +714,38 @@ namespace DX12
 					}
 				}
 			};
-			const auto enumerate = [&](const LiveCell& entry, std::vector<Reference>& refs, bool capture) {
+			bool advanced = false;
+			const auto sliceExpired = [&] { return advanced && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs; };
+			const auto sortReferences = [](auto& refs) {
+				std::ranges::sort(refs, [](const Reference& left, const Reference& right) {
+					return std::tie(left.formID, left.identity, left.eligible) < std::tie(right.formID, right.identity, right.eligible);
+				});
+			};
+			const auto enumerate = [&](const LiveCell& entry, std::vector<Reference>& refs, bool capturePrefix) {
 				entry.cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 					if (request.captureBudgetExceeded)
 						return RE::BSContainer::ForEachResult::kStop;
-					if (ref && !ref->IsDynamicForm()) {
-						const auto id = ref->GetFormID();
-						if (id) {
-							if (refs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * sizeof(Reference))) {
-								request.captureBudgetExceeded = true;
-								return RE::BSContainer::ForEachResult::kStop;
-							}
-							refs.push_back({ id, reinterpret_cast<uintptr_t>(ref), !ref->IsDeleted() && !ref->IsDisabled() });
-						}
+					if (!ref || ref->IsDynamicForm())
+						return RE::BSContainer::ForEachResult::kContinue;
+					const auto id = ref->GetFormID();
+					if (!id)
+						return RE::BSContainer::ForEachResult::kContinue;
+					const auto pos = ref->GetPosition();
+					if (!InCandidateHaloXY(pos.x, pos.y, a_key.x, a_key.y, a_size))
+						return RE::BSContainer::ForEachResult::kContinue;
+					if (refs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * sizeof(Reference))) {
+						request.captureBudgetExceeded = true;
+						return RE::BSContainer::ForEachResult::kStop;
 					}
-					return capture ? visitRef(ref) : RE::BSContainer::ForEachResult::kContinue;
-				});
-				std::ranges::sort(refs, [](const Reference& left, const Reference& right) {
-					return std::tie(left.formID, left.identity, left.eligible) < std::tie(right.formID, right.identity, right.eligible);
+					const bool eligible = !ref->IsDeleted() && !ref->IsDisabled();
+					refs.push_back({ id, reinterpret_cast<uintptr_t>(ref), eligible });
+					if (capturePrefix && a_progress->nextReference + 1 == refs.size() && !sliceExpired()) {
+						++a_progress->nextReference;
+						advanced = true;
+						if (eligible)
+							return visitRef(ref, id, &pos);
+					}
+					return RE::BSContainer::ForEachResult::kContinue;
 				});
 			};
 			if (!a_progress) {
@@ -752,36 +767,52 @@ namespace DX12
 					*a_progress = {};
 					return std::nullopt;
 				}
-				const auto first = a_progress->next;
-				while (!request.captureBudgetExceeded && a_progress->next < cells.size()) {
-					if (a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
+				while (!request.captureBudgetExceeded && a_progress->next < cells.size() && !sliceExpired()) {
+					const auto i = a_progress->next;
+					auto& refs = a_progress->exteriorReferences[i];
+					if (!a_progress->cellEnumerated) {
+						enumerate(cells[i], refs, true);
+						a_progress->cellEnumerated = true;
+						advanced = true;
+					}
+					while (!request.captureBudgetExceeded && a_progress->nextReference < refs.size() && !sliceExpired()) {
+						const auto& observed = refs[a_progress->nextReference++];
+						advanced = true;
+						if (!observed.eligible)
+							continue;
+						auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(observed.formID);
+						if (!ref || reinterpret_cast<uintptr_t>(ref) != observed.identity ||
+							ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
+							*a_progress = {};
+							return std::nullopt;
+						}
+						visitRef(ref, observed.formID);
+					}
+					if (a_progress->nextReference < refs.size() || (cells[i].identity.core && sliceExpired()))
 						break;
-					const auto i = a_progress->next++;
-					enumerate(cells[i], a_progress->exteriorReferences[i], true);
 					captureTerrain(cells[i]);
+					sortReferences(refs);
+					++a_progress->next;
+					a_progress->nextReference = 0;
+					a_progress->cellEnumerated = false;
+					advanced = true;
 				}
-				if (!request.captureBudgetExceeded && a_progress->next < cells.size()) {
+				if (!request.captureBudgetExceeded && (a_progress->next < cells.size() ||
+					(a_progress->sliced && sliceExpired()))) {
 					a_progress->sliced = true;
 					request.captureMs += elapsedUs() / 1000.0;
 					return std::nullopt;
 				}
+				// Reconcile all sliced inventories in one owner callback so an earlier validated cell cannot age between slices.
 				if (a_progress->sliced && !request.captureBudgetExceeded) {
-					const auto firstValidation = a_progress->validated;
-					while (!request.captureBudgetExceeded && a_progress->validated < cells.size()) {
-						if ((a_progress->next != first || a_progress->validated != firstValidation) &&
-							a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
-							break;
-						const auto i = a_progress->validated++;
+					for (size_t i = 0; i < cells.size() && !request.captureBudgetExceeded; ++i) {
 						std::vector<Reference> current;
 						enumerate(cells[i], current, false);
+						sortReferences(current);
 						if (!request.captureBudgetExceeded && current != a_progress->exteriorReferences[i]) {
 							*a_progress = {};
 							return std::nullopt;
 						}
-					}
-					if (!request.captureBudgetExceeded && a_progress->validated < cells.size()) {
-						request.captureMs += elapsedUs() / 1000.0;
-						return std::nullopt;
 					}
 				}
 			}
@@ -817,6 +848,9 @@ namespace DX12
 
 		bool TakeRetirement()
 		{
+			if (!retirementPending.load(std::memory_order_acquire))
+				return false;
+			std::scoped_lock lock(mutex);
 			if (!retirementPending.exchange(false, std::memory_order_acq_rel))
 				return false;
 			scheduler->EngineRequests().Take(engineOwner, EnginePhase::Game, EngineOperation::RetireSceneModels);

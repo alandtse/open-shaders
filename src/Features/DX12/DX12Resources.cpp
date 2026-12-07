@@ -1602,6 +1602,9 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				if (!task && sceneCapture && sceneCapture->initialized) {
 					if (world) {
 						TracyPlot("DX12.SceneCapture.RemainingCells", int64_t(sceneCapture->exteriorCells.size() - sceneCapture->next));
+						if (sceneCapture->next < sceneCapture->exteriorReferences.size())
+							TracyPlot("DX12.SceneCapture.RemainingReferences",
+								int64_t(sceneCapture->exteriorReferences[sceneCapture->next].size() - sceneCapture->nextReference));
 					} else {
 						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
 						reportConsolidation("Capturing whole interior");

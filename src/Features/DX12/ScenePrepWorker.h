@@ -108,8 +108,8 @@ namespace DX12
 		std::vector<Reference> references;
 		std::vector<ExteriorCell> exteriorCells;
 		std::vector<std::vector<Reference>> exteriorReferences;
-		size_t next = 0, validated = 0;
-		bool initialized = false, sliced = false;
+		size_t next = 0, nextReference = 0;
+		bool initialized = false, sliced = false, cellEnumerated = false;
 	};
 
 	struct ScenePrepResult
