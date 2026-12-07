@@ -58,6 +58,8 @@ namespace DX12Native
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
 		std::shared_ptr<const void> inputOwner;
+		std::shared_ptr<const void> guideOwner;
+		winrt::com_ptr<ID3D12Resource> guideMapping;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
 		winrt::com_ptr<ID3D12CommandAllocator> allocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
@@ -135,6 +137,7 @@ namespace DX12Native
 					slot->diagnosticPending = false;
 			warmup.reset();
 			inputPreparation.reset();
+			staticGuides.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
 			failureLogged = false;
@@ -145,6 +148,8 @@ namespace DX12Native
 		struct Pending;
 		struct InputPreparation;
 		struct SlotPreparation;
+		struct StaticGuideCache;
+		std::shared_ptr<StaticGuideCache> staticGuides;
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame);

@@ -5,6 +5,8 @@ StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
 Texture2D<uint> WorldClusterWords : register(t4);
 StructuredBuffer<uint2> ShadowSourceWords : register(t5);
+StructuredBuffer<uint> StaticGuideSlots : register(t6);
+Texture2DArray<float> StaticGuides[32] : register(t7);
 RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
 cbuffer ShadowInputs : register(b0)
@@ -217,6 +219,65 @@ bool StaticOccluded(RayDesc ray)
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+
+static const uint kStaticGuideSlots = 32u;
+static const uint kStaticGuideResolution = 128u;
+
+// The depth guide is advisory and never supplies final visibility.
+int GuidePrediction(uint lightIndex, float3 receiver)
+{
+	const uint slot = StaticGuideSlots[lightIndex];
+	if (slot >= kStaticGuideSlots)
+		return -1;
+	const float4 light = Lights[lightIndex * LightStride];
+	const float4 cone = Lights[lightIndex * LightStride + 2u];
+	const float3 delta = receiver - light.xyz;
+	const float distance = length(delta);
+	if (!isfinite(distance) || distance <= kNativeRayMinDistance || distance >= kNativeRayMaxDistance)
+		return -1;
+	const float3 direction = delta / distance;
+	float2 uv;
+	if (cone.w > 0.0f) {
+		const float3 forward = normalize(cone.xyz);
+		const float3 axis = abs(forward.z) < 0.999f ? float3(0, 0, 1) : float3(0, 1, 0);
+		const float3 right = normalize(cross(axis, forward));
+		const float3 up = cross(forward, right);
+		const float z = dot(direction, forward);
+		if (z <= 0.0f)
+			return -1;
+		uv = 0.5f + 0.5f * float2(dot(direction, right), dot(direction, up)) * (sqrt(cone.w) / z);
+	} else {
+		const float3 n = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+		float2 p = n.xy;
+		if (n.z < 0.0f)
+			p = (1.0f - abs(p.yx)) * float2(p.x < 0.0f ? -1.0f : 1.0f, p.y < 0.0f ? -1.0f : 1.0f);
+		uv = p * 0.5f + 0.5f;
+	}
+	const float2 texel = uv * float(kStaticGuideResolution) - 0.5f;
+	if (!all(isfinite(texel)) || any(texel < 1.0f) || any(texel >= float(kStaticGuideResolution - 2u)))
+		return -1;
+	const int2 p = int2(floor(texel));
+	const uint index = NonUniformResourceIndex(slot);
+	const float a = StaticGuides[index].Load(int4(p, 0, 0));
+	const float b = StaticGuides[index].Load(int4(p + int2(1, 0), 0, 0));
+	const float c = StaticGuides[index].Load(int4(p + int2(0, 1), 0, 0));
+	const float d = StaticGuides[index].Load(int4(p + int2(1, 1), 0, 0));
+	const float lower = min(min(a, b), min(c, d));
+	const float upper = max(max(a, b), max(c, d));
+	if (!all(isfinite(float4(a, b, c, d))) || lower < -1.0f)
+		return -1;
+	if (upper == -1.0f)
+		return 0;
+	if (lower < 0.0f)
+		return -1;
+	const float margin = max(2.0f * kNativeRayMinDistance, distance * 0.02f);
+	if (distance + margin < lower)
+		return 0;
+	if (distance - margin > upper && upper - lower <= margin)
+		return 1;
+	return -1;
+}
+
 // Probe 4x4 regions with rotating corners and fourth-frame validation; refine uncertain waves without inactive-lane reads or divergent barriers.
 bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
 	uint2 surface, bool dynamicReceiver)
@@ -258,6 +319,13 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	[branch] if (!WaveActiveAllTrue(receiverCoherent))
 		return StaticOccluded(ray);
 
+	const bool guided = StaticGuideSlots[lightIndex] < kStaticGuideSlots;
+	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
+	const int tilePrediction = WaveReadLaneAt(prediction, start);
+	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
+	// Uncertain guide footprints force exact tracing; missing guides retain the existing adaptive policy.
+	[branch] if (guided && !WaveActiveAllTrue(guideStable))
+		return StaticOccluded(ray);
 	const uint phase = StaticValidationPhase & 15u;
 	const bool validate = (phase & 3u) == 0u;
 	const uint interiorPhase = phase >> 2u;
@@ -266,7 +334,8 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const bool corner = (inTile.x == 0u || inTile.x == 3u) &&
 		(inTile.y == 0u || inTile.y == 3u);
 	const uint cornerIndex = (inTile.x == 3u ? 1u : 0u) + (inTile.y == 3u ? 2u : 0u);
-	const bool probe = (corner && (validate || cornerIndex != omitted)) ||
+	const bool reduced = guided && !validate;
+	const bool probe = (corner && (reduced ? (cornerIndex == 0u || cornerIndex == 3u) : (validate || cornerIndex != omitted))) ||
 		(validate && all(inTile == validation));
 	bool hit = false;
 	[branch] if (probe)
@@ -279,10 +348,11 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const uint bottomLeft = WaveReadLaneAt(value, start + 24u);
 	const uint bottomRight = WaveReadLaneAt(value, start + 27u);
 	const uint interior = WaveReadLaneAt(value, start + validation.y * 8u + validation.x);
-	const bool consistent = (topRight == first || (!validate && omitted == 1u)) &&
+	const bool consistent = reduced ? (bottomRight == first && first == uint(tilePrediction)) :
+		(topRight == first || (!validate && omitted == 1u)) &&
 		(bottomLeft == first || (!validate && omitted == 2u)) &&
 		(bottomRight == first || (!validate && omitted == 3u)) &&
-		(!validate || interior == first);
+		(!validate || interior == first) && (!guided || first == uint(tilePrediction));
 	// Refine mixed boundaries exactly without retracing completed probes.
 	[branch] if (!WaveActiveAllTrue(consistent))
 		return probe ? hit : StaticOccluded(ray);

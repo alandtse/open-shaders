@@ -61,18 +61,16 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (id.x >= width || id.y >= height || id.z >= layers || id.z >= LightCount)
 		return;
 
-	uint records, stride;
-	Lights.GetDimensions(records, stride);
 	const uint lightIndex = FirstLight + id.z;
 	const uint mask = StaticCasterMask & kStaticCasters;
 	float result = kGuideInvalid;
 	// Center samples are advisory; a miss is not proof of empty angular coverage.
 	if (Resolution != 0u && width == Resolution && height == Resolution &&
-		lightIndex >= FirstLight && lightIndex < records / kLightStride && mask != 0u) {
+		lightIndex >= FirstLight && mask != 0u) {
 		const float4 light = Lights[lightIndex * kLightStride];
 		const float4 cone = Lights[lightIndex * kLightStride + 2u];
 		const float exclusionScale = Lights[lightIndex * kLightStride + 3u].x;
-		const float nearDistance = max(0.0f, NearExclusionRadius * max(1.0f, exclusionScale));
+		const float nearDistance = max(kNativeRayMinDistance, NearExclusionRadius * max(1.0f, exclusionScale));
 		const float farDistance = light.w * ShadowReach;
 		const bool validCone = cone.w <= 0.0f || dot(cone.xyz, cone.xyz) > 1e-8f;
 		if (all(isfinite(light)) && all(isfinite(cone)) && validCone && isfinite(exclusionScale) &&
