@@ -5,9 +5,9 @@
 #define RC_FAR_LAYER_HLSLI
 
 #include "Common/FrameBuffer.hlsli"
+#include "Common/ColorManagement.hlsli"
 #include "Common/SkylightingZenith.hlsli"
 
-float3 SkyVolumeSize() { return max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5); }
 static const float kFarFadeMargin = 0.05;                          // Mirrors Skylighting::FADE_MARGIN.
 
 // One face of the far layer at uvw, clamped inside the face so filtering never reads its neighbour.
@@ -56,12 +56,10 @@ float3 SampleCoveredFar(float3 uvw, float3 volumeSize, uint3 faces, float3 weigh
 	return sum / max(weightSum, kMinCoveredWeight);
 }
 
-float3 FarLight(float3 P, float3 N)
+float3 FarLightMS(float3 receiverMS, float3 nWS, float3 dWS)
 {
-	const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
 	const float3 volumeSize = SkyVolumeSize();
 	const float3 cell = volumeSize / FarDims;
-	const float3 receiverMS = FrameBuffer::ViewToWorld(P);
 	float3 posMS = receiverMS + nWS * cell * 0.5;
 	float roofDepth = 0;
 	bool covered = false;
@@ -78,18 +76,24 @@ float3 FarLight(float3 P, float3 N)
 	const float3 uvw = (posMS - SharedData::skylightingSettings.PosOffset.xyz) / volumeSize + 0.5;
 	const float3 edge = min(uvw, 1 - uvw);
 	const float fade = saturate(min(edge.x, min(edge.y, edge.z)) / kFarFadeMargin);
+	const float3 skyFallback = (covered ? 0.0 : FarSky) * ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(dWS))));
 	if (fade <= 0)
-		return 0;
+		return skyFallback;
 
-	const float3 w = nWS * nWS;
-	const uint3 faces = uint3(nWS.x >= 0 ? 0 : 1, nWS.y >= 0 ? 2 : 3, nWS.z >= 0 ? 4 : 5);
+	const float3 w = dWS * dWS;
+	const uint3 faces = uint3(dWS.x >= 0 ? 0 : 1, dWS.y >= 0 ? 2 : 3, dWS.z >= 0 ? 4 : 5);
 	[branch] if (covered)
 		return SampleCoveredFar(uvw, volumeSize, faces, w, roofDepth) * fade;
 
 	float3 L = w.x * SampleFarFace(uvw, faces.x);
 	L += w.y * SampleFarFace(uvw, faces.y);
 	L += w.z * SampleFarFace(uvw, faces.z);
-	return L * fade;
+	return L * fade + (1 - fade) * skyFallback;
+}
+
+float3 FarLight(float3 P, float3 N, float3 direction)
+{
+	return FarLightMS(FrameBuffer::ViewToWorld(P), normalize(FrameBuffer::ViewToWorld(N, false)), normalize(FrameBuffer::ViewToWorld(direction, false)));
 }
 
 #endif

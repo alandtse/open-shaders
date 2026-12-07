@@ -286,13 +286,10 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	updateData.CameraPreviousPosAdjust = cameraPreviousPosAdjust[index];
 	updateData.CaptureIndex = index;
 	updateData.CaptureDeltaTime = std::max(0.0f, globals::state->timer - previousCaptureTime[index]);
-	updateData.ResetCapture = resetCapture[index];
-	previousCaptureTime[index] = globals::state->timer;
-	resetCapture[index] = false;
+	const void* world = globals::game::tes ? (globals::game::tes->interiorCell ? (const void*)globals::game::tes->interiorCell : (const void*)globals::game::tes->GetRuntimeData2().worldSpace) : nullptr;
+	updateData.ResetCapture = resetCapture[index] || captureWorld[index] != world;
 
 	auto eyePosition = Util::GetEyePosition(0);
-
-	cameraPreviousPosAdjust[index] = float3{ eyePosition.x, eyePosition.y, eyePosition.z };
 
 	updateCubemapCB->Update(updateData);
 
@@ -304,6 +301,10 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	auto* shader = a_reflections ? (fakeReflections ? GetComputeShaderUpdateFakeReflections() : GetComputeShaderUpdateReflections()) : GetComputeShaderUpdate();
 	auto* detectShader = GetComputeShaderDetectLighting();
 	if (shader && detectShader) {
+		captureWorld[index] = world;
+		previousCaptureTime[index] = globals::state->timer;
+		resetCapture[index] = false;
+		cameraPreviousPosAdjust[index] = float3{ eyePosition.x, eyePosition.y, eyePosition.z };
 		context->CSSetShader(detectShader, nullptr, 0);
 		{
 			CS_GPU_PASS_SELECT(a_reflections, "DynamicCubemaps::DetectLightingReflections", "DynamicCubemaps::DetectLighting");

@@ -48,6 +48,23 @@ SamplerState LinearSampler : register(s0);
 
 #if defined(RADIANCE_CASCADES)
 Texture2D<float4> RcTexture : register(t28);
+Texture2D<unorm float4> RcAmbientTexture : register(t29);
+cbuffer RCComposite : register(b1)
+{
+	uint RcReplaceAmbient;
+	float RcAmbientKept;
+	float2 RcCompositePad;
+};
+#endif
+
+#if defined(RADIANCE_REFLECTIONS)
+Texture2D<float4> RrTexture : register(t30);
+bool RrActive()
+{
+	uint w, h;
+	RrTexture.GetDimensions(w, h);
+	return w != 0 && h != 0;
+}
 #endif
 
 #if defined(SSGI)
@@ -191,6 +208,22 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 		float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
+		float3 ambientVisibility = multiBounceSSGIAo;
+#if defined(RADIANCE_CASCADES)
+		[branch] if (rcActive) {
+			ambientVisibility = RcReplaceAmbient ? ssgiAo.xxx : multiBounceSSGIAo;
+			uint ambientW, ambientH;
+			RcAmbientTexture.GetDimensions(ambientW, ambientH);
+			[branch] if (ambientW && ambientH) {
+				const float3 traced = RcAmbientTexture[dispatchID.xy].rgb;
+				const float lum = max(Color::RGBToLuminance(traced), EPSILON_DIVISION);
+				const float visibility = saturate(lum / max(vertexAO, EPSILON_DIVISION));
+				ambientVisibility = min(1.0, (RcReplaceAmbient ? visibility.xxx : MultiBounceAO(linAlbedo, visibility)) * traced / lum);
+			}
+			if (RcReplaceAmbient)
+				ambientVisibility *= RcAmbientKept;
+		}
+#endif
 
 		float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 		float3 directionalAmbientColor = vanillaDALC;
@@ -227,7 +260,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
 			linDiffuseColor *= sqrt(multiBounceSSGIAo);
 			diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
-			diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * multiBounceSSGIAo);
+			diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * ambientVisibility);
 			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
 		}
 
@@ -329,7 +362,11 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 #	endif
 #	if defined(SSGI)
-		if (!rcActive) {
+		if (!rcActive
+# if defined(RADIANCE_REFLECTIONS)
+			&& !RrActive()
+# endif
+		) {
 			float3 ssgiIlSpecular;
 			SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
 
@@ -346,6 +383,16 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 #	endif
 
+# if defined(RADIANCE_REFLECTIONS)
+		if (RrActive()) {
+# if defined(SSGI)
+			if (!rcActive && giAoActive)
+				finalIrradiance *= ssgiAo;
+# endif
+			const float4 rr = RrTexture[dispatchID.xy];
+			finalIrradiance = finalIrradiance * saturate(rr.a) + rr.rgb;
+		}
+# endif
 		color += reflectance * finalIrradiance;
 	}
 

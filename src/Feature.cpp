@@ -41,6 +41,7 @@
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
 #include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
@@ -291,6 +292,7 @@ namespace
 			&globals::features::lodShadows,
 			&globals::features::terrainShadows,
 			&globals::features::radianceCascades,
+			&globals::features::radianceReflections,
 			&globals::features::screenSpaceGI,
 			&globals::features::skylighting,
 			&globals::features::skySync,

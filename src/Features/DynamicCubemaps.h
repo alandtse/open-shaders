@@ -79,6 +79,7 @@ public:
 	Util::LazyShader<ID3D11ComputeShader> detectCaptureLightingCS;
 	float3 cameraPreviousPosAdjust[2] = {};
 	float previousCaptureTime[2] = {};
+	const void* captureWorld[2] = {};
 
 	Util::LazyShader<ID3D11ComputeShader> updateCubemapCS;
 	Util::LazyShader<ID3D11ComputeShader> updateCubemapReflectionsCS;

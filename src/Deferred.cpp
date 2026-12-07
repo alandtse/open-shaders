@@ -20,6 +20,7 @@
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
 #include "Features/SubsurfaceScattering.h"
@@ -458,21 +459,31 @@ void Deferred::DeferredPasses()
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
 	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
+	auto& radianceReflections = globals::features::radianceReflections;
+	if (radianceReflections.loaded && !globals::game::isVR)
+		radianceReflections.ClearWaterBindings();
 	auto& radianceCascades = globals::features::radianceCascades;
 	if (radianceCascades.loaded && !globals::game::isVR) {
 		RadianceCascades::SkylightingInputs skyInputs{};
-		if (skylighting.loaded && skylighting.settings.EnableSkylighting && skylighting.texProbeArray && skylighting.texShadowVisibility) {
+		if (skylighting.IsProbeDataReady() && skylighting.texProbeArray && skylighting.texShadowVisibility) {
 			skyInputs.probes = skylighting.texProbeArray->srv.get();
-			skyInputs.shadows = skylighting.texShadowVisibility->srv.get();
+			skyInputs.shadows = skylighting.IsShadowDataReady() ? skylighting.texShadowVisibility->srv.get() : nullptr;
 			if (skylighting.zenithValid && skylighting.texZenithOcclusion)
 				skyInputs.zenithDepth = skylighting.texZenithOcclusion->srv.get();
 			if (skylighting.texProbeCoverage)
 				skyInputs.coverage = skylighting.texProbeCoverage->srv.get();
 			std::copy(std::begin(skylighting.probeArrayDims), std::end(skylighting.probeArrayDims), std::begin(skyInputs.dimensions));
 		}
+		auto& rcPhysicalSky = globals::features::physicalSky;
+		if (rcPhysicalSky.IsRendering() && rcPhysicalSky.texTrLut)
+			skyInputs.sunTransmittance = rcPhysicalSky.texTrLut->srv.get();
 		radianceCascades.Draw(ssgi.loaded && ssgi.settings.Enabled, skyInputs);
 	}
 	ID3D11ShaderResourceView* rcOutput = radianceCascades.loaded && !globals::game::isVR ? radianceCascades.GetCompositeSRV() : nullptr;
+
+	if (radianceReflections.loaded && !globals::game::isVR)
+		radianceReflections.Draw();
+	ID3D11ShaderResourceView* rrOutput = radianceReflections.loaded && !globals::game::isVR ? radianceReflections.GetCompositeSRV() : nullptr;
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -491,6 +502,7 @@ void Deferred::DeferredPasses()
 	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
 
+	bool compositeExecuted = false;
 	// Deferred Composite
 	{
 		CS_GPU_PASS("Deferred::DeferredComposite");
@@ -538,6 +550,12 @@ void Deferred::DeferredPasses()
 		ID3D11ShaderResourceView* springDebugSRV = globals::features::wind.GetGrassWindSpringDebugSRV();
 		context->CSSetShaderResources(27, 1, &springDebugSRV);
 		context->CSSetShaderResources(28, 1, &rcOutput);
+		ID3D11ShaderResourceView* rcAmbient = rcOutput ? radianceCascades.GetCompositeAmbientSRV() : nullptr;
+		ID3D11Buffer* rcConstants = rcOutput ? radianceCascades.GetCompositeConstants() : nullptr;
+		context->CSSetShaderResources(29, 1, &rcAmbient);
+		context->CSSetShaderResources(30, 1, &rrOutput);
+		if (rcOutput)
+			context->CSSetConstantBuffers(1, 1, &rcConstants);
 
 		ID3D11UnorderedAccessView* uavs[3]{ Util::AsReal(main.UAV), Util::AsReal(normals.UAV), Util::AsReal(motionVectors.UAV) };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -546,11 +564,17 @@ void Deferred::DeferredPasses()
 		if (auto* shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite()) {
 			context->CSSetShader(shader, nullptr, 0);
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+			compositeExecuted = true;
 		}
 
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		context->CSSetShaderResources(27, 1, &nullSRV);
 		context->CSSetShaderResources(28, 1, &nullSRV);
+		context->CSSetShaderResources(29, 1, &nullSRV);
+		context->CSSetShaderResources(30, 1, &nullSRV);
+		ID3D11Buffer* nullRcConstants = nullptr;
+		if (rcOutput)
+			context->CSSetConstantBuffers(1, 1, &nullRcConstants);
 	}
 
 	// VR: Bilateral stereo blend (the reprojection color-overwrite path is gone —
@@ -577,6 +601,9 @@ void Deferred::DeferredPasses()
 
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
+
+	if (radianceReflections.loaded && !globals::game::isVR)
+		radianceReflections.CaptureScene(rrOutput && compositeExecuted ? Util::AsReal(main.SRV) : nullptr);
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
@@ -932,6 +959,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 	if (globals::features::radianceCascades.loaded && !globals::game::isVR)
 		defines.push_back({ "RADIANCE_CASCADES", nullptr });
+	if (globals::features::radianceReflections.loaded && !globals::game::isVR)
+		defines.push_back({ "RADIANCE_REFLECTIONS", nullptr });
 
 	if (globals::features::screenSpaceGI.loaded) {
 		defines.push_back({ "SSGI", nullptr });
@@ -966,6 +995,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 	if (globals::features::radianceCascades.loaded && !globals::game::isVR)
 		defines.push_back({ "RADIANCE_CASCADES", nullptr });
+	if (globals::features::radianceReflections.loaded && !globals::game::isVR)
+		defines.push_back({ "RADIANCE_REFLECTIONS", nullptr });
 
 	if (globals::features::screenSpaceGI.loaded) {
 		defines.push_back({ "SSGI", nullptr });

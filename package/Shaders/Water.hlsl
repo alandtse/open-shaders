@@ -997,6 +997,63 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	return result;
 }
 
+#if defined(RADIANCE_REFLECTIONS) && !defined(VR)
+#include "Common/ReflectionTerrain.hlsli"
+#include "Common/ReflectionCapture.hlsli"
+Texture2D<float> RrWaterHeight : register(t12);
+Texture2D<float4> RrWaterAlbedo : register(t13);
+Texture2D<float> RrWaterBounds : register(t23);
+TextureCube<float4> RrWaterCapturePosition : register(t24);
+TextureCube<float4> RrWaterCaptureRaw : register(t27);
+Texture3D<float> RrWaterSunProbes : register(t28);
+SamplerState RrWaterPoint : register(s12);
+SamplerState RrWaterLinear : register(s15);
+cbuffer RRWater : register(b9)
+{
+	uint RrWaterFlags;
+	uint RrWaterSteps;
+	float RrWaterDistance;
+	float RrWaterStrength;
+	int2 RrWaterAlbedoOrigin;
+	float RrWaterFarBounce;
+	float RrWaterPadding;
+	float3 RrWaterCaptureDelta;
+	float RrWaterCapturePadding;
+};
+float4 RrWaterTerrain(float3 positionMS, float3 normal, float3 ray)
+{
+#if defined(TERRAIN_SHADOWS)
+	if (!(RrWaterFlags&1u) || RrWaterStrength<=0) return 0;
+	float3 R=normalize(ray);
+	float3 origin=positionMS+FrameBuffer::CameraPosAdjust[0].xyz+normal*8;
+	float hitT;
+	bool found;
+	[branch] if (RrWaterFlags&64u) found=TraceReflectionTerrainBounded(RrWaterHeight,RrWaterBounds,RrWaterLinear,origin,R,RrWaterDistance,RrWaterSteps,hitT);
+	else found=TraceReflectionTerrain(RrWaterHeight,RrWaterLinear,origin,R,RrWaterDistance,RrWaterSteps,hitT);
+	if (!found) return 0;
+	float3 hit=origin+R*hitT;
+	float3 n=ReflectionTerrainNormal(RrWaterHeight,RrWaterLinear,hit.xy,1);
+	float3 albedo=(RrWaterFlags&4u) ? ReflectionTerrainAlbedo(RrWaterAlbedo,hit.xy,RrWaterAlbedoOrigin,RrWaterFarBounce) : ColorManagement::SceneToLinear(RrWaterFarBounce.xxx);
+	float visibility=(RrWaterFlags&2u) ? TerrainShadows::GetTerrainShadow(hit+n*32,RrWaterLinear) : 1;
+	float confidence=saturate(-dot(n,R)*4)*(1-smoothstep(0.8,1,hitT/RrWaterDistance))*RrWaterStrength;
+	return float4(ShadeReflectionTerrain(n,albedo,visibility,hit-FrameBuffer::CameraPosAdjust[0].xyz,RrWaterFlags,RrWaterSunProbes,RrWaterLinear)*confidence,confidence);
+#else
+	return 0;
+#endif
+}
+float3 RrWaterFallback(float3 base,float3 positionMS,float3 normal,float3 R)
+{
+	if (!(RrWaterFlags&129u)) return base;
+	float4 terrain=RrWaterTerrain(positionMS,normal,R);
+	float4 capture=0;
+	if ((RrWaterFlags&128u) && terrain.a<0.999)
+		capture=ReflectionCapture(RrWaterCapturePosition,RrWaterCaptureRaw,RrWaterPoint,RrWaterCaptureDelta,positionMS+normal*8,R,0,RrWaterDistance);
+	if (terrain.a<=0 && capture.a<=0) return base;
+	float3 linearReflection=terrain.rgb+(1-terrain.a)*(capture.rgb+(1-capture.a)*Color::IrradianceToLinear(base));
+	return Color::IrradianceToGamma(linearReflection);
+}
+#endif
+
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
 {
 #			if !defined(DYNAMIC_CUBEMAPS)
@@ -1051,7 +1108,16 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
 	float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
 	float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
+#if defined(RADIANCE_REFLECTIONS) && !defined(VR)
+	[branch] if (!SharedData::InInterior && ssrFraction < 0.999) {
+		reflectionColor = RrWaterFallback(reflectionColor, input.WPosition.xyz, normal, R);
+	}
+#endif
 	reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
+#			elif defined(LOD) && NUM_SPECULAR_LIGHTS == 0 && defined(RADIANCE_REFLECTIONS) && !defined(VR)
+	[branch] if (!SharedData::InInterior) {
+		reflectionColor = RrWaterFallback(reflectionColor, input.WPosition.xyz, normal, R);
+	}
 #			endif
 
 	return reflectionColor * SharedData::csUtilitySettings.waterReflectionAmount;

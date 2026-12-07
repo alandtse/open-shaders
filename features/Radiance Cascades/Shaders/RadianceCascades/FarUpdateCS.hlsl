@@ -3,9 +3,12 @@
 //
 // Each face d holds the radiance arriving from around d:
 //   sky    = sky visibility toward d (Skylighting's probe) * the game's directional ambient toward d
-//   bounce = the part of d hidden from the sky * sunlit surface radiance near the cell
-// The blocked share sees nearby surfaces, taken as sunlit ground of the given albedo where the
-// sun reaches the cell's neighbourhood.
+//   bounce = the part of d hidden from the sky * sunlit surface radiance seen around d
+// The surfaces seen around d are found with short rays through Skylighting's sun visibility: a ray
+// that crosses sunlit air before running out ends on a surface the sun reaches. A cell in shade
+// (under an overhang, beside a cliff) so still gathers the sunlit ground beyond its own shadow.
+// Each surface faces back along the ray, tilted toward the sky, with the albedo the map holds for the cell.
+// Cells more than a cell below the terrain heightmap are never read and skip their rays.
 //
 // The grid is rebuilt every frame from the current Skylighting state, so it needs no history and
 // follows the volume as it scrolls. Faces are stacked along z: face f of cell (x, y, z) lives at
@@ -14,91 +17,133 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "RadianceCascades/Common.hlsli"
-#include "Common/SkylightingZenith.hlsli"
 
-Texture3D<float4> SkyProbes : register(t0);         // Skylighting probe array (sky visibility, sh2)
+Texture3D<float4> SkyProbes : register(t0);           // Skylighting probe array (sky visibility, sh2)
 Texture3D<float> SunVisibilityProbes : register(t1);  // Skylighting shadow visibility, 1 = sunlit
-Texture2D<float> FarZenithDepth : register(t2);
-Texture3D<uint> FineProbeCoverage : register(t3);
+
+Texture2D<float4> AlbedoMap : register(t2);  // AlbedoMapCS
+Texture2D<float> TerrainHeight : register(t3);
+#define TERRAIN_SHADOW_REGISTER t4
+#include "RadianceCascades/Terrain.hlsli"
+
+Texture2D<float> FarZenithDepth : register(t5);
+Texture3D<uint> FineProbeCoverage : register(t6);
+#include "Common/SkylightingZenith.hlsli"
 
 RWTexture3D<float3> OutFar : register(u0);
 
+static const uint kRayCount = 14;
+static const float3 kRays[kRayCount] = {
+	float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1),
+	float3(0.57735, 0.57735, 0.57735), float3(-0.57735, 0.57735, 0.57735), float3(0.57735, -0.57735, 0.57735), float3(-0.57735, -0.57735, 0.57735),
+	float3(0.57735, 0.57735, -0.57735), float3(-0.57735, 0.57735, -0.57735), float3(0.57735, -0.57735, -0.57735), float3(-0.57735, -0.57735, -0.57735)
+};
+static const uint kRaySteps = 5;
+static const float kRayDistances[kRaySteps] = { 2, 4, 7, 11, 16 };  // Skylighting cells, about 40 game units each
+
+float SunVisibility(int3 cellID, uint coarseCoverage)
+{
+	cellID = clamp(cellID, 0, (int3)SkyDims() - 1);
+	if (!SharedData::skylightingSettings.ShadowDataAvailable)
+		return 0;
+	const uint3 texID = (uint3(cellID) + SharedData::skylightingSettings.ArrayOrigin.xyz) % SkyDims();
+	if (FarCoverageEnabled && coarseCoverage != Skylighting::COVERAGE_UNKNOWN) {
+		const uint coverage = FineProbeCoverage[texID];
+		if (coverage != Skylighting::COVERAGE_UNKNOWN && coverage != coarseCoverage)
+			return 0;
+	}
+	return SunVisibilityProbes[texID];
+}
 
 [numthreads(4, 4, 4)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid >= FarDims))
 		return;
 
 	// The 2x2x2 Skylighting cells at the centre of this far cell's footprint.
-	if (!SharedData::skylightingSettings.Enabled || !SharedData::skylightingSettings.ProbeDataReady) {
-		[unroll] for (uint face = 0; face < 6; ++face)
-			OutFar[uint3(dtid.xy, dtid.z + face * FarDims.z)] = 0;
-		return;
-	}
-	const uint3 skyDims = max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1));
-	const float3 div = (float3)skyDims / FarDims;
+	const float3 div = (float3)SkyDims() / FarDims;
 	const int3 base = (int3)floor((dtid + 0.5) * div) - 1;
 
-	// Classify the actual coarse centre, not one of its fine-grid contributors.
-	uint coarseCoverage = Skylighting::COVERAGE_UNKNOWN;
-	[branch] if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid) {
-		const float3 volumeSize = max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5);
-		const float3 centreMS = ((dtid + 0.5) / FarDims - 0.5) * volumeSize + SharedData::skylightingSettings.PosOffset.xyz;
-		coarseCoverage = Skylighting::GetZenithCoverage(FarZenithDepth, centreMS);
+	[branch] if ((FarTerrain & kTerrainHeight) != 0)
+	{
+		const float3 topMS = (float3((dtid.xy + 0.5) / FarDims.xy, (dtid.z + 1.0) / FarDims.z) - 0.5) * SkyVolumeSize() + SharedData::skylightingSettings.PosOffset.xyz;
+		const float3 topWS = topMS + FrameBuffer::CameraPosAdjust[0].xyz;
+		if (topWS.z < TerrainHeightAt(topWS.xy) - SkyVolumeSize().z / FarDims.z) {
+			[unroll] for (uint f = 0; f < 6; ++f)
+				OutFar[uint3(dtid.xy, dtid.z + f * FarDims.z)] = 0;
+			return;
+		}
 	}
 
-	sh2 sky = 0;
-	float sun = 0;
-	float sampleCount = 0;
-	sh2 unknownSky = 0;
-	float unknownSun = 0;
-	float unknownCount = 0;
-	[unroll] for (uint k = 0; k < 8; ++k)
-	{
-		const int3 cellID = clamp(base + int3(k & 1, (k >> 1) & 1, k >> 2), 0, (int3)skyDims - 1);
-		const uint3 texID = ((uint3)cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % skyDims;
-		uint fineCoverage = Skylighting::COVERAGE_UNKNOWN;
-		[branch] if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN) {
-			fineCoverage = FineProbeCoverage[texID];
-			// Reject both directions of cross-coverage mixing. An unknown tag is a fallback,
-			// not evidence that a fine probe lies on the same side of a roof.
-			if (fineCoverage != Skylighting::COVERAGE_UNKNOWN && fineCoverage != coarseCoverage)
-				continue;
-		}
+	const float3 volumeSize = SkyVolumeSize();
+	const float3 coarseCentreMS = ((dtid + 0.5) / FarDims - 0.5) * volumeSize + SharedData::skylightingSettings.PosOffset.xyz;
+	uint coarseCoverage = Skylighting::COVERAGE_UNKNOWN;
+	if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid)
+		coarseCoverage = Skylighting::GetZenithCoverage(FarZenithDepth, coarseCentreMS);
+	sh2 sky = 0, unknownSky = 0;
+	float sun = 0, unknownSun = 0, sampleCount = 0, unknownCount = 0;
+	[unroll] for (uint k = 0; k < 8; ++k) {
+		const int3 cellID = clamp(base + int3(k & 1, (k >> 1) & 1, k >> 2), 0, (int3)SkyDims() - 1);
+		const uint3 texID = (cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % SkyDims();
+		const uint coverage = FarCoverageEnabled ? FineProbeCoverage[texID] : Skylighting::COVERAGE_UNKNOWN;
+		if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN && coverage != Skylighting::COVERAGE_UNKNOWN && coverage != coarseCoverage)
+			continue;
 		const sh2 sampleSky = SkyProbes[texID];
 		const float sampleSun = SharedData::skylightingSettings.ShadowDataAvailable ? SunVisibilityProbes[texID] : 0;
-		if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN && fineCoverage == Skylighting::COVERAGE_UNKNOWN) {
-			unknownSky += sampleSky;
-			unknownSun += sampleSun;
-			unknownCount += 1;
+		if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN && coverage == Skylighting::COVERAGE_UNKNOWN) {
+			unknownSky += sampleSky; unknownSun += sampleSun; unknownCount += 1;
 		} else {
-			sky += sampleSky;
-			sun += sampleSun;
-			sampleCount += 1;
+			sky += sampleSky; sun += sampleSun; sampleCount += 1;
 		}
 	}
-	// Prefer confirmed matches. If only unknown samples survive, use those rather than
-	// known incompatible probes. If none survive, both sums stay zero (no far light).
+	if (sampleCount == 0) { sky = unknownSky; sun = unknownSun; sampleCount = unknownCount; }
 	if (sampleCount == 0) {
-		sky = unknownSky;
-		sun = unknownSun;
-		sampleCount = unknownCount;
+		[unroll] for (uint f = 0; f < 6; ++f)
+			OutFar[uint3(dtid.xy, dtid.z + f * FarDims.z)] = 0;
+		return;
 	}
-	const float invCount = rcp(max(sampleCount, 1.0));
-	sky *= invCount;
-	sun *= invCount;
+	sky /= sampleCount;
+	sun /= sampleCount;
 
-	// Radiance of a sunlit horizontal surface of albedo FarBounce, worked out in the game's own
-	// lighting space (no 1/pi: the game's diffuse is albedo * light * cos) and then converted,
-	// so it lands on the same scale as the lit scene the near layer samples.
-	const float3 directional = Color::DirectionalLight(SharedData::DirLightColor.rgb, SharedData::linearLightingSettings.isDirLightLinear);
-	const float3 bounce = Color::IrradianceToLinear(directional * saturate(SharedData::DirLightDirection.z) * sun * FarBounce);
+	// Sunlit surface seen along each ray: the brightest sun visibility the ray crosses, times the
+	// sun's cosine on a surface facing back along the ray and tilted up toward the sky.
+	const float3 L = SharedData::DirLightDirection.xyz;
+	const float3 centre = (dtid + 0.5) * div;
+	float rayLight[kRayCount];
+	[unroll] for (uint r = 0; r < kRayCount; ++r)
+	{
+		const float3 ray = kRays[r];
+		float lit = sun;
+		[loop] for (uint s = 0; s < kRaySteps && lit < 0.99; ++s)
+			lit = max(lit, SunVisibility((int3)floor(centre + ray * kRayDistances[s]), coarseCoverage));
+		const float3 facing = float3(-ray.xy, 1.0 - ray.z);
+		const float facingLength = length(facing);
+		const float3 surfaceNormal = facingLength > 1e-3 ? facing / max(facingLength, 1e-3) : -ray;
+		rayLight[r] = lit * saturate(dot(surfaceNormal, L));
+	}
+
+	// Sunlight worked out in the game's own lighting space (no 1/pi: the game's diffuse is
+	// albedo * light * cos) and then converted, so the bounce lands on the same scale as the lit
+	// scene the near layer samples.
+	const float3 sunLight = SunLight();
+	const float3 cellMS = coarseCentreMS;
+	const float3 albedo = BounceAlbedoAt(cellMS);
 
 	static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 	[unroll] for (uint f = 0; f < 6; ++f)
 	{
 		const float3 d = kFaces[f];
+		float lit = 0;
+		float weight = 0;
+		[unroll] for (uint r = 0; r < kRayCount; ++r)
+		{
+			const float w = saturate(dot(kRays[r], d));
+			lit += w * rayLight[r];
+			weight += w;
+		}
+		const float3 surfaceNormal = normalize(float3(-d.xy, 1.0 - d.z) + (d.z > 0.5 ? -d : 0.0));
+		const float3 bounce = ColorManagement::SceneToLinear(sunLight * (lit / weight) + SceneAmbient(surfaceNormal, cellMS) * AmbientBounce) * albedo;
 		float vis = saturate(SphericalHarmonics::FuncProductIntegral(sky, SphericalHarmonics::EvaluateCosineLobe(d)) * Math::INV_PI);
-		float3 skyRadiance = ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(d))));
+		float3 skyRadiance = ColorManagement::SceneToLinear(SceneAmbient(d, cellMS));
 		OutFar[uint3(dtid.xy, dtid.z + f * FarDims.z)] = vis * skyRadiance * FarSky + (1.0 - vis) * bounce;
 	}
 }

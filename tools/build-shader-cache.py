@@ -908,9 +908,31 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             add("DeferredCompositeCS.hlsl", "cs_5_0", without_ssgi | scene | rc)
             if "ScreenSpaceGI" in enabled:
                 add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | rc | {"SSGI_AO_ONLY": None})
-        for name in ("PrepCS", "CascadeCS", "ResolveCS", "PackCS", "FarUpdateCS", "InteriorAgeCS",
-                     "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS"):
+        for name in ("PrepCS", "CascadeCS", "FarUpdateCS"):
+            # Optional environment features can be absent or disabled at boot.
+            for sky in ({}, {"SKYLIGHTING": ""}):
+                for ibl in ({}, {"IBL": ""}):
+                    for physical in ({}, {"PHYSICAL_SKY": ""}):
+                        add(f"RadianceCascades/{name}.hlsl", "cs_5_0", sky | ibl | physical)
+        for name in ("ResolveCS", "PackCS", "InteriorAgeCS", "InteriorInjectCS", "InteriorProbeCS",
+                     "InteriorPublishCS", "DownsampleCS", "OffscreenFilterCS", "AlbedoSplatCS", "AlbedoMapCS",
+                     "CORTAO/PrepassCS", "CORTAO/FilterCS", "CORTAO/TemporalCS"):
             add(f"RadianceCascades/{name}.hlsl", "cs_5_0")
+        for samples in ("8", "12", "16", "24"):
+            add("RadianceCascades/CORTAO/MainCS.hlsl", "cs_5_0", {"CORTAO_SAMPLE_COUNT": samples})
+
+    if runtime != "VR" and (source_root / "features/Radiance Reflections/Shaders/Features/RadianceReflections.ini").is_file():
+        rr = {"RADIANCE_REFLECTIONS": None}
+        for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
+            for rc in ({}, {"RADIANCE_CASCADES": None}):
+                for gi in ({}, {"SSGI": None}, {"SSGI": None, "SSGI_AO_ONLY": None}):
+                    add("DeferredCompositeCS.hlsl", "cs_5_0", {k: v for k, v in composite.items() if k != "SSGI"} | scene | rc | rr | gi)
+        for ibl in ({}, {"IBL": ""}):
+            for physical in ({}, {"PHYSICAL_SKY": ""}):
+                add("RadianceReflections/TraceCS.hlsl", "cs_5_0", ibl | physical)
+        for name in ("PrepCS", "TemporalCS", "SpatialCS", "PackCS", "CaptureCS", "DownsampleCS", "TerrainBoundsCS"):
+            add(f"RadianceReflections/{name}.hlsl", "cs_5_0")
+        add("RadianceReflections/DownsampleCS.hlsl", "cs_5_0", {"MOMENTS": ""})
 
     shadows = loaded("TerrainShadows", "CloudShadows")
     if "ExponentialHeightFog" in enabled:

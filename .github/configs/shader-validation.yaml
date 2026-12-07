@@ -252,6 +252,7 @@ file_common_defines:
             - IBL
             - LIGHT_LIMIT_FIX
             - LOD_BLENDING
+            - RADIANCE_REFLECTIONS
             - SCREEN_SPACE_SHADOWS
             - SKYLIGHTING
             - SSS
@@ -16638,6 +16639,7 @@ shaders:
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
                   - PSHADER
+                  - RADIANCE_REFLECTIONS
                   - SCREEN_SPACE_SHADOWS
                   - SKYLIGHTING
                   - SSS
@@ -19215,6 +19217,7 @@ shaders:
                   - IBL
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
+                  - RADIANCE_REFLECTIONS
                   - SCREEN_SPACE_SHADOWS
                   - SKYLIGHTING
                   - SSS

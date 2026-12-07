@@ -27,8 +27,12 @@ class RadianceCascadesShaderRequestsTests(unittest.TestCase):
             rc_shaders = {r["source"] for r in se if r["source"].startswith("RadianceCascades/")}
             expected = {f"RadianceCascades/{name}.hlsl" for name in (
                 "PrepCS", "CascadeCS", "ResolveCS", "PackCS", "FarUpdateCS", "InteriorAgeCS",
-                "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS")}
+                "InteriorInjectCS", "InteriorProbeCS", "InteriorPublishCS", "DownsampleCS", "OffscreenFilterCS",
+                "AlbedoSplatCS", "AlbedoMapCS", "CORTAO/PrepassCS", "CORTAO/MainCS", "CORTAO/FilterCS", "CORTAO/TemporalCS")}
             self.assertEqual(rc_shaders, expected)
+            self.assertEqual({dict(r["defines"])["CORTAO_SAMPLE_COUNT"] for r in se
+                              if r["source"] == "RadianceCascades/CORTAO/MainCS.hlsl"}, {"8", "12", "16", "24"})
+            self.assertEqual((root / "features/Radiance Cascades/Shaders/RadianceCascades/CORTAO/OccluderLUT16.dds").read_bytes()[:4], b"DDS ")
             variants = [dict(r["defines"]) for r in se if r["source"] == "DeferredCompositeCS.hlsl"
                         and "RADIANCE_CASCADES" in dict(r["defines"])]
             self.assertEqual(len(variants), 6)
@@ -43,17 +47,17 @@ class RadianceCascadesShaderRequestsTests(unittest.TestCase):
         # Guard against shifting the existing resolve bindings when extending generation.
         shader_dir = ROOT / "features/Radiance Cascades/Shaders/RadianceCascades"
         far = (shader_dir / "FarUpdateCS.hlsl").read_text(encoding="utf-8")
-        resolve = (shader_dir / "ResolveCS.hlsl").read_text(encoding="utf-8")
+        resolve = (shader_dir / "CascadeCS.hlsl").read_text(encoding="utf-8")
         common = (shader_dir / "Common.hlsli").read_text(encoding="utf-8")
         runtime = (ROOT / "src/Features/RadianceCascades.cpp").read_text(encoding="utf-8")
         header = (ROOT / "src/Features/RadianceCascades.h").read_text(encoding="utf-8")
-        self.assertIn("FarZenithDepth : register(t2)", far)
-        self.assertIn("FineProbeCoverage : register(t3)", far)
-        self.assertIn("FarZenithDepth : register(t12)", resolve)
+        self.assertIn("FarZenithDepth : register(t5)", far)
+        self.assertIn("FineProbeCoverage : register(t6)", far)
+        self.assertIn("FarZenithDepth : register(t21)", resolve)
         for layout in (common, header):
             self.assertRegex(layout, r"uint FarZenithEnabled;\s+uint FarCoverageEnabled;")
         self.assertIn("if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid)", far)
-        self.assertRegex(runtime, r"skylighting\.probes,\s+skylighting\.shadows,\s+"
+        self.assertRegex(runtime, r"skylighting\.probes,\s+skylighting\.shadows,\s+[^\n]+,\s+[^\n]+,\s+nullptr,\s+"
                                   r"farCoverageActive \? skylighting\.zenithDepth : nullptr,\s+"
                                   r"farCoverageActive \? skylighting\.coverage : nullptr,")
         self.assertIn("farCoverageActive != previousFarCoverageActive", runtime)

@@ -1,4 +1,5 @@
 #include "TerrainShadows.h"
+#include "Features/RadianceReflections.h"
 
 #include <bit>
 #include <cctype>
@@ -663,6 +664,10 @@ void TerrainShadows::ReflectionsPrepass()
 
 void TerrainShadows::EarlyPrepass()
 {
+	// RR can use the heightfield even when LOD Shadows replaces terrain shadowing.
+	const auto& rr = globals::features::radianceReflections;
+	if (rr.loaded && rr.settings.Enabled && (rr.settings.Terrain || rr.settings.WaterTerrain))
+		LoadHeightmap();
 	if (globals::features::lodShadows.ReplacesTerrainShadows() &&
 		(!settings.EnableTerrainShadow || !globals::features::ibl.UsesReflectionRadiance())) {
 		if (texShadowHeight) {

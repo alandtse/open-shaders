@@ -117,6 +117,10 @@ public:
 	 * @return Populated SkylightingCB structure, or zeroed if not in world or map menu is open.
 	 */
 	SkylightingCB GetCommonBufferData(bool a_inWorld);
+	/** @brief Whether current probe data can be consumed by optional deferred passes. */
+	bool IsProbeDataReady() const { return loaded && settings.EnableSkylighting && probeDataReady && HasProbeResources() && !queuedResetSkylighting.load(); }
+	/** @brief Whether the current probe grid has sunlight visibility data. */
+	bool IsShadowDataReady() const { return HasShadowData(); }
 
 	winrt::com_ptr<ID3D11SamplerState> comparisonSampler = nullptr;
 
