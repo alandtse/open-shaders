@@ -45,6 +45,11 @@ namespace
 	/** First of two pixel shader slots holding Masks and Masks2 for the forward hair pass; Lighting.hlsl declares the same registers. */
 	constexpr UINT kForwardHairMasksSlot = 58;
 
+	ID3D11ShaderResourceView* GetSunCascadeDepth()
+	{
+		return Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
+	}
+
 	WaterReflectionSchedule* GetWaterReflectionSchedule(const RE::NiAVObject* camera)
 	{
 		auto* ui = globals::game::ui;
@@ -818,7 +823,7 @@ void Deferred::CopyShadowLightData()
 	context->PSSetShaderResources(98, 1, &srv);
 
 	// t99: cascade depth array used by LightLimitFix::GetDirectionalShadow for PCF sampling.
-	ID3D11ShaderResourceView* cascadeSRV = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
+	ID3D11ShaderResourceView* cascadeSRV = GetSunCascadeDepth();
 	context->PSSetShaderResources(99, 1, &cascadeSRV);
 }
 
@@ -846,9 +851,12 @@ void Deferred::CaptureDirectionalShadowMap()
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 {
 	const auto frame = globals::state->frameCount;
-	return globals::state->HasDirectionalShadows() && directionalShadowMapFrame == frame && directionalShadowDataFrame == frame ?
-	           directionalShadowMap.get() :
-	           nullptr;
+	if (directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
+		return nullptr;
+	if (directionalShadowMapFrame == frame)
+		return directionalShadowMap.get();
+	// Sunlit interiors can render cascades without drawing the vanilla shadow mask.
+	return Util::IsInterior() ? GetSunCascadeDepth() : nullptr;
 }
 
 void Deferred::ClearShaderCache()
