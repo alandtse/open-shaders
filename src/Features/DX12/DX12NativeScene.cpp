@@ -127,6 +127,14 @@ void DX12NativeScene::DrawSettings()
 		bool overdrive = RTShadowsOverdrive();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.rt_shadows", "RT Shadows Overdrive"), &overdrive))
 			rtShadowsOverdrive.store(overdrive, std::memory_order_relaxed);
+		bool soft = softShadows.load(std::memory_order_relaxed);
+		if (ImGui::Checkbox(T("menu.dx12.scene.soft_shadows", "Soft Shadows"), &soft))
+			softShadows.store(soft, std::memory_order_relaxed);
+		float softness = shadowSoftness.load(std::memory_order_relaxed);
+		ImGui::BeginDisabled(!soft);
+		if (ImGui::SliderFloat(T("menu.dx12.scene.shadow_softness", "Softness"), &softness, 0.0f, 1.0f, "%.2f"))
+			shadowSoftness.store(softness, std::memory_order_relaxed);
+		ImGui::EndDisabled();
 	}
 }
 
@@ -346,6 +354,9 @@ void DX12NativeScene::LoadSettings(json& input)
 	profile.update(overdrive);
 	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
 	staticLightGuides.store(profile.value("StaticLightGuides", true), std::memory_order_relaxed);
+	softShadows.store(profile.value("SoftShadows", true), std::memory_order_relaxed);
+	const float softness = profile.value("ShadowSoftness", 0.65f);
+	shadowSoftness.store(std::isfinite(softness) ? std::clamp(softness, 0.0f, 1.0f) : 0.65f, std::memory_order_relaxed);
 	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
 	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
@@ -364,6 +375,8 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 		{ "AdaptiveShadowTracing", adaptiveShadowTracing.load(std::memory_order_relaxed) },
 		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
+		{ "SoftShadows", softShadows.load(std::memory_order_relaxed) },
+		{ "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
 		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
 		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
 		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
@@ -374,6 +387,8 @@ void DX12NativeScene::SaveSettings(json& output)
 void DX12NativeScene::RestoreDefaultSettings()
 {
 	staticLightGuides.store(true, std::memory_order_relaxed);
+	softShadows.store(true, std::memory_order_relaxed);
+	shadowSoftness.store(0.65f, std::memory_order_relaxed);
 	forcePortalStrict.store(false);
 	rtShadowsOverdrive.store(false);
 	halfRateNPC.store(false, std::memory_order_relaxed);
@@ -682,6 +697,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.reach = nativeShadowReach,
 		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
 		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
+		.softness = softShadows.load(std::memory_order_relaxed) ? shadowSoftness.load(std::memory_order_relaxed) : 0.0f,
 		.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed),
 		.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u),
 		.diagnosticOverlay = WantsShadowDiagnostic(),

@@ -16,6 +16,9 @@ namespace DX12Native
 	RT_CONST float kRayTracedFade = 0.5f;
 	RT_CONST float kNativeSurfaceShadowReach = 1.2f;
 	RT_CONST uint kMaxLightVisibilitySlots = 2048u;
+	RT_CONST uint kSurfaceVisibilityBits = 2u;
+	RT_CONST uint kSurfaceLightsPerWord = 32u / kSurfaceVisibilityBits;
+	RT_CONST uint kSurfaceOcclusionMax = (1u << kSurfaceVisibilityBits) - 1u;
 
 	RT_FUNC uint ShadowVisibilityCount(uint lightCount)
 	{
@@ -25,7 +28,7 @@ namespace DX12Native
 	RT_FUNC uint ShadowVisibilityCapacity(uint count)
 	{
 		// Keep a texture array for even a single visibility word.
-		const uint words = (count + 31u) / 32u;
+		const uint words = (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
 		return words == 1u ? 2u : words;
 	}
 #ifdef __cplusplus

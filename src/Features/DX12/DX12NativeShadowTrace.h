@@ -33,6 +33,7 @@ namespace DX12Native
 		float nearExclusionRadius = kOffloadingNearRadius;
 		bool adaptiveStaticTracing = true;
 		bool staticLightGuides = true;
+		float softness = 0.0f;
 		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
 		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
@@ -80,7 +81,7 @@ namespace DX12Native
 		uint32_t diagnosticStride = 0, diagnosticLight = 0, diagnosticReference = 0, diagnosticGeometryMask = 0xff;
 		uint64_t diagnosticAllocationBytes = 0;
 		bool diagnosticPending = false;
-		// Packed R32_UINT occlusion words, one bit per inventory index. The DX11 consumer retains this frame through its completion fence.
+		// Packed R32_UINT occlusion words, two bits per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
 		uint64_t lightVisibilityValue = 0;
@@ -168,7 +169,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> completion;
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
-		winrt::com_ptr<ID3D12PipelineState> pipeline;
+		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
 		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;

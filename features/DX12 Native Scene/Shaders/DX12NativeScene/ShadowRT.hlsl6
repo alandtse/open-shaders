@@ -30,6 +30,7 @@ cbuffer ShadowInputs : register(b0)
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
 	uint StaticGuideEnabled;
+	float ShadowSoftness;
 };
 static const uint LightStride = 4u;
 uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
@@ -426,6 +427,59 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 	DiagnosticSamples.Store4(address, uint4(asuint(distance), surface, state | (dynamicReceiver ? 0x80000000u : 0u)));
 }
 
+
+#if defined(NATIVE_SOFT_SHADOWS)
+static const int2 kSoftNeighborOffsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+
+uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, bool dynamicReceiver, float3 world, float receiverDistance)
+{
+	const uint hard = occluded ? kSurfaceOcclusionMax : 0u;
+	if (WaveActiveAllTrue(occluded) || !WaveActiveAnyTrue(occluded))
+		return hard;
+
+	const uint waveLane = WaveGetLaneIndex();
+	const uint width = WaveGetLaneCount();
+	const int base = int(WaveReadLaneFirst(lane)) - int(WaveReadLaneFirst(waveLane));
+	const bool layout = (width == 32u || width == 64u) && base >= 0 &&
+		base + int(width) <= int(kTileThreads) &&
+		WaveActiveAllTrue(int(lane) == base + int(waveLane));
+	if (!layout)
+		return hard;
+
+	const uint4 active = WaveActiveBallot(true);
+	const int2 local = int2(lane & 7u, lane >> 3u);
+	const float tolerance = max(2.0f, receiverDistance * 0.005f);
+	uint compatible = 0u;
+	uint opposite = 0u;
+	[unroll] for (uint i = 0u; i < 4u; ++i) {
+		const int2 p = local + kSoftNeighborOffsets[i];
+		const int target = p.y * 8 + p.x - base;
+		const bool inside = all(p >= 0) && all(p < 8) && target >= 0 && target < int(width);
+		const uint candidate = uint(clamp(target, 0, int(width) - 1));
+		const bool present = inside && ((active[candidate >> 5u] >> (candidate & 31u)) & 1u) != 0u;
+		const uint neighbor = present ? candidate : waveLane;
+		const uint otherLight = WaveReadLaneAt(lightIndex, neighbor);
+		const uint2 otherSurface = WaveReadLaneAt(surface, neighbor);
+		const uint otherDynamic = WaveReadLaneAt(dynamicReceiver ? 1u : 0u, neighbor);
+		const float otherDepth = WaveReadLaneAt(receiverDistance, neighbor);
+		const float3 otherWorld = WaveReadLaneAt(world, neighbor);
+		const uint otherHit = WaveReadLaneAt(occluded ? 1u : 0u, neighbor);
+		const float3 separation = otherWorld - world;
+		const bool same = present && otherLight == lightIndex && all(otherSurface == surface) &&
+			otherDynamic == (dynamicReceiver ? 1u : 0u) && abs(otherDepth - receiverDistance) <= tolerance &&
+			dot(separation, separation) <= tolerance * tolerance;
+		compatible += same ? 1u : 0u;
+		opposite += same && otherHit != (occluded ? 1u : 0u) ? 1u : 0u;
+	}
+	if (opposite == 0u)
+		return hard;
+	const float fraction = float(opposite) / float(max(compatible, 1u));
+	const float blend = min(0.5f, 0.7f * saturate(ShadowSoftness)) * sqrt(fraction);
+	const float amount = occluded ? 1.0f - blend : blend;
+	return uint(round(amount * float(kSurfaceOcclusionMax)));
+}
+#endif
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
 	float3 world;
@@ -440,7 +494,7 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 	if (any(packed >= Size))
 		return;
 	// The texture has at least two words even for a single-light inventory.
-	const uint outputWords = max(2u, (LightCount + 31u) / 32u);
+	const uint outputWords = max(2u, (LightCount + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord);
 	if (!valid) {
 		[loop] for (uint word = 0u; word < outputWords; ++word)
 			LightMask[uint3(packed, word)] = 0u;
@@ -488,7 +542,7 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 			}
 			lightIndex = i++;
 		}
-		const uint wordIndex = lightIndex >> 5u;
+		const uint wordIndex = lightIndex / kSurfaceLightsPerWord;
 		[loop] while (outputWord < wordIndex) {
 			LightMask[uint3(packed, outputWord)] = occludedBits;
 			++outputWord;
@@ -522,8 +576,11 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 			delta / d, d, exclusionRadius, dynamicEligible);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 		const bool occluded = lightIndex < LightCount && visibility < 1.0f;
-		if (occluded)
-			occludedBits |= 1u << (lightIndex & 31u);
+		uint occlusion = occluded ? kSurfaceOcclusionMax : 0u;
+#if defined(NATIVE_SOFT_SHADOWS)
+		occlusion = SoftOcclusion(occluded, lane, lightIndex, surface, dynamicReceiver, world, receiverDistance);
+#endif
+		occludedBits |= occlusion << ((lightIndex % kSurfaceLightsPerWord) * kSurfaceVisibilityBits);
 		if (DiagnosticStride != 0u && lightIndex == DiagnosticLight)
 			diagnosticState = occluded ? 3u : 2u;
 	}

@@ -43,11 +43,12 @@ namespace DX12Native
 			float4 dynamicBoundsMin, dynamicBoundsMax;
 			uint32_t staticValidationPhase, adaptiveStaticTracing;
 			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
+			float softness;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
 			offsetof(Constants, adaptiveStaticTracing) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
-			offsetof(Constants, staticGeometryMask) == 224);
+			offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
 		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
 		{
@@ -708,6 +709,7 @@ namespace DX12Native
 		visibilityReady = std::move(job->prepared.visibilityReady);
 		root = std::move(job->prepared.root);
 		pipeline = std::move(job->prepared.pipeline);
+		softPipeline = std::move(job->prepared.softPipeline);
 	}
 
 	ShadowMaskTrace::~ShadowMaskTrace()
@@ -721,7 +723,7 @@ namespace DX12Native
 				continue;
 			std::vector<FenceDependency> dependencies;
 			dependencies.push_back(FencePoint(slot->readyFence ? slot->readyFence.get() : completion.get(), slot->readyValue));
-			RetireAfterFences(std::tuple{ backend.commandQueue, root, pipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
+			RetireAfterFences(std::tuple{ backend.commandQueue, root, pipeline, softPipeline, std::move(slot) }, backend.d3d12Device, std::move(dependencies));
 		}
 	}
 
@@ -777,6 +779,16 @@ namespace DX12Native
 		pipelineDesc.CS = { shader.data(), shader.size() };
 		winrt::com_ptr<ID3D12PipelineState> newPipeline;
 		DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
+		newPipeline->SetName(L"NativeLLF::HardShadowPipeline");
+		winrt::com_ptr<ID3D12PipelineState> newSoftPipeline;
+		try {
+			const auto softShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTSoftSlices.dxil", kMaxShadowBytecodeBytes);
+			pipelineDesc.CS = { softShader.data(), softShader.size() };
+			DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newSoftPipeline.put())));
+			newSoftPipeline->SetName(L"NativeLLF::SoftShadowPipeline");
+		} catch (...) {
+			logger::warn("[DX12NativeScene] Soft shadow pipeline unavailable; retaining hard shadows");
+		}
 		auto newCompletion = completion;
 		if (!newCompletion)
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
@@ -784,6 +796,7 @@ namespace DX12Native
 			visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
 		root = std::move(newRoot);
 		pipeline = std::move(newPipeline);
+		softPipeline = std::move(newSoftPipeline);
 		completion = std::move(newCompletion);
 	}
 
@@ -823,7 +836,7 @@ namespace DX12Native
 			current = slot;
 			slot->diagnosticPending = slot->diagnosticStride != 0;
 			lastLightCount.store(slot->visibilityLightCount, std::memory_order_relaxed);
-			TracyPlot("NativeLLF.visibilityWords", int64_t((slot->visibilityLightCount + 31u) / 32u));
+			TracyPlot("NativeLLF.visibilityWords", int64_t(ShadowVisibilityCapacity(slot->visibilityLightCount)));
 			TracyPlot("NativeLLF.tracedEmitters", int64_t(slot->visibilityLightCount));
 			lastOutcome.store(Outcome::Dispatched, std::memory_order_relaxed);
 			failureLogged = false;
@@ -1079,7 +1092,7 @@ namespace DX12Native
 			slot->lightVisibilityFence = visibilityReady.fence11;
 			slot->lightVisibilityValue = visibilityValue;
 			auto work = [job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster = std::move(cluster),
-				rootSignature = root, pipelineState = pipeline, completionFence = completion,
+				rootSignature = root, pipelineState = controls.softness > 0.0f && softPipeline ? softPipeline : pipeline, completionFence = completion,
 				visibilityFence = visibilityReady.fence12, visibilityValue, completionValue,
 				width, height, lightCount, frame] {
 				if (job->started.exchange(true, std::memory_order_acq_rel))
@@ -1132,7 +1145,7 @@ namespace DX12Native
 							{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 							{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
 							frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u,
-							slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u
+							slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, controls.softness
 						};
 						WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 			

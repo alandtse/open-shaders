@@ -1,5 +1,6 @@
 set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTRawSlices
+    ShadowRTSoftSlices
     CharacterSkinning
     BuildLightClusters
     TraceFogVisibility

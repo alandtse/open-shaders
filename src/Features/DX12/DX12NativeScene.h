@@ -125,6 +125,8 @@ private:
 	std::atomic<bool> adaptiveShadowTracing{ true };
 	std::atomic<bool> staticLightGuides{ true };
 	std::atomic<bool> rtShadowsOverdrive{ false };
+	std::atomic<bool> softShadows{ true };
+	std::atomic<float> shadowSoftness{ 0.65f };
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };

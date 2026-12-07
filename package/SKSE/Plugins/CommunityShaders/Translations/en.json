@@ -6863,6 +6863,8 @@
     "menu.dx12.scene.half_rate_npc": "Update non-player casters every other frame",
     "menu.dx12.scene.half_rate_player": "Update player caster every other frame",
     "menu.dx12.scene.runtime_unification_radius": "Runtime light unification radius (units)",
+    "menu.dx12.scene.shadow_softness": "Softness",
+    "menu.dx12.scene.soft_shadows": "Soft Shadows",
     "menu.dx12.tab.dev": "Dev",
     "menu.dx12.tab.native_scene": "Native Scene",
     "menu.dx12.tab.resources": "Resources",
