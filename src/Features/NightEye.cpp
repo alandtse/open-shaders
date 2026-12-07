@@ -392,6 +392,7 @@ bool NightEye::PrepareShaders()
 	pixelShader = std::move(newPixel);
 	shaderCompileFailed = false;
 	postProcessReady.store(sampler && blendState && rasterizerState && depthStencilState, std::memory_order_release);
+	logger::info("[NightEye] Fullscreen vertex and pixel shaders are ready");
 	return true;
 }
 
@@ -508,18 +509,45 @@ void NightEye::PostPostLoad()
 void NightEye::OnWorldPostProcessed(RE::RENDER_TARGET a_output)
 {
 	auto* state = globals::state;
-	if (!loaded || !state || !state->inScenePostProcessing || !state->worldRenderedThisFrame ||
-	    a_output != RE::RENDER_TARGETS::kFRAMEBUFFER || activation <= 0.0f ||
-	    lastDrawnFrame == state->frameCount || !globals::game::renderer)
+	if (!loaded || !state || !state->inScenePostProcessing)
 		return;
+
+	// Record every invocation, even while inactive. This distinguishes a missing
+	// scene hook from a failed Night Eye effect query in the in-game menu.
+	++sceneHookCount;
+	lastSceneHookFrame = state->frameCount;
+	lastSceneOutput = static_cast<std::uint32_t>(a_output);
+
+	if (!state->worldRenderedThisFrame)
+		return;
+	static bool loggedWorldTarget = false;
+	if (!loggedWorldTarget) {
+		logger::info("[NightEye] Scene postprocessing hook reached during world rendering; target index {}", lastSceneOutput);
+		loggedWorldTarget = true;
+	}
+
+	// The scene target is selected by the engine; do not assume it is always
+	// kFRAMEBUFFER. Some render configurations use kMAIN as the postprocess output.
+	// Reject menu-background or other non-scene targets rather than grading UI.
+	if (a_output != RE::RENDER_TARGETS::kFRAMEBUFFER && a_output != RE::RENDER_TARGETS::kMAIN)
+		return;
+	if (!settings.Enabled || activation <= 0.0f || lastDrawnFrame == state->frameCount || !globals::game::renderer)
+		return;
+
 	const auto& target = globals::game::renderer->GetRuntimeData().renderTargets[a_output];
-	if (!target.texture || !target.RTV)
+	if (!target.texture || !target.RTV) {
+		static bool warnedMissingTarget = false;
+		if (!warnedMissingTarget) {
+			logger::warn("[NightEye] Postprocessing target {} has no renderable texture/RTV", lastSceneOutput);
+			warnedMissingTarget = true;
+		}
 		return;
+	}
 	if (RenderPostProcess(reinterpret_cast<ID3D11Texture2D*>(target.texture), reinterpret_cast<ID3D11RenderTargetView*>(target.RTV))) {
 		lastDrawnFrame = state->frameCount;
 		static bool loggedFirstDraw = false;
 		if (!loggedFirstDraw) {
-			logger::info("[NightEye] First successful fullscreen composite on frame {}", state->frameCount);
+			logger::info("[NightEye] First successful fullscreen composite on frame {} (target {})", state->frameCount, lastSceneOutput);
 			loggedFirstDraw = true;
 		}
 	}
@@ -529,6 +557,9 @@ void NightEye::GameLoaded()
 {
 	active.store(false, std::memory_order_release);
 	affiliations.store(nullptr, std::memory_order_release);
+	diagnosticPreview = false;
+	activation = 0.0f;
+	lastDrawnFrame = UINT32_MAX;
 }
 
 void NightEye::QueryGame(bool a_actorVision)
@@ -606,7 +637,7 @@ void NightEye::Reset()
 		}
 	}
 
-	const float target = active.load(std::memory_order_acquire) ? 1.0f : 0.0f;
+	const float target = (active.load(std::memory_order_acquire) || diagnosticPreview) ? 1.0f : 0.0f;
 	const float step = settings.TransitionSeconds > 0.0f ? delta / settings.TransitionSeconds : 1.0f;
 	activation += std::clamp(target - activation, -step, step);
 
@@ -872,6 +903,21 @@ void NightEye::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable"), "Enable Night Eye"), &settings.Enabled);
 	ImGui::TextUnformatted(IsEffectActive() ? T(TKEY("active"), "Night Eye is active") : T(TKEY("inactive"), "Night Eye is inactive"));
+
+	if (ImGui::TreeNode("Night Eye diagnostics")) {
+		ImGui::Checkbox("Preview fullscreen effect (testing only)", &diagnosticPreview);
+		ImGui::TextWrapped("Preview bypasses spell detection for this game session. It is not saved and is reset when a save loads.");
+		ImGui::Text("Activation blend: %.3f", activation);
+		ImGui::Text("Shader: %s", postProcessReady.load(std::memory_order_acquire) ? "ready" : "unavailable");
+		ImGui::Text("Scene hook calls: %u", sceneHookCount);
+		if (lastSceneHookFrame != UINT32_MAX)
+			ImGui::Text("Last hook frame: %u, target: %u", lastSceneHookFrame, lastSceneOutput);
+		if (lastDrawnFrame == UINT32_MAX)
+			ImGui::TextUnformatted("Last successful composite: none");
+		else
+			ImGui::Text("Last successful composite: frame %u (current %u)", lastDrawnFrame, globals::state->frameCount);
+		ImGui::TreePop();
+	}
 
 	if (!ImGui::BeginTabBar("##NightEyeTabs"))
 		return;

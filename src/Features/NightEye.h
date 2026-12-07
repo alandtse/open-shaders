@@ -145,6 +145,12 @@ private:
 	float queryElapsed = 0.0f;
 	std::uint32_t lastDrawnFrame = UINT32_MAX;
 
+	// Transient diagnostic state: never serialized to settings/presets.
+	bool diagnosticPreview = false;
+	std::uint32_t sceneHookCount = 0;
+	std::uint32_t lastSceneHookFrame = UINT32_MAX;
+	std::uint32_t lastSceneOutput = UINT32_MAX;
+
 	winrt::com_ptr<ID3D11VertexShader> vertexShader;
 	winrt::com_ptr<ID3D11PixelShader> pixelShader;
 	winrt::com_ptr<ID3D11Texture2D> inputTexture;
