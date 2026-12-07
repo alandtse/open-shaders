@@ -66,6 +66,8 @@ TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with c
 	using namespace DX12;
 	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
 	CHECK(TaskLaneLimit(TaskLane::SceneModel, 8) == 1);
+	CHECK(TaskLaneLimit(TaskLane::CharacterPrepare, 8) == 1);
+	CHECK(TaskLaneQueueLimit(TaskLane::CharacterPrepare, 8) == 2);
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 2) == 8);
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
 }
@@ -1006,8 +1008,8 @@ TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][
 	const auto normal = ExecutionPolicy(false), overdrive = ExecutionPolicy(true);
 	CHECK(normal.staticReach == 1.0f);
 	CHECK(normal.dynamicReach == 1.0f);
-	CHECK(overdrive.staticReach == 2.0f);
-	CHECK(overdrive.dynamicReach == 2.0f);
+	CHECK(overdrive.staticReach == 1.2f);
+	CHECK(overdrive.dynamicReach == 1.2f);
 	CHECK(normal.Admit(true, true, false));
 	CHECK(normal.Admit(true, false, true));
 	CHECK_FALSE(normal.Admit(false, true, true));

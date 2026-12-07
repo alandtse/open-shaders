@@ -198,9 +198,15 @@ namespace DX12Native
 			std::string failure;
 		};
 
+		struct NativeActorBackend
+		{
+			winrt::com_ptr<ID3D12Device> d3d12Device;
+			winrt::com_ptr<ID3D12CommandQueue> commandQueue;
+		};
+
 		struct ActorWork
 		{
-			GraphicsBackend backend;
+			NativeActorBackend backend;
 			uint32_t frame = 0, scope = 0;
 			std::array<ActorInput, 2> inputs;
 			std::atomic<bool> started{ false }, done{ false };
@@ -502,7 +508,7 @@ namespace DX12Native
 	public:
 		~NativeCharacterCasters()
 		{
-			FinishActorWork();
+			FinishActorWork(true);
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
@@ -583,7 +589,7 @@ namespace DX12Native
 
 		void Reset()
 		{
-			FinishActorWork();
+			FinishActorWork(true);
 			++moverRevision;
 			refreshedMoverFrame = UINT32_MAX;
 			combined.reset();
@@ -630,7 +636,7 @@ namespace DX12Native
 			std::shared_ptr<ActorWork> work;
 			try {
 				work = std::make_shared<ActorWork>();
-				work->backend = backend;
+				work->backend = { backend.d3d12Device, backend.commandQueue };
 				work->frame = frame;
 				work->scope = scope;
 			} catch (...) {
@@ -656,7 +662,7 @@ namespace DX12Native
 			}
 			try {
 				if (auto scheduler = DX12::GetTaskScheduler(); scheduler &&
-					scheduler->TrySubmit(DX12::TaskLane::Acceleration, [owner = this, work] { RunActorWork(owner, work); }))
+					scheduler->TrySubmit(DX12::TaskLane::CharacterPrepare, [owner = this, work] { RunActorWork(owner, work); }))
 					return;
 			} catch (...) {}
 			RunActorWork(this, work);
@@ -790,16 +796,31 @@ namespace DX12Native
 			work->done.notify_all();
 		}
 
-		void FinishActorWork()
+		void FinishActorWork(bool cancel = false)
 		{
 			if (!pendingActors)
 				return;
 			auto work = std::move(pendingActors);
 			if (!work->done.load(std::memory_order_acquire)) {
-				ZoneScopedN("DX12::Characters::WaitForSubmission");
-				RunActorWork(this, work);
-				work->done.wait(false, std::memory_order_acquire);
+				if (cancel) {
+					if (!work->started.exchange(true, std::memory_order_acq_rel)) {
+						for (auto& input : work->inputs)
+							input.snapshot = {};
+						work->done.store(true, std::memory_order_release);
+						work->done.notify_all();
+						if (auto scheduler = DX12::PeekTaskScheduler())
+							scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
+					}
+				} else {
+					RunActorWork(this, work);
+				}
+				if (!work->done.load(std::memory_order_acquire)) {
+					ZoneScopedN("DX12::Characters::WaitForSubmission");
+					work->done.wait(false, std::memory_order_acquire);
+				}
 			}
+			if (cancel)
+				return;
 			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
 				auto& input = work->inputs[group];
 				if (input.attempted) {
@@ -809,7 +830,7 @@ namespace DX12Native
 			}
 		}
 
-		void RecordActor(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t group, ActorInput& input)
+		void RecordActor(const NativeActorBackend& backend, uint32_t frame, uint32_t scope, uint32_t group, ActorInput& input)
 		{
 			ZoneScopedN("DX12::Characters::NativePrepare");
 			auto* selected = &actorSlots[group][input.slot];

@@ -37,7 +37,7 @@ namespace DX12
 			thread_local int previousPriority = THREAD_PRIORITY_ERROR_RETURN;
 			thread_local bool named = false;
 			const bool scene = lane == TaskLane::SceneDecode || lane == TaskLane::SceneModel || lane == TaskLane::ScenePrepare;
-			const bool critical = lane == TaskLane::SurfaceVisibility || lane == TaskLane::LightCollection || lane == TaskLane::Grouping;
+			const bool critical = lane == TaskLane::SurfaceVisibility || lane == TaskLane::LightCollection || lane == TaskLane::Grouping || lane == TaskLane::CharacterPrepare;
 			const int priority = loading && scene ? THREAD_PRIORITY_ABOVE_NORMAL :
 				critical ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL;
 			if (previousPriority != priority && SetThreadPriority(GetCurrentThread(), priority))
@@ -58,11 +58,11 @@ namespace DX12
 			constexpr std::array queueNames{ "DX12.Acceleration.QueueUs", "DX12.Clusters.QueueUs",
 				"DX12.Grouping.QueueUs", "DX12.RuntimeGeometry.QueueUs", "DX12.SceneDecode.QueueUs",
 				"DX12.SceneModel.QueueUs", "DX12.ScenePrepare.QueueUs", "DX12.LightCollection.QueueUs",
-				"DX12.StaticGuide.QueueUs", "DX12.SurfaceVisibility.QueueUs", "DX12.AlphaBake.QueueUs" };
+				"DX12.StaticGuide.QueueUs", "DX12.SurfaceVisibility.QueueUs", "DX12.AlphaBake.QueueUs", "DX12.CharacterPrepare.QueueUs" };
 			constexpr std::array executionNames{ "DX12.Acceleration.ExecutionUs", "DX12.Clusters.ExecutionUs",
 				"DX12.Grouping.ExecutionUs", "DX12.RuntimeGeometry.ExecutionUs", "DX12.SceneDecode.ExecutionUs",
 				"DX12.SceneModel.ExecutionUs", "DX12.ScenePrepare.ExecutionUs", "DX12.LightCollection.ExecutionUs",
-				"DX12.StaticGuide.ExecutionUs", "DX12.SurfaceVisibility.ExecutionUs", "DX12.AlphaBake.ExecutionUs" };
+				"DX12.StaticGuide.ExecutionUs", "DX12.SurfaceVisibility.ExecutionUs", "DX12.AlphaBake.ExecutionUs", "DX12.CharacterPrepare.ExecutionUs" };
 			[[maybe_unused]] const auto index = static_cast<size_t>(lane);
 			TracyPlot(queueNames[index], queueUs);
 			TracyPlot(executionNames[index], executionUs);
