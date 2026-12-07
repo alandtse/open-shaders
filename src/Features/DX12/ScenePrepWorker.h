@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unordered_set>
 
 namespace DX12
 {
@@ -85,7 +86,7 @@ namespace DX12
 	};
 
 	// Game-phase continuation; no retained engine pointers or iterators.
-	struct InteriorCaptureProgress
+	struct SceneCaptureProgress
 	{
 		struct Reference
 		{
@@ -94,11 +95,21 @@ namespace DX12
 			bool eligible = false;
 			bool operator==(const Reference&) const = default;
 		};
+		struct ExteriorCell
+		{
+			uint32_t formID = 0;
+			uintptr_t identity = 0, terrainIdentity = 0;
+			bool core = false, persistent = false;
+			bool operator==(const ExteriorCell&) const = default;
+		};
 		ScenePrepRequest request;
 		SceneCaptureMeshCache meshCache;
+		std::unordered_set<uint32_t> visitedRefs;
 		std::vector<Reference> references;
-		size_t next = 0;
-		bool initialized = false;
+		std::vector<ExteriorCell> exteriorCells;
+		std::vector<std::vector<Reference>> exteriorReferences;
+		size_t next = 0, validated = 0;
+		bool initialized = false, sliced = false;
 	};
 
 	struct ScenePrepResult
@@ -118,7 +129,7 @@ namespace DX12
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
-		InteriorCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0);
+		SceneCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0);
 
 	// Bounded, revision-aware subcell preparation on the shared native executor.
 	class ScenePrepWorker

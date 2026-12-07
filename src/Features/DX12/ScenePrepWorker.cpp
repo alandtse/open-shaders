@@ -402,7 +402,7 @@ namespace DX12
 	std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
-		InteriorCaptureProgress* a_progress, double a_sliceUs)
+		SceneCaptureProgress* a_progress, double a_sliceUs)
 	{
 		if (!a_key.scope || !std::ranges::contains(kSubcellSizes, a_size) || !a_cell)
 			return std::nullopt;
@@ -413,7 +413,7 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (a_world || !a_consolidate || !a_cell->IsAttached())) {
+		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
 			*a_progress = {};
 			return std::nullopt;
 		}
@@ -423,7 +423,8 @@ namespace DX12
 		auto& captureCache = a_progress ? a_progress->meshCache : localCache;
 		captureCache.verifyBytes = a_progress != nullptr;
 		if (a_progress && a_progress->initialized) {
-			if (request.key != a_key || request.size != a_size || request.loading != a_loading) {
+			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
+				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {
 				*a_progress = {};
 				return std::nullopt;
 			}
@@ -437,7 +438,8 @@ namespace DX12
 			request.loading = a_loading;
 		}
 		const auto elapsedUs = [&] { return Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()); };
-		ankerl::unordered_dense::set<uint32_t> visitedRefs;
+		std::unordered_set<uint32_t> localVisitedRefs;
+		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
 
 		const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
 			if (request.captureBudgetExceeded)
@@ -580,8 +582,8 @@ namespace DX12
 			return RE::BSContainer::ForEachResult::kContinue;
 		};
 
-		if (a_progress) {
-			using Reference = InteriorCaptureProgress::Reference;
+		if (a_progress && !request.worldspace) {
+			using Reference = SceneCaptureProgress::Reference;
 			const auto enumerate = [&](std::vector<Reference>& refs, bool capturePrefix) {
 				ankerl::unordered_dense::set<uint32_t> seen;
 				a_cell->ForEachReference([&](RE::TESObjectREFR* ref) {
@@ -664,50 +666,125 @@ namespace DX12
 					0u,
 				false);
 
+			using CellIdentity = SceneCaptureProgress::ExteriorCell;
+			using Reference = SceneCaptureProgress::Reference;
+			struct LiveCell { CellIdentity identity; const RE::TESObjectCELL* cell; };
+			std::vector<LiveCell> cells;
 			if (const auto* gridCells = globals::game::tes->gridCells) {
-				for (uint32_t gx = 0; gx < gridCells->length && !request.captureBudgetExceeded; ++gx) {
-					for (uint32_t gy = 0; gy < gridCells->length && !request.captureBudgetExceeded; ++gy) {
+				for (uint32_t gx = 0; gx < gridCells->length; ++gx) {
+					for (uint32_t gy = 0; gy < gridCells->length; ++gy) {
 						auto* extCell = gridCells->GetCell(gx, gy);
 						if (!extCell || !extCell->IsAttached() || !extCell->IsExteriorCell())
 							continue;
 						const auto* coords = extCell->GetCoordinates();
 						if (!coords)
 							continue;
-						const int32_t cx = coords->cellX;
-						const int32_t cy = coords->cellY;
+						const int32_t cx = coords->cellX, cy = coords->cellY;
 						const bool inCore = cx >= coreWindow.minCellX && cx <= coreWindow.maxCellX &&
-						                    cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
-						if (inCore && !coreAttached.empty()) {
-							const size_t idx = size_t(cx - coreWindow.minCellX) * size_t(coreHeight) +
-							                   size_t(cy - coreWindow.minCellY);
-							coreAttached[idx] = true;
-						}
+							cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
+						if (inCore && !coreAttached.empty())
+							coreAttached[size_t(cx - coreWindow.minCellX) * size_t(coreHeight) + size_t(cy - coreWindow.minCellY)] = true;
 						if (cx < haloWindow.minCellX || cx > haloWindow.maxCellX ||
 							cy < haloWindow.minCellY || cy > haloWindow.maxCellY)
 							continue;
-
-						extCell->ForEachReference(visitRef);
-
-						if (inCore && !request.captureBudgetExceeded) {
-							if (const auto* land = extCell->GetRuntimeData().cellLand; land && land->loadedData) {
-								const uint32_t landID = land->GetFormID();
-								const uint32_t landOwner = landID ? landID : extCell->GetFormID();
-								uint32_t landOrdinal = kTerrainOrdinalBase;
-								for (uint32_t q = 0; q < 4; ++q) {
-									if (auto* meshNode = land->loadedData->mesh[q])
-										CaptureAttachedSubtree(meshNode, landOwner, {}, landOrdinal, 0, request, captureCache);
-									else if (auto* geom = land->loadedData->geom[q].get())
-										CaptureAttachedSubtree(geom, landOwner, {}, landOrdinal, 0, request, captureCache);
-								}
-							}
-						}
+						const auto* land = inCore ? extCell->GetRuntimeData().cellLand : nullptr;
+						cells.push_back({ { extCell->GetFormID(), reinterpret_cast<uintptr_t>(extCell),
+							land ? reinterpret_cast<uintptr_t>(land->loadedData) : 0, inCore, false }, extCell });
 					}
 				}
 			}
-
+			if (a_world->persistentCell)
+				cells.push_back({ { a_world->persistentCell->GetFormID(), reinterpret_cast<uintptr_t>(a_world->persistentCell),
+					0, false, true }, a_world->persistentCell });
 			request.hasUnattachedCells = coreAttached.empty() || !std::ranges::all_of(coreAttached, std::identity{});
-			if (!request.captureBudgetExceeded && a_world->persistentCell)
-				a_world->persistentCell->ForEachReference(visitRef);
+
+			const auto captureTerrain = [&](const LiveCell& entry) {
+				if (!entry.identity.core || request.captureBudgetExceeded)
+					return;
+				if (const auto* land = entry.cell->GetRuntimeData().cellLand; land && land->loadedData) {
+					const uint32_t landID = land->GetFormID();
+					const uint32_t landOwner = landID ? landID : entry.identity.formID;
+					uint32_t landOrdinal = kTerrainOrdinalBase;
+					for (uint32_t q = 0; q < 4; ++q) {
+						if (auto* meshNode = land->loadedData->mesh[q])
+							CaptureAttachedSubtree(meshNode, landOwner, {}, landOrdinal, 0, request, captureCache);
+						else if (auto* geom = land->loadedData->geom[q].get())
+							CaptureAttachedSubtree(geom, landOwner, {}, landOrdinal, 0, request, captureCache);
+					}
+				}
+			};
+			const auto enumerate = [&](const LiveCell& entry, std::vector<Reference>& refs, bool capture) {
+				entry.cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+					if (request.captureBudgetExceeded)
+						return RE::BSContainer::ForEachResult::kStop;
+					if (ref && !ref->IsDynamicForm()) {
+						const auto id = ref->GetFormID();
+						if (id) {
+							if (refs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * sizeof(Reference))) {
+								request.captureBudgetExceeded = true;
+								return RE::BSContainer::ForEachResult::kStop;
+							}
+							refs.push_back({ id, reinterpret_cast<uintptr_t>(ref), !ref->IsDeleted() && !ref->IsDisabled() });
+						}
+					}
+					return capture ? visitRef(ref) : RE::BSContainer::ForEachResult::kContinue;
+				});
+				std::ranges::sort(refs, [](const Reference& left, const Reference& right) {
+					return std::tie(left.formID, left.identity, left.eligible) < std::tie(right.formID, right.identity, right.eligible);
+				});
+			};
+			if (!a_progress) {
+				for (const auto& entry : cells) {
+					if (request.captureBudgetExceeded)
+						break;
+					entry.cell->ForEachReference(visitRef);
+					captureTerrain(entry);
+				}
+			} else {
+				if (!a_progress->initialized) {
+					a_progress->exteriorCells.reserve(cells.size());
+					for (const auto& entry : cells)
+						a_progress->exteriorCells.push_back(entry.identity);
+					a_progress->exteriorReferences.resize(cells.size());
+					a_progress->initialized = true;
+				} else if (cells.size() != a_progress->exteriorCells.size() ||
+					!std::ranges::equal(cells, a_progress->exteriorCells, {}, &LiveCell::identity)) {
+					*a_progress = {};
+					return std::nullopt;
+				}
+				const auto first = a_progress->next;
+				while (!request.captureBudgetExceeded && a_progress->next < cells.size()) {
+					if (a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
+						break;
+					const auto i = a_progress->next++;
+					enumerate(cells[i], a_progress->exteriorReferences[i], true);
+					captureTerrain(cells[i]);
+				}
+				if (!request.captureBudgetExceeded && a_progress->next < cells.size()) {
+					a_progress->sliced = true;
+					request.captureMs += elapsedUs() / 1000.0;
+					return std::nullopt;
+				}
+				if (a_progress->sliced && !request.captureBudgetExceeded) {
+					const auto firstValidation = a_progress->validated;
+					while (!request.captureBudgetExceeded && a_progress->validated < cells.size()) {
+						if ((a_progress->next != first || a_progress->validated != firstValidation) &&
+							a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
+							break;
+						const auto i = a_progress->validated++;
+						std::vector<Reference> current;
+						enumerate(cells[i], current, false);
+						if (!request.captureBudgetExceeded && current != a_progress->exteriorReferences[i]) {
+							*a_progress = {};
+							return std::nullopt;
+						}
+					}
+					if (!request.captureBudgetExceeded && a_progress->validated < cells.size()) {
+						request.captureMs += elapsedUs() / 1000.0;
+						return std::nullopt;
+					}
+				}
+			}
 		}
 
 		if (request.lightCapacityExceeded && request.rejectionReasons.size() < kMaxRejectionReasons)

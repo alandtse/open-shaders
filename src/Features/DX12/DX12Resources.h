@@ -32,7 +32,7 @@ namespace DX12
 	class AlphaBakeCache;
 	struct AlphaBakeJob;
 	struct InteriorPreparationBatch;
-	struct InteriorCaptureProgress;
+	struct SceneCaptureProgress;
 	// Immutable light record discovered alongside preparation geometry.
 	struct PreparedLight
 	{
@@ -323,7 +323,7 @@ private:
 	uint32_t workerRestarts = 0;
 	bool workerUnavailable = false;
 	std::shared_ptr<const DX12::InteriorPreparationBatch> interiorBatch;
-	std::unique_ptr<DX12::InteriorCaptureProgress> interiorCapture;
+	std::unique_ptr<DX12::SceneCaptureProgress> sceneCapture;
 	uint32_t lastVisitedCell = 0, previousVisitedCell = 0, distinctTransitions = 0;
 	int32_t lastExteriorGridX = std::numeric_limits<int32_t>::min();
 	int32_t lastExteriorGridY = std::numeric_limits<int32_t>::min();
