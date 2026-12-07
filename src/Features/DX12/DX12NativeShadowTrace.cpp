@@ -314,9 +314,6 @@ namespace DX12Native
 				const auto& record = inventory.shadowEmitters[i];
 				if (!(record[1][0] > 0.0f))
 					continue;
-				const auto start = i < inventory.shadowReachStartFrames.size() ? inventory.shadowReachStartFrames[i] : UINT32_MAX;
-				if (start != UINT32_MAX && uint32_t(frame - start) < kProximityReachFrames)
-					continue;
 				const auto found = std::ranges::find_if(entries, [&](const auto& entry) { return entry->key == keys[i]; });
 				if (found == entries.end()) {
 					if (next == UINT32_MAX)
@@ -413,7 +410,7 @@ namespace DX12Native
 					for (uint32_t i = 0; i < count; ++i) {
 						const auto start = inventory->shadowReachStartFrames[i];
 						if (start != UINT32_MAX && uint32_t(rampFrame - start) < kProximityReachFrames)
-							records[i][0][3] *= ProximityReachScale(uint32_t(rampFrame - start));
+							records[i][1][2] *= ProximityReachScale(uint32_t(rampFrame - start));
 					}
 					WriteUpload(submission->light.get(), records.data(), size_t(bytes));
 				} else {

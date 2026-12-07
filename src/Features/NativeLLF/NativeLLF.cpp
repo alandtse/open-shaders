@@ -1219,20 +1219,29 @@ namespace NativeLLF
 						auto& source = job.frame->sources[i];
 						auto& light = source.light;
 						auto& raster = job.frame->raster[i];
-						if (job.frame->rtShadowsOverdrive && player && !light.nativeShadowEligible &&
-							!source.spot && source.particleSources.empty()) {
-							const double dx = double(player->x) - light.position.x;
-							const double dy = double(player->y) - light.position.y;
-							const double dz = double(player->z) - light.position.z;
-							const double distanceSquared = dx * dx + dy * dy + dz * dz;
-							const auto key = proximityKey(source);
-							const auto prior = held->find(key);
-							const bool wasActive = key != 0 && prior != held->end();
-							source.proximityPrewarmed = DX12Native::ProximityPrewarmEligible(distanceSquared, light.radius);
-							source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared, light.radius, wasActive);
-							if (source.proximityShadowCaster) {
-								light.nativeShadowEligible = true;
-								source.proximityStartFrame = wasActive ? prior->second : job.frame->frame;
+						if (job.frame->rtShadowsOverdrive) {
+							const auto& grid = job.observation->residency;
+							if (grid) {
+								const auto x = DX12::Coordinate(light.position.x, grid->size);
+								const auto y = DX12::Coordinate(light.position.y, grid->size);
+								source.activeGridShadowCaster = grid->wholeCell ||
+									(x && y && std::ranges::contains(grid->requested, DX12::SubcellKey{ job.frame->scope, *x, *y }));
+							}
+							source.proximityPrewarmed = source.activeGridShadowCaster;
+							if (player) {
+								const double dx = double(player->x) - light.position.x;
+								const double dy = double(player->y) - light.position.y;
+								const double dz = double(player->z) - light.position.z;
+								const double distanceSquared = dx * dx + dy * dy + dz * dz;
+								const auto key = proximityKey(source);
+								const auto prior = held->find(key);
+								const bool wasActive = key != 0 && prior != held->end();
+								source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared, light.radius, wasActive);
+								if (source.proximityShadowCaster)
+									source.proximityStartFrame = wasActive ? prior->second : job.frame->frame;
+								// Keep the full fog inventory's existing authored/promotion/proximity policy.
+								if (!light.nativeShadowEligible && !source.spot && source.particleSources.empty() && source.proximityShadowCaster)
+									light.nativeShadowEligible = true;
 							}
 						}
 						SetWorldPosition(raster, light.position);
@@ -1258,12 +1267,6 @@ namespace NativeLLF
 			});
 			uint32_t prewarmedCount = 0;
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
-			// Prewarm only spare compact slots. A prepared-but-inactive light must not evict an existing active shadowcaster at the ABI limit.
-			const auto activeSlots = std::ranges::count_if(frame->sources, [](const Source& source) {
-				return source.light.nativeShadowEligible && (!source.spot || source.projectionValid);
-			});
-			uint32_t sparePrewarmSlots = activeSlots < DX12Native::kMaxLightVisibilitySlots ?
-				DX12Native::kMaxLightVisibilitySlots - uint32_t(activeSlots) : 0u;
 			frame->shadowLights.reserve(frame->sources.size());
 			frame->shadowEmitters.reserve(frame->sources.size());
 			frame->shadowReachStartFrames.reserve(frame->sources.size());
@@ -1278,22 +1281,20 @@ namespace NativeLLF
 						++frame->inheritedShadowCount;
 					else
 						++frame->authoredShadowCount;
-				} else if (light.nativeShadowEligible) {
+				} else if (frame->rtShadowsOverdrive ? source.activeGridShadowCaster : light.nativeShadowEligible) {
 					++frame->promotedShadowCount;
 				}
-				const bool activeShadow = light.nativeShadowEligible && (!source.spot || source.projectionValid);
-				const bool prewarmOnly = !activeShadow && source.proximityPrewarmed && sparePrewarmSlots != 0u;
-				if (activeShadow || prewarmOnly) {
+				const bool surfaceEligible = frame->rtShadowsOverdrive ? source.activeGridShadowCaster : light.nativeShadowEligible;
+				const bool activeShadow = surfaceEligible && (!source.spot || source.projectionValid);
+				if (activeShadow) {
 					raster.nativeShadow = uint32_t(frame->shadowLights.size());
 					frame->shadowLights.push_back(light);
-					if (prewarmOnly) {
-						--sparePrewarmSlots;
+					frame->shadowLights.back().nativeShadowEligible = true;
+					if (source.proximityPrewarmed)
 						++prewarmedCount;
-						frame->shadowLights.back().radius = 0.0f;
-					} else if (source.prepared) {
+					if (source.prepared)
 						++frame->preparedShadowCount;
-					}
-				} else if (light.nativeShadowEligible) {
+				} else if (surfaceEligible) {
 					++frame->invalidShadowProjectionCount;
 				}
 				auto packed = frame->packedEmitters[i];
@@ -1316,13 +1317,11 @@ namespace NativeLLF
 				if (raster.nativeShadow != DX12Native::kNoLightShadow) {
 					// Compact surface indices refer to the full world-cluster inventory.
 					packed[3][3] = std::bit_cast<float>(i);
-					if (prewarmOnly) {
-						// The existing DXIL rejects zero-radius/zero-weight lights. No secondary rays, but slot and upload residency are ready.
-						packed[0][3] = 0.0f;
-						packed[1][0] = 0.0f;
-					}
+					// The compact surface record alone uses emission.z for dynamic reach; the fog record remains unchanged.
+					packed[1][0] = DX12Native::PackNativeLight(frame->shadowLights.back())[1][0];
+					packed[1][2] = !frame->rtShadowsOverdrive || source.proximityShadowCaster ? 1.0f : 0.0f;
 					frame->shadowEmitters.push_back(packed);
-					frame->shadowReachStartFrames.push_back(source.proximityShadowCaster && proximityKey(source) ?
+					frame->shadowReachStartFrames.push_back(frame->rtShadowsOverdrive && source.proximityShadowCaster && proximityKey(source) ?
 						source.proximityStartFrame : UINT32_MAX);
 				}
 			}

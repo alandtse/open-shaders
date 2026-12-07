@@ -397,7 +397,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 }
 
 bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 surface,
-	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius)
+	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius, bool dynamicEligible)
 {
 	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
 	[branch] if (AdaptiveStaticTracing != 0u) {
@@ -409,7 +409,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 
 	// Trace dynamic casters exactly with conservative bounds.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
-	return DynamicCasterEnabled() && ray.TMax > ray.TMin &&
+	return dynamicEligible && DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 		NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
 		IntersectsNativeScene(CharacterScene, ray);
 }
@@ -517,8 +517,9 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 			continue;
 
 		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
+		const bool dynamicEligible = emission.z > 0.0f && d < radius * saturate(emission.z);
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
-			delta / d, d, exclusionRadius);
+			delta / d, d, exclusionRadius, dynamicEligible);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
 		const bool occluded = lightIndex < LightCount && visibility < 1.0f;
 		if (occluded)
