@@ -205,11 +205,7 @@ namespace DX12
 			return GeometryInspectResult::Accepted;
 		}
 
-		struct CaptureCache
-		{
-			using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
-			std::map<Key, std::shared_ptr<const CapturedMeshSlice>> meshes;
-		};
+		using CaptureCache = SceneCaptureMeshCache;
 
 		void CaptureAttachedSubtree(
 			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
@@ -261,11 +257,16 @@ namespace DX12
 			}
 			const CaptureCache::Key key{ reinterpret_cast<uintptr_t>(extracted.rendererData),
 				extracted.vertexCount, extracted.stride, extracted.firstIndex, extracted.indexCount };
+			const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
+			const auto* first = extracted.rawIndices + extracted.firstIndex;
 			std::shared_ptr<const CapturedMeshSlice> mesh;
-			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end()) {
+			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end() &&
+				(!a_cache.verifyBytes || (found->second->vertices.size() == vertexBytes &&
+					found->second->indices.size() == extracted.indexCount &&
+					std::memcmp(found->second->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) == 0 &&
+					std::memcmp(found->second->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) == 0))) {
 				mesh = found->second;
 			} else {
-				const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
 				PreparationMemoryReservation meshReservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CaptureCache::Key));
 				if (!meshReservation) {
@@ -276,10 +277,9 @@ namespace DX12
 				owned->vertexCount = extracted.vertexCount;
 				owned->stride = extracted.stride;
 				owned->vertices.assign(extracted.rawVertices, extracted.rawVertices + size_t(vertexBytes));
-				const auto* first = extracted.rawIndices + extracted.firstIndex;
 				owned->indices.assign(first, first + extracted.indexCount);
 				mesh = std::move(owned);
-				a_cache.meshes.emplace(key, mesh);
+				a_cache.meshes.insert_or_assign(key, mesh);
 			}
 			// Only owned bytes cross the worker boundary.
 			if (extracted.alpha) {
@@ -417,7 +417,9 @@ namespace DX12
 			return std::nullopt;
 		ScenePrepRequest local;
 		auto& request = a_progress ? a_progress->request : local;
-		CaptureCache captureCache;
+		CaptureCache localCache;
+		auto& captureCache = a_progress ? a_progress->meshCache : localCache;
+		captureCache.verifyBytes = a_progress != nullptr;
 		if (a_progress && a_progress->initialized) {
 			if (request.key != a_key || request.size != a_size || request.loading != a_loading)
 				return std::nullopt;

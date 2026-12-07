@@ -1,6 +1,8 @@
 #include "DX12Resources.h"
 #include "TilePreparationPolicy.h"
 #include "SystemMemoryBudget.h"
+#include "SceneCapturePolicy.h"
+#include "RE/S/ScriptEventSourceHolder.h"
 
 #include "DX12Control.h"
 #include "DX12TaskScheduler.h"
@@ -884,6 +886,39 @@ void DX12Resources::DataLoaded()
 	Feature::RegisterSceneTransitionEvents();
 	if (globals::game::player)
 		globals::game::player->AsPositionPlayerEventSource()->AddEventSink(this);
+	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+		events->AddEventSink<RE::TESObjectLoadedEvent>(this);
+		events->AddEventSink<RE::TESFormDeleteEvent>(this);
+	}
+}
+
+void DX12Resources::InvalidateCapturedReference(uint32_t formID)
+{
+	const auto watch = captureWatch.load(std::memory_order_acquire);
+	if (watch && DX12::CaptureAffected(watch->sortedReferences, formID))
+		watch->invalidated->store(true, std::memory_order_release);
+}
+
+bool DX12Resources::CaptureInvalidated() const
+{
+	const auto watch = captureWatch.load(std::memory_order_acquire);
+	return watch && watch->invalidated->load(std::memory_order_acquire);
+}
+
+RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESObjectLoadedEvent* event,
+	RE::BSTEventSource<RE::TESObjectLoadedEvent>*)
+{
+	if (event)
+		InvalidateCapturedReference(event->formID);
+	return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESFormDeleteEvent* event,
+	RE::BSTEventSource<RE::TESFormDeleteEvent>*)
+{
+	if (event)
+		InvalidateCapturedReference(event->formID);
+	return RE::BSEventNotifyControl::kContinue;
 }
 
 std::optional<DX12Resources::LoadingDestination> DX12Resources::CaptureLoadingDestination()
@@ -944,6 +979,7 @@ void DX12Resources::CancelPreparationWork()
 {
 	interiorBatch.reset();
 	interiorCapture.reset();
+	captureWatch.store(nullptr, std::memory_order_release);
 	workerRestarts = 0;
 	workerUnavailable = false;
 	if (worker) {
@@ -1324,6 +1360,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		target.CancelPending();
 		interiorBatch.reset();
 		interiorCapture.reset();
+		captureWatch.store(nullptr, std::memory_order_release);
 		if (!DX12::CanRestartPreparationWorker(workerRestarts)) {
 			reportUnavailable();
 			return;
@@ -1362,11 +1399,21 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		target.CancelPending(key);
 		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = 0;
 		}
 		return true;
 	});
 
+	if (consolidationInFlight && CaptureInvalidated()) {
+		worker->Cancel(*consolidationInFlight);
+		target.CancelPending(*consolidationInFlight);
+		std::erase(inFlight, *consolidationInFlight);
+		consolidationInFlight.reset();
+		captureWatch.store(nullptr, std::memory_order_release);
+		attemptScope = scope;
+		deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+	}
 	// Completed tiles may arrive in any order. Publication ownership stays on the engine thread and every result is checked against its own key.
 	while (auto result = worker->Take()) {
 		ZoneScopedN("DX12::Preparation::Publish");
@@ -1375,8 +1422,16 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		if (admitted == inFlight.end())
 			continue;
 		inFlight.erase(admitted);
-		if (consolidationInFlight == key)
+		if (consolidationInFlight == key) {
 			consolidationInFlight.reset();
+			const bool invalidated = CaptureInvalidated();
+			captureWatch.store(nullptr, std::memory_order_release);
+			if (invalidated) {
+				target.CancelPending(key);
+				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+				continue;
+			}
+		}
 		const auto current = target.Snapshot();
 		const bool active = std::ranges::contains(current->requested, key);
 		const bool predictive = std::ranges::contains(current->predictive, key);
@@ -1435,9 +1490,10 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		const auto& captured = interiorCapture->request;
 		if (world || !cell || !cell->IsAttached() || !settings.ConsolidateInterior ||
 			captured.key != neighborhood->requested.front() || captured.size != neighborhood->size ||
-			captured.loading != loading || !DX12::AvailablePreparationMemory()) {
+			captured.loading != loading || CaptureInvalidated() || !DX12::AvailablePreparationMemory()) {
 			target.CancelPending(captured.key);
 			interiorCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = 0;
 		}
 	}
@@ -1446,9 +1502,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	constexpr double kLoadingCaptureSliceUs = 4000.0;
 	constexpr double kGameplayCaptureSliceUs = 2000.0;
 	const auto captureStarted = Util::GetQpcTicks();
+	const double requestedSliceUs = loading ? kLoadingCaptureSliceUs : kGameplayCaptureSliceUs;
+	const double effectiveSliceUs = scheduler ? scheduler->CaptureBudgetUs(requestedSliceUs) : requestedSliceUs;
 	const auto captureLimit = loading && scheduler ? std::min(worker->Capacity(), scheduler->CaptureAllowance(true, kLoadingCaptureSliceUs)) : 1u;
 	for (unsigned captured = 0; captured < captureLimit && worker->CanAccept(); ++captured) {
-		if (captured && Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= kLoadingCaptureSliceUs)
+		if (captured && Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= effectiveSliceUs)
 			break;
 		const auto before = target.Snapshot();
 		bool requestWhole = settings.ConsolidateInterior && !world && !before->wholeCell && inFlight.empty() && cell && cell->IsAttached();
@@ -1493,13 +1551,33 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				if (consolidate && !interiorCapture)
+				const bool startingInterior = consolidate && !interiorCapture;
+				if (startingInterior) {
 					interiorCapture = std::make_unique<DX12::InteriorCaptureProgress>();
+					auto watch = std::make_shared<CaptureWatch>();
+					watch->invalidated = std::make_shared<std::atomic<bool>>(false);
+					captureWatch.store(std::move(watch), std::memory_order_release);
+				}
 				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
-					interiorCapture.get(), loading ? kLoadingCaptureSliceUs : kGameplayCaptureSliceUs);
+					interiorCapture.get(), effectiveSliceUs);
+				if (startingInterior && interiorCapture->initialized) {
+					auto watch = std::make_shared<CaptureWatch>();
+					watch->invalidated = captureWatch.load(std::memory_order_acquire)->invalidated;
+					watch->sortedReferences.reserve(interiorCapture->references.size());
+					for (const auto& reference : interiorCapture->references)
+						watch->sortedReferences.push_back(reference.formID);
+					std::ranges::sort(watch->sortedReferences);
+					captureWatch.store(std::move(watch), std::memory_order_release);
+				}
+				if (consolidate && CaptureInvalidated()) {
+					interiorCapture.reset();
+					captureWatch.store(nullptr, std::memory_order_release);
+					task.reset();
+				}
 				const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
 				TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
-				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > kLoadingCaptureSliceUs));
+				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > effectiveSliceUs));
+				TracyPlot("DX12.SceneCapture.BudgetUs", effectiveSliceUs);
 				if (scheduler)
 					scheduler->RecordEngineCapture(captureUs);
 				if (!task && interiorCapture && interiorCapture->initialized) {
@@ -1528,12 +1606,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					continue;
 				}
 				inFlight.pop_back();
+				captureWatch.store(nullptr, std::memory_order_release);
 				// Backpressure is not a failed tile; let the next capture retry when scheduler/memory capacity becomes available.
 				target.CancelPending(*key);
 				break;
 			}
 		} catch (const std::bad_alloc&) {
 			interiorCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			if (consolidate) {
 				attemptScope = scope;
 				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
@@ -1549,12 +1629,15 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			break;
 		} catch (const std::exception& error) {
 			interiorCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed: {}", error.what());
 		} catch (...) {
 			interiorCapture.reset();
+			captureWatch.store(nullptr, std::memory_order_release);
 			logger::warn("[DX12Resources] Native scene capture failed");
 		}
 		if (consolidate) {
+			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = scope;
 			deferConsolidation(false, false, "Whole-interior capture unavailable; subdivided residency");
 			target.CancelPending(*key);

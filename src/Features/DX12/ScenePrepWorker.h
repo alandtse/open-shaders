@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <utility>
@@ -75,6 +77,13 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 	};
 
+	struct SceneCaptureMeshCache
+	{
+		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+		std::map<Key, std::shared_ptr<const CapturedMeshSlice>> meshes;
+		bool verifyBytes = false;
+	};
+
 	// Game-phase continuation; no retained engine pointers or iterators.
 	struct InteriorCaptureProgress
 	{
@@ -85,6 +94,7 @@ namespace DX12
 			bool operator==(const Reference&) const = default;
 		};
 		ScenePrepRequest request;
+		SceneCaptureMeshCache meshCache;
 		std::vector<Reference> references;
 		size_t next = 0;
 		bool initialized = false;

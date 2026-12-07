@@ -1072,3 +1072,16 @@ TEST_CASE("Character topology reuse requires identical partition bytes", "[dx12]
 	CHECK_FALSE(cache.Matches(std::span<const uint16_t>(source).first(3)));
 	CHECK(ValidateCharacterTriangles(source, std::vector<bool>{ true, true, false, false }).empty());
 }
+
+TEST_CASE("Interior capture watches only relevant lifecycle events after enumeration", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	const std::array<uint32_t, 3> references{ 12, 14, 17 };
+	CHECK(CaptureAffected({}, 14));
+	CHECK_FALSE(CaptureAffected({}, 0));
+	CHECK(CaptureAffected(references, 14));
+	CHECK_FALSE(CaptureAffected(references, 15));
+	CHECK(EngineCaptureBudget(4000.0, 0.5, false) == 4000.0);
+	CHECK(EngineCaptureBudget(4000.0, 0.95, false) == 2000.0);
+	CHECK(EngineCaptureBudget(2000.0, 0.5, true) == 1000.0);
+}

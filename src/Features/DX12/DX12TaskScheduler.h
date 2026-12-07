@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DX12EngineRequests.h"
+#include "SceneCapturePolicy.h"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
@@ -168,12 +169,18 @@ namespace DX12
 			captureEmaUs = captureEmaUs > 0 ? 0.8 * captureEmaUs + 0.2 * us : us;
 		}
 
+		double CaptureBudgetUs(double requestedUs) const
+		{
+			std::scoped_lock lock(mutex);
+			return EngineCaptureBudget(requestedUs, engineCpuFraction, shaderCompiling);
+		}
+
 		unsigned CaptureAllowance(bool isLoading, double sliceUs) const
 		{
 			std::scoped_lock lock(mutex);
 			if (!isLoading)
 				return 1;
-			const double budget = engineCpuFraction > 0.9 || shaderCompiling ? sliceUs * 0.5 : sliceUs;
+			const double budget = EngineCaptureBudget(sliceUs, engineCpuFraction, shaderCompiling);
 			return captureEmaUs > 0 ? unsigned(std::clamp(budget / captureEmaUs, 1.0, double(capacity))) : capacity;
 		}
 
