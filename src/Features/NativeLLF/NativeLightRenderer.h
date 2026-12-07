@@ -4,6 +4,7 @@
 #include "Features/DX12/DX12NativeClusters.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/Game.h"
+#include "Utils/LastUpload.h"
 
 #include <array>
 #include <memory>
@@ -45,10 +46,7 @@ namespace NativeLLF
 		Util::FrameChecker geometryFrame;
 		std::shared_ptr<const Frame> geometryInventory;
 		RE::NiPoint3 worldEye{};
-		RE::NiPoint3 lastWorldEye{};
-		int lastRoom = -1;
-		bool lastHadLights = false;
-		bool lastFirstPerson = false;
+		Util::LastUpload<ClusteredLighting::StrictLightDataCB> uploadedGeometry;
 		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;

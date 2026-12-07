@@ -65,12 +65,16 @@ namespace NativeLLF
 		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<ClusteredLighting::StrictLightDataCB>(), "NativeLLF::GeometryLights");
+		uploadedGeometry.Reset();
+		geometryFrame = {};
 	}
 
 	void LightingRenderer::Reset()
 	{
 		ClusteredLighting::ResetGeometryValidation();
 		geometryInventory.reset();
+		uploadedGeometry.Reset();
+		geometryFrame = {};
 		visibilityAttemptFrame = UINT32_MAX;
 	}
 
@@ -181,15 +185,15 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
 		geometryInventory = graphics ? Get().Get(frame) : nullptr;
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-		worldEye = { eye.x, eye.y, eye.z };
-		if (geometryInventory) {
+		if (geometryInventory && !geometryInventory->roomIndices.empty()) {
 			if (auto* room = ClusteredLighting::GetParentRoomNode(pass->geometry))
 				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
 					geometry.RoomIndex = it->second;
 		}
 		const bool worldGeometry = IsWorldGeometry();
 		if (worldGeometry && Util::IsFirstPersonPass()) {
+			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+			worldEye = { eye.x, eye.y, eye.z };
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		}
@@ -271,16 +275,10 @@ namespace NativeLLF
 	{
 		if (!globals::shaderCache->IsEnabled() || !geometryBuffer)
 			return;
-		const bool hasLights = geometry.NumStrictLights != 0;
-		const bool firstPerson = geometry.FirstPerson != 0;
 		const bool newFrame = geometryFrame.IsNewFrame();
-		if (newFrame || hasLights || lastHadLights || geometry.RoomIndex != lastRoom ||
-			firstPerson != lastFirstPerson || (firstPerson && worldEye != lastWorldEye)) {
+		if (newFrame || uploadedGeometry.Differs(geometry)) {
 			geometryBuffer->Update(geometry);
-			lastHadLights = hasLights;
-			lastRoom = geometry.RoomIndex;
-			lastFirstPerson = firstPerson;
-			lastWorldEye = worldEye;
+			uploadedGeometry.Record(geometry);
 		}
 		if (newFrame) {
 			auto* buffer = geometryBuffer->CB();

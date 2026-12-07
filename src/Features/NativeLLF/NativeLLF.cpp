@@ -1580,7 +1580,7 @@ namespace NativeLLF
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
-		if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
+		if (const auto* player = globals::game::player) {
 			const auto position = player->GetPosition();
 			if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z))
 				input->playerPosition = position;
