@@ -1253,7 +1253,6 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			skylighting.coverage,
 			skylighting.zenithDepth,
 		};
-		const bool measureAlbedo = cb.GroundAlbedoMip != 0;
 		ID3D11UnorderedAccessView* uavs[] = { depthNormal->uav.get(), uavRadianceMips[0].get(), texDepthSlope->uav.get(), measureAlbedo ? uavGroundAlbedoMip0.get() : nullptr };
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetShaderResources(76, 2, iblSRVs);
