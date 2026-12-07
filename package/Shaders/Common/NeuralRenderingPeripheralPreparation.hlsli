@@ -80,13 +80,13 @@ namespace NeuralRenderingPeripheral
 	/** @brief Rejects losing depths before their motion needs to be fetched. */
 	bool CanReplaceGuide(GuideDonor donor, float depth)
 	{
-		return Math::IsFinite(depth) && depth >= 0.0 && depth <= 1.0 && (!donor.found || FrameBuffer::IsNearerDepth(depth, donor.depth));
+		return FloatBits::IsFinite(depth) && depth >= 0.0 && depth <= 1.0 && (!donor.found || FrameBuffer::IsNearerDepth(depth, donor.depth));
 	}
 
 	/** @brief Commits a qualified depth and its finite velocity as one donor. */
 	void AcceptGuide(inout GuideDonor donor, float depth, float2 motion, uint2 pixel)
 	{
-		if (all(Math::IsFinite(motion))) {
+		if (all(FloatBits::IsFinite(motion))) {
 			donor.depth = depth;
 			donor.motion = motion;
 			donor.pixel = pixel;

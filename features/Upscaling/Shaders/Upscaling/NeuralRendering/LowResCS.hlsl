@@ -1,4 +1,4 @@
-#include "Common/Math.hlsli"
+#include "Common/FloatBits.hlsli"
 #include "Common/NeuralRenderingFinite.hlsli"
 #include "Common/NeuralRenderingReconstruction.hlsli"
 #include "Upscaling/NeuralRendering/ColorTransfer.hlsli"
@@ -56,7 +56,7 @@ void PreparePeripheral(uint2 pixel)
 			if (weight <= 0.0)
 				continue;
 			const float4 value = ProxyInput.Load(int3(source, 0));
-			color += (all(Math::IsFinite(value)) ? value : 0.0) * weight;
+			color += (all(FloatBits::IsFinite(value)) ? value : 0.0) * weight;
 			area += weight;
 			const float depth = DepthInput.Load(int3(source, 0));
 			[branch] if (NeuralRenderingPeripheral::CanReplaceGuide(donor, depth))
@@ -109,7 +109,7 @@ bool ReadModelGain(int2 coordinate, out float gain, out float inputLog, out floa
 	inputLinear = ProxySrgbToLinear(input);
 	inputLog = LowLogLuma(input);
 	gain = LowLogLuma(output) - inputLog;
-	return all(Math::IsFinite(input)) && all(Math::IsFinite(output)) && all(Math::IsFinite(inputLinear)) && Math::IsFinite(gain);
+	return all(FloatBits::IsFinite(input)) && all(FloatBits::IsFinite(output)) && all(FloatBits::IsFinite(inputLinear)) && FloatBits::IsFinite(gain);
 }
 
 bool BilinearModelGain(float2 position, float3 reference, out float gain)
@@ -133,7 +133,7 @@ bool BilinearModelGain(float2 position, float3 reference, out float gain)
 	}
 #endif
 	gain = dot(gains, weights) / max(dot(weights, 1.0), NeuralRenderingReconstruction::kMinimumNormalization);
-	return valid && Math::IsFinite(gain);
+	return valid && FloatBits::IsFinite(gain);
 }
 
 // The composite takes only the model's luminance ratio, so the low-resolution gain is all that has to cross

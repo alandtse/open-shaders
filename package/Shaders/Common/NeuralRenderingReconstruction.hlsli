@@ -1,7 +1,7 @@
 #ifndef NEURAL_RENDERING_RECONSTRUCTION_HLSLI
 #define NEURAL_RENDERING_RECONSTRUCTION_HLSLI
 
-#include "Common/Math.hlsli"
+#include "Common/FloatBits.hlsli"
 
 namespace NeuralRenderingReconstruction
 {
@@ -18,8 +18,8 @@ namespace NeuralRenderingReconstruction
 		float4 spatial, float3 luma, out float4 weights)
 	{
 		weights = spatial;
-		if (!all(Math::IsFinite(reference)) || !all(Math::IsFinite(p00)) || !all(Math::IsFinite(p10)) ||
-			!all(Math::IsFinite(p01)) || !all(Math::IsFinite(p11)))
+		if (!all(FloatBits::IsFinite(reference)) || !all(FloatBits::IsFinite(p00)) || !all(FloatBits::IsFinite(p10)) ||
+			!all(FloatBits::IsFinite(p01)) || !all(FloatBits::IsFinite(p11)))
 			return false;
 		const float3 magnitude = max(abs(reference), max(max(abs(p00), abs(p10)), max(abs(p01), abs(p11))));
 		const float scale = max(magnitude.x, max(magnitude.y, magnitude.z));
@@ -29,7 +29,7 @@ namespace NeuralRenderingReconstruction
 		const float4 candidate = spatial * float4(Similarity(normalized, p00 / scale, luma),
 											   Similarity(normalized, p10 / scale, luma), Similarity(normalized, p01 / scale, luma), Similarity(normalized, p11 / scale, luma));
 		const float normalization = dot(candidate, 1.0);
-		if (!all(Math::IsFinite(candidate)) || any(candidate < 0.0) || !Math::IsFinite(normalization) || normalization <= kMinimumNormalization)
+		if (!all(FloatBits::IsFinite(candidate)) || any(candidate < 0.0) || !FloatBits::IsFinite(normalization) || normalization <= kMinimumNormalization)
 			return false;
 		weights = candidate / normalization;
 		return true;

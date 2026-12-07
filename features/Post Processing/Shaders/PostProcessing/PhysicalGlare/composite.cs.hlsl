@@ -1,4 +1,4 @@
-#include "Common/Math.hlsli"
+#include "Common/FloatBits.hlsli"
 #include "Common/PreExposure.hlsli"
 // Physical Glare — Scene composite with energy conservation
 // Community Shaders / Post Processing — Author: Jiaye, 2026
@@ -164,7 +164,7 @@ float3 LoadGlare(int2 position)
 
 	// Check the raw sample before min()/max() -- both return the non-NaN/
 	// non-infinite operand, which would launder NaN/+Inf away unnoticed below.
-	float3 glare = !all(Math::IsFinite(rawGlare)) ? float3(0, 0, 0) : rawGlare;
+	float3 glare = !all(FloatBits::IsFinite(rawGlare)) ? float3(0, 0, 0) : rawGlare;
 	glare = max(0, glare);
 	glare = min(glare, 65000.0);
 

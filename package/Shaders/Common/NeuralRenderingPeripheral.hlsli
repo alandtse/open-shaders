@@ -1,7 +1,7 @@
 #ifndef NR_PERIPHERAL_COMPRESSION_HLSLI
 #define NR_PERIPHERAL_COMPRESSION_HLSLI
 
-#include "Common/Math.hlsli"
+#include "Common/FloatBits.hlsli"
 
 // Analytic curve adapted from Yuri Grib (BeliyG3), optimizer-fps-dlss5, MIT.
 // See SKSE/Plugins/CommunityShaders/Licenses/NeuralRendering/PeripheralCompression.txt.
@@ -68,7 +68,7 @@ namespace NeuralRenderingPeripheral
 	float2 Motion(float2 anchor, float2 velocity, Mapping map)
 	{
 		const float2 transformed = Forward(anchor + velocity, map) - Forward(anchor, map);
-		return all(Math::IsFinite(transformed)) ? transformed : 0.0;
+		return all(FloatBits::IsFinite(transformed)) ? transformed : 0.0;
 	}
 }
 
