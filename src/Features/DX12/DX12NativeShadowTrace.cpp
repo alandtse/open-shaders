@@ -357,7 +357,6 @@ namespace DX12Native
 	struct ShadowMaskTrace::InputPreparation
 	{
 		std::shared_ptr<const NativeLLF::Frame> inventory;
-		uint32_t rampFrame = UINT32_MAX;
 		std::atomic<bool> started{ false }, done{ false };
 		winrt::com_ptr<ID3D12Resource> lightRecords, sourceWords;
 		ClusterResource earlyCluster;  // Render-owner lease; recording receives its own copy.
@@ -365,16 +364,6 @@ namespace DX12Native
 		static uint32_t Count(const NativeLLF::Frame& inventory)
 		{
 			return ShadowVisibilityCount(uint32_t(std::min(inventory.shadowEmitters.size(), size_t(kMaxShadowLights))));
-		}
-
-		static uint32_t RampFrame(const NativeLLF::Frame& inventory, uint32_t frame)
-		{
-			const auto count = Count(inventory);
-			if (inventory.shadowReachStartFrames.size() == inventory.shadowEmitters.size() &&
-				std::any_of(inventory.shadowReachStartFrames.begin(), inventory.shadowReachStartFrames.begin() + count,
-					[frame](uint32_t start) { return start != UINT32_MAX && uint32_t(frame - start) < kProximityReachFrames; }))
-				return frame;
-			return UINT32_MAX;
 		}
 
 		void Run(const GraphicsBackend& requested)
@@ -405,17 +394,7 @@ namespace DX12Native
 				submission->words = UploadBuffer(device, wordBytes);
 				submission->lightLocal = LocalBuffer(device, bytes);
 				submission->wordsLocal = LocalBuffer(device, wordBytes);
-				if (rampFrame != UINT32_MAX) {
-					std::vector<PackedNativeLight> records(inventory->shadowEmitters.begin(), inventory->shadowEmitters.begin() + count);
-					for (uint32_t i = 0; i < count; ++i) {
-						const auto start = inventory->shadowReachStartFrames[i];
-						if (start != UINT32_MAX && uint32_t(rampFrame - start) < kProximityReachFrames)
-							records[i][1][2] *= ProximityReachScale(uint32_t(rampFrame - start));
-					}
-					WriteUpload(submission->light.get(), records.data(), size_t(bytes));
-				} else {
-					WriteUpload(submission->light.get(), inventory->shadowEmitters.data(), size_t(bytes));
-				}
+				WriteUpload(submission->light.get(), inventory->shadowEmitters.data(), size_t(bytes));
 				WriteUpload(submission->words.get(), inventory->shadowSourceWords.data(), wordBytes);
 				const auto type = requested.commandQueue->GetDesc().Type;
 				DX::ThrowIfFailed(device->CreateCommandAllocator(type, IID_PPV_ARGS(submission->allocator.put())));
@@ -453,8 +432,7 @@ namespace DX12Native
 	std::shared_ptr<ShadowMaskTrace::InputPreparation> ShadowMaskTrace::SelectInputs(const GraphicsBackend& requested,
 		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t frame)
 	{
-		const auto ramp = InputPreparation::RampFrame(*inventory, frame);
-		if (inputPreparation && inputPreparation->inventory == inventory && inputPreparation->rampFrame == ramp &&
+		if (inputPreparation && inputPreparation->inventory == inventory &&
 			(!inputPreparation->done.load(std::memory_order_acquire) || inputPreparation->lightRecords)) {
 			if (!inputPreparation->earlyCluster.resource && inventory->shadowClusterMappingValid)
 				inputPreparation->earlyCluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inventory);
@@ -462,7 +440,6 @@ namespace DX12Native
 		}
 		auto job = std::make_shared<InputPreparation>();
 		job->inventory = std::move(inventory);
-		job->rampFrame = ramp;
 		if (job->inventory->shadowClusterMappingValid)
 			job->earlyCluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*job->inventory);
 		inputPreparation = job;
@@ -1053,7 +1030,6 @@ namespace DX12Native
 							// A failed speculative upload must not prevent a current-frame retry.
 							prepared = std::make_shared<InputPreparation>();
 							prepared->inventory = inventoryOwner;
-							prepared->rampFrame = inputs->rampFrame;
 							prepared->Run(requested);
 						}
 						if (!prepared->lightRecords || !prepared->sourceWords)

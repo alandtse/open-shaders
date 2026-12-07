@@ -1201,15 +1201,15 @@ namespace NativeLLF
 			const auto proximityKey = [](const Source& source) -> uint64_t {
 				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
 			};
-			std::unordered_map<uint64_t, uint32_t> heldProximity;
+			std::unordered_set<uint64_t> heldProximity;
 			if (previous && previous->cell == frame->cell && previous->contextEpoch == frame->contextEpoch &&
 				previous->rtShadowsOverdrive) {
 				for (const auto& source : previous->sources)
 					if (source.proximityShadowCaster)
 						if (const auto key = proximityKey(source))
-							heldProximity.try_emplace(key, source.proximityStartFrame);
+							heldProximity.insert(key);
 			}
-			const auto held = std::make_shared<const std::unordered_map<uint64_t, uint32_t>>(std::move(heldProximity));
+			const auto held = std::make_shared<const std::unordered_set<uint64_t>>(std::move(heldProximity));
 			frame->nativeLights.resize(frame->sources.size());
 			frame->packedEmitters.resize(frame->sources.size());
 			Parallel(Lane::LightCollection, frame->sources.size(), 64,
@@ -1237,8 +1237,6 @@ namespace NativeLLF
 								const auto prior = held->find(key);
 								const bool wasActive = key != 0 && prior != held->end();
 								source.proximityShadowCaster = DX12Native::ProximityShadowEligible(distanceSquared, light.radius, wasActive);
-								if (source.proximityShadowCaster)
-									source.proximityStartFrame = wasActive ? prior->second : job.frame->frame;
 								// Keep the full fog inventory's existing authored/promotion/proximity policy.
 								if (!light.nativeShadowEligible && !source.spot && source.particleSources.empty() && source.proximityShadowCaster)
 									light.nativeShadowEligible = true;
@@ -1259,9 +1257,6 @@ namespace NativeLLF
 		{
 			ZoneScopedN("NativeLLF::AssignVisibilitySlots");
 			const auto& previous = owner->previous;
-			const auto proximityKey = [](const Source& source) -> uint64_t {
-				return source.light.referenceID ? (1ull << 63) | source.light.referenceID : source.light.runtimeIdentity;
-			};
 			const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
 				return source.proximityShadowCaster;
 			});
@@ -1269,7 +1264,6 @@ namespace NativeLLF
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
 			frame->shadowLights.reserve(frame->sources.size());
 			frame->shadowEmitters.reserve(frame->sources.size());
-			frame->shadowReachStartFrames.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
 				const auto& source = frame->sources[i];
 				const auto& light = source.light;
@@ -1317,12 +1311,10 @@ namespace NativeLLF
 				if (raster.nativeShadow != DX12Native::kNoLightShadow) {
 					// Compact surface indices refer to the full world-cluster inventory.
 					packed[3][3] = std::bit_cast<float>(i);
-					// The compact surface record alone uses emission.z for dynamic reach; the fog record remains unchanged.
+					// The compact surface record alone uses emission.z for dynamic eligibility; the fog record remains unchanged.
 					packed[1][0] = DX12Native::PackNativeLight(frame->shadowLights.back())[1][0];
 					packed[1][2] = !frame->rtShadowsOverdrive || source.proximityShadowCaster ? 1.0f : 0.0f;
 					frame->shadowEmitters.push_back(packed);
-					frame->shadowReachStartFrames.push_back(frame->rtShadowsOverdrive && source.proximityShadowCaster && proximityKey(source) ?
-						source.proximityStartFrame : UINT32_MAX);
 				}
 			}
 			// Compact rank follows the exact capped surface inventory, not the full lighting inventory.

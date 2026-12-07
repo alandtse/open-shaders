@@ -517,7 +517,7 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 			continue;
 
 		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
-		const bool dynamicEligible = emission.z > 0.0f && d < radius * saturate(emission.z);
+		const bool dynamicEligible = emission.z > 0.0f;
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius, dynamicEligible);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
