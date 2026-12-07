@@ -89,6 +89,13 @@ namespace DX12Native
 		using Bone = std::array<float, 12>;
 		static_assert(sizeof(Vertex) == 44 && sizeof(Bone) == 48);
 
+		struct ActorBuildSizing
+		{
+			uint32_t vertices = 0, indices = 0, bones = 0;
+			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom{}, top{};
+			uint64_t scratchBytes = 0, allocationBytes = 0;
+		};
+
 		struct Snapshot
 		{
 			std::vector<Vertex> vertices;
@@ -647,32 +654,45 @@ namespace DX12Native
 				topInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD |
 					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				topInput.NumDescs = 1;
-				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottomInfo{}, topInfo{};
-				device->GetRaytracingAccelerationStructurePrebuildInfo(&bottomInput, &bottomInfo);
-				device->GetRaytracingAccelerationStructurePrebuildInfo(&topInput, &topInfo);
-				if (!bottomInfo.ResultDataMaxSizeInBytes || !topInfo.ResultDataMaxSizeInBytes ||
-					!bottomInfo.ScratchDataSizeInBytes || !topInfo.ScratchDataSizeInBytes)
-					throw std::runtime_error("Character caster AS unsupported");
-				const uint64_t scratchBytes = std::max({ bottomInfo.ScratchDataSizeInBytes, topInfo.ScratchDataSizeInBytes,
-					bottomInfo.UpdateScratchDataSizeInBytes, topInfo.UpdateScratchDataSizeInBytes });
+				const auto vertexCount = uint32_t(snapshot.vertices.size());
+				const auto indexCount = uint32_t(snapshot.indices.size());
+				const auto boneCount = uint32_t(snapshot.bones.size());
 				const uint64_t positionBytes = snapshot.vertices.size() * 12ull;
-				uint64_t required = 0;
-				const auto add = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {
-					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
-					const auto size = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!size || size == UINT64_MAX || size > UINT64_MAX - required)
-						throw std::runtime_error("Character caster allocation unsupported");
-					required += size;
-				};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-				add(bottomInfo.ResultDataMaxSizeInBytes, uav);
-				add(topInfo.ResultDataMaxSizeInBytes, uav);
-				add(scratchBytes, uav);
-				add(positionBytes, uav);
-				add(snapshot.vertices.size() * sizeof(Vertex), D3D12_RESOURCE_FLAG_NONE);
-				add(snapshot.bones.size() * sizeof(Bone), D3D12_RESOURCE_FLAG_NONE);
-				add(snapshot.indices.size() * sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE);
-				add(sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_RESOURCE_FLAG_NONE);
+				auto& sizing = actorSizing[group];
+				if (sizing.vertices != vertexCount || sizing.indices != indexCount || sizing.bones != boneCount) {
+					ActorBuildSizing nextSizing{};
+					device->GetRaytracingAccelerationStructurePrebuildInfo(&bottomInput, &nextSizing.bottom);
+					device->GetRaytracingAccelerationStructurePrebuildInfo(&topInput, &nextSizing.top);
+					if (!nextSizing.bottom.ResultDataMaxSizeInBytes || !nextSizing.top.ResultDataMaxSizeInBytes ||
+						!nextSizing.bottom.ScratchDataSizeInBytes || !nextSizing.top.ScratchDataSizeInBytes)
+						throw std::runtime_error("Character caster AS unsupported");
+					nextSizing.scratchBytes = std::max({ nextSizing.bottom.ScratchDataSizeInBytes, nextSizing.top.ScratchDataSizeInBytes,
+						nextSizing.bottom.UpdateScratchDataSizeInBytes, nextSizing.top.UpdateScratchDataSizeInBytes });
+					const auto add = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags) {
+						const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
+						const auto size = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+						if (!size || size == UINT64_MAX || size > UINT64_MAX - nextSizing.allocationBytes)
+							throw std::runtime_error("Character caster allocation unsupported");
+						nextSizing.allocationBytes += size;
+					};
+					add(nextSizing.bottom.ResultDataMaxSizeInBytes, uav);
+					add(nextSizing.top.ResultDataMaxSizeInBytes, uav);
+					add(nextSizing.scratchBytes, uav);
+					add(positionBytes, uav);
+					add(snapshot.vertices.size() * sizeof(Vertex), D3D12_RESOURCE_FLAG_NONE);
+					add(snapshot.bones.size() * sizeof(Bone), D3D12_RESOURCE_FLAG_NONE);
+					add(snapshot.indices.size() * sizeof(uint32_t), D3D12_RESOURCE_FLAG_NONE);
+					add(sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_RESOURCE_FLAG_NONE);
+					nextSizing.vertices = vertexCount;
+					nextSizing.indices = indexCount;
+					nextSizing.bones = boneCount;
+					sizing = nextSizing;
+				}
+				const auto& bottomInfo = sizing.bottom;
+				const auto& topInfo = sizing.top;
+				const auto scratchBytes = sizing.scratchBytes;
+				const auto required = sizing.allocationBytes;
 				const auto fits = [](const auto& resource, uint64_t bytes) {
 					return resource && resource->GetDesc().Width >= bytes;
 				};
@@ -681,16 +701,18 @@ namespace DX12Native
 				                   fits((*selected)->scratch, scratchBytes) && fits((*selected)->positions, positionBytes) &&
 				                   fits((*selected)->bind, snapshot.vertices.size() * sizeof(Vertex)) && fits((*selected)->palette, snapshot.bones.size() * sizeof(Bone)) &&
 				                   fits((*selected)->indices, snapshot.indices.size() * sizeof(uint32_t)) && fits((*selected)->instance, sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
-				uint64_t tracked = 0;
-				for (const auto& pool : actorSlots)
-					for (const auto& slot : pool)
-						if (slot)
-							tracked += slot->allocationBytes;
-				const auto allowance = budget.Query(device.get(), tracked);
-				if (!reuse && (!allowance.localBudget || required > allowance.effectiveBytes ||
-								  tracked > allowance.effectiveBytes - required)) {
-					failure = "Character caster DXGI budget deferred";
-					return;
+				if (!reuse) {
+					uint64_t tracked = 0;
+					for (const auto& pool : actorSlots)
+						for (const auto& slot : pool)
+							if (slot)
+								tracked += slot->allocationBytes;
+					const auto allowance = budget.Query(device.get(), tracked);
+					if (!allowance.localBudget || required > allowance.effectiveBytes ||
+						tracked > allowance.effectiveBytes - required) {
+						failure = "Character caster DXGI budget deferred";
+						return;
+					}
 				}
 
 				// Refits preserve identical triangle connectivity. Periodic full builds bound BVH quality loss from accumulated animated deformation.
@@ -726,7 +748,7 @@ namespace DX12Native
 				} else {
 					UpdateTable(next->bind.get(), snapshot.vertices);
 					UpdateTable(next->palette.get(), snapshot.bones);
-					if (!refit)
+					if (next->topologyIndices != snapshot.indices)
 						UpdateTable(next->indices.get(), snapshot.indices);
 				}
 				D3D12_RAYTRACING_INSTANCE_DESC instance{};
@@ -734,7 +756,6 @@ namespace DX12Native
 				instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
 				instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
 				if (reuse) {
-					UpdateTable(next->instance.get(), std::vector{ instance });
 					DX::ThrowIfFailed(next->allocator->Reset());
 					DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), pipeline.get()));
 				} else {
@@ -999,6 +1020,7 @@ namespace DX12Native
 		VideoMemoryBudget budget;
 		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
+		std::array<ActorBuildSizing, 2> actorSizing{};
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion;
