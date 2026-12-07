@@ -10,6 +10,7 @@ namespace ClusteredLighting
 		void (*populate)(RE::BSRenderPass*) = nullptr;
 		void (*after)(RE::BSRenderPass*) = nullptr;
 		bool bindContactDepth = false;
+		bool lightingOnly = false;
 	};
 
 	/** @brief Install geometry hooks and register their active light owner. */

@@ -1296,12 +1296,16 @@ bool UseSkylightingShadowVisibility()
 #		include "IBL/IBL.hlsli"
 #	endif
 
-#	if defined(EXP_HEIGHT_FOG)
+#	if defined(EXP_HEIGHT_FOG) && !defined(NATIVE_LLF)
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
 #	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
-#		include "Common/ViewMedium.hlsli"
+#		if defined(NATIVE_LLF)
+#			include "Common/ViewAtmosphere.hlsli"
+#		else
+#			include "Common/ViewMedium.hlsli"
+#		endif
 #	endif
 
 #	include "Common/LightingEval.hlsli"
@@ -1309,7 +1313,7 @@ bool UseSkylightingShadowVisibility()
 #		include "WetnessEffects/CharacterRainLighting.hlsli"
 #	endif
 
-#	if defined(PHYSICAL_SKY) && !defined(DEFERRED)
+#	if defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(NATIVE_LLF)
 float3 CompositeLightingAerialPerspective(float3 color, float3 worldPosition, float2 pixelPosition, float2 screenUV, bool inReflection)
 {
 	const float3 viewDir = normalize(worldPosition);
@@ -3162,7 +3166,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 
-#	if defined(EXP_HEIGHT_FOG)
+#	if defined(EXP_HEIGHT_FOG) && !defined(NATIVE_LLF)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
 		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 	}
@@ -3574,7 +3578,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		lightOffset = clusterGrid.offset;
 	}
 
-#			if defined(LLFDEBUG)
+#			if defined(LLFDEBUG) && !defined(NATIVE_LLF)
 	LightLimitFix::LLFDebugInfo llfDebug = LightLimitFix::LLFDebugInfoInit();
 #			endif
 
@@ -3646,7 +3650,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			lightShadow *= shadowComponent;
 		}
 
-#			if defined(LLFDEBUG)
+#			if defined(LLFDEBUG) && !defined(NATIVE_LLF)
 		uint llfShadowType = (light.lightFlags & LightLimitFix::LightFlags::Shadow &&
 								 light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots) ?
 		                         (uint)LightLimitFix::Shadows[light.shadowMapIndex].ShadowLightParam.x :
@@ -4210,6 +4214,29 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	radianceColor = Color::IrradianceToGamma(radianceLinearColor + (color.xyz - directLinearColor));
 #		endif
 	color.xyz = Color::IrradianceToGamma(color.xyz);
+#		if defined(NATIVE_LLF)
+	const bool additive = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0;
+	const float3 vanillaFog = additive ? 0.0.xxx : Color::Fog(input.FogParam.xyz);
+#			if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+	if (SharedData::PostWaterComposite && inWorld && !inReflection && ViewAtmosphere::Enabled()) {
+		const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(input.WorldPosition.xyz, 1));
+		const float2 volumeUV = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
+		const ViewAtmosphere::Medium medium = ViewAtmosphere::Sample(volumeUV, length(input.WorldPosition.xyz), SampColorSampler, eyeIndex);
+#				if defined(EXP_HEIGHT_FOG)
+		if (SharedData::exponentialHeightFogSettings.enabled && !SharedData::exponentialHeightFogSettings.disableVanillaFog)
+			color.xyz = Color::BlendFog(color.xyz, vanillaFog, input.FogParam.w);
+#				endif
+		color.xyz = ColorManagement::SceneColor::ScaleAndAddLinear(color.xyz, medium.transmittance, additive ? 0.0.xxx : medium.luminance);
+	} else
+#			endif
+	if ((FrameBuffer::FrameParams.y && FrameBuffer::FrameParams.z) || inReflection) {
+		color.xyz = Color::BlendFog(color.xyz, vanillaFog, input.FogParam.w);
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
+		radianceColor = Color::BlendFog(radianceColor, vanillaFog, input.FogParam.w);
+#			endif
+		color.xyz *= inReflection ? 1.0 : FogColor.w;
+	}
+#		else
 #		if defined(PHYSICAL_SKY)
 	// CompositeAerialPerspective is a no-op in world while the view atmosphere composites; skip before paying for the shared sky coordinate.
 	if (SharedData::physSkyData.enabled && (inReflection || (inWorld && !ViewAtmosphere::Enabled()))) {
@@ -4285,6 +4312,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			color.xyz *= fogFade;
 		}
 	}
+#		endif
 #	endif
 
 #	if defined(TESTCUBEMAP) && defined(ENVMAP) && defined(DYNAMIC_CUBEMAPS)
@@ -4407,7 +4435,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	psout.Diffuse.w = alpha;
 #	endif
 
-#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
+#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG) && !defined(NATIVE_LLF)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
 		psout.Diffuse.xyz = LightLimitFix::LLFDebugGetVizColor(
 			llfDebug,
