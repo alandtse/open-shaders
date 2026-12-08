@@ -525,9 +525,9 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                                        // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                                    // t9  Masks2Texture (vertexAO in .x, category in .y)
 			ssgi_ao,                                                                                                     // t10 SsgiAoTexture
-			ssgi_y,                                                                                                     // t11 SsgiYTexture
-			ssgi_cocg,                                                                                                  // t12 SsgiCoCgTexture
-			ssgi_gi_spec,                                                                                               // t13 SsgiSpecularTexture
+			ssgi_y,                                                                                                      // t11 SsgiYTexture
+			ssgi_cocg,                                                                                                   // t12 SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                                // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                         // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                         // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
