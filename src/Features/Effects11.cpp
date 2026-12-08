@@ -17,6 +17,8 @@
 #include "GpuPass.h"
 #include "IBL.h"
 #include "LODShadows.h"
+#include "Menu.h"
+#include "Menu/HomePageRenderer.h"
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
 #include "Presets/PresetProvider.h"
@@ -558,6 +560,16 @@ namespace
 
 void Effects11::RegisterUxActions()
 {
+	if (auto* menu = globals::menu) {
+		menu->BindHotkeyAction("Effects11ToggleKey", [this]() {
+			if (loaded)
+				ToggleEnabled();
+		});
+		menu->BindHotkeyAction("Effects11EditorKey", []() {
+			if (!HomePageRenderer::ShouldShowFirstTimeSetup())
+				Effects11Editor::GetSingleton().Toggle();
+		});
+	}
 	FEATURE_COMMAND("openEditor", "Opens the Effects 11 preset editor. Params: none.", CommandOpenEditor);
 	FEATURE_COMMAND("closeEditor", "Closes the Effects 11 preset editor. Params: none.", CommandCloseEditor);
 	FEATURE_QUERY("getEditorState", "Returns whether the Effects 11 preset editor is open. Params: none.", QueryEditorState);
