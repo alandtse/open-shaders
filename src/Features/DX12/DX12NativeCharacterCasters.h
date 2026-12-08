@@ -363,7 +363,7 @@ namespace DX12Native
 				!count || !indexCount || count > 65535 || out.vertices.size() + count > kMaxVertices ||
 				out.indices.size() + indexCount > kMaxIndices)
 				return false;
-			auto transform = Rows(geometry.world);
+			const auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return false;
 			std::vector<Vertex> vertices;
@@ -741,7 +741,7 @@ namespace DX12Native
 			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
 				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
 				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
-			const auto transform = Rows(geometry.world);
+			auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return;
 			auto found = moverMeshes.find(key);
