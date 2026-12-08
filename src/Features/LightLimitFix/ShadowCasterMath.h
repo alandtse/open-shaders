@@ -272,6 +272,13 @@ namespace ShadowCasterManager
 		return 1.0f - std::sqrt(1.0f - std::clamp(a_intensityAmplitude, 0.0f, 0.99f));
 	}
 
+	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
+	template <class IsShadowLight>
+	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)
+	{
+		return a_lodDimmer == 0.0f && a_isShadowLight() ? 1.0f : a_lodDimmer;
+	}
+
 	/// The radius to hash for a light flickering within a_band of its brightest: a_held while every radius that flicker reaches
 	/// stays within that band of it, else the live radius.
 	inline float HeldFlickerRadius(float a_held, float a_live, float a_band) noexcept
