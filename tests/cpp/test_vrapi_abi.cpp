@@ -158,6 +158,26 @@ TEST_CASE("Shared CSAP header ends at the revision-4 slots and carries no wind",
 	STATIC_REQUIRE(offsetof(WindSampleWithHavokExclusion, windExcludingHavokImpulses) == 64);
 }
 
+TEST_CASE("Shipped CSAP enum values are fixed", "[vrapi][abi]")
+{
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscaleMethod::kNone) == 0);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscaleMethod::kTAA) == 1);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscaleMethod::kFSR) == 2);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscaleMethod::kDLSS) == 3);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscalePreset::kNativeAA) == 0);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscalePreset::kQuality) == 1);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscalePreset::kBalanced) == 2);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscalePreset::kPerformance) == 3);
+	STATIC_REQUIRE(static_cast<uint32_t>(UpscalePreset::kUltraPerformance) == 4);
+	STATIC_REQUIRE(static_cast<uint32_t>(DLSSProfile::kJ) == 0);
+	STATIC_REQUIRE(static_cast<uint32_t>(DLSSProfile::kK) == 1);
+	STATIC_REQUIRE(static_cast<uint32_t>(DLSSProfile::kL) == 2);
+	STATIC_REQUIRE(static_cast<uint32_t>(DLSSProfile::kM) == 3);
+	STATIC_REQUIRE(static_cast<uint32_t>(Decision::kBlocked) == 0);
+	STATIC_REQUIRE(static_cast<uint32_t>(Decision::kNoChange) == 1);
+	STATIC_REQUIRE(static_cast<uint32_t>(Decision::kApply) == 2);
+}
+
 TEST_CASE("CSX consumers reach the transition decision at slot 22", "[vrapi][abi]")
 {
 	RecordingProvider provider;
