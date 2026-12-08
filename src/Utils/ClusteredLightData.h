@@ -1,0 +1,79 @@
+#pragma once
+
+#include "PointLightFlags.h"
+
+namespace ClusteredLighting
+{
+	inline constexpr uint32_t kMaxLights = 1024;
+	inline constexpr uint32_t kStrictLightCapacity = 15;
+	using LightFlags = PointLightFlags::Flags;
+
+	struct PositionOpt
+	{
+		float3 data;
+		uint pad0;
+	};
+
+	struct alignas(16) LightData
+	{
+		float3 color;
+		float fade = 1.0f;
+		float radius;
+		float invRadius;
+		float fadeZone;
+		float sizeBias;
+		PositionOpt positionWS[2];
+		uint128_t roomFlags = uint32_t(0);
+		stl::enumeration<LightFlags> lightFlags;
+		uint32_t shadowMapIndex = 0;
+		float2 pad0;
+	};
+	STATIC_ASSERT_ALIGNAS_16(LightData);
+
+	struct alignas(16) PerFrame
+	{
+		uint EnableContactShadows;
+		uint ContactShadowMaxSteps;
+		float ContactShadowMaxDistance;
+		float ContactShadowLength;
+		float ContactShadowDepthThickness;
+		float ContactShadowMinIntensity;
+		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
+		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU reads
+		// the cluster config from the wrong offsets. SharedData::LightLimitFixSettings mirrors it.
+		uint SunLitHair;  // 1: the forward hair pass reuses the directional shadow the deferred hair pass stored
+		// Cluster config (computed)
+		uint ClusterSize[4];
+		// Debug (last)
+		uint EnableLightsVisualisation;
+		uint LightsVisualisationMode;
+		uint EnableParticleContactShadows;
+		uint ClusteredLightCount;
+		float SoftShadowScale;
+		uint pad0[3];
+	};
+	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
+	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
+	// buffers require; it doesn't notice if a field is added, removed, or resized in a
+	// way that still happens to land on a 16-byte boundary. The shader-side mirror is
+	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
+	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
+	// field-for-field. Update both sides when the layout changes, then bump this constant.
+	static_assert(sizeof(PerFrame) == 80,
+		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
+
+	struct alignas(16) StrictLightDataCB
+	{
+		uint NumStrictLights;
+		int RoomIndex;
+		uint ShadowBitMask;
+		uint FirstPerson;
+		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
+		LightData StrictLights[15];
+	};
+	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
+
+	static_assert(sizeof(LightData) == 96);
+	static_assert(sizeof(StrictLightDataCB) == 32 + 15 * sizeof(LightData));
+}

@@ -745,7 +745,7 @@ void LightLimitFix::Reset()
 	particleLightCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
 	// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
 	particleLightsReferences.clear();
-	jsonPlacedLightCache.clear();
+	placedIntensity.Clear();
 }
 
 void LightLimitFix::OnSceneTransitionReset(bool opening)
@@ -1039,49 +1039,13 @@ void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPo
 
 void LightLimitFix::RefreshJsonPlacedLightCacheFrame()
 {
-	if (jsonPlacedLightCacheFrameChecker.IsNewFrame())
-		jsonPlacedLightCache.clear();
-}
-
-bool LightLimitFix::IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight)
-{
-	if (!a_bsLight || !a_niLight || !a_bsLight->pointLight)
-		return false;
-	if (const auto it = jsonPlacedLightCache.find(a_niLight); it != jsonPlacedLightCache.end())
-		return it->second;
-
-	bool isJsonPlacedLight = false;
-	if (const auto ownerRef = a_niLight->GetUserData()) {
-		if (const auto ownerBase = ownerRef->GetObjectReference(); ownerBase && ownerBase->GetFormType() != RE::FormType::Light) {
-			const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_niLight);
-			if (runtimeData && runtimeData->lighFormId != 0) {
-				const auto lighForm = RE::TESForm::LookupByID(runtimeData->lighFormId);
-				isJsonPlacedLight = lighForm && lighForm->GetFormType() == RE::FormType::Light;
-			}
-		}
-	}
-
-	jsonPlacedLightCache.insert_or_assign(a_niLight, isJsonPlacedLight);
-	return isJsonPlacedLight;
+	placedIntensity.Refresh();
 }
 
 void LightLimitFix::ApplyJsonPlacedLightIntensityScale(
-	LightData& a_light,
-	RE::BSLight* a_bsLight,
-	RE::NiLight* a_niLight,
-	bool a_isPortalStrict,
-	bool a_isInterior)
+	LightData& a_light, RE::BSLight* a_bsLight, RE::NiLight* a_niLight, bool a_isPortalStrict, bool a_isInterior)
 {
-	if (std::abs(settings.JsonPlacedLightIntensity - 1.0f) <= 1e-4f)
-		return;
-	if (settings.JsonPlacedLightsInteriorsOnly && !a_isInterior)
-		return;
-	if (settings.JsonPlacedLightsPortalStrictOnly && !a_isPortalStrict)
-		return;
-	if (!IsJsonPlacedLight(a_bsLight, a_niLight))
-		return;
-
-	a_light.fade *= settings.JsonPlacedLightIntensity;
+	placedIntensity.Apply(a_light, { settings.JsonPlacedLightIntensity, settings.JsonPlacedLightsInteriorsOnly, settings.JsonPlacedLightsPortalStrictOnly }, a_bsLight, a_niLight, a_isPortalStrict, a_isInterior);
 }
 
 void LightLimitFix::Prepass()
