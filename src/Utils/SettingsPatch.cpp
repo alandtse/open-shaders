@@ -10,11 +10,10 @@ namespace Util::Settings
 		// default, not the live value; merge onto the saved blob first.
 		json current;
 		a_feature.SaveSettings(current);
-		// The saved blob is the canonical shape, so reject anything it doesn't
-		// name rather than deserializing it away to a silent no-op. Skipped
-		// when the feature has no override to compare against.
+		// Reject fields outside the feature's schema before they deserialize away to a silent no-op.
 		if (current.is_object()) {
-			CollectUnknownSettingKeys(a_patch, current, "", o_unknownKeys);
+			const auto schema = BuildSettingsSchema(current, a_patch, a_feature.GetSettingMapEntrySchemas());
+			CollectUnknownSettingKeys(a_patch, schema, "", o_unknownKeys);
 			if (!o_unknownKeys.empty())
 				return false;
 		}

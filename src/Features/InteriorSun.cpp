@@ -1,6 +1,7 @@
 ﻿#include "InteriorSun.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/MathUtils.h"
 
 #include "PhysicalSky.h"
 
@@ -8,10 +9,17 @@
 
 #include <numbers>
 
+namespace
+{
+	constexpr float kWindowGlowMin = 0.0f;
+	constexpr float kWindowGlowMax = 5.0f;
+}
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorSun::Settings,
 	ForceDoubleSidedRendering,
-	InteriorShadowDistance)
+	InteriorShadowDistance,
+	WindowGlowMultiplier)
 
 void InteriorSun::DrawSettings()
 {
@@ -29,13 +37,31 @@ void InteriorSun::DrawSettings()
 							  "Sets the distance shadows are rendered at in interiors. "
 							  "Lower values provide higher quality shadows and improved performance but may cause distant interior spaces to light up incorrectly. "));
 	}
+	ImGui::SliderFloat(T(TKEY("window_glow_multiplier"), "Window Glow Multiplier"), &settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("window_glow_tooltip"), "Scales Emissive Multiple on interior shapes with External Emittance, Own Emit, and a matching window texture. A value of 1 preserves the mesh's glow."));
 }
 
 void InteriorSun::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.WindowGlowMultiplier = Util::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
+}
+
+void InteriorSun::MigrateLegacySettings(json& config) const
+{
+	auto utility = config.find("CS Utility");
+	if (utility == config.end() || !utility->is_object())
+		return;
+	auto old = utility->find("windowGlowMult");
+	if (old == utility->end())
+		return;
+	auto& sun = config["Interior Sun"];
+	if (sun.is_null() || (sun.is_object() && !sun.contains("WindowGlowMultiplier")))
+		sun["WindowGlowMultiplier"] = *old;
+	utility->erase(old);
 }
 
 void InteriorSun::SaveSettings(json& o_json)
@@ -52,6 +78,7 @@ void InteriorSun::RestoreDefaultSettings()
 
 void InteriorSun::PostPostLoad()
 {
+	InstallWindowGlowHooks();
 	stl::write_vfunc<0x25, StartShadowCamera>(RE::VTABLE_BSShaderAccumulator[0]);
 	stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
 

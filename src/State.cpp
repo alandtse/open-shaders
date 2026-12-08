@@ -1130,7 +1130,7 @@ bool State::ReapplyPresetLayers()
 		base.update(baselines->BuildFeatureBaseline(feature->GetShortName(), base), true);
 		auto layered = base;
 		auto edits = topEdits.value(name, json::object());
-		Util::Settings::MergeSettings(edits, Util::Settings::BuildUserOverride(personal[name], *oldBase));
+		Util::Settings::MergeSettings(edits, Util::Settings::BuildSettingsDelta(personal[name], *oldBase));
 		Util::Settings::RestoreSettings(edits, json::object(), active[name]);
 		Util::Settings::MergeSettings(edits, workingCustomizations.at("edits").value(name, json::object()));
 		layered.update(edits, true);
@@ -1317,7 +1317,8 @@ bool State::CopyFeatureSettingsToUser(Feature* feature, const json& settings)
 	const bool previousChanged = settingsChanged;
 	try {
 		std::vector<std::string> invalid;
-		Util::Settings::CollectUnknownSettingKeys(settings, previous, "", invalid);
+		const auto schema = Util::Settings::BuildSettingsSchema(previous, settings, feature->GetSettingMapEntrySchemas());
+		Util::Settings::CollectUnknownSettingKeys(settings, schema, "", invalid);
 		if (!invalid.empty())
 			throw std::runtime_error(std::format("Invalid copied setting '{}'", invalid.front()));
 		auto saved = ReadSavedFeatureSettings(*feature);

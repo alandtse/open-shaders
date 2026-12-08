@@ -1221,10 +1221,7 @@ void SnowDeformation::SetupResources()
 		desc.Usage = D3D11_USAGE_STAGING;
 		desc.BindFlags = 0;
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		for (auto& staging : probeStaging) {
-			DX::ThrowIfFailed(device->CreateBuffer(&desc, nullptr, staging.put()));
-			Util::SetResourceName(staging.get(), "SnowDeformation::ProbeReadback");
-		}
+		probeReadback.Create(device, desc, "SnowDeformation::ProbeReadback%zu");
 	}
 
 	updateConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<UpdateParams>(), "SnowDeformation::UpdateParams");
@@ -1367,8 +1364,7 @@ void SnowDeformation::ClearField()
 	windowValid = false;
 	snapshotValid = false;
 	lightingRejected.clear();
-	for (auto& frame : probeFrames)
-		frame.pending = false;
+	probeReadback.Reset();
 	std::scoped_lock lock(stampLock);
 	measuredBlanket.clear();
 }
@@ -3386,8 +3382,8 @@ bool SnowDeformation::InBlanketRange(const RE::NiBound& a_bound) const
 
 void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
 {
-	auto& staging = probeStaging[probeWrite];
-	if (!probeCS || !probeBuffer || !staging || a_stampCount == 0 || probeFrames[probeWrite].pending)
+	auto* slot = probeReadback.Acquire();
+	if (!probeCS || !probeBuffer || !slot || a_stampCount == 0)
 		return;
 
 	CS_GPU_PASS("SnowDeformation::Probe");
@@ -3404,13 +3400,12 @@ void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
 	context->Dispatch((a_stampCount + 63) / 64, 1, 1);
 	ID3D11ShaderResourceView* nullBlanket = nullptr;
 	context->CSSetShaderResources(4, 1, &nullBlanket);
-	context->CopyResource(staging.get(), probeBuffer->resource.get());
+	context->CopyResource(slot->resources[0].get(), probeBuffer->resource.get());
 
-	auto& frame = probeFrames[probeWrite];
+	auto& frame = slot->meta;
 	frame.owners.assign(probeOwners.begin(), probeOwners.begin() + a_stampCount);
 	frame.stamps.assign(frameStamps.begin(), frameStamps.begin() + a_stampCount);
-	frame.pending = true;
-	probeWrite = (probeWrite + 1) % kProbeLatency;
+	probeReadback.Submit(*slot, globals::state->frameCount);
 }
 
 void SnowDeformation::ReadProbes()
@@ -3420,23 +3415,11 @@ void SnowDeformation::ReadProbes()
 	std::vector<std::pair<RE::FormID, float>> frameMeasurements;
 	std::vector<std::pair<RE::FormID, float>> blankets;
 	std::vector<std::pair<RE::FormID, float>> frameBlankets;
-	for (uint32_t n = 0; n < kProbeLatency; ++n) {
-		const uint32_t index = (probeWrite + n) % kProbeLatency;
-		auto& frame = probeFrames[index];
-		if (!frame.pending || !probeStaging[index])
-			continue;
-
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		const HRESULT result = context->Map(probeStaging[index].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-		if (result == DXGI_ERROR_WAS_STILL_DRAWING)
-			break;
-		frame.pending = false;
-		if (FAILED(result))
-			continue;
-
+	const auto readProbe = [&](const auto& slot, auto mapped) {
+		const auto& frame = slot.meta;
 		frameMeasurements.clear();
 		frameBlankets.clear();
-		const auto* depths = static_cast<const float*>(mapped.pData);
+		const auto* depths = static_cast<const float*>(mapped[0].pData);
 		for (size_t i = 0; i < frame.owners.size(); ++i) {
 			if (frame.owners[i] == 0)
 				continue;
@@ -3463,7 +3446,6 @@ void SnowDeformation::ReadProbes()
 			else
 				foundRaise->second = std::max(foundRaise->second, raise);
 		}
-		context->Unmap(probeStaging[index].get(), 0);
 
 		for (const auto& entry : frameMeasurements) {
 			auto found = std::find_if(measurements.begin(), measurements.end(), [&](const auto& a_entry) { return a_entry.first == entry.first; });
@@ -3479,7 +3461,8 @@ void SnowDeformation::ReadProbes()
 			else
 				found->second = entry.second;
 		}
-	}
+	};
+	probeReadback.Poll(context, readProbe, { .stopAtBusy = true });
 	PublishMeasurements(measurements, blankets);
 	{
 		std::scoped_lock lock(stampLock);

@@ -4,6 +4,7 @@
 #include "GpuPass.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/ExternalEmittance.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
@@ -174,6 +175,39 @@ namespace
 		auto* model = base ? base->As<RE::TESModel>() : nullptr;
 		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
 	}
+
+	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
+	{
+		const auto& sun = globals::features::interiorSun;
+		if (!sun.loaded || sun.settings.WindowGlowMultiplier == 1.0f || !globals::game::tes || !globals::game::tes->interiorCell ||
+			!pass || !ExternalEmittance::UsesOwnEmit(*pass) || !pass->shaderProperty->material || windows.masks.empty())
+			return 1.0f;
+		RE::NiSourceTexture* diffuse{};
+		const auto* rule = FindWindowTexture(pass->shaderProperty->material, diffuse);
+		if (!rule || ((rule->whitelist || !rule->blacklist.empty()) && !rule->Matches(MeshPath(pass->geometry->GetUserData()))))
+			return 1.0f;
+		return sun.settings.WindowGlowMultiplier;
+	}
+
+	struct BSLightingShaderProperty_SetupGeometry
+	{
+		static bool thunk(RE::BSLightingShaderProperty* property, RE::BSGeometry* geometry)
+		{
+			ExternalEmittance::RecordOwnEmit(*property, geometry);
+			return func(property, geometry);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSLightingShader_SetupGeometry
+	{
+		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
+		{
+			globals::state->permutationData.MaterialEmissiveMultiplier = WindowGlowMultiplier(pass);
+			func(shader, pass, renderFlags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 
 	void CollectPanes(RE::TESObjectCELL* cell)
 	{
@@ -497,6 +531,12 @@ namespace
 			}
 		}
 	}
+}
+
+void InteriorSun::InstallWindowGlowHooks()
+{
+	stl::write_vfunc<0x27, BSLightingShaderProperty_SetupGeometry>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 }
 
 void InteriorSun::LoadWindowTextures()
