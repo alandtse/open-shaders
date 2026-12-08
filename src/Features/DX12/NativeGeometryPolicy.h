@@ -53,6 +53,35 @@ namespace DX12Native
 		if (!property || (!verifiedLightingProperty && property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get()))
 			return { false, false, GeometryRejection::NonLighting };
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		// Opaque verified material classification persists; visibility and ancestor validity remain live.
+		if constexpr (requires { static_cast<uint64_t>(property->flags.underlying()); }) {
+			if (verifiedLightingProperty && frame != UINT32_MAX && !allowAlphaBake && !actor && !runtime.alphaProperty) {
+				struct Entry { uintptr_t property = 0; uint64_t flags = 0; GeometryParticipation participation; };
+				static thread_local std::array<Entry, 2048> materials{};
+				const auto identity = reinterpret_cast<uintptr_t>(property);
+				const auto flags = static_cast<uint64_t>(property->flags.underlying());
+				auto& cached = materials[(identity >> 4) % materials.size()];
+				if (cached.property != identity || cached.flags != flags) {
+					GeometryParticipation result;
+					if (property->flags.any(Flag::kRefraction, Flag::kTempRefraction, Flag::kDecal, Flag::kDynamicDecal,
+						Flag::kSoftEffect, Flag::kScreendoorAlphaFade))
+						result.rejection = GeometryRejection::VisualEffect;
+					else if (property->flags.any(Flag::kBillboard))
+						result.rejection = GeometryRejection::Billboard;
+					else {
+						result.receiver = property->flags.any(Flag::kZBufferWrite);
+						result.caster = property->flags.any(Flag::kCastShadows);
+						if (!result)
+							result.rejection = GeometryRejection::NonSolid;
+					}
+					cached = { identity, flags, result };
+				}
+				if ((cached.participation.rejection == GeometryRejection::None || cached.participation.rejection == GeometryRejection::NonSolid) &&
+					HasBillboardAncestor(geometry.parent, frame))
+					return { false, false, GeometryRejection::Billboard };
+				return cached.participation;
+			}
+		}
 		if (property->flags.any(Flag::kRefraction, Flag::kTempRefraction, Flag::kDecal, Flag::kDynamicDecal,
 				Flag::kSoftEffect, Flag::kScreendoorAlphaFade))
 			return { false, false, GeometryRejection::VisualEffect };
