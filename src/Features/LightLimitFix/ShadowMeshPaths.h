@@ -15,8 +15,10 @@ namespace ShadowMeshExclusions
 	/** @brief Canonical mesh-relative NIF path used by both JSON files and the picker. */
 	inline std::string MeshPath(std::string path)
 	{
-		auto normalized = Util::NormalizeMeshPath(path, '/');
-		return Util::IsValidMeshPath(normalized, '/') ? normalized : std::string{};
+		auto rooted = Util::NormalizeMeshPath(path);
+		if (!Util::IsValidMeshPath(rooted))
+			return {};
+		return Util::ToForwardSlashes(rooted.substr(Util::kMeshFolder.size() + 1));
 	}
 
 	/** @brief Reads one exclusion file as a unit, preserving a malformed file for its author. */

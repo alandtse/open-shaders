@@ -238,13 +238,12 @@ namespace TreeWindPatcher
 
 		std::string NormalizeModelPath(std::string a_path)
 		{
-			return "meshes/" + Util::NormalizeMeshPath(a_path, '/');
+			return Util::ToForwardSlashes(Util::NormalizeMeshPath(a_path));
 		}
 
 		bool IsSafeModelPath(const std::string& a_path)
 		{
-			constexpr std::string_view prefix = "meshes/";
-			return a_path.starts_with(prefix) && Util::IsValidMeshPath(std::string_view(a_path).substr(prefix.size()), '/');
+			return Util::IsValidMeshPath(Util::ToGameAssetPath(a_path));
 		}
 
 		std::optional<float> ReadFloat(

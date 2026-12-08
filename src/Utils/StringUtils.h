@@ -167,61 +167,99 @@ namespace Util
 		return path;
 	}
 
-	/** @brief ToGameAssetPath rooted at `textures\\`, with any leading `data\\` removed. */
-	inline std::string NormalizeTexturePath(std::string_view a_path)
+	/** @brief Turns every `\\` in @p a_path into `/`, the key form several features store asset paths in. */
+	inline std::string ToForwardSlashes(std::string a_path)
 	{
-		constexpr std::string_view dataPrefix = "data\\";
-		constexpr std::string_view texturePrefix = "textures\\";
-		std::string path = ToGameAssetPath(a_path);
-		if (path.starts_with(dataPrefix))
-			path.erase(0, dataPrefix.size());
-		if (!path.starts_with(texturePrefix))
-			path.insert(0, texturePrefix);
-		return path;
+		std::ranges::replace(a_path, '\\', '/');
+		return a_path;
 	}
 
 	/** @brief Folder the game's model loader resolves model names under. */
-	constexpr std::string_view kMeshFolderName = "meshes";
+	constexpr std::string_view kMeshFolder = "meshes";
 
-	/** @brief Longest valid mesh-relative path: the loader's MAX_PATH buffer holds the folder, a separator and a null. */
-	constexpr std::size_t kMaximumMeshPathLength = MAX_PATH - kMeshFolderName.size() - 2;
+	/** @brief Folder the game's texture loader resolves texture names under. */
+	constexpr std::string_view kTextureFolder = "textures";
 
-	/** @brief Lowercases @p a_path with @p a_separator and returns it relative to `Data\meshes` as the game's model loader resolves it (leading `meshes`, else the first inner `meshes` folder unless the path starts with `m`, else the whole path); does not validate. */
-	inline std::string NormalizeMeshPath(std::string_view a_path, char a_separator)
+	/** @brief Extension the model loader expects. */
+	constexpr std::string_view kMeshExtension = ".nif";
+
+	/** @brief Extension the texture loader expects. */
+	constexpr std::string_view kTextureExtension = ".dds";
+
+	/** @brief Resolves @p a_path as BSResource::PrepareName does for @p a_folder, returning the rooted `\\` form; does not validate. */
+	inline std::string ResolveGameAssetPath(std::string_view a_path, std::string_view a_folder)
 	{
-		std::string path = ToLowerAscii(a_path);
-		std::ranges::replace_if(path, [](char a_char) { return a_char == '/' || a_char == '\\'; }, a_separator);
-		const std::string prefix = std::string(kMeshFolderName) + a_separator;
-		if (path.starts_with(prefix))
-			return path.substr(prefix.size());
-		if (path.starts_with(kMeshFolderName.front()))
-			return path;
-		for (std::size_t position = 1; position + prefix.size() <= path.size(); ++position)
-			if (path[position - 1] == a_separator && path.compare(position, prefix.size(), prefix) == 0)
-				return path.substr(position + prefix.size());
-		return path;
+		std::string path = ToGameAssetPath(a_path);
+		const std::string prefix = std::string(a_folder) + '\\';
+		if (path.empty())
+			return prefix;
+		if (path.front() == a_folder.front()) {
+			if (path.starts_with(prefix))
+				return path;
+			return prefix + path;
+		}
+		for (std::size_t position = 1; position + a_folder.size() < path.size(); ++position)
+			if (path[position - 1] == '\\' && path.compare(position, a_folder.size(), a_folder) == 0 &&
+				path[position + a_folder.size()] == '\\')
+				return path.substr(position);
+		return prefix + path;
 	}
 
-	/** @brief True when @p a_normalizedPath is a nonempty `.nif` path relative to the meshes folder no longer than kMaximumMeshPathLength, with no control or reserved characters and no empty, `.`, `..` or `.nif` segment. */
-	inline bool IsValidMeshPath(std::string_view a_normalizedPath, char a_separator) noexcept
+	/** @brief True when @p a_segment names a reserved Windows device, compared by the stem before its first dot. */
+	inline bool IsWindowsDeviceName(std::string_view a_segment)
 	{
-		if (a_normalizedPath.empty() || a_normalizedPath.size() > kMaximumMeshPathLength)
+		const auto stem = a_segment.substr(0, a_segment.find('.'));
+		if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul")
+			return true;
+		return stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem[3] >= '1' && stem[3] <= '9';
+	}
+
+	/** @brief True when @p a_rootedPath is a valid rooted `a_folder\\` path ending in @p a_extension, below MAX_PATH, with no control or reserved characters, dot/space-ending segments or Windows device names. */
+	inline bool IsValidGameAssetPath(std::string_view a_rootedPath, std::string_view a_folder, std::string_view a_extension) noexcept
+	{
+		if (a_rootedPath.size() <= a_folder.size() || a_rootedPath.compare(0, a_folder.size(), a_folder) != 0 ||
+			a_rootedPath[a_folder.size()] != '\\' || !a_rootedPath.ends_with(a_extension) || a_rootedPath.size() >= MAX_PATH)
 			return false;
-		for (const char c : a_normalizedPath)
-			if (static_cast<unsigned char>(c) < ' ')
+		for (const char c : a_rootedPath)
+			if (static_cast<unsigned char>(c) < ' ' || std::string_view(":*?\"<>|").find(c) != std::string_view::npos)
 				return false;
-		if (a_normalizedPath.find_first_of(":*?\"<>|") != std::string_view::npos || !a_normalizedPath.ends_with(".nif"))
-			return false;
-		for (std::string_view rest = a_normalizedPath;;) {
-			const auto separatorPosition = rest.find(a_separator);
-			const auto segment = rest.substr(0, separatorPosition);
-			if (segment.empty() || segment == "." || segment == ".." || segment == ".nif")
+		const std::string_view relative = a_rootedPath.substr(a_folder.size() + 1);
+		for (std::string_view rest = relative;;) {
+			const auto separator = rest.find('\\');
+			const auto segment = rest.substr(0, separator);
+			if (!IsSinglePathComponent(segment) || segment.ends_with('.') || segment.ends_with(' ') ||
+				IsWindowsDeviceName(segment))
 				return false;
-			if (separatorPosition == std::string_view::npos)
+			if (separator == std::string_view::npos)
 				break;
-			rest.remove_prefix(separatorPosition + 1);
+			rest.remove_prefix(separator + 1);
 		}
-		return true;
+		const auto lastSeparator = relative.rfind('\\');
+		return relative.substr(lastSeparator == std::string_view::npos ? 0 : lastSeparator + 1) != a_extension;
+	}
+
+	/** @brief Resolves a model name the way the game's model loader does, returning the rooted `meshes\\` form. */
+	inline std::string NormalizeMeshPath(std::string_view a_path)
+	{
+		return ResolveGameAssetPath(a_path, kMeshFolder);
+	}
+
+	/** @brief True when @p a_path is a valid rooted `meshes\\...nif` model path. */
+	inline bool IsValidMeshPath(std::string_view a_path) noexcept
+	{
+		return IsValidGameAssetPath(a_path, kMeshFolder, kMeshExtension);
+	}
+
+	/** @brief Resolves a texture name the way the game's texture loader does, returning the rooted `textures\\` form. */
+	inline std::string NormalizeTexturePath(std::string_view a_path)
+	{
+		return ResolveGameAssetPath(a_path, kTextureFolder);
+	}
+
+	/** @brief True when @p a_path is a valid rooted `textures\\...dds` texture path. */
+	inline bool IsValidTexturePath(std::string_view a_path) noexcept
+	{
+		return IsValidGameAssetPath(a_path, kTextureFolder, kTextureExtension);
 	}
 
 	/** @brief Maps a normalized `textures\pbr\...` path to the same path without the `pbr\` folder. */
