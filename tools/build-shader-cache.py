@@ -899,6 +899,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene)
         if "ScreenSpaceGI" in enabled:
             add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_AO_ONLY": None})
+            add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_SPECULAR": None})
 
     if runtime != "VR" and (source_root / "features/Radiance Cascades/Shaders/Features/RadianceCascades.ini").is_file():
         rc = {"RADIANCE_CASCADES": None}
@@ -908,6 +909,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             add("DeferredCompositeCS.hlsl", "cs_5_0", without_ssgi | scene | rc)
             if "ScreenSpaceGI" in enabled:
                 add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | rc | {"SSGI_AO_ONLY": None})
+                add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | rc | {"SSGI_SPECULAR": None})
         for name in ("PrepCS", "CascadeCS", "FarUpdateCS"):
             # Optional environment features can be absent or disabled at boot.
             for sky in ({}, {"SKYLIGHTING": ""}):
@@ -927,7 +929,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         rr = {"RADIANCE_REFLECTIONS": None}
         for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
             for rc in ({}, {"RADIANCE_CASCADES": None}):
-                for gi in ({}, {"SSGI": None}, {"SSGI": None, "SSGI_AO_ONLY": None}):
+                for gi in ({}, {"SSGI": None}, {"SSGI": None, "SSGI_AO_ONLY": None}, {"SSGI": None, "SSGI_SPECULAR": None}):
                     add("DeferredCompositeCS.hlsl", "cs_5_0", {k: v for k, v in composite.items() if k != "SSGI"} | scene | rc | rr | gi)
         for ibl in ({}, {"IBL": ""}):
             for physical in ({}, {"PHYSICAL_SKY": ""}):

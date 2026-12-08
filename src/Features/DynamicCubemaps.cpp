@@ -296,8 +296,6 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	ID3D11Buffer* buffer = updateCubemapCB->CB();
 	context->CSSetConstantBuffers(0, 1, &buffer);
 
-	context->CSSetSamplers(0, 1, &computeSampler);
-
 	auto* shader = a_reflections ? (fakeReflections ? GetComputeShaderUpdateFakeReflections() : GetComputeShaderUpdateReflections()) : GetComputeShaderUpdate();
 	auto* detectShader = GetComputeShaderDetectLighting();
 	if (shader && detectShader) {
@@ -333,9 +331,6 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	context->CSSetConstantBuffers(0, 1, &buffer);
 
 	context->CSSetShader(nullptr, nullptr, 0);
-
-	ID3D11SamplerState* nullSampler = { nullptr };
-	context->CSSetSamplers(0, 1, &nullSampler);
 
 	return shader && detectShader;
 }

@@ -229,17 +229,17 @@ namespace PresetContent
 	}
 
 	/** @brief Flattens setting objects while keeping arrays and scalar values indivisible. */
-	inline void CollectValues(const nlohmann::json& values, const std::string& prefix, PresetActivation::Footprint& result)
+	inline void CollectValues(const nlohmann::json& values, const std::string& prefix, PresetActivation::Footprint& result, bool root = true)
 	{
 		if (!values.is_object()) {
 			result[prefix] = values;
 			return;
 		}
 		for (const auto& [key, value] : values.items())
-			if (!key.starts_with('_')) {
+			if (!root || !key.starts_with('_')) {
 				nlohmann::json::json_pointer pointer;
 				pointer /= key;
-				CollectValues(value, prefix + pointer.to_string(), result);
+				CollectValues(value, prefix + pointer.to_string(), result, false);
 			}
 	}
 

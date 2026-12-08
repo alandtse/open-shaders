@@ -47,6 +47,11 @@ namespace
 	/** First of two pixel shader slots holding Masks and Masks2 for the forward hair pass; Lighting.hlsl declares the same registers. */
 	constexpr UINT kForwardHairMasksSlot = 58;
 
+	ID3D11ShaderResourceView* GetSunCascadeDepth()
+	{
+		return Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
+	}
+
 	WaterReflectionSchedule* GetWaterReflectionSchedule(const RE::NiAVObject* camera)
 	{
 		auto* ui = globals::game::ui;
@@ -457,7 +462,6 @@ void Deferred::DeferredPasses()
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
 	auto& radianceReflections = globals::features::radianceReflections;
 	if (radianceReflections.loaded && !globals::game::isVR)
@@ -521,9 +525,9 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                                        // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                                    // t9  Masks2Texture (vertexAO in .x, category in .y)
 			ssgi_ao,                                                                                                     // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                                             // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                                          // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                                       // t13 SsgiSpecularTexture
+			ssgi_y,                                                                                                     // t11 SsgiYTexture
+			ssgi_cocg,                                                                                                  // t12 SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                               // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                         // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                         // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -864,7 +868,7 @@ void Deferred::CopyShadowLightData()
 	context->PSSetShaderResources(98, 1, &srv);
 
 	// t99: cascade depth array used by LightLimitFix::GetDirectionalShadow for PCF sampling.
-	ID3D11ShaderResourceView* cascadeSRV = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
+	ID3D11ShaderResourceView* cascadeSRV = GetSunCascadeDepth();
 	context->PSSetShaderResources(99, 1, &cascadeSRV);
 }
 
@@ -892,9 +896,12 @@ void Deferred::CaptureDirectionalShadowMap()
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 {
 	const auto frame = globals::state->frameCount;
-	return globals::state->HasDirectionalShadows() && directionalShadowMapFrame == frame && directionalShadowDataFrame == frame ?
-	           directionalShadowMap.get() :
-	           nullptr;
+	if (directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
+		return nullptr;
+	if (directionalShadowMapFrame == frame)
+		return directionalShadowMap.get();
+	// Sunlit interiors can render cascades without drawing the vanilla shadow mask.
+	return Util::IsInterior() ? GetSunCascadeDepth() : nullptr;
 }
 
 void Deferred::ClearShaderCache()
@@ -949,6 +956,12 @@ void Deferred::Hooks::InstallPostWaterHook()
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeSsgiSpecular) {
+		mainCompositeSsgiSpecular = ssgiSpecular;
+		mainCompositeCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	if (globals::features::dynamicCubemaps.loaded)
@@ -966,6 +979,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -987,6 +1002,12 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeInteriorSsgiSpecular) {
+		mainCompositeInteriorSsgiSpecular = ssgiSpecular;
+		mainCompositeInteriorCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 	defines.push_back({ "INTERIOR", nullptr });
 
@@ -1002,6 +1023,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -1022,6 +1045,7 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
 	Feature::ApplyPreShadowMapsHooks();
 	func();
+	Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
 };
 

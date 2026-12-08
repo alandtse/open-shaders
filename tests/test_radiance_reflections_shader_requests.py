@@ -32,9 +32,10 @@ class RadianceReflectionsTests(unittest.TestCase):
             self.assertEqual(sum(r['source'] == 'RadianceReflections/TraceCS.hlsl' for r in se), 1)
             self.assertFalse(any('MOMENTS' in dict(r['defines']) for r in se if r['source'].startswith('RadianceReflections/')))
             composite = [dict(r['defines']) for r in se if r['source'] == 'DeferredCompositeCS.hlsl' and 'RADIANCE_REFLECTIONS' in dict(r['defines'])]
-            self.assertEqual(len(composite), 12)
-            self.assertEqual({('RADIANCE_CASCADES' in d, 'SSGI' in d, 'SSGI_AO_ONLY' in d, 'INTERIOR' in d) for d in composite},
-                             {(rc,gi,ao,inside) for rc in (False,True) for gi,ao in ((False,False),(True,False),(True,True)) for inside in (False,True)})
+            self.assertEqual(len(composite), 16)
+            modes = ((False, False, False), (True, False, False), (True, True, False), (True, False, True))
+            self.assertEqual({('RADIANCE_CASCADES' in d, 'SSGI' in d, 'SSGI_AO_ONLY' in d, 'SSGI_SPECULAR' in d, 'INTERIOR' in d) for d in composite},
+                             {(rc, gi, ao, spec, inside) for rc in (False, True) for gi, ao, spec in modes for inside in (False, True)})
             self.assertFalse(any(r['source'].startswith('RadianceReflections/') or 'RADIANCE_REFLECTIONS' in dict(r['defines']) for r in vr))
 
     def test_constants_and_explicit_trace_slots(self):
@@ -61,8 +62,8 @@ class RadianceReflectionsTests(unittest.TestCase):
         self.assertIn('RrWaterAlbedo : register(t13)', water)
         self.assertLess(water.index('reflectionColor = RrWaterFallback('),
                         water.index('reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction)'))
-        self.assertIn('PSSetShaderResources(kWaterSlots[i],1,&views[i])', runtime)
-        self.assertIn('PSGetShaderResources(kWaterSlots[i],1,currentView.put())', runtime)
+        self.assertIn('PSSetShaderResources(kWaterSlots[i], 1, &views[i])', runtime)
+        self.assertIn('PSGetShaderResources(kWaterSlots[i], 1, currentView.put())', runtime)
         self.assertLess(deferred.index('radianceReflections.ClearWaterBindings()'), deferred.index('radianceCascades.Draw('))
 
 
@@ -95,11 +96,11 @@ class RadianceReflectionsTests(unittest.TestCase):
                 child = next((base/include for base in [path.parent,*roots] if (base/include).is_file()),None)
                 if child: visit(child)
         visit(water)
-        self.assertIn('cb.distance=settings.TerrainDistance',runtime)
-        self.assertIn('cb.steps=(uint)settings.TerrainSteps',runtime)
+        self.assertIn('cb.distance = settings.TerrainDistance',runtime)
+        self.assertIn('cb.steps = (uint)settings.TerrainSteps',runtime)
         self.assertIn('probes.albedoOrigin',runtime)
         self.assertIn('RrWaterAlbedoOrigin',source)
-        self.assertIn('ShadeReflectionTerrain(n,albedo',source)
+        self.assertIn('ShadeReflectionTerrain(n, albedo',source)
         self.assertIn('ShadeReflectionTerrain(normal, albedo', (SHADERS/'Terrain.hlsli').read_text())
 
     def test_bounds_and_terrain_history(self):
@@ -108,10 +109,10 @@ class RadianceReflectionsTests(unittest.TestCase):
         trace = (SHADERS/'ResolveCS.hlsl').read_text()
         temporal = (SHADERS/'TemporalCS.hlsl').read_text()
         runtime = (ROOT/'src/Features/RadianceReflections.cpp').read_text()
-        self.assertIn('local.x==15 && local.y==15',shader)
+        self.assertIn('local.x == 15 && local.y == 15',shader)
         self.assertIn('GroupMemoryBarrierWithGroupSync',shader)
-        self.assertIn('min(origin.z+ray.z*t,origin.z+ray.z*tileEnd)>upper+0.01',shared)
-        self.assertIn('float q=2*(a+c-2*b)',shared)
+        self.assertIn('min(origin.z + ray.z * t, origin.z + ray.z * tileEnd) > upper + 0.01',shared)
+        self.assertIn('float q = 2 * (a + c - 2 * b)',shared)
         # A bilinear saddle along a diagonal can cross the ray even if both endpoints are clear.
         a,b,c = 1.0,-1.0,1.0
         q=2*(a+c-2*b); l=c-a-q; f=-l/(2*q)
@@ -126,7 +127,7 @@ class RadianceReflectionsTests(unittest.TestCase):
         self.assertNotIn('texTerrainHit', (ROOT/'src/Features/RadianceReflections.h').read_text())
         self.assertEqual(trace.count('EncodeTerrainSource('), 1)
         self.assertIn('TerrainHeight : register(t12)',temporal)
-        self.assertIn('hit-2*n*dot(hit-surface,n)',temporal)
+        self.assertIn('hit - 2 * n * dot(hit - surface, n)',temporal)
         self.assertIn('TerrainRayOriginMS(P, normalVS) + TerrainRayDirectionWS(rayVS) * hitT',temporal)
         self.assertIn('ReflectionSourceKind(previousSource)',temporal)
         self.assertIn('ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ)',temporal)
@@ -135,7 +136,7 @@ class RadianceReflectionsTests(unittest.TestCase):
         self.assertIn('context->CSSetShaderResources(0, 13, srvs)',runtime)
         self.assertIn('texSource[current]->uav.get() };',runtime)
         self.assertIn('context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr)',runtime)
-        self.assertIn('context->Dispatch(desc.Width,desc.Height,1)',runtime)
+        self.assertIn('context->Dispatch(desc.Width, desc.Height, 1)',runtime)
         self.assertIn('terrainBounds',runtime)
 
     def test_packed_terrain_source_precision(self):
@@ -166,7 +167,7 @@ class RadianceReflectionsTests(unittest.TestCase):
         self.assertIn('originMS-captureDelta',capture)
         self.assertIn('color.a<0.9 || age>=30',capture)
         self.assertIn('dot(normalize(hit),query)<0.98',capture)
-        self.assertIn('dc.captureWorld[0]!=world',runtime)
+        self.assertIn('dc.captureWorld[0] != world',runtime)
         self.assertIn('dc.resetCapture[0]',runtime)
         self.assertIn('envCapturePositionTexture',runtime)
         self.assertIn('envCaptureRawTexture',runtime)

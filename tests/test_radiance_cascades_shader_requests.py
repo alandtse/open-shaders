@@ -37,10 +37,18 @@ class RadianceCascadesShaderRequestsTests(unittest.TestCase):
             self.assertEqual((root / "features/Radiance Cascades/Shaders/RadianceCascades/CORTAO/OccluderLUT16.dds").read_bytes()[:4], b"DDS ")
             variants = [dict(r["defines"]) for r in se if r["source"] == "DeferredCompositeCS.hlsl"
                         and "RADIANCE_CASCADES" in dict(r["defines"])]
-            self.assertEqual(len(variants), 6)
-            self.assertEqual({("SSGI" in d, "SSGI_AO_ONLY" in d, "INTERIOR" in d) for d in variants},
-                             {(ssgi, ao, interior) for ssgi, ao in ((True, False), (True, True), (False, False))
+            self.assertEqual(len(variants), 8)
+            modes = ((True, False, False), (True, True, False), (True, False, True), (False, False, False))
+            self.assertEqual({("SSGI" in d, "SSGI_AO_ONLY" in d, "SSGI_SPECULAR" in d, "INTERIOR" in d) for d in variants},
+                             {(ssgi, ao, spec, interior) for ssgi, ao, spec in modes
                               for interior in (True, False)})
+            for requests in (se, vr):
+                native = [dict(r["defines"]) for r in requests if r["source"] == "DeferredCompositeCS.hlsl"
+                          and "RADIANCE_CASCADES" not in dict(r["defines"])
+                          and "RADIANCE_REFLECTIONS" not in dict(r["defines"])]
+                self.assertEqual({("SSGI_AO_ONLY" in d, "SSGI_SPECULAR" in d, "INTERIOR" in d) for d in native},
+                                 {(ao, spec, interior) for ao, spec in ((False, False), (True, False), (False, True))
+                                  for interior in (True, False)})
             self.assertFalse(any(r["source"].startswith("RadianceCascades/") or
                                  "RADIANCE_CASCADES" in dict(r["defines"]) for r in vr))
 

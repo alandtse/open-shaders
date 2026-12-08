@@ -1068,35 +1068,37 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
 
 #			if defined(DYNAMIC_CUBEMAPS)
-	// [flatten] keeps fxc from raising X4000 on this early return
-	[flatten] if (SharedData::InInterior) return DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, 0).xyz * SharedData::csUtilitySettings.waterReflectionAmount;
+	float3 reflectionColor;
+	if (SharedData::InInterior) {
+		reflectionColor = DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, 0).xyz;
+	} else {
+		float3 specularIrradiance = 0.0;
+		if (skylightingSpecular < 1.0)
+			specularIrradiance = Color::IrradianceToLinear(DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, 0).xyz);
 
-	float3 specularIrradiance = 0.0;
-	if (skylightingSpecular < 1.0)
-		specularIrradiance = Color::IrradianceToLinear(DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, 0).xyz);
-
-	float3 specularIrradianceReflections = 0.0;
-	if (skylightingSpecular > 0.0) {
-		specularIrradianceReflections = Color::IrradianceToLinear(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, 0).xyz);
-		if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky) {
-			// Only the sky-visible lobe, without the specular floor, fades to the engine cube
+		float3 specularIrradianceReflections = 0.0;
+		if (skylightingSpecular > 0.0) {
+			specularIrradianceReflections = Color::IrradianceToLinear(DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, 0).xyz);
+			if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky) {
+				// Only the sky-visible lobe, without the specular floor, fades to the engine cube
 #				if defined(SKYLIGHTING)
-			float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
-			float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
+				float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
+				float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
 #				else
-			float skyVisibility = 1.0;
+				float skyVisibility = 1.0;
 #				endif
-			float reflectionAmount = saturate(length(input.WPosition.xyz) / 1024.0) * skyVisibility;
+				float reflectionAmount = saturate(length(input.WPosition.xyz) / 1024.0) * skyVisibility;
 #				if defined(VR)
-			// Reflection cubemap is incorrect for interiors in VR, ignore it
-			if (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior)
-				reflectionAmount = 0.0;
+				// Reflection cubemap is incorrect for interiors in VR, ignore it
+				if (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior)
+					reflectionAmount = 0.0;
 #				endif
-			specularIrradianceReflections = lerp(specularIrradianceReflections, Color::IrradianceToLinear(CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz), reflectionAmount);
+				specularIrradianceReflections = lerp(specularIrradianceReflections, Color::IrradianceToLinear(CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz), reflectionAmount);
+			}
 		}
-	}
 
-	float3 reflectionColor = Color::IrradianceToGamma(lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular));
+		reflectionColor = Color::IrradianceToGamma(lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular));
+	}
 #			else
 	float3 reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz;
 #			endif

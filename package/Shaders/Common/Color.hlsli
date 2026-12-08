@@ -600,14 +600,14 @@ namespace Color
 #	endif
 	}
 #	if defined(LIGHTING)
-	float3 EmitColor(float3 color)
+	float3 EmitColor(float3 color, float materialMultiplier = 1.0)
 	{
 		if (ENABLE_LL) {
 			const float emissiveSign = emissiveMult < 0.0f ? -1.0f : 1.0f;
 			const float emissiveDivisor = emissiveSign * max(abs(emissiveMult), MinEmissiveDivisor);
-			color = AdjustUtilityColor(GamutTransform(color / emissiveDivisor), SharedData::csUtilitySettings.emitColor) * emissiveMult;
+			color = AdjustUtilityColor(GamutTransform(color / emissiveDivisor), SharedData::csUtilitySettings.emitColor) * (emissiveMult * materialMultiplier);
 		} else
-			color = AdjustUtilityColor(color, SharedData::csUtilitySettings.emitColor);
+			color = AdjustUtilityColor(color * materialMultiplier, SharedData::csUtilitySettings.emitColor);
 		return color * SharedData::csUtilitySettings.emitColorMult;
 	}
 #	endif

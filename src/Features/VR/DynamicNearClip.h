@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "NearClipController.h"
+#include "Utils/StagingReadbackRing.h"
 #include <array>
 #include <limits>
 #include <memory>
@@ -42,13 +43,6 @@ private:
 		float relevantNearest;
 		uint32_t validSamples;
 		uint32_t padding;
-	};
-	struct Readback
-	{
-		winrt::com_ptr<ID3D11Buffer> buffer;
-		double captured = 0.0;
-		uint64_t serial = 0;
-		bool pending = false;
 	};
 	struct alignas(16) ProbeConstants
 	{
@@ -92,7 +86,6 @@ private:
 	std::array<float, 2> nearest{ std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity() };
 	std::array<float, 2> absoluteNearest{ std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity() };
 #pragma clang diagnostic pop
-	uint64_t nextSerial = 0;
 	uint64_t acceptedSerial = 0;
 	uint32_t updateFrame = UINT32_MAX;
 	uint32_t captureFrame = UINT32_MAX;
@@ -110,6 +103,7 @@ private:
 	winrt::com_ptr<ID3D11Buffer> probeResult;
 	winrt::com_ptr<ID3D11UnorderedAccessView> probeUAV;
 	std::unique_ptr<ConstantBuffer> probeConstants;
-	std::array<Readback, 3> readbacks;
+	/** @brief Per slot: the wall-clock time the depth was captured. */
+	Util::StagingReadbackRing<ID3D11Buffer, 3, double> readbacks;
 	bool collectingWorldDepth = false;
 };

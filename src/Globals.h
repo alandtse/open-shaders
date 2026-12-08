@@ -5,6 +5,7 @@
 #include <d3d11.h>
 
 #include <atomic>
+#include <d3d11.h>
 
 struct CloudShadows;
 struct CloudRelight;
