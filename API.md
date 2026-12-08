@@ -2,7 +2,7 @@
 
 This document explains how another SKSE plugin can talk to Open Shaders (plugin name
 `CommunityShaders`) at runtime. The interface is binary-compatible with the sibling
-Community Shaders fork's revision-3 API, extended by Open Shaders revision 4.
+Community Shaders fork's revision-3 API, extended by Open Shaders revisions 4 and 5.
 Plugins compiled against that fork's `include/VRAPI/CSinterface001.h` work unchanged
 against this one.
 
@@ -10,7 +10,7 @@ against this one.
 
 - Target plugin name: `CommunityShaders`
 - Message type: `0x43534150` (`"CSAP"`, `CSMessage::kMessage_GetInterface`)
-- Supported revisions: `1`, `2`, `3`, `4` (and `0` for "latest")
+- Supported revisions: `1`, `2`, `3`, `4`, `5` (and `0` for "latest")
 - Build number: `getBuildNumber()` returns `9`
 
 To acquire the API interface:
@@ -137,6 +137,25 @@ source compatibility only; they have no meaning here.
     native. Other sources remain eligible for external physics pushes. The
     sampler does not automatically discover every Havok event. Both sampling
     methods are available in revision 4.
+
+### Menus and native hotkeys (revision 5)
+
+Request revision 5 explicitly before using these methods. The action can be
+`kMainMenu`, `kEditor`, `kPerformanceOverlay`, `kEffects`, `kEffects11`, or
+`kEffects11Editor`. The last two are available only with Effects 11 loaded.
+
+- `GetMenuActionState(action)`: Reports whether the window is open or the toggle
+  is enabled. Returns `kUnavailable` until a render frame publishes the state
+  and for actions not provided by this build or configuration.
+- `SetMenuActionActive(action, active)`: Queues an absolute open/close or
+  enable/disable request on the render thread. Read back the state on a later
+  frame. A queued request can still be blocked by normal UI rules, such as
+  first-time setup or an unsaved-changes prompt. General effects and Effects 11
+  are the same toggles the native hotkeys run; individual effects are not changed.
+- `IsMenuHotkeyEnabled(action)` / `SetMenuHotkeyEnabled(action, enabled)`: Read or
+  change the session-only input gate immediately. This does not change the
+  saved binding, close the UI, or stop requests made through the API. Re-enable
+  a hotkey when handing it back to Open Shaders.
 
 ## Compatibility Guidance
 

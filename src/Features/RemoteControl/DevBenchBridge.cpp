@@ -1940,6 +1940,7 @@ namespace
 		const uint frame = EnqueuedFrame();
 
 		using CSPluginAPI::DLSSProfile;
+		using CSPluginAPI::MenuAction;
 		using CSPluginAPI::UpscaleMethod;
 		using CSPluginAPI::UpscalePreset;
 		using Handler = std::function<json(CSPluginAPI::ICSInterface001*, const json&)>;
@@ -1991,6 +1992,18 @@ namespace
 				 result["windExcludingHavokImpulses"] = WindVectorToJson(sample.windExcludingHavokImpulses);
 				 return result;
 			 } },
+			{ "GetMenuActionState", [](auto* i, const json& p) {
+				 return json{ { "result", static_cast<uint32_t>(i->GetMenuActionState(p.at("action").get<MenuAction>())) } };
+			 } },
+			{ "SetMenuActionActive", [](auto* i, const json& p) {
+				 return json{ { "staged", i->SetMenuActionActive(p.at("action").get<MenuAction>(), p.at("active").get<bool>()) } };
+			 } },
+			{ "IsMenuHotkeyEnabled", [](auto* i, const json& p) {
+				 return json{ { "result", i->IsMenuHotkeyEnabled(p.at("action").get<MenuAction>()) } };
+			 } },
+			{ "SetMenuHotkeyEnabled", [](auto* i, const json& p) {
+				 return json{ { "result", i->SetMenuHotkeyEnabled(p.at("action").get<MenuAction>(), p.at("enabled").get<bool>()) } };
+			 } },
 		};
 
 		const auto it = kMethods.find(method);
@@ -1998,7 +2011,7 @@ namespace
 			return json{ { "error", "unknown method" }, { "method", method } };
 		try {
 			json result = it->second(api, params);
-			// The ABI setters return void, so "staged" means dispatched, not
+			// The shader setting setters return void, so "staged" means dispatched, not
 			// accepted -- the ABI's own enum validation can silently no-op an
 			// unsupported value. Stamp the frame so a caller can poll
 			// inspect/openshaders.feature for the actual outcome next tick.
