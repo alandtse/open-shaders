@@ -1,11 +1,9 @@
 # Open Shaders SKSE API
 
 This document explains how another SKSE plugin can talk to Open Shaders (plugin name
-`CommunityShaders`) at runtime. The CSAP interface (revisions 1 through 4) is shared
-with CSX and follows CSX's virtual-method layout; revision 4 adds target-specific
-upscaling preflight. Open Shaders accepts a later CSAP revision only once it
-implements CSX's layout for it exactly. Open Shaders-only features, such as wind,
-are not part of CSAP; see [Wind](#wind).
+`CommunityShaders`) at runtime. CSAP revisions 1 to 4 use CSX's virtual-method
+layout. Open Shaders-only features, such as wind, are not part of CSAP; see
+[Wind](#wind).
 
 ## Handshake Details
 
@@ -28,9 +26,11 @@ The bundled convenience helper does all of this:
 - `include/VRAPI/CSinterface001.h` (the interface contract; the only file consumers need)
 - `src/VRAPI/CSinterface001.cpp` (optional `GetCSInterface001()` fetch-and-cache helper)
 
-The helper requests its compiled header's revision, currently 4. API revision
-describes the binary layout; build number `9` does not advertise CSX's later
-render-transition behavior.
+The helper requests its compiled header's revision, currently 4. CSX documents
+`getBuildNumber() >= 10` as the condition for calling the revision-4 preflight.
+Open Shaders 2.26.0 reports build 9 with `SampleWind` in that slot, and this build
+also reports 9, so consumers that follow the rule do not call the preflight on
+Open Shaders.
 
 ### Consumer licensing
 
@@ -46,16 +46,10 @@ staged atomically and applied on the render thread at the start of the next fram
 as if it had been edited in the in-game menu. A getter called immediately after its setter
 may still return the previous value until that frame boundary passes.
 
-The revision-4 preflight reads a snapshot published by the render thread; it does
-not enqueue settings or touch renderer state on the caller's thread. It returns
-`kBlocked` until two consecutive frame snapshots agree. Pending upscaling API
-patches invalidate the snapshot through their apply frame; fresh matching frame
-snapshots are required before preflight resumes.
-
-Preflight is advisory: menu changes and direct UI edits after publication can
-make its result stale until the next snapshot. It does not reserve a transition
-or add admission checks to the existing setters. A matching snapshot describes
-configuration and render-scale allocation, not successful vendor evaluation.
+The revision-4 preflight reads a snapshot the render thread publishes each frame.
+It returns `kBlocked` until two consecutive snapshots agree, and from a pending
+upscaling API change until two snapshots after it applies. Menu edits made after a
+snapshot are not reflected until the next one.
 
 ## Method Reference
 
@@ -85,9 +79,8 @@ configuration and render-scale allocation, not successful vendor evaluation.
   DLSS model preset (DLSS only; does not affect FSR). Supported: `kJ`, `kK`, `kL`,
   `kM`. `kF` is not available in this build's DLSS integration; setting it logs a
   warning and is ignored. Takes effect live. When the in-menu preset is `Default`
-  (automatic selection), the legacy getter reports `kJ` because the ABI has no Auto
-  value; this does not identify NVIDIA's selected preset. The revision-4 preflight
-  treats an explicit DLSS profile request from Auto as a change.
+  (automatic selection), the getter reports `kJ`, since the ABI has no Auto value.
+  The revision-4 preflight treats requesting a profile while on Auto as a change.
 - `UpscaleMethod GetUpscaleMethod()` / `void SetUpscaleMethod(UpscaleMethod method)`:
   Upscaler backend (`kNone`, `kTAA`, `kFSR`, `kDLSS`). On systems without DLSS,
   `kDLSS` coerces to `kFSR`. Restart-gated while render-at-upscaled-resolution is
@@ -113,44 +106,34 @@ kept for ABI compatibility and are safe to call with any argument:
 - `uint32_t GetVRUpscalingApplyBlockReasons()`: Always returns `0` (never blocked).
 - `bool IsVRUpscalingProfileApplyAllowed()`: Always returns `true`.
 - `VRUpscalingTransitionProfileDecision GetVRUpscalingTransitionProfileDecision(UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)`
-  (revision 4): Evaluates this exact target against the last stable VR frame
-  snapshot. The result is `kBlocked = 0`, `kNoChange = 1`, or `kApply = 2`.
-
-For `kBlocked`, retain the desired target and retry later. Some targets require a
-restart and remain blocked for the session. For `kNoChange`, the supported target
-and physical render-scale state matched in that snapshot; do not call the setter. For
-`kApply`, immediately call `SetVRUpscalingTransitionProfileForMethod` with the
-same arguments. The setter uses the existing frame-staging path; preflight does
-not reserve a transition or make the later setter synchronous.
-
-Preflight conservatively blocks unsupported enum values, unavailable DLSS,
-non-VR sessions, loading/main/RaceSex menus, paused menus, OpenComposite ownership,
-explicit custom scale, display-size drift, incomplete PerfMode post resources,
-and unsettled upscaling API changes.
-It also rejects DLSS profiles incompatible with the configured foveation mode,
-including J/K in Faster mode when switching from FSR to DLSS.
-It also blocks runtime changes to Render Scale Mode and changes to method or
-quality while that mode is active, since those require a restart in this build.
-With Render Scale Mode off, supported live method, quality, and DLSS profile
-changes can return `kApply`; a DLSS profile change can also apply while the same
-Render Scale Mode method and quality remain active. This does not add CSX's
-loading-handoff admission, renderer relatch machinery, or fade ownership.
+  (revision 4): Evaluates the target against the last stable VR frame snapshot.
+    - `kApply = 2`: call `SetVRUpscalingTransitionProfileForMethod` with the same
+      arguments. It is staged like any other setter.
+    - `kNoChange = 1`: the target already matches; do not call the setter.
+    - `kBlocked = 0`: keep the target and retry on a later frame. It is returned for
+      unsupported enum values, unavailable DLSS, non-VR sessions, the loading, main,
+      RaceSex and pause menus, OpenComposite upscaling, a custom scale, a display-size
+      change, incomplete PerfMode resources, a pending upscaling API change, and DLSS
+      profiles the foveation mode does not support (J and K in Faster mode when
+      switching from FSR to DLSS).
+    - Changes to Render Scale Mode, and method or quality changes while it is on,
+      need a restart in this build and return `kBlocked` for the rest of the session.
+      With Render Scale Mode off, method, quality and DLSS profile changes apply live;
+      with it on, only DLSS profile changes do.
 
 The advisory `CSVRRenderScaleTransitionFade*` constants in the header are retained for
 source compatibility only; they have no meaning here.
 
 ## Wind
 
-Wind is an Open Shaders feature and is not part of the shared CSAP contract. Its
-record types are in `include/VRAPI/OSWindTypes.h`. New wind consumers use Open
-Shaders' own interface, `OSAP` (message type `0x4F534150`), which is added
-separately.
+Wind is an Open Shaders feature, not part of CSAP. Its record types are in
+`include/VRAPI/OSWindTypes.h`. New wind consumers use Open Shaders' own interface,
+`OSAP` (message type `0x4F534150`).
 
-Open Shaders 2.26.0 published wind through CSAP revision 4 at virtual slots 22
-and 23 (counting from zero). Slot 22 now holds the shared transition decision,
-so consumers built against 2.26.0 must not call `SampleWind`. Open Shaders keeps
-`SampleWindExcludingHavokImpulses` at slot 23 for those consumers; it is not part
-of the shared contract and CSX does not provide it.
+Open Shaders 2.26.0 put wind at CSAP revision-4 slots 22 and 23 (counting from
+zero). Slot 22 is now the transition preflight, so a consumer built against 2.26.0
+must not call `SampleWind` there. Slot 23 still holds
+`SampleWindExcludingHavokImpulses` for those consumers; CSX does not have it.
 
 - `bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count)`:
   Samples multiple world positions from one immutable wind simulation snapshot. The
@@ -191,8 +174,8 @@ of the shared contract and CSX does not provide it.
 ## Compatibility Guidance
 
 - Always null-check the API pointer and treat a missing API as optional integration.
-- CSAP follows CSX: Open Shaders accepts a CSAP revision only once it implements
-  CSX's layout for that revision exactly, and adds no methods of its own to CSAP.
+- CSAP follows CSX. Open Shaders accepts a new CSAP revision only after copying
+  CSX's layout for it, and adds no methods of its own to CSAP.
 - Settings changed through this API are persisted with Open Shaders' own settings when
   the user saves them in the menu; the API does not force a save itself.
 - Setters targeting a feature the user disabled at boot are ignored (and logged); the
