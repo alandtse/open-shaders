@@ -5,7 +5,6 @@
 #include "RE/N/NiPSysData.h"
 
 #include <atomic>
-#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
@@ -65,8 +64,7 @@ namespace ParticleLighting
 		/** @brief Collect a recognized emitter, returning whether its pass should draw. */
 		bool CheckPass(RE::BSRenderPass* pass);
 		/** @brief Expand captured emitters relative to the frame's eye positions. */
-		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount,
-			void (*classify)(LightData&, const RE::NiAVObject&) = nullptr, bool directional = false);
+		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount);
 		/** @brief Add baseline particle contributions to the gameplay light result. */
 		void AddBaselineLuminance(RE::NiPoint3& target, int& hits, float& luminance);
 		/** @brief Reset the baseline gameplay publication when a render frame has no scene. */
@@ -112,19 +110,24 @@ namespace ParticleLighting
 
 		eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
 		eastl::vector<ParticleLightInfo> queuedParticleLights;
+		// Promoted and consumed only on the render thread; producers touch only the queued batch.
 		eastl::vector<ParticleLightInfo> currentParticleLights;
 		std::mutex particleLightsQueueMutex;
 
 		std::shared_mutex cachedParticleLightsMutex;
 		eastl::vector<CachedParticleLight> cachedParticleLights;
 
-		std::atomic<std::shared_ptr<const Settings>> settings;
+		// Render-pass checks use one scalar load; full settings are copied only during collection.
+		static constexpr uint32_t kEnabled = 1u, kCull = 2u, kDetect = 4u;
+		std::atomic<uint32_t> passFlags{ kEnabled | kCull | kDetect };
+		std::mutex settingsMutex;
+		Settings settings{};
 		std::atomic<uint32_t> emitterCount{ 0 };
-		[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* pass, const Settings& settings);
+		[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* pass, bool cull);
 		ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* pass);
 		bool AddParticleLight(RE::BSRenderPass* pass, ParticleLightReference reference);
 		void AppendLight(eastl::vector<LightData>& lights, LightData& light, const Settings& controls,
-			const RE::NiPoint3& eye, bool publishBaselineLuminance);
+			const RE::NiPoint3& eye);
 	};
 
 	/** @brief Submit one draw to the active engine particle-light collector. */

@@ -316,23 +316,22 @@ namespace ParticleLighting
 	void Pipeline::Install(const bool* enabled)
 	{
 		ownerEnabled = enabled;
-		if (!settings.load(std::memory_order_acquire))
-			Configure(Settings{});
 		particleLights.GetConfigs();
 		activePipeline.store(this, std::memory_order_release);
 	}
 
 	void Pipeline::Configure(const Settings& controls)
 	{
-		const auto previous = settings.load(std::memory_order_acquire);
-		if (!previous || *previous != controls)
-			settings.store(std::make_shared<const Settings>(controls), std::memory_order_release);
+		std::lock_guard lock{ settingsMutex };
+		if (settings == controls)
+			return;
+		settings = controls;
+		passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
 	}
 
 	bool Pipeline::DetectionEnabled() const
 	{
-		const auto controls = settings.load(std::memory_order_acquire);
-		return controls && controls->EnableParticleLightsDetection;
+		return (passFlags.load(std::memory_order_acquire) & kDetect) != 0;
 	}
 
 	bool ShouldDrawPass(RE::BSRenderPass* pass)
@@ -534,23 +533,23 @@ namespace ParticleLighting
 	{
 		if (ownerEnabled && !*ownerEnabled)
 			return true;
-		const auto controls = settings.load(std::memory_order_acquire);
-		if (!controls || !controls->EnableParticleLights || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+		const auto flags = passFlags.load(std::memory_order_acquire);
+		if (!(flags & kEnabled) || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return true;
 
 		auto shaderCache = globals::shaderCache;
 		if (!shaderCache->IsEnabled())
 			return true;
 
-		return CheckParticleLightPass(a_pass, *controls);
+		return CheckParticleLightPass(a_pass, (flags & kCull) != 0);
 	}
 
-	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, const Settings& controls)
+	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, bool cull)
 	{
 		auto reference = GetParticleLightConfigs(a_pass);
 		if (reference.valid) {
 			if (AddParticleLight(a_pass, reference))
-				return !(controls.EnableParticleLightsCulling && reference.config.cull);
+				return !(cull && reference.config.cull);
 		}
 		return true;
 	}
@@ -621,7 +620,7 @@ namespace ParticleLighting
 	}
 
 	void Pipeline::AppendLight(eastl::vector<LightData>& lightsData, LightData& light, const Settings& controls,
-		const RE::NiPoint3& eye, bool publishBaselineLuminance)
+		const RE::NiPoint3& eye)
 	{
 		if (lightsData.size() >= MAX_LIGHTS)
 			return;
@@ -656,7 +655,7 @@ namespace ParticleLighting
 			light.invRadius = 1.f / light.radius;
 			lightsData.push_back(light);
 
-			if (publishBaselineLuminance && cachedParticleLights.size() < MAX_LIGHTS) {
+			if (cachedParticleLights.size() < MAX_LIGHTS) {
 				CachedParticleLight cachedParticleLight{};
 				cachedParticleLight.grey = float3(light.color.x, light.color.y, light.color.z).Dot(luminanceWeights) * luminanceScale;
 				cachedParticleLight.radius = light.radius;
@@ -670,19 +669,14 @@ namespace ParticleLighting
 		}
 	}
 
-	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount,
-		void (*classify)(LightData&, const RE::NiAVObject&), bool directional)
+	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount)
 	{
-		const auto currentSettings = settings.load(std::memory_order_acquire);
-		if (!currentSettings)
-			return;
-		const auto& controls = *currentSettings;
-		const bool publishBaselineLuminance = classify == nullptr;
-		std::unique_lock lock{ cachedParticleLightsMutex, std::defer_lock };
-		if (publishBaselineLuminance) {
-			lock.lock();
-			cachedParticleLights.clear();
-		}
+		const auto controls = [&] {
+			std::lock_guard lock{ settingsMutex };
+			return settings;
+		}();
+		std::unique_lock lock{ cachedParticleLightsMutex };
+		cachedParticleLights.clear();
 
 		LightData clusteredLight{};
 		uint32_t clusteredLights = 0;
@@ -706,22 +700,19 @@ namespace ParticleLighting
 
 			clusteredLight.lightFlags.set(LightFlags::Simple);
 			clusteredLight.lightFlags.set(LightFlags::Particle);
-			AppendLight(lightsData, clusteredLight, controls, eyePositions[0], publishBaselineLuminance);
+			AppendLight(lightsData, clusteredLight, controls, eyePositions[0]);
 
 			clusteredLights = 0;
 			clusteredLight = {};
 		};
 
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 		for (const auto& particleLight : currentParticleLights) {
 			if (!particleLight.node)
 				continue;
-			if (directional)
-				flushClusteredLight();
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
-				if (const auto particleData = particleSystem->GetParticlesRuntimeData().particleData) {
+				if (const auto& particleData = particleLight.data; particleData && particleSystem->GetParticlesRuntimeData().particleData.get() == particleData.get()) {
 					auto& particleSystemRuntimeData = particleSystem->GetParticleSystemRuntimeData();
 					auto& particleRuntimeData = particleData->GetParticlesRuntimeData();
 
@@ -789,8 +780,6 @@ namespace ParticleLighting
 						}
 						color = Saturation(color, controls.ParticleLightsSaturation);
 						Feature::ApplyPointLightColorOverrides(color);
-						if (classify && !clusteredLights)
-							classify(clusteredLight, *particleLight.node);
 						clusteredLight.color += color * alpha * controls.ParticleBrightness;
 
 						clusteredLight.radius += radius * particleLight.radiusMult * controls.ParticleRadius;
@@ -823,10 +812,8 @@ namespace ParticleLighting
 
 				light.lightFlags.set(LightFlags::Simple);
 				light.lightFlags.set(LightFlags::Particle);
-				if (classify)
-					classify(light, *particleLight.node);
 
-				AppendLight(lightsData, light, controls, eyePositions[0], publishBaselineLuminance);
+				AppendLight(lightsData, light, controls, eyePositions[0]);
 			}
 		}
 

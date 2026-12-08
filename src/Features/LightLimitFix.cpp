@@ -725,6 +725,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	SanitizeSettings(settings);
+	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
 
@@ -752,6 +753,7 @@ void LightLimitFix::RestoreDefaultSettings()
 {
 	settings = {};
 	SanitizeSettings(settings);
+	particleLighting.Configure(settings);
 }
 
 json LightLimitFix::GetDiagnostics()
