@@ -172,6 +172,10 @@ TEST_CASE("Game asset names resolve the way the loaders do", "[stringutils]")
 		{ R"(meshes/meshes/a.nif)", R"(meshes\meshes\a.nif)" },
 		{ R"(data\a.nif)", R"(meshes\data\a.nif)" },
 		{ R"(xmeshes\a.nif)", R"(meshes\xmeshes\a.nif)" },
+		{ R"(/pot.nif)", R"(meshes\pot.nif)" },
+		{ R"(meshes//clutter/./pot.nif)", R"(meshes\clutter\pot.nif)" },
+		{ R"(.\data\\meshes\pot.nif)", R"(meshes\pot.nif)" },
+		{ R"(clutter\..\pot.nif)", R"(meshes\clutter\..\pot.nif)" },
 	};
 	for (const auto& [input, expected] : meshCases)
 		REQUIRE(Util::ResolveGameAssetPath(input, Util::kMeshFolder) == expected);
@@ -181,6 +185,7 @@ TEST_CASE("Game asset names resolve the way the loaders do", "[stringutils]")
 		{ R"(actors\textures\x.dds)", R"(textures\x.dds)" },
 		{ R"(tiles\textures\x.dds)", R"(textures\tiles\textures\x.dds)" },
 		{ R"(x.dds)", R"(textures\x.dds)" },
+		{ R"(\textures\\a\.\b.dds)", R"(textures\a\b.dds)" },
 	};
 	for (const auto& [input, expected] : textureCases)
 		REQUIRE(Util::ResolveGameAssetPath(input, Util::kTextureFolder) == expected);

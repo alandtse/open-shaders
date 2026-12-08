@@ -186,10 +186,28 @@ namespace Util
 	/** @brief Extension the texture loader expects. */
 	constexpr std::string_view kTextureExtension = ".dds";
 
+	/** @brief Drops empty and `.` segments from a `\\`-separated path; they name no folder, so the file opened is the same. */
+	inline std::string DropRedundantSegments(std::string_view a_path)
+	{
+		std::string result;
+		result.reserve(a_path.size());
+		for (std::size_t start = 0; start <= a_path.size();) {
+			const auto end = std::min(a_path.find('\\', start), a_path.size());
+			const auto segment = a_path.substr(start, end - start);
+			if (!segment.empty() && segment != ".") {
+				if (!result.empty())
+					result += '\\';
+				result += segment;
+			}
+			start = end + 1;
+		}
+		return result;
+	}
+
 	/** @brief Resolves @p a_path as BSResource::PrepareName does for @p a_folder, returning the rooted `\\` form; does not validate. */
 	inline std::string ResolveGameAssetPath(std::string_view a_path, std::string_view a_folder)
 	{
-		std::string path = ToGameAssetPath(a_path);
+		std::string path = DropRedundantSegments(ToGameAssetPath(a_path));
 		const std::string prefix = std::string(a_folder) + '\\';
 		if (path.empty())
 			return prefix;

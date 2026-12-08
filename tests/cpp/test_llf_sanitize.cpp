@@ -37,7 +37,8 @@ TEST_CASE("Shadow mesh lists use full mesh-relative NIF identities", "[llf][shad
 	const nlohmann::json document = { { "meshes", { R"(Data\Meshes\Clutter\Pot.NIF)", "meshes/clutter/pot.nif", "dungeon/pot.nif" } } };
 	REQUIRE(ReadMeshes(document) == MeshPaths{ "clutter/pot.nif", "dungeon/pot.nif" });
 	REQUIRE(ReadMeshes({ { "meshes", nlohmann::json::array() } }) == MeshPaths{});
-	for (const auto* invalid : { "../outside.nif", "clutter/../pot.nif", "C:/mesh.nif", "/pot.nif", "a.dds", "a//pot.nif" }) {
+	REQUIRE(ReadMeshes({ { "meshes", { "/pot.nif", "a//pot.nif", "./b/pot.nif" } } }) == MeshPaths{ "pot.nif", "a/pot.nif", "b/pot.nif" });
+	for (const auto* invalid : { "../outside.nif", "clutter/../pot.nif", "C:/mesh.nif", "a.dds" }) {
 		REQUIRE_FALSE(ReadMeshes({ { "meshes", { "valid.nif", invalid } } }));
 	}
 	REQUIRE_FALSE(ReadMeshes({ { "meshes", "single.nif" } }));
