@@ -492,7 +492,7 @@ public:
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
 
-	// Boot-time opt-in to additional render-stage callbacks.
+	// Opt in before hook installation; subscriber lists remain fixed for this boot.
 	virtual bool WantsDepthPrepassReadyHook() const { return false; }
 	virtual void OnDepthPrepassReady() {}
 	virtual bool WantsOpaqueRasterReadyHook() const { return false; }

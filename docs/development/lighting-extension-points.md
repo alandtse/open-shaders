@@ -137,5 +137,5 @@ Runtime-affecting phases are verified in-game via devbench on VR plus one flat v
 - `Utils/ClusteredLightData.h` owns the baseline light records and constant-buffer ABI; the existing HLSL layouts remain unchanged.
 - `Utils/ClusteredLightGeometry` owns engine geometry callbacks, and `Utils/ActiveClusteredLighting` supplies the active lighting constants and resource views to consumers.
 - `Utils/ParticleLightPipeline` and `Utils/PlacedLightIntensity` own particle-light processing and placed-light classification respectively; baseline Light Limit Fix is the sole lighting owner.
-- Render-stage callbacks in `Feature` are opt-in and cached; loading-menu callbacks must not mutate render-thread-owned state. Depth-prepass notification is currently flat-runtime only.
+- Render-stage callbacks in `Feature` are opt-in and cached; loading-menu callbacks must not mutate render-thread-owned state. Depth-prepass notification is flat-runtime only; opt in before hook installation.
 - `GraphicsInterop` owns the existing frame-generation shared texture wrapper; fence and device ownership remain unchanged.

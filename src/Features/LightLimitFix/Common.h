@@ -1,5 +1,4 @@
 ﻿#pragma once
-#include "Features/LightLimitFix.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "Utils/PointLightFlags.h"
 

@@ -3,16 +3,13 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
 
-#include "D3D.h"
 #include "Features/SkySync.h"
 #include "Form.h"
 #include "Globals.h"
-#include "RE/B/BSShadowLight.h"
 #include "State.h"
 #include "StringUtils.h"
 
@@ -63,26 +60,6 @@ namespace
 
 namespace Util
 {
-	template <typename T>
-	static bool ReadLightTransform(T& lightData, float* projOut, float* invOut)
-	{
-		if (lightData.shadowmapDescriptors.empty())
-			return false;
-		const DirectX::XMMATRIX proj = DirectX::XMLoadFloat4x4(Util::AsReal(&lightData.shadowmapDescriptors[0].lightTransform));
-		DirectX::XMFLOAT4X4 out;
-		DirectX::XMStoreFloat4x4(&out, proj);
-		std::memcpy(projOut, &out, sizeof(out));
-		DirectX::XMStoreFloat4x4(&out, DirectX::XMMatrixInverse(nullptr, proj));
-		std::memcpy(invOut, &out, sizeof(out));
-		return true;
-	}
-
-	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projOut, float* invOut)
-	{
-		return globals::game::isVR ? ReadLightTransform(light->GetVRRuntimeData(), projOut, invOut) :
-		                             ReadLightTransform(light->GetRuntimeData(), projOut, invOut);
-	}
-
 	void ForceWeather(RE::Sky* a_sky, RE::TESWeather* a_weather, bool a_override)
 	{
 		if (!a_sky)
@@ -354,6 +331,8 @@ namespace Util
 
 	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
 	{
+		if (!a_ref || globals::game::isVR || !RE::Main::WorldRootCamera())
+			return false;
 		return GetWorldFocusCoord(GetReferenceFocusPosition(a_ref), a_focusCoord);
 	}
 
@@ -423,60 +402,6 @@ namespace Util
 			return nullptr;
 		auto* entry = state->FindCameraDataCache(camera, true);
 		return entry ? entry : state->FindCameraDataCache(camera, false);
-	}
-
-	std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered)
-	{
-		if (globals::game::isVR)
-			return std::nullopt;
-		const auto* view = entry.GetViewData();
-		const auto* runtime = entry.GetFlatRuntimeData();
-		if (!view || !runtime)
-			return std::nullopt;
-		return CameraStateEntry{ *view, runtime->posAdjust, runtime->previousPosAdjust, jittered };
-	}
-
-	std::optional<CameraStateEntry> GetWorldCameraStateEntry()
-	{
-		if (globals::game::isVR)
-			return std::nullopt;
-		auto* entry = FindWorldCameraEntry();
-		if (!entry)
-			return std::nullopt;
-		const bool jittered = globals::game::graphicsState->FindCameraDataCache(RE::Main::WorldRootCamera(), true) == entry;
-		return ReadCameraStateEntry(*entry, jittered);
-	}
-
-	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
-	{
-		// The table holds row-vector matrices; the per-frame buffer holds their transposes.
-		const auto& view = entry.viewData;
-		const auto viewInverse = view.viewMat.Invert();
-		const auto projection = viewInverse * view.viewProjMat;
-		const auto projectionUnjittered = viewInverse * view.viewProjMatrixUnjittered;
-		auto frameBuffer = globals::game::frameBufferCached.nonVR;
-		frameBuffer.CameraView = view.viewMat.Transpose();
-		frameBuffer.CameraProj = projection.Transpose();
-		frameBuffer.CameraViewProj = view.viewProjMat.Transpose();
-		frameBuffer.CameraViewProjUnjittered = view.viewProjMatrixUnjittered.Transpose();
-		frameBuffer.CameraPreviousViewProjUnjittered = view.previousViewProjMatrixUnjittered.Transpose();
-		frameBuffer.CameraProjUnjittered = projectionUnjittered.Transpose();
-		frameBuffer.CameraProjUnjitteredInverse = projectionUnjittered.Invert().Transpose();
-		frameBuffer.CameraViewInverse = viewInverse.Transpose();
-		frameBuffer.CameraViewProjInverse = view.viewProjMat.Invert().Transpose();
-		frameBuffer.CameraProjInverse = projection.Invert().Transpose();
-		frameBuffer.CameraPosAdjust = float4(entry.posAdjust.x, entry.posAdjust.y, entry.posAdjust.z, frameBuffer.CameraPosAdjust.w);
-		frameBuffer.CameraPreviousPosAdjust = float4(entry.previousPosAdjust.x, entry.previousPosAdjust.y, entry.previousPosAdjust.z,
-			frameBuffer.CameraPreviousPosAdjust.w);
-		return frameBuffer;
-	}
-
-	std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer()
-	{
-		const auto entry = GetWorldCameraStateEntry();
-		if (!entry)
-			return std::nullopt;
-		return BuildWorldCameraFrameBuffer(*entry);
 	}
 
 	float4 GetCameraData()

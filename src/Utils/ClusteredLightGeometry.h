@@ -13,7 +13,7 @@ namespace ClusteredLighting
 		bool lightingOnly = false;
 	};
 
-	/** @brief Install geometry hooks and register their active light owner. */
+	// Register one complete boot-time owner before any geometry hook can execute.
 	void InstallGeometryHooks(const GeometryCallbacks& owner);
 	/** @brief Populate geometry-specific lights when a replacement owner is active. */
 	bool PopulateGeometryLights(RE::BSRenderPass* pass);

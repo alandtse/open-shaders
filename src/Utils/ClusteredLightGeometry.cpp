@@ -7,6 +7,8 @@
 #include "State.h"
 #include "Utils/D3D.h"
 
+#include <mutex>
+
 namespace
 {
 	using ClusteredLighting::GeometryCallbacks;
@@ -23,7 +25,7 @@ namespace
 	{
 		static bool thunk(RE::BSShaderProperty* property, RE::BSLight* light)
 		{
-			return func(property, light) && (!(callbacks.enabled && callbacks.enabled()) || !OwnsProperty(property) || light->portalStrict || !light->portalGraph || light->IsShadowLight());
+			return func(property, light) && (!OwnsProperty(property) || light->portalStrict || !light->portalGraph || light->IsShadowLight());
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -127,12 +129,10 @@ void BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass*
 	}
 
 	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	if ((callbacks.enabled && callbacks.enabled()))
-		callbacks.before(Pass);
+	callbacks.before(Pass);
 	if (directionalSlotSafe)
 		func(This, Pass, RenderFlags);
-	if ((callbacks.enabled && callbacks.enabled()))
-		callbacks.after(Pass);
+	callbacks.after(Pass);
 }
 
 void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -196,10 +196,10 @@ void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* P
 	}
 
 	func(This, Pass, RenderFlags);
-	if (!callbacks.lightingOnly && (callbacks.enabled && callbacks.enabled()))
+	if (!callbacks.lightingOnly) {
 		callbacks.before(Pass);
-	if (!callbacks.lightingOnly && (callbacks.enabled && callbacks.enabled()))
 		callbacks.after(Pass);
+	}
 }
 
 void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -211,21 +211,28 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 		auto* srv = Util::GetCurrentSceneDepthSRV(true);
 		globals::d3d::context->PSSetShaderResources(17, 1, &srv);
 	}
-	if (!callbacks.lightingOnly && (callbacks.enabled && callbacks.enabled()))
+	if (!callbacks.lightingOnly) {
 		callbacks.before(Pass);
-	if (!callbacks.lightingOnly && (callbacks.enabled && callbacks.enabled()))
 		callbacks.after(Pass);
+	}
 }
 
 void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 {
-	callbacks = owner;
-	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+	if (!owner.enabled || !owner.before || !owner.populate || !owner.after) {
+		logger::error("[ClusteredLighting] Incomplete geometry callback registration");
+		return;
+	}
+	static std::once_flag installed;
+	std::call_once(installed, [&] {
+		callbacks = owner;
+		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
 	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_thunk_call<ValidLight<1>>(REL::RelocationID(100994, 107781).address() + 0x92);
 	stl::write_thunk_call<ValidLight<2>>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
 	stl::write_thunk_call<ValidLight<3>>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
+	});
 }
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
