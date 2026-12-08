@@ -166,7 +166,7 @@
     "cs_editor.enable_inherit_from_parent": "Aktivera Ärv från överordnad",
     "cs_editor.enable_inherit_tooltip": "Visa alternativ för att ärva från överordnad i väderkomponenter",
     "cs_editor.enabled_badge": "[Aktiverad]",
-    "cs_editor.exit_free_camera": "Avsluta fri kamera",
+    "cs_editor.exit_free_camera": "Återuppta fri kamera ({key} för att avsluta)",
     "cs_editor.exit_play_mode": "Avsluta spelläge",
     "cs_editor.export_preset": "Exportera förinställning…",
     "cs_editor.face_target": "Vänd mot mål",

@@ -281,6 +281,17 @@ static float emissiveMult = 1.0;
 		}
 	}
 
+	for (uint linearEnabled = 0; linearEnabled < 2; ++linearEnabled) {
+		SharedData::linearLightingSettings.enableLinearLighting = linearEnabled;
+		for (uint i = 0; i < 5; ++i) {
+			float gain = abs(gains[i]);
+			emissiveMult = 6.0;
+			float3 window = Color::EmitColor(input * emissiveMult, gain);
+			emissiveMult *= gain;
+			ASSERT(IsTrue, all(abs(window - Color::EmitColor(input * emissiveMult)) < 0.00001));
+		}
+	}
+
 	SharedData::csUtilitySettings.emitColor = float2(1.0, 0.0);
 	SharedData::csUtilitySettings.glowmapColor = float2(1.0, 0.0);
 	SharedData::csUtilitySettings.glowmapMult = 1.0;

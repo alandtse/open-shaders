@@ -164,7 +164,7 @@
     "cs_editor.enable_inherit_from_parent": "Включить наследование от родителя",
     "cs_editor.enable_inherit_tooltip": "Показывать параметры наследования от родителя в виджетах погоды",
     "cs_editor.enabled_badge": "[Включено]",
-    "cs_editor.exit_free_camera": "Выйти из свободной камеры (правая кнопка или {key})",
+    "cs_editor.exit_free_camera": "Продолжить полёт свободной камеры ({key} для выхода)",
     "cs_editor.exit_play_mode": "Выйти из режима игры (правая кнопка или {key})",
     "cs_editor.export_preset": "Экспорт пресета...",
     "cs_editor.face_target": "Повернуться к цели",

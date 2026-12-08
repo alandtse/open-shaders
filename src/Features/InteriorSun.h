@@ -21,17 +21,29 @@ public:
 	/** @brief Draws the ImGui settings UI for Interior Sun configuration. */
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
+	void MigrateLegacySettings(json& config) const override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 	virtual bool SupportsVR() override { return true; }
 	virtual void PostPostLoad() override;
 	/** @brief Updates the interior sun state based on the current cell during the early prepass. */
 	virtual void EarlyPrepass() override;
+	bool WantsPreShadowMapsHook() const override { return true; }
+	void PreShadowMaps() override;
+	bool WantsPostShadowMapsHook() const override { return true; }
+	void PostShadowMaps() override;
+	bool WantsDrawHook() const override { return true; }
+	void OnDraw() override;
+	bool WantsRenderPassSkipHook() const override { return true; }
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
+	void ClearShaderCache() override;
+	void OnSceneTransitionReset(bool opening) override;
 
 	/** @brief Registers the menu open/close event handler for tracking main menu state. */
 	virtual void DataLoaded() override
 	{
 		MenuOpenCloseEventHandler::Register();
+		LoadWindowTextures();
 	}
 
 	using Settings = InteriorSunSettings;
@@ -119,6 +131,14 @@ public:
 	virtual bool IsCore() const override { return true; };
 
 private:
+	struct StartShadowCamera
+	{
+		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	void LoadWindowTextures();
+	void InstallWindowGlowHooks();
+
 	enum class CellFlagExt : uint16_t
 	{
 		kSunlightShadows = 1 << 15,
@@ -147,5 +167,5 @@ private:
 
 	void PopulateReplacementJobArrays(RE::TESObjectCELL* cell, const RE::NiPointer<RE::BSPortalGraph>& portalGraph, const RE::BSShadowDirectionalLight* dirLight, RE::BSTArray<RE::BSTArray<RE::NiPointer<RE::NiAVObject>>>& jobArrays);
 
-	static void SetShadowDistance(bool inInterior);
+	void ApplyInteriorShadowDistance();
 };

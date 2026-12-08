@@ -1,6 +1,5 @@
 #include "NeuralRendering.h"
 
-#include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/Upscaling.h"
 #include "Globals.h"
@@ -21,6 +20,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/IsolatedContextState.h"
 #include "Utils/LazyShader.h"
 #include "Utils/RegionOverlay.h"
 #include "Utils/Subrect.h"
@@ -231,9 +231,8 @@ struct NeuralRendering::Impl
 	};
 	std::array<Eye, 2> eyes;
 	winrt::com_ptr<ID3D11DeviceContext1> context;
-	winrt::com_ptr<ID3DDeviceContextState> isolated;
-	/** @brief True under RenderDoc, whose wrapped context cannot swap context states; NR then saves and clears only the compute bindings it uses. */
-	bool manualState = false;
+	/** @brief Unavailable under RenderDoc; NR then saves and clears only the compute bindings it uses. */
+	Util::IsolatedContextState isolation;
 	struct ComputeBindings
 	{
 		static constexpr UINT kBuffers = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
@@ -299,7 +298,7 @@ struct NeuralRendering::Impl
 
 	void ClearPipeline()
 	{
-		if (manualState)
+		if (!isolation.Available())
 			ComputeBindings::Clear(context.get());
 		else
 			context->ClearState();
@@ -511,7 +510,6 @@ struct NeuralRendering::Impl
 
 	void Initialize()
 	{
-		manualState = RenderDoc::IsLoaded();
 		interop.Initialize();
 		// Reuse the interfaces the interop already queried: they are the same device and context, and
 		// the derived types satisfy the context-state and sampler calls below. Re-querying for the
@@ -520,12 +518,7 @@ struct NeuralRendering::Impl
 		if (!device || !interop.Context1())
 			throw std::runtime_error("NR needs a D3D11.1 device and immediate context");
 		context.copy_from(interop.Context1());
-		const auto level = globals::d3d::device->GetFeatureLevel();
-		if (!manualState) {
-			DX::ThrowIfFailed(device->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION,
-				__uuidof(ID3D11Device), nullptr, isolated.put()));
-			Util::SetResourceName(isolated.get(), "NeuralRendering::ContextState");
-		}
+		isolation.Initialize(device, context.get(), "NeuralRendering::ContextState");
 		D3D11_SAMPLER_DESC samplerDesc{};
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -1365,31 +1358,23 @@ struct NeuralRendering::Impl
 		captureFrame = diagnostic.number;
 		struct ContextScope
 		{
+			Util::ScopedContextStateSwap swap;
 			ID3D11DeviceContext1* context;
-			winrt::com_ptr<ID3DDeviceContextState> previous;
 			ComputeBindings saved;
-			bool manual;
-			ContextScope(ID3D11DeviceContext1* ctx, ID3DDeviceContextState* isolated, bool manualBindings) :
-				context(ctx), manual(manualBindings)
+			ContextScope(const Util::IsolatedContextState& a_isolation, ID3D11DeviceContext1* ctx) :
+				swap(a_isolation), context(ctx)
 			{
-				if (manual) {
-					saved.Save(context);
-					ComputeBindings::Clear(context);
+				if (swap.Active())
 					return;
-				}
-				context->SwapDeviceContextState(isolated, previous.put());
-				context->ClearState();
+				saved.Save(context);
+				ComputeBindings::Clear(context);
 			}
 			~ContextScope()
 			{
-				if (manual) {
+				if (!swap.Active())
 					saved.Restore(context);
-					return;
-				}
-				context->ClearState();
-				context->SwapDeviceContextState(previous.get(), nullptr);
 			}
-		} scope(context.get(), isolated.get(), manualState);
+		} scope(isolation, context.get());
 		// The stagger's own gain history would be blended into frame generation's interpolation, and a
 		// second eye's evaluation is what frame generation expects, so it is off whenever it is active.
 		const bool frameGeneration = FrameGenerationActive();

@@ -164,7 +164,7 @@
     "cs_editor.enable_inherit_from_parent": "Erven van bovenliggend inschakelen",
     "cs_editor.enable_inherit_tooltip": "Toon opties om van het bovenliggende weer te erven in weerwidgets",
     "cs_editor.enabled_badge": "[Ingeschakeld]",
-    "cs_editor.exit_free_camera": "Vrije camera verlaten (rechtsklik of {key})",
+    "cs_editor.exit_free_camera": "Vrije camera hervatten ({key} om af te sluiten)",
     "cs_editor.exit_play_mode": "Speelmodus verlaten (rechtsklik of {key})",
     "cs_editor.export_preset": "Preset exporteren...",
     "cs_editor.face_target": "Doel volgen",

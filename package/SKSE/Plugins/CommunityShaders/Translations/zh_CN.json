@@ -166,7 +166,7 @@
     "cs_editor.enable_inherit_from_parent": "启用从父级继承",
     "cs_editor.enable_inherit_tooltip": "在天气控件中显示从父级继承选项",
     "cs_editor.enabled_badge": "[已启用]",
-    "cs_editor.exit_free_camera": "退出自由相机（右键单击或{key}）",
+    "cs_editor.exit_free_camera": "恢复自由相机（按 {key} 退出）",
     "cs_editor.exit_play_mode": "退出游玩模式（右键单击或{key}）",
     "cs_editor.export_preset": "导出预设...",
     "cs_editor.face_target": "面向目标",

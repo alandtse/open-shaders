@@ -608,6 +608,24 @@ TEST_CASE("BuildUserOverride saves only changed nested override values", "[setti
 	REQUIRE(Util::Settings::BuildUserOverride(current, overridden) == expected);
 }
 
+TEST_CASE("Personal settings round-trip a newly added worldspace", "[settingspatch]")
+{
+	const json baseline{ { "worldspaceWhitelist", { { "Tamriel", { { "zBottom", -14500.0 } } } } } };
+	auto current = baseline;
+	current["worldspaceWhitelist"]["Sovngarde"] = { { "zBottom", 125.0 } };
+
+	const json expected{ { "worldspaceWhitelist", { { "Sovngarde", { { "zBottom", 125.0 } } } } } };
+	const auto saved = Util::Settings::BuildUserOverride(current, baseline, json::object());
+	REQUIRE(saved == expected);
+	REQUIRE(Util::Settings::BuildControlOverride(current, baseline) == expected);
+	REQUIRE(Util::Settings::BuildUserOverride(current, baseline).empty());
+
+	json restored{ { "Physical Sky", baseline } };
+	Util::Settings::OverlayRecognizedRootSettings(restored, json::parse(json{ { "Physical Sky", saved } }.dump()));
+	REQUIRE(restored.at("Physical Sky") == current);
+	REQUIRE(Util::Settings::BuildUserOverride(baseline, baseline, saved).empty());
+}
+
 TEST_CASE("Control differences retain small edits and ignore float storage rounding", "[settingspatch]")
 {
 	const json target{ { "tab", { { "gain", 0.0 }, { "color", { 0.1, 0.2 } } } } };
@@ -675,6 +693,53 @@ TEST_CASE("CollectUnknownSettingKeys accepts an all-known flat patch", "[setting
 	std::vector<std::string> unknown;
 	Util::Settings::CollectUnknownSettingKeys(patch, known, "", unknown);
 	REQUIRE(unknown.empty());
+}
+
+TEST_CASE("Presets import named map entries and validate their fields", "[settingspatch][presets]")
+{
+	const json defaults{ { "worldspaceWhitelist", json::object() }, { "Fixed", { { "Amount", 0.0 } } } };
+	const json entryTypes{ { "worldspaceWhitelist", { { "zBottom", -14500.0 } } } };
+	const json payload{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 567 }, { "typo", 1 } } },
+													 { "Malformed", { { "zBottom", "invalid" } } },
+													 { "_ModWorld", { { "zBottom", -100 } } } } },
+		{ "Fixed", { { "Unknown", 2 } } } };
+	const auto schema = Util::Settings::BuildSettingsSchema(defaults, payload, entryTypes);
+	auto values = payload;
+	std::vector<std::string> rejected;
+	Util::Settings::PruneUnknownSettingKeys(values, schema, "", rejected);
+	CHECK(values == json{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 567 } } }, { "_ModWorld", { { "zBottom", -100 } } } } } });
+	CHECK(rejected == std::vector<std::string>{ "Fixed.Unknown", "worldspaceWhitelist.Blackreach.typo", "worldspaceWhitelist.Malformed.zBottom (wrong type)" });
+	CHECK(Util::Settings::SelectSettingPaths(values, { "/worldspaceWhitelist/Blackreach/zBottom", "/worldspaceWhitelist/_ModWorld/zBottom" }) == values);
+	CHECK(Util::Settings::SelectSettingsToCopy(values, json::object(), false).values == values);
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Preset", json{ { "Physical Sky", values } });
+	CHECK(sources.at("/Physical Sky/worldspaceWhitelist/_ModWorld/zBottom").at("Preset") == -100);
+}
+
+TEST_CASE("Disabling a preset removes the worldspace it supplied with an empty entry", "[settingspatch][presets]")
+{
+	const auto empty = json::object();
+	const json defaults{ { "worldspaceWhitelist", { { "Solstheim", { { "zBottom", 256 } } } } } };
+	const json entryTypes{ { "worldspaceWhitelist", { { "zBottom", -14500.0 } } } };
+	json preset{ { "worldspaceWhitelist", { { "Solstheim", empty }, { "Blackreach", empty } } } };
+	json earlier{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 42 } } } } } };
+	Util::Settings::MergeSettings(earlier, preset);
+	Util::Settings::FillEmptySettingMapEntries(earlier, defaults, entryTypes);
+	CHECK(earlier.at("worldspaceWhitelist").at("Blackreach").at("zBottom") == 42);
+
+	Util::Settings::FillEmptySettingMapEntries(preset, defaults, entryTypes);
+	const auto active = json{ { "Physical Sky", preset } };
+	json sources = empty;
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	REQUIRE(sources == json{ { "/Physical Sky/worldspaceWhitelist/Blackreach/zBottom", { { "Pack", -14500.0 } } } });
+	const auto enabled = BaseSettingsCustomization::Reconcile(empty, sources, active);
+	const auto disabled = BaseSettingsCustomization::Reconcile(enabled.state, sources, empty);
+	json live{ { "Physical Sky", defaults } };
+	Util::Settings::MergeSettings(live, active);
+	live["Physical Sky"]["worldspaceWhitelist"]["Sovngarde"] = { { "zBottom", 321 } };
+	Util::Settings::RestoreSettings(live, empty, disabled.removed);
+	CHECK(live.at("Physical Sky").at("worldspaceWhitelist") == json{
+																   { "Solstheim", { { "zBottom", 256 } } }, { "Sovngarde", { { "zBottom", 321 } } } });
 }
 
 TEST_CASE("Settings array validation preserves lists and rejects malformed fixed vectors", "[settingspatch]")

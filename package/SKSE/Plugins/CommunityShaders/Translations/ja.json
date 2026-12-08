@@ -164,7 +164,7 @@
     "cs_editor.enable_inherit_from_parent": "親から継承を有効化",
     "cs_editor.enable_inherit_tooltip": "天候ウィジェットに「親から継承」のオプションを表示します",
     "cs_editor.enabled_badge": "[有効]",
-    "cs_editor.exit_free_camera": "フリーカメラを終了（右クリックまたは{key}）",
+    "cs_editor.exit_free_camera": "フリーカメラを再開（{key}で終了）",
     "cs_editor.exit_play_mode": "プレイモードを終了（右クリックまたは{key}）",
     "cs_editor.export_preset": "プリセットを書き出し...",
     "cs_editor.face_target": "対象に向ける",

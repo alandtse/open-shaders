@@ -164,7 +164,7 @@
     "cs_editor.enable_inherit_from_parent": "Activer l'héritage du parent",
     "cs_editor.enable_inherit_tooltip": "Afficher les options d'héritage du parent dans les widgets météo",
     "cs_editor.enabled_badge": "[Activé]",
-    "cs_editor.exit_free_camera": "Quitter la caméra libre (clic droit ou {key})",
+    "cs_editor.exit_free_camera": "Reprendre la caméra libre ({key} pour quitter)",
     "cs_editor.exit_play_mode": "Quitter le mode jeu (clic droit ou {key})",
     "cs_editor.export_preset": "Exporter le preset...",
     "cs_editor.face_target": "Faire face à la cible",
