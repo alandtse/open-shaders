@@ -2,6 +2,7 @@
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "SurfaceVisibilityDeadline.h"
 #include "AccelerationBatchPolicy.h"
+#include "AdaptiveWorkloadBudget.h"
 #include "DX12GpuRetirement.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
@@ -119,11 +120,31 @@ namespace DX12Native
 		a_build.generation = generation;
 		DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(a_build.allocator.put())));
 		DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a_build.allocator.get(), nullptr, IID_PPV_ARGS(a_build.commands.put())));
+		auto& timing = buildTimings[&a_build - builds.data()];
+		if (!timing) {
+			auto next = std::make_shared<BuildTiming>();
+			D3D12_QUERY_HEAP_DESC query{};
+			query.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+			query.Count = 2;
+			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(2 * sizeof(uint64_t));
+			if (SUCCEEDED(backend.commandQueue->GetTimestampFrequency(&next->frequency)) &&
+				SUCCEEDED(device->CreateQueryHeap(&query, IID_PPV_ARGS(next->heap.put()))) &&
+				SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(next->readback.put()))))
+				timing = std::move(next);
+		}
+		a_build.timing = timing;
+		if (timing)
+			a_build.commands->EndQuery(timing->heap.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
 	}
 
 	void AccelerationScene::Submit(Build& a_build)
 	{
 		ZoneScopedN("DX12::Acceleration::Submit");
+		if (a_build.timing) {
+			a_build.commands->EndQuery(a_build.timing->heap.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+			a_build.commands->ResolveQueryData(a_build.timing->heap.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, a_build.timing->readback.get(), 0);
+		}
 		DX::ThrowIfFailed(a_build.commands->Close());
 		ID3D12CommandList* commands[] = { a_build.commands.get() };
 		backend.commandQueue->ExecuteCommandLists(1, commands);
@@ -159,7 +180,9 @@ namespace DX12Native
 		std::vector<Planned> planned;
 		planned.reserve(a_shapes.size());
 		BottomBatch batch;
-		const uint64_t transientLimit = PendingSurfaceVisibilityDeadline() ? kBottomBatchDuringSurfaceBytes : kBottomBatchTransientBytes;
+		const uint64_t transientLimit = DX12::AdaptiveGpuBatchBytes(
+			PendingSurfaceVisibilityDeadline() ? kBottomBatchDuringSurfaceBytes : kBottomBatchTransientBytes,
+			DX12::WorkloadBudget().Snapshot().gpuScale);
 		const uint64_t allowance = videoBudget.Query(device.get(), 0).effectiveBytes;
 		for (const auto& shape : a_shapes) {
 			if (!shape || !shape->identity || shape->positions.empty() ||
@@ -425,6 +448,17 @@ namespace DX12Native
 		for (auto& build : builds) {
 			if (!build.fence || build.fence > done)
 				continue;
+			if (build.timing && build.timing->frequency) {
+				void* mapped = nullptr;
+				const D3D12_RANGE read{ 0, 2 * sizeof(uint64_t) };
+				if (SUCCEEDED(build.timing->readback->Map(0, &read, &mapped))) {
+					const auto* ticks = static_cast<const uint64_t*>(mapped);
+					if (ticks[1] >= ticks[0])
+						DX12::WorkloadBudget().RecordGpu(DX12::BudgetGpuLane::Acceleration, double(ticks[1] - ticks[0]) * 1000.0 / double(build.timing->frequency));
+					const D3D12_RANGE noWrite{ 0, 0 };
+					build.timing->readback->Unmap(0, &noWrite);
+				}
+			}
 			// A copy stays valid across revisions while its source is still the mesh's bottom level.
 			if (!build.compacted.empty())
 				ApplyCompaction(build);
@@ -454,6 +488,7 @@ namespace DX12Native
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
 	{
 		budgetDeferred = false;
+		workloadDeferred = false;
 		if (!completion || !failure.empty())
 			return;
 		Retire();
@@ -515,6 +550,10 @@ namespace DX12Native
 					missing.push_back(input);
 			}
 			if (!missing.empty()) {
+				if (!DX12::WorkloadBudget().TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true)) {
+					workloadDeferred = true;
+					return;
+				}
 				if (!BuildBottoms(*available, missing))
 					*available = {};
 				return;
@@ -522,7 +561,11 @@ namespace DX12Native
 			if (pending)
 				return;
 			if (current) {
-				while (!compactions.empty()) {
+				if (!topStale && !compactions.empty() && !DX12::WorkloadBudget().TryReserveGpu(DX12::BudgetGpuLane::Acceleration)) {
+					workloadDeferred = true;
+					return;
+				}
+				while (!topStale && !compactions.empty()) {
 					const auto compaction = std::move(compactions.back());
 					compactions.pop_back();
 					try {

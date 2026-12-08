@@ -1121,3 +1121,47 @@ TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runti
 	CHECK(queue.Snapshot().pending == 0);
 	CHECK(queue.Snapshot().canceled == 1);
 }
+
+TEST_CASE("Adaptive workload feedback reduces quickly and restores gradually", "[dx12][runtime-task]")
+{
+	DX12::BudgetFeedback feedback;
+	feedback.Update(4.0, 2.0);
+	CHECK(feedback.scale == 0.8);
+	feedback.Update(0.1, 2.0);
+	CHECK(feedback.scale < 0.8);
+	for (int i = 0; i < 400; ++i)
+		feedback.Update(0.1, 2.0);
+	CHECK(feedback.scale == 1.0);
+	for (int i = 0; i < 100; ++i)
+		feedback.Update(10.0, 2.0);
+	CHECK(feedback.scale == 0.10);
+	CHECK(DX12::AdaptiveGpuBatchBytes(1024, 0.5) == 512);
+	CHECK(DX12::AdaptiveGuideInterval(4, 0.5) == 8);
+}
+
+TEST_CASE("Adaptive budget isolates mandatory shadow and optional queue feedback", "[dx12][runtime-task]")
+{
+	DX12::AdaptiveWorkloadBudget budget;
+	budget.RecordGpu(DX12::BudgetGpuLane::Shadow, 2.0);
+	budget.RecordGpu(DX12::BudgetGpuLane::Acceleration, 2.0);
+	const auto result = budget.Advance(0.25, 0.5, false);
+	CHECK(result.cpuScale == 1.0);
+	CHECK(result.gpuScale == 0.8);
+	CHECK(result.gpuMs == 2.0);
+	budget.Configure({ false, 2.0f, 3.0f });
+	CHECK(budget.Advance(10.0, 10.0, false).gpuScale == 1.0);
+	CHECK(budget.Snapshot().cpuScale == 1.0);
+}
+
+TEST_CASE("Adaptive GPU admission preserves required progress under an exhausted budget", "[dx12][runtime-task]")
+{
+	DX12::AdaptiveWorkloadBudget budget;
+	budget.RecordGpu(DX12::BudgetGpuLane::Shadow, 5.0);
+	budget.Advance(0.0, 0.0, false);
+	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Shadow));
+	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
+	CHECK_FALSE(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
+	CHECK_FALSE(budget.TryReserveGpu(DX12::BudgetGpuLane::StaticGuide));
+	budget.Advance(0.0, 0.0, false);
+	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
+}

@@ -59,12 +59,20 @@ namespace DX12Native
 		// Reports an actual DX12 creation or submission error.
 		const std::string& Failure() const { return failure; }
 		bool BudgetDeferred() const { return budgetDeferred; }
+		bool WorkloadDeferred() const { return workloadDeferred; }
 
 	private:
 		// Only the serialized acceleration task may allocate or submit native AS work.
 		void Advance(std::shared_ptr<const SceneInputs> a_inputs);
+		struct BuildTiming
+		{
+			winrt::com_ptr<ID3D12QueryHeap> heap;
+			winrt::com_ptr<ID3D12Resource> readback;
+			uint64_t frequency = 0;
+		};
 		struct Build
 		{
+			std::shared_ptr<BuildTiming> timing;
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
@@ -104,6 +112,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Device5> device;
 		winrt::com_ptr<ID3D12Fence> completion;
 		std::array<Build, 2> builds;
+		std::array<std::shared_ptr<BuildTiming>, 2> buildTimings;
 		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const BottomLevel>, DX12::MeshKeyHash> bottoms;
 		std::vector<Compaction> compactions;
 		// The published TLAS still points at bottom levels that compacted copies have replaced.
@@ -114,7 +123,7 @@ namespace DX12Native
 		uint64_t targetRevision = 0;
 		uint32_t targetScope = 0;
 		std::string failure;
-		bool budgetDeferred = false;
+		bool budgetDeferred = false, workloadDeferred = false;
 	};
 
 	// Coordinate acceleration builds on the native pool; consumers never build inline.

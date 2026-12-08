@@ -100,9 +100,10 @@ namespace DX12
 		return service.scheduler;
 	}
 
-	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading)
+	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading, uint32_t frame)
 	{
 		scheduler.SetLoading(loading);
+		scheduler.AdvanceAdaptiveBudget(frame, loading);
 		thread_local int64_t previousTick = 0;
 		thread_local uint64_t previousCpu = 0;
 		const auto now = Util::GetQpcTicks();
@@ -121,6 +122,12 @@ namespace DX12
 		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(pressure, compiling, globals::features::dx12NativeScene.RTShadowsOverdrive());
 		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
+		[[maybe_unused]] const auto budget = WorkloadBudget().Snapshot();
+		TracyPlot("DX12.Budget.CaptureMs", budget.captureMs);
+		TracyPlot("DX12.Budget.WorkerElapsedMs", budget.workerMs);
+		TracyPlot("DX12.Budget.GpuQueueMs", budget.gpuMs);
+		TracyPlot("DX12.Budget.CpuScale", budget.cpuScale);
+		TracyPlot("DX12.Budget.GpuScale", budget.gpuScale);
 	}
 
 	void ShutdownTaskScheduler()

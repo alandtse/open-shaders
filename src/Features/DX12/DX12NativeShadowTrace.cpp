@@ -183,11 +183,9 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Fence> fence;
 			std::atomic<bool> done{ false };
 			bool submitted = false, success = false;
-#ifdef TRACY_ENABLE
 			winrt::com_ptr<ID3D12QueryHeap> timestamps;
 			winrt::com_ptr<ID3D12Resource> timestampReadback;
 			uint64_t timestampFrequency = 0;
-#endif
 			void Run(const GraphicsBackend& backend, PackedNativeLight record, float nearRadius)
 			{
 				ZoneScopedN("NativeLLF::BuildStaticGuide");
@@ -233,7 +231,6 @@ namespace DX12Native
 					commands->SetComputeRootShaderResourceView(1, lights->GetGPUVirtualAddress());
 					commands->SetComputeRoot32BitConstants(2, UINT(std::size(constants)), constants, 0);
 					commands->SetComputeRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
-					#ifdef TRACY_ENABLE
 					D3D12_QUERY_HEAP_DESC queryDesc{};
 					queryDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
 					queryDesc.Count = 2;
@@ -248,14 +245,11 @@ namespace DX12Native
 					} else {
 						timestamps = nullptr;
 					}
-#endif
 					commands->Dispatch(kResolution / 8u, kResolution / 8u, 1);
-#ifdef TRACY_ENABLE
 					if (timestamps) {
 						commands->EndQuery(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
 						commands->ResolveQueryData(timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, timestampReadback.get(), 0);
 					}
-#endif
 					const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(entry->texture.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					commands->ResourceBarrier(1, &barrier);
 					DX::ThrowIfFailed(commands->Close());
@@ -305,19 +299,20 @@ namespace DX12Native
 			if (pending && pending->done.load(std::memory_order_acquire)) {
 				const auto finished = pending->submitted ? pending->fence->GetCompletedValue() : 0u;
 				if (pending->success && finished != UINT64_MAX && finished >= 1u) {
-#ifdef TRACY_ENABLE
 					if (pending->timestamps && pending->timestampReadback && pending->timestampFrequency) {
 						void* mapped = nullptr;
 						const D3D12_RANGE read{ 0, 2 * sizeof(uint64_t) };
 						if (SUCCEEDED(pending->timestampReadback->Map(0, &read, &mapped))) {
 							const auto* ticks = static_cast<const uint64_t*>(mapped);
-							if (ticks[1] >= ticks[0])
-								TracyPlot("NativeLLF.staticGuideBuildGpuMs", double(ticks[1] - ticks[0]) * 1000.0 / double(pending->timestampFrequency));
+							if (ticks[1] >= ticks[0]) {
+								const double ms = double(ticks[1] - ticks[0]) * 1000.0 / double(pending->timestampFrequency);
+								DX12::WorkloadBudget().RecordGpu(DX12::BudgetGpuLane::StaticGuide, ms);
+								TracyPlot("NativeLLF.staticGuideBuildGpuMs", ms);
+							}
 							const D3D12_RANGE noWrite{ 0, 0 };
 							pending->timestampReadback->Unmap(0, &noWrite);
 						}
 					}
-#endif
 					entries.insert_or_assign(pending->entry->key, CachedEntry{ pending->entry, frame });
 					pending.reset();
 				} else if (!pending->submitted) {
@@ -411,7 +406,8 @@ namespace DX12Native
 			TracyPlot("NativeLLF.staticGuideResidentBytes", int64_t(residentBytes));
 			TracyPlot("NativeLLF.staticGuideMappedLights", int64_t(matched));
 			if (!failed && !pending && budgetAllowsBuild && next != UINT32_MAX &&
-				(lastRequest == UINT32_MAX || uint32_t(frame - lastRequest) >= kBuildInterval)) {
+				(lastRequest == UINT32_MAX || uint32_t(frame - lastRequest) >= DX12::AdaptiveGuideInterval(kBuildInterval, DX12::WorkloadBudget().Snapshot().gpuScale)) &&
+				DX12::WorkloadBudget().TryReserveGpu(DX12::BudgetGpuLane::StaticGuide)) {
 				lastRequest = frame;
 				auto job = std::make_shared<Build>();
 				job->entry->key = *keys[next];
@@ -614,7 +610,6 @@ namespace DX12Native
 		DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
 			requested.commandQueue->GetDesc().Type, replacement->allocator.get(),
 			pipeline, IID_PPV_ARGS(replacement->commands.put())));
-#ifdef TRACY_ENABLE
 		D3D12_QUERY_HEAP_DESC timing{};
 		timing.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
 		timing.Count = 3;
@@ -626,7 +621,6 @@ namespace DX12Native
 				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(replacement->timestampReadback.put()))))
 				replacement->timestamps = nullptr;
 		}
-#endif
 		replacement->width = width;
 		replacement->height = height;
 		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
@@ -894,7 +888,6 @@ namespace DX12Native
 		for (auto& slot : slots) {
 			if (!slot || (pending && slot == pending->slot) || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
 				continue;
-#ifdef TRACY_ENABLE
 			if (slot->timingPending && slot->timestampReadback && slot->timestampFrequency) {
 				void* mapped = nullptr;
 				const D3D12_RANGE read{ 0, 3 * sizeof(uint64_t) };
@@ -904,13 +897,13 @@ namespace DX12Native
 						const double scale = 1000.0 / double(slot->timestampFrequency);
 						TracyPlot("NativeLLF.visibilityOutputSetupGpuMs", double(ticks[1] - ticks[0]) * scale);
 						TracyPlot("NativeLLF.visibilityTraceGpuMs", double(ticks[2] - ticks[1]) * scale);
+						DX12::WorkloadBudget().RecordGpu(DX12::BudgetGpuLane::Shadow, double(ticks[2] - ticks[0]) * scale);
 					}
 					const D3D12_RANGE noWrite{ 0, 0 };
 					slot->timestampReadback->Unmap(0, &noWrite);
 				}
 				slot->timingPending = false;
 			}
-#endif
 			if (slot->diagnosticPending) {
 				slot->diagnosticPending = false;
 				if (slot->scene && slot->scene->inputs && slot->diagnosticReadback &&
@@ -1230,31 +1223,25 @@ namespace DX12Native
 						command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 			
 			
-			#ifdef TRACY_ENABLE
 						const bool timed = slot->timestamps && slot->timestampReadback && slot->timestampFrequency;
 						if (timed)
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
-			#endif
 						{
 							const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 							command->ResourceBarrier(1, &start);
 						}
-			#ifdef TRACY_ENABLE
 						if (timed)
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-			#endif
 						if (slot->diagnosticStride) {
 							const auto start = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 							command->ResourceBarrier(1, &start);
 						}
 						command->Dispatch((width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
 							(height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
-			#ifdef TRACY_ENABLE
 						if (timed) {
 							command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
 							command->ResolveQueryData(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, slot->timestampReadback.get(), 0);
 						}
-			#endif
 						{
 							// The UAV-to-COMMON transition orders the completed UAV writes.
 							const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -1289,9 +1276,7 @@ namespace DX12Native
 						ID3D12CommandList* lists[]{ command };
 						requested.commandQueue->ExecuteCommandLists(1, lists);
 						job->submitted = true;
-			#ifdef TRACY_ENABLE
 						slot->timingPending = timed;
-			#endif
 						{
 							DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityFence.get(), visibilityValue));
 							PublishSurfaceVisibilityDeadline(visibilityFence.get(), visibilityValue);

@@ -68,12 +68,10 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12GraphicsCommandList> commands;
 		winrt::com_ptr<ID3D12Fence> readyFence;
 		uint64_t readyValue = 0, allocationBytes = 0;
-#ifdef TRACY_ENABLE
 		winrt::com_ptr<ID3D12QueryHeap> timestamps;
 		winrt::com_ptr<ID3D12Resource> timestampReadback;
 		uint64_t timestampFrequency = 0;
 		bool timingPending = false;
-#endif
 		uint32_t frame = 0, width = 0, height = 0;
 		std::vector<DX12::PreparedLight> debugLights;
 		uint32_t debugPreparedCount = 0;
