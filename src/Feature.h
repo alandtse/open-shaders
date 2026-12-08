@@ -284,6 +284,9 @@ public:
 	 * @param opening true when the LoadingMenu is opening (old cell teardown), false when closing.
 	 */
 	virtual void OnSceneTransitionReset(bool /*opening*/) {}
+	// Main-thread loading notification; publish immutable data only.
+	virtual void OnLoadingMenuEvent(bool /*opening*/) {}
+	virtual bool WantsLoadingMenuEvent() const { return false; }
 	virtual void DrawSettings() {}
 
 	/**
@@ -488,6 +491,12 @@ public:
 
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
+
+	// Boot-time opt-in to additional render-stage callbacks.
+	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	virtual void OnDepthPrepassReady() {}
+	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	virtual void OnOpaqueRasterReady() {}
 
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
@@ -730,6 +739,11 @@ public:
 
 	/** @brief Visits PreShadowMaps() on every loaded feature that opted in via WantsPreShadowMapsHook(); the list is cached once. */
 	static void ApplyPreShadowMapsHooks();
+	static const std::vector<Feature*>& GetPreShadowMapsHookFeatures();
+	static const std::vector<Feature*>& GetDepthPrepassReadyHookFeatures();
+	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
+	static void ApplyDepthPrepassReadyHooks();
+	static void ApplyOpaqueRasterReadyHooks();
 	/** @brief Runs registered post-shadow-map work before the early prepasses. */
 	static void ApplyPostShadowMapsHooks();
 
@@ -777,6 +791,7 @@ public:
 	 * latches a flag; this drain runs the resets on the calling thread. Call once per frame from
 	 * the render path so feature resets serialize with render-thread menu/Prepass iteration.
 	 */
+	static void RegisterSceneTransitionEvents();
 	static void DrainSceneTransitions();
 
 	/**

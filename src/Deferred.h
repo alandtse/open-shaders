@@ -202,6 +202,14 @@ public:
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		struct Main_RenderShadowmasks
+		{
+			static void thunk(bool a1);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		static void InstallDepthPrepassHook();
+
 		struct Main_RenderWorld
 		{
 			static void thunk(bool a1);
@@ -248,6 +256,7 @@ public:
 		static void Install()
 		{
 			InstallPostWaterHook();
+			InstallDepthPrepassHook();
 			if (globals::game::isVR)
 				stl::write_vfunc<0x36, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
 			else
