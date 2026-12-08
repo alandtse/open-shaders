@@ -8,7 +8,7 @@
 
 bool ClusteredLighting::IsActive()
 {
-	return globals::features::nativeLLF.loaded || globals::features::lightLimitFix.loaded;
+	return globals::features::dx12Control.UsesNativeLLF() ? globals::features::nativeLLF.loaded : globals::features::lightLimitFix.loaded;
 }
 
 ClusteredLighting::PerFrame ClusteredLighting::GetActiveFrameData()
@@ -24,6 +24,18 @@ std::array<ID3D11ShaderResourceView*, 3> ClusteredLighting::GetActiveClusterView
 		return globals::features::nativeLLF.loaded ? NativeLLF::GetRenderer().GetClusterViews() :
 		                                             std::array<ID3D11ShaderResourceView*, 3>{};
 	return globals::features::lightLimitFix.GetClusterViews();
+}
+
+bool ClusteredLighting::HasActiveClusterViews(const std::array<ID3D11ShaderResourceView*, 3>& views)
+{
+	// Native volume consumers require complete world clusters; do not expand the entire unculled inventory per froxel.
+	return IsActive() && views[0] && views[1] && views[2];
+}
+
+bool ClusteredLighting::BindActiveVolumeShadowResourcesCS()
+{
+	// The surface DXR visibility atlas is not a volumetric receiver publication.
+	return !globals::features::dx12Control.UsesNativeLLF() && globals::features::lightLimitFix.BindShadowResourcesCS();
 }
 
 bool ClusteredLighting::SunLitHairEnabled()
