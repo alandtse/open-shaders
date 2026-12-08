@@ -1825,10 +1825,11 @@ namespace ShadowCasterManager
 			ImGui::Checkbox(T(TKEY("protect_player_shadows"), "Protect Shadows on the Player"), &settings.ProtectPlayerShadows);
 			if (ImGui::IsItemHovered())
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
-											"Ranks every light that reaches the player first and lets one with no\n"
-											"usable atlas tile (any, with the atlas off) redraw past the redraw budget,\n"
-											"so shadows on the player do not flicker. Costs GPU time when many lights\n"
-											"surround the player."));
+											"Seats the strongest lights that reach the player first, up to half the\n"
+											"shadow slots lights can use. While the player or a character on screen\n"
+											"moves, a seated light still showing their last pose redraws past the\n"
+											"redraw budget (up to the same number a frame), so shadows on bodies do\n"
+											"not flicker. Costs GPU time when many lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
 			if (ImGui::IsItemHovered())

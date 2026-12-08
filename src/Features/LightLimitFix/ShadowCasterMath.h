@@ -223,6 +223,12 @@ namespace ShadowCasterManager
 		return !a_ownInView && !a_playerProtected && !a_hidden;
 	}
 
+	/// How many lights reaching the player are seated ahead of the rest: half the point-light shadow slots, at least one.
+	inline int PlayerProtectionCap(int a_pointLightSlots) noexcept
+	{
+		return std::max(1, a_pointLightSlots / 2);
+	}
+
 	// Casters reaching the equatorial plane keep the engine's hemisphere choice;
 	// the margin floor keeps a zero-radius light from collapsing the seam.
 	inline constexpr float kHemisphereSeamMarginMin = 1.0f;

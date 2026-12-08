@@ -38,6 +38,7 @@ using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
 using ShadowCasterManager::ObjectMotion;
 using ShadowCasterManager::ObjectMovingUntil;
+using ShadowCasterManager::PlayerProtectionCap;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
@@ -616,6 +617,14 @@ TEST_CASE("HoldsFlame takes only a small part round or under the flame", "[scm]"
 		REQUIRE_FALSE(HoldsFlame(0.0f, 0.0f, 31.0f, 11.8f, 1.0f));
 		REQUIRE(HoldsFlame(0.0f, 0.0f, -62.0f, 23.6f, 2.0f));
 	}
+}
+
+TEST_CASE("PlayerProtectionCap leaves half the slots to the lights in view", "[scm]")
+{
+	REQUIRE(PlayerProtectionCap(16) == 8);
+	REQUIRE(PlayerProtectionCap(127) == 63);
+	REQUIRE(PlayerProtectionCap(1) == 1);
+	REQUIRE(PlayerProtectionCap(0) == 1);
 }
 
 TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at once", "[scm]")

@@ -2595,6 +2595,18 @@ namespace ShadowCasterManager
 		// Lights the camera has left are seated after every light still in view, so turning back never waits out their hold.
 		static std::vector<CandidateLight*> heldOffView;
 		heldOffView.clear();
+		// Only the strongest valid lights reaching the player, up to the cap, are seated ahead; the rest are seated by score among
+		// the other lights and keep shadesPlayer, so their shadow still follows the player's pose once seated.
+		const int protectionCap = PlayerProtectionCap(s_settings.ShadowLightCount - s_focusShadowSlots);
+		int protectedKept = 0;
+		static std::vector<CandidateLight*> pastCap;
+		pastCap.clear();
+		size_t nextPastCap = 0;
+		const auto ranksAbove = [](const CandidateLight* a, const CandidateLight& b) {
+			if (a->score != b.score)
+				return a->score > b.score;
+			return reinterpret_cast<uintptr_t>(a->light) < reinterpret_cast<uintptr_t>(b.light);
+		};
 
 		// Per-candidate UpdateCamera vfunc + portal-graph visibility walk
 		// + chosen/excess tagging. Captured separately so memoization or
@@ -2665,7 +2677,9 @@ namespace ShadowCasterManager
 						float eyeDistance = 0.0f;
 						const bool ownInView = !hiddenNow &&
 						                       OwnSphereInFrustum(nilightNow->world.translate, nilightNow->GetLightRuntimeData().radius.x, eyeDistance);
-						if (HeldLightYields(ownInView, c.playerProtected, hiddenNow)) {
+						const bool keepsRank = c.playerProtected && protectedKept < protectionCap;
+						if (HeldLightYields(ownInView, keepsRank, hiddenNow)) {
+							c.playerProtected = keepsRank;
 							heldOffView.push_back(&c);
 							continue;
 						}
@@ -2699,8 +2713,21 @@ namespace ShadowCasterManager
 					}
 				}
 
+				if (c.playerProtected) {
+					if (protectedKept >= protectionCap) {
+						c.playerProtected = false;
+						pastCap.push_back(&c);
+						continue;
+					}
+					++protectedKept;
+				} else {
+					while (nextPastCap < pastCap.size() && ranksAbove(pastCap[nextPastCap], c))
+						seat(*pastCap[nextPastCap++]);
+				}
 				seat(c);
 			}
+			while (nextPastCap < pastCap.size())
+				seat(*pastCap[nextPastCap++]);
 			for (auto* held : heldOffView) {
 				seat(*held, false);
 				// One that found no slot has no shadow left to keep, so its tile may go to the lights in view.
@@ -3148,7 +3175,7 @@ namespace ShadowCasterManager
 			// Zero-demand skip, tested after sleep so the two never double-count.
 			// schedDirty stays at its last value so a wrongly-skipped truly-dirty
 			// light still shows starvation risk; skippedThisFrame freezes the stall counter.
-			if (!e.playerProtected && DemandSkipEligible(e, i, now)) {
+			if (!e.shadesPlayer && DemandSkipEligible(e, i, now)) {
 				s_schedDiag.demand_skips++;
 				s_demandSkipTotal.fetch_add(1, std::memory_order_relaxed);
 				e.skippedThisFrame = true;
@@ -3527,19 +3554,30 @@ namespace ShadowCasterManager
 		e->awaitingTileResult = true;
 	}
 
-	/// Redraws each seated light in a_lights still showing a moving body's last pose, past the budget once it is spent: a stale
-	/// body shadow is the flicker.
-	static void FollowPoses(const std::vector<LightEntry*>& a_lights, int32_t now, int& maxRedraw, int32_t& budgetRemain,
+	/// Redraws each seated light in a_lights still showing a moving body's last pose, oldest pose first; past a spent budget at most
+	/// PlayerProtectionCap a frame, since a stale body shadow is the flicker but an unbounded burst stalls the frame. Returns true
+	/// when the cap left an owed light for a later frame.
+	static bool FollowPoses(const std::vector<LightEntry*>& a_lights, int32_t now, int& maxRedraw, int32_t& budgetRemain,
 		bool a_latchGeomHash)
 	{
+		bool capped = false;
+		static std::vector<LightEntry*> owed;
+		owed.clear();
 		for (auto* e : a_lights) {
-			if (e->RedrawFrame || !NeedsPose(*e))
-				continue;
 			AtlasTileTexels held{};
-			if (!GetSlotTileTexels(e->Index, held) || !held.contentValid)
-				continue;
+			if (!e->RedrawFrame && NeedsPose(*e) && GetSlotTileTexels(e->Index, held) && held.contentValid)
+				owed.push_back(e);
+		}
+		std::ranges::stable_sort(owed, {}, [](const LightEntry* e) { return GetSampledCasterFrame(e->Index); });
+		int pastBudgetLeft = PlayerProtectionCap(s_settings.ShadowLightCount - s_focusShadowSlots);
+		for (auto* e : owed) {
 			const int32_t cost = s_budget.GetCost(e->Light);
 			if (maxRedraw <= 0 || cost > budgetRemain) {
+				if (pastBudgetLeft <= 0) {
+					capped = true;
+					continue;
+				}
+				--pastBudgetLeft;
 				s_schedDiag.player_forced_past_budget++;
 				s_playerForcedPastBudgetTotal.fetch_add(1, std::memory_order_relaxed);
 			}
@@ -3550,6 +3588,7 @@ namespace ShadowCasterManager
 			if (a_latchGeomHash)
 				e->lastGeomHash = e->pendingGeomHash;
 		}
+		return capped;
 	}
 
 	/// Sorts `pending` by admission priority and admits candidates until
@@ -3866,7 +3905,7 @@ namespace ShadowCasterManager
 				SortAndAdmitPendingLights(pending, now, maxRedraw, budgetRemain, isFirst, cfMaxRedrawStart,
 					cfBudgetStart, cfIsFirstStart, anyCostRejected, starvationFloorFrames);
 				if (AtlasActive())
-					FollowPoses(pending, now, maxRedraw, budgetRemain, true);
+					anyCostRejected |= FollowPoses(pending, now, maxRedraw, budgetRemain, true);
 			}
 
 			AuditDemandCounterfactual(auditDemand, pending, highPrioritySkips, cfMaxRedrawStart, cfBudgetStart,
