@@ -51,7 +51,10 @@ namespace DX12Native
 			}
 			add(source.primaryReceiver ? 1 : 0);
 		add(source.shadowCaster ? 1 : 0);
-		for (uint32_t value : { source.vertexCount, source.triangleCount })
+		for (uintptr_t value : { reinterpret_cast<uintptr_t>(source.vertices), reinterpret_cast<uintptr_t>(source.indices), source.parentIdentity, source.propertyIdentity })
+			for (unsigned n = 0; n < sizeof(uintptr_t); ++n)
+				add(static_cast<unsigned char>(value >> (n * 8)));
+		for (uint32_t value : { source.vertexCount, source.triangleCount, source.stride })
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(value >> (n * 8)));
 			return hash ? hash : 1;

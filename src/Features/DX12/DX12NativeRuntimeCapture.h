@@ -29,6 +29,7 @@ namespace DX12Native
 		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
+		uintptr_t parentIdentity = 0, propertyIdentity = 0;
 	};
 
 	// Bounded CPU-only SCM capture, with ordered native-pool conversion/publication.

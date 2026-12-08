@@ -791,9 +791,13 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			pose[4 + 3 * row + col] = world.rotate.entry[row][col];
+	auto desc = runtime.vertexDesc;
+	const uint32_t stride = desc.GetSize();
 	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
 		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount,
-		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1));
+		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1),
+		{ reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
+			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(runtime.shaderProperty.get()) }, stride);
 	const auto grid = globals::features::dx12Resources.GetGrid();
 	if (grid && geometryCapture.Holds(heldKey, *grid))
 		return;
@@ -823,10 +827,8 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		}
 		return;
 	}
-	auto desc = runtime.vertexDesc;
 	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
 		return;
-	const uint32_t stride = desc.GetSize();
 	if (stride < 16 || stride > 256 || !counts.vertexCount || !counts.triangleCount ||
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
 		return;
@@ -839,6 +841,8 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
+	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
+	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(runtime.shaderProperty.get());
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;
