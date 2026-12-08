@@ -9,7 +9,6 @@
 #include <cctype>
 #include <filesystem>
 #include <istream>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -181,25 +180,32 @@ namespace Util
 		return path;
 	}
 
-	/** @brief Lowercases a mesh path, writes every separator as @p a_separator and strips one leading `data/meshes/` or `meshes/`; does not validate. */
+	/** @brief Folder the game's model loader resolves model names under. */
+	constexpr std::string_view kMeshFolderName = "meshes";
+
+	/** @brief Longest valid mesh-relative path: the loader's MAX_PATH buffer holds the folder, a separator and a null. */
+	constexpr std::size_t kMaximumMeshPathLength = MAX_PATH - kMeshFolderName.size() - 2;
+
+	/** @brief Lowercases @p a_path with @p a_separator and returns it relative to `Data\meshes` as the game's model loader resolves it (leading `meshes`, else the first inner `meshes` folder unless the path starts with `m`, else the whole path); does not validate. */
 	inline std::string NormalizeMeshPath(std::string_view a_path, char a_separator)
 	{
 		std::string path = ToLowerAscii(a_path);
 		std::ranges::replace_if(path, [](char a_char) { return a_char == '/' || a_char == '\\'; }, a_separator);
-		const std::string separator(1, a_separator);
-		for (const auto& prefix : { "data" + separator + "meshes" + separator, "meshes" + separator }) {
-			if (path.starts_with(prefix)) {
-				path.erase(0, prefix.size());
-				break;
-			}
-		}
+		const std::string prefix = std::string(kMeshFolderName) + a_separator;
+		if (path.starts_with(prefix))
+			return path.substr(prefix.size());
+		if (path.starts_with(kMeshFolderName.front()))
+			return path;
+		for (std::size_t position = 1; position + prefix.size() <= path.size(); ++position)
+			if (path[position - 1] == a_separator && path.compare(position, prefix.size(), prefix) == 0)
+				return path.substr(position + prefix.size());
 		return path;
 	}
 
-	/** @brief True when @p a_normalizedPath is a nonempty `.nif` path no longer than @p a_maxLength, with no control or reserved characters and no empty, `.`, `..` or `.nif` segment. */
-	inline bool IsValidMeshPath(std::string_view a_normalizedPath, char a_separator, std::size_t a_maxLength = std::numeric_limits<std::size_t>::max()) noexcept
+	/** @brief True when @p a_normalizedPath is a nonempty `.nif` path relative to the meshes folder no longer than kMaximumMeshPathLength, with no control or reserved characters and no empty, `.`, `..` or `.nif` segment. */
+	inline bool IsValidMeshPath(std::string_view a_normalizedPath, char a_separator) noexcept
 	{
-		if (a_normalizedPath.empty() || a_normalizedPath.size() > a_maxLength)
+		if (a_normalizedPath.empty() || a_normalizedPath.size() > kMaximumMeshPathLength)
 			return false;
 		for (const char c : a_normalizedPath)
 			if (static_cast<unsigned char>(c) < ' ')

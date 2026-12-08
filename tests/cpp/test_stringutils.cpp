@@ -156,19 +156,40 @@ TEST_CASE("Only a leading pbr texture folder is stripped", "[stringutils]")
 	REQUIRE(Util::StripPbrTextureFolder("pbr\\b.dds") == "pbr\\b.dds");
 }
 
-TEST_CASE("Mesh paths normalize to the requested separator", "[stringutils]")
+TEST_CASE("Mesh paths resolve the way the game's model loader does", "[stringutils]")
 {
-	REQUIRE(Util::NormalizeMeshPath("Data/Meshes\\Armor\\Iron.NIF", '\\') == "armor\\iron.nif");
-	REQUIRE(Util::NormalizeMeshPath("meshes\\meshes\\a.nif", '\\') == "meshes\\a.nif");
-	REQUIRE(Util::NormalizeMeshPath("Meshes\\Armor\\Iron.NIF", '/') == "armor/iron.nif");
+	struct Case
+	{
+		std::string_view input;
+		std::string expected;
+	};
+	const Case cases[]{
+		{ R"(Data\Meshes\Armor\Iron.NIF)", "armor\\iron.nif" },
+		{ R"(C:\Skyrim\Data\Meshes\a.nif)", "a.nif" },
+		{ R"(clutter\meshes\pot.nif)", "pot.nif" },
+		{ R"(misc\meshes\a.nif)", "misc\\meshes\\a.nif" },
+		{ R"(meshes\meshes\a.nif)", "meshes\\a.nif" },
+		{ R"(Data\Meshes\data\meshes\a.nif)", "data\\meshes\\a.nif" },
+		{ R"(data\a.nif)", "data\\a.nif" },
+		{ R"(armor\iron.nif)", "armor\\iron.nif" },
+		{ R"(xmeshes\a.nif)", "xmeshes\\a.nif" },
+	};
+	for (const auto& [input, expected] : cases) {
+		REQUIRE(Util::NormalizeMeshPath(input, '\\') == expected);
+		std::string forward(expected);
+		std::ranges::replace(forward, '\\', '/');
+		REQUIRE(Util::NormalizeMeshPath(input, '/') == forward);
+	}
 }
 
-TEST_CASE("Mesh path validation honors the separator and length limit", "[stringutils]")
+TEST_CASE("Mesh path validation enforces relative paths within the meshes folder", "[stringutils]")
 {
 	REQUIRE(Util::IsValidMeshPath("armor\\iron.nif", '\\'));
 	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\\\iron.nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath("\\pot.nif", '\\'));
 	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\..\\iron.nif", '\\'));
-	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\iron.dds", '\\'));
-	REQUIRE(Util::IsValidMeshPath("a.nif", '\\', 5));
-	REQUIRE_FALSE(Util::IsValidMeshPath("ab.nif", '\\', 5));
+	REQUIRE_FALSE(Util::IsValidMeshPath("c:\\a.nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath("a.dds", '\\'));
+	REQUIRE(Util::IsValidMeshPath(std::string(Util::kMaximumMeshPathLength - 4, 'a') + ".nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath(std::string(Util::kMaximumMeshPathLength - 3, 'a') + ".nif", '\\'));
 }

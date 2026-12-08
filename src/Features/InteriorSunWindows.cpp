@@ -121,10 +121,10 @@ namespace
 		for (const auto& item : list) {
 			if (!item.is_string())
 				return false;
-			auto mesh = AssetPath(item.get_ref<const std::string&>().c_str(), "meshes/");
-			if (!mesh.ends_with(".nif"))
+			auto mesh = Util::NormalizeMeshPath(item.get_ref<const std::string&>(), '/');
+			if (!Util::IsValidMeshPath(mesh, '/'))
 				return false;
-			meshes.push_back(std::move(mesh));
+			meshes.push_back("meshes/" + mesh);
 		}
 		return true;
 	}
@@ -172,7 +172,10 @@ namespace
 	{
 		auto* base = ref ? ref->GetBaseObject() : nullptr;
 		auto* model = base ? base->As<RE::TESModel>() : nullptr;
-		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
+		const char* path = model ? model->GetModel() : nullptr;
+		if (!path || !*path)
+			return {};
+		return "meshes/" + Util::NormalizeMeshPath(path, '/');
 	}
 
 	float WindowGlowMultiplier(const RE::BSRenderPass* pass)

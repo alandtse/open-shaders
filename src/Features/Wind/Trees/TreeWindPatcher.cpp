@@ -33,7 +33,6 @@ namespace TreeWindPatcher
 	{
 		constexpr std::size_t kMaximumPatchFileSize = 1024 * 1024;
 		constexpr std::size_t kMaximumRulesPerFile = 4096;
-		constexpr std::size_t kMaximumModelPathLength = 260;
 		constexpr float kDefaultUpperBendRange = 100.0f;
 		constexpr float kDefaultMaximumDisplacementPercent = 3.0f;
 		constexpr float kDefaultTrunkGustInfluence = 0.5f;
@@ -239,20 +238,13 @@ namespace TreeWindPatcher
 
 		std::string NormalizeModelPath(std::string a_path)
 		{
-			a_path = Util::FixFilePath(a_path);
-			while (a_path.starts_with("./"))
-				a_path.erase(0, 2);
-			if (const auto meshesPosition = a_path.find("meshes/"); meshesPosition != std::string::npos)
-				a_path.erase(0, meshesPosition);
-			else
-				a_path.insert(0, "meshes/");
-			return a_path;
+			return "meshes/" + Util::NormalizeMeshPath(a_path, '/');
 		}
 
 		bool IsSafeModelPath(const std::string& a_path)
 		{
-			return a_path.size() <= kMaximumModelPathLength && a_path.starts_with("meshes/") && a_path.ends_with(".nif") &&
-			       a_path.find("../") == std::string::npos && a_path.find(':') == std::string::npos;
+			constexpr std::string_view prefix = "meshes/";
+			return a_path.starts_with(prefix) && Util::IsValidMeshPath(std::string_view(a_path).substr(prefix.size()), '/');
 		}
 
 		std::optional<float> ReadFloat(
