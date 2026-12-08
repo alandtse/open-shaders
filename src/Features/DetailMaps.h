@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Features/DetailMaps/RuleCache.h"
+
 struct DetailMaps : Feature
 {
 	virtual inline std::string GetName() override { return "Detail Maps"; }
@@ -74,19 +76,11 @@ private:
 		size_t file = 0;
 	};
 
-	struct Entry
-	{
-		RE::BSFixedString name;
-		int32_t rule = -1;
-		const RE::BSTextureSet* fallbackSet = nullptr;
-	};
-
 	bool HasContent() const { return !sets.empty() && !rules.empty(); }
 	bool ShouldPrecompile(uint32_t a_descriptor) const;
 	bool IsEligible(uint32_t a_descriptor) const;
 	void Reload();
 	json BuildStatus() const;
-	void ForgetLastRule();
 	void LoadSets();
 	void LoadRules();
 	int32_t FindRule(RE::BSRenderPass* a_pass);
@@ -97,10 +91,7 @@ private:
 	std::vector<Rule> rules;
 	std::vector<std::string> excludes;
 	std::vector<std::string> ruleErrors;
-	ankerl::unordered_dense::map<RE::NiSourceTexture*, Entry> entries;
-	RE::NiSourceTexture* lastDiffuse = nullptr;
-	const RE::BSTextureSet* lastSet = nullptr;
-	int32_t lastRule = -1;
+	DetailMapsRules::RuleCache<RE::NiSourceTexture, RE::BSTextureSet, RE::BSFixedString> ruleCache;
 	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
 	uint32_t passCount = 0;
 	uint32_t lastPassCount = 0;

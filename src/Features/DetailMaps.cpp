@@ -29,8 +29,7 @@ namespace
 	constexpr uint32_t DetailFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::DetailMaps);
 	constexpr uint32_t ReflectionsFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 	constexpr uint32_t TextureSlot = 23;
-	constexpr size_t MaxEntries = 8192;
-	constexpr int32_t NoMatch = -1;
+	using DetailMapsRules::NoMatch;
 	constexpr int32_t Excluded = -2;
 	constexpr uint32_t NoSet = std::numeric_limits<uint32_t>::max();
 	constexpr float MaxStrength = 4.0f;
@@ -253,15 +252,7 @@ void DetailMaps::Reload()
 	ruleErrors.clear();
 	LoadSets();
 	LoadRules();
-	entries.clear();
-	ForgetLastRule();
-}
-
-void DetailMaps::ForgetLastRule()
-{
-	lastDiffuse = nullptr;
-	lastSet = nullptr;
-	lastRule = NoMatch;
+	ruleCache.Clear();
 }
 
 int32_t DetailMaps::MatchRule(const char* a_path) const
@@ -288,26 +279,8 @@ int32_t DetailMaps::FindRule(RE::BSRenderPass* a_pass)
 	if (!diffuse)
 		return NoMatch;
 	RE::BSTextureSet* set = material->textureSet.get();
-	if (diffuse == lastDiffuse && set == lastSet)
-		return lastRule;
-
-	auto it = entries.find(diffuse);
-	if (it == entries.end() || it->second.name != diffuse->name || (it->second.fallbackSet && it->second.fallbackSet != set)) {
-		int32_t rule = MatchRule(diffuse->name.c_str());
-		const RE::BSTextureSet* fallbackSet = nullptr;
-		if (rule == NoMatch && set) {
-			rule = MatchRule(set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
-			fallbackSet = set;
-		}
-		if (entries.size() >= MaxEntries)
-			entries.clear();
-		it = entries.insert_or_assign(diffuse, Entry{ diffuse->name, std::max(rule, NoMatch), fallbackSet }).first;
-	}
-
-	lastDiffuse = diffuse;
-	lastSet = set;
-	lastRule = it->second.rule;
-	return lastRule;
+	const char* setPath = set ? set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
+	return ruleCache.Find(diffuse, diffuse->name, set, setPath, [this](const char* a_path) { return MatchRule(a_path); });
 }
 
 bool DetailMaps::ShouldPrecompile(uint32_t a_descriptor) const
@@ -415,9 +388,9 @@ void DetailMaps::Prepass()
 void DetailMaps::Reset()
 {
 	EndPass();
-	ForgetLastRule();
-	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
-		entries.clear();
+	ruleCache.ForgetLast();
+	if (!ruleCache.Empty() && globals::state->IsMainOrLoadingMenuOpen())
+		ruleCache.Clear();
 }
 
 void DetailMaps::SetupResources()
