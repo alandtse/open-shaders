@@ -576,9 +576,9 @@ void Effects11::RegisterUxActions()
 	auto& actions = Util::Actions::Registry::GetSingleton();
 	actions.RegisterAction(
 		"effects11.enabled", [this]() {
-			if (!loaded)
-				return State::Unavailable;
-			return PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11 ? State::Active : State::Inactive; },
+			if (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11)
+				return State::Active;
+			return loaded && PostProcessingMode::IsModeAvailable(PostProcessingMode::Mode::Effects11) ? State::Inactive : State::Unavailable; },
 		[this](bool a_active) {
 			if (!loaded)
 				return false;

@@ -206,14 +206,14 @@ than by simulating keys. Every method is safe from any thread and never waits
 for a frame. Ids are registered during `kPostPostLoad`, so enumerate them and
 set hotkey masks from `kDataLoaded` on.
 
-| Action id             | Target                                                              |
-| --------------------- | ------------------------------------------------------------------- |
-| `menu.main`           | The Open Shaders menu                                               |
-| `menu.editor`         | The CS Editor window                                                |
-| `overlay.performance` | The performance overlay                                             |
-| `effects.enabled`     | Open Shaders effects (the shader cache)                             |
-| `effects11.enabled`   | Effects 11 as the post-processing pipeline (Effects 11 builds only) |
-| `effects11.editor`    | The Effects 11 preset editor (Effects 11 builds only)               |
+| Action id             | Target                                                                            |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `menu.main`           | The Open Shaders menu                                                             |
+| `menu.editor`         | The CS Editor window                                                              |
+| `overlay.performance` | The performance overlay                                                           |
+| `effects.enabled`     | Open Shaders effects (the shader cache)                                           |
+| `effects11.enabled`   | Effects 11 as the post-processing pipeline; unavailable without a loadable preset |
+| `effects11.editor`    | The Effects 11 preset editor (Effects 11 builds only)                             |
 
 - `GetActionCount`/`GetActionId(index)` and `GetHotkeyCount`/`GetHotkeyId(index)`
   enumerate the ids, which stay valid for the process lifetime. More ids may be
