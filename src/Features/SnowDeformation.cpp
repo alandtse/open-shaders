@@ -3863,7 +3863,7 @@ bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 		// scene graph or retain pool pointers beyond the current draw.
 		constexpr float kLandTolerance = 6.0f;
 		const auto& position = poolRoot->world.translate;
-		auto* tes = RE::TES::GetSingleton();
+		auto tes = globals::game::tes;
 		float landZ = 0.0f;
 		if (!tes || !IsFinite(position) || !tes->GetLandHeight(position, landZ) ||
 			!std::isfinite(landZ) || std::abs(position.z - landZ) > kLandTolerance)
