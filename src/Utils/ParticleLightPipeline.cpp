@@ -342,9 +342,8 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
 		currentParticleLights.clear();
+		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 		std::swap(currentParticleLights, queuedParticleLights);
 		emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
 		// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
@@ -353,11 +352,14 @@ namespace ParticleLighting
 
 	void Pipeline::ClearEmitters()
 	{
-		std::lock_guard lock{ particleLightsQueueMutex };
 		currentParticleLights.clear();
-		queuedParticleLights.clear();
-		particleLightsReferences.clear();
-		emitterCount.store(0, std::memory_order_relaxed);
+		eastl::vector<ParticleLightInfo> retired;
+		{
+			std::lock_guard lock{ particleLightsQueueMutex };
+			retired.swap(queuedParticleLights);
+			particleLightsReferences.clear();
+			emitterCount.store(0, std::memory_order_relaxed);
+		}
 	}
 
 	void Pipeline::ClearBaselineLuminance()

@@ -52,8 +52,15 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         }
 
     def test_shared_llf_settings_remain_addressable(self):
-        for key in ("EnableParticleLights", "ParticleBrightness", "MaxParticlesPerEmitter",
-                    "JsonPlacedLightIntensity", "JsonPlacedLightsInteriorsOnly"):
+        for key in (
+            "EnableParticleLights", "EnableParticleLightsCulling",
+            "EnableParticleLightsDetection", "EnableParticleLightsOptimization",
+            "ParticleLightsSaturation", "ParticleBrightness", "ParticleRadius",
+            "BillboardBrightness", "BillboardRadius", "ParticleClusterThreshold",
+            "MaxParticlesPerEmitter", "MaxParticleDistance",
+            "JsonPlacedLightIntensity", "JsonPlacedLightsInteriorsOnly",
+            "JsonPlacedLightsPortalStrictOnly",
+        ):
             with self.subTest(key=key):
                 entry = self.entries_by_id[("LightLimitFix", "", key)]
                 self.assertEqual(entry["access"], f"settings.{key}")
