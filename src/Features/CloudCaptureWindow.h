@@ -9,22 +9,25 @@ struct CloudCaptureWindow
 
 	/** @brief Frames needed to redraw every face once. */
 	uint32_t framesPerCube = 6;
+	/** @brief Longest gap in captures that still counts as the same sky. */
+	uint32_t maxGapFrames = 240;
+
 	uint32_t lastCaptureFrame = kNeverCaptured;
 	/** @brief First frame of the current unbroken run of captures. */
 	uint32_t resumeFrame = kNeverCaptured;
 
-	/** @brief Records a face capture; the first one, or one after a gap of more than a cube, restarts the run. */
+	/** @brief Records a face capture; the first one, or one after a gap longer than maxGapFrames, restarts the run. */
 	void Record(uint32_t frame)
 	{
-		if (lastCaptureFrame == kNeverCaptured || frame - lastCaptureFrame > framesPerCube)
+		if (lastCaptureFrame == kNeverCaptured || frame - lastCaptureFrame > maxGapFrames)
 			resumeFrame = frame;
 		lastCaptureFrame = frame;
 	}
 
-	/** @brief True while the last capture is at most one cube old and a full cube was redrawn since the run began. */
+	/** @brief True while the last capture is at most maxGapFrames old and a full cube was redrawn since the run began. */
 	bool IsCurrent(uint32_t frame) const
 	{
-		return lastCaptureFrame != kNeverCaptured && frame - lastCaptureFrame <= framesPerCube &&
+		return lastCaptureFrame != kNeverCaptured && frame - lastCaptureFrame <= maxGapFrames &&
 		       frame - resumeFrame >= framesPerCube;
 	}
 };

@@ -226,28 +226,41 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 #	endif
 
-		float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
-		float3 directionalAmbientColor = vanillaDALC;
-
-#	if defined(IBL)
-		[branch] if (SharedData::iblSettings.EnableIBL)
+		float3 directionalAmbientColor = 0;
+#	if defined(RADIANCE_CASCADES)
+		[branch] if (rcActive)
 		{
-#		if defined(SKYLIGHTING)
-			float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
-			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse, positionWS.xyz);
-#		else
-			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS, positionWS.xyz);
-#		endif
+			// Split the diffuse target by its recorded ambient luminance, using its own chroma.
+			const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;
+			const float ambientShare = diffuseLuma > 0.0 ? saturate(MasksTexture[dispatchID.xy].z / diffuseLuma) : 0.0;
+			directionalAmbientColor = diffuseColor * ambientShare;
 		}
 #	endif
-
-		directionalAmbientColor *= albedo;
-		directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
-		directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
-		directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
-		directionalAmbientColor = max(0, directionalAmbientColor);
-
+#	if defined(SSGI)
+		// Preserve the existing native SSGI path when RC is inactive.
+		[branch] if (!rcActive)
 		{
+			float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
+			directionalAmbientColor = vanillaDALC;
+
+#		if defined(IBL)
+			[branch] if (SharedData::iblSettings.EnableIBL)
+			{
+#			if defined(SKYLIGHTING)
+				float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, normalWS, Skylighting::GetFadeOutFactor(positionMS));
+				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(vanillaDALC, -normalWS, skylightingDiffuse, positionWS.xyz);
+#			else
+				directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(vanillaDALC, -normalWS, positionWS.xyz);
+#			endif
+			}
+#		endif
+
+			directionalAmbientColor *= albedo;
+			directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
+			directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
+			directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
+			directionalAmbientColor = max(0, directionalAmbientColor);
+
 			float maxScale = 1.0;
 			if (directionalAmbientColor.x > 0.0)
 				maxScale = min(maxScale, diffuseColor.x / directionalAmbientColor.x);
@@ -257,13 +270,15 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 				maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
 			directionalAmbientColor *= maxScale;
 
-			diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
-			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
-			linDiffuseColor *= sqrt(multiBounceSSGIAo);
-			diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
-			diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * ambientVisibility);
-			linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
 		}
+#	endif
+		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
+		linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
+		if (!rcActive)
+			linDiffuseColor *= sqrt(multiBounceSSGIAo);
+		diffuseColor = Color::IrradianceToGamma(linDiffuseColor);
+		diffuseColor += Color::IrradianceToGamma(Color::IrradianceToLinear(directionalAmbientColor) * ambientVisibility);
+		linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
 
 		linDiffuseColor += ssgiIl * linAlbedo;
 	}

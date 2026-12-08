@@ -5,9 +5,9 @@
 //   sky    = sky visibility toward d (Skylighting's probe) * the game's directional ambient toward d
 //   bounce = the part of d hidden from the sky * sunlit surface radiance seen around d
 // The surfaces seen around d are found with short rays through Skylighting's sun visibility: a ray
-// that crosses sunlit air before running out ends on a surface the sun reaches. A cell in shade
+// that crosses sunlit air before running out ends on a surface the sun reaches (downward rays only). A cell in shade
 // (under an overhang, beside a cliff) so still gathers the sunlit ground beyond its own shadow.
-// Each surface faces back along the ray, tilted toward the sky, with the albedo the map holds for the cell.
+// Each surface faces back along the ray, tilted toward the sky, with the measured screen-average albedo.
 // Cells more than a cell below the terrain heightmap are never read and skip their rays.
 //
 // The grid is rebuilt every frame from the current Skylighting state, so it needs no history and
@@ -41,6 +41,8 @@ static const float3 kRays[kRayCount] = {
 static const uint kRaySteps = 5;
 static const float kRayDistances[kRaySteps] = { 2, 4, 7, 11, 16 };  // Skylighting cells, about 40 game units each
 
+static const float kReachBand = 3.0;
+
 float SunVisibility(int3 cellID, uint coarseCoverage)
 {
 	cellID = clamp(cellID, 0, (int3)SkyDims() - 1);
@@ -61,11 +63,12 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 
 	// The 2x2x2 Skylighting cells at the centre of this far cell's footprint.
 	const float3 div = (float3)SkyDims() / FarDims;
-	const int3 base = (int3)floor((dtid + 0.5) * div) - 1;
+	const float3 phase = (float3)Skylighting::FarPhase(FarDims);
+	const int3 base = (int3)floor((dtid + 0.5) * div - phase) - 1;
 
-	[branch] if ((FarTerrain & kTerrainHeight) != 0)
+	[branch] if (TerrainBound != 0)
 	{
-		const float3 topMS = (float3((dtid.xy + 0.5) / FarDims.xy, (dtid.z + 1.0) / FarDims.z) - 0.5) * SkyVolumeSize() + SharedData::skylightingSettings.PosOffset.xyz;
+		const float3 topMS = (float3((dtid.xy + 0.5) / FarDims.xy, (dtid.z + 1.0) / FarDims.z) - phase / SkyDims() - 0.5) * SkyVolumeSize() + SharedData::skylightingSettings.PosOffset.xyz;
 		const float3 topWS = topMS + FrameBuffer::CameraPosAdjust[0].xyz;
 		if (topWS.z < TerrainHeightAt(topWS.xy) - SkyVolumeSize().z / FarDims.z) {
 			[unroll] for (uint f = 0; f < 6; ++f)
@@ -75,7 +78,7 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 	}
 
 	const float3 volumeSize = SkyVolumeSize();
-	const float3 coarseCentreMS = ((dtid + 0.5) / FarDims - 0.5) * volumeSize + SharedData::skylightingSettings.PosOffset.xyz;
+	const float3 coarseCentreMS = ((dtid + 0.5) / FarDims - phase / SkyDims() - 0.5) * volumeSize + SharedData::skylightingSettings.PosOffset.xyz;
 	uint coarseCoverage = Skylighting::COVERAGE_UNKNOWN;
 	if (FarCoverageEnabled && SharedData::skylightingSettings.ZenithValid)
 		coarseCoverage = Skylighting::GetZenithCoverage(FarZenithDepth, coarseCentreMS);
@@ -116,14 +119,21 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 	// Sunlit surface seen along each ray: the brightest sun visibility the ray crosses, times the
 	// sun's cosine on a surface facing back along the ray and tilted up toward the sky.
 	const float3 L = SharedData::DirLightDirection.xyz;
-	const float3 centre = (dtid + 0.5) * div;
+	const float3 centre = (dtid + 0.5) * div - phase;
 	float rayLight[kRayCount];
 	[unroll] for (uint r = 0; r < kRayCount; ++r)
 	{
 		const float3 ray = kRays[r];
+		// Do not interpret sunlit air in horizontal or upward rays as lit terrain.
+		rayLight[r] = 0;
+		if (ray.z >= 0)
+			continue;
+		const float3 tilt = normalize(ray + float3(0, 0, 1.001));
+		const float open = saturate(SphericalHarmonics::FuncProductIntegral(sky, SphericalHarmonics::EvaluateCosineLobe(tilt)) * Math::INV_PI);
+		const float reach = lerp(kRayDistances[0], kRayDistances[kRaySteps - 1], open);
 		float lit = sun;
-		[loop] for (uint s = 0; s < kRaySteps && lit < 0.99; ++s)
-			lit = max(lit, SunVisibility((int3)floor(centre + ray * kRayDistances[s]), coarseCoverage));
+		[loop] for (uint s = 0; s < kRaySteps && lit < 0.99 && kRayDistances[s] < reach + kReachBand; ++s)
+			lit = max(lit, SunVisibility((int3)floor(centre + ray * kRayDistances[s]), coarseCoverage) * saturate(1.0 + (reach - kRayDistances[s]) / kReachBand));
 		const float3 facing = float3(-ray.xy, 1.0 - ray.z);
 		const float facingLength = length(facing);
 		const float3 surfaceNormal = facingLength > 1e-3 ? facing / max(facingLength, 1e-3) : -ray;
@@ -135,7 +145,7 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 	// scene the near layer samples.
 	const float3 sunLight = SunLight();
 	const float3 cellMS = coarseCentreMS;
-	const float3 albedo = BounceAlbedoAt(cellMS);
+	const float3 albedo = BounceAlbedo();
 
 	static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 	[unroll] for (uint f = 0; f < 6; ++f)

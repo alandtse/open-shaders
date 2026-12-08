@@ -16,7 +16,8 @@ TEST_CASE("Cloud occlusion is current only after a full cube of captures", "[clo
 	window.Record(8);
 	CHECK(window.IsCurrent(8));
 	CHECK(window.IsCurrent(8 + window.framesPerCube));
-	CHECK_FALSE(window.IsCurrent(9 + window.framesPerCube));
+	CHECK(window.IsCurrent(8 + window.maxGapFrames));
+	CHECK_FALSE(window.IsCurrent(9 + window.maxGapFrames));
 }
 
 TEST_CASE("Cloud occlusion waits for a new cube after a capture gap", "[cloud-shadows]")
@@ -50,7 +51,8 @@ TEST_CASE("Scheduled reflection pauses preserve cloud occlusion until a real cap
 	}
 	window.Record(clock.Frame(96));
 	CHECK(window.IsCurrent(clock.Frame(96)));
-	CHECK_FALSE(window.IsCurrent(clock.Frame(103)));
-	window.Record(clock.Frame(104));
-	CHECK_FALSE(window.IsCurrent(clock.Frame(104)));
+	CHECK(window.IsCurrent(clock.Frame(103)));
+	CHECK_FALSE(window.IsCurrent(clock.Frame(97 + window.maxGapFrames)));
+	window.Record(clock.Frame(97 + window.maxGapFrames));
+	CHECK_FALSE(window.IsCurrent(clock.Frame(97 + window.maxGapFrames)));
 }

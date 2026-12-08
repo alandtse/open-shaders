@@ -5,6 +5,15 @@
 
 namespace Skylighting
 {
+	// World-aligned coarse grid offset, in fine-probe cells.
+	uint3 FarPhase(uint3 farDims)
+	{
+		const uint3 dims = max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1));
+		const uint3 coarse = max(farDims, uint3(1, 1, 1));
+		const uint3 div = max(dims / coarse, uint3(1, 1, 1));
+		return all(dims % coarse == 0) ? SharedData::skylightingSettings.ArrayOrigin.xyz % div : uint3(0, 0, 0);
+	}
+
 	/** @brief Zenith coverage: open sky above, an occluder above, or outside the zenith capture. COVERAGE_UNKNOWN matches Skylighting::COVERAGE_UNKNOWN in C++. */
 	const static uint COVERAGE_OPEN = 0;
 	const static uint COVERAGE_COVERED = 1;

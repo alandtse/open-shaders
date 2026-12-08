@@ -5,6 +5,7 @@
 #include "Deferred.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
+#include "Features/RadianceReflections.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
@@ -36,7 +37,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FarLayer,
 	FarBounce,
 	FarSky,
-	FarTerrain,
 	FarMeasureAlbedo,
 	TracedAmbient,
 	ReplaceAmbient,
@@ -245,14 +245,9 @@ void RadianceCascades::DrawSettings()
 		ImGui::Text("%s", T(TKEY("far_enabled_tooltip"), "Light from beyond the screen-space reach, from probes on Skylighting's grid. Needs Skylighting; outdoors only."));
 	if (settings.Enabled && settings.FarLayer && !skyAvailable)
 		ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_PlotHistogram], "%s", T(TKEY("far_needs_skylighting"), "Far layer inactive: Skylighting is not loaded."));
-	ImGui::Checkbox(T(TKEY("far_terrain"), "Trace Terrain"), &settings.FarTerrain);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("far_terrain_tooltip"), "Rays that leave the screen continue over the terrain heightmap from Terrain Shadows, so sunlit slopes and ground off screen light shaded surfaces such as the underside of a cliff. Outdoors only; needs a heightmap for the worldspace."));
-	if (settings.Enabled && settings.FarTerrain && !Util::IsInterior() && !TerrainTraceActive())
-		ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_PlotHistogram], "%s", T(TKEY("far_terrain_inactive"), "Terrain tracing inactive: Terrain Shadows is not loaded or has no heightmap for this worldspace."));
 	ImGui::Checkbox(T(TKEY("far_measure_albedo"), "Measure Albedo From Screen"), &settings.FarMeasureAlbedo);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("far_measure_albedo_tooltip"), "Light bounced in from off screen takes the colour the ground had where the camera saw it, so a snowfield keeps bouncing white light after you turn away and dark rock stays dark. Places not seen yet use the average colour on screen. Bounce Albedo is used when this is off."));
+		ImGui::Text("%s", T(TKEY("far_measure_albedo_tooltip"), "Uses a smoothed screen-wide ground albedo for diffuse far lighting. The spatial cache is retained for terrain reflections. Bounce Albedo is used when this is off."));
 	ImGui::SliderFloat(T(TKEY("far_bounce"), "Bounce Albedo"), &settings.FarBounce, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("far_bounce_tooltip"), "How bright the sunlit surroundings are assumed to be. Sets the strength of sunlight bounced in from off screen, such as sunlit ground lighting the underside of a cliff."));
@@ -337,8 +332,6 @@ void RadianceCascades::ReleaseResources()
 		item = nullptr;
 	for (auto& item : srvRadianceMips)
 		item = nullptr;
-	texGroundAlbedo.reset();
-	uavGroundAlbedoMip0 = nullptr;
 	for (auto& item : texCascade)
 		item.reset();
 	for (auto& item : texCascadeMoment)
@@ -440,24 +433,8 @@ bool RadianceCascades::EnsureResources()
 			Util::SetResourceName(srvRadianceMips[mip].get(), (viewName + " SRV").c_str());
 		}
 
-		// Ground albedo is averaged by GenerateMips down to 1x1, so it gets the full chain and a hand-made mip-0 UAV.
-		groundAlbedoMips = 1;
-		while ((std::max(outputSize[0], outputSize[1]) >> groundAlbedoMips) > 0)
-			++groundAlbedoMips;
-		texGroundAlbedo = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, groundAlbedoMips, "RadianceCascades::GroundAlbedo", true);
-		{
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
-				.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MipSlice = 0 }
-			};
-			DX::ThrowIfFailed(device->CreateUnorderedAccessView(texGroundAlbedo->resource.get(), &uavDesc, uavGroundAlbedoMip0.put()));
-			Util::SetResourceName(uavGroundAlbedoMip0.get(), "RadianceCascades::GroundAlbedo UAV mip0");
-		}
-
-		// Albedo map: five fixed-point sums per world cell for the splat, and the ping-ponged running
-		// averages with one extra row for the screen-wide average.
-		texAlbedoSplat = MakeTexture(kAlbedoCells * 5, kAlbedoCells, DXGI_FORMAT_R32_UINT, 1, "RadianceCascades::AlbedoSplat");
+		// Fixed-point splat sums, including a row for the screen-wide average.
+		texAlbedoSplat = MakeTexture(kAlbedoCells * 5, kAlbedoCells + 1, DXGI_FORMAT_R32_UINT, 1, "RadianceCascades::AlbedoSplat");
 		texAlbedoMap[0] = MakeTexture(kAlbedoCells, kAlbedoCells + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AlbedoMapA");
 		texAlbedoMap[1] = MakeTexture(kAlbedoCells, kAlbedoCells + 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::AlbedoMapB");
 		albedoMapValid = false;
@@ -871,10 +848,10 @@ bool RadianceCascades::FarLayerActive() const
 	return settings.FarLayer && farCS && texFar && !Util::IsInterior() && skyAvailable;
 }
 
-bool RadianceCascades::TerrainTraceActive() const
+bool RadianceCascades::TerrainHeightmapReady() const
 {
 	auto& terrainShadows = globals::features::terrainShadows;
-	return settings.FarTerrain && !Util::IsInterior() && terrainShadows.loaded && terrainShadows.IsHeightMapReady() &&
+	return !Util::IsInterior() && terrainShadows.loaded && terrainShadows.IsHeightMapReady() &&
 	       terrainShadows.texHeightMap && terrainShadows.texHeightMap->srv;
 }
 
@@ -1158,18 +1135,20 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	cb.FarZenithEnabled = farZenithActive;
 	cb.FarCoverageEnabled = farCoverageActive;
 	auto& terrainShadows = globals::features::terrainShadows;
-	const bool terrainActive = TerrainTraceActive();
-	const bool sunProbes = terrainActive && skylighting.shadows;
-	const bool offscreenActive = farActive || terrainActive;
-	cb.FarTerrain = (terrainActive ? 1u : 0u) | (sunProbes ? 2u : 0u) | (terrainActive && terrainShadows.IsShadowMapReady() ? 4u : 0u);
+	const bool terrainHeightmapReady = TerrainHeightmapReady();
+	const bool terrainActive = farActive && terrainHeightmapReady;
+	cb.TerrainBound = terrainActive ? 1u : 0u;
 	if (terrainActive) {
 		const auto terrainData = terrainShadows.GetCommonBufferData();
 		cb.TerrainHeightRange[0] = terrainData.ZRange.x;
 		cb.TerrainHeightRange[1] = terrainData.ZRange.y;
 	}
-	cb.GroundAlbedoMip = offscreenActive && settings.FarMeasureAlbedo && AlbedoMapReady() ? groundAlbedoMips - 1 : 0u;
+	// Keep the spatial albedo map available for RR/water even when the diffuse far layer is off.
+	const auto& rr = globals::features::radianceReflections;
+	const bool reflectionAlbedo = terrainHeightmapReady && rr.loaded && rr.settings.Enabled && (rr.settings.Terrain || rr.settings.WaterTerrain);
+	cb.MeasureAlbedo = (farActive || reflectionAlbedo) && settings.FarMeasureAlbedo && AlbedoMapReady() ? 1u : 0u;
 	const void* albedoWorld = nullptr;
-	if (cb.GroundAlbedoMip != 0) {
+	if (cb.MeasureAlbedo != 0) {
 		if (auto tes = globals::game::tes)
 			albedoWorld = tes->GetRuntimeData2().worldSpace;
 		const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
@@ -1187,7 +1166,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	const bool inInterior = Util::IsInterior();
 	if (inInterior != previousInterior)
 		interiorNeedsReset = true;
-	const bool measureAlbedo = cb.GroundAlbedoMip != 0;
+	const bool measureAlbedo = cb.MeasureAlbedo != 0;
 	if (inInterior != previousInterior || farActive != previousFarActive || farZenithActive != previousFarZenithActive ||
 		farCoverageActive != previousFarCoverageActive || interiorActive != previousInteriorActive || terrainActive != previousTerrainActive || measureAlbedo != previousMeasureAlbedo)
 		hasHistory = false;
@@ -1274,17 +1253,15 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			skylighting.coverage,
 			skylighting.zenithDepth,
 		};
-		ID3D11UnorderedAccessView* uavs[] = { depthNormal->uav.get(), uavRadianceMips[0].get(), texDepthSlope->uav.get(), measureAlbedo ? uavGroundAlbedoMip0.get() : nullptr };
+		ID3D11UnorderedAccessView* uavs[] = { depthNormal->uav.get(), uavRadianceMips[0].get(), texDepthSlope->uav.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetShaderResources(76, 2, iblSRVs);
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 		// Under dynamic resolution only the top-left WorkSize region is written; clear the rest so
 		// its stale contents never reach the mip chain.
 		if (workW < outputSize[0] || workH < outputSize[1]) {
 			const float zero[4] = {};
 			context->ClearUnorderedAccessViewFloat(uavRadianceMips[0].get(), zero);
-			if (measureAlbedo)
-				context->ClearUnorderedAccessViewFloat(uavGroundAlbedoMip0.get(), zero);
 		}
 		context->CSSetShader(prepCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
@@ -1292,8 +1269,6 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		context->CSSetShaderResources(76, 2, nullPair);
 		BuildRadianceMips();
 		if (measureAlbedo) {
-			context->GenerateMips(texGroundAlbedo->srv.get());
-
 			// Albedo map: splat this frame's surfaces into their world cells, then fold them into the running averages.
 			const UINT zero[4] = {};
 			context->ClearUnorderedAccessViewUint(texAlbedoSplat->uav.get(), zero);
@@ -1306,9 +1281,9 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			unbind();
 
 			albedoMapCurrent ^= 1;
-			ID3D11ShaderResourceView* mapSRVs[] = { texAlbedoMap[albedoMapCurrent ^ 1]->srv.get(), texAlbedoSplat->srv.get(), texGroundAlbedo->srv.get() };
+			ID3D11ShaderResourceView* mapSRVs[] = { texAlbedoMap[albedoMapCurrent ^ 1]->srv.get(), texAlbedoSplat->srv.get() };
 			ID3D11UnorderedAccessView* mapUAVs[] = { texAlbedoMap[albedoMapCurrent]->uav.get() };
-			context->CSSetShaderResources(0, 3, mapSRVs);
+			context->CSSetShaderResources(0, 2, mapSRVs);
 			context->CSSetUnorderedAccessViews(0, 1, mapUAVs, nullptr);
 			context->CSSetShader(albedoMapCS.get(), nullptr, 0);
 			context->Dispatch((kAlbedoCells + 7) / 8, (kAlbedoCells + 1 + 7) / 8, 1);
@@ -1391,14 +1366,6 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 				srvs[13] = skylighting.probes;
 			if (farActive && (top || c == 0))
 				srvs[14] = texFar->srv.get();
-			if (offscreenActive && (top || c == 0))
-				srvs[24] = texAlbedoMap[albedoMapCurrent]->srv.get();
-			if (terrainActive && (top || c == 0)) {
-				srvs[15] = terrainShadows.texHeightMap->srv.get();
-				srvs[16] = terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight->srv.get() : nullptr;
-				if (sunProbes)
-					srvs[18] = skylighting.shadows;
-			}
 			srvs[21] = farZenithActive ? skylighting.zenithDepth : nullptr;
 			srvs[22] = skylighting.coverage;
 			srvs[23] = skylighting.zenithDepth;

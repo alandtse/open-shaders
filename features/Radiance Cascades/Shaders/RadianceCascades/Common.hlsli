@@ -59,8 +59,8 @@ cbuffer RCPerPass : register(b1)
 	uint DetailAO;          // 1 when the full-resolution traced AO (CORTAO) is bound for the upsample
 	float DetailAOHistory;  // share of last frame's traced AO kept; 0 without usable history
 
-	uint FarTerrain;            // kTerrainHeight, kTerrainSunProbes: what the off-screen terrain trace has bound
-	uint GroundAlbedoMip;       // 1x1 mip of the on-screen albedo average; 0 when the bounce albedo is not measured (no albedo map either)
+	uint TerrainBound;          // terrain heightmap is bound for far-layer underground rejection
+	uint MeasureAlbedo;         // measured screen average for GI; spatial cells remain available to RR/water
 	float2 TerrainHeightRange;  // world z of heightmap values 0 and 1
 
 	float InteriorReach;  // indoors, distance past which the screen trace leaves light to the interior probes; 0 = no limit
@@ -76,8 +76,6 @@ static const float kSkyViewZ = 1e7;
 static const float kFirstPersonDepth = 16.5;  // view depth below which a pixel is the first-person body or weapon; mirrors LightLimitFix::CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH
 static const uint kEnvSkylighting = 1;
 static const uint kEnvIBL = 2;
-static const uint kTerrainHeight = 1;
-static const uint kTerrainSunProbes = 2;
 uint3 SkyDims() { return max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1)); }
 float3 SkyVolumeSize() { return max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5); }
 static const uint kProbeSpacing0 = 2;
@@ -87,7 +85,7 @@ uint ProbeSpacing0() { return kProbeSpacing0; }
 // Albedo map: top-down world cells around the camera, stored toroidally; row kAlbedoCells holds the
 // smoothed screen-wide average in texel 0. Mirrors RadianceCascades::kAlbedoCells.
 static const int kAlbedoCells = 256;
-static const float kAlbedoCellSize = 64.0;  // game units; the map reaches past the terrain trace's 8000
+static const float kAlbedoCellSize = 64.0;  // game units; shared with terrain reflections
 static const float kAlbedoSplatScale = 1024.0;
 static const float kAlbedoHistory = 20.0;   // frames of weight an albedo map cell averages over
 static const float kAlbedoConfident = 8.0;  // accumulated weight at which a cell no longer leans on the screen-wide average

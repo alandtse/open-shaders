@@ -9,11 +9,12 @@
 Texture2D<float4> DepthNormal : register(t0);
 Texture2D<float4> SrcAlbedo : register(t1);
 
-RWTexture2D<uint> OutSplat : register(u0);  // texel (5 x + c, y) of map texel (x, y): c 0-2 albedo x weight x edge, 3 weight x edge, 4 weight
+RWTexture2D<uint> OutSplat : register(u0);  // texel (5 x + c, y) of map texel (x, y): c 0-2 albedo x weight x edge, 3 weight x edge, 4 weight; final row: screen totals
 
 groupshared uint gKeyThread;
 groupshared int2 gKeyCell;
 groupshared uint gSum[5];
+groupshared uint gScreen[4];
 
 static const float kEdgeBand = 0.1;  // share of the screen at each border over which a pixel's say in its cell fades in
 
@@ -30,6 +31,8 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 		gKeyThread = 64;
 		[unroll] for (uint c = 0; c < 5; ++c)
 			gSum[c] = 0;
+		[unroll] for (uint c = 0; c < 4; ++c)
+			gScreen[c] = 0;
 	}
 	GroupMemoryBarrierWithGroupSync();
 
@@ -38,6 +41,7 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 	bool valid = inside && dn.x >= kFirstPersonDepth && dn.x > SharedData::CameraData.y && dn.x <= 1e6;
 	int2 cell = 0;
 	uint4 value = 0;
+	uint4 screen = 0;
 	uint raw = 0;
 	[branch] if (valid)
 	{
@@ -51,6 +55,9 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 		const float edge = saturate(min(border.x, border.y) / kEdgeBand);
 		value = (uint4)round(float4(albedo * weight, weight) * (edge * kAlbedoSplatScale));
 		raw = (uint)round(weight * kAlbedoSplatScale);
+		// The global totals include visible surfaces outside the spatial cache.
+		const float screenScale = min(64.0, 2.0e9 / max((float)WorkSize.x * WorkSize.y, 1.0) / 1.1);
+		screen = (uint4)round(float4(albedo * weight, weight) * screenScale);
 		valid = AlbedoCellInMap(cell);
 	}
 	if (valid)
@@ -61,6 +68,8 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 	GroupMemoryBarrierWithGroupSync();
 
 	const bool hasKey = gKeyThread < 64;
+	[unroll] for (uint c = 0; c < 4; ++c)
+		InterlockedAdd(gScreen[c], screen[c]);
 	if (valid) {
 		if (all(cell == gKeyCell)) {
 			[unroll] for (uint c = 0; c < 4; ++c)
@@ -70,6 +79,10 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 			AddToCell(cell, value, raw);
 	}
 	GroupMemoryBarrierWithGroupSync();
-	if (gi == 0 && hasKey)
-		AddToCell(gKeyCell, uint4(gSum[0], gSum[1], gSum[2], gSum[3]), gSum[4]);
+	if (gi == 0) {
+		if (hasKey)
+			AddToCell(gKeyCell, uint4(gSum[0], gSum[1], gSum[2], gSum[3]), gSum[4]);
+		[unroll] for (uint c = 0; c < 4; ++c)
+			InterlockedAdd(OutSplat[uint2(c, kAlbedoCells)], gScreen[c]);
+	}
 }

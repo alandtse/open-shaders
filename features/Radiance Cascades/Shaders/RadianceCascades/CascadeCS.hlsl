@@ -25,12 +25,6 @@ Texture3D<float3> FarRadiance : register(t14);  // exterior far layer, six ambie
 Texture2D<float> FarZenithDepth : register(t21);
 #include "RadianceCascades/FarLayer.hlsli"
 
-Texture2D<float> TerrainHeight : register(t15);
-#define TERRAIN_SHADOW_REGISTER t16
-Texture2D<float4> AlbedoMap : register(t24);           // AlbedoMapCS
-Texture3D<float> SunVisibilityProbes : register(t18);  // Skylighting's sun visibility, 1 = sunlit
-#include "RadianceCascades/Terrain.hlsli"
-
 Texture2D<float> ParentShare : register(t20);
 
 RWTexture2D<float4> OutCascade : register(u0);
@@ -128,71 +122,10 @@ float3 InteriorRadiance(float3 P, float3 N, float3 direction)
 	return sum * norm * InteriorStrength;
 }
 
-// Skylighting's sun visibility at a camera-relative world position; 1 outside its volume or unbound.
-float SunVisibilityAt(float3 positionMS)
+// Outdoor off-screen diffuse GI comes only from the Skylighting far layer.
+float3 OffscreenRadiance(float3 P, float3 N, float3 direction, float jitter)
 {
-	const float3 cell = (positionMS - SharedData::skylightingSettings.PosOffset.xyz) / SkyVolumeSize() * SkyDims() + SkyDims() * 0.5;
-	if ((FarTerrain & kTerrainSunProbes) == 0 || any(cell < 0) || any(cell >= (float3)SkyDims()))
-		return 1.0;
-	if (!SharedData::skylightingSettings.ShadowDataAvailable)
-		return 1.0;
-	return SunVisibilityProbes[((uint3)cell + SharedData::skylightingSettings.ArrayOrigin.xyz) % SkyDims()];
-}
-
-static const float kTerrainMaxFootprint = 2048.0;
-static const float2 kFootprintTaps[5] = { float2(0, 0), float2(0.5, 0.5), float2(-0.5, 0.5), float2(0.5, -0.5), float2(-0.5, -0.5) };
-
-// Light arriving from off screen outdoors along direction at view-space position P on a surface
-// with normal N from the terrain the ray reaches. coneAngle is the width the ray stands for; the hit
-// is lit as the average over the patch of terrain that cone covers. a is 1 when the ray reaches no
-// terrain and the far layer has to supply the light instead.
-float4 TerrainLight(float3 P, float3 N, float3 direction, float coneAngle)
-{
-	bool terrainHit = false;
-	float3 originWS = 0;
-	float3 hitWS = 0;
-	[branch] if ((FarTerrain & kTerrainHeight) != 0)
-	{
-		const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
-		const float3 dWS = normalize(FrameBuffer::ViewToWorld(direction, false));
-		originWS = FrameBuffer::ViewToWorld(P) + nWS * 16.0 + FrameBuffer::CameraPosAdjust[0].xyz;
-		terrainHit = TraceTerrain(originWS, dWS, hitWS);
-	}
-	float4 result = float4(0, 0, 0, 1);
-	[branch] if (terrainHit)
-	{
-		const float footprint = min(distance(hitWS, originWS) * coneAngle, kTerrainMaxFootprint);
-		const float3 n = TerrainNormalAt(hitWS.xy, footprint * 0.5);
-		const float3 above = float3(0, 0, SkyVolumeSize().z / SkyDims().z) - FrameBuffer::CameraPosAdjust[0].xyz;
-		float sun = 0;
-		[unroll] for (uint k = 0; k < 5; ++k)
-		{
-			const float2 xy = hitWS.xy + kFootprintTaps[k] * footprint;
-			const float height = TerrainHeightAt(xy);
-			const float3 tapWS = float3(xy, height < -1e8 ? hitWS.z : height);
-			sun += TerrainShadowSafe(tapWS + n * 32.0, samplerLinearClamp) * SunVisibilityAt(tapWS + above);
-		}
-		const float3 hitMS = hitWS - FrameBuffer::CameraPosAdjust[0].xyz;
-		const float3 albedo = BounceAlbedoAt(hitMS);
-		float3 L = TerrainRadiance(n, hitMS, sun * 0.2, albedo);
-		// The extra bounces on-screen ground gets from last frame's indirect light (PrepCS), with the
-		// far layer along the slope's normal standing in for that light, so ground keeps its
-		// brightness as it leaves the screen.
-		[branch] if (FarEnabled && MultiBounce > 0)
-			L += FarLightMS(hitMS, n, n) * (albedo * MultiBounce * min(Strength, 1.0));
-		result = float4(L, 0.0);
-	}
-	return result;
-}
-
-// Off-screen light outdoors: the terrain the ray reaches, else the far layer at P.
-float3 OffscreenRadiance(float3 P, float3 N, float3 direction, float coneAngle)
-{
-	const float4 terrain = TerrainLight(P, N, direction, coneAngle);
-	float3 L = terrain.rgb;
-	[branch] if (FarEnabled && terrain.a > 0)
-		L += terrain.a * FarLight(P, N, direction);
-	return L;
+	return FarEnabled ? FarLight(P, N, direction, jitter) : 0;
 }
 
 float3 SliceTangent(float3 P, float3 N, float3 rayStep)
@@ -271,7 +204,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	const float4 dn = DepthNormal[probePixel];
 	const float viewZ = dn.x;
 	const bool firstPerson = viewZ < kFirstPersonDepth;
-	const bool outdoorOffscreen = FarEnabled || FarTerrain != 0;
+	const bool outdoorOffscreen = FarEnabled != 0;
 	float3 N = dn.yzw;
 	const float3 P = WorkToViewPosition(probePixel + 0.5, viewZ);
 	[branch] if (ProbeSpacing > kProbeSpacing0 && viewZ > SharedData::CameraData.y && viewZ <= 1e6)
@@ -470,7 +403,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 					L = InteriorRadiance(P, N, direction);
 				else
 				{
-					L = outdoorOffscreen ? OffscreenRadiance(P, N, direction, max(Math::TAU / dirCount, openShare * Math::HALF_PI)) : 0;
+					L = outdoorOffscreen ? OffscreenRadiance(P, N, direction, jitter) : 0;
 					if (OutdoorCacheActive)
 						L += InteriorRadiance(P, N, direction);
 				}
@@ -492,7 +425,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 			L = InteriorRadiance(P, N, direction);
 		else if (outdoorOffscreen)
 		{
-			L = OffscreenRadiance(P, N, direction, max(Math::TAU / dirCount, share * Math::HALF_PI));
+			L = OffscreenRadiance(P, N, direction, jitter);
 		}
 		if (OutdoorCacheActive)
 			L += InteriorRadiance(P, N, direction);

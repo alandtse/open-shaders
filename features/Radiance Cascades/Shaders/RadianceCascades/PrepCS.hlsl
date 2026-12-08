@@ -5,9 +5,7 @@
 // Last frame's indirect light times albedo is added on top, so light keeps bouncing over frames;
 // it is reprojected only from texels at this surface's depth and facing (the resolve's test), so it
 // never leaks across disocclusions or creases; an uncovered pixel takes it from the same surface beside it.
-// It also writes the albedo of each surface, weighted toward ground that faces the sky; its mip chain
-// averages to the screen-wide albedo the albedo map falls back to (AlbedoMapCS).
-// The radiance's mips are built afterwards by DownsampleCS, the albedo's by the runtime.
+// The radiance's mips are built afterwards by DownsampleCS.
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -37,7 +35,6 @@ Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid vie
 RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
 RWTexture2D<float4> OutRadiance : register(u1);
 RWTexture2D<float2> OutDepthSlope : register(u2);    // change of 1 / view z per work pixel in x and y, relative to its value
-RWTexture2D<float4> OutGroundAlbedo : register(u3);  // rgb: linear albedo times a, a: weight; left unbound when not measured
 
 static const float kMaxSlope = 0.1;
 
@@ -106,7 +103,6 @@ float RelativeSlope(float centre, float before, float after)
 		OutDepthNormal[dtid.xy] = float4(kSkyViewZ, normal);
 		OutRadiance[dtid.xy] = 0;
 		OutDepthSlope[dtid.xy] = 0;
-		OutGroundAlbedo[dtid.xy] = 0;
 		return;
 	}
 
@@ -123,7 +119,6 @@ float RelativeSlope(float centre, float before, float after)
 	// The first-person body and weapon are not part of the world: they neither light it nor colour its bounce.
 	if (viewZ < kFirstPersonDepth) {
 		OutRadiance[dtid.xy] = 0;
-		OutGroundAlbedo[dtid.xy] = 0;
 		return;
 	}
 
@@ -208,7 +203,4 @@ float RelativeSlope(float centre, float before, float after)
 		radiance = 0;
 	OutRadiance[dtid.xy] = float4(min(max(radiance, 0), 65504.0) * coverage, coverage);
 
-	const float upward = saturate(FrameBuffer::ViewToWorld(normal, false).z);
-	const float groundWeight = 0.1 + upward * upward;
-	OutGroundAlbedo[dtid.xy] = float4(ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb / Color::PBRLightingScale) * groundWeight, groundWeight);
 }
