@@ -119,6 +119,7 @@ namespace DX12Native
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
 			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
 		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
+		bool HasOffer(uint32_t frame) const;
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
 		void Discard(uint32_t frame);
 		// Poll at producer hooks, join CPU command submission only at consumption or reset.

@@ -953,6 +953,11 @@ namespace DX12Native
 		}
 	}
 
+	bool ShadowMaskTrace::HasOffer(uint32_t frame) const
+	{
+		return (pending && pending->slot->frame == frame) || (current && current->frame == frame);
+	}
+
 	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const
 	{
 		const auto slot = pending && pending->slot->frame == frame ? pending->slot : Get(frame);

@@ -701,7 +701,7 @@ namespace DX12Native
 	public:
 		~NativeCharacterCasters()
 		{
-			FinishActorWork(true);
+			CancelActorWork();
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
@@ -845,10 +845,12 @@ namespace DX12Native
 		}
 
 		uint64_t MoverRevision() const { return moverRevision; }
+		uint64_t ActorRevision() const { return actorRevision; }
+		bool HasCompletedActorWork(uint32_t scope) const { return pendingActors && pendingActors->scope == scope && pendingActors->done.load(std::memory_order_acquire); }
 
 		void Reset()
 		{
-			FinishActorWork(true);
+			CancelActorWork();
 			++moverRevision;
 			refreshedMoverFrame = UINT32_MAX;
 			combined.reset();
@@ -1142,40 +1144,26 @@ namespace DX12Native
 			}
 		}
 
-		void FinishActorWork(bool cancel = false)
+		void CancelActorWork()
 		{
 			if (!pendingActors)
 				return;
 			auto work = std::move(pendingActors);
-			if (!work->done.load(std::memory_order_acquire)) {
-				if (cancel) {
-					if (!work->started.exchange(true, std::memory_order_acq_rel)) {
-						for (auto& input : work->inputs) {
-							input.pendingParts.clear();
-							input.snapshot = {};
-						}
-						work->done.store(true, std::memory_order_release);
-						work->done.notify_all();
-						if (auto scheduler = work->scheduler.lock())
-							scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
-					}
-				} else {
-					RunActorWork(this, work);
-				}
-				if (!work->done.load(std::memory_order_acquire)) {
-					ZoneScopedN("DX12::Characters::WaitForSubmission");
-					work->done.wait(false, std::memory_order_acquire);
-				}
-			}
-			if (cancel)
+			if (work->done.load(std::memory_order_acquire))
 				return;
-			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
-				auto& input = work->inputs[group];
-				if (input.attempted) {
-					rejectedParts += input.rejected;
-					actorFrames[group] = std::move(input.result);
-					failure = std::move(input.failure);
+			if (!work->started.exchange(true, std::memory_order_acq_rel)) {
+				for (auto& input : work->inputs) {
+					input.pendingParts.clear();
+					input.snapshot = {};
 				}
+				work->done.store(true, std::memory_order_release);
+				work->done.notify_all();
+				if (auto scheduler = work->scheduler.lock())
+					scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
+			}
+			if (!work->done.load(std::memory_order_acquire)) {
+				ZoneScopedN("DX12::Characters::WaitForTeardown");
+				work->done.wait(false, std::memory_order_acquire);
 			}
 		}
 

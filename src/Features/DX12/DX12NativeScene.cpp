@@ -46,7 +46,8 @@ namespace
 		float jitterX = 0.0f, jitterY = 0.0f;
 		bool jittered = false;
 	};
-	thread_local WorldCameraObservation worldCameraObservation;
+	thread_local WorldCameraObservation worldCameraObservation, visibilityOfferCamera;
+	thread_local uint32_t visibilityOfferWidth = 0, visibilityOfferHeight = 0;
 	thread_local bool cameraPublicationInProgress = false;
 
 	bool SameView(const RE::BSGraphics::ViewData& a, const RE::BSGraphics::ViewData& b)
@@ -105,10 +106,10 @@ namespace
 		return true;
 	}
 
-	std::optional<globals::FrameBuffer> FreshWorldCamera(uint32_t frame)
+	const WorldCameraObservation* FreshWorldCameraObservation(uint32_t frame)
 	{
 		if (!IsWorldCameraContext())
-			return std::nullopt;
+			return nullptr;
 		auto* graphics = globals::game::graphicsState;
 		const auto& observed = worldCameraObservation;
 		const auto entry = Util::GetWorldCameraStateEntry();
@@ -116,8 +117,14 @@ namespace
 			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
 			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||
 			!SameView(observed.entry.viewData, entry->viewData) || !SamePosition(observed.entry.posAdjust, entry->posAdjust))
-			return std::nullopt;
-		return Util::BuildWorldCameraFrameBuffer(observed.entry);
+			return nullptr;
+		return &observed;
+	}
+
+	bool SameOfferCamera(const WorldCameraObservation& a, const WorldCameraObservation& b)
+	{
+		return a.frame == b.frame && a.camera == b.camera && a.jitterX == b.jitterX && a.jitterY == b.jitterY &&
+			a.jittered == b.jittered && SameView(a.entry.viewData, b.entry.viewData) && SamePosition(a.entry.posAdjust, b.entry.posAdjust);
 	}
 }
 
@@ -468,7 +475,7 @@ void DX12NativeScene::OnWorldCameraPublished()
 		renderOwnerThread.load(std::memory_order_acquire) != GetCurrentThreadId() || Util::IsFirstPersonPass())
 		return;
 	const auto frame = globals::game::graphicsState->GetFrameCount();
-	if (!FreshWorldCamera(frame) || (boundCurrent && boundCurrent->frame == frame))
+	if (!FreshWorldCameraObservation(frame) || (boundCurrent && boundCurrent->frame == frame))
 		return;
 	struct Guard { Guard() { cameraPublicationInProgress = true; } ~Guard() { cameraPublicationInProgress = false; } } guard;
 	// Advance only native producers; unrelated feature hooks retain their original boundary.
@@ -640,16 +647,23 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
 		return;
 
-	ZoneScopedN("DX12NativeScene::DispatchPrimaryVisibility");
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	if (boundCurrent && boundCurrent->frame != frame)
-		RetireNativeVisibility();
-	shadows.BeginFrame(frame);
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
-	const auto camera = FreshWorldCamera(frame);
-	const bool moversChanged = finalConsumer && characterCasters && tracedMoverRevision != characterCasters->MoverRevision();
+	const auto observation = FreshWorldCameraObservation(frame);
+	const bool moversChanged = finalConsumer && characterCasters &&
+		(tracedMoverRevision != characterCasters->MoverRevision() || tracedActorRevision != characterCasters->ActorRevision() ||
+			characterCasters->HasCompletedActorWork(shadowLightScope.load(std::memory_order_acquire)));
+	// Exact camera and viewport matches bypass repeated matrix inversion and retirement polling.
+	if (observation && shadows.HasOffer(frame) && visibilityOfferWidth == viewportWidth && visibilityOfferHeight == viewportHeight &&
+		SameOfferCamera(*observation, visibilityOfferCamera) && (!moversChanged || (boundCurrent && boundCurrent->frame == frame)))
+		return;
+	ZoneScopedN("DX12NativeScene::DispatchPrimaryVisibility");
+	if (boundCurrent && boundCurrent->frame != frame)
+		RetireNativeVisibility();
+	shadows.BeginFrame(frame);
+	const auto camera = observation ? std::optional{ Util::BuildWorldCameraFrameBuffer(observation->entry) } : std::nullopt;
 	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		return;
 	}
@@ -703,6 +717,12 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const bool offered = shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
 	tracedInventoryRevision = offered ? nativeFrame->revision : 0;
 	tracedMoverRevision = offered ? characterCasters->MoverRevision() : 0;
+	tracedActorRevision = offered ? characterCasters->ActorRevision() : 0;
+	if (offered && observation) {
+		visibilityOfferCamera = *observation;
+		visibilityOfferWidth = viewportWidth;
+		visibilityOfferHeight = viewportHeight;
+	}
 #ifdef TRACY_ENABLE
 	if (offered && dispatchOfferFrame != frame) {
 		LARGE_INTEGER tick{};
@@ -859,7 +879,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
-	worldCameraObservation = {};
+	worldCameraObservation = visibilityOfferCamera = {};
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
 		shadows.Reset();
@@ -877,7 +897,7 @@ void DX12NativeScene::OnRuntimeDisabled()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
-	worldCameraObservation = {};
+	worldCameraObservation = visibilityOfferCamera = {};
 	renderOwnerThread.store(0, std::memory_order_release);
 	if (!nativeSessionStarted)
 		return;
@@ -1039,7 +1059,7 @@ void DX12NativeScene::RetireNativeVisibility()
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
 	tracedInventoryRevision = 0;
-	tracedMoverRevision = 0;
+	tracedMoverRevision = tracedActorRevision = 0;
 }
 
 void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)

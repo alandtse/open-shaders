@@ -96,7 +96,7 @@ private:
 	void PrewarmShadowResources(uint32_t frame, uint32_t scope);
 	std::atomic<uint32_t> renderOwnerThread{ 0 };
 	uint32_t preparedNativeFrame = UINT32_MAX, preparedNativeScope = 0;
-	uint64_t tracedMoverRevision = 0;
+	uint64_t tracedMoverRevision = 0, tracedActorRevision = 0;
 	bool preparingNativeFrame = false;
 	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
 	int64_t dispatchOfferQpc = 0;
