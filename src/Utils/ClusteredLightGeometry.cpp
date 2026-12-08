@@ -1,4 +1,7 @@
 #include "ClusteredLightGeometry.h"
+#include "LightingOwnership.h"
+
+#include <mutex>
 
 #include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -219,23 +222,27 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 
 void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 {
-	callbacks = owner;
-	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
-	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-	stl::write_thunk_call<ValidLight<1>>(REL::RelocationID(100994, 107781).address() + 0x92);
-	stl::write_thunk_call<ValidLight<2>>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
-	stl::write_thunk_call<ValidLight<3>>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
+	if (!owner.enabled || !owner.before || !owner.populate || !owner.after) {
+		logger::error("[ClusteredLighting] Incomplete geometry callback registration");
+		return;
+	}
+	static std::once_flag installed;
+	std::call_once(installed, [&] {
+		callbacks = owner;
+		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+		stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
+		stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
+		stl::write_thunk_call<ValidLight<1>>(REL::RelocationID(100994, 107781).address() + 0x92);
+		stl::write_thunk_call<ValidLight<2>>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
+		stl::write_thunk_call<ValidLight<3>>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
+	});
 }
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	if (!callbacks.enabled || !callbacks.enabled())
-		return false;
-	if (callbacks.lightingOnly && (!pass || !pass->geometry || !OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get())))
-		return false;
-	callbacks.populate(pass);
-	return true;
+	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly,
+		[&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); },
+		[&] { callbacks.populate(pass); });
 }
 
 void ClusteredLighting::ResetGeometryValidation()

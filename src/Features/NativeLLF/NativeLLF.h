@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace NativeLLF
@@ -45,7 +46,17 @@ namespace NativeLLF
 		uint64_t contextEpoch = 0;
 	};
 
-	// Immutable frame; both consumer arrays have identical ordering.
+	// Gameplay keeps only excluded records and maps the original grouped order to shared visual or excluded slots.
+	struct GameplayInventory
+	{
+		struct Slot { uint32_t index = 0; bool excluded = false; };
+		std::vector<Slot> slots;
+		std::vector<Source> sources;
+		std::vector<ClusteredLighting::LightData> raster;
+		std::unordered_map<uint64_t, uint32_t> sourceIndices;
+	};
+
+	// Immutable frame; both visual consumer arrays have identical ordering.
 	struct Frame
 	{
 		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
@@ -57,6 +68,9 @@ namespace NativeLLF
 		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
+		uint32_t workloadStage = 0, adaptiveEligible = 0, adaptiveExcluded = 0;
+		std::shared_ptr<const GameplayInventory> gameplay;
+		std::unordered_set<uint32_t> adaptiveExcludedPrepared;
 		uint64_t groupingPublications = 0;
 		uint64_t backgroundGroupingPublications = 0;
 		bool particleDetectionEnabled = false;
@@ -123,6 +137,7 @@ namespace NativeLLF
 		uint32_t selectedFrame = UINT32_MAX;
 		uint32_t observedFrame = UINT32_MAX;
 		std::shared_ptr<const DX12::Grid> observedGrid;
+		std::shared_ptr<const Observation> previousObservation;
 		std::vector<DX12::PreparedLight> preparedCandidates;
 		std::unordered_map<uint32_t, RE::ObjectRefHandle> preparedHandles;
 		struct MetadataEntry

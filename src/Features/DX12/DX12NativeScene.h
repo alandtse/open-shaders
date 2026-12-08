@@ -34,7 +34,7 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawDevSettings();
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
-	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
+	uint32_t NativeLLFObservationInterval() const;
 	void RegisterUxActions() override;
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
@@ -75,6 +75,7 @@ struct DX12NativeScene final : OverlayFeature
 	// Frame-wide policy established before SCM scheduling.
 	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening) override;
+	bool WantsLoadingMenuEvent() const override { return true; }
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
 	// Submit once the world camera and ordered light inventory are available.
@@ -96,7 +97,7 @@ private:
 	void PrewarmShadowResources(uint32_t frame, uint32_t scope);
 	std::atomic<uint32_t> renderOwnerThread{ 0 };
 	uint32_t preparedNativeFrame = UINT32_MAX, preparedNativeScope = 0;
-	uint64_t tracedMoverRevision = 0;
+	uint64_t tracedMoverRevision = 0, tracedActorRevision = 0;
 	bool preparingNativeFrame = false;
 	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
 	int64_t dispatchOfferQpc = 0;
@@ -108,8 +109,6 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
-	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
-	std::atomic<bool> adaptiveShadowTracing{ true };
 	std::atomic<bool> staticLightGuides{ true };
 	std::atomic<bool> rtShadowsOverdrive{ false };
 	std::atomic<bool> softShadows{ true };
@@ -126,7 +125,6 @@ private:
 	std::array<std::atomic<uint64_t>, 8> geometryRejectionCounts{};
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
-	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };
 };

@@ -1,6 +1,7 @@
 #include "DX12TaskScheduler.h"
 
 #include "DX12Control.h"
+#include "DX12NativeScene.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "Utils/PerfUtils.h"
@@ -83,6 +84,7 @@ namespace DX12
 				const auto logical = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 				service.scheduler = std::make_shared<TaskScheduler>(TaskWorkerCount(logical),
 					Util::GetQpcTicks, Util::GetQpcFrequency(), ConfigureWorker, ReportError, ReportSample);
+				service.scheduler->SetPressure(0.0, false, globals::features::dx12NativeScene.RTShadowsOverdrive());
 				logger::info("[DX12] Independent task pool initialized with {} workers", service.scheduler->Capacity());
 			} catch (const std::exception& error) {
 				logger::error("[DX12] Task pool initialization failed: {}", error.what());
@@ -116,8 +118,18 @@ namespace DX12
 		previousTick = now;
 		previousCpu = cpu;
 		const bool compiling = globals::shaderCache && globals::shaderCache->GetDispatchedCompilationCount() != 0;
-		scheduler.SetPressure(pressure, compiling);
+		const auto unified = WorkloadBudget().ObserveEnginePressure(pressure, compiling, elapsed / 1000.0);
+		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(unified.cpuFraction, unified.compiling,
+			globals::features::dx12NativeScene.RTShadowsOverdrive(), unified.requestedStage);
+		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
+		TracyPlot("DX12.EngineThreadCPUFractionSmoothed", unified.cpuFraction);
+		[[maybe_unused]] const auto admission = WorkloadBudget().Snapshot().engineWork;
+		TracyPlot("DX12.EngineWork.LiveLightSkipped", int64_t(admission[0].skipped));
+		TracyPlot("DX12.EngineWork.PreparedLightSkipped", int64_t(admission[1].skipped));
+		TracyPlot("DX12.EngineWork.RigidRefreshSkipped", int64_t(admission[2].skipped));
+		TracyPlot("DX12.EngineWork.RenderObservationSkipped", int64_t(admission[3].skipped));
+		TracyPlot("DX12.EngineWork.PredictiveCaptureSkipped", int64_t(admission[4].skipped));
 	}
 
 	void ShutdownTaskScheduler()

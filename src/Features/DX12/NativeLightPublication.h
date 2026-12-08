@@ -9,6 +9,16 @@ namespace DX12Native
 	inline constexpr uint32_t kDefaultLightObservationFrames = 30;
 	inline constexpr uint32_t kMaxLightObservationFrames = 120;
 	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
+
+	// Applied governor pressure gradually extends spatial regrouping cadence without hiding membership changes.
+	inline uint32_t AdaptiveLightObservationInterval(uint32_t base, double pressure)
+	{
+		base = std::clamp(base, 1u, kMaxLightObservationFrames);
+		if (!std::isfinite(pressure))
+			return base;
+		const double scale = 1.0 + 3.0 * std::clamp(pressure, 0.0, 8.0) / 8.0;
+		return std::min(kMaxLightObservationFrames, static_cast<uint32_t>(std::lround(double(base) * scale)));
+	}
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
 	struct NativeLightSettings

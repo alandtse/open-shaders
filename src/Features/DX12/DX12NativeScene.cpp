@@ -46,7 +46,8 @@ namespace
 		float jitterX = 0.0f, jitterY = 0.0f;
 		bool jittered = false;
 	};
-	thread_local WorldCameraObservation worldCameraObservation;
+	thread_local WorldCameraObservation worldCameraObservation, visibilityOfferCamera;
+	thread_local uint32_t visibilityOfferWidth = 0, visibilityOfferHeight = 0;
 	thread_local bool cameraPublicationInProgress = false;
 
 	bool SameView(const RE::BSGraphics::ViewData& a, const RE::BSGraphics::ViewData& b)
@@ -105,10 +106,10 @@ namespace
 		return true;
 	}
 
-	std::optional<globals::FrameBuffer> FreshWorldCamera(uint32_t frame)
+	const WorldCameraObservation* FreshWorldCameraObservation(uint32_t frame)
 	{
 		if (!IsWorldCameraContext())
-			return std::nullopt;
+			return nullptr;
 		auto* graphics = globals::game::graphicsState;
 		const auto& observed = worldCameraObservation;
 		const auto entry = Util::GetWorldCameraStateEntry();
@@ -116,9 +117,20 @@ namespace
 			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
 			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||
 			!SameView(observed.entry.viewData, entry->viewData) || !SamePosition(observed.entry.posAdjust, entry->posAdjust))
-			return std::nullopt;
-		return Util::BuildWorldCameraFrameBuffer(observed.entry);
+			return nullptr;
+		return &observed;
 	}
+
+	bool SameOfferCamera(const WorldCameraObservation& a, const WorldCameraObservation& b)
+	{
+		return a.frame == b.frame && a.camera == b.camera && a.jitterX == b.jitterX && a.jitterY == b.jitterY &&
+			a.jittered == b.jittered && SameView(a.entry.viewData, b.entry.viewData) && SamePosition(a.entry.posAdjust, b.entry.posAdjust);
+	}
+}
+
+uint32_t DX12NativeScene::NativeLLFObservationInterval() const
+{
+	return DX12Native::AdaptiveLightObservationInterval(DX12Native::kDefaultLightObservationFrames, DX12::WorkloadBudget().AppliedPressure());
 }
 
 void DX12NativeScene::DrawSettings()
@@ -144,15 +156,9 @@ void DX12NativeScene::DrawDevSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-		bool adaptive = adaptiveShadowTracing.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.adaptive_shadow_tracing", "Adaptive shadow tracing (4x4)"), &adaptive))
-			adaptiveShadowTracing.store(adaptive, std::memory_order_relaxed);
-		bool npc = halfRateNPC.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_npc", "Update non-player casters every other frame"), &npc))
-			halfRateNPC.store(npc, std::memory_order_relaxed);
-		bool player = halfRatePlayer.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_player", "Update player caster every other frame"), &player))
-			halfRatePlayer.store(player, std::memory_order_relaxed);
+		const auto stage = DX12::WorkloadBudget().Stage();
+		ImGui::TextDisabled("Character updates: NPC every %u frame(s) | Player every %u frame(s)",
+			DX12::CharacterUpdateInterval(stage, false), DX12::CharacterUpdateInterval(stage, true));
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
@@ -166,9 +172,7 @@ void DX12NativeScene::DrawDevSettings()
 			runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(unify)), std::memory_order_relaxed);
 		if (ImGui::SliderInt(T("menu.dx12.scene.prepared_exclusion_radius", "Prepared light exclusion radius (units)"), &exclude, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
 			preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(exclude)), std::memory_order_relaxed);
-		int interval = int(lightObservationFrames.load(std::memory_order_relaxed));
-		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
-			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
+		ImGui::TextDisabled("Applied observation interval: %u frames", NativeLLFObservationInterval());
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
@@ -345,23 +349,19 @@ void DX12NativeScene::LoadSettings(json& input)
 	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
 		if (profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius) == DX12Native::kLegacyRuntimeUnificationRadius)
 			profile["RuntimeUnificationRadius"] = DX12Native::kDefaultRuntimeUnificationRadius;
-		if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
-			profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
 	}
 	profile.update(overdrive);
-	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
+	if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
+		profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
 	staticLightGuides.store(profile.value("StaticLightGuides", true), std::memory_order_relaxed);
 	softShadows.store(profile.value("SoftShadows", true), std::memory_order_relaxed);
 	const float softness = profile.value("ShadowSoftness", 0.65f);
 	shadowSoftness.store(std::isfinite(softness) ? std::clamp(softness, 0.0f, 1.0f) : 0.65f, std::memory_order_relaxed);
-	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
-	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
 	runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(unify), std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(exclude), std::memory_order_relaxed);
-	lightObservationFrames.store(std::clamp(profile.value("LightObservationFrames", DX12Native::kDefaultLightObservationFrames), 1u, DX12Native::kMaxLightObservationFrames), std::memory_order_relaxed);
 }
 
 void DX12NativeScene::SaveSettings(json& output)
@@ -370,13 +370,9 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-		{ "AdaptiveShadowTracing", adaptiveShadowTracing.load(std::memory_order_relaxed) },
 		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
 		{ "SoftShadows", softShadows.load(std::memory_order_relaxed) },
 		{ "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
-		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
-		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
-		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
 		{ "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
 }
 
@@ -386,12 +382,9 @@ void DX12NativeScene::RestoreDefaultSettings()
 	softShadows.store(true, std::memory_order_relaxed);
 	shadowSoftness.store(0.65f, std::memory_order_relaxed);
 	rtShadowsOverdrive.store(false);
-	halfRateNPC.store(false, std::memory_order_relaxed);
-	halfRatePlayer.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
-	lightObservationFrames.store(DX12Native::kDefaultLightObservationFrames, std::memory_order_relaxed);
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
@@ -468,7 +461,7 @@ void DX12NativeScene::OnWorldCameraPublished()
 		renderOwnerThread.load(std::memory_order_acquire) != GetCurrentThreadId() || Util::IsFirstPersonPass())
 		return;
 	const auto frame = globals::game::graphicsState->GetFrameCount();
-	if (!FreshWorldCamera(frame) || (boundCurrent && boundCurrent->frame == frame))
+	if (!FreshWorldCameraObservation(frame) || (boundCurrent && boundCurrent->frame == frame))
 		return;
 	struct Guard { Guard() { cameraPublicationInProgress = true; } ~Guard() { cameraPublicationInProgress = false; } } guard;
 	// Advance only native producers; unrelated feature hooks retain their original boundary.
@@ -552,7 +545,7 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 	if (inventory && inventory->scope == scope) {
 		const DX12Native::ShadowTraceControls controls{
 			.reach = DX12Native::StaticShadowReach(inventory->rtShadowsOverdrive),
-			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+			.adaptiveStaticTracing = true,
 			.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed)
 		};
 		shadows.PrewarmStaticGuides(*shadowBackend, acceleration.GetScene(), inventory, frame, controls);
@@ -600,6 +593,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		return;
 	preparedNativeFrame = frame;
 	preparedNativeScope = scope;
+	geometryCapture.Flush();
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
@@ -609,14 +603,16 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->Prepare(*backend, frame, scope,
-			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
-			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
+			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
+			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
 	}
 }
 
 void DX12NativeScene::OnOpaqueRasterReady()
 {
 	DispatchNativeVisibility();
+	if (IsNativeFrameReady())
+		geometryCapture.Flush();
 	// Late fallback for consumers after opaque rendering.
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
 		const auto frame = globals::game::graphicsState->GetFrameCount();
@@ -637,16 +633,23 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
 		return;
 
-	ZoneScopedN("DX12NativeScene::DispatchPrimaryVisibility");
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	if (boundCurrent && boundCurrent->frame != frame)
-		RetireNativeVisibility();
-	shadows.BeginFrame(frame);
 	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
 	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
 	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
-	const auto camera = FreshWorldCamera(frame);
-	const bool moversChanged = finalConsumer && characterCasters && tracedMoverRevision != characterCasters->MoverRevision();
+	const auto observation = FreshWorldCameraObservation(frame);
+	const bool moversChanged = finalConsumer && characterCasters &&
+		(tracedMoverRevision != characterCasters->MoverRevision() || tracedActorRevision != characterCasters->ActorRevision() ||
+			characterCasters->HasCompletedActorWork(shadowLightScope.load(std::memory_order_acquire)));
+	// Exact camera and viewport matches bypass repeated matrix inversion and retirement polling.
+	if (observation && shadows.HasOffer(frame) && visibilityOfferWidth == viewportWidth && visibilityOfferHeight == viewportHeight &&
+		SameOfferCamera(*observation, visibilityOfferCamera) && (!moversChanged || (boundCurrent && boundCurrent->frame == frame)))
+		return;
+	ZoneScopedN("DX12NativeScene::DispatchPrimaryVisibility");
+	if (boundCurrent && boundCurrent->frame != frame)
+		RetireNativeVisibility();
+	shadows.BeginFrame(frame);
+	const auto camera = observation ? std::optional{ Util::BuildWorldCameraFrameBuffer(observation->entry) } : std::nullopt;
 	if (camera && shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		return;
 	}
@@ -676,8 +679,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope,
-		halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
-		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
+		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
+		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
 	auto characters = characterCasters->Get(frame, built->scope);
 	const float nativeShadowReach = DX12Native::StaticShadowReach(nativeFrame->rtShadowsOverdrive);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
@@ -688,7 +691,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
-		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+		.adaptiveStaticTracing = true,
 		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
 		.softness = softShadows.load(std::memory_order_relaxed) ? shadowSoftness.load(std::memory_order_relaxed) : 0.0f,
 		.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed),
@@ -700,6 +703,12 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const bool offered = shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
 	tracedInventoryRevision = offered ? nativeFrame->revision : 0;
 	tracedMoverRevision = offered ? characterCasters->MoverRevision() : 0;
+	tracedActorRevision = offered ? characterCasters->ActorRevision() : 0;
+	if (offered && observation) {
+		visibilityOfferCamera = *observation;
+		visibilityOfferWidth = viewportWidth;
+		visibilityOfferHeight = viewportHeight;
+	}
 #ifdef TRACY_ENABLE
 	if (offered && dispatchOfferFrame != frame) {
 		LARGE_INTEGER tick{};
@@ -768,11 +777,18 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			pose[4 + 3 * row + col] = world.rotate.entry[row][col];
+	auto desc = runtime.vertexDesc;
+	const uint32_t stride = desc.GetSize();
 	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
 		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount,
-		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1));
+		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1),
+		{ reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
+			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(runtime.shaderProperty.get()) }, stride);
 	const auto grid = globals::features::dx12Resources.GetGrid();
 	if (grid && geometryCapture.Holds(heldKey, *grid))
+		return;
+	if (characterCasters && characterCasters->SkipRepeatedMoverObservation(geometry, frame,
+		shadowLightScope.load(std::memory_order_acquire), participation))
 		return;
 	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
@@ -797,10 +813,8 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		}
 		return;
 	}
-	auto desc = runtime.vertexDesc;
 	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
 		return;
-	const uint32_t stride = desc.GetSize();
 	if (stride < 16 || stride > 256 || !counts.vertexCount || !counts.triangleCount ||
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
 		return;
@@ -813,6 +827,8 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	                             std::format("render:{:016X}", reinterpret_cast<std::uintptr_t>(&geometry));
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
+	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
+	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(runtime.shaderProperty.get());
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;
@@ -853,7 +869,7 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
-	worldCameraObservation = {};
+	worldCameraObservation = visibilityOfferCamera = {};
 	if (nativeSessionStarted) {
 		shadowLightScope.store(0, std::memory_order_release);
 		shadows.Reset();
@@ -871,7 +887,7 @@ void DX12NativeScene::OnRuntimeDisabled()
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
-	worldCameraObservation = {};
+	worldCameraObservation = visibilityOfferCamera = {};
 	renderOwnerThread.store(0, std::memory_order_release);
 	if (!nativeSessionStarted)
 		return;
@@ -1033,7 +1049,7 @@ void DX12NativeScene::RetireNativeVisibility()
 	DX12Native::RetireAfterFences(std::move(held), backend->d3d12Device,
 		{ DX12Native::FencePoint(nativeVisibilityConsumed.fence12.get(), SUCCEEDED(hr) ? value : UINT64_MAX) });
 	tracedInventoryRevision = 0;
-	tracedMoverRevision = 0;
+	tracedMoverRevision = tracedActorRevision = 0;
 }
 
 void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)

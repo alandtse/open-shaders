@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "AdaptiveWorkloadBudget.h"
 
 #include <atomic>
 
@@ -10,6 +11,7 @@ struct DX12Control final : Feature
 	struct Settings
 	{
 		bool Enabled = true;  // Native activation is selected at boot; changing this requires a restart.
+		DX12::AdaptiveBudgetSettings Budget;
 	};
 
 	std::string GetName() override { return "DX12"; }

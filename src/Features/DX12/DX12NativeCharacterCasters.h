@@ -2,6 +2,7 @@
 
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
+#include "AdaptiveWorkloadBudget.h"
 #include "CharacterTopologyPolicy.h"
 #include "NativeCasterBounds.h"
 #include "Globals.h"
@@ -111,7 +112,21 @@ namespace DX12Native
 				std::vector<bool> validBones, validVertices;
 				std::vector<CachedInfluence> vertices;
 				std::vector<CharacterPartitionCache> partitions;
-				size_t indexCount = 0;
+				std::vector<std::array<float, 3>> decodedPositions;
+				std::vector<std::array<uint8_t, 12>> decodedInfluences;
+				std::vector<Vertex> decodedVertices;
+				std::vector<uint32_t> decodedIndices;
+				CasterBounds decodedBounds;
+				uint32_t decodedVertexBase = 0, decodedBoneBase = 0;
+				size_t decodedIndexBase = 0, indexCount = 0;
+
+				void ClearDecoded()
+				{
+					decodedPositions.clear();
+					decodedInfluences.clear();
+					decodedVertices.clear();
+					decodedIndices.clear();
+				}
 			};
 			std::array<Part, kMaxParts> parts;
 			size_t vertexCount = 0, indexCount = 0;
@@ -122,6 +137,7 @@ namespace DX12Native
 				part.indexCount = 0;
 				part.partitions.clear();
 				part.validVertices.clear();
+				part.ClearDecoded();
 			}
 
 			void PrepareTopology(Part& part, uint32_t partitionCount, const std::vector<bool>& valid)
@@ -229,21 +245,24 @@ namespace DX12Native
 			{
 				uint32_t firstVertex = 0, vertexCount = 0, firstBone = 0, boneCount = 0;
 				std::vector<bool> validVertices, validBones;
+				CasterBounds local;
+				bool hasLocal = false;
 			};
 			std::vector<Vertex> vertices;
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices;
 			std::vector<BoundPart> boundParts;
-			uint32_t parts = 0, rejected = 0;
+			uint32_t parts = 0, rejected = 0, reusedTopology = 0;
 
 			CasterBounds Bounds() const
 			{
 				CasterBounds bounds;
 				for (const auto& part : boundParts) {
-					CasterBounds local;
-					for (uint32_t i = 0; i < part.vertexCount; ++i)
-						if (part.validVertices.empty() || part.validVertices[i])
-							local.IncludePoint(vertices[part.firstVertex + i].position);
+					auto local = part.local;
+					if (!part.hasLocal)
+						for (uint32_t i = 0; i < part.vertexCount; ++i)
+							if (part.validVertices.empty() || part.validVertices[i])
+								local.IncludePoint(vertices[part.firstVertex + i].position);
 					for (uint32_t i = 0; i < part.boneCount; ++i)
 						if (part.validBones.empty() || part.validBones[i])
 							bounds.Include(CasterBounds::Transform(local, bones[part.firstBone + i]));
@@ -307,6 +326,8 @@ namespace DX12Native
 			std::weak_ptr<DX12::TaskScheduler> scheduler;
 			uint32_t frame = 0, scope = 0;
 			std::array<ActorInput, 2> inputs;
+			std::atomic<uint32_t> readyGroups{ 0 };
+			uint32_t harvestedGroups = 0;
 			std::atomic<bool> started{ false }, done{ false };
 		};
 
@@ -513,6 +534,30 @@ namespace DX12Native
 				return false;
 			const uint32_t boneBase = uint32_t(out.bones.size()), vertexBase = uint32_t(out.vertices.size());
 			auto* cached = cache ? cache->Prepare(out.parts, input.geometry, count, input.validBones) : nullptr;
+			const size_t indexBase = out.indices.size();
+			const auto samePartitions = [&] {
+				if (!cached || cached->partitions.size() != input.partitions.size())
+					return false;
+				for (size_t i = 0; i < input.partitions.size(); ++i)
+					if (!cached->partitions[i].Matches(input.partitions[i]))
+						return false;
+				return true;
+			};
+			// Exact captured topology and offsets permit pose-only assembly without trusting borrowed engine buffers.
+			if (cached && !cached->decodedIndices.empty() && cached->decodedVertexBase == vertexBase &&
+				cached->decodedBoneBase == boneBase && cached->decodedIndexBase == indexBase &&
+				cached->decodedPositions == input.positions && cached->decodedInfluences == input.influences && samePartitions()) {
+				out.vertices.insert(out.vertices.end(), cached->decodedVertices.begin(), cached->decodedVertices.end());
+				out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
+				out.indices.insert(out.indices.end(), cached->decodedIndices.begin(), cached->decodedIndices.end());
+				if (!mover)
+					out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, cached->validVertices,
+						std::move(input.validBones), cached->decodedBounds, true });
+				++out.parts;
+				++out.reusedTopology;
+				return true;
+			}
+			CasterBounds localBounds;
 			std::vector<Vertex> vertices(count);
 			std::vector<bool> validVertices(count, false);
 			for (size_t i = 0; i < count; ++i) {
@@ -529,8 +574,10 @@ namespace DX12Native
 				for (size_t lane = 0; lane < vertex.weights.size(); ++lane)
 					if (influence.acceptedLanes & (1u << lane))
 						vertex.bones[lane] = boneBase + influence.bones[lane];
-				if (influence.valid)
+				if (influence.valid) {
 					validVertices[i] = true;
+					localBounds.IncludePoint(vertex.position);
+				}
 			}
 
 			if (cached)
@@ -557,8 +604,21 @@ namespace DX12Native
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
 			if (!mover)
-				out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, std::move(validVertices), std::move(input.validBones) });
+				out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, std::move(validVertices),
+					std::move(input.validBones), localBounds, true });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
+			if (cached && samePartitions()) {
+				cached->decodedVertexBase = vertexBase;
+				cached->decodedBoneBase = boneBase;
+				cached->decodedIndexBase = indexBase;
+				cached->decodedBounds = localBounds;
+				cached->decodedPositions = std::move(input.positions);
+				cached->decodedInfluences = std::move(input.influences);
+				cached->decodedVertices = std::move(vertices);
+				cached->decodedIndices = std::move(indices);
+			} else if (cached) {
+				cached->ClearDecoded();
+			}
 			++out.parts;
 			return true;
 		}
@@ -681,7 +741,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3DBlob> blob, errors;
 			winrt::com_ptr<ID3D12RootSignature> newRoot;
 			winrt::com_ptr<ID3D12PipelineState> newPipeline;
-			winrt::com_ptr<ID3D12Fence> newFence;
+			winrt::com_ptr<ID3D12Fence> newFence, newMoverFence;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
 			DX::ThrowIfFailed(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
@@ -689,23 +749,25 @@ namespace DX12Native
 			pso.CS = { shader.data(), shader.size() };
 			DX::ThrowIfFailed(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(newPipeline.put())));
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newFence.put())));
+			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newMoverFence.put())));
 			owner = backend;
 			root = std::move(newRoot);
 			pipeline = std::move(newPipeline);
 			completion = std::move(newFence);
+			moverCompletion = std::move(newMoverFence);
 		}
 
 	public:
 		~NativeCharacterCasters()
 		{
-			FinishActorWork(true);
+			CancelActorWork();
 			combined.reset();
 			for (auto& actor : actorFrames)
 				actor.reset();
 			for (auto& slot : moverSlots)
 				if (slot && !GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					const auto value = slot->readyValue;
-					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(completion.get(), value) });
+					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(moverCompletion.get(), value) });
 				}
 			for (auto& group : actorSlots)
 				for (auto& slot : group)
@@ -740,7 +802,7 @@ namespace DX12Native
 			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
 				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
 				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
-			const auto transform = Rows(geometry.world);
+			auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return;
 			auto found = moverMeshes.find(key);
@@ -763,8 +825,41 @@ namespace DX12Native
 				found = moverMeshes.emplace(key, std::move(mesh)).first;
 				++newMoverMeshes;
 			}
-			if (observed)
-				found->second->lastFrame = frame;
+			auto& mesh = *found->second;
+			if (observed) {
+				mesh.lastFrame = frame;
+				mesh.lastOwnerValidation = frame;
+				mesh.ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
+				mesh.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
+				mesh.lastObservedTransform = transform;
+				mesh.lastObservedMask = mask;
+			}
+			const auto& position = geometry.world.translate;
+			const float dx = position.x - moverPlayerPosition[0], dy = position.y - moverPlayerPosition[1], dz = position.z - moverPlayerPosition[2];
+			const auto interval = moverPlayerValid ? DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), dx * dx + dy * dy + dz * dz) : 1u;
+			// A changed mask, substantial translation or rotation, or new mesh bypasses adaptive pose reuse.
+			bool significant = !mesh.hasTransform || mesh.lastMask != mask;
+			float displacement = 0.0f;
+			for (size_t i = 0; i < transform.size(); ++i) {
+				const float delta = transform[i] - mesh.lastTransform[i];
+				if (i % 4 == 3)
+					displacement += delta * delta;
+				else if (std::abs(delta) > 0.05f)
+					significant = true;
+			}
+			significant |= displacement >= DX12::kSignificantMoverUnits * DX12::kSignificantMoverUnits;
+			if (!significant && !DX12::UpdateDue(frame, key[0], interval, mesh.lastTransformFrame)) {
+				transform = mesh.lastTransform;
+				if (mesh.lastSkipFrame != frame) {
+					mesh.lastSkipFrame = frame;
+					DX12::WorkloadBudget().RecordSkippedMover();
+				}
+			} else {
+				mesh.lastTransform = transform;
+				mesh.lastMask = mask;
+				mesh.lastTransformFrame = frame;
+				mesh.hasTransform = true;
+			}
 			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
 				if (existing->mesh != found->second || existing->transform != transform || existing->mask != mask) {
@@ -778,11 +873,47 @@ namespace DX12Native
 			++moverRevision;
 		}
 
+		// Only suppress repeated native observations of a mover already validated by an actual draw this frame.
+		bool SkipRepeatedMoverObservation(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope,
+			const GeometryParticipation& participation)
+		{
+			if (DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid || moverScope != scope || moverFrame != frame)
+				return false;
+			auto* tri = geometry.AsTriShape();
+			const auto& runtime = geometry.GetGeometryRuntimeData();
+			if (!tri || !runtime.rendererData || runtime.skinInstance || runtime.alphaProperty || geometry.AsDynamicTriShape())
+				return false;
+			const auto counts = tri->GetTrishapeRuntimeData();
+			auto desc = runtime.vertexDesc;
+			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
+				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData), uintptr_t(counts.vertexCount),
+				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
+			const auto found = moverMeshes.find(key);
+			if (found == moverMeshes.end())
+				return false;
+			const auto& mesh = *found->second;
+			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
+			if (mesh.lastFrame != frame || mesh.lastOwnerValidation != frame || mesh.lastObservedMask != mask ||
+				mesh.ownerEpoch != DX12::WorkloadBudget().ObservationEpoch() ||
+				mesh.parentIdentity != reinterpret_cast<uintptr_t>(geometry.parent) || mesh.lastObservedTransform != Rows(geometry.world))
+				return false;
+			const auto& position = geometry.world.translate;
+			const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
+				double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
+			return !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RenderObservation, key[0], frame, frame, distance);
+		}
+
 		uint64_t MoverRevision() const { return moverRevision; }
+		uint64_t ActorRevision() const { return actorRevision; }
+		bool HasCompletedActorWork(uint32_t scope) const
+		{
+			return pendingActors && pendingActors->scope == scope &&
+				(pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
+		}
 
 		void Reset()
 		{
-			FinishActorWork(true);
+			CancelActorWork();
 			++moverRevision;
 			refreshedMoverFrame = UINT32_MAX;
 			combined.reset();
@@ -815,11 +946,12 @@ namespace DX12Native
 		{
 			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
 				return;
-			FinishActorWork();
+			HarvestActorWork(scope);
+			if (pendingActors)
+				return;
 			attemptedActorFrame = frame;
 			attemptedActorScope = scope;
 			rejectedParts = 0;
-			combined.reset();
 			for (auto& slot : moverSlots)
 				if (slot && slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					slot->actorSource.reset();
@@ -830,8 +962,7 @@ namespace DX12Native
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
 				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
 				const auto& actor = actorFrames[group];
-				capture[group] = !(interval == 2u && actor && actor->allowedAge == 1u &&
-					frame - actor->frame == 1u && actor->Submitted(frame, scope));
+				capture[group] = !(actor && actor->Submitted(frame, scope) && frame - actor->frame < interval);
 			}
 			if (!capture[0] && !capture[1])
 				return;
@@ -855,8 +986,9 @@ namespace DX12Native
 			}
 			pendingActors = work;
 			if (!admitted) {
-				RunActorWork(this, work);
-				FinishActorWork();
+				work->readyGroups.store(3u, std::memory_order_release);
+				work->done.store(true, std::memory_order_release);
+				HarvestActorWork(scope);
 				return;
 			}
 			try {
@@ -866,7 +998,9 @@ namespace DX12Native
 						return;
 				}
 			} catch (...) {}
-			RunActorWork(this, work);
+			// Queue pressure never moves character preparation onto the render owner.
+			pendingActors.reset();
+			TracyPlot("DX12.Characters.DeferredSubmission", int64_t(1));
 		}
 
 		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
@@ -882,14 +1016,19 @@ namespace DX12Native
 			if (!scope)
 				return;
 			RefreshKnownMovers(frame, scope);
-			if (attemptedFrame == frame && attemptedScope == scope && attemptedMoverRevision == moverRevision)
+			HarvestActorWork(scope);
+			if (attemptedFrame == frame && attemptedScope == scope && attemptedMoverRevision == moverRevision && attemptedActorRevision == actorRevision)
 				return;
+			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
+			HarvestActorWork(scope);
 			attemptedFrame = frame;
 			attemptedScope = scope;
 			attemptedMoverRevision = moverRevision;
-			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
-			FinishActorWork();
+			attemptedActorRevision = actorRevision;
 			combined.reset();
+			TracyPlot("DX12.Characters.PendingPreparation", int64_t(pendingActors != nullptr));
+			TracyPlot("DX12.Characters.NPCPoseAge", actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? int64_t(frame - actorFrames[0]->frame) : int64_t(-1));
+			TracyPlot("DX12.Characters.PlayerPoseAge", actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? int64_t(frame - actorFrames[1]->frame) : int64_t(-1));
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
@@ -906,6 +1045,12 @@ namespace DX12Native
 				movers.clear();
 				seenMovers.clear();
 				moverFrame = frame;
+				moverPlayerValid = false;
+				if (const auto* player = globals::game::player) {
+					const auto position = player->GetPosition();
+					moverPlayerPosition = { position.x, position.y, position.z };
+					moverPlayerValid = std::ranges::all_of(moverPlayerPosition, [](float v) { return std::isfinite(v); });
+				}
 				newMoverMeshes = 0;
 				++moverRevision;
 			}
@@ -924,6 +1069,29 @@ namespace DX12Native
 					!observed.insert(mesh->geometry.get()).second || mesh->geometry->GetAppCulled())
 					continue;
 				auto& geometry = *mesh->geometry.get();
+				if (DX12::WorkloadBudget().Stage() >= 6 && moverPlayerValid && mesh->hasTransform &&
+					mesh->ownerEpoch == DX12::WorkloadBudget().ObservationEpoch() && mesh->parentIdentity &&
+					mesh->parentIdentity == reinterpret_cast<uintptr_t>(geometry.parent)) {
+					const auto pose = Rows(geometry.world);
+					const auto& position = geometry.world.translate;
+					const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
+						double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
+					bool unchanged = Finite(pose);
+					float movement = 0.0f;
+					for (size_t i = 0; i < pose.size(); ++i) {
+						const float delta = pose[i] - mesh->lastObservedTransform[i];
+						if (i % 4 == 3)
+							movement += delta * delta;
+						else if (std::abs(delta) > 0.05f)
+							unchanged = false;
+					}
+					unchanged &= movement < DX12::kSignificantMoverUnits * DX12::kSignificantMoverUnits;
+					if (unchanged && !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RigidRefresh, key[0], frame,
+						mesh->lastOwnerValidation, distance)) {
+						ObserveRigidMover(geometry, frame, scope, false);
+						continue;
+					}
+				}
 				bool read = false;
 				auto* reference = Util::FindSceneOwner(&geometry, false, &read);
 				if (!read || !reference)
@@ -945,6 +1113,9 @@ namespace DX12Native
 					ancestor = ancestor->parent;
 				if (ancestor != referenceRoot)
 					continue;
+				mesh->lastOwnerValidation = frame;
+				mesh->ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
+				mesh->parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
 				// Use the previous observation only for identity; read the live transform now.
 				ObserveRigidMover(geometry, frame, scope, false);
 			}
@@ -956,7 +1127,6 @@ namespace DX12Native
 		{
 			input.attempted = true;
 			input.interval = interval;
-			actorFrames[group].reset();
 			try {
 				Initialize(backend);
 				if (completion->GetCompletedValue() == UINT64_MAX)
@@ -994,7 +1164,8 @@ namespace DX12Native
 		{
 			if (work->started.exchange(true, std::memory_order_acq_rel))
 				return;
-			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+			// Publish the player before the larger NPC batch.
+			for (uint32_t group : { 1u, 0u }) {
 				auto& input = work->inputs[group];
 				if (input.admitted) {
 					try {
@@ -1012,45 +1183,60 @@ namespace DX12Native
 				}
 				input.pendingParts.clear();
 				input.snapshot = {};
+				work->readyGroups.fetch_or(1u << group, std::memory_order_release);
 			}
 			work->done.store(true, std::memory_order_release);
 			work->done.notify_all();
 		}
 
-		void FinishActorWork(bool cancel = false)
+		// Each completed group transfers independently; the worker never touches a published input again.
+		void HarvestActorWork(uint32_t scope)
+		{
+			if (!pendingActors)
+				return;
+			const auto work = pendingActors;
+			const bool done = work->done.load(std::memory_order_acquire);
+			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
+			if (work->scope == scope) {
+				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+					if (!(ready & (1u << group)))
+						continue;
+					auto& input = work->inputs[group];
+					if (!input.attempted)
+						continue;
+					rejectedParts += input.rejected;
+					failure = std::move(input.failure);
+					if (input.result || failure == "No admitted character parts") {
+						actorFrames[group] = std::move(input.result);
+						++actorRevision;
+					}
+				}
+			}
+			work->harvestedGroups |= ready;
+			if (done)
+				pendingActors.reset();
+		}
+
+		void CancelActorWork()
 		{
 			if (!pendingActors)
 				return;
 			auto work = std::move(pendingActors);
-			if (!work->done.load(std::memory_order_acquire)) {
-				if (cancel) {
-					if (!work->started.exchange(true, std::memory_order_acq_rel)) {
-						for (auto& input : work->inputs) {
-							input.pendingParts.clear();
-							input.snapshot = {};
-						}
-						work->done.store(true, std::memory_order_release);
-						work->done.notify_all();
-						if (auto scheduler = work->scheduler.lock())
-							scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
-					}
-				} else {
-					RunActorWork(this, work);
-				}
-				if (!work->done.load(std::memory_order_acquire)) {
-					ZoneScopedN("DX12::Characters::WaitForSubmission");
-					work->done.wait(false, std::memory_order_acquire);
-				}
-			}
-			if (cancel)
+			if (work->done.load(std::memory_order_acquire))
 				return;
-			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
-				auto& input = work->inputs[group];
-				if (input.attempted) {
-					rejectedParts += input.rejected;
-					actorFrames[group] = std::move(input.result);
-					failure = std::move(input.failure);
+			if (!work->started.exchange(true, std::memory_order_acq_rel)) {
+				for (auto& input : work->inputs) {
+					input.pendingParts.clear();
+					input.snapshot = {};
 				}
+				work->done.store(true, std::memory_order_release);
+				work->done.notify_all();
+				if (auto scheduler = work->scheduler.lock())
+					scheduler->RecordCancellation(DX12::TaskLane::CharacterPrepare);
+			}
+			if (!work->done.load(std::memory_order_acquire)) {
+				ZoneScopedN("DX12::Characters::WaitForTeardown");
+				work->done.wait(false, std::memory_order_acquire);
 			}
 		}
 
@@ -1059,7 +1245,6 @@ namespace DX12Native
 			ZoneScopedN("DX12::Characters::NativePrepare");
 			auto* selected = &actorSlots[group][input.slot];
 			auto& snapshot = input.snapshot;
-			const auto interval = input.interval;
 			bool reusedUnsubmitted = false;
 			try {
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
@@ -1157,11 +1342,13 @@ namespace DX12Native
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
 				next->scope = scope;
-				next->allowedAge = interval == 2u ? 1u : 0u;
+				// Never retain a character pose beyond one frame of asynchronous latency.
+				next->allowedAge = DX12::kMaximumCharacterPoseAge;
 				next->parts = snapshot.parts;
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
 				next->bounds = snapshot.Bounds();
+				TracyPlot("DX12.Characters.ReusedTopologyParts", int64_t(snapshot.reusedTopology));
 				if (!reuse)
 					next->allocationBytes = required;
 				next->root = root;
@@ -1267,7 +1454,7 @@ namespace DX12Native
 			try {
 				Initialize(backend);
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
-				if (!device || completion->GetCompletedValue() == UINT64_MAX)
+				if (!device || moverCompletion->GetCompletedValue() == UINT64_MAX)
 					return;
 				auto selected = std::ranges::find_if(moverSlots, [](const auto& slot) {
 					return !slot || (slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue));
@@ -1291,7 +1478,7 @@ namespace DX12Native
 					const auto flags = heap == D3D12_HEAP_TYPE_DEFAULT ? uav : D3D12_RESOURCE_FLAG_NONE;
 					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
 					const auto allocation = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!allocation || allocation == UINT64_MAX || allocation > budget.Query(device.get(), 0).effectiveBytes)
+					if (!allocation || allocation == UINT64_MAX || allocation > moverBudget.Query(device.get(), 0).effectiveBytes)
 						throw std::runtime_error("Rigid caster allocation exceeds DXGI allowance");
 					return Buffer(device.get(), bytes, heap, state, flags);
 				};
@@ -1405,12 +1592,12 @@ namespace DX12Native
 				const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(next->acceleration.get());
 				cmd->ResourceBarrier(1, &ready);
 				DX::ThrowIfFailed(cmd->Close());
-				next->readyFence = completion;
+				next->readyFence = moverCompletion;
 				next->readyValue = UINT64_MAX;
 				ID3D12CommandList* lists[]{ cmd };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
-				const auto value = ++nextFence;
-				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
+				const auto value = ++nextMoverFence;
+				DX::ThrowIfFailed(backend.commandQueue->Signal(moverCompletion.get(), value));
 				next->readyValue = value;
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
@@ -1436,7 +1623,12 @@ namespace DX12Native
 			CasterBounds localBounds;
 			std::vector<uint32_t> indices;
 			winrt::com_ptr<ID3D12Resource> blas;
-			uint32_t lastFrame = 0;
+			uint32_t lastFrame = 0, lastTransformFrame = 0, lastMask = 0, lastSkipFrame = UINT32_MAX;
+			Bone lastTransform{}, lastObservedTransform{};
+			uint32_t lastOwnerValidation = 0, lastObservedMask = 0;
+			uint64_t ownerEpoch = 0;
+			uintptr_t parentIdentity = 0;
+			bool hasTransform = false;
 		};
 		struct RigidInstance
 		{
@@ -1449,8 +1641,10 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
+		std::array<float, 3> moverPlayerPosition{};
+		bool moverPlayerValid = false;
 		GraphicsBackend owner;
-		VideoMemoryBudget budget;
+		VideoMemoryBudget budget, moverBudget;
 		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
@@ -1458,12 +1652,13 @@ namespace DX12Native
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
-		winrt::com_ptr<ID3D12Fence> completion;
-		uint64_t nextFence = 0;
+		winrt::com_ptr<ID3D12Fence> completion, moverCompletion;
+		uint64_t nextFence = 0, nextMoverFence = 0;
 		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0;
 		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
 		uint32_t moverFrame = UINT32_MAX, refreshedMoverFrame = UINT32_MAX;
 		uint64_t moverRevision = 0, attemptedMoverRevision = 0;
+		uint64_t actorRevision = 0, attemptedActorRevision = 0;
 		std::vector<const RE::BSGeometry*> seenMovers;
 		std::string failure;
 	};

@@ -15,6 +15,13 @@ void DX12Control::DrawSimpleSettings()
 	if (!IsActive())
 		return;
 
+	ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
+	bool changed = ImGui::Checkbox(T("menu.dx12.budget.enabled", "Enable dynamic budgeting"), &settings.Budget.enabled);
+	ImGui::BeginDisabled(!settings.Budget.enabled);
+	changed |= ImGui::SliderInt(T("menu.dx12.budget.target_fps", "Target pre-FG FPS"), &settings.Budget.targetFps, 30, 165);
+	ImGui::EndDisabled();
+	if (changed)
+		DX12::WorkloadBudget().Configure(settings.Budget);
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	globals::features::dx12NativeScene.DrawSettings();
 }
@@ -25,8 +32,9 @@ void DX12Control::DrawSettings()
 	if (!Util::BeginPillTabBar("##DX12Tabs"))
 		return;
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.stats", "Stats"))) {
-		if (IsActive())
+		if (IsActive()) {
 			globals::features::dx12Resources.DrawResourceStatus();
+		}
 		else
 			ImGui::TextDisabled("%s", T("menu.dx12.resources.inactive", "DX12 Resources is inactive."));
 		Util::EndPillTabItem();
@@ -36,6 +44,24 @@ void DX12Control::DrawSettings()
 		Util::EndPillTabItem();
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
+		const auto budget = DX12::WorkloadBudget().Snapshot();
+		ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
+		ImGui::Text(T("menu.dx12.budget.fps_stats", "Pre-FG FPS %.1f / %d"), budget.fps, budget.settings.targetFps);
+		ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
+		ImGui::Text("Requested: %u | Applied pressure: %.2f", budget.requestedStage, budget.appliedPressure);
+		ImGui::Text("Fast / slow frame time: %.2f / %.2f ms", budget.fastMs, budget.slowMs);
+		ImGui::Text(T("menu.dx12.budget.skip_stats", "Skipped light updates %llu / rigid updates %llu"),
+			static_cast<unsigned long long>(budget.skippedLights), static_cast<unsigned long long>(budget.skippedMovers));
+		if (const auto inventory = NativeLLF::Get().GetLatest())
+			ImGui::Text(T("menu.dx12.budget.admission_stats", "Visual lights %u admitted / %u excluded / %u eligible"),
+				static_cast<unsigned>(inventory->sources.size()), inventory->adaptiveExcluded, inventory->adaptiveEligible);
+		for (size_t i = 0; i < DX12::kEngineWorkCount; ++i) {
+			const auto& work = budget.engineWork[i];
+			ImGui::Text(T("menu.dx12.budget.engine_work_stats", "%s: %llu admitted / %llu skipped"),
+				DX12::kEngineWorkNames[i], static_cast<unsigned long long>(work.admitted), static_cast<unsigned long long>(work.skipped));
+		}
+		if (budget.settings.enabled && budget.stage == DX12::kMaximumWorkloadStage && budget.fps < budget.settings.targetFps * 0.95)
+			ImGui::TextDisabled("%s", T("menu.dx12.budget.minimum_fps", "Maximum workload reduction; target not reached."));
 		ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
 		globals::features::dx12Resources.DrawSettings();
 		globals::features::dx12Resources.DrawDevResourceStatus();
@@ -49,6 +75,9 @@ void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
+	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
+	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
+	DX12::WorkloadBudget().Configure(settings.Budget);
 	if (!bootCaptured) {
 		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
 		bootActive.store(settings.Enabled, std::memory_order_release);
@@ -58,7 +87,8 @@ void DX12Control::LoadSettings(json& input)
 
 void DX12Control::SaveSettings(json& output)
 {
-	output = { { "Enabled", settings.Enabled } };
+	output = { { "Enabled", settings.Enabled }, { "DynamicBudget", settings.Budget.enabled },
+		{ "TargetPreFGFPS", settings.Budget.targetFps } };
 }
 
 void DX12Control::RestoreDefaultSettings()

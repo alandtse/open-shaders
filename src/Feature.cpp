@@ -446,6 +446,14 @@ void Feature::ApplyPreShadowMapsHooks()
 	}
 }
 
+void Feature::ApplyPostShadowMapsHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
+	for (auto* feature : features)
+		if (feature->loaded)
+			feature->PostShadowMaps();
+}
+
 void Feature::ApplyPointLightColorOverrides(float3& a_color)
 {
 	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPointLightColorOverride(); });
@@ -522,7 +530,10 @@ namespace
 					g_loadingMenuOpenPending.store(true, std::memory_order_release);
 				else
 					g_loadingMenuClosePending.store(true, std::memory_order_release);
-				Feature::ForEachLoadedFeature("OnLoadingMenuEvent", [&](Feature* feature) {
+				static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
+				for (auto* feature : subscribers) {
+					if (!feature->loaded)
+						continue;
 					try {
 						feature->OnLoadingMenuEvent(a_event->opening);
 					} catch (const std::exception& error) {
@@ -530,7 +541,7 @@ namespace
 					} catch (...) {
 						logger::error("{} loading notification failed", feature->GetShortName());
 					}
-				});
+				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}

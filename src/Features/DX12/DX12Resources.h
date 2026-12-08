@@ -161,7 +161,7 @@ namespace DX12
 		// Recenters the live grid and retires unneeded tiles without saving geometry.
 		void Advance(uint32_t scope, uint32_t size, double x, double y);
 		// Admit one unprepared tile while other independent tiles are in flight.
-		std::optional<SubcellKey> NextRequest(bool wholeInterior = false);
+		std::optional<SubcellKey> NextRequest(bool wholeInterior = false, bool allowPredictive = true);
 		// Publishes one fully enumerated preparation subcell, otherwise marks it incomplete.
 		bool Publish(TilePublication publication);
 		bool PublishAlphaBake(const AlphaBakeJob& job);
@@ -227,6 +227,7 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 	void Reset() override;
 	void DataLoaded() override;
 	void OnLoadingMenuEvent(bool opening) override;
+	bool WantsLoadingMenuEvent() const override { return true; }
 	void OnSceneTransitionReset(bool opening) override;
 	void OnRuntimeDisabled() override;
 	// Returns current geometry residency without traversing engine objects.

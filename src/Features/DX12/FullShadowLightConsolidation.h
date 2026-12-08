@@ -13,9 +13,9 @@
 namespace DX12Native
 {
 	inline constexpr uint32_t kLegacyRuntimeUnificationRadius = 64;
-	inline constexpr uint32_t kLegacyPreparedExclusionRadius = 128;
+	inline constexpr uint32_t kLegacyPreparedExclusionRadius = 256;
 	inline constexpr uint32_t kDefaultRuntimeUnificationRadius = 128;
-	inline constexpr uint32_t kDefaultPreparedExclusionRadius = 256;
+	inline constexpr uint32_t kDefaultPreparedExclusionRadius = 128;
 	inline constexpr uint32_t kFullShadowRadiusMax = 512;
 	inline constexpr uint32_t kFullShadowRadiusStep = 4;
 

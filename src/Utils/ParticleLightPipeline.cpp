@@ -1,4 +1,5 @@
 #include "ParticleLightPipeline.h"
+#include "LightingOwnership.h"
 #include "Utils/TracyZones.h"
 
 #include "Feature.h"
@@ -326,15 +327,17 @@ namespace ParticleLighting
 
 	void Pipeline::Configure(const Settings& controls)
 	{
+		std::scoped_lock lock(settingsMutex);
 		const auto previous = settings.load(std::memory_order_acquire);
-		if (!previous || *previous != controls)
+		if (!previous || *previous != controls) {
 			settings.store(std::make_shared<const Settings>(controls), std::memory_order_release);
+			passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
+		}
 	}
 
 	bool Pipeline::DetectionEnabled() const
 	{
-		const auto controls = settings.load(std::memory_order_acquire);
-		return controls && controls->EnableParticleLightsDetection;
+		return (passFlags.load(std::memory_order_acquire) & kDetect) != 0;
 	}
 
 	bool ShouldDrawPass(RE::BSRenderPass* pass)
@@ -345,22 +348,26 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
-		currentParticleLights.clear();
-		std::swap(currentParticleLights, queuedParticleLights);
-		emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-		// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-		particleLightsReferences.clear();
+		eastl::vector<ParticleLightInfo> retired;
+		{
+			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+			retired.swap(currentParticleLights);
+			currentParticleLights.swap(queuedParticleLights);
+			emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
+			particleLightsReferences.clear();
+		}
 	}
 
 	void Pipeline::ClearEmitters()
 	{
-		std::lock_guard lock{ particleLightsQueueMutex };
-		currentParticleLights.clear();
-		queuedParticleLights.clear();
-		particleLightsReferences.clear();
-		emitterCount.store(0, std::memory_order_relaxed);
+		eastl::vector<ParticleLightInfo> retiredCurrent, retiredQueued;
+		{
+			std::lock_guard lock{ particleLightsQueueMutex };
+			retiredCurrent.swap(currentParticleLights);
+			retiredQueued.swap(queuedParticleLights);
+			particleLightsReferences.clear();
+			emitterCount.store(0, std::memory_order_relaxed);
+		}
 	}
 
 	void Pipeline::ClearBaselineLuminance()
@@ -536,23 +543,23 @@ namespace ParticleLighting
 	{
 		if (ownerEnabled && !*ownerEnabled)
 			return true;
-		const auto controls = settings.load(std::memory_order_acquire);
-		if (!controls || !controls->EnableParticleLights || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+		const auto flags = passFlags.load(std::memory_order_acquire);
+		if (!(flags & kEnabled) || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return true;
 
 		auto shaderCache = globals::shaderCache;
 		if (!shaderCache->IsEnabled())
 			return true;
 
-		return CheckParticleLightPass(a_pass, *controls);
+		return CheckParticleLightPass(a_pass, (flags & kCull) != 0);
 	}
 
-	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, const Settings& controls)
+	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, bool cull)
 	{
 		auto reference = GetParticleLightConfigs(a_pass);
 		if (reference.valid) {
 			if (AddParticleLight(a_pass, reference))
-				return !(controls.EnableParticleLightsCulling && reference.config.cull);
+				return !(cull && reference.config.cull);
 		}
 		return true;
 	}
@@ -605,7 +612,7 @@ namespace ParticleLighting
 		info.billboard = a_reference.billboard;
 		info.node.reset(a_pass->geometry);
 		if (!info.billboard)
-			info.data = static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData;
+			LightingOwnership::CapturePayload(info.data, static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData);
 		info.color = color;
 		info.radiusMult = config.radiusMult;
 
@@ -613,10 +620,7 @@ namespace ParticleLighting
 		{
 			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 			constexpr std::size_t kMaxQueuedParticleLights = static_cast<std::size_t>(MAX_LIGHTS) * 16u;
-			if (queuedParticleLights.size() < kMaxQueuedParticleLights) {
-				queuedParticleLights.push_back(std::move(info));
-				enqueued = true;
-			}
+			enqueued = LightingOwnership::TryEnqueue(queuedParticleLights, info, kMaxQueuedParticleLights);
 		}
 
 		return enqueued;
@@ -723,7 +727,7 @@ namespace ParticleLighting
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
-				if (const auto particleData = particleSystem->GetParticlesRuntimeData().particleData) {
+				if (auto* particleData = LightingOwnership::PayloadForCollection(particleLight.data, particleSystem->GetParticlesRuntimeData().particleData)) {
 					auto& particleSystemRuntimeData = particleSystem->GetParticleSystemRuntimeData();
 					auto& particleRuntimeData = particleData->GetParticlesRuntimeData();
 
@@ -859,12 +863,17 @@ namespace ParticleLighting
 		struct GeometrySamples
 		{
 			bool billboard = false, hasColor = false;
+			const RE::NiPSysData* payload = nullptr;
 			std::vector<NativeSample> samples;
 		};
 		std::unordered_map<const RE::NiAVObject*, uint32_t> emitterOrdinals;
 		std::unordered_map<const RE::NiAVObject*, GeometrySamples> geometrySamples;
 		for (const auto& observed : currentParticleLights) {
 			if (!observed.node)
+				continue;
+			auto* system = observed.billboard ? nullptr : static_cast<RE::NiParticleSystem*>(observed.node.get());
+			auto* data = system ? LightingOwnership::PayloadForCollection(observed.data, system->GetParticlesRuntimeData().particleData) : nullptr;
+			if (!observed.billboard && !data)
 				continue;
 			if (sampleCount >= maxSamples)
 				break;
@@ -881,18 +890,15 @@ namespace ParticleLighting
 			}
 			const auto [found, inserted] = geometrySamples.try_emplace(observed.node.get());
 			auto& captured = found->second;
-			if (inserted || captured.billboard != observed.billboard) {
+			if (inserted || captured.billboard != observed.billboard || captured.payload != data) {
 				captured = {};
 				captured.billboard = observed.billboard;
+				captured.payload = data;
 				const auto& node = *observed.node;
 				if (observed.billboard) {
 					const auto& p = node.world.translate;
 					captured.samples.push_back({ { p.x, p.y, p.z }, {}, node.worldBound.radius });
 				} else {
-					auto* system = static_cast<RE::NiParticleSystem*>(observed.node.get());
-					const auto data = system->GetParticlesRuntimeData().particleData;
-					if (!data)
-						continue;
 					auto& raw = data->GetParticlesRuntimeData();
 					if (!raw.radii || !raw.sizes || !raw.positions || !data->maxNumVertices)
 						continue;

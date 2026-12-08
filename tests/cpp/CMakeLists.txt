@@ -75,6 +75,7 @@ add_executable(
     test_input.cpp
     test_stringutils.cpp
     test_isl_radiusmath.cpp
+    test_lightingownership.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
     test_atmospherelutcache.cpp
@@ -154,6 +155,7 @@ add_executable(
     test_vr_helper_combo.cpp
     test_profiler.cpp
     test_ui_blend_coverage.cpp
+    test_stagingreadbackring.cpp
     # Stub I18n::Get so units-under-test that call T() (Subrect's DrawEditor)
     # link without pulling the translation loader into the test binary.
     i18n_stub.cpp
@@ -239,6 +241,7 @@ foreach(cpp_test_target IN ITEMS cpp_tests screenshot_tests_devbench)
             d3d11
             d3dcompiler
             bcrypt
+            windowsapp
             Threads::Threads
     )
 

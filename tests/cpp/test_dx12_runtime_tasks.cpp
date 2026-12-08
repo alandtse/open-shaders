@@ -12,6 +12,7 @@
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <array>
@@ -71,6 +72,28 @@ TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with c
 	CHECK(TaskLaneQueueLimit(TaskLane::CharacterPrepare, 8) == 2);
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 2) == 8);
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
+}
+
+TEST_CASE("Both execution modes reserve critical worker headroom and obey pressure", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(BackgroundTaskLimit(1, false, 1.0, true, false) == 1);
+	CHECK(BackgroundTaskLimit(4, false, 0.0, false, false) == 2);
+	CHECK(BackgroundTaskLimit(4, true, 0.0, false, false) == 4);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false) == 7);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, true) == 7);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false, 4) == 4);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, true, 4) == 6);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false, 8) == 2);
+	CHECK(BackgroundTaskLimit(8, false, 0.95, false, false) == 4);
+	CHECK(BackgroundTaskLimit(8, true, 0.0, true, false) == 2);
+	CHECK(BackgroundTaskLimit(8, false, 0.95, true, true) == 2);
+	CHECK(IsBackgroundTask(TaskLane::RuntimeGeometry));
+	CHECK(IsBackgroundTask(TaskLane::ScenePrepare));
+	CHECK(IsBackgroundTask(TaskLane::StaticGuide));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::Acceleration));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::SurfaceVisibility));
+	CHECK_FALSE(IsBackgroundTask(TaskLane::CharacterPrepare));
 }
 
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
@@ -590,7 +613,7 @@ TEST_CASE("Full RT restores the established game-unit defaults", "[dx12][shadow]
 {
 	using namespace DX12Native;
 	CHECK(kDefaultRuntimeUnificationRadius == 128);
-	CHECK(kDefaultPreparedExclusionRadius == 256);
+	CHECK(kDefaultPreparedExclusionRadius == 128);
 	CHECK(kFullShadowRadiusMax == 512);
 	CHECK(kFullShadowRadiusStep == 4);
 }
@@ -599,6 +622,12 @@ TEST_CASE("Native light observation interval handles frame wrap", "[dx12][shadow
 {
 	using namespace DX12Native;
 	CHECK(kDefaultLightObservationFrames == 30);
+	CHECK(AdaptiveLightObservationInterval(30, 0.0) == 30);
+	CHECK(AdaptiveLightObservationInterval(30, 2.0) == 53);
+	CHECK(AdaptiveLightObservationInterval(30, 4.0) == 75);
+	CHECK(AdaptiveLightObservationInterval(30, 8.0) == 120);
+	CHECK(AdaptiveLightObservationInterval(100, 8.0) == 120);
+	CHECK(AdaptiveLightObservationInterval(0, 0.0) == 1);
 	CHECK_FALSE(NativeLightObservationDue(129, 100, kDefaultLightObservationFrames));
 	CHECK(NativeLightObservationDue(130, 100, kDefaultLightObservationFrames));
 	CHECK_FALSE(NativeLightObservationDue(107, 100, 8));
@@ -1103,4 +1132,156 @@ TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runti
 	REQUIRE(queue.Take(2, EnginePhase::Game, EngineOperation::PublishPreparedScene));
 	CHECK(queue.Snapshot().pending == 0);
 	CHECK(queue.Snapshot().canceled == 1);
+}
+
+TEST_CASE("Pre-FG governor degrades light work before non-character rigid updates", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	FrameRateController controller;
+	for (unsigned i = 0; i < 2; ++i)
+		controller.Sample(25.0, 60);
+	CHECK(controller.requestedStage == 0);
+	controller.Sample(25.0, 60);
+	CHECK(controller.requestedStage == 1);
+	CHECK(controller.applied > 0.0);
+	CHECK(controller.applied < 1.0);
+	for (unsigned i = 0; i < 100; ++i)
+		controller.Sample(25.0, 60);
+	CHECK(controller.stage == kMaximumWorkloadStage);
+	CHECK(controller.applied == double(kMaximumWorkloadStage));
+	CHECK(AppliedLightExclusionCount(1.5, 100) == 13);
+	CHECK(AppliedLightExclusionCount(2.0, 100) == 25);
+	CHECK(AppliedLightExclusionCount(5.0, 100) == 100);
+	CHECK(LightUpdateInterval(1, 4096.0f * 4096.0f) == 2);
+	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 1);
+	CHECK(LightExclusionCount(0, 100) == 0);
+	CHECK(LightExclusionCount(1, 100) == 0);
+	CHECK(LightExclusionCount(2, 100) == 25);
+	CHECK(LightExclusionCount(3, 100) == 50);
+	CHECK(LightExclusionCount(4, 100) == 75);
+	CHECK(LightExclusionCount(5, 100) == 100);
+	CHECK(LightExclusionCount(8, 100) == 100);
+	CHECK(LightExclusionCount(2, 1) == 1);
+	CHECK(LightExclusionCount(5, 0) == 0);
+	CHECK(CharacterUpdateInterval(0, false) == 1);
+	CHECK(CharacterUpdateInterval(5, false) == 1);
+	CHECK(CharacterUpdateInterval(6, false) == 1);
+	CHECK(CharacterUpdateInterval(7, true) == 1);
+	CHECK(CharacterUpdateInterval(8, true) == 1);
+	CHECK(CharacterUpdateInterval(8, false) == 1);
+	CHECK(kMaximumCharacterPoseAge == 1);
+	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
+	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
+	CHECK(MoverUpdateInterval(8, 4096.0f * 4096.0f) == 8);
+	CHECK(MoverUpdateInterval(8, 100.0f) == 1);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 4000) == 1000);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 1000) == 4000);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 6000) == 0);
+	CHECK(LightInfluenceDistance(5000, 0, 0, -1) == 0);
+	for (unsigned i = 0; i < 80; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage == 8);
+	for (unsigned i = 0; i < 400; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage < 8);
+	CHECK(controller.stage > 0);
+}
+
+TEST_CASE("Pre-FG governor rejects repeated frame markers and preserves pressure across discontinuities", "[dx12][runtime-task]")
+{
+	DX12::AdaptiveWorkloadBudget budget;
+	for (uint32_t frame = 0; frame < 24; ++frame) {
+		budget.ObserveFrame(frame, int64_t(frame) * 25, 1000);
+		budget.ObserveFrame(frame, int64_t(frame) * 25 + 10, 1000);
+	}
+	CHECK(budget.Snapshot().fps == 40.0);
+	const auto stage = budget.Stage();
+	const auto pressure = budget.AppliedPressure();
+	CHECK(stage > 0);
+	budget.ObserveFrame(50, 1250, 1000);
+	CHECK(budget.Stage() == stage);
+	CHECK(budget.AppliedPressure() == pressure);
+	budget.ObserveFrame(51, 2000, 1000);
+	CHECK(budget.Stage() == stage);
+	budget.PauseTiming();
+	CHECK(budget.AppliedPressure() == pressure);
+	budget.Configure({ false, 60 });
+	CHECK(budget.Stage() == 0);
+	CHECK(DX12::UpdateDue(9, 0, 8, 1));
+	CHECK_FALSE(DX12::UpdateDue(3, 0, 8, 2));
+	CHECK(DX12::UpdateDue(8, 0, 8, 7));
+}
+
+TEST_CASE("Engine work admission shares the pre-FG hierarchy without delaying required work", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 0, 5000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 1, 5000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 3, 5000.0, false) == 4);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 6, 5000.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 4, 3000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 7, 3000.0, false) == 4);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 5, 5000.0, true) == 8);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 8, 1000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 3, 3000.0, true) == 4);
+	CHECK(EngineWorkInterval(EngineWork::RigidRefresh, 5, 5000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::RigidRefresh, 6, 5000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::RenderObservation, 8, 5000.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PredictiveCapture, 5, 0.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PredictiveCapture, 1, 0.0, false) == 1);
+	AdaptiveWorkloadBudget budget;
+	for (uint32_t frame = 0; frame < 100; ++frame)
+		budget.ObserveFrame(frame, int64_t(frame) * 25, 1000);
+	REQUIRE(budget.Stage() == 8);
+	CHECK_FALSE(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 3, 2, 5000.0, true, false));
+	CHECK(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 3, 2, 5000.0, true, true));
+	CHECK(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 10, 2, 5000.0, true, false));
+	const auto counters = budget.Snapshot().engineWork[static_cast<size_t>(EngineWork::LiveLight)];
+	CHECK(counters.admitted == 2);
+	CHECK(counters.skipped == 1);
+	const auto epoch = budget.ObservationEpoch();
+	budget.InvalidateObservations();
+	CHECK(budget.ObservationEpoch() != epoch);
+}
+
+TEST_CASE("Time-based workload governor ignores isolated hitches and paces recovery", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	FrameRateController controller;
+	for (unsigned i = 0; i < 120; ++i)
+		controller.Sample(1000.0 / 60.0, 60);
+	controller.Sample(200.0, 60);
+	for (unsigned i = 0; i < 30; ++i)
+		controller.Sample(1000.0 / 60.0, 60);
+	CHECK(controller.requestedStage == 0);
+	for (unsigned i = 0; i < 100; ++i)
+		controller.Sample(25.0, 60);
+	const auto pressure = controller.applied;
+	controller.ResetTiming();
+	CHECK(controller.applied == pressure);
+	for (unsigned i = 0; i < 149; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.requestedStage == kMaximumWorkloadStage);
+	controller.Sample(10.0, 60);
+	CHECK(controller.requestedStage == kMaximumWorkloadStage - 1);
+	CHECK(controller.applied > double(controller.requestedStage));
+}
+
+TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	BackgroundConcurrency budget{ 7 };
+	budget.Update(2, 100, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(7, 200, 1000, false);
+	budget.Update(7, 699, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(7, 700, 1000, false);
+	CHECK(budget.limit == 3);
+	budget.Update(7, 1200, 1000, false);
+	CHECK(budget.limit == 4);
+	budget.Update(2, 1300, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(8, 1400, 1000, true);
+	CHECK(budget.limit == 8);
 }

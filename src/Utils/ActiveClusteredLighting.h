@@ -14,4 +14,6 @@ namespace ClusteredLighting
 	bool SunLitHairEnabled();
 	/** @brief Resources for the active owner's shader layout at t35 through t37. */
 	std::array<ID3D11ShaderResourceView*, 3> GetActiveClusterViews();
+	bool HasActiveClusterViews(const std::array<ID3D11ShaderResourceView*, 3>& views);
+	bool BindActiveVolumeShadowResourcesCS();
 }

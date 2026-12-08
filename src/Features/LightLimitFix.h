@@ -7,6 +7,7 @@
 #include "Utils/LazyShader.h"
 #include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
+#include "Utils/StagingReadbackRing.h"
 
 #include <array>
 #include <atomic>
@@ -179,21 +180,9 @@ public:
 	// the jitter hash cycle (ShadowDemandCS.hlsl) advances every 8 taps.
 	static constexpr uint32_t kDemandTapCount = 1;
 	static constexpr uint32_t kShadowDemandRingSize = 3;
-	eastl::unique_ptr<Buffer> shadowDemandStaging[kShadowDemandRingSize]{};
-	eastl::unique_ptr<Buffer> shadowDemandMaxStaging[kShadowDemandRingSize]{};
-	// Idle = safe to CopyResource into; Pending = a Map attempt is outstanding
-	// (DO_NOT_WAIT, never a poll loop) -- don't overwrite until back to Idle.
-	enum class ShadowDemandRingState
-	{
-		Idle,
-		Pending
-	};
-	ShadowDemandRingState shadowDemandRingState[kShadowDemandRingSize]{};
-	uint64_t shadowDemandRingWriteFrame[kShadowDemandRingSize]{};
-	// Dispatched TapCount for this ring slot, read back at drain time -- a live
-	// devbench override change mid-flight can't normalize with the wrong divisor.
-	uint32_t shadowDemandRingTapCount[kShadowDemandRingSize]{};
-	uint32_t shadowDemandRingCursor = 0;
+	// Each slot holds the demand and max buffers, read together, and the TapCount dispatched with them --
+	// a live devbench override change mid-flight can't normalize with the wrong divisor.
+	Util::StagingReadbackRing<ID3D11Buffer, kShadowDemandRingSize, uint32_t, 2> shadowDemandReadback;
 	uint64_t shadowDemandFrameCounter = 0;
 	// Asymmetric EMA: instant attack, slow decay (a symmetric EMA stacks readback
 	// lag into visible lag after a camera turn). A slot with no reading yet must

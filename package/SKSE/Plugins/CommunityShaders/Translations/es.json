@@ -164,7 +164,7 @@
     "cs_editor.enable_inherit_from_parent": "Habilitar Herencia Origen Antecesor",
     "cs_editor.enable_inherit_tooltip": "Mostrar heredar de opciones de antecesores en widgets del clima",
     "cs_editor.enabled_badge": "[Habilitado]",
-    "cs_editor.exit_free_camera": "Salir de cámara libre (clic derecho o {key})",
+    "cs_editor.exit_free_camera": "Reanudar la cámara libre ({key} para salir)",
     "cs_editor.exit_play_mode": "Salir del modo de juego (clic derecho o {key})",
     "cs_editor.export_preset": "Exportar preset...",
     "cs_editor.face_target": "Apuntar Rostro",

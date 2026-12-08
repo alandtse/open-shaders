@@ -17,14 +17,17 @@ namespace DX12Native
 		uint32_t vertexCount = 0;
 		uint32_t triangleCount = 0;
 		uint8_t participation = 3;
+		std::array<uintptr_t, 4> sourceIdentities{};
+		uint32_t stride = 0;
 
 		bool operator==(const HeldGeometryKey&) const noexcept = default;
 	};
 
 	// Builds the key of a drawn shape from values already in hand: no string, lock or lookup.
-	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount, uint8_t participation = 3) noexcept
+	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount, uint8_t participation = 3,
+		std::array<uintptr_t, 4> sourceIdentities = {}, uint32_t stride = 0) noexcept
 	{
-		HeldGeometryKey key{ a_object, a_name, {}, a_vertexCount, a_triangleCount, participation };
+		HeldGeometryKey key{ a_object, a_name, {}, a_vertexCount, a_triangleCount, participation, sourceIdentities, stride };
 		for (size_t i = 0; i < a_pose.size(); ++i)
 			key.pose[i] = std::bit_cast<uint32_t>(a_pose[i]);
 		return key;
@@ -46,6 +49,9 @@ namespace DX12Native
 				add(word);
 			add((uint64_t(a_key.vertexCount) << 32) | a_key.triangleCount);
 			add(a_key.participation);
+			for (const auto identity : a_key.sourceIdentities)
+				add(identity);
+			add(a_key.stride);
 			return static_cast<size_t>(hash);
 		}
 	};
