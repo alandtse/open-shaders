@@ -1132,17 +1132,31 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(controller.stage == 0);
 	controller.Sample(25.0, 60);
 	CHECK(controller.stage == 1);
-	for (unsigned i = 0; i < 48; ++i)
+	for (unsigned i = 0; i < 56; ++i)
 		controller.Sample(25.0, 60);
 	CHECK(controller.stage == kMaximumWorkloadStage);
-	CHECK(LightUpdateInterval(3, 4096.0f * 4096.0f) == 8);
-	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 4);
-	CHECK(MoverUpdateInterval(4, 4096.0f * 4096.0f) == 1);
-	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 2);
-	CHECK(MoverUpdateInterval(7, 100.0f) == 1);
+	CHECK(LightUpdateInterval(1, 4096.0f * 4096.0f) == 2);
+	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 1);
+	CHECK(LightExclusionCount(0, 100) == 0);
+	CHECK(LightExclusionCount(1, 100) == 0);
+	CHECK(LightExclusionCount(2, 100) == 25);
+	CHECK(LightExclusionCount(3, 100) == 50);
+	CHECK(LightExclusionCount(4, 100) == 75);
+	CHECK(LightExclusionCount(5, 100) == 100);
+	CHECK(LightExclusionCount(8, 100) == 100);
+	CHECK(LightExclusionCount(2, 1) == 1);
+	CHECK(LightExclusionCount(5, 0) == 0);
+	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
+	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
+	CHECK(MoverUpdateInterval(8, 4096.0f * 4096.0f) == 8);
+	CHECK(MoverUpdateInterval(8, 100.0f) == 1);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 4000) == 1000);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 1000) == 4000);
+	CHECK(LightInfluenceDistance(5000, 0, 0, 6000) == 0);
+	CHECK(LightInfluenceDistance(5000, 0, 0, -1) == 0);
 	for (unsigned i = 0; i < 80; ++i)
 		controller.Sample(10.0, 60);
-	CHECK(controller.stage == 6);
+	CHECK(controller.stage == 7);
 }
 
 TEST_CASE("Pre-FG governor rejects repeated frame markers and resets discontinuities", "[dx12][runtime-task]")

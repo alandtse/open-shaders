@@ -16,21 +16,36 @@ namespace DX12
 		int targetFps = 60;
 	};
 
-	inline constexpr unsigned kMaximumWorkloadStage = 7;
+	inline constexpr unsigned kMaximumWorkloadStage = 8;
 	inline constexpr float kDistantLightUnits = 2048.0f;
 	inline constexpr float kFurthestLightUnits = 4096.0f;
 	inline constexpr float kSignificantMoverUnits = 16.0f;
 
 	inline unsigned LightUpdateInterval(unsigned stage, float distanceSquared)
 	{
-		if (distanceSquared >= kFurthestLightUnits * kFurthestLightUnits)
-			return 1u << std::min(stage, 3u);
-		return stage >= 4 && distanceSquared >= kDistantLightUnits * kDistantLightUnits ? 4u : 1u;
+		return stage && distanceSquared >= kFurthestLightUnits * kFurthestLightUnits ? 2u : 1u;
 	}
 
 	inline unsigned MoverUpdateInterval(unsigned stage, float distanceSquared)
 	{
-		return stage >= 5 && distanceSquared >= kDistantLightUnits * kDistantLightUnits ? 1u << std::min(stage - 4, 3u) : 1u;
+		return stage >= 6 && distanceSquared >= kDistantLightUnits * kDistantLightUnits ? 1u << std::min(stage - 5, 3u) : 1u;
+	}
+
+	// Protect lights whose effective influence reaches the player's nearby region.
+	inline double LightInfluenceDistance(double dx, double dy, double dz, double radius)
+	{
+		if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) || !std::isfinite(radius) || radius < 0)
+			return 0.0;
+		const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+		return std::isfinite(distance) ? std::max(0.0, distance - radius) : 0.0;
+	}
+
+	inline size_t LightExclusionCount(unsigned stage, size_t eligible)
+	{
+		if (stage < 2)
+			return 0;
+		const size_t quarters = std::min(stage - 1, 4u);
+		return (eligible / 4) * quarters + ((eligible % 4) * quarters + 3) / 4;
 	}
 
 	inline bool UpdateDue(uint32_t frame, uint64_t identity, unsigned interval, uint32_t lastUpdate)

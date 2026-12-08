@@ -45,7 +45,15 @@ namespace NativeLLF
 		uint64_t contextEpoch = 0;
 	};
 
-	// Immutable frame; both consumer arrays have identical ordering.
+	// Gameplay retains the full grouped light inventory when rendering admission removes emitters.
+	struct GameplayInventory
+	{
+		std::vector<Source> sources;
+		std::vector<ClusteredLighting::LightData> raster;
+		std::unordered_map<uint64_t, uint32_t> sourceIndices;
+	};
+
+	// Immutable frame; both visual consumer arrays have identical ordering.
 	struct Frame
 	{
 		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
@@ -57,6 +65,8 @@ namespace NativeLLF
 		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
+		uint32_t workloadStage = 0, adaptiveEligible = 0, adaptiveExcluded = 0;
+		std::shared_ptr<const GameplayInventory> gameplay;
 		uint64_t groupingPublications = 0;
 		uint64_t backgroundGroupingPublications = 0;
 		bool particleDetectionEnabled = false;
