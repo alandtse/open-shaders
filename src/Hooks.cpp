@@ -29,6 +29,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Utils/ParticleLightPipeline.h"
+#include "Utils/ClusteredLightGeometry.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -1347,9 +1348,7 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::PixelShader* PixelShader, RE::BSRenderPass* Pass, DirectX::XMMATRIX& Transform, uint32_t LightCount, uint32_t ShadowLightCount, float WorldScale, uint32_t)
 		{
-			if (globals::features::lightLimitFix.loaded) {
-				globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(Pass);
-			} else {
+			if (!ClusteredLighting::PopulateGeometryLights(Pass)) {
 				func(PixelShader, Pass, Transform, LightCount, ShadowLightCount, WorldScale, 0);
 				if (globals::features::csUtility.loaded)
 					globals::features::csUtility.UpdateVanillaPointLightData(Pass, LightCount);

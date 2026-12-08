@@ -14,6 +14,7 @@
 #include "LinearLighting.h"
 #include "Menu/PerformanceRenderer.h"
 #include "Profiler.h"
+#include "Utils/ClusteredLightGeometry.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
@@ -693,7 +694,7 @@ void LightLimitFix::SetupResources()
 
 void LightLimitFix::Reset()
 {
-	effectLightValidationCache.clear();
+	ClusteredLighting::ResetGeometryValidation();
 	bufferedParticleLightCount.store(0, std::memory_order_relaxed);
 
 	particleLighting.Configure(settings);
@@ -791,21 +792,6 @@ bool LightLimitFix::SetRuntimeFlag(std::string_view name, bool value)
 	return false;
 }
 
-RE::NiNode* GetParentRoomNode(RE::NiAVObject* object)
-{
-	if (object == nullptr)
-		return nullptr;
-
-	static const auto* roomRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSMultiBoundRoom }.get();
-	static const auto* portalRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSPortalSharedNode }.get();
-
-	const auto* rtti = object->GetRTTI();
-	if (rtti == roomRtti || rtti == portalRtti)
-		return static_cast<RE::NiNode*>(object);
-
-	return GetParentRoomNode(object->parent);
-}
-
 void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pass)
 {
 	auto shaderCache = globals::shaderCache;
@@ -819,7 +805,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 		return;
 
 	if (!roomNodes.empty()) {
-		if (RE::NiNode* roomNode = GetParentRoomNode(a_pass->geometry)) {
+		if (RE::NiNode* roomNode = ClusteredLighting::GetParentRoomNode(a_pass->geometry)) {
 			if (auto it = roomNodes.find(roomNode); it != roomNodes.cend())
 				strictLightDataTemp.RoomIndex = it->second;
 		}
@@ -1052,7 +1038,13 @@ void LightLimitFix::PostPostLoad()
 {
 	particleLighting.Configure(settings);
 	particleLighting.Install(&loaded);
-	Hooks::Install();
+	ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::lightLimitFix.loaded; },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_Before(pass); },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(pass); },
+		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_After(pass); },
+		true });
+	stl::write_thunk_call<Hooks::AIProcess_CalculateLightValue_GetLuminance>(
+		REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
 	LightAttach::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
@@ -1147,12 +1139,7 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 void LightLimitFix::DataLoaded()
 {
 	ShadowMeshExclusions::Reload();
-	if (auto gameSettings = globals::game::gameSettingCollection) {
-		if (auto iMagicLightMaxCount = gameSettings->GetSetting("iMagicLightMaxCount")) {
-			iMagicLightMaxCount->data.i = MAXINT32;
-			logger::info("[LLF] Unlocked magic light limit");
-		}
-	}
+	ClusteredLighting::UnlockMagicLightLimit();
 }
 
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
@@ -1766,174 +1753,6 @@ void LightLimitFix::UpdateShadowDemand()
 	}
 }
 
-namespace
-{
-	// Every unguarded engine read on these types, VR layout: NiLight fade +0x15C,
-	// diffuse +0x144, direction through +0x173; BSLight through its NiPointer slot.
-	constexpr std::size_t kNiLightEngineReadSize = 0x174;
-	constexpr std::size_t kBSLightEngineReadSize = 0x50;
-
-	template <std::size_t Size>
-	bool IsSafeLightRange(const void* a_ptr)
-	{
-		ZoneScopedN("LLF::EffectLightProbe");
-		return ShadowCasterManager::IsPlausibleShadowLightPtr(reinterpret_cast<std::uintptr_t>(a_ptr)) &&
-		       LightReadSafety::IsReadable<Size>(a_ptr);
-	}
-
-	// Render-thread state is revalidated for each pointer and frame.
-	bool IsSafeDirectionalNiLight(const RE::NiLight* a_light)
-	{
-		static const RE::NiLight* validated = nullptr;
-		static uint32_t validatedFrame = ~0u;
-		const uint32_t frame = globals::state ? globals::state->frameCount : 0;
-		if (a_light == validated && frame == validatedFrame)
-			return true;
-		if (!IsSafeLightRange<kNiLightEngineReadSize>(a_light))
-			return false;
-		validated = a_light;
-		validatedFrame = frame;
-		return true;
-	}
-
-	// Pointer plausibility cannot distinguish a live BSLight from stale mapped memory.
-	// Keep the SEH read free of C++ unwinding objects for MSVC's __try restriction.
-	RE::NiLight* SafeReadNiLight(RE::BSLight* a_light)
-	{
-#if defined(_MSC_VER)
-		__try {
-			return a_light->light.get();
-		} __except (1) {
-			return nullptr;
-		}
-#else
-		return a_light->light.get();
-#endif
-	}
-}
-
-void LightLimitFix::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	// Engine derefs sceneLights[0]->light with no null check -> CTD on a null/
-	// stale directional slot (#92). Skip the engine call when it isn't safe;
-	// clamping numLights (sibling guard) can't help -- slot 0 is always read.
-	bool directionalSlotSafe = true;
-	if (Pass) {
-		using ShadowCasterManager::IsPlausibleShadowLightPtr;
-		RE::BSLight* dirLight = (Pass->numLights > 0 && Pass->sceneLights) ? Pass->sceneLights[0] : nullptr;
-		// A stale-but-canonical dirLight passes the pointer-value check yet still AVs on
-		// dirLight->light, so capture the NiLight under SEH and reuse it below (no second deref).
-		RE::NiLight* niLight = IsPlausibleShadowLightPtr(reinterpret_cast<std::uintptr_t>(dirLight)) ? SafeReadNiLight(dirLight) : nullptr;
-		if (Pass->numLights == 0 || !IsSafeDirectionalNiLight(niLight)) {
-			directionalSlotSafe = false;
-			// One stale light is hit by many passes per frame; dedupe on the NiLight value
-			// so a single bad light logs once, not once per draw. Bounded total either way.
-			// A separate first-log flag avoids suppressing an initial value that happens to
-			// equal any chosen sentinel (garbage slots can be small integers like 0x1).
-			static bool everLogged = false;
-			static std::uintptr_t lastLoggedNiLight = 0;
-			static int distinctLogged = 0;
-			const auto niLightVal = reinterpret_cast<std::uintptr_t>(niLight);
-			if ((!everLogged || niLightVal != lastLoggedNiLight) && distinctLogged++ < 20) {
-				everLogged = true;
-				lastLoggedNiLight = niLightVal;
-				logger::warn(
-					"[LLF] BSLightingShader_SetupGeometry: directional sceneLights[0] unsafe "
-					"(numLights={} BSLight=0x{:x} NiLight=0x{:x}); skipping engine SetupGeometry "
-					"to avoid GeometrySetupConstantDirectionalLight null-deref (#92)",
-					Pass->numLights,
-					reinterpret_cast<std::uintptr_t>(dirLight),
-					niLightVal);
-			}
-		}
-	}
-
-	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	if (directionalSlotSafe)
-		func(This, Pass, RenderFlags);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
-}
-
-void LightLimitFix::Hooks::BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	using EffectFlags = SIE::ShaderCache::EffectShaderFlags;
-	constexpr auto sceneLightMask = static_cast<uint32_t>(EffectFlags::Lighting) | static_cast<uint32_t>(EffectFlags::Membrane);
-	const auto* state = globals::state;
-	const bool usesSceneLights = !state || state->currentShader != This ||
-	                             (state->currentVertexDescriptor & sceneLightMask) == static_cast<uint32_t>(EffectFlags::Lighting);
-
-	// Validate each raw scene-light pair on first use per frame; cache hits still SEH-read the
-	// BSLight field so unmapped or changed entries fall back to the full guard.
-	if (usesSceneLights && Pass && Pass->sceneLights && Pass->numLights > 0) {
-		std::uint8_t validCount = 0;
-		auto& validationCache = globals::features::lightLimitFix.effectLightValidationCache;
-		for (std::uint8_t i = 0; i < Pass->numLights; ++i) {
-			RE::BSLight* bsLight = Pass->sceneLights[i];
-			if (const auto cached = validationCache.find(bsLight); cached != validationCache.end()) {
-				const auto currentNiLight = SafeReadNiLight(bsLight);
-				if (currentNiLight == cached->second) {
-					++validCount;
-					continue;
-				}
-				validationCache.erase(cached);
-			}
-
-			if (!IsSafeLightRange<kBSLightEngineReadSize>(bsLight)) {
-				static int loggedBsLight = 0;
-				if (loggedBsLight++ < 10) {
-					logger::warn(
-						"[LLF] BSEffectShader_SetupGeometry: bad BSLight* at "
-						"sceneLights[{}]=0x{:x} numLights={}; clamping to {}",
-						i, reinterpret_cast<std::uintptr_t>(bsLight), Pass->numLights, validCount);
-				}
-				break;
-			}
-			RE::NiLight* niLight = SafeReadNiLight(bsLight);
-			if (!IsSafeLightRange<kNiLightEngineReadSize>(niLight)) {
-				// Catches both NULL (engine cleared the NiPointer) and
-				// garbage (BSLight memory recycled). NULL is the more common
-				// observed failure -- the engine's loop has no null check
-				// before reading [+0x134].
-				static int loggedNiLight = 0;
-				if (loggedNiLight++ < 10) {
-					logger::warn(
-						"[LLF] BSEffectShader_SetupGeometry: bad NiLight at "
-						"sceneLights[{}] (BSLight=0x{:x} NiLight=0x{:x}); clamping to {}",
-						i,
-						reinterpret_cast<std::uintptr_t>(bsLight),
-						reinterpret_cast<std::uintptr_t>(niLight),
-						validCount);
-				}
-				break;
-			}
-
-			validationCache.insert_or_assign(bsLight, niLight);
-			++validCount;
-		}
-		if (validCount < Pass->numLights)
-			Pass->numLights = validCount;
-	}
-
-	func(This, Pass, RenderFlags);
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
-}
-
-void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
-{
-	func(This, Pass, RenderFlags);
-	// CloudShadows leaves cubemap depth in t17 without restoring it; rebind the 16-bit
-	// scene depth the contact-shadow raymarch expects.
-	auto* srv = Util::GetCurrentSceneDepthSRV(true);
-	globals::d3d::context->PSSetShaderResources(17, 1, &srv);
-	auto& singleton = globals::features::lightLimitFix;
-	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
-}
-
 float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
 	RE::ShadowSceneNode* shadowSceneNode,
 	RE::NiPoint3& targetPosition,
@@ -1946,4 +1765,12 @@ float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
 	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
 	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
 	return ret;
+}
+
+std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
+{
+	if (!loaded || !lights || !lightIndexList || !lightGrid)
+		return {};
+
+	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }
