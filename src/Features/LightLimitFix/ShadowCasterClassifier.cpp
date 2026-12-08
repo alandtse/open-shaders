@@ -374,6 +374,20 @@ namespace ShadowCasterManager
 	std::atomic<uint32_t> s_visitStaticCount{ 0 };
 	int s_visitBakeEpoch{ -1 };
 	bool s_visitBakeStale{ false };
+	std::vector<RE::FormID> s_visitMoverRefs;
+	bool s_visitMoverUnrooted{ false };
+
+	static void NoteMover(const RE::TESObjectREFR* a_owner)
+	{
+		// A movers-only redraw walks the movers' references: a mover with none keeps the light's full walk.
+		if (!a_owner) {
+			s_visitMoverUnrooted = true;
+			return;
+		}
+		const auto id = a_owner->GetFormID();
+		if ((s_visitMoverRefs.empty() || s_visitMoverRefs.back() != id) && std::ranges::find(s_visitMoverRefs, id) == s_visitMoverRefs.end())
+			s_visitMoverRefs.push_back(id);
+	}
 
 	// Folds one static caster into the running per-light static hash during the
 	// same accumulate that appends the movers -- no second caster walk needed.
@@ -441,6 +455,11 @@ namespace ShadowCasterManager
 		return PasslessReason::kNone;
 	}
 
+	bool CastsNoShadowPass(RE::BSGeometry& geom)
+	{
+		return ShadowMapPassless(geom) != PasslessReason::kNone;
+	}
+
 	/// Classifies `geom` for the active split-cache pass, folding it into the
 	/// running static hash; returns true when the caller should skip it.
 	/// Shared by both cull-append hooks for identical StaticOnly/DynamicOnly semantics.
@@ -459,6 +478,8 @@ namespace ShadowCasterManager
 		                          nullptr :
 		                          &ClassifyCaster(geom);
 		const bool dynamic = !rec || rec->dynamic;
+		if (dynamic)
+			NoteMover(rec ? rec->owner : geom.GetUserData());
 		// A caster that settled since the bake is missing from it and is drawn live; one that started moving is still in
 		// it at its old pose and is left to it. Either way the light is queued for a rebake.
 		const bool bakeStale = rec && CasterChangedSinceBake(rec->classEpoch, s_visitBakeEpoch);
