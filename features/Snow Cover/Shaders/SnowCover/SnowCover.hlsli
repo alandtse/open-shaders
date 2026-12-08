@@ -127,6 +127,8 @@ namespace SnowCover
 		return distMult * saturate(mult + weatherMult) * smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, worldNormal.z);
 	}
 
+	float3 SurfaceSnowAlbedo(float3 sampleColor, float3 materialAlbedo, float2 worldPosition);
+
 	void ApplySnowFoliageBase(inout float3 color, float3 worldNormal, float3 p, float env_mult, float mult)
 	{
 		[branch] if (mult > 0)
@@ -143,10 +145,11 @@ namespace SnowCover
 		float2 uv = frac(SharedData::snowCoverSettings.UVScale * (p.xy + worldNormal.xy) / TextureWorldScale);
 		float3 snowSample = SnowAlbedo.Sample(SampColorSampler, uv).rgb;
 #	if defined(TRUE_PBR)
-		float3 diffuse = Color::Diffuse(snowSample) * SharedData::snowCoverSettings.MainTint.rgb * Color::PBRLightingScale;
+		float3 diffuse = Color::Diffuse(snowSample);
 #	else
-		float3 diffuse = Color::Diffuse(Color::LinearToSrgb(snowSample)) * SharedData::snowCoverSettings.MainTint.rgb * Color::PBRLightingScale;
+		float3 diffuse = Color::Diffuse(Color::LinearToSrgb(snowSample));
 #	endif
+		diffuse = SurfaceSnowAlbedo(snowSample, diffuse, p.xy) * SharedData::snowCoverSettings.MainTint.rgb * Color::PBRLightingScale;
 
 		color = lerp(color, diffuse, mult);
 	}
@@ -228,8 +231,9 @@ namespace SnowCover
 		uv = frac(SharedData::snowCoverSettings.UVScale * (p.xy / TextureWorldScale + worldNormal.xy * disp));
 		return min(1, mult);
 	}
+#	endif
 
-#		if !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(SKINNED)
+#	if !defined(LANDSCAPE) && !defined(SKINNED)
 	static const float LandscapeCellSize = 4096.0;
 	static const uint NoLandscape = 0;
 	static const uint PBRLandscape = 2;
@@ -248,27 +252,28 @@ namespace SnowCover
 		}
 		return usesPBR;
 	}
-#		endif
+#	endif
 
 	float3 SurfaceSnowAlbedo(float3 sampleColor, float3 materialAlbedo, float2 worldPosition)
 	{
 		float3 albedo = materialAlbedo;
-#		if !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(SKINNED)
-#			if defined(TRUE_PBR)
+#	if !defined(LANDSCAPE) && !defined(SKINNED)
+#		if defined(TRUE_PBR)
 		[branch] if (!UsesPBRLandscape(worldPosition, true))
 		{
 			albedo = Color::EnbColorPow(Color::DiffuseToWorking(Color::LinearToSrgb(sampleColor)));
 		}
-#			else
+#		else
 		[branch] if (UsesPBRLandscape(worldPosition, false))
 		{
 			albedo = Color::LinearToPBRMaterial(Color::EnbColorPow(Color::DiffuseToWorking(sampleColor, true)));
 		}
-#			endif
 #		endif
+#	endif
 		return albedo;
 	}
 
+#	if !defined(BASIC_SNOW_COVER)
 #		if defined(TRUE_PBR)
 	float ApplySnowPBR(inout MaterialProperties material, inout float3 worldNormal, float disp, float3 p, float skylight, float waterDist, float viewDist, float2 uv, float lift)
 	{
