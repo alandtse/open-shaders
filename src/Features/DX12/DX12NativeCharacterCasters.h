@@ -326,6 +326,8 @@ namespace DX12Native
 			std::weak_ptr<DX12::TaskScheduler> scheduler;
 			uint32_t frame = 0, scope = 0;
 			std::array<ActorInput, 2> inputs;
+			std::atomic<uint32_t> readyGroups{ 0 };
+			uint32_t harvestedGroups = 0;
 			std::atomic<bool> started{ false }, done{ false };
 		};
 
@@ -903,7 +905,11 @@ namespace DX12Native
 
 		uint64_t MoverRevision() const { return moverRevision; }
 		uint64_t ActorRevision() const { return actorRevision; }
-		bool HasCompletedActorWork(uint32_t scope) const { return pendingActors && pendingActors->scope == scope && pendingActors->done.load(std::memory_order_acquire); }
+		bool HasCompletedActorWork(uint32_t scope) const
+		{
+			return pendingActors && pendingActors->scope == scope &&
+				(pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
+		}
 
 		void Reset()
 		{
@@ -980,6 +986,7 @@ namespace DX12Native
 			}
 			pendingActors = work;
 			if (!admitted) {
+				work->readyGroups.store(3u, std::memory_order_release);
 				work->done.store(true, std::memory_order_release);
 				HarvestActorWork(scope);
 				return;
@@ -1157,7 +1164,8 @@ namespace DX12Native
 		{
 			if (work->started.exchange(true, std::memory_order_acq_rel))
 				return;
-			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+			// Publish the player before the larger NPC batch.
+			for (uint32_t group : { 1u, 0u }) {
 				auto& input = work->inputs[group];
 				if (input.admitted) {
 					try {
@@ -1175,30 +1183,38 @@ namespace DX12Native
 				}
 				input.pendingParts.clear();
 				input.snapshot = {};
+				work->readyGroups.fetch_or(1u << group, std::memory_order_release);
 			}
 			work->done.store(true, std::memory_order_release);
 			work->done.notify_all();
 		}
 
-		// Acquire completed snapshots without waiting or touching worker-owned inputs.
+		// Each completed group transfers independently; the worker never touches a published input again.
 		void HarvestActorWork(uint32_t scope)
 		{
-			if (!pendingActors || !pendingActors->done.load(std::memory_order_acquire))
+			if (!pendingActors)
 				return;
-			auto work = std::move(pendingActors);
-			if (work->scope != scope)
-				return;
-			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
-				auto& input = work->inputs[group];
-				if (!input.attempted)
-					continue;
-				rejectedParts += input.rejected;
-				failure = std::move(input.failure);
-				if (input.result || failure == "No admitted character parts") {
-					actorFrames[group] = std::move(input.result);
-					++actorRevision;
+			const auto work = pendingActors;
+			const bool done = work->done.load(std::memory_order_acquire);
+			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
+			if (work->scope == scope) {
+				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+					if (!(ready & (1u << group)))
+						continue;
+					auto& input = work->inputs[group];
+					if (!input.attempted)
+						continue;
+					rejectedParts += input.rejected;
+					failure = std::move(input.failure);
+					if (input.result || failure == "No admitted character parts") {
+						actorFrames[group] = std::move(input.result);
+						++actorRevision;
+					}
 				}
 			}
+			work->harvestedGroups |= ready;
+			if (done)
+				pendingActors.reset();
 		}
 
 		void CancelActorWork()
@@ -1229,7 +1245,6 @@ namespace DX12Native
 			ZoneScopedN("DX12::Characters::NativePrepare");
 			auto* selected = &actorSlots[group][input.slot];
 			auto& snapshot = input.snapshot;
-			const auto interval = input.interval;
 			bool reusedUnsubmitted = false;
 			try {
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
@@ -1327,8 +1342,8 @@ namespace DX12Native
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
 				next->scope = scope;
-				// One additional frame of bounded pose reuse absorbs asynchronous submission latency.
-				next->allowedAge = interval;
+				// Never retain a character pose beyond one frame of asynchronous latency.
+				next->allowedAge = DX12::kMaximumCharacterPoseAge;
 				next->parts = snapshot.parts;
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);

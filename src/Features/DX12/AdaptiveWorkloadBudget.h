@@ -26,11 +26,13 @@ namespace DX12
 		return stage && distanceSquared >= kFurthestLightUnits * kFurthestLightUnits ? 2u : 1u;
 	}
 
-	// Character poses retain full cadence until late pressure; the player degrades last.
-	inline constexpr unsigned CharacterUpdateInterval(unsigned stage, bool player)
+	// Animated characters are deadline-critical at every workload stage.
+	inline constexpr unsigned CharacterUpdateInterval(unsigned, bool)
 	{
-		return stage >= (player ? kMaximumWorkloadStage : 6u) ? 2u : 1u;
+		return 1u;
 	}
+
+	inline constexpr uint32_t kMaximumCharacterPoseAge = 1u;
 
 	inline unsigned MoverUpdateInterval(unsigned stage, float distanceSquared)
 	{
