@@ -3,6 +3,7 @@
 #include "PostProcessFeature.h"
 
 #include "Buffer.h"
+#include "Utils/StagingReadbackRing.h"
 
 struct HistogramAutoExposure : public PostProcessFeature
 {
@@ -110,9 +111,7 @@ struct HistogramAutoExposure : public PostProcessFeature
 	ExposureParameters GetExposureParameters() const;
 	/// Last completed GPU metering result; never waits for the GPU.
 	float GetPreExposure();
-	std::array<winrt::com_ptr<ID3D11Buffer>, 3> preExposureReadback;
-	std::array<bool, 3> preExposureReadbackPending{};
-	std::array<uint, 3> preExposureReadbackFrames{};
-	uint preExposureCompletedFrame = 0;
+	Util::StagingReadbackRing<ID3D11Buffer, 3> preExposureReadback;
+	uint64_t preExposureCompletedFrame = 0;
 	float preExposureLuminance = 0.18f;
 };

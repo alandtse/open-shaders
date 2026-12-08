@@ -136,7 +136,7 @@ namespace Permutation
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float GrassWindPadding;
+		float MaterialEmissiveMultiplier;
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;

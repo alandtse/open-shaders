@@ -4,6 +4,7 @@
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/TransientWindCulling.hlsli"
+#include "Common/WindConstants.hlsli"
 #include "Common/WindField.hlsli"
 
 RWTexture2D<float4> Response : register(u0);

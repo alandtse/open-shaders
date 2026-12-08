@@ -3,6 +3,9 @@
 
 #include "Common/Math.hlsli"
 
+#define EPSILON_DAMPED_SPRING_FREQUENCY 1e-3f  // Minimum damped-spring frequency
+#define EPSILON_DAMPED_SPRING_RADICAND 1e-5f   // Minimum damped-spring radicand
+
 namespace DampedSpring
 {
 	static const float TAU = 6.28318530717958647692f;
