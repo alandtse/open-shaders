@@ -227,11 +227,11 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 	std::call_once(installed, [&] {
 		callbacks = owner;
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
-	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-	stl::write_thunk_call<ValidLight<1>>(REL::RelocationID(100994, 107781).address() + 0x92);
-	stl::write_thunk_call<ValidLight<2>>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
-	stl::write_thunk_call<ValidLight<3>>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
+		stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
+		stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
+		stl::write_thunk_call<ValidLight<1>>(REL::RelocationID(100994, 107781).address() + 0x92);
+		stl::write_thunk_call<ValidLight<2>>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
+		stl::write_thunk_call<ValidLight<3>>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
 	});
 }
 
