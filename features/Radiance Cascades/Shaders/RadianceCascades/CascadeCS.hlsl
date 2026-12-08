@@ -401,8 +401,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 				float3 L;
 				[branch] if (InteriorEnabled)
 					L = InteriorRadiance(P, N, direction);
-				else
-					L = OffscreenRadiance(P, N, direction, jitter);
+				else L = OffscreenRadiance(P, N, direction, jitter);
 				merged += openCosine * L;
 				moment += float4(direction, 1.0) * (dot(L, kLuminance) * openShare);
 			}
