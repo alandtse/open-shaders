@@ -1,4 +1,6 @@
+#include "Utils/ShaderCompileFailures.h"
 #include "Utils/ShaderInclude.h"
+#include "Utils/ShaderSourceDependencies.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
@@ -89,6 +91,70 @@ namespace
 				_close(descriptor);
 		}
 	};
+}
+
+TEST_CASE_METHOD(IncludeFixture, "Restoring a nested include repairs a cached shader dependency scan", "[shader-include]")
+{
+	const auto shaders = directory / "Data/Shaders";
+	const auto source = shaders / "Root.hlsl";
+	const auto parent = shaders / "Common/Parent.hlsli";
+	std::ofstream(source) << "#include \"Common/Parent.hlsli\"\nfloat4 main() : SV_Target { return VALUE; }";
+	std::ofstream(parent) << "#include \"Common/Test.hlsli\"\n";
+	std::filesystem::remove(path);
+	const auto parentTime = std::filesystem::last_write_time(parent);
+
+	SIE::ShaderSourceDependencies cache;
+	std::unordered_map<std::string, std::chrono::system_clock::time_point> dependencies;
+	auto scan = [&](SIE::ShaderIncludeParseCache& snapshot) {
+		dependencies.clear();
+		Util::ContentHash::Hash128 fingerprint{};
+		SIE::GetMaxShaderMTimeInternal(source, shaders, snapshot, dependencies, &fingerprint);
+		return fingerprint;
+	};
+	auto compile = [&] {
+		Util::CustomInclude handler(source);
+		winrt::com_ptr<ID3DBlob> blob, errors;
+		return D3DCompileFromFile(source.c_str(), nullptr, &handler, "main", "ps_5_0", 0, 0, blob.put(), errors.put());
+	};
+
+	const auto old = cache.Snapshot();
+	const auto before = scan(*old);
+	REQUIRE(dependencies.contains(SIE::NormalizedPathKey(parent)));
+	REQUIRE_FALSE(dependencies.contains(SIE::NormalizedPathKey(path)));
+	REQUIRE(FAILED(compile()));
+
+	std::ofstream(path) << "#define VALUE float4(1, 2, 3, 4)\n";
+	std::ofstream(shaders / "Unrelated.hlsli") << "#error unrelated";
+	cache.IncludeAdded();
+	const auto restored = cache.Snapshot();
+	CHECK(scan(*restored) != before);
+	CHECK(dependencies.contains(SIE::NormalizedPathKey(path)));
+	CHECK_FALSE(dependencies.contains(SIE::NormalizedPathKey(shaders / "Unrelated.hlsli")));
+	CHECK(std::filesystem::last_write_time(parent) == parentTime);
+	CHECK(SUCCEEDED(compile()));
+	CHECK(scan(*old) == before);
+	CHECK(scan(*restored) != before);
+}
+
+TEST_CASE("A shader edit permits retries even if an older compile fails afterward", "[shader-include]")
+{
+	Util::ShaderCompileFailures failures;
+	const std::string key = "WindowShadow|ps_5_0|main";
+	const auto first = failures.Begin(key);
+	REQUIRE(first);
+	const auto inFlight = failures.Begin(key);
+	REQUIRE(inFlight);
+	failures.Record(key, *first);
+	REQUIRE_FALSE(failures.Begin(key));
+
+	failures.Clear();
+	const auto retry = failures.Begin(key);
+	REQUIRE(retry);
+	failures.Record(key, *inFlight);
+	CHECK(failures.Begin(key) == retry);
+	failures.Record(key, *retry);
+	CHECK_FALSE(failures.Begin(key));
+	CHECK(failures.Begin("Utility|vs_5_0|main"));
 }
 
 TEST_CASE_METHOD(IncludeFixture, "Win32 include reads succeed with exhausted CRT streams and descriptors", "[shader-include]")
