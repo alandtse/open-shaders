@@ -1,8 +1,8 @@
+#include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <chrono>
 #include <cstdint>
 #include <thread>
 #include <vector>
@@ -14,10 +14,10 @@ namespace Util
 
 namespace
 {
-	/** @brief How long to wait for WARP to finish copies a test expects to read back. */
-	constexpr auto kReadbackTimeout = std::chrono::seconds(10);
-	/** @brief How long to keep polling when a test expects nothing to be read back. */
-	constexpr auto kNoReadbackWindow = std::chrono::milliseconds(100);
+	/** @brief Seconds to wait for WARP to finish copies a test expects to read back. */
+	constexpr double kReadbackTimeout = 10.0;
+	/** @brief Seconds to keep polling when a test expects nothing to be read back. */
+	constexpr double kNoReadbackWindow = 0.1;
 
 	struct Device
 	{
@@ -50,14 +50,14 @@ namespace
 		return *static_cast<const std::uint32_t*>(a_mapped.pData);
 	}
 
-	/** @brief Polls until @p a_expected results arrive or @p a_timeout passes, flushing between attempts so WARP finishes the copies. */
+	/** @brief Polls until @p a_expected results arrive or @p a_timeout seconds pass, flushing between attempts so WARP finishes the copies. */
 	template <class Ring, class Callback>
 	HRESULT PollUntil(Ring& a_ring, ID3D11DeviceContext* a_context, std::size_t a_expected, std::size_t& a_received, Callback&& a_callback,
-		const typename Ring::PollOptions& a_options = {}, std::chrono::milliseconds a_timeout = kReadbackTimeout)
+		const typename Ring::PollOptions& a_options = {}, double a_timeout = kReadbackTimeout)
 	{
 		HRESULT result = S_OK;
-		const auto deadline = std::chrono::steady_clock::now() + a_timeout;
-		while (a_received < a_expected && std::chrono::steady_clock::now() < deadline) {
+		const double deadline = Util::GetNowSecs() + a_timeout;
+		while (a_received < a_expected && Util::GetNowSecs() < deadline) {
 			a_context->Flush();
 			if (const HRESULT polled = a_ring.Poll(a_context, a_callback, a_options); FAILED(polled))
 				result = polled;
