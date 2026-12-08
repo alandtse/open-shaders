@@ -69,11 +69,15 @@ float FarCoveredShare(float3 receiverMS, float jitter, out float roofDepth)
 	float covered = 0;
 	float count = 0;
 	float2 roof = 0;
-	[loop] for (uint k = 0; k < 8; ++k) {
+	[loop] for (uint k = 0; k < 8; ++k)
+	{
 		const float r = 96.0 * sqrt((k + 0.5) / 8.0);
 		const float a = k * 2.39996323 + jitter * Math::TAU;
 		const float share = FarCoveredAt(centre + r * (cos(a) * axisX + sin(a) * axisY), fade, roof);
-		if (share >= 0) { covered += share; count += 1; }
+		if (share >= 0) {
+			covered += share;
+			count += 1;
+		}
 	}
 	const float centreCovered = saturate((receiverDepth - roofDepth) / fade);
 	// Keep a centre sample so a small roof or a capture boundary cannot disappear entirely.
@@ -107,9 +111,16 @@ float3 SampleCoverageFar(float3 uvw, float3 phase, float3 volumeSize, float3 pos
 		float probeDepth, probeRoof;
 		const bool captured = Skylighting::SampleZenith(FarZenithDepth, centreMS, probeDepth, probeRoof);
 		const float3 value = LoadFarCube(probe, faces, weights, aboveHorizon) * weight;
-		if (!captured) { unknownSum += value; unknownWeight += weight; }
-		else if (probeDepth > probeRoof && probeDepth >= roofDepth) { coveredSum += value; coveredWeight += weight; }
-		else if (probeDepth <= probeRoof) { openSum += value; openWeight += weight; }
+		if (!captured) {
+			unknownSum += value;
+			unknownWeight += weight;
+		} else if (probeDepth > probeRoof && probeDepth >= roofDepth) {
+			coveredSum += value;
+			coveredWeight += weight;
+		} else if (probeDepth <= probeRoof) {
+			openSum += value;
+			openWeight += weight;
+		}
 	}
 	const float3 unknown = unknownSum / max(unknownWeight, kMinCoveredWeight);
 	const float3 openLight = openWeight > 0 ? openSum / max(openWeight, kMinCoveredWeight) : unknown;
@@ -146,8 +157,7 @@ float3 FarLightMS(float3 receiverMS, float3 nWS, float3 dWS, float jitter = 0.0)
 	const float3 w = dWS * dWS;
 	const uint3 faces = uint3(dWS.x >= 0 ? 0 : 1, dWS.y >= 0 ? 2 : 3, dWS.z >= 0 ? 4 : 5);
 	const float aboveHorizon = saturate(dWS.z * 4.0);
-	[branch] if (covered >= 0)
-		return SampleCoverageFar(uvw, phase, volumeSize, posMS, nWS, faces, w, roofDepth, covered, aboveHorizon) * fade + (1 - fade) * skyFallback;
+	[branch] if (covered >= 0) return SampleCoverageFar(uvw, phase, volumeSize, posMS, nWS, faces, w, roofDepth, covered, aboveHorizon) * fade + (1 - fade) * skyFallback;
 
 	const float3 vertical = SampleFarFace(uvw + phase, faces.z);
 	const float3 sideX = SampleFarFace(uvw + phase, faces.x);
