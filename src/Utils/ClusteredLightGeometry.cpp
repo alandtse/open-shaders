@@ -1,4 +1,5 @@
 #include "ClusteredLightGeometry.h"
+#include "LightingOwnership.h"
 
 #include <mutex>
 
@@ -239,12 +240,9 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	if (!callbacks.enabled || !callbacks.enabled())
-		return false;
-	if (callbacks.lightingOnly && (!pass || !pass->geometry || !OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get())))
-		return false;
-	callbacks.populate(pass);
-	return true;
+	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly,
+		[&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); },
+		[&] { callbacks.populate(pass); });
 }
 
 void ClusteredLighting::ResetGeometryValidation()

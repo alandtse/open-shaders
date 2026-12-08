@@ -782,7 +782,7 @@ namespace Util
 			*readSucceeded = true;
 		__try {
 			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
-				if (auto* owner = object->GetUserData(); owner && (!actorOnly || owner->IsActor()))
+				if (auto* owner = REL::RelocateMember<RE::TESObjectREFR*>(object, 0x0F8, 0x110); owner && (!actorOnly || owner->IsActor()))
 					return owner;
 			}
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {

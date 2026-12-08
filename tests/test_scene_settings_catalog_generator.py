@@ -303,6 +303,20 @@ void Example::DrawExtra() {
         })
         self.assertEqual(members["RootFeature"]["settings"], "Settings")
 
+    def test_globally_qualified_local_base_resolves_inherited_fields(self):
+        source = """
+        struct RootFeature : Feature {
+            struct PerFrame { float strength = 1.0f; };
+            struct Settings : ::RootFeature::PerFrame { bool enabled = true; } settings;
+        };
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "RootFeature.h"
+            path.write_text(source, encoding="utf-8")
+            features = {"RootFeature": {"short": "RootFeature", "name": "RootFeature", "source": str(path)}}
+            fields = GENERATOR.collect_feature_struct_fields([path], features, {})
+        self.assertEqual(fields["RootFeature"]["Settings"], {"strength": "float", "enabled": "bool"})
+
     def test_casts_inside_template_arguments_do_not_hide_data_members(self):
         fields = GENERATOR.parse_top_level_fields('''
             std::array<std::shared_ptr<Component>, static_cast<size_t>(Slot::Count)> components;

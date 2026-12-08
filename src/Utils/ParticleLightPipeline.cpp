@@ -1,4 +1,5 @@
 #include "ParticleLightPipeline.h"
+#include "LightingOwnership.h"
 #include "Utils/TracyZones.h"
 
 #include "Feature.h"
@@ -611,7 +612,7 @@ namespace ParticleLighting
 		info.billboard = a_reference.billboard;
 		info.node.reset(a_pass->geometry);
 		if (!info.billboard)
-			info.data = static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData;
+			LightingOwnership::CapturePayload(info.data, static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData);
 		info.color = color;
 		info.radiusMult = config.radiusMult;
 
@@ -619,10 +620,7 @@ namespace ParticleLighting
 		{
 			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 			constexpr std::size_t kMaxQueuedParticleLights = static_cast<std::size_t>(MAX_LIGHTS) * 16u;
-			if (queuedParticleLights.size() < kMaxQueuedParticleLights) {
-				queuedParticleLights.push_back(std::move(info));
-				enqueued = true;
-			}
+			enqueued = LightingOwnership::TryEnqueue(queuedParticleLights, info, kMaxQueuedParticleLights);
 		}
 
 		return enqueued;
@@ -729,7 +727,7 @@ namespace ParticleLighting
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
-				if (const auto particleData = particleSystem->GetParticlesRuntimeData().particleData) {
+				if (auto* particleData = LightingOwnership::PayloadForCollection(particleLight.data, particleSystem->GetParticlesRuntimeData().particleData)) {
 					auto& particleSystemRuntimeData = particleSystem->GetParticleSystemRuntimeData();
 					auto& particleRuntimeData = particleData->GetParticlesRuntimeData();
 
@@ -865,12 +863,17 @@ namespace ParticleLighting
 		struct GeometrySamples
 		{
 			bool billboard = false, hasColor = false;
+			const RE::NiPSysData* payload = nullptr;
 			std::vector<NativeSample> samples;
 		};
 		std::unordered_map<const RE::NiAVObject*, uint32_t> emitterOrdinals;
 		std::unordered_map<const RE::NiAVObject*, GeometrySamples> geometrySamples;
 		for (const auto& observed : currentParticleLights) {
 			if (!observed.node)
+				continue;
+			auto* system = observed.billboard ? nullptr : static_cast<RE::NiParticleSystem*>(observed.node.get());
+			auto* data = system ? LightingOwnership::PayloadForCollection(observed.data, system->GetParticlesRuntimeData().particleData) : nullptr;
+			if (!observed.billboard && !data)
 				continue;
 			if (sampleCount >= maxSamples)
 				break;
@@ -887,18 +890,15 @@ namespace ParticleLighting
 			}
 			const auto [found, inserted] = geometrySamples.try_emplace(observed.node.get());
 			auto& captured = found->second;
-			if (inserted || captured.billboard != observed.billboard) {
+			if (inserted || captured.billboard != observed.billboard || captured.payload != data) {
 				captured = {};
 				captured.billboard = observed.billboard;
+				captured.payload = data;
 				const auto& node = *observed.node;
 				if (observed.billboard) {
 					const auto& p = node.world.translate;
 					captured.samples.push_back({ { p.x, p.y, p.z }, {}, node.worldBound.radius });
 				} else {
-					auto* system = static_cast<RE::NiParticleSystem*>(observed.node.get());
-					const auto data = system->GetParticlesRuntimeData().particleData;
-					if (!data)
-						continue;
 					auto& raw = data->GetParticlesRuntimeData();
 					if (!raw.radii || !raw.sizes || !raw.positions || !data->maxNumVertices)
 						continue;
