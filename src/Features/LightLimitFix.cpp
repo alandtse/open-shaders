@@ -1153,23 +1153,7 @@ RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh
 
 void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh)
 {
-	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
-	runtimeData->flags.set(LightFlags::Initialised);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)))
-		runtimeData->flags.set(LightFlags::InverseSquare);
-	if (ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)))
-		runtimeData->flags.set(LightFlags::Linear);
-	if (ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow)) {
-		runtimeData->flags.set(LightFlags::Spot);
-		runtimeData->flags.reset(LightFlags::OmniDirectional);
-	} else {
-		runtimeData->flags.reset(LightFlags::Spot);
-		runtimeData->flags.set(LightFlags::OmniDirectional);
-	}
-	runtimeData->cutoffOverride = std::clamp(ligh->data.fallofExponent, 0.01f, 1.f);
-	runtimeData->lighFormId = ligh->formID;
-	const float size = ligh->data.fov >= 50.0f ? std::numbers::sqrt2_v<float> : ligh->data.fov;
-	runtimeData->size = std::clamp(size, 0.01f, 50.0f);
+	LLFCommon::InitializeRuntimeLightData(niLight, ligh);
 }
 
 LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::NiLight* niLight) const
