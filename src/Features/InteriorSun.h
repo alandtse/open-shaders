@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "InteriorSun/Settings.h"
 #include "ShaderCache.h"
 
 struct InteriorSun : Feature
@@ -33,15 +34,7 @@ public:
 		MenuOpenCloseEventHandler::Register();
 	}
 
-	struct Settings
-	{
-		bool ForceDoubleSidedRendering = true;
-		float InteriorShadowDistance = 5000;
-		float GlobalDirectionalIntensity = 1.0f;
-		float InteriorDirectionalIntensity = 1.0f;
-		float GlobalVolumetricIntensity = 1.0f;
-		float InteriorVolumetricIntensity = 1.0f;
-	};
+	using Settings = InteriorSunSettings;
 
 	Settings settings;
 
@@ -120,9 +113,9 @@ public:
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
 	/** @brief Surface directional-light multiplier for the current cell. */
-	float GetDirectionalIntensity() const { return IsActiveInteriorSun() ? settings.GlobalDirectionalIntensity * settings.InteriorDirectionalIntensity : 1.0f; }
+	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
-	float GetVolumetricIntensity() const { return IsActiveInteriorSun() ? settings.GlobalVolumetricIntensity * settings.InteriorVolumetricIntensity : 1.0f; }
+	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
 	virtual bool IsCore() const override { return true; };
 
 private:

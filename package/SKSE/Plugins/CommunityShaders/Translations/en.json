@@ -925,6 +925,7 @@
     "feature.cs_utility.effect_source_lighting": "Source Lighting",
     "feature.cs_utility.effects": "Effects",
     "feature.cs_utility.emissive_multiplier": "Emissive",
+    "feature.cs_utility.exterior_intensity_tooltip": "Applies outdoors. Use Interior Sun to adjust sunlight intensity indoors.",
     "feature.cs_utility.fog_gamma_offset": "Vanilla Fog Gamma Offset",
     "feature.cs_utility.fog_intensity": "Vanilla Fog Intensity",
     "feature.cs_utility.fog_intensity_tooltip": "Scales vanilla distance fog opacity. Zero removes it; one preserves its current strength. Has no effect when Exponential Height Fog disables vanilla fog.",

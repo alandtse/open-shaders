@@ -128,6 +128,11 @@ namespace
 		ImGui::SliderFloat(a_label, &a_value, kMultiplierMin, a_max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	}
 
+	const char* ExteriorIntensityTooltip()
+	{
+		return T(TKEY("exterior_intensity_tooltip"), "Applies outdoors. Use Interior Sun to adjust sunlight intensity indoors.");
+	}
+
 	void DrawGammaOffsetSlider(const char* a_label, float& a_value)
 	{
 		ImGui::SliderFloat(a_label, &a_value, kGammaOffsetMin, kGammaOffsetMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -346,6 +351,8 @@ void CSUtility::DrawAtmosphereSettings()
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("volumetric_lighting"), "Volumetric Lighting"))) {
 		DrawMultiplierSlider(T(TKEY("volumetric_lighting_intensity"), "Volumetric Lighting Intensity"), settings.vlIntensity);
+		if (auto tooltip = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", ExteriorIntensityTooltip());
 		ImGui::SliderFloat(T(TKEY("volumetric_lighting_saturation"), "Volumetric Lighting Saturation"), &settings.vlSaturation, kSaturationMin, kSaturationMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		DrawGammaOffsetSlider(T(TKEY("volumetric_lighting_gamma_offset"), "Volumetric Lighting Gamma Offset"), settings.vlGammaOffset);
 		ImGui::TreePop();
@@ -367,7 +374,8 @@ void CSUtility::DrawLightSettings()
 	DrawLightGroup(T(TKEY("scene_brightness"), "Scene Brightness"), settings.sceneBrightness, settings.sceneColor, ImGuiTreeNodeFlags_None, kSceneBrightnessMin, kSceneBrightnessMax, true,
 		T(TKEY("scene_brightness_tooltip"), "Adjusts lighting and atmosphere together. One preserves the individual controls; lower values darken the scene and higher values brighten it."));
 	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor);
-	DrawLightGroup(T(TKEY("directional_light_multiplier"), "Directional Light"), settings.directionalLightMult, settings.directionalLightColor);
+	DrawLightGroup(T(TKEY("directional_light_multiplier"), "Directional Light"), settings.directionalLightMult, settings.directionalLightColor,
+		ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, true, ExteriorIntensityTooltip());
 	DrawLightGroup(T(TKEY("global_point_lighting"), "Global Point Lighting"), settings.pointLightMult, settings.pointLightColor);
 	DrawLightGroup(T(TKEY("global_point_lighting_linear"), "Global Point Lighting (Linear Flagged)"), settings.linearPointLightMult, settings.linearPointLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, linearLightingEnabled, nullptr,
 		T(TKEY("global_point_lighting_linear_label"), "Global Point Lighting (Linear)"));

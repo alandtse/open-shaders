@@ -921,6 +921,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "Ajuste l’éclairage des maillages d’effets selon leur influence lumineuse.",
     "feature.cs_utility.effects": "Effets",
     "feature.cs_utility.emissive_multiplier": "Émission",
+    "feature.cs_utility.exterior_intensity_tooltip": "S’applique en extérieur. Utilisez « Interior Sun » pour régler l’intensité de la lumière solaire en intérieur.",
     "feature.cs_utility.fog_gamma_offset": "Décalage gamma du brouillard d’origine",
     "feature.cs_utility.fog_intensity": "Intensité du brouillard d’origine",
     "feature.cs_utility.fog_intensity_tooltip": "Multiplie l’opacité du brouillard de distance d’origine. Zéro le supprime ; un conserve son intensité actuelle. Sans effet si Exponential Height Fog désactive le brouillard d’origine.",

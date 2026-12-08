@@ -921,6 +921,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "Past de belichting van effectmeshes aan op basis van hun belichtingsinvloed.",
     "feature.cs_utility.effects": "Effecten",
     "feature.cs_utility.emissive_multiplier": "Zelfverlichting",
+    "feature.cs_utility.exterior_intensity_tooltip": "Geldt buiten. Gebruik ‘Interior Sun’ om de sterkte van het zonlicht binnen aan te passen.",
     "feature.cs_utility.fog_gamma_offset": "Gammaverschuiving van vanillamist",
     "feature.cs_utility.fog_intensity": "Intensiteit van vanillamist",
     "feature.cs_utility.fog_intensity_tooltip": "Schaalt de dekking van vanilla-afstandsmist. Nul verwijdert de mist; één behoudt de huidige sterkte. Heeft geen effect wanneer Exponential Height Fog vanillamist uitschakelt.",

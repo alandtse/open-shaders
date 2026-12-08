@@ -921,6 +921,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "Настраивает освещение мешей эффектов в соответствии с влиянием освещения.",
     "feature.cs_utility.effects": "Эффекты",
     "feature.cs_utility.emissive_multiplier": "Самосвечение",
+    "feature.cs_utility.exterior_intensity_tooltip": "Действует на открытом воздухе. Интенсивность солнечного света в помещениях настраивается в разделе «Interior Sun».",
     "feature.cs_utility.fog_gamma_offset": "Смещение гаммы стандартного тумана",
     "feature.cs_utility.fog_intensity": "Интенсивность стандартного тумана",
     "feature.cs_utility.fog_intensity_tooltip": "Масштабирует непрозрачность стандартного тумана на расстоянии. Ноль убирает его; единица сохраняет текущую силу. Не действует, если Exponential Height Fog отключает стандартный туман.",

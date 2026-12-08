@@ -923,6 +923,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "Justerar belysningen på effektmaskor efter deras belysningspåverkan.",
     "feature.cs_utility.effects": "Effekter",
     "feature.cs_utility.emissive_multiplier": "Självlysande",
+    "feature.cs_utility.exterior_intensity_tooltip": "Gäller utomhus. Använd ”Interior Sun” för att justera solljusets intensitet inomhus.",
     "feature.cs_utility.fog_gamma_offset": "Förskjutning av vanlig dimgamma",
     "feature.cs_utility.fog_intensity": "Vanlig dimintensitet",
     "feature.cs_utility.fog_intensity_tooltip": "Skalar ogenomskinligheten för vanlig avståndsdimma. Noll tar bort den och ett bevarar aktuell styrka. Har ingen effekt när Exponential Height Fog inaktiverar vanlig dimma.",

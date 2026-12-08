@@ -925,6 +925,7 @@
     "feature.cs_utility.effect_source_lighting": "Oświetlenie źródłowe",
     "feature.cs_utility.effects": "Efekty",
     "feature.cs_utility.emissive_multiplier": "Emisja światła",
+    "feature.cs_utility.exterior_intensity_tooltip": "Działa na zewnątrz. Natężenie światła słonecznego we wnętrzach można ustawić w sekcji „Interior Sun”.",
     "feature.cs_utility.fog_gamma_offset": "Przesunięcie gammy mgły z podstawowej gry",
     "feature.cs_utility.fog_intensity": "Intensywność mgły z podstawowej gry",
     "feature.cs_utility.fog_intensity_tooltip": "Reguluje krycie mgły zależnej od odległości w podstawowej grze. Wartość 0 usuwa mgłę, a 1 zachowuje jej bieżącą intensywność. Nie działa, gdy funkcja „Exponential Height Fog” wyłącza mgłę z podstawowej gry.",

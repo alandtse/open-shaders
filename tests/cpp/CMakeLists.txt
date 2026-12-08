@@ -89,6 +89,7 @@ add_executable(
     test_rain_math.cpp
     test_llf_sanitize.cpp
     test_litregion.cpp
+    test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
     test_hdr_png_metadata.cpp
