@@ -823,7 +823,7 @@ namespace DX12Native
 			if (!tri || !runtime.rendererData || runtime.skinInstance || runtime.alphaProperty || geometry.AsDynamicTriShape())
 				return false;
 			const auto counts = tri->GetTrishapeRuntimeData();
-			const auto desc = runtime.vertexDesc;
+			auto desc = runtime.vertexDesc;
 			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
 				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData), uintptr_t(counts.vertexCount),
 				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
