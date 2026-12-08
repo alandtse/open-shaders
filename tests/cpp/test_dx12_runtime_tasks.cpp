@@ -1163,6 +1163,12 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(LightExclusionCount(8, 100) == 100);
 	CHECK(LightExclusionCount(2, 1) == 1);
 	CHECK(LightExclusionCount(5, 0) == 0);
+	CHECK(CharacterUpdateInterval(0, false) == 1);
+	CHECK(CharacterUpdateInterval(5, false) == 1);
+	CHECK(CharacterUpdateInterval(6, false) == 2);
+	CHECK(CharacterUpdateInterval(7, true) == 1);
+	CHECK(CharacterUpdateInterval(8, true) == 2);
+	CHECK(CharacterUpdateInterval(8, false) == 2);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
 	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
 	CHECK(MoverUpdateInterval(8, 4096.0f * 4096.0f) == 8);

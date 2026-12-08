@@ -130,7 +130,7 @@ namespace
 
 uint32_t DX12NativeScene::NativeLLFObservationInterval() const
 {
-	return DX12Native::AdaptiveLightObservationInterval(lightObservationFrames.load(std::memory_order_relaxed), DX12::WorkloadBudget().AppliedPressure());
+	return DX12Native::AdaptiveLightObservationInterval(DX12Native::kDefaultLightObservationFrames, DX12::WorkloadBudget().AppliedPressure());
 }
 
 void DX12NativeScene::DrawSettings()
@@ -156,15 +156,9 @@ void DX12NativeScene::DrawDevSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-		bool adaptive = adaptiveShadowTracing.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.adaptive_shadow_tracing", "Adaptive shadow tracing (4x4)"), &adaptive))
-			adaptiveShadowTracing.store(adaptive, std::memory_order_relaxed);
-		bool npc = halfRateNPC.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_npc", "Update non-player casters every other frame"), &npc))
-			halfRateNPC.store(npc, std::memory_order_relaxed);
-		bool player = halfRatePlayer.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("menu.dx12.scene.half_rate_player", "Update player caster every other frame"), &player))
-			halfRatePlayer.store(player, std::memory_order_relaxed);
+		const auto stage = DX12::WorkloadBudget().Stage();
+		ImGui::TextDisabled("Character updates: NPC every %u frame(s) | Player every %u frame(s)",
+			DX12::CharacterUpdateInterval(stage, false), DX12::CharacterUpdateInterval(stage, true));
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))
@@ -178,9 +172,6 @@ void DX12NativeScene::DrawDevSettings()
 			runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(unify)), std::memory_order_relaxed);
 		if (ImGui::SliderInt(T("menu.dx12.scene.prepared_exclusion_radius", "Prepared light exclusion radius (units)"), &exclude, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
 			preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(exclude)), std::memory_order_relaxed);
-		int interval = int(lightObservationFrames.load(std::memory_order_relaxed));
-		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
-			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
 		ImGui::TextDisabled("Applied observation interval: %u frames", NativeLLFObservationInterval());
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
@@ -362,19 +353,15 @@ void DX12NativeScene::LoadSettings(json& input)
 	profile.update(overdrive);
 	if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
 		profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
-	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
 	staticLightGuides.store(profile.value("StaticLightGuides", true), std::memory_order_relaxed);
 	softShadows.store(profile.value("SoftShadows", true), std::memory_order_relaxed);
 	const float softness = profile.value("ShadowSoftness", 0.65f);
 	shadowSoftness.store(std::isfinite(softness) ? std::clamp(softness, 0.0f, 1.0f) : 0.65f, std::memory_order_relaxed);
-	halfRateNPC.store(profile.value("HalfRateNPC", false), std::memory_order_relaxed);
-	halfRatePlayer.store(profile.value("HalfRatePlayer", false), std::memory_order_relaxed);
 	debugRTLights.store(profile.value("DebugNativeLights", false), std::memory_order_relaxed);
 	uint32_t unify = profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius);
 	uint32_t exclude = profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius);
 	runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(unify), std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(exclude), std::memory_order_relaxed);
-	lightObservationFrames.store(std::clamp(profile.value("LightObservationFrames", DX12Native::kDefaultLightObservationFrames), 1u, DX12Native::kMaxLightObservationFrames), std::memory_order_relaxed);
 }
 
 void DX12NativeScene::SaveSettings(json& output)
@@ -383,13 +370,9 @@ void DX12NativeScene::SaveSettings(json& output)
 		{ "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-		{ "AdaptiveShadowTracing", adaptiveShadowTracing.load(std::memory_order_relaxed) },
 		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
 		{ "SoftShadows", softShadows.load(std::memory_order_relaxed) },
 		{ "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
-		{ "HalfRateNPC", halfRateNPC.load(std::memory_order_relaxed) },
-		{ "HalfRatePlayer", halfRatePlayer.load(std::memory_order_relaxed) },
-		{ "LightObservationFrames", lightObservationFrames.load(std::memory_order_relaxed) },
 		{ "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
 }
 
@@ -399,12 +382,9 @@ void DX12NativeScene::RestoreDefaultSettings()
 	softShadows.store(true, std::memory_order_relaxed);
 	shadowSoftness.store(0.65f, std::memory_order_relaxed);
 	rtShadowsOverdrive.store(false);
-	halfRateNPC.store(false, std::memory_order_relaxed);
-	halfRatePlayer.store(false, std::memory_order_relaxed);
 	debugRTLights.store(false, std::memory_order_relaxed);
 	runtimeUnificationRadius.store(DX12Native::kDefaultRuntimeUnificationRadius, std::memory_order_relaxed);
 	preparedExclusionRadius.store(DX12Native::kDefaultPreparedExclusionRadius, std::memory_order_relaxed);
-	lightObservationFrames.store(DX12Native::kDefaultLightObservationFrames, std::memory_order_relaxed);
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
@@ -565,7 +545,7 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 	if (inventory && inventory->scope == scope) {
 		const DX12Native::ShadowTraceControls controls{
 			.reach = DX12Native::StaticShadowReach(inventory->rtShadowsOverdrive),
-			.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+			.adaptiveStaticTracing = true,
 			.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed)
 		};
 		shadows.PrewarmStaticGuides(*shadowBackend, acceleration.GetScene(), inventory, frame, controls);
@@ -623,8 +603,8 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->Prepare(*backend, frame, scope,
-			halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
-			halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
+			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
+			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
 	}
 }
 
@@ -699,8 +679,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope,
-		halfRateNPC.load(std::memory_order_relaxed) ? 2u : 1u,
-		halfRatePlayer.load(std::memory_order_relaxed) ? 2u : 1u);
+		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
+		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
 	auto characters = characterCasters->Get(frame, built->scope);
 	const float nativeShadowReach = DX12Native::StaticShadowReach(nativeFrame->rtShadowsOverdrive);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
@@ -711,7 +691,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		.captureDebugLights = WantsLightPreview(),
 		.debugPreparedCount = nativeFrame->preparedShadowCount,
 		.reach = nativeShadowReach,
-		.adaptiveStaticTracing = adaptiveShadowTracing.load(std::memory_order_relaxed),
+		.adaptiveStaticTracing = true,
 		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
 		.softness = softShadows.load(std::memory_order_relaxed) ? shadowSoftness.load(std::memory_order_relaxed) : 0.0f,
 		.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed),

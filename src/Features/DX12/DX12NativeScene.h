@@ -109,8 +109,6 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
-	std::atomic<bool> halfRateNPC{ false }, halfRatePlayer{ false };
-	std::atomic<bool> adaptiveShadowTracing{ true };
 	std::atomic<bool> staticLightGuides{ true };
 	std::atomic<bool> rtShadowsOverdrive{ false };
 	std::atomic<bool> softShadows{ true };
@@ -127,7 +125,6 @@ private:
 	std::array<std::atomic<uint64_t>, 8> geometryRejectionCounts{};
 	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
 	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
-	std::atomic<uint32_t> lightObservationFrames{ DX12Native::kDefaultLightObservationFrames };
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };
 };

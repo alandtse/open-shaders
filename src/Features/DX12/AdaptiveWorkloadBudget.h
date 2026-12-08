@@ -26,6 +26,12 @@ namespace DX12
 		return stage && distanceSquared >= kFurthestLightUnits * kFurthestLightUnits ? 2u : 1u;
 	}
 
+	// Character poses retain full cadence until late pressure; the player degrades last.
+	inline constexpr unsigned CharacterUpdateInterval(unsigned stage, bool player)
+	{
+		return stage >= (player ? kMaximumWorkloadStage : 6u) ? 2u : 1u;
+	}
+
 	inline unsigned MoverUpdateInterval(unsigned stage, float distanceSquared)
 	{
 		return stage >= 6 && distanceSquared >= kDistantLightUnits * kDistantLightUnits ? 1u << std::min(stage - 5, 3u) : 1u;
