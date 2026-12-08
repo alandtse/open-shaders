@@ -4,6 +4,7 @@
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/TransientWindImpulse.hlsli"
+#include "Common/WindConstants.hlsli"
 #include "Common/WindFieldTypes.hlsli"
 
 namespace WindField
