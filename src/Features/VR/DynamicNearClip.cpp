@@ -121,8 +121,7 @@ void VRDynamicNearClip::RestoreCamera()
 	projection.maxFarNearRatio = savedRatio;
 	controlledCamera.reset();
 	appliedNear = 0.0f;
-	for (auto& readback : readbacks)
-		readback.pending = false;
+	readbacks.Reset();
 	lastSample = {};
 	ssgiReleaseResetPending = false;
 	updateFrame = UINT32_MAX;
@@ -130,23 +129,11 @@ void VRDynamicNearClip::RestoreCamera()
 
 void VRDynamicNearClip::ReadDepth(double now)
 {
-	for (auto& readback : readbacks) {
-		if (!readback.pending)
-			continue;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		const auto result = globals::d3d::context->Map(readback.buffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-		if (result == DXGI_ERROR_WAS_STILL_DRAWING)
-			continue;
-		readback.pending = false;
-		if (FAILED(result)) {
-			Fail("Depth readback failed; restoring the engine near plane");
-			return;
-		}
+	const auto result = readbacks.Poll(globals::d3d::context, [&](const auto& readback, auto mapped) {
 		std::array<EyeDepth, 2> sample;
-		std::memcpy(sample.data(), mapped.pData, sizeof(sample));
-		globals::d3d::context->Unmap(readback.buffer.get(), 0);
-		if (readback.serial <= acceptedSerial || now - readback.captured > kMaximumSampleAge)
-			continue;
+		std::memcpy(sample.data(), mapped[0].pData, sizeof(sample));
+		if (readback.serial <= acceptedSerial || now - readback.meta > kMaximumSampleAge)
+			return;
 		acceptedSerial = readback.serial;
 		for (uint32_t eye = 0; eye < 2; ++eye) {
 			// Same "no sample yet" sentinel as the field declarations; see there.
@@ -156,8 +143,10 @@ void VRDynamicNearClip::ReadDepth(double now)
 			nearest[eye] = sample[eye].validSamples && std::isfinite(sample[eye].relevantNearest) && sample[eye].relevantNearest > 0.0f ? sample[eye].relevantNearest : std::numeric_limits<float>::infinity();
 #pragma clang diagnostic pop
 		}
-		lastSample = readback.captured;
-	}
+		lastSample = readback.meta;
+	});
+	if (FAILED(result))
+		Fail("Depth readback failed; restoring the engine near plane");
 }
 
 void VRDynamicNearClip::BeforeCameraUpdate()
@@ -235,8 +224,7 @@ void VRDynamicNearClip::BeforeCameraUpdate()
 			controller.Reset(settings);
 			ssgiReleaseResetPending = false;
 			lastSample = {};
-			for (auto& readback : readbacks)
-				readback.pending = false;
+			readbacks.Reset();
 		}
 		ReadDepth(now);
 		if (failed) {
@@ -364,11 +352,7 @@ void VRDynamicNearClip::SetupResources()
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		desc.MiscFlags = 0;
 		desc.StructureByteStride = 0;
-		for (uint32_t index = 0; index < readbacks.size(); ++index) {
-			readbacks[index] = {};
-			DX::ThrowIfFailed(device->CreateBuffer(&desc, nullptr, readbacks[index].buffer.put()));
-			Util::SetResourceName(readbacks[index].buffer.get(), "VR::NearClipReadback%u", index);
-		}
+		readbacks.Create(device, desc, "VR::NearClipReadback%zu");
 		probeConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ProbeConstants>(false), "VR::NearClipConstants");
 		resourcesReady = true;
 		failed = false;
@@ -412,8 +396,8 @@ void VRDynamicNearClip::CaptureDepth(const RE::NiCamera* camera, ID3D11ShaderRes
 	const auto cameraData = Util::GetCameraData();
 	if (!CheckProjection(cameraData))
 		return;
-	auto slot = std::find_if(readbacks.begin(), readbacks.end(), [](const Readback& readback) { return !readback.pending; });
-	if (slot == readbacks.end())
+	auto* slot = readbacks.Acquire();
+	if (!slot)
 		return;
 	auto* depth = prepassDepth ? prepassDepth : Util::GetCurrentSceneDepthSRV(false);
 	if (!depth)
@@ -464,7 +448,7 @@ void VRDynamicNearClip::CaptureDepth(const RE::NiCamera* camera, ID3D11ShaderRes
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShaderResources(0, 1, &depth);
 		context->CSSetShaderResources(1, 1, &terrainDepth);
-		context->CopyResource(slot->buffer.get(), probeResult.get());
+		context->CopyResource(slot->resources[0].get(), probeResult.get());
 	}
 	auto* buffer = savedConstants.get();
 	auto* uav = savedUAV.get();
@@ -482,9 +466,8 @@ void VRDynamicNearClip::CaptureDepth(const RE::NiCamera* camera, ID3D11ShaderRes
 				target->Release();
 		}
 	}
-	slot->pending = true;
-	slot->captured = Util::GetNowSecs();
-	slot->serial = ++nextSerial;
+	slot->meta = Util::GetNowSecs();
+	readbacks.Submit(*slot, globals::state->frameCount);
 	captureFrame = globals::state->frameCount;
 }
 
