@@ -139,7 +139,7 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex)
 {
 	float shadow = 1.0f;
-#if !defined(NATIVE_LLF)
+#	if !defined(NATIVE_LLF)
 	[branch] if (VolumetricFogHasLocalShadows && (light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
 		bool shadowCoverage;
@@ -147,7 +147,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 		// One tap per cell: the fog volume's temporal history does the filtering the surface passes get from 8 taps.
 		shadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 1u, shadowCoverage);
 	}
-#endif
+#	endif
 	return shadow;
 }
 

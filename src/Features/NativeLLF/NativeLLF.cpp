@@ -1,16 +1,18 @@
 #include "NativeLLF.h"
 
-#include "CSEditor/EditorWindow.h"
-#include "Features/DX12/DX12NativeScene.h"
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
+#include "CSEditor/EditorWindow.h"
+#include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12ControlMode.h"
-#include "Utils/TracyZones.h"
+#include "Features/DX12/DX12NativeScene.h"
+#include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
+#include "NativeLightDeliveryPolicy.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/N/NiPointLight.h"
 #include "RE/T/TESObjectLIGH.h"
@@ -18,12 +20,10 @@
 #include "RE/T/TESWorldSpace.h"
 #include "ShaderCache.h"
 #include "State.h"
-#include "NativeLightDeliveryPolicy.h"
-#include "Features/DX12/DX12TaskScheduler.h"
-#include "Features/DX12/AdaptiveWorkloadBudget.h"
-#include "Utils/PerfUtils.h"
 #include "Utils/Game.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/PointLightFlags.h"
+#include "Utils/TracyZones.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -31,11 +31,11 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
-#include <numeric>
 #include <limits>
-#include <utility>
+#include <numeric>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 
 namespace NativeLLF
 {
@@ -137,7 +137,7 @@ namespace NativeLLF
 			bool Same(const SpotObservation& other) const
 			{
 				return hasProjection == other.hasProjection && projection == other.projection &&
-					fallbackAxis == other.fallbackAxis && fallbackFov == other.fallbackFov;
+				       fallbackAxis == other.fallbackAxis && fallbackFov == other.fallbackFov;
 			}
 		};
 
@@ -151,7 +151,7 @@ namespace NativeLLF
 			if (frustum) {
 				std::array<float, 16> inverse{};
 				input.hasProjection = Util::GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
-					std::ranges::all_of(input.projection, [](float x) { return std::isfinite(x); });
+				                      std::ranges::all_of(input.projection, [](float x) { return std::isfinite(x); });
 				if (!input.hasProjection)
 					input.projection = {};
 			}
@@ -327,7 +327,7 @@ namespace NativeLLF
 		const auto formID = PointLightFlags::GetRuntimeLightFormID(light);
 		const auto* base = authoredBaseHint.value_or(nullptr);
 		const auto* form = formID && base && base->GetFormID() == formID ? base :
-			(formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr);
+		                                                                   (formID ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(formID) : nullptr);
 		if (!form) {
 			uint32_t owner = 0, placed = 0;
 			if (!authoredBaseHint)
@@ -352,9 +352,9 @@ namespace NativeLLF
 		bool Same(const LightInput& other) const
 		{
 			return cutoff == other.cutoff && size == other.size && castsShadow == other.castsShadow &&
-				lodDimmer == other.lodDimmer && placedScale == other.placedScale &&
-				(!value.lightFlags.any(F::Spot) || spot.Same(other.spot)) &&
-				std::memcmp(&value, &other.value, sizeof(value)) == 0;
+			       lodDimmer == other.lodDimmer && placedScale == other.placedScale &&
+			       (!value.lightFlags.any(F::Spot) || spot.Same(other.spot)) &&
+			       std::memcmp(&value, &other.value, sizeof(value)) == 0;
 		}
 	};
 
@@ -556,10 +556,10 @@ namespace NativeLLF
 			bool Same(const Raw& other) const
 			{
 				return source.prepared == other.source.prepared && source.flickers == other.source.flickers &&
-					source.carried == other.source.carried &&
-					source.restPosition == other.source.restPosition &&
-					source.light.runtimeIdentity == other.source.light.runtimeIdentity &&
-					DX12Native::SamePreparedShadowLight(source.light, other.source.light) && input.Same(other.input);
+				       source.carried == other.source.carried &&
+				       source.restPosition == other.source.restPosition &&
+				       source.light.runtimeIdentity == other.source.light.runtimeIdentity &&
+				       DX12Native::SamePreparedShadowLight(source.light, other.source.light) && input.Same(other.input);
 			}
 		};
 		struct Evaluated
@@ -650,7 +650,7 @@ namespace NativeLLF
 		bool Canceled() const
 		{
 			return owner->closing.load(std::memory_order_acquire) || globals::game::quitGame ||
-				owner->contextEpoch.load(std::memory_order_acquire) != observation->contextEpoch;
+			       owner->contextEpoch.load(std::memory_order_acquire) != observation->contextEpoch;
 		}
 
 		void Cancel()
@@ -815,9 +815,7 @@ namespace NativeLLF
 			}
 
 			evaluated.resize(inputs.size());
-			Parallel(Lane::LightCollection, inputs.size(), 64,
-				[](Work& job, size_t first, size_t rangeEnd) { job.Evaluate(first, rangeEnd); },
-				[](Work& job) { job.CommitCollection(); });
+			Parallel(Lane::LightCollection, inputs.size(), 64, [](Work& job, size_t first, size_t rangeEnd) { job.Evaluate(first, rangeEnd); }, [](Work& job) { job.CommitCollection(); });
 		}
 
 		void Evaluate(size_t first, size_t rangeEnd)
@@ -979,12 +977,9 @@ namespace NativeLLF
 				if (!owner->spatial || !SpatialPolicy::CanReuseGrouping(owner->spatial->signature, signature, observation->interval)) {
 					groupingWork = std::make_unique<SpatialPolicy::ParallelGrouping>(std::move(signature),
 						std::min<size_t>(owner->scheduler->Capacity(), std::max<size_t>(1, (runtime.size() + 63) / 64)));
-					Parallel(Lane::Grouping, 2, 1,
-						[](Work& job, size_t first, size_t end) {
+					Parallel(Lane::Grouping, 2, 1, [](Work& job, size_t first, size_t end) {
 							for (size_t i = first; i < end; ++i)
-								job.groupingWork->BuildIndex(i);
-						},
-						[](Work& job) { job.FindPreparedAnchors(); });
+								job.groupingWork->BuildIndex(i); }, [](Work& job) { job.FindPreparedAnchors(); });
 					return;
 				}
 			} else {
@@ -995,25 +990,19 @@ namespace NativeLLF
 
 		void FindPreparedAnchors()
 		{
-			Parallel(Lane::Grouping, runtime.size(), 64,
-				[](Work& job, size_t first, size_t end) { job.groupingWork->FindAnchors(first, end); },
-				[](Work& job) { job.DiscoverRuntimeGroups(); });
+			Parallel(Lane::Grouping, runtime.size(), 64, [](Work& job, size_t first, size_t end) { job.groupingWork->FindAnchors(first, end); }, [](Work& job) { job.DiscoverRuntimeGroups(); });
 		}
 
 		void DiscoverRuntimeGroups()
 		{
-			Parallel(Lane::Grouping, groupingWork->forests.size(), 1,
-				[](Work& job, size_t first, size_t end) {
+			Parallel(Lane::Grouping, groupingWork->forests.size(), 1, [](Work& job, size_t first, size_t end) {
 					for (size_t i = first; i < end; ++i)
-						job.groupingWork->Discover(i);
-				},
-				[](Work& job) {
+						job.groupingWork->Discover(i); }, [](Work& job) {
 					job.groupingWork->Finish();
 					job.owner->spatial = std::move(job.groupingWork->publication);
 					job.groupingWork.reset();
 					++job.owner->groupingPublications;
-					job.ReduceGroups();
-				});
+					job.ReduceGroups(); });
 		}
 
 		void ReduceGroups()
@@ -1033,12 +1022,9 @@ namespace NativeLLF
 					groups.push_back({ runtime[members.front()], &members, true });
 				}
 			}
-			Parallel(Lane::Grouping, groups.size(), 16,
-				[](Work& job, size_t first, size_t rangeEnd) {
+			Parallel(Lane::Grouping, groups.size(), 16, [](Work& job, size_t first, size_t rangeEnd) {
 					for (size_t i = first; i < rangeEnd && !job.Canceled(); ++i)
-						job.Merge(job.groups[i]);
-				},
-				[](Work& job) { job.Finalize(); });
+						job.Merge(job.groups[i]); }, [](Work& job) { job.Finalize(); });
 		}
 
 		void Merge(Group& job)
@@ -1047,126 +1033,126 @@ namespace NativeLLF
 			const size_t anchor = job.anchor;
 			const auto& members = *job.members;
 			const bool moveOrigin = job.moveOrigin;
-				auto& source = frame->sources[anchor];
-				auto& light = source.light;
-				auto& raster = frame->raster[anchor];
-				DX12Native::FullShadowDetail::PeakEmission peak;
-				DX12Native::FullShadowDetail::WeightedCentre centre;
-				bool stationary = source.flickers;
-				bool hasAuthored = false;
-				std::unordered_set<uint32_t> particleMembers;
-				bool allStrict = raster.lightFlags.any(F::PortalStrict);
-				std::array<uint32_t, 4> rooms{};
-				uint64_t membership = 0;
-				uint64_t runtimeGroupKey = 0;
-				const auto identity = [&](size_t index) {
-					const auto& value = frame->sources[index].light;
-					return value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
-				};
-				const auto add = [&](size_t index) {
-					const auto& member = frame->sources[index];
-					const auto& value = member.light;
-					const auto& data = frame->raster[index];
-					hasAuthored |= member.authoredShadowCaster;
-					particleMembers.insert(member.particleSources.begin(), member.particleSources.end());
-					const double weight = peak.Consider(value.color, value.fade, index);
-					centre.Add(DX12Native::FullShadowDetail::GroupPosition(member), weight);
-					stationary |= member.flickers;
-					source.carried |= member.carried;
-					const uint64_t id = identity(index);
-					// Anonymous particle samples can fluctuate in count without a different physical flickering emitter joining the group.
-					if (id)
-						membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
-					if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
-						runtimeGroupKey = value.runtimeIdentity;
-					if (moveOrigin) {
-						allStrict &= data.lightFlags.any(F::PortalStrict);
-						std::array<uint32_t, 4> memberRooms{};
-						static_assert(sizeof(memberRooms) == sizeof(data.roomFlags));
-						std::memcpy(memberRooms.data(), &data.roomFlags, sizeof(data.roomFlags));
-						for (size_t i = 0; i < rooms.size(); ++i) rooms[i] |= memberRooms[i];
-						light.radius = std::max(light.radius, value.radius);
-						light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
-					}
-				};
-				add(anchor);
-				uint32_t count = 1;
-				for (size_t ordinal : members) {
-					const size_t index = runtime[ordinal];
-					if (index == anchor)
-						continue;
-					add(index);
-					representative[index] = anchor;
-					++count;
-				}
-				if (count == 1)
-					return;
-				light.unifiedCount = count;
-				source.authoredShadowCaster = hasAuthored;
-				source.particleSources.assign(particleMembers.begin(), particleMembers.end());
-				std::ranges::sort(source.particleSources);
-				// A flickering cluster holds position, complete emission and radius for its stable membership. Do not let torch pulse change published radiance.
-				const uint64_t key = source.prepared && light.referenceID ?
-				                         (1ull << 63) | light.referenceID :
-				                         runtimeGroupKey;
-				const AsyncState::StationaryGroup* frozen = nullptr;
-				if (stationary && key) {
-					const auto& frozenGroups = std::as_const(owner->stationary);
-					if (const auto found = frozenGroups.find(key); found != frozenGroups.end() && found->second.cell == frame->cell &&
-						found->second.frame == owner->lastFrame && found->second.members == membership)
-						frozen = &found->second;
-				}
-				if (frozen && frozen->emitter) {
-					using DX12Native::FullShadowDetail::HoldPeak;
-					const auto read = [&](size_t index) {
-						const auto& value = frame->sources[index].light;
-						return std::tuple{ identity(index), value.color, value.fade };
-					};
-					if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
-						HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
-				}
-				// Preserve prepared geometry authority, but inherit only the strongest constituent emission, never the sum of neighboring lights.
-				peak.Apply(light);
-				// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
-				const auto& emitter = frame->raster[peak.source];
-				for (const auto falloff : { F::InverseSquare, F::Linear })
-					raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
-				raster.sizeBias = emitter.sizeBias;
-				if (moveOrigin)
-					centre.Apply(light.position);
-				if (!moveOrigin)
-					DX12Native::FullShadowDetail::PlaceAtWinner(frame->sources[peak.source], light);
-
-				if (frozen) {
-					light.position = frozen->value.position;
-					DX12Native::FullShadowDetail::HoldFlickerEmission(light, frozen->value);
-					raster.lightFlags.set(frozen->inverseSquare, F::InverseSquare);
-					raster.lightFlags.set(frozen->linear, F::Linear);
-					raster.sizeBias = frozen->sizeBias;
-				}
-				if (stationary && key) {
-					job.stationaryKey = key;
-					job.stationary = { frame->cell, frame->frame, membership, light, frozen ? frozen->emitter : identity(peak.source),
-						raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) };
-				}
-				raster.color = light.color;
-				raster.fade = light.fade;
-				raster.radius = light.radius;
-				raster.invRadius = 1.0f / light.radius;
-				if (raster.lightFlags.any(F::InverseSquare))
-					raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-				// Keep prepared spatial/portal authority; merge the authored strict rooms for runtime groups.
+			auto& source = frame->sources[anchor];
+			auto& light = source.light;
+			auto& raster = frame->raster[anchor];
+			DX12Native::FullShadowDetail::PeakEmission peak;
+			DX12Native::FullShadowDetail::WeightedCentre centre;
+			bool stationary = source.flickers;
+			bool hasAuthored = false;
+			std::unordered_set<uint32_t> particleMembers;
+			bool allStrict = raster.lightFlags.any(F::PortalStrict);
+			std::array<uint32_t, 4> rooms{};
+			uint64_t membership = 0;
+			uint64_t runtimeGroupKey = 0;
+			const auto identity = [&](size_t index) {
+				const auto& value = frame->sources[index].light;
+				return value.runtimeIdentity ? value.runtimeIdentity : uint64_t(value.referenceID);
+			};
+			const auto add = [&](size_t index) {
+				const auto& member = frame->sources[index];
+				const auto& value = member.light;
+				const auto& data = frame->raster[index];
+				hasAuthored |= member.authoredShadowCaster;
+				particleMembers.insert(member.particleSources.begin(), member.particleSources.end());
+				const double weight = peak.Consider(value.color, value.fade, index);
+				centre.Add(DX12Native::FullShadowDetail::GroupPosition(member), weight);
+				stationary |= member.flickers;
+				source.carried |= member.carried;
+				const uint64_t id = identity(index);
+				// Anonymous particle samples can fluctuate in count without a different physical flickering emitter joining the group.
+				if (id)
+					membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
+				if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
+					runtimeGroupKey = value.runtimeIdentity;
 				if (moveOrigin) {
-					if (allStrict) {
-						raster.lightFlags.set(F::PortalStrict);
-						std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
-					} else {
-						raster.lightFlags.reset(F::PortalStrict);
-						raster.roomFlags = uint32_t(0);
-					}
+					allStrict &= data.lightFlags.any(F::PortalStrict);
+					std::array<uint32_t, 4> memberRooms{};
+					static_assert(sizeof(memberRooms) == sizeof(data.roomFlags));
+					std::memcpy(memberRooms.data(), &data.roomFlags, sizeof(data.roomFlags));
+					for (size_t i = 0; i < rooms.size(); ++i) rooms[i] |= memberRooms[i];
+					light.radius = std::max(light.radius, value.radius);
+					light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
 				}
-				light.flags = raster.lightFlags.underlying();
-				SetWorldPosition(raster, light.position);
+			};
+			add(anchor);
+			uint32_t count = 1;
+			for (size_t ordinal : members) {
+				const size_t index = runtime[ordinal];
+				if (index == anchor)
+					continue;
+				add(index);
+				representative[index] = anchor;
+				++count;
+			}
+			if (count == 1)
+				return;
+			light.unifiedCount = count;
+			source.authoredShadowCaster = hasAuthored;
+			source.particleSources.assign(particleMembers.begin(), particleMembers.end());
+			std::ranges::sort(source.particleSources);
+			// A flickering cluster holds position, complete emission and radius for its stable membership. Do not let torch pulse change published radiance.
+			const uint64_t key = source.prepared && light.referenceID ?
+			                         (1ull << 63) | light.referenceID :
+			                         runtimeGroupKey;
+			const AsyncState::StationaryGroup* frozen = nullptr;
+			if (stationary && key) {
+				const auto& frozenGroups = std::as_const(owner->stationary);
+				if (const auto found = frozenGroups.find(key); found != frozenGroups.end() && found->second.cell == frame->cell &&
+															   found->second.frame == owner->lastFrame && found->second.members == membership)
+					frozen = &found->second;
+			}
+			if (frozen && frozen->emitter) {
+				using DX12Native::FullShadowDetail::HoldPeak;
+				const auto read = [&](size_t index) {
+					const auto& value = frame->sources[index].light;
+					return std::tuple{ identity(index), value.color, value.fade };
+				};
+				if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
+					HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
+			}
+			// Preserve prepared geometry authority, but inherit only the strongest constituent emission, never the sum of neighboring lights.
+			peak.Apply(light);
+			// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
+			const auto& emitter = frame->raster[peak.source];
+			for (const auto falloff : { F::InverseSquare, F::Linear })
+				raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
+			raster.sizeBias = emitter.sizeBias;
+			if (moveOrigin)
+				centre.Apply(light.position);
+			if (!moveOrigin)
+				DX12Native::FullShadowDetail::PlaceAtWinner(frame->sources[peak.source], light);
+
+			if (frozen) {
+				light.position = frozen->value.position;
+				DX12Native::FullShadowDetail::HoldFlickerEmission(light, frozen->value);
+				raster.lightFlags.set(frozen->inverseSquare, F::InverseSquare);
+				raster.lightFlags.set(frozen->linear, F::Linear);
+				raster.sizeBias = frozen->sizeBias;
+			}
+			if (stationary && key) {
+				job.stationaryKey = key;
+				job.stationary = { frame->cell, frame->frame, membership, light, frozen ? frozen->emitter : identity(peak.source),
+					raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) };
+			}
+			raster.color = light.color;
+			raster.fade = light.fade;
+			raster.radius = light.radius;
+			raster.invRadius = 1.0f / light.radius;
+			if (raster.lightFlags.any(F::InverseSquare))
+				raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
+			// Keep prepared spatial/portal authority; merge the authored strict rooms for runtime groups.
+			if (moveOrigin) {
+				if (allStrict) {
+					raster.lightFlags.set(F::PortalStrict);
+					std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
+				} else {
+					raster.lightFlags.reset(F::PortalStrict);
+					raster.roomFlags = uint32_t(0);
+				}
+			}
+			light.flags = raster.lightFlags.underlying();
+			SetWorldPosition(raster, light.position);
 		}
 
 		void AdmitVisualLights()
@@ -1240,7 +1226,8 @@ namespace NativeLLF
 			// Preserve original gameplay aliases and explicitly invalidate excluded visual aliases.
 			for (const auto& [identity, index] : gameplay->sourceIndices)
 				frame->sourceIndices.emplace(identity, index < gameplay->slots.size() && !gameplay->slots[index].excluded ?
-					gameplay->slots[index].index : UINT32_MAX);
+														   gameplay->slots[index].index :
+														   UINT32_MAX);
 			frame->gameplay = std::move(gameplay);
 			frame->adaptiveExcluded = uint32_t(count);
 		}
@@ -1261,7 +1248,8 @@ namespace NativeLLF
 				if (representative[i] != i || !source.flickers || light.unifiedCount != 1u)
 					continue;
 				const uint64_t key = source.prepared && light.referenceID ?
-					(1ull << 63) | light.referenceID : light.runtimeIdentity;
+				                         (1ull << 63) | light.referenceID :
+				                         light.runtimeIdentity;
 				if (!key)
 					continue;
 				auto& raster = frame->raster[i];
@@ -1284,8 +1272,8 @@ namespace NativeLLF
 				light.flags = raster.lightFlags.underlying();
 				SetWorldPosition(raster, light.position);
 				owner->stationarySingles.insert_or_assign(key, AsyncState::StationaryGroup{
-					frame->cell, frame->frame, 0, light, light.runtimeIdentity, raster.sizeBias,
-					raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) });
+																   frame->cell, frame->frame, 0, light, light.runtimeIdentity, raster.sizeBias,
+																   raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) });
 			}
 			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
@@ -1336,8 +1324,7 @@ namespace NativeLLF
 						tiles->push_back(observed.tile);
 			}
 			frame->nativeLights.resize(frame->sources.size());
-			Parallel(Lane::LightCollection, frame->sources.size(), 64,
-				[tiles, policy](Work& job, size_t first, size_t end) {
+			Parallel(Lane::LightCollection, frame->sources.size(), 64, [tiles, policy](Work& job, size_t first, size_t end) {
 					const auto& player = job.observation->playerPosition;
 					const auto& grid = job.observation->residency;
 					for (size_t i = first; i < end; ++i) {
@@ -1360,9 +1347,7 @@ namespace NativeLLF
 						light.nativeShadowEligible = policy.Admit(source.authoredShadowCaster, source.activeGridShadowCaster, source.proximityShadowCaster);
 						SetWorldPosition(raster, light.position);
 						job.frame->nativeLights[i] = light;
-					}
-				},
-				[](Work& job) { job.PublishPackedInventory(); });
+					} }, [](Work& job) { job.PublishPackedInventory(); });
 		}
 
 		void PublishPackedInventory()
@@ -1447,10 +1432,10 @@ namespace NativeLLF
 				const auto& residency = observation->residency;
 				const auto old = previous ? previous->clusterMembership : nullptr;
 				const bool sameScene = old && previous->rtShadowsOverdrive == frame->rtShadowsOverdrive &&
-					old->scope == frame->scope && old->cell == frame->cell &&
-					old->sceneIdentity == frame->sceneIdentity && old->contextEpoch == frame->contextEpoch;
+				                       old->scope == frame->scope && old->cell == frame->cell &&
+				                       old->sceneIdentity == frame->sceneIdentity && old->contextEpoch == frame->contextEpoch;
 				const bool sameResidency = sameScene && residency &&
-					old->resident == residency->resident && old->predictive == residency->predictiveResident;
+				                           old->resident == residency->resident && old->predictive == residency->predictiveResident;
 				if (!observed.empty() && sameResidency && old->preparedCount == frame->preparedCount &&
 					EnvelopesCover(old->envelopes, observed)) {
 					frame->clusterMembership = old;
@@ -1464,7 +1449,8 @@ namespace NativeLLF
 					membership->sceneIdentity = frame->sceneIdentity;
 					membership->contextEpoch = frame->contextEpoch;
 					const auto retained = sameResidency && old->preparedCount == frame->preparedCount ?
-						std::span<const Sphere>(old->envelopes) : std::span<const Sphere>{};
+					                          std::span<const Sphere>(old->envelopes) :
+					                          std::span<const Sphere>{};
 					if (UpdateEnvelopes(observed, retained, membership->envelopes))
 						frame->clusterMembership = std::move(membership);
 				}
@@ -1594,7 +1580,9 @@ namespace NativeLLF
 			return {};
 		const auto result = state->ready.load(std::memory_order_acquire);
 		return result && DeliveryPolicy::Compatible(result->contextEpoch, state->contextEpoch.load(std::memory_order_acquire),
-			result->settingsRevision, inputSettingsRevision.load(std::memory_order_acquire)) ? result : nullptr;
+							 result->settingsRevision, inputSettingsRevision.load(std::memory_order_acquire)) ?
+		           result :
+		           nullptr;
 	}
 
 	std::shared_ptr<const Frame> Producer::Get(uint32_t frame) const
@@ -1724,7 +1712,7 @@ namespace NativeLLF
 		}
 		// Prepared geometry residency changes independently of per-frame observations. Avoid rescanning immutable tile arrays on unchanged residency.
 		const bool changedTiles = !observedGrid || !grid || observedGrid->resident != grid->resident ||
-			observedGrid->predictiveResident != grid->predictiveResident;
+		                          observedGrid->predictiveResident != grid->predictiveResident;
 		if (changedTiles) {
 			preparedCandidates = grid ? DX12Resources::CollectPreparedLights(*grid) : std::vector<DX12::PreparedLight>{};
 			std::unordered_set<uint32_t> resident;
@@ -1750,11 +1738,11 @@ namespace NativeLLF
 		const auto previous = previousObservation;
 		const auto visual = input->workloadPressure > 1.0 ? GetLatest() : nullptr;
 		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
-			visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
+		                              visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
 		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
-			previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
-			previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
-			previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
+		                        previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
+		                        previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
+		                        previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
 		const bool reuse = reuseOwner && !changedTiles;
 		if (workloadStage)
 			input->liveIndices.reserve(liveCapacity);
@@ -1779,7 +1767,7 @@ namespace NativeLLF
 			observed.parentIdentity = reinterpret_cast<uintptr_t>(ni->parent);
 			const auto& p = ni->world.translate;
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
-				!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+			                  !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
 			bool reusedOwner = false;
 			if (!observed.hidden) {
 				const auto& raw = ni->GetLightRuntimeData();
@@ -1792,26 +1780,26 @@ namespace NativeLLF
 						const bool samePosition = cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z;
 						const auto* parent = ni->parent;
 						const bool sameAnchor = cached.flickers && parent && cached.rest.x == parent->world.translate.x &&
-							cached.rest.y == parent->world.translate.y && cached.rest.z == parent->world.translate.z;
+						                        cached.rest.y == parent->world.translate.y && cached.rest.z == parent->world.translate.z;
 						const bool sameOwner = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
-							cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
-							(samePosition || sameAnchor) && !cached.input.value.lightFlags.any(F::InverseSquare) &&
-							!(PointLightFlags::GetRuntimeLightFlags(ni) & PointLightFlags::ToMask(F::InverseSquare));
+						                       cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
+						                       (samePosition || sameAnchor) && !cached.input.value.lightFlags.any(F::InverseSquare) &&
+						                       !(PointLightFlags::GetRuntimeLightFlags(ni) & PointLightFlags::ToMask(F::InverseSquare));
 						if (sameOwner && std::isfinite(raw.radius.x) && raw.radius.x >= 0) {
 							bool excluded = false;
 							if (compatibleVisual) {
 								const auto old = visual->gameplay->sourceIndices.find(identity);
 								const auto current = visual->sourceIndices.find(identity);
 								excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->slots.size() &&
-									current != visual->sourceIndices.end() && current->second == UINT32_MAX;
+								           current != visual->sourceIndices.end() && current->second == UINT32_MAX;
 							}
 							const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
 								double(p.z) - player.z, std::max(double(raw.radius.x), double(cached.input.value.radius)));
 							if (!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
-								cached.lastOwnerUpdate, distance, excluded)) {
+									cached.lastOwnerUpdate, distance, excluded)) {
 								++ownerReuses;
 								const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
-									!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues;
+								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues;
 								if (same) {
 									if (!preparedCandidates.empty())
 										livePlaced.insert(cached.placedID);

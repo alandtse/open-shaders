@@ -1,10 +1,10 @@
 #pragma once
-#include "DX12Resources.h"
 #include "AlphaBakePolicy.h"
-#include "SystemMemoryBudget.h"
+#include "DX12Resources.h"
 #include "RE/B/BSResourceNiBinaryStream.h"
-#include <DirectXTex.h>
+#include "SystemMemoryBudget.h"
 #include <DirectXPackedVector.h>
+#include <DirectXTex.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -17,7 +17,11 @@ namespace DX12
 	// CPU-only coverage hierarchy: min/max texels conservatively bound bilinear samples.
 	struct AlphaBakeImage
 	{
-		struct Level { uint32_t width, height; std::vector<uint16_t> range; };
+		struct Level
+		{
+			uint32_t width, height;
+			std::vector<uint16_t> range;
+		};
 		std::vector<Level> levels;
 
 		static uint16_t Merge(uint16_t a, uint16_t b)
@@ -63,14 +67,23 @@ namespace DX12
 				std::lerp(texel(ix, iy + 1), texel(ix + 1, iy + 1), tx), ty);
 		}
 
-		struct Interval { uint32_t lo, hi; };
-		struct Axis { std::array<Interval, 2> parts{}; unsigned count = 0; };
+		struct Interval
+		{
+			uint32_t lo, hi;
+		};
+		struct Axis
+		{
+			std::array<Interval, 2> parts{};
+			unsigned count = 0;
+		};
 		static Axis Intervals(double lo, double hi, uint32_t n, bool wrap)
 		{
 			Axis result;
 			if (wrap) {
 				if (hi - lo >= 1.0) {
-					result.parts[0] = { 0, n - 1 }; result.count = 1; return result;
+					result.parts[0] = { 0, n - 1 };
+					result.count = 1;
+					return result;
 				}
 				hi -= std::floor(lo);
 				lo -= std::floor(lo);
@@ -83,11 +96,16 @@ namespace DX12
 				result.parts[0] = { uint32_t(Address(first, int(n), false)), uint32_t(Address(last, int(n), false)) };
 				result.count = 1;
 			} else if (last - first + 1 >= int(n)) {
-				result.parts[0] = { 0, n - 1 }; result.count = 1;
+				result.parts[0] = { 0, n - 1 };
+				result.count = 1;
 			} else {
 				const auto a = uint32_t(Address(first, int(n), true)), b = uint32_t(Address(last, int(n), true));
-				result.parts[0] = { a, a <= b ? b : n - 1 }; result.count = 1;
-				if (a > b) { result.parts[1] = { 0, b }; result.count = 2; }
+				result.parts[0] = { a, a <= b ? b : n - 1 };
+				result.count = 1;
+				if (a > b) {
+					result.parts[1] = { 0, b };
+					result.count = 2;
+				}
 			}
 			return result;
 		}
@@ -102,7 +120,11 @@ namespace DX12
 					auto x = xs.parts[i], y = ys.parts[j];
 					size_t level = 0;
 					while (level + 1 < levels.size() && (x.hi - x.lo > 3u || y.hi - y.lo > 3u)) {
-						x.lo /= 2u; x.hi /= 2u; y.lo /= 2u; y.hi /= 2u; ++level;
+						x.lo /= 2u;
+						x.hi /= 2u;
+						y.lo /= 2u;
+						y.hi /= 2u;
+						++level;
 					}
 					const auto& l = levels[level];
 					for (uint32_t py = y.lo; py <= y.hi; ++py)
@@ -142,8 +164,8 @@ namespace DX12
 			return {};
 		if (top->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
 			const auto hr = DirectX::IsCompressed(top->format) ?
-				DirectX::Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, converted) :
-				DirectX::Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.5f, converted);
+			                    DirectX::Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, converted) :
+			                    DirectX::Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, 0.5f, converted);
 			if (FAILED(hr) || !(top = converted.GetImage(0, 0, 0)))
 				return {};
 		}
@@ -160,11 +182,15 @@ namespace DX12
 		return image;
 	}
 
-	struct AlphaBakeVertex { float3 p; float u, v, alpha; };
+	struct AlphaBakeVertex
+	{
+		float3 p;
+		float u, v, alpha;
+	};
 	inline AlphaBakeVertex AlphaLerp(const AlphaBakeVertex& a, const AlphaBakeVertex& b, float t)
 	{
-		return { { std::lerp(a.p.x,b.p.x,t), std::lerp(a.p.y,b.p.y,t), std::lerp(a.p.z,b.p.z,t) },
-			std::lerp(a.u,b.u,t), std::lerp(a.v,b.v,t), std::lerp(a.alpha,b.alpha,t) };
+		return { { std::lerp(a.p.x, b.p.x, t), std::lerp(a.p.y, b.p.y, t), std::lerp(a.p.z, b.p.z, t) },
+			std::lerp(a.u, b.u, t), std::lerp(a.v, b.v, t), std::lerp(a.alpha, b.alpha, t) };
 	}
 
 	struct AlphaBakeMesh
@@ -188,73 +214,97 @@ namespace DX12
 
 		void Emit(const AlphaBakeVertex& a, const AlphaBakeVertex& b, const AlphaBakeVertex& c)
 		{
-			if (overflow) return;
-			if (mesh.indices.size() / 3u >= maxTriangles || mesh.positions.size() > UINT32_MAX - 3u) { overflow = true; return; }
+			if (overflow)
+				return;
+			if (mesh.indices.size() / 3u >= maxTriangles || mesh.positions.size() > UINT32_MAX - 3u) {
+				overflow = true;
+				return;
+			}
 			const double ux = double(b.p.x) - a.p.x, uy = double(b.p.y) - a.p.y, uz = double(b.p.z) - a.p.z;
 			const double vx = double(c.p.x) - a.p.x, vy = double(c.p.y) - a.p.y, vz = double(c.p.z) - a.p.z;
 			const double x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
-			if (x*x + y*y + z*z <= 1e-20) return;
+			if (x * x + y * y + z * z <= 1e-20)
+				return;
 			if (mesh.positions.capacity() - mesh.positions.size() < 3u || mesh.indices.capacity() - mesh.indices.size() < 3u) {
 				const size_t capacity = std::min(maxTriangles * 3u, std::max<size_t>(mesh.positions.size() + 3u, std::max<size_t>(192u, mesh.positions.capacity() * 2u)));
 				PreparationMemoryReservation memory(uint64_t(capacity) * (sizeof(float3) + sizeof(uint32_t)));
-				if (!memory) throw PreparationMemoryDeferred{};
-				mesh.positions.reserve(capacity); mesh.indices.reserve(capacity);
+				if (!memory)
+					throw PreparationMemoryDeferred{};
+				mesh.positions.reserve(capacity);
+				mesh.indices.reserve(capacity);
 			}
 			const auto first = uint32_t(mesh.positions.size());
-			mesh.positions.push_back(a.p); mesh.positions.push_back(b.p); mesh.positions.push_back(c.p);
-			mesh.indices.push_back(first); mesh.indices.push_back(first+1); mesh.indices.push_back(first+2);
+			mesh.positions.push_back(a.p);
+			mesh.positions.push_back(b.p);
+			mesh.positions.push_back(c.p);
+			mesh.indices.push_back(first);
+			mesh.indices.push_back(first + 1);
+			mesh.indices.push_back(first + 2);
 		}
 
 		void Clip(const AlphaBakeVertex& a, const AlphaBakeVertex& b, const AlphaBakeVertex& c)
 		{
-			const std::array<AlphaBakeVertex,3> verts{a,b,c};
-			const std::array<float,3> values{Sample(a),Sample(b),Sample(c)};
-			std::array<AlphaBakeVertex,6> poly{};
+			const std::array<AlphaBakeVertex, 3> verts{ a, b, c };
+			const std::array<float, 3> values{ Sample(a), Sample(b), Sample(c) };
+			std::array<AlphaBakeVertex, 6> poly{};
 			size_t count = 0;
 			for (size_t i = 0; i < 3; ++i) {
-				const size_t j = (i+1)%3;
+				const size_t j = (i + 1) % 3;
 				const bool in = AlphaAccept(values[i], material.threshold, material.comparison);
 				const bool next = AlphaAccept(values[j], material.threshold, material.comparison);
-				if (in) poly[count++] = verts[i];
+				if (in)
+					poly[count++] = verts[i];
 				if (in != next) {
 					const float delta = values[j] - values[i];
-					const float t = delta != 0 ? std::clamp((material.threshold-values[i])/delta,0.0f,1.0f) : 0.5f;
-					poly[count++] = AlphaLerp(verts[i],verts[j],t);
+					const float t = delta != 0 ? std::clamp((material.threshold - values[i]) / delta, 0.0f, 1.0f) : 0.5f;
+					poly[count++] = AlphaLerp(verts[i], verts[j], t);
 				}
 			}
-			for (size_t i = 1; i + 1 < count; ++i) Emit(poly[0],poly[i],poly[i+1]);
+			for (size_t i = 1; i + 1 < count; ++i) Emit(poly[0], poly[i], poly[i + 1]);
 		}
 
 		void Visit(const AlphaBakeVertex& a, const AlphaBakeVertex& b, const AlphaBakeVertex& c, unsigned depth)
 		{
-			if (overflow) return;
-			const float loU = std::min({a.u,b.u,c.u}), hiU = std::max({a.u,b.u,c.u});
-			const float loV = std::min({a.v,b.v,c.v}), hiV = std::max({a.v,b.v,c.v});
-			const auto [low, high] = image.Range(loU,hiU,loV,hiV,material.clampMode);
-			const float lo = low * std::min({a.alpha,b.alpha,c.alpha}) * material.materialAlpha;
-			const float hi = high * std::max({a.alpha,b.alpha,c.alpha}) * material.materialAlpha;
-			const int classification = AlphaRangeClass(lo,hi,material.threshold,material.comparison);
-			if (classification > 0) { Emit(a,b,c); return; }
-			if (classification < 0) return;
+			if (overflow)
+				return;
+			const float loU = std::min({ a.u, b.u, c.u }), hiU = std::max({ a.u, b.u, c.u });
+			const float loV = std::min({ a.v, b.v, c.v }), hiV = std::max({ a.v, b.v, c.v });
+			const auto [low, high] = image.Range(loU, hiU, loV, hiV, material.clampMode);
+			const float lo = low * std::min({ a.alpha, b.alpha, c.alpha }) * material.materialAlpha;
+			const float hi = high * std::max({ a.alpha, b.alpha, c.alpha }) * material.materialAlpha;
+			const int classification = AlphaRangeClass(lo, hi, material.threshold, material.comparison);
+			if (classification > 0) {
+				Emit(a, b, c);
+				return;
+			}
+			if (classification < 0)
+				return;
 			const auto& level = image.levels.front();
-			const double footprint = std::max(double(hiU-loU)*level.width, double(hiV-loV)*level.height);
-			const double tolerance = std::max(2.0, double(std::max(level.width,level.height))/128.0);
+			const double footprint = std::max(double(hiU - loU) * level.width, double(hiV - loV) * level.height);
+			const double tolerance = std::max(2.0, double(std::max(level.width, level.height)) / 128.0);
 			if (depth >= maxDepth || footprint <= tolerance) {
-				const auto middle = AlphaLerp(AlphaLerp(a,b,0.5f),c,1.0f/3.0f);
+				const auto middle = AlphaLerp(AlphaLerp(a, b, 0.5f), c, 1.0f / 3.0f);
 				if (material.comparison == 2u || material.comparison == 5u) {
-					if (AlphaAccept(Sample(middle),material.threshold,material.comparison)) Emit(a,b,c);
+					if (AlphaAccept(Sample(middle), material.threshold, material.comparison))
+						Emit(a, b, c);
 				} else {
-					Clip(a,b,middle); Clip(b,c,middle); Clip(c,a,middle);
+					Clip(a, b, middle);
+					Clip(b, c, middle);
+					Clip(c, a, middle);
 				}
 				return;
 			}
-			const auto ab = AlphaLerp(a,b,0.5f), bc = AlphaLerp(b,c,0.5f), ca = AlphaLerp(c,a,0.5f);
-			Visit(a,ab,ca,depth+1); Visit(ab,b,bc,depth+1); Visit(ca,bc,c,depth+1); Visit(ab,bc,ca,depth+1);
+			const auto ab = AlphaLerp(a, b, 0.5f), bc = AlphaLerp(b, c, 0.5f), ca = AlphaLerp(c, a, 0.5f);
+			Visit(a, ab, ca, depth + 1);
+			Visit(ab, b, bc, depth + 1);
+			Visit(ca, bc, c, depth + 1);
+			Visit(ab, bc, ca, depth + 1);
 		}
 
 		struct VertexKeyHash
 		{
-			size_t operator()(const std::array<uint32_t,3>& k) const noexcept {
+			size_t operator()(const std::array<uint32_t, 3>& k) const noexcept
+			{
 				return size_t(k[0]) * 0x9e3779b1u ^ size_t(k[1]) * 0x85ebca77u ^ size_t(k[2]) * 0xc2b2ae3du;
 			}
 		};
@@ -265,78 +315,95 @@ namespace DX12
 		std::shared_ptr<const AlphaBakeMesh> Run(std::span<const AlphaBakeVertex> vertices, std::span<const uint16_t> indices)
 		{
 			for (size_t i = 0; i < indices.size() && !overflow; i += 3)
-				Visit(vertices[indices[i]],vertices[indices[i+1]],vertices[indices[i+2]],0);
-			if (overflow) return {};
+				Visit(vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]], 0);
+			if (overflow)
+				return {};
 			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u));
-			if (!memory) throw PreparationMemoryDeferred{};
-			std::unordered_map<std::array<uint32_t,3>,uint32_t,VertexKeyHash> weld;
+			if (!memory)
+				throw PreparationMemoryDeferred{};
+			std::unordered_map<std::array<uint32_t, 3>, uint32_t, VertexKeyHash> weld;
 			std::vector<float3> unique;
 			unique.reserve(mesh.positions.size());
 			for (auto& index : mesh.indices) {
 				const auto& p = mesh.positions[index];
 				const auto bits = [](float f) { return f == 0 ? 0u : std::bit_cast<uint32_t>(f); };
-				const std::array<uint32_t,3> key{bits(p.x),bits(p.y),bits(p.z)};
-				const auto [it,inserted] = weld.try_emplace(key,uint32_t(unique.size()));
-				if (inserted) unique.push_back(p);
+				const std::array<uint32_t, 3> key{ bits(p.x), bits(p.y), bits(p.z) };
+				const auto [it, inserted] = weld.try_emplace(key, uint32_t(unique.size()));
+				if (inserted)
+					unique.push_back(p);
 				index = it->second;
 			}
 			mesh.positions = std::move(unique);
-			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)),std::as_bytes(std::span(mesh.indices)));
+			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)), std::as_bytes(std::span(mesh.indices)));
 			return std::make_shared<const AlphaBakeMesh>(std::move(mesh));
 		}
 	};
 
 	class AlphaBakeCache
 	{
-		std::unordered_map<std::string,std::shared_ptr<const AlphaBakeImage>> images;
-		std::unordered_map<Util::ContentHash::Hash128,std::shared_ptr<const AlphaBakeMesh>,MeshKeyHash> meshes;
+		std::unordered_map<std::string, std::shared_ptr<const AlphaBakeImage>> images;
+		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const AlphaBakeMesh>, MeshKeyHash> meshes;
+
 	public:
-		void Clear() { images.clear(); meshes.clear(); }
+		void Clear()
+		{
+			images.clear();
+			meshes.clear();
+		}
 		std::shared_ptr<const AlphaBakeMesh> Resolve(const AlphaBakeInput& input, bool& reused)
 		{
-			if (!input.mesh) return {};
+			if (!input.mesh)
+				return {};
 			const auto& raw = *input.mesh;
 			const auto& m = input.material;
-			if (!raw.vertexCount || raw.stride < 16 || raw.indices.empty() || raw.indices.size()%3u ||
-				raw.vertices.size() != uint64_t(raw.vertexCount)*raw.stride || m.uvOffset > raw.stride-4u ||
-				(m.vertexAlpha && m.colorOffset > raw.stride-4u) ||
-				!std::ranges::all_of(raw.indices,[&](uint16_t i){return i<raw.vertexCount;})) return {};
-			const std::array<uint32_t,12> params{std::bit_cast<uint32_t>(m.scaleU),std::bit_cast<uint32_t>(m.scaleV),
-				std::bit_cast<uint32_t>(m.offsetU),std::bit_cast<uint32_t>(m.offsetV),std::bit_cast<uint32_t>(m.materialAlpha),
-				std::bit_cast<uint32_t>(m.threshold),m.comparison,m.clampMode,m.uvOffset,m.colorOffset,uint32_t(m.vertexAlpha),raw.stride};
+			if (!raw.vertexCount || raw.stride < 16 || raw.indices.empty() || raw.indices.size() % 3u ||
+				raw.vertices.size() != uint64_t(raw.vertexCount) * raw.stride || m.uvOffset > raw.stride - 4u ||
+				(m.vertexAlpha && m.colorOffset > raw.stride - 4u) ||
+				!std::ranges::all_of(raw.indices, [&](uint16_t i) { return i < raw.vertexCount; }))
+				return {};
+			const std::array<uint32_t, 12> params{ std::bit_cast<uint32_t>(m.scaleU), std::bit_cast<uint32_t>(m.scaleV),
+				std::bit_cast<uint32_t>(m.offsetU), std::bit_cast<uint32_t>(m.offsetV), std::bit_cast<uint32_t>(m.materialAlpha),
+				std::bit_cast<uint32_t>(m.threshold), m.comparison, m.clampMode, m.uvOffset, m.colorOffset, uint32_t(m.vertexAlpha), raw.stride };
 			using namespace Util::ContentHash;
-			const auto key = CombineHashes(CombineHashes(HashString(m.path),HashBytes(params.data(),sizeof(params))),
-				CombineHashes(HashBytes(raw.vertices.data(),raw.vertices.size()),HashBytes(raw.indices.data(),raw.indices.size()*sizeof(uint16_t))));
-			if (const auto it=meshes.find(key);it!=meshes.end()) { reused=true; return it->second; }
-			auto imageIt=images.find(m.path);
-			if (imageIt==images.end()) {
-				auto image=LoadAlphaBakeImage(m.path);
-				if (!image) return {};
-				imageIt=images.emplace(m.path,std::move(image)).first;
+			const auto key = CombineHashes(CombineHashes(HashString(m.path), HashBytes(params.data(), sizeof(params))),
+				CombineHashes(HashBytes(raw.vertices.data(), raw.vertices.size()), HashBytes(raw.indices.data(), raw.indices.size() * sizeof(uint16_t))));
+			if (const auto it = meshes.find(key); it != meshes.end()) {
+				reused = true;
+				return it->second;
 			}
-			PreparationMemoryReservation memory(uint64_t(raw.vertexCount)*sizeof(AlphaBakeVertex));
-			if (!memory) throw PreparationMemoryDeferred{};
+			auto imageIt = images.find(m.path);
+			if (imageIt == images.end()) {
+				auto image = LoadAlphaBakeImage(m.path);
+				if (!image)
+					return {};
+				imageIt = images.emplace(m.path, std::move(image)).first;
+			}
+			PreparationMemoryReservation memory(uint64_t(raw.vertexCount) * sizeof(AlphaBakeVertex));
+			if (!memory)
+				throw PreparationMemoryDeferred{};
 			std::vector<AlphaBakeVertex> vertices(raw.vertexCount);
-			for (size_t i=0;i<vertices.size();++i) {
-				const auto* data=raw.vertices.data()+i*raw.stride;
-				auto& v=vertices[i];
-				std::memcpy(&v.p,data,3u*sizeof(float));
-				std::array<uint16_t,2> uv{};
-				std::memcpy(uv.data(),data+m.uvOffset,sizeof(uv));
-				v.u=DirectX::PackedVector::XMConvertHalfToFloat(uv[0])*m.scaleU+m.offsetU;
-				v.v=DirectX::PackedVector::XMConvertHalfToFloat(uv[1])*m.scaleV+m.offsetV;
-				v.alpha=m.vertexAlpha?float(data[m.colorOffset+3u])/255.0f:1.0f;
-				if (!std::isfinite(v.p.x)||!std::isfinite(v.p.y)||!std::isfinite(v.p.z)||!std::isfinite(v.u)||!std::isfinite(v.v)) return {};
+			for (size_t i = 0; i < vertices.size(); ++i) {
+				const auto* data = raw.vertices.data() + i * raw.stride;
+				auto& v = vertices[i];
+				std::memcpy(&v.p, data, 3u * sizeof(float));
+				std::array<uint16_t, 2> uv{};
+				std::memcpy(uv.data(), data + m.uvOffset, sizeof(uv));
+				v.u = DirectX::PackedVector::XMConvertHalfToFloat(uv[0]) * m.scaleU + m.offsetU;
+				v.v = DirectX::PackedVector::XMConvertHalfToFloat(uv[1]) * m.scaleV + m.offsetV;
+				v.alpha = m.vertexAlpha ? float(data[m.colorOffset + 3u]) / 255.0f : 1.0f;
+				if (!std::isfinite(v.p.x) || !std::isfinite(v.p.y) || !std::isfinite(v.p.z) || !std::isfinite(v.u) || !std::isfinite(v.v))
+					return {};
 			}
 			// Bound expansion by coarsening contours, not by discarding geometry at the triangle allowance.
-			const size_t limit=std::max<size_t>(1024u,raw.indices.size()/3u*32u);
-			for (unsigned depth=7; ; --depth) {
-				AlphaTessellator tess(*imageIt->second,m,limit,depth);
-				if (auto mesh=tess.Run(vertices,raw.indices)) {
-					meshes.emplace(key,mesh);
+			const size_t limit = std::max<size_t>(1024u, raw.indices.size() / 3u * 32u);
+			for (unsigned depth = 7;; --depth) {
+				AlphaTessellator tess(*imageIt->second, m, limit, depth);
+				if (auto mesh = tess.Run(vertices, raw.indices)) {
+					meshes.emplace(key, mesh);
 					return mesh;
 				}
-				if (!depth) break;
+				if (!depth)
+					break;
 			}
 			return {};
 		}
@@ -347,63 +414,78 @@ namespace DX12
 		std::shared_ptr<const std::vector<AlphaBakeInput>> inputs;
 		std::shared_ptr<AlphaBakeCache> cache;
 		SubcellKey tile;
-		uint32_t size=0;
-		bool wholeCell=false;
-		size_t cursor=0, processed=0;
+		uint32_t size = 0;
+		bool wholeCell = false;
+		size_t cursor = 0, processed = 0;
 		std::vector<std::shared_ptr<const Shape>> shapes;
 		AlphaBakeStats stats;
-		std::atomic<bool> done{false};
+		std::atomic<bool> done{ false };
 
 		void Run() noexcept
 		{
-			constexpr size_t kPlacementsPerBatch=8;
+			constexpr size_t kPlacementsPerBatch = 8;
 			try {
 				const size_t end = std::min(inputs->size() - cursor, processed + kPlacementsPerBatch);
 				for (; processed < end; ++processed) {
-					const auto& input=(*inputs)[cursor+processed];
-					bool reused=false;
-					auto mesh=cache->Resolve(input,reused);
-					if (!mesh) { ++stats.failed; continue; }
+					const auto& input = (*inputs)[cursor + processed];
+					bool reused = false;
+					auto mesh = cache->Resolve(input, reused);
+					if (!mesh) {
+						++stats.failed;
+						continue;
+					}
 					if (mesh->indices.empty()) {
-						++stats.completed; ++stats.transparent;
-						stats.reused+=reused;
-						stats.originalTriangles+=input.mesh->indices.size()/3u;
+						++stats.completed;
+						++stats.transparent;
+						stats.reused += reused;
+						stats.originalTriangles += input.mesh->indices.size() / 3u;
 						continue;
 					}
 					if (!wholeCell) {
-						const auto overlap=OverlapsSubcellXY(mesh->positions,input.transform,tile.x,tile.y,size);
-						if (!overlap) { ++stats.failed; continue; }
-						if (!*overlap) { ++stats.completed; stats.reused += reused; continue; }
+						const auto overlap = OverlapsSubcellXY(mesh->positions, input.transform, tile.x, tile.y, size);
+						if (!overlap) {
+							++stats.failed;
+							continue;
+						}
+						if (!*overlap) {
+							++stats.completed;
+							stats.reused += reused;
+							continue;
+						}
 					}
-					const uint64_t bytes=uint64_t(mesh->positions.size())*sizeof(float3)+uint64_t(mesh->indices.size())*sizeof(uint32_t);
-					PreparationMemoryReservation memory(bytes+sizeof(Shape)+sizeof(std::shared_ptr<const Shape>));
-					if (!memory) throw PreparationMemoryDeferred{};
-					auto shape=std::make_shared<Shape>();
-					shape->identity=input.identity;
-					shape->transform=input.transform;
-					shape->positions=mesh->positions;
-					shape->indices=mesh->indices;
-					shape->mesh=mesh->key;
-					shape->alphaBaked=true;
-					shape->primaryReceiver=input.primaryReceiver;
-					shape->shadowCaster=input.shadowCaster;
+					const uint64_t bytes = uint64_t(mesh->positions.size()) * sizeof(float3) + uint64_t(mesh->indices.size()) * sizeof(uint32_t);
+					PreparationMemoryReservation memory(bytes + sizeof(Shape) + sizeof(std::shared_ptr<const Shape>));
+					if (!memory)
+						throw PreparationMemoryDeferred{};
+					auto shape = std::make_shared<Shape>();
+					shape->identity = input.identity;
+					shape->transform = input.transform;
+					shape->positions = mesh->positions;
+					shape->indices = mesh->indices;
+					shape->mesh = mesh->key;
+					shape->alphaBaked = true;
+					shape->primaryReceiver = input.primaryReceiver;
+					shape->shadowCaster = input.shadowCaster;
 					shapes.push_back(std::move(shape));
 					++stats.completed;
-					stats.reused+=reused;
-					stats.originalTriangles+=input.mesh->indices.size()/3u;
-					stats.generatedTriangles+=mesh->indices.size()/3u;
-					stats.bytes+=bytes;
+					stats.reused += reused;
+					stats.originalTriangles += input.mesh->indices.size() / 3u;
+					stats.generatedTriangles += mesh->indices.size() / 3u;
+					stats.bytes += bytes;
 				}
 			} catch (const PreparationMemoryDeferred&) {
-				stats.memoryDeferred=true;
+				stats.memoryDeferred = true;
 				cache->Clear();
 			} catch (const std::bad_alloc&) {
-				stats.memoryDeferred=true;
+				stats.memoryDeferred = true;
 				cache->Clear();
 			} catch (...) {
-				if (cursor+processed<inputs->size()) { ++stats.failed; ++processed; }
+				if (cursor + processed < inputs->size()) {
+					++stats.failed;
+					++processed;
+				}
 			}
-			done.store(true,std::memory_order_release);
+			done.store(true, std::memory_order_release);
 		}
 	};
 }

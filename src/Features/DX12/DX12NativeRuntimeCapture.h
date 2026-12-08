@@ -26,7 +26,7 @@ namespace DX12Native
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
 		bool primaryReceiver = true, shadowCaster = true;
-		uint64_t objectIdentity = 0;     // Per-session BSGeometry identity independent of NIF shape names.
+		uint64_t objectIdentity = 0;  // Per-session BSGeometry identity independent of NIF shape names.
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
 		uintptr_t parentIdentity = 0, propertyIdentity = 0;
@@ -74,7 +74,11 @@ namespace DX12Native
 		bool closing = false;
 		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.
 		std::unordered_set<uint64_t> pending, canceled;
-		struct TrackedObject { uint64_t key; uint8_t participation; };
+		struct TrackedObject
+		{
+			uint64_t key;
+			uint8_t participation;
+		};
 		std::unordered_map<uintptr_t, TrackedObject> trackedObjects;
 		std::array<std::atomic<uint64_t>, 64> trackedFilter{};
 		void MarkTracked(uintptr_t object) noexcept;

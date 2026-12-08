@@ -31,7 +31,10 @@ file(GLOB_RECURSE _src_files LIST_DIRECTORIES FALSE "${SRC_DIR}/*")
 set(_llf_dependencies)
 foreach(_src IN LISTS _src_files)
     file(RELATIVE_PATH _rel "${SRC_DIR}" "${_src}")
-    if(_rel STREQUAL "LightLimitFix/ContactShadows.hlsli" OR _rel STREQUAL "LightLimitFix/LocalRasterShadows.hlsli")
+    if(
+        _rel STREQUAL "LightLimitFix/ContactShadows.hlsli"
+        OR _rel STREQUAL "LightLimitFix/LocalRasterShadows.hlsli"
+    )
         list(APPEND _llf_dependencies "${_src}")
     endif()
 endforeach()

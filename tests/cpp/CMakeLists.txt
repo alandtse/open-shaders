@@ -184,7 +184,9 @@ add_executable(
 target_include_directories(
     cpp_tests
     SYSTEM
-    PRIVATE "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK" ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS}
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+        ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS}
 )
 
 target_compile_definitions(

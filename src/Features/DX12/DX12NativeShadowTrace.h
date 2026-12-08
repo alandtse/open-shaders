@@ -15,7 +15,10 @@
 #include <string>
 #include <vector>
 
-namespace NativeLLF { struct Frame; }
+namespace NativeLLF
+{
+	struct Frame;
+}
 
 namespace DX12Native
 {

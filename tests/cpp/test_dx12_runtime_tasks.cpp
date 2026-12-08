@@ -1,18 +1,18 @@
-#include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
+#include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
+#include "Features/DX12/AdaptiveWorkloadBudget.h"
+#include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
-#include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
+#include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
-#include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
-#include "Features/DX12/DX12TaskScheduler.h"
-#include "Features/DX12/AdaptiveWorkloadBudget.h"
+#include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <array>
@@ -21,10 +21,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <stdexcept>
-#include <memory>
 #include <thread>
 #include <tuple>
 #include <unordered_set>
@@ -776,7 +776,6 @@ TEST_CASE("Native publication compatibility is independent of render frame numbe
 	CHECK_FALSE(Compatible(7, 9, 4, 4));
 }
 
-
 TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx12][clusters]")
 {
 	using namespace DX12Native::WorldClusters;
@@ -799,7 +798,6 @@ TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx1
 	CHECK_FALSE(UpdateEnvelopes(moved, updated, first));
 	CHECK(first.empty());
 }
-
 
 TEST_CASE("Resident clusters localize dynamic membership changes and preserve static masks", "[dx12][clusters]")
 {
@@ -826,7 +824,6 @@ TEST_CASE("Resident clusters localize dynamic membership changes and preserve st
 	CHECK_FALSE(GridCovers(grid, next));
 	CHECK(SameGrid(grid, grid));
 }
-
 
 TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
 {

@@ -40,7 +40,8 @@ namespace DX12
 			const bool scene = lane == TaskLane::SceneDecode || lane == TaskLane::SceneModel || lane == TaskLane::ScenePrepare;
 			const bool critical = lane == TaskLane::SurfaceVisibility || lane == TaskLane::LightCollection || lane == TaskLane::Grouping || lane == TaskLane::CharacterPrepare;
 			const int priority = loading && scene ? THREAD_PRIORITY_ABOVE_NORMAL :
-				critical ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL;
+			                     critical         ? THREAD_PRIORITY_NORMAL :
+			                                        THREAD_PRIORITY_BELOW_NORMAL;
 			if (previousPriority != priority && SetThreadPriority(GetCurrentThread(), priority))
 				previousPriority = priority;
 			if (!named) {

@@ -72,7 +72,8 @@ namespace DX12Native::WorldClusters
 				return false;
 			}
 			const auto sphere = i < previous.size() && Contains(previous[i], observed[i]) ?
-				previous[i] : Envelope(observed[i]);
+			                        previous[i] :
+			                        Envelope(observed[i]);
 			if (!Valid(sphere)) {
 				output.clear();
 				return false;

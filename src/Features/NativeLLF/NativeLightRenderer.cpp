@@ -201,7 +201,7 @@ namespace NativeLLF
 		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
 			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry && !geometry.FirstPerson) {
 			const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
-				static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+														  static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 			if (!reflection) {
 				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
 				if (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
@@ -278,7 +278,7 @@ namespace NativeLLF
 			return;
 		const bool newFrame = geometryFrame.IsNewFrame();
 		const auto activeBytes = offsetof(ClusteredLighting::StrictLightDataCB, StrictLights) +
-			size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::LightData);
+		                         size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::LightData);
 		if (newFrame || uploadedGeometry.DiffersPrefix(geometry, activeBytes)) {
 			geometryBuffer->Update(geometry);
 			uploadedGeometry.Record(geometry);

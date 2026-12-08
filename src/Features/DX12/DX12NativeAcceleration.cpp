@@ -1,8 +1,8 @@
 #include "DX12NativeAcceleration.h"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
-#include "SurfaceVisibilityDeadline.h"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
+#include "SurfaceVisibilityDeadline.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -357,7 +357,7 @@ namespace DX12Native
 			desc.InstanceID = UINT(instances.size());
 			const bool prepared = instances.size() < target->preparedInstanceCount;
 			desc.InstanceMask = (input->primaryReceiver ? (prepared ? kPreparedReceiver : kRuntimeReceiver) : 0u) |
-				(input->shadowCaster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
+			                    (input->shadowCaster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
 			instances.push_back(desc);

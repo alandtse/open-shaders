@@ -1,8 +1,8 @@
 #include "ReverseZ.h"
 
-#include "Globals.h"
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
+#include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"

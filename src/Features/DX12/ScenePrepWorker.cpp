@@ -1,8 +1,8 @@
 #include "ScenePrepWorker.h"
-#include "DX12TaskScheduler.h"
-#include "SystemMemoryBudget.h"
 #include "AlphaBakeCapture.h"
+#include "DX12TaskScheduler.h"
 #include "NativeGeometryPolicy.h"
+#include "SystemMemoryBudget.h"
 
 #include "Globals.h"
 #include "RE/B/BGSMovableStatic.h"
@@ -31,14 +31,14 @@
 #include <ankerl/unordered_dense.h>
 
 #include <algorithm>
-#include <condition_variable>
-#include <stdexcept>
 #include <cmath>
+#include <condition_variable>
 #include <format>
 #include <limits>
 #include <map>
 #include <new>
 #include <ranges>
+#include <stdexcept>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -249,7 +249,8 @@ namespace DX12
 				return;
 			}
 			const uint64_t shapeGrowth = a_request.attachedShapes.size() == a_request.attachedShapes.capacity() ?
-				uint64_t(std::max<size_t>(1, a_request.attachedShapes.capacity())) * sizeof(CapturedAttachedShape) * 2u : 0u;
+			                                 uint64_t(std::max<size_t>(1, a_request.attachedShapes.capacity())) * sizeof(CapturedAttachedShape) * 2u :
+			                                 0u;
 			PreparationMemoryReservation shapeReservation(shapeGrowth);
 			if (!shapeReservation) {
 				a_request.captureBudgetExceeded = true;
@@ -262,10 +263,7 @@ namespace DX12
 			std::shared_ptr<const CapturedMeshSlice> mesh;
 			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end())
 				mesh = found->second.lock();
-			if (mesh && a_cache.verifyBytes && (mesh->vertices.size() != vertexBytes ||
-				mesh->indices.size() != extracted.indexCount ||
-				std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 ||
-				std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
+			if (mesh && a_cache.verifyBytes && (mesh->vertices.size() != vertexBytes || mesh->indices.size() != extracted.indexCount || std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 || std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
 				mesh.reset();
 			if (!mesh) {
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
@@ -295,7 +293,8 @@ namespace DX12
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
 					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
-					extracted.stride, extracted.firstIndex }, extracted.primaryReceiver, extracted.shadowCaster });
+					extracted.stride, extracted.firstIndex },
+				extracted.primaryReceiver, extracted.shadowCaster });
 		}
 
 		struct CachedDecodedMesh
@@ -316,7 +315,14 @@ namespace DX12
 		struct CachedModelExtraction
 		{
 			std::vector<ExtractedModelShape> shapes;
-			struct AlphaModelShape { uint32_t ordinal; std::shared_ptr<const CapturedMeshSlice> mesh; AffineTransform toModel; AlphaBakeMaterial material; bool primaryReceiver, shadowCaster; };
+			struct AlphaModelShape
+			{
+				uint32_t ordinal;
+				std::shared_ptr<const CapturedMeshSlice> mesh;
+				AffineTransform toModel;
+				AlphaBakeMaterial material;
+				bool primaryReceiver, shadowCaster;
+			};
 			std::vector<AlphaModelShape> alphaShapes;
 			uint32_t missing = 0;
 			std::vector<std::pair<std::string, uint32_t>> rejections;
@@ -381,7 +387,7 @@ namespace DX12
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
-				uint64_t(extracted.indexCount) * sizeof(uint32_t) + sizeof(CachedDecodedMesh) + sizeof(ExtractedModelShape));
+													 uint64_t(extracted.indexCount) * sizeof(uint32_t) + sizeof(CachedDecodedMesh) + sizeof(ExtractedModelShape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
 			auto mesh = std::make_shared<CachedDecodedMesh>();
@@ -443,7 +449,7 @@ namespace DX12
 		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
 
 		const auto visitRef = [&](RE::TESObjectREFR* a_ref, uint32_t observedID = 0,
-			const RE::NiPoint3* observedPosition = nullptr) -> RE::BSContainer::ForEachResult {
+								  const RE::NiPoint3* observedPosition = nullptr) -> RE::BSContainer::ForEachResult {
 			if (request.captureBudgetExceeded)
 				return RE::BSContainer::ForEachResult::kStop;
 			if (!a_ref || (!observedID && (a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())))
@@ -461,7 +467,6 @@ namespace DX12
 			const auto pos = observedPosition ? *observedPosition : a_ref->GetPosition();
 			if (request.worldspace && !InCandidateHaloXY(pos.x, pos.y, a_key.x, a_key.y, a_size))
 				return RE::BSContainer::ForEachResult::kContinue;
-
 
 			const auto* base = a_ref->GetBaseObject();
 			if (!base) {
@@ -637,7 +642,7 @@ namespace DX12
 				visitRef(ref, entry.formID);
 			}
 			if (!request.captureBudgetExceeded && (a_progress->next < a_progress->references.size() ||
-				(!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs))) {
+													  (!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs))) {
 				request.captureMs += elapsedUs() / 1000.0;
 				return std::nullopt;
 			}
@@ -670,7 +675,11 @@ namespace DX12
 
 			using CellIdentity = SceneCaptureProgress::ExteriorCell;
 			using Reference = SceneCaptureProgress::Reference;
-			struct LiveCell { CellIdentity identity; const RE::TESObjectCELL* cell; };
+			struct LiveCell
+			{
+				CellIdentity identity;
+				const RE::TESObjectCELL* cell;
+			};
 			std::vector<LiveCell> cells;
 			if (const auto* gridCells = globals::game::tes->gridCells) {
 				for (uint32_t gx = 0; gx < gridCells->length; ++gx) {
@@ -683,7 +692,7 @@ namespace DX12
 							continue;
 						const int32_t cx = coords->cellX, cy = coords->cellY;
 						const bool inCore = cx >= coreWindow.minCellX && cx <= coreWindow.maxCellX &&
-							cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
+						                    cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
 						if (inCore && !coreAttached.empty())
 							coreAttached[size_t(cx - coreWindow.minCellX) * size_t(coreHeight) + size_t(cy - coreWindow.minCellY)] = true;
 						if (cx < haloWindow.minCellX || cx > haloWindow.maxCellX ||
@@ -691,13 +700,15 @@ namespace DX12
 							continue;
 						const auto* land = inCore ? extCell->GetRuntimeData().cellLand : nullptr;
 						cells.push_back({ { extCell->GetFormID(), reinterpret_cast<uintptr_t>(extCell),
-							land && land->loadedData ? reinterpret_cast<uintptr_t>(std::addressof(*land->loadedData)) : 0, inCore, false }, extCell });
+											  land && land->loadedData ? reinterpret_cast<uintptr_t>(std::addressof(*land->loadedData)) : 0, inCore, false },
+							extCell });
 					}
 				}
 			}
 			if (a_world->persistentCell)
 				cells.push_back({ { a_world->persistentCell->GetFormID(), reinterpret_cast<uintptr_t>(a_world->persistentCell),
-					0, false, true }, a_world->persistentCell });
+									  0, false, true },
+					a_world->persistentCell });
 			request.hasUnattachedCells = coreAttached.empty() || !std::ranges::all_of(coreAttached, std::identity{});
 
 			const auto captureTerrain = [&](const LiveCell& entry) {
@@ -764,7 +775,7 @@ namespace DX12
 					a_progress->exteriorReferences.resize(cells.size());
 					a_progress->initialized = true;
 				} else if (cells.size() != a_progress->exteriorCells.size() ||
-					!std::ranges::equal(cells, a_progress->exteriorCells, {}, &LiveCell::identity)) {
+						   !std::ranges::equal(cells, a_progress->exteriorCells, {}, &LiveCell::identity)) {
 					*a_progress = {};
 					return std::nullopt;
 				}
@@ -799,7 +810,7 @@ namespace DX12
 					advanced = true;
 				}
 				if (!request.captureBudgetExceeded && (a_progress->next < cells.size() ||
-					(a_progress->sliced && sliceExpired()))) {
+														  (a_progress->sliced && sliceExpired()))) {
 					a_progress->sliced = true;
 					request.captureMs += elapsedUs() / 1000.0;
 					return std::nullopt;
@@ -829,7 +840,7 @@ namespace DX12
 	struct ScenePrepWorker::State
 	{
 		explicit State(std::shared_ptr<TaskScheduler> executor) : scheduler(std::move(executor)),
-			engineOwner(nextEngineOwner.fetch_add(1, std::memory_order_relaxed)) {}
+																  engineOwner(nextEngineOwner.fetch_add(1, std::memory_order_relaxed)) {}
 		std::shared_ptr<TaskScheduler> scheduler;
 		inline static std::atomic<uint64_t> nextEngineOwner{ 1 };
 		const uint64_t engineOwner;
@@ -990,9 +1001,9 @@ namespace DX12
 		}
 
 		void EmitShape(
-								   uint64_t a_identity, const std::vector<float3>& a_positions,
-								   const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
-								   std::string_view a_nifPath, CasterSource a_source = {}, bool primaryReceiver = true, bool shadowCaster = true)
+			uint64_t a_identity, const std::vector<float3>& a_positions,
+			const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
+			std::string_view a_nifPath, CasterSource a_source = {}, bool primaryReceiver = true, bool shadowCaster = true)
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
@@ -1145,7 +1156,7 @@ namespace DX12
 					auto& input = decodeInputs[i];
 					const auto& mesh = *input.mesh;
 					PreparationMemoryReservation reservation(uint64_t(mesh.vertexCount) * sizeof(float3) +
-						uint64_t(mesh.indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh));
+															 uint64_t(mesh.indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh));
 					if (!reservation)
 						continue;
 					auto fresh = std::make_shared<CachedDecodedMesh>();
@@ -1214,7 +1225,7 @@ namespace DX12
 					decoded = it->second;
 				} else {
 					const uint64_t bytes = uint64_t(attached.mesh->vertexCount) * sizeof(float3) +
-						uint64_t(attached.mesh->indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh);
+					                       uint64_t(attached.mesh->indices.size()) * sizeof(uint32_t) + sizeof(CachedDecodedMesh);
 					if (!HasAvailableSystemMemory(bytes)) {
 						rawCache.clear();
 						rawCacheBytes = 0;

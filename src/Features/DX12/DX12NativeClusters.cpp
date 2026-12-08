@@ -3,12 +3,12 @@
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../NativeLLF/NativeLLF.h"
 #include "DX12GpuRetirement.h"
-#include "SurfaceVisibilityDeadline.h"
+#include "DX12TaskScheduler.h"
+#include "Globals.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
-#include "Globals.h"
 #include "NativeWorldClusterPolicy.h"
-#include "DX12TaskScheduler.h"
+#include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
@@ -206,7 +206,7 @@ namespace DX12Native
 			const auto& envelopes = membership->envelopes;
 			const auto sameWorld = [&](const std::shared_ptr<Slot>& slot) {
 				return slot && slot->validMembership && slot->membership &&
-					slot->membership->scope == membership->scope && slot->membership->sceneIdentity == membership->sceneIdentity;
+				       slot->membership->scope == membership->scope && slot->membership->sceneIdentity == membership->sceneIdentity;
 			};
 			const auto latest = completed.load(std::memory_order_acquire);
 			std::optional<WorldClusters::Grid> grid;
@@ -225,7 +225,7 @@ namespace DX12Native
 			};
 			const auto free = [&](const auto& slot) {
 				return !slot || (slot.use_count() == 1 && GpuFenceRetired(ready.fence12.get(), slot->produced) &&
-					GpuFenceRetired(consumed.fence12.get(), slot->read.load(std::memory_order_acquire)));
+									GpuFenceRetired(consumed.fence12.get(), slot->read.load(std::memory_order_acquire)));
 			};
 			auto available = std::ranges::find_if(slots, [&](const auto& slot) {
 				return fits(slot) && free(slot) && sameWorld(slot) && WorldClusters::SameGrid(slot->grid, *grid);
@@ -409,9 +409,9 @@ namespace DX12Native
 			try {
 				const auto self = shared_from_this();
 				if (NotifyOnFence(*pending, [self] {
-					self->scheduled.store(false, std::memory_order_release);
-					self->Kick();
-				}))
+						self->scheduled.store(false, std::memory_order_release);
+						self->Kick();
+					}))
 					return true;
 			} catch (...) {}
 			return false;
@@ -435,30 +435,30 @@ namespace DX12Native
 			const auto self = shared_from_this();
 			try {
 				if (scheduler->TrySubmit(DX12::TaskLane::Clusters, [self] {
-					if (self->closing.load(std::memory_order_acquire)) {
-						self->scheduler->RecordCancellation(DX12::TaskLane::Clusters);
-						self->scheduled.store(false, std::memory_order_release);
-						return;
-					}
-					if (self->YieldToSurface())
-						return;
-					const auto desired = self->requested.load(std::memory_order_acquire);
-					std::shared_ptr<const Submission> submission;
-					try {
-						if (desired)
-							submission = self->RunStep(desired);
-					} catch (...) {
-						self->dispatchFailures.fetch_add(1, std::memory_order_relaxed);
-					}
-					if (!submission) {
-						self->scheduled.store(false, std::memory_order_release);
-						return;
-					}
-					// Retain the generation until completion; Request can advance it if fence registration fails.
-					try {
-						NotifyOnFence(FencePoint(self->ready.fence12.get(), submission->fence), [self, submission] { self->Advance(submission); });
-					} catch (...) {}
-				}))
+						if (self->closing.load(std::memory_order_acquire)) {
+							self->scheduler->RecordCancellation(DX12::TaskLane::Clusters);
+							self->scheduled.store(false, std::memory_order_release);
+							return;
+						}
+						if (self->YieldToSurface())
+							return;
+						const auto desired = self->requested.load(std::memory_order_acquire);
+						std::shared_ptr<const Submission> submission;
+						try {
+							if (desired)
+								submission = self->RunStep(desired);
+						} catch (...) {
+							self->dispatchFailures.fetch_add(1, std::memory_order_relaxed);
+						}
+						if (!submission) {
+							self->scheduled.store(false, std::memory_order_release);
+							return;
+						}
+						// Retain the generation until completion; Request can advance it if fence registration fails.
+						try {
+							NotifyOnFence(FencePoint(self->ready.fence12.get(), submission->fence), [self, submission] { self->Advance(submission); });
+						} catch (...) {}
+					}))
 					return;
 			} catch (...) {}
 			scheduled.store(false, std::memory_order_release);
@@ -506,7 +506,9 @@ namespace DX12Native
 		worker->backend.d3d11Context->CSSetShaderResources(36, 1, &empty);
 		const auto value = worker->consumed.Next();
 		current->read.store(SUCCEEDED(worker->backend.d3d11Context->Signal(worker->consumed.fence11.get(), value)) ?
-			value : kUntrackedFenceValue, std::memory_order_release);
+								value :
+								kUntrackedFenceValue,
+			std::memory_order_release);
 		current.reset();
 	}
 
@@ -516,7 +518,8 @@ namespace DX12Native
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
 		const auto candidate = published && Compatible(*published, inventory) ? published :
-			current && Compatible(*current, inventory) ? current : nullptr;
+		                       current && Compatible(*current, inventory)     ? current :
+		                                                                        nullptr;
 		if (candidate != current)
 			RetireCurrent(worker);
 		TracyPlot("NativeLLF.unculledCandidates", int64_t(candidate ? 0 : inventory.raster.size()));
@@ -561,7 +564,8 @@ namespace DX12Native
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
 		return published && Compatible(*published, inventory) ?
-			ClusterResource{ published->texture->resource.get(), published, published->grid.size } : ClusterResource{};
+		           ClusterResource{ published->texture->resource.get(), published, published->grid.size } :
+		           ClusterResource{};
 	}
 
 	void NativeClusters::Reset()

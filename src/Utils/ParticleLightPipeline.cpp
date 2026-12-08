@@ -16,8 +16,8 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
-#include <utility>
 #include <unordered_map>
+#include <utility>
 
 namespace
 {
@@ -912,7 +912,8 @@ namespace ParticleLighting
 					RE::NiPoint3 origin{};
 					if (!system->GetParticleSystemRuntimeData().isWorldspace) {
 						origin = (observed.node->GetModelData().modelBound.radius * node.world.scale) != node.worldBound.radius ?
-							node.worldBound.center : node.world.translate;
+						             node.worldBound.center :
+						             node.world.translate;
 					}
 					captured.hasColor = raw.color != nullptr;
 					captured.samples.reserve(count);

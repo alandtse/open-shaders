@@ -1,8 +1,8 @@
 #include "DX12Control.h"
+#include "../NativeLLF/NativeLLF.h"
 #include "DX12NativeScene.h"
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
-#include "../NativeLLF/NativeLLF.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/UI.h"
@@ -34,8 +34,7 @@ void DX12Control::DrawSettings()
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.stats", "Stats"))) {
 		if (IsActive()) {
 			globals::features::dx12Resources.DrawResourceStatus();
-		}
-		else
+		} else
 			ImGui::TextDisabled("%s", T("menu.dx12.resources.inactive", "DX12 Resources is inactive."));
 		Util::EndPillTabItem();
 	}

@@ -19,7 +19,8 @@ bool NativeRayMayIntersectBounds(RayDesc ray, float4 lower, float4 upper)
 	if (lower.w == 0.0f || !all(isfinite(ray.Origin)) || !all(isfinite(ray.Direction)))
 		return true;
 	float nearT = ray.TMin, farT = ray.TMax;
-	[unroll] for (uint axis = 0u; axis < 3u; ++axis) {
+	[unroll] for (uint axis = 0u; axis < 3u; ++axis)
+	{
 		const float d = ray.Direction[axis];
 		if (d == 0.0f) {
 			if (ray.Origin[axis] < lower[axis] || ray.Origin[axis] > upper[axis])

@@ -76,7 +76,15 @@ namespace DX12
 		return (uint64_t(frame) + identity) % interval == 0;
 	}
 
-	enum class EngineWork : size_t { LiveLight, PreparedLight, RigidRefresh, RenderObservation, PredictiveCapture, Count };
+	enum class EngineWork : size_t
+	{
+		LiveLight,
+		PreparedLight,
+		RigidRefresh,
+		RenderObservation,
+		PredictiveCapture,
+		Count
+	};
 	inline constexpr size_t kEngineWorkCount = static_cast<size_t>(EngineWork::Count);
 	inline constexpr std::array<const char*, kEngineWorkCount> kEngineWorkNames{
 		"Live light", "Prepared light", "Rigid refresh", "Render observation", "Predictive capture"
@@ -94,8 +102,10 @@ namespace DX12
 			if (excluded && stage >= 2)
 				return 1u << std::min(stage - 1, 3u);
 			if (distance >= kFurthestLightUnits)
-				return 1u << (stage >= 6 ? 3u : stage >= 3 ? 2u : 1u);
-			return stage >= 7 ? 4u : stage >= 4 ? 2u : 1u;
+				return 1u << (stage >= 6 ? 3u : stage >= 3 ? 2u :
+															 1u);
+			return stage >= 7 ? 4u : stage >= 4 ? 2u :
+			                                      1u;
 		case EngineWork::RigidRefresh:
 		case EngineWork::RenderObservation:
 			return stage >= 6 && std::isfinite(distance) && distance >= kDistantLightUnits ? 1u << std::min(stage - 5, 3u) : 1u;
@@ -106,7 +116,10 @@ namespace DX12
 		}
 	}
 
-	struct EngineWorkCounter { uint64_t admitted = 0, skipped = 0; };
+	struct EngineWorkCounter
+	{
+		uint64_t admitted = 0, skipped = 0;
+	};
 
 	struct FrameRateController
 	{

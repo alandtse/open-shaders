@@ -1,8 +1,8 @@
 #pragma once
 
+#include "AdaptiveWorkloadBudget.h"
 #include "DX12EngineRequests.h"
 #include "SceneCapturePolicy.h"
-#include "AdaptiveWorkloadBudget.h"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
@@ -56,7 +56,7 @@ namespace DX12
 	constexpr bool IsBackgroundTask(TaskLane lane)
 	{
 		return lane == TaskLane::SceneDecode || lane == TaskLane::SceneModel || lane == TaskLane::ScenePrepare ||
-			lane == TaskLane::StaticGuide || lane == TaskLane::AlphaBake || lane == TaskLane::RuntimeGeometry;
+		       lane == TaskLane::StaticGuide || lane == TaskLane::AlphaBake || lane == TaskLane::RuntimeGeometry;
 	}
 
 	constexpr unsigned BackgroundTaskLimit(unsigned capacity, bool loading, double engineCpu, bool compiling, bool overdrive, unsigned requestedStage = 0)
@@ -109,14 +109,19 @@ namespace DX12
 	constexpr size_t TaskLaneQueueLimit(TaskLane lane, unsigned capacity = 1u)
 	{
 		switch (lane) {
-		case TaskLane::CharacterPrepare: return 2;
-		case TaskLane::SceneDecode: return 128;
-		case TaskLane::RuntimeGeometry: return size_t(std::max(1u, capacity)) * 4u;
+		case TaskLane::CharacterPrepare:
+			return 2;
+		case TaskLane::SceneDecode:
+			return 128;
+		case TaskLane::RuntimeGeometry:
+			return size_t(std::max(1u, capacity)) * 4u;
 		case TaskLane::SceneModel:
 		case TaskLane::ScenePrepare:
 		case TaskLane::LightCollection:
-		case TaskLane::Grouping: return 64;
-		default: return 8;
+		case TaskLane::Grouping:
+			return 64;
+		default:
+			return 8;
 		}
 	}
 
@@ -314,13 +319,15 @@ namespace DX12
 		static int64_t DefaultClock()
 		{
 			return std::chrono::duration_cast<std::chrono::nanoseconds>(
-				std::chrono::steady_clock::now().time_since_epoch()).count();
+				std::chrono::steady_clock::now().time_since_epoch())
+			    .count();
 		}
 
 		double Elapsed(int64_t start, int64_t end) const
 		{
 			return start > 0 && end >= start && ticksPerSecond > 0 ?
-				double(end - start) * 1'000'000.0 / double(ticksPerSecond) : 0.0;
+			           double(end - start) * 1'000'000.0 / double(ticksPerSecond) :
+			           0.0;
 		}
 
 		unsigned BackgroundLimitLocked() const
@@ -350,8 +357,8 @@ namespace DX12
 		{
 			const auto i = static_cast<size_t>(lane);
 			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity) &&
-				(!IsBackgroundTask(lane) || (backgroundActive < BackgroundLimitLocked() &&
-					(!accepting || loading || capacity == 1u || active < capacity - 1u)));
+			       (!IsBackgroundTask(lane) || (backgroundActive < BackgroundLimitLocked() &&
+												   (!accepting || loading || capacity == 1u || active < capacity - 1u)));
 		}
 
 		bool HasRunnableLocked() const
@@ -369,7 +376,8 @@ namespace DX12
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
 				constexpr std::array<double, kTaskLaneCount> deadlineUs{
-					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500, 48000, 1000 };
+					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500, 48000, 1000
+				};
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
@@ -429,14 +437,18 @@ namespace DX12
 				const auto started = tick();
 				bool failed = false;
 				if (onWorker) {
-					try { onWorker(lane, isLoading); } catch (...) {}
+					try {
+						onWorker(lane, isLoading);
+					} catch (...) {}
 				}
 				try {
 					entry.task();
 				} catch (...) {
 					failed = true;
 					if (onError) {
-						try { onError(lane); } catch (...) {}
+						try {
+							onError(lane);
+						} catch (...) {}
 					}
 				}
 				const auto ended = tick();
@@ -458,7 +470,9 @@ namespace DX12
 					stats.totalExecutionUs += executionUs;
 				}
 				if (onSample) {
-					try { onSample(lane, queueUs, executionUs, concurrent); } catch (...) {}
+					try {
+						onSample(lane, queueUs, executionUs, concurrent);
+					} catch (...) {}
 				}
 			}
 		}

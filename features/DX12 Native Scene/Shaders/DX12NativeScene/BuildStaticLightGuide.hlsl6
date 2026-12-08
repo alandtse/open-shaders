@@ -53,9 +53,7 @@ float StaticBlockerDistance(float3 position, float3 direction, float nearDistanc
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : kGuideMiss;
 }
 
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	uint width, height, layers;
 	Guide.GetDimensions(width, height, layers);
 	if (id.x >= width || id.y >= height || id.z >= layers || id.z >= LightCount)

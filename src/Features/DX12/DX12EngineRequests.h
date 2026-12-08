@@ -9,8 +9,16 @@
 
 namespace DX12
 {
-	enum class EnginePhase : uint8_t { Game, Render };
-	enum class EngineOperation : uint8_t { RetireSceneModels, PublishPreparedScene };
+	enum class EnginePhase : uint8_t
+	{
+		Game,
+		Render
+	};
+	enum class EngineOperation : uint8_t
+	{
+		RetireSceneModels,
+		PublishPreparedScene
+	};
 
 	struct EngineRequestKey
 	{

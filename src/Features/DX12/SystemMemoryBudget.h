@@ -69,5 +69,6 @@ namespace DX12
 		bool admitted = false;
 	};
 
-	struct PreparationMemoryDeferred {};
+	struct PreparationMemoryDeferred
+	{};
 }

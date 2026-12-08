@@ -1,5 +1,5 @@
-#include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Lights : register(t2);
@@ -35,13 +35,20 @@ cbuffer ShadowInputs : register(b0)
 static const uint LightStride = 4u;
 uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
 bool ReceiverOnlyIsolation() { return (StaticGeometryMask & 0x100u) != 0u; }
-uint StaticReceiverMask() {
+uint StaticReceiverMask()
+{
 	const uint filter = GeometryFilter();
-	return filter == 1u ? kPreparedReceiver : filter == 2u ? kRuntimeReceiver : filter == 3u ? 0u : kStaticReceivers;
+	return filter == 1u ? kPreparedReceiver : filter == 2u ? kRuntimeReceiver :
+	                                      filter == 3u     ? 0u :
+	                                                         kStaticReceivers;
 }
-uint StaticCasterMask() {
+uint StaticCasterMask()
+{
 	const uint filter = GeometryFilter();
-	return ReceiverOnlyIsolation() ? kStaticCasters : filter == 1u ? kPreparedCaster : filter == 2u ? kRuntimeCaster : filter == 3u ? 0u : kStaticCasters;
+	return ReceiverOnlyIsolation() ? kStaticCasters : filter == 1u ? kPreparedCaster :
+	                                              filter == 2u     ? kRuntimeCaster :
+	                                              filter == 3u     ? 0u :
+	                                                                 kStaticCasters;
 }
 bool DynamicReceiverEnabled() { return CharacterCastersEnabled != 0u && (GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 bool DynamicCasterEnabled() { return CharacterCastersEnabled != 0u && (ReceiverOnlyIsolation() || GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
@@ -83,12 +90,15 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	// Classify projections from the inverse matrix; pixel-dependent endpoints remain Reverse-Z independent.
 	float4 nearView, directionView;
 	bool infiniteFar;
-	[branch] if (ProjectionMode != 0u) {
+	[branch] if (ProjectionMode != 0u)
+	{
 		const bool reversed = (ProjectionMode & 1u) == 0u;
 		infiniteFar = ProjectionMode >= 3u;
 		nearView = mul(InverseProjection, float4(clip, reversed ? 1.0f : 0.0f, 1.0f));
 		directionView = mul(InverseProjection, float4(clip, infiniteFar ? 0.5f : (reversed ? 0.0f : 1.0f), 1.0f));
-	} else {
+	}
+	else
+	{
 		const float4 endpoint0 = mul(InverseProjection, float4(clip, 0.0f, 1.0f));
 		const float4 endpoint1 = mul(InverseProjection, float4(clip, 1.0f, 1.0f));
 		if (!all(isfinite(endpoint0)) || !all(isfinite(endpoint1)))
@@ -147,7 +157,6 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
 	return all(isfinite(world));
 }
-
 
 uint OrderedFloat(float value)
 {
@@ -222,7 +231,6 @@ bool StaticOccluded(RayDesc ray)
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-
 static const uint kStaticGuideResolution = 128u;
 
 // The depth guide is advisory and never supplies final visibility.
@@ -289,12 +297,11 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const uint base = WaveReadLaneFirst(lane);
 	const uint firstLight = WaveReadLaneFirst(lightIndex);
 	const bool layout = (width == 32u || width == 64u) &&
-		(base % 32u == 0u) && base + width <= kTileThreads;
+	                    (base % 32u == 0u) && base + width <= kTileThreads;
 	const bool complete = WaveActiveCountBits(true) == width;
 	const bool coherent = WaveActiveAllTrue(lane == base + waveLane &&
-		lightIndex == firstLight && !dynamicReceiver && ray.TMax > ray.TMin);
-	[branch] if (!layout || !complete || !coherent)
-		return StaticOccluded(ray);
+											lightIndex == firstLight && !dynamicReceiver && ray.TMax > ray.TMin);
+	[branch] if (!layout || !complete || !coherent) return StaticOccluded(ray);
 
 	const uint2 local = uint2(lane & 7u, lane >> 3u);
 	const uint2 tile = local & ~3u;
@@ -315,24 +322,23 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const float3 expected = lerp(lerp(a, b, uv.x), lerp(c, d, uv.x), uv.y);
 	const float3 error = world - expected;
 	const bool receiverCoherent = all(surface == id) && isfinite(normal2) &&
-		normal2 > 1e-8f && isfinite(span) &&
-		abs(dot(world - a, normal)) <= tolerance * sqrt(normal2) &&
-		dot(error, error) <= (1.05f * 1.05f) * max(0.25f, span * span * 0.04f);
-	[branch] if (!WaveActiveAllTrue(receiverCoherent))
-		return StaticOccluded(ray);
+	                              normal2 > 1e-8f && isfinite(span) &&
+	                              abs(dot(world - a, normal)) <= tolerance * sqrt(normal2) &&
+	                              dot(error, error) <= (1.05f * 1.05f) * max(0.25f, span * span * 0.04f);
+	[branch] if (!WaveActiveAllTrue(receiverCoherent)) return StaticOccluded(ray);
 
 	const bool guided = StaticGuideEnabled != 0u && StaticGuideSlots[lightIndex] < kMaxLightVisibilitySlots;
 	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
 	const int tilePrediction = WaveReadLaneAt(prediction, start);
 	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
 	// Uncertain guide footprints force exact tracing; missing guides retain the existing adaptive policy.
-	[branch] if (guided && !WaveActiveAllTrue(guideStable))
-		return StaticOccluded(ray);
+	[branch] if (guided && !WaveActiveAllTrue(guideStable)) return StaticOccluded(ray);
 	const uint phase = StaticValidationPhase & 15u;
 	const bool validate = (phase & 3u) == 0u;
 
 	// Wave64 admits an 8x8 region only when all 4x4 tiles agree on one continuous receiver and prediction.
-	[branch] if (guided && !validate && width == 64u) {
+	[branch] if (guided && !validate && width == 64u)
+	{
 		const uint2 wholeId = WaveReadLaneAt(surface, 0u);
 		const int wholePrediction = WaveReadLaneAt(prediction, 0u);
 		const float3 wa = WaveReadLaneAt(world, 0u);
@@ -348,9 +354,10 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 		const float3 wholeExpected = lerp(lerp(wa, wb, wholeUV.x), lerp(wc, wd, wholeUV.x), wholeUV.y);
 		const float3 we = world - wholeExpected;
 		const bool wholeCoherent = all(surface == wholeId) && prediction == wholePrediction && isfinite(wn2) &&
-			wn2 > 1e-8f && isfinite(ws) && abs(dot(world - wa, wn)) <= wt * sqrt(wn2) &&
-			dot(we, we) <= (1.05f * 1.05f) * max(0.25f, ws * ws * 0.04f);
-		[branch] if (WaveActiveAllTrue(wholeCoherent)) {
+		                           wn2 > 1e-8f && isfinite(ws) && abs(dot(world - wa, wn)) <= wt * sqrt(wn2) &&
+		                           dot(we, we) <= (1.05f * 1.05f) * max(0.25f, ws * ws * 0.04f);
+		[branch] if (WaveActiveAllTrue(wholeCoherent))
+		{
 			const bool wholeProbe = (local.x == 0u || local.x == 7u) && (local.y == 0u || local.y == 7u);
 			bool wholeHit = false;
 			[branch] if (wholeProbe)
@@ -370,11 +377,11 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const uint2 validation = uint2(1u + (interiorPhase & 1u), 1u + (interiorPhase >> 1u));
 	const uint omitted = 1u + ((phase + interiorPhase) % 3u);
 	const bool corner = (inTile.x == 0u || inTile.x == 3u) &&
-		(inTile.y == 0u || inTile.y == 3u);
+	                    (inTile.y == 0u || inTile.y == 3u);
 	const uint cornerIndex = (inTile.x == 3u ? 1u : 0u) + (inTile.y == 3u ? 2u : 0u);
 	const bool reduced = guided && !validate;
 	const bool probe = (corner && (reduced ? (cornerIndex == 0u || cornerIndex == 3u) : (validate || cornerIndex != omitted))) ||
-		(validate && all(inTile == validation));
+	                   (validate && all(inTile == validation));
 	bool hit = false;
 	[branch] if (probe)
 		hit = StaticOccluded(ray);
@@ -387,13 +394,12 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const uint bottomRight = WaveReadLaneAt(value, start + 27u);
 	const uint interior = WaveReadLaneAt(value, start + validation.y * 8u + validation.x);
 	const bool consistent = reduced ? (bottomRight == first && first == uint(tilePrediction)) :
-		(topRight == first || (!validate && omitted == 1u)) &&
-		(bottomLeft == first || (!validate && omitted == 2u)) &&
-		(bottomRight == first || (!validate && omitted == 3u)) &&
-		(!validate || interior == first) && (!guided || first == uint(tilePrediction));
+	                                  (topRight == first || (!validate && omitted == 1u)) &&
+	                                      (bottomLeft == first || (!validate && omitted == 2u)) &&
+	                                      (bottomRight == first || (!validate && omitted == 3u)) &&
+	                                      (!validate || interior == first) && (!guided || first == uint(tilePrediction));
 	// Refine mixed boundaries exactly without retracing completed probes.
-	[branch] if (!WaveActiveAllTrue(consistent))
-		return probe ? hit : StaticOccluded(ray);
+	[branch] if (!WaveActiveAllTrue(consistent)) return probe ? hit : StaticOccluded(ray);
 	return first != 0u;
 }
 
@@ -401,18 +407,21 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius, bool dynamicEligible)
 {
 	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
-	[branch] if (AdaptiveStaticTracing != 0u) {
+	[branch] if (AdaptiveStaticTracing != 0u)
+	{
 		if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
 			return true;
-	} else if (StaticOccluded(ray)) {
+	}
+	else if (StaticOccluded(ray))
+	{
 		return true;
 	}
 
 	// Trace dynamic casters exactly with conservative bounds.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
 	return dynamicEligible && DynamicCasterEnabled() && ray.TMax > ray.TMin &&
-		NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
-		IntersectsNativeScene(CharacterScene, ray);
+	       NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
+	       IntersectsNativeScene(CharacterScene, ray);
 }
 
 void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicReceiver, uint state)
@@ -427,7 +436,6 @@ void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicRec
 	DiagnosticSamples.Store4(address, uint4(asuint(distance), surface, state | (dynamicReceiver ? 0x80000000u : 0u)));
 }
 
-
 #if defined(NATIVE_SOFT_SHADOWS)
 static const int2 kSoftNeighborOffsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 
@@ -441,8 +449,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	const uint width = WaveGetLaneCount();
 	const int base = int(WaveReadLaneFirst(lane)) - int(WaveReadLaneFirst(waveLane));
 	const bool layout = (width == 32u || width == 64u) && base >= 0 &&
-		base + int(width) <= int(kTileThreads) &&
-		WaveActiveAllTrue(int(lane) == base + int(waveLane));
+	                    base + int(width) <= int(kTileThreads) &&
+	                    WaveActiveAllTrue(int(lane) == base + int(waveLane));
 	if (!layout)
 		return hard;
 
@@ -451,7 +459,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	const float tolerance = max(2.0f, receiverDistance * 0.005f);
 	uint compatible = 0u;
 	uint opposite = 0u;
-	[unroll] for (uint i = 0u; i < 4u; ++i) {
+	[unroll] for (uint i = 0u; i < 4u; ++i)
+	{
 		const int2 p = local + kSoftNeighborOffsets[i];
 		const int target = p.y * 8 + p.x - base;
 		const bool inside = all(p >= 0) && all(p < 8) && target >= 0 && target < int(width);
@@ -466,8 +475,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		const uint otherHit = WaveReadLaneAt(occluded ? 1u : 0u, neighbor);
 		const float3 separation = otherWorld - world;
 		const bool same = present && otherLight == lightIndex && all(otherSurface == surface) &&
-			otherDynamic == (dynamicReceiver ? 1u : 0u) && abs(otherDepth - receiverDistance) <= tolerance &&
-			dot(separation, separation) <= tolerance * tolerance;
+		                  otherDynamic == (dynamicReceiver ? 1u : 0u) && abs(otherDepth - receiverDistance) <= tolerance &&
+		                  dot(separation, separation) <= tolerance * tolerance;
 		compatible += same ? 1u : 0u;
 		opposite += same && otherHit != (occluded ? 1u : 0u) ? 1u : 0u;
 	}
@@ -516,8 +525,10 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	[loop] for (uint i = 0; i < LightCount;)
 	{
 		uint lightIndex;
-		[branch] if (clustered) {
-			[loop] while (candidateBits == 0u && sourceWord < kClusterMaskWords) {
+		[branch] if (clustered)
+		{
+			[loop] while (candidateBits == 0u && sourceWord < kClusterMaskWords)
+			{
 				shadowWord = ShadowSourceWords[sourceWord];
 				if (shadowWord.x != 0u)
 					candidateBits = shadowWord.x & WorldClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster) + 1u + 2u * sourceWord), 0));
@@ -529,7 +540,9 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 			lightIndex = shadowWord.y + countbits(shadowWord.x & (bit - 1u));
 			candidateBits &= candidateBits - 1u;
 			i = lightIndex + 1u;
-		} else {
+		}
+		else
+		{
 			if (tiled) {
 				const uint word = i / 32u;
 				const uint candidates = TileLightMask[word];
@@ -543,7 +556,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 			lightIndex = i++;
 		}
 		const uint wordIndex = lightIndex / kSurfaceLightsPerWord;
-		[loop] while (outputWord < wordIndex) {
+		[loop] while (outputWord < wordIndex)
+		{
 			LightMask[uint3(packed, outputWord)] = occludedBits;
 			++outputWord;
 			occludedBits = 0u;
@@ -585,7 +599,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		if (DiagnosticStride != 0u && lightIndex == DiagnosticLight)
 			diagnosticState = occluded ? 3u : 2u;
 	}
-	[loop] while (outputWord < outputWords) {
+	[loop] while (outputWord < outputWords)
+	{
 		LightMask[uint3(packed, outputWord)] = occludedBits;
 		++outputWord;
 		occludedBits = 0u;

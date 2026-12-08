@@ -1,6 +1,6 @@
 #include "DX12NativeRuntimeCapture.h"
-#include "DX12TaskScheduler.h"
 #include "DX12ShapeEquivalence.h"
+#include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
@@ -50,11 +50,11 @@ namespace DX12Native
 					add(static_cast<unsigned char>(bits >> (n * 8)));
 			}
 			add(source.primaryReceiver ? 1 : 0);
-		add(source.shadowCaster ? 1 : 0);
-		for (uintptr_t value : { reinterpret_cast<uintptr_t>(source.vertices), reinterpret_cast<uintptr_t>(source.indices), source.parentIdentity, source.propertyIdentity })
-			for (unsigned n = 0; n < sizeof(uintptr_t); ++n)
-				add(static_cast<unsigned char>(value >> (n * 8)));
-		for (uint32_t value : { source.vertexCount, source.triangleCount, source.stride })
+			add(source.shadowCaster ? 1 : 0);
+			for (uintptr_t value : { reinterpret_cast<uintptr_t>(source.vertices), reinterpret_cast<uintptr_t>(source.indices), source.parentIdentity, source.propertyIdentity })
+				for (unsigned n = 0; n < sizeof(uintptr_t); ++n)
+					add(static_cast<unsigned char>(value >> (n * 8)));
+			for (uint32_t value : { source.vertexCount, source.triangleCount, source.stride })
 				for (unsigned n = 0; n < 4; ++n)
 					add(static_cast<unsigned char>(value >> (n * 8)));
 			return hash ? hash : 1;
@@ -210,8 +210,8 @@ namespace DX12Native
 			}
 			const uint8_t participation = uint8_t(candidate.primaryReceiver) | (uint8_t(candidate.shadowCaster) << 1);
 			if (const auto tracked = trackedObjects.find(uintptr_t(candidate.objectIdentity)); tracked != trackedObjects.end() &&
-				(tracked->second.key != objectKey || tracked->second.participation != participation) &&
-				!RejectLocked(uintptr_t(candidate.objectIdentity)))
+																							   (tracked->second.key != objectKey || tracked->second.participation != participation) &&
+																							   !RejectLocked(uintptr_t(candidate.objectIdentity)))
 				return;
 			if (pending.contains(objectKey))
 				return;
@@ -379,7 +379,7 @@ namespace DX12Native
 				return false;
 		}
 		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
-			uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
+													  uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
 		if (!allocation)
 			return false;
 		auto shape = std::make_shared<DX12::Shape>();

@@ -1,8 +1,8 @@
 #include "DX12NativeAcceleration.h"
 
 #include "DX12GpuRetirement.h"
-#include "Globals.h"
 #include "DX12TaskScheduler.h"
+#include "Globals.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -300,7 +300,7 @@ namespace DX12Native
 		}
 		// Continue on a new revision or ready fence without waiting for a render hook or polling budget failure.
 		const bool reschedule = !a_state->closing && a_state->failure.empty() &&
-			(a_state->epoch != a_state->processedEpoch || (a_state->needsAdvance && a_state->waitReady));
+		                        (a_state->epoch != a_state->processedEpoch || (a_state->needsAdvance && a_state->waitReady));
 		lock.unlock();
 		if (reschedule)
 			TrySchedule(a_state);

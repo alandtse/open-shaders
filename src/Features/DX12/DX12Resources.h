@@ -1,15 +1,15 @@
 #pragma once
 
-#include "DX12MeshKey.h"
 #include "AlphaBakeData.h"
+#include "DX12MeshKey.h"
 #include "Feature.h"
 #include "NativeCasterSource.h"
 #include "RE/B/BSTEvent.h"
 #include "RE/P/PositionPlayerEvent.h"
-#include "RE/T/TESObjectLoadedEvent.h"
 #include "RE/T/TESFormDeleteEvent.h"
-#include "SpatialGrid.h"
+#include "RE/T/TESObjectLoadedEvent.h"
 #include "ScenePrepMath.h"
+#include "SpatialGrid.h"
 
 #include <atomic>
 #include <cstdint>
@@ -193,8 +193,7 @@ namespace DX12
 }
 
 // Memory-resident geometry and lights prepared in-process.
-struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlayerEvent>,
-	private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>
+struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlayerEvent>, private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>
 {
 	// Keep construction and destruction out of this header: the unique_ptr pointee is forward-declared until ScenePrepWorker.h is included in the TU.
 	DX12Resources();

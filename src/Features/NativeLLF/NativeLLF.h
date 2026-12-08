@@ -1,14 +1,14 @@
 #pragma once
 
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
-#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "NativeLightMetadataPolicy.h"
 #include "NativeLightSpatialPolicy.h"
+#include "RE/B/BSPointerHandle.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
-#include "RE/B/BSPointerHandle.h"
 
 #include <array>
 #include <atomic>
@@ -49,7 +49,11 @@ namespace NativeLLF
 	// Gameplay keeps only excluded records and maps the original grouped order to shared visual or excluded slots.
 	struct GameplayInventory
 	{
-		struct Slot { uint32_t index = 0; bool excluded = false; };
+		struct Slot
+		{
+			uint32_t index = 0;
+			bool excluded = false;
+		};
 		std::vector<Slot> slots;
 		std::vector<Source> sources;
 		std::vector<ClusteredLighting::LightData> raster;

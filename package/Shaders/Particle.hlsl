@@ -433,14 +433,14 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
 
-#	if !defined(NATIVE_LLF)
+#		if !defined(NATIVE_LLF)
 	[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		intensity *= LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
-#	endif
+#		endif
 
 	return intensity;
 }

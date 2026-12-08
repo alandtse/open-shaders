@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Feature.h"
 #include "AdaptiveWorkloadBudget.h"
+#include "Feature.h"
 
 #include <atomic>
 

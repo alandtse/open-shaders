@@ -20,8 +20,12 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
     )
     include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
-    set(_native_source_dir "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene")
-    set(_native_common_dir "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common")
+    set(_native_source_dir
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene"
+    )
+    set(_native_common_dir
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common"
+    )
     set(_shadow_outputs)
     foreach(_name IN LISTS NATIVE_DXIL_OUTPUT_NAMES)
         set(_source_name "${_name}")
@@ -30,9 +34,15 @@ if(NATIVE_SHADOW_DXC)
             set(_source_name "ShadowRT")
             set(_contracts ${_shadow_contracts})
         elseif(_name STREQUAL "ShadowRTSoftSlices")
-            set(_contracts ${_shadow_contracts} "${_native_source_dir}/ShadowRT.hlsl6")
+            set(_contracts
+                ${_shadow_contracts}
+                "${_native_source_dir}/ShadowRT.hlsl6"
+            )
         elseif(_name STREQUAL "BuildStaticLightGuide")
-            set(_contracts "${_native_common_dir}/NativeRayVisibility.hlsli" "${_native_common_dir}/NativeGeometryMasks.hlsli")
+            set(_contracts
+                "${_native_common_dir}/NativeRayVisibility.hlsli"
+                "${_native_common_dir}/NativeGeometryMasks.hlsli"
+            )
         elseif(_name STREQUAL "BuildLightClusters")
             set(_contracts "${_native_common_dir}/NativeClusterLayout.hlsli")
         endif()
@@ -41,16 +51,21 @@ if(NATIVE_SHADOW_DXC)
         add_custom_command(
             OUTPUT "${_dxil}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
-            COMMAND "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -I "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
-                -Fo "${_dxil}" "${_source}"
+            COMMAND
+                "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_dxil}"
+                "${_source}"
             DEPENDS "${_source}" ${_contracts}
             VERBATIM
         )
         list(APPEND _shadow_outputs "${_dxil}")
     endforeach()
     string(JOIN "\n" _native_manifest ${NATIVE_DXIL_RELATIVE_PATHS})
-    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/native-dxil-manifest.txt" CONTENT "${_native_manifest}\n")
+    file(
+        GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/native-dxil-manifest.txt"
+        CONTENT "${_native_manifest}\n"
+    )
     add_custom_target(DX12NativeShadowDXIL DEPENDS ${_shadow_outputs})
     add_dependencies(${PROJECT_NAME} DX12NativeShadowDXIL)
     if(DEFINED AIO_DIR)

@@ -41,7 +41,8 @@ groupshared float4 WorldSpheres[kClusterLightLimit];
 	if (cluster == 0) {
 		const uint3 origin = asuint(Origin.xyz);
 		const uint3 inverseCell = asuint(rcp(CellExtent.xyz));
-		[unroll] for (uint axis = 0; axis < 3; ++axis) {
+		[unroll] for (uint axis = 0; axis < 3; ++axis)
+		{
 			ClusterWords[uint2(axis, 0)] = origin[axis];
 			ClusterWords[uint2(axis + 3, 0)] = inverseCell[axis];
 			ClusterWords[uint2(axis + 6, 0)] = ClusterSize[axis];

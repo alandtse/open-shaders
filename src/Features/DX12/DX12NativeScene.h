@@ -16,7 +16,10 @@
 #include <unordered_map>
 #include <vector>
 
-namespace Util { struct CameraStateEntry; }
+namespace Util
+{
+	struct CameraStateEntry;
+}
 
 // Native primary DXR receiver and per-light surface visibility.
 struct DX12NativeScene final : OverlayFeature

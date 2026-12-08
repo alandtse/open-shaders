@@ -601,7 +601,10 @@ TEST_CASE("Static flicker holds emission and reach but leaves the current positi
 {
 	struct Light
 	{
-		struct Vec { float x, y, z; };
+		struct Vec
+		{
+			float x, y, z;
+		};
 		Vec color, position;
 		float fade, radius, emitterRadius;
 		bool eligible;

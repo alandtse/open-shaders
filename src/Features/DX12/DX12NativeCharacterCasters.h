@@ -1,26 +1,26 @@
 #pragma once
 
-#include "DX12GpuRetirement.h"
-#include "DX12TaskScheduler.h"
+#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AdaptiveWorkloadBudget.h"
 #include "CharacterTopologyPolicy.h"
-#include "NativeCasterBounds.h"
+#include "DX12GpuRetirement.h"
+#include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "NativeCasterBounds.h"
+#include "NativeGeometryPolicy.h"
 #include "RE/B/BSAtomic.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
-#include "NativeGeometryPolicy.h"
-#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
+#include "RE/T/TESObjectCELL.h"
+#include "RE/T/TESObjectREFR.h"
+#include "RE/T/TESWorldSpace.h"
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
+#include "Utils/Game.h"
 #include "Utils/SkinnedMesh.h"
 #include "Utils/TracyZones.h"
-#include "Utils/Game.h"
-#include "RE/T/TESObjectREFR.h"
-#include "RE/T/TESObjectCELL.h"
-#include "RE/T/TESWorldSpace.h"
 #include "VideoMemoryBudget.h"
 #include <DirectXPackedVector.h>
 #include <directx/d3dx12.h>
@@ -34,9 +34,9 @@
 #include <memory>
 #include <ranges>
 #include <stdexcept>
-#include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace DX12Native
 {
@@ -283,7 +283,7 @@ namespace DX12Native
 			size_t Bytes() const
 			{
 				size_t bytes = positions.size() * sizeof(positions.front()) + influences.size() * sizeof(influences.front()) +
-					bones.size() * sizeof(Bone) + validBones.size() + partitions.size() * sizeof(partitions.front());
+				               bones.size() * sizeof(Bone) + validBones.size() + partitions.size() * sizeof(partitions.front());
 				for (const auto& partition : partitions)
 					bytes += partition.size() * sizeof(uint16_t);
 				return bytes;
@@ -299,7 +299,7 @@ namespace DX12Native
 			size_t Bytes() const
 			{
 				return skin.Bytes() + rigid.vertices.size() * sizeof(Vertex) + rigid.bones.size() * sizeof(Bone) +
-					rigid.indices.size() * sizeof(uint32_t);
+				       rigid.indices.size() * sizeof(uint32_t);
 			}
 		};
 
@@ -514,7 +514,7 @@ namespace DX12Native
 				if (!part.triangles || part.strips)
 					continue;
 				const auto* triangles = part.triList ? part.triList :
-					(part.buffData ? part.buffData->rawIndexData : nullptr);
+				                                       (part.buffData ? part.buffData->rawIndexData : nullptr);
 				const size_t indexCount = size_t(part.triangles) * 3u;
 				if (triangles && indexCount <= kMaxIndices)
 					captured.partitions[i].assign(triangles, triangles + indexCount);
@@ -651,7 +651,8 @@ namespace DX12Native
 			if (out.parts >= kMaxParts || out.vertices.size() >= kMaxVertices)
 				return;
 			if (!part.valid || (!part.skin.positions.empty() ?
-				!DecodeSkinPart(part.skin, out, false, &cache) : !AppendRigidPart(part.rigid, out)))
+									   !DecodeSkinPart(part.skin, out, false, &cache) :
+									   !AppendRigidPart(part.rigid, out)))
 				++out.rejected;
 		}
 
@@ -668,7 +669,7 @@ namespace DX12Native
 			ZoneScopedN("DX12::Characters::EngineCapture");
 			auto& result = input.snapshot;
 			constexpr size_t kStagingBytes = size_t(kMaxVertices) * sizeof(Vertex) +
-				size_t(kMaxIndices) * sizeof(uint32_t) + size_t(kMaxBones) * sizeof(Bone);
+			                                 size_t(kMaxIndices) * sizeof(uint32_t) + size_t(kMaxBones) * sizeof(Bone);
 			size_t stagedBytes = 0;
 			uint32_t actors = 0;
 			auto* player = globals::game::player;
@@ -908,7 +909,7 @@ namespace DX12Native
 		bool HasCompletedActorWork(uint32_t scope) const
 		{
 			return pendingActors && pendingActors->scope == scope &&
-				(pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
+			       (pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
 		}
 
 		void Reset()
@@ -1087,7 +1088,7 @@ namespace DX12Native
 					}
 					unchanged &= movement < DX12::kSignificantMoverUnits * DX12::kSignificantMoverUnits;
 					if (unchanged && !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RigidRefresh, key[0], frame,
-						mesh->lastOwnerValidation, distance)) {
+										 mesh->lastOwnerValidation, distance)) {
 						ObserveRigidMover(geometry, frame, scope, false);
 						continue;
 					}
@@ -1178,7 +1179,9 @@ namespace DX12Native
 						else
 							input.failure = "No admitted character parts";
 					} catch (...) {
-						try { input.failure = "Character native preparation failed"; } catch (...) {}
+						try {
+							input.failure = "Character native preparation failed";
+						} catch (...) {}
 					}
 				}
 				input.pendingParts.clear();
@@ -1263,14 +1266,14 @@ namespace DX12Native
 				bottomInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
 				bottomInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 				bottomInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD |
-					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+				                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				bottomInput.NumDescs = 1;
 				bottomInput.pGeometryDescs = &geometry;
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS topInput{};
 				topInput.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				topInput.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 				topInput.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD |
-					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+				                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				topInput.NumDescs = 1;
 				const auto vertexCount = uint32_t(snapshot.vertices.size());
 				const auto indexCount = uint32_t(snapshot.indices.size());
@@ -1336,8 +1339,8 @@ namespace DX12Native
 				// Refits preserve identical triangle connectivity. Periodic full builds bound BVH quality loss from accumulated animated deformation.
 				constexpr uint32_t kMaxActorRefits = 16;
 				const bool refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
-					(*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
-					(*selected)->actorRefits < kMaxActorRefits;
+				                   (*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
+				                   (*selected)->actorRefits < kMaxActorRefits;
 				reusedUnsubmitted = reuse;
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
