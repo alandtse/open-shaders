@@ -18,7 +18,6 @@
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -36,6 +35,7 @@
 #include "Features/WetnessEffects.h"
 #include "Features/Wind/Wind.h"
 #include "TruePBR.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/Game.h"
 
 template <class... Ts>
