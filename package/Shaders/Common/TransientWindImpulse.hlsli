@@ -3,6 +3,7 @@
 
 #include "Common/Math.hlsli"
 #include "Common/TransientWindTypes.hlsli"
+#include "Common/WindConstants.hlsli"
 
 namespace WindField
 {

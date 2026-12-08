@@ -25,20 +25,13 @@ bool HistogramAutoExposure::IsActive() const
 
 float HistogramAutoExposure::GetPreExposure()
 {
-	for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-		if (!preExposureReadbackPending[i])
-			continue;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (SUCCEEDED(globals::d3d::context->Map(preExposureReadback[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-			const float luminance = *static_cast<const float*>(mapped.pData);
-			if (preExposureReadbackFrames[i] >= preExposureCompletedFrame && std::isfinite(luminance) && luminance > 0.0f) {
-				preExposureLuminance = luminance;
-				preExposureCompletedFrame = preExposureReadbackFrames[i];
-			}
-			globals::d3d::context->Unmap(preExposureReadback[i].get(), 0);
-			preExposureReadbackPending[i] = false;
+	preExposureReadback.Poll(globals::d3d::context, [this](const auto& slot, auto mapped) {
+		const float luminance = *static_cast<const float*>(mapped[0].pData);
+		if (slot.frame >= preExposureCompletedFrame && std::isfinite(luminance) && luminance > 0.0f) {
+			preExposureLuminance = luminance;
+			preExposureCompletedFrame = slot.frame;
 		}
-	}
+	});
 	if (!IsActive())
 		return 1.0f;
 	const auto parameters = GetExposureParameters();
@@ -268,7 +261,7 @@ void HistogramAutoExposure::SaveSettings(json& o_json)
 void HistogramAutoExposure::SetupResources()
 {
 	resetAdaptation = true;
-	preExposureReadbackPending.fill(false);
+	preExposureReadback.Reset();
 	preExposureCompletedFrame = 0;
 	preExposureLuminance = 0.18f;
 	adaptationReadbackFrame = -1;
@@ -305,11 +298,7 @@ void HistogramAutoExposure::SetupResources()
 		adaptDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, adaptationStagingBuffer.put()));
 		Util::SetResourceName(adaptationStagingBuffer.get(), "Post Processing Auto Exposure Adaptation Staging");
-		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-			preExposureReadback[i] = nullptr;
-			DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, preExposureReadback[i].put()));
-			Util::SetResourceName(preExposureReadback[i].get(), "PostProcessing::PreExposureReadback%zu", i);
-		}
+		preExposureReadback.Create(device, adaptDesc, "PostProcessing::PreExposureReadback%zu");
 	}
 
 	CompileComputeShaders();
@@ -450,15 +439,11 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 	// Readback histogram and adaptation data when the histogram panel is open.
 	// Queue metering for a later frame. GetPreExposure never waits for the GPU.
 	if (globals::features::linearLighting.IsLinearLightingActive()) {
-		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-			if (preExposureReadbackPending[i])
-				continue;
+		if (auto* slot = preExposureReadback.Acquire()) {
 			winrt::com_ptr<ID3D11Resource> resource;
 			adaptationSB->SRV()->GetResource(resource.put());
-			context->CopyResource(preExposureReadback[i].get(), resource.get());
-			preExposureReadbackPending[i] = true;
-			preExposureReadbackFrames[i] = globals::state->frameCount;
-			break;
+			context->CopyResource(slot->resources[0].get(), resource.get());
+			preExposureReadback.Submit(*slot, globals::state->frameCount);
 		}
 	}
 	// histogramStagingBuffer was copied before CS_Average cleared the GPU histogram.
