@@ -492,7 +492,7 @@ namespace NativeLLF
 		struct Live
 		{
 			uint64_t identity = 0;
-			uintptr_t sourceIdentity = 0;
+			uintptr_t sourceIdentity = 0, parentIdentity = 0;
 			uint32_t ownerID = 0, placedID = 0, lastUpdate = 0;
 			std::array<float, 5> rawValues{};
 			bool hidden = true, flickers = false, carried = false;
@@ -506,13 +506,14 @@ namespace NativeLLF
 			DX12::PreparedLight value;
 			Policy::AuthoredLight authored;
 			float3 color{};
-			bool enabled = false;
+			bool enabled = false, resolved = false;
+			uint32_t lastUpdate = 0;
 		};
 		uint32_t frame = 0, cell = 0, scope = 0, interval = 1, workloadStage = 0;
 		bool rtShadowsOverdrive = false;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
-		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0;
+		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0, engineEpoch = 0;
 		bool particleDetection = false;
 		DX12Native::NativeLightSettings settings;
 		std::array<RE::NiPoint3, 2> eyes{};
@@ -905,7 +906,7 @@ namespace NativeLLF
 			}
 			// Drop captured engine values before starting the spatial reduction.
 			// Live records are also retained by the render-owner update cache; never mutate them here.
-			observation->prepared.clear();
+			// Prepared records are immutable while the render owner retains the previous observation.
 			observation->particles.emitters.clear();
 			if (!Schedule(Lane::Grouping, [](Work& job) { job.BeginGrouping(); }))
 				Cancel();
@@ -1194,8 +1195,12 @@ namespace NativeLLF
 			std::vector<uint32_t> remap(gameplay->sources.size(), UINT32_MAX);
 			frame->preparedCount = frame->particleCount = 0;
 			for (size_t i = 0; i < gameplay->sources.size(); ++i) {
-				if (excluded[i])
+				if (excluded[i]) {
+					const auto& source = gameplay->sources[i];
+					if (source.prepared && !source.light.runtimeIdentity && source.light.referenceID)
+						frame->adaptiveExcludedPrepared.insert(source.light.referenceID);
 					continue;
+				}
 				remap[i] = uint32_t(frame->sources.size());
 				const auto& source = gameplay->sources[i];
 				frame->preparedCount += source.prepared ? 1u : 0u;
@@ -1705,11 +1710,15 @@ namespace NativeLLF
 		input->live.reserve(liveCapacity);
 		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
 		input->workloadStage = workloadStage;
+		input->engineEpoch = DX12::WorkloadBudget().ObservationEpoch();
 		const auto previous = previousObservation;
+		const auto visual = workloadStage >= 2 ? GetLatest() : nullptr;
+		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
+			visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
 		const bool reuse = workloadStage && !changedTiles && previous && previous->cell == cell &&
 			previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
 			previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
-			previous->frame + 1u == frame && input->playerPosition.has_value();
+			previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
 		if (workloadStage)
 			input->liveIndices.reserve(liveCapacity);
 		[[maybe_unused]] uint32_t skippedLights = 0;
@@ -1732,36 +1741,48 @@ namespace NativeLLF
 			observed.identity = identity;
 			observed.sourceIdentity = reinterpret_cast<uintptr_t>(source);
 			observed.lastUpdate = frame;
-			const RE::TESObjectLIGH* authoredBase = nullptr;
-			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
-			if (observed.placedID && !preparedCandidates.empty())
-				livePlaced.insert(observed.placedID);
+			observed.parentIdentity = reinterpret_cast<uintptr_t>(ni->parent);
 			const auto& p = ni->world.translate;
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
 				!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
 			if (!observed.hidden) {
 				const auto& raw = ni->GetLightRuntimeData();
 				observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
-				// Reuse only continuously observed, non-carried, non-portal point lights with unchanged geometry and raw light state.
-				if (reuse && observed.placedID && !observed.carried && !source->portalStrict && source->portalGraph) {
+				if (reuse && !source->portalStrict && source->portalGraph) {
 					const auto it = previous->liveIndices.find(identity);
 					if (it != previous->liveIndices.end()) {
 						const auto& cached = previous->live[it->second];
 						const auto& player = *input->playerPosition;
-						const float dx = p.x - player.x, dy = p.y - player.y, dz = p.z - player.z;
-						const unsigned interval = DX12::LightUpdateInterval(workloadStage, dx * dx + dy * dy + dz * dz);
-						const bool same = !cached.hidden && !cached.carried && cached.ownerID == observed.ownerID &&
-							cached.placedID == observed.placedID && cached.sourceIdentity == observed.sourceIdentity &&
-							!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) &&
+						const bool same = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
+							cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
+							!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict, F::InverseSquare) &&
 							cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z &&
 							cached.rawValues == observed.rawValues;
-						if (same && !DX12::UpdateDue(frame, identity, interval, cached.lastUpdate)) {
+						bool excluded = false;
+						if (compatibleVisual) {
+							const auto old = visual->gameplay->sourceIndices.find(identity);
+							const auto current = visual->sourceIndices.find(identity);
+							excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->sources.size() &&
+								current != visual->sourceIndices.end() && current->second == UINT32_MAX;
+						}
+						const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
+							double(p.z) - player.z, cached.input.value.radius);
+						if (same && !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
+							cached.lastUpdate, distance, excluded)) {
+							if (!preparedCandidates.empty())
+								livePlaced.insert(cached.placedID);
 							append(cached);
 							++skippedLights;
 							return;
 						}
 					}
 				}
+			}
+			const RE::TESObjectLIGH* authoredBase = nullptr;
+			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
+			if (observed.placedID && !preparedCandidates.empty())
+				livePlaced.insert(observed.placedID);
+			if (!observed.hidden) {
 				const auto authored = FindMetadata(ni, authoredBase);
 				observed.input = ObserveLight(source, ni, authored);
 				auto& value = observed.input.value;
@@ -1804,7 +1825,22 @@ namespace NativeLLF
 		for (const auto& value : preparedCandidates) {
 			Observation::Prepared entry;
 			entry.value = value;
+			entry.lastUpdate = frame;
 			if (value.referenceID && !livePlaced.contains(value.referenceID)) {
+				const size_t ordinal = input->prepared.size();
+				if (reuse && ordinal < previous->prepared.size()) {
+					const auto& cached = previous->prepared[ordinal];
+					const auto& player = *input->playerPosition;
+					const auto distance = DX12::LightInfluenceDistance(double(value.position.x) - player.x,
+						double(value.position.y) - player.y, double(value.position.z) - player.z, value.radius);
+					const bool excluded = compatibleVisual && visual->adaptiveExcludedPrepared.contains(value.referenceID);
+					if (cached.value.referenceID == value.referenceID && cached.resolved && cached.enabled && !cached.authored.inverseSquare &&
+						!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::PreparedLight, value.referenceID, frame,
+							cached.lastUpdate, distance, excluded)) {
+						input->prepared.push_back(cached);
+						continue;
+					}
+				}
 				RE::NiPointer<RE::TESObjectREFR> retained;
 				if (const auto found = preparedHandles.find(value.referenceID); found != preparedHandles.end()) {
 					retained = found->second.get();
@@ -1824,6 +1860,7 @@ namespace NativeLLF
 							preparedHandles.insert_or_assign(value.referenceID, handle);
 					}
 				}
+				entry.resolved = ref != nullptr;
 				if (ref && !ref->IsDisabled() && !ref->IsDeleted()) {
 					auto* base = ref->GetObjectReference();
 					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {

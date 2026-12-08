@@ -1176,3 +1176,31 @@ TEST_CASE("Pre-FG governor rejects repeated frame markers and resets discontinui
 	CHECK_FALSE(DX12::UpdateDue(3, 0, 8, 2));
 	CHECK(DX12::UpdateDue(8, 0, 8, 7));
 }
+
+TEST_CASE("Engine work admission shares the pre-FG hierarchy without delaying required work", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 0, 5000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 1, 5000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 5, 5000.0, true) == 8);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 8, 1000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 3, 3000.0, true) == 4);
+	CHECK(EngineWorkInterval(EngineWork::RigidRefresh, 5, 5000.0, true) == 1);
+	CHECK(EngineWorkInterval(EngineWork::RigidRefresh, 6, 5000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::RenderObservation, 8, 5000.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PredictiveCapture, 5, 0.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PredictiveCapture, 1, 0.0, false) == 1);
+	AdaptiveWorkloadBudget budget;
+	for (uint32_t frame = 0; frame < 100; ++frame)
+		budget.ObserveFrame(frame, int64_t(frame) * 25, 1000);
+	REQUIRE(budget.Stage() == 8);
+	CHECK_FALSE(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 3, 2, 5000.0, true, false));
+	CHECK(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 3, 2, 5000.0, true, true));
+	CHECK(budget.AdmitEngineWork(EngineWork::LiveLight, 0, 10, 2, 5000.0, true, false));
+	const auto counters = budget.Snapshot().engineWork[static_cast<size_t>(EngineWork::LiveLight)];
+	CHECK(counters.admitted == 2);
+	CHECK(counters.skipped == 1);
+	const auto epoch = budget.ObservationEpoch();
+	budget.InvalidateObservations();
+	CHECK(budget.ObservationEpoch() != epoch);
+}

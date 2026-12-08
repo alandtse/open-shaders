@@ -121,6 +121,12 @@ namespace DX12
 		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(pressure, compiling, globals::features::dx12NativeScene.RTShadowsOverdrive());
 		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
+		[[maybe_unused]] const auto admission = WorkloadBudget().Snapshot().engineWork;
+		TracyPlot("DX12.EngineWork.LiveLightSkipped", int64_t(admission[0].skipped));
+		TracyPlot("DX12.EngineWork.PreparedLightSkipped", int64_t(admission[1].skipped));
+		TracyPlot("DX12.EngineWork.RigidRefreshSkipped", int64_t(admission[2].skipped));
+		TracyPlot("DX12.EngineWork.RenderObservationSkipped", int64_t(admission[3].skipped));
+		TracyPlot("DX12.EngineWork.PredictiveCaptureSkipped", int64_t(admission[4].skipped));
 	}
 
 	void ShutdownTaskScheduler()

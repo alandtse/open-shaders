@@ -2,6 +2,7 @@
 
 #include "DX12EngineRequests.h"
 #include "SceneCapturePolicy.h"
+#include "AdaptiveWorkloadBudget.h"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
@@ -130,6 +131,13 @@ namespace DX12
 
 		unsigned Capacity() const { return capacity; }
 		EngineRequestQueue<>& EngineRequests() { return engineRequests; }
+
+		// Owner-thread admission only; never queue or move an engine call onto a worker.
+		static bool AdmitEngineWork(EngineWork kind, uint64_t identity, uint32_t frame, uint32_t lastUpdate,
+			double distance, bool excluded = false, bool required = false)
+		{
+			return WorkloadBudget().AdmitEngineWork(kind, identity, frame, lastUpdate, distance, excluded, required);
+		}
 
 		bool TrySubmit(TaskLane lane, Task task)
 		{

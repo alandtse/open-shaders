@@ -58,6 +58,36 @@ namespace DX12
 		return (uint64_t(frame) + identity) % interval == 0;
 	}
 
+	enum class EngineWork : size_t { LiveLight, PreparedLight, RigidRefresh, RenderObservation, PredictiveCapture, Count };
+	inline constexpr size_t kEngineWorkCount = static_cast<size_t>(EngineWork::Count);
+	inline constexpr std::array<const char*, kEngineWorkCount> kEngineWorkNames{
+		"Live light", "Prepared light", "Rigid refresh", "Render observation", "Predictive capture"
+	};
+
+	inline unsigned EngineWorkInterval(EngineWork kind, unsigned stage, double distance, bool excluded)
+	{
+		if (!stage)
+			return 1u;
+		switch (kind) {
+		case EngineWork::LiveLight:
+		case EngineWork::PreparedLight:
+			if (!std::isfinite(distance) || distance < kDistantLightUnits)
+				return 1u;
+			if (excluded && stage >= 2)
+				return 1u << std::min(stage - 1, 3u);
+			return distance >= kFurthestLightUnits ? 2u : 1u;
+		case EngineWork::RigidRefresh:
+		case EngineWork::RenderObservation:
+			return stage >= 6 && std::isfinite(distance) && distance >= kDistantLightUnits ? 1u << std::min(stage - 5, 3u) : 1u;
+		case EngineWork::PredictiveCapture:
+			return stage >= 2 ? 1u << std::min(stage - 1, 3u) : 1u;
+		default:
+			return 1u;
+		}
+	}
+
+	struct EngineWorkCounter { uint64_t admitted = 0, skipped = 0; };
+
 	struct FrameRateController
 	{
 		std::array<double, 16> samples{};
@@ -102,6 +132,7 @@ namespace DX12
 		double fps = 0;
 		unsigned stage = 0;
 		uint64_t skippedLights = 0, skippedMovers = 0;
+		std::array<EngineWorkCounter, kEngineWorkCount> engineWork{};
 	};
 
 	class AdaptiveWorkloadBudget
@@ -150,11 +181,28 @@ namespace DX12
 		void RecordSkippedLights(uint64_t count) { skippedLights.fetch_add(count, std::memory_order_relaxed); }
 		void RecordSkippedMover() { skippedMovers.fetch_add(1, std::memory_order_relaxed); }
 
+		uint64_t ObservationEpoch() const { return observationEpoch.load(std::memory_order_acquire); }
+		void InvalidateObservations() { observationEpoch.fetch_add(1, std::memory_order_acq_rel); }
+
+		bool AdmitEngineWork(EngineWork kind, uint64_t identity, uint32_t frame, uint32_t lastUpdate,
+			double distance, bool excluded, bool required)
+		{
+			const auto i = static_cast<size_t>(kind);
+			if (i >= kEngineWorkCount)
+				return true;
+			const bool admit = required || UpdateDue(frame, identity, EngineWorkInterval(kind, Stage(), distance, excluded), lastUpdate);
+			(admit ? admittedWork[i] : skippedWork[i]).fetch_add(1, std::memory_order_relaxed);
+			return admit;
+		}
+
 		AdaptiveBudgetSnapshot Snapshot() const
 		{
 			std::scoped_lock lock(mutex);
-			return { settings, controller.fps, controller.stage, skippedLights.load(std::memory_order_relaxed),
+			AdaptiveBudgetSnapshot result{ settings, controller.fps, controller.stage, skippedLights.load(std::memory_order_relaxed),
 				skippedMovers.load(std::memory_order_relaxed) };
+			for (size_t i = 0; i < kEngineWorkCount; ++i)
+				result.engineWork[i] = { admittedWork[i].load(std::memory_order_relaxed), skippedWork[i].load(std::memory_order_relaxed) };
+			return result;
 		}
 
 	private:
@@ -165,6 +213,11 @@ namespace DX12
 			stage.store(0, std::memory_order_relaxed);
 			skippedLights.store(0, std::memory_order_relaxed);
 			skippedMovers.store(0, std::memory_order_relaxed);
+			InvalidateObservations();
+			for (size_t i = 0; i < kEngineWorkCount; ++i) {
+				admittedWork[i].store(0, std::memory_order_relaxed);
+				skippedWork[i].store(0, std::memory_order_relaxed);
+			}
 		}
 
 		mutable std::mutex mutex;
@@ -174,7 +227,8 @@ namespace DX12
 		uint32_t lastFrame = 0;
 		int64_t lastTick = 0;
 		std::atomic<unsigned> stage{ 0 };
-		std::atomic<uint64_t> skippedLights{ 0 }, skippedMovers{ 0 };
+		std::atomic<uint64_t> skippedLights{ 0 }, skippedMovers{ 0 }, observationEpoch{ 1 };
+		std::array<std::atomic<uint64_t>, kEngineWorkCount> admittedWork{}, skippedWork{};
 	};
 
 	inline AdaptiveWorkloadBudget& WorkloadBudget()

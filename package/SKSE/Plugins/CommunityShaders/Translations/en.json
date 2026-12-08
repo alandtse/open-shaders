@@ -6774,6 +6774,7 @@
     "menu.disable_at_boot_desc": "Select features to disable at boot. This is the same as deleting a feature.ini file. Restart will be required to reenable.",
     "menu.dx12.budget.admission_stats": "Visual lights %u admitted / %u excluded / %u eligible",
     "menu.dx12.budget.enabled": "Enable dynamic budgeting",
+    "menu.dx12.budget.engine_work_stats": "%s: %llu admitted / %llu skipped",
     "menu.dx12.budget.fps_stats": "Pre-FG FPS %.1f / %d",
     "menu.dx12.budget.heading": "Dynamic workload budgeting",
     "menu.dx12.budget.minimum_fps": "Maximum workload reduction; target not reached.",

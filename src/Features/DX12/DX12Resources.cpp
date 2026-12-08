@@ -164,7 +164,7 @@ namespace DX12
 		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
-	std::optional<SubcellKey> ResourceGrid::NextRequest(bool wholeInterior)
+	std::optional<SubcellKey> ResourceGrid::NextRequest(bool wholeInterior, bool allowPredictive)
 	{
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
@@ -221,7 +221,7 @@ namespace DX12
 			if (const auto request = start(key, false, i))
 				return request;
 		}
-		if (std::ranges::any_of(current->resident, [](const auto& tile) { return tile && tile->memoryDeferred; }))
+		if (!allowPredictive || std::ranges::any_of(current->resident, [](const auto& tile) { return tile && tile->memoryDeferred; }))
 			return std::nullopt;
 		std::array<size_t, kPredictiveCapacity> order{};
 		for (size_t i = 0; i < order.size(); ++i)
@@ -947,16 +947,20 @@ bool DX12Resources::CaptureInvalidated() const
 RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESObjectLoadedEvent* event,
 	RE::BSTEventSource<RE::TESObjectLoadedEvent>*)
 {
-	if (event)
+	if (event) {
+		DX12::WorkloadBudget().InvalidateObservations();
 		InvalidateCapturedReference(event->formID);
+	}
 	return RE::BSEventNotifyControl::kContinue;
 }
 
 RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESFormDeleteEvent* event,
 	RE::BSTEventSource<RE::TESFormDeleteEvent>*)
 {
-	if (event)
+	if (event) {
+		DX12::WorkloadBudget().InvalidateObservations();
 		InvalidateCapturedReference(event->formID);
+	}
 	return RE::BSEventNotifyControl::kContinue;
 }
 
@@ -1585,7 +1589,15 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		}
 		if (sceneCapture)
 			requestWhole = sceneCapture->request.consolidate;
-		const auto key = sceneCapture ? std::optional{ sceneCapture->request.key } : target.NextRequest(requestWhole);
+		bool allowPredictive = true;
+		if (!loading && !requestWhole && !needActive && DX12::WorkloadBudget().Stage() >= 2 && globals::game::graphicsState) {
+			const auto frame = globals::game::graphicsState->GetFrameCount();
+			allowPredictive = DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::PredictiveCapture,
+				scope, frame, frame, 0.0);
+		}
+		if (sceneCapture && !std::ranges::contains(before->requested, sceneCapture->request.key) && !allowPredictive)
+			break;
+		const auto key = sceneCapture ? std::optional{ sceneCapture->request.key } : target.NextRequest(requestWhole, allowPredictive);
 		if (!key) {
 			if (inFlight.empty())
 				interiorBatch.reset();

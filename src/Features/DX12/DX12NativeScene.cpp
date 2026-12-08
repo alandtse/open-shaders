@@ -774,6 +774,9 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	const auto grid = globals::features::dx12Resources.GetGrid();
 	if (grid && geometryCapture.Holds(heldKey, *grid))
 		return;
+	if (characterCasters && characterCasters->SkipRepeatedMoverObservation(geometry, frame,
+		shadowLightScope.load(std::memory_order_acquire), participation))
+		return;
 	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const auto* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);

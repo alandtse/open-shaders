@@ -764,9 +764,15 @@ namespace DX12Native
 				found = moverMeshes.emplace(key, std::move(mesh)).first;
 				++newMoverMeshes;
 			}
-			if (observed)
-				found->second->lastFrame = frame;
 			auto& mesh = *found->second;
+			if (observed) {
+				mesh.lastFrame = frame;
+				mesh.lastOwnerValidation = frame;
+				mesh.ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
+				mesh.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
+				mesh.lastObservedTransform = transform;
+				mesh.lastObservedMask = mask;
+			}
 			const auto& position = geometry.world.translate;
 			const float dx = position.x - moverPlayerPosition[0], dy = position.y - moverPlayerPosition[1], dz = position.z - moverPlayerPosition[2];
 			const auto interval = moverPlayerValid ? DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), dx * dx + dy * dy + dz * dz) : 1u;
@@ -804,6 +810,36 @@ namespace DX12Native
 			seenMovers.push_back(&geometry);
 			movers.push_back({ found->second, transform, mask });
 			++moverRevision;
+		}
+
+		// Only suppress repeated native observations of a mover already validated by an actual draw this frame.
+		bool SkipRepeatedMoverObservation(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope,
+			const GeometryParticipation& participation)
+		{
+			if (DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid || moverScope != scope || moverFrame != frame)
+				return false;
+			auto* tri = geometry.AsTriShape();
+			const auto& runtime = geometry.GetGeometryRuntimeData();
+			if (!tri || !runtime.rendererData || runtime.skinInstance || runtime.alphaProperty || geometry.AsDynamicTriShape())
+				return false;
+			const auto counts = tri->GetTrishapeRuntimeData();
+			const auto desc = runtime.vertexDesc;
+			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
+				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData), uintptr_t(counts.vertexCount),
+				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
+			const auto found = moverMeshes.find(key);
+			if (found == moverMeshes.end())
+				return false;
+			const auto& mesh = *found->second;
+			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
+			if (mesh.lastFrame != frame || mesh.lastOwnerValidation != frame || mesh.lastObservedMask != mask ||
+				mesh.ownerEpoch != DX12::WorkloadBudget().ObservationEpoch() ||
+				mesh.parentIdentity != reinterpret_cast<uintptr_t>(geometry.parent) || mesh.lastObservedTransform != Rows(geometry.world))
+				return false;
+			const auto& position = geometry.world.translate;
+			const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
+				double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
+			return !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RenderObservation, key[0], frame, frame, distance);
 		}
 
 		uint64_t MoverRevision() const { return moverRevision; }
@@ -958,6 +994,29 @@ namespace DX12Native
 					!observed.insert(mesh->geometry.get()).second || mesh->geometry->GetAppCulled())
 					continue;
 				auto& geometry = *mesh->geometry.get();
+				if (DX12::WorkloadBudget().Stage() >= 6 && moverPlayerValid && mesh->hasTransform &&
+					mesh->ownerEpoch == DX12::WorkloadBudget().ObservationEpoch() && mesh->parentIdentity &&
+					mesh->parentIdentity == reinterpret_cast<uintptr_t>(geometry.parent)) {
+					const auto pose = Rows(geometry.world);
+					const auto& position = geometry.world.translate;
+					const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
+						double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
+					bool unchanged = Finite(pose);
+					float movement = 0.0f;
+					for (size_t i = 0; i < pose.size(); ++i) {
+						const float delta = pose[i] - mesh->lastObservedTransform[i];
+						if (i % 4 == 3)
+							movement += delta * delta;
+						else if (std::abs(delta) > 0.05f)
+							unchanged = false;
+					}
+					unchanged &= movement < DX12::kSignificantMoverUnits * DX12::kSignificantMoverUnits;
+					if (unchanged && !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RigidRefresh, key[0], frame,
+						mesh->lastOwnerValidation, distance)) {
+						ObserveRigidMover(geometry, frame, scope, false);
+						continue;
+					}
+				}
 				bool read = false;
 				auto* reference = Util::FindSceneOwner(&geometry, false, &read);
 				if (!read || !reference)
@@ -979,6 +1038,9 @@ namespace DX12Native
 					ancestor = ancestor->parent;
 				if (ancestor != referenceRoot)
 					continue;
+				mesh->lastOwnerValidation = frame;
+				mesh->ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
+				mesh->parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
 				// Use the previous observation only for identity; read the live transform now.
 				ObserveRigidMover(geometry, frame, scope, false);
 			}
@@ -1471,7 +1533,10 @@ namespace DX12Native
 			std::vector<uint32_t> indices;
 			winrt::com_ptr<ID3D12Resource> blas;
 			uint32_t lastFrame = 0, lastTransformFrame = 0, lastMask = 0, lastSkipFrame = UINT32_MAX;
-			Bone lastTransform{};
+			Bone lastTransform{}, lastObservedTransform{};
+			uint32_t lastOwnerValidation = 0, lastObservedMask = 0;
+			uint64_t ownerEpoch = 0;
+			uintptr_t parentIdentity = 0;
 			bool hasTransform = false;
 		};
 		struct RigidInstance

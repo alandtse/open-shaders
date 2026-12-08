@@ -161,7 +161,7 @@ namespace DX12
 		// Recenters the live grid and retires unneeded tiles without saving geometry.
 		void Advance(uint32_t scope, uint32_t size, double x, double y);
 		// Admit one unprepared tile while other independent tiles are in flight.
-		std::optional<SubcellKey> NextRequest(bool wholeInterior = false);
+		std::optional<SubcellKey> NextRequest(bool wholeInterior = false, bool allowPredictive = true);
 		// Publishes one fully enumerated preparation subcell, otherwise marks it incomplete.
 		bool Publish(TilePublication publication);
 		bool PublishAlphaBake(const AlphaBakeJob& job);

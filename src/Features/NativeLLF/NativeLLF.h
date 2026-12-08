@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace NativeLLF
@@ -67,6 +68,7 @@ namespace NativeLLF
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint32_t workloadStage = 0, adaptiveEligible = 0, adaptiveExcluded = 0;
 		std::shared_ptr<const GameplayInventory> gameplay;
+		std::unordered_set<uint32_t> adaptiveExcludedPrepared;
 		uint64_t groupingPublications = 0;
 		uint64_t backgroundGroupingPublications = 0;
 		bool particleDetectionEnabled = false;
