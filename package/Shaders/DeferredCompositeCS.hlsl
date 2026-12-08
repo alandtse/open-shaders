@@ -225,7 +225,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		float4 rc;
 		[branch] if (IsRcSkin(MasksTexture[dispatchID.xy].xy))
 			rc = SampleRcSkin(dispatchID.xy, rcAmbientActive, rcTracedAmbient);
-		else {
+		else
+		{
 			rc = RcTexture[dispatchID.xy];
 			[branch] if (rcAmbientActive)
 				rcTracedAmbient = RcAmbientTexture[dispatchID.xy].rgb;
