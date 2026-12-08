@@ -9,6 +9,7 @@
 #include <cctype>
 #include <filesystem>
 #include <istream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -178,6 +179,43 @@ namespace Util
 		if (!path.starts_with(texturePrefix))
 			path.insert(0, texturePrefix);
 		return path;
+	}
+
+	/** @brief Lowercases a mesh path, writes every separator as @p a_separator and strips one leading `data/meshes/` or `meshes/`; does not validate. */
+	inline std::string NormalizeMeshPath(std::string_view a_path, char a_separator)
+	{
+		std::string path = ToLowerAscii(a_path);
+		std::ranges::replace_if(path, [](char a_char) { return a_char == '/' || a_char == '\\'; }, a_separator);
+		const std::string separator(1, a_separator);
+		for (const auto& prefix : { "data" + separator + "meshes" + separator, "meshes" + separator }) {
+			if (path.starts_with(prefix)) {
+				path.erase(0, prefix.size());
+				break;
+			}
+		}
+		return path;
+	}
+
+	/** @brief True when @p a_normalizedPath is a nonempty `.nif` path no longer than @p a_maxLength, with no control or reserved characters and no empty, `.`, `..` or `.nif` segment. */
+	inline bool IsValidMeshPath(std::string_view a_normalizedPath, char a_separator, std::size_t a_maxLength = std::numeric_limits<std::size_t>::max()) noexcept
+	{
+		if (a_normalizedPath.empty() || a_normalizedPath.size() > a_maxLength)
+			return false;
+		for (const char c : a_normalizedPath)
+			if (static_cast<unsigned char>(c) < ' ')
+				return false;
+		if (a_normalizedPath.find_first_of(":*?\"<>|") != std::string_view::npos || !a_normalizedPath.ends_with(".nif"))
+			return false;
+		for (std::string_view rest = a_normalizedPath;;) {
+			const auto separatorPosition = rest.find(a_separator);
+			const auto segment = rest.substr(0, separatorPosition);
+			if (segment.empty() || segment == "." || segment == ".." || segment == ".nif")
+				return false;
+			if (separatorPosition == std::string_view::npos)
+				break;
+			rest.remove_prefix(separatorPosition + 1);
+		}
+		return true;
 	}
 
 	/** @brief Maps a normalized `textures\pbr\...` path to the same path without the `pbr\` folder. */

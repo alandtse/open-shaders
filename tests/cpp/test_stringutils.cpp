@@ -155,3 +155,20 @@ TEST_CASE("Only a leading pbr texture folder is stripped", "[stringutils]")
 	REQUIRE(Util::StripPbrTextureFolder("textures\\a\\pbr\\b.dds") == "textures\\a\\pbr\\b.dds");
 	REQUIRE(Util::StripPbrTextureFolder("pbr\\b.dds") == "pbr\\b.dds");
 }
+
+TEST_CASE("Mesh paths normalize to the requested separator", "[stringutils]")
+{
+	REQUIRE(Util::NormalizeMeshPath("Data/Meshes\\Armor\\Iron.NIF", '\\') == "armor\\iron.nif");
+	REQUIRE(Util::NormalizeMeshPath("meshes\\meshes\\a.nif", '\\') == "meshes\\a.nif");
+	REQUIRE(Util::NormalizeMeshPath("Meshes\\Armor\\Iron.NIF", '/') == "armor/iron.nif");
+}
+
+TEST_CASE("Mesh path validation honors the separator and length limit", "[stringutils]")
+{
+	REQUIRE(Util::IsValidMeshPath("armor\\iron.nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\\\iron.nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\..\\iron.nif", '\\'));
+	REQUIRE_FALSE(Util::IsValidMeshPath("armor\\iron.dds", '\\'));
+	REQUIRE(Util::IsValidMeshPath("a.nif", '\\', 5));
+	REQUIRE_FALSE(Util::IsValidMeshPath("ab.nif", '\\', 5));
+}
