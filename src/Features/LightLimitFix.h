@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
-#include "Features/LightLimitFix/ParticleLights.h"
+#include "Utils/ParticleLightPipeline.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
 #include "Utils/LazyShader.h"
@@ -32,8 +32,6 @@ private:
 	static constexpr uint32_t CLUSTER_MAX_LIGHTS = 128;
 	eastl::hash_map<RE::BSLight*, RE::NiLight*> effectLightValidationCache;
 
-	/** @brief Queues or culls a candidate particle light pass. Kept out of line so other passes skip its vector register saves. */
-	[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* a_pass);
 
 public:
 	static constexpr float kSoftShadowScaleMax = 2.0f;
@@ -126,52 +124,9 @@ public:
 
 	StrictLightDataCB strictLightDataTemp;
 
-	struct CachedParticleLight
-	{
-		float grey;
-		RE::NiPoint3 position;
-		float radius;
-	};
-
-	struct ParticleLightInfo
-	{
-		bool billboard;
-		RE::BSGeometry* node;
-		RE::NiColorA color;
-		float radiusMult = 1.0f;
-	};
-
-	struct ParticleLightReference
-	{
-		bool valid = false;
-		bool billboard = false;
-		// keeps billboard effect-material/emittance tint after detection
-		bool applyEffectMaterialTint = true;
-		ParticleLights::Config config{};
-		bool hasGradientConfig = false;
-		ParticleLights::GradientConfig gradientConfig{};
-		RE::NiColorA baseColor{ 1.0f, 1.0f, 1.0f, 1.0f };
-		std::uint64_t configVersion = 0;
-	};
-
-	// INI-driven particle-light configs (loaded in PostPostLoad). Lives on the feature
-	// rather than in globals since only LightLimitFix code consumes it.
-	ParticleLights particleLights;
-
-	eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
-	eastl::vector<ParticleLightInfo> queuedParticleLights;
-	eastl::vector<ParticleLightInfo> currentParticleLights;
-	std::mutex particleLightsQueueMutex;
-
-	// Mirrors currentParticleLights.size()/lightCount, read off the render thread by
-	// both the menu stat and GetDiagnostics() (see below).
-	std::atomic<uint32_t> particleLightCount{ 0 };
+	ParticleLighting::Pipeline particleLighting;
 	std::atomic<uint32_t> clusteredLightCount{ 0 };
-	/** @brief Particle lights accepted after expansion, clustering, and buffer filtering. */
 	std::atomic<uint32_t> bufferedParticleLightCount{ 0 };
-
-	std::shared_mutex cachedParticleLightsMutex;
-	eastl::vector<CachedParticleLight> cachedParticleLights;
 
 	// JSON-placed light cache (rebuilt per frame); paired with the light runtime metadata.
 	Util::PlacedLightIntensity placedIntensity;
@@ -351,15 +306,6 @@ public:
 	virtual void ClearShaderCache() override;
 
 	/**
-	 * @brief Calculates the distance from the camera to a light for culling purposes.
-	 * @param a_lightPosition World-space position of the light.
-	 * @param a_radius The light's effective radius.
-	 * @return The effective distance for sorting/culling.
-	 */
-	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
-	void AddCachedParticleLights(eastl::vector<LightData>& lightsData, LightLimitFix::LightData& light);
-
-	/**
 	 * @brief Sets the world-space position of a light relative to the cached eye position.
 	 * @param a_light The light data struct to update.
 	 * @param a_initialPosition The light's world-space position.
@@ -390,23 +336,6 @@ public:
 
 	// Shadow rendering helpers (implemented in LightLimitFix/ShadowRenderer.cpp)
 
-	float CalculateLuminance(CachedParticleLight& light, RE::NiPoint3& point);
-	void AddParticleLightLuminance(RE::NiPoint3& targetPosition, int& numHits, float& lightLevel);
-
-	ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* a_pass);
-	bool AddParticleLight(RE::BSRenderPass* a_pass, ParticleLightReference a_reference);
-	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);
-	void ProcessQueuedParticleLights(eastl::vector<LightData>& lightsData);
-
-	/** @brief Adjusts the saturation of an RGB color value. */
-	static inline float3 Saturation(float3 color, float saturation)
-	{
-		const float grey = color.Dot(float3(0.3f, 0.59f, 0.11f));
-		color.x = std::max(std::lerp(grey, color.x, saturation), 0.0f);
-		color.y = std::max(std::lerp(grey, color.y, saturation), 0.0f);
-		color.z = std::max(std::lerp(grey, color.z, saturation), 0.0f);
-		return color;
-	}
 	/**
 	 * @brief Checks whether a BSLight is valid (non-null and not hidden).
 	 */
@@ -418,7 +347,7 @@ public:
 	 */
 	static inline bool IsGlobalLight(RE::BSLight* a_light);
 
-	struct Settings
+	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{
 		bool EnableContactShadows = false;
 		// Max raymarch steps at zero depth; linearly ramps to 0 at MaxDistance.
@@ -453,25 +382,6 @@ public:
 
 		/// Widens a point light's shadow edge with the distance between caster and receiver, sized by the light's own size; 0 keeps every edge hard.
 		float SoftShadowScale = 0.0f;
-
-		// Particle Lights.
-		bool EnableParticleLights = true;
-		bool EnableParticleLightsCulling = true;
-		bool EnableParticleLightsDetection = true;
-		bool EnableParticleLightsOptimization = true;
-		float ParticleLightsSaturation = 1.0f;
-		float ParticleBrightness = 1.0f;
-		float ParticleRadius = 1.0f;
-		float BillboardBrightness = 1.0f;
-		float BillboardRadius = 1.0f;
-		float ParticleClusterThreshold = 32.0f;
-		int MaxParticlesPerEmitter = 256;
-		float MaxParticleDistance = 6000.0f;
-
-		// JSON-placed light intensity (uses the light runtime metadata).
-		float JsonPlacedLightIntensity = 1.0f;
-		bool JsonPlacedLightsInteriorsOnly = false;
-		bool JsonPlacedLightsPortalStrictOnly = false;
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;

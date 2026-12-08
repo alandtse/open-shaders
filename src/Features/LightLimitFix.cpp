@@ -34,48 +34,18 @@
 
 namespace
 {
-	constexpr float kParticleLightsSaturationMin = 1.0f;
-	constexpr float kParticleLightsSaturationMax = 2.0f;
-	constexpr float kParticleBrightnessMin = 0.0f;
-	constexpr float kParticleBrightnessMax = 10.0f;
-	constexpr float kParticleRadiusMin = 0.0f;
-	constexpr float kParticleRadiusMax = 10.0f;
-	constexpr float kBillboardBrightnessMin = 0.0f;
-	constexpr float kBillboardBrightnessMax = 10.0f;
-	constexpr float kBillboardRadiusMin = 0.0f;
-	constexpr float kBillboardRadiusMax = 10.0f;
-	constexpr float kParticleClusterThresholdMin = 8.0f;
-	constexpr float kParticleClusterThresholdMax = 128.0f;
-	constexpr int kMaxParticlesPerEmitterMin = 32;
-	constexpr int kMaxParticlesPerEmitterMax = 2048;
-	constexpr float kMaxParticleDistanceMin = 0.0f;
-	constexpr float kMaxParticleDistanceMax = 20000.0f;
-	constexpr float kJsonPlacedLightIntensityMin = 0.0f;
-	constexpr float kJsonPlacedLightIntensityMax = 8.0f;
+	using namespace ParticleLighting;
+	using Util::kJsonPlacedLightIntensityMin;
+	using Util::kJsonPlacedLightIntensityMax;
 	constexpr int kLightAttachRefreshFramesMin = 1;
 	constexpr int kLightAttachRefreshFramesMax = 600;
 
 	void SanitizeSettings(LightLimitFix::Settings& a_settings)
 	{
-		a_settings.ParticleLightsSaturation =
-			Util::ClampFiniteOrDefault(a_settings.ParticleLightsSaturation, kParticleLightsSaturationMin, kParticleLightsSaturationMax, 1.0f);
-		a_settings.ParticleBrightness =
-			Util::ClampFiniteOrDefault(a_settings.ParticleBrightness, kParticleBrightnessMin, kParticleBrightnessMax, 1.0f);
-		a_settings.ParticleRadius =
-			Util::ClampFiniteOrDefault(a_settings.ParticleRadius, kParticleRadiusMin, kParticleRadiusMax, 1.0f);
-		a_settings.BillboardBrightness =
-			Util::ClampFiniteOrDefault(a_settings.BillboardBrightness, kBillboardBrightnessMin, kBillboardBrightnessMax, 1.0f);
-		a_settings.BillboardRadius =
-			Util::ClampFiniteOrDefault(a_settings.BillboardRadius, kBillboardRadiusMin, kBillboardRadiusMax, 1.0f);
+		ParticleLighting::Sanitize(a_settings);
+		Util::SanitizePlacedLightSettings(a_settings);
 		a_settings.SoftShadowScale =
 			Util::ClampFiniteOrDefault(a_settings.SoftShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, 0.0f);
-		a_settings.ParticleClusterThreshold =
-			Util::ClampFiniteOrDefault(a_settings.ParticleClusterThreshold, kParticleClusterThresholdMin, kParticleClusterThresholdMax, 32.0f);
-		a_settings.MaxParticlesPerEmitter = std::clamp(a_settings.MaxParticlesPerEmitter, kMaxParticlesPerEmitterMin, kMaxParticlesPerEmitterMax);
-		a_settings.MaxParticleDistance =
-			Util::ClampFiniteOrDefault(a_settings.MaxParticleDistance, kMaxParticleDistanceMin, kMaxParticleDistanceMax, 6000.0f);
-		a_settings.JsonPlacedLightIntensity =
-			Util::ClampFiniteOrDefault(a_settings.JsonPlacedLightIntensity, kJsonPlacedLightIntensityMin, kJsonPlacedLightIntensityMax, 1.0f);
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
 	}
 
@@ -296,7 +266,7 @@ void LightLimitFix::DrawLightStatistics()
 {
 	if (ImGui::TreeNodeEx(T("feature.light_limit_fix.statistics", "Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_clustered_light_count", "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
-		auto particleLightCountValue = particleLightCount.load(std::memory_order_relaxed);
+		auto particleLightCountValue = particleLighting.EmitterCount();
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.stat_particle_lights_count", "Particle Lights Count : {}"), std::make_format_args(particleLightCountValue)).c_str());
 		auto bufferedParticleLightCountValue = bufferedParticleLightCount.load(std::memory_order_relaxed);
 		ImGui::TextUnformatted(std::vformat(T("feature.light_limit_fix.particle_light_count", "Particle Lights : {}"), std::make_format_args(bufferedParticleLightCountValue)).c_str());
@@ -726,25 +696,8 @@ void LightLimitFix::Reset()
 	effectLightValidationCache.clear();
 	bufferedParticleLightCount.store(0, std::memory_order_relaxed);
 
-	std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
-	for (auto& particleLight : currentParticleLights) {
-		if (!particleLight.node)
-			continue;
-
-		if (!particleLight.billboard) {
-			if (const auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node)) {
-				if (auto particleData = particleSystem->GetParticlesRuntimeData().particleData.get())
-					particleData->DecRefCount();
-			}
-		}
-		particleLight.node->DecRefCount();
-	}
-	currentParticleLights.clear();
-	std::swap(currentParticleLights, queuedParticleLights);
-	particleLightCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-	// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-	particleLightsReferences.clear();
+	particleLighting.Configure(settings);
+	particleLighting.AdvanceFrame();
 	placedIntensity.Clear();
 }
 
@@ -754,6 +707,8 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
+		particleLighting.ClearEmitters();
+		particleLighting.ClearBaselineLuminance();
 		ShadowCasterManager::ResetSession();
 		LightAttach::ResetTracking();
 		// Slots are reassigned to different lights across a cell transition;
@@ -802,7 +757,7 @@ void LightLimitFix::RestoreDefaultSettings()
 json LightLimitFix::GetDiagnostics()
 {
 	json diagnostics{
-		{ "particleLightCount", particleLightCount.load(std::memory_order_relaxed) },
+		{ "particleLightCount", particleLighting.EmitterCount() },
 		{ "lightCount", clusteredLightCount.load(std::memory_order_relaxed) },
 		{ "maxLights", MAX_LIGHTS },
 	};
@@ -1045,7 +1000,7 @@ void LightLimitFix::RefreshJsonPlacedLightCacheFrame()
 void LightLimitFix::ApplyJsonPlacedLightIntensityScale(
 	LightData& a_light, RE::BSLight* a_bsLight, RE::NiLight* a_niLight, bool a_isPortalStrict, bool a_isInterior)
 {
-	placedIntensity.Apply(a_light, { settings.JsonPlacedLightIntensity, settings.JsonPlacedLightsInteriorsOnly, settings.JsonPlacedLightsPortalStrictOnly }, a_bsLight, a_niLight, a_isPortalStrict, a_isInterior);
+	placedIntensity.Apply(a_light, settings, a_bsLight, a_niLight, a_isPortalStrict, a_isInterior);
 }
 
 void LightLimitFix::Prepass()
@@ -1095,7 +1050,8 @@ bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
 
 void LightLimitFix::PostPostLoad()
 {
-	particleLights.GetConfigs();
+	particleLighting.Configure(settings);
+	particleLighting.Install(&loaded);
 	Hooks::Install();
 	LightAttach::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
@@ -1253,8 +1209,7 @@ void LightLimitFix::UpdateLights()
 	if (!context || !lights || !lights->resource) {
 		// Drop last frame's particle lights so AddParticleLightLuminance (gameplay
 		// thread) can't keep feeding stale lights into NPC detection on this early-out.
-		std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-		cachedParticleLights.clear();
+		particleLighting.ClearBaselineLuminance();
 		return;
 	}
 
@@ -1266,8 +1221,7 @@ void LightLimitFix::UpdateLights()
 		// cachedParticleLights on the gameplay thread, so a bare early-return here
 		// would leave stale lights contributing to NPC light-level detection.
 		{
-			std::lock_guard<std::shared_mutex> lk{ cachedParticleLightsMutex };
-			cachedParticleLights.clear();
+			particleLighting.ClearBaselineLuminance();
 		}
 		UpdateStructure();
 	};
@@ -1463,7 +1417,7 @@ void LightLimitFix::UpdateLights()
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::ParticleLightsCPU");
 		const auto particleBufferStart = lightsData.size();
-		ProcessQueuedParticleLights(lightsData);
+		particleLighting.Collect(lightsData, eyePositionCached, eyeCount);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
 	}
 
@@ -1978,4 +1932,18 @@ void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This
 	auto& singleton = globals::features::lightLimitFix;
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
 	singleton.BSLightingShader_SetupGeometry_After(Pass);
+}
+
+float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
+	RE::ShadowSceneNode* shadowSceneNode,
+	RE::NiPoint3& targetPosition,
+	int& numHits,
+	float& sunLightLevel,
+	float& lightLevel,
+	RE::NiLight& refLight,
+	int32_t shadowBitMask)
+{
+	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
+	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
+	return ret;
 }

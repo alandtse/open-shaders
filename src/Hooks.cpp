@@ -28,6 +28,7 @@
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Utils/ParticleLightPipeline.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -1378,14 +1379,13 @@ namespace Hooks
 	// Returns true when LightLimitFix wants to cull this render pass because the geometry was
 	// recognized as a particle light marked with `Cull = true` in its INI config. The SEH guard
 	// fails open so a transient bad render-pass pointer cannot crash a render-thread hook.
-	bool ShouldSkipRenderPassForParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique)
+	bool ShouldSkipRenderPassForParticleLights(RE::BSRenderPass* a_pass)
 	{
 #if defined(_MSC_VER)
 		__try
 #endif
 		{
-			return globals::features::lightLimitFix.loaded &&
-			       !globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique);
+			return !ParticleLighting::ShouldDrawPass(a_pass);
 		}
 #if defined(_MSC_VER)
 		__except (1) {
@@ -1441,7 +1441,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique) ||
+		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
 			ShouldSkipRenderPassForFeatures(a_pass))
 			return;
 
@@ -1460,7 +1460,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique) ||
+		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
 			ShouldSkipRenderPassForFeatures(a_pass))
 			return;
 
@@ -1478,7 +1478,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique) ||
+		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
 			ShouldSkipRenderPassForFeatures(a_pass))
 			return;
 
@@ -1496,7 +1496,7 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass, a_technique) ||
+		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
 			ShouldSkipRenderPassForFeatures(a_pass))
 			return;
 
