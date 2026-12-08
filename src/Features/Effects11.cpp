@@ -45,7 +45,7 @@ namespace
 	float GetMainTargetRadianceLimit()
 	{
 		const auto renderer = globals::game::renderer;
-		const auto rtv = renderer ? renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV : nullptr;
+		const auto rtv = renderer ? REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV) : nullptr;
 		if (!rtv)
 			return 1.0f;
 

@@ -629,7 +629,7 @@ public:
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float GrassWindPadding;
+		float MaterialEmissiveMultiplier = 1.0f;
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;
@@ -656,6 +656,7 @@ public:
 			return VertexShaderDescriptor == other.VertexShaderDescriptor && PixelShaderDescriptor == other.PixelShaderDescriptor &&
 			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor && EffectRadius == other.EffectRadius &&
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier &&
 			       WindIntensityOverride == other.WindIntensityOverride &&
 			       OverrideWindIntensity == other.OverrideWindIntensity &&
 			       EnableGrassWindSpringBend == other.EnableGrassWindSpringBend &&

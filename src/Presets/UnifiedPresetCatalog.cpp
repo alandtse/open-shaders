@@ -3,6 +3,7 @@
 
 #include "BaselineManager.h"
 #include "CSEditor/FormEditSources.h"
+#include "CSEditor/SceneManager/PresetExportTransaction.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
@@ -1696,4 +1697,50 @@ bool UnifiedPresetCatalog::OpenPackFolder(const std::string& id) const
 	else if (path.starts_with(extendedPrefix))
 		path.erase(0, extendedPrefix.size());
 	return Util::FileHelpers::OpenWithShell(path);
+}
+
+std::string UnifiedPresetCatalog::DuplicatePack(const std::string& id, const std::string& newName)
+{
+	const auto* pack = FindPack(id);
+	const auto newId = Util::FileHelpers::SanitizeFileName(newName);
+	if (!pack || pack->source != SourceKind::UnifiedPack || newId.empty() || SceneSettingsManager::IsReservedPresetName(newId) || !Util::PathHelpers::GetUnifiedPackPaths(newId).empty())
+		return {};
+	const auto packRoots = GetPackRoots(id);
+	if (packRoots.empty())
+		return {};
+
+	PresetExportTransaction transaction(Util::PathHelpers::GetUnifiedPackPath(newId));
+	if (!transaction.Prepare())
+		return {};
+	const auto& root = transaction.Root();
+	const auto renameWithoutOverwrite = [](const std::filesystem::path& from, const std::filesystem::path& to) {
+		if (std::filesystem::exists(to))
+			throw std::runtime_error("'" + Util::PathHelpers::ToUtf8(to.filename()) + "' already exists in the copy");
+		std::filesystem::rename(from, to);
+	};
+	try {
+		for (const auto& packRoot : packRoots)
+			std::filesystem::copy(packRoot, root, std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_existing);
+		// The scan returns every scene file, so only <packId>_<feature>.json names carry the old id.
+		for (const auto& path : SceneSettingsManager::FindPresetFiles(root, id)) {
+			const auto fileName = Util::PathHelpers::ToUtf8(path.filename());
+			if (fileName.starts_with(id + "_"))
+				renameWithoutOverwrite(path, path.parent_path() / Util::PathHelpers::FromUtf8(newId + fileName.substr(id.size())));
+		}
+		if (const auto manifestPath = root / Util::PathHelpers::FromUtf8(id + ".json"); std::filesystem::exists(manifestPath))
+			renameWithoutOverwrite(manifestPath, root / Util::PathHelpers::FromUtf8(newId + ".json"));
+
+		std::string manifestError;
+		auto manifest = ReadPackManifest(root, &manifestError);
+		if (!manifestError.empty())
+			return {};
+		manifest[PackManifest::kNameKey] = newId;
+		if (!Util::FileHelpers::WriteJsonAtomically(GetPackManifestPath(root), manifest, 4, "preset pack manifest") || !transaction.Commit())
+			return {};
+	} catch (const std::exception& e) {
+		logger::error("[Presets] Failed to duplicate '{}' as '{}': {}", id, newId, e.what());
+		return {};
+	}
+	logger::info("[Presets] Duplicated '{}' as '{}'", id, newId);
+	return newId;
 }

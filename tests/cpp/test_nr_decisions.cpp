@@ -297,7 +297,8 @@ TEST_CASE("Only a validated runtime loads unless developer mode forces one", "[n
 
 TEST_CASE("Only the validated runtime builds are accepted", "[nr]")
 {
-	REQUIRE(NR::kValidatedRuntimeSha256.size() == 3);
+	REQUIRE(NR::kValidatedRuntimeSha256.size() == 4);
+	REQUIRE(NR::IsValidatedRuntimeHash("CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED"));
 	for (const auto validated : NR::kValidatedRuntimeSha256) {
 		REQUIRE(NR::IsValidatedRuntimeHash(validated));
 

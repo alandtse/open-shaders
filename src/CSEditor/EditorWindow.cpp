@@ -23,6 +23,7 @@
 #include "Menu/MenuHeaderRenderer.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/Presets/PresetExportPanel.h"
+#include "Menu/PresetsPageRenderer.h"
 #include "PaletteWindow.h"
 #include "SaveManager.h"
 #include "SceneManager/SceneSettingsManager.h"
@@ -1217,6 +1218,14 @@ void EditorWindow::RenderUI()
 			                                    I18n::GetSingleton()->Format(TKEY("redo_states"), { { "count", std::to_string(undoHistory.GetRedoCount()) } }, "Redo (Ctrl+Y) - {count} states") :
 			                                    T(TKEY("redo_no_changes"), "Redo (Ctrl+Y) - Nothing to redo");
 			leftAction("##GlobalRedo", Icons::TI(ICON_TI_ARROW_FORWARD_UP), canRedo, redoTooltip.c_str(), [this] { PerformRedo(); });
+			{
+				const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+				const auto* activePack = catalog.FindPack(catalog.GetActivePackId());
+				const bool canDuplicate = activePack && activePack->source == UnifiedPresetCatalog::SourceKind::UnifiedPack && activePack->valid;
+				leftAction("##GlobalDuplicatePreset", SceneActionIcons::kCopy, canDuplicate,
+					canDuplicate ? T("menu.presets.duplicate", "Duplicate Preset") : T(TKEY("duplicate_preset_empty_tooltip"), "No active preset to duplicate."),
+					[activePack] { PresetsPageRenderer::RequestDuplicate(*activePack); });
+			}
 
 			// Weather lock + name, and period title, centered in the header
 			const bool weatherLocked = IsWeatherLockedByUser();
@@ -1367,14 +1376,10 @@ void EditorWindow::RenderUI()
 
 			{
 				bool isActive = previewMode == PreviewMode::FreeCamera || previewMode == PreviewMode::FreeCameraLocked;
-				if (PlaceToggleIconButton("##FreeCamera", Icons::TI(ICON_TI_SCAN_EYE), isActive, freeCameraX, enabledColor)) {
-					if (isActive)
-						ExitPreviewMode();
-					else
-						EnterPreviewMode(PreviewMode::FreeCamera);
-				}
-				Util::AddTooltip(isActive ?
-									 I18n::GetSingleton()->Format(TKEY("exit_free_camera"), { { "key", previewHotkey } }, "Exit Free Camera (right-click or {key})").c_str() :
+				if (PlaceToggleIconButton("##FreeCamera", Icons::TI(ICON_TI_SCAN_EYE), isActive, freeCameraX, enabledColor))
+					EnterPreviewMode(PreviewMode::FreeCamera);
+				Util::AddTooltip(previewMode == PreviewMode::FreeCameraLocked ?
+									 I18n::GetSingleton()->Format(TKEY("exit_free_camera"), { { "key", previewHotkey } }, "Resume Free Camera ({key} to exit)").c_str() :
 									 T(TKEY("free_camera_scroll"), "Free Camera (scroll to adjust speed)"));
 			}
 			{
@@ -1449,6 +1454,8 @@ void EditorWindow::RenderUI()
 		const Util::FadeScope fadeScope(widgetsFade);
 		DrawEditorWindows(scale, actionBarBottom);
 	}
+
+	PresetsPageRenderer::DrawDuplicateModal();
 
 	DrawToolPrompt();
 	Util::DrawClearShaderCacheConfirmation();
@@ -2696,8 +2703,7 @@ void EditorWindow::EnterPreviewMode(PreviewMode mode)
 
 	// Re-enter flying from locked state via button click
 	if (mode == PreviewMode::FreeCamera && previewMode == PreviewMode::FreeCameraLocked) {
-		previewMode = PreviewMode::FreeCamera;
-		logger::info("Free camera unlocked (re-entered flying)");
+		ToggleFreeCameraLock();
 		return;
 	}
 
