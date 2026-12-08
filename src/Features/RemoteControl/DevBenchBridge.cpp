@@ -202,6 +202,8 @@ namespace
 		// OSAP callers may already be on the owner thread, which would never drain the queue while this waits.
 		if (IsOwnerThread(a_thread))
 			return RunGuarded(a_run, threadName);
+		if (a_thread == Util::DevBenchUx::ExecutionThread::Render && globals::menu && !globals::menu->HasRenderTaskThread())
+			return json{ { "error", "render thread has not drained a frame yet" } };
 		auto prom = std::make_shared<std::promise<json>>();
 		auto cancelled = std::make_shared<std::atomic<bool>>(false);
 		auto fut = prom->get_future();
@@ -2146,17 +2148,24 @@ namespace DevBenchBridge
 		// names ("feature", "inspect"…) could collide with devbench's own or another mod's.
 		// Descriptors preserve the actions/kinds/inputSchema of CS's former embedded server
 		// so existing MCP clients keep working under the new prefix.
-		const auto registerTool = [&](const char* a_name, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
-			tools.Register(a_name, a_descriptor, a_fn, nullptr);
+		const auto registerDevBenchTool = [&](const char* a_name, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
 			if (dvb)
 				dvb->RegisterTool(a_name, a_descriptor, a_fn, nullptr);
 		};
+		// Plugins may call these, so their names and argument shapes are a public contract.
+		const auto registerTool = [&](const char* a_name, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
+			tools.Register(a_name, a_descriptor, a_fn, nullptr);
+			registerDevBenchTool(a_name, a_descriptor, a_fn);
+		};
 		// devbench 1.5.0+ routes these under its base tools (menu invoke name=…, inspect kind=…);
 		// the plugin API reaches the same handler as "<base>/<key>".
-		const auto registerExtension = [&](const char* a_base, const char* a_key, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
-			tools.Register(std::format("{}/{}", a_base, a_key), a_descriptor, a_fn, nullptr);
+		const auto registerDevBenchExtension = [&](const char* a_base, const char* a_key, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
 			if (hasExtensions)
 				dvb->RegisterToolExtension(a_base, a_key, a_descriptor, a_fn, nullptr);
+		};
+		const auto registerExtension = [&](const char* a_base, const char* a_key, const char* a_descriptor, DevBenchAPI::ToolFn a_fn) {
+			tools.Register(std::format("{}/{}", a_base, a_key), a_descriptor, a_fn, nullptr);
+			registerDevBenchExtension(a_base, a_key, a_descriptor, a_fn);
 		};
 
 		registerTool("openshaders.feature", BrandedDescription(ToolSpecs::kFeatureTool), &FeatureToolHandler);
@@ -2169,13 +2178,13 @@ namespace DevBenchBridge
 
 		registerTool("openshaders.shadercache", BrandedDescription(ToolSpecs::kShadercacheTool), &ShadercacheToolHandler);
 
-		registerTool("openshaders.lighthighlight", BrandedDescription(ToolSpecs::kLightHighlightTool), &LightHighlightToolHandler);
+		registerDevBenchTool("openshaders.lighthighlight", BrandedDescription(ToolSpecs::kLightHighlightTool), &LightHighlightToolHandler);
 
-		registerTool("openshaders.profiler", BrandedDescription(ToolSpecs::kProfilerTool), &ProfilerToolHandler);
+		registerDevBenchTool("openshaders.profiler", BrandedDescription(ToolSpecs::kProfilerTool), &ProfilerToolHandler);
 
-		registerTool("openshaders.capture", BrandedDescription(ToolSpecs::kCaptureTool), &CaptureToolHandler);
+		registerDevBenchTool("openshaders.capture", BrandedDescription(ToolSpecs::kCaptureTool), &CaptureToolHandler);
 
-		registerTool("openshaders.nvperf", BrandedDescription(ToolSpecs::kNvPerfTool), &NvPerfToolHandler);
+		registerDevBenchTool("openshaders.nvperf", BrandedDescription(ToolSpecs::kNvPerfTool), &NvPerfToolHandler);
 		NvPerf::SetCompletionCallback([](const NvPerf::CaptureResult& a_result) {
 			if (auto* host = DevBenchAPI::GetDevBenchInterface001()) {
 				const std::string payload = DumpForDevBench(json{ { "captureId", a_result.id }, { "success", a_result.success }, { "error", a_result.error } });
@@ -2185,7 +2194,7 @@ namespace DevBenchBridge
 
 		registerTool("openshaders.settings", BrandedDescription(ToolSpecs::kSettingsTool), &SettingsToolHandler);
 
-		registerTool("openshaders.pluginapi", BrandedDescription(ToolSpecs::kPluginApiTool), &PluginApiHandler);
+		registerDevBenchTool("openshaders.pluginapi", BrandedDescription(ToolSpecs::kPluginApiTool), &PluginApiHandler);
 
 		// "CommunityShaders" matches the ImGui window id after `###`, so the menu name lines
 		// up with the on-screen window.
@@ -2199,21 +2208,21 @@ namespace DevBenchBridge
 
 		registerExtension("inspect", "shadercache", BrandedDescription(ToolSpecs::kInspectShadercacheExt), &InspectShadercacheHandler);
 
-		registerExtension("inspect", "llfshadows", BrandedDescription(ToolSpecs::kInspectLlfShadowsExt), &InspectShadowsHandler);
+		registerDevBenchExtension("inspect", "llfshadows", BrandedDescription(ToolSpecs::kInspectLlfShadowsExt), &InspectShadowsHandler);
 
 		registerExtension("inspect", "profiler", BrandedDescription(ToolSpecs::kInspectProfilerExt), &InspectProfilerHandler);
 
 		registerExtension("inspect", "featureissues", BrandedDescription(ToolSpecs::kInspectFeatureIssuesExt), &InspectFeatureIssuesHandler);
 
-		registerExtension("capture", "openshaders", BrandedDescription(ToolSpecs::kCaptureProviderExt), &CaptureProviderHandler);
+		registerDevBenchExtension("capture", "openshaders", BrandedDescription(ToolSpecs::kCaptureProviderExt), &CaptureProviderHandler);
 
 		static constexpr const char* framesDesc =
 			R"({"description":"Per-frame timings for benchmarks: QPC Present-to-Present frame time, estimated CPU time of the Present thread and of the whole process, frame-generation flag. CPU milliseconds are cycle counts scaled by the measured TSC rate, not guaranteed elapsed CPU time across CPUs or clock changes. Idle until started. Action-dispatched. start -> {id} or {error} while a recording is pending or running; recording begins at the next Present and ends at stop or after 16384 frames (full). stop -> {id,recording,frames,full}; takes effect at the next Present, so poll status until recording is false. status -> {id,recording,frames,full}. read -> {id,recording,frames,full,tscHz,presentThreadId,columns:{frameMs,presentThreadCpuMs,processCpuMs,frameGeneration}}: equal-length arrays, one entry per frame, ms rounded to 4 decimals.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","stop","status","read"]}},"required":["action"]}})";
-		registerTool("openshaders.frames", framesDesc, &FramesToolHandler);
+		registerDevBenchTool("openshaders.frames", framesDesc, &FramesToolHandler);
 
 		static constexpr const char* devflagsDesc =
 			R"({"description":"Named runtime booleans guarding temporary candidate code paths (DEV_FLAG(\"tmp::name\") in C++), for screening a change on and off in one launch. Flags read false until set and reset at every launch. Action-dispatched. set: params flags (object of name -> boolean; all validated before any is applied). list (default): every flag a call site has read or set. reset: every flag false. All return {flags:{name:bool}}.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["set","list","reset"]},"flags":{"type":"object","additionalProperties":{"type":"boolean"}}}}})";
-		registerTool("openshaders.devflags", devflagsDesc, &DevFlagsToolHandler);
+		registerDevBenchTool("openshaders.devflags", devflagsDesc, &DevFlagsToolHandler);
 
 		constexpr unsigned int kNoticeBuild = 13400;
 		if (!dvb)

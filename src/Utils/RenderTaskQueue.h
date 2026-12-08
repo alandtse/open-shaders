@@ -34,6 +34,12 @@ namespace Util
 			return batch;
 		}
 
+		/** @brief False until a thread has drained the queue at least once. */
+		bool HasConsumer() const
+		{
+			return consumer.load(std::memory_order_relaxed) != std::thread::id{};
+		}
+
 		/** @brief True on the thread that last took a batch, where waiting for the queue would never finish. */
 		bool IsConsumerThread() const
 		{

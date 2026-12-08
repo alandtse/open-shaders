@@ -15,7 +15,7 @@ layout. Open Shaders-only features, such as wind, are not part of CSAP; see
 To acquire the API interface:
 
 1. Register your plugin's SKSE messaging listener.
-2. On `SKSE::MessagingInterface::kPostLoad` (or later), dispatch a `CSMessage` to
+2. On `SKSE::MessagingInterface::kPostPostLoad` (or later), dispatch a `CSMessage` to
    `"CommunityShaders"` with type `0x43534150`.
 3. Read back `CSMessage::GetApiFunction` and invoke it with the desired revision.
 4. Null-check the result; a null pointer means the plugin is missing, too old, or the
@@ -184,8 +184,9 @@ OSAP carries Open Shaders' own features, so CSAP can stay identical to CSX.
 - Supported revisions: `1` (and `0` for "latest"); `GetBuildNumber()` returns `1`
 
 Include `include/OSAPI/OSInterface001.h`, compile `src/OSAPI/OSInterface001.cpp`,
-and call `OSPluginAPI::GetOSInterface001()` after `kPostLoad`. It returns
-`nullptr` when Open Shaders is absent.
+and call `OSPluginAPI::GetOSInterface001()` on `kPostPostLoad` or later; Open
+Shaders registers its listener during `kPostLoad`, so an earlier request can
+miss it. It returns `nullptr` when Open Shaders is absent.
 
 `IOSInterface001` has two parts:
 
@@ -204,11 +205,23 @@ and call `OSPluginAPI::GetOSInterface001()` after `kPostLoad`. It returns
   that devbench routes under a base tool uses `<base>/<key>`, for example
   `menu/CommunityShaders` with `{"op":"open","page":"Performance"}` or
   `inspect/openshaders`. Tools are present even when devbench is not installed.
+  Debugging tools (capture, profiling, frame timing, dev flags and the CSAP
+  test tool) are devbench-only and are not listed.
+
+Call tools from `kDataLoaded` on; before then a name may not be registered yet,
+and a tool that needs the renderer reports an error until the first frame.
+Services have no such limit: `os.wind` returns `false` until wind has run.
 
 Tool calls are synchronous. A tool that needs the game's main or render thread
 runs at once when called on that thread and otherwise waits for it for up to
 5 seconds, so call from a worker thread or from those threads, never from a
-thread they wait on. Some tools queue a change and report it as queued, such as
+thread they wait on. Avoid calling from inside your own render hooks: a
+render-thread tool then runs mid-frame instead of at the frame boundary.
+
+Across the DLL boundary, `write` must not throw, and its string must be copied
+before it returns. Service interfaces use only plain virtual methods with
+standard-layout arguments and never overload a virtual, which MSVC would
+reorder. Some tools queue a change and report it as queued, such as
 `menu/CommunityShaders`; read the state back on a later frame. Treat tool names and argument
 shapes as you would devbench's: stable, with additions over time.
 

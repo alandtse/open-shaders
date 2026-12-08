@@ -162,9 +162,11 @@ TEST_CASE("Tool table lists tools sorted with parsed descriptors", "[osapi]")
 TEST_CASE("Render task queue recognizes only the thread that drains it", "[osapi]")
 {
 	Util::RenderTaskQueue queue;
+	CHECK_FALSE(queue.HasConsumer());
 	CHECK_FALSE(queue.IsConsumerThread());
 
 	std::thread([&queue] { (void)queue.TakePending(); }).join();
+	CHECK(queue.HasConsumer());
 	CHECK_FALSE(queue.IsConsumerThread());
 
 	(void)queue.TakePending();
