@@ -81,7 +81,10 @@ namespace LandscapeMaterialWeights
 				return false;
 			corners |= 1u << (dx + 2 * dy);
 		}
-		const unsigned bit = corners == 11 ? 1u : corners == 13 ? 2u : corners == 7 ? 4u : corners == 14 ? 8u : 0u;
+		const unsigned bit = corners == 11 ? 1u : corners == 13 ? 2u :
+		                                      corners == 7      ? 4u :
+		                                      corners == 14     ? 8u :
+		                                                          0u;
 		if (!bit)
 			return false;
 		a_masks[y * 16 + x] |= static_cast<std::uint8_t>(bit);
@@ -90,7 +93,8 @@ namespace LandscapeMaterialWeights
 
 	inline std::uint8_t DecodeDiagonal(std::uint8_t a_mask)
 	{
-		return a_mask == 3 ? 1 : a_mask == 12 ? 2 : 0;
+		return a_mask == 3 ? 1 : a_mask == 12 ? 2 :
+		                                        0;
 	}
 
 	inline std::array<float, 4> InterpolationWeights(float x, float y, std::uint8_t a_diagonal)

@@ -1,9 +1,9 @@
 #ifndef __SNOW_DEFORMATION_BLANKET_RAISE_HLSLI__
 #define __SNOW_DEFORMATION_BLANKET_RAISE_HLSLI__
 
-#include "SnowDeformation/UpdateParams.hlsli"
 #include "SnowDeformation/MaterialCoverage.hlsli"
 #include "SnowDeformation/Surface.hlsli"
+#include "SnowDeformation/UpdateParams.hlsli"
 
 Texture2D<float4> BlanketRaise : register(t4);
 

@@ -1,7 +1,7 @@
 #include "SnowDeformation.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "Utils/DebugSection.h"
 #include "Utils/LandscapeMaterialWeights.h"
-#include "EngineFixes/LandscapeSeamsFix.h"
 
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -22,10 +22,10 @@
 
 #include "RE/B/bhkPickData.h"
 
+#include <DirectXPackedVector.h>
 #include <bit>
 #include <cctype>
 #include <cstring>
-#include <DirectXPackedVector.h>
 
 #define I18N_KEY_PREFIX "feature.snow_deformation."
 
@@ -438,7 +438,6 @@ namespace
 		const auto feature = material->GetFeature();
 		return feature == RE::BSShaderMaterial::Feature::kMultiTexLand || feature == RE::BSShaderMaterial::Feature::kMultiTexLandLODBlend;
 	}
-
 
 	float LandNormalZ(RE::TES* a_tes, const RE::NiPoint3& a_position, float a_landZ)
 	{
@@ -1183,7 +1182,8 @@ void SnowDeformation::SetupResources()
 		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srv.Texture2D.MipLevels = 1;
 		for (size_t i = 0; i < coverageTextures.size(); ++i) {
-			coverageTextures[i] = new Texture2D(desc, i == 0 ? "SnowDeformation::Coverage0" : i == 1 ? "SnowDeformation::Coverage1" : "SnowDeformation::CoverageTopology");
+			coverageTextures[i] = new Texture2D(desc, i == 0 ? "SnowDeformation::Coverage0" : i == 1 ? "SnowDeformation::Coverage1" :
+																									   "SnowDeformation::CoverageTopology");
 			coverageTextures[i]->CreateSRV(srv);
 		}
 	}
@@ -1500,7 +1500,6 @@ void SnowDeformation::AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& 
 		}
 		stamp.motionX = a_motionX;
 		stamp.motionY = a_motionY;
-
 
 		stamp.normalZ = LandNormalZ(tes, a_centre, a_landZ);
 		stamp.landZ = a_landZ;
@@ -2211,7 +2210,6 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			if (gatherObjectSamples.size() < kMaxObjectSamples)
 				gatherObjectSamples.push_back({ ref->GetDisplayFullName(), contact.weight, contact.radius, area, pressure, weightScale, contactDrop, physicsState, externalDepression, impactScale });
 
-
 			const float pressFactor = SnowDeformationMath::ObjectPressFactor(contactDrop, pressReach) * impactScale;
 			if (!SnowDeformationMath::PressesSnow(false, weightScale, kMinWeightScale))
 				continue;
@@ -2901,7 +2899,8 @@ void SnowDeformation::UpdateMoverSlow(const std::vector<RE::ActorPtr>& a_actors)
 					sample = found->second;
 			}
 			const float immersion = sample.raise > 0.0f && std::hypot(sample.x - position.x, sample.y - position.y) <= 96.0 ?
-				std::clamp(sample.landZ + sample.terrain + sample.raise - position.z, 0.0f, sample.raise) : 0.0f;
+			                            std::clamp(sample.landZ + sample.terrain + sample.raise - position.z, 0.0f, sample.raise) :
+			                            0.0f;
 			const float legHeight = std::max(kSlowLegFraction * (actor->GetBoundMax().z - actor->GetBoundMin().z), kSlowMinLeg);
 			cut = SnowDeformationMath::WadeSlowdown(immersion, legHeight, settings.SnowSlowStrength);
 			if (actor.get() == globals::game::player)
@@ -3132,7 +3131,8 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const bool melt = stamp.kind == kKindMelt;
 		const bool snowPossible = blanketActive && ((coverageMask & 1u) != 0 || a_gateSnowCover);
 		const float blanketBound = snowPossible ? (melt ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) :
-			std::max(stamp.depth * (1.0f + kChurn) + stampCarve, stamp.rim * (1.0f + kRimNoise))) : 0.0f;
+														  std::max(stamp.depth * (1.0f + kChurn) + stampCarve, stamp.rim * (1.0f + kRimNoise))) :
+		                                          0.0f;
 		const float terrainBound = !wade && !melt ? std::max(stamp.depth * maxDepth * (1.0f + kChurn), stamp.rim * maxRim * (1.0f + kRimNoise)) : 0.0f;
 
 		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
@@ -3584,7 +3584,7 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		}
 
 		blanketActive = blanketReady > 0 && uploadedCoverageWorld == a_worldspace &&
-			(IsSnowCoverActive() || std::ranges::any_of(activeCoverage.pixels[0], [](const auto& pixel) { return pixel[0] != 0; }));
+		                (IsSnowCoverActive() || std::ranges::any_of(activeCoverage.pixels[0], [](const auto& pixel) { return pixel[0] != 0; }));
 	}
 
 	if (!blanketActive)
@@ -3752,8 +3752,6 @@ void SnowDeformation::PublishMeasurements(const std::vector<std::pair<RE::FormID
 		measuredDepth[owner] = depth;
 	}
 }
-
-
 
 bool SnowDeformation::IsLandscapePass(RE::BSRenderPass* a_pass) const
 {

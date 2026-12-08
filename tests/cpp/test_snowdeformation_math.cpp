@@ -35,7 +35,8 @@ namespace Math = SnowDeformationMath;
 TEST_CASE("Native landscape weights preserve base layer and missing texture semantics", "[snow-deformation]")
 {
 	namespace Weights = LandscapeMaterialWeights;
-	struct Texture {};
+	struct Texture
+	{};
 	struct LoadedData
 	{
 		Texture* defQuadTextures[4]{};

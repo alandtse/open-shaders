@@ -1803,7 +1803,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #			if defined(SNOW_COVER) && defined(SNOW_DEFORMATION)
 		[unroll] for (uint layer = 0; layer < 6; ++layer)
-			displacementParams[layer].HeightScale *= 1.0 - snowBurial;
+			displacementParams[layer]
+				.HeightScale *= 1.0 - snowBurial;
 #			endif
 		float weights[6];
 		weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;

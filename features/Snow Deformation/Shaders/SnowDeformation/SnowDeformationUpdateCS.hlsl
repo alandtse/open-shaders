@@ -124,7 +124,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	float terrainSlope = 0.0;
 	float terrainRepose = 0.0;
 	float terrainRimLimit = 0.0;
-	[unroll] for (uint kind = 0; kind < 7; ++kind) {
+	[unroll] for (uint kind = 0; kind < 7; ++kind)
+	{
 		const float weight = SDMaterialWeight(material, kind) * SurfaceResponse[kind].x;
 		weightSum += weight;
 		terrainKeep += weight * SurfaceResponse[kind].w;
@@ -143,8 +144,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		if (!fresh) {
 			height = BeforeAt(int2(texel));
 			height *= float2(retention.x, height.y > 0.0 ? rimRetention : retention.y);
-		}
-		else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
+		} else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
 			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) / FIELD_TEXELS;
 			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
 		}
@@ -222,7 +222,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float reachBase = raise <= 0.0 ? 1.0 : (canCarve ? saturate((max(demand - snowRim, -height.x) - raise) / max(snowDepth, 0.001)) : 0.0);
 		float terrainProfile = 0.0;
 		if (!wade && clearance <= 2.0 && weightSum > 0.0 && (raise <= 0.0 || reachBase > 0.0)) {
-			[unroll] for (uint kind = 0; kind < 7; ++kind) {
+			[unroll] for (uint kind = 0; kind < 7; ++kind)
+			{
 				const float weight = SDMaterialWeight(material, kind);
 				const float4 response = SurfaceResponse[kind];
 				if (weight <= 0.0 || response.x <= 0.0 || (surface.z > 1.5 && kind != 0))
@@ -236,7 +237,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 					groundRim = shape.w * bump * bump;
 				}
 				terrainProfile += weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
-					stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
+											   stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
 			}
 			terrainProfile *= reachBase;
 		}
@@ -244,10 +245,10 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 			target.x = blanketProfile;
 		if (abs(terrainProfile) > abs(target.y))
 			target.y = terrainProfile;
-
 	}
 
-	[unroll] for (uint channel = 0; channel < 2; ++channel) {
+	[unroll] for (uint channel = 0; channel < 2; ++channel)
+	{
 		if (target[channel] < 0.0 && target[channel] < height[channel])
 			height[channel] = target[channel];
 		else if (target[channel] > 0.0 && target[channel] > height[channel] && height[channel] >= 0.0)
