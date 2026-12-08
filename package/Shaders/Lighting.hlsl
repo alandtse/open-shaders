@@ -3347,6 +3347,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	const float dirMapShadow = dirDetailedShadow;
+	const float dirMapWindowWeight = detailedWindowWeight;
 #	endif
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
@@ -3417,8 +3418,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	// Probes are coarse and lagged, so the shadow map caps them to keep shaded foliage from reading as lit
-	if (UseSkylightingShadowVisibility())
+	if (UseSkylightingShadowVisibility()) {
+#		if !defined(LIGHT_LIMIT_FIX) || (defined(HAIR) && !defined(DEFERRED))
+		dirSoftShadow = min(dirSoftShadow * softWindowWeight, min(skylightingShadowVisibility * windowVisibility, dirMapShadow * dirMapWindowWeight));
+		softWindowWeight = 1.0;
+#		else
 		dirSoftShadow = min(dirSoftShadow, min(skylightingShadowVisibility, dirMapShadow));
+#		endif
+	}
 #	endif
 
 #	if defined(TRUE_PBR)
