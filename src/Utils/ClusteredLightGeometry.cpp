@@ -238,9 +238,7 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly,
-		[&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); },
-		[&] { callbacks.populate(pass); });
+	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly, [&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); }, [&] { callbacks.populate(pass); });
 }
 
 void ClusteredLighting::ResetGeometryValidation()
