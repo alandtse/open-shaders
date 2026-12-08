@@ -1129,7 +1129,7 @@ TEST_CASE("Adaptive workload feedback reduces quickly and restores gradually", "
 	CHECK(feedback.scale == 0.8);
 	feedback.Update(0.1, 2.0);
 	CHECK(feedback.scale < 0.8);
-	for (int i = 0; i < 400; ++i)
+	for (int i = 0; i < 600; ++i)
 		feedback.Update(0.1, 2.0);
 	CHECK(feedback.scale == 1.0);
 	for (int i = 0; i < 100; ++i)

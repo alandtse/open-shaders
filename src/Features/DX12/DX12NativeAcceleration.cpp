@@ -561,11 +561,12 @@ namespace DX12Native
 			if (pending)
 				return;
 			if (current) {
-				if (!topStale && !compactions.empty() && !DX12::WorkloadBudget().TryReserveGpu(DX12::BudgetGpuLane::Acceleration)) {
+				const bool allowCompaction = compactions.empty() || DX12::WorkloadBudget().TryReserveGpu(DX12::BudgetGpuLane::Acceleration);
+				if (!allowCompaction && !topStale) {
 					workloadDeferred = true;
 					return;
 				}
-				while (!topStale && !compactions.empty()) {
+				while (allowCompaction && !compactions.empty()) {
 					const auto compaction = std::move(compactions.back());
 					compactions.pop_back();
 					try {
