@@ -662,14 +662,8 @@ void LightLimitFix::SetupResources()
 		stagingDesc.ByteWidth = sizeof(uint32_t) * MAX_SHADOW_DEMAND_SLOTS;
 		D3D11_BUFFER_DESC maxStagingDesc = stagingDesc;
 		maxStagingDesc.ByteWidth = sizeof(uint32_t) * kShadowDemandMaxElements;
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
-			shadowDemandStaging[i] = eastl::make_unique<Buffer>(stagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandStaging{}", i).c_str());
-			shadowDemandMaxStaging[i] = eastl::make_unique<Buffer>(maxStagingDesc, nullptr,
-				fmt::format("LLF::ShadowDemandMaxStaging{}", i).c_str());
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			shadowDemandRingWriteFrame[i] = 0;
-		}
+		shadowDemandReadback.Create(globals::d3d::device, stagingDesc, "LLF::ShadowDemandStaging%zu", 0);
+		shadowDemandReadback.Create(globals::d3d::device, maxStagingDesc, "LLF::ShadowDemandMaxStaging%zu", 1);
 		shadowDemandEMA.fill(0.0f);
 		shadowDemandEMAInitialized = false;
 		shadowDemandMaxLatest.fill(0);
@@ -726,8 +720,7 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 		shadowDemandEMAInitialized = false;
 		shadowDemandMaxLatest.fill(0);
 		shadowDemandClusterSaturated = false;
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++)
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
+		shadowDemandReadback.Reset();
 	}
 }
 
@@ -1581,8 +1574,7 @@ void LightLimitFix::UpdateShadowDemand()
 		shadowDemandClusterSaturated = false;
 		// A Pending slot's GPU readback may still land after shaders recover;
 		// drop it too, or its pre-failure sample would drain straight back in.
-		for (uint32_t i = 0; i < kShadowDemandRingSize; i++)
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
+		shadowDemandReadback.Reset();
 		return;
 	}
 
@@ -1688,17 +1680,12 @@ void LightLimitFix::UpdateShadowDemand()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), null_uavs2, nullptr);
 	}
 
-	// Copy only if the ring slot isn't still awaiting an earlier Map --
-	// overwriting a Pending slot's buffer while a Map is outstanding corrupts
-	// the read. If Pending, skip; the cursor doesn't advance until it's free.
-	uint32_t ring = shadowDemandRingCursor;
-	if (shadowDemandRingState[ring] == ShadowDemandRingState::Idle) {
-		context->CopyResource(shadowDemandStaging[ring]->resource.get(), shadowDemand->resource.get());
-		context->CopyResource(shadowDemandMaxStaging[ring]->resource.get(), shadowDemandMax->resource.get());
-		shadowDemandRingState[ring] = ShadowDemandRingState::Pending;
-		shadowDemandRingWriteFrame[ring] = shadowDemandFrameCounter;
-		shadowDemandRingTapCount[ring] = dispatchedTapCount;
-		shadowDemandRingCursor = (ring + 1) % kShadowDemandRingSize;
+	// Copy only into a free slot: overwriting a pending slot corrupts its read. If none is free, skip.
+	if (auto* ring = shadowDemandReadback.Acquire()) {
+		context->CopyResource(ring->resources[0].get(), shadowDemand->resource.get());
+		context->CopyResource(ring->resources[1].get(), shadowDemandMax->resource.get());
+		ring->meta = dispatchedTapCount;
+		shadowDemandReadback.Submit(*ring, shadowDemandFrameCounter);
 	}
 
 	// One non-blocking Map per eligible ring per frame; retry next frame on
@@ -1706,37 +1693,12 @@ void LightLimitFix::UpdateShadowDemand()
 	// (5|6==7 is corruption); the serial advances once regardless of drain count.
 	std::array<uint32_t, kShadowDemandMaxElements> maxCombined{};
 	bool drainedThisFrame = false;
-	for (uint32_t i = 0; i < kShadowDemandRingSize; i++) {
-		if (shadowDemandRingState[i] != ShadowDemandRingState::Pending)
-			continue;
-		if (shadowDemandFrameCounter - shadowDemandRingWriteFrame[i] < kShadowDemandRingSize)
-			continue;
-
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		HRESULT hr = context->Map(shadowDemandStaging[i]->resource.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-		if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
-			continue;
-		if (FAILED(hr)) {
-			shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			continue;
-		}
-
-		D3D11_MAPPED_SUBRESOURCE mappedMax{};
-		HRESULT hrMax = context->Map(shadowDemandMaxStaging[i]->resource.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mappedMax);
-		if (FAILED(hrMax)) {
-			// The pair must stay in lockstep -- a max sample from a different
-			// dispatch than its saturation flag is what this same-buffer placement prevents.
-			context->Unmap(shadowDemandStaging[i]->resource.get(), 0);
-			if (hrMax != DXGI_ERROR_WAS_STILL_DRAWING)
-				shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-			continue;
-		}
-
+	const auto drain = [&](const auto& ring, std::span<const D3D11_MAPPED_SUBRESOURCE, 2> mapped) {
 		// VR eyes and taps sum into one raw slot; divide by both here using THIS
 		// ring slot's dispatched TapCount so a mid-flight override can't desync it.
 		const float demandSumDivisor = static_cast<float>(Util::EyeCount()) *
-		                               static_cast<float>(std::max<uint32_t>(shadowDemandRingTapCount[i], 1u)) * 1024.0f;
-		const uint32_t* raw = static_cast<const uint32_t*>(mapped.pData);
+		                               static_cast<float>(std::max<uint32_t>(ring.meta, 1u)) * 1024.0f;
+		const uint32_t* raw = static_cast<const uint32_t*>(mapped[0].pData);
 		for (uint32_t slot = 0; slot < MAX_SHADOW_DEMAND_SLOTS; slot++) {
 			float sample = static_cast<float>(raw[slot]) / demandSumDivisor;  // matches kDemandScale in ShadowDemandCS.hlsl
 			float& ema = shadowDemandEMA[slot];
@@ -1745,11 +1707,11 @@ void LightLimitFix::UpdateShadowDemand()
 			else
 				ema = std::lerp(ema, sample, 0.1f);  // slow decay
 		}
-		const uint32_t* rawMax = static_cast<const uint32_t*>(mappedMax.pData);
+		const uint32_t* rawMax = static_cast<const uint32_t*>(mapped[1].pData);
 		for (uint32_t e = 0; e < kShadowDemandMaxElements; e++)
 			maxCombined[e] = std::max(maxCombined[e], rawMax[e]);
 
-		const auto lag = static_cast<uint32_t>(shadowDemandFrameCounter - shadowDemandRingWriteFrame[i]);
+		const auto lag = static_cast<uint32_t>(shadowDemandFrameCounter - ring.frame);
 		shadowDemandDrainLagMin = std::min(shadowDemandDrainLagMin, lag);
 		shadowDemandDrainLagMax = std::max(shadowDemandDrainLagMax, lag);
 		shadowDemandDrainLagSum += lag;
@@ -1757,10 +1719,8 @@ void LightLimitFix::UpdateShadowDemand()
 
 		shadowDemandEMAInitialized = true;
 		drainedThisFrame = true;
-		context->Unmap(shadowDemandMaxStaging[i]->resource.get(), 0);
-		context->Unmap(shadowDemandStaging[i]->resource.get(), 0);
-		shadowDemandRingState[i] = ShadowDemandRingState::Idle;
-	}
+	};
+	shadowDemandReadback.Poll(context, drain, { .minimumAge = kShadowDemandRingSize, .currentFrame = shadowDemandFrameCounter });
 
 	if (drainedThisFrame) {
 		std::copy_n(maxCombined.begin(), MAX_SHADOW_DEMAND_SLOTS, shadowDemandMaxLatest.begin());

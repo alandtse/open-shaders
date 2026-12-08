@@ -181,6 +181,38 @@ namespace Util::Settings
 		return known.type() == value.type();
 	}
 
+	json BuildSettingsSchema(const json& known, const json& values, const json& mapEntries)
+	{
+		json schema = json::object();
+		for (const auto& [key, value] : values.items()) {
+			const auto field = known.find(key);
+			if (field == known.end())
+				continue;
+			const auto entry = mapEntries.find(key);
+			if (entry == mapEntries.end() || !value.is_object()) {
+				schema[key] = *field;
+				continue;
+			}
+			auto& entries = schema[key] = json::object();
+			for (const auto& item : value.items())
+				entries[item.key()] = *entry;
+		}
+		return schema;
+	}
+
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries)
+	{
+		for (const auto& [key, entryDefaults] : mapEntries.items()) {
+			const auto entries = values.find(key);
+			const auto builtIn = defaults.find(key);
+			if (entries == values.end() || !entries->is_object() || builtIn == defaults.end())
+				continue;
+			for (auto& [name, entry] : entries->items())
+				if (entry.is_object() && entry.empty() && !builtIn->contains(name))
+					entry = entryDefaults;
+		}
+	}
+
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys)
 	{
 		if (!incoming.is_object() || !known.is_object())
@@ -211,7 +243,7 @@ namespace Util::Settings
 			if (!node.is_object())
 				return result;
 			for (const auto& [key, value] : node.items()) {
-				if (key.starts_with('_'))
+				if (parent.empty() && key.starts_with('_'))
 					continue;
 				const auto path = parent / key;
 				if (value.is_object() && !SceneBlend::IsValid(value)) {
@@ -304,22 +336,33 @@ namespace Util::Settings
 		return false;
 	}
 
-	static json BuildOverride(const json& a_current, const json& a_override, bool controlPrecision)
+	enum class Comparison
+	{
+		ModOverride,
+		Baseline,
+		Control
+	};
+
+	static json BuildOverride(const json& a_current, const json& a_override, Comparison comparison)
 	{
 		json userOverride = json::object();
 		if (!a_current.is_object() || !a_override.is_object())
 			return userOverride;
 
-		for (const auto& [key, overrideValue] : a_override.items()) {
-			if (!a_current.contains(key))
+		for (const auto& [key, currentValue] : a_current.items()) {
+			const auto found = a_override.find(key);
+			if (found == a_override.end()) {
+				if (comparison != Comparison::ModOverride)
+					userOverride[key] = currentValue;
 				continue;
+			}
 
-			const auto& currentValue = a_current[key];
+			const auto& overrideValue = *found;
 			if (currentValue.is_object() && overrideValue.is_object()) {
-				json nestedOverride = BuildOverride(currentValue, overrideValue, controlPrecision);
+				json nestedOverride = BuildOverride(currentValue, overrideValue, comparison);
 				if (!nestedOverride.empty())
 					userOverride[key] = std::move(nestedOverride);
-			} else if (controlPrecision) {
+			} else if (comparison == Comparison::Control) {
 				if (!ControlValuesEqual(currentValue, overrideValue))
 					userOverride[key] = currentValue;
 			} else if (currentValue.is_number() && overrideValue.is_number()) {
@@ -338,12 +381,17 @@ namespace Util::Settings
 
 	json BuildUserOverride(const json& a_current, const json& a_override)
 	{
-		return BuildOverride(a_current, a_override, false);
+		return BuildOverride(a_current, a_override, Comparison::ModOverride);
+	}
+
+	json BuildSettingsDelta(const json& current, const json& baseline)
+	{
+		return BuildOverride(current, baseline, Comparison::Baseline);
 	}
 
 	json BuildControlOverride(const json& current, const json& target)
 	{
-		return BuildOverride(current, target, true);
+		return BuildOverride(current, target, Comparison::Control);
 	}
 
 	bool FavoritesDiffer(const json& current, const json& defaults)
@@ -358,18 +406,18 @@ namespace Util::Settings
 		return hasExtraPin(current, defaults) || hasExtraPin(defaults, current);
 	}
 
-	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)
+	static SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting, bool root)
 	{
 		SettingsCopy result;
 		if (!source.is_object())
 			return result;
 		for (const auto& [key, value] : source.items()) {
-			if (key.starts_with('_'))
+			if (root && key.starts_with('_'))
 				continue;
 			const auto existing = personal.is_object() ? personal.find(key) : personal.end();
 			const bool present = personal.is_object() && existing != personal.end();
 			if (value.is_object()) {
-				auto nested = SelectSettingsToCopy(value, present ? *existing : json::object(), replaceExisting);
+				auto nested = SelectSettingsToCopy(value, present ? *existing : json::object(), replaceExisting, false);
 				if (!nested.values.empty())
 					result.values[key] = std::move(nested.values);
 				result.copied += nested.copied;
@@ -388,12 +436,17 @@ namespace Util::Settings
 		return result;
 	}
 
+	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)
+	{
+		return SelectSettingsToCopy(source, personal, replaceExisting, true);
+	}
+
 	bool EraseSettingPath(json& document, const json::json_pointer& setting)
 	{
 		if (setting.empty() || !document.contains(setting))
 			return false;
 		for (auto parent = setting; !parent.empty(); parent = parent.parent_pointer())
-			if (!document.at(parent.parent_pointer()).is_object() || parent.back().starts_with('_'))
+			if (!document.at(parent.parent_pointer()).is_object() || (parent.parent_pointer().empty() && parent.back().starts_with('_')))
 				return false;
 		auto pointer = setting;
 		while (!pointer.empty() && document.contains(pointer)) {
@@ -408,7 +461,7 @@ namespace Util::Settings
 
 	json BuildUserOverride(const json& current, const json& baseline, const json& savedKeys)
 	{
-		auto edits = BuildUserOverride(current, baseline);
+		auto edits = BuildSettingsDelta(current, baseline);
 		MergeSettings(edits, SelectSettings(current, savedKeys));
 		return edits;
 	}
@@ -419,7 +472,7 @@ namespace Util::Settings
 		if (!a_incoming.is_object())
 			return;
 		for (auto it = a_incoming.begin(); it != a_incoming.end();) {
-			if (it.key().starts_with('_')) {
+			if (a_prefix.empty() && it.key().starts_with('_')) {
 				++it;
 				continue;
 			}
@@ -436,8 +489,13 @@ namespace Util::Settings
 				continue;
 			}
 			// A null known value accepts any shape, so there is nothing to prune its children against.
-			if (it.value().is_object() && !known.is_null() && !SceneBlend::IsValid(it.value()))
+			if (it.value().is_object() && !it.value().empty() && !known.is_null() && !(SceneBlend::IsValid(known) && SceneBlend::IsValid(it.value()))) {
 				PruneUnknownSettingKeys(it.value(), known, path, a_out);
+				if (it.value().empty()) {
+					it = a_incoming.erase(it);
+					continue;
+				}
+			}
 			++it;
 		}
 	}
