@@ -43,10 +43,12 @@ using ShadowCasterManager::ShadowFadeAlpha;
 using ShadowCasterManager::SliceCappedLightCount;
 using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
+using ShadowCasterManager::SplitBakeWithin;
 using ShadowCasterManager::StallBucket;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
+using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
 
 namespace
@@ -212,6 +214,38 @@ TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 0.0f, 0.0f));
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 8.0f, amplitude));
 	REQUIRE_FALSE(WithinFlickerReach(40.0f, 0.0f, 0.0f, amplitude));
+}
+
+namespace
+{
+	struct TestPoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const TestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+	};
+}
+
+TEST_CASE("SplitBakeWithin judges a rest bake by its rest spot alone", "[scm]")
+{
+	constexpr float toleranceSq = 16.0f;
+	const TestPoint rest{ 100.0f, 0.0f, 50.0f };
+	const TestPoint bakedAt{ 106.0f, 0.0f, 50.0f };  // drawn at one flicker extreme
+	const TestPoint swung{ 94.0f, 0.0f, 50.0f };     // the other extreme, 12 units from the bake
+	REQUIRE(SplitBakeWithin(true, swung, rest, bakedAt, rest, toleranceSq));
+	REQUIRE_FALSE(SplitBakeWithin(false, swung, rest, bakedAt, rest, toleranceSq));
+	// The fixture itself moved: the rest spot left the bake's.
+	const TestPoint moved{ 105.0f, 0.0f, 50.0f };
+	REQUIRE_FALSE(SplitBakeWithin(true, bakedAt, moved, bakedAt, rest, toleranceSq));
+	REQUIRE(SplitBakeWithin(false, bakedAt, moved, bakedAt, rest, toleranceSq));
+}
+
+TEST_CASE("WarpEdgeShiftPx scales a flame's drift by its nearest occluder's leverage", "[scm]")
+{
+	// A holder 16 units from a radius-400 flame throws its edge 24 times the drift onto the far wall.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(240.0f));
+	// A light smaller than twice the occluder distance never shrinks the drift.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 20.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(10.0f));
+	REQUIRE(WarpEdgeShiftPx(0.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == 0.0f);
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
