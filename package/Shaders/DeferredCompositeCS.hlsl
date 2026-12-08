@@ -53,8 +53,38 @@ cbuffer RCComposite : register(b1)
 {
 	uint RcReplaceAmbient;
 	float RcAmbientKept;
-	float2 RcCompositePad;
+	uint2 RcFullSize;
 };
+
+// Masks.x is the native SSS amount; Masks.y selects the human/beast profile.
+bool IsRcSkin(float2 mask)
+{
+	return mask.x > 0.0 && mask.y < 1.5;
+}
+
+float4 SampleRcSkin(uint2 pixCoord, bool ambientActive, out float3 ambient)
+{
+	const int2 maxCoord = int2(RcFullSize) - 1;
+	const float centerDepth = SharedData::GetScreenDepth(DepthTexture[pixCoord]);
+	float4 sum = 0.0;
+	ambient = 0.0;
+	float totalWeight = 0.0;
+	[unroll] for (int y = -3; y <= 3; y += 3)
+	{
+		[unroll] for (int x = -3; x <= 3; x += 3)
+		{
+			const int2 tap = clamp(int2(pixCoord) + int2(x, y), 0, maxCoord);
+			const float difference = abs(SharedData::GetScreenDepth(DepthTexture[tap]) - centerDepth) / max(centerDepth * 0.01, 1.0);
+			const float weight = exp2(-difference * difference) * (IsRcSkin(MasksTexture[tap].xy) ? 1.0 : 0.05);
+			sum += RcTexture[tap] * weight;
+			[branch] if (ambientActive)
+				ambient += RcAmbientTexture[tap].rgb * weight;
+			totalWeight += weight;
+		}
+	}
+	ambient /= max(totalWeight, EPSILON_DIVISION);
+	return sum / max(totalWeight, EPSILON_DIVISION);
+}
 #endif
 
 #if defined(RADIANCE_REFLECTIONS)
@@ -180,12 +210,26 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float ssgiAo = 1.0;
 	float3 ssgiIl = 0.0;
 	bool rcActive = false;
+	bool rcPixelActive = false;
 #	if defined(RADIANCE_CASCADES)
+	bool rcAmbientActive = false;
+	float3 rcTracedAmbient = 0.0;
 	uint rcWidth, rcHeight;
 	RcTexture.GetDimensions(rcWidth, rcHeight);
 	rcActive = rcWidth != 0 && rcHeight != 0;
-	if (rcActive && depth != FrameBuffer::FarPlaneDepth()) {
-		float4 rc = RcTexture[dispatchID.xy];
+	rcPixelActive = rcActive && depth != FrameBuffer::FarPlaneDepth() && all(dispatchID.xy < RcFullSize);
+	if (rcPixelActive) {
+		uint ambientW, ambientH;
+		RcAmbientTexture.GetDimensions(ambientW, ambientH);
+		rcAmbientActive = ambientW != 0 && ambientH != 0;
+		float4 rc;
+		[branch] if (IsRcSkin(MasksTexture[dispatchID.xy].xy))
+			rc = SampleRcSkin(dispatchID.xy, rcAmbientActive, rcTracedAmbient);
+		else {
+			rc = RcTexture[dispatchID.xy];
+			[branch] if (rcAmbientActive)
+				rcTracedAmbient = RcAmbientTexture[dispatchID.xy].rgb;
+		}
 		ssgiAo = rc.a;
 		ssgiIl = rc.rgb;
 	}
@@ -195,9 +239,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		SampleSSGI(dispatchID.xy, normalWS, ssgiAo, ssgiIl);
 #	endif
 	// Keep the original SSGI path intact when RC is not providing this frame.
-	bool giAoActive = rcActive && depth != FrameBuffer::FarPlaneDepth();
+	bool giAoActive = rcPixelActive;
 #	if defined(SSGI)
-	giAoActive = !rcActive || depth != FrameBuffer::FarPlaneDepth();
+	giAoActive = !rcActive || rcPixelActive;
 #	endif
 	if (giAoActive) {
 		// Masks2.x stores 1 - vertexAO (Lighting.hlsl only); cleared to 0 for
@@ -212,11 +256,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		[branch] if (rcActive)
 		{
 			ambientVisibility = RcReplaceAmbient ? ssgiAo.xxx : multiBounceSSGIAo;
-			uint ambientW, ambientH;
-			RcAmbientTexture.GetDimensions(ambientW, ambientH);
-			[branch] if (ambientW && ambientH)
+			[branch] if (rcAmbientActive)
 			{
-				const float3 traced = RcAmbientTexture[dispatchID.xy].rgb;
+				const float3 traced = rcTracedAmbient;
 				const float lum = max(Color::RGBToLuminance(traced), EPSILON_DIVISION);
 				const float visibility = saturate(lum / max(vertexAO, EPSILON_DIVISION));
 				ambientVisibility = min(1.0, (RcReplaceAmbient ? visibility.xxx : MultiBounceAO(linAlbedo, visibility)) * traced / lum);
@@ -373,7 +415,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	if defined(RADIANCE_CASCADES)
 		if (rcActive) {
 			if (giAoActive)
-				finalIrradiance *= SpecularOcclusion(saturate(dot(normalWS, V)), roughness * roughness, ssgiAo);
+				finalIrradiance *= SpecularOcclusion(saturate(dot(normalWS, V)), exp2(-16.0 * roughness - 1.0), ssgiAo);
 		}
 #	endif
 #	if defined(SSGI)

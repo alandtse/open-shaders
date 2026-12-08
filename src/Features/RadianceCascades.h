@@ -84,7 +84,7 @@ struct RadianceCascades : public Feature
 	{
 		uint ReplaceAmbient;  ///< 1 while the composite replaces the game's ambient this frame.
 		float AmbientKept;    ///< Share of the game's ambient the composite leaves in place.
-		float pad[2];
+		uint FullSize[2];     ///< Active RC output extent for depth-aware skin filtering.
 	};
 
 	/** @brief Settings the deferred composite reads from the shared feature buffer. */

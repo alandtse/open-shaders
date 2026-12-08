@@ -968,7 +968,7 @@ RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 {
 	const bool replace = settings.ReplaceAmbient && LightsScene() && !globals::state->isMapMenuOpen;
 	const float kept = Util::IsInterior() ? settings.InteriorAmbient : settings.ExteriorAmbient;
-	return { replace ? 1u : 0u, replace ? kept : 1.0f, {} };
+	return { replace ? 1u : 0u, replace ? kept : 1.0f, { previousFullSize[0], previousFullSize[1] } };
 }
 
 void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylighting)

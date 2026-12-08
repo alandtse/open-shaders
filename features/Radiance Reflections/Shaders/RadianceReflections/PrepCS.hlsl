@@ -107,7 +107,7 @@ static const float kMaxSlope = 0.2;
 			}
 		}
 		if (weight > 1e-4)
-			radiance = lerp(radiance, sum / weight, 0.90);
+			radiance = sum / weight;
 	}
 	OutRadiance[dtid.xy] = float4(max(radiance, 0), 1);
 }
