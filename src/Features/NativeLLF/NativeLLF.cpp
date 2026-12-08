@@ -232,6 +232,25 @@ namespace NativeLLF
 			return std::isfinite(luminance) ? std::max(luminance, 0.0f) : 0.0f;
 		}
 
+		struct GameplayEmitter
+		{
+			const Source* source = nullptr;
+			const ClusteredLighting::LightData* raster = nullptr;
+		};
+
+		GameplayEmitter GetGameplayEmitter(const Frame& frame, uint32_t group)
+		{
+			if (frame.gameplay) {
+				if (group >= frame.gameplay->slots.size())
+					return {};
+				const auto slot = frame.gameplay->slots[group];
+				if (slot.excluded)
+					return { &frame.gameplay->sources[slot.index], &frame.gameplay->raster[slot.index] };
+				group = slot.index;
+			}
+			return group < frame.sources.size() ? GameplayEmitter{ &frame.sources[group], &frame.raster[group] } : GameplayEmitter{};
+		}
+
 		bool Valid(const ClusteredLighting::LightData& value)
 		{
 			return !value.lightFlags.any(F::Disabled) && std::isfinite(value.radius) && value.radius > 1e-4f &&
@@ -439,24 +458,23 @@ namespace NativeLLF
 			return std::nullopt;
 
 		const auto& indices = frame->gameplay ? frame->gameplay->sourceIndices : frame->sourceIndices;
-		const auto& sources = frame->gameplay ? frame->gameplay->sources : frame->sources;
-		const auto& raster = frame->gameplay ? frame->gameplay->raster : frame->raster;
 		const auto identity = reinterpret_cast<uintptr_t>(light);
 		const auto entry = indices.find(identity);
 		if (entry == indices.end())
 			return std::nullopt;
 		const uint32_t index = entry->second;
-		if (index >= sources.size())
+		const auto record = GetGameplayEmitter(*frame, index);
+		if (!record.source)
 			return 0.0f;
 
-		const auto& source = sources[index];
+		const auto& source = *record.source;
 		const auto& emitter = source.light;
 		const auto referenceEntry = indices.find(reinterpret_cast<uintptr_t>(reference));
 		if (emitter.runtimeIdentity != identity ||
 			(referenceEntry != indices.end() && referenceEntry->second == index))
 			return 0.0f;
 
-		return EvaluateEmitterLuminance(source, raster[index], target, false);
+		return EvaluateEmitterLuminance(source, *record.raster, target, false);
 	}
 
 	void Producer::AddSupplementalLuminance(const RE::ShadowSceneNode* node, const RE::NiLight* reference,
@@ -467,12 +485,14 @@ namespace NativeLLF
 			return;
 
 		const auto& indices = frame->gameplay ? frame->gameplay->sourceIndices : frame->sourceIndices;
-		const auto& sources = frame->gameplay ? frame->gameplay->sources : frame->sources;
-		const auto& raster = frame->gameplay ? frame->gameplay->raster : frame->raster;
 		const auto referenceEntry = indices.find(reinterpret_cast<uintptr_t>(reference));
-		for (uint32_t index = 0; index < sources.size(); ++index) {
-			const auto& source = sources[index];
-			const auto& data = raster[index];
+		const size_t count = frame->gameplay ? frame->gameplay->slots.size() : frame->sources.size();
+		for (uint32_t index = 0; index < count; ++index) {
+			const auto record = GetGameplayEmitter(*frame, index);
+			if (!record.source)
+				continue;
+			const auto& source = *record.source;
+			const auto& data = *record.raster;
 			const bool particle = !source.particleSources.empty();
 			if (source.light.runtimeIdentity ||
 				!(source.prepared || (particle && frame->particleDetectionEnabled)) ||
@@ -1187,32 +1207,39 @@ namespace NativeLLF
 			for (size_t i = 0; i < count; ++i)
 				excluded[eligible[i].index] = true;
 			auto gameplay = std::make_shared<GameplayInventory>();
-			gameplay->sources = std::move(frame->sources);
-			gameplay->raster = std::move(frame->raster);
-			gameplay->sourceIndices = frame->sourceIndices;
+			auto sources = std::move(frame->sources);
+			auto raster = std::move(frame->raster);
+			gameplay->sourceIndices = std::move(frame->sourceIndices);
+			gameplay->slots.resize(sources.size());
+			gameplay->sources.reserve(count);
+			gameplay->raster.reserve(count);
 			frame->sources.clear();
 			frame->raster.clear();
-			frame->sources.reserve(gameplay->sources.size() - count);
-			frame->raster.reserve(gameplay->raster.size() - count);
-			std::vector<uint32_t> remap(gameplay->sources.size(), UINT32_MAX);
+			frame->sourceIndices.clear();
+			frame->sources.reserve(sources.size() - count);
+			frame->raster.reserve(raster.size() - count);
+			frame->sourceIndices.reserve(gameplay->sourceIndices.size());
 			frame->preparedCount = frame->particleCount = 0;
-			for (size_t i = 0; i < gameplay->sources.size(); ++i) {
+			for (size_t i = 0; i < sources.size(); ++i) {
+				auto& source = sources[i];
 				if (excluded[i]) {
-					const auto& source = gameplay->sources[i];
 					if (source.prepared && !source.light.runtimeIdentity && source.light.referenceID)
 						frame->adaptiveExcludedPrepared.insert(source.light.referenceID);
+					gameplay->slots[i] = { uint32_t(gameplay->sources.size()), true };
+					gameplay->sources.push_back(std::move(source));
+					gameplay->raster.push_back(raster[i]);
 					continue;
 				}
-				remap[i] = uint32_t(frame->sources.size());
-				const auto& source = gameplay->sources[i];
+				gameplay->slots[i] = { uint32_t(frame->sources.size()), false };
 				frame->preparedCount += source.prepared ? 1u : 0u;
 				frame->particleCount += !source.particleSources.empty() ? 1u : 0u;
-				frame->sources.push_back(source);
-				frame->raster.push_back(gameplay->raster[i]);
+				frame->sources.push_back(std::move(source));
+				frame->raster.push_back(raster[i]);
 			}
-			// Keep excluded aliases present with an invalid visual index so strict geometry cannot reintroduce them.
-			for (auto& [identity, index] : frame->sourceIndices)
-				index = index < remap.size() ? remap[index] : UINT32_MAX;
+			// Preserve original gameplay aliases and explicitly invalidate excluded visual aliases.
+			for (const auto& [identity, index] : gameplay->sourceIndices)
+				frame->sourceIndices.emplace(identity, index < gameplay->slots.size() && !gameplay->slots[index].excluded ?
+					gameplay->slots[index].index : UINT32_MAX);
 			frame->gameplay = std::move(gameplay);
 			frame->adaptiveExcluded = uint32_t(count);
 		}
@@ -1768,7 +1795,7 @@ namespace NativeLLF
 							if (compatibleVisual) {
 								const auto old = visual->gameplay->sourceIndices.find(identity);
 								const auto current = visual->sourceIndices.find(identity);
-								excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->sources.size() &&
+								excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->slots.size() &&
 									current != visual->sourceIndices.end() && current->second == UINT32_MAX;
 							}
 							const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,

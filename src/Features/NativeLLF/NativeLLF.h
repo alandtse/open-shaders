@@ -46,9 +46,11 @@ namespace NativeLLF
 		uint64_t contextEpoch = 0;
 	};
 
-	// Gameplay retains the full grouped light inventory when rendering admission removes emitters.
+	// Gameplay keeps only excluded records and maps the original grouped order to shared visual or excluded slots.
 	struct GameplayInventory
 	{
+		struct Slot { uint32_t index = 0; bool excluded = false; };
+		std::vector<Slot> slots;
 		std::vector<Source> sources;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::unordered_map<uint64_t, uint32_t> sourceIndices;
