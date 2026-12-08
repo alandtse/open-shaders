@@ -269,7 +269,6 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			if (directionalAmbientColor.z > 0.0)
 				maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
 			directionalAmbientColor *= maxScale;
-
 		}
 #	endif
 		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);

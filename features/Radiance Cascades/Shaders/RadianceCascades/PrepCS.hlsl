@@ -34,7 +34,7 @@ Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid vie
 
 RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
 RWTexture2D<float4> OutRadiance : register(u1);
-RWTexture2D<float2> OutDepthSlope : register(u2);    // change of 1 / view z per work pixel in x and y, relative to its value
+RWTexture2D<float2> OutDepthSlope : register(u2);  // change of 1 / view z per work pixel in x and y, relative to its value
 
 static const float kMaxSlope = 0.1;
 
@@ -202,5 +202,4 @@ float RelativeSlope(float centre, float before, float after)
 	if (any(isnan(radiance)) || any(isinf(radiance)))
 		radiance = 0;
 	OutRadiance[dtid.xy] = float4(min(max(radiance, 0), 65504.0) * coverage, coverage);
-
 }
