@@ -817,12 +817,13 @@ def collect_feature_struct_fields(
                 return dict(structs.get(struct_name, {}))
             merged: dict[str, str] = {}
             for base in feature_bases.get(feature_class, {}).get(struct_name, []):
+                base = base.lstrip(":")
                 base_name = base.split("::")[-1]
                 # A qualified external base must be resolved by its full name.
                 # In particular, ParticleLighting::Settings is not the feature's
                 # own nested Settings, even though their short names coincide.
                 if "::" in base and not base.startswith(f"{feature_class}::"):
-                    merged.update((external_fields or {}).get(base.lstrip(":"), {}))
+                    merged.update((external_fields or {}).get(base, {}))
                 elif base_name in structs:
                     merged.update(resolve_fields(base_name, active | {struct_name}))
             merged.update(structs.get(struct_name, {}))

@@ -1,4 +1,5 @@
 #include "ParticleLightPipeline.h"
+#include "LightingOwnership.h"
 
 #include "Feature.h"
 #include "Features/LightLimitFix/RadiusMath.h"
@@ -604,7 +605,7 @@ namespace ParticleLighting
 		info.billboard = a_reference.billboard;
 		info.node.reset(a_pass->geometry);
 		if (!info.billboard)
-			info.data = static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData;
+			LightingOwnership::CapturePayload(info.data, static_cast<RE::NiParticleSystem*>(a_pass->geometry)->GetParticlesRuntimeData().particleData);
 		info.color = color;
 		info.radiusMult = config.radiusMult;
 
@@ -612,10 +613,7 @@ namespace ParticleLighting
 		{
 			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
 			constexpr std::size_t kMaxQueuedParticleLights = static_cast<std::size_t>(MAX_LIGHTS) * 16u;
-			if (queuedParticleLights.size() < kMaxQueuedParticleLights) {
-				queuedParticleLights.push_back(std::move(info));
-				enqueued = true;
-			}
+			enqueued = LightingOwnership::TryEnqueue(queuedParticleLights, info, kMaxQueuedParticleLights);
 		}
 
 		return enqueued;
@@ -714,7 +712,7 @@ namespace ParticleLighting
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
-				if (const auto& particleData = particleLight.data; particleData && particleSystem->GetParticlesRuntimeData().particleData.get() == particleData.get()) {
+				if (auto* particleData = LightingOwnership::PayloadForCollection(particleLight.data, particleSystem->GetParticlesRuntimeData().particleData)) {
 					auto& particleSystemRuntimeData = particleSystem->GetParticleSystemRuntimeData();
 					auto& particleRuntimeData = particleData->GetParticlesRuntimeData();
 
@@ -809,7 +807,7 @@ namespace ParticleLighting
 				auto position = particleLight.node->world.translate;
 				for (int eye = 0; eye < eyeCount; ++eye) {
 					const auto relative = position - eyePositions[eye];
-					light.positionWS[eye].data = { relative.x, relative.y, relative.z };
+					light.positionWS[eye].data = float3{ relative.x, relative.y, relative.z };
 				}
 
 				light.lightFlags.set(LightFlags::Simple);
