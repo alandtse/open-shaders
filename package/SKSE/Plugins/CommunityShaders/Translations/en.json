@@ -1014,6 +1014,7 @@
     "feature.detail_maps.key_feature_2": "Rules match texture paths to detail sets",
     "feature.detail_maps.key_feature_3": "Fades out with distance and costs nothing on other draws",
     "feature.detail_maps.key_feature_4": "Needs the separate Detailed Maps pack from Nexus (mod 197436)",
+    "feature.detail_maps.match_count": "Rule matches last frame",
     "feature.detail_maps.name": "Detail Maps",
     "feature.detail_maps.normal_strength": "Bump Strength",
     "feature.detail_maps.pack_missing": "No detail sets or rules found. Install Detailed Maps.",

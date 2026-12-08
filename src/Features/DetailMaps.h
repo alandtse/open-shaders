@@ -95,5 +95,7 @@ private:
 	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
 	uint32_t passCount = 0;
 	uint32_t lastPassCount = 0;
+	uint32_t matchCount = 0;
+	uint32_t lastMatchCount = 0;
 	bool swapped = false;
 };

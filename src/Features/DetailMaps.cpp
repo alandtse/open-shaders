@@ -169,6 +169,7 @@ void DetailMaps::DrawSettings()
 	ImGui::Text("%s: %zu", T(TKEY("set_count"), "Detail sets"), sets.size());
 	ImGui::Text("%s: %zu", T(TKEY("rule_count"), "Rules"), rules.size());
 	ImGui::Text("%s: %u", T(TKEY("pass_count"), "Detail draws last frame"), lastPassCount);
+	ImGui::Text("%s: %u", T(TKEY("match_count"), "Rule matches last frame"), lastMatchCount);
 	for (const auto& error : ruleErrors)
 		ImGui::TextColored(Util::Colors::GetError(), "%s", error.c_str());
 }
@@ -280,7 +281,10 @@ int32_t DetailMaps::FindRule(RE::BSRenderPass* a_pass)
 		return NoMatch;
 	RE::BSTextureSet* set = material->textureSet.get();
 	const char* setPath = set ? set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
-	return ruleCache.Find(diffuse, diffuse->name, set, setPath, [this](const char* a_path) { return MatchRule(a_path); });
+	return ruleCache.Find(diffuse, diffuse->name, set, setPath, [this](const char* a_path) {
+		++matchCount;
+		return MatchRule(a_path);
+	});
 }
 
 bool DetailMaps::ShouldPrecompile(uint32_t a_descriptor) const
@@ -383,6 +387,8 @@ void DetailMaps::Prepass()
 {
 	lastPassCount = passCount;
 	passCount = 0;
+	lastMatchCount = matchCount;
+	matchCount = 0;
 }
 
 void DetailMaps::Reset()
@@ -406,7 +412,7 @@ void DetailMaps::RegisterUxActions()
 	FEATURE_COMMAND("openPackPage", "Open the Detailed Maps Nexus page, like the Get Detailed Maps button.", [](Feature*, const json&) {
 		Util::FileHelpers::OpenWithShell(PackUrl);
 	});
-	FEATURE_RENDER_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws last frame and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
+	FEATURE_RENDER_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws and rule matches last frame (0 once warm), and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
 		return static_cast<const DetailMaps*>(a_self)->BuildStatus();
 	});
 }
@@ -418,6 +424,7 @@ json DetailMaps::BuildStatus() const
 		{ "rules", rules.size() },
 		{ "errors", ruleErrors },
 		{ "detailDrawsLastFrame", lastPassCount },
+		{ "ruleMatchesLastFrame", lastMatchCount },
 		{ "packMissing", loaded && !HasContent() },
 	};
 }
