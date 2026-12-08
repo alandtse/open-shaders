@@ -3,8 +3,10 @@
 #include "NightEye.h"
 
 #include <DDSTextureLoader.h>
+#include <dxgi1_4.h>
 
 #include "Features/HDRDisplay.h"
+#include "Features/Upscaling.h"
 #include "I18n/I18n.h"
 #include "Profiler.h"
 #include "State.h"
@@ -535,15 +537,72 @@ void NightEye::OnWorldPostProcessed(RE::RENDER_TARGET a_output)
 		return;
 
 	const auto& target = globals::game::renderer->GetRuntimeData().renderTargets[a_output];
-	if (!target.texture || !target.RTV) {
+	auto* texture = reinterpret_cast<ID3D11Texture2D*>(target.texture);
+	auto* view = reinterpret_cast<ID3D11RenderTargetView*>(target.RTV);
+	winrt::com_ptr<ID3D11Texture2D> ownedTexture;
+	winrt::com_ptr<ID3D11RenderTargetView> ownedView;
+	const char* outputSource = "registered render target";
+
+	// Some backends expose the framebuffer only as an RTV. GetResource provides
+	// the exact texture the render pass wrote to; do not assume .texture is set.
+	if (view && !texture) {
+		winrt::com_ptr<ID3D11Resource> resource;
+		view->GetResource(resource.put());
+		ownedTexture = resource.try_as<ID3D11Texture2D>();
+		texture = ownedTexture.get();
+		outputSource = "render target RTV resource";
+	}
+	if (texture && !view && globals::d3d::device) {
+		if (SUCCEEDED(globals::d3d::device->CreateRenderTargetView(texture, nullptr, ownedView.put()))) {
+			view = ownedView.get();
+			outputSource = "render target texture";
+		}
+	}
+
+	// In a standard D3D11 SDR session, kFRAMEBUFFER may point at a swap-chain
+	// surface that Skyrim does not expose through its render target table. Only
+	// use this fallback when the D3D12 frame-generation swap chain is inactive:
+	// its present path has a separate wrapped scene/UI ownership model.
+	if ((!texture || !view) && a_output == RE::RENDER_TARGETS::kFRAMEBUFFER &&
+	    globals::d3d::swapChain && globals::d3d::device &&
+	    !globals::features::upscaling.d3d12SwapChainActive) {
+		UINT bufferIndex = 0;
+		winrt::com_ptr<IDXGISwapChain3> swapChain3;
+		if (SUCCEEDED(globals::d3d::swapChain->QueryInterface(IID_PPV_ARGS(swapChain3.put()))))
+			bufferIndex = swapChain3->GetCurrentBackBufferIndex();
+
+		winrt::com_ptr<ID3D11Texture2D> backBuffer;
+		winrt::com_ptr<ID3D11RenderTargetView> backBufferView;
+		const HRESULT result = globals::d3d::swapChain->GetBuffer(bufferIndex, IID_PPV_ARGS(backBuffer.put()));
+		if (SUCCEEDED(result) && backBuffer &&
+		    SUCCEEDED(globals::d3d::device->CreateRenderTargetView(backBuffer.get(), nullptr, backBufferView.put()))) {
+			ownedTexture = std::move(backBuffer);
+			ownedView = std::move(backBufferView);
+			texture = ownedTexture.get();
+			view = ownedView.get();
+			outputSource = "D3D11 swap-chain backbuffer";
+		}
+	}
+
+	if (!texture || !view) {
 		static bool warnedMissingTarget = false;
 		if (!warnedMissingTarget) {
-			logger::warn("[NightEye] Postprocessing target {} has no renderable texture/RTV", lastSceneOutput);
+			logger::warn("[NightEye] Scene output {} unavailable (texture={}, RTV={}, D3D12 swap chain={}); keeping vanilla Night Eye",
+				lastSceneOutput, target.texture != nullptr, target.RTV != nullptr,
+				globals::features::upscaling.d3d12SwapChainActive);
 			warnedMissingTarget = true;
 		}
 		return;
 	}
-	if (RenderPostProcess(reinterpret_cast<ID3D11Texture2D*>(target.texture), reinterpret_cast<ID3D11RenderTargetView*>(target.RTV))) {
+	static bool loggedSource = false;
+	if (!loggedSource) {
+		D3D11_TEXTURE2D_DESC description{};
+		texture->GetDesc(&description);
+		logger::info("[NightEye] Scene composite source: {} (target {}, {}x{}, format {})",
+			outputSource, lastSceneOutput, description.Width, description.Height, static_cast<unsigned int>(description.Format));
+		loggedSource = true;
+	}
+	if (RenderPostProcess(texture, view)) {
 		lastDrawnFrame = state->frameCount;
 		static bool loggedFirstDraw = false;
 		if (!loggedFirstDraw) {
