@@ -783,7 +783,10 @@ def parse_struct_bases(declaration_tail: str) -> list[str]:
     return bases
 
 
-def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
+def collect_feature_struct_fields(
+        paths: list[Path], features: dict[str, dict[str, str]],
+        external_fields: dict[str, dict[str, str]] | None = None
+        ) -> dict[str, dict[str, dict[str, str]]]:
     raw_feature_fields: dict[str, dict[str, dict[str, str]]] = {}
     feature_bases: dict[str, dict[str, list[str]]] = {}
     for path in paths:
@@ -815,7 +818,12 @@ def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[st
             merged: dict[str, str] = {}
             for base in feature_bases.get(feature_class, {}).get(struct_name, []):
                 base_name = base.split("::")[-1]
-                if base_name in structs:
+                # A qualified external base must be resolved by its full name.
+                # In particular, ParticleLighting::Settings is not the feature's
+                # own nested Settings, even though their short names coincide.
+                if "::" in base and not base.startswith(f"{feature_class}::"):
+                    merged.update((external_fields or {}).get(base.lstrip(":"), {}))
+                elif base_name in structs:
                     merged.update(resolve_fields(base_name, active | {struct_name}))
             merged.update(structs.get(struct_name, {}))
             resolved[struct_name] = merged
@@ -4839,10 +4847,16 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     }
     settings_component_classes.update(child.child_class for child in serialized_components)
     settings_component_classes.update(child_type.split("::")[-1] for _, _, child_type, _ in owned_components)
-    feature_fields = collect_feature_struct_fields([p for p in src_paths if p.suffix == ".h"], features)
+    # Reuse the qualified declarations already collected from source. Never
+    # resolve an external base through an ambiguous short type name.
+    external_fields = {
+        name: fields for name, fields in struct_fields.items()
+        if "::" in name and name not in ambiguous_structs}
+    feature_fields = collect_feature_struct_fields(
+        [p for p in src_paths if p.suffix == ".h"], features, external_fields)
     component_fields = collect_feature_struct_fields(
         [p for p in src_paths if p.suffix == ".h"],
-        {child_class: {} for child_class in settings_component_classes})
+        {child_class: {} for child_class in settings_component_classes}, external_fields)
     component_members = collect_feature_member_fields(
         [p for p in src_paths if p.suffix == ".h"],
         {child_class: {} for child_class in settings_component_classes})
@@ -5380,7 +5394,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
         full_type = root_type if "::" in root_type else f"{namespace}::{root_type}"
         if not root_member or full_type not in macros:
             explicit = collect_direct_persisted_fields(
-                sources, members, collect_feature_struct_fields(headers, {child_class: {}}), enum_types)
+                sources, members, collect_feature_struct_fields(headers, {child_class: {}}, external_fields), enum_types)
             if explicit.get(child_class):
                 context = CatalogContext(feature_class, child_class, json_path_prefix=(key,),
                                          display_path_prefix=(prettify(key),))
@@ -5731,6 +5745,8 @@ namespace SceneSettingsCatalog
                 f'\t\t\tif (!candidate)\n\t\t\t\tcontinue;\n'
                 f'{joined_type_checks}\n\t\t}}')
         checks = "\n".join(part for part in [direct_checks, *component_checks] if part)
+        if not checks:
+            continue
         resolver_name = f"Resolve{feature_class}SceneSettingControl"
         feature_blocks.append(f'''\tconst SceneSettingsCatalog::SettingMetadata* {resolver_name}(
 \t\tFeature* feature, const void* valueAddress)
