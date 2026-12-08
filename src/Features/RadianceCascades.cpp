@@ -47,9 +47,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorStrength,
 	InteriorBlend,
 	InteriorScreenReach,
-	InteriorAmbientBounce,
-	OutdoorCache,
-	OutdoorStrength)
+	InteriorAmbientBounce)
 
 #define I18N_KEY_PREFIX "feature.radiance_cascades."
 
@@ -151,7 +149,6 @@ void RadianceCascades::ValidateSettings()
 	settings.MultiBounce = Util::ClampFinite(settings.MultiBounce, 0.0f, 1.0f, Settings{}.MultiBounce);
 	settings.InteriorStrength = std::clamp(settings.InteriorStrength, 0.0f, 10.0f);
 	settings.InteriorBlend = std::clamp(settings.InteriorBlend, 0.02f, 1.0f);
-	settings.OutdoorStrength = Util::ClampFinite(settings.OutdoorStrength, 0.0f, 1.0f, Settings{}.OutdoorStrength);
 	settings.InteriorScreenReach = Util::ClampFinite(settings.InteriorScreenReach, 0.0f, 2048.0f, Settings{}.InteriorScreenReach);
 	settings.InteriorAmbientBounce = Util::ClampFinite(settings.InteriorAmbientBounce, 0.0f, 1.0f, Settings{}.InteriorAmbientBounce);
 }
@@ -276,11 +273,6 @@ void RadianceCascades::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("interior_blend"), "Interior Response"), &settings.InteriorBlend, 0.02f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_blend_tooltip"), "How fast interior probes follow changes in lighting. Lower is steadier, higher reacts faster to lights turning on or off."));
-
-	ImGui::Checkbox(T(TKEY("outdoor_cache"), "Outdoor World Cache"), &settings.OutdoorCache);
-	ImGui::SliderFloat(T(TKEY("outdoor_strength"), "Outdoor Cache Strength"), &settings.OutdoorStrength, 0.0f, 1.0f, "%.2f");
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("outdoor_cache_tooltip"), "Experimental additive off-screen radiance cache; may double count exterior lighting."));
 
 	ValidateSettings();
 }
@@ -718,7 +710,7 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 
 bool RadianceCascades::InteriorLayerActive() const
 {
-	return (Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS &&
+	return settings.InteriorLayer && Util::IsInterior() && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS &&
 	       interiorKeys && interiorAccums && interiorBins && interiorProbes && interiorCycles && interiorFaces[5] && interiorInfo;
 }
 
@@ -1106,7 +1098,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	} else if (!settings.FarLayer) {
 		texFar.reset();
 	}
-	if ((Util::IsInterior() ? settings.InteriorLayer : settings.OutdoorCache) && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && !interiorKeys) {
+	if (settings.InteriorLayer && Util::IsInterior() && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && !interiorKeys) {
 		try {
 			SetupInteriorResources();
 		} catch (...) {
@@ -1118,10 +1110,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			interiorInfo.reset();
 			for (auto& tex : interiorFaces)
 				tex.reset();
-			if (Util::IsInterior())
-				settings.InteriorLayer = false;
-			else
-				settings.OutdoorCache = false;
+			settings.InteriorLayer = false;
 			logger::warn("[RadianceCascades] Interior layer allocation failed; disabled");
 		}
 	}
@@ -1177,16 +1166,15 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	previousInteriorActive = interiorActive;
 	previousTerrainActive = terrainActive;
 	previousMeasureAlbedo = measureAlbedo;
-	cb.OutdoorCacheActive = interiorActive && !inInterior;
 	cb.InteriorEnabled = interiorActive ? 1u : 0u;
-	cb.InteriorStrength = inInterior ? settings.InteriorStrength : settings.OutdoorStrength;
+	cb.InteriorStrength = settings.InteriorStrength;
 	cb.InteriorBlend = settings.InteriorBlend;
-	cb.InteriorReach = interiorActive && inInterior ? settings.InteriorScreenReach : 0.0f;
+	cb.InteriorReach = interiorActive ? settings.InteriorScreenReach : 0.0f;
 	const bool replaceAmbient = settings.ReplaceAmbient && LightsScene();
 	if (replaceAmbient)
 		cb.AmbientBounce = Util::IsInterior() ? settings.InteriorAmbient : settings.ExteriorAmbient;
 	else
-		cb.AmbientBounce = interiorActive && inInterior ? settings.InteriorAmbientBounce : 1.0f;
+		cb.AmbientBounce = interiorActive ? settings.InteriorAmbientBounce : 1.0f;
 	if (LightsScene() != previousLightsScene || replaceAmbient != previousReplaceAmbient || cb.AmbientBounce != previousAmbientBounce) {
 		hasHistory = false;
 		interiorNeedsReset = true;
@@ -1443,8 +1431,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		for (int f = 0; f < 6; ++f)
 			probeSources.interiorFaces[f] = interiorFaces[f]->srv.get();
 		probeSources.interiorInfo = interiorInfo->srv.get();
-		probeSources.interiorStrength = inInterior ? settings.InteriorStrength : settings.OutdoorStrength;
-		probeSources.outdoor = !inInterior;
+		probeSources.interiorStrength = settings.InteriorStrength;
 	}
 	if (farActive) {
 		probeSources.farLayer = texFar->srv.get();

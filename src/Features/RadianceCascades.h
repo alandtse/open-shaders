@@ -60,7 +60,6 @@ struct RadianceCascades : public Feature
 		float farSky = 0;
 		float farBounce = 0.2f;
 		float interiorStrength = 0;
-		bool outdoor = false;
 		uint frame = 0;
 	};
 	const ProbeSources& GetProbeSources() const { return probeSources; }
@@ -147,8 +146,6 @@ struct RadianceCascades : public Feature
 		float InteriorAmbient = 0.25f;       ///< Share of the game's ambient left indoors under ReplaceAmbient.
 		float ExteriorAmbient = 1.0f;        ///< Share of the game's ambient left outdoors under ReplaceAmbient; FarSky returns the sky through the far layer.
 		float MultiBounce = 0.5f;            ///< Share of last frame's indirect light that bounces again.
-		bool OutdoorCache = false;
-		float OutdoorStrength = 0.25f;
 	} settings;
 
 private:
@@ -206,7 +203,7 @@ private:
 		float InteriorReach;
 		uint FarZenithEnabled;
 		uint FarCoverageEnabled;
-		uint OutdoorCacheActive;
+		uint _padInterior;
 		int AlbedoOrigin[2];
 		int AlbedoPrevOrigin[2];
 	};

@@ -554,8 +554,6 @@ void RadianceReflections::Draw()
 	// carry it, where the world probes alone drift as their surface cache ages out of view.
 	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && &probes != &noProbes ? rc.GetCompositeSRV() : nullptr;
 	cb.ProbeFlags = settings.WorldProbes ? ((probes.interiorInfo ? 1u : 0u) | (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u)) : 0u;
-	if (settings.WorldProbes && probes.outdoor)
-		cb.ProbeFlags |= 8u;
 	auto& terrain = globals::features::terrainShadows;
 	const bool terrainReady = settings.Terrain && !Util::IsInterior() && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
 	ID3D11ShaderResourceView* terrainHeight = terrainReady ? terrain.texHeightMap->srv.get() : nullptr;

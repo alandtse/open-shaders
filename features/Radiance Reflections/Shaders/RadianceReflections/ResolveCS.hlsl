@@ -33,13 +33,11 @@ float3 HitRadiance(float2 hitUV)
 	return luminance > maxLuminance ? radiance * (maxLuminance / luminance) : radiance;
 }
 
-// The cache can be incomplete. Outdoors it contributes at most half of the unresolved ray,
-// leaving real terrain and cubemap coverage available beyond the local clipmap.
+// Interior probes cover cached directions indoors; terrain, capture and far-layer
+// fallbacks fill the remaining coverage.
 float4 ReflectionFallback(float3 P, float3 N, float3 R, float3 probeDir, float roughness, out float terrainT, out float terrainShare, out float captureShare)
 {
 	float4 cached = ProbeReflection(P, N, probeDir, true, false);
-	if (ProbeFlags & 8u)
-		cached *= 0.5;
 	terrainT = 0;
 	float4 terrain = 0;
 	[branch] if (cached.a < 0.999) terrain = TerrainReflection(P, N, R, roughness, terrainT);

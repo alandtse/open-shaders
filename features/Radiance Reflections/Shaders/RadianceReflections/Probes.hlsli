@@ -4,9 +4,9 @@
 // walkway does not reflect open sky. Each probe is an ambient cube, already a wide lobe, which suits
 // the rough and missed directions it serves.
 //
-// Interior layer: the world cache's camera-following clipmap (run indoors and out). Where it runs it
-// covers every direction, faded out toward the clipmap's edge. The far layer fills what the fade
-// leaves when it carries the sky (FarSky > 0); otherwise the rest stays with the cubemap.
+// Interior layer: the world cache's camera-following clipmap runs indoors only. It covers cached
+// directions, faded out toward the clipmap's edge. Outdoors the far layer contributes when it
+// carries the sky (FarSky > 0); the remaining share is left for the other fallbacks.
 // Mirrors InteriorRadiance in RadianceCascades/CascadeCS.hlsl, the probe info packing in
 // RadianceCascades/Interior.hlsli and FarLightMS in RadianceCascades/FarLayer.hlsli, and the
 // constants they use.

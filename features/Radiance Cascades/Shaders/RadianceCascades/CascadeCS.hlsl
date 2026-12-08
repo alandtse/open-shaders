@@ -399,14 +399,10 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 				const float meanCosine = openCosine / openShare;
 				const float3 direction = meanCosine * N + sqrt(saturate(1.0 - meanCosine * meanCosine)) * SliceTangent(P, N, rayStep);
 				float3 L;
-				[branch] if (InteriorEnabled && !OutdoorCacheActive)
+				[branch] if (InteriorEnabled)
 					L = InteriorRadiance(P, N, direction);
 				else
-				{
-					L = outdoorOffscreen ? OffscreenRadiance(P, N, direction, jitter) : 0;
-					if (OutdoorCacheActive)
-						L += InteriorRadiance(P, N, direction);
-				}
+					L = OffscreenRadiance(P, N, direction, jitter);
 				merged += openCosine * L;
 				moment += float4(direction, 1.0) * (dot(L, kLuminance) * openShare);
 			}
@@ -421,14 +417,10 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		const float meanCosine = 0.5 * (1.0 + sqrt(saturate(1.0 - 2.0 * share)));
 		const float3 direction = meanCosine * N + sqrt(1.0 - meanCosine * meanCosine) * SliceTangent(P, N, rayStep);
 		float3 L = 0;
-		[branch] if (InteriorEnabled && !OutdoorCacheActive)
+		[branch] if (InteriorEnabled)
 			L = InteriorRadiance(P, N, direction);
 		else if (outdoorOffscreen)
-		{
 			L = OffscreenRadiance(P, N, direction, jitter);
-		}
-		if (OutdoorCacheActive)
-			L += InteriorRadiance(P, N, direction);
 		merged += share * L;
 		moment += float4(direction, 1.0) * (dot(L, kLuminance) * 2.0 * share);
 	}

@@ -66,7 +66,7 @@ cbuffer RCPerPass : register(b1)
 	float InteriorReach;  // indoors, distance past which the screen trace leaves light to the interior probes; 0 = no limit
 	uint FarZenithEnabled;
 	uint FarCoverageEnabled;
-	uint OutdoorCacheActive;
+	uint _padInterior;
 
 	int2 AlbedoOrigin;      // world cell of the albedo map's lowest corner this frame
 	int2 AlbedoPrevOrigin;  // the same last frame; texels now holding another cell start over
