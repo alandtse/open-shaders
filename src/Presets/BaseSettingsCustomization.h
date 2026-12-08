@@ -9,7 +9,7 @@ namespace BaseSettingsCustomization
 	{
 		if (values.is_object()) {
 			for (const auto& [key, value] : values.items())
-				if (!key.starts_with('_'))
+				if (!key.starts_with('_') || (!path.empty() && !path.parent_pointer().empty()))
 					AddSource(sources, provider, value, path / key);
 		} else if (!path.empty())
 			sources[path.to_string()][provider] = values;

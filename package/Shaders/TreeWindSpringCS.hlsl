@@ -3,6 +3,7 @@
 #include "Common/SharedData.hlsli"
 #include "Common/TransientWindCulling.hlsli"
 #include "Common/TreeWindSpring.hlsli"
+#include "Common/WindConstants.hlsli"
 #include "Common/WindField.hlsli"
 
 Texture2D<float2> PreviousResponse : register(t0);

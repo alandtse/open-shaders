@@ -70,7 +70,7 @@ namespace Util::Settings
 	/**
 	 * @brief Erases the keys of incoming that known has no counterpart for, or holds with another type,
 	 * recursing into groups. Either one would make the feature's LoadSettings throw or drop it.
-	 * @param incoming Partial settings object to prune; `_`-prefixed metadata keys are kept.
+	 * @param incoming Partial settings object to prune; top-level `_`-prefixed metadata keys are kept.
 	 * @param known Canonical settings blob, as written by the feature's SaveSettings.
 	 * @param prefix Dotted path of incoming within the whole blob.
 	 * @param unknownKeys Receives the erased paths; a type mismatch is marked as such.

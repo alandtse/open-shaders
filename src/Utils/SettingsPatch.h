@@ -37,6 +37,8 @@ namespace Util::Settings
 	 * @return Changed values shaped like a_override; empty when they match.
 	 */
 	json BuildUserOverride(const json& a_current, const json& a_override);
+	/** @brief Returns added and changed values relative to a complete settings snapshot. */
+	json BuildSettingsDelta(const json& current, const json& baseline);
 	/** @brief Compares a control with its stored value, including numeric flags. */
 	bool ControlValuesEqual(const json& current, const json& target);
 	/** @brief Compares displayed values at control precision, including small slider edits. */
@@ -51,6 +53,10 @@ namespace Util::Settings
 	void MergeSettings(json& target, const json& overlay);
 	/** @brief Validates a known setting's JSON type and numeric range. */
 	bool IsCompatibleSettingValue(const json& known, const json& value);
+	/** @brief Selects schema fields for an incoming document, using declared entry types for named maps. */
+	json BuildSettingsSchema(const json& known, const json& values, const json& mapEntries);
+	/** @brief Fills empty declarations of new map entries after preset layers have merged. */
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries);
 	/** @brief Removes known settings with incompatible types while preserving unknown keys. */
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys);
 
@@ -79,8 +85,7 @@ namespace Util::Settings
 	 * @param a_feature Feature whose settings are being patched.
 	 * @param a_patch Partial settings object; unrecognized keys are rejected (see o_unknownKeys)
 	 *        rather than silently dropped.
-	 * @param o_unknownKeys Filled with dotted-path keys a_patch names that the feature's
-	 *        SaveSettings blob doesn't, when this returns false.
+	 * @param o_unknownKeys Filled with paths the feature's settings schema rejects.
 	 * @return False (nothing applied) if a_patch names any unrecognized key; true otherwise.
 	 * @note Main/render thread only -- calls the feature's SaveSettings/LoadSettings directly.
 	 */

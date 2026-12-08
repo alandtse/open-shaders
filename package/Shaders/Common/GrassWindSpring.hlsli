@@ -3,6 +3,7 @@
 
 #include "Common/DampedSpring.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/WindConstants.hlsli"
 
 namespace GrassWindSpring
 {

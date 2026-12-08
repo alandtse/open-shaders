@@ -3,6 +3,7 @@
 
 #include "Common/Math.hlsli"
 #include "Common/Permutation.hlsli"
+#include "Common/WindConstants.hlsli"
 
 namespace GrassWind
 {

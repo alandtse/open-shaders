@@ -166,7 +166,7 @@
     "cs_editor.enable_inherit_from_parent": "Enable Inherit From Parent",
     "cs_editor.enable_inherit_tooltip": "Show inherit from parent options in weather widgets",
     "cs_editor.enabled_badge": "[Enabled]",
-    "cs_editor.exit_free_camera": "Exit Free Camera (right-click or {key})",
+    "cs_editor.exit_free_camera": "Resume Free Camera ({key} to exit)",
     "cs_editor.exit_play_mode": "Exit Play Mode (right-click or {key})",
     "cs_editor.export_preset": "Export Preset...",
     "cs_editor.face_target": "Face Target",
