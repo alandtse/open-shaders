@@ -227,6 +227,7 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 	void Reset() override;
 	void DataLoaded() override;
 	void OnLoadingMenuEvent(bool opening) override;
+	bool WantsLoadingMenuEvent() const override { return true; }
 	void OnSceneTransitionReset(bool opening) override;
 	void OnRuntimeDisabled() override;
 	// Returns current geometry residency without traversing engine objects.

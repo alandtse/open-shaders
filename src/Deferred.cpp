@@ -990,12 +990,17 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	globals::deferred->EarlyPrepasses();
 };
 
+void Deferred::Hooks::InstallDepthPrepassHook()
+{
+	if (!globals::game::isVR && !Feature::GetDepthPrepassReadyHookFeatures().empty())
+		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
+}
+
 void Deferred::Hooks::Main_RenderShadowmasks::thunk(bool a1)
 {
 	if (auto* state = globals::game::graphicsState) {
-		static const bool hasDepthHooks = !Feature::GetDepthPrepassReadyHookFeatures().empty();
 		static uint32_t lastFrame = UINT32_MAX;
-		if (hasDepthHooks && state->GetFrameCount() != lastFrame) {
+		if (state->GetFrameCount() != lastFrame) {
 			lastFrame = state->GetFrameCount();
 			Feature::ApplyDepthPrepassReadyHooks();
 		}

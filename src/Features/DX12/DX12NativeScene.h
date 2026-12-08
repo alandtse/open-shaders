@@ -75,6 +75,7 @@ struct DX12NativeScene final : OverlayFeature
 	// Frame-wide policy established before SCM scheduling.
 	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening) override;
+	bool WantsLoadingMenuEvent() const override { return true; }
 	void OnSceneTransitionReset(bool a_opening) override;
 	void OnRuntimeDisabled() override;
 	// Submit once the world camera and ordered light inventory are available.

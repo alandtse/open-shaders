@@ -286,6 +286,7 @@ public:
 	virtual void OnSceneTransitionReset(bool /*opening*/) {}
 	/** @brief Main-thread loading notification; publish immutable data only, never mutate render-owned state. */
 	virtual void OnLoadingMenuEvent(bool /*opening*/) {}
+	virtual bool WantsLoadingMenuEvent() const { return false; }
 	virtual void DrawSettings() {}
 
 	/**
