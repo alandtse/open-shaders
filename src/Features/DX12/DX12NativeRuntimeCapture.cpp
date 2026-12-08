@@ -4,6 +4,7 @@
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
+#include "Utils/TracyZones.h"
 
 #include <algorithm>
 #include <bit>
@@ -85,6 +86,8 @@ namespace DX12Native
 	{
 		std::unique_lock lock(mutex);
 		closing = true;
+		outstanding -= staged.size();
+		staged.clear();
 		++generation;
 		Invalidate();
 		finished.wait(lock, [&] { return outstanding == 0; });
@@ -93,6 +96,8 @@ namespace DX12Native
 	void RuntimeGeometryCapture::Reset()
 	{
 		std::scoped_lock lock(mutex);
+		outstanding -= staged.size();
+		staged.clear();
 		++generation;
 		Invalidate();
 		captured.clear();
@@ -179,6 +184,8 @@ namespace DX12Native
 			if (closing)
 				return;
 			if (activeCenter != center || activeSize != grid->size) {
+				outstanding -= staged.size();
+				staged.clear();
 				++generation;
 				Invalidate();
 				activeCenter = center;
@@ -282,30 +289,62 @@ namespace DX12Native
 			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
 			packet.generation = admittedGeneration;
+			packet.objectKey = objectKey;
+			bool flush = false;
 			{
 				std::scoped_lock lock(mutex);
 				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
-				// One in-flight packet per object preserves pose order while independent meshes decode in parallel.
-				transferred = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, objectKey, packet = std::move(packet)] {
-					bool keep = false;
-					const SKSE::stl::scope_exit completion([&]() noexcept {
-						Complete(packet.generation, objectKey, packet.identity, keep);
-					});
-					try {
-						if (globals::game::quitGame) {
-							scheduler->RecordCancellation(DX12::TaskLane::RuntimeGeometry);
-							return;
-						}
-						keep = Process(packet);
-					} catch (...) {
-						logger::warn("[DX12] Runtime geometry conversion failed");
-					}
-				});
+				// Borrowed engine arrays have already been copied; only immutable packets enter the batch.
+				staged.push_back(std::move(packet));
+				transferred = true;
+				flush = staged.size() >= kPacketsPerBatch;
 			}
+			if (flush)
+				Flush();
 		} catch (...) {
 			// The reservation guard releases failed/canceled observations.
 		}
+	}
+
+	void RuntimeGeometryCapture::Flush()
+	{
+		std::shared_ptr<std::vector<Packet>> batch;
+		try {
+			std::scoped_lock lock(mutex);
+			if (closing || staged.empty())
+				return;
+			batch = std::make_shared<std::vector<Packet>>();
+			batch->swap(staged);
+		} catch (...) {
+			return;
+		}
+		const auto scheduler = DX12::PeekTaskScheduler();
+		bool accepted = false;
+		try {
+			if (scheduler)
+				accepted = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, batch] {
+					TracyPlot("DX12.RuntimeGeometry.BatchSize", int64_t(batch->size()));
+					for (const auto& packet : *batch) {
+						bool keep = false;
+						const SKSE::stl::scope_exit completion([&]() noexcept {
+							Complete(packet.generation, packet.objectKey, packet.identity, keep);
+						});
+						try {
+							if (globals::game::quitGame) {
+								scheduler->RecordCancellation(DX12::TaskLane::RuntimeGeometry);
+								continue;
+							}
+							keep = Process(packet);
+						} catch (...) {
+							logger::warn("[DX12] Runtime geometry conversion failed");
+						}
+					}
+				});
+		} catch (...) {}
+		if (!accepted)
+			for (const auto& packet : *batch)
+				Complete(packet.generation, packet.objectKey, packet.identity, false);
 	}
 
 	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept

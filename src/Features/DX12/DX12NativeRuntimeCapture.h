@@ -45,13 +45,14 @@ namespace DX12Native
 			const std::shared_ptr<const DX12::Grid>& grid);
 		// True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock.
 		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
+		void Flush();
 		void Reject(uintptr_t object);
 		void Reset();
 
 	private:
 		struct Packet
 		{
-			uint64_t identity = 0, runtimeObjectKey = 0, generation = 0;
+			uint64_t identity = 0, runtimeObjectKey = 0, generation = 0, objectKey = 0;
 			DX12::CasterSource casterSource;
 			bool primaryReceiver = true, shadowCaster = true;
 			DX12::SubcellKey sourceCenter{};
@@ -66,6 +67,8 @@ namespace DX12Native
 
 		std::mutex mutex;
 		std::condition_variable finished;
+		static constexpr size_t kPacketsPerBatch = 8;
+		std::vector<Packet> staged;
 		size_t outstanding = 0;
 		bool closing = false;
 		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.

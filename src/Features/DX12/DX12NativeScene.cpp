@@ -600,6 +600,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		return;
 	preparedNativeFrame = frame;
 	preparedNativeScope = scope;
+	geometryCapture.Flush();
 	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS allocations and command recording run as bounded native-pool tasks.
 	if (acceleration.Start(globals::d3d::device, globals::d3d::context))
 		acceleration.Request(std::move(grid));
@@ -617,6 +618,8 @@ void DX12NativeScene::PrepareNativeFrame()
 void DX12NativeScene::OnOpaqueRasterReady()
 {
 	DispatchNativeVisibility();
+	if (IsNativeFrameReady())
+		geometryCapture.Flush();
 	// Late fallback for consumers after opaque rendering.
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
 		const auto frame = globals::game::graphicsState->GetFrameCount();
