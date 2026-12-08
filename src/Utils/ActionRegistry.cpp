@@ -113,7 +113,8 @@ namespace Util::Actions
 			return Result::InvalidArgs;
 		if (const auto it = results.find(a_ticket); it != results.end())
 			return it->second.result;
-		if (std::ranges::any_of(pending, [a_ticket](const Request& request) { return request.ticket == a_ticket; }))
+		if ((a_ticket >= inFlightFirst && a_ticket <= inFlightLast) ||
+			std::ranges::any_of(pending, [a_ticket](const Request& request) { return request.ticket == a_ticket; }))
 			return Result::Pending;
 		return Result::Expired;
 	}
@@ -175,6 +176,10 @@ namespace Util::Actions
 			std::unique_lock lock(mutex);
 			++pumpCount;
 			requests.swap(pending);
+			if (!requests.empty()) {
+				inFlightFirst = requests.front().ticket;
+				inFlightLast = requests.back().ticket;
+			}
 			std::erase_if(results, [this](const auto& entry) { return entry.second.pump + kResultLifetimePumps < pumpCount; });
 		}
 
@@ -199,6 +204,10 @@ namespace Util::Actions
 			}
 			std::unique_lock lock(mutex);
 			RecordResult(request.ticket, result);
+		}
+		if (!requests.empty()) {
+			std::unique_lock lock(mutex);
+			inFlightFirst = inFlightLast = 0;
 		}
 
 		std::vector<std::pair<std::string, ReadFn>> readers;

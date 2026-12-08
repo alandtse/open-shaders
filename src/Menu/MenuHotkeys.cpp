@@ -116,14 +116,7 @@ void Menu::RegisterPluginActions()
 	const auto toState = [](bool a_active) { return a_active ? State::Active : State::Inactive; };
 	registry.RegisterAction(
 		"menu.main", [this, toState]() { return toState(IsEnabled); },
-		[this](bool a_active) {
-			if (a_active == IsEnabled)
-				return true;
-			if (HomePageRenderer::ShouldShowFirstTimeSetup())
-				return false;
-			a_active ? Open() : Close();
-			return true;
-		});
+		[this](bool a_active) { return SetVisible(a_active) == a_active; });
 	registry.RegisterAction(
 		"menu.editor", [toState]() {
 			auto* editorWindow = EditorWindow::GetSingleton();
@@ -132,6 +125,8 @@ void Menu::RegisterPluginActions()
 			auto* editorWindow = EditorWindow::GetSingleton();
 			if (!editorWindow)
 				return false;
+			if (!a_active && editorWindow->IsInPreviewMode())
+				editorWindow->ExitPreviewMode();
 			if (editorWindow->open != a_active)
 				CSEditor::ToggleEditorWindow();
 			return editorWindow->open == a_active;

@@ -124,6 +124,8 @@ namespace Util::Actions
 		std::deque<Hotkey> hotkeys;
 		std::vector<Request> pending;
 		std::map<uint64_t, Completed> results;
+		uint64_t inFlightFirst = 0;  ///< Ticket range Pump() is applying, so Poll reports it Pending.
+		uint64_t inFlightLast = 0;
 		uint64_t nextTicket = 1;
 		uint64_t generation = 0;
 		uint64_t pumpCount = 0;

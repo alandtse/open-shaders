@@ -80,6 +80,13 @@ SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 	return true;
 }
 
+// SKSE keeps one listener per plugin handle, so CSAP and OSAP share this callback.
+void PluginApiMessageHandler(SKSE::MessagingInterface::Message* message)
+{
+	CSPluginAPI::ModMessageHandler(message);
+	OSPluginAPI::ModMessageHandler(message);
+}
+
 void MessageHandler(SKSE::MessagingInterface::Message* message)
 {
 	switch (message->type) {
@@ -87,12 +94,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			// Null sender: consumer plugins dispatch the interface request to us by name.
 			auto messaging = SKSE::GetMessagingInterface();
-			if (!messaging || !messaging->RegisterListener(nullptr, CSPluginAPI::ModMessageHandler))
+			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
 				logger::info("Registered Community Shaders API message listener during PostLoad");
-			if (!messaging || !messaging->RegisterListener(nullptr, OSPluginAPI::ModMessageHandler))
-				logger::error("Failed to register Open Shaders API message listener");
 
 			break;
 		}

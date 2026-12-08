@@ -191,6 +191,27 @@ TEST_CASE("Action requests apply on the next pump and report through their ticke
 	CHECK(registry.Poll(9999) == Result::InvalidArgs);
 }
 
+TEST_CASE("A ticket being applied polls as pending", "[osapi][actions]")
+{
+	Registry registry;
+	uint64_t first = 0;
+	uint64_t second = 0;
+	Result secondDuringSet = Result::Ok;
+	registry.RegisterAction(
+		"menu.main", [] { return State::Inactive; },
+		[&](bool) {
+			secondDuringSet = registry.Poll(second);
+			return true;
+		});
+	registry.Pump();
+	REQUIRE(registry.RequestActive("menu.main", true, first) == Result::Pending);
+	REQUIRE(registry.RequestActive("menu.main", false, second) == Result::Pending);
+	registry.Pump();
+	CHECK(secondDuringSet == Result::Pending);
+	CHECK(registry.Poll(first) == Result::Ok);
+	CHECK(registry.Poll(second) == Result::Ok);
+}
+
 TEST_CASE("Action requests are bounded and results expire", "[osapi][actions]")
 {
 	Registry registry;

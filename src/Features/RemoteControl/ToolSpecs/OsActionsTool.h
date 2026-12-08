@@ -5,7 +5,7 @@ namespace DevBenchBridge::ToolSpecs
 	/** Devbench descriptor JSON for openshaders.osactions. {brand} is expanded at registration. */
 	inline constexpr const char* kOsActionsTool =
 		R"({"description":")"
-		R"(Calls the actual SKSE OSAP "os.actions" service (IOSActionsService001, see API.md) -- the same in-process interface another plugin gets, not a re-implementation. )"
+		R"(Calls the actual SKSE OSAP os.actions service (IOSActionsService001, see API.md) -- the same in-process interface another plugin gets, not a re-implementation. )"
 		R"(Actions are named on/off targets (menu.main, menu.editor, overlay.performance, effects.enabled, effects11.enabled, effects11.editor when Effects 11 is built); hotkeys are the {brand} menu hotkey setting names. )"
 		R"(method: list returns {generation, actions:[{id,state}], hotkeys:[{id,enabled}]}; state is unavailable|inactive|active from the last frame's snapshot. )"
 		R"(request queues id+active and returns {result, ticket}; result pending means it applies next frame, so call poll with the ticket for ok|unavailable|failed. Nothing waits for a frame. )"
