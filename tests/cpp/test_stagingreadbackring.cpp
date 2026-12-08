@@ -147,6 +147,48 @@ TEST_CASE("StagingReadbackRing Reset drops pending slots unread", "[readback]")
 	CHECK(received == 0);
 }
 
+namespace
+{
+	/** @brief Copies one texel from a default-usage texture created from @p a_desc through a one-slot ring and checks it. */
+	template <class Texture, class Desc, class CreateSource>
+	void CheckTextureReadback(Device& a_device, Desc a_desc, CreateSource&& a_createSource)
+	{
+		constexpr std::uint32_t kValue = 42u;
+		winrt::com_ptr<Texture> source;
+		REQUIRE(SUCCEEDED(a_createSource(a_desc, source.put())));
+		a_device.context->UpdateSubresource(source.get(), 0, nullptr, &kValue, sizeof(kValue), sizeof(kValue));
+		a_desc.Usage = D3D11_USAGE_STAGING;
+		a_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		Util::StagingReadbackRing<Texture, 1> ring;
+		ring.Create(a_device.device.get(), a_desc, "Test::Readback%zu");
+		auto* slot = ring.Acquire();
+		REQUIRE(slot);
+		a_device.context->CopyResource(slot->resources[0].get(), source.get());
+		ring.Submit(*slot, 0);
+		std::size_t received = 0;
+		PollUntil(ring, a_device.context.get(), 1, received, [&](const auto&, auto a_mapped) {
+			CHECK(Read(a_mapped[0]) == kValue);
+			++received;
+		});
+		CHECK(received == 1);
+	}
+}
+
+TEST_CASE("StagingReadbackRing reads back 1D and 3D textures", "[readback]")
+{
+	Device d;
+	SECTION("1D")
+	{
+		CheckTextureReadback<ID3D11Texture1D>(d, D3D11_TEXTURE1D_DESC{ 1, 1, 1, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT },
+			[&](const auto& a_desc, ID3D11Texture1D** a_out) { return d.device->CreateTexture1D(&a_desc, nullptr, a_out); });
+	}
+	SECTION("3D")
+	{
+		CheckTextureReadback<ID3D11Texture3D>(d, D3D11_TEXTURE3D_DESC{ 1, 1, 1, 1, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT },
+			[&](const auto& a_desc, ID3D11Texture3D** a_out) { return d.device->CreateTexture3D(&a_desc, nullptr, a_out); });
+	}
+}
+
 TEST_CASE("StagingReadbackRing frees a slot whose Map fails outright and reports the failure", "[readback]")
 {
 	Device d;
