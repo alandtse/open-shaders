@@ -290,7 +290,7 @@ namespace ShadowCasterManager
 	// SEH in its own function (no C++ unwinding objects) so MSVC accepts
 	// __try. NiAVObject::parent is not refcounted; during scene teardown a
 	// live light's chain can dangle, so a miss must be a false, not a CTD.
-	static bool WalkToPlayerRoot(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1) noexcept
+	bool HangsUnder(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1) noexcept
 	{
 		__try {
 			for (int depth = 0; node && depth < 64; node = node->parent, ++depth)
@@ -310,7 +310,7 @@ namespace ShadowCasterManager
 			return false;
 		// Both 3D roots: a held torch parents under the active person's
 		// skeleton (the first-person one while in first person).
-		return WalkToPlayerRoot(ni, plr->Get3D(false), plr->Get3D(true));
+		return HangsUnder(ni, plr->Get3D(false), plr->Get3D(true));
 	}
 
 	void SetupSceneFormula(const RE::NiCamera* camera)

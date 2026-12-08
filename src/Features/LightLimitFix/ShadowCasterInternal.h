@@ -311,6 +311,9 @@ namespace ShadowCasterManager
 	/// (either person): held torches and Candlelight-style spell lights.
 	bool IsPlayerAttachedLight(const RE::NiLight* ni);
 
+	/// True when `node` is `root0` or `root1` or hangs under one of them; false past 64 parents or on a chain freed mid-walk.
+	bool HangsUnder(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1 = nullptr) noexcept;
+
 	/// The actor whose 3D holds this object, or null; safe while the scene tears down.
 	RE::Actor* CarrierOf(const RE::NiAVObject* ni) noexcept;
 
