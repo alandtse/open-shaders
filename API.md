@@ -46,9 +46,10 @@ staged atomically and applied on the render thread at the start of the next fram
 as if it had been edited in the in-game menu. A getter called immediately after its setter
 may still return the previous value until that frame boundary passes.
 
-The revision-4 preflight reads a snapshot the render thread publishes each frame.
-It returns `kBlocked` until two consecutive snapshots agree, and from a pending
-upscaling API change until two snapshots after it applies. Menu edits made after a
+The revision-4 preflight reads a snapshot the render thread publishes each frame,
+starting with the frame after the first preflight call. It returns `kBlocked` until
+two consecutive snapshots agree, so the first call always returns `kBlocked`, and
+from a pending upscaling API change until two snapshots after it applies. Menu edits made after a
 snapshot are not reflected until the next one.
 
 ## Method Reference
@@ -114,8 +115,8 @@ kept for ABI compatibility and are safe to call with any argument:
       unsupported enum values, unavailable DLSS, non-VR sessions, the loading, main,
       RaceSex and pause menus, OpenComposite upscaling, a custom scale, a display-size
       change, incomplete PerfMode resources, a pending upscaling API change, and DLSS
-      profiles the foveation mode does not support (J and K in Faster mode when
-      switching from FSR to DLSS).
+      profiles the foveation mode does not support (J and K in Faster mode, for any
+      DLSS target).
     - Changes to Render Scale Mode, and method or quality changes while it is on,
       need a restart in this build and return `kBlocked` for the rest of the session.
       With Render Scale Mode off, method, quality and DLSS profile changes apply live;
@@ -127,8 +128,8 @@ source compatibility only; they have no meaning here.
 ## Wind
 
 Wind is an Open Shaders feature, not part of CSAP. Its record types are in
-`include/VRAPI/OSWindTypes.h`. New wind consumers use Open Shaders' own interface,
-`OSAP` (message type `0x4F534150`).
+`include/VRAPI/OSWindTypes.h`. Open Shaders' own interface, `OSAP` (message type
+`0x4F534150`), will carry wind for new consumers; it is not in this build.
 
 Open Shaders 2.26.0 put wind at CSAP revision-4 slots 22 and 23 (counting from
 zero). Slot 22 is now the transition preflight, so a consumer built against 2.26.0
