@@ -19,4 +19,3 @@ public:
 	ID3D11RenderTargetView* rtv = nullptr;
 	winrt::com_ptr<ID3D12Resource> resource;
 };
-
