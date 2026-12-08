@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "Utils/BodyCapsules.h"
+#include "Utils/StagingReadbackRing.h"
 
 struct SnowDeformation : Feature
 {
@@ -337,7 +338,6 @@ private:
 	{
 		std::vector<RE::FormID> owners;
 		std::vector<Stamp> stamps;
-		bool pending = false;
 	};
 
 	struct Contact
@@ -619,10 +619,8 @@ private:
 	bool blanketActive = false;
 	uint32_t blanketReady = 0;
 	eastl::unique_ptr<Buffer> probeBuffer;
-	std::array<winrt::com_ptr<ID3D11Buffer>, kProbeLatency> probeStaging;
-	std::array<ProbeFrame, kProbeLatency> probeFrames;
+	Util::StagingReadbackRing<ID3D11Buffer, kProbeLatency, ProbeFrame> probeReadback;
 	std::vector<RE::FormID> probeOwners;
-	uint32_t probeWrite = 0;
 	winrt::com_ptr<ID3D11HullShader> lightingHS;
 	winrt::com_ptr<ID3D11DomainShader> lightingDS;
 	winrt::com_ptr<ID3D11HullShader> depthHS;
