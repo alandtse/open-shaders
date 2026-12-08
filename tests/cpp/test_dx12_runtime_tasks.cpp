@@ -1127,14 +1127,20 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 {
 	using namespace DX12;
 	FrameRateController controller;
-	for (unsigned i = 0; i < 22; ++i)
+	for (unsigned i = 0; i < 2; ++i)
 		controller.Sample(25.0, 60);
-	CHECK(controller.stage == 0);
+	CHECK(controller.requestedStage == 0);
 	controller.Sample(25.0, 60);
-	CHECK(controller.stage == 1);
-	for (unsigned i = 0; i < 56; ++i)
+	CHECK(controller.requestedStage == 1);
+	CHECK(controller.applied > 0.0);
+	CHECK(controller.applied < 1.0);
+	for (unsigned i = 0; i < 100; ++i)
 		controller.Sample(25.0, 60);
 	CHECK(controller.stage == kMaximumWorkloadStage);
+	CHECK(controller.applied == double(kMaximumWorkloadStage));
+	CHECK(AppliedLightExclusionCount(1.5, 100) == 13);
+	CHECK(AppliedLightExclusionCount(2.0, 100) == 25);
+	CHECK(AppliedLightExclusionCount(5.0, 100) == 100);
 	CHECK(LightUpdateInterval(1, 4096.0f * 4096.0f) == 2);
 	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 1);
 	CHECK(LightExclusionCount(0, 100) == 0);
@@ -1156,10 +1162,14 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(LightInfluenceDistance(5000, 0, 0, -1) == 0);
 	for (unsigned i = 0; i < 80; ++i)
 		controller.Sample(10.0, 60);
-	CHECK(controller.stage == 7);
+	CHECK(controller.stage == 8);
+	for (unsigned i = 0; i < 400; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage < 8);
+	CHECK(controller.stage > 0);
 }
 
-TEST_CASE("Pre-FG governor rejects repeated frame markers and resets discontinuities", "[dx12][runtime-task]")
+TEST_CASE("Pre-FG governor rejects repeated frame markers and preserves pressure across discontinuities", "[dx12][runtime-task]")
 {
 	DX12::AdaptiveWorkloadBudget budget;
 	for (uint32_t frame = 0; frame < 24; ++frame) {
@@ -1167,9 +1177,16 @@ TEST_CASE("Pre-FG governor rejects repeated frame markers and resets discontinui
 		budget.ObserveFrame(frame, int64_t(frame) * 25 + 10, 1000);
 	}
 	CHECK(budget.Snapshot().fps == 40.0);
-	CHECK(budget.Stage() == 1);
+	const auto stage = budget.Stage();
+	const auto pressure = budget.AppliedPressure();
+	CHECK(stage > 0);
 	budget.ObserveFrame(50, 1250, 1000);
-	CHECK(budget.Stage() == 0);
+	CHECK(budget.Stage() == stage);
+	CHECK(budget.AppliedPressure() == pressure);
+	budget.ObserveFrame(51, 2000, 1000);
+	CHECK(budget.Stage() == stage);
+	budget.PauseTiming();
+	CHECK(budget.AppliedPressure() == pressure);
 	budget.Configure({ false, 60 });
 	CHECK(budget.Stage() == 0);
 	CHECK(DX12::UpdateDue(9, 0, 8, 1));
@@ -1203,4 +1220,27 @@ TEST_CASE("Engine work admission shares the pre-FG hierarchy without delaying re
 	const auto epoch = budget.ObservationEpoch();
 	budget.InvalidateObservations();
 	CHECK(budget.ObservationEpoch() != epoch);
+}
+
+TEST_CASE("Time-based workload governor ignores isolated hitches and paces recovery", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	FrameRateController controller;
+	for (unsigned i = 0; i < 120; ++i)
+		controller.Sample(1000.0 / 60.0, 60);
+	controller.Sample(200.0, 60);
+	for (unsigned i = 0; i < 30; ++i)
+		controller.Sample(1000.0 / 60.0, 60);
+	CHECK(controller.requestedStage == 0);
+	for (unsigned i = 0; i < 100; ++i)
+		controller.Sample(25.0, 60);
+	const auto pressure = controller.applied;
+	controller.ResetTiming();
+	CHECK(controller.applied == pressure);
+	for (unsigned i = 0; i < 149; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.requestedStage == kMaximumWorkloadStage);
+	controller.Sample(10.0, 60);
+	CHECK(controller.requestedStage == kMaximumWorkloadStage - 1);
+	CHECK(controller.applied > double(controller.requestedStage));
 }

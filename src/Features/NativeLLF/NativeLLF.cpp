@@ -531,6 +531,7 @@ namespace NativeLLF
 			uint32_t lastUpdate = 0;
 		};
 		uint32_t frame = 0, cell = 0, scope = 0, interval = 1, workloadStage = 0;
+		double workloadPressure = 0;
 		bool rtShadowsOverdrive = false;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
@@ -1170,7 +1171,7 @@ namespace NativeLLF
 
 		void AdmitVisualLights()
 		{
-			if (frame->workloadStage < 2 || !observation->playerPosition)
+			if (observation->workloadPressure <= 1.0 || !observation->playerPosition)
 				return;
 			const auto& player = *observation->playerPosition;
 			struct Candidate
@@ -1195,7 +1196,7 @@ namespace NativeLLF
 				eligible.push_back({ i, std::floor(distance / 128.0), identity });
 			}
 			frame->adaptiveEligible = uint32_t(eligible.size());
-			const auto count = DX12::LightExclusionCount(frame->workloadStage, eligible.size());
+			const auto count = DX12::AppliedLightExclusionCount(observation->workloadPressure, eligible.size());
 			if (!count)
 				return;
 			// Quantized distance reduces cutoff churn; stable identities break ties without random per-frame sampling.
@@ -1633,7 +1634,7 @@ namespace NativeLLF
 		const auto* cell = location ? location->cell : nullptr;
 		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources.IsLoading() ||
 			!globals::state || globals::state->isMapMenuOpen || (cell->IsExteriorCell() && !location->worldspace)) {
-			DX12::WorkloadBudget().Reset();
+			DX12::WorkloadBudget().PauseTiming();
 			InvalidateInventory();
 			return;
 		}
@@ -1641,6 +1642,10 @@ namespace NativeLLF
 		[[maybe_unused]] const auto workload = DX12::WorkloadBudget().Snapshot();
 		TracyPlot("DX12.Workload.PreFGFPS", workload.fps);
 		TracyPlot("DX12.Workload.Stage", int64_t(workload.stage));
+		TracyPlot("DX12.Workload.RequestedStage", int64_t(workload.requestedStage));
+		TracyPlot("DX12.Workload.AppliedPressure", workload.appliedPressure);
+		TracyPlot("DX12.Workload.FastFrameMs", workload.fastMs);
+		TracyPlot("DX12.Workload.SlowFrameMs", workload.slowMs);
 		auto grid = globals::features::dx12Resources.GetGrid();
 		const auto cellID = cell->GetFormID();
 		const uint32_t scope = location->worldspace ? location->worldspace->GetFormID() : cellID;
@@ -1739,9 +1744,10 @@ namespace NativeLLF
 		input->live.reserve(liveCapacity);
 		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
 		input->workloadStage = workloadStage;
+		input->workloadPressure = DX12::WorkloadBudget().AppliedPressure();
 		input->engineEpoch = DX12::WorkloadBudget().ObservationEpoch();
 		const auto previous = previousObservation;
-		const auto visual = workloadStage >= 2 ? GetLatest() : nullptr;
+		const auto visual = input->workloadPressure > 1.0 ? GetLatest() : nullptr;
 		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
 			visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
 		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
