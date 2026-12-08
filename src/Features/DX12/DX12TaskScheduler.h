@@ -1,7 +1,6 @@
 #pragma once
 
 #include "DX12EngineRequests.h"
-#include "AdaptiveWorkloadBudget.h"
 #include "SceneCapturePolicy.h"
 
 #include <BS_thread_pool.hpp>
@@ -190,41 +189,12 @@ namespace DX12
 				return;
 			std::scoped_lock lock(mutex);
 			captureEmaUs = captureEmaUs > 0 ? 0.8 * captureEmaUs + 0.2 * us : us;
-			captureTotalUs += us;
-		}
-
-		void AdvanceAdaptiveBudget(uint32_t frame, bool isLoading)
-		{
-			std::scoped_lock lock(mutex);
-			if (!accepting)
-				return;
-			const auto now = tick();
-			if (budgetWindowStarted && frame == budgetFrame && (!isLoading || Elapsed(budgetTick, now) < 16'000.0))
-				return;
-			double total = 0;
-			for (const auto& stats : counters)
-				total += stats.totalExecutionUs;
-			const auto state = WorkloadBudget().Advance((captureTotalUs - lastCaptureTotalUs) / 1000.0, (total - lastWorkerTotalUs) / 1000.0, isLoading);
-			lastCaptureTotalUs = captureTotalUs;
-			lastWorkerTotalUs = total;
-			budgetWindowStarted = true;
-			budgetFrame = frame;
-			budgetTick = now;
-			adaptiveEnabled = state.settings.enabled;
-			adaptiveScale = std::min(state.cpuScale, state.gpuScale);
-			adaptiveCaptureUs = state.settings.cpuMs * 1000.0 * state.cpuScale * (isLoading ? 2.0 : 1.0);
-			adaptiveWorkUs = std::max(0.0, adaptiveCaptureUs - state.captureMs * 1000.0) * state.gpuScale;
-			admittedUs = 0;
-			if (runners < capacity && HasRunnableLocked()) {
-				++runners;
-				try { pool->detach_task([this] { Run(); }); } catch (...) { --runners; }
-			}
 		}
 
 		double CaptureBudgetUs(double requestedUs) const
 		{
 			std::scoped_lock lock(mutex);
-			return CaptureBudgetLocked(requestedUs);
+			return EngineCaptureBudget(requestedUs, engineCpuFraction, shaderCompiling);
 		}
 
 		unsigned CaptureAllowance(bool isLoading, double sliceUs) const
@@ -232,7 +202,7 @@ namespace DX12
 			std::scoped_lock lock(mutex);
 			if (!isLoading)
 				return 1;
-			const double budget = CaptureBudgetLocked(sliceUs);
+			const double budget = EngineCaptureBudget(sliceUs, engineCpuFraction, shaderCompiling);
 			return captureEmaUs > 0 ? unsigned(std::clamp(budget / captureEmaUs, 1.0, double(capacity))) : capacity;
 		}
 
@@ -273,17 +243,10 @@ namespace DX12
 		void Close()
 		{
 			std::scoped_lock closing(closeMutex);
-			bool drainInline = false;
 			{
 				std::scoped_lock lock(mutex);
 				accepting = false;
-				if (pool && !runners && HasRunnableLocked()) {
-					++runners;
-					try { pool->detach_task([this] { Run(); }); } catch (...) { drainInline = true; }
-				}
 			}
-			if (drainInline)
-				Run();
 			if (pool) {
 				pool->wait();
 				pool.reset();
@@ -311,22 +274,14 @@ namespace DX12
 
 		unsigned BackgroundLimitLocked() const
 		{
-			const auto limit = BackgroundTaskLimit(capacity, loading, engineCpuFraction, shaderCompiling, overdrive);
-			return accepting && adaptiveEnabled ? std::max(1u, unsigned(std::ceil(limit * adaptiveScale))) : limit;
-		}
-
-		double CaptureBudgetLocked(double requestedUs) const
-		{
-			const auto budget = EngineCaptureBudget(requestedUs, engineCpuFraction, shaderCompiling);
-			return adaptiveEnabled ? std::min(budget, adaptiveCaptureUs) : budget;
+			return BackgroundTaskLimit(capacity, loading, engineCpuFraction, shaderCompiling, overdrive);
 		}
 
 		bool RunnableLocked(TaskLane lane) const
 		{
 			const auto i = static_cast<size_t>(lane);
 			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity) &&
-				(!IsBackgroundTask(lane) || (backgroundActive < BackgroundLimitLocked() &&
-					(!accepting || !adaptiveEnabled || admittedUs == 0 || admittedUs + std::max(100.0, predictedUs[i]) <= adaptiveWorkUs)));
+				(!IsBackgroundTask(lane) || backgroundActive < BackgroundLimitLocked());
 		}
 
 		bool HasRunnableLocked() const
@@ -395,11 +350,8 @@ namespace DX12
 					entry = std::move(pending[i].front());
 					pending[i].pop_front();
 					++counters[i].active;
-					if (IsBackgroundTask(lane)) {
+					if (IsBackgroundTask(lane))
 						++backgroundActive;
-						if (adaptiveEnabled && accepting)
-							admittedUs += std::max(100.0, predictedUs[i]);
-					}
 					concurrent = ++active;
 					peakActive = std::max(peakActive, concurrent);
 					isLoading = loading && engineCpuFraction < 0.9 && !shaderCompiling;
@@ -434,8 +386,6 @@ namespace DX12
 					stats.lastQueueUs = queueUs;
 					stats.lastExecutionUs = executionUs;
 					stats.totalExecutionUs += executionUs;
-					auto& prediction = predictedUs[static_cast<size_t>(lane)];
-					prediction = prediction > 0 ? prediction * 0.8 + executionUs * 0.2 : executionUs;
 				}
 				if (onSample) {
 					try { onSample(lane, queueUs, executionUs, concurrent); } catch (...) {}
@@ -457,12 +407,6 @@ namespace DX12
 		unsigned runners = 0, active = 0, peakActive = 0, backgroundActive = 0;
 		bool accepting = true, loading = false, shaderCompiling = false, overdrive = false;
 		double engineCpuFraction = 0, captureEmaUs = 0;
-		bool adaptiveEnabled = false, budgetWindowStarted = false;
-		uint32_t budgetFrame = 0;
-		int64_t budgetTick = 0;
-		double captureTotalUs = 0, lastCaptureTotalUs = 0, lastWorkerTotalUs = 0;
-		double adaptiveScale = 1.0, adaptiveCaptureUs = 0, adaptiveWorkUs = 0, admittedUs = 0;
-		std::array<double, kTaskLaneCount> predictedUs{};
 		EngineRequestQueue<> engineRequests;
 		std::unique_ptr<BS::thread_pool<>> pool;
 	};
@@ -470,6 +414,6 @@ namespace DX12
 	// Lazy creation only when DX12 is actually active. Shutdown is terminal for the boot session and is independent of shader cache lifetime.
 	std::shared_ptr<TaskScheduler> GetTaskScheduler();
 	std::shared_ptr<TaskScheduler> PeekTaskScheduler();
-	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading, uint32_t frame);
+	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading);
 	void ShutdownTaskScheduler();
 }

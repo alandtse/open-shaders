@@ -2,6 +2,7 @@
 
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
+#include "AdaptiveWorkloadBudget.h"
 #include "CharacterTopologyPolicy.h"
 #include "NativeCasterBounds.h"
 #include "Globals.h"
@@ -362,7 +363,7 @@ namespace DX12Native
 				!count || !indexCount || count > 65535 || out.vertices.size() + count > kMaxVertices ||
 				out.indices.size() + indexCount > kMaxIndices)
 				return false;
-			const auto transform = Rows(geometry.world);
+			auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return false;
 			std::vector<Vertex> vertices;
@@ -765,6 +766,33 @@ namespace DX12Native
 			}
 			if (observed)
 				found->second->lastFrame = frame;
+			auto& mesh = *found->second;
+			const auto& position = geometry.world.translate;
+			const float dx = position.x - moverPlayerPosition[0], dy = position.y - moverPlayerPosition[1], dz = position.z - moverPlayerPosition[2];
+			const auto interval = moverPlayerValid ? DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), dx * dx + dy * dy + dz * dz) : 1u;
+			// A changed mask, substantial translation or rotation, or new mesh bypasses adaptive pose reuse.
+			bool significant = !mesh.hasTransform || mesh.lastMask != mask;
+			float displacement = 0.0f;
+			for (size_t i = 0; i < transform.size(); ++i) {
+				const float delta = transform[i] - mesh.lastTransform[i];
+				if (i % 4 == 3)
+					displacement += delta * delta;
+				else if (std::abs(delta) > 0.05f)
+					significant = true;
+			}
+			significant |= displacement >= DX12::kSignificantMoverUnits * DX12::kSignificantMoverUnits;
+			if (!significant && !DX12::UpdateDue(frame, key[0], interval, mesh.lastTransformFrame)) {
+				transform = mesh.lastTransform;
+				if (mesh.lastSkipFrame != frame) {
+					mesh.lastSkipFrame = frame;
+					DX12::WorkloadBudget().RecordSkippedMover();
+				}
+			} else {
+				mesh.lastTransform = transform;
+				mesh.lastMask = mask;
+				mesh.lastTransformFrame = frame;
+				mesh.hasTransform = true;
+			}
 			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
 				if (existing->mesh != found->second || existing->transform != transform || existing->mask != mask) {
@@ -906,6 +934,12 @@ namespace DX12Native
 				movers.clear();
 				seenMovers.clear();
 				moverFrame = frame;
+				moverPlayerValid = false;
+				if (const auto* player = globals::game::player) {
+					const auto position = player->GetPosition();
+					moverPlayerPosition = { position.x, position.y, position.z };
+					moverPlayerValid = std::ranges::all_of(moverPlayerPosition, [](float v) { return std::isfinite(v); });
+				}
 				newMoverMeshes = 0;
 				++moverRevision;
 			}
@@ -1436,7 +1470,9 @@ namespace DX12Native
 			CasterBounds localBounds;
 			std::vector<uint32_t> indices;
 			winrt::com_ptr<ID3D12Resource> blas;
-			uint32_t lastFrame = 0;
+			uint32_t lastFrame = 0, lastTransformFrame = 0, lastMask = 0, lastSkipFrame = UINT32_MAX;
+			Bone lastTransform{};
+			bool hasTransform = false;
 		};
 		struct RigidInstance
 		{
@@ -1449,6 +1485,8 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
+		std::array<float, 3> moverPlayerPosition{};
+		bool moverPlayerValid = false;
 		GraphicsBackend owner;
 		VideoMemoryBudget budget;
 		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;

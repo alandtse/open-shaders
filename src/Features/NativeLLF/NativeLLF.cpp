@@ -20,6 +20,8 @@
 #include "State.h"
 #include "NativeLightDeliveryPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/DX12/AdaptiveWorkloadBudget.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/Game.h"
 #include "Utils/PointLightFlags.h"
 
@@ -484,7 +486,9 @@ namespace NativeLLF
 		struct Live
 		{
 			uint64_t identity = 0;
-			uint32_t ownerID = 0, placedID = 0;
+			uintptr_t sourceIdentity = 0;
+			uint32_t ownerID = 0, placedID = 0, lastUpdate = 0;
+			std::array<float, 5> rawValues{};
 			bool hidden = true, flickers = false, carried = false;
 			float3 position{}, rest{};
 			LightInput input;
@@ -507,6 +511,7 @@ namespace NativeLLF
 		DX12Native::NativeLightSettings settings;
 		std::array<RE::NiPoint3, 2> eyes{};
 		std::vector<Live> live;
+		std::unordered_map<uint64_t, size_t> liveIndices;
 		std::vector<Prepared> prepared;
 		std::shared_ptr<const DX12::Grid> residency;
 		ParticleLighting::Pipeline::NativeSnapshot particles;
@@ -1446,6 +1451,7 @@ namespace NativeLLF
 		selected.reset();
 		selectedFrame = observedFrame = UINT32_MAX;
 		observedGrid.reset();
+		previousObservation.reset();
 		preparedCandidates.clear();
 		preparedHandles.clear();
 	}
@@ -1516,9 +1522,14 @@ namespace NativeLLF
 		const auto* cell = location ? location->cell : nullptr;
 		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources.IsLoading() ||
 			!globals::state || globals::state->isMapMenuOpen || (cell->IsExteriorCell() && !location->worldspace)) {
+			DX12::WorkloadBudget().Reset();
 			InvalidateInventory();
 			return;
 		}
+		DX12::WorkloadBudget().ObserveFrame(frame, Util::GetQpcTicks(), Util::GetQpcFrequency());
+		[[maybe_unused]] const auto workload = DX12::WorkloadBudget().Snapshot();
+		TracyPlot("DX12.Workload.PreFGFPS", workload.fps);
+		TracyPlot("DX12.Workload.Stage", int64_t(workload.stage));
 		auto grid = globals::features::dx12Resources.GetGrid();
 		const auto cellID = cell->GetFormID();
 		const uint32_t scope = location->worldspace ? location->worldspace->GetFormID() : cellID;
@@ -1615,6 +1626,20 @@ namespace NativeLLF
 		const auto& runtimeData = node.GetRuntimeData();
 		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
 		input->live.reserve(liveCapacity);
+		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
+		const auto previous = previousObservation;
+		const bool reuse = workloadStage && !changedTiles && previous && previous->cell == cell &&
+			previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
+			previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
+			previous->frame + 1u == frame && input->playerPosition.has_value();
+		if (workloadStage)
+			input->liveIndices.reserve(liveCapacity);
+		[[maybe_unused]] uint32_t skippedLights = 0;
+		const auto append = [&](Observation::Live value) {
+			if (workloadStage)
+				input->liveIndices.emplace(value.identity, input->live.size());
+			input->live.push_back(std::move(value));
+		};
 		seen.reserve(liveCapacity);
 		if (!preparedCandidates.empty())
 			livePlaced.reserve(liveCapacity);
@@ -1627,6 +1652,8 @@ namespace NativeLLF
 				return;
 			Observation::Live observed;
 			observed.identity = identity;
+			observed.sourceIdentity = reinterpret_cast<uintptr_t>(source);
+			observed.lastUpdate = frame;
 			const RE::TESObjectLIGH* authoredBase = nullptr;
 			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
 			if (observed.placedID && !preparedCandidates.empty())
@@ -1635,6 +1662,28 @@ namespace NativeLLF
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
 				!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
 			if (!observed.hidden) {
+				const auto& raw = ni->GetLightRuntimeData();
+				observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
+				// Reuse only continuously observed, non-carried, non-portal point lights with unchanged geometry and raw light state.
+				if (reuse && observed.placedID && !observed.carried && !source->portalStrict && source->portalGraph) {
+					const auto it = previous->liveIndices.find(identity);
+					if (it != previous->liveIndices.end()) {
+						const auto& cached = previous->live[it->second];
+						const auto& player = *input->playerPosition;
+						const float dx = p.x - player.x, dy = p.y - player.y, dz = p.z - player.z;
+						const unsigned interval = DX12::LightUpdateInterval(workloadStage, dx * dx + dy * dy + dz * dz);
+						const bool same = !cached.hidden && !cached.carried && cached.ownerID == observed.ownerID &&
+							cached.placedID == observed.placedID && cached.sourceIdentity == observed.sourceIdentity &&
+							!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) &&
+							cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z &&
+							cached.rawValues == observed.rawValues;
+						if (same && !DX12::UpdateDue(frame, identity, interval, cached.lastUpdate)) {
+							append(cached);
+							++skippedLights;
+							return;
+						}
+					}
+				}
 				const auto authored = FindMetadata(ni, authoredBase);
 				observed.input = ObserveLight(source, ni, authored);
 				auto& value = observed.input.value;
@@ -1665,7 +1714,7 @@ namespace NativeLLF
 					}
 				}
 			}
-			input->live.push_back(std::move(observed));
+			append(std::move(observed));
 		};
 		for (const auto& light : runtimeData.activeShadowLights)
 			collect(light.get());
@@ -1715,11 +1764,15 @@ namespace NativeLLF
 			}
 			input->prepared.push_back(std::move(entry));
 		}
+		if (skippedLights)
+			DX12::WorkloadBudget().RecordSkippedLights(skippedLights);
+		TracyPlot("DX12.Workload.SkippedLightUpdates", int64_t(skippedLights));
 		TracyPlot("NativeLLF.liveOwnerObservations", int64_t(input->live.size()));
 		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
 		TracyPlot("NativeLLF.preparedReferenceHandleHits", int64_t(preparedHandleHits));
 		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
 		input->particles = particleInput.CaptureNative(input->eyes[0], nullptr, false);
+		previousObservation = workloadStage ? input : nullptr;
 		return input;
 	}
 

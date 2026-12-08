@@ -1387,7 +1387,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	}
 	const auto scheduler = DX12::PeekTaskScheduler();
 	if (scheduler)
-		DX12::UpdateTaskWorkload(*scheduler, loading, globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : 0u);
+		DX12::UpdateTaskWorkload(*scheduler, loading);
 	worker->DrainRetiredObjects();
 	if (worker->Failed()) {
 		for (const auto& key : inFlight) {

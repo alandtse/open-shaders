@@ -123,6 +123,7 @@ namespace NativeLLF
 		uint32_t selectedFrame = UINT32_MAX;
 		uint32_t observedFrame = UINT32_MAX;
 		std::shared_ptr<const DX12::Grid> observedGrid;
+		std::shared_ptr<const Observation> previousObservation;
 		std::vector<DX12::PreparedLight> preparedCandidates;
 		std::unordered_map<uint32_t, RE::ObjectRefHandle> preparedHandles;
 		struct MetadataEntry

@@ -12,6 +12,7 @@
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <array>
@@ -1122,46 +1123,42 @@ TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runti
 	CHECK(queue.Snapshot().canceled == 1);
 }
 
-TEST_CASE("Adaptive workload feedback reduces quickly and restores gradually", "[dx12][runtime-task]")
+TEST_CASE("Pre-FG governor degrades light work before non-character rigid updates", "[dx12][runtime-task]")
 {
-	DX12::BudgetFeedback feedback;
-	feedback.Update(4.0, 2.0);
-	CHECK(feedback.scale == 0.8);
-	feedback.Update(0.1, 2.0);
-	CHECK(feedback.scale < 0.8);
-	for (int i = 0; i < 600; ++i)
-		feedback.Update(0.1, 2.0);
-	CHECK(feedback.scale == 1.0);
-	for (int i = 0; i < 100; ++i)
-		feedback.Update(10.0, 2.0);
-	CHECK(feedback.scale == 0.10);
-	CHECK(DX12::AdaptiveGpuBatchBytes(1024, 0.5) == 512);
-	CHECK(DX12::AdaptiveGuideInterval(4, 0.5) == 8);
+	using namespace DX12;
+	FrameRateController controller;
+	for (unsigned i = 0; i < 22; ++i)
+		controller.Sample(25.0, 60);
+	CHECK(controller.stage == 0);
+	controller.Sample(25.0, 60);
+	CHECK(controller.stage == 1);
+	for (unsigned i = 0; i < 48; ++i)
+		controller.Sample(25.0, 60);
+	CHECK(controller.stage == kMaximumWorkloadStage);
+	CHECK(LightUpdateInterval(3, 4096.0f * 4096.0f) == 8);
+	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 4);
+	CHECK(MoverUpdateInterval(4, 4096.0f * 4096.0f) == 1);
+	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 2);
+	CHECK(MoverUpdateInterval(7, 100.0f) == 1);
+	for (unsigned i = 0; i < 80; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage == 6);
 }
 
-TEST_CASE("Adaptive budget isolates mandatory shadow and optional queue feedback", "[dx12][runtime-task]")
+TEST_CASE("Pre-FG governor rejects repeated frame markers and resets discontinuities", "[dx12][runtime-task]")
 {
 	DX12::AdaptiveWorkloadBudget budget;
-	budget.RecordGpu(DX12::BudgetGpuLane::Shadow, 2.0);
-	budget.RecordGpu(DX12::BudgetGpuLane::Acceleration, 2.0);
-	const auto result = budget.Advance(0.25, 0.5, false);
-	CHECK(result.cpuScale == 1.0);
-	CHECK(result.gpuScale == 0.8);
-	CHECK(result.gpuMs == 2.0);
-	budget.Configure({ false, 2.0f, 3.0f });
-	CHECK(budget.Advance(10.0, 10.0, false).gpuScale == 1.0);
-	CHECK(budget.Snapshot().cpuScale == 1.0);
-}
-
-TEST_CASE("Adaptive GPU admission preserves required progress under an exhausted budget", "[dx12][runtime-task]")
-{
-	DX12::AdaptiveWorkloadBudget budget;
-	budget.RecordGpu(DX12::BudgetGpuLane::Shadow, 5.0);
-	budget.Advance(0.0, 0.0, false);
-	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Shadow));
-	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
-	CHECK_FALSE(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
-	CHECK_FALSE(budget.TryReserveGpu(DX12::BudgetGpuLane::StaticGuide));
-	budget.Advance(0.0, 0.0, false);
-	CHECK(budget.TryReserveGpu(DX12::BudgetGpuLane::Acceleration, true));
+	for (uint32_t frame = 0; frame < 24; ++frame) {
+		budget.ObserveFrame(frame, int64_t(frame) * 25, 1000);
+		budget.ObserveFrame(frame, int64_t(frame) * 25 + 10, 1000);
+	}
+	CHECK(budget.Snapshot().fps == 40.0);
+	CHECK(budget.Stage() == 1);
+	budget.ObserveFrame(50, 1250, 1000);
+	CHECK(budget.Stage() == 0);
+	budget.Configure({ false, 60 });
+	CHECK(budget.Stage() == 0);
+	CHECK(DX12::UpdateDue(9, 0, 8, 1));
+	CHECK_FALSE(DX12::UpdateDue(3, 0, 8, 2));
+	CHECK(DX12::UpdateDue(8, 0, 8, 7));
 }

@@ -18,8 +18,7 @@ void DX12Control::DrawSimpleSettings()
 	ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
 	bool changed = ImGui::Checkbox(T("menu.dx12.budget.enabled", "Enable dynamic budgeting"), &settings.Budget.enabled);
 	ImGui::BeginDisabled(!settings.Budget.enabled);
-	changed |= ImGui::SliderFloat(T("menu.dx12.budget.cpu", "CPU target (ms)"), &settings.Budget.cpuMs, 0.5f, 10.0f, "%.1f");
-	changed |= ImGui::SliderFloat(T("menu.dx12.budget.gpu", "GPU target (ms)"), &settings.Budget.gpuMs, 0.5f, 15.0f, "%.1f");
+	changed |= ImGui::SliderInt(T("menu.dx12.budget.target_fps", "Target pre-FG FPS"), &settings.Budget.targetFps, 30, 165);
 	ImGui::EndDisabled();
 	if (changed)
 		DX12::WorkloadBudget().Configure(settings.Budget);
@@ -36,11 +35,12 @@ void DX12Control::DrawSettings()
 		if (IsActive()) {
 			const auto budget = DX12::WorkloadBudget().Snapshot();
 			ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
-			ImGui::Text(T("menu.dx12.budget.cpu_stats", "CPU capture %.2f ms / worker elapsed %.2f ms"), budget.captureMs, budget.workerMs);
-			ImGui::Text(T("menu.dx12.budget.gpu_stats", "GPU busiest sampled queue %.2f ms / shadow %.2f ms"), budget.gpuMs, budget.shadowMs);
-			ImGui::Text(T("menu.dx12.budget.scale_stats", "CPU admission %.0f%% / GPU admission %.0f%%"), budget.cpuScale * 100.0, budget.gpuScale * 100.0);
-			if (budget.settings.enabled && budget.gpuSampled && budget.shadowMs > budget.settings.gpuMs)
-				ImGui::TextDisabled("%s", T("menu.dx12.budget.minimum_gpu", "Mandatory shadow work exceeds target."));
+			ImGui::Text(T("menu.dx12.budget.fps_stats", "Pre-FG FPS %.1f / %d"), budget.fps, budget.settings.targetFps);
+			ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
+			ImGui::Text(T("menu.dx12.budget.skip_stats", "Skipped light updates %llu / rigid updates %llu"),
+				static_cast<unsigned long long>(budget.skippedLights), static_cast<unsigned long long>(budget.skippedMovers));
+			if (budget.settings.enabled && budget.stage == DX12::kMaximumWorkloadStage && budget.fps < budget.settings.targetFps * 0.95)
+				ImGui::TextDisabled("%s", T("menu.dx12.budget.minimum_fps", "Maximum workload reduction; target not reached."));
 			globals::features::dx12Resources.DrawResourceStatus();
 		}
 		else
@@ -66,8 +66,7 @@ void DX12Control::LoadSettings(json& input)
 	const Settings defaults{};
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
-	settings.Budget.cpuMs = DX12::ValidBudget(input.value("CpuBudgetMs", defaults.Budget.cpuMs), defaults.Budget.cpuMs, 10.0f);
-	settings.Budget.gpuMs = DX12::ValidBudget(input.value("GpuBudgetMs", defaults.Budget.gpuMs), defaults.Budget.gpuMs, 15.0f);
+	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
 	DX12::WorkloadBudget().Configure(settings.Budget);
 	if (!bootCaptured) {
 		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
@@ -79,7 +78,7 @@ void DX12Control::LoadSettings(json& input)
 void DX12Control::SaveSettings(json& output)
 {
 	output = { { "Enabled", settings.Enabled }, { "DynamicBudget", settings.Budget.enabled },
-		{ "CpuBudgetMs", settings.Budget.cpuMs }, { "GpuBudgetMs", settings.Budget.gpuMs } };
+		{ "TargetPreFGFPS", settings.Budget.targetFps } };
 }
 
 void DX12Control::RestoreDefaultSettings()
