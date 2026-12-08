@@ -750,29 +750,11 @@ private:
 	Settings settings;
 	bool backgroundVisible = true;
 
-	/** @brief One persisted hotkey; every hotkey list in the menu is derived from these rows. */
-	struct HotkeyBinding
-	{
-		const char* key;                                              ///< Settings name, also the id features bind to.
-		std::vector<InputCombo> Settings::* member;                   ///< Stored binding.
-		bool Menu::* capturing;                                       ///< True while the settings UI records a new binding.
-		void (Menu::*action)() = nullptr;                             ///< Built-in action; null when a feature binds one.
-		const char* legacyKey = nullptr;                              ///< Older settings name still read on load.
-		std::vector<InputCombo> Settings::* previewMember = nullptr;  ///< Binding used instead while the CS Editor previews.
-		bool swallowInImGui = true;                                   ///< Hide the key from ImGui while the menu has focus.
-		bool consumesEscape = false;                                  ///< Firing it skips the Escape close handling.
-	};
+	struct HotkeyBinding;  ///< Defined in Menu/MenuHotkeys.h.
 	/** @brief Rows in dispatch order: the first row whose binding matches a key wins. */
 	static std::span<const HotkeyBinding> HotkeyBindings();
 	/** @return Whether a built-in or bound action ran. */
 	bool RunHotkeyAction(const HotkeyBinding& a_binding);
-	void ToggleEditorFromHotkey();
-	void ToggleMenuFromHotkey();
-	void SkipCompilationFromHotkey();
-	void ToggleEffectsFromHotkey();
-	void PreviousShaderBlockFromHotkey();
-	void NextShaderBlockFromHotkey();
-	void ToggleOverlayFromHotkey();
 	std::mutex hotkeyHandlersMutex;
 	std::map<std::string, std::function<void()>, std::less<>> hotkeyHandlers;
 

@@ -41,6 +41,7 @@
 #include "Menu/HomePageRenderer.h"
 #include "Menu/IconLoader.h"
 #include "Menu/MenuHeaderRenderer.h"
+#include "Menu/MenuHotkeys.h"
 #include "Menu/MenuShortcuts.h"
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
@@ -1640,119 +1641,6 @@ void Menu::RecordDirectInputWheelDelta(std::int32_t delta)
 bool Menu::IsCapturingHotkeyInput() const
 {
 	return std::ranges::any_of(HotkeyBindings(), [this](const HotkeyBinding& binding) { return this->*binding.capturing; });
-}
-
-std::span<const Menu::HotkeyBinding> Menu::HotkeyBindings()
-{
-	static constexpr HotkeyBinding bindings[] = {
-		{ .key = "CSEditorToggleKey", .member = &Settings::CSEditorToggleKey, .capturing = &Menu::settingCSEditorToggleKey, .action = &Menu::ToggleEditorFromHotkey, .previewMember = &Settings::ToggleKey },
-		{ .key = "ToggleKey", .member = &Settings::ToggleKey, .capturing = &Menu::settingToggleKey, .action = &Menu::ToggleMenuFromHotkey, .legacyKey = "Toggle Key" },
-		// Escape must reach ImGui for menu and dialog close.
-		{ .key = "SkipCompilationKey", .member = &Settings::SkipCompilationKey, .capturing = &Menu::settingSkipCompilationKey, .action = &Menu::SkipCompilationFromHotkey, .legacyKey = "Skip Compilation Key", .swallowInImGui = false },
-		{ .key = "EffectToggleKey", .member = &Settings::EffectToggleKey, .capturing = &Menu::settingsEffectsToggle, .action = &Menu::ToggleEffectsFromHotkey, .legacyKey = "Toggle Effects Key" },
-		{ .key = "ShaderBlockPrevKey", .member = &Settings::ShaderBlockPrevKey, .capturing = &Menu::settingShaderBlockPrevKey, .action = &Menu::PreviousShaderBlockFromHotkey },
-		{ .key = "ShaderBlockNextKey", .member = &Settings::ShaderBlockNextKey, .capturing = &Menu::settingShaderBlockNextKey, .action = &Menu::NextShaderBlockFromHotkey },
-		{ .key = "OverlayToggleKey", .member = &Settings::OverlayToggleKey, .capturing = &Menu::settingOverlayToggleKey, .action = &Menu::ToggleOverlayFromHotkey },
-		{ .key = "ScreenshotKey", .member = &Settings::ScreenshotKey, .capturing = &Menu::settingScreenshotKey },
-		{ .key = "Effects11ToggleKey", .member = &Settings::Effects11ToggleKey, .capturing = &Menu::settingEffects11ToggleKey },
-		{ .key = "Effects11EditorKey", .member = &Settings::Effects11EditorKey, .capturing = &Menu::settingEffects11EditorKey, .consumesEscape = true },
-	};
-	static_assert([] {
-		for (std::size_t i = 0; i < std::size(bindings); ++i)
-			for (std::size_t j = i + 1; j < std::size(bindings); ++j)
-				if (std::string_view(bindings[i].key) == bindings[j].key)
-					return false;
-		return true;
-	}());
-	return bindings;
-}
-
-void Menu::BindHotkeyAction(std::string_view a_key, std::function<void()> a_action)
-{
-	if (std::ranges::none_of(HotkeyBindings(), [a_key](const HotkeyBinding& binding) { return a_key == binding.key; })) {
-		logger::warn("Ignoring an action for unknown hotkey {}", a_key);
-		return;
-	}
-	std::scoped_lock lock(hotkeyHandlersMutex);
-	hotkeyHandlers.insert_or_assign(std::string(a_key), std::move(a_action));
-}
-
-bool Menu::RunHotkeyAction(const HotkeyBinding& a_binding)
-{
-	if (a_binding.action) {
-		(this->*a_binding.action)();
-		return true;
-	}
-	std::function<void()> handler;
-	{
-		std::scoped_lock lock(hotkeyHandlersMutex);
-		if (const auto it = hotkeyHandlers.find(a_binding.key); it != hotkeyHandlers.end())
-			handler = it->second;
-	}
-	if (!handler)
-		return false;
-	handler();
-	return true;
-}
-
-void Menu::ToggleEditorFromHotkey()
-{
-	auto* editorWindow = EditorWindow::GetSingleton();
-	if (!editorWindow)
-		return;
-	if (editorWindow->GetPreviewMode() == EditorWindow::PreviewMode::FreeCamera) {
-		editorWindow->ToggleFreeCameraLock();
-	} else if (editorWindow->IsInPreviewMode()) {
-		editorWindow->ExitPreviewMode();
-	} else {
-		CSEditor::ToggleEditorWindow();
-	}
-}
-
-void Menu::ToggleMenuFromHotkey()
-{
-	if (PresetExportPanel::IsOpen())
-		PresetsPageRenderer::DismissPopups();
-	if (!HomePageRenderer::ShouldShowFirstTimeSetup() && !EditorWindow::GetSingleton()->open) {
-		if (IsEnabled) {
-			Close();
-		} else {
-			Open();
-			ImGui::GetIO().ClearInputKeys();  // Prevent toggle key from remaining "held" in ImGui after open.
-		}
-	} else if (HomePageRenderer::ShouldShowFirstTimeSetup()) {
-		HomePageRenderer::MarkFirstTimeSetupComplete();
-	}
-}
-
-void Menu::SkipCompilationFromHotkey()
-{
-	if (!ShouldSwallowInput() && globals::shaderCache->IsCompiling())
-		globals::shaderCache->SetBackgroundCompilation(true);
-}
-
-void Menu::ToggleEffectsFromHotkey()
-{
-	globals::shaderCache->SetEnabled(!globals::shaderCache->IsEnabled());
-}
-
-void Menu::PreviousShaderBlockFromHotkey()
-{
-	if (settings.EnableShaderBlocking)
-		globals::shaderCache->IterateShaderBlock();
-}
-
-void Menu::NextShaderBlockFromHotkey()
-{
-	if (settings.EnableShaderBlocking)
-		globals::shaderCache->IterateShaderBlock(false);
-}
-
-void Menu::ToggleOverlayFromHotkey()
-{
-	auto& overlay = globals::features::performanceOverlay;
-	if (overlay.loaded)
-		overlay.SetShowInOverlay(!overlay.IsOverlayVisible());
 }
 
 void Menu::addToEventQueue(KeyEvent e)
