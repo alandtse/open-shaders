@@ -708,6 +708,9 @@ public:
 	/** @brief Invalidates any cached compiled shaders owned by this feature. */
 	virtual void ClearShaderCache() {}
 
+	/** @brief Receives watched source edits on the watcher thread. Queue graphics work for the render thread. */
+	virtual void OnShaderSourceChanged(const std::filesystem::path&) {}
+
 	/** @brief Invalidates this feature's shader cache during a scene-scoped ("smart")
 	 *  clear. Defaults to the same eager ClearShaderCache() used by a full clear;
 	 *  override this only if the feature can do something cheaper/smarter (e.g. a

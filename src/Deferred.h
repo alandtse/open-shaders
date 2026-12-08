@@ -37,14 +37,16 @@ public:
 		// shadow. FocusShadowCount in [0..4]; entries beyond it are ignored.
 		float4x4 FocusShadowProj[4];
 		uint FocusShadowCount;
-		uint pad0[3];
+		float DistantEndSplit;
+		uint pad0[2];
+		float4x4 DistantShadowProj;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
 	// Size guard catches silent layout drift between this and the HLSL mirror
 	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
 	// directional shadow record so we want it to fail at compile time.
-	// 8 float4x4 (Shadow + Inv + Focus) + 2 float4 (splits + FocusCount/pad).
-	static_assert(sizeof(DirectionalShadowLightData) == 8 * sizeof(float4x4) + 2 * sizeof(float4),
+	// 9 float4x4 (Shadow + Inv + Focus + Distant) + 2 float4 (splits + focus/distant data).
+	static_assert(sizeof(DirectionalShadowLightData) == 9 * sizeof(float4x4) + 2 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from its HLSL mirrors in ShadowSampling.hlsli, "
 		"UpdateProbesCS.hlsl, and VolumetricFogLightScatteringCS.hlsl");
 	// The sizeof guard above only catches drift that changes total size, not field order --
@@ -185,7 +187,7 @@ private:
 	uint32_t directionalShadowDataFrame = UINT32_MAX;
 
 	template <typename T>
-	void SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd);
+	void SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd, const RE::BSShadowDirectionalLight& sun);
 
 public:
 	struct Hooks

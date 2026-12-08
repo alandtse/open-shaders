@@ -795,6 +795,8 @@ namespace SIE
 		 * drained by ProcessPendingClear() from the render thread once per frame.
 		 */
 		void RequestClear();
+		/** @brief Checks a source and its recursive includes against a watched file. */
+		static bool ShaderSourceDependsOn(const std::filesystem::path& source, const std::filesystem::path& changed);
 		/** @brief Drains a pending RequestClear() by running Clear() on the calling (render) thread. Must be called once per frame from the render thread. */
 		void ProcessPendingClear();
 		/**
