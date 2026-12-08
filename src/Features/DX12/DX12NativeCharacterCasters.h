@@ -682,7 +682,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3DBlob> blob, errors;
 			winrt::com_ptr<ID3D12RootSignature> newRoot;
 			winrt::com_ptr<ID3D12PipelineState> newPipeline;
-			winrt::com_ptr<ID3D12Fence> newFence;
+			winrt::com_ptr<ID3D12Fence> newFence, newMoverFence;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
 			DX::ThrowIfFailed(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
@@ -690,10 +690,12 @@ namespace DX12Native
 			pso.CS = { shader.data(), shader.size() };
 			DX::ThrowIfFailed(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(newPipeline.put())));
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newFence.put())));
+			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newMoverFence.put())));
 			owner = backend;
 			root = std::move(newRoot);
 			pipeline = std::move(newPipeline);
 			completion = std::move(newFence);
+			moverCompletion = std::move(newMoverFence);
 		}
 
 	public:
@@ -706,7 +708,7 @@ namespace DX12Native
 			for (auto& slot : moverSlots)
 				if (slot && !GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					const auto value = slot->readyValue;
-					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(completion.get(), value) });
+					RetireAfterFences(std::move(slot), owner.d3d12Device, { FencePoint(moverCompletion.get(), value) });
 				}
 			for (auto& group : actorSlots)
 				for (auto& slot : group)
@@ -879,11 +881,12 @@ namespace DX12Native
 		{
 			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
 				return;
-			FinishActorWork();
+			HarvestActorWork(scope);
+			if (pendingActors)
+				return;
 			attemptedActorFrame = frame;
 			attemptedActorScope = scope;
 			rejectedParts = 0;
-			combined.reset();
 			for (auto& slot : moverSlots)
 				if (slot && slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue)) {
 					slot->actorSource.reset();
@@ -894,8 +897,7 @@ namespace DX12Native
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
 				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
 				const auto& actor = actorFrames[group];
-				capture[group] = !(interval == 2u && actor && actor->allowedAge == 1u &&
-					frame - actor->frame == 1u && actor->Submitted(frame, scope));
+				capture[group] = !(actor && actor->Submitted(frame, scope) && frame - actor->frame < interval);
 			}
 			if (!capture[0] && !capture[1])
 				return;
@@ -919,8 +921,8 @@ namespace DX12Native
 			}
 			pendingActors = work;
 			if (!admitted) {
-				RunActorWork(this, work);
-				FinishActorWork();
+				work->done.store(true, std::memory_order_release);
+				HarvestActorWork(scope);
 				return;
 			}
 			try {
@@ -930,7 +932,9 @@ namespace DX12Native
 						return;
 				}
 			} catch (...) {}
-			RunActorWork(this, work);
+			// Queue pressure never moves character preparation onto the render owner.
+			pendingActors.reset();
+			TracyPlot("DX12.Characters.DeferredSubmission", int64_t(1));
 		}
 
 		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
@@ -946,14 +950,19 @@ namespace DX12Native
 			if (!scope)
 				return;
 			RefreshKnownMovers(frame, scope);
-			if (attemptedFrame == frame && attemptedScope == scope && attemptedMoverRevision == moverRevision)
+			HarvestActorWork(scope);
+			if (attemptedFrame == frame && attemptedScope == scope && attemptedMoverRevision == moverRevision && attemptedActorRevision == actorRevision)
 				return;
+			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
+			HarvestActorWork(scope);
 			attemptedFrame = frame;
 			attemptedScope = scope;
 			attemptedMoverRevision = moverRevision;
-			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
-			FinishActorWork();
+			attemptedActorRevision = actorRevision;
 			combined.reset();
+			TracyPlot("DX12.Characters.PendingPreparation", int64_t(pendingActors != nullptr));
+			TracyPlot("DX12.Characters.NPCPoseAge", actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? int64_t(frame - actorFrames[0]->frame) : int64_t(-1));
+			TracyPlot("DX12.Characters.PlayerPoseAge", actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? int64_t(frame - actorFrames[1]->frame) : int64_t(-1));
 			PublishMovers(backend, frame, scope);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
@@ -1052,7 +1061,6 @@ namespace DX12Native
 		{
 			input.attempted = true;
 			input.interval = interval;
-			actorFrames[group].reset();
 			try {
 				Initialize(backend);
 				if (completion->GetCompletedValue() == UINT64_MAX)
@@ -1111,6 +1119,27 @@ namespace DX12Native
 			}
 			work->done.store(true, std::memory_order_release);
 			work->done.notify_all();
+		}
+
+		// Acquire completed snapshots without waiting or touching worker-owned inputs.
+		void HarvestActorWork(uint32_t scope)
+		{
+			if (!pendingActors || !pendingActors->done.load(std::memory_order_acquire))
+				return;
+			auto work = std::move(pendingActors);
+			if (work->scope != scope)
+				return;
+			for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+				auto& input = work->inputs[group];
+				if (!input.attempted)
+					continue;
+				rejectedParts += input.rejected;
+				failure = std::move(input.failure);
+				if (input.result || failure == "No admitted character parts") {
+					actorFrames[group] = std::move(input.result);
+					++actorRevision;
+				}
+			}
 		}
 
 		void FinishActorWork(bool cancel = false)
@@ -1253,7 +1282,8 @@ namespace DX12Native
 				auto next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 				next->frame = frame;
 				next->scope = scope;
-				next->allowedAge = interval == 2u ? 1u : 0u;
+				// One additional frame of bounded pose reuse absorbs asynchronous submission latency.
+				next->allowedAge = interval;
 				next->parts = snapshot.parts;
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
@@ -1363,7 +1393,7 @@ namespace DX12Native
 			try {
 				Initialize(backend);
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
-				if (!device || completion->GetCompletedValue() == UINT64_MAX)
+				if (!device || moverCompletion->GetCompletedValue() == UINT64_MAX)
 					return;
 				auto selected = std::ranges::find_if(moverSlots, [](const auto& slot) {
 					return !slot || (slot.use_count() == 1 && GpuFenceRetired(slot->readyFence.get(), slot->readyValue));
@@ -1387,7 +1417,7 @@ namespace DX12Native
 					const auto flags = heap == D3D12_HEAP_TYPE_DEFAULT ? uav : D3D12_RESOURCE_FLAG_NONE;
 					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
 					const auto allocation = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!allocation || allocation == UINT64_MAX || allocation > budget.Query(device.get(), 0).effectiveBytes)
+					if (!allocation || allocation == UINT64_MAX || allocation > moverBudget.Query(device.get(), 0).effectiveBytes)
 						throw std::runtime_error("Rigid caster allocation exceeds DXGI allowance");
 					return Buffer(device.get(), bytes, heap, state, flags);
 				};
@@ -1501,12 +1531,12 @@ namespace DX12Native
 				const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(next->acceleration.get());
 				cmd->ResourceBarrier(1, &ready);
 				DX::ThrowIfFailed(cmd->Close());
-				next->readyFence = completion;
+				next->readyFence = moverCompletion;
 				next->readyValue = UINT64_MAX;
 				ID3D12CommandList* lists[]{ cmd };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
-				const auto value = ++nextFence;
-				DX::ThrowIfFailed(backend.commandQueue->Signal(completion.get(), value));
+				const auto value = ++nextMoverFence;
+				DX::ThrowIfFailed(backend.commandQueue->Signal(moverCompletion.get(), value));
 				next->readyValue = value;
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
@@ -1553,7 +1583,7 @@ namespace DX12Native
 		std::array<float, 3> moverPlayerPosition{};
 		bool moverPlayerValid = false;
 		GraphicsBackend owner;
-		VideoMemoryBudget budget;
+		VideoMemoryBudget budget, moverBudget;
 		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
@@ -1561,12 +1591,13 @@ namespace DX12Native
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
-		winrt::com_ptr<ID3D12Fence> completion;
-		uint64_t nextFence = 0;
+		winrt::com_ptr<ID3D12Fence> completion, moverCompletion;
+		uint64_t nextFence = 0, nextMoverFence = 0;
 		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0;
 		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
 		uint32_t moverFrame = UINT32_MAX, refreshedMoverFrame = UINT32_MAX;
 		uint64_t moverRevision = 0, attemptedMoverRevision = 0;
+		uint64_t actorRevision = 0, attemptedActorRevision = 0;
 		std::vector<const RE::BSGeometry*> seenMovers;
 		std::string failure;
 	};
