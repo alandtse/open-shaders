@@ -36,8 +36,8 @@
 namespace
 {
 	using namespace ParticleLighting;
-	using Util::kJsonPlacedLightIntensityMin;
 	using Util::kJsonPlacedLightIntensityMax;
+	using Util::kJsonPlacedLightIntensityMin;
 	constexpr int kLightAttachRefreshFramesMin = 1;
 	constexpr int kLightAttachRefreshFramesMax = 600;
 

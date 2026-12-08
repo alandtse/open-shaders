@@ -1,11 +1,11 @@
 #pragma once
 
 #include "Buffer.h"
-#include "Utils/ParticleLightPipeline.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
-#include "Utils/LazyShader.h"
 #include "Utils/ClusteredLightData.h"
+#include "Utils/LazyShader.h"
+#include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
 #include "Utils/StagingReadbackRing.h"
 
@@ -30,7 +30,6 @@ private:
 	// clusterCount * CLUSTER_MAX_LIGHTS. MUST match MAX_CLUSTER_LIGHTS in the
 	// shader-side Common.hlsli or the cull pass can overrun the pool.
 	static constexpr uint32_t CLUSTER_MAX_LIGHTS = 128;
-
 
 public:
 	static constexpr float kSoftShadowScaleMax = 2.0f;
@@ -417,7 +416,6 @@ public:
 				int32_t shadowBitMask);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
-
 	};
 
 	virtual bool SupportsVR() override { return true; };

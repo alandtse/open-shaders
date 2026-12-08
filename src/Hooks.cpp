@@ -28,8 +28,6 @@
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
-#include "Utils/ParticleLightPipeline.h"
-#include "Utils/ClusteredLightGeometry.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -44,6 +42,8 @@
 #include "Features/VR.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ClusteredLightGeometry.h"
+#include "Utils/ParticleLightPipeline.h"
 
 #include <optional>
 #include <unordered_map>
