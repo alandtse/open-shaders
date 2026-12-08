@@ -3300,6 +3300,19 @@ namespace SIE
 		}
 	}
 
+	bool ShaderCache::ShaderSourceDependsOn(const std::filesystem::path& source, const std::filesystem::path& changed)
+	{
+		const auto key = NormalizedPathKey(std::filesystem::absolute(changed));
+		const auto absoluteSource = std::filesystem::absolute(source);
+		if (NormalizedPathKey(absoluteSource) == key)
+			return true;
+		if (Util::ToLowerAscii(changed.extension().string()) != ".hlsli")
+			return false;
+		std::unordered_map<std::string, std::chrono::system_clock::time_point> dependencies;
+		GetMaxShaderMTimeInternal(absoluteSource, std::filesystem::absolute(L"Data\\Shaders"), g_shaderIncludeParseCache, g_shaderIncludeParseCacheMutex, dependencies);
+		return dependencies.contains(key);
+	}
+
 	void ShaderCache::RequestClear()
 	{
 		pendingClear.store(true, std::memory_order_relaxed);
@@ -6538,6 +6551,11 @@ namespace SIE
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		const std::string lowerExtension = Util::ToLowerAscii(extension);
+		if (lowerExtension == ".hlsl" || lowerExtension == ".hlsli") {
+			for (auto* feature : Feature::GetFeatureList())
+				if (feature->loaded)
+					feature->OnShaderSourceChanged(filePath);
+		}
 		if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsl") {
 			// Update cache with the modified shader
 			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);

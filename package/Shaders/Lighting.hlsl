@@ -3250,12 +3250,29 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		if (width != 0) {
 			DirectionalShadowLightData sun = DirectionalShadowLights[0];
 			float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz, eyeIndex));
-			uint cascade = uint(depth > sun.EndSplitDistances.x);
-			windowVisibility = depth < sun.EndSplitDistances.y ?
-			                       WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], float4(worldPositionWS, 1)).xyz) :
-			                       0.0;
+			windowVisibility = 0.0;
+			[branch] if (depth < sun.EndSplitDistances.y)
+			{
+				uint cascade = uint(depth >= sun.EndSplitDistances.x);
+				windowVisibility = WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], float4(worldPositionWS, 1)).xyz);
+				[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y)
+				{
+					float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], float4(worldPositionWS, 1)).xyz);
+					float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+					windowVisibility = lerp(windowVisibility, farVisibility, blend);
+				}
+			}
+			else if (depth <= sun.DistantEndSplit)
+			{
+				WindowShadow::DistantEntry.GetDimensions(width, height);
+				if (width != 0)
+					windowVisibility = WindowShadow::Visibility(2, mul(sun.DistantShadowProj, float4(worldPositionWS, 1)).xyz);
+			}
 		}
 	}
+
+	float detailedWindowWeight = windowVisibility;
+	float softWindowWeight = windowVisibility;
 
 	// Engine pre-renders the directional shadow into a screen-space mask at
 	// t14. Under LLF this mask can be stale or zeroed, so LLF treats pixels
@@ -3288,7 +3305,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		dirDetailedShadow = LightLimitFix::GetDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #			endif
 #		elif !defined(LIGHT_LIMIT_FIX)
-		dirDetailedShadow = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) ? shadowColor.x : 1.0;
+		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
+			dirDetailedShadow = shadowColor.x;
+			if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
+				detailedWindowWeight = 1.0;
+		}
 #		endif  // LIGHT_LIMIT_FIX
 
 #		if defined(VOLUMETRIC_SHADOWS)
@@ -3296,6 +3317,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		dirSoftShadow = VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, worldPositionWS, eyeIndex, vsmDetailedShadow);
 #			if defined(LIGHT_LIMIT_FIX) && defined(DEFERRED)
 		dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
+#			elif !defined(LIGHT_LIMIT_FIX)
+		dirSoftShadow = max(dirSoftShadow * windowVisibility, dirDetailedShadow * detailedWindowWeight);
+		softWindowWeight = 1.0;
 #			else
 		dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
 #			endif
@@ -3308,8 +3332,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			endif
 
 #		elif !defined(VOLUMETRIC_SHADOWS)
-		if (!UseSkylightingShadowVisibility())
+		if (!UseSkylightingShadowVisibility()) {
 			dirSoftShadow = dirDetailedShadow;
+			softWindowWeight = detailedWindowWeight;
+		}
 #		endif  // VOLUMETRIC_SHADOWS
 #	endif
 	}
@@ -3347,7 +3373,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		const int3 gbufferPixel = int3(input.Position.xy, 0);
 		if (NeuralRenderingCategory::Decode(TexDeferredMasks2.Load(gbufferPixel).y) == NeuralRenderingCategory::Hair) {
 			dirDetailedShadow = TexDeferredMasks.Load(gbufferPixel).y;
-			dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
+			detailedWindowWeight = 1.0;
+			dirSoftShadow = max(dirSoftShadow * softWindowWeight, dirDetailedShadow);
+			softWindowWeight = 1.0;
 		}
 	}
 #	endif
@@ -3406,8 +3434,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	}
 #	endif
 
-	dirDetailedShadow *= windowVisibility;
-	dirSoftShadow *= windowVisibility;
+	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, windowVisibility);
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;

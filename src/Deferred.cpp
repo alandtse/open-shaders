@@ -741,7 +741,7 @@ void Deferred::ResetBlendStates()
 }
 
 template <typename T>
-void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd)
+void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd, const RE::BSShadowDirectionalLight& sun)
 {
 	const auto count = std::min(lightData.shadowmapDescriptors.size(), static_cast<uint32_t>(std::size(dd.ShadowProj)));
 	for (uint32_t i = 0; i < count; i++) {
@@ -750,6 +750,13 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 
 		DirectX::XMMATRIX invProj = DirectX::XMMatrixInverse(nullptr, proj);
 		DirectX::XMStoreFloat4x4(&dd.InvShadowProj[i], invProj);
+	}
+
+	constexpr auto distant = std::extent_v<decltype(dd.ShadowProj)>;
+	if (sun.shadowMapCount > distant && lightData.shadowmapDescriptors.size() > distant) {
+		const auto& descriptor = lightData.shadowmapDescriptors[distant];
+		dd.DistantEndSplit = sun.GetShadowDirectionalLightRuntimeData().endSplitDistances[distant];
+		dd.DistantShadowProj = *Util::AsReal(&descriptor.lightTransform);
 	}
 
 	dd.FocusShadowCount = 0;
@@ -804,9 +811,9 @@ void Deferred::CopyShadowLightData()
 	dd.StartSplitDistances = float2{ dirData.startSplitDistances[0], dirData.startSplitDistances[1] };
 
 	if (globals::game::isVR)
-		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd);
+		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd, *sunShadowLight);
 	else
-		SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd);
+		SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd, *sunShadowLight);
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
 	DX::ThrowIfFailed(context->Map(directionalShadowLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));

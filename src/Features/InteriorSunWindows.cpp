@@ -14,6 +14,7 @@ namespace
 	constexpr UINT kCasterSlot = 69;
 	constexpr size_t kCascadeCount = 3;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
+	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
 
 	struct Pane
@@ -236,7 +237,7 @@ namespace
 			{ "INTERIOR_WINDOW_PANE", "1" }, { "RENDER_SHADOWMAP", "1" }, { "TEXTURE", "1" }, { "ALPHA_TEST", "1" },
 			{ "SHADOWFILTER", "0" }, { "SHADOWSPLITCOUNT", "3" }
 		};
-		panePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Utility.hlsl", paneDefines, "ps_5_0")));
+		panePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, paneDefines, "ps_5_0")));
 		initializePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "InitializeDepthPS")));
 		opaquePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "OpaqueCasterPS")));
 		if (!fullscreenVS || !panePS || !initializePS || !opaquePS)
@@ -302,7 +303,7 @@ namespace
 		if (inserted) {
 			auto defines = SIE::ShaderCache::GetTechniqueDefines(shader, descriptor);
 			defines.emplace_back("INTERIOR_WINDOW_CASTER", "1");
-			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Utility.hlsl", defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
+			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
 		}
 		return it->second.get();
 	}
@@ -548,8 +549,16 @@ void InteriorSun::LoadWindowTextures()
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
 
+void InteriorSun::OnShaderSourceChanged(const std::filesystem::path& path)
+{
+	if (SIE::ShaderCache::ShaderSourceDependsOn(kUtilityShader, path) || SIE::ShaderCache::ShaderSourceDependsOn(kShader, path))
+		windowShadersChanged.store(true, std::memory_order_release);
+}
+
 void InteriorSun::PreShadowMaps()
 {
+	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
+		ClearShaderCache();
 	renderThread = true;
 	if (windows.receiverBound) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
