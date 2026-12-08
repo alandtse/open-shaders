@@ -2138,6 +2138,7 @@ void PhysicalSky::Reset()
 		.secundaDir = { secundaDir.x, secundaDir.y, secundaDir.z },
 		.secundaColor = secundaDir.SqrLength() > 0.f ? secundaLight : float3(0.f),
 		.enabled = allGood,
+		.directionalLightEnabled = skySync.active,
 		.vanillaMix = settings.vanillaMix,
 		.zBottom = zBottom,
 		.rPlanet = settings.planetRadius / Util::Units::GAME_UNIT_TO_KM,
