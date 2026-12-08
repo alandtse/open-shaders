@@ -494,6 +494,13 @@ namespace ShadowCasterManager
 	extern int s_visitBakeEpoch;
 	/// The current walk met a caster whose class changed after that bake, so the bake no longer matches the scene.
 	extern bool s_visitBakeStale;
+	/// References owning the moving casters the current walk met, so a later redraw can walk only them.
+	extern std::vector<RE::FormID> s_visitMoverRefs;
+	/// The current walk met a moving caster that belongs to no reference: that light keeps its full walk.
+	extern bool s_visitMoverUnrooted;
+	/// True when the engine registers no shadow-map pass for `geom` (an effect, particle or water shader, refraction, alpha
+	/// blending, or a distance fade below full), so the caster walk skips it.
+	bool CastsNoShadowPass(RE::BSGeometry& geom);
 
 	/// Per-caster movement-history record; classification memoized once per
 	/// frame by ClassifyCaster (ShadowCasterClassifier.cpp).

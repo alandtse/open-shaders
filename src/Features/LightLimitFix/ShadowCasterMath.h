@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -186,6 +187,26 @@ namespace ShadowCasterManager
 
 	/// Share of the live fade a light's score fade takes each frame: a flicker averages out over about twenty frames.
 	inline constexpr float kScoreFadeSmoothing = 0.05f;
+
+	/// True when a heading in radians has turned more than a_threshold from a_reference, the short way round the circle.
+	inline bool HeadingTurnedPast(float a_heading, float a_reference, float a_threshold) noexcept
+	{
+		constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+		const float apart = std::fmod(std::abs(a_heading - a_reference), kTwoPi);
+		return std::min(apart, kTwoPi - apart) > a_threshold;
+	}
+
+	/// True when any point moved more than a_units from its reference, or the two lists differ in length.
+	template <class Points>
+	inline bool AnyPointMovedPast(const Points& a_points, const Points& a_reference, float a_units) noexcept
+	{
+		if (std::size(a_points) != std::size(a_reference))
+			return true;
+		for (size_t i = 0; i < std::size(a_points); ++i)
+			if (a_points[i].GetSquaredDistance(a_reference[i]) > a_units * a_units)
+				return true;
+		return false;
+	}
 
 	/// Fade at or below which a light counts as out, so its score follows the live fade at once going out and coming back on.
 	inline constexpr float kScoreFadeOutFloor = 0.05f;

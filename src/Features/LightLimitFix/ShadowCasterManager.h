@@ -446,6 +446,12 @@ namespace ShadowCasterManager
 		/// The light reaches the player: ranked first and exempt from the redraw budget.
 		bool playerProtected{ false };
 
+		/// The light reaches the player, kept past the protection cap: its shadow follows the moving player's pose.
+		bool shadesPlayer{ false };
+
+		/// Last frame another actor within reach changed shape: a tile sampled before it shows that body's old pose.
+		int32_t actorMotionFrame{ -1 };
+
 		/// Consecutive frames read dirty without redraw admission (stop-motion
 		/// metric). FROZEN while skippedThisFrame, so occlusion isn't read as starvation.
 		uint16_t dirtyStallFrames{ 0 };
@@ -520,6 +526,8 @@ namespace ShadowCasterManager
 			lastRenderedPos = { 0.0f, 0.0f, 0.0f };
 			lastImportance = 0.0f;
 			playerProtected = false;
+			shadesPlayer = false;
+			actorMotionFrame = -1;
 			lastGeomHash = 0;
 			pendingGeomHash = 0;
 			cachedPendingGeomHash = 0;
@@ -687,6 +695,17 @@ namespace ShadowCasterManager
 	/// LLF overlay's visibility gate open even without visualisation modes or ShowShadowOverlay.
 	bool HasAnyOverrides();
 
+	/// How a pose refresh walked: the movers alone, or the full walk because of the reason named.
+	enum class MoverWalk : uint8_t
+	{
+		kMovers,
+		kStaleList,
+		kUnrooted,
+		kSceneChanged,
+		kNoRoots,
+		kCount
+	};
+
 	// -------------------------------------------------------------------------
 	// Scheduling diagnostics snapshot (headless inspection via devbench
 	// `inspect kind=llfshadows`); filled only while settings are open or requested, to skip the hot path otherwise.
@@ -824,6 +843,9 @@ namespace ShadowCasterManager
 		uint64_t passRegRingsPromotedTotal = 0;
 		/// Cumulative accumulates by CasterPass (All, StaticOnly, DynamicOnly); DynamicOnly over the sum is the split-cache hit ratio.
 		uint64_t splitAccumByMode[3] = {};
+		/// Cumulative pose refreshes that walked only the movers, then those that fell back to the full walk because the
+		/// mover list was stale, a mover had no reference, the scene's casters changed, or no mover reached the light.
+		uint64_t moverWalkByOutcome[static_cast<size_t>(MoverWalk::kCount)] = {};
 		/// Cumulative permanent split exclusions by trigger, and bakes retired before any cache reuse.
 		uint64_t splitLatchMismatchTotal = 0;
 		uint64_t splitLatchWindowTotal = 0;
