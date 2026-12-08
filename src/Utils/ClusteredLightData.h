@@ -28,7 +28,7 @@ namespace ClusteredLighting
 		uint32_t shadowMapIndex = 0;
 		float2 pad0;
 	};
-	STATIC_ASSERT_ALIGNAS_16(LightData);
+	static_assert(alignof(LightData) == 16 && sizeof(LightData) % 16 == 0);
 
 	struct alignas(16) PerFrame
 	{
@@ -52,7 +52,7 @@ namespace ClusteredLighting
 		float SoftShadowScale;
 		uint pad0[3];
 	};
-	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);
 	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
 	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
 	// buffers require; it doesn't notice if a field is added, removed, or resized in a
@@ -70,10 +70,10 @@ namespace ClusteredLighting
 		uint ShadowBitMask;
 		uint FirstPerson;
 		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
-		LightData StrictLights[15];
+		LightData StrictLights[kStrictLightCapacity];
 	};
-	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
+	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) % 16 == 0);
 
 	static_assert(sizeof(LightData) == 96);
-	static_assert(sizeof(StrictLightDataCB) == 32 + 15 * sizeof(LightData));
+	static_assert(sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
 }

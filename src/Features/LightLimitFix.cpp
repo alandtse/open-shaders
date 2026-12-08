@@ -2,7 +2,6 @@
 #include "CSEditor/EditorWindow.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
-#include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -858,7 +857,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	const uint32_t requestedStrictLights = (inWorld && !firstPerson) ? 0u : availableSceneLights;
 	const uint32_t strictLightCount = std::min(requestedStrictLights, kStrictLightCapacity);
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
-	RefreshJsonPlacedLightCacheFrame();
+	placedIntensity.Refresh();
 
 	ClearStrictLightData(strictLightDataTemp, false);
 
@@ -886,7 +885,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			SetPointLightTypeFlags(light, bsLight);
 			light.fade *= bsLight->lodDimmer;
 			const bool isPortalStrict = !IsGlobalLight(bsLight);
-			ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
+			placedIntensity.Apply(light, settings, bsLight, niLight, isPortalStrict, isInterior);
 
 			if (inWorld)
 				Feature::ApplyPointLightColorOverrides(light.color);
@@ -978,17 +977,6 @@ void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPo
 	}
 }
 
-void LightLimitFix::RefreshJsonPlacedLightCacheFrame()
-{
-	placedIntensity.Refresh();
-}
-
-void LightLimitFix::ApplyJsonPlacedLightIntensityScale(
-	LightData& a_light, RE::BSLight* a_bsLight, RE::NiLight* a_niLight, bool a_isPortalStrict, bool a_isInterior)
-{
-	placedIntensity.Apply(a_light, settings, a_bsLight, a_niLight, a_isPortalStrict, a_isInterior);
-}
-
 void LightLimitFix::Prepass()
 {
 	CS_GPU_PASS("LightLimitFix::Prepass");
@@ -1017,11 +1005,8 @@ void LightLimitFix::Prepass()
 	if (lightCount != previousLightCount)
 		globals::state->UpdateFeatureData(globals::state->inWorld);
 
-	ID3D11ShaderResourceView* views[3]{};
-	views[0] = lights->srv.get();
-	views[1] = lightIndexList->srv.get();
-	views[2] = lightGrid->srv.get();
-	context->PSSetShaderResources(35, ARRAYSIZE(views), views);
+	auto views = GetClusterViews();
+	context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 }
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)
@@ -1234,7 +1219,7 @@ void LightLimitFix::UpdateLights()
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
 	const bool isInterior = Util::IsInterior();
-	RefreshJsonPlacedLightCacheFrame();
+	placedIntensity.Refresh();
 
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::SceneLightsCPU");
@@ -1288,7 +1273,7 @@ void LightLimitFix::UpdateLights()
 							}
 							light.lightFlags.set(LightFlags::PortalStrict);
 						}
-						ApplyJsonPlacedLightIntensityScale(light, bsLight, niLight, isPortalStrict, isInterior);
+						placedIntensity.Apply(light, settings, bsLight, niLight, isPortalStrict, isInterior);
 
 						SetLightPosition(light, niLight->world.translate);
 
@@ -1323,7 +1308,7 @@ void LightLimitFix::UpdateLights()
 						}
 						light.lightFlags.set(LightFlags::PortalStrict);
 					}
-					ApplyJsonPlacedLightIntensityScale(light, shadowLight, niLight, !IsGlobalLight(shadowLight), isInterior);
+					placedIntensity.Apply(light, settings, shadowLight, niLight, !IsGlobalLight(shadowLight), isInterior);
 
 					if (castsShadow) {
 						// Use the caller-provided stable slot index from s_lights

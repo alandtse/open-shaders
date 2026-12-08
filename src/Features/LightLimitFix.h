@@ -310,13 +310,6 @@ public:
 	 * @param a_cached Whether to use the cached eye position or recompute it.
 	 */
 	void SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached = true);
-	void RefreshJsonPlacedLightCacheFrame();
-	void ApplyJsonPlacedLightIntensityScale(
-		LightData& a_light,
-		RE::BSLight* a_bsLight,
-		RE::NiLight* a_niLight,
-		bool a_isPortalStrict,
-		bool a_isInterior);
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();

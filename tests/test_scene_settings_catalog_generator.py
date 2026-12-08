@@ -51,6 +51,14 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
             for entry in cls.entries
         }
 
+    def test_shared_llf_settings_remain_addressable(self):
+        for key in ("EnableParticleLights", "ParticleBrightness", "MaxParticlesPerEmitter",
+                    "JsonPlacedLightIntensity", "JsonPlacedLightsInteriorsOnly"):
+            with self.subTest(key=key):
+                entry = self.entries_by_id[("LightLimitFix", "", key)]
+                self.assertEqual(entry["access"], f"settings.{key}")
+                self.assertTrue(entry["addressable"])
+
     def test_static_visibility_toggles_have_an_exact_ui_only_contract(self):
         source = r'''
 #define I18N_KEY_PREFIX "feature.example."
