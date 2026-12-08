@@ -34,7 +34,8 @@ Open Shaders.
 
 ### Consumer licensing
 
-`CSinterface001.h`, `CSinterface001.cpp` and `OSWindTypes.h` are licensed under
+`CSinterface001.h`, `CSinterface001.cpp`, `OSWindTypes.h`, `OSInterface001.h` and
+`src/OSAPI/OSInterface001.cpp` are licensed under
 LGPL-3.0-or-later (see `COPYING.LESSER`). All other files remain under
 the project's default license. Consult the license text for the terms
 that apply to your use.
@@ -128,8 +129,8 @@ source compatibility only; they have no meaning here.
 ## Wind
 
 Wind is an Open Shaders feature, not part of CSAP. Its record types are in
-`include/VRAPI/OSWindTypes.h`. Open Shaders' own interface, `OSAP` (message type
-`0x4F534150`), will carry wind for new consumers; it is not in this build.
+`include/VRAPI/OSWindTypes.h`. New wind consumers use the `os.wind` service from
+[OSAP](#open-shaders-api-osap), which has the two methods below.
 
 Open Shaders 2.26.0 put wind at CSAP revision-4 slots 22 and 23 (counting from
 zero). Slot 22 is now the transition preflight, so a consumer built against 2.26.0
@@ -171,6 +172,45 @@ must not call `SampleWind` there. Slot 23 still holds
     their projectile or explosion records, and VR thrown-weapon impacts as
     native. Other sources remain eligible for external physics pushes. The
     sampler does not automatically discover every Havok event.
+
+## Open Shaders API (OSAP)
+
+OSAP carries Open Shaders' own features, so CSAP can stay identical to CSX.
+
+- Target plugin name: `CommunityShaders`
+- Message type: `0x4F534150` (`"OSAP"`, `OSPluginAPI::OSMessage::kMessage_GetInterface`)
+- Message: `OSMessage` starts with `structSize` and `messageVersion`; the provider
+  fills `GetApiFunction` and ignores a message smaller than it expects.
+- Supported revisions: `1` (and `0` for "latest"); `GetBuildNumber()` returns `1`
+
+Include `include/OSAPI/OSInterface001.h`, compile `src/OSAPI/OSInterface001.cpp`,
+and call `OSPluginAPI::GetOSInterface001()` after `kPostLoad`. It returns
+`nullptr` when Open Shaders is absent.
+
+`IOSInterface001` has two parts:
+
+- **Services** are typed interfaces for hot paths. `GetService(name, revision)`
+  returns the service or `nullptr`. A service revision never changes; a new
+  layout gets a new revision. `os.wind` revision 1 returns `IOSWindService001`,
+  with `SampleWind` and `SampleWindExcludingHavokImpulses` as described in
+  [Wind](#wind).
+- **Tools** are the same tools Open Shaders registers with
+  [devbench](https://github.com/alandtse/devbench), so a tool added there is
+  available here with no API change. `ListTools` writes a JSON array of
+  `{name, descriptor}`, where `descriptor` holds the tool's `description` and
+  `inputSchema`. `CallTool(name, argsJson, sink, write)` runs a tool with a
+  JSON-object argument string and calls `write` exactly once with the JSON
+  result; it returns `false`, without writing, when the name is unknown. A tool
+  that devbench routes under a base tool uses `<base>/<key>`, for example
+  `menu/CommunityShaders` with `{"op":"open","page":"Performance"}` or
+  `inspect/openshaders`. Tools are present even when devbench is not installed.
+
+Tool calls are synchronous. A tool that needs the game's main or render thread
+runs at once when called on that thread and otherwise waits for it for up to
+5 seconds, so call from a worker thread or from those threads, never from a
+thread they wait on. Some tools queue a change and report it as queued, such as
+`menu/CommunityShaders`; read the state back on a later frame. Treat tool names and argument
+shapes as you would devbench's: stable, with additions over time.
 
 ## Compatibility Guidance
 

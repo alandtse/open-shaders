@@ -270,6 +270,9 @@ public:
 	/** @brief Runs a_action when the named persisted hotkey fires, so a feature can own a binding the menu stores. */
 	void BindHotkeyAction(std::string_view a_key, std::function<void()> a_action);
 
+	/** @brief True on the thread that runs queued render tasks. */
+	bool IsRenderTaskThread() const { return renderTasks.IsConsumerThread(); }
+
 	/** @brief Render-thread state for the sliding navigation sidebar. */
 	struct SidebarState
 	{

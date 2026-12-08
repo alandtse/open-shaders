@@ -10,6 +10,7 @@
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "OSAPI/OSPluginApi.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
@@ -90,6 +91,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				logger::error("Failed to register Community Shaders API message listener");
 			else
 				logger::info("Registered Community Shaders API message listener during PostLoad");
+			if (!messaging || !messaging->RegisterListener(nullptr, OSPluginAPI::ModMessageHandler))
+				logger::error("Failed to register Open Shaders API message listener");
 
 			break;
 		}

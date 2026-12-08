@@ -3,6 +3,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@ namespace Util
 		/** @brief Takes the current batch so callbacks can execute without holding the queue lock. */
 		std::vector<std::function<void()>> TakePending()
 		{
+			consumer.store(std::this_thread::get_id(), std::memory_order_relaxed);
 			if (!pending.load(std::memory_order_acquire))
 				return {};
 			std::vector<std::function<void()>> batch;
@@ -32,9 +34,16 @@ namespace Util
 			return batch;
 		}
 
+		/** @brief True on the thread that last took a batch, where waiting for the queue would never finish. */
+		bool IsConsumerThread() const
+		{
+			return consumer.load(std::memory_order_relaxed) == std::this_thread::get_id();
+		}
+
 	private:
 		std::mutex mutex;
 		std::vector<std::function<void()>> tasks;
 		std::atomic<bool> pending{ false };
+		std::atomic<std::thread::id> consumer{};
 	};
 }
