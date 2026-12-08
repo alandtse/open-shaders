@@ -163,7 +163,14 @@ private:
 	void CollectLoadedObjects(bool a_fullWalk);
 	void CollectScene(bool a_refreshLoaded, bool a_fullWalk);
 	void HashGeometry(RE::BSGeometry* a_geometry);
-	void Collect(RE::NiAVObject* a_object, bool a_ignoreAppCulling = false, bool a_loadedObject = false);
+	enum class GeometrySource
+	{
+		LODTerrain,
+		DistantObjectOrTree,
+		LoadedTerrain,
+		LoadedObject
+	};
+	void Collect(RE::NiAVObject* a_object, GeometrySource a_source);
 	void AddCaster(RE::BSGeometry* a_geometry);
 	void BeginMap(uint32_t a_index, const RE::NiPoint3& a_center, const RE::NiPoint3& a_direction);
 	void UpdateMaps(const RE::NiPoint3& a_center, const RE::NiPoint3& a_direction, bool a_refreshImmediately);
