@@ -962,18 +962,18 @@ void NightEye::DrawSettings()
 	ImGui::Checkbox(T(TKEY("enable"), "Enable Night Eye"), &settings.Enabled);
 	ImGui::TextUnformatted(IsEffectActive() ? T(TKEY("active"), "Night Eye is active") : T(TKEY("inactive"), "Night Eye is inactive"));
 
-	if (ImGui::TreeNode("Night Eye diagnostics")) {
-		ImGui::Checkbox("Preview fullscreen effect (testing only)", &diagnosticPreview);
-		ImGui::TextWrapped("Preview bypasses spell detection for this game session. It is not saved and is reset when a save loads.");
-		ImGui::Text("Activation blend: %.3f", activation);
-		ImGui::Text("Shader: %s", postProcessReady.load(std::memory_order_acquire) ? "ready" : "unavailable");
-		ImGui::Text("Scene hook calls: %u", sceneHookCount);
+	if (ImGui::TreeNode(T(TKEY("diagnostics"), "Night Eye diagnostics"))) {
+		ImGui::Checkbox(T(TKEY("diagnostic_preview"), "Preview fullscreen effect (testing only)"), &diagnosticPreview);
+		ImGui::TextWrapped(T(TKEY("diagnostic_preview_help"), "Preview bypasses spell detection for this game session. It is not saved and is reset when a save loads."));
+		ImGui::Text(T(TKEY("diagnostic_activation"), "Activation blend: %.3f"), activation);
+		ImGui::Text(T(TKEY("diagnostic_shader"), "Shader: %s"), postProcessReady.load(std::memory_order_acquire) ? T(TKEY("diagnostic_shader_ready"), "ready") : T(TKEY("diagnostic_shader_unavailable"), "unavailable"));
+		ImGui::Text(T(TKEY("diagnostic_hook_calls"), "Scene hook calls: %u"), sceneHookCount);
 		if (lastSceneHookFrame != UINT32_MAX)
-			ImGui::Text("Last hook frame: %u, target: %u", lastSceneHookFrame, lastSceneOutput);
+			ImGui::Text(T(TKEY("diagnostic_last_hook"), "Last hook frame: %u, target: %u"), lastSceneHookFrame, lastSceneOutput);
 		if (lastDrawnFrame == UINT32_MAX)
-			ImGui::TextUnformatted("Last successful composite: none");
+			ImGui::TextUnformatted(T(TKEY("diagnostic_composite_none"), "Last successful composite: none"));
 		else
-			ImGui::Text("Last successful composite: frame %u (current %u)", lastDrawnFrame, globals::state->frameCount);
+			ImGui::Text(T(TKEY("diagnostic_composite_frame"), "Last successful composite: frame %u (current %u)"), lastDrawnFrame, globals::state->frameCount);
 		ImGui::TreePop();
 	}
 
