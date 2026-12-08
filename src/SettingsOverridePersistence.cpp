@@ -37,7 +37,8 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 				const auto* defaults = globals::state && feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 				if (!defaults || defaults->empty())
 					continue;
-				auto normalized = LegacyPreset::NormalizePayload(document, *defaults);
+				const auto schema = Util::Settings::BuildSettingsSchema(*defaults, document, feature->GetSettingMapEntrySchemas());
+				auto normalized = LegacyPreset::NormalizePayload(document, schema);
 				for (const auto& key : normalized.retiredKeys)
 					logger::warn("[Presets] Legacy file '{}' has retired setting '{}'; importing its recognized settings without changing the source file", info.filePath, key);
 				document = std::move(normalized.values);
@@ -75,5 +76,5 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 
 json SettingsOverrideManager::GetPendingEdits(const json& settings) const
 {
-	return Util::Settings::BuildUserOverride(settings, appliedSettings);
+	return Util::Settings::BuildSettingsDelta(settings, appliedSettings);
 }
