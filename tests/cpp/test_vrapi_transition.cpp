@@ -2,7 +2,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <type_traits>
@@ -40,19 +39,12 @@ TEST_CASE("VR API transition result and virtual signatures retain their ABI", "[
 	STATIC_REQUIRE(static_cast<uint32_t>(Decision::kNoChange) == 1);
 	STATIC_REQUIRE(static_cast<uint32_t>(Decision::kApply) == 2);
 	STATIC_REQUIRE(CSInterfaceRevision004 == 4);
-	STATIC_REQUIRE(CSInterfaceRevision005 == 5);
-	STATIC_REQUIRE(CSInterfaceRevision == CSInterfaceRevision005);
+	STATIC_REQUIRE(CSInterfaceRevision == CSInterfaceRevision004);
 
 	using TransitionMethod = Decision (ICSInterface001::*)(UpscaleMethod, bool, UpscalePreset, DLSSProfile);
-	using WindMethod = bool (ICSInterface001::*)(const WindVector*, WindSample*, uint32_t);
-	using WindExclusionMethod = bool (ICSInterface001::*)(const WindVector*, WindSampleWithHavokExclusion*, uint32_t);
 	STATIC_REQUIRE(std::is_same_v<decltype(&ICSInterface001::GetVRUpscalingTransitionProfileDecision), TransitionMethod>);
-	STATIC_REQUIRE(std::is_same_v<decltype(&ICSInterface001::SampleWind), WindMethod>);
-	STATIC_REQUIRE(std::is_same_v<decltype(&ICSInterface001::SampleWindExcludingHavokImpulses), WindExclusionMethod>);
 	STATIC_REQUIRE_FALSE(std::has_virtual_destructor_v<ICSInterface001>);
 	STATIC_REQUIRE(sizeof(ICSInterface001) == sizeof(void*));
-	STATIC_REQUIRE(offsetof(WindSample, frameId) == 56);
-	STATIC_REQUIRE(offsetof(WindSampleWithHavokExclusion, windExcludingHavokImpulses) == 64);
 }
 
 TEST_CASE("VR transition preflight blocks unavailable runtime state", "[vrapi]")

@@ -222,13 +222,12 @@ namespace CSPluginAPI
 
 	void* GetApi(unsigned int revisionNumber)
 	{
-		// Revision 4 follows the CSX layout; wind consumers must request revision 5.
+		// Revisions 1-4 follow the CSX layout; later CSX revisions are refused until mirrored exactly.
 		if (revisionNumber != 0 &&
 			revisionNumber != CSInterfaceRevision001 &&
 			revisionNumber != CSInterfaceRevision002 &&
 			revisionNumber != CSInterfaceRevision003 &&
-			revisionNumber != CSInterfaceRevision004 &&
-			revisionNumber != CSInterfaceRevision) {
+			revisionNumber != CSInterfaceRevision004) {
 			return nullptr;
 		}
 

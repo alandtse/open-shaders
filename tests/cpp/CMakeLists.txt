@@ -68,6 +68,7 @@ add_executable(
     test_dlssg_preset.cpp
     test_runtimeupscalerpolicy.cpp
     test_vrapi_transition.cpp
+    test_vrapi_abi.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp

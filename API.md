@@ -1,16 +1,17 @@
 # Open Shaders SKSE API
 
 This document explains how another SKSE plugin can talk to Open Shaders (plugin name
-`CommunityShaders`) at runtime. Revisions 1 through 4 share CSX's virtual-method
-layout; revision 4 adds target-specific upscaling preflight. Open Shaders extends
-that layout with wind sampling in revision 5. Earlier Open Shaders revision-4 wind
-consumers must be rebuilt; see [Wind consumer migration](#wind-consumer-migration).
+`CommunityShaders`) at runtime. The CSAP interface (revisions 1 through 4) is shared
+with CSX and follows CSX's virtual-method layout; revision 4 adds target-specific
+upscaling preflight. Open Shaders accepts a later CSAP revision only once it
+implements CSX's layout for it exactly. Open Shaders-only features, such as wind,
+are not part of CSAP; see [Wind](#wind).
 
 ## Handshake Details
 
 - Target plugin name: `CommunityShaders`
 - Message type: `0x43534150` (`"CSAP"`, `CSMessage::kMessage_GetInterface`)
-- Supported revisions: `1`, `2`, `3`, `4`, `5` (and `0` for "latest")
+- Supported revisions: `1`, `2`, `3`, `4` (and `0`, which means `4`)
 - Build number: `getBuildNumber()` returns `9`
 
 To acquire the API interface:
@@ -27,19 +28,13 @@ The bundled convenience helper does all of this:
 - `include/VRAPI/CSinterface001.h` (the interface contract; the only file consumers need)
 - `src/VRAPI/CSinterface001.cpp` (optional `GetCSInterface001()` fetch-and-cache helper)
 
-The helper requests its compiled header's full revision, currently 5. Consumers
-needing only the shared upscaling methods should request revision 4 directly and
-never call wind methods through that interface.
-
-Wind consumers must request `CSInterfaceRevision005` explicitly and use their
-weather fallback if it is unavailable. Neither revision `0` nor revision `4`
-establishes wind capability across providers. API revision describes the binary
-layout; build number `9` remains unchanged and does not advertise CSX's later
+The helper requests its compiled header's revision, currently 4. API revision
+describes the binary layout; build number `9` does not advertise CSX's later
 render-transition behavior.
 
 ### Consumer licensing
 
-`CSinterface001.h` and `CSinterface001.cpp` are licensed under
+`CSinterface001.h`, `CSinterface001.cpp` and `OSWindTypes.h` are licensed under
 LGPL-3.0-or-later (see `COPYING.LESSER`). All other files remain under
 the project's default license. Consult the license text for the terms
 that apply to your use.
@@ -144,7 +139,18 @@ loading-handoff admission, renderer relatch machinery, or fade ownership.
 The advisory `CSVRRenderScaleTransitionFade*` constants in the header are retained for
 source compatibility only; they have no meaning here.
 
-### Wind Sampling (revision 5)
+## Wind
+
+Wind is an Open Shaders feature and is not part of the shared CSAP contract. Its
+record types are in `include/VRAPI/OSWindTypes.h`. New wind consumers use Open
+Shaders' own interface, `OSAP` (message type `0x4F534150`), which is added
+separately.
+
+Open Shaders 2.26.0 published wind through CSAP revision 4 at virtual slots 22
+and 23 (counting from zero). Slot 22 now holds the shared transition decision,
+so consumers built against 2.26.0 must not call `SampleWind`. Open Shaders keeps
+`SampleWindExcludingHavokImpulses` at slot 23 for those consumers; it is not part
+of the shared contract and CSX does not provide it.
 
 - `bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count)`:
   Samples multiple world positions from one immutable wind simulation snapshot. The
@@ -162,7 +168,7 @@ source compatibility only; they have no meaning here.
     single batch avoids lock and ABI overhead for every object. The maximum batch size
     is `CSWindMaximumBatchSize` positions.
 
-- `SampleWindExcludingHavokImpulses` (revision 5): Returns `wind`, the full visual sample,
+- `SampleWindExcludingHavokImpulses`: Returns `wind`, the full visual sample,
   and `windExcludingHavokImpulses` from the same frame. The latter is base wind plus local
   gusts plus only transients **not** marked as native physics. The velocity
   vectors encode normalized wind responses, not measured object velocities
@@ -180,30 +186,13 @@ source compatibility only; they have no meaning here.
     The built-in routers mark Unrelenting Force, impacts with positive force in
     their projectile or explosion records, and VR thrown-weapon impacts as
     native. Other sources remain eligible for external physics pushes. The
-    sampler does not automatically discover every Havok event. Both sampling
-    methods require revision 5.
-
-### Wind consumer migration
-
-Earlier Open Shaders revision-4 binaries placed `SampleWind` and
-`SampleWindExcludingHavokImpulses` at virtual slots 22 and 23 (counting from zero).
-The shared layout puts revision-4 preflight at slot 22 and revision-5 wind at
-slots 23 and 24. A provider cannot distinguish the two old revision-4 layouts
-from an untagged `GetApi(4)` request.
-
-Rebuild wind consumers with the current header and request revision 5 exactly.
-Do not fall back to wind through revision 4. An old consumer's excluded-wind call
-can dispatch the ordinary sampler successfully, writing 64-byte samples where
-the consumer expects an 80-byte stride. Null checks and exception guards cannot
-detect that silent mismatch. Coordinate the consumer update with the provider
-release; a version-string exclusion for CSX alone does not protect an old wind
-consumer from the corrected Open Shaders layout.
+    sampler does not automatically discover every Havok event.
 
 ## Compatibility Guidance
 
 - Always null-check the API pointer and treat a missing API as optional integration.
-- Preserve the shared revision-1 through revision-4 slots and append future
-  virtual methods after the revision-5 wind entries.
+- CSAP follows CSX: Open Shaders accepts a CSAP revision only once it implements
+  CSX's layout for that revision exactly, and adds no methods of its own to CSAP.
 - Settings changed through this API are persisted with Open Shaders' own settings when
   the user saves them in the menu; the API does not force a save itself.
 - Setters targeting a feature the user disabled at boot are ignored (and logged); the

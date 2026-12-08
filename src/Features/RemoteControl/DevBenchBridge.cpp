@@ -1980,7 +1980,7 @@ namespace
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSample sample;
-				 if (!i->SampleWind(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::CSInterface001*>(i)->SampleWind(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 return WindSampleToJson(sample);
 			 } },
@@ -1989,7 +1989,7 @@ namespace
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSampleWithHavokExclusion sample;
-				 if (!i->SampleWindExcludingHavokImpulses(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::detail::LegacyWindInterface*>(i)->SampleWindExcludingHavokImpulses(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 json result = WindSampleToJson(sample.wind);
 				 result["windExcludingHavokImpulses"] = WindVectorToJson(sample.windExcludingHavokImpulses);
