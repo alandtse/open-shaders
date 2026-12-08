@@ -175,7 +175,7 @@ must not call `SampleWind` there. Slot 23 still holds
 
 ## Open Shaders API (OSAP)
 
-OSAP carries Open Shaders' own features, so CSAP can stay identical to CSX.
+OSAP carries Open Shaders-only features.
 
 - Target plugin name: `CommunityShaders`
 - Message type: `0x4F534150` (`"OSAP"`, `OSPluginAPI::OSMessage::kMessage_GetInterface`)
@@ -201,39 +201,37 @@ described in [Wind](#wind). Both return `false` until wind has run.
 ### `os.actions` revision 1
 
 `IOSActionsService001` lets a plugin open, close or watch Open Shaders' menus,
-editors and toggles, and suppress its hotkeys, by stable string ids rather
-than by simulating keys. Every method is safe from any thread and never waits
+editors and toggles, and suppress its hotkeys, by stable string ids. Every method is safe from any thread and never waits
 for a frame. Ids are registered during `kPostPostLoad`, so enumerate them and
 set hotkey masks from `kDataLoaded` on.
 
-| Action id             | Target                                                                            |
-| --------------------- | --------------------------------------------------------------------------------- |
-| `menu.main`           | The Open Shaders menu                                                             |
-| `menu.editor`         | The CS Editor window                                                              |
-| `overlay.performance` | The performance overlay                                                           |
-| `effects.enabled`     | Open Shaders effects (the shader cache)                                           |
-| `effects11.enabled`   | Effects 11 as the post-processing pipeline; unavailable without a loadable preset |
-| `effects11.editor`    | The Effects 11 preset editor (Effects 11 builds only)                             |
+| Action id             | Target                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `menu.main`           | The Open Shaders menu                                                                                      |
+| `menu.editor`         | The CS Editor window                                                                                       |
+| `overlay.performance` | The performance overlay                                                                                    |
+| `effects.enabled`     | Open Shaders effects (the shader cache)                                                                    |
+| `effects11.enabled`   | Effects 11 as the post-processing pipeline (Effects 11 builds only); unavailable without a loadable preset |
+| `effects11.editor`    | The Effects 11 preset editor (Effects 11 builds only)                                                      |
 
 - `GetActionCount`/`GetActionId(index)` and `GetHotkeyCount`/`GetHotkeyId(index)`
   enumerate the ids, which stay valid for the process lifetime. More ids may be
   added; an id is never renamed.
 - `GetActionState(id)` returns `kUnavailable`, `kInactive` or `kActive` from a
   snapshot taken once per frame. `GetStateGeneration()` increments whenever any
-  state changes, so a plugin can poll it cheaply. Every action reads
+  state changes. Every action reads
   `kUnavailable` until the first frame.
 - `RequestActionActive(id, active, &ticket)` queues the change and returns
   `kPending` with a ticket; it applies at the next frame. `PollRequest(ticket)`
-  then returns `kOk`, `kUnavailable` (it could not change, for example during
-  first-time setup) or `kFailed`. Results are kept for about 600 frames, after
+  then returns `kOk`, `kUnavailable` (the action could not change, for example
+  during first-time setup) or `kFailed`. Results are kept for about 600 frames, after
   which the ticket reads `kExpired`. At most 64 requests wait at once; more
   return `kQueueFull`.
 - Hotkey ids are the menu's hotkey setting names (`ToggleKey`,
   `CSEditorToggleKey`, `EffectToggleKey`, `OverlayToggleKey`,
   `Effects11ToggleKey` and so on). `SetHotkeyEnabled(pluginName, id, enabled)`
-  sets your plugin's own mask without changing the player's binding; a hotkey
-  runs only while no plugin disables it, so pass the same `pluginName` to
-  release it. `IsHotkeyEnabled(id)` reports the combined result.
+  sets that plugin's mask without changing the player's binding. A hotkey runs
+  only while no plugin disables it; pass the same `pluginName` to release it. `IsHotkeyEnabled(id)` reports the combined result.
 
 Devbench exposes the same service as `openshaders.osactions` for testing.
 
