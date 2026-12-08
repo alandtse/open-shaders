@@ -6,8 +6,8 @@
 //
 // The implementation compiles only with -DDEVBENCH_BRIDGE_ENABLED (set by CMake when the
 // `devbench-api` port is available); otherwise this file compiles to an empty Install().
-// When built in, Install() still fills the plugin API's tool table if no devbench host is
-// present, so it is always safe to call.
+// When built in, Install() is still a runtime no-op if no devbench host is present — so
+// it is always safe to call.
 
 #include <filesystem>
 #include <optional>
@@ -15,8 +15,8 @@
 
 namespace DevBenchBridge
 {
-	// Register our tools in the plugin API's tool table and, when present after kPostLoad,
-	// in devbench. No-op if the bridge was built disabled. Safe to call always.
+	// Fetch the devbench interface (after kPostLoad) and register our tools. No-op if
+	// devbench is not present or the bridge was built disabled. Safe to call always.
 	void Install();
 
 	/** @brief Publishes changed renderer notices at most once a second from Present. */

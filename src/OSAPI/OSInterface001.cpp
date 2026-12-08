@@ -5,11 +5,13 @@
 
 #include <SKSE/SKSE.h>
 
+#include <atomic>
+
 OSPluginAPI::IOSInterface001* OSPluginAPI::GetOSInterface001()
 {
-	static IOSInterface001* cached = nullptr;
-	if (cached)
-		return cached;
+	static std::atomic<IOSInterface001*> cached{ nullptr };
+	if (auto* interface001 = cached.load(std::memory_order_acquire))
+		return interface001;
 
 	const auto messaging = SKSE::GetMessagingInterface();
 	if (!messaging)
@@ -19,6 +21,7 @@ OSPluginAPI::IOSInterface001* OSPluginAPI::GetOSInterface001()
 	if (!messaging->Dispatch(OSMessage::kMessage_GetInterface, &message, sizeof(OSMessage), OSPluginName) || !message.GetApiFunction)
 		return nullptr;
 
-	cached = static_cast<IOSInterface001*>(message.GetApiFunction(OSInterfaceRevision));
-	return cached;
+	auto* interface001 = static_cast<IOSInterface001*>(message.GetApiFunction(OSInterfaceRevision));
+	cached.store(interface001, std::memory_order_release);
+	return interface001;
 }

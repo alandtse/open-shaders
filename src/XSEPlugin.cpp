@@ -119,6 +119,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				auto shaderCache = globals::shaderCache;
 
+				globals::menu->RegisterPluginActions();
 				for (auto* feature : Feature::GetFeatureList())
 					feature->RegisterUxActions();
 

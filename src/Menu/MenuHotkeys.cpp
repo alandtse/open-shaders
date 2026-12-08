@@ -8,6 +8,7 @@
 #include "Menu/Presets/PresetExportPanel.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "ShaderCache.h"
+#include "Utils/ActionRegistry.h"
 
 #include <algorithm>
 
@@ -103,4 +104,53 @@ bool Menu::RunHotkeyAction(const HotkeyBinding& a_binding)
 		return false;
 	handler();
 	return true;
+}
+
+void Menu::RegisterPluginActions()
+{
+	using Util::Actions::State;
+	auto& registry = Util::Actions::Registry::GetSingleton();
+	for (const auto& binding : HotkeyBindings())
+		registry.RegisterHotkey(binding.key);
+
+	const auto toState = [](bool a_active) { return a_active ? State::Active : State::Inactive; };
+	registry.RegisterAction(
+		"menu.main", [this, toState]() { return toState(IsEnabled); },
+		[this](bool a_active) {
+			if (a_active == IsEnabled)
+				return true;
+			if (HomePageRenderer::ShouldShowFirstTimeSetup())
+				return false;
+			a_active ? Open() : Close();
+			return true;
+		});
+	registry.RegisterAction(
+		"menu.editor", [toState]() {
+			auto* editorWindow = EditorWindow::GetSingleton();
+			return editorWindow ? toState(editorWindow->open) : State::Unavailable; },
+		[](bool a_active) {
+			auto* editorWindow = EditorWindow::GetSingleton();
+			if (!editorWindow)
+				return false;
+			if (editorWindow->open != a_active)
+				CSEditor::ToggleEditorWindow();
+			return editorWindow->open == a_active;
+		});
+	registry.RegisterAction(
+		"overlay.performance", [toState]() {
+			const auto& overlay = globals::features::performanceOverlay;
+			return overlay.loaded ? toState(overlay.IsOverlayVisible()) : State::Unavailable; },
+		[](bool a_active) {
+			auto& overlay = globals::features::performanceOverlay;
+			if (!overlay.loaded)
+				return false;
+			overlay.SetShowInOverlay(a_active);
+			return true;
+		});
+	registry.RegisterAction(
+		"effects.enabled", [toState]() { return toState(globals::shaderCache->IsEnabled()); },
+		[](bool a_active) {
+			globals::shaderCache->SetEnabled(a_active);
+			return true;
+		});
 }

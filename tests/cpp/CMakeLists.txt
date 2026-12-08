@@ -166,7 +166,7 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
-    "${CMAKE_SOURCE_DIR}/src/OSAPI/ToolTable.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"

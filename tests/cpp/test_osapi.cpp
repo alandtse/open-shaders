@@ -1,14 +1,16 @@
-#include "OSAPI/ToolTable.h"
-#include "Utils/RenderTaskQueue.h"
+#include "OSAPI/OSInterface001.h"
+#include "Utils/ActionRegistry.h"
 
 #include <catch2/catch_test_macros.hpp>
-#include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
-#include <thread>
 
 using namespace OSPluginAPI;
+using Util::Actions::Registry;
+using Util::Actions::Result;
+using Util::Actions::State;
 
 namespace
 {
@@ -19,8 +21,6 @@ namespace
 		{
 			virtual uint32_t GetBuildNumber() = 0;
 			virtual void* GetService(const char* name, uint32_t revision) = 0;
-			virtual void ListTools(void* sink, WriteFn write) = 0;
-			virtual bool CallTool(const char* name, const char* argsJson, void* sink, WriteFn write) = 0;
 		};
 
 		struct IOSWindService001
@@ -28,30 +28,20 @@ namespace
 			virtual bool SampleWind(const CSPluginAPI::WindVector* positions, CSPluginAPI::WindSample* samples, uint32_t count) = 0;
 			virtual bool SampleWindExcludingHavokImpulses(const CSPluginAPI::WindVector* positions, CSPluginAPI::WindSampleWithHavokExclusion* samples, uint32_t count) = 0;
 		};
-	}
 
-	struct Captured
-	{
-		int writes = 0;
-		std::string result;
-	};
-
-	void Capture(void* a_sink, const char* a_json)
-	{
-		auto* captured = static_cast<Captured*>(a_sink);
-		++captured->writes;
-		captured->result = a_json;
-	}
-
-	void EchoTool(void* a_ctx, const char* a_argsJson, void* a_sink, WriteFn a_write)
-	{
-		const auto args = nlohmann::json::parse(a_argsJson);
-		a_write(a_sink, nlohmann::json{ { "ctx", *static_cast<int*>(a_ctx) }, { "op", args.at("op") } }.dump().c_str());
-	}
-
-	void ReplacementTool(void*, const char*, void* a_sink, WriteFn a_write)
-	{
-		a_write(a_sink, R"({"replaced":true})");
+		struct IOSActionsService001
+		{
+			virtual uint32_t GetActionCount() = 0;
+			virtual const char* GetActionId(uint32_t index) = 0;
+			virtual uint32_t GetActionState(const char* id) = 0;
+			virtual uint64_t GetStateGeneration() = 0;
+			virtual uint32_t RequestActionActive(const char* id, bool active, uint64_t* ticket) = 0;
+			virtual uint32_t PollRequest(uint64_t ticket) = 0;
+			virtual uint32_t GetHotkeyCount() = 0;
+			virtual const char* GetHotkeyId(uint32_t index) = 0;
+			virtual bool IsHotkeyEnabled(const char* id) = 0;
+			virtual uint32_t SetHotkeyEnabled(const char* plugin, const char* id, bool enabled) = 0;
+		};
 	}
 
 	struct RecordingProvider final : IOSInterface001
@@ -59,8 +49,6 @@ namespace
 		int lastSlot = -1;
 		uint32_t GetBuildNumber() override { return lastSlot = 0, 7; }
 		void* GetService(const char*, uint32_t) override { return lastSlot = 1, nullptr; }
-		void ListTools(void*, WriteFn) override { lastSlot = 2; }
-		bool CallTool(const char*, const char*, void*, WriteFn) override { return lastSlot = 3, true; }
 	};
 
 	struct RecordingWind final : IOSWindService001
@@ -69,6 +57,38 @@ namespace
 		bool SampleWind(const CSPluginAPI::WindVector*, CSPluginAPI::WindSample*, uint32_t) override { return lastSlot = 0, true; }
 		bool SampleWindExcludingHavokImpulses(const CSPluginAPI::WindVector*, CSPluginAPI::WindSampleWithHavokExclusion*, uint32_t) override { return lastSlot = 1, true; }
 	};
+
+	struct RecordingActions final : IOSActionsService001
+	{
+		int lastSlot = -1;
+		uint32_t GetActionCount() override { return lastSlot = 0, 0; }
+		const char* GetActionId(uint32_t) override { return lastSlot = 1, nullptr; }
+		ActionState GetActionState(const char*) override { return lastSlot = 2, ActionState::kActive; }
+		uint64_t GetStateGeneration() override { return lastSlot = 3, 0; }
+		ActionResult RequestActionActive(const char*, bool, uint64_t*) override { return lastSlot = 4, ActionResult::kPending; }
+		ActionResult PollRequest(uint64_t) override { return lastSlot = 5, ActionResult::kOk; }
+		uint32_t GetHotkeyCount() override { return lastSlot = 6, 0; }
+		const char* GetHotkeyId(uint32_t) override { return lastSlot = 7, nullptr; }
+		bool IsHotkeyEnabled(const char*) override { return lastSlot = 8, true; }
+		ActionResult SetHotkeyEnabled(const char*, const char*, bool) override { return lastSlot = 9, ActionResult::kOk; }
+	};
+
+	struct Toggle
+	{
+		bool active = false;
+		int sets = 0;
+	};
+
+	void AddToggle(Registry& a_registry, std::string_view a_id, Toggle& a_toggle)
+	{
+		a_registry.RegisterAction(
+			a_id, [&a_toggle] { return a_toggle.active ? State::Active : State::Inactive; },
+			[&a_toggle](bool a_active) {
+				++a_toggle.sets;
+				a_toggle.active = a_active;
+				return true;
+			});
+	}
 }
 
 TEST_CASE("OSAP message layout is fixed", "[osapi][abi]")
@@ -92,10 +112,6 @@ TEST_CASE("Revision-1 consumers reach each OSAP slot", "[osapi][abi]")
 	CHECK(provider.lastSlot == 0);
 	CHECK(consumer.GetService("os.wind", 1) == nullptr);
 	CHECK(provider.lastSlot == 1);
-	consumer.ListTools(nullptr, &Capture);
-	CHECK(provider.lastSlot == 2);
-	CHECK(consumer.CallTool("x", "{}", nullptr, &Capture));
-	CHECK(provider.lastSlot == 3);
 
 	RecordingWind wind;
 	auto& windConsumer = *reinterpret_cast<os001::IOSWindService001*>(static_cast<IOSWindService001*>(&wind));
@@ -105,73 +121,140 @@ TEST_CASE("Revision-1 consumers reach each OSAP slot", "[osapi][abi]")
 	CHECK(wind.lastSlot == 1);
 }
 
-TEST_CASE("Tool table routes a call to its handler with context and arguments", "[osapi]")
+TEST_CASE("Revision-1 consumers reach each os.actions slot", "[osapi][abi]")
 {
-	ToolTable table;
-	int ctx = 42;
-	table.Register("menu/CommunityShaders", R"({"description":"menu"})", &EchoTool, &ctx);
-
-	Captured captured;
-	REQUIRE(table.Call("menu/CommunityShaders", R"({"op":"open"})", &captured, &Capture));
-	CHECK(captured.writes == 1);
-	CHECK(nlohmann::json::parse(captured.result) == nlohmann::json{ { "ctx", 42 }, { "op", "open" } });
+	STATIC_REQUIRE(static_cast<uint32_t>(ActionState::kActive) == 2);
+	STATIC_REQUIRE(static_cast<uint32_t>(ActionResult::kFailed) == 7);
+	RecordingActions actions;
+	auto& consumer = *reinterpret_cast<os001::IOSActionsService001*>(static_cast<IOSActionsService001*>(&actions));
+	int slot = 0;
+	const auto check = [&](auto&& a_call) {
+		a_call();
+		CHECK(actions.lastSlot == slot++);
+	};
+	uint64_t ticket = 0;
+	check([&] { consumer.GetActionCount(); });
+	check([&] { consumer.GetActionId(0); });
+	check([&] { CHECK(consumer.GetActionState("x") == 2); });
+	check([&] { consumer.GetStateGeneration(); });
+	check([&] { CHECK(consumer.RequestActionActive("x", true, &ticket) == 1); });
+	check([&] { consumer.PollRequest(1); });
+	check([&] { consumer.GetHotkeyCount(); });
+	check([&] { consumer.GetHotkeyId(0); });
+	check([&] { consumer.IsHotkeyEnabled("x"); });
+	check([&] { consumer.SetHotkeyEnabled("p", "x", false); });
 }
 
-TEST_CASE("Tool table rejects unknown names and missing writers without writing", "[osapi]")
+TEST_CASE("Actions publish state only when pumped", "[osapi][actions]")
 {
-	ToolTable table;
-	int ctx = 0;
-	table.Register("known", "{}", &EchoTool, &ctx);
+	Registry registry;
+	Toggle menu;
+	AddToggle(registry, "menu.main", menu);
+	REQUIRE(registry.ActionCount() == 1);
+	CHECK(std::string(registry.ActionId(0)) == "menu.main");
+	CHECK(registry.ActionId(1) == nullptr);
+	CHECK(registry.GetState("menu.main") == State::Unavailable);
 
-	Captured captured;
-	CHECK_FALSE(table.Call("unknown", "{}", &captured, &Capture));
-	CHECK_FALSE(table.Call("known", R"({"op":"x"})", &captured, nullptr));
-	CHECK(captured.writes == 0);
+	registry.Pump();
+	CHECK(registry.GetState("menu.main") == State::Inactive);
+	const auto generation = registry.StateGeneration();
+	registry.Pump();
+	CHECK(registry.StateGeneration() == generation);
+
+	menu.active = true;
+	registry.Pump();
+	CHECK(registry.GetState("menu.main") == State::Active);
+	CHECK(registry.StateGeneration() == generation + 1);
+	CHECK(registry.GetState("missing") == State::Unavailable);
 }
 
-TEST_CASE("Tool table ignores unnamed or null registrations and replaces by name", "[osapi]")
+TEST_CASE("Action requests apply on the next pump and report through their ticket", "[osapi][actions]")
 {
-	ToolTable table;
-	table.Register("", "{}", &ReplacementTool, nullptr);
-	table.Register("tool", "{}", nullptr, nullptr);
-	CHECK(nlohmann::json::parse(table.List()).empty());
+	Registry registry;
+	Toggle editor;
+	AddToggle(registry, "menu.editor", editor);
+	uint64_t ticket = 0;
+	CHECK(registry.RequestActive("menu.editor", true, ticket) == Result::Unavailable);
+	registry.Pump();
 
-	int ctx = 1;
-	table.Register("tool", R"({"description":"old"})", &EchoTool, &ctx);
-	table.Register("tool", R"({"description":"new"})", &ReplacementTool, nullptr);
-	Captured captured;
-	REQUIRE(table.Call("tool", "{}", &captured, &Capture));
-	CHECK(captured.result == R"({"replaced":true})");
-	CHECK(nlohmann::json::parse(table.List())[0]["descriptor"]["description"] == "new");
+	REQUIRE(registry.RequestActive("menu.editor", true, ticket) == Result::Pending);
+	CHECK(ticket != 0);
+	CHECK(editor.sets == 0);
+	CHECK(registry.Poll(ticket) == Result::Pending);
+	registry.Pump();
+	CHECK(editor.sets == 1);
+	CHECK(registry.Poll(ticket) == Result::Ok);
+	CHECK(registry.GetState("menu.editor") == State::Active);
+
+	CHECK(registry.RequestActive("missing", true, ticket) == Result::UnknownId);
+	CHECK(registry.Poll(0) == Result::InvalidArgs);
+	CHECK(registry.Poll(9999) == Result::InvalidArgs);
 }
 
-TEST_CASE("Tool table lists tools sorted with parsed descriptors", "[osapi]")
+TEST_CASE("Action requests are bounded and results expire", "[osapi][actions]")
 {
-	ToolTable table;
-	table.Register("openshaders.feature", R"({"description":"features","inputSchema":{"type":"object"}})", &ReplacementTool, nullptr);
-	table.Register("inspect/openshaders", "not json", &ReplacementTool, nullptr);
+	Registry registry;
+	Toggle toggle;
+	AddToggle(registry, "effects.enabled", toggle);
+	registry.Pump();
 
-	const auto list = nlohmann::json::parse(table.List());
-	REQUIRE(list.size() == 2);
-	CHECK(list[0]["name"] == "inspect/openshaders");
-	CHECK(list[0]["descriptor"] == "not json");
-	CHECK(list[1]["name"] == "openshaders.feature");
-	CHECK(list[1]["descriptor"]["inputSchema"]["type"] == "object");
+	uint64_t first = 0;
+	REQUIRE(registry.RequestActive("effects.enabled", true, first) == Result::Pending);
+	uint64_t ticket = 0;
+	for (std::size_t i = 1; i < Registry::kMaxPendingRequests; ++i)
+		REQUIRE(registry.RequestActive("effects.enabled", i % 2 == 0, ticket) == Result::Pending);
+	CHECK(registry.RequestActive("effects.enabled", true, ticket) == Result::QueueFull);
+
+	registry.Pump();
+	CHECK(registry.Poll(first) == Result::Ok);
+	for (uint64_t i = 0; i <= Registry::kResultLifetimePumps; ++i)
+		registry.Pump();
+	CHECK(registry.Poll(first) == Result::Expired);
 }
 
-TEST_CASE("Render task queue recognizes only the thread that drains it", "[osapi]")
+TEST_CASE("Action callbacks that fail or throw are reported, not propagated", "[osapi][actions]")
 {
-	Util::RenderTaskQueue queue;
-	CHECK_FALSE(queue.HasConsumer());
-	CHECK_FALSE(queue.IsConsumerThread());
+	Registry registry;
+	registry.RegisterAction("refuses", [] { return State::Inactive; }, [](bool) { return false; });
+	registry.RegisterAction("throws", [] { return State::Inactive; }, [](bool) -> bool { throw std::runtime_error("boom"); });
+	int readFailures = 0;
+	registry.RegisterAction("badRead", []() -> State { throw std::runtime_error("read"); }, [](bool) { return true; });
+	registry.RegisterAction("", [] { return State::Active; }, [](bool) { return true; });
+	CHECK(registry.ActionCount() == 3);
 
-	std::thread([&queue] { (void)queue.TakePending(); }).join();
-	CHECK(queue.HasConsumer());
-	CHECK_FALSE(queue.IsConsumerThread());
+	const auto onError = [&](std::string_view a_id, std::string_view) { readFailures += a_id == "badRead"; };
+	registry.Pump(onError);
+	registry.Pump(onError);
+	CHECK(readFailures == 1);
+	CHECK(registry.GetState("badRead") == State::Unavailable);
 
-	(void)queue.TakePending();
-	CHECK(queue.IsConsumerThread());
-	bool otherThreadIsConsumer = true;
-	std::thread([&] { otherThreadIsConsumer = queue.IsConsumerThread(); }).join();
-	CHECK_FALSE(otherThreadIsConsumer);
+	uint64_t refused = 0;
+	uint64_t threw = 0;
+	REQUIRE(registry.RequestActive("refuses", true, refused) == Result::Pending);
+	REQUIRE(registry.RequestActive("throws", true, threw) == Result::Pending);
+	registry.Pump(onError);
+	CHECK(registry.Poll(refused) == Result::Unavailable);
+	CHECK(registry.Poll(threw) == Result::Failed);
+}
+
+TEST_CASE("A hotkey stays suppressed while any plugin disables it", "[osapi][actions]")
+{
+	Registry registry;
+	registry.RegisterHotkey("ToggleKey");
+	registry.RegisterHotkey("ToggleKey");
+	REQUIRE(registry.HotkeyCount() == 1);
+	CHECK(std::string(registry.HotkeyId(0)) == "ToggleKey");
+	CHECK(registry.IsHotkeyEnabled("ToggleKey"));
+
+	CHECK(registry.SetHotkeyEnabled("RisaMenu", "ToggleKey", false) == Result::Ok);
+	CHECK(registry.SetHotkeyEnabled("OtherMod", "ToggleKey", false) == Result::Ok);
+	CHECK_FALSE(registry.IsHotkeyEnabled("ToggleKey"));
+	CHECK(registry.SetHotkeyEnabled("RisaMenu", "ToggleKey", true) == Result::Ok);
+	CHECK_FALSE(registry.IsHotkeyEnabled("ToggleKey"));
+	CHECK(registry.SetHotkeyEnabled("OtherMod", "ToggleKey", true) == Result::Ok);
+	CHECK(registry.IsHotkeyEnabled("ToggleKey"));
+
+	CHECK(registry.SetHotkeyEnabled("", "ToggleKey", false) == Result::InvalidArgs);
+	CHECK(registry.SetHotkeyEnabled("RisaMenu", "Missing", false) == Result::UnknownId);
+	CHECK(registry.IsHotkeyEnabled("Missing"));
 }

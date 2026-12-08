@@ -1,6 +1,6 @@
 #include "OSAPI/OSPluginApi.h"
 
-#include "OSAPI/ToolTable.h"
+#include "Utils/ActionRegistry.h"
 #include "VRAPI/CSpluginapi.h"
 
 #include <string_view>
@@ -9,21 +9,61 @@ namespace OSPluginAPI
 {
 	namespace
 	{
-		CSPluginAPI::CSInterface001& WindProvider()
+		CSPluginAPI::CSInterface001* WindProvider()
 		{
-			return *static_cast<CSPluginAPI::CSInterface001*>(CSPluginAPI::GetApi(CSPluginAPI::CSInterfaceRevision004));
+			return static_cast<CSPluginAPI::CSInterface001*>(CSPluginAPI::GetApi(CSPluginAPI::CSInterfaceRevision004));
 		}
 
 		struct WindService001 final : IOSWindService001
 		{
 			bool SampleWind(const CSPluginAPI::WindVector* a_positions, CSPluginAPI::WindSample* a_samples, uint32_t a_count) override
 			{
-				return WindProvider().SampleWind(a_positions, a_samples, a_count);
+				auto* provider = WindProvider();
+				return provider && provider->SampleWind(a_positions, a_samples, a_count);
 			}
 
 			bool SampleWindExcludingHavokImpulses(const CSPluginAPI::WindVector* a_positions, CSPluginAPI::WindSampleWithHavokExclusion* a_samples, uint32_t a_count) override
 			{
-				return WindProvider().SampleWindExcludingHavokImpulses(a_positions, a_samples, a_count);
+				auto* provider = WindProvider();
+				return provider && provider->SampleWindExcludingHavokImpulses(a_positions, a_samples, a_count);
+			}
+		};
+
+		using Util::Actions::Registry;
+
+		static_assert(static_cast<uint32_t>(Util::Actions::State::Active) == static_cast<uint32_t>(ActionState::kActive));
+		static_assert(static_cast<uint32_t>(Util::Actions::Result::Failed) == static_cast<uint32_t>(ActionResult::kFailed));
+
+		std::string_view Name(const char* a_name)
+		{
+			return a_name ? std::string_view(a_name) : std::string_view{};
+		}
+
+		struct ActionsService001 final : IOSActionsService001
+		{
+			uint32_t GetActionCount() override { return static_cast<uint32_t>(Registry::GetSingleton().ActionCount()); }
+			const char* GetActionId(uint32_t a_index) override { return Registry::GetSingleton().ActionId(a_index); }
+			ActionState GetActionState(const char* a_id) override { return static_cast<ActionState>(Registry::GetSingleton().GetState(Name(a_id))); }
+			uint64_t GetStateGeneration() override { return Registry::GetSingleton().StateGeneration(); }
+
+			ActionResult RequestActionActive(const char* a_id, bool a_active, uint64_t* o_ticket) override
+			{
+				if (!o_ticket)
+					return ActionResult::kInvalidArgs;
+				uint64_t ticket = 0;
+				const auto result = Registry::GetSingleton().RequestActive(Name(a_id), a_active, ticket);
+				*o_ticket = ticket;
+				return static_cast<ActionResult>(result);
+			}
+
+			ActionResult PollRequest(uint64_t a_ticket) override { return static_cast<ActionResult>(Registry::GetSingleton().Poll(a_ticket)); }
+			uint32_t GetHotkeyCount() override { return static_cast<uint32_t>(Registry::GetSingleton().HotkeyCount()); }
+			const char* GetHotkeyId(uint32_t a_index) override { return Registry::GetSingleton().HotkeyId(a_index); }
+			bool IsHotkeyEnabled(const char* a_id) override { return Registry::GetSingleton().IsHotkeyEnabled(Name(a_id)); }
+
+			ActionResult SetHotkeyEnabled(const char* a_pluginName, const char* a_id, bool a_enabled) override
+			{
+				return static_cast<ActionResult>(Registry::GetSingleton().SetHotkeyEnabled(Name(a_pluginName), Name(a_id), a_enabled));
 			}
 		};
 
@@ -34,36 +74,13 @@ namespace OSPluginAPI
 			void* GetService(const char* a_name, uint32_t a_revision) override
 			{
 				static WindService001 wind;
-				if (a_name && std::string_view(a_name) == WindServiceName && a_revision == WindServiceRevision001)
+				static ActionsService001 actions;
+				const auto name = Name(a_name);
+				if (name == WindServiceName && a_revision == WindServiceRevision001)
 					return static_cast<IOSWindService001*>(&wind);
+				if (name == ActionsServiceName && a_revision == ActionsServiceRevision001)
+					return static_cast<IOSActionsService001*>(&actions);
 				return nullptr;
-			}
-
-			void ListTools(void* a_sink, WriteFn a_write) override
-			{
-				if (!a_write)
-					return;
-				std::string tools = "[]";
-				try {
-					tools = ToolTable::GetSingleton().List();
-				} catch (const std::exception& e) {
-					logger::warn("[OS API] Listing tools failed: {}", e.what());
-				}
-				a_write(a_sink, tools.c_str());
-			}
-
-			bool CallTool(const char* a_name, const char* a_argsJson, void* a_sink, WriteFn a_write) override
-			{
-				if (!a_name)
-					return false;
-				try {
-					return ToolTable::GetSingleton().Call(a_name, a_argsJson, a_sink, a_write);
-				} catch (const std::exception& e) {
-					logger::warn("[OS API] Tool {} threw: {}", a_name, e.what());
-				} catch (...) {
-					logger::warn("[OS API] Tool {} threw a non-standard exception", a_name);
-				}
-				return false;
 			}
 		};
 
