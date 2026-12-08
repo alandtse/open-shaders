@@ -12,8 +12,10 @@ namespace DX12
 		return formID && (sortedReferences.empty() || std::binary_search(sortedReferences.begin(), sortedReferences.end(), formID));
 	}
 
-	constexpr double EngineCaptureBudget(double requestedUs, double engineCpuFraction, bool shaderCompiling)
+	constexpr double EngineCaptureBudget(double requestedUs, double engineCpuFraction, bool shaderCompiling, unsigned requestedStage = 0)
 	{
-		return requestedUs * (engineCpuFraction > 0.9 || shaderCompiling ? 0.5 : 1.0);
+		const double cpuScale = 1.0 - 0.5 * std::clamp((engineCpuFraction - 0.70) / 0.20, 0.0, 1.0);
+		const double stageScale = 1.0 - 0.5 * double(std::min(requestedStage, 8u)) / 8.0;
+		return requestedUs * (shaderCompiling ? 0.5 : std::min(cpuScale, stageScale));
 	}
 }

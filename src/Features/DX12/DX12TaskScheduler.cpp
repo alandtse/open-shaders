@@ -118,9 +118,12 @@ namespace DX12
 		previousTick = now;
 		previousCpu = cpu;
 		const bool compiling = globals::shaderCache && globals::shaderCache->GetDispatchedCompilationCount() != 0;
-		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(pressure, compiling, globals::features::dx12NativeScene.RTShadowsOverdrive());
+		const auto unified = WorkloadBudget().ObserveEnginePressure(pressure, compiling, elapsed / 1000.0);
+		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(unified.cpuFraction, unified.compiling,
+			globals::features::dx12NativeScene.RTShadowsOverdrive(), unified.requestedStage);
 		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
+		TracyPlot("DX12.EngineThreadCPUFractionSmoothed", unified.cpuFraction);
 		[[maybe_unused]] const auto admission = WorkloadBudget().Snapshot().engineWork;
 		TracyPlot("DX12.EngineWork.LiveLightSkipped", int64_t(admission[0].skipped));
 		TracyPlot("DX12.EngineWork.PreparedLightSkipped", int64_t(admission[1].skipped));

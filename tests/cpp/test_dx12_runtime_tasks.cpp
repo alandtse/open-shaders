@@ -74,16 +74,21 @@ TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with c
 	CHECK(TaskLaneQueueLimit(TaskLane::RuntimeGeometry, 16) == 64);
 }
 
-TEST_CASE("Normal reserves worker headroom while Overdrive preserves full background concurrency", "[dx12][runtime-task]")
+TEST_CASE("Both execution modes reserve critical worker headroom and obey pressure", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	CHECK(BackgroundTaskLimit(1, false, 1.0, true, false) == 1);
 	CHECK(BackgroundTaskLimit(4, false, 0.0, false, false) == 2);
 	CHECK(BackgroundTaskLimit(4, true, 0.0, false, false) == 4);
-	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false) == 8);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false) == 7);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, true) == 7);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false, 4) == 4);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, true, 4) == 6);
+	CHECK(BackgroundTaskLimit(8, false, 0.0, false, false, 8) == 2);
 	CHECK(BackgroundTaskLimit(8, false, 0.95, false, false) == 4);
 	CHECK(BackgroundTaskLimit(8, true, 0.0, true, false) == 2);
-	CHECK(BackgroundTaskLimit(8, false, 0.95, true, true) == 8);
+	CHECK(BackgroundTaskLimit(8, false, 0.95, true, true) == 2);
+	CHECK(IsBackgroundTask(TaskLane::RuntimeGeometry));
 	CHECK(IsBackgroundTask(TaskLane::ScenePrepare));
 	CHECK(IsBackgroundTask(TaskLane::StaticGuide));
 	CHECK_FALSE(IsBackgroundTask(TaskLane::Acceleration));
@@ -1243,4 +1248,23 @@ TEST_CASE("Time-based workload governor ignores isolated hitches and paces recov
 	controller.Sample(10.0, 60);
 	CHECK(controller.requestedStage == kMaximumWorkloadStage - 1);
 	CHECK(controller.applied > double(controller.requestedStage));
+}
+
+TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	BackgroundConcurrency budget{ 7 };
+	budget.Update(2, 100, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(7, 200, 1000, false);
+	budget.Update(7, 699, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(7, 700, 1000, false);
+	CHECK(budget.limit == 3);
+	budget.Update(7, 1200, 1000, false);
+	CHECK(budget.limit == 4);
+	budget.Update(2, 1300, 1000, false);
+	CHECK(budget.limit == 2);
+	budget.Update(8, 1400, 1000, true);
+	CHECK(budget.limit == 8);
 }
