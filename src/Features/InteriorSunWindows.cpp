@@ -23,6 +23,7 @@ namespace
 		RE::NiPointer<RE::BSGeometry> geometry;
 		RE::NiSourceTexturePtr mask;
 		std::string sourcePath;
+		bool transmitOnly{};
 	};
 
 	struct LoadedReference
@@ -37,6 +38,7 @@ namespace
 	{
 		RE::NiSourceTexturePtr mask;
 		bool useDiffuseMask{};
+		bool transmitOnly{};
 		std::optional<std::vector<std::string>> whitelist;
 		std::vector<std::string> blacklist;
 
@@ -50,7 +52,8 @@ namespace
 	struct alignas(16) PaneConstants
 	{
 		float alphaReference;
-		float padding[3]{};
+		uint32_t transmitOnly;
+		float padding[2]{};
 		DirectX::XMFLOAT4X4 worldViewProj;
 		float4 uvTransform;
 	};
@@ -236,7 +239,7 @@ namespace
 						if (rule && rule->Matches(reference.meshPath)) {
 							auto* mask = rule->useDiffuseMask ? diffuse : rule->mask.get();
 							if (mask)
-								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path) });
+								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path), rule->transmitOnly });
 						}
 					}
 					return RE::BSVisit::BSVisitControl::kContinue;
@@ -392,6 +395,7 @@ namespace
 		auto material = data.shaderProperty->material;
 		cb.uvTransform = float4{ material->texCoordScale[0].x, material->texCoordScale[0].y, material->texCoordOffset[0].x, material->texCoordOffset[0].y };
 		cb.alphaReference = data.alphaProperty && data.alphaProperty->GetAlphaTesting() ? data.alphaProperty->alphaThreshold / 255.0f : 0.5f;
+		cb.transmitOnly = pane.transmitOnly;
 		pipeline.constants->Update(cb);
 		context->IASetInputLayout(pipeline.Layout(uvOffset));
 		auto vertices = Util::AsReal(mesh->vertexBuffer);
@@ -560,6 +564,13 @@ void InteriorSun::LoadWindowTextures()
 				(value.contains("blacklist") && !ReadMeshList(value.at("blacklist"), rule.blacklist))) {
 				logger::warn("[Interior Sun] Invalid mesh list for {}", source);
 				continue;
+			}
+			if (const auto it = value.find("transmitOnly"); it != value.end()) {
+				if (!it->is_boolean()) {
+					logger::warn("[Interior Sun] Invalid transmitOnly value for {}", source);
+					continue;
+				}
+				rule.transmitOnly = it->get<bool>();
 			}
 			mask = value.contains("mask") ? &value.at("mask") : nullptr;
 		}
