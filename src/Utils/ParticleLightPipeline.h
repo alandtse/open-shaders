@@ -158,9 +158,12 @@ namespace ParticleLighting
 		std::shared_mutex cachedParticleLightsMutex;
 		eastl::vector<CachedParticleLight> cachedParticleLights;
 
+		static constexpr uint32_t kEnabled = 1u, kCull = 2u, kDetect = 4u;
+		std::atomic<uint32_t> passFlags{ 0 };
+		std::mutex settingsMutex;
 		std::atomic<std::shared_ptr<const Settings>> settings;
 		std::atomic<uint32_t> emitterCount{ 0 };
-		[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* pass, const Settings& settings);
+		[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* pass, bool cull);
 		ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* pass);
 		bool AddParticleLight(RE::BSRenderPass* pass, ParticleLightReference reference);
 		void AppendLight(eastl::vector<LightData>& lights, LightData& light, const Settings& controls,

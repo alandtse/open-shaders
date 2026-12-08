@@ -326,15 +326,17 @@ namespace ParticleLighting
 
 	void Pipeline::Configure(const Settings& controls)
 	{
+		std::scoped_lock lock(settingsMutex);
 		const auto previous = settings.load(std::memory_order_acquire);
-		if (!previous || *previous != controls)
+		if (!previous || *previous != controls) {
 			settings.store(std::make_shared<const Settings>(controls), std::memory_order_release);
+			passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
+		}
 	}
 
 	bool Pipeline::DetectionEnabled() const
 	{
-		const auto controls = settings.load(std::memory_order_acquire);
-		return controls && controls->EnableParticleLightsDetection;
+		return (passFlags.load(std::memory_order_acquire) & kDetect) != 0;
 	}
 
 	bool ShouldDrawPass(RE::BSRenderPass* pass)
@@ -345,22 +347,26 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-
-		currentParticleLights.clear();
-		std::swap(currentParticleLights, queuedParticleLights);
-		emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-		// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-		particleLightsReferences.clear();
+		eastl::vector<ParticleLightInfo> retired;
+		{
+			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+			retired.swap(currentParticleLights);
+			currentParticleLights.swap(queuedParticleLights);
+			emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
+			particleLightsReferences.clear();
+		}
 	}
 
 	void Pipeline::ClearEmitters()
 	{
-		std::lock_guard lock{ particleLightsQueueMutex };
-		currentParticleLights.clear();
-		queuedParticleLights.clear();
-		particleLightsReferences.clear();
-		emitterCount.store(0, std::memory_order_relaxed);
+		eastl::vector<ParticleLightInfo> retiredCurrent, retiredQueued;
+		{
+			std::lock_guard lock{ particleLightsQueueMutex };
+			retiredCurrent.swap(currentParticleLights);
+			retiredQueued.swap(queuedParticleLights);
+			particleLightsReferences.clear();
+			emitterCount.store(0, std::memory_order_relaxed);
+		}
 	}
 
 	void Pipeline::ClearBaselineLuminance()
@@ -536,23 +542,23 @@ namespace ParticleLighting
 	{
 		if (ownerEnabled && !*ownerEnabled)
 			return true;
-		const auto controls = settings.load(std::memory_order_acquire);
-		if (!controls || !controls->EnableParticleLights || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+		const auto flags = passFlags.load(std::memory_order_acquire);
+		if (!(flags & kEnabled) || !a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return true;
 
 		auto shaderCache = globals::shaderCache;
 		if (!shaderCache->IsEnabled())
 			return true;
 
-		return CheckParticleLightPass(a_pass, *controls);
+		return CheckParticleLightPass(a_pass, (flags & kCull) != 0);
 	}
 
-	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, const Settings& controls)
+	bool Pipeline::CheckParticleLightPass(RE::BSRenderPass* a_pass, bool cull)
 	{
 		auto reference = GetParticleLightConfigs(a_pass);
 		if (reference.valid) {
 			if (AddParticleLight(a_pass, reference))
-				return !(controls.EnableParticleLightsCulling && reference.config.cull);
+				return !(cull && reference.config.cull);
 		}
 		return true;
 	}

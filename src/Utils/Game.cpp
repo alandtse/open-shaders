@@ -352,17 +352,8 @@ namespace Util
 		return cameraPosition.GetDistance(GetReferenceFocusPosition(a_ref));
 	}
 
-	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	static bool ProjectWorldFocusCoord(decltype(RE::Main::WorldRootCamera()) camera, const RE::NiPoint3& position, float2& a_focusCoord)
 	{
-		return GetWorldFocusCoord(GetReferenceFocusPosition(a_ref), a_focusCoord);
-	}
-
-	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord)
-	{
-		auto* camera = RE::Main::WorldRootCamera();
-		if (!camera || globals::game::isVR)
-			return false;
-
 		float screenX = 0.0f;
 		float screenY = 0.0f;
 		float screenZ = 0.0f;
@@ -375,6 +366,22 @@ namespace Util
 		// Engine projection uses bottom-left coordinates; depth sampling uses top-left.
 		a_focusCoord = float2(screenX, 1.0f - screenY);
 		return true;
+	}
+
+	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!a_ref || !camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, GetReferenceFocusPosition(a_ref), a_focusCoord);
+	}
+
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, position, a_focusCoord);
 	}
 
 	RE::NiPoint3 GetAverageEyePosition()
