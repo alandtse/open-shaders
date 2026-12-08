@@ -1705,18 +1705,30 @@ std::string UnifiedPresetCatalog::DuplicatePack(const std::string& id, const std
 	const auto newId = Util::FileHelpers::SanitizeFileName(newName);
 	if (!pack || pack->source != SourceKind::UnifiedPack || newId.empty() || SceneSettingsManager::IsReservedPresetName(newId) || !Util::PathHelpers::GetUnifiedPackPaths(newId).empty())
 		return {};
+	const auto packRoots = GetPackRoots(id);
+	if (packRoots.empty())
+		return {};
 
 	PresetExportTransaction transaction(Util::PathHelpers::GetUnifiedPackPath(newId));
 	if (!transaction.Prepare())
 		return {};
 	const auto& root = transaction.Root();
+	const auto renameWithoutOverwrite = [](const std::filesystem::path& from, const std::filesystem::path& to) {
+		if (std::filesystem::exists(to))
+			throw std::runtime_error("'" + Util::PathHelpers::ToUtf8(to.filename()) + "' already exists in the copy");
+		std::filesystem::rename(from, to);
+	};
 	try {
-		std::filesystem::copy(pack->rootPath, root, std::filesystem::copy_options::recursive);
-		// scene files are named <packId>_<feature>.json
-		for (const auto& path : SceneSettingsManager::FindPresetFiles(root, id))
-			std::filesystem::rename(path, path.parent_path() / Util::PathHelpers::FromUtf8(newId + Util::PathHelpers::ToUtf8(path.filename()).substr(id.size())));
+		for (const auto& packRoot : packRoots)
+			std::filesystem::copy(packRoot, root, std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_existing);
+		// The scan returns every scene file, so only <packId>_<feature>.json names carry the old id.
+		for (const auto& path : SceneSettingsManager::FindPresetFiles(root, id)) {
+			const auto fileName = Util::PathHelpers::ToUtf8(path.filename());
+			if (fileName.starts_with(id + "_"))
+				renameWithoutOverwrite(path, path.parent_path() / Util::PathHelpers::FromUtf8(newId + fileName.substr(id.size())));
+		}
 		if (const auto manifestPath = root / Util::PathHelpers::FromUtf8(id + ".json"); std::filesystem::exists(manifestPath))
-			std::filesystem::rename(manifestPath, root / Util::PathHelpers::FromUtf8(newId + ".json"));
+			renameWithoutOverwrite(manifestPath, root / Util::PathHelpers::FromUtf8(newId + ".json"));
 
 		std::string manifestError;
 		auto manifest = ReadPackManifest(root, &manifestError);

@@ -194,19 +194,6 @@ void GrassOptimizations::DrawSettings()
 		}
 
 		ImGui::EndDisabled();
-
-		ImGui::Spacing();
-		ImGui::SeparatorText(T(TKEY("collision"), "Collision"));
-
-		ImGui::SliderFloat(T(TKEY("collision_distance"), "Collision Distance"), &settings.CollisionDistance, 0.0f, 8192.0f, "%.0f");
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			std::vector<std::string> tooltipLines = {
-				T(TKEY("collision_distance_tooltip"),
-					"Grass beyond this distance skips any collision detection. Zero disables collision on all grass. Requires the Grass Collision feature."),
-				Util::Units::FormatDistance(settings.CollisionDistance)
-			};
-			Util::DrawMultiLineTooltip(tooltipLines);
-		}
 	}
 }
 

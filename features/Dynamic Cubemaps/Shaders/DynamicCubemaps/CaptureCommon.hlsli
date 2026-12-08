@@ -68,7 +68,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 	uint width, height;
 	DepthTexture.GetDimensions(width, height);
 	// Filtered depth across an edge reconstructs a point on neither surface
-	int3 sampleTexel = int3(min(sampleUV * float2(width, height), float2(width, height) - 1.0), 0);
+	int3 sampleTexel = int3(min(sampleUV * float2(width, height), FrameBuffer::DynamicResolutionParams1.xy * float2(width, height) - 1.0), 0);
 #if defined(REFLECTIONS)
 	bool excludeSky = SharedData::PostWaterComposite && SharedData::physSkyData.enabled;
 #else
