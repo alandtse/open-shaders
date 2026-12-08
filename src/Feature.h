@@ -574,6 +574,8 @@ public:
 	void Save(json& o_json);
 	virtual void SaveSettings(json&) {}
 	virtual void LoadSettings(json&) {}
+	/** @brief Returns the serialized value type for each settings map keyed by user-supplied names. */
+	virtual json GetSettingMapEntrySchemas() const { return nullptr; }
 	/** @brief Migrates legacy sections before configuration defaults and user settings are layered. */
 	virtual void MigrateLegacySettings(json&) const {}
 	/** @brief Runs each registered feature's configuration migration. */

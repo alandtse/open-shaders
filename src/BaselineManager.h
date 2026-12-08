@@ -79,8 +79,7 @@ public:
 	/**
 	 * @brief Applies the enabled Baseline files to a feature's settings JSON
 	 * @param featureName The short name of the feature
-	 * @param featureJson The feature's JSON settings to modify; when non-empty it is taken as the
-	 *        canonical shape, and keys of files absent from it are dropped and reported
+	 * @param featureJson The feature settings to update and validate against, including declared settings maps.
 	 * @return Number of files applied
 	 */
 	size_t ApplyBaselines(const std::string& featureName, json& featureJson);
@@ -209,7 +208,7 @@ private:
 	 * @param jsonData The JSON data to sanitize
 	 * @return Sanitized JSON data
 	 */
-	json SanitizeJsonData(const json& jsonData);
+	json SanitizeJsonData(const json& jsonData, const json& mapEntries);
 
 	/**
 	 * @brief Drops from a file the keys the feature does not serialize, warning about them, so the rest still applies.
