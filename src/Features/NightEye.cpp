@@ -319,7 +319,6 @@ namespace
 		return a_path;
 	}
 
-
 	// Avoid Bottle's unverified Skyrim 1.7.104 modifier call-site offsets. The
 	// virtual Apply hook targets one recognized Night Eye form at a time.
 	struct ImageSpaceModifierInstanceForm_Apply
@@ -564,8 +563,8 @@ void NightEye::OnWorldPostProcessed(RE::RENDER_TARGET a_output)
 	// use this fallback when the D3D12 frame-generation swap chain is inactive:
 	// its present path has a separate wrapped scene/UI ownership model.
 	if ((!texture || !view) && a_output == RE::RENDER_TARGETS::kFRAMEBUFFER &&
-	    globals::d3d::swapChain && globals::d3d::device &&
-	    !globals::features::upscaling.d3d12SwapChainActive) {
+		globals::d3d::swapChain && globals::d3d::device &&
+		!globals::features::upscaling.d3d12SwapChainActive) {
 		UINT bufferIndex = 0;
 		winrt::com_ptr<IDXGISwapChain3> swapChain3;
 		if (SUCCEEDED(globals::d3d::swapChain->QueryInterface(IID_PPV_ARGS(swapChain3.put()))))
@@ -575,7 +574,7 @@ void NightEye::OnWorldPostProcessed(RE::RENDER_TARGET a_output)
 		winrt::com_ptr<ID3D11RenderTargetView> backBufferView;
 		const HRESULT result = globals::d3d::swapChain->GetBuffer(bufferIndex, IID_PPV_ARGS(backBuffer.put()));
 		if (SUCCEEDED(result) && backBuffer &&
-		    SUCCEEDED(globals::d3d::device->CreateRenderTargetView(backBuffer.get(), nullptr, backBufferView.put()))) {
+			SUCCEEDED(globals::d3d::device->CreateRenderTargetView(backBuffer.get(), nullptr, backBufferView.put()))) {
 			ownedTexture = std::move(backBuffer);
 			ownedView = std::move(backBufferView);
 			texture = ownedTexture.get();

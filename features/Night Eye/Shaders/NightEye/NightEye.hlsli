@@ -48,7 +48,7 @@ namespace NightEye
 	float3 GetActorColor(float3 linearLighting, float3 surfaceColor)
 	{
 		float detail = 0.5 * (saturate(Color::RGBToLuminance(max(linearLighting, 0.0))) +
-			Color::RGBToLuminance(saturate(surfaceColor)));
+								 Color::RGBToLuminance(saturate(surfaceColor)));
 		float3 palette;
 		[branch] if (SharedData::nightEyeSettings.Actor.x == kInfraredMode)
 		{

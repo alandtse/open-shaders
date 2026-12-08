@@ -9,8 +9,8 @@ float4 mainVS(uint vertexId : SV_VertexID) : SV_Position
 #endif
 
 #ifdef PSHADER
-#include "NightEye/Common.hlsli"
-#include "NightEye/CustomVFX.hlsli"
+#	include "NightEye/Common.hlsli"
+#	include "NightEye/CustomVFX.hlsli"
 
 Texture2D<float4> Scene : register(t0);
 SamplerState SceneSampler : register(s0);
@@ -38,7 +38,8 @@ float3 GradeScene(float4 source, float2 uv, float2 pixelPosition, float range)
 	float3 enhanced = pow(color, ExposureGammaLiftStrength.y) * exp2(ExposureGammaLiftStrength.x);
 	enhanced += ExposureGammaLiftStrength.z * (1.0 - color);
 	enhanced = lerp(enhanced, Color::RGBToLuminance(enhanced) * Tint.rgb, Tint.w);
-	[branch] if (VFX.x > 0.0) {
+	[branch] if (VFX.x > 0.0)
+	{
 		float3 neighbors = 0.0;
 		const float2 offsets[] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
 		[unroll] for (uint index = 0; index < 4; ++index)
@@ -49,7 +50,8 @@ float3 GradeScene(float4 source, float2 uv, float2 pixelPosition, float range)
 	enhanced *= 1.0 - VFX.y * smoothstep(kVignetteStart, kVignetteEnd, dot(centered, centered));
 	[branch] if (VFX.z > 0.0)
 		enhanced += (Random::InterleavedGradientNoise(pixelPosition, (uint)(BufferDim.z * kGrainFramesPerSecond)) - 0.5) * VFX.z;
-	[branch] if (VFX.w > 0.0) {
+	[branch] if (VFX.w > 0.0)
+	{
 		float3 custom = ApplyNightEyeCustomVFX(enhanced, uv, pixelPosition, BufferDim.z);
 		if (all(isfinite(custom)))
 			enhanced = lerp(enhanced, custom, VFX.w);
@@ -64,9 +66,11 @@ float4 mainPS(float4 position : SV_Position) : SV_Target0
 	float range = 1.0;
 	if (BufferDim.w > 0.5 && HDRData.x > 0.5 && HDRData.y > 0.0)
 		range = max(1.0, HDRData.z / HDRData.y);
-	if (!isfinite(range)) range = 1.0;
+	if (!isfinite(range))
+		range = 1.0;
 	float3 enhanced = GradeScene(source, uv, position.xy, range);
-	[branch] if (Anaglyph.x > 0.0) {
+	[branch] if (Anaglyph.x > 0.0)
+	{
 		float2 eyeOffsetPixels = Anaglyph.yz * 0.5;
 		float2 eyeOffsetUV = eyeOffsetPixels * BufferDim.xy;
 		float2 leftUV = uv - eyeOffsetUV;
