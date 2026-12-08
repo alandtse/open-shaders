@@ -696,7 +696,7 @@ namespace ShadowCasterManager
 	/// LLF overlay's visibility gate open even without visualisation modes or ShowShadowOverlay.
 	bool HasAnyOverrides();
 
-	/// How a pose refresh walked: the movers alone, or the full walk because of the reason named.
+	/// How a DynamicOnly redraw walked: the movers alone, or the full walk because of the reason named.
 	enum class MoverWalk : uint8_t
 	{
 		kMovers,
@@ -844,7 +844,7 @@ namespace ShadowCasterManager
 		uint64_t passRegRingsPromotedTotal = 0;
 		/// Cumulative accumulates by CasterPass (All, StaticOnly, DynamicOnly); DynamicOnly over the sum is the split-cache hit ratio.
 		uint64_t splitAccumByMode[3] = {};
-		/// Cumulative pose refreshes that walked only the movers, then those that fell back to the full walk because the
+		/// Cumulative DynamicOnly redraws that walked only the movers, then those that fell back to the full walk because the
 		/// mover list was stale, a mover had no reference, the scene's casters changed, or no mover reached the light.
 		uint64_t moverWalkByOutcome[static_cast<size_t>(MoverWalk::kCount)] = {};
 		/// Cumulative permanent split exclusions by trigger, and bakes retired before any cache reuse.

@@ -539,7 +539,7 @@ namespace ShadowCasterManager
 
 	/// Cumulative split-cache accumulates by CasterPass; DynamicOnly over the sum is the cache hit ratio.
 	std::atomic<uint64_t> s_splitAccumByMode[3]{};
-	/// Cumulative pose refreshes by MoverWalk outcome: the movers alone walked, or why the full walk ran instead.
+	/// Cumulative DynamicOnly redraws by MoverWalk outcome: the movers alone walked, or why the full walk ran instead.
 	std::atomic<uint64_t> s_moverWalkByOutcome[static_cast<size_t>(MoverWalk::kCount)]{};
 	/// Cumulative permanent split exclusions by trigger: a pose mismatch against the bake, or the rebake window.
 	std::atomic<uint64_t> s_splitLatchMismatchTotal{ 0 };
@@ -1466,12 +1466,12 @@ namespace ShadowCasterManager
 		swap.light = nullptr;
 	}
 
-	/// The 3D of every loaded actor but the player and of every projectile, with their form IDs sorted, gathered once per
+	/// The 3D of every loaded actor but the player and of every projectile, with their references sorted, gathered once per
 	/// scheduling pass for its movers-only walks and released when the pass ends.
 	struct PassMoverRoots
 	{
 		std::vector<RE::NiPointer<RE::NiAVObject>> roots;
-		std::vector<RE::FormID> owners;
+		std::vector<const RE::TESObjectREFR*> owners;
 		bool gathered = false;
 	};
 	PassMoverRoots s_passMoverRoots;
@@ -1483,16 +1483,13 @@ namespace ShadowCasterManager
 		const auto take = [&](RE::TESObjectREFR& ref) {
 			if (auto* body = ref.Get3D()) {
 				pass.roots.emplace_back(body);
-				pass.owners.push_back(ref.GetFormID());
+				pass.owners.push_back(&ref);
 			}
 		};
-		if (auto* processLists = RE::ProcessLists::GetSingleton()) {
-			processLists->ForAllActors([&](RE::Actor* actor) {
-				if (actor != player)
-					take(*actor);
-				return RE::BSContainer::ForEachResult::kContinue;
-			});
-		}
+		ForEachProcessedActor([&](RE::Actor* actor) {
+			if (actor != player)
+				take(*actor);
+		});
 		if (auto* manager = RE::Projectile::Manager::GetSingleton()) {
 			static std::vector<RE::ProjectileHandle> handles;
 			handles.clear();
@@ -1526,7 +1523,7 @@ namespace ShadowCasterManager
 		s_passMoverRoots.gathered = false;
 	}
 
-	/// A pose refresh's walk over the cached statics: the engine's own accumulate run once over the 3D of the player, the listed
+	/// A redraw's walk over the cached statics: the engine's own accumulate run once over the 3D of the player, the listed
 	/// movers and every actor or projectile whose bound reaches the light, swapped into the light's root array (flat only).
 	static bool AccumulateMovers(RE::BSShadowLight* light, uint32_t slot, const std::vector<RE::FormID>& movers)
 	{
@@ -1580,7 +1577,7 @@ namespace ShadowCasterManager
 	constexpr float kSceneCasterStepUnits = 1.0f;
 
 	/// Hash of the light's attached casters that only a full walk covers, from its geometry list as the engine keeps it:
-	/// unchanged since the light's last full walk means a pose refresh may walk just the movers.
+	/// unchanged since the light's last full walk means a redraw may walk just the movers.
 	static std::uint64_t ComputeSceneGeomHash(RE::BSShadowLight* light, const std::vector<RE::FormID>& movers)
 	{
 		ZoneScopedN("SCM::SceneGeomHash");
@@ -1590,10 +1587,14 @@ namespace ShadowCasterManager
 		// The casters a movers-only walk draws itself: the player's, the gathered actors' and projectiles', the listed movers'.
 		const auto& gathered = MoverRootsThisPass().owners;
 		const auto* player = globals::game::player;
+		static std::vector<const RE::TESObjectREFR*> listed;
+		listed.clear();
+		for (const auto id : movers)
+			if (const auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id))
+				listed.push_back(ref);
 		ForEachAttachedGeometry(light, [&](RE::BSGeometry* ts) {
 			const auto* owner = ts->GetUserData();
-			if (owner && (owner == player || std::ranges::binary_search(gathered, owner->GetFormID()) ||
-							 std::ranges::find(movers, owner->GetFormID()) != movers.end()))
+			if (owner && (owner == player || std::ranges::binary_search(gathered, owner) || std::ranges::find(listed, owner) != listed.end()))
 				return;
 			// A caster with no pass (a particle, a fading object) changes the hash only as it gains or loses its pass.
 			h = CastsNoShadowPass(*ts) ? FoldCasterId(h, ts) : FoldCaster(h, ts, kSceneCasterStepUnits);
@@ -1877,9 +1878,8 @@ namespace ShadowCasterManager
 				s_healAttached.clear();
 				s_visitMoverRefs.clear();
 				s_visitMoverUnrooted = false;
-				const bool owesPose = slotIndex >= 0 && slotIndex < s_lights.Size && NeedsPose(s_lights.Lights[slotIndex]);
 				std::optional<std::uint64_t> sceneHash;
-				if (owesPose && !globals::game::isVR && mode == CasterPass::DynamicOnly && !repeatThisFrame && s_settings.CasterCullAngularMin <= 0.0f) {
+				if (!globals::game::isVR && mode == CasterPass::DynamicOnly && !repeatThisFrame && s_settings.CasterCullAngularMin <= 0.0f) {
 					auto outcome = MoverWalk::kMovers;
 					if (nowFrame - st->moversFrame > kMoverListFrames) {
 						outcome = MoverWalk::kStaleList;
@@ -1904,7 +1904,7 @@ namespace ShadowCasterManager
 					st->moverRefs = s_visitMoverRefs;
 					st->moversUnrooted = s_visitMoverUnrooted;
 					st->moversFrame = nowFrame;
-					if (owesPose)
+					if (split && !globals::game::isVR)
 						st->sceneGeomHash = hashHolds ? *sceneHash : ComputeSceneGeomHash(light, st->moverRefs);
 				}
 				s_cpuAccumN.fetch_add(1, std::memory_order_relaxed);
@@ -4076,7 +4076,7 @@ namespace ShadowCasterManager
 						auto* lightSnapshot = e.Light;  // value snapshot for budget pairing
 						s_budget.BeginLight(lightSnapshot, 0);
 						// Gathered before the SEH region: a fault there would leave the projectile lock held.
-						if (!globals::game::isVR && NeedsPose(e))
+						if (!globals::game::isVR)
 							MoverRootsThisPass();
 						// EnableLight can null e.Light or free the BSShadowLight mid-call (then read
 						// shadowMapCount from it) -> AV. SafeEnableAndValidate catches it (noinline SEH).
