@@ -112,7 +112,21 @@ namespace DX12Native
 				std::vector<bool> validBones, validVertices;
 				std::vector<CachedInfluence> vertices;
 				std::vector<CharacterPartitionCache> partitions;
-				size_t indexCount = 0;
+				std::vector<std::array<float, 3>> decodedPositions;
+				std::vector<std::array<uint8_t, 12>> decodedInfluences;
+				std::vector<Vertex> decodedVertices;
+				std::vector<uint32_t> decodedIndices;
+				CasterBounds decodedBounds;
+				uint32_t decodedVertexBase = 0, decodedBoneBase = 0;
+				size_t decodedIndexBase = 0, indexCount = 0;
+
+				void ClearDecoded()
+				{
+					decodedPositions.clear();
+					decodedInfluences.clear();
+					decodedVertices.clear();
+					decodedIndices.clear();
+				}
 			};
 			std::array<Part, kMaxParts> parts;
 			size_t vertexCount = 0, indexCount = 0;
@@ -123,6 +137,7 @@ namespace DX12Native
 				part.indexCount = 0;
 				part.partitions.clear();
 				part.validVertices.clear();
+				part.ClearDecoded();
 			}
 
 			void PrepareTopology(Part& part, uint32_t partitionCount, const std::vector<bool>& valid)
@@ -230,21 +245,24 @@ namespace DX12Native
 			{
 				uint32_t firstVertex = 0, vertexCount = 0, firstBone = 0, boneCount = 0;
 				std::vector<bool> validVertices, validBones;
+				CasterBounds local;
+				bool hasLocal = false;
 			};
 			std::vector<Vertex> vertices;
 			std::vector<Bone> bones;
 			std::vector<uint32_t> indices;
 			std::vector<BoundPart> boundParts;
-			uint32_t parts = 0, rejected = 0;
+			uint32_t parts = 0, rejected = 0, reusedTopology = 0;
 
 			CasterBounds Bounds() const
 			{
 				CasterBounds bounds;
 				for (const auto& part : boundParts) {
-					CasterBounds local;
-					for (uint32_t i = 0; i < part.vertexCount; ++i)
-						if (part.validVertices.empty() || part.validVertices[i])
-							local.IncludePoint(vertices[part.firstVertex + i].position);
+					auto local = part.local;
+					if (!part.hasLocal)
+						for (uint32_t i = 0; i < part.vertexCount; ++i)
+							if (part.validVertices.empty() || part.validVertices[i])
+								local.IncludePoint(vertices[part.firstVertex + i].position);
 					for (uint32_t i = 0; i < part.boneCount; ++i)
 						if (part.validBones.empty() || part.validBones[i])
 							bounds.Include(CasterBounds::Transform(local, bones[part.firstBone + i]));
@@ -514,6 +532,30 @@ namespace DX12Native
 				return false;
 			const uint32_t boneBase = uint32_t(out.bones.size()), vertexBase = uint32_t(out.vertices.size());
 			auto* cached = cache ? cache->Prepare(out.parts, input.geometry, count, input.validBones) : nullptr;
+			const size_t indexBase = out.indices.size();
+			const auto samePartitions = [&] {
+				if (!cached || cached->partitions.size() != input.partitions.size())
+					return false;
+				for (size_t i = 0; i < input.partitions.size(); ++i)
+					if (!cached->partitions[i].Matches(input.partitions[i]))
+						return false;
+				return true;
+			};
+			// Exact captured topology and offsets permit pose-only assembly without trusting borrowed engine buffers.
+			if (cached && !cached->decodedIndices.empty() && cached->decodedVertexBase == vertexBase &&
+				cached->decodedBoneBase == boneBase && cached->decodedIndexBase == indexBase &&
+				cached->decodedPositions == input.positions && cached->decodedInfluences == input.influences && samePartitions()) {
+				out.vertices.insert(out.vertices.end(), cached->decodedVertices.begin(), cached->decodedVertices.end());
+				out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
+				out.indices.insert(out.indices.end(), cached->decodedIndices.begin(), cached->decodedIndices.end());
+				if (!mover)
+					out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, cached->validVertices,
+						std::move(input.validBones), cached->decodedBounds, true });
+				++out.parts;
+				++out.reusedTopology;
+				return true;
+			}
+			CasterBounds localBounds;
 			std::vector<Vertex> vertices(count);
 			std::vector<bool> validVertices(count, false);
 			for (size_t i = 0; i < count; ++i) {
@@ -530,8 +572,10 @@ namespace DX12Native
 				for (size_t lane = 0; lane < vertex.weights.size(); ++lane)
 					if (influence.acceptedLanes & (1u << lane))
 						vertex.bones[lane] = boneBase + influence.bones[lane];
-				if (influence.valid)
+				if (influence.valid) {
 					validVertices[i] = true;
+					localBounds.IncludePoint(vertex.position);
+				}
 			}
 
 			if (cached)
@@ -558,8 +602,21 @@ namespace DX12Native
 			out.vertices.insert(out.vertices.end(), vertices.begin(), vertices.end());
 			out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
 			if (!mover)
-				out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, std::move(validVertices), std::move(input.validBones) });
+				out.boundParts.push_back({ vertexBase, uint32_t(count), boneBase, boneCount, std::move(validVertices),
+					std::move(input.validBones), localBounds, true });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
+			if (cached && samePartitions()) {
+				cached->decodedVertexBase = vertexBase;
+				cached->decodedBoneBase = boneBase;
+				cached->decodedIndexBase = indexBase;
+				cached->decodedBounds = localBounds;
+				cached->decodedPositions = std::move(input.positions);
+				cached->decodedInfluences = std::move(input.influences);
+				cached->decodedVertices = std::move(vertices);
+				cached->decodedIndices = std::move(indices);
+			} else if (cached) {
+				cached->ClearDecoded();
+			}
 			++out.parts;
 			return true;
 		}
@@ -1276,6 +1333,7 @@ namespace DX12Native
 				next->vertices = uint32_t(snapshot.vertices.size());
 				next->triangles = uint32_t(snapshot.indices.size() / 3);
 				next->bounds = snapshot.Bounds();
+				TracyPlot("DX12.Characters.ReusedTopologyParts", int64_t(snapshot.reusedTopology));
 				if (!reuse)
 					next->allocationBytes = required;
 				next->root = root;
