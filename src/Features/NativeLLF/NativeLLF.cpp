@@ -493,7 +493,8 @@ namespace NativeLLF
 		{
 			uint64_t identity = 0;
 			uintptr_t sourceIdentity = 0, parentIdentity = 0;
-			uint32_t ownerID = 0, placedID = 0, lastUpdate = 0;
+			uint32_t ownerID = 0, placedID = 0, lastUpdate = 0, lastOwnerUpdate = 0;
+			std::optional<AuthoredLight> authored;
 			std::array<float, 5> rawValues{};
 			bool hidden = true, flickers = false, carried = false;
 			float3 position{}, rest{};
@@ -1178,9 +1179,10 @@ namespace NativeLLF
 			if (!count)
 				return;
 			// Quantized distance reduces cutoff churn; stable identities break ties without random per-frame sampling.
-			std::ranges::sort(eligible, [](const Candidate& a, const Candidate& b) {
-				return std::tuple{ a.distanceBucket, a.identity, a.index } > std::tuple{ b.distanceBucket, b.identity, b.index };
-			});
+			if (count < eligible.size())
+				std::ranges::sort(eligible, [](const Candidate& a, const Candidate& b) {
+					return std::tuple{ a.distanceBucket, a.identity, a.index } > std::tuple{ b.distanceBucket, b.identity, b.index };
+				});
 			std::vector<bool> excluded(frame->sources.size(), false);
 			for (size_t i = 0; i < count; ++i)
 				excluded[eligible[i].index] = true;
@@ -1715,16 +1717,15 @@ namespace NativeLLF
 		const auto visual = workloadStage >= 2 ? GetLatest() : nullptr;
 		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
 			visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
-		const bool reuse = workloadStage && !changedTiles && previous && previous->cell == cell &&
+		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
 			previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
 			previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
 			previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
+		const bool reuse = reuseOwner && !changedTiles;
 		if (workloadStage)
 			input->liveIndices.reserve(liveCapacity);
-		[[maybe_unused]] uint32_t skippedLights = 0;
+		[[maybe_unused]] uint32_t skippedLights = 0, ownerReads = 0, ownerReuses = 0;
 		const auto append = [&](Observation::Live value) {
-			if (workloadStage)
-				input->liveIndices.emplace(value.identity, input->live.size());
 			input->live.push_back(std::move(value));
 		};
 		seen.reserve(liveCapacity);
@@ -1740,50 +1741,73 @@ namespace NativeLLF
 			Observation::Live observed;
 			observed.identity = identity;
 			observed.sourceIdentity = reinterpret_cast<uintptr_t>(source);
-			observed.lastUpdate = frame;
+			observed.lastUpdate = observed.lastOwnerUpdate = frame;
 			observed.parentIdentity = reinterpret_cast<uintptr_t>(ni->parent);
 			const auto& p = ni->world.translate;
 			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
 				!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+			bool reusedOwner = false;
 			if (!observed.hidden) {
 				const auto& raw = ni->GetLightRuntimeData();
 				observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
-				if (reuse && !source->portalStrict && source->portalGraph) {
+				if (reuseOwner) {
 					const auto it = previous->liveIndices.find(identity);
 					if (it != previous->liveIndices.end()) {
 						const auto& cached = previous->live[it->second];
 						const auto& player = *input->playerPosition;
-						const bool same = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
+						const bool samePosition = cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z;
+						const auto* parent = ni->parent;
+						const bool sameAnchor = cached.flickers && parent && cached.rest.x == parent->world.translate.x &&
+							cached.rest.y == parent->world.translate.y && cached.rest.z == parent->world.translate.z;
+						const bool sameOwner = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
 							cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
-							!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict, F::InverseSquare) &&
-							cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z &&
-							cached.rawValues == observed.rawValues;
-						bool excluded = false;
-						if (compatibleVisual) {
-							const auto old = visual->gameplay->sourceIndices.find(identity);
-							const auto current = visual->sourceIndices.find(identity);
-							excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->sources.size() &&
-								current != visual->sourceIndices.end() && current->second == UINT32_MAX;
-						}
-						const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
-							double(p.z) - player.z, cached.input.value.radius);
-						if (same && !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
-							cached.lastUpdate, distance, excluded)) {
-							if (!preparedCandidates.empty())
-								livePlaced.insert(cached.placedID);
-							append(cached);
-							++skippedLights;
-							return;
+							(samePosition || sameAnchor) && !cached.input.value.lightFlags.any(F::InverseSquare) &&
+							!(PointLightFlags::GetRuntimeLightFlags(ni) & PointLightFlags::ToMask(F::InverseSquare));
+						if (sameOwner && std::isfinite(raw.radius.x) && raw.radius.x >= 0) {
+							bool excluded = false;
+							if (compatibleVisual) {
+								const auto old = visual->gameplay->sourceIndices.find(identity);
+								const auto current = visual->sourceIndices.find(identity);
+								excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->sources.size() &&
+									current != visual->sourceIndices.end() && current->second == UINT32_MAX;
+							}
+							const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
+								double(p.z) - player.z, std::max(double(raw.radius.x), double(cached.input.value.radius)));
+							if (!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
+								cached.lastOwnerUpdate, distance, excluded)) {
+								++ownerReuses;
+								const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
+									!cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues;
+								if (same) {
+									if (!preparedCandidates.empty())
+										livePlaced.insert(cached.placedID);
+									append(cached);
+									++skippedLights;
+									return;
+								}
+								// Portal membership, flicker, editor overrides and dynamic light values still update.
+								observed.ownerID = cached.ownerID;
+								observed.placedID = cached.placedID;
+								observed.carried = cached.carried;
+								observed.authored = cached.authored;
+								observed.lastOwnerUpdate = cached.lastOwnerUpdate;
+								reusedOwner = true;
+							}
 						}
 					}
 				}
 			}
 			const RE::TESObjectLIGH* authoredBase = nullptr;
-			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
+			if (!reusedOwner) {
+				ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
+				++ownerReads;
+			}
 			if (observed.placedID && !preparedCandidates.empty())
 				livePlaced.insert(observed.placedID);
 			if (!observed.hidden) {
-				const auto authored = FindMetadata(ni, authoredBase);
+				if (!reusedOwner)
+					observed.authored = FindMetadata(ni, authoredBase);
+				const auto& authored = observed.authored;
 				observed.input = ObserveLight(source, ni, authored);
 				auto& value = observed.input.value;
 				Feature::ApplyPointLightColorOverrides(value.color);
@@ -1882,7 +1906,9 @@ namespace NativeLLF
 		if (skippedLights)
 			DX12::WorkloadBudget().RecordSkippedLights(skippedLights);
 		TracyPlot("DX12.Workload.SkippedLightUpdates", int64_t(skippedLights));
-		TracyPlot("NativeLLF.liveOwnerObservations", int64_t(input->live.size()));
+		TracyPlot("NativeLLF.liveOwnerObservations", int64_t(ownerReads));
+		TracyPlot("NativeLLF.liveOwnerReuses", int64_t(ownerReuses));
+		TracyPlot("NativeLLF.liveObservationRecords", int64_t(input->live.size()));
 		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
 		TracyPlot("NativeLLF.preparedReferenceHandleHits", int64_t(preparedHandleHits));
 		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
