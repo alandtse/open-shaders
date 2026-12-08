@@ -613,7 +613,7 @@ TEST_CASE("Full RT restores the established game-unit defaults", "[dx12][shadow]
 {
 	using namespace DX12Native;
 	CHECK(kDefaultRuntimeUnificationRadius == 128);
-	CHECK(kDefaultPreparedExclusionRadius == 256);
+	CHECK(kDefaultPreparedExclusionRadius == 128);
 	CHECK(kFullShadowRadiusMax == 512);
 	CHECK(kFullShadowRadiusStep == 4);
 }
@@ -622,6 +622,12 @@ TEST_CASE("Native light observation interval handles frame wrap", "[dx12][shadow
 {
 	using namespace DX12Native;
 	CHECK(kDefaultLightObservationFrames == 30);
+	CHECK(AdaptiveLightObservationInterval(30, 0.0) == 30);
+	CHECK(AdaptiveLightObservationInterval(30, 2.0) == 53);
+	CHECK(AdaptiveLightObservationInterval(30, 4.0) == 75);
+	CHECK(AdaptiveLightObservationInterval(30, 8.0) == 120);
+	CHECK(AdaptiveLightObservationInterval(100, 8.0) == 120);
+	CHECK(AdaptiveLightObservationInterval(0, 0.0) == 1);
 	CHECK_FALSE(NativeLightObservationDue(129, 100, kDefaultLightObservationFrames));
 	CHECK(NativeLightObservationDue(130, 100, kDefaultLightObservationFrames));
 	CHECK_FALSE(NativeLightObservationDue(107, 100, 8));
@@ -1204,6 +1210,10 @@ TEST_CASE("Engine work admission shares the pre-FG hierarchy without delaying re
 	using namespace DX12;
 	CHECK(EngineWorkInterval(EngineWork::LiveLight, 0, 5000.0, true) == 1);
 	CHECK(EngineWorkInterval(EngineWork::LiveLight, 1, 5000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 3, 5000.0, false) == 4);
+	CHECK(EngineWorkInterval(EngineWork::LiveLight, 6, 5000.0, false) == 8);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 4, 3000.0, false) == 2);
+	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 7, 3000.0, false) == 4);
 	CHECK(EngineWorkInterval(EngineWork::LiveLight, 5, 5000.0, true) == 8);
 	CHECK(EngineWorkInterval(EngineWork::LiveLight, 8, 1000.0, true) == 1);
 	CHECK(EngineWorkInterval(EngineWork::PreparedLight, 3, 3000.0, true) == 4);

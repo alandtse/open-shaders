@@ -1709,6 +1709,7 @@ namespace NativeLLF
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
+		TracyPlot("DX12.Workload.LightObservationInterval", int64_t(input->interval));
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
 		if (const auto* player = globals::game::player) {
 			const auto position = player->GetPosition();

@@ -34,7 +34,7 @@ struct DX12NativeScene final : OverlayFeature
 	void DrawDevSettings();
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
-	uint32_t NativeLLFObservationInterval() const { return lightObservationFrames.load(std::memory_order_relaxed); }
+	uint32_t NativeLLFObservationInterval() const;
 	void RegisterUxActions() override;
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;

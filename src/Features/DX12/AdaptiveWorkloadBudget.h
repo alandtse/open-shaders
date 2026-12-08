@@ -85,7 +85,9 @@ namespace DX12
 				return 1u;
 			if (excluded && stage >= 2)
 				return 1u << std::min(stage - 1, 3u);
-			return distance >= kFurthestLightUnits ? 2u : 1u;
+			if (distance >= kFurthestLightUnits)
+				return 1u << (stage >= 6 ? 3u : stage >= 3 ? 2u : 1u);
+			return stage >= 7 ? 4u : stage >= 4 ? 2u : 1u;
 		case EngineWork::RigidRefresh:
 		case EngineWork::RenderObservation:
 			return stage >= 6 && std::isfinite(distance) && distance >= kDistantLightUnits ? 1u << std::min(stage - 5, 3u) : 1u;

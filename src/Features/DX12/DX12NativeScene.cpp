@@ -128,6 +128,11 @@ namespace
 	}
 }
 
+uint32_t DX12NativeScene::NativeLLFObservationInterval() const
+{
+	return DX12Native::AdaptiveLightObservationInterval(lightObservationFrames.load(std::memory_order_relaxed), DX12::WorkloadBudget().AppliedPressure());
+}
+
 void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
@@ -176,6 +181,7 @@ void DX12NativeScene::DrawDevSettings()
 		int interval = int(lightObservationFrames.load(std::memory_order_relaxed));
 		if (ImGui::SliderInt(T("menu.dx12.scene.light_observation_interval", "Light observation interval (frames)"), &interval, 1, int(DX12Native::kMaxLightObservationFrames)))
 			lightObservationFrames.store(uint32_t(interval), std::memory_order_relaxed);
+		ImGui::TextDisabled("Applied observation interval: %u frames", NativeLLFObservationInterval());
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
@@ -352,10 +358,10 @@ void DX12NativeScene::LoadSettings(json& input)
 	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
 		if (profile.value("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius) == DX12Native::kLegacyRuntimeUnificationRadius)
 			profile["RuntimeUnificationRadius"] = DX12Native::kDefaultRuntimeUnificationRadius;
-		if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
-			profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
 	}
 	profile.update(overdrive);
+	if (profile.value("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) == DX12Native::kLegacyPreparedExclusionRadius)
+		profile["PreparedExclusionRadius"] = DX12Native::kDefaultPreparedExclusionRadius;
 	adaptiveShadowTracing.store(profile.value("AdaptiveShadowTracing", true), std::memory_order_relaxed);
 	staticLightGuides.store(profile.value("StaticLightGuides", true), std::memory_order_relaxed);
 	softShadows.store(profile.value("SoftShadows", true), std::memory_order_relaxed);
