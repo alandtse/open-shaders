@@ -187,6 +187,51 @@ namespace ShadowCasterManager
 		return h;
 	}
 
+	/// Calls `fn` on every geometry attached to `light`, in the order the engine keeps them.
+	template <class Fn>
+	static void ForEachAttachedGeometry(RE::BSShadowLight* light, Fn&& fn)
+	{
+		// worldBound and skinInstance sit on different cache lines of a geometry
+		// that the walk has not touched this frame: pull a few ahead.
+		constexpr int kPrefetchAhead = 8;
+		auto lookahead = light->geomList.begin();
+		const auto listEnd = light->geomList.end();
+		for (int i = 0; i < kPrefetchAhead && lookahead != listEnd; ++i)
+			++lookahead;
+		for (auto& nip : light->geomList) {
+			if (lookahead != listEnd) {
+				if (const auto* ahead = (*lookahead).get()) {
+					_mm_prefetch(reinterpret_cast<const char*>(&ahead->worldBound), _MM_HINT_T0);
+					_mm_prefetch(reinterpret_cast<const char*>(&ahead->GetGeometryRuntimeData().skinInstance), _MM_HINT_T0);
+				}
+				++lookahead;
+			}
+			if (auto* ts = nip.get())
+				fn(ts);
+		}
+	}
+
+	/// Folds a caster's identity into `h`.
+	static std::uint64_t FoldCasterId(std::uint64_t h, const RE::BSGeometry* ts)
+	{
+		const auto raw = reinterpret_cast<std::uintptr_t>(ts);
+		h = HashCombine(h, static_cast<std::uint32_t>(raw));
+		return HashCombine(h, static_cast<std::uint32_t>(raw >> 32));
+	}
+
+	/// Folds a caster's identity and its worldBound (centre on `posStep`, radius on whole units) into `h`.
+	static std::uint64_t FoldCaster(std::uint64_t h, const RE::BSGeometry* ts, float posStep)
+	{
+		constexpr float kRadiusStep = 1.0f;
+		h = FoldCasterId(h, ts);
+		const auto& wb = ts->worldBound;
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.x, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.y, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.center.z, posStep));
+		h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
+		return h;
+	}
+
 	/// Hash of a shadow map's content-determining inputs (light pose+radius,
 	/// each caster's worldBound+identity); unchanged hash means the cached slot is current.
 	/// Also counts skinned casters on the same walk: pose animation never
@@ -212,36 +257,11 @@ namespace ShadowCasterManager
 		// the pose fold uses, so caster motion and light motion agree on what
 		// counts as "moved".
 		const float kPosStep = std::max(posStep, 1.0f);
-		constexpr float kRadiusStep = 1.0f;
-		// worldBound and skinInstance sit on different cache lines of a geometry
-		// that the walk has not touched this frame: pull a few ahead.
-		constexpr int kPrefetchAhead = 8;
-		auto lookahead = light->geomList.begin();
-		const auto listEnd = light->geomList.end();
-		for (int i = 0; i < kPrefetchAhead && lookahead != listEnd; ++i)
-			++lookahead;
-		for (auto& nip : light->geomList) {
-			if (lookahead != listEnd) {
-				if (const auto* ahead = (*lookahead).get()) {
-					_mm_prefetch(reinterpret_cast<const char*>(&ahead->worldBound), _MM_HINT_T0);
-					_mm_prefetch(reinterpret_cast<const char*>(&ahead->GetGeometryRuntimeData().skinInstance), _MM_HINT_T0);
-				}
-				++lookahead;
-			}
-			auto* ts = nip.get();
-			if (!ts)
-				continue;
+		ForEachAttachedGeometry(light, [&](const RE::BSGeometry* ts) {
 			if (ts->GetGeometryRuntimeData().skinInstance)
 				skinnedOut++;
-			const auto raw = reinterpret_cast<std::uintptr_t>(ts);
-			h = HashCombine(h, static_cast<std::uint32_t>(raw));
-			h = HashCombine(h, static_cast<std::uint32_t>(raw >> 32));
-			const auto& wb = ts->worldBound;
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.x, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.y, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.center.z, kPosStep));
-			h = HashCombineFloat(h, QuantizeFloat(wb.radius, kRadiusStep));
-		}
+			h = FoldCaster(h, ts, kPosStep);
+		});
 
 		return h;
 	}
