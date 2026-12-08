@@ -54,7 +54,8 @@ float3 HiZMarch(float3 origin, float3 direction, out bool validHit)
 	const float2 start = ((floor(mipRes * origin.xy) + floorOffset) * rcpMipRes + uvOffset) * invDir.xy - origin.xy * invDir.xy;
 	float t = min(abs(direction.x) > 1e-12 ? start.x : kFloatMax, abs(direction.y) > 1e-12 ? start.y : kFloatMax);
 	validHit = false;
-	if (t == kFloatMax || t < 0 || any(origin.xy < 0) || any(origin.xy >= 1)) return origin;
+	if (t == kFloatMax || t < 0 || any(origin.xy < 0) || any(origin.xy >= 1))
+		return origin;
 	float3 position = origin + t * direction;
 
 	uint iterations = 0;
@@ -71,7 +72,8 @@ float3 HiZMarch(float3 origin, float3 direction, out bool validHit)
 		const float tMin = min(min(boundary.x, boundary.y), boundary.z);
 		const bool above = surfaceZ > position.z;
 		const bool skipped = asuint(tMin) != asuint(boundary.z) && above;
-		if (above && tMin == kFloatMax) break;
+		if (above && tMin == kFloatMax)
+			break;
 		t = above ? tMin : t;
 		position = origin + t * direction;
 		if (!(skipped && mip >= (int)kHiZMips - 1)) {
@@ -92,7 +94,7 @@ float3 HiZMarch(float3 origin, float3 direction, out bool validHit)
 	const float viewZ = Depth[dtid.xy];
 	const float4 nr = NormalRough[dtid.xy];
 	const float roughness = nr.w;
-	if (roughness >= RoughnessCutoff || viewZ <= 0 || dot(nr.xyz,nr.xyz) < 0.25 || viewZ >= SharedData::GetScreenDepth(FrameBuffer::FarPlaneDepth()) * 0.999) {
+	if (roughness >= RoughnessCutoff || viewZ <= 0 || dot(nr.xyz, nr.xyz) < 0.25 || viewZ >= SharedData::GetScreenDepth(FrameBuffer::FarPlaneDepth()) * 0.999) {
 		OutRay[dtid.xy] = 0;
 		OutRayInfo[dtid.xy] = float2(0, 1);
 		return;
@@ -131,7 +133,11 @@ float3 HiZMarch(float3 origin, float3 direction, out bool validHit)
 
 	const float pixelSize = viewZ * abs(NDCToViewMul.y) * RcpWorkSize.y;
 	const float3 origin = P + N * pixelSize;
-	if (origin.z <= 0.01 || dot(L, N) <= 0) { OutRay[dtid.xy] = 0; OutRayInfo[dtid.xy] = float2(0,1); return; }
+	if (origin.z <= 0.01 || dot(L, N) <= 0) {
+		OutRay[dtid.xy] = 0;
+		OutRayInfo[dtid.xy] = float2(0, 1);
+		return;
+	}
 	const float3 screenOrigin = ViewToScreen(origin);
 	const float rayLength = min(MaxDistance, L.z < 0 ? max(0.0, (origin.z - 0.01) / -L.z) * 0.99 : MaxDistance);
 	const float3 screenDirection = ViewToScreen(origin + L * rayLength) - screenOrigin;

@@ -75,8 +75,8 @@ static const float kMaxSlope = 0.2;
 
 	// Sky and pixels the composite gives no reflection get roughness kSkipRoughness, which every pass skips.
 	const bool sky = abs(depth - FrameBuffer::FarPlaneDepth()) < 1e-6;
-	OutNormalRough[dtid.xy] = float4(N, sky || !reflective || dot(N,N) < 0.25 ? kSkipRoughness : filtered);
-	const float3 nWS = dot(N,N) > 0.25 ? normalize(FrameBuffer::ViewToWorld(N, false)) : float3(0,0,1);
+	OutNormalRough[dtid.xy] = float4(N, sky || !reflective || dot(N, N) < 0.25 ? kSkipRoughness : filtered);
+	const float3 nWS = dot(N, N) > 0.25 ? normalize(FrameBuffer::ViewToWorld(N, false)) : float3(0, 0, 1);
 	OutNormalWS[dtid.xy] = float4(nWS, 0);
 
 	// The lit diffuse target is pre-exposed and in scene encoding; reflections are composited in linear light.

@@ -1,8 +1,8 @@
 // Temporal accumulation; history matching mirrors RadianceCascades/ResolveCS.hlsl, plus reprojection of the reflected hit.
 
 #include "Common/Color.hlsli"
-#include "RadianceReflections/Common.hlsli"
 #include "Common/ReflectionTerrain.hlsli"
+#include "RadianceReflections/Common.hlsli"
 
 Texture2D<float4> Current : register(t0);
 Texture2D<float4> History : register(t1);
@@ -42,14 +42,17 @@ float HistoryMatch(int2 tap, float expectZ, float stillZ, float3 nWS, float tole
 		const uint oldKind = ReflectionSourceKind(previousSource);
 		// Stochastic screen/probe/cubemap contributions may trade dominance each frame.
 		// Terrain and position-aware capture histories must not mix with other sources.
-		if (kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u)) return 0;
+		if (kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u))
+			return 0;
 		if (kind == 3u) {
 			float2 nowXY, oldXY;
 			float nowZ, oldZ;
 			if (!(TerrainFlags & 1u) || !DecodeTerrainSource(source, nowXY) || !DecodeTerrainSource(previousSource, oldXY) ||
-				!ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, nowXY, nowZ) || !ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ)) return 0;
+				!ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, nowXY, nowZ) || !ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ))
+				return 0;
 			const float terrainTolerance = max(32.0, hitT * max(0.02, roughness * roughness));
-			if (length(float3(nowXY - oldXY, nowZ - oldZ)) >= terrainTolerance) return 0;
+			if (length(float3(nowXY - oldXY, nowZ - oldZ)) >= terrainTolerance)
+				return 0;
 		}
 		const float prevZ = PrevDepth[tap];
 		const float change = min(abs(prevZ - expectZ), abs(prevZ - stillZ));
@@ -136,20 +139,20 @@ float SlopeAxis(float centre, float before, float after)
 	const float planeTolerance = max(viewZ * 0.05, 1.0);
 	[unroll] for (int y = -1; y <= 1; ++y)
 		[unroll] for (int x = -1; x <= 1; ++x)
-		{
-			const int2 q = clamp(pixel + int2(x, y), 0, last);
-			const float4 qnr = NormalRough[q];
-			if (qnr.w >= kSkipRoughness && any(int2(x, y) != 0))
-				continue;
-			const float4 c = Current[q];
-			m1 += c;
-			m2 += c * c;
-			count += 1.0;
-			const float3 Pq = UVToViewPosition((q + 0.5) * RcpWorkSize, Depth[q]);
-			const float w = exp(-abs(dot(Pq - P, nr.xyz)) / planeTolerance) * saturate(dot(qnr.xyz, nr.xyz));
-			filtered += w * c;
-			filteredWeight += w;
-		}
+	{
+		const int2 q = clamp(pixel + int2(x, y), 0, last);
+		const float4 qnr = NormalRough[q];
+		if (qnr.w >= kSkipRoughness && any(int2(x, y) != 0))
+			continue;
+		const float4 c = Current[q];
+		m1 += c;
+		m2 += c * c;
+		count += 1.0;
+		const float3 Pq = UVToViewPosition((q + 0.5) * RcpWorkSize, Depth[q]);
+		const float w = exp(-abs(dot(Pq - P, nr.xyz)) / planeTolerance) * saturate(dot(qnr.xyz, nr.xyz));
+		filtered += w * c;
+		filteredWeight += w;
+	}
 	m1 /= count;
 	const float4 spatialVariance = max(m2 / count - m1 * m1, 0);
 	const float glossy = saturate((nr.w - kMirrorRoughness) / max(RoughnessCutoff - kMirrorRoughness, 1e-3));
@@ -184,7 +187,7 @@ float SlopeAxis(float centre, float before, float after)
 				const float3 hit = TerrainRayOriginMS(P, normalVS) + TerrainRayDirectionWS(rayVS) * hitT;
 				const float3 surface = FrameBuffer::ViewToWorld(P);
 				const float3 n = nWS;
-				virtualWS = hit-2*n*dot(hit-surface,n);
+				virtualWS = hit - 2 * n * dot(hit - surface, n);
 			}
 			virtualWS += FrameBuffer::CameraPosAdjust[0].xyz - FrameBuffer::CameraPreviousPosAdjust[0].xyz;
 			const float along = dot(nWS, virtualWS);

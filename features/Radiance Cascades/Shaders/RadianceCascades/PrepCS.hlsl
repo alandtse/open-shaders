@@ -155,7 +155,8 @@ float RelativeSlope(float centre, float before, float after)
 	}
 	else
 	{
-		[unroll] for (uint k = 0; k < 4; ++k) {
+		[unroll] for (uint k = 0; k < 4; ++k)
+		{
 			const float3 encoded = PreExposure::Decode(float3(red[k], green[k], blue[k]));
 			scene += surface[k] * (ENABLE_LL ? Color::SceneGammaToLinear(encoded) : encoded);
 		}

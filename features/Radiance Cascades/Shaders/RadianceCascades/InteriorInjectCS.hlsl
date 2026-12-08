@@ -55,10 +55,12 @@ static const uint2 kCellPick[16] = {
 		const uint slab = (uint)clamp(frac(cellPos[axis]) * kCacheSlabs, 0.0, kCacheSlabs - 1.0);
 		const uint key = CacheKey((int3)floor(cellPos));
 		const uint start = CacheHash(key);
-		[loop] for (uint attempt = 0; attempt < kCacheMaxProbe; ++attempt) {
+		[loop] for (uint attempt = 0; attempt < kCacheMaxProbe; ++attempt)
+		{
 			uint target = 0xFFFFFFFFu;
 			uint expected = 0u;
-			[loop] for (uint i = 0; i < kCacheMaxProbe; ++i) {
+			[loop] for (uint i = 0; i < kCacheMaxProbe; ++i)
+			{
 				const uint index = level * kCacheSlots + ((start + i) & (kCacheSlots - 1));
 				uint stored;
 				InterlockedOr(CacheKeys[index], 0u, stored);

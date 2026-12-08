@@ -3,10 +3,10 @@
 #include "Common/Color.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/ReflectionCapture.hlsli"
 #include "RadianceReflections/Common.hlsli"
 #include "RadianceReflections/Probes.hlsli"
 #include "RadianceReflections/Terrain.hlsli"
-#include "Common/ReflectionCapture.hlsli"
 TextureCube<float4> CapturePosition : register(t20);
 TextureCube<float4> CaptureRaw : register(t21);
 
@@ -38,29 +38,33 @@ float3 HitRadiance(float2 hitUV)
 float4 ReflectionFallback(float3 P, float3 N, float3 R, float3 probeDir, float roughness, out float terrainT, out float terrainShare, out float captureShare)
 {
 	float4 cached = ProbeReflection(P, N, probeDir, true, false);
-	if (ProbeFlags & 8u) cached *= 0.5;
+	if (ProbeFlags & 8u)
+		cached *= 0.5;
 	terrainT = 0;
 	float4 terrain = 0;
 	[branch] if (cached.a < 0.999) terrain = TerrainReflection(P, N, R, roughness, terrainT);
-	terrainShare=(1-cached.a)*terrain.a;
-	captureShare=0;
-	float4 result = cached + (1-cached.a) * terrain;
-	[branch] if ((ProbeFlags & 16u) && result.a < 0.999) {
+	terrainShare = (1 - cached.a) * terrain.a;
+	captureShare = 0;
+	float4 result = cached + (1 - cached.a) * terrain;
+	[branch] if ((ProbeFlags & 16u) && result.a < 0.999)
+	{
 		float3 pos = FrameBuffer::ViewToWorld(P);
-		float3 n = normalize(FrameBuffer::ViewToWorld(N,false));
-		float3 d = normalize(FrameBuffer::ViewToWorld(R,false));
-		float4 capture=(1-result.a)*ReflectionCapture(CapturePosition,CaptureRaw,samplerPointClamp,CaptureDelta,pos+n*8,d,roughness,TerrainDistance);
-		captureShare=capture.a;
+		float3 n = normalize(FrameBuffer::ViewToWorld(N, false));
+		float3 d = normalize(FrameBuffer::ViewToWorld(R, false));
+		float4 capture = (1 - result.a) * ReflectionCapture(CapturePosition, CaptureRaw, samplerPointClamp, CaptureDelta, pos + n * 8, d, roughness, TerrainDistance);
+		captureShare = capture.a;
 		result += capture;
 	}
-	[branch] if ((ProbeFlags & kProbeFar) && result.a < 0.999) {
+	[branch] if ((ProbeFlags & kProbeFar) && result.a < 0.999)
+	{
 		float3 pos = FrameBuffer::ViewToWorld(P);
 		float3 n = normalize(FrameBuffer::ViewToWorld(N, false));
 		float3 d = normalize(FrameBuffer::ViewToWorld(probeDir, false));
-		result.rgb += (1-result.a) * FarLightMS(pos, n, d);
-		result.a += (1-result.a) * saturate(FarSky);
+		result.rgb += (1 - result.a) * FarLightMS(pos, n, d);
+		result.a += (1 - result.a) * saturate(FarSky);
 	}
-	if (terrainShare < 0.01) terrainT = 0;
+	if (terrainShare < 0.01)
+		terrainT = 0;
 	return result;
 }
 
@@ -73,7 +77,7 @@ float4 ReflectionFallback(float3 P, float3 N, float3 R, float3 probeDir, float r
 	const float4 nr = NormalRough[dtid.xy];
 	const float roughness = nr.w;
 
-	if (roughness >= kSkipRoughness || viewZ <= 0 || dot(nr.xyz,nr.xyz) < 0.25 || viewZ >= SharedData::GetScreenDepth(FrameBuffer::FarPlaneDepth()) * 0.999) {
+	if (roughness >= kSkipRoughness || viewZ <= 0 || dot(nr.xyz, nr.xyz) < 0.25 || viewZ >= SharedData::GetScreenDepth(FrameBuffer::FarPlaneDepth()) * 0.999) {
 		OutReflection[dtid.xy] = float4(0, 0, 0, 1);
 		OutHitDist[dtid.xy] = 0;
 		OutSource[dtid.xy] = 0;
@@ -137,7 +141,8 @@ float4 ReflectionFallback(float3 P, float3 N, float3 R, float3 probeDir, float r
 		const float2 info = RayInfo[q];
 		const bool hit = info.x > 0;
 		const float3 toHit = ray.xyz - P;
-		if (hit && dot(toHit,toHit) < 1e-6) continue;
+		if (hit && dot(toHit, toHit) < 1e-6)
+			continue;
 		const float3 L = hit ? normalize(toHit) : ray.xyz;
 		const float NdotL = dot(N, L);
 		if (NdotL <= 0)

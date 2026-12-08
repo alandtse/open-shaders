@@ -20,7 +20,10 @@ RWTexture2D<float4> OutFiltered : register(u0);
 
 	const float viewZ = Depth[dtid.xy];
 	const float4 nr = NormalRough[dtid.xy];
-	if (nr.w >= kSkipRoughness) { OutFiltered[dtid.xy] = Source[dtid.xy]; return; }
+	if (nr.w >= kSkipRoughness) {
+		OutFiltered[dtid.xy] = Source[dtid.xy];
+		return;
+	}
 	// Width in work pixels: ~0.4 step for mirrors (nearly a pass-through), up to ~1.6 steps near the cutoff.
 	const float spread = ContactSpread(HitDist[dtid.xy], nr.w, viewZ);
 	const float history = lerp(1.0, 0.4, saturate((Stats[dtid.xy].x - 1.0) / 8.0));
@@ -34,20 +37,20 @@ RWTexture2D<float4> OutFiltered : register(u0);
 	float wsum = 0;
 	[unroll] for (int y = -1; y <= 1; ++y)
 		[unroll] for (int x = -1; x <= 1; ++x)
-		{
-			const int2 offset = int2(x, y) * (int)SpatialStep;
-			const int2 p = clamp((int2)dtid.xy + offset, 0, (int2)WorkSize - 1);
-			float w = kBSpline[x + 1] * kBSpline[y + 1];
-			w *= exp(-dot((float2)offset, (float2)offset) * rcpTwoSigma2);
-			w *= exp(-abs(dot(UVToViewPosition((p + 0.5) * RcpWorkSize, Depth[p]) - P, nr.xyz)) * planeScale);
-			const float4 pnr = NormalRough[p];
-			if (pnr.w >= kSkipRoughness && any(offset != 0))
-				continue;
-			const float nd = saturate(dot(pnr.xyz, nr.xyz));
-			w *= nd * nd * nd * nd * nd * nd * nd * nd;
-			acc += w * Source[p];
-			wsum += w;
-		}
+	{
+		const int2 offset = int2(x, y) * (int)SpatialStep;
+		const int2 p = clamp((int2)dtid.xy + offset, 0, (int2)WorkSize - 1);
+		float w = kBSpline[x + 1] * kBSpline[y + 1];
+		w *= exp(-dot((float2)offset, (float2)offset) * rcpTwoSigma2);
+		w *= exp(-abs(dot(UVToViewPosition((p + 0.5) * RcpWorkSize, Depth[p]) - P, nr.xyz)) * planeScale);
+		const float4 pnr = NormalRough[p];
+		if (pnr.w >= kSkipRoughness && any(offset != 0))
+			continue;
+		const float nd = saturate(dot(pnr.xyz, nr.xyz));
+		w *= nd * nd * nd * nd * nd * nd * nd * nd;
+		acc += w * Source[p];
+		wsum += w;
+	}
 	// The centre always has full weight, so wsum never reaches zero.
 	OutFiltered[dtid.xy] = wsum > 1e-6 ? acc / wsum : Source[dtid.xy];
 }

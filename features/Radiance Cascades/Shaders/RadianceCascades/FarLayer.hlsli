@@ -4,11 +4,11 @@
 #ifndef RC_FAR_LAYER_HLSLI
 #define RC_FAR_LAYER_HLSLI
 
-#include "Common/FrameBuffer.hlsli"
 #include "Common/ColorManagement.hlsli"
+#include "Common/FrameBuffer.hlsli"
 #include "Common/SkylightingZenith.hlsli"
 
-static const float kFarFadeMargin = 0.05;                          // Mirrors Skylighting::FADE_MARGIN.
+static const float kFarFadeMargin = 0.05;  // Mirrors Skylighting::FADE_MARGIN.
 
 // One face of the far layer at uvw, clamped inside the face so filtering never reads its neighbour.
 float3 SampleFarFace(float3 uvw, uint face)
@@ -38,7 +38,8 @@ float3 SampleCoveredFar(float3 uvw, float3 volumeSize, uint3 faces, float3 weigh
 	const float3 f = grid - base;
 	float3 sum = 0;
 	float weightSum = 0;
-	[loop] for (uint k = 0; k < 8; ++k) {
+	[loop] for (uint k = 0; k < 8; ++k)
+	{
 		const int3 offset = int3(k & 1u, (k >> 1u) & 1u, k >> 2u);
 		const int3 probe = min(base + offset, (int3)FarDims - 1);
 		const float3 tri = 1.0 - abs((float3)offset - f);
@@ -66,7 +67,8 @@ float3 FarLightMS(float3 receiverMS, float3 nWS, float3 dWS)
 	float3 posMS = receiverMS + nWS * cell * 0.5;
 	float roofDepth = 0;
 	bool covered = false;
-	[branch] if (FarZenithEnabled && SharedData::skylightingSettings.ZenithValid) {
+	[branch] if (FarZenithEnabled && SharedData::skylightingSettings.ZenithValid)
+	{
 		// Use the native receiver bias for classification; the coarse bias can cross a thin roof.
 		const float3 nativeCell = volumeSize / max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1));
 		const float3 biasedReceiverMS = receiverMS + nWS * nativeCell * 0.5;
@@ -85,8 +87,7 @@ float3 FarLightMS(float3 receiverMS, float3 nWS, float3 dWS)
 
 	const float3 w = dWS * dWS;
 	const uint3 faces = uint3(dWS.x >= 0 ? 0 : 1, dWS.y >= 0 ? 2 : 3, dWS.z >= 0 ? 4 : 5);
-	[branch] if (covered)
-		return SampleCoveredFar(uvw, volumeSize, faces, w, roofDepth, saturate(dWS.z * 4.0)) * fade;
+	[branch] if (covered) return SampleCoveredFar(uvw, volumeSize, faces, w, roofDepth, saturate(dWS.z * 4.0)) * fade;
 
 	const float3 vertical = SampleFarFace(uvw, faces.z);
 	const float3 sideX = SampleFarFace(uvw, faces.x);

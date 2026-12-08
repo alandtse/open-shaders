@@ -144,13 +144,14 @@ struct RadianceCascades : public Feature
 		bool FarTerrain = true;              ///< Rays leaving the screen continue over Terrain Shadows' heightmap.
 		bool FarMeasureAlbedo = true;        ///< Off-screen bounce takes the average albedo on screen; FarBounce is the fallback.
 		float TracedAmbient = 1.0f;          ///< Share of the ambient's occlusion taken from the environment traced through the cascades; 0 keeps plain AO.
-		bool ReplaceAmbient = false;          ///< The game's flat ambient gives way to the traced light, down to the kept shares below.
+		bool ReplaceAmbient = false;         ///< The game's flat ambient gives way to the traced light, down to the kept shares below.
 		float InteriorAmbient = 0.25f;       ///< Share of the game's ambient left indoors under ReplaceAmbient.
 		float ExteriorAmbient = 1.0f;        ///< Share of the game's ambient left outdoors under ReplaceAmbient; FarSky returns the sky through the far layer.
 		float MultiBounce = 0.5f;            ///< Share of last frame's indirect light that bounces again.
 		bool OutdoorCache = false;
 		float OutdoorStrength = 0.25f;
 	} settings;
+
 private:
 	ProbeSources probeSources{};
 	static constexpr uint kProbeSpacing0 = 2;  ///< Work pixels between cascade-0 probes.

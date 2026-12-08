@@ -9,12 +9,12 @@
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
 #include "GpuPass.h"
-#include "Utils/D3D.h"
-#include "Utils/RenderExtent.h"
 #include "State.h"
+#include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
+#include "Utils/RenderExtent.h"
 #include "Utils/UI.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -101,7 +101,6 @@ namespace
 			++mips;
 		return mips;
 	}
-
 
 	uint HashFrame(uint frame)
 	{
@@ -632,7 +631,12 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 {
 	if (settings.AOSource != kAOTraced || !TracedAOAvailable())
 		return false;
-	try { SetupAOResources(); } catch (...) { aoOccluderTable = nullptr; return false; }
+	try {
+		SetupAOResources();
+	} catch (...) {
+		aoOccluderTable = nullptr;
+		return false;
+	}
 	if (!aoOccluderTable)
 		return false;
 
@@ -1067,8 +1071,12 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	const bool wantsAmbient = settings.TracedAmbient > 0.0f && LightsScene();
 	bool ambientActive = wantsAmbient;
 	if (ambientActive) {
-		try { SetupAmbientResources(); }
-		catch (...) { ambientActive = false; texPackedAmbient.reset(); }
+		try {
+			SetupAmbientResources();
+		} catch (...) {
+			ambientActive = false;
+			texPackedAmbient.reset();
+		}
 	}
 	if (ambientActive != ambientHasHistory)
 		hasHistory = false;

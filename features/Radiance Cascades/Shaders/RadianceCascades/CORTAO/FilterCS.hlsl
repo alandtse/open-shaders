@@ -2,9 +2,9 @@
 #define CORTAO_LARGE_FILTER 1
 #define CORTAO_FILTER_SYMMETRY 1
 
-#pragma warning(disable : 3078)
+#pragma warning(disable: 3078)
 #include "RadianceCascades/CORTAO/CORTAOFilterPass.hlsli"
-#pragma warning(default : 3078)
+#pragma warning(default: 3078)
 
 cbuffer AOPerPass : register(b1)
 {

@@ -32,10 +32,10 @@ static const uint kProbeInterior = 1;
 static const uint kProbeFar = 2;
 static const uint kProbeRcLight = 4;
 
-static const uint kInteriorProbeDim = 32;                                     // Mirrors kProbeDim in RadianceCascades/Interior.hlsli.
-static const float kInteriorProbeSpacing = 64.0;                              // Mirrors kProbeSpacing there.
+static const uint kInteriorProbeDim = 32;                                      // Mirrors kProbeDim in RadianceCascades/Interior.hlsli.
+static const float kInteriorProbeSpacing = 64.0;                               // Mirrors kProbeSpacing there.
 static const float kProbeOffsetScale = 127.0 / (0.5 * kInteriorProbeSpacing);  // Mirrors kOffsetScale there.
-static const float kHiddenProbeWeight = 0.05;                                 // Mirrors CascadeCS.hlsl.
+static const float kHiddenProbeWeight = 0.05;                                  // Mirrors CascadeCS.hlsl.
 
 // Mirrors UnpackProbeState in RadianceCascades/Interior.hlsli.
 void UnpackInteriorProbe(uint packed, out float valid, out float3 relocation)

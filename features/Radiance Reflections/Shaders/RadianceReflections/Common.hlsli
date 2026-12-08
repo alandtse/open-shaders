@@ -4,8 +4,8 @@
 #ifndef RR_COMMON_HLSLI
 #define RR_COMMON_HLSLI
 
-#include "Common/Math.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 
 cbuffer RRPerPass : register(b1)
@@ -13,7 +13,7 @@ cbuffer RRPerPass : register(b1)
 	float2 NDCToViewMul;
 	float2 NDCToViewAdd;
 
-	uint2 WorkSize;      // half-resolution grid in use this frame (dynamic resolution applied)
+	uint2 WorkSize;  // half-resolution grid in use this frame (dynamic resolution applied)
 	float2 RcpWorkSize;
 
 	float2 FullUVScale;     // work uv -> uv in the full-resolution engine targets
@@ -24,15 +24,15 @@ cbuffer RRPerPass : register(b1)
 	float Thickness;        // assumed depth of surfaces seen on screen, game units
 	float RoughnessCutoff;  // surfaces rougher than this are not traced
 
-	float EdgeFade;   // share of the screen, from each border, over which hits fade out
+	float EdgeFade;           // share of the screen, from each border, over which hits fade out
 	float Strength;           // multiplier on the traced reflection
 	float OcclusionStrength;  // how much back-facing hits darken the cubemap, 0..1
 	uint PrevSceneValid;      // 1 when last frame's composited scene was captured (CaptureCS)
 
 	float HistoryWeight;  // caps accumulated frames at 1 / (1 - HistoryWeight); 0 disables history
 	uint FrameIndex;
-	uint SpatialStep;     // pixel step of this a-trous pass
-	uint ProbeFlags;      // Radiance Cascades world probes bound: 1 interior layer, 2 far layer (Probes.hlsli)
+	uint SpatialStep;  // pixel step of this a-trous pass
+	uint ProbeFlags;   // Radiance Cascades world probes bound: 1 interior layer, 2 far layer (Probes.hlsli)
 
 	uint3 FarDims;           // far layer cells per axis
 	float FarSky;            // sky weight in the far layer

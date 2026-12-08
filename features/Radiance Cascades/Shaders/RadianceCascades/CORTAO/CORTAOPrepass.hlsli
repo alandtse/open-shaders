@@ -22,34 +22,31 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-
 #include "RadianceCascades/CORTAO/CORTAOBase.hlsli"
 
 #ifndef CORTAO_PERSPECTIVE_PROJECTION
-	#define CORTAO_PERSPECTIVE_PROJECTION 0
+#	define CORTAO_PERSPECTIVE_PROJECTION 0
 #endif
 
 #ifndef CORTAO_ORTHOGRAPHIC_PROJECTION
-	#define CORTAO_ORTHOGRAPHIC_PROJECTION 0
+#	define CORTAO_ORTHOGRAPHIC_PROJECTION 0
 #endif
 
 #if CORTAO_PERSPECTIVE_PROJECTION && CORTAO_ORTHOGRAPHIC_PROJECTION
-	#error "Please define exactly one of CORTAO_PERSPECTIVE_PROJECTION and CORTAO_ORTHOGRAPHIC_PROJECTION to 1"
+#	error "Please define exactly one of CORTAO_PERSPECTIVE_PROJECTION and CORTAO_ORTHOGRAPHIC_PROJECTION to 1"
 #endif
 
 #if !CORTAO_PERSPECTIVE_PROJECTION && !CORTAO_ORTHOGRAPHIC_PROJECTION
-	#error "Please define exactly one of CORTAO_PERSPECTIVE_PROJECTION and CORTAO_ORTHOGRAPHIC_PROJECTION to 1"
+#	error "Please define exactly one of CORTAO_PERSPECTIVE_PROJECTION and CORTAO_ORTHOGRAPHIC_PROJECTION to 1"
 #endif
-
-
 
 cortao_float cortao_loadDepth(cortao_int2 pixelCoords);
 cortao_float3 cortao_loadNormal(cortao_int2 pixelCoords);
 
 void cortao_writePackedData(cortao_int2 pixelCoords, cortao_int mipLevel, cortao_uint data);
 
-
-struct CORTAOPrepassParameters {
+struct CORTAOPrepassParameters
+{
 	cortao_uint packedResolution;
 	cortao_float depthScale;
 	cortao_float depthOffset;
@@ -61,12 +58,11 @@ struct CORTAOPrepassParameters {
 	cortao_uint _padding2;
 };
 
-
-void cortao_prepass(cortao_uint2 pixelCoords, CORTAOPrepassParameters params) {
-
+void cortao_prepass(cortao_uint2 pixelCoords, CORTAOPrepassParameters params)
+{
 	//check if our pixel is out-of-bounds and early out in that case
 	cortao_uint2 resolution = cortao_getResolution(params.packedResolution);
-	if(pixelCoords.x >= resolution.x || pixelCoords.y >= resolution.y) {
+	if (pixelCoords.x >= resolution.x || pixelCoords.y >= resolution.y) {
 		return;
 	}
 
@@ -74,15 +70,14 @@ void cortao_prepass(cortao_uint2 pixelCoords, CORTAOPrepassParameters params) {
 
 	cortao_uint packedData = 0u;
 
-	cortao_float skyBoxDepth = cortao_float(params.depthScale < 0.0); //Handles both standard and inverted depth
-	if(depth != skyBoxDepth) {
-
-		//Calculate the linear depth
-		#if CORTAO_PERSPECTIVE_PROJECTION
-			cortao_float linearDepth = 1.0 / cortao_fma(depth, params.depthScale, params.depthOffset);
-		#else
-			cortao_float linearDepth = cortao_fma(depth, params.depthScale, params.depthOffset);
-		#endif
+	cortao_float skyBoxDepth = cortao_float(params.depthScale < 0.0);  //Handles both standard and inverted depth
+	if (depth != skyBoxDepth) {
+//Calculate the linear depth
+#if CORTAO_PERSPECTIVE_PROJECTION
+		cortao_float linearDepth = 1.0 / cortao_fma(depth, params.depthScale, params.depthOffset);
+#else
+		cortao_float linearDepth = cortao_fma(depth, params.depthScale, params.depthOffset);
+#endif
 
 		cortao_float3 normal = cortao_loadNormal(cortao_int2(pixelCoords));
 
@@ -98,22 +93,21 @@ void cortao_prepass(cortao_uint2 pixelCoords, CORTAOPrepassParameters params) {
 
 	cortao_writePackedData(cortao_int2(pixelCoords), 0, packedData);
 
-	cortao_unroll for(cortao_int mipLevel = 1; mipLevel < 8; mipLevel++) {
-
+	cortao_unroll for (cortao_int mipLevel = 1; mipLevel < 8; mipLevel++)
+	{
 		cortao_uint2 nextCoords = pixelCoords >> 1u;
 
-		cortao_uint2 dither = cortao_uint2(params.randomSeed, params.randomSeed) >> cortao_uint2(mipLevel*2, mipLevel*2 + 1);
+		cortao_uint2 dither = cortao_uint2(params.randomSeed, params.randomSeed) >> cortao_uint2(mipLevel * 2, mipLevel * 2 + 1);
 
 		cortao_bool wrongPixel = cortao_bool(((pixelCoords.x ^ nextCoords.y ^ dither.x) | (pixelCoords.y ^ nextCoords.x ^ dither.y)) & 0x1u);
 
 		pixelCoords = nextCoords;
 		resolution = max(resolution >> 1u, 1u);
 
-		if(any(cortao_bool4(mipLevel >= params.mipCount, wrongPixel, pixelCoords.x >= resolution.x, pixelCoords.y >= resolution.y))) {
+		if (any(cortao_bool4(mipLevel >= params.mipCount, wrongPixel, pixelCoords.x >= resolution.x, pixelCoords.y >= resolution.y))) {
 			return;
 		}
 
 		cortao_writePackedData(cortao_int2(pixelCoords), mipLevel, packedData);
 	}
-
 }

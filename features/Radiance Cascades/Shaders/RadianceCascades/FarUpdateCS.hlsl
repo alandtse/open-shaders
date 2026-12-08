@@ -81,7 +81,8 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 		coarseCoverage = Skylighting::GetZenithCoverage(FarZenithDepth, coarseCentreMS);
 	sh2 sky = 0, unknownSky = 0;
 	float sun = 0, unknownSun = 0, sampleCount = 0, unknownCount = 0;
-	[unroll] for (uint k = 0; k < 8; ++k) {
+	[unroll] for (uint k = 0; k < 8; ++k)
+	{
 		const int3 cellID = clamp(base + int3(k & 1, (k >> 1) & 1, k >> 2), 0, (int3)SkyDims() - 1);
 		const uint3 texID = (cellID + SharedData::skylightingSettings.ArrayOrigin.xyz) % SkyDims();
 		const uint coverage = FarCoverageEnabled ? FineProbeCoverage[texID] : Skylighting::COVERAGE_UNKNOWN;
@@ -90,12 +91,20 @@ float SunVisibility(int3 cellID, uint coarseCoverage)
 		const sh2 sampleSky = SkyProbes[texID];
 		const float sampleSun = SharedData::skylightingSettings.ShadowDataAvailable ? SunVisibilityProbes[texID] : 0;
 		if (coarseCoverage != Skylighting::COVERAGE_UNKNOWN && coverage == Skylighting::COVERAGE_UNKNOWN) {
-			unknownSky += sampleSky; unknownSun += sampleSun; unknownCount += 1;
+			unknownSky += sampleSky;
+			unknownSun += sampleSun;
+			unknownCount += 1;
 		} else {
-			sky += sampleSky; sun += sampleSun; sampleCount += 1;
+			sky += sampleSky;
+			sun += sampleSun;
+			sampleCount += 1;
 		}
 	}
-	if (sampleCount == 0) { sky = unknownSky; sun = unknownSun; sampleCount = unknownCount; }
+	if (sampleCount == 0) {
+		sky = unknownSky;
+		sun = unknownSun;
+		sampleCount = unknownCount;
+	}
 	if (sampleCount == 0) {
 		[unroll] for (uint f = 0; f < 6; ++f)
 			OutFar[uint3(dtid.xy, dtid.z + f * FarDims.z)] = 0;

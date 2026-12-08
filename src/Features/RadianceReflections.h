@@ -71,7 +71,7 @@ struct RadianceReflections : public Feature
 		float TerrainRoughness = 0.35f;
 		float TerrainStrength = 1.0f;
 		int TerrainSteps = 24;
-		bool WorldProbes = true;       ///< Radiance Cascades' world probes fill what the ray misses and surfaces too rough to trace.
+		bool WorldProbes = true;  ///< Radiance Cascades' world probes fill what the ray misses and surfaces too rough to trace.
 	} settings;
 
 private:
@@ -119,7 +119,8 @@ private:
 	void ReleaseResources();
 	bool resourcesReady = false;
 	// Water-specific constants at b9; t12/t13/t23/t24/t27/t28 are owned only while drawing water.
-	struct alignas(16) WaterCB {
+	struct alignas(16) WaterCB
+	{
 		uint flags;
 		uint steps;
 		float distance;
@@ -130,8 +131,8 @@ private:
 		float captureDelta[3];
 		float capturePadding;
 	};
-	static_assert(sizeof(WaterCB)==48);
-	static constexpr uint kWaterSlots[6] = {12,13,23,24,27,28};
+	static_assert(sizeof(WaterCB) == 48);
+	static constexpr uint kWaterSlots[6] = { 12, 13, 23, 24, 27, 28 };
 	winrt::com_ptr<ID3D11ShaderResourceView> waterBindings[6];
 	winrt::com_ptr<ID3D11Buffer> waterBoundCB;
 	winrt::com_ptr<ID3D11SamplerState> waterSamplers[2];
@@ -160,23 +161,23 @@ private:
 
 	eastl::unique_ptr<ConstantBuffer> passCB = nullptr;
 	eastl::unique_ptr<Texture2D> texDepth[2] = { nullptr, nullptr };  ///< Half res view z; this frame and last.
-	eastl::unique_ptr<Texture2D> texNormalRough = nullptr;  ///< Half res view normal and roughness.
+	eastl::unique_ptr<Texture2D> texNormalRough = nullptr;            ///< Half res view normal and roughness.
 	eastl::unique_ptr<Texture2D> texRadiance, texHiZ, texRay, texRayInfo;
 	winrt::com_ptr<ID3D11UnorderedAccessView> uavHiZMips[kHiZMips];
 	winrt::com_ptr<ID3D11ShaderResourceView> srvHiZMips[kHiZMips];
 	eastl::unique_ptr<Texture2D> texNormalWS[2];
-	eastl::unique_ptr<Texture2D> texReflection = nullptr;   ///< Half res traced reflection (premultiplied) and cubemap weight, this frame.
+	eastl::unique_ptr<Texture2D> texReflection = nullptr;                ///< Half res traced reflection (premultiplied) and cubemap weight, this frame.
 	eastl::unique_ptr<Texture2D> texHistory[2] = { nullptr, nullptr };   ///< Half res temporal accumulation; this frame and last.
 	eastl::unique_ptr<Texture2D> texFiltered[2] = { nullptr, nullptr };  ///< Ping-pong targets of the spatial passes.
-	eastl::unique_ptr<Texture2D> texStats[2] = { nullptr, nullptr };  ///< Half res accumulated frames and temporal spread (luminance, cubemap weight).
-	int current = 0;  ///< Which of the history pairs is written this frame.
+	eastl::unique_ptr<Texture2D> texStats[2] = { nullptr, nullptr };     ///< Half res accumulated frames and temporal spread (luminance, cubemap weight).
+	int current = 0;                                                     ///< Which of the history pairs is written this frame.
 	bool hasHistory = false;
-	eastl::unique_ptr<Texture2D> texSource[2];  // source kind + distance, or packed terrain world XY
-	eastl::unique_ptr<Texture2D> texHitDist = nullptr;   ///< Half res ray length to the hit, this frame.
-	eastl::unique_ptr<Texture2D> texPrevScene = nullptr; ///< Half res composited scene of last frame, linear (CaptureCS).
-	bool prevSceneValid = false;  ///< Whether texPrevScene holds last frame's scene.
-	bool drawnThisFrame = false;  ///< Draw ran since the last capture, so the pass constants are this frame's.
-	eastl::unique_ptr<Texture2D> texPacked = nullptr;       ///< Full res reflection for the deferred composite.
+	eastl::unique_ptr<Texture2D> texSource[2];            // source kind + distance, or packed terrain world XY
+	eastl::unique_ptr<Texture2D> texHitDist = nullptr;    ///< Half res ray length to the hit, this frame.
+	eastl::unique_ptr<Texture2D> texPrevScene = nullptr;  ///< Half res composited scene of last frame, linear (CaptureCS).
+	bool prevSceneValid = false;                          ///< Whether texPrevScene holds last frame's scene.
+	bool drawnThisFrame = false;                          ///< Draw ran since the last capture, so the pass constants are this frame's.
+	eastl::unique_ptr<Texture2D> texPacked = nullptr;     ///< Full res reflection for the deferred composite.
 	bool packedReady = false;
 	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
@@ -187,7 +188,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> spatialCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> resolveCS, hizCS;
-	winrt::com_ptr<ID3D11ComputeShader> captureCS = nullptr;            ///< Optional: without it reflections show the lit diffuse target.
+	winrt::com_ptr<ID3D11ComputeShader> captureCS = nullptr;  ///< Optional: without it reflections show the lit diffuse target.
 	uint outputSize[2] = { 0, 0 };
 	uint captureSize[2] = { 0, 0 };  ///< Work grid of the frame last traced, for the capture.
 };

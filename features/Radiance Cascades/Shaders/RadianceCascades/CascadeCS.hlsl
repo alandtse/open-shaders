@@ -468,7 +468,8 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 				float3 L;
 				[branch] if (InteriorEnabled && !OutdoorCacheActive)
 					L = InteriorRadiance(P, N, direction);
-				else {
+				else
+				{
 					L = outdoorOffscreen ? OffscreenRadiance(P, N, direction, max(Math::TAU / dirCount, openShare * Math::HALF_PI)) : 0;
 					if (OutdoorCacheActive)
 						L += InteriorRadiance(P, N, direction);

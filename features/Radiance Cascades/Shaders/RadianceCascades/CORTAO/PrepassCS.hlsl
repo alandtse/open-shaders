@@ -5,9 +5,9 @@
 #define CORTAO_HLSL 1
 #define CORTAO_PERSPECTIVE_PROJECTION 1
 
-#pragma warning(disable : 3203)
+#pragma warning(disable: 3203)
 #include "RadianceCascades/CORTAO/CORTAOPrepass.hlsli"
-#pragma warning(default : 3203)
+#pragma warning(default: 3203)
 
 cbuffer AOPerPass : register(b1)
 {

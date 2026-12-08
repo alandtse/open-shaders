@@ -2,21 +2,21 @@
 #include <cstring>
 
 #include "Deferred.h"
-#include "Features/RadianceCascades.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/TerrainShadows.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/Skylighting.h"
-#include "Globals.h"
-#include "GpuPass.h"
-#include "Utils/D3D.h"
-#include "Utils/RenderExtent.h"
-#include "Utils/MathUtils.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
+#include "Features/RadianceCascades.h"
+#include "Features/ScreenSpaceGI.h"
+#include "Features/Skylighting.h"
+#include "Features/TerrainShadows.h"
+#include "Globals.h"
+#include "GpuPass.h"
 #include "State.h"
+#include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
+#include "Utils/MathUtils.h"
+#include "Utils/RenderExtent.h"
 #include "Utils/UI.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -121,7 +121,8 @@ void RadianceReflections::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("terrain_strength"), "Terrain Strength"), &settings.TerrainStrength, 0.0f, 1.0f);
 	ImGui::Checkbox(T(TKEY("water_terrain"), "Water Terrain Reflections"), &settings.WaterTerrain);
 	ImGui::Checkbox(T(TKEY("capture_parallax"), "Position-aware Cubemap Fallback"), &settings.CaptureParallax);
-	if (auto _tt = Util::HoverTooltipWrapper()) ImGui::Text("%s", T(TKEY("capture_parallax_tooltip"), "Reuses valid captured surface positions and radiance for approximate off-screen parallax."));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("capture_parallax_tooltip"), "Reuses valid captured surface positions and radiance for approximate off-screen parallax."));
 	ValidateSettings();
 }
 
@@ -172,14 +173,25 @@ void RadianceReflections::ReleaseResources()
 	for (auto& t : texStats) t.reset();
 	for (auto& t : texNormalWS) t.reset();
 	for (auto& t : texSource) t.reset();
-	terrainBounds.reset(); boundsSource = nullptr;
-	waterCB.reset(); waterCBValid = false;
+	terrainBounds.reset();
+	boundsSource = nullptr;
+	waterCB.reset();
+	waterCBValid = false;
 	for (auto& sampler : waterSamplers) sampler = nullptr;
 	for (auto& v : uavHiZMips) v = nullptr;
 	for (auto& v : srvHiZMips) v = nullptr;
-	texNormalRough.reset(); texRadiance.reset(); texHiZ.reset(); texRay.reset(); texRayInfo.reset(); texReflection.reset();
-	texHitDist.reset(); texPrevScene.reset(); texPacked.reset();
-	pointSampler = nullptr; linearSampler = nullptr; wrapSampler = nullptr;
+	texNormalRough.reset();
+	texRadiance.reset();
+	texHiZ.reset();
+	texRay.reset();
+	texRayInfo.reset();
+	texReflection.reset();
+	texHitDist.reset();
+	texPrevScene.reset();
+	texPacked.reset();
+	pointSampler = nullptr;
+	linearSampler = nullptr;
+	wrapSampler = nullptr;
 	resourcesReady = hasHistory = prevSceneValid = packedReady = drawnThisFrame = false;
 }
 
@@ -312,8 +324,10 @@ void RadianceReflections::CompileShaders()
 	prepCS = compile(L"Data\\Shaders\\RadianceReflections\\PrepCS.hlsl");
 	terrainBoundsCS = compile(L"Data\\Shaders\\RadianceReflections\\TerrainBoundsCS.hlsl");
 	std::vector<std::pair<const char*, const char*>> envDefines;
-	if (globals::features::ibl.loaded) envDefines.push_back({ "IBL", "" });
-	if (globals::features::physicalSky.loaded) envDefines.push_back({ "PHYSICAL_SKY", "" });
+	if (globals::features::ibl.loaded)
+		envDefines.push_back({ "IBL", "" });
+	if (globals::features::physicalSky.loaded)
+		envDefines.push_back({ "PHYSICAL_SKY", "" });
 	traceCS = compile(L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl");
 	resolveCS = compile(L"Data\\Shaders\\RadianceReflections\\ResolveCS.hlsl", envDefines);
 	hizCS = compile(L"Data\\Shaders\\RadianceReflections\\HiZCS.hlsl");
@@ -358,17 +372,21 @@ bool RadianceReflections::GetCaptureSources(ID3D11ShaderResourceView*& position,
 {
 	const auto& dc = globals::features::dynamicCubemaps;
 	position = raw = nullptr;
-	const void* world=globals::game::tes ? (globals::game::tes->interiorCell ? (const void*)globals::game::tes->interiorCell : (const void*)globals::game::tes->GetRuntimeData2().worldSpace) : nullptr;
-	if (!world || dc.captureWorld[0]!=world) return false;
+	const void* world = globals::game::tes ? (globals::game::tes->interiorCell ? (const void*)globals::game::tes->interiorCell : (const void*)globals::game::tes->GetRuntimeData2().worldSpace) : nullptr;
+	if (!world || dc.captureWorld[0] != world)
+		return false;
 	if (!settings.CaptureParallax || !dc.loaded || !dc.cubemapValid[0] || dc.resetCapture[0] ||
 		!dc.envCapturePositionTexture || !dc.envCaptureRawTexture || !globals::game::shadowState ||
 		globals::state->timer < dc.previousCaptureTime[0] || globals::state->timer - dc.previousCaptureTime[0] >= 30.0f)
 		return false;
 	auto eye = Util::GetEyePosition(0);
 	const auto& prev = dc.cameraPreviousPosAdjust[0];
-	delta[0] = prev.x - eye.x; delta[1] = prev.y - eye.y; delta[2] = prev.z - eye.z;
+	delta[0] = prev.x - eye.x;
+	delta[1] = prev.y - eye.y;
+	delta[2] = prev.z - eye.z;
 	// The capture is camera-centred, not a complete world representation. Large translation is unreliable.
-	if (delta[0]*delta[0]+delta[1]*delta[1]+delta[2]*delta[2] > 1024.0f*1024.0f) return false;
+	if (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] > 1024.0f * 1024.0f)
+		return false;
 	position = dc.envCapturePositionTexture->srv.get();
 	raw = dc.envCaptureRawTexture->srv.get();
 	return position && raw;
@@ -378,40 +396,57 @@ void RadianceReflections::UpdateTerrainBounds()
 {
 	auto& terrain = globals::features::terrainShadows;
 	const bool ready = settings.Enabled && ((settings.Terrain && Reflects()) || settings.WaterTerrain) && !Util::IsInterior() &&
-		!globals::state->IsMainLoadingOrFlatMapOpen() && !globals::state->isMapMenuOpen && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
-	if (!ready || !terrainBoundsCS) { terrainBounds.reset(); boundsSource = nullptr; return; }
+	                   !globals::state->IsMainLoadingOrFlatMapOpen() && !globals::state->isMapMenuOpen && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
+	if (!ready || !terrainBoundsCS) {
+		terrainBounds.reset();
+		boundsSource = nullptr;
+		return;
+	}
 	auto* source = terrain.texHeightMap->srv.get();
-	if (!source || boundsSource.get() == source) return;
+	if (!source || boundsSource.get() == source)
+		return;
 	terrainBounds.reset();
-	boundsSource.copy_from(source); // retain identity, including after failure; retry on next map or shader reset
+	boundsSource.copy_from(source);  // retain identity, including after failure; retry on next map or shader reset
 	try {
 		const auto& height = terrain.texHeightMap->desc;
 		D3D11_TEXTURE2D_DESC desc{};
-		desc.Width = (height.Width+15)/16; desc.Height = (height.Height+15)/16;
-		desc.MipLevels = desc.ArraySize = 1; desc.Format = DXGI_FORMAT_R32_FLOAT;
-		desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.Width = (height.Width + 15) / 16;
+		desc.Height = (height.Height + 15) / 16;
+		desc.MipLevels = desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		auto tex = eastl::make_unique<Texture2D>(desc, "RadianceReflections::TerrainBounds");
-		D3D11_SHADER_RESOURCE_VIEW_DESC srv{}; srv.Format = desc.Format; srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; srv.Texture2D.MipLevels = 1;
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{}; uav.Format = desc.Format; uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		tex->CreateSRV(srv); tex->CreateUAV(uav);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = desc.Format;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srv.Texture2D.MipLevels = 1;
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+		uav.Format = desc.Format;
+		uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+		tex->CreateSRV(srv);
+		tex->CreateUAV(uav);
 		auto* context = globals::d3d::context;
 		ID3D11UnorderedAccessView* output = tex->uav.get();
-		context->CSSetShaderResources(0,1,&source);
-		context->CSSetUnorderedAccessViews(0,1,&output,nullptr);
-		context->CSSetShader(terrainBoundsCS.get(),nullptr,0);
+		context->CSSetShaderResources(0, 1, &source);
+		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+		context->CSSetShader(terrainBoundsCS.get(), nullptr, 0);
 		{
 			CS_GPU_PASS("RadianceReflections::TerrainBounds");
-			context->Dispatch(desc.Width,desc.Height,1);
+			context->Dispatch(desc.Width, desc.Height, 1);
 		}
-		source = nullptr; output = nullptr;
-		context->CSSetShaderResources(0,1,&source);
-		context->CSSetUnorderedAccessViews(0,1,&output,nullptr);
-		context->CSSetShader(nullptr,nullptr,0);
+		source = nullptr;
+		output = nullptr;
+		context->CSSetShaderResources(0, 1, &source);
+		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+		context->CSSetShader(nullptr, nullptr, 0);
 		terrainBounds = std::move(tex);
 	} catch (const std::exception& e) {
 		logger::warn("Radiance Reflections terrain bounds unavailable: {}", e.what());
-	} catch (...) { logger::warn("Radiance Reflections terrain bounds unavailable"); }
+	} catch (...) {
+		logger::warn("Radiance Reflections terrain bounds unavailable");
+	}
 }
 
 void RadianceReflections::Draw()
@@ -419,22 +454,42 @@ void RadianceReflections::Draw()
 	packedReady = drawnThisFrame = false;
 	if (!Reflects() || globals::state->IsMainLoadingOrFlatMapOpen() || globals::state->isMapMenuOpen) {
 		hasHistory = prevSceneValid = false;
-		if (!settings.Enabled && (resourcesReady || terrainBounds || waterCB || boundsSource)) ReleaseResources();
-		else if (settings.Enabled) UpdateTerrainBounds();
-		if (!settings.Enabled) allocationFailed = false;
+		if (!settings.Enabled && (resourcesReady || terrainBounds || waterCB || boundsSource))
+			ReleaseResources();
+		else if (settings.Enabled)
+			UpdateTerrainBounds();
+		if (!settings.Enabled)
+			allocationFailed = false;
 		return;
 	}
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	auto* mainTexture = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMAIN].texture;
-	if (!mainTexture) return;
+	if (!mainTexture)
+		return;
 	mainTexture->GetDesc(Util::AsW32(&mainDesc));
-	if (Util::IsMinimizedExtent(mainDesc.Width, mainDesc.Height) || mainDesc.Width < 64 || mainDesc.Height < 64) { hasHistory = prevSceneValid = false; return; }
-	if (resourcesReady && (texPacked->desc.Width != mainDesc.Width || texPacked->desc.Height != mainDesc.Height)) { ReleaseResources(); allocationFailed = false; }
+	if (Util::IsMinimizedExtent(mainDesc.Width, mainDesc.Height) || mainDesc.Width < 64 || mainDesc.Height < 64) {
+		hasHistory = prevSceneValid = false;
+		return;
+	}
+	if (resourcesReady && (texPacked->desc.Width != mainDesc.Width || texPacked->desc.Height != mainDesc.Height)) {
+		ReleaseResources();
+		allocationFailed = false;
+	}
 	if (!resourcesReady) {
-		if (allocationFailed) return;
-		try { AllocateResources(mainDesc); }
-		catch (const std::exception& e) { ReleaseResources(); allocationFailed = true; logger::error("Radiance Reflections allocation failed: {}", e.what()); return; }
-		catch (...) { ReleaseResources(); allocationFailed = true; return; }
+		if (allocationFailed)
+			return;
+		try {
+			AllocateResources(mainDesc);
+		} catch (const std::exception& e) {
+			ReleaseResources();
+			allocationFailed = true;
+			logger::error("Radiance Reflections allocation failed: {}", e.what());
+			return;
+		} catch (...) {
+			ReleaseResources();
+			allocationFailed = true;
+			return;
+		}
 	}
 	UpdateTerrainBounds();
 	if (queuedHistoryReset.exchange(false, std::memory_order_acq_rel) || globals::state->ShouldResetHistory())
@@ -456,7 +511,10 @@ void RadianceReflections::Draw()
 	const void* world = globals::game::tes ? (globals::game::tes->interiorCell ? (const void*)globals::game::tes->interiorCell : (const void*)globals::game::tes->GetRuntimeData2().worldSpace) : nullptr;
 	if (previousFullSize[0] != fullW || previousFullSize[1] != fullH || frame != previousFrame + 1 || world != previousWorld)
 		hasHistory = prevSceneValid = false;
-	previousFullSize[0] = fullW; previousFullSize[1] = fullH; previousFrame = frame; previousWorld = world;
+	previousFullSize[0] = fullW;
+	previousFullSize[1] = fullH;
+	previousFrame = frame;
+	previousWorld = world;
 
 	const auto& projMat = globals::game::frameBufferCached.GetCameraProj();
 
@@ -471,7 +529,8 @@ void RadianceReflections::Draw()
 	cb.RcpWorkSize[1] = 1.0f / workH;
 	cb.FullUVScale[0] = fullW / fullSize.x;
 	cb.FullUVScale[1] = fullH / fullSize.y;
-	cb.FullSize[0] = fullW; cb.FullSize[1] = fullH;
+	cb.FullSize[0] = fullW;
+	cb.FullSize[1] = fullH;
 	cb.RcpTextureSize[0] = 1.0f / outputSize[0];
 	cb.RcpTextureSize[1] = 1.0f / outputSize[1];
 	cb.MaxDistance = settings.MaxDistance;
@@ -495,7 +554,8 @@ void RadianceReflections::Draw()
 	// carry it, where the world probes alone drift as their surface cache ages out of view.
 	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && &probes != &noProbes ? rc.GetCompositeSRV() : nullptr;
 	cb.ProbeFlags = settings.WorldProbes ? ((probes.interiorInfo ? 1u : 0u) | (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u)) : 0u;
-	if (settings.WorldProbes && probes.outdoor) cb.ProbeFlags |= 8u;
+	if (settings.WorldProbes && probes.outdoor)
+		cb.ProbeFlags |= 8u;
 	auto& terrain = globals::features::terrainShadows;
 	const bool terrainReady = settings.Terrain && !Util::IsInterior() && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
 	ID3D11ShaderResourceView* terrainHeight = terrainReady ? terrain.texHeightMap->srv.get() : nullptr;
@@ -508,21 +568,28 @@ void RadianceReflections::Draw()
 	auto& physSky = globals::features::physicalSky;
 	ID3D11ShaderResourceView* sunTr = terrainReady && physSky.IsRendering() && physSky.texTrLut ? physSky.texTrLut->srv.get() : nullptr;
 	cb.TerrainFlags = (terrainHeight ? 1u : 0u) | (terrainShadow ? 2u : 0u) | (probes.albedoMap ? 4u : 0u) | (sunProbes ? 8u : 0u) | (envIBL ? 16u : 0u) | (sunTr ? 32u : 0u);
-	cb.TerrainDistance = settings.TerrainDistance; cb.TerrainRoughness = settings.TerrainRoughness;
-	cb.TerrainStrength = settings.TerrainStrength; cb.TerrainSteps = (uint)settings.TerrainSteps;
+	cb.TerrainDistance = settings.TerrainDistance;
+	cb.TerrainRoughness = settings.TerrainRoughness;
+	cb.TerrainStrength = settings.TerrainStrength;
+	cb.TerrainSteps = (uint)settings.TerrainSteps;
 	cb.FarBounce = probes.farBounce;
 	std::copy(std::begin(probes.albedoOrigin), std::end(probes.albedoOrigin), cb.AlbedoOrigin);
 	cb.FarZenithEnabled = probes.zenithDepth != nullptr;
-	ID3D11ShaderResourceView* capturePos = nullptr; ID3D11ShaderResourceView* captureRaw = nullptr;
-	if (GetCaptureSources(capturePos,captureRaw,cb.CaptureDelta)) cb.ProbeFlags |= 16u;
+	ID3D11ShaderResourceView* capturePos = nullptr;
+	ID3D11ShaderResourceView* captureRaw = nullptr;
+	if (GetCaptureSources(capturePos, captureRaw, cb.CaptureDelta))
+		cb.ProbeFlags |= 16u;
 	ID3D11ShaderResourceView* bounds = terrainHeight && boundsSource.get() == terrainHeight && terrainBounds ? terrainBounds->srv.get() : nullptr;
-	if (bounds) cb.TerrainFlags |= 64u;
+	if (bounds)
+		cb.TerrainFlags |= 64u;
 	const uint flags = cb.ProbeFlags | (cb.TerrainFlags << 8) | (cb.FarZenithEnabled << 16);
 	if (flags != previousFlags || terrainHeight != previousTerrain) {
 		hasHistory = prevSceneValid = false;
-		cb.HistoryWeight = 0; cb.PrevSceneValid = 0;
+		cb.HistoryWeight = 0;
+		cb.PrevSceneValid = 0;
 	}
-	previousFlags = flags; previousTerrain = terrainHeight;
+	previousFlags = flags;
+	previousTerrain = terrainHeight;
 	std::copy(std::begin(probes.farDims), std::end(probes.farDims), cb.FarDims);
 	cb.FarSky = probes.farSky;
 	cb.InteriorStrength = probes.interiorStrength;
@@ -554,14 +621,15 @@ void RadianceReflections::Draw()
 			texPrevScene->srv.get(),
 			Util::AsReal(rts[RE::RENDER_TARGET::kMOTION_VECTOR].SRV),
 			prevDepth->srv.get(),
-			texNormalWS[current ^ 1]->srv.get(), Util::AsReal(rts[REFLECTANCE].SRV),
+			texNormalWS[current ^ 1]->srv.get(),
+			Util::AsReal(rts[REFLECTANCE].SRV),
 		};
 		ID3D11UnorderedAccessView* uavs[] = { depth->uav.get(), texNormalRough->uav.get(), texRadiance->uav.get(), uavHiZMips[0].get(), texNormalWS[current]->uav.get() };
 		context->CSSetShaderResources(0, 8, srvs);
 		context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 		// The inactive region (including padding) must not contribute near depths.
 		if (workW != texHiZ->desc.Width || workH != texHiZ->desc.Height) {
-			const float farDepth[4] = {1, 1, 1, 1};
+			const float farDepth[4] = { 1, 1, 1, 1 };
 			context->ClearUnorderedAccessViewFloat(uavHiZMips[0].get(), farDepth);
 		}
 		context->CSSetShader(prepCS.get(), nullptr, 0);
@@ -594,7 +662,7 @@ void RadianceReflections::Draw()
 		ID3D11UnorderedAccessView* uavs[] = { texReflection->uav.get(), texHitDist->uav.get(), texSource[current]->uav.get() };
 		context->CSSetShaderResources(0, 17, srvs);
 		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-		ID3D11ShaderResourceView* extras[] = {sunProbes,bounds,capturePos,captureRaw,texRayInfo->srv.get()};
+		ID3D11ShaderResourceView* extras[] = { sunProbes, bounds, capturePos, captureRaw, texRayInfo->srv.get() };
 		context->CSSetShaderResources(18, 5, extras);
 		context->CSSetShaderResources(61, 1, &sunTr);
 		context->CSSetShaderResources(76, 2, iblViews);
@@ -706,108 +774,132 @@ void RadianceReflections::CaptureScene(ID3D11ShaderResourceView* composited)
 void RadianceReflections::ClearWaterBindings()
 {
 	auto* context = globals::d3d::context;
-	if (!context) return;
-	for (uint i=0; i<6; ++i) {
-		if (!waterBindings[i]) continue;
+	if (!context)
+		return;
+	for (uint i = 0; i < 6; ++i) {
+		if (!waterBindings[i])
+			continue;
 		winrt::com_ptr<ID3D11ShaderResourceView> currentView;
-		context->PSGetShaderResources(kWaterSlots[i],1,currentView.put());
-		if (currentView.get()==waterBindings[i].get()) {
-			ID3D11ShaderResourceView* empty=nullptr;
-			context->PSSetShaderResources(kWaterSlots[i],1,&empty);
+		context->PSGetShaderResources(kWaterSlots[i], 1, currentView.put());
+		if (currentView.get() == waterBindings[i].get()) {
+			ID3D11ShaderResourceView* empty = nullptr;
+			context->PSSetShaderResources(kWaterSlots[i], 1, &empty);
 		}
-		waterBindings[i]=nullptr;
+		waterBindings[i] = nullptr;
 	}
 	if (waterSamplersBound) {
-		const uint slots[2]={12,15};
-		for (uint i=0;i<2;++i) {
+		const uint slots[2] = { 12, 15 };
+		for (uint i = 0; i < 2; ++i) {
 			winrt::com_ptr<ID3D11SamplerState> bound;
-			context->PSGetSamplers(slots[i],1,bound.put());
-			if (bound.get()==waterSamplers[i].get()) {
-				ID3D11SamplerState* empty=nullptr;
-				context->PSSetSamplers(slots[i],1,&empty);
+			context->PSGetSamplers(slots[i], 1, bound.put());
+			if (bound.get() == waterSamplers[i].get()) {
+				ID3D11SamplerState* empty = nullptr;
+				context->PSSetSamplers(slots[i], 1, &empty);
 			}
 		}
-		waterSamplersBound=false;
+		waterSamplersBound = false;
 	}
 	if (waterBoundCB) {
 		winrt::com_ptr<ID3D11Buffer> currentCB;
-		context->PSGetConstantBuffers(9,1,currentCB.put());
-		if (currentCB.get()==waterBoundCB.get()) {
-			ID3D11Buffer* empty=nullptr;
-			context->PSSetConstantBuffers(9,1,&empty);
+		context->PSGetConstantBuffers(9, 1, currentCB.put());
+		if (currentCB.get() == waterBoundCB.get()) {
+			ID3D11Buffer* empty = nullptr;
+			context->PSSetConstantBuffers(9, 1, &empty);
 		}
-		waterBoundCB=nullptr;
+		waterBoundCB = nullptr;
 	}
 }
 
 void RadianceReflections::OnDraw()
 {
-	if (!globals::state->currentShader || globals::state->currentShader->shaderType.get()!=RE::BSShader::Type::Water || globals::game::isVR || !globals::state->ShaderEnabled(RE::BSShader::Type::Water)) {
-		ClearWaterBindings(); return;
+	if (!globals::state->currentShader || globals::state->currentShader->shaderType.get() != RE::BSShader::Type::Water || globals::game::isVR || !globals::state->ShaderEnabled(RE::BSShader::Type::Water)) {
+		ClearWaterBindings();
+		return;
 	}
-	const bool enabled=settings.Enabled && settings.WaterTerrain && !Util::IsInterior() && !globals::state->IsMainLoadingOrFlatMapOpen() && !globals::state->isMapMenuOpen;
+	const bool enabled = settings.Enabled && settings.WaterTerrain && !Util::IsInterior() && !globals::state->IsMainLoadingOrFlatMapOpen() && !globals::state->isMapMenuOpen;
 	if (!enabled) {
 		ClearWaterBindings();
 		// Null constants read as zero in D3D11, including if a previous water draw used RR.
-		ID3D11Buffer* empty=nullptr;
-		globals::d3d::context->PSSetConstantBuffers(9,1,&empty);
+		ID3D11Buffer* empty = nullptr;
+		globals::d3d::context->PSSetConstantBuffers(9, 1, &empty);
 		return;
 	}
-	auto& terrain=globals::features::terrainShadows;
-	const bool ready=enabled && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
-	ID3D11ShaderResourceView* views[6]={ready ? terrain.texHeightMap->srv.get() : nullptr};
+	auto& terrain = globals::features::terrainShadows;
+	const bool ready = enabled && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
+	ID3D11ShaderResourceView* views[6] = { ready ? terrain.texHeightMap->srv.get() : nullptr };
 	WaterCB cb{};
-	cb.steps=(uint)settings.TerrainSteps; cb.distance=settings.TerrainDistance; cb.strength=settings.TerrainStrength; cb.farBounce=0.2f;
+	cb.steps = (uint)settings.TerrainSteps;
+	cb.distance = settings.TerrainDistance;
+	cb.strength = settings.TerrainStrength;
+	cb.farBounce = 0.2f;
 	if (ready) {
-		cb.flags|=1u;
-		const auto& rc=globals::features::radianceCascades;
-		if (rc.loaded && rc.settings.Enabled && rc.GetProbeSources().frame==globals::state->frameCount) {
-			const auto& probes=rc.GetProbeSources();
-			views[1]=probes.albedoMap;
-			cb.farBounce=probes.farBounce;
-			std::copy(std::begin(probes.albedoOrigin),std::end(probes.albedoOrigin),cb.albedoOrigin);
+		cb.flags |= 1u;
+		const auto& rc = globals::features::radianceCascades;
+		if (rc.loaded && rc.settings.Enabled && rc.GetProbeSources().frame == globals::state->frameCount) {
+			const auto& probes = rc.GetProbeSources();
+			views[1] = probes.albedoMap;
+			cb.farBounce = probes.farBounce;
+			std::copy(std::begin(probes.albedoOrigin), std::end(probes.albedoOrigin), cb.albedoOrigin);
 		}
-		if (terrainBounds && boundsSource.get()==views[0]) { views[2]=terrainBounds->srv.get(); cb.flags|=64u; }
-		if (terrain.IsShadowMapReady()) cb.flags|=2u;
-		if (views[1]) cb.flags|=4u;
-		const auto& sky=globals::features::skylighting;
-		if (sky.loaded && sky.IsShadowDataReady() && sky.texShadowVisibility) { views[5]=sky.texShadowVisibility->srv.get(); cb.flags|=8u; }
-		const auto& ibl=globals::features::ibl;
-		if (ibl.loaded && ibl.dynamicIBLValid && ibl.envIBLTexture && ibl.skyIBLTexture) cb.flags|=16u;
-		const auto& ps=globals::features::physicalSky;
-		if (ps.IsRendering() && ps.texTrLut) cb.flags|=32u;
+		if (terrainBounds && boundsSource.get() == views[0]) {
+			views[2] = terrainBounds->srv.get();
+			cb.flags |= 64u;
+		}
+		if (terrain.IsShadowMapReady())
+			cb.flags |= 2u;
+		if (views[1])
+			cb.flags |= 4u;
+		const auto& sky = globals::features::skylighting;
+		if (sky.loaded && sky.IsShadowDataReady() && sky.texShadowVisibility) {
+			views[5] = sky.texShadowVisibility->srv.get();
+			cb.flags |= 8u;
+		}
+		const auto& ibl = globals::features::ibl;
+		if (ibl.loaded && ibl.dynamicIBLValid && ibl.envIBLTexture && ibl.skyIBLTexture)
+			cb.flags |= 16u;
+		const auto& ps = globals::features::physicalSky;
+		if (ps.IsRendering() && ps.texTrLut)
+			cb.flags |= 32u;
 	}
-	if (enabled && GetCaptureSources(views[3],views[4],cb.captureDelta)) cb.flags|=128u;
-	auto* context=globals::d3d::context;
+	if (enabled && GetCaptureSources(views[3], views[4], cb.captureDelta))
+		cb.flags |= 128u;
+	auto* context = globals::d3d::context;
 	try {
 		if (!waterSamplers[0] || !waterSamplers[1]) {
 			D3D11_SAMPLER_DESC desc{};
-			desc.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
-			desc.AddressU=desc.AddressV=desc.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
-			desc.MaxAnisotropy=1; desc.MaxLOD=D3D11_FLOAT32_MAX;
-			winrt::com_ptr<ID3D11SamplerState> point,linear;
-			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc,point.put()));
-			desc.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc,linear.put()));
-			waterSamplers[0]=std::move(point); waterSamplers[1]=std::move(linear);
+			desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+			desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			desc.MaxAnisotropy = 1;
+			desc.MaxLOD = D3D11_FLOAT32_MAX;
+			winrt::com_ptr<ID3D11SamplerState> point, linear;
+			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, point.put()));
+			desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, linear.put()));
+			waterSamplers[0] = std::move(point);
+			waterSamplers[1] = std::move(linear);
 		}
-		if (!waterCB) waterCB=eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterCB>(),"RadianceReflections::WaterCB");
-		if (!waterCBValid || std::memcmp(&previousWaterCB,&cb,sizeof(cb))!=0) {
-			waterCB->Update(cb); previousWaterCB=cb; waterCBValid=true;
+		if (!waterCB)
+			waterCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterCB>(), "RadianceReflections::WaterCB");
+		if (!waterCBValid || std::memcmp(&previousWaterCB, &cb, sizeof(cb)) != 0) {
+			waterCB->Update(cb);
+			previousWaterCB = cb;
+			waterCBValid = true;
 		}
-		ID3D11Buffer* buffer=waterCB->CB();
-		context->PSSetConstantBuffers(9,1,&buffer);
+		ID3D11Buffer* buffer = waterCB->CB();
+		context->PSSetConstantBuffers(9, 1, &buffer);
 		waterBoundCB.copy_from(buffer);
-		ID3D11SamplerState* point=waterSamplers[0].get();
-		ID3D11SamplerState* linear=waterSamplers[1].get();
-		context->PSSetSamplers(12,1,&point);
-		context->PSSetSamplers(15,1,&linear);
-		waterSamplersBound=true;
-		for (uint i=0;i<6;++i) {
-			context->PSSetShaderResources(kWaterSlots[i],1,&views[i]);
+		ID3D11SamplerState* point = waterSamplers[0].get();
+		ID3D11SamplerState* linear = waterSamplers[1].get();
+		context->PSSetSamplers(12, 1, &point);
+		context->PSSetSamplers(15, 1, &linear);
+		waterSamplersBound = true;
+		for (uint i = 0; i < 6; ++i) {
+			context->PSSetShaderResources(kWaterSlots[i], 1, &views[i]);
 			waterBindings[i].copy_from(views[i]);
 		}
-	} catch (...) { ClearWaterBindings(); }
+	} catch (...) {
+		ClearWaterBindings();
+	}
 }
 
 #undef I18N_KEY_PREFIX

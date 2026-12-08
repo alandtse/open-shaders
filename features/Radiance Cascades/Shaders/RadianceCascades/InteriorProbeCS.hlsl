@@ -216,7 +216,7 @@ groupshared float4 gDir[kProbesPerGroup * kRaysPerProbe];  // direction, hit kin
 	const float3 originWS = (wi + 0.5) * kProbeSpacing + offset;
 
 	static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
-// Both rings step through eight bit-reversed angles, phase-offset per probe.
+	// Both rings step through eight bit-reversed angles, phase-offset per probe.
 	const uint phase = ((FrameIndex >> 3) + CacheHash(tag)) & 7u;
 	const float spin = (reversebits(phase) >> 29) / 8.0;
 	{

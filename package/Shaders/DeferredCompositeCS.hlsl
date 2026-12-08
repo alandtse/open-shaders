@@ -200,7 +200,6 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	giAoActive = !rcActive || depth != FrameBuffer::FarPlaneDepth();
 #	endif
 	if (giAoActive) {
-
 		// Masks2.x stores 1 - vertexAO (Lighting.hlsl only); cleared to 0 for
 		// pixels with no vertex AO contribution, so vertexAO defaults to 1.
 		float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
@@ -209,12 +208,14 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 		float3 ambientVisibility = multiBounceSSGIAo;
-#if defined(RADIANCE_CASCADES)
-		[branch] if (rcActive) {
+#	if defined(RADIANCE_CASCADES)
+		[branch] if (rcActive)
+		{
 			ambientVisibility = RcReplaceAmbient ? ssgiAo.xxx : multiBounceSSGIAo;
 			uint ambientW, ambientH;
 			RcAmbientTexture.GetDimensions(ambientW, ambientH);
-			[branch] if (ambientW && ambientH) {
+			[branch] if (ambientW && ambientH)
+			{
 				const float3 traced = RcAmbientTexture[dispatchID.xy].rgb;
 				const float lum = max(Color::RGBToLuminance(traced), EPSILON_DIVISION);
 				const float visibility = saturate(lum / max(vertexAO, EPSILON_DIVISION));
@@ -223,7 +224,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			if (RcReplaceAmbient)
 				ambientVisibility *= RcAmbientKept;
 		}
-#endif
+#	endif
 
 		float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 		float3 directionalAmbientColor = vanillaDALC;
@@ -363,9 +364,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	endif
 #	if defined(SSGI)
 		if (!rcActive
-# if defined(RADIANCE_REFLECTIONS)
-			&& !RrActive()
-# endif
+#		if defined(RADIANCE_REFLECTIONS)
+		    && !RrActive()
+#		endif
 		) {
 			float3 ssgiIlSpecular;
 			SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
@@ -383,16 +384,16 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 #	endif
 
-# if defined(RADIANCE_REFLECTIONS)
+#	if defined(RADIANCE_REFLECTIONS)
 		if (RrActive()) {
-# if defined(SSGI)
+#		if defined(SSGI)
 			if (!rcActive && giAoActive)
 				finalIrradiance *= ssgiAo;
-# endif
+#		endif
 			const float4 rr = RrTexture[dispatchID.xy];
 			finalIrradiance = finalIrradiance * saturate(rr.a) + rr.rgb;
 		}
-# endif
+#	endif
 		color += reflectance * finalIrradiance;
 	}
 

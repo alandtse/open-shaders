@@ -24,14 +24,14 @@ static const float kMaxStoredDepth = 65000.0;
 	float highest = current;
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
-		{
-			const int2 tap = (int2)dtid.xy + int2(dx, dy);
-			if (all((uint2)tap < FullSize) && Packed[tap] != 0u) {
-				const float neighbour = Occlusion[tap];
-				lowest = min(lowest, neighbour);
-				highest = max(highest, neighbour);
-			}
+	{
+		const int2 tap = (int2)dtid.xy + int2(dx, dy);
+		if (all((uint2)tap < FullSize) && Packed[tap] != 0u) {
+			const float neighbour = Occlusion[tap];
+			lowest = min(lowest, neighbour);
+			highest = max(highest, neighbour);
 		}
+	}
 
 	const float2 uv = (dtid.xy + 0.5) / (float2)FullSize;
 	const float2 prevUV = uv + MotionVectors[dtid.xy];

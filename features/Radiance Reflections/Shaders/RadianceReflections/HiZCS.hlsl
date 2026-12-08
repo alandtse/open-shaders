@@ -17,8 +17,7 @@ RWTexture2D<float> Output : register(u0);
 		(sourceSize.y & 1) && dtid.y == outputSize.y - 1 ? 3 : 2);
 	float closest = 1.0;
 	[unroll] for (uint y = 0; y < 3; ++y)
-		[unroll] for (uint x = 0; x < 3; ++x)
-			if (x < extent.x && y < extent.y)
-				closest = min(closest, Source[min(base + uint2(x, y), last)]);
+		[unroll] for (uint x = 0; x < 3; ++x) if (x < extent.x && y < extent.y)
+			closest = min(closest, Source[min(base + uint2(x, y), last)]);
 	Output[dtid.xy] = closest;
 }

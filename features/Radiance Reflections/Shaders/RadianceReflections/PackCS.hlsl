@@ -27,7 +27,10 @@ RWTexture2D<float4> OutPacked : register(u0);
 	const int2 centre = (int2)round(grid);
 	const float4 centreNR = NormalRough[clamp(centre, 0, (int2)WorkSize - 1)];
 
-	if (centreNR.w >= kSkipRoughness) { OutPacked[dtid.xy] = float4(0,0,0,1); return; }
+	if (centreNR.w >= kSkipRoughness) {
+		OutPacked[dtid.xy] = float4(0, 0, 0, 1);
+		return;
+	}
 	// Filter radius in work pixels: ~0.6 for mirrors (just the upsample), up to ~1.6 near the cutoff.
 	const int2 centreClamped = clamp(centre, 0, (int2)WorkSize - 1);
 	const float spread = ContactSpread(HitDist[centreClamped], centreNR.w, viewZ);
