@@ -455,7 +455,6 @@ void Deferred::DeferredPasses()
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -492,9 +491,9 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                            // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                        // t9  Masks2Texture (vertexAO in .x, category in .y)
 			ssgi_ao,                                                                                         // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                                 // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                              // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                           // t13 SsgiSpecularTexture
+			ssgi_y,                                                                                          // t11 SsgiYTexture
+			ssgi_cocg,                                                                                       // t12 SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                    // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                             // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                             // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -903,6 +902,12 @@ void Deferred::Hooks::InstallPostWaterHook()
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeSsgiSpecular) {
+		mainCompositeSsgiSpecular = ssgiSpecular;
+		mainCompositeCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	if (globals::features::dynamicCubemaps.loaded)
@@ -915,6 +920,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -936,6 +943,12 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeInteriorSsgiSpecular) {
+		mainCompositeInteriorSsgiSpecular = ssgiSpecular;
+		mainCompositeInteriorCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 	defines.push_back({ "INTERIOR", nullptr });
 
@@ -946,6 +959,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)

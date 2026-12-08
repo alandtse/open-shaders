@@ -26,7 +26,6 @@ RWStructuredBuffer<CaptureLightingState> LightingState : register(u3);
 
 Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> ColorTexture : register(t1);
-SamplerState LinearSampler : register(s0);
 
 cbuffer UpdateData : register(b0)
 {
@@ -66,24 +65,23 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 		return false;
 
 	float2 sampleUV = Stereo::ConvertToStereoUV(FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv), 0);
+	uint width, height;
+	DepthTexture.GetDimensions(width, height);
+	// Filtered depth across an edge reconstructs a point on neither surface
+	int3 sampleTexel = int3(min(sampleUV * float2(width, height), float2(width, height) - 1.0), 0);
 #if defined(REFLECTIONS)
 	bool excludeSky = SharedData::PostWaterComposite && SharedData::physSkyData.enabled;
 #else
 	bool excludeSky = true;
 #endif
-	if (excludeSky) {
-		float4 depths = DepthTexture.GatherRed(LinearSampler, sampleUV);
-		// The moon mask writes just inside the far plane and must still count as sky.
-		if (FrameBuffer::ToStandardDepth(FrameBuffer::FarthestDepth(depths)) > HorizonFix::SkyDepthThreshold)
-			return false;
-	}
-	float depth = DepthTexture.SampleLevel(LinearSampler, sampleUV, 0);
-	if (SharedData::GetScreenDepth(depth) <= 16.5)
+	float depth = DepthTexture.Load(sampleTexel);
+	// The moon mask writes just inside the far plane and must still count as sky.
+	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > HorizonFix::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
 		return false;
 
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));
 	position = positionCS.xyz / positionCS.w * 0.001;
-	color = Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.SampleLevel(LinearSampler, sampleUV, 0).rgb));
+	color = Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.Load(sampleTexel).rgb));
 	if (!all(isfinite(position)) || !all(isfinite(color)))
 		return false;
 	color = clamp(color, 0.0, 65504.0);

@@ -23,6 +23,7 @@
 #include "Menu/MenuHeaderRenderer.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/Presets/PresetExportPanel.h"
+#include "Menu/PresetsPageRenderer.h"
 #include "PaletteWindow.h"
 #include "SaveManager.h"
 #include "SceneManager/SceneSettingsManager.h"
@@ -1217,6 +1218,14 @@ void EditorWindow::RenderUI()
 			                                    I18n::GetSingleton()->Format(TKEY("redo_states"), { { "count", std::to_string(undoHistory.GetRedoCount()) } }, "Redo (Ctrl+Y) - {count} states") :
 			                                    T(TKEY("redo_no_changes"), "Redo (Ctrl+Y) - Nothing to redo");
 			leftAction("##GlobalRedo", Icons::TI(ICON_TI_ARROW_FORWARD_UP), canRedo, redoTooltip.c_str(), [this] { PerformRedo(); });
+			{
+				const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+				const auto* activePack = catalog.FindPack(catalog.GetActivePackId());
+				const bool canDuplicate = activePack && activePack->source == UnifiedPresetCatalog::SourceKind::UnifiedPack && activePack->valid;
+				leftAction("##GlobalDuplicatePreset", SceneActionIcons::kCopy, canDuplicate,
+					canDuplicate ? T("menu.presets.duplicate", "Duplicate Preset") : T(TKEY("duplicate_preset_empty_tooltip"), "No active preset to duplicate."),
+					[activePack] { PresetsPageRenderer::RequestDuplicate(*activePack); });
+			}
 
 			// Weather lock + name, and period title, centered in the header
 			const bool weatherLocked = IsWeatherLockedByUser();
@@ -1449,6 +1458,8 @@ void EditorWindow::RenderUI()
 		const Util::FadeScope fadeScope(widgetsFade);
 		DrawEditorWindows(scale, actionBarBottom);
 	}
+
+	PresetsPageRenderer::DrawDuplicateModal();
 
 	DrawToolPrompt();
 	Util::DrawClearShaderCacheConfirmation();
