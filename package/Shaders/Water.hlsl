@@ -1039,9 +1039,10 @@ float4 RrWaterTerrain(float3 positionMS, float3 normal, float3 ray)
 	float visibility = (RrWaterFlags & 2u) ? TerrainShadows::GetTerrainShadow(hit + n * 32, RrWaterLinear) : 1;
 	float confidence = saturate(-dot(n, R) * 4) * (1 - smoothstep(0.8, 1, hitT / RrWaterDistance)) * RrWaterStrength;
 	const float3 shaded = ShadeReflectionTerrain(n, albedo, visibility, hit - FrameBuffer::CameraPosAdjust[0].xyz, RrWaterFlags, RrWaterSunProbes, RrWaterLinear
-#if defined(PHYSICAL_SKY)
-		, PhysSky::TexTrLut
-#endif
+#					if defined(PHYSICAL_SKY)
+		,
+		PhysSky::TexTrLut
+#					endif
 	);
 	return float4(shaded * confidence, confidence);
 #				else

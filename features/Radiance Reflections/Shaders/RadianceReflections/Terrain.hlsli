@@ -31,7 +31,8 @@ float4 TerrainReflection(float3 P, float3 N, float3 R, float roughness, out floa
 	const float3 pos = hit - FrameBuffer::CameraPosAdjust[0].xyz;
 	const float3 shaded = ShadeReflectionTerrain(normal, albedo, shadow, pos, TerrainFlags, SunVisibilityProbes, samplerLinearClamp
 #if defined(PHYSICAL_SKY)
-		, SunTransmittance
+		,
+		SunTransmittance
 #endif
 	);
 	return float4(shaded * confidence, confidence);

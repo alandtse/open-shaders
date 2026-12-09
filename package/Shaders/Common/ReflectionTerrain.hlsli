@@ -207,7 +207,8 @@ float3 ReflectionTerrainAlbedo(Texture2D<float4> map, float2 absoluteXY, int2 or
 float3 ShadeReflectionTerrain(float3 n, float3 albedo, float visibility, float3 positionMS,
 	uint flags, Texture3D<float> sunProbes, SamplerState samp
 #if defined(PHYSICAL_SKY)
-	, Texture2D<float4> sunTransmittance
+	,
+	Texture2D<float4> sunTransmittance
 #endif
 )
 {

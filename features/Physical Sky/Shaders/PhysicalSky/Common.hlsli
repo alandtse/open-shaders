@@ -1,13 +1,13 @@
 #ifndef COMMON_HLSLI
 #define COMMON_HLSLI
 
+#include "Common/AtmosphereTransmittance.hlsli"
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
-#include "Common/AtmosphereTransmittance.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
 #include "PhysicalSky/ShadowVolume.hlsli"
 

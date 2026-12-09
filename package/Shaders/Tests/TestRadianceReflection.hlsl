@@ -3,11 +3,10 @@
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
 /// @tags radiance, reflections
-[numthreads(1, 1, 1)]
-void TestTerrainSourceRoundTrip()
-{
+[numthreads(1, 1, 1)] void TestTerrainSourceRoundTrip() {
 	float2 decoded;
-	[loop] for (uint bit = 0; bit < 21; ++bit) {
+	[loop] for (uint bit = 0; bit < 21; ++bit)
+	{
 		float2 p = float2(-1048576.0 + float(1u << bit), 1048575.0 - float(1u << bit));
 		ASSERT(IsTrue, DecodeTerrainSource(EncodeTerrainSource(p), decoded));
 		ASSERT(IsTrue, all(decoded == p));
@@ -21,9 +20,8 @@ void TestTerrainSourceRoundTrip()
 	ASSERT(IsTrue, ReflectionSourceKind(float2(2, 100)) == 2u);
 }
 
-/// @tags radiance, reflections
-[numthreads(1, 1, 1)]
-void TestTerrainSaddleMinimum()
+	/// @tags radiance, reflections
+	[numthreads(1, 1, 1)] void TestTerrainSaddleMinimum()
 {
 	ASSERT(IsTrue, abs(ReflectionGapMinimumFraction(1, -1, 1) - 0.5) < 1e-6);
 	ASSERT(IsTrue, ReflectionGapMinimumFraction(-1, 1, -1) == 1.0);
