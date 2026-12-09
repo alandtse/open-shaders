@@ -33,7 +33,7 @@ bool ClusteredLighting::SupportsLocalVolumeLights()
 
 std::array<ID3D11ShaderResourceView*, 3> ClusteredLighting::GetVolumeClusterViews()
 {
-	return SupportsLocalVolumeLights() ? GetActiveClusterViews() : std::array<ID3D11ShaderResourceView*, 3>{};
+	return SupportsLocalVolumeLights() ? globals::features::lightLimitFix.GetClusterViews() : std::array<ID3D11ShaderResourceView*, 3>{};
 }
 
 bool ClusteredLighting::HasVolumeClusterViews(const std::array<ID3D11ShaderResourceView*, 3>& views)

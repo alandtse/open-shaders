@@ -664,18 +664,11 @@ namespace ParticleLighting
 		static float& lightFadeEnd = RE::Sky::GetLightLODEndFadeSquared();
 		const float3 luminanceWeights = float3(ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue);
 
-		if (controls.MaxParticleDistance > 0.0f) {
-			const auto& pos = light.positionWS[0].data;  // camera-relative
-			const float distSq = (pos.x * pos.x) + (pos.y * pos.y) + (pos.z * pos.z);
-			if (!WithinParticleDistance(distSq, controls.MaxParticleDistance))
-				return;
-		}
-
-		const float distance = light.positionWS[0].data.Dot(light.positionWS[0].data) - light.radius * light.radius;
-
-		light.fade *= ParticleLod(distance, lightFadeStart, lightFadeEnd);
-		const float luminanceScale = light.fade;
-		if ((light.color.x + light.color.y + light.color.z) * luminanceScale > 1e-4 && light.radius > 1e-4) {
+		const auto& pos = light.positionWS[0].data;
+		const float distanceSquared = pos.Dot(pos);
+		if (FinalizeParticleFade(distanceSquared, light.radius, controls.MaxParticleDistance, lightFadeStart, lightFadeEnd,
+				light.color.x, light.color.y, light.color.z, light.fade)) {
+			const float luminanceScale = light.fade;
 			light.invRadius = 1.f / light.radius;
 			lightsData.push_back(light);
 
@@ -928,16 +921,11 @@ namespace ParticleLighting
 		result.reserve(std::min<size_t>(input.emitters.size(), MAX_LIGHTS));
 		const float3 eye{ input.eye.x, input.eye.y, input.eye.z };
 		const auto append = [&](LightData light, float3 world, const std::vector<uint32_t>& members) {
-			if (result.size() >= MAX_LIGHTS || !std::isfinite(light.radius) || light.radius <= 1e-4f)
+			if (result.size() >= MAX_LIGHTS)
 				return;
 			const auto relative = world - eye;
-			const float distanceSquared = relative.Dot(relative);
-			if (!std::isfinite(distanceSquared) ||
-				!WithinParticleDistance(distanceSquared, controls.MaxParticleDistance))
-				return;
-			const float distance = distanceSquared - light.radius * light.radius;
-			light.fade *= ParticleLod(distance, input.fadeStart, input.fadeEnd);
-			if ((light.color.x + light.color.y + light.color.z) * light.fade <= 1e-4f)
+			if (!FinalizeParticleFade(relative.Dot(relative), light.radius, controls.MaxParticleDistance, input.fadeStart, input.fadeEnd,
+					light.color.x, light.color.y, light.color.z, light.fade))
 				return;
 			light.invRadius = 1.0f / light.radius;
 			light.lightFlags.set(LightFlags::Simple);

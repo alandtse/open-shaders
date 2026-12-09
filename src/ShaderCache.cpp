@@ -81,10 +81,10 @@ namespace SIE
 		const std::filesystem::path& path,
 		const std::filesystem::path& shadersRoot,
 		ShaderIncludeParseCache& parseCache,
-		Util::ContentHash::Hash128* fingerprint = nullptr)
+		Util::ContentHash::Hash128* fingerprint = nullptr, bool* complete = nullptr)
 	{
 		std::unordered_map<std::string, std::chrono::system_clock::time_point> callResults;
-		return GetMaxShaderMTimeInternal(path, shadersRoot, parseCache, callResults, fingerprint);
+		return GetMaxShaderMTimeInternal(path, shadersRoot, parseCache, callResults, fingerprint, complete);
 	}
 
 	// Root-only memo of GetShaderContentDigest's closure digest; interior nodes
@@ -100,13 +100,12 @@ namespace SIE
 	/// Merkle-style content digest over a shader source and its recursive quoted
 	/// includes (path-sorted, so ordering doesn't affect the result). Reads the
 	/// same parse cache GetMaxShaderMTimeInternal populates rather than
-	/// re-scanning for #includes itself. nullopt only if the root is unreadable;
-	/// an unreadable descendant is skipped, not fatal to the whole digest.
+	/// re-scanning for #includes itself. Incomplete reads cannot validate a digest.
 	static std::optional<Util::ContentHash::Hash128> GetShaderContentDigestInternal(
 		const std::filesystem::path& path,
 		std::unordered_map<std::string, IncludeParseEntry>& parseCache,
 		std::mutex& parseCacheMutex,
-		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>>& callResults)
+		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>>& callResults, bool& complete)
 	{
 		const std::string key = NormalizedPathKey(path);
 		if (auto it = callResults.find(key); it != callResults.end())
@@ -120,10 +119,12 @@ namespace SIE
 		std::vector<std::filesystem::path> includes;
 		{
 			std::lock_guard lock(parseCacheMutex);
-			if (auto it = parseCache.find(key); it != parseCache.end()) {
+			if (auto it = parseCache.find(key); !ec && it != parseCache.end() && it->second.selfMTime == selfMTime) {
 				includes = it->second.includes;
-				if (!ec && it->second.selfMTime == selfMTime && it->second.selfContentHash.has_value())
-					selfHash = it->second.selfContentHash;
+				selfHash = it->second.selfContentHash;
+			} else {
+				complete = false;
+				return std::nullopt;
 			}
 		}
 
@@ -137,6 +138,7 @@ namespace SIE
 			}
 		}
 		if (!selfHash) {
+			complete = false;
 			callResults[key] = std::nullopt;
 			return std::nullopt;
 		}
@@ -149,7 +151,7 @@ namespace SIE
 
 		auto combined = *selfHash;
 		for (const auto& [includeKey, includePath] : keyedIncludes) {
-			if (auto childHash = GetShaderContentDigestInternal(includePath, parseCache, parseCacheMutex, callResults))
+			if (auto childHash = GetShaderContentDigestInternal(includePath, parseCache, parseCacheMutex, callResults, complete))
 				combined = Util::ContentHash::CombineHashes(combined, *childHash);
 		}
 
@@ -165,7 +167,10 @@ namespace SIE
 		// below so a repeat call for the same source skips the recursive walk.
 		Util::ContentHash::Hash128 fingerprint{};
 		const auto parseCache = g_shaderIncludeParseCache.Snapshot();
-		GetMaxShaderMTime(path, shadersRoot, *parseCache, &fingerprint);
+		bool complete = true;
+		GetMaxShaderMTime(path, shadersRoot, *parseCache, &fingerprint, &complete);
+		if (!complete)
+			return std::nullopt;
 
 		const std::string rootKey = NormalizedPathKey(path);
 		{
@@ -176,7 +181,9 @@ namespace SIE
 		}
 
 		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>> callResults;
-		const auto result = GetShaderContentDigestInternal(path, parseCache->entries, parseCache->mutex, callResults);
+		const auto result = GetShaderContentDigestInternal(path, parseCache->entries, parseCache->mutex, callResults, complete);
+		if (!complete)
+			return std::nullopt;
 		if (result) {
 			std::lock_guard lock(g_shaderClosureDigestCacheMutex);
 			g_shaderClosureDigestCache[rootKey] = ClosureDigestEntry{ fingerprint, *result };
@@ -2260,8 +2267,9 @@ namespace SIE
 				// existed) would otherwise pay that cost every boot, forever.
 				if (const auto recorded = GetShaderCacheManifest().Get(GetManifestKey(diskPath))) {
 					if (std::filesystem::exists(path)) {
+						decidedByDigest = true;
+						diskCacheOutdated = true;
 						if (computeSourceDigest()) {
-							decidedByDigest = true;
 							const auto combined = Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key));
 							diskCacheOutdated = *recorded != combined.ToHex();
 							if (diskCacheOutdated) {

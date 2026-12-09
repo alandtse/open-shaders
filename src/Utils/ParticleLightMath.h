@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 namespace ParticleLighting
 {
 	inline constexpr float ParticleLod(float distance, float start, float end)
@@ -16,6 +18,21 @@ namespace ParticleLighting
 
 	inline constexpr bool WithinParticleDistance(float distanceSquared, float maxDistance)
 	{
-		return !(maxDistance > 0.0f && distanceSquared > maxDistance * maxDistance);
+		return std::isfinite(distanceSquared) && distanceSquared >= 0.0f &&
+		       !(maxDistance > 0.0f && distanceSquared > maxDistance * maxDistance);
+	}
+
+	inline bool FinalizeParticleFade(float distanceSquared, float radius, float maxDistance,
+		float fadeStart, float fadeEnd, float r, float g, float b, float& fade)
+	{
+		if (!std::isfinite(radius) || radius <= 1e-4f || !WithinParticleDistance(distanceSquared, maxDistance) ||
+			!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(fade))
+			return false;
+		const float distance = distanceSquared - radius * radius;
+		if (!std::isfinite(distance))
+			return false;
+		fade *= ParticleLod(distance, fadeStart, fadeEnd);
+		const float emission = (r + g + b) * fade;
+		return std::isfinite(fade) && std::isfinite(emission) && emission > 1e-4f;
 	}
 }

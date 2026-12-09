@@ -9,6 +9,7 @@
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
+#include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
@@ -1298,4 +1299,60 @@ TEST_CASE("Shared particle math preserves LOD and grouping boundaries", "[dx12][
 	CHECK(WithinParticleDistance(100.0f, 10.0f));
 	CHECK_FALSE(WithinParticleDistance(101.0f, 10.0f));
 	CHECK(WithinParticleDistance(10000.0f, 0.0f));
+}
+
+TEST_CASE("Prepared ownership ignores noncanonical duplicate identities", "[dx12][geometry]")
+{
+	struct Shape
+	{
+		uint64_t identity;
+		int value;
+	};
+	struct Tile
+	{
+		std::vector<std::shared_ptr<const Shape>> shapes;
+		int metadata = 0;
+	};
+	const auto first = std::make_shared<const Shape>(Shape{ 1, 10 });
+	const auto duplicate = std::make_shared<const Shape>(Shape{ 1, 20 });
+	const auto anonymous = std::make_shared<const Shape>(Shape{ 0, 30 });
+	const auto a = std::make_shared<Tile>(Tile{ { first } });
+	const auto b = std::make_shared<Tile>(Tile{ { duplicate, anonymous } });
+	const std::array tiles{ a, b };
+	const auto equivalent = [](const Shape& x, const Shape& y) { return x.value == y.value; };
+	CHECK(DX12::CanonicalPreparedMatch(tiles, *first, equivalent));
+	CHECK_FALSE(DX12::CanonicalPreparedMatch(tiles, *duplicate, equivalent));
+	CHECK(DX12::CanonicalPreparedMatch(tiles, *anonymous, equivalent));
+	auto metadataOnly = tiles;
+	metadataOnly[0] = std::make_shared<Tile>(*a);
+	metadataOnly[0]->metadata = 1;
+	CHECK(DX12::SamePreparedShapes(tiles, metadataOnly));
+	metadataOnly[0]->shapes = { duplicate };
+	CHECK_FALSE(DX12::SamePreparedShapes(tiles, metadataOnly));
+}
+
+TEST_CASE("Geometry equivalence rejects nonfinite components", "[dx12][geometry]")
+{
+	using DX12::EquivalentGeometryComponent;
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	CHECK(EquivalentGeometryComponent(0.0f, 0.01f));
+	CHECK_FALSE(EquivalentGeometryComponent(0.0f, 0.011f));
+	CHECK_FALSE(EquivalentGeometryComponent(nan, 0.0f));
+	CHECK_FALSE(EquivalentGeometryComponent(0.0f, nan));
+	CHECK_FALSE(EquivalentGeometryComponent(inf, inf));
+}
+
+TEST_CASE("Particle publication rejects invalid emission and geometry", "[dx12][lighting]")
+{
+	using ParticleLighting::FinalizeParticleFade;
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	float fade = 1.0f;
+	CHECK(FinalizeParticleFade(31.0f, 1.0f, 0.0f, 20.0f, 40.0f, 1.0f, 1.0f, 1.0f, fade));
+	CHECK(fade == 0.5f);
+	CHECK_FALSE(FinalizeParticleFade(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, nan, 1.0f, 1.0f, fade));
+	CHECK_FALSE(FinalizeParticleFade(inf, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
+	fade = nan;
+	CHECK_FALSE(FinalizeParticleFade(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
 }

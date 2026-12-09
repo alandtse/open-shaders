@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <dxgi1_6.h>
+#include <stdexcept>
 #include <utility>
 
 winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, D3D12_HEAP_TYPE heap,
@@ -19,11 +20,19 @@ winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, 
 
 void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count)
 {
+	if (!resource || (count && !bytes))
+		throw std::invalid_argument("Invalid native upload resource or source");
+	const auto desc = resource->GetDesc();
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || count > desc.Width)
+		throw std::out_of_range("Native upload exceeds buffer capacity");
+	if (!count)
+		return;
 	const D3D12_RANGE noRead{ 0, 0 };
 	void* mapped = nullptr;
 	DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
 	std::memcpy(mapped, bytes, count);
-	resource->Unmap(0, nullptr);
+	const D3D12_RANGE written{ 0, count };
+	resource->Unmap(0, &written);
 }
 
 WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device, const std::string& a_name)

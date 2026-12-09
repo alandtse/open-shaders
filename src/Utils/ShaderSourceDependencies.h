@@ -81,7 +81,7 @@ namespace SIE
 		const std::filesystem::path& shadersRoot,
 		ShaderIncludeParseCache& parseCache,
 		std::unordered_map<std::string, std::chrono::system_clock::time_point>& callResults,
-		Util::ContentHash::Hash128* fingerprint = nullptr)
+		Util::ContentHash::Hash128* fingerprint = nullptr, bool* complete = nullptr)
 	{
 		const std::string key = NormalizedPathKey(path);
 		if (auto it = callResults.find(key); it != callResults.end())
@@ -92,6 +92,8 @@ namespace SIE
 		std::error_code ec;
 		const auto selfMTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(path, ec));
 		if (ec) {
+			if (complete)
+				*complete = false;
 			// Unreadable source: report "just changed" so the cache recompiles rather than serving stale.
 			const auto now = std::chrono::system_clock::now();
 			callResults[key] = now;
@@ -119,10 +121,10 @@ namespace SIE
 		if (!cached) {
 			std::ifstream ifs(path);
 			if (!ifs.is_open()) {
-				// Metadata readable but contents not (transient lock/AV): force a recompile
-				// rather than caching an empty include list and serving stale. Already
-				// folded into the fingerprint above; no second fold needed here.
+				if (complete)
+					*complete = false;
 				const auto now = std::chrono::system_clock::now();
+				FoldClosureFingerprint(fingerprint, key, now);
 				callResults[key] = now;
 				return now;
 			}
@@ -160,13 +162,21 @@ namespace SIE
 				}
 				includes.push_back(std::move(includePath));
 			}
+			if (ifs.bad() || !ifs.eof()) {
+				if (complete)
+					*complete = false;
+				const auto now = std::chrono::system_clock::now();
+				FoldClosureFingerprint(fingerprint, key, now);
+				callResults[key] = now;
+				return now;
+			}
 			std::lock_guard lock(parseCache.mutex);
 			parseCache.entries[key] = IncludeParseEntry{ selfMTime, includes, std::nullopt };
 		}
 
 		auto maxTime = selfMTime;
 		for (const auto& includePath : includes)
-			maxTime = std::max(maxTime, GetMaxShaderMTimeInternal(includePath, shadersRoot, parseCache, callResults, fingerprint));
+			maxTime = std::max(maxTime, GetMaxShaderMTimeInternal(includePath, shadersRoot, parseCache, callResults, fingerprint, complete));
 
 		callResults[key] = maxTime;
 		return maxTime;

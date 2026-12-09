@@ -60,7 +60,7 @@ namespace DX12
 	void ResourceGrid::PublishSnapshot(std::shared_ptr<Grid> next)
 	{
 		const auto previous = snapshot.load(std::memory_order_acquire);
-		if (previous && previous->resident == next->resident) {
+		if (previous && previous->preparedGeometry && SamePreparedShapes(previous->resident, next->resident)) {
 			next->preparedGeometry = previous->preparedGeometry;
 		} else {
 			next->preparedGeometry.reset();
