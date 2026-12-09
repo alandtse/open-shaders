@@ -3805,7 +3805,8 @@ def resolve_record_array_radio_choices(
 
 def _project_standard_controls(
         paths: list[Path], provider_paths: list[Path],
-        component_containers: dict[str, dict[str, str]] | None = None) -> dict[
+        component_containers: dict[str, dict[str, str]] | None = None,
+        persisted_controls: dict[tuple[str, str], str] | None = None) -> dict[
             tuple[str, tuple[str, ...]], ControlBinding]:
     functions = collect_source_functions(paths, include_qualifiers=True)
     definitions: dict[str, list[SourceFunction]] = {}
@@ -3975,6 +3976,11 @@ def _project_standard_controls(
             setting_path = (
                 extract_control_setting_path(kind, args, local_aliases)
                 if function in draw_control_functions else None)
+            if persisted_controls and function in draw_control_functions:
+                storage = args[storage_index].strip().removeprefix("&").strip().removeprefix("this->")
+                persisted_key = persisted_controls.get((function.owner, storage))
+                if persisted_key:
+                    setting_path = (persisted_key,)
             if setting_path:
                 identity = function.owner, setting_path
                 add_metadata(identity, make_binding(
@@ -4463,9 +4469,10 @@ def _collect_reversible_numeric_bindings(
 
 def collect_control_index(
         paths: list[Path], provider_paths: list[Path] | None = None,
-        component_containers: dict[str, dict[str, str]] | None = None) -> ControlIndex:
+        component_containers: dict[str, dict[str, str]] | None = None,
+        persisted_controls: dict[tuple[str, str], str] | None = None) -> ControlIndex:
     provider_paths = provider_paths or paths
-    bindings = _project_standard_controls(paths, provider_paths, component_containers)
+    bindings = _project_standard_controls(paths, provider_paths, component_containers, persisted_controls)
     conflicts = set()
 
     def merge_unique(target, additions):
@@ -4864,7 +4871,15 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     component_containers: dict[str, dict[str, str]] = {}
     for owner, member, child_type, _ in owned_components:
         component_containers.setdefault(owner, {})[member] = child_type.split("::")[-1]
-    control_index = collect_control_index(cpp_paths, src_paths, component_containers)
+    keys_by_member: dict[tuple[str, str], set[str]] = {}
+    for owner, fields in direct_persisted_fields.items():
+        for key, _, member in fields:
+            root, separator, _ = member.partition(".")
+            if separator and root in public_members.get(owner, {}):
+                keys_by_member.setdefault((owner, member), set()).add(key)
+    persisted_controls = {member: next(iter(keys)) for member, keys in keys_by_member.items()
+                          if len(keys) == 1}
+    control_index = collect_control_index(cpp_paths, src_paths, component_containers, persisted_controls)
     callback_setting_roots = collect_callback_controls(cpp_paths)[0]
 
     custom_path_controls = collect_custom_path_controls(cpp_paths)

@@ -1754,6 +1754,7 @@ void SyntheticFeature::SaveSettings(json& output) {
 void SyntheticFeature::DrawSettings() {
     ImGui::Checkbox("Visible", &visibleMember);
     ImGui::Checkbox("Private", &privateMember);
+    ImGui::SliderFloat("Nested amount", &settings.amount, 1.0f, 16.0f);
 }
 ''', encoding="utf-8")
                 entries = GENERATOR.build_entries(root)
@@ -1769,6 +1770,9 @@ void SyntheticFeature::DrawSettings() {
                     self.assertEqual(entry["addressable"], expected, key)
                 self.assertIn("Hidden", by_key["Hidden"]["flags"])
                 self.assertIn("Hidden", by_key["Private"]["flags"])
+                self.assertIn("SceneControllable", by_key["Nested"]["flags"])
+                self.assertEqual(by_key["Nested"]["displayName"], "Nested amount")
+                self.assertEqual(by_key["Nested"]["maximum"], 16.0)
                 output = root / "generated"
                 GENERATOR.write_catalog(entries, output)
                 adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
