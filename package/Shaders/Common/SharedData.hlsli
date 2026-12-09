@@ -767,7 +767,7 @@ namespace SharedData
 
 		// GENERAL
 		uint enabled;  //
-		float pad;
+		uint directionalLightEnabled;
 		float vanillaMix;
 
 		// WORLD

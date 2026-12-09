@@ -48,7 +48,7 @@ struct PhysicalSky final : public Feature
 	void SaveSettings(json& o_json) override;
 	json GetSettingMapEntrySchemas() const override;
 
-	/** @brief Whether Physical Sky is loaded, enabled, and not owned by Effects 11 (unless handed back through the Scene Manager). */
+	/** @brief Whether Physical Sky can run with the current lighting mode and cell settings. */
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
@@ -263,7 +263,7 @@ struct PhysicalSky final : public Feature
 
 		// GENERAL
 		uint enabled;  //
-		float pad;
+		uint directionalLightEnabled;
 		float vanillaMix;
 
 		// WORLD
