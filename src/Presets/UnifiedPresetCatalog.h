@@ -259,6 +259,8 @@ public:
 	bool OpenPresetsFolder() const;
 	/** @brief Opens a pack's folder in Explorer, preferring its physical copy over the MO2 VFS path. */
 	bool OpenPackFolder(const std::string& id) const;
+	/** @brief Copies a pack under a new name; Discover lists it. @return The new id, or empty on failure. */
+	std::string DuplicatePack(const std::string& id, const std::string& newName);
 
 	/** @brief A pack's manifest file: `<PackId>.json`, else the legacy `preset.json` when only that exists. */
 	static std::filesystem::path GetPackManifestPath(const std::filesystem::path& packRoot);
@@ -289,9 +291,9 @@ private:
 	/** @brief Exposes loose legacy scenes without copying or rewriting their files. */
 	void DiscoverLegacyScenes();
 	/** @brief Rebuilds the catalog and its selection in memory. */
-	void ScanInstalledPacks(bool automatic);
+	void ScanInstalledPacks(bool automatic, bool startup = false);
 	/** @brief Discovers setting conflicts and selects new scene presets. */
-	void DiscoverSceneActivation(bool automatic);
+	void DiscoverSceneActivation(bool automatic, std::span<const std::string> returning);
 	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
 	void UpdatePackPipeline();
 	/** @brief Adds provider-owned library and legacy payloads not covered by unified packs. */
@@ -304,6 +306,7 @@ private:
 	static bool LoadTextureSRV(const std::filesystem::path& path, winrt::com_ptr<ID3D11ShaderResourceView>& outSRV);
 
 	std::vector<PackInfo> packs;
+	bool startupDiscoveryPending = true;
 	std::string activePackId;
 	std::vector<std::string> baselinePackIds;
 	std::vector<std::string> baselinePackOrder;

@@ -300,7 +300,7 @@ TEST_CASE("Disabled Base Settings retain priority across startup and reactivatio
 {
 	const std::vector<std::string> installed{ "Z Pack", "Alpha", "!Priority" };
 	const std::vector<std::string> enabled{ "Z Pack", "!Priority" };
-	const auto order = PresetState::RetainBaselineOrder(installed, enabled, installed, false);
+	const auto order = PresetState::RetainBaselineOrder(installed, enabled, installed);
 	REQUIRE(order == installed);
 	REQUIRE(PresetState::OrderEnabledBaselines(order, enabled) == enabled);
 	auto reenabled = enabled;
@@ -308,15 +308,45 @@ TEST_CASE("Disabled Base Settings retain priority across startup and reactivatio
 	REQUIRE(PresetState::OrderEnabledBaselines(order, reenabled) == installed);
 	const std::vector<std::string> custom{ "!Priority", "Alpha", "Z Pack" };
 	const std::vector<std::string> customEnabled{ "!Priority", "Z Pack" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, installed, true) == custom);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, installed) == custom);
 	const auto restored = PresetState::RestorePrivateState({ { "baselinePackIds", customEnabled } }, { { "baselinePackOrder", custom } });
 	REQUIRE(PresetState::ReadIds(restored, "baselinePackOrder") == custom);
-	REQUIRE(PresetState::RetainBaselineOrder(custom, enabled, installed, true) == installed);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, enabled, installed) == installed);
 	const std::vector<std::string> removed{ "Z Pack", "!Priority" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, removed, true) == customEnabled);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, removed) == customEnabled);
 	auto missing = enabled;
 	missing.push_back("Missing");
 	REQUIRE(PresetState::OrderEnabledBaselines(order, missing) == missing);
+}
+
+TEST_CASE("A new Base Settings preset wins on upgrade with independent CS default choices", "[presets]")
+{
+	const std::string shipped = "Default Post Processing";
+	const std::string addon = "ZZ New Base Settings";
+	const std::array installed{ addon, shipped };
+	PresetActivation::Candidate candidate{ shipped, {} };
+	PresetActivation::MarkDefaultAlternative(candidate.settings, shipped);
+
+	for (const bool sceneOn : { false, true }) {
+		for (const bool baseOn : { false, true }) {
+			CAPTURE(sceneOn, baseOn);
+			const std::vector<std::string> empty;
+			const std::vector<std::string> withDefault{ shipped };
+			const auto& savedScenes = sceneOn ? withDefault : empty;
+			const auto& savedBases = baseOn ? withDefault : empty;
+			const nlohmann::json csState{ { "activePackId", sceneOn ? shipped : "" }, { "baselinePackIds", savedBases } };
+			const auto priority = PresetState::RetainBaselineOrder(savedBases, savedBases, installed);
+			auto eligible = savedBases;
+			eligible.push_back(addon);
+			const auto discovered = PresetState::DiscoverBaselines(csState, eligible);
+			auto bases = PresetState::ReadIds(discovered, "baselinePackIds");
+			const auto scenes = PresetActivation::Select({ candidate }, savedScenes, {}, true);
+			PresetActivation::EnableSceneBaselines(bases, scenes.enabled, {}, [](const auto&) { return true; });
+
+			CHECK(scenes.enabled == savedScenes);
+			CHECK(PresetState::OrderEnabledBaselines(priority, bases) == eligible);
+		}
+	}
 }
 
 TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "[presets]")
@@ -338,6 +368,109 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Select(candidates, {}, existing, true).enabled == std::vector<std::string>{ "First", "Third" });
 	REQUIRE_FALSE(Conflicts({ { "same", 1 } }, { { "same", 1.0 } }));
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
+}
+
+TEST_CASE("Scene priority survives competing installs, manual choices and one absent startup", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate a{ "A", { { "scene/value", 1 } } };
+	const Candidate b{ "B", { { "scene/value", 2 } } };
+	const Candidate y{ "Y", { { "scene/value", 3 } } };
+	const Candidate z{ "Z", { { "scene/value", 4 } } };
+	auto state = nlohmann::json{ { PresetState::kPreferredScenePacksKey, { b.id } } };
+	std::vector<std::string> enabled{ b.id };
+	const auto startup = [&](std::vector<Candidate> candidates, bool automatic = true) {
+		state = PresetState::Normalize(PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump())));
+		std::map<std::string, Footprint> installed;
+		for (const auto& candidate : candidates)
+			installed.emplace(candidate.id, candidate.settings);
+		RetainInstalledChoices(state, [&](const auto& id) { return !installed.contains(id); });
+		const auto order = UpdateScenePackOrder(state, installed, enabled);
+		enabled = Select(std::move(candidates), enabled, PresetState::ReadIds(state, "disabledScenePackIds"), automatic, order).enabled;
+		return enabled;
+	};
+	REQUIRE(startup({ a, b }) == std::vector{ b.id });
+	REQUIRE(startup({ z, a, y, b }) == std::vector{ y.id });
+	REQUIRE(startup({ b, z, a, y }) == std::vector{ y.id });
+	REQUIRE(startup({ a, b }) == std::vector{ b.id });
+	REQUIRE(startup({ a, b, z }, false) == std::vector{ b.id });
+	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
+	RecordConflictChoice(state, a.id);
+	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
+	PresetState::SetDisabled(state, "disabledScenePackIds", z.id, true);
+	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
+	REQUIRE(startup({ a, b }) == std::vector{ a.id });
+	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
+}
+
+TEST_CASE("A returning Base Settings pack takes priority above the surviving manual order", "[presets]")
+{
+	const std::vector<std::string> discovered{ "Z", "M", "B", "A" };
+	const std::vector<std::string> previous{ "B", "A", "M" };
+	const std::vector<std::string> enabled{ "B", "M" };
+	const auto order = PresetState::RetainBaselineOrder(previous, enabled, discovered);
+	REQUIRE(order == std::vector<std::string>{ "B", "A", "M", "Z" });
+	REQUIRE(PresetState::OrderEnabledBaselines(order, std::vector<std::string>{ "Z", "M", "B" }) ==
+			std::vector<std::string>{ "B", "M", "Z" });
+	const auto absent = PresetState::RetainBaselineOrder(order, {}, std::vector<std::string>{ "Z", "M", "A" });
+	REQUIRE(PresetState::RetainBaselineOrder(absent, {}, discovered) == std::vector<std::string>{ "A", "M", "Z", "B" });
+}
+
+TEST_CASE("Unavailable preset slots survive a live refresh and expire individually at startup", "[presets]")
+{
+	using PresetActivation::ReconcileUnavailableChoices;
+	const char* key = "baselinePackOrder";
+	auto held = nlohmann::json::object();
+	std::vector<std::string> order{ "A", "B", "C", "D" };
+	const auto missing = [](const auto& id) { return id == "A" || id == "C"; };
+	ReconcileUnavailableChoices(held, key, order, missing, false);
+	REQUIRE(order == std::vector<std::string>{ "B", "D" });
+	std::ranges::reverse(order);
+	order.push_back("New");
+	ReconcileUnavailableChoices(held, key, order, missing, false);
+	REQUIRE(order == std::vector<std::string>{ "D", "B", "New" });
+	const auto restored = PresetState::RestorePrivateState({}, { { PresetState::kUnavailableChoicesKey, held } });
+	held = restored.at(PresetState::kUnavailableChoicesKey);
+	ReconcileUnavailableChoices(held, key, order, [](const auto& id) { return id == "A"; }, true);
+	REQUIRE(order == std::vector<std::string>{ "D", "C", "B", "New" });
+	REQUIRE(held.empty());
+}
+
+TEST_CASE("A returning scene respects manual choices made during its absence", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate a{ "A", { { "day", 1 } } };
+	const Candidate b{ "B", { { "night", 1 } } };
+	const Candidate c{ "C", { { "day", 2 } } };
+	auto held = nlohmann::json::object();
+	const char* key = "enabledScenePackIds";
+	std::vector<std::string> enabled{ a.id, b.id };
+	const auto missingA = [&](const auto& id) { return id == a.id; };
+	ReconcileUnavailableChoices(held, key, enabled, missingA, false);
+	REQUIRE(enabled == std::vector{ b.id });
+
+	auto expected = std::vector{ a.id, b.id };
+	SECTION("The original slots return when the user makes no change")
+	{
+		REQUIRE(held.at(key) == nlohmann::json::array({ a.id }));
+	}
+	SECTION("A later conflicting choice survives another refresh and a restart")
+	{
+		enabled.push_back(c.id);
+		ReconcileUnavailableChoices(held, key, enabled, missingA, false);
+		const auto restored = PresetState::RestorePrivateState({}, { { PresetState::kUnavailableChoicesKey, held } });
+		held = restored.at(PresetState::kUnavailableChoicesKey);
+		expected = { b.id, c.id };
+	}
+	SECTION("A later compatible choice preserves the original slots")
+	{
+		enabled.push_back("D");
+		expected.push_back("D");
+	}
+	const auto returning = PresetState::ReadIds(held, key);
+	ReconcileUnavailableChoices(held, key, enabled, [](const auto&) { return false; }, true);
+	const auto selected = Select({ a, b, c, { "D", {} } }, enabled, {}, false, {}, returning);
+	REQUIRE(selected.enabled == expected);
 }
 
 TEST_CASE("Confirmed preset conflicts survive restart and fall back to installed alternatives", "[presets]")
@@ -1152,4 +1285,7 @@ TEST_CASE("Shipped default presets are never composed together", "[presets]")
 
 	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
 	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
+	CHECK(PresetActivation::Select({ sky, post, addon }, {}, {}, true, enabled).enabled == std::vector{ addon.id });
+	const std::array selectedPost{ post.id };
+	CHECK(PresetActivation::Select({ sky, post, addon }, selectedPost, {}, true, enabled).enabled == std::vector{ post.id, addon.id });
 }

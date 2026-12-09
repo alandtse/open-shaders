@@ -3,10 +3,10 @@
 #include "Bloom.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
-#include "LightLimitFix.h"
 #include "LinearLighting.h"
 #include "PostProcessingMode.h"
 #include "UnderwaterDepthOfField.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PointLightFlags.h"
 #include "Utils/UI.h"
@@ -738,7 +738,7 @@ struct CSUtility::Hooks
 			func(a_shader, a_pass, a_renderFlags);
 
 			auto& csUtility = globals::features::csUtility;
-			if (!csUtility.loaded || globals::features::lightLimitFix.loaded)
+			if (!csUtility.loaded || ClusteredLighting::IsActive())
 				return;
 
 			const uint32_t lightCount = a_pass && a_pass->numLights > 0 ? a_pass->numLights - kFirstPointLightSceneIndex : 0;

@@ -20,7 +20,7 @@ namespace Util
 	 * @details Copy into a slot from Acquire, mark it with Submit, and call Poll each frame. Poll maps pending slots
 	 * oldest first with DO_NOT_WAIT: a finished slot goes to the callback and becomes free, a slot the GPU is still
 	 * writing stays pending, and a slot whose Map fails outright is freed without a callback.
-	 * @tparam Resource ID3D11Buffer or a texture interface.
+	 * @tparam Resource ID3D11Buffer, ID3D11Texture1D, ID3D11Texture2D or ID3D11Texture3D.
 	 * @tparam Count Number of slots, which is the deepest latency the ring absorbs before Acquire returns null.
 	 * @tparam Meta Per-slot data the caller records at submit time and reads in the callback.
 	 * @tparam PerSlot Resources copied and mapped together per slot; a slot is read only when all of them are ready.
@@ -148,9 +148,19 @@ namespace Util
 			winrt::check_hresult(a_device->CreateBuffer(&a_desc, nullptr, a_out));
 		}
 
+		static void CreateResource(ID3D11Device* a_device, const D3D11_TEXTURE1D_DESC& a_desc, ID3D11Texture1D** a_out)
+		{
+			winrt::check_hresult(a_device->CreateTexture1D(&a_desc, nullptr, a_out));
+		}
+
 		static void CreateResource(ID3D11Device* a_device, const D3D11_TEXTURE2D_DESC& a_desc, ID3D11Texture2D** a_out)
 		{
 			winrt::check_hresult(a_device->CreateTexture2D(&a_desc, nullptr, a_out));
+		}
+
+		static void CreateResource(ID3D11Device* a_device, const D3D11_TEXTURE3D_DESC& a_desc, ID3D11Texture3D** a_out)
+		{
+			winrt::check_hresult(a_device->CreateTexture3D(&a_desc, nullptr, a_out));
 		}
 
 		static void Unmap(ID3D11DeviceContext* a_context, Slot& a_slot, std::size_t a_count)

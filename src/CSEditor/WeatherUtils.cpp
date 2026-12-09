@@ -34,20 +34,10 @@ namespace WeatherUtils::TexturePath
 
 	bool ExistsOnDisk(std::string_view path)
 	{
-		const std::string lower = Util::ToGameAssetPath(path);
-		if (!lower.ends_with(kDdsExtension))
+		const auto resourcePath = Util::NormalizeTexturePath(path);
+		if (!Util::IsValidTexturePath(resourcePath))
 			return false;
-
-		// Reject absolute paths and ".." traversal
-		const std::filesystem::path fsPath(lower);
-		if (fsPath.is_absolute())
-			return false;
-		for (const auto& part : fsPath)
-			if (part == "..")
-				return false;
-
 		// Resolve through the resource system so BSA-packed textures count as present
-		const std::string resourcePath = lower.starts_with(kTexturePrefix) ? lower : std::string(kTexturePrefix) + lower;
 		return RE::BSResourceNiBinaryStream(resourcePath).good();
 	}
 
