@@ -2,6 +2,7 @@
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Utils/D3D.h"
 
+#include <algorithm>
 #include <cstring>
 #include <dxgi1_6.h>
 #include <stdexcept>
@@ -18,21 +19,47 @@ winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, 
 	return resource;
 }
 
-void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count)
+Util::NativeUploadMapping::NativeUploadMapping(ID3D12Resource* target) : resource(target)
 {
-	if (!resource || (count && !bytes))
-		throw std::invalid_argument("Invalid native upload resource or source");
+	if (!resource)
+		throw std::invalid_argument("Invalid native upload resource");
 	const auto desc = resource->GetDesc();
-	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || count > desc.Width)
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width > SIZE_MAX)
+		throw std::out_of_range("Invalid native upload buffer");
+	capacity = size_t(desc.Width);
+	const D3D12_RANGE noRead{ 0, 0 };
+	void* address = nullptr;
+	DX::ThrowIfFailed(resource->Map(0, &noRead, &address));
+	mapped = static_cast<std::byte*>(address);
+}
+
+Util::NativeUploadMapping::~NativeUploadMapping()
+{
+	resource->Unmap(0, &written);
+}
+
+void Util::NativeUploadMapping::Write(size_t offset, const void* bytes, size_t count)
+{
+	if (offset > capacity || count > capacity - offset)
 		throw std::out_of_range("Native upload exceeds buffer capacity");
 	if (!count)
 		return;
-	const D3D12_RANGE noRead{ 0, 0 };
-	void* mapped = nullptr;
-	DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
-	std::memcpy(mapped, bytes, count);
-	const D3D12_RANGE written{ 0, count };
-	resource->Unmap(0, &written);
+	if (!bytes)
+		throw std::invalid_argument("Invalid native upload source");
+	std::memcpy(mapped + offset, bytes, count);
+	written.Begin = written.End ? (std::min)(written.Begin, offset) : offset;
+	written.End = (std::max)(written.End, offset + count);
+}
+
+void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count)
+{
+	if (!count) {
+		if (!resource || resource->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+			throw std::invalid_argument("Invalid native upload resource");
+		return;
+	}
+	NativeUploadMapping mapping(resource);
+	mapping.Write(0, bytes, count);
 }
 
 WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device, const std::string& a_name)

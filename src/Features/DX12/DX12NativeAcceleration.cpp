@@ -197,20 +197,18 @@ namespace DX12Native
 
 		a_build.sourceUpload = Buffer(batch.sourceBytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::RigidGeometryUpload");
-		void* mapped = nullptr;
-		const D3D12_RANGE noRead{ 0, 0 };
-		DX::ThrowIfFailed(a_build.sourceUpload->Map(0, &noRead, &mapped));
-		const D3D12_GPU_VIRTUAL_ADDRESS sourceAddress = a_build.sourceUpload->GetGPUVirtualAddress();
-		for (size_t i = 0; i < planned.size(); ++i) {
-			auto& entry = planned[i];
-			const uint64_t source = batch.slices[i].source;
-			auto* destination = static_cast<uint8_t*>(mapped) + source;
-			std::memcpy(destination, entry.shape->positions.data(), size_t(entry.vertexBytes));
-			std::memcpy(destination + entry.vertexBytes, entry.shape->indices.data(), entry.shape->indices.size() * sizeof(uint32_t));
-			entry.triangle.Triangles.VertexBuffer.StartAddress = sourceAddress + source;
-			entry.triangle.Triangles.IndexBuffer = sourceAddress + source + entry.vertexBytes;
+		{
+			Util::NativeUploadMapping mapping(a_build.sourceUpload.get());
+			const D3D12_GPU_VIRTUAL_ADDRESS sourceAddress = a_build.sourceUpload->GetGPUVirtualAddress();
+			for (size_t i = 0; i < planned.size(); ++i) {
+				auto& entry = planned[i];
+				const uint64_t source = batch.slices[i].source;
+				mapping.Write(size_t(source), entry.shape->positions.data(), size_t(entry.vertexBytes));
+				mapping.Write(size_t(source + entry.vertexBytes), entry.shape->indices.data(), entry.shape->indices.size() * sizeof(uint32_t));
+				entry.triangle.Triangles.VertexBuffer.StartAddress = sourceAddress + source;
+				entry.triangle.Triangles.IndexBuffer = sourceAddress + source + entry.vertexBytes;
+			}
 		}
-		a_build.sourceUpload->Unmap(0, nullptr);
 
 		a_build.scratch = Buffer(batch.scratchBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASScratch");

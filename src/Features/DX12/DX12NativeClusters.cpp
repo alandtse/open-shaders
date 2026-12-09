@@ -303,16 +303,15 @@ namespace DX12Native
 					slot.membership->preparedCount, slot.incremental ? 1u : 0u, slot.rebuildStatic ? 1u : 0u,
 					slot.directBase, slot.directStride
 				};
-				const D3D12_RANGE noRead{ 0, 0 };
-				void* mapped = nullptr;
-				DX::ThrowIfFailed(slot.upload->Map(0, &noRead, &mapped));
-				std::memcpy(mapped, &constants, sizeof(constants));
-				if (!slot.nextCluster) {
-					std::memcpy(static_cast<std::byte*>(mapped) + kSphereOffset, slot.membership->envelopes.data(), slot.membership->envelopes.size() * sizeof(WorldClusters::Sphere));
-					if (slot.incremental)
-						std::memcpy(static_cast<std::byte*>(mapped) + kDirtyOffset, slot.dirtyCells.data(), slot.dirtyCells.size() * sizeof(uint32_t));
+				{
+					Util::NativeUploadMapping mapping(slot.upload.get());
+					mapping.Write(0, &constants, sizeof(constants));
+					if (!slot.nextCluster) {
+						mapping.Write(kSphereOffset, slot.membership->envelopes.data(), slot.membership->envelopes.size() * sizeof(WorldClusters::Sphere));
+						if (slot.incremental)
+							mapping.Write(kDirtyOffset, slot.dirtyCells.data(), slot.dirtyCells.size() * sizeof(uint32_t));
+					}
 				}
-				slot.upload->Unmap(0, nullptr);
 
 				DX::ThrowIfFailed(slot.allocator->Reset());
 				DX::ThrowIfFailed(slot.commands->Reset(slot.allocator.get(), pipeline.get()));

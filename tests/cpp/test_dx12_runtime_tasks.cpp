@@ -1372,3 +1372,14 @@ TEST_CASE("Prepared coverage holds expire without dropping runtime geometry hold
 	CHECK_FALSE(cache.Holds(runtime, changed, 6));
 	CHECK_FALSE(cache.Holds(prepared, changed, 6));
 }
+
+TEST_CASE("Native scheduling metadata preserves critical lane policy", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(kTaskLanePolicies[static_cast<size_t>(TaskLane::SurfaceVisibility)].deadlineUs == 500);
+	CHECK(kTaskLanePolicies[static_cast<size_t>(TaskLane::CharacterPrepare)].priority == WorkerPriority::Deadline);
+	CHECK_FALSE(IsBackgroundTask(TaskLane::CharacterPrepare));
+	CHECK(TaskLaneLimit(TaskLane::CharacterPrepare, 8) == 1);
+	CHECK(IsBackgroundTask(TaskLane::RuntimeGeometry));
+	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
+}
