@@ -522,6 +522,8 @@ private:
 	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
 	void UploadMaterialCoverage(RE::FormID a_worldspace);
 	uint8_t CoverageMask(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
+	bool GatherTerrainMayRespond(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
+	bool ProceduralSnowMayRespond(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
 	uint8_t ClassifyLandTexture(RE::TESLandTexture* a_texture) const;
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
 	const std::vector<CachedShape>& ActorCollisions(RE::Actor* a_actor, RE::NiAVObject* a_root);
@@ -591,6 +593,8 @@ private:
 	uint64_t gatheredSeamRevision = 0;
 	bool coveragePending = false;
 	RE::FormID gatheredCoverageWorld = 0, uploadedCoverageWorld = 0;
+	// Gather-thread-only summary; zero means no valid loaded quad.
+	std::array<uint8_t, kCoverageQuads * kCoverageQuads> gatheredMaterialMasks{};
 	int32_t gatheredCoverageX = 0, gatheredCoverageY = 0;
 	int32_t gatheredGridX = 0, gatheredGridY = 0;
 	uint32_t gatheredGridWidth = 0;
@@ -615,8 +619,13 @@ private:
 	int32_t blanketTextureMinY = 0;
 	uint64_t blanketTextureGeneration = 0;
 	bool blanketTextureValid = false;
+	bool blanketModeChanged = false;
 	float blanketHeight = 0.0f;
 	bool blanketActive = false;
+	// Conservative upper bound from the same feature snapshot used by the GPU.
+	float snapshotSnowHeightOffset = 0.0f;
+	bool snapshotSnowMayFall = true;
+	bool snapshotSnowBoundValid = false;
 	uint32_t blanketReady = 0;
 	eastl::unique_ptr<Buffer> probeBuffer;
 	Util::StagingReadbackRing<ID3D11Buffer, kProbeLatency, ProbeFrame> probeReadback;

@@ -116,7 +116,10 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 
 	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	bool blanketKnown;
-	const float raise = RawRaiseAt(worldPosition, FieldSampler, blanketKnown);
+	float procedural;
+	const float raise = RawRaiseAt(worldPosition, FieldSampler, blanketKnown, procedural);
+	const bool flatMode = BlanketShape.x <= 0.0 && Options.x > 0.5;
+	const float flatSnow = flatMode ? procedural : 0.0;
 	float weightSum = 0.0;
 	float terrainKeep = 0.0;
 	float rimWeightSum = 0.0;
@@ -150,6 +153,9 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		}
 	}
 
+	// Do not reinterpret signed flat prints as raised-blanket history (or vice versa).
+	if (BlanketShape.y > 0.5)
+		height.x = 0.0;
 	float2 target = 0.0;
 	float churn = 0.0;
 	float rimNoise = 0.0;
@@ -217,6 +223,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		float blanketProfile = 0.0;
 		if (raise > 0.0 && clearance < raise + 2.0)
 			blanketProfile = demand > snowRim ? -min(demand - snowRim, raise) : snowRim - demand;
+		else if (flatSnow > 0.0 && !wade && clearance <= 2.0)
+			blanketProfile = flatSnow * (rim * max(1.0 + Shape.y * rimNoise, 0.0) - snowDepth);
 
 		// Only a contact reaching the base can create new terrain displacement.
 		const float reachBase = raise <= 0.0 ? 1.0 : (canCarve ? saturate((max(demand - snowRim, -height.x) - raise) / max(snowDepth, 0.001)) : 0.0);
@@ -239,7 +247,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 				terrainProfile += weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
 											   stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
 			}
-			terrainProfile *= reachBase;
+			terrainProfile *= reachBase * (1.0 - flatSnow);
 		}
 		if (abs(blanketProfile) > abs(target.x))
 			target.x = blanketProfile;
@@ -257,7 +265,10 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 
 	if (melt > 0.0 && Coarse.w > 0.0) {
 		const float remains = pow(max(1.0 - melt, 0.0), Coarse.w);
-		height.x = max(meltFloor, -raise) + (height.x - max(meltFloor, -raise)) * remains;
+		if (flatMode)
+			height.x *= remains;
+		else
+			height.x = max(meltFloor, -raise) + (height.x - max(meltFloor, -raise)) * remains;
 		// Melt the estimated snow share of the actual response, not its raw texture weight.
 		const float snowShare = height.y > 0.0 ? (rimWeightSum > 0.0 ? material.first.x * SurfaceResponse[0].z / rimWeightSum : 0.0) : material.first.x * SurfaceResponse[0].x * invWeight;
 		height.y *= lerp(1.0, remains, saturate(snowShare));
@@ -277,12 +288,17 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);
 		pull += sign(n3 - height) * max(abs(n3 - height) - maxStep, 0.0);
-		const float2 reposeStep = saturate(Options.w * float2(1.0, terrainRepose * invWeight));
+		const float2 reposeStep = saturate(Options.w * float2(BlanketShape.y > 0.5 ? 0.0 : 1.0, terrainRepose * invWeight));
 		height += pull * 0.25 * reposeStep * float2(target.x == 0.0 ? 1.0 : 0.0, target.y == 0.0 ? 1.0 : 0.0);
 	}
 
 	// Only measured physical loss can erase history. Never clamp to the camera fade.
-	if (blanketKnown)
+	if (flatMode) {
+		if (blanketKnown && flatSnow <= 0.0)
+			height.x = 0.0;
+		else
+			height.x = clamp(height.x, -64.0 * (1.0 + Shape.z), 64.0 * (1.0 + Shape.y));
+	} else if (blanketKnown)
 		height.x = raise > 0.0 ? max(height.x, -raise) : 0.0;
 	else if (BlanketShape.x <= 0.0)
 		height.x = 0.0;

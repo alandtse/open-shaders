@@ -9,7 +9,7 @@
 
 using Catch::Approx;
 
-TEST_CASE("Native terrain interpolation uses the actual triangle diagonal", "[snow-deformation]")
+TEST_CASE("Native terrain topology records the actual triangle diagonal", "[snow-deformation]")
 {
 	namespace Weights = LandscapeMaterialWeights;
 	Weights::CellDiagonals masks{};
@@ -20,13 +20,6 @@ TEST_CASE("Native terrain interpolation uses the actual triangle diagonal", "[sn
 	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 1, 0 }, { 2, 0 }, { 1, 1 } }));
 	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 2, 0 }, { 1, 1 }, { 2, 1 } }));
 	REQUIRE(Weights::DecodeDiagonal(masks[1]) == 2);
-	const auto swne = Weights::InterpolationWeights(0.5f, 0.5f, 1);
-	const auto senw = Weights::InterpolationWeights(0.5f, 0.5f, 2);
-	REQUIRE(swne[0] == Approx(0.5f));
-	REQUIRE(swne[3] == Approx(0.5f));
-	REQUIRE(senw[1] == Approx(0.5f));
-	REQUIRE(senw[2] == Approx(0.5f));
-	REQUIRE(Weights::InterpolationWeights(0.5f, 0.5f, 0)[0] == Approx(0.25f));
 	REQUIRE_FALSE(Weights::AddTriangle(masks, { Weights::GridPoint{ 0, 0 }, { 2, 0 }, { 0, 1 } }));
 }
 

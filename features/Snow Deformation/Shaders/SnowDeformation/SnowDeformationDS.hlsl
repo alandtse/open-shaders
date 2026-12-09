@@ -9,10 +9,11 @@
 	uint eye = PatchEye(constants);
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
-	precise float raise = BlanketRawAt(windowPosition);
+	float flatSnow;
+	precise float raise = BlanketRawAt(windowPosition, flatSnow);
 	precise float fade = BlanketFadeAt(windowPosition);
 	precise float2 field = SurfaceField(windowPosition);
-	precise float displacement = SDSurfaceHeight(raise, field, fade);
+	precise float displacement = SDSurfaceHeight(raise, field, fade, flatSnow);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)
@@ -43,20 +44,29 @@
 	[unroll] for (uint kind = 1; kind < 7; ++kind)
 		groundAmount += SDMaterialWeight(material, kind) * PackedSnow::GroundWetness[kind];
 	const float remainingSnow = SDRemainingSnow(raise, field.x);
-	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : 0.0;
+	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : PackedSnow::Amount(SDFlatSnowHeight(field.x, flatSnow)) * fade;
 	output.LandBlendWeights2.z = blanketAmount;
 	output.PreviousWorldPosition.w = baseAmount * material.first.x;
 	output.ModelPosition.w = SDBurialBlend(raise, remainingSnow, fade);
 	output.WorldPosition.w = baseAmount * groundAmount;
 
 	float2 gradient = 0.0;
-	[branch] if (ActivityAt(windowPosition) > 0.0)
+	const bool fieldActive = ActivityAt(windowPosition) > 0.0;
+	[branch] if (fieldActive || (BlanketParams.z > 0.5 && BlanketWindow.z <= 0.5))
 	{
-		float gradientStep = GradientStep(windowPosition);
-		gradient = float2(
-					   SampleDisplacement(windowPosition + float2(gradientStep, 0.0)) - SampleDisplacement(windowPosition - float2(gradientStep, 0.0)),
-					   SampleDisplacement(windowPosition + float2(0.0, gradientStep)) - SampleDisplacement(windowPosition - float2(0.0, gradientStep))) *
-		           (0.5 / gradientStep);
+		const float gradientStep = GradientStep(windowPosition);
+		const float2 dx = float2(gradientStep, 0.0);
+		const float2 dy = float2(0.0, gradientStep);
+		// Inactive tiles still have physical blanket slopes, including at its edges.
+		// The activity map includes the filtering halo of neighbouring field tiles.
+		[branch] if (fieldActive) {
+			gradient = float2(SampleDisplacement(windowPosition + dx) - SampleDisplacement(windowPosition - dx),
+				SampleDisplacement(windowPosition + dy) - SampleDisplacement(windowPosition - dy));
+		} else {
+			gradient = float2(BlanketAt(windowPosition + dx) - BlanketAt(windowPosition - dx),
+				BlanketAt(windowPosition + dy) - BlanketAt(windowPosition - dy));
+		}
+		gradient *= 0.5 / gradientStep;
 	}
 
 	float3 normal = float3(output.TBN0.z, output.TBN1.z, output.TBN2.z);

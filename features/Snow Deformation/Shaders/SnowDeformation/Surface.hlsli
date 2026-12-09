@@ -19,9 +19,16 @@ float SDRemainingSnow(float raise, float snowField)
 	return max(raise + supported, 0.0);
 }
 
-float SDSurfaceHeight(float raise, float2 field, float fade = 1.0)
+// With no raised blanket, the R channel represents legacy procedural snow
+// relief. Its stored amplitude is coverage-weighted; only mask its dry edge.
+float SDFlatSnowHeight(float field, float procedural)
 {
-	return field.y + SDRemainingSnow(raise, field.x) * fade;
+	return field * saturate(procedural * 255.0);
+}
+
+float SDSurfaceHeight(float raise, float2 field, float fade = 1.0, float flatSnow = 0.0)
+{
+	return field.y + (SDRemainingSnow(raise, field.x) + SDFlatSnowHeight(field.x, flatSnow)) * fade;
 }
 
 // Signed material override: zero keeps ordinary Snow Cover, -1 reveals the base,

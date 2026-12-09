@@ -38,7 +38,10 @@ float2 FieldAt(float2 windowPosition)
 	// Only a positive blanket can enable snow support. Keep the terrain offset separate.
 	if (StampSurface[i].w == -1.0) {
 		const float2 world = stamp.xy + float2(OriginCell.xy) * Control.z;
-		const float rawRaise = RawRaiseAt(world, FieldSampler);
+		bool known;
+		const float rawRaise = RawRaiseAt(world, FieldSampler, known);
+		const SDMaterial material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		const bool dryWithoutBlanket = MaterialOrigin.w <= 0.5 && Options.x <= 0.5 && material.valid > 0.5 && material.first.x <= 0.0;
 		const float fade = RaiseFadeAt(world);
 		const float raise = rawRaise * fade;
 		const float2 field = FieldAt(stamp.xy);
@@ -46,7 +49,7 @@ float2 FieldAt(float2 windowPosition)
 		Depths[i] = max(raise - SDRemainingSnow(rawRaise, field.x) * fade, 0.0);
 		Depths[MAX_STAMPS + i] = raise;
 		Depths[2 * MAX_STAMPS + i] = field.y;
-		Depths[3 * MAX_STAMPS + i] = raise;
+		Depths[3 * MAX_STAMPS + i] = (known || dryWithoutBlanket) ? 1.0 : 0.0;
 		return;
 	}
 	const float4 shape = StampShape[i];
@@ -65,7 +68,7 @@ float2 FieldAt(float2 windowPosition)
 			const float2 world = position + float2(OriginCell.xy) * Control.z;
 			const float raise = RawRaiseAt(world, FieldSampler);
 			// Sink only below the original Havok terrain, not relative to the blanket top.
-			height += max(-SDSurfaceHeight(raise, FieldAt(position), RaiseFadeAt(world)), 0.0);
+			height += max(-SDSurfaceHeight(raise, FieldAt(position), RaiseFadeAt(world), FlatSnowAt(world, FieldSampler)), 0.0);
 		}
 	}
 	Depths[i] = height / 16.0;

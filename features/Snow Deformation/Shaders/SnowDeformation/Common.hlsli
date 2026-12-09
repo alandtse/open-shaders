@@ -152,16 +152,27 @@ float BlanketFadeAt(float2 windowPosition)
 	return SDBlanketFade(windowPosition, BlanketFade);
 }
 
-float BlanketRawAt(float2 windowPosition)
+float BlanketRawAt(float2 windowPosition, out float flatSnow)
 {
 	float raise = 0.0;
+	flatSnow = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
 	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
 	{
 		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		raise = SDBlanketHeight(Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0), SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler));
+		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
+		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		raise = SDBlanketHeight(data, material);
+		if (BlanketWindow.z > 0.5)
+			flatSnow = material.valid * saturate(data.z) * (1.0 - material.first.x);
 	}
 	return raise;
+}
+
+float BlanketRawAt(float2 windowPosition)
+{
+	float flatSnow;
+	return BlanketRawAt(windowPosition, flatSnow);
 }
 
 float BlanketAt(float2 windowPosition)
@@ -180,7 +191,9 @@ float2 SurfaceField(float2 windowPosition)
 
 float SampleDisplacement(float2 windowPosition)
 {
-	return SDSurfaceHeight(BlanketRawAt(windowPosition), SurfaceField(windowPosition), BlanketFadeAt(windowPosition));
+	float flatSnow;
+	const float raise = BlanketRawAt(windowPosition, flatSnow);
+	return SDSurfaceHeight(raise, SurfaceField(windowPosition), BlanketFadeAt(windowPosition), flatSnow);
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)

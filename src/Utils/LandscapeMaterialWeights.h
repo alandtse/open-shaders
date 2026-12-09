@@ -97,17 +97,6 @@ namespace LandscapeMaterialWeights
 		                                        0;
 	}
 
-	inline std::array<float, 4> InterpolationWeights(float x, float y, std::uint8_t a_diagonal)
-	{
-		x = std::clamp(x, 0.0f, 1.0f);
-		y = std::clamp(y, 0.0f, 1.0f);
-		if (a_diagonal == 1)
-			return x >= y ? std::array{ 1.0f - x, x - y, 0.0f, y } : std::array{ 1.0f - y, 0.0f, y - x, x };
-		if (a_diagonal == 2)
-			return x + y <= 1.0f ? std::array{ 1.0f - x - y, x, y, 0.0f } : std::array{ 0.0f, 1.0f - y, 1.0f - x, x + y - 1.0f };
-		return { (1.0f - x) * (1.0f - y), x * (1.0f - y), (1.0f - x) * y, x * y };
-	}
-
 	// Retain the contribution of rigid and disabled materials in the denominator.
 	inline float WeightedResponse(const MaterialWeights& a_weights, const MaterialWeights& a_response)
 	{
