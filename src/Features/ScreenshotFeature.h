@@ -50,6 +50,7 @@ struct ScreenshotFeature : public Feature
 	virtual void Reset() override;
 	/** @brief Called after all features are loaded (no-op for this feature). */
 	virtual void PostPostLoad() override;
+	void RegisterUxActions() override;
 
 	/** @brief How a requested capture ended, reported from the save worker thread. */
 	struct CaptureResult
