@@ -51,6 +51,12 @@ public:
 		bool ForceDoubleSidedRendering = true;
 		float InteriorShadowDistance = 5000;
 		float WindowGlowMultiplier = 1.0f;
+		bool DetectOpenings = false;
+		bool TraceOpeningRims = false;
+		float MinimumOpeningWidth = 16.0f;
+		float MaximumOpeningWidth = 0.0f;
+		float MinimumDepthDrop = 64.0f;
+		int MinimumRimCoverage = 60;
 	};
 
 	Settings settings;
@@ -139,6 +145,7 @@ private:
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 	void LoadWindowTextures();
+	void ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light);
 	void InstallWindowGlowHooks();
 
 	enum class CellFlagExt : uint16_t
