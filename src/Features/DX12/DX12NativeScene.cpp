@@ -156,9 +156,8 @@ void DX12NativeScene::DrawDevSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-		const auto stage = DX12::WorkloadBudget().Stage();
 		ImGui::TextDisabled("Character updates: NPC every %u frame(s) | Player every %u frame(s)",
-			DX12::CharacterUpdateInterval(stage, false), DX12::CharacterUpdateInterval(stage, true));
+			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
 	if (ImGui::Checkbox(T("menu.dx12.scene.audit_caster_coverage", "Audit exact caster coverage"), &audit))

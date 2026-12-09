@@ -37,19 +37,20 @@ namespace NativeLLF
 		void EndGeometry(RE::BSRenderPass* pass);
 		bool PublishLights(uint32_t frame);
 
-		DX12Native::NativeClusters clusters;
-		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
-		std::array<uint32_t, 12> uploadedClusterMetadata{};
-		std::unique_ptr<ConstantBuffer> geometryBuffer;
 		ClusteredLighting::PerFrame common{ .SunLitHair = 1u, .NativeShadowReach = DX12Native::kNativeSurfaceShadowReach, .NativeShadowFade = DX12Native::kRayTracedFade };
 		ClusteredLighting::StrictLightDataCB geometry{};
-		Util::FrameChecker geometryFrame;
-		std::shared_ptr<const Frame> geometryInventory;
-		RE::NiPoint3 worldEye{};
 		Util::LastUpload<ClusteredLighting::StrictLightDataCB> uploadedGeometry;
-		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;
+		DX12Native::NativeClusters clusters;
+		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
+		std::unique_ptr<ConstantBuffer> geometryBuffer;
+		std::shared_ptr<const Frame> geometryInventory;
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;
+		std::array<uint32_t, 12> uploadedClusterMetadata{};
+		RE::NiPoint3 worldEye{};
+		Util::FrameChecker geometryFrame;
+		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;
+		[[maybe_unused]] uint64_t alignmentPadding = 0;  // Complete the renderer's 16-byte alignment without implicit tail padding.
 	};
 
 	LightingRenderer& GetRenderer();
