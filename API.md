@@ -46,11 +46,11 @@ staged atomically and applied on the render thread at the start of the next fram
 as if it had been edited in the in-game menu. A getter called immediately after its setter
 may still return the previous value until that frame boundary passes.
 
-The revision-4 preflight reads a snapshot the render thread publishes each frame,
-starting with the frame after the first preflight call. It returns `kBlocked` until
-two consecutive snapshots agree, so the first call always returns `kBlocked`, and
-from a pending upscaling API change until two snapshots after it applies. Menu edits made after a
-snapshot are not reflected until the next one.
+The revision-4 preflight reads a snapshot the render thread publishes each frame
+once any plugin has called the preflight. It returns `kBlocked` until two
+consecutive snapshots agree, and from a pending upscaling API change until two
+snapshots after it applies, so a caller retries on a later frame. Menu edits made
+after a snapshot are not reflected until the next one.
 
 ## Method Reference
 
