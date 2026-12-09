@@ -15,6 +15,8 @@ on:
             - "CMakePresets.json"
             - "vcpkg.json"
             - "vcpkg-configuration.json"
+            - "cmake/ports/**"
+            - "cmake/triplets/**"
             - ".github/workflows/maint-warm-windows-build-cache.yaml"
     workflow_dispatch:
 

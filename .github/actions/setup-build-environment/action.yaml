@@ -199,6 +199,31 @@ runs:
         # Both steps use the same key / restore-keys so cache hits cross the
         # trust boundary in the allowed direction (trusted-saved → untrusted-restore).
 
+        # Per-package ABI hashes let a restore-keys hit reuse unchanged packages;
+        # without this any build-cache key change reinstalls every dependency.
+        - name: Pin vcpkg binary cache directory
+          shell: bash
+          run: |
+              echo "VCPKG_BINARY_SOURCES=clear;files,${{ github.workspace }}/vcpkg_binary_cache,readwrite" >> "$GITHUB_ENV"
+
+        - name: Cache vcpkg binary packages (trusted, restore + save)
+          if: steps.trust.outputs.trusted == 'true'
+          uses: actions/cache@v5
+          with:
+              path: ${{ github.workspace }}/vcpkg_binary_cache
+              key: ${{ runner.os }}-vcpkg-binpkgs-${{ inputs.cmake-preset }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'extern/CommonLibSSE-NG/vcpkg.json') }}
+              restore-keys: |
+                  ${{ runner.os }}-vcpkg-binpkgs-${{ inputs.cmake-preset }}-
+
+        - name: Restore vcpkg binary packages (untrusted PR, restore-only)
+          if: steps.trust.outputs.trusted == 'false'
+          uses: actions/cache/restore@v5
+          with:
+              path: ${{ github.workspace }}/vcpkg_binary_cache
+              key: ${{ runner.os }}-vcpkg-binpkgs-${{ inputs.cmake-preset }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'extern/CommonLibSSE-NG/vcpkg.json') }}
+              restore-keys: |
+                  ${{ runner.os }}-vcpkg-binpkgs-${{ inputs.cmake-preset }}-
+
         - name: Cache CMake build output (trusted, restore + save)
           if: steps.trust.outputs.trusted == 'true'
           uses: actions/cache@v5
