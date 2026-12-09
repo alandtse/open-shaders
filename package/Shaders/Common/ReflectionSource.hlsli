@@ -22,10 +22,20 @@ float2 EncodeTerrainSource(float2 worldXY)
 	return float2(3.0 + (q.x + kTerrainCoordOffset) / kTerrainCoordRange, q.y);
 }
 
+float2 TerrainSourceCoordinates(float2 source)
+{
+	return float2(round(frac(source.x) * kTerrainCoordRange) - kTerrainCoordOffset, source.y);
+}
+
+bool TerrainSourceCoordinatesValid(float2 source, float2 worldXY)
+{
+	return ReflectionSourceKind(source) == 3u && all(worldXY >= -kTerrainCoordOffset) && all(worldXY < kTerrainCoordOffset);
+}
+
 bool DecodeTerrainSource(float2 source, out float2 worldXY)
 {
-	worldXY = float2(round(frac(source.x) * kTerrainCoordRange) - kTerrainCoordOffset, source.y);
-	return ReflectionSourceKind(source) == 3u && all(worldXY >= -kTerrainCoordOffset) && all(worldXY < kTerrainCoordOffset);
+	worldXY = TerrainSourceCoordinates(source);
+	return TerrainSourceCoordinatesValid(source, worldXY);
 }
 
 #endif

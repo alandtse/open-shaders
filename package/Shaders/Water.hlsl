@@ -1027,11 +1027,11 @@ float4 RrWaterTerrain(float3 positionMS, float3 normal, float3 ray)
 		return 0;
 	float3 R = normalize(ray);
 	float3 origin = positionMS + FrameBuffer::CameraPosAdjust[0].xyz + normal * 8;
-	float hitT;
-	bool found;
-	[branch] if (RrWaterFlags & 64u) found = TraceReflectionTerrainBounded(RrWaterHeight, RrWaterBounds, RrWaterLinear, origin, R, RrWaterDistance, RrWaterSteps, hitT);
-	else found = TraceReflectionTerrain(RrWaterHeight, RrWaterLinear, origin, R, RrWaterDistance, RrWaterSteps, hitT);
-	if (!found)
+	float hitT = 0.0;
+	const bool useBounds = ReflectionTerrainBoundsReady(RrWaterHeight, RrWaterBounds, (RrWaterFlags & 64u) != 0u);
+	[branch] if (useBounds) hitT = TraceReflectionTerrainBounded(RrWaterHeight, RrWaterBounds, RrWaterLinear, origin, R, RrWaterDistance, RrWaterSteps);
+	else hitT = TraceReflectionTerrain(RrWaterHeight, RrWaterLinear, origin, R, RrWaterDistance, RrWaterSteps);
+	if (hitT <= 8.0)
 		return 0;
 	float3 hit = origin + R * hitT;
 	float3 n = ReflectionTerrainNormal(RrWaterHeight, RrWaterLinear, hit.xy, 1);

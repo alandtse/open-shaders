@@ -18,10 +18,10 @@ float4 TerrainReflection(float3 P, float3 N, float3 R, float roughness, out floa
 		return 0;
 	float3 d = TerrainRayDirectionWS(R);
 	float3 origin = TerrainRayOriginMS(P, N) + FrameBuffer::CameraPosAdjust[0].xyz;
-	bool found;
-	[branch] if (TerrainFlags & 64u) found = TraceReflectionTerrainBounded(TerrainHeight, TerrainBounds, samplerLinearClamp, origin, d, TerrainDistance, TerrainSteps, hitT);
-	else found = TraceReflectionTerrain(TerrainHeight, samplerLinearClamp, origin, d, TerrainDistance, TerrainSteps, hitT);
-	if (!found)
+	const bool useBounds = ReflectionTerrainBoundsReady(TerrainHeight, TerrainBounds, (TerrainFlags & 64u) != 0u);
+	[branch] if (useBounds) hitT = TraceReflectionTerrainBounded(TerrainHeight, TerrainBounds, samplerLinearClamp, origin, d, TerrainDistance, TerrainSteps);
+	else hitT = TraceReflectionTerrain(TerrainHeight, samplerLinearClamp, origin, d, TerrainDistance, TerrainSteps);
+	if (hitT <= 8.0)
 		return 0;
 	float3 hit = origin + d * hitT;
 	float3 normal = ReflectionTerrainNormal(TerrainHeight, samplerLinearClamp, hit.xy, max(1.0, hitT * roughness * roughness));

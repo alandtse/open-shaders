@@ -84,9 +84,9 @@ static const float kMaxSlope = 0.2;
 	SrcRadiance.GetDimensions(radianceSize.x, radianceSize.y);
 	const uint2 radianceExtent = min(radianceSize, FullSize);
 	float3 radiance = 0;
-	[unroll] for (uint k = 0; k < 4; ++k)
+	[unroll] for (uint radianceTap = 0; radianceTap < 4u; ++radianceTap)
 	{
-		const uint2 tap = min(dtid.xy * 2 + uint2(k & 1, k >> 1), radianceExtent - 1);
+		const uint2 tap = min(dtid.xy * 2 + uint2(radianceTap & 1u, radianceTap >> 1u), radianceExtent - 1);
 		radiance += Color::SceneGammaToLinear(PreExposure::Decode(SrcRadiance.Load(int3(tap, 0)).rgb));
 	}
 	radiance *= 0.25;

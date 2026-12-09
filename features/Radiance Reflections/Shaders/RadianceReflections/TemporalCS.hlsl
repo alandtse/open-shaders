@@ -32,39 +32,49 @@ struct Reprojection
 	float confidence;
 };
 
+// Return a value instead of threading decoded coordinates and heights through out parameters.
+bool TerrainHistoryMatches(float2 source, float2 previousSource, float hitT, float roughness)
+{
+	bool matches = false;
+	[branch] if (TerrainFlags & 1u)
+	{
+		const float2 nowXY = TerrainSourceCoordinates(source);
+		const float2 oldXY = TerrainSourceCoordinates(previousSource);
+		const float2 nowUV = ReflectionTerrainUV(nowXY);
+		const float2 oldUV = ReflectionTerrainUV(oldXY);
+		[branch] if (TerrainSourceCoordinatesValid(source, nowXY) && TerrainSourceCoordinatesValid(previousSource, oldXY) &&
+			ReflectionTerrainUVValid(nowUV) && ReflectionTerrainUVValid(oldUV))
+		{
+			const float nowZ = ReflectionTerrainHeightAtUV(TerrainHeight, samplerLinearClamp, nowUV);
+			const float oldZ = ReflectionTerrainHeightAtUV(TerrainHeight, samplerLinearClamp, oldUV);
+			const float terrainTolerance = max(32.0, hitT * max(0.02, roughness * roughness));
+			matches = length(float3(nowXY - oldXY, nowZ - oldZ)) < terrainTolerance;
+		}
+	}
+	return matches;
+}
+
 float HistoryMatch(int2 tap, float expectZ, float stillZ, float3 nWS, float tolerance, float2 source, float hitT, float roughness)
 {
-	float match = 0;
+	float match = 0.0;
 	[branch] if (all(tap >= 0) && all(tap < (int2)WorkSize))
 	{
-		if (PrevStats[tap].x <= 0)
-			return 0;
-		const float2 previousSource = PreviousSource[tap];
-		const uint kind = ReflectionSourceKind(source);
-		const uint oldKind = ReflectionSourceKind(previousSource);
-		// Stochastic screen/probe/cubemap contributions may trade dominance each frame.
-		// Terrain and position-aware capture histories must not mix with other sources.
-		bool sourceMatches = !(kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u));
-		if (sourceMatches && kind == 3u) {
-			// Separate the out-parameter calls from the boolean chain for FXC's definite assignment analysis.
-			float2 nowXY = 0.0, oldXY = 0.0;
-			float nowZ = 0.0, oldZ = 0.0;
-			const bool nowDecoded = DecodeTerrainSource(source, nowXY);
-			const bool oldDecoded = DecodeTerrainSource(previousSource, oldXY);
-			sourceMatches = (TerrainFlags & 1u) != 0u && nowDecoded && oldDecoded;
+		[branch] if (PrevStats[tap].x > 0.0)
+		{
+			const float2 previousSource = PreviousSource[tap];
+			const uint kind = ReflectionSourceKind(source);
+			const uint oldKind = ReflectionSourceKind(previousSource);
+			// Stochastic screen/probe/cubemap contributions may trade dominance each frame.
+			// Terrain and position-aware capture histories must not mix with other sources.
+			bool sourceMatches = !(kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u));
+			[branch] if (sourceMatches && kind == 3u)
+				sourceMatches = TerrainHistoryMatches(source, previousSource, hitT, roughness);
 			[branch] if (sourceMatches)
 			{
-				const bool nowValid = ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, nowXY, nowZ);
-				const bool oldValid = ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ);
-				const float terrainTolerance = max(32.0, hitT * max(0.02, roughness * roughness));
-				sourceMatches = nowValid && oldValid && length(float3(nowXY - oldXY, nowZ - oldZ)) < terrainTolerance;
+				const float prevZ = PrevDepth[tap];
+				const float change = min(abs(prevZ - expectZ), abs(prevZ - stillZ));
+				match = saturate(1.0 - change / tolerance) * saturate((dot(PrevNormalWS[tap].xyz, nWS) - 0.5) / 0.3);
 			}
-		}
-		[branch] if (sourceMatches)
-		{
-			const float prevZ = PrevDepth[tap];
-			const float change = min(abs(prevZ - expectZ), abs(prevZ - stillZ));
-			match = saturate(1.0 - change / tolerance) * saturate((dot(PrevNormalWS[tap].xyz, nWS) - 0.5) / 0.3);
 		}
 	}
 	return match;

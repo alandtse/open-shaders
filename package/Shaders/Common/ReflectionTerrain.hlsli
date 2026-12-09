@@ -8,14 +8,22 @@ float2 ReflectionTerrainUV(float2 xy)
 {
 	return xy * SharedData::terraOccSettings.Scale.xy + SharedData::terraOccSettings.Offset.xy;
 }
+bool ReflectionTerrainUVValid(float2 uv)
+{
+	return all(uv > 0.0) && all(uv < 1.0);
+}
+float ReflectionTerrainHeightAtUV(Texture2D<float> heights, SamplerState samp, float2 uv)
+{
+	return lerp(SharedData::terraOccSettings.ZRange.x, SharedData::terraOccSettings.ZRange.y, heights.SampleLevel(samp, uv, 0));
+}
 bool ReflectionTerrainHeight(Texture2D<float> heights, SamplerState samp, float2 xy, out float z)
 {
 	const float2 uv = ReflectionTerrainUV(xy);
-	z = 0;
-	if (any(uv <= 0) || any(uv >= 1))
-		return false;
-	z = lerp(SharedData::terraOccSettings.ZRange.x, SharedData::terraOccSettings.ZRange.y, heights.SampleLevel(samp, uv, 0));
-	return true;
+	const bool valid = ReflectionTerrainUVValid(uv);
+	z = 0.0;
+	[branch] if (valid)
+		z = ReflectionTerrainHeightAtUV(heights, samp, uv);
+	return valid;
 }
 float3 ReflectionTerrainNormal(Texture2D<float> heights, SamplerState samp, float2 xy, float footprint)
 {
@@ -31,52 +39,62 @@ float3 ReflectionTerrainNormal(Texture2D<float> heights, SamplerState samp, floa
 }
 // March in absolute world coordinates. Stop at the map edge; never treat missing height as a hit.
 // A geometric progression is approximate (thin ridges can be skipped), so keep the bound finite.
-bool TraceReflectionTerrain(Texture2D<float> heights, SamplerState samp, float3 origin, float3 ray, float maxDist, uint steps, out float hitT)
+// Both tracers return a hit distance greater than 8, or zero for a miss.
+float TraceReflectionTerrain(Texture2D<float> heights, SamplerState samp, float3 origin, float3 ray, float maxDist, uint steps)
 {
-	hitT = 0;
-	uint w, h;
+	uint w = 0u, h = 0u;
 	heights.GetDimensions(w, h);
 	if (w == 0 || h == 0 || maxDist <= 0 || steps == 0)
-		return false;
-	float height;
-	if (!ReflectionTerrainHeight(heights, samp, origin.xy, height) || origin.z < height - 8.0)
-		return false;
+		return 0.0;
+	const float2 originUV = ReflectionTerrainUV(origin.xy);
+	if (!ReflectionTerrainUVValid(originUV))
+		return 0.0;
+	const float height = ReflectionTerrainHeightAtUV(heights, samp, originUV);
+	if (origin.z < height - 8.0)
+		return 0.0;
 	if (ray.z >= 0 && origin.z >= SharedData::terraOccSettings.ZRange.y)
-		return false;
+		return 0.0;
 	float lo = 0, prevGap = origin.z - height;
 	float growth = pow(max(maxDist / 32.0, 1.0), rcp(max((float)steps - 1.0, 1.0)));
 	float t = min(32.0, maxDist);
+	float hitT = 0.0;
 	[loop] for (uint i = 0; i < steps; ++i)
 	{
-		float3 p = origin + t * ray;
-		if (!ReflectionTerrainHeight(heights, samp, p.xy, height))
+		const float3 p = origin + t * ray;
+		const float2 uv = ReflectionTerrainUV(p.xy);
+		if (!ReflectionTerrainUVValid(uv))
 			break;
-		float gap = p.z - height;
+		const float gap = p.z - ReflectionTerrainHeightAtUV(heights, samp, uv);
 		if (prevGap > 0 && gap <= 0) {
 			float hi = t;
 			if (hi <= 8.0)
-				return false;
+				break;
 			if (lo <= 8.0) {
 				const float3 cutoff = origin + ray * 8.0;
-				float cutoffHeight = 0.0;
-				if (!ReflectionTerrainHeight(heights, samp, cutoff.xy, cutoffHeight) || cutoff.z <= cutoffHeight)
-					return false;
+				const float2 cutoffUV = ReflectionTerrainUV(cutoff.xy);
+				if (!ReflectionTerrainUVValid(cutoffUV))
+					break;
+				if (cutoff.z <= ReflectionTerrainHeightAtUV(heights, samp, cutoffUV))
+					break;
 				lo = 8.0;
 			}
+			bool validBracket = true;
 			[unroll] for (uint j = 0; j < 5; ++j)
 			{
-				float mid = 0.5 * (lo + hi);
-				float3 q = origin + ray * mid;
-				float hz;
-				if (!ReflectionTerrainHeight(heights, samp, q.xy, hz))
-					return false;
-				if (q.z > hz)
-					lo = mid;
-				else
-					hi = mid;
+				const float mid = 0.5 * (lo + hi);
+				const float3 q = origin + ray * mid;
+				const float2 midUV = ReflectionTerrainUV(q.xy);
+				validBracket = validBracket && ReflectionTerrainUVValid(midUV);
+				[branch] if (validBracket)
+				{
+					if (q.z > ReflectionTerrainHeightAtUV(heights, samp, midUV))
+						lo = mid;
+					else
+						hi = mid;
+				}
 			}
-			hitT = hi;
-			return hitT > 8.0;
+			hitT = validBracket && hi > 8.0 ? hi : 0.0;
+			break;
 		}
 		prevGap = gap;
 		lo = t;
@@ -84,7 +102,7 @@ bool TraceReflectionTerrain(Texture2D<float> heights, SamplerState samp, float3 
 			break;
 		t = min(t * growth, maxDist);
 	}
-	return false;
+	return hitT;
 }
 // The bounds cover the bilinear cells whose lower texel is in a 16x16 tile.
 // The ray is advanced to actual cell/tile boundaries, not exponentially spaced samples.
@@ -99,40 +117,49 @@ float ReflectionBoundary(float2 texel, float2 selected, float2 velocity, float w
 }
 float ReflectionGap(Texture2D<float> heights, SamplerState samp, float3 p)
 {
-	float z;
-	return ReflectionTerrainHeight(heights, samp, p.xy, z) ? p.z - z : 1e30;
+	const float2 uv = ReflectionTerrainUV(p.xy);
+	float gap = 1e30;
+	[branch] if (ReflectionTerrainUVValid(uv))
+		gap = p.z - ReflectionTerrainHeightAtUV(heights, samp, uv);
+	return gap;
 }
-bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bounds, SamplerState samp,
-	float3 origin, float3 ray, float maxDist, uint steps, out float hitT)
+// Select the fallback before entering either trace. Do not query unbound bounds.
+bool ReflectionTerrainBoundsReady(Texture2D<float> heights, Texture2D<float> bounds, bool enabled)
 {
-	hitT = 0.0;
-	uint w, h, bw, bh;
+	[branch] if (!enabled)
+		return false;
+	uint w = 0u, h = 0u, bw = 0u, bh = 0u;
 	heights.GetDimensions(w, h);
 	bounds.GetDimensions(bw, bh);
-	if (w < 2u || h < 2u || bw != (w + 15u) / 16u || bh != (h + 15u) / 16u) {
-		// Keep the nested out parameter separate from this function's output for FXC.
-		float fallbackT = 0.0;
-		const bool found = TraceReflectionTerrain(heights, samp, origin, ray, maxDist, steps, fallbackT);
-		hitT = fallbackT;
-		return found;
-	}
-	float z;
-	if (!ReflectionTerrainHeight(heights, samp, origin.xy, z) || origin.z < z - 8.0 || steps == 0)
-		return false;
+	return w >= 2u && h >= 2u && bw == (w + 15u) / 16u && bh == (h + 15u) / 16u;
+}
+
+float TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bounds, SamplerState samp,
+	float3 origin, float3 ray, float maxDist, uint steps)
+{
+	uint w = 0u, h = 0u;
+	heights.GetDimensions(w, h);
+	const float2 originUV = ReflectionTerrainUV(origin.xy);
+	if (!ReflectionTerrainUVValid(originUV) || steps == 0u)
+		return 0.0;
+	const float z = ReflectionTerrainHeightAtUV(heights, samp, originUV);
+	if (origin.z < z - 8.0)
+		return 0.0;
 	if (ray.z >= 0 && origin.z >= SharedData::terraOccSettings.ZRange.y)
-		return false;
+		return 0.0;
 	float2 size = float2(w, h);
 	float2 start = ReflectionTerrainUV(origin.xy) * size - 0.5;
 	float2 velocity = ray.xy * SharedData::terraOccSettings.Scale.xy * size;
 	// Bound the segment to the valid bilinear interior. No interpolation with an absent map texel.
 	if (any(start < 0) || any(start >= size - 1))
-		return false;
+		return 0.0;
 	float2 mapBoundary = velocity > 0 ? size - 1 : 0;
 	float2 mapExit = (mapBoundary - start) / (abs(velocity) > 1e-9 ? velocity : 1.0);
 	mapExit = abs(velocity) > 1e-9 ? max(mapExit, 0.0) : 1e30;
 	maxDist = min(maxDist, min(mapExit.x, mapExit.y));
 	float t = 0;
 	uint fine = 0;
+	float hitT = 0.0;
 	[loop] for (uint i = 0; i < steps * 4 && t < maxDist; ++i)
 	{
 		// Directional epsilon only selects the cell on the forward side of a boundary.
@@ -165,10 +192,10 @@ bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bo
 			float lo = t;
 			// Resolve the self-hit cutoff even if the bracket is already narrower than the tolerance.
 			if (hi <= 8.0)
-				return false;
+				break;
 			if (lo <= 8.0) {
 				if (ReflectionGap(heights, samp, origin + ray * 8.0) <= 0.0)
-					return false;
+					break;
 				lo = 8.0;
 			}
 			[loop] for (uint j = 0; j < 24 && hi - lo > 0.25; ++j)
@@ -179,14 +206,14 @@ bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bo
 				else
 					hi = mid;
 			}
-			hitT = hi;
-			return hitT > 8.0;
+			hitT = hi > 8.0 ? hi : 0.0;
+			break;
 		}
 		if (end <= t)
 			break;
 		t = end;
 	}
-	return false;
+	return hitT;
 }
 float3 ReflectionTerrainAlbedo(Texture2D<float4> map, float2 absoluteXY, int2 originCell, float fallback)
 {
