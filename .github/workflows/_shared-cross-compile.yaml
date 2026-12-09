@@ -71,11 +71,9 @@ jobs:
                   # wine64 named explicitly: with i386 multiarch on, apt can satisfy `wine` from
                   # wine32:i386 alone, leaving no 64-bit loader (x86-64 PEs fail "Bad EXE format").
                   sudo apt-get install -y ninja-build nasm wine wine64 wine32:i386 g++ lsb-release wget gnupg software-properties-common
-                  # Ubuntu noble already ships Clang 20 natively; installing from
-                  # apt.llvm.org (the old llvm.sh path) pulls a conflicting libllvm20
-                  # build and apt refuses the transaction. MSVC 14.51's STL headers
-                  # hard-require Clang 20+ (static_assert STL1000).
-                  sudo apt-get install -y clang-20 clang-tools-20 lld-20 llvm-20 libclang-common-20-dev
+                  # Clang major.minor must match CommonLibVR's clang-cl prebuilt (22.1) or Prebuilt.cmake
+                  # rejects the bundle and compiles CommonLib from source.
+                  sudo apt-get install -y clang-22 clang-tools-22 lld-22 llvm-22 libclang-common-22-dev
 
             # Create the prefix here: left implicit, its first-run setup races the
             # shader/header-generation steps that trigger it and fails half-initialized.
