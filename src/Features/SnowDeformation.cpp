@@ -2215,8 +2215,8 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			const uint64_t now = gatherFrame.load(std::memory_order_relaxed);
 			// A readback belongs to the support at submission, not the current item position.
 			sampled = sample != measuredBlanket.end() && sample->second.support == support.key &&
-			                     SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
-									 sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
+			          SnowDeformationMath::ObjectProbeMatches(sample->second.frame, now, kBlanketSampleFrames,
+						  sample->second.x - probe.x, sample->second.y - probe.y, sample->second.landZ - landZ);
 			blanket = SnowDeformationMath::MeasuredBlanket(sampled, sampled ? sample->second.frame : 0, now, kBlanketSampleFrames, sampled ? sample->second.raise : 0.0f, carve);
 			if (blanket > 0.0f) {
 				depression = std::clamp(sample->second.depression, 0.0f, blanket);
@@ -2272,7 +2272,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 			// Use the gather-owned material summary to retain authored/soft ground.
 			const float reach = std::max(contact.radius, contact.halfWidth) * (1.0f + 2.0f * kRimWidth);
 			const bool dryRigid = noSnow && contact.key == support.key &&
-				!GatherTerrainMayRespond(contact.stampCentre.x - reach, contact.stampCentre.y - reach, contact.stampCentre.x + reach, contact.stampCentre.y + reach);
+			                      !GatherTerrainMayRespond(contact.stampCentre.x - reach, contact.stampCentre.y - reach, contact.stampCentre.x + reach, contact.stampCentre.y + reach);
 			if (!SnowDeformationMath::PressesSnow(dryRigid, weightScale, kMinWeightScale))
 				continue;
 			float stampDepth = depth * weightScale * pressFactor;
@@ -3192,7 +3192,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		}
 		const bool melt = stamp.kind == kKindMelt;
 		const float possibleBlanketBound = melt ? std::max(-stamp.rim, 2.0f * kActiveEpsilon) :
-			std::max(stamp.depth * (1.0f + kChurn) + stampCarve, stamp.rim * (1.0f + kRimNoise));
+		                                          std::max(stamp.depth * (1.0f + kChurn) + stampCarve, stamp.rim * (1.0f + kRimNoise));
 		const float terrainBound = !wade && !melt ? std::max(stamp.depth * maxDepth * (1.0f + kChurn), stamp.rim * maxRim * (1.0f + kRimNoise)) : 0.0f;
 
 		updateParams.Stamps[i] = { localX, localY, stamp.radius, stamp.depth };
@@ -3224,7 +3224,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 				const uint8_t tileMask = CoverageMask(tileLowX, tileLowY, tileHighX, tileHighY);
 				const uint8_t receivingMask = stampMask & (tileMask != 0 ? tileMask : coverageMask);
 				const bool snowPossible = (blanketActive && blanketHeight > 0.0f && ((tileMask != 0 ? tileMask : coverageMask) & 1u) != 0) ||
-					(a_gateSnowCover && ProceduralSnowMayRespond(tileLowX, tileLowY, tileHighX, tileHighY));
+				                          (a_gateSnowCover && ProceduralSnowMayRespond(tileLowX, tileLowY, tileHighX, tileHighY));
 				const float blanketBound = snowPossible ? possibleBlanketBound : 0.0f;
 				if (blanketBound <= 0.0f && (receivingMask == 0 || terrainBound <= 0.0f))
 					continue;
@@ -3507,7 +3507,7 @@ void SnowDeformation::UpdateField()
 		for (size_t kind = 0; kind < 7; ++kind)
 			terrainPossible = terrainPossible || ((mask & (1u << kind)) != 0 && surfaceResponse[kind].x > 0.0f);
 		const bool proceduralPossible = snowCover && ProceduralSnowMayRespond(x + std::min(0.0f, -stamp.motionX) - reach, y + std::min(0.0f, -stamp.motionY) - reach,
-			x + std::max(0.0f, -stamp.motionX) + reach, y + std::max(0.0f, -stamp.motionY) + reach);
+														 x + std::max(0.0f, -stamp.motionX) + reach, y + std::max(0.0f, -stamp.motionY) + reach);
 		const bool snowPossible = mask != 0 && ((blanketActive && blanketHeight > 0.0f && (mask & 1u) != 0) || proceduralPossible);
 		const float wade = stamp.kind == kKindWade ? blanketHeight - stamp.clearance : 0.0f;
 		if (stamp.kind != kKindProbe && ((!terrainPossible && !snowPossible) || std::max({ stamp.depth, stamp.rim, wade }) < kActiveEpsilon)) {

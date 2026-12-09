@@ -59,10 +59,13 @@
 		const float2 dy = float2(0.0, gradientStep);
 		// Inactive tiles still have physical blanket slopes, including at its edges.
 		// The activity map includes the filtering halo of neighbouring field tiles.
-		[branch] if (fieldActive) {
+		[branch] if (fieldActive)
+		{
 			gradient = float2(SampleDisplacement(windowPosition + dx) - SampleDisplacement(windowPosition - dx),
 				SampleDisplacement(windowPosition + dy) - SampleDisplacement(windowPosition - dy));
-		} else {
+		}
+		else
+		{
 			gradient = float2(BlanketAt(windowPosition + dx) - BlanketAt(windowPosition - dx),
 				BlanketAt(windowPosition + dy) - BlanketAt(windowPosition - dy));
 		}
