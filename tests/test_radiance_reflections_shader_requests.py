@@ -164,9 +164,10 @@ class RadianceReflectionsTests(unittest.TestCase):
         capture = (ROOT/'package/Shaders/Common/ReflectionCapture.hlsli').read_text()
         runtime = (ROOT/'src/Features/RadianceReflections.cpp').read_text()
         dc = (ROOT/'src/Features/DynamicCubemaps.cpp').read_text()
-        self.assertIn('originMS-captureDelta',capture)
-        self.assertIn('color.a<0.9 || age>=30',capture)
-        self.assertIn('dot(normalize(hit),query)<0.98',capture)
+        # Check the expressions, not clang-format's choice of operator spacing.
+        self.assertRegex(capture, r'\boriginMS\s*-\s*captureDelta\b')
+        self.assertRegex(capture, r'\bcolor\.a\s*<\s*0\.9\s*\|\|\s*age\s*>=\s*30\b')
+        self.assertRegex(capture, r'\bdot\(normalize\(hit\),\s*query\)\s*<\s*0\.98\b')
         self.assertIn('dc.captureWorld[0] != world',runtime)
         self.assertIn('dc.resetCapture[0]',runtime)
         self.assertIn('envCapturePositionTexture',runtime)
