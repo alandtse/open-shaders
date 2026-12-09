@@ -29,6 +29,12 @@ class SpdlogDependencyTests(unittest.TestCase):
         }
         self.assertEqual(check.spdlog_dependency(manifest), (False, ["wchar"]))
 
+    def test_any_default_declaration_enables_defaults(self):
+        manifest = {
+            "dependencies": [{"name": "spdlog", "default-features": False}, "spdlog"],
+        }
+        self.assertEqual(check.spdlog_dependency(manifest), (True, []))
+
     def test_missing_spdlog_is_none(self):
         self.assertIsNone(check.spdlog_dependency({"dependencies": ["fmt"]}))
 

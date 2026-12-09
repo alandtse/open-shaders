@@ -28,7 +28,7 @@ def spdlog_dependency(manifest):
                 dependency = {"name": "spdlog"}
             if isinstance(dependency, dict) and dependency.get("name") == "spdlog":
                 wants_default = dependency.get("default-features", True)
-                default_features = wants_default if default_features is None else default_features and wants_default
+                default_features = wants_default if default_features is None else default_features or wants_default
                 features.update(
                     feature if isinstance(feature, str) else feature["name"]
                     for feature in dependency.get("features", [])
