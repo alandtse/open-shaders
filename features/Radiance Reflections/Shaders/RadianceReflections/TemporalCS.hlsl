@@ -44,21 +44,28 @@ float HistoryMatch(int2 tap, float expectZ, float stillZ, float3 nWS, float tole
 		const uint oldKind = ReflectionSourceKind(previousSource);
 		// Stochastic screen/probe/cubemap contributions may trade dominance each frame.
 		// Terrain and position-aware capture histories must not mix with other sources.
-		if (kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u))
-			return 0;
-		if (kind == 3u) {
-			float2 nowXY, oldXY;
-			float nowZ, oldZ;
-			if (!(TerrainFlags & 1u) || !DecodeTerrainSource(source, nowXY) || !DecodeTerrainSource(previousSource, oldXY) ||
-				!ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, nowXY, nowZ) || !ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ))
-				return 0;
-			const float terrainTolerance = max(32.0, hitT * max(0.02, roughness * roughness));
-			if (length(float3(nowXY - oldXY, nowZ - oldZ)) >= terrainTolerance)
-				return 0;
+		bool sourceMatches = !(kind != oldKind && (kind == 3u || oldKind == 3u || kind == 5u || oldKind == 5u || kind == 4u || oldKind == 4u));
+		if (sourceMatches && kind == 3u) {
+			// Separate the out-parameter calls from the boolean chain for FXC's definite assignment analysis.
+			float2 nowXY = 0.0, oldXY = 0.0;
+			float nowZ = 0.0, oldZ = 0.0;
+			const bool nowDecoded = DecodeTerrainSource(source, nowXY);
+			const bool oldDecoded = DecodeTerrainSource(previousSource, oldXY);
+			sourceMatches = (TerrainFlags & 1u) != 0u && nowDecoded && oldDecoded;
+			[branch] if (sourceMatches)
+			{
+				const bool nowValid = ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, nowXY, nowZ);
+				const bool oldValid = ReflectionTerrainHeight(TerrainHeight, samplerLinearClamp, oldXY, oldZ);
+				const float terrainTolerance = max(32.0, hitT * max(0.02, roughness * roughness));
+				sourceMatches = nowValid && oldValid && length(float3(nowXY - oldXY, nowZ - oldZ)) < terrainTolerance;
+			}
 		}
-		const float prevZ = PrevDepth[tap];
-		const float change = min(abs(prevZ - expectZ), abs(prevZ - stillZ));
-		match = saturate(1.0 - change / tolerance) * saturate((dot(PrevNormalWS[tap].xyz, nWS) - 0.5) / 0.3);
+		[branch] if (sourceMatches)
+		{
+			const float prevZ = PrevDepth[tap];
+			const float change = min(abs(prevZ - expectZ), abs(prevZ - stillZ));
+			match = saturate(1.0 - change / tolerance) * saturate((dot(PrevNormalWS[tap].xyz, nWS) - 0.5) / 0.3);
+		}
 	}
 	return match;
 }

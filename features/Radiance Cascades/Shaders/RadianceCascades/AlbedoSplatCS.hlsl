@@ -29,10 +29,10 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 	if (gi == 0) {
 		gKeyThread = 64;
-		[unroll] for (uint c = 0; c < 5; ++c)
-			gSum[c] = 0;
-		[unroll] for (uint c = 0; c < 4; ++c)
-			gScreen[c] = 0;
+		[unroll] for (uint sumChannel = 0; sumChannel < 5u; ++sumChannel)
+			gSum[sumChannel] = 0;
+		[unroll] for (uint screenChannel = 0; screenChannel < 4u; ++screenChannel)
+			gScreen[screenChannel] = 0;
 	}
 	GroupMemoryBarrierWithGroupSync();
 
@@ -69,12 +69,12 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 	GroupMemoryBarrierWithGroupSync();
 
 	const bool hasKey = gKeyThread < 64;
-	[unroll] for (uint c = 0; c < 4; ++c)
-		InterlockedAdd(gScreen[c], screen[c]);
+	[unroll] for (uint accumulateChannel = 0; accumulateChannel < 4u; ++accumulateChannel)
+		InterlockedAdd(gScreen[accumulateChannel], screen[accumulateChannel]);
 	if (valid) {
 		if (all(cell == gKeyCell)) {
-			[unroll] for (uint c = 0; c < 4; ++c)
-				InterlockedAdd(gSum[c], value[c]);
+			[unroll] for (uint cellChannel = 0; cellChannel < 4u; ++cellChannel)
+				InterlockedAdd(gSum[cellChannel], value[cellChannel]);
 			InterlockedAdd(gSum[4], raw);
 		} else
 			AddToCell(cell, value, raw);
@@ -83,7 +83,7 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 	if (gi == 0) {
 		if (hasKey)
 			AddToCell(gKeyCell, uint4(gSum[0], gSum[1], gSum[2], gSum[3]), gSum[4]);
-		[unroll] for (uint c = 0; c < 4; ++c)
-			InterlockedAdd(OutSplat[uint2(c, kAlbedoCells)], gScreen[c]);
+		[unroll] for (uint outputChannel = 0; outputChannel < 4u; ++outputChannel)
+			InterlockedAdd(OutSplat[uint2(outputChannel, kAlbedoCells)], gScreen[outputChannel]);
 	}
 }

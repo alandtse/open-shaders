@@ -199,7 +199,8 @@ float RelativeSlope(float centre, float before, float after)
 		}
 	}
 	const float coverage = dot(surface, float4(0.25, 0.25, 0.25, 0.25));
-	if (any(isnan(radiance)) || any(isinf(radiance)))
+	// Test the IEEE-754 exponent directly so FXC's finite-math assumptions cannot remove the guard.
+	if (any((asuint(radiance) & 0x7f800000u) == 0x7f800000u))
 		radiance = 0;
 	OutRadiance[dtid.xy] = float4(min(max(radiance, 0), 65504.0) * coverage, coverage);
 }

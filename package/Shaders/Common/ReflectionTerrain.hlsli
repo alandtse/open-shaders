@@ -96,12 +96,17 @@ float ReflectionGap(Texture2D<float> heights, SamplerState samp, float3 p)
 bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bounds, SamplerState samp,
 	float3 origin, float3 ray, float maxDist, uint steps, out float hitT)
 {
+	hitT = 0.0;
 	uint w, h, bw, bh;
 	heights.GetDimensions(w, h);
 	bounds.GetDimensions(bw, bh);
-	if (w < 2 || h < 2 || bw != (w + 15) / 16 || bh != (h + 15) / 16)
-		return TraceReflectionTerrain(heights, samp, origin, ray, maxDist, steps, hitT);
-	hitT = 0;
+	if (w < 2u || h < 2u || bw != (w + 15u) / 16u || bh != (h + 15u) / 16u) {
+		// Keep the nested out parameter separate from this function's output for FXC.
+		float fallbackT = 0.0;
+		const bool found = TraceReflectionTerrain(heights, samp, origin, ray, maxDist, steps, fallbackT);
+		hitT = fallbackT;
+		return found;
+	}
 	float z;
 	if (!ReflectionTerrainHeight(heights, samp, origin.xy, z) || origin.z < z - 8.0 || steps == 0)
 		return false;
@@ -210,7 +215,7 @@ float3 ShadeReflectionTerrain(float3 n, float3 albedo, float visibility, float3 
 		uint3 dims = max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1));
 		float3 volume = max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5);
 		float3 cell = (positionMS + n * 32 - SharedData::skylightingSettings.PosOffset.xyz) / volume * dims + dims * 0.5;
-		if (all(cell >= 0) && all(cell < dims)) {
+		if (all(cell >= 0.0) && all(cell < (float3)dims)) {
 			float3 grid = cell - 0.5;
 			int3 base = (int3)floor(grid);
 			float3 f = frac(grid);
