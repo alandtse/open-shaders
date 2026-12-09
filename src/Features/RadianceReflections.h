@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/RadiancePassBindings.h"
 #include <atomic>
 
 /// Stochastic screen-space GGX reflections with temporal and spatial reconstruction.
@@ -132,7 +133,7 @@ private:
 		float capturePadding;
 	};
 	static_assert(sizeof(WaterCB) == 48);
-	static constexpr uint kWaterSlots[6] = { 12, 13, 23, 24, 27, 28 };
+	static constexpr auto kWaterSlots = RadiancePassBindings::WaterSlots;
 	winrt::com_ptr<ID3D11ShaderResourceView> waterBindings[6];
 	winrt::com_ptr<ID3D11Buffer> waterBoundCB;
 	winrt::com_ptr<ID3D11SamplerState> waterSamplers[2];

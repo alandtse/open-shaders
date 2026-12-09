@@ -4,18 +4,16 @@
 #include "Deferred.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
-#include "Features/PhysicalSky.h"
-#include "Features/RadianceCascades.h"
-#include "Features/ScreenSpaceGI.h"
-#include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
+#include "Utils/EnvironmentLightingInputs.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
+#include "Utils/RadiancePassBindings.h"
 #include "Utils/RenderExtent.h"
 #include "Utils/UI.h"
 
@@ -326,7 +324,7 @@ void RadianceReflections::CompileShaders()
 	std::vector<std::pair<const char*, const char*>> envDefines;
 	if (globals::features::ibl.loaded)
 		envDefines.push_back({ "IBL", "" });
-	if (globals::features::physicalSky.loaded)
+	if (EnvironmentLighting::HasAtmosphereShaders())
 		envDefines.push_back({ "PHYSICAL_SKY", "" });
 	traceCS = compile(L"Data\\Shaders\\RadianceReflections\\TraceCS.hlsl");
 	resolveCS = compile(L"Data\\Shaders\\RadianceReflections\\ResolveCS.hlsl", envDefines);
@@ -359,8 +357,7 @@ void RadianceReflections::BuildHiZMips()
 
 bool RadianceReflections::Reflects() const
 {
-	const auto& ssgi = globals::features::screenSpaceGI;
-	return loaded && !globals::game::isVR && settings.Enabled && ShadersReady() && globals::features::dynamicCubemaps.loaded && !(ssgi.loaded && ssgi.settings.Enabled && ssgi.IsSpecularGIActive());
+	return loaded && !globals::game::isVR && settings.Enabled && ShadersReady() && globals::features::dynamicCubemaps.loaded && !EnvironmentLighting::HasOpaqueSpecularGI();
 }
 
 ID3D11ShaderResourceView* RadianceReflections::GetCompositeSRV() const
@@ -373,11 +370,9 @@ bool RadianceReflections::GetCaptureSources(ID3D11ShaderResourceView*& position,
 	const auto& dc = globals::features::dynamicCubemaps;
 	position = raw = nullptr;
 	const void* world = globals::game::tes ? (globals::game::tes->interiorCell ? (const void*)globals::game::tes->interiorCell : (const void*)globals::game::tes->GetRuntimeData2().worldSpace) : nullptr;
-	if (!world || dc.captureWorld[0] != world)
-		return false;
-	if (!settings.CaptureParallax || !dc.loaded || !dc.cubemapValid[0] || dc.resetCapture[0] ||
-		!dc.envCapturePositionTexture || !dc.envCaptureRawTexture || !globals::game::shadowState ||
-		globals::state->timer < dc.previousCaptureTime[0] || globals::state->timer - dc.previousCaptureTime[0] >= 30.0f)
+	if (!RadiancePassBindings::CaptureReady(world, dc.captureWorld[0], settings.CaptureParallax && dc.loaded && dc.cubemapValid[0], dc.resetCapture[0],
+			dc.envCapturePositionTexture && dc.envCaptureRawTexture && globals::game::shadowState,
+			globals::state->timer, dc.previousCaptureTime[0]))
 		return false;
 	auto eye = Util::GetEyePosition(0);
 	const auto& prev = dc.cameraPreviousPosAdjust[0];
@@ -552,24 +547,20 @@ void RadianceReflections::Draw()
 	cb.FrameIndex = globals::state->frameCount;
 	cb.SpatialStep = 1;
 	// Radiance Cascades draws before this, so its probe sources are this frame's.
-	const auto& rc = globals::features::radianceCascades;
-	const RadianceCascades::ProbeSources noProbes{};
-	const auto& probes = rc.loaded && rc.settings.Enabled && rc.GetProbeSources().frame == frame ? rc.GetProbeSources() : noProbes;
+	const auto probes = EnvironmentLighting::GetIndirectProbes(frame);
 	// RC's resolved GI lights rough surfaces: stable, because RC's screen cascades and temporal resolve
 	// carry it, where the world probes alone drift as their surface cache ages out of view.
-	ID3D11ShaderResourceView* rcLight = settings.WorldProbes && &probes != &noProbes ? rc.GetCompositeSRV() : nullptr;
+	ID3D11ShaderResourceView* rcLight = settings.WorldProbes ? probes.composite : nullptr;
 	cb.ProbeFlags = settings.WorldProbes ? ((probes.interiorInfo ? 1u : 0u) | (probes.farLayer && probes.farSky > 0.0f ? 2u : 0u) | (rcLight ? 4u : 0u)) : 0u;
 	auto& terrain = globals::features::terrainShadows;
 	const bool terrainReady = settings.Terrain && !Util::IsInterior() && terrain.loaded && terrain.IsHeightMapReady() && terrain.texHeightMap;
 	ID3D11ShaderResourceView* terrainHeight = terrainReady ? terrain.texHeightMap->srv.get() : nullptr;
 	ID3D11ShaderResourceView* terrainShadow = terrainReady && terrain.IsShadowMapReady() ? terrain.texShadowHeight->srv.get() : nullptr;
-	auto& sky = globals::features::skylighting;
-	ID3D11ShaderResourceView* sunProbes = terrainReady && sky.loaded && sky.IsShadowDataReady() && sky.texShadowVisibility ? sky.texShadowVisibility->srv.get() : nullptr;
+	ID3D11ShaderResourceView* sunProbes = terrainReady ? EnvironmentLighting::GetSunVisibilityProbes() : nullptr;
 	auto& ibl = globals::features::ibl;
 	const bool envIBL = terrainReady && ibl.loaded && ibl.dynamicIBLValid && ibl.envIBLTexture && ibl.skyIBLTexture;
 	ID3D11ShaderResourceView* iblViews[2] = { envIBL ? ibl.envIBLTexture->srv.get() : nullptr, envIBL ? ibl.skyIBLTexture->srv.get() : nullptr };
-	auto& physSky = globals::features::physicalSky;
-	ID3D11ShaderResourceView* sunTr = terrainReady && physSky.IsRendering() && physSky.texTrLut ? physSky.texTrLut->srv.get() : nullptr;
+	ID3D11ShaderResourceView* sunTr = terrainReady ? EnvironmentLighting::GetSunTransmittance() : nullptr;
 	cb.TerrainFlags = (terrainHeight ? 1u : 0u) | (terrainShadow ? 2u : 0u) | (probes.albedoMap ? 4u : 0u) | (sunProbes ? 8u : 0u) | (envIBL ? 16u : 0u) | (sunTr ? 32u : 0u);
 	cb.TerrainDistance = settings.TerrainDistance;
 	cb.TerrainRoughness = settings.TerrainRoughness;
@@ -784,7 +775,7 @@ void RadianceReflections::ClearWaterBindings()
 			continue;
 		winrt::com_ptr<ID3D11ShaderResourceView> currentView;
 		context->PSGetShaderResources(kWaterSlots[i], 1, currentView.put());
-		if (currentView.get() == waterBindings[i].get()) {
+		if (RadiancePassBindings::OwnsBinding(currentView.get(), waterBindings[i].get())) {
 			ID3D11ShaderResourceView* empty = nullptr;
 			context->PSSetShaderResources(kWaterSlots[i], 1, &empty);
 		}
@@ -795,7 +786,7 @@ void RadianceReflections::ClearWaterBindings()
 		for (uint i = 0; i < 2; ++i) {
 			winrt::com_ptr<ID3D11SamplerState> bound;
 			context->PSGetSamplers(slots[i], 1, bound.put());
-			if (bound.get() == waterSamplers[i].get()) {
+			if (RadiancePassBindings::OwnsBinding(bound.get(), waterSamplers[i].get())) {
 				ID3D11SamplerState* empty = nullptr;
 				context->PSSetSamplers(slots[i], 1, &empty);
 			}
@@ -805,7 +796,7 @@ void RadianceReflections::ClearWaterBindings()
 	if (waterBoundCB) {
 		winrt::com_ptr<ID3D11Buffer> currentCB;
 		context->PSGetConstantBuffers(9, 1, currentCB.put());
-		if (currentCB.get() == waterBoundCB.get()) {
+		if (RadiancePassBindings::OwnsBinding(currentCB.get(), waterBoundCB.get())) {
 			ID3D11Buffer* empty = nullptr;
 			context->PSSetConstantBuffers(9, 1, &empty);
 		}
@@ -837,9 +828,7 @@ void RadianceReflections::OnDraw()
 	cb.farBounce = 0.2f;
 	if (ready) {
 		cb.flags |= 1u;
-		const auto& rc = globals::features::radianceCascades;
-		if (rc.loaded && rc.settings.Enabled && rc.GetProbeSources().frame == globals::state->frameCount) {
-			const auto& probes = rc.GetProbeSources();
+		if (const auto probes = EnvironmentLighting::GetIndirectProbes(globals::state->frameCount); probes.valid) {
 			views[1] = probes.albedoMap;
 			cb.farBounce = probes.farBounce;
 			std::copy(std::begin(probes.albedoOrigin), std::end(probes.albedoOrigin), cb.albedoOrigin);
@@ -852,16 +841,13 @@ void RadianceReflections::OnDraw()
 			cb.flags |= 2u;
 		if (views[1])
 			cb.flags |= 4u;
-		const auto& sky = globals::features::skylighting;
-		if (sky.loaded && sky.IsShadowDataReady() && sky.texShadowVisibility) {
-			views[5] = sky.texShadowVisibility->srv.get();
+		if ((views[5] = EnvironmentLighting::GetSunVisibilityProbes())) {
 			cb.flags |= 8u;
 		}
 		const auto& ibl = globals::features::ibl;
 		if (ibl.loaded && ibl.dynamicIBLValid && ibl.envIBLTexture && ibl.skyIBLTexture)
 			cb.flags |= 16u;
-		const auto& ps = globals::features::physicalSky;
-		if (ps.IsRendering() && ps.texTrLut)
+		if (EnvironmentLighting::GetSunTransmittance())
 			cb.flags |= 32u;
 	}
 	if (enabled && GetCaptureSources(views[3], views[4], cb.captureDelta))

@@ -8,6 +8,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/EnvironmentLightingInputs.h"
 #include "VanillaBinding.h"
 #include "WaterReflectionSchedule.h"
 
@@ -30,6 +31,46 @@
 #include "Features/Wind/Wind.h"
 
 #include "Hooks.h"
+
+namespace EnvironmentLighting
+{
+	bool HasProbeShaders() { return globals::features::skylighting.loaded; }
+	bool HasAtmosphereShaders() { return globals::features::physicalSky.loaded; }
+
+	bool HasOpaqueSpecularGI()
+	{
+		const auto& gi = globals::features::screenSpaceGI;
+		return gi.loaded && gi.settings.Enabled && gi.IsSpecularGIActive();
+	}
+
+	bool NeedsReflectionAlbedo()
+	{
+		const auto& reflections = globals::features::radianceReflections;
+		return reflections.loaded && reflections.settings.Enabled && (reflections.settings.Terrain || reflections.settings.WaterTerrain);
+	}
+
+	ID3D11ShaderResourceView* GetSunVisibilityProbes()
+	{
+		const auto& sky = globals::features::skylighting;
+		return sky.loaded && sky.IsShadowDataReady() && sky.texShadowVisibility ? sky.texShadowVisibility->srv.get() : nullptr;
+	}
+
+	ID3D11ShaderResourceView* GetSunTransmittance()
+	{
+		const auto& sky = globals::features::physicalSky;
+		return sky.IsRendering() && sky.texTrLut ? sky.texTrLut->srv.get() : nullptr;
+	}
+
+	ProbeSources GetIndirectProbes(uint frame)
+	{
+		const auto& gi = globals::features::radianceCascades;
+		if (!gi.loaded || !gi.settings.Enabled || !gi.GetProbeSources().valid || gi.GetProbeSources().frame != frame)
+			return {};
+		auto result = gi.GetProbeSources();
+		result.composite = gi.GetCompositeSRV();
+		return result;
+	}
+}
 
 #ifdef TRACY_ENABLE
 #	include <optional>

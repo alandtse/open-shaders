@@ -4,9 +4,6 @@
 
 #include "Deferred.h"
 #include "Features/IBL.h"
-#include "Features/PhysicalSky.h"
-#include "Features/RadianceReflections.h"
-#include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -15,6 +12,7 @@
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
+#include "Utils/RadiancePassBindings.h"
 #include "Utils/RenderExtent.h"
 #include "Utils/UI.h"
 
@@ -886,11 +884,11 @@ void RadianceCascades::CompileShaders()
 		return cs;
 	};
 	std::vector<std::pair<const char*, const char*>> environmentDefines;
-	if (globals::features::skylighting.loaded)
+	if (EnvironmentLighting::HasProbeShaders())
 		environmentDefines.push_back({ "SKYLIGHTING", "" });
 	if (globals::features::ibl.loaded)
 		environmentDefines.push_back({ "IBL", "" });
-	if (globals::features::physicalSky.loaded)
+	if (EnvironmentLighting::HasAtmosphereShaders())
 		environmentDefines.push_back({ "PHYSICAL_SKY", "" });
 	prepCS = compile(L"Data\\Shaders\\RadianceCascades\\PrepCS.hlsl", environmentDefines);
 	cascadeCS = compile(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", environmentDefines);
@@ -981,7 +979,7 @@ RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 	return { replace ? 1u : 0u, replace ? kept : 1.0f, { previousFullSize[0], previousFullSize[1] } };
 }
 
-void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylighting)
+bool RadianceCascades::PrepareFrame(bool a_ssgiActive, const SkylightingInputs& skylighting)
 {
 	probeSources = {};
 	if (ssgiActive != a_ssgiActive) {
@@ -996,21 +994,21 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		if (resourcesReady)
 			ReleaseResources();
 		allocationFailed = false;
-		return;
+		return false;
 	}
 	if (!ShadersReady() || globals::state->IsMainLoadingOrFlatMapOpen() || globals::state->isMapMenuOpen) {
 		hasHistory = false;
 		interiorNeedsReset = true;
-		return;
+		return false;
 	}
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	auto* mainTexture = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture;
 	if (!mainTexture)
-		return;
+		return false;
 	mainTexture->GetDesc(Util::AsW32(&mainDesc));
 	if (Util::IsMinimizedExtent(mainDesc.Width, mainDesc.Height)) {
 		hasHistory = false;
-		return;
+		return false;
 	}
 	if (resourcesReady && (texPacked->desc.Width != mainDesc.Width || texPacked->desc.Height != mainDesc.Height)) {
 		ReleaseResources();
@@ -1022,18 +1020,23 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		allocationExtent[1] = mainDesc.Height;
 	}
 	if (!EnsureResources())
-		return;
+		return false;
 	if (queuedHistoryReset.exchange(false, std::memory_order_acq_rel) || globals::state->ShouldResetHistory()) {
 		albedoMapValid = false;
 		hasHistory = false;
 		interiorNeedsReset = true;
 	}
+	return true;
+}
+
+void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylighting)
+{
+	if (!PrepareFrame(a_ssgiActive, skylighting))
+		return;
 
 	CS_GPU_PASS("RadianceCascades::Draw");
 
 	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	auto rts = renderer->GetRuntimeData().renderTargets;
 
 	// Dynamic resolution: the engine draws into the top-left of its targets.
 	const float2 fullSize{ (float)texPacked->desc.Width, (float)texPacked->desc.Height };
@@ -1101,37 +1104,10 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	cb.RcpTextureSize[1] = 1.0f / outputSize[1];
 	cb.FullSize[0] = fullW;
 	cb.FullSize[1] = fullH;
-	// Optional layers allocate only when used. On failure retain the near layer.
-	if (settings.FarLayer && farCS && skyAvailable && !Util::IsInterior()) {
-		try {
-			SetupFarResources(skylighting);
-		} catch (...) {
-			texFar.reset();
-			settings.FarLayer = false;
-			logger::warn("[RadianceCascades] Far layer allocation failed; disabled");
-		}
-	} else if (!settings.FarLayer) {
-		texFar.reset();
-	}
-	if (settings.InteriorLayer && Util::IsInterior() && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && !interiorKeys) {
-		try {
-			SetupInteriorResources();
-		} catch (...) {
-			interiorKeys.reset();
-			interiorAccums.reset();
-			interiorBins.reset();
-			interiorProbes.reset();
-			interiorCycles.reset();
-			interiorInfo.reset();
-			for (auto& tex : interiorFaces)
-				tex.reset();
-			settings.InteriorLayer = false;
-			logger::warn("[RadianceCascades] Interior layer allocation failed; disabled");
-		}
-	}
+	SetupOptionalLayers(skylighting);
 	const bool farActive = FarLayerActive();
 	const bool farZenithActive = farActive && skylighting.zenithDepth;
-	const bool farCoverageActive = farZenithActive && skylighting.coverage;
+	const bool farCoverageActive = RadiancePassBindings::FarCoverageActive(farActive, skylighting.zenithDepth != nullptr, skylighting.coverage != nullptr);
 	std::copy(std::begin(farDims), std::end(farDims), cb.FarDims);
 	cb.FarEnabled = farActive ? 1u : 0u;
 	cb.FarBounce = settings.FarBounce;
@@ -1148,8 +1124,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		cb.TerrainHeightRange[1] = terrainData.ZRange.y;
 	}
 	// Keep the spatial albedo map available for RR/water even when the diffuse far layer is off.
-	const auto& rr = globals::features::radianceReflections;
-	const bool reflectionAlbedo = terrainHeightmapReady && rr.loaded && rr.settings.Enabled && (rr.settings.Terrain || rr.settings.WaterTerrain);
+	const bool reflectionAlbedo = terrainHeightmapReady && EnvironmentLighting::NeedsReflectionAlbedo();
 	cb.MeasureAlbedo = (farActive || reflectionAlbedo) && settings.FarMeasureAlbedo && AlbedoMapReady() ? 1u : 0u;
 	const void* albedoWorld = nullptr;
 	if (cb.MeasureAlbedo != 0) {
@@ -1217,7 +1192,6 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	const uint envFlags = (envSkylighting ? 1u : 0u) | (envIBL ? 2u : 0u) | (sunTransmittance ? 4u : 0u);
 	cb.EnvFlags = envFlags;
 	ID3D11ShaderResourceView* iblSRVs[2] = { envIBL ? ibl.envIBLTexture->srv.get() : nullptr, envIBL ? ibl.skyIBLTexture->srv.get() : nullptr };
-	ID3D11ShaderResourceView* nullPair[2] = {};
 
 	ID3D11Buffer* cbs[] = { passCB->CB() };
 	ID3D11SamplerState* samplers[] = { pointSampler.get(), linearSampler.get(), wrapSampler.get() };
@@ -1225,22 +1199,102 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	globals::state->BindSharedDataCS(context);
 	context->CSSetSamplers(0, 3, samplers);
 
-	auto* depthNormal = texDepthNormal[current].get();
-	auto* prevDepthNormal = texDepthNormal[current ^ 1].get();
-	auto* irradianceAO = texIrradianceAO[current].get();
-	auto* prevIrradianceAO = texIrradianceAO[current ^ 1].get();
+	DrawPrepPass(cb, skylighting, iblSRVs, prepSkylighting, albedoWorld);
+	DrawFarPass(cb, skylighting, iblSRVs, terrainActive ? terrainShadows.texHeightMap->srv.get() : nullptr);
+	if (interiorActive) {
+		CS_GPU_PASS("RadianceCascades::InteriorLayer");
+		DrawInterior(cb);
+	}
 
+	const int write = DrawCascadePass(cb, skylighting, iblSRVs, ambientActive);
+	DrawResolvePackPass(cb, write, ambientActive);
+
+	if (interiorActive) {
+		for (int f = 0; f < 6; ++f)
+			probeSources.interiorFaces[f] = interiorFaces[f]->srv.get();
+		probeSources.interiorInfo = interiorInfo->srv.get();
+		probeSources.interiorStrength = settings.InteriorStrength;
+	}
+	if (farActive) {
+		probeSources.farLayer = texFar->srv.get();
+		probeSources.zenithDepth = farZenithActive ? skylighting.zenithDepth : nullptr;
+		std::copy(std::begin(farDims), std::end(farDims), probeSources.farDims);
+		probeSources.farSky = settings.FarSky;
+	}
+	probeSources.farBounce = settings.FarBounce;
+	probeSources.frame = globals::state->frameCount;
+	probeSources.valid = true;
+	if (measureAlbedo && albedoMapValid) {
+		probeSources.albedoMap = texAlbedoMap[albedoMapCurrent]->srv.get();
+		std::copy(std::begin(albedoOrigin), std::end(albedoOrigin), probeSources.albedoOrigin);
+	}
+	hasHistory = true;
+	current ^= 1;
+
+	ID3D11Buffer* nullCB[] = { nullptr };
+	ID3D11SamplerState* nullSamplers[3] = {};
+	context->CSSetConstantBuffers(1, 1, nullCB);
+	context->CSSetSamplers(0, 3, nullSamplers);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
+void RadianceCascades::SetupOptionalLayers(const SkylightingInputs& skylighting)
+{
+	// Optional layers allocate only when used. On failure retain the near layer.
+	if (settings.FarLayer && farCS && skyAvailable && !Util::IsInterior()) {
+		try {
+			SetupFarResources(skylighting);
+		} catch (...) {
+			texFar.reset();
+			settings.FarLayer = false;
+			logger::warn("[RadianceCascades] Far layer allocation failed; disabled");
+		}
+	} else if (!settings.FarLayer) {
+		texFar.reset();
+	}
+	if (settings.InteriorLayer && Util::IsInterior() && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && !interiorKeys) {
+		try {
+			SetupInteriorResources();
+		} catch (...) {
+			interiorKeys.reset();
+			interiorAccums.reset();
+			interiorBins.reset();
+			interiorProbes.reset();
+			interiorCycles.reset();
+			interiorInfo.reset();
+			for (auto& tex : interiorFaces)
+				tex.reset();
+			settings.InteriorLayer = false;
+			logger::warn("[RadianceCascades] Interior layer allocation failed; disabled");
+		}
+	}
+}
+
+void RadianceCascades::UnbindPass()
+{
+	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSRVs[25] = {};
 	ID3D11UnorderedAccessView* nullUAVs[5] = {};
-	auto unbind = [&]() {
-		context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
-	};
+	context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
+	context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
+}
 
+void RadianceCascades::DrawPrepPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool prepSkylighting, const void* albedoWorld)
+{
+	auto context = globals::d3d::context;
+	const uint workW = cb.WorkSize[0];
+	const uint workH = cb.WorkSize[1];
+	auto rts = globals::game::renderer->GetRuntimeData().renderTargets;
+	auto* depthNormal = texDepthNormal[current].get();
+	auto* prevDepthNormal = texDepthNormal[current ^ 1].get();
+	auto* prevIrradianceAO = texIrradianceAO[current ^ 1].get();
+	ID3D11ShaderResourceView* nullPair[2] = {};
+	const bool measureAlbedo = cb.MeasureAlbedo != 0;
 	// Prep: half-resolution depth, normal and radiance.
 	{
 		CS_GPU_PASS("RadianceCascades::Prep");
-		cb.EnvFlags = (prepSkylighting ? 1u : 0u) | (envIBL ? 2u : 0u) | (sunTransmittance ? 4u : 0u);
+		const uint envFlags = cb.EnvFlags;
+		cb.EnvFlags = (envFlags & ~1u) | (prepSkylighting ? 1u : 0u);
 		passCB->Update(&cb, sizeof(cb));
 		cb.EnvFlags = envFlags;
 		ID3D11ShaderResourceView* srvs[] = {
@@ -1268,7 +1322,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		}
 		context->CSSetShader(prepCS.get(), nullptr, 0);
 		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
-		unbind();
+		UnbindPass();
 		context->CSSetShaderResources(76, 2, nullPair);
 		BuildRadianceMips();
 		if (measureAlbedo) {
@@ -1281,7 +1335,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			context->CSSetUnorderedAccessViews(0, 1, splatUAVs, nullptr);
 			context->CSSetShader(albedoSplatCS.get(), nullptr, 0);
 			context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
-			unbind();
+			UnbindPass();
 
 			albedoMapCurrent ^= 1;
 			ID3D11ShaderResourceView* mapSRVs[] = { texAlbedoMap[albedoMapCurrent ^ 1]->srv.get(), texAlbedoSplat->srv.get() };
@@ -1290,7 +1344,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			context->CSSetUnorderedAccessViews(0, 1, mapUAVs, nullptr);
 			context->CSSetShader(albedoMapCS.get(), nullptr, 0);
 			context->Dispatch((kAlbedoCells + 7) / 8, (kAlbedoCells + 1 + 7) / 8, 1);
-			unbind();
+			UnbindPass();
 
 			albedoOrigin[0] = cb.AlbedoOrigin[0];
 			albedoOrigin[1] = cb.AlbedoOrigin[1];
@@ -1298,37 +1352,45 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			albedoMapValid = true;
 		}
 	}
+}
 
+void RadianceCascades::DrawFarPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, ID3D11ShaderResourceView* terrainHeight)
+{
+	auto context = globals::d3d::context;
+	const bool farActive = cb.FarEnabled != 0;
+	ID3D11ShaderResourceView* sunTransmittance = skylighting.sunTransmittance;
+	ID3D11ShaderResourceView* nullPair[2] = {};
 	// Far layer: rebuilt from Skylighting's probes every frame.
 	if (farActive) {
 		CS_GPU_PASS("RadianceCascades::FarLayer");
 		passCB->Update(&cb, sizeof(cb));
-		ID3D11ShaderResourceView* srvs[] = {
-			skylighting.probes,
-			skylighting.shadows,
-			texAlbedoMap[albedoMapCurrent]->srv.get(),
-			terrainActive ? terrainShadows.texHeightMap->srv.get() : nullptr,
-			nullptr,
-			farCoverageActive ? skylighting.zenithDepth : nullptr,
-			farCoverageActive ? skylighting.coverage : nullptr,
-		};
+		const auto srvs = RadiancePassBindings::FarGenerationViews(skylighting.probes, skylighting.shadows,
+			texAlbedoMap[albedoMapCurrent]->srv.get(), terrainHeight, skylighting.zenithDepth, skylighting.coverage, cb.FarCoverageEnabled != 0);
 		ID3D11UnorderedAccessView* uavs[] = { texFar->uav.get() };
-		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
+		context->CSSetShaderResources(0, static_cast<UINT>(srvs.size()), srvs.data());
 		context->CSSetShaderResources(61, 1, &sunTransmittance);
 		context->CSSetShaderResources(76, 2, iblSRVs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		context->CSSetShader(farCS.get(), nullptr, 0);
 		context->Dispatch((farDims[0] + 3) / 4, (farDims[1] + 3) / 4, (farDims[2] + 3) / 4);
-		unbind();
+		UnbindPass();
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
 	}
+}
 
-	if (interiorActive) {
-		CS_GPU_PASS("RadianceCascades::InteriorLayer");
-		DrawInterior(cb);
-	}
-
+int RadianceCascades::DrawCascadePass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool ambientActive)
+{
+	auto context = globals::d3d::context;
+	const uint workW = cb.WorkSize[0];
+	const uint workH = cb.WorkSize[1];
+	auto* depthNormal = texDepthNormal[current].get();
+	ID3D11ShaderResourceView* nullPair[2] = {};
+	const bool interiorActive = cb.InteriorEnabled != 0;
+	const bool envSkylighting = (cb.EnvFlags & 1u) != 0;
+	const bool farActive = cb.FarEnabled != 0;
+	const bool farZenithActive = cb.FarZenithEnabled != 0;
+	ID3D11ShaderResourceView* sunTransmittance = skylighting.sunTransmittance;
 	// Cascades, top down. Each merges the one above it, ping-ponging between two textures.
 	int write = 0;
 	{
@@ -1379,13 +1441,25 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 			context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 			context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			context->Dispatch((texW + 7) / 8, (texH + 7) / 8, 1);
-			unbind();
+			UnbindPass();
 			write ^= 1;
 		}
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
 	}
+	return write;
+}
 
+void RadianceCascades::DrawResolvePackPass(PassCB& cb, int write, bool ambientActive)
+{
+	auto context = globals::d3d::context;
+	const uint workW = cb.WorkSize[0];
+	const uint workH = cb.WorkSize[1];
+	auto rts = globals::game::renderer->GetRuntimeData().renderTargets;
+	auto* depthNormal = texDepthNormal[current].get();
+	auto* prevDepthNormal = texDepthNormal[current ^ 1].get();
+	auto* prevIrradianceAO = texIrradianceAO[current ^ 1].get();
+	auto* irradianceAO = texIrradianceAO[current].get();
 	// Resolve cascade 0 (the last one written) into per-pixel irradiance and AO.
 	{
 		CS_GPU_PASS("RadianceCascades::Resolve");
@@ -1420,7 +1494,7 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 		context->CSSetShader(resolveCS.get(), nullptr, 0);
 		context->Dispatch((workW + 5) / 6, (workH + 5) / 6, 1);
-		unbind();
+		UnbindPass();
 	}
 
 	// Upsample to full resolution for the deferred composite.
@@ -1435,39 +1509,12 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 		context->CSSetShader(packCS.get(), nullptr, 0);
 		context->Dispatch((cb.FullSize[0] + 7) / 8, (cb.FullSize[1] + 7) / 8, 1);
-		unbind();
+		UnbindPass();
 		const auto composite = GetCommonBufferData();
 		compositeCB->Update(&composite, sizeof(composite));
 		packedReady = true;
 		ambientReady = ambientActive;
 	}
-
-	if (interiorActive) {
-		for (int f = 0; f < 6; ++f)
-			probeSources.interiorFaces[f] = interiorFaces[f]->srv.get();
-		probeSources.interiorInfo = interiorInfo->srv.get();
-		probeSources.interiorStrength = settings.InteriorStrength;
-	}
-	if (farActive) {
-		probeSources.farLayer = texFar->srv.get();
-		probeSources.zenithDepth = farZenithActive ? skylighting.zenithDepth : nullptr;
-		std::copy(std::begin(farDims), std::end(farDims), probeSources.farDims);
-		probeSources.farSky = settings.FarSky;
-	}
-	probeSources.farBounce = settings.FarBounce;
-	probeSources.frame = globals::state->frameCount;
-	if (measureAlbedo && albedoMapValid) {
-		probeSources.albedoMap = texAlbedoMap[albedoMapCurrent]->srv.get();
-		std::copy(std::begin(albedoOrigin), std::end(albedoOrigin), probeSources.albedoOrigin);
-	}
-	hasHistory = true;
-	current ^= 1;
-
-	ID3D11Buffer* nullCB[] = { nullptr };
-	ID3D11SamplerState* nullSamplers[3] = {};
-	context->CSSetConstantBuffers(1, 1, nullCB);
-	context->CSSetSamplers(0, 3, nullSamplers);
-	context->CSSetShader(nullptr, nullptr, 0);
 }
 
 #undef I18N_KEY_PREFIX

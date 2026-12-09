@@ -20,7 +20,7 @@
 #	define SKYLIGHTING_PROBE_REGISTER t7
 #	define SKYLIGHTING_COVERAGE_REGISTER t9
 #	define SKYLIGHTING_ZENITH_REGISTER t10
-#	include "Skylighting/Skylighting.hlsli"
+#	include "Common/SkylightingSampling.hlsli"
 #endif
 
 Texture2D<float> SrcDepth : register(t0);

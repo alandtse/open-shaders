@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/EnvironmentLightingInputs.h"
 
 #include <atomic>
 
@@ -48,20 +49,7 @@ struct RadianceCascades : public Feature
 		uint dimensions[3] = {};
 		ID3D11ShaderResourceView* sunTransmittance = nullptr;
 	};
-	struct ProbeSources
-	{
-		ID3D11ShaderResourceView* interiorFaces[6] = {};
-		ID3D11ShaderResourceView* interiorInfo = nullptr;
-		ID3D11ShaderResourceView* farLayer = nullptr;
-		ID3D11ShaderResourceView* zenithDepth = nullptr;
-		ID3D11ShaderResourceView* albedoMap = nullptr;
-		uint farDims[3] = {};
-		int albedoOrigin[2] = {};
-		float farSky = 0;
-		float farBounce = 0.2f;
-		float interiorStrength = 0;
-		uint frame = 0;
-	};
+	using ProbeSources = EnvironmentLighting::ProbeSources;
 	const ProbeSources& GetProbeSources() const { return probeSources; }
 	/** @brief Runs the GI layers after Screen Space GI. */
 	void Draw(bool ssgiActive, const SkylightingInputs& skylighting);
@@ -231,6 +219,13 @@ private:
 	bool InteriorLayerActive() const;
 	/// Ages, fills and gathers the interior layer; call after the prep pass and before the cascades.
 	void DrawInterior(PassCB& cb);
+	bool PrepareFrame(bool ssgiActive, const SkylightingInputs& skylighting);
+	void SetupOptionalLayers(const SkylightingInputs& skylighting);
+	void UnbindPass();
+	void DrawPrepPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool prepSkylighting, const void* albedoWorld);
+	void DrawFarPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, ID3D11ShaderResourceView* terrainHeight);
+	int DrawCascadePass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool ambientActive);
+	void DrawResolvePackPass(PassCB& cb, int write, bool ambientActive);
 	/// Creates the traced-ambient textures on first use.
 	void SetupAmbientResources();
 	/// Creates the traced AO's textures and loads its occluder table on first use.

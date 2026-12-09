@@ -162,7 +162,7 @@ float ProbeOpenDistance(float3 surfaceWS, float3 nWS, float3 dWS, float maxDist)
 
 Texture2D<float> FarZenithDepth : register(t16);
 float3 SkyVolumeSize() { return max(SharedData::skylightingSettings.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5); }
-#include "RadianceCascades/FarLayer.hlsli"
+#include "Common/RadianceFarLayer.hlsli"
 
 // World-probe light reflected along view-space direction R at view-space position P with normal N:
 // rgb radiance premultiplied by a, the share of the direction the probes cover. The rest is left

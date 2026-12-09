@@ -2,6 +2,7 @@
 #define REFLECTION_TERRAIN_HLSLI
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/ReflectionTerrainMath.hlsli"
 
 float2 ReflectionTerrainUV(float2 xy)
 {
@@ -140,8 +141,7 @@ bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bo
 		float a = ReflectionGap(heights, samp, origin + ray * t);
 		float b = ReflectionGap(heights, samp, origin + ray * ((t + end) * 0.5));
 		float c = ReflectionGap(heights, samp, origin + ray * end);
-		float q = 2 * (a + c - 2 * b), l = c - a - q;
-		float f = q > 1e-5 ? saturate(-l / (2 * q)) : 1.0;
+		float f = ReflectionGapMinimumFraction(a, b, c);
 		float minT = lerp(t, end, f);
 		float minGap = ReflectionGap(heights, samp, origin + ray * minT);
 		float hi = c <= 0 ? end : minT;
@@ -197,10 +197,14 @@ float3 ReflectionTerrainAlbedo(Texture2D<float4> map, float2 absoluteXY, int2 or
 #	include "IBL/IBL.hlsli"
 #endif
 #if defined(PHYSICAL_SKY)
-#	include "PhysicalSky/Common.hlsli"
+#	include "Common/AtmosphereTransmittance.hlsli"
 #endif
 float3 ShadeReflectionTerrain(float3 n, float3 albedo, float visibility, float3 positionMS,
-	uint flags, Texture3D<float> sunProbes, SamplerState samp)
+	uint flags, Texture3D<float> sunProbes, SamplerState samp
+#if defined(PHYSICAL_SKY)
+	, Texture2D<float4> sunTransmittance
+#endif
+)
 {
 	if ((flags & 8u) && SharedData::skylightingSettings.ShadowDataAvailable) {
 		uint3 dims = max(SharedData::skylightingSettings.ArrayDims, uint3(1, 1, 1));
@@ -229,7 +233,7 @@ float3 ShadeReflectionTerrain(float3 n, float3 albedo, float visibility, float3 
 	float3 sun = Color::DirectionalLight(SharedData::DirLightColor.rgb, SharedData::linearLightingSettings.isDirLightLinear);
 #if defined(PHYSICAL_SKY)
 	if ((flags & 32u) && SharedData::physSkyData.enabled)
-		sun *= PhysSky::SampleDirLightTr(samp);
+		sun *= AtmosphereTransmittance::SampleDirectional(sunTransmittance, samp);
 #endif
 	float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(n)));
 #if defined(IBL)

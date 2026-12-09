@@ -11,7 +11,8 @@
 #	include "IBL/IBL.hlsli"
 #endif
 #if defined(PHYSICAL_SKY)
-#	include "PhysicalSky/Common.hlsli"
+#	include "Common/AtmosphereTransmittance.hlsli"
+Texture2D<float4> RCSunTransmittance : register(t61);
 #endif
 
 float3 BounceAlbedo()
@@ -40,7 +41,7 @@ float3 SunLight()
 	float3 sun = Color::DirectionalLight(SharedData::DirLightColor.rgb, SharedData::linearLightingSettings.isDirLightLinear);
 #if defined(PHYSICAL_SKY)
 	[branch] if ((EnvFlags & 4u) != 0 && SharedData::physSkyData.enabled)
-		sun *= PhysSky::SampleDirLightTr(samplerLinearClamp);
+		sun *= AtmosphereTransmittance::SampleDirectional(RCSunTransmittance, samplerLinearClamp);
 #endif
 	return sun;
 }

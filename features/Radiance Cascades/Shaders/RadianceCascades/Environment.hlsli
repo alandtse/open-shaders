@@ -9,7 +9,7 @@
 #	define SKYLIGHTING_PROBE_REGISTER t13
 #	define SKYLIGHTING_COVERAGE_REGISTER t22
 #	define SKYLIGHTING_ZENITH_REGISTER t23
-#	include "Skylighting/Skylighting.hlsli"
+#	include "Common/SkylightingSampling.hlsli"
 #endif
 
 #if defined(IBL)

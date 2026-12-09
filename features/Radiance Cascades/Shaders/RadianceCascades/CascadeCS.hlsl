@@ -23,7 +23,7 @@ Texture2D<float4> ParentEnv : register(t12);
 Texture3D<float3> FarRadiance : register(t14);  // exterior far layer, six ambient-cube faces stacked along z (FarUpdateCS)
 
 Texture2D<float> FarZenithDepth : register(t21);
-#include "RadianceCascades/FarLayer.hlsli"
+#include "Common/RadianceFarLayer.hlsli"
 
 Texture2D<float> ParentShare : register(t20);
 

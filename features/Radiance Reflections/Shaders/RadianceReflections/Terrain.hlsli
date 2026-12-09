@@ -7,6 +7,9 @@ Texture2D<float> TerrainBounds : register(t19);
 #define TERRAIN_SHADOW_REGISTER t14
 #include "TerrainShadows/TerrainShadows.hlsli"
 Texture3D<float> SunVisibilityProbes : register(t18);
+#if defined(PHYSICAL_SKY)
+Texture2D<float4> SunTransmittance : register(t61);
+#endif
 
 float4 TerrainReflection(float3 P, float3 N, float3 R, float roughness, out float hitT)
 {
@@ -26,6 +29,11 @@ float4 TerrainReflection(float3 P, float3 N, float3 R, float roughness, out floa
 	float3 albedo = (TerrainFlags & 4u) ? ReflectionTerrainAlbedo(TerrainAlbedo, hit.xy, AlbedoOrigin, FarBounce) : ColorManagement::SceneToLinear(FarBounce.xxx);
 	float shadow = (TerrainFlags & 2u) ? TerrainShadows::GetTerrainShadow(hit + normal * 32, samplerLinearClamp) : 1;
 	const float3 pos = hit - FrameBuffer::CameraPosAdjust[0].xyz;
-	return float4(ShadeReflectionTerrain(normal, albedo, shadow, pos, TerrainFlags, SunVisibilityProbes, samplerLinearClamp) * confidence, confidence);
+	const float3 shaded = ShadeReflectionTerrain(normal, albedo, shadow, pos, TerrainFlags, SunVisibilityProbes, samplerLinearClamp
+#if defined(PHYSICAL_SKY)
+		, SunTransmittance
+#endif
+	);
+	return float4(shaded * confidence, confidence);
 }
 #endif
