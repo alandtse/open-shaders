@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "Utils/StringUtils.h"
+
 namespace ShadowMeshExclusions
 {
 	using MeshPaths = std::set<std::string>;
@@ -13,32 +15,10 @@ namespace ShadowMeshExclusions
 	/** @brief Canonical mesh-relative NIF path used by both JSON files and the picker. */
 	inline std::string MeshPath(std::string path)
 	{
-		for (char& c : path) {
-			if (static_cast<unsigned char>(c) < ' ')
-				return {};
-			if (c == '\\')
-				c = '/';
-			else if (c >= 'A' && c <= 'Z')
-				c += 'a' - 'A';
-		}
-		for (const std::string_view prefix : { "data/meshes/", "meshes/" }) {
-			if (path.starts_with(prefix)) {
-				path.erase(0, prefix.size());
-				break;
-			}
-		}
-		if (!path.ends_with(".nif") || path.find_first_of(":*?\"<>|") != path.npos)
+		auto rooted = Util::NormalizeMeshPath(path);
+		if (!Util::IsValidMeshPath(rooted))
 			return {};
-		for (std::string_view rest = path;;) {
-			const auto slash = rest.find('/');
-			const auto component = rest.substr(0, slash);
-			if (component.empty() || component == "." || component == ".." || component == ".nif")
-				return {};
-			if (slash == rest.npos)
-				break;
-			rest.remove_prefix(slash + 1);
-		}
-		return path;
+		return Util::ToForwardSlashes(rooted.substr(Util::kMeshFolder.size() + 1));
 	}
 
 	/** @brief Reads one exclusion file as a unit, preserving a malformed file for its author. */

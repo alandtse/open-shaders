@@ -16,7 +16,6 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
-#include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -26,6 +25,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 #include "Hooks.h"
 
@@ -452,6 +452,10 @@ void Deferred::DeferredPasses()
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 
+	static const bool hasOpaqueRasterHooks = !Feature::GetOpaqueRasterReadyHookFeatures().empty();
+	if (hasOpaqueRasterHooks)
+		Feature::ApplyOpaqueRasterReadyHooks();
+
 	bool interior = Util::IsInterior();
 
 	auto& skylighting = globals::features::skylighting;
@@ -460,7 +464,6 @@ void Deferred::DeferredPasses()
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -497,9 +500,9 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                            // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                        // t9  Masks2Texture (vertexAO in .x, category in .y)
 			ssgi_ao,                                                                                         // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                                 // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                              // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                           // t13 SsgiSpecularTexture
+			ssgi_y,                                                                                          // t11 SsgiYTexture
+			ssgi_cocg,                                                                                       // t12 SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                    // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                             // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                             // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -623,7 +626,7 @@ void Deferred::BindForwardHairMasks()
 	const std::uint32_t descriptor = globals::state->modifiedPixelDescriptor;
 	const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
 	const bool deferredDraw = (descriptor & static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred)) != 0;
-	if (!globals::features::lightLimitFix.settings.SunLitHair || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
+	if (!ClusteredLighting::SunLitHairEnabled() || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
 		return;
 
 	auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
@@ -918,6 +921,12 @@ void Deferred::Hooks::InstallPostWaterHook()
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeSsgiSpecular) {
+		mainCompositeSsgiSpecular = ssgiSpecular;
+		mainCompositeCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	if (globals::features::dynamicCubemaps.loaded)
@@ -930,6 +939,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -951,6 +962,12 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeInteriorSsgiSpecular) {
+		mainCompositeInteriorSsgiSpecular = ssgiSpecular;
+		mainCompositeInteriorCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 	defines.push_back({ "INTERIOR", nullptr });
 
@@ -961,6 +978,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -979,7 +998,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
-	Feature::ApplyPreShadowMapsHooks();
+	static const bool hasPreShadowHooks = !Feature::GetPreShadowMapsHookFeatures().empty();
+	if (hasPreShadowHooks)
+		Feature::ApplyPreShadowMapsHooks();
 	func();
 	Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
@@ -1079,4 +1100,22 @@ void Deferred::Hooks::Renderer_ResetState::thunk(void* This)
 {
 	func(This);
 	VanillaBinding::BindSharedConstantBuffers();
+}
+
+void Deferred::Hooks::InstallDepthPrepassHook()
+{
+	if (!globals::game::isVR && !Feature::GetDepthPrepassReadyHookFeatures().empty())
+		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
+}
+
+void Deferred::Hooks::Main_RenderShadowmasks::thunk(bool a1)
+{
+	if (auto* state = globals::game::graphicsState) {
+		static uint32_t lastFrame = UINT32_MAX;
+		if (state->GetFrameCount() != lastFrame) {
+			lastFrame = state->GetFrameCount();
+			Feature::ApplyDepthPrepassReadyHooks();
+		}
+	}
+	func(a1);
 }

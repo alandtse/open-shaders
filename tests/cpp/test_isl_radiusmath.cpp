@@ -76,3 +76,11 @@ TEST_CASE("GetAttenuation decreases monotonically with distance in range", "[isl
 	REQUIRE(attNear > attFar);
 	REQUIRE(attFar > 0.0f);
 }
+
+TEST_CASE("Particle falloff keeps the baseline fourth-power distance window", "[isl]")
+{
+	CHECK(ISLMath::ParticleFalloff(0.0f, 10.0f) == 1.0f);
+	CHECK(ISLMath::ParticleFalloff(50.0f, 10.0f) == 0.0625f);
+	CHECK(ISLMath::ParticleFalloff(100.0f, 10.0f) == 0.0f);
+	CHECK(ISLMath::ParticleFalloff(200.0f, 10.0f) == 0.0f);
+}

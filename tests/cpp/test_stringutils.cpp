@@ -121,8 +121,9 @@ TEST_CASE("Asset paths compare lowercased with backslashes", "[stringutils]")
 
 TEST_CASE("Texture paths are rooted at the textures folder", "[stringutils]")
 {
-	for (std::string_view path : { "Data/Textures/a.dds", "textures\\a.dds", "a.dds", "data\\a.dds" })
+	for (std::string_view path : { "Data/Textures/a.dds", "textures\\a.dds", "a.dds" })
 		REQUIRE(Util::NormalizeTexturePath(path) == "textures\\a.dds");
+	REQUIRE(Util::NormalizeTexturePath("data\\a.dds") == "textures\\data\\a.dds");
 }
 
 TEST_CASE("A single star stays inside its folder and a double star crosses folders", "[stringutils]")
@@ -154,4 +155,68 @@ TEST_CASE("Only a leading pbr texture folder is stripped", "[stringutils]")
 	REQUIRE(Util::StripPbrTextureFolder("textures\\pbr\\a\\b.dds") == "textures\\a\\b.dds");
 	REQUIRE(Util::StripPbrTextureFolder("textures\\a\\pbr\\b.dds") == "textures\\a\\pbr\\b.dds");
 	REQUIRE(Util::StripPbrTextureFolder("pbr\\b.dds") == "pbr\\b.dds");
+}
+
+TEST_CASE("Game asset names resolve the way the loaders do", "[stringutils]")
+{
+	struct Case
+	{
+		std::string_view input;
+		std::string expected;
+	};
+	const Case meshCases[]{
+		{ R"(Data\Meshes\Armor\Iron.NIF)", R"(meshes\armor\iron.nif)" },
+		{ R"(C:\Skyrim\Data\Meshes\a.nif)", R"(meshes\a.nif)" },
+		{ R"(clutter\meshes\pot.nif)", R"(meshes\pot.nif)" },
+		{ R"(misc\meshes\a.nif)", R"(meshes\misc\meshes\a.nif)" },
+		{ R"(meshes/meshes/a.nif)", R"(meshes\meshes\a.nif)" },
+		{ R"(data\a.nif)", R"(meshes\data\a.nif)" },
+		{ R"(xmeshes\a.nif)", R"(meshes\xmeshes\a.nif)" },
+		{ R"(/pot.nif)", R"(meshes\pot.nif)" },
+		{ R"(meshes//clutter/./pot.nif)", R"(meshes\clutter\pot.nif)" },
+		{ R"(.\data\\meshes\pot.nif)", R"(meshes\pot.nif)" },
+		{ R"(clutter\..\pot.nif)", R"(meshes\clutter\..\pot.nif)" },
+	};
+	for (const auto& [input, expected] : meshCases)
+		REQUIRE(Util::ResolveGameAssetPath(input, Util::kMeshFolder) == expected);
+
+	const Case textureCases[]{
+		{ R"(Data\Textures\A\B.DDS)", R"(textures\a\b.dds)" },
+		{ R"(actors\textures\x.dds)", R"(textures\x.dds)" },
+		{ R"(tiles\textures\x.dds)", R"(textures\tiles\textures\x.dds)" },
+		{ R"(x.dds)", R"(textures\x.dds)" },
+		{ R"(\textures\\a\.\b.dds)", R"(textures\a\b.dds)" },
+	};
+	for (const auto& [input, expected] : textureCases)
+		REQUIRE(Util::ResolveGameAssetPath(input, Util::kTextureFolder) == expected);
+}
+
+TEST_CASE("Game asset path validation enforces rooted relative paths", "[stringutils]")
+{
+	const std::string meshRoot = std::string(Util::kMeshFolder) + '\\';
+	const std::string textureRoot = std::string(Util::kTextureFolder) + '\\';
+	REQUIRE(Util::IsValidMeshPath(meshRoot + "armor\\iron.nif"));
+	REQUIRE(Util::IsValidTexturePath(textureRoot + "actors\\skin.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + "armor\\\\iron.nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "actors\\\\skin.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + "\\pot.nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "\\skin.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + "armor\\..\\iron.nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "..\\skin.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath("c:\\a.nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath("c:\\a.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + "a.dds"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "a.nif"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + ".nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + ".dds"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "con.dds"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "a\\nul.x.dds"));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + "a.\\b.nif"));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + "a \\b.dds"));
+	const std::string meshExtension(Util::kMeshExtension);
+	const std::string textureExtension(Util::kTextureExtension);
+	REQUIRE(Util::IsValidMeshPath(meshRoot + std::string(MAX_PATH - 1 - meshRoot.size() - meshExtension.size(), 'a') + meshExtension));
+	REQUIRE_FALSE(Util::IsValidMeshPath(meshRoot + std::string(MAX_PATH - meshRoot.size() - meshExtension.size(), 'a') + meshExtension));
+	REQUIRE(Util::IsValidTexturePath(textureRoot + std::string(MAX_PATH - 1 - textureRoot.size() - textureExtension.size(), 'a') + textureExtension));
+	REQUIRE_FALSE(Util::IsValidTexturePath(textureRoot + std::string(MAX_PATH - textureRoot.size() - textureExtension.size(), 'a') + textureExtension));
 }

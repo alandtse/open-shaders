@@ -745,6 +745,15 @@ bool ScreenshotFeature::IsInMenu() const
 	return true;
 }
 
+void ScreenshotFeature::RegisterUxActions()
+{
+	if (auto* menu = globals::menu)
+		menu->BindHotkeyAction("ScreenshotKey", [this]() {
+			if (loaded)
+				captureRequested = true;
+		});
+}
+
 void ScreenshotFeature::PostPostLoad()
 {
 	ApplyVanillaScreenshotSetting();

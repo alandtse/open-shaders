@@ -492,7 +492,6 @@ namespace WeatherUtils
 	// Texture path helpers shared by precipitation and cloud layer widgets.
 	namespace TexturePath
 	{
-		inline constexpr std::string_view kTexturePrefix = "textures\\";
 		inline constexpr std::string_view kResourcePrefix = "Textures\\";
 		inline constexpr std::string_view kDdsExtension = ".dds";
 

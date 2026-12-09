@@ -167,6 +167,8 @@ public:
 
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeCS;
 	Util::LazyShader<ID3D11ComputeShader> mainCompositeInteriorCS;
+	bool mainCompositeSsgiSpecular = false;
+	bool mainCompositeInteriorSsgiSpecular = false;
 	bool postWaterHookInstalled = false;
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
@@ -203,6 +205,14 @@ public:
 			static void thunk();
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
+
+		struct Main_RenderShadowmasks
+		{
+			static void thunk(bool a1);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		static void InstallDepthPrepassHook();
 
 		struct Main_RenderWorld
 		{
@@ -250,6 +260,7 @@ public:
 		static void Install()
 		{
 			InstallPostWaterHook();
+			InstallDepthPrepassHook();
 			if (globals::game::isVR)
 				stl::write_vfunc<0x36, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
 			else
