@@ -127,7 +127,9 @@ void Menu::RegisterPluginActions()
 				return false;
 			if (!a_active && editorWindow->IsInPreviewMode())
 				editorWindow->ExitPreviewMode();
-			if (editorWindow->open != a_active)
+			if (editorWindow->open && !a_active)
+				editorWindow->RequestClose();
+			else if (editorWindow->open != a_active)
 				CSEditor::ToggleEditorWindow();
 			return editorWindow->open == a_active;
 		});
