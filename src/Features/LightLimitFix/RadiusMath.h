@@ -9,6 +9,18 @@
 // the game/RE runtime. LightLimitFix's static methods delegate here.
 namespace ISLMath
 {
+	/** @brief Distance window shared by gameplay particle-light consumers. */
+	inline float ParticleFalloff(float distanceSquared, float radius)
+	{
+		const float window = std::clamp(1.0f - distanceSquared / (radius * radius), 0.0f, 1.0f);
+		const float squared = window * window;
+		return squared * squared;
+	}
+
+	inline constexpr float kLuminanceRed = 0.3f;
+	inline constexpr float kLuminanceGreen = 0.59f;
+	inline constexpr float kLuminanceBlue = 0.11f;
+
 	inline constexpr float DefaultCutoff = 0.05f;
 	inline constexpr float DefaultShadowCasterCutoff = 0.022f;
 

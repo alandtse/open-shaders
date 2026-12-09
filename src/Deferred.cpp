@@ -16,7 +16,6 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
-#include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -26,6 +25,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 #include "Hooks.h"
 
@@ -452,6 +452,10 @@ void Deferred::DeferredPasses()
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 
+	static const bool hasOpaqueRasterHooks = !Feature::GetOpaqueRasterReadyHookFeatures().empty();
+	if (hasOpaqueRasterHooks)
+		Feature::ApplyOpaqueRasterReadyHooks();
+
 	bool interior = Util::IsInterior();
 
 	auto& skylighting = globals::features::skylighting;
@@ -622,7 +626,7 @@ void Deferred::BindForwardHairMasks()
 	const std::uint32_t descriptor = globals::state->modifiedPixelDescriptor;
 	const auto technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
 	const bool deferredDraw = (descriptor & static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred)) != 0;
-	if (!globals::features::lightLimitFix.settings.SunLitHair || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
+	if (!ClusteredLighting::SunLitHairEnabled() || deferredPass || !globals::state->inWorld || technique != SIE::ShaderCache::LightingShaderTechniques::Hair || deferredDraw)
 		return;
 
 	auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
@@ -987,7 +991,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
-	Feature::ApplyPreShadowMapsHooks();
+	static const bool hasPreShadowHooks = !Feature::GetPreShadowMapsHookFeatures().empty();
+	if (hasPreShadowHooks)
+		Feature::ApplyPreShadowMapsHooks();
 	func();
 	Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
@@ -1087,4 +1093,22 @@ void Deferred::Hooks::Renderer_ResetState::thunk(void* This)
 {
 	func(This);
 	VanillaBinding::BindSharedConstantBuffers();
+}
+
+void Deferred::Hooks::InstallDepthPrepassHook()
+{
+	if (!globals::game::isVR && !Feature::GetDepthPrepassReadyHookFeatures().empty())
+		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
+}
+
+void Deferred::Hooks::Main_RenderShadowmasks::thunk(bool a1)
+{
+	if (auto* state = globals::game::graphicsState) {
+		static uint32_t lastFrame = UINT32_MAX;
+		if (state->GetFrameCount() != lastFrame) {
+			lastFrame = state->GetFrameCount();
+			Feature::ApplyDepthPrepassReadyHooks();
+		}
+	}
+	func(a1);
 }

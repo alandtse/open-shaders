@@ -131,3 +131,11 @@ Runtime-affecting phases are verified in-game via devbench on VR plus one flat v
 | `PermutationCB` grows and every consumer (Utility, Grass, Sky) pays | Append only 32 B; measure upload cost before adding more                                                 |
 | Variant bit lost between `GetRenderPasses` and `BeginTechnique`     | Same pattern as `LandscapeSeamsFix`; covered by the in-game check                                        |
 | Upstream merge reintroduces a collision                             | Static asserts fail the build on bit-mask overlap; binding collisions await the planned reflection check |
+
+## Shared clustered lighting
+
+- `Utils/ClusteredLightData.h` owns the baseline light records and constant-buffer ABI; the existing HLSL layouts remain unchanged.
+- `Utils/ClusteredLightGeometry` owns engine geometry callbacks, and `Utils/ActiveClusteredLighting` supplies the active lighting constants and resource views to consumers.
+- `Utils/ParticleLightPipeline` and `Utils/PlacedLightIntensity` own particle-light processing and placed-light classification respectively; baseline Light Limit Fix is the sole lighting owner.
+- Render-stage callbacks in `Feature` are opt-in and cached; loading-menu callbacks must not mutate render-thread-owned state. Depth-prepass notification is flat-runtime only; opt in before hook installation.
+- `GraphicsInterop` owns the existing frame-generation shared texture wrapper; fence and device ownership remain unchanged.

@@ -97,6 +97,8 @@ namespace Util
 	 * @param a_callback Callback invoked once for each actor.
 	 */
 	void ForEachLoadedActor(const std::function<void(RE::Actor*)>& a_callback);
+	// Stop resolving further high-process handles when the visitor returns false.
+	void ForEachLoadedActorWhile(const std::function<bool(RE::Actor*)>& a_callback);
 
 	/**
 	 * @brief Visits every geometry below a scenegraph root.
@@ -104,6 +106,8 @@ namespace Util
 	 * @param a_callback Callback invoked for each geometry.
 	 */
 	void ForEachGeometry(RE::NiAVObject* a_root, const std::function<void(RE::BSGeometry*)>& a_callback);
+	// Stop scenegraph traversal when the visitor returns false.
+	void ForEachGeometryWhile(RE::NiAVObject* a_root, const std::function<bool(RE::BSGeometry*)>& a_callback);
 
 	/**
 	 * @brief Visits every collision object below a scenegraph root without trusting a child array the game is releasing.
