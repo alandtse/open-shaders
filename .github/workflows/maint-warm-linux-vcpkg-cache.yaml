@@ -114,7 +114,7 @@ jobs:
                   path: ${{ github.workspace }}/vcpkg_binary_cache
                   # No cache-key-suffix: must exactly match _shared-cross-compile.yaml's
                   # suffixless restore key, or restores silently miss forever.
-                  key: ${{ runner.os }}-vcpkg-binpkgs-x64-windows-clangcl-${{ hashFiles('main/vcpkg.json', 'main/vcpkg-configuration.json', 'main/cmake/ports/**', 'main/cmake/ports-linux-clangcl/**', 'main/cmake/triplets/**', 'main/extern/CommonLibSSE-NG/examples/linux-cross-compile/custom-ports/**', 'main/extern/CommonLibSSE-NG/cmake/toolchain-linux-clangcl.cmake') }}
+                  key: ${{ runner.os }}-vcpkg-binpkgs-x64-windows-clangcl-llvm22-${{ hashFiles('main/vcpkg.json', 'main/vcpkg-configuration.json', 'main/cmake/ports/**', 'main/cmake/ports-linux-clangcl/**', 'main/cmake/triplets/**', 'main/extern/CommonLibSSE-NG/examples/linux-cross-compile/custom-ports/**', 'main/extern/CommonLibSSE-NG/cmake/toolchain-linux-clangcl.cmake') }}
 
     verify:
         name: Verify Linux caches exist
