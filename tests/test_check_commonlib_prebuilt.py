@@ -19,6 +19,16 @@ class SpdlogDependencyTests(unittest.TestCase):
         manifest = {"dependencies": [{"name": "spdlog", "default-features": False, "features": ["wchar"]}]}
         self.assertEqual(check.spdlog_dependency(manifest), (False, ["wchar"]))
 
+    def test_plain_string_means_default_features(self):
+        self.assertEqual(check.spdlog_dependency({"dependencies": ["spdlog"]}), (True, []))
+
+    def test_declarations_merge_across_features(self):
+        manifest = {
+            "dependencies": [{"name": "spdlog", "default-features": False}],
+            "features": {"x": {"dependencies": [{"name": "spdlog", "default-features": False, "features": ["wchar"]}]}},
+        }
+        self.assertEqual(check.spdlog_dependency(manifest), (False, ["wchar"]))
+
     def test_missing_spdlog_is_none(self):
         self.assertIsNone(check.spdlog_dependency({"dependencies": ["fmt"]}))
 

@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
-"""
-check-commonlib-prebuilt.py -- Keep the CommonLibSSE prebuilt bundle usable.
-
-CMake only links CommonLib's published bundle when the submodule sits on a clean release tag and
-our spdlog build matches the one the bundle was built with. Any mismatch silently falls back to
-compiling CommonLib from source (about 22 minutes per MSVC job). This check fails fast instead:
-
-  1. extern/CommonLibSSE-NG must be checked out at a release tag.
-  2. Our vcpkg.json spdlog dependency (default-features and features) must equal CommonLib's.
-
-Usage:
-    python tools/check-commonlib-prebuilt.py          # CI mode: exit 1 on any mismatch
-"""
+"""Fail when CommonLib's prebuilt bundle would be rejected: submodule off a release tag, or spdlog differing from CommonLib's."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,16 +19,23 @@ def dependency_lists(manifest):
 
 
 def spdlog_dependency(manifest):
-    """Return (default_features, sorted feature names) of the manifest's spdlog dependency, or None."""
+    """Return (default_features, sorted feature names) merged over every spdlog declaration, or None."""
+    default_features = None
+    features = set()
     for dependencies in dependency_lists(manifest):
         for dependency in dependencies:
+            if dependency == "spdlog":
+                dependency = {"name": "spdlog"}
             if isinstance(dependency, dict) and dependency.get("name") == "spdlog":
-                features = sorted(
+                wants_default = dependency.get("default-features", True)
+                default_features = wants_default if default_features is None else default_features and wants_default
+                features.update(
                     feature if isinstance(feature, str) else feature["name"]
                     for feature in dependency.get("features", [])
                 )
-                return dependency.get("default-features", True), features
-    return None
+    if default_features is None:
+        return None
+    return default_features, sorted(features)
 
 
 def spdlog_mismatch(ours, theirs):
@@ -60,21 +56,26 @@ def git(*args, cwd=SUBMODULE):
     return result.returncode, result.stdout.strip()
 
 
+UNKNOWN = object()
+RELEASE_TAG = re.compile(r"^v[0-9]")
+
+
 def release_tag_at_head():
-    """Return a release tag pointing at the submodule's HEAD, or None."""
+    """Return a release tag at the submodule's HEAD, None when there is none, or UNKNOWN when it cannot be determined."""
     code, tag = git("describe", "--tags", "--exact-match")
-    if code == 0 and tag:
+    if code == 0 and RELEASE_TAG.match(tag):
         return tag
     code, head = git("rev-parse", "HEAD")
     if code != 0:
         return None
     code, refs = git("ls-remote", "--tags", "origin")
     if code != 0:
-        return None
+        return UNKNOWN
     for line in refs.splitlines():
         sha, _, ref = line.partition("\t")
-        if sha == head and ref.startswith("refs/tags/"):
-            return ref[len("refs/tags/"):].removesuffix("^{}")
+        name = ref[len("refs/tags/"):].removesuffix("^{}")
+        if sha == head and ref.startswith("refs/tags/") and RELEASE_TAG.match(name):
+            return name
     return None
 
 
@@ -91,9 +92,11 @@ def main():
         errors.append(mismatch)
 
     tag = release_tag_at_head()
-    if tag is None:
+    if tag is UNKNOWN:
+        print("::warning::Could not determine the CommonLib submodule's release tag (no network?); skipping the tag check.")
+    elif tag is None:
         errors.append(
-            "extern/CommonLibSSE-NG is not at a release tag, so CMake cannot use the prebuilt bundle. "
+            "extern/CommonLibSSE-NG is not at a v<number> release tag, so CMake cannot use the prebuilt bundle. "
             "Pin the submodule to a published CommonLib release tag."
         )
 

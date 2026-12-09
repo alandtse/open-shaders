@@ -182,9 +182,9 @@ jobs:
             - name: Warn when CommonLib was built from source
               shell: pwsh
               run: |
-                  $bundle = Get-ChildItem "${{ matrix.compiler.build-dir }}/CommonLibSSE/.prebuilt" -Directory -ErrorAction SilentlyContinue |
-                      Where-Object { Test-Path (Join-Path $_.FullName "lib/CommonLibSSE.lib") }
-                  if (-not $bundle) {
+                  $clib = "${{ matrix.compiler.build-dir }}/CommonLibSSE"
+                  $fromSource = (Test-Path "$clib/CommonLibSSE.vcxproj") -or (Test-Path "$clib/CommonLibSSE.dir") -or (Test-Path "$clib/CMakeFiles/CommonLibSSE.dir")
+                  if ($fromSource) {
                       $message = "CommonLibSSE was compiled from source (prebuilt bundle unused), adding about 20 minutes. Run tools/check-commonlib-prebuilt.py and see the CMake configure log for the rejection reason."
                       Write-Host "::warning::$message"
                       "- ${{ matrix.compiler.name }}: $message" >> $env:GITHUB_STEP_SUMMARY
