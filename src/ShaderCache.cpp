@@ -130,9 +130,9 @@ namespace SIE
 			selfHash = Util::ContentHash::HashFile(path);
 			if (selfHash && !ec) {
 				std::lock_guard lock(parseCacheMutex);
-				auto& entry = parseCache[key];
-				entry.selfMTime = selfMTime;
-				entry.selfContentHash = selfHash;
+				// Only attach the hash to the parse that produced this mtime, or a stale include list pairs with it.
+				if (auto it = parseCache.find(key); it != parseCache.end() && it->second.selfMTime == selfMTime)
+					it->second.selfContentHash = selfHash;
 			}
 		}
 		if (!selfHash) {
@@ -6488,21 +6488,21 @@ namespace SIE
 					bool fileDone = false;
 					switch (fAction.action) {
 					case efsw::Actions::Add:
-						logger::debug("Detected Added path {}", filePath.string());
+						logger::debug("Detected Added path {}", Util::PathToUtf8(filePath));
 						UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					case efsw::Actions::Delete:
-						logger::debug("Detected Deleted path {}", filePath.string());
+						logger::debug("Detected Deleted path {}", Util::PathToUtf8(filePath));
 						break;
 					case efsw::Actions::Modified:
 						if (!std::filesystem::is_directory(filePath)) {
-							logger::debug("Detected Changed path {}", filePath.string());
+							logger::debug("Detected Changed path {}", Util::PathToUtf8(filePath));
 						}
 						UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					case efsw::Actions::Moved:
-						logger::debug("Detected Moved path {}", filePath.string());
-						if (addsInclude(fAction))
+						logger::debug("Detected Moved path {}", Util::PathToUtf8(filePath));
+						if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl"))
 							UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					default:
