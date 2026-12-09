@@ -111,7 +111,7 @@ float InteriorSunCoverage(float3 cellCenter, float3 cellSize, uint eyeIndex)
 	[unroll] for (uint i = 0; i < InteriorCellSampleCount; ++i)
 	{
 		float3 sampleUV = cellCenter + InteriorCellOffsets[i] * cellSize;
-		float2 eyeUV = Stereo::ConvertFromStereoUV(sampleUV.xy, eyeIndex);
+		float2 eyeUV = saturate(Stereo::ConvertFromStereoUV(sampleUV.xy, eyeIndex));
 		float depth = InverseRepartitionTex.SampleLevel(InverseRepartitionSampler, saturate(sampleUV.z), 0);
 		coverage += SunVisibility(ReconstructPosition(eyeUV, depth, eyeIndex).xyz, depth, eyeIndex);
 	}
