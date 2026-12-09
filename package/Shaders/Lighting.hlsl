@@ -1702,7 +1702,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 			}
 			else
 			{
-				entryNormalTS = normalize(TransformNormal(TexNormalSampler.Sample(SampNormalSampler, uvOriginal).xyz));
+				float3 entryNormalSample = TexNormalSampler.Sample(SampNormalSampler, uvOriginal).xyz;
+#				if !defined(MODELSPACENORMALS)
+				entryNormalSample = PBR::ReconstructTwoChannelNormal(entryNormalSample);
+#				endif
+				entryNormalTS = normalize(TransformNormal(entryNormalSample));
 			}
 			entryNormal = normalize(mul(tbn, entryNormalTS));
 			refractedViewDirection = -refract(-viewDirection, entryNormal, eta);
@@ -1940,6 +1944,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 	float4 normalColor;
 	MESH_TV_SAMPLE_BIAS(normalColor, TexNormalSampler, SampNormalSampler, uv, false);
+#		if defined(TRUE_PBR) && !defined(MODELSPACENORMALS)
+	normalColor.xyz = PBR::ReconstructTwoChannelNormal(normalColor.xyz);
+#		endif
 	normal = normalColor;
 #		if defined(TRUE_PBR)
 	MESH_TV_SAMPLE_BIAS(rawRMAOS, TexRMAOSSampler, SampRMAOSSampler, diffuseUv, false);

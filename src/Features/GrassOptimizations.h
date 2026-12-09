@@ -38,14 +38,14 @@ public:
 	struct Settings
 	{
 		bool Enabled = true;
-		float MinPixelSize = 2.0f;
 		float FullDetailPixelSize = 10.0f;
-		float MinDensity = 0.07f;
+		float MinDensity = 0.12f;
 		float MeshCostBias = 0.25f;
 		float CostBiasStartDistance = 6000.0f;
 		float InvisibleFadeCull = 0.0f;
 		float RenderDistanceOverride = 0.0f;
-		float EdgeFadeStart = 0.85f;
+		bool EnableEdgeFade = true;
+		float EdgeFadeFraction = 0.25f;
 		bool EnableOcclusionCulling = true;
 		float SimpleShadingPixelSize = 8.0f;
 		// Occlusion bias as a fraction of view depth.
@@ -112,7 +112,7 @@ private:
 		float cameraViewProj[2][4][4];
 		float cameraPos[2][4];
 
-		float minPixelSize;
+		float pad0;
 		float fullDetailPixelSize;
 		float lodMinKeep;
 		float lodFadeBand;
@@ -120,7 +120,7 @@ private:
 		float meshCostBias;
 		float projScale;
 		float maxDistSq;
-		float edgeFadeStart;
+		uint32_t edgeFadeEnabled;
 
 		float alphaParam1;
 		float alphaParam2;
@@ -143,18 +143,17 @@ private:
 		float costBiasStartDist;
 
 		float farLODPixelSize;
-		// Precomputed sqrt(maxDistSq) for edge fading.
-		float maxDist;
+		float edgeFadeFraction;
 		float occlusionTightness;
 		// NDC depth = ndcDepthAtInfinity + ndcDepthNumerator / w.
 		float ndcDepthAtInfinity;
 		float ndcDepthNumerator;
-		float pad0[2];
+		float pad3[2];
 	};
 	STATIC_ASSERT_ALIGNAS_16(CullParamsCB);
-	static_assert(sizeof(CullParamsCB) == 496 && offsetof(CullParamsCB, reverseProjection) == 424 && offsetof(CullParamsCB, projectionWLength) == 448 &&
-				  offsetof(CullParamsCB, occlusionTightness) == 476 && offsetof(CullParamsCB, ndcDepthAtInfinity) == 480 &&
-				  offsetof(CullParamsCB, ndcDepthNumerator) == 484);
+	static_assert(sizeof(CullParamsCB) == 496 && offsetof(CullParamsCB, edgeFadeEnabled) == 396 && offsetof(CullParamsCB, reverseProjection) == 424 &&
+				  offsetof(CullParamsCB, projectionWLength) == 448 && offsetof(CullParamsCB, edgeFadeFraction) == 472 && offsetof(CullParamsCB, occlusionTightness) == 476 &&
+				  offsetof(CullParamsCB, ndcDepthAtInfinity) == 480 && offsetof(CullParamsCB, ndcDepthNumerator) == 484);
 
 	struct alignas(16) CullBucketCB
 	{
@@ -262,17 +261,6 @@ private:
 		Plane planes[6];  // Broadcast each coefficient to test four runs at once.
 	};
 
-	/** @brief Conservative per-bucket limits past which the compute shader rejects every instance. */
-	struct RunCullLimits
-	{
-		float maxDistanceSq = 0.0f;
-		// View depth past which even the bucket's largest instance projects under Min Pixel Size.
-		float maxViewDepth = 0.0f;
-		// Negative MaxPlaneDistance places a whole box deeper than maxViewDepth.
-		FrustumSoA::Plane depthPlane{};
-		bool useDepthPlane = false;
-	};
-
 	/** @brief Four axis-aligned boxes in structure-of-arrays form, one per SSE lane. */
 	struct BoxBatch
 	{
@@ -359,17 +347,17 @@ private:
 	/** @brief Unions visible groups from both eyes without duplicating source ranges. */
 	void CullBucketStereoSlices(GrassBucket& bucket, const FrustumSoA* frustums, uint32_t eyeCount, __m128 cameraPosition);
 
-	/** @brief Returns true only when every visible group fails frustum or size culling in every eye. */
+	/** @brief Returns true only when every visible group fails frustum culling in every eye. */
 	bool IsBucketEmpty(const GrassBucket& bucket, const CullParamsCB& params, const RE::NiFrustumPlanes* frustums) const;
 
-	/** @brief Conservative distance and view-depth cutoffs for all instances in a bucket. */
-	RunCullLimits BucketCullLimits(const GrassBucket& b) const;
+	/** @brief Returns the conservative squared distance limit for a bucket. */
+	float BucketMaxDistanceSq(const GrassBucket& b) const;
 
 	/** @brief Tests cached blocks, then culls runs in partially visible blocks. */
-	void CullBucketSliceBlocks(GrassBucket& b, const FrustumSoA& frustumSoA, __m128 camPosV, uint32_t planeMask, bool allWithinLimits, const RunCullLimits& limits);
+	void CullBucketSliceBlocks(GrassBucket& b, const FrustumSoA& frustumSoA, __m128 camPosV, uint32_t planeMask, bool allWithinDistance, float maxDistanceSq);
 
 	/** @brief Tests runs [firstRun, endRun) in batches of four. */
-	void CullSliceRuns(GrassBucket& b, const FrustumSoA& frustumSoA, __m128 camPosV, uint32_t firstRun, uint32_t endRun, uint32_t planeMask, bool withinLimits, const RunCullLimits& limits);
+	void CullSliceRuns(GrassBucket& b, const FrustumSoA& frustumSoA, __m128 camPosV, uint32_t firstRun, uint32_t endRun, uint32_t planeMask, bool withinDistance, float maxDistanceSq);
 
 	/** @brief Appends visible groups, coalescing adjacent ranges. */
 	void AppendVisibleGroups(GrassBucket& b, uint32_t firstGroup, uint32_t groupCount);
@@ -487,11 +475,6 @@ private:
 	float vanillaMaxDistance = 0.0f;
 	float maxGrassDistance = 0.0f;
 	float maxDistSq = 0.0f;
-
-	// Cached main-view values for bucket depth cutoffs.
-	RE::NiPoint3 cullForward{};
-	float cullForwardDotEye = 0.0f;
-	float cullPixelsPerRadius = 0.0f;
 
 	struct Hooks
 	{
