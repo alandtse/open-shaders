@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ContentHash.h"
+#include "StringUtils.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,8 +52,7 @@ namespace SIE
 	{
 		// lexically_normal collapses ".."/"." spellings so aliases of one file share a key
 		// (and can't slip past the per-call cycle guard).
-		const auto text = path.lexically_normal().u8string();
-		std::string key(reinterpret_cast<const char*>(text.data()), text.size());
+		std::string key = Util::PathToUtf8(path.lexically_normal());
 #ifdef _WIN32
 		std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif

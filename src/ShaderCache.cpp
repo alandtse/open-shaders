@@ -3179,7 +3179,7 @@ namespace SIE
 		if (Util::ToLowerAscii(changed.extension().string()) != ".hlsli")
 			return false;
 		std::unordered_map<std::string, std::chrono::system_clock::time_point> dependencies;
-		GetMaxShaderMTimeInternal(absoluteSource, std::filesystem::absolute(L"Data\\Shaders"), *g_shaderIncludeParseCache.Snapshot(), dependencies);
+		GetMaxShaderMTimeInternal(absoluteSource, Util::PathHelpers::GetShadersPath(), *g_shaderIncludeParseCache.Snapshot(), dependencies);
 		return dependencies.contains(key);
 	}
 
