@@ -754,7 +754,30 @@ public:
 		bool paused = false;
 		/// The source leaves this destination user entry's address unset, so an overwrite removes it.
 		bool removes = false;
+		std::optional<float> transitionSeconds;
 	};
+
+	/// Source selections are ordered by the time the source was checked.
+	struct CopyRequest
+	{
+		SceneContextId source;
+		SceneContextId destination;
+		SettingSelection selection;
+		bool allSourcePeriods = false;
+		bool initializeEmptyModes = false;
+	};
+
+	struct PreparedCopy
+	{
+		SceneContextId source;
+		SceneContextId destination;
+		std::vector<CopyCandidate> candidates;
+		bool initializeMode = false;
+	};
+
+	/// Resolves ordered requests against saved values before any destination changes.
+	std::vector<PreparedCopy> PrepareCopyBatch(std::span<const CopyRequest> requests, std::optional<EntrySource> layer,
+		std::string_view featureShortName = {}, const CopyFeatureFilter& features = {}) const;
 
 	/// Aggregate result of one transactional copy.
 	struct CopyResult
@@ -780,7 +803,7 @@ public:
 	/// settings yet: every weather and known location, not just the ones already authored.
 	std::vector<CopySource> GetCopyDestinations(const SceneContextId& source, std::string_view featureShortName = {},
 		std::optional<EntrySource> sourceLayer = std::nullopt, const SettingSelection& selection = std::nullopt,
-		bool allSourcePeriods = false, std::optional<bool> emptyDestinationMode = std::nullopt) const;
+		bool allSourcePeriods = false, bool initializeEmptyModes = false) const;
 	/// Inspect the settings and conflicts in a proposed copy without mutating state.
 	std::vector<CopyCandidate> GetCopyCandidates(const SceneContextId& source,
 		const SceneContextId& destination, std::string_view featureShortName = {}, const SettingSelection& selection = std::nullopt,
@@ -792,7 +815,9 @@ public:
 	CopyResult CopySettingsBatch(const SceneContextId& source, std::span<const SceneContextId> destinations,
 		CopyConflictPolicy conflictPolicy, std::string_view featureShortName = {}, const SettingSelection& selection = std::nullopt,
 		std::optional<EntrySource> sourceLayer = std::nullopt, bool allSourcePeriods = false,
-		std::optional<bool> emptyDestinationMode = std::nullopt, const CopyFeatureFilter& features = {});
+		bool initializeEmptyModes = false, const CopyFeatureFilter& features = {});
+	/// Applies one prepared snapshot with pending-edit protection across all destinations.
+	CopyResult ApplyCopyBatch(std::span<const PreparedCopy> copies, CopyConflictPolicy policy);
 	struct PresetSceneSetting
 	{
 		std::string key;
@@ -1555,8 +1580,10 @@ private:
 	CopyResult CopySettingsToContext(const SceneContextId& source, const SceneContextId& destination,
 		CopyConflictPolicy conflictPolicy, bool deferCommit, std::string_view featureShortName, const SettingSelection& selection = std::nullopt,
 		std::optional<EntrySource> sourceLayer = std::nullopt, const CopyFeatureFilter& features = {});
+	CopyResult ApplyCopyCandidates(const SceneContextId& destination, std::span<const CopyCandidate> candidates, CopyConflictPolicy policy);
 	/// Whether a context holds entries or is on the user's location list.
 	bool IsSceneContextAuthored(const SceneContextId& context) const;
+	static bool IsNormalSourceScene(const SceneContextId& source, SceneContextId target);
 	/// An empty weather or location with no explicit mode can adopt the mode chosen for a copy.
 	bool CanInitializeCopyMode(const SceneContextId& context) const;
 	/// Whether a context is the live weather or a link of the player's location chain.

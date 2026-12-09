@@ -192,8 +192,6 @@ namespace
 	SceneSettingMarker GetFeatureSceneMarker(std::string_view feature, const SceneSettingsManager::SceneContextId& context,
 		bool matchPeriod = true, bool wholeType = false)
 	{
-		if (feature.empty())
-			return SceneSettingMarker::None;
 		auto* manager = SceneSettingsManager::GetSingleton();
 		static std::string cachedFeature;
 		static std::uint64_t cachedScopeRevision = 0;
@@ -208,7 +206,7 @@ namespace
 		auto [it, inserted] = markers.try_emplace(std::tuple{ context, matchPeriod, wholeType });
 		if (inserted) {
 			static const SceneSettingsManager::SettingSelection allSettings;
-			const auto& selection = featureToolbarOpen && feature == featurePageName ? featurePageSelection : allSettings;
+			const auto& selection = !feature.empty() && featureToolbarOpen && feature == featurePageName ? featurePageSelection : allSettings;
 			const auto summary = wholeType ? manager->GetFeatureSceneSummary(feature, context.type, selection) :
 			                                 manager->GetFeatureSceneSummary(feature, context, matchPeriod, selection);
 			it->second = summary.presetSettings ? SceneSettingMarker::Overwrite :
@@ -436,6 +434,7 @@ namespace
 			ImGui::PushID(label);
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
+			ImGui::AlignTextToFramePadding();
 			ImGui::TextUnformatted(label);
 			ImGui::TableNextColumn();
 			drawActions(Source::User, scope);
@@ -470,6 +469,7 @@ namespace
 			} else {
 				ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
 				ImGui::TableNextColumn();
+				ImGui::AlignTextToFramePadding();
 				ImGui::TextUnformatted(scopeLabel);
 				for (int column = 0; column < IM_ARRAYSIZE(labels); ++column) {
 					ImGui::TableNextColumn();
@@ -505,9 +505,9 @@ namespace
 			const char* sections[] = { T(TKEY("scene_manage_layers"), "Manage scenes"),
 				T("feature.scene_manager.copy.title", "Copy Scene Settings") };
 			Util::SegmentedControl("##SceneManagementSections", sections, IM_ARRAYSIZE(sections), manageSection);
-			ImGui::Spacing();
 			switch (manageSection) {
 			case 0:
+				ImGui::Spacing();
 				DrawLayerManagement();
 				break;
 			case 1:
@@ -705,11 +705,8 @@ namespace
 		if (inserted) {
 			if (manager->IsSceneTimeOfDayEnabled(context))
 				label = std::format("{} ({})", label, T("feature.scene_manager.mode.time_of_day_short", "TOD"));
-			const auto summary = manager->GetFeatureSceneSummary({}, context, false);
-			it->second = { std::move(label), summary.total != 0,
-				summary.presetSettings ? SceneSettingMarker::Overwrite :
-				summary.total          ? SceneSettingMarker::Settings :
-										 SceneSettingMarker::None };
+			const auto marker = GetFeatureSceneMarker({}, context, false);
+			it->second = { std::move(label), marker != SceneSettingMarker::None, marker };
 		}
 		return it->second;
 	}
@@ -1086,6 +1083,69 @@ namespace
 		Util::EndSearchableCombo();
 		return changed;
 	}
+}
+
+bool SceneSettingsUI::DrawDestinationPeriods(std::span<const SceneSettingsManager::CopySource> sets, std::set<TimeOfDayPeriod>& selected)
+{
+	const auto periodName = [](TimeOfDayPeriod period) {
+		return period == TimeOfDayPeriod::Count ? T("feature.scene_manager.weather.normal", "Normal") : GetPeriodLabel(static_cast<int>(period));
+	};
+	const auto count = selected.size();
+	assert(count != 0);
+	const auto* allLabel = T(TKEY("scene_copy_matching_periods"), "All periods");
+	const auto preview = count == 1 ? std::string(periodName(*selected.begin())) : count == kPeriodCount ? std::string(allLabel) :
+	                                                                                                       std::vformat(T(TKEY("scene_copy_selected"), "{} selected"), std::make_format_args(count));
+	auto context = sets.front().context;
+	context.period = *selected.begin();
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	if (!BeginScenePickerCombo("##DestinationPeriods", preview.c_str(), false, GetFeatureSceneMarker({}, context)))
+		return false;
+	bool changed = false;
+	const auto drawPeriod = [&](const auto& set) {
+		const auto period = set.context.period;
+		auto checked = selected.contains(period);
+		const auto marker = GetFeatureSceneMarker({}, set.context);
+		ImGui::PushStyleColor(ImGuiCol_Text, GetScenePickerTextColor(marker));
+		if (ImGui::Checkbox(periodName(period), &checked)) {
+			if (checked) {
+				if (period == TimeOfDayPeriod::Count)
+					selected.clear();
+				else
+					selected.erase(TimeOfDayPeriod::Count);
+				selected.insert(period);
+			} else {
+				selected.erase(period);
+			}
+			changed = true;
+		}
+		ImGui::PopStyleColor();
+		ReportScenePickerHint(period == SceneSettingsManager::GetCurrentPeriod(), marker);
+	};
+	const auto normal = std::ranges::find(sets, TimeOfDayPeriod::Count, [](const auto& set) { return set.context.period; });
+	if (normal != sets.end())
+		drawPeriod(*normal);
+	if (sets.size() - (normal != sets.end()) == kPeriodCount) {
+		bool all = selected.size() == kPeriodCount;
+		if (ImGui::Checkbox(allLabel, &all)) {
+			selected.clear();
+			if (all)
+				selected.insert_range(SceneSettingsManager::kPeriods);
+			changed = true;
+		}
+	}
+	for (const auto& set : sets)
+		if (set.context.period != TimeOfDayPeriod::Count)
+			drawPeriod(set);
+	ImGui::EndCombo();
+	return changed;
+}
+
+void SceneSettingsUI::DrawScenePickerName(const char* label, bool current, const SceneContext* destination)
+{
+	MenuFonts::ImFontGuard font(current ? MenuFonts::GetSectionHeadingFont() : nullptr);
+	const auto marker = destination ? GetFeatureSceneMarker({}, *destination, false) : SceneSettingMarker::None;
+	BrowserUI::EllipsizedText(label, 0.0f, GetScenePickerTextColor(marker));
+	ReportScenePickerHint(current, marker);
 }
 
 void SceneSettingsUI::DrawStandalonePage()
