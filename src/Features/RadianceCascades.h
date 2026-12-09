@@ -31,6 +31,7 @@ struct RadianceCascades : public Feature
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void DrawSettings() override;
+	void RegisterUxActions() override;
 	virtual bool HasDebugSection() const override { return true; }
 	virtual void DrawDebugSection() override;
 
@@ -221,11 +222,13 @@ private:
 	void DrawInterior(PassCB& cb);
 	bool PrepareFrame(bool ssgiActive, const SkylightingInputs& skylighting);
 	void SetupOptionalLayers(const SkylightingInputs& skylighting);
+	void DrawFrame(const SkylightingInputs& skylighting);
 	void UnbindPass();
+	void UnbindDraw();
 	void DrawPrepPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool prepSkylighting, const void* albedoWorld);
 	void DrawFarPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, ID3D11ShaderResourceView* terrainHeight);
 	int DrawCascadePass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool ambientActive);
-	void DrawResolvePackPass(PassCB& cb, int write, bool ambientActive);
+	bool DrawResolvePackPass(PassCB& cb, int write, bool ambientActive);
 	/// Creates the traced-ambient textures on first use.
 	void SetupAmbientResources();
 	/// Creates the traced AO's textures and loads its occluder table on first use.
@@ -300,6 +303,10 @@ private:
 	bool aoSetupDone = false;
 	bool ambientReady = false;
 	bool ambientHasHistory = false;
+	bool ambientAllocationFailed = false;
+	bool drawFailed = false;
+	bool lastTracedAO = false;
+	bool lastOptionalFallback = false;
 	int current = 0;  ///< Which of the history pairs is written this frame.
 	bool hasHistory = false;
 	bool packedReady = false;

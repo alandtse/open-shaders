@@ -97,6 +97,7 @@ float3 SampleCoverageFar(float3 uvw, float3 phase, float3 volumeSize, float3 pos
 	const float3 f = grid - base;
 	float3 openSum = 0, coveredSum = 0, unknownSum = 0;
 	float openWeight = 0, coveredWeight = 0, unknownWeight = 0;
+	float totalWeight = 0;
 	[loop] for (uint k = 0; k < 8; ++k)
 	{
 		const int3 o = int3(k & 1u, (k >> 1u) & 1u, k >> 2u);
@@ -108,6 +109,7 @@ float3 SampleCoverageFar(float3 uvw, float3 phase, float3 volumeSize, float3 pos
 		const float weight = tri.x * tri.y * tri.z * (facing * facing + 1e-3);
 		if (weight <= 0)
 			continue;
+		totalWeight += weight;
 		float probeDepth, probeRoof;
 		const bool captured = Skylighting::SampleZenith(FarZenithDepth, centreMS, probeDepth, probeRoof);
 		const float3 value = LoadFarCube(probe, faces, weights, aboveHorizon) * weight;
@@ -122,10 +124,13 @@ float3 SampleCoverageFar(float3 uvw, float3 phase, float3 volumeSize, float3 pos
 			openWeight += weight;
 		}
 	}
-	const float3 unknown = unknownSum / max(unknownWeight, kMinCoveredWeight);
-	const float3 openLight = openWeight > 0 ? openSum / max(openWeight, kMinCoveredWeight) : unknown;
+	// Normalize by actual support when it all agrees, even if tangent weights are tiny.
+	// Attenuate only when coverage rejects most of the available interpolation support.
+	const float minSupport = max(totalWeight * kMinCoveredWeight, 1e-8);
+	const float3 unknown = unknownSum / max(unknownWeight, minSupport);
+	const float3 openLight = openWeight > 0 ? openSum / max(openWeight, minSupport) : unknown;
 	// Do not substitute unknown/open probes for a known covered receiver.
-	const float3 coveredLight = coveredSum / max(coveredWeight, kMinCoveredWeight);
+	const float3 coveredLight = coveredSum / max(coveredWeight, minSupport);
 	return lerp(openLight, coveredLight, covered);
 }
 

@@ -75,7 +75,9 @@ bool SeenThrough(uint key, uint level)
 		CacheBin bin = CacheBins[binIndex];
 		uint age = bin.state & 0xFFFFu;
 		uint slabs = bin.state >> 16;
-		if (turnover)
+		// An unseen bin keeps its last observed occupancy for the same lifetime as its radiance.
+		// A new nonempty generation replaces that mask; age/see-through eviction clears both.
+		if (turnover && (slabs & 0xFFu) != 0u)
 			slabs = (slabs & 0xFFu) << 8;
 
 		if (acc.count > 0) {

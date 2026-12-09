@@ -10,6 +10,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
+#include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/RadiancePassBindings.h"
@@ -365,6 +366,8 @@ void RadianceCascades::ReleaseResources()
 	interiorInfo.reset();
 	wrapSampler = nullptr;
 	resourcesReady = packedReady = ambientReady = ambientHasHistory = hasHistory = false;
+	ambientAllocationFailed = false;
+	drawFailed = lastTracedAO = lastOptionalFallback = false;
 	albedoMapValid = false;
 	albedoOwner = nullptr;
 	interiorNeedsReset = true;
@@ -871,6 +874,9 @@ void RadianceCascades::ClearShaderCache()
 	packedReady = false;
 	interiorNeedsReset = true;
 	allocationFailed = false;
+	ambientAllocationFailed = false;
+	probeSources = {};
+	ambientReady = lastTracedAO = lastOptionalFallback = drawFailed = false;
 	if (!globals::game::isVR)
 		CompileShaders();
 }
@@ -990,10 +996,13 @@ bool RadianceCascades::PrepareFrame(bool a_ssgiActive, const SkylightingInputs& 
 	skyAvailable = skylighting.probes != nullptr;
 	packedReady = false;
 	ambientReady = false;
+	lastTracedAO = lastOptionalFallback = false;
 	if (!settings.Enabled || globals::game::isVR) {
 		if (resourcesReady)
 			ReleaseResources();
 		allocationFailed = false;
+		ambientAllocationFailed = false;
+		drawFailed = false;
 		return false;
 	}
 	if (!ShadersReady() || globals::state->IsMainLoadingOrFlatMapOpen() || globals::state->isMapMenuOpen) {
@@ -1016,6 +1025,7 @@ bool RadianceCascades::PrepareFrame(bool a_ssgiActive, const SkylightingInputs& 
 	}
 	if (allocationExtent[0] != mainDesc.Width || allocationExtent[1] != mainDesc.Height) {
 		allocationFailed = false;
+		ambientAllocationFailed = false;
 		allocationExtent[0] = mainDesc.Width;
 		allocationExtent[1] = mainDesc.Height;
 	}
@@ -1031,9 +1041,50 @@ bool RadianceCascades::PrepareFrame(bool a_ssgiActive, const SkylightingInputs& 
 
 void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylighting)
 {
-	if (!PrepareFrame(a_ssgiActive, skylighting))
-		return;
+	try {
+		if (!PrepareFrame(a_ssgiActive, skylighting))
+			return;
+		DrawFrame(skylighting);
+		drawFailed = false;
+	} catch (...) {
+		// Constant-buffer Map and resource setup can throw. Never escape into Deferred.
+		if (globals::d3d::context)
+			UnbindDraw();
+		probeSources = {};
+		packedReady = ambientReady = hasHistory = ambientHasHistory = false;
+		lastTracedAO = lastOptionalFallback = false;
+		albedoMapValid = false;
+		interiorNeedsReset = true;
+		aoHistoryFrame = 0;
+		if (!drawFailed)
+			logger::warn("[RadianceCascades] Draw failed; using the non-RC deferred path until a draw succeeds");
+		drawFailed = true;
+	}
+}
 
+void RadianceCascades::RegisterUxActions()
+{
+	FEATURE_RENDER_QUERY("runtimeStatus", "Last completed RC draw: frame, near layer, composition, far/interior probes, traced ambient/AO, optional fallback and failure state. Params: none.",
+		([](const Feature* self, const json&) -> json {
+			const auto& rc = *static_cast<const RadianceCascades*>(self);
+			const bool ran = rc.loaded && rc.settings.Enabled && rc.probeSources.valid;
+			return {
+				{ "frame", rc.probeSources.frame },
+				{ "nearRan", ran },
+				{ "compositeActive", ran && rc.packedReady },
+				{ "farActive", ran && rc.probeSources.farLayer != nullptr },
+				{ "interiorActive", ran && rc.probeSources.interiorInfo != nullptr },
+				{ "tracedAmbientActive", ran && rc.ambientReady },
+				{ "tracedAOActive", ran && rc.lastTracedAO },
+				{ "optionalFallback", ran && rc.lastOptionalFallback },
+				{ "ambientAllocationFailed", rc.ambientAllocationFailed },
+				{ "drawFailed", rc.drawFailed },
+			};
+		}));
+}
+
+void RadianceCascades::DrawFrame(const SkylightingInputs& skylighting)
+{
 	CS_GPU_PASS("RadianceCascades::Draw");
 
 	auto context = globals::d3d::context;
@@ -1056,13 +1107,22 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	previousFrame = frame;
 
 	const bool wantsAmbient = settings.TracedAmbient > 0.0f && LightsScene();
-	bool ambientActive = wantsAmbient;
+	const bool wantsFar = settings.FarLayer && !Util::IsInterior();
+	const bool wantsInterior = settings.InteriorLayer && Util::IsInterior();
+	const bool wantsTracedAO = settings.AOSource == kAOTraced && LightsScene();
+	bool ambientActive = wantsAmbient && !ambientAllocationFailed;
 	if (ambientActive) {
 		try {
 			SetupAmbientResources();
 		} catch (...) {
 			ambientActive = false;
+			ambientAllocationFailed = true;
 			texPackedAmbient.reset();
+			for (auto& tex : texCascadeEnv)
+				tex.reset();
+			for (auto& tex : texAmbient)
+				tex.reset();
+			logger::warn("[RadianceCascades] Traced ambient allocation failed; retry after extent change or feature re-enable");
 		}
 	}
 	if (ambientActive != ambientHasHistory)
@@ -1207,7 +1267,8 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	}
 
 	const int write = DrawCascadePass(cb, skylighting, iblSRVs, ambientActive);
-	DrawResolvePackPass(cb, write, ambientActive);
+	const bool packed = DrawResolvePackPass(cb, write, ambientActive);
+	UnbindDraw();
 
 	if (interiorActive) {
 		for (int f = 0; f < 6; ++f)
@@ -1223,19 +1284,19 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	}
 	probeSources.farBounce = settings.FarBounce;
 	probeSources.frame = globals::state->frameCount;
-	probeSources.valid = true;
 	if (measureAlbedo && albedoMapValid) {
 		probeSources.albedoMap = texAlbedoMap[albedoMapCurrent]->srv.get();
 		std::copy(std::begin(albedoOrigin), std::end(albedoOrigin), probeSources.albedoOrigin);
 	}
+	// Publish only after all uploads/dispatches and cleanup have completed.
+	packedReady = packed;
+	ambientReady = packed && ambientActive;
+	lastTracedAO = packed && cb.DetailAO != 0;
+	lastOptionalFallback = (wantsAmbient && !ambientReady) || (wantsFar && !farActive) ||
+	                       (wantsInterior && !interiorActive) || (wantsTracedAO && !lastTracedAO);
 	hasHistory = true;
 	current ^= 1;
-
-	ID3D11Buffer* nullCB[] = { nullptr };
-	ID3D11SamplerState* nullSamplers[3] = {};
-	context->CSSetConstantBuffers(1, 1, nullCB);
-	context->CSSetSamplers(0, 3, nullSamplers);
-	context->CSSetShader(nullptr, nullptr, 0);
+	probeSources.valid = true;
 }
 
 void RadianceCascades::SetupOptionalLayers(const SkylightingInputs& skylighting)
@@ -1277,6 +1338,17 @@ void RadianceCascades::UnbindPass()
 	ID3D11UnorderedAccessView* nullUAVs[5] = {};
 	context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
 	context->CSSetUnorderedAccessViews(0, 5, nullUAVs, nullptr);
+}
+
+void RadianceCascades::UnbindDraw()
+{
+	UnbindPass();
+	auto context = globals::d3d::context;
+	ID3D11Buffer* nullCB[] = { nullptr };
+	ID3D11SamplerState* nullSamplers[3] = {};
+	context->CSSetConstantBuffers(1, 1, nullCB);
+	context->CSSetSamplers(0, 3, nullSamplers);
+	context->CSSetShader(nullptr, nullptr, 0);
 }
 
 void RadianceCascades::DrawPrepPass(PassCB& cb, const SkylightingInputs& skylighting, ID3D11ShaderResourceView* const* iblSRVs, bool prepSkylighting, const void* albedoWorld)
@@ -1450,7 +1522,7 @@ int RadianceCascades::DrawCascadePass(PassCB& cb, const SkylightingInputs& skyli
 	return write;
 }
 
-void RadianceCascades::DrawResolvePackPass(PassCB& cb, int write, bool ambientActive)
+bool RadianceCascades::DrawResolvePackPass(PassCB& cb, int write, bool ambientActive)
 {
 	auto context = globals::d3d::context;
 	const uint workW = cb.WorkSize[0];
@@ -1512,9 +1584,9 @@ void RadianceCascades::DrawResolvePackPass(PassCB& cb, int write, bool ambientAc
 		UnbindPass();
 		const auto composite = GetCommonBufferData();
 		compositeCB->Update(&composite, sizeof(composite));
-		packedReady = true;
-		ambientReady = ambientActive;
+		return true;
 	}
+	return false;
 }
 
 #undef I18N_KEY_PREFIX

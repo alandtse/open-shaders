@@ -7,9 +7,9 @@ namespace RadiancePassBindings
 {
 	inline constexpr std::array<std::uint32_t, 6> WaterSlots{ 12, 13, 23, 24, 27, 28 };
 
-	constexpr bool FarCoverageActive(bool far, bool zenith, bool coverage)
+	constexpr bool FarCoverageActive(bool farActive, bool zenith, bool coverage)
 	{
-		return far && zenith && coverage;
+		return farActive && zenith && coverage;
 	}
 
 	template <class T>

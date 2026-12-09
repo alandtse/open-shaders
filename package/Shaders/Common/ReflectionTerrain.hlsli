@@ -54,6 +54,15 @@ bool TraceReflectionTerrain(Texture2D<float> heights, SamplerState samp, float3 
 		float gap = p.z - height;
 		if (prevGap > 0 && gap <= 0) {
 			float hi = t;
+			if (hi <= 8.0)
+				return false;
+			if (lo <= 8.0) {
+				const float3 cutoff = origin + ray * 8.0;
+				float cutoffHeight = 0.0;
+				if (!ReflectionTerrainHeight(heights, samp, cutoff.xy, cutoffHeight) || cutoff.z <= cutoffHeight)
+					return false;
+				lo = 8.0;
+			}
 			[unroll] for (uint j = 0; j < 5; ++j)
 			{
 				float mid = 0.5 * (lo + hi);
@@ -154,6 +163,14 @@ bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bo
 			if (minGap <= 0 && minT < hi)
 				hi = minT;
 			float lo = t;
+			// Resolve the self-hit cutoff even if the bracket is already narrower than the tolerance.
+			if (hi <= 8.0)
+				return false;
+			if (lo <= 8.0) {
+				if (ReflectionGap(heights, samp, origin + ray * 8.0) <= 0.0)
+					return false;
+				lo = 8.0;
+			}
 			[loop] for (uint j = 0; j < 24 && hi - lo > 0.25; ++j)
 			{
 				float mid = (lo + hi) * 0.5;
