@@ -12,6 +12,7 @@ namespace
 {
 	constexpr float kWindowGlowMin = 0.0f;
 	constexpr float kWindowGlowMax = 5.0f;
+	constexpr float kMaxIntensity = 5.0f;
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -24,7 +25,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MinimumOpeningWidth,
 	MaximumOpeningWidth,
 	MinimumDepthDrop,
-	MinimumRimCoverage)
+	MinimumRimCoverage,
+	GlobalDirectionalIntensity,
+	InteriorDirectionalIntensity,
+	GlobalVolumetricIntensity,
+	InteriorVolumetricIntensity)
 
 void InteriorSun::DrawSettings()
 {
@@ -61,6 +66,14 @@ void InteriorSun::DrawSettings()
 		ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim."));
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T(TKEY("light_intensity"), "Light Intensity"));
+	ImGui::SliderFloat(T(TKEY("global_directional_intensity"), "Global Directional Light"), &settings.GlobalDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_directional_intensity"), "Directional Light"), &settings.InteriorDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_directional_intensity_tooltip"), "Multiplies Global Directional Light. Set this in a scene preset to tune sunlight on surfaces in one interior."));
+	ImGui::SliderFloat(T(TKEY("global_volumetric_intensity"), "Global Volumetric Light"), &settings.GlobalVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_volumetric_intensity"), "Volumetric Light"), &settings.InteriorVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
 }
 
 void InteriorSun::LoadSettings(json& o_json)
@@ -69,6 +82,8 @@ void InteriorSun::LoadSettings(json& o_json)
 	settings.MinimumOpeningWidth = Util::ClampFiniteOrDefault(settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MinimumOpeningWidth);
 	settings.MaximumOpeningWidth = Util::ClampFiniteOrDefault(settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MaximumOpeningWidth);
 	settings.WindowGlowMultiplier = Util::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
+	for (auto* intensity : { &settings.GlobalDirectionalIntensity, &settings.InteriorDirectionalIntensity, &settings.GlobalVolumetricIntensity, &settings.InteriorVolumetricIntensity })
+		*intensity = Util::ClampFiniteOrDefault(*intensity, 0.0f, kMaxIntensity, 1.0f);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
 }

@@ -925,6 +925,7 @@
     "feature.cs_utility.effect_source_lighting": "光源光照",
     "feature.cs_utility.effects": "特效",
     "feature.cs_utility.emissive_multiplier": "自发光",
+    "feature.cs_utility.exterior_intensity_tooltip": "仅在室外生效。请在“Interior Sun”中调整室内阳光强度。",
     "feature.cs_utility.fog_gamma_offset": "原版雾气伽马偏移",
     "feature.cs_utility.fog_intensity": "原版雾气强度",
     "feature.cs_utility.fog_intensity_tooltip": "调整原版距离雾的不透明度。零移除雾气；一保持当前强度。指数高度雾禁用原版雾气时无效。",

@@ -921,6 +921,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "Passt die Beleuchtung von Effekt-Meshes entsprechend ihrem Beleuchtungseinfluss an.",
     "feature.cs_utility.effects": "Effekte",
     "feature.cs_utility.emissive_multiplier": "Eigenleuchten",
+    "feature.cs_utility.exterior_intensity_tooltip": "Gilt im Freien. Die Intensität des Sonnenlichts in Innenräumen lässt sich unter „Interior Sun“ einstellen.",
     "feature.cs_utility.fog_gamma_offset": "Gamma-Versatz des Vanilla-Nebels",
     "feature.cs_utility.fog_intensity": "Intensität des Vanilla-Nebels",
     "feature.cs_utility.fog_intensity_tooltip": "Skaliert die Deckkraft des Vanilla-Entfernungsnebels. Null entfernt ihn; eins erhält die aktuelle Stärke. Ohne Wirkung, wenn Exponential Height Fog den Vanilla-Nebel deaktiviert.",

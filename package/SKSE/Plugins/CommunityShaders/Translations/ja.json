@@ -921,6 +921,7 @@
     "feature.cs_utility.effect_lighting_multiplier_tooltip": "ライティングの影響度に応じてエフェクトメッシュの照明を調整します。",
     "feature.cs_utility.effects": "エフェクト",
     "feature.cs_utility.emissive_multiplier": "自己発光",
+    "feature.cs_utility.exterior_intensity_tooltip": "屋外で適用されます。屋内の日光の強さは「Interior Sun」で調整できます。",
     "feature.cs_utility.fog_gamma_offset": "バニラの霧のガンマオフセット",
     "feature.cs_utility.fog_intensity": "バニラの霧の強度",
     "feature.cs_utility.fog_intensity_tooltip": "バニラの距離霧の不透明度を調整します。0で霧を消し、1で現在の強度を維持します。Exponential Height Fogでバニラの霧が無効な場合は効果がありません。",

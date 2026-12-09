@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "InteriorSun/Settings.h"
 #include "ShaderCache.h"
 
 struct InteriorSun : Feature
@@ -52,18 +53,7 @@ public:
 		LoadWindowTextures();
 	}
 
-	struct Settings
-	{
-		bool ForceDoubleSidedRendering = true;
-		float InteriorShadowDistance = 5000;
-		float WindowGlowMultiplier = 1.0f;
-		bool DetectOpenings = false;
-		bool TraceOpeningRims = false;
-		float MinimumOpeningWidth = 16.0f;
-		float MaximumOpeningWidth = 0.0f;
-		float MinimumDepthDrop = 64.0f;
-		int MinimumRimCoverage = 60;
-	};
+	using Settings = InteriorSunSettings;
 
 	Settings settings;
 
@@ -141,6 +131,10 @@ public:
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Surface directional-light multiplier for the current cell. */
+	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
+	/** @brief Directional scattering multiplier for the current cell. */
+	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
 	virtual bool IsCore() const override { return true; };
 
 private:
