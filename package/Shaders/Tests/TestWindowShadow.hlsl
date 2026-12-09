@@ -34,6 +34,13 @@
 [numthreads(1, 1, 1)] void TestWindowShadowPaneCoverage() {
 	float glass = WindowShadow::EncodePane(0.4, 0.25, 0.5);
 	float lead = WindowShadow::EncodePane(0.4, 0.75, 0.5);
+	float trellis = WindowShadow::EncodePane(0.4, 0.25, 0.5, true);
+	ASSERT(IsTrue, WindowShadow::KeepCaster(0.2, trellis));
+	ASSERT(IsFalse, WindowShadow::KeepCaster(0.2, glass));
+	ASSERT(IsFalse, WindowShadow::KeepCaster(0.2, WindowShadow::Encode(0.4, true)));
+	ASSERT(IsTrue, WindowShadow::KeepCaster(0.6, glass));
+	ASSERT(IsTrue, WindowShadow::EntryDepth(trellis) == WindowShadow::EntryDepth(glass));
+	ASSERT(IsTrue, WindowShadow::Coverage(trellis) == WindowShadow::Coverage(glass));
 	ASSERT(IsTrue, WindowShadow::Open(glass));
 	ASSERT(IsFalse, WindowShadow::Open(lead));
 	ASSERT(IsTrue, WindowShadow::Coverage(glass) > 0.7 && WindowShadow::Coverage(glass) < 0.8);

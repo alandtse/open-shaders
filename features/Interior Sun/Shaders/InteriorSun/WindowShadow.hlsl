@@ -3,7 +3,8 @@
 cbuffer Pane : register(b0)
 {
 	float AlphaReference;
-	float3 Padding;
+	uint TransmitOnly;
+	float2 Padding;
 	row_major float4x4 WorldViewProj;
 	float4 UVTransform;
 };
@@ -19,6 +20,7 @@ struct PaneVertex
 	float cullDistance: SV_CullDistance0;
 	uint eyeIndex: EYEIDX0;
 #endif
+	nointerpolation uint transmitOnly: TEXCOORD7;
 };
 
 PaneVertex PaneVS(float3 position : POSITION, float2 uv : TEXCOORD0)
@@ -29,6 +31,7 @@ PaneVertex PaneVS(float3 position : POSITION, float2 uv : TEXCOORD0)
 	// A pane sunward of the cascade still illuminates receivers inside it.
 	output.clipDistance = output.position.w - output.position.z;
 	output.position.z = 0;
+	output.transmitOnly = TransmitOnly;
 #ifdef VR
 	output.cullDistance = 1;
 	output.eyeIndex = 0;
