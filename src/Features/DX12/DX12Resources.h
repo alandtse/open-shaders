@@ -34,6 +34,7 @@ namespace DX12
 	struct InteriorPreparationBatch;
 	struct SceneCaptureProgress;
 	struct SceneCaptureMeshCache;
+	class PreparedGeometryIndex;
 	// Immutable light record discovered alongside preparation geometry.
 	struct PreparedLight
 	{
@@ -140,6 +141,7 @@ namespace DX12
 		// Bounded, transient observations from existing engine render passes. No persistent cache, materials, or raster-shadow coverage authority.
 		std::vector<RuntimeShape> runtimeShapes;
 		uint64_t runtimeBytes = 0;
+		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
 	};
 
 	struct PreparationTiming
@@ -185,6 +187,7 @@ namespace DX12
 	private:
 		std::mutex mutex;
 		std::atomic<std::shared_ptr<const Grid>> snapshot{ std::make_shared<const Grid>() };
+		void PublishSnapshot(std::shared_ptr<Grid> next);
 		std::vector<SubcellKey> pending;
 		std::deque<std::shared_ptr<const Tile>> recentTiles;
 		double previousX = 0, previousY = 0, movementX = 0, movementY = 0;

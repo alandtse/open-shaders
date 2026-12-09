@@ -1,4 +1,5 @@
 #include "DX12NativeAcceleration.h"
+#include "GraphicsInterop.h"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
@@ -100,7 +101,6 @@ namespace DX12Native
 	{
 		if (!a_size)
 			throw std::runtime_error("Zero-size native acceleration allocation");
-		const auto heap = CD3DX12_HEAP_PROPERTIES(a_heap);
 		const auto flags = a_heap == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
 		const auto desc = CD3DX12_RESOURCE_DESC::Buffer(a_size, flags);
 		const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -108,10 +108,7 @@ namespace DX12Native
 			throw std::runtime_error("Invalid native acceleration allocation");
 		if (bytes > videoBudget.Query(device.get(), 0).effectiveBytes)
 			throw AllocationDeferred{};
-		winrt::com_ptr<ID3D12Resource> resource;
-		DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, a_state, nullptr, IID_PPV_ARGS(resource.put())));
-		resource->SetName(a_name);
-		return resource;
+		return Util::CreateNativeResource(device.get(), a_heap, desc, a_state, a_name);
 	}
 
 	void AccelerationScene::Begin(Build& a_build)

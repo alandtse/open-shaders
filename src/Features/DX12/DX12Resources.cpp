@@ -1,4 +1,5 @@
 #include "DX12Resources.h"
+#include "DX12ShapeEquivalence.h"
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "SceneCapturePolicy.h"
 #include "SystemMemoryBudget.h"
@@ -54,6 +55,22 @@ namespace DX12
 			if (key.scope && bounds.MayOverlap(key.x, key.y, grid.size))
 				return key;
 		return std::nullopt;
+	}
+
+	void ResourceGrid::PublishSnapshot(std::shared_ptr<Grid> next)
+	{
+		const auto previous = snapshot.load(std::memory_order_acquire);
+		if (previous && previous->resident == next->resident) {
+			next->preparedGeometry = previous->preparedGeometry;
+		} else {
+			next->preparedGeometry.reset();
+			try {
+				next->preparedGeometry = std::make_shared<PreparedGeometryIndex>(next->resident);
+			} catch (const std::bad_alloc&) {
+				// Indexing is optional; the consumers retain their original equivalence scans.
+			}
+		}
+		snapshot.store(std::move(next), std::memory_order_release);
 	}
 
 	void ResourceGrid::Advance(uint32_t scope, uint32_t size, double x, double y)
@@ -161,7 +178,7 @@ namespace DX12
 			std::erase_if(pending, [&](SubcellKey key) {
 				return !std::ranges::contains(next->requested, key) && !std::ranges::contains(next->predictive, key);
 			});
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 
 	std::optional<SubcellKey> ResourceGrid::NextRequest(bool wholeInterior, bool allowPredictive)
@@ -199,7 +216,7 @@ namespace DX12
 			else
 				next->resident[index] = std::move(tile);
 			pending.push_back(key);
-			snapshot.store(std::move(next), std::memory_order_release);
+			PublishSnapshot(std::move(next));
 			return key;
 		};
 		const auto sorted = [&](auto keys, size_t begin, size_t end) {
@@ -349,7 +366,7 @@ namespace DX12
 			// A ready predictive emitter can cast toward visible receivers even when the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
 			next->predictiveResident[std::distance(current->predictive.begin(), predictive)] = std::move(tile);
 		}
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 		return true;
 	}
 
@@ -396,7 +413,7 @@ namespace DX12
 			next->resident[i] = std::move(tile);
 			if (!job.shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
-			snapshot.store(std::move(next), std::memory_order_release);
+			PublishSnapshot(std::move(next));
 			return true;
 		}
 		return false;
@@ -446,7 +463,7 @@ namespace DX12
 		next->runtimeShapes.push_back({ *key, std::move(shape), shapeBytes, bounds });
 		next->runtimeBytes += shapeBytes;
 		next->geometryRevision = NextGeometryRevision();
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 		return true;
 	}
 
@@ -472,7 +489,7 @@ namespace DX12
 		refresh(next->resident);
 		refresh(next->predictiveResident);
 		if (changed)
-			snapshot.store(std::move(next), std::memory_order_release);
+			PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::FlushRetiredCache()
@@ -502,7 +519,7 @@ namespace DX12
 			changed = true;
 		}
 		if (changed)
-			snapshot.store(std::move(next), std::memory_order_release);
+			PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::Clear()
@@ -515,7 +532,7 @@ namespace DX12
 		const auto current = snapshot.load(std::memory_order_acquire);
 		auto next = std::make_shared<Grid>();
 		next->geometryRevision = NextGeometryRevision();
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::MergePrepared(const Grid& source)
@@ -569,7 +586,7 @@ namespace DX12
 			                               (!left || left->shapes.empty()) && (!right || right->shapes.empty());
 		}
 		next->geometryRevision = sameGeometry ? source.geometryRevision : NextGeometryRevision();
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::RemoveRuntimeShape(uintptr_t object, uint32_t scope)
@@ -589,7 +606,7 @@ namespace DX12
 			return true;
 		});
 		next->geometryRevision = NextGeometryRevision();
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::DiscardRuntimeShapes()
@@ -604,7 +621,7 @@ namespace DX12
 		next->runtimeShapes.clear();
 		next->runtimeBytes = 0;
 		next->geometryRevision = NextGeometryRevision();
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::CancelPending(std::optional<SubcellKey> key)
@@ -632,7 +649,7 @@ namespace DX12
 			reset(canceled, next->predictive, next->predictiveResident);
 			return true;
 		});
-		snapshot.store(std::move(next), std::memory_order_release);
+		PublishSnapshot(std::move(next));
 	}
 }
 

@@ -10,8 +10,7 @@ namespace DX12Native
 	struct ShadowExecutionPolicy
 	{
 		bool authoredOnly;
-		float staticReach;
-		float dynamicReach;
+		float reach;
 		float proximityScale;
 
 		constexpr bool AcceptsSource(bool authored) const { return !authoredOnly || authored; }
@@ -24,10 +23,10 @@ namespace DX12Native
 	constexpr ShadowExecutionPolicy ExecutionPolicy(bool overdrive)
 	{
 		const float reach = overdrive ? kOverdriveStaticShadowReach : 1.0f;
-		return { !overdrive, reach, reach, 1.0f };
+		return { !overdrive, reach, 1.0f };
 	}
 
-	constexpr float StaticShadowReach(bool overdrive) { return ExecutionPolicy(overdrive).staticReach; }
+	constexpr float StaticShadowReach(bool overdrive) { return ExecutionPolicy(overdrive).reach; }
 
 	// The same stabilized illumination radius governs entry and exit, independently of shadow reach.
 	inline bool ProximityShadowEligible(double distanceSquared, double radius, const ShadowExecutionPolicy& policy)
@@ -51,6 +50,6 @@ namespace DX12Native
 
 	static_assert(ExecutionPolicy(false).authoredOnly);
 	static_assert(!ExecutionPolicy(true).authoredOnly);
-	static_assert(ExecutionPolicy(false).staticReach == 1.0f && ExecutionPolicy(false).dynamicReach == 1.0f);
-	static_assert(ExecutionPolicy(true).staticReach == 1.2f && ExecutionPolicy(true).dynamicReach == 1.2f);
+	static_assert(ExecutionPolicy(false).reach == 1.0f);
+	static_assert(ExecutionPolicy(true).reach == 1.2f);
 }

@@ -36,7 +36,6 @@ namespace NativeLLF
 		void PopulateGeometry(RE::BSRenderPass* pass);
 		void EndGeometry(RE::BSRenderPass* pass);
 		bool PublishLights(uint32_t frame);
-		void ClearGeometryLights();
 
 		DX12Native::NativeClusters clusters;
 		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;

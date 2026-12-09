@@ -7,6 +7,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "GraphicsInterop.h"
 #include "NativeCasterBounds.h"
 #include "NativeGeometryPolicy.h"
 #include "RE/B/BSAtomic.h"
@@ -69,12 +70,7 @@ namespace DX12Native
 		static winrt::com_ptr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes,
 			D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags)
 		{
-			const auto properties = CD3DX12_HEAP_PROPERTIES(heap);
-			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
-			winrt::com_ptr<ID3D12Resource> result;
-			DX::ThrowIfFailed(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
-				&desc, state, nullptr, IID_PPV_ARGS(result.put())));
-			return result;
+			return Util::CreateNativeResource(device, heap, CD3DX12_RESOURCE_DESC::Buffer(bytes, flags), state);
 		}
 		template <class T>
 		static winrt::com_ptr<ID3D12Resource> Table(ID3D12Device* device, const std::vector<T>& values)
@@ -346,11 +342,7 @@ namespace DX12Native
 		template <class T>
 		static void UpdateTable(ID3D12Resource* resource, const std::vector<T>& values)
 		{
-			void* mapped = nullptr;
-			const D3D12_RANGE noRead{};
-			DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
-			std::memcpy(mapped, values.data(), values.size() * sizeof(T));
-			resource->Unmap(0, nullptr);
+			Util::WriteNativeUpload(resource, values.data(), values.size() * sizeof(T));
 		}
 
 		static bool Finite(const auto& values)

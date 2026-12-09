@@ -2,8 +2,29 @@
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Utils/D3D.h"
 
+#include <cstring>
 #include <dxgi1_6.h>
 #include <utility>
+
+winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, D3D12_HEAP_TYPE heap,
+	const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state, const wchar_t* name)
+{
+	const D3D12_HEAP_PROPERTIES properties{ heap, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1 };
+	winrt::com_ptr<ID3D12Resource> resource;
+	DX::ThrowIfFailed(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource.put())));
+	if (name)
+		resource->SetName(name);
+	return resource;
+}
+
+void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count)
+{
+	const D3D12_RANGE noRead{ 0, 0 };
+	void* mapped = nullptr;
+	DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
+	std::memcpy(mapped, bytes, count);
+	resource->Unmap(0, nullptr);
+}
 
 WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device, const std::string& a_name)
 {

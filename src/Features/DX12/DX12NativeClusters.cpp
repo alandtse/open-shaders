@@ -176,15 +176,11 @@ namespace DX12Native
 			const D3D11_TEXTURE2D_DESC desc{ kClusterTextureWidth, height, 1, 1, DXGI_FORMAT_R32_UINT,
 				{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
 			next->texture = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), native, "NativeLLF::WorldClusterWords");
-			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
 			const auto upload = CD3DX12_RESOURCE_DESC::Buffer(kDirtyOffset + uint64_t(kMaxClusterCount) * sizeof(uint32_t));
-			const auto localHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-			DX::ThrowIfFailed(native->CreateCommittedResource(&localHeap, D3D12_HEAP_FLAG_NONE, &staticDesc,
-				D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(next->staticMasks.put())));
-			next->staticMasks->SetName(L"NativeLLF::ResidentStaticClusterMasks");
-			DX::ThrowIfFailed(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upload,
-				D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(next->upload.put())));
-			next->upload->SetName(L"NativeLLF::WorldClusterUpload");
+			next->staticMasks = Util::CreateNativeResource(native, D3D12_HEAP_TYPE_DEFAULT, staticDesc,
+				D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::ResidentStaticClusterMasks");
+			next->upload = Util::CreateNativeResource(native, D3D12_HEAP_TYPE_UPLOAD, upload,
+				D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::WorldClusterUpload");
 			const D3D12_DESCRIPTOR_HEAP_DESC descriptors{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 			DX::ThrowIfFailed(native->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(next->descriptors.put())));
 			D3D12_UNORDERED_ACCESS_VIEW_DESC view{};

@@ -41,13 +41,13 @@ namespace DX12Native
 			float reach, nearExclusionRadius;
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
-			uint32_t staticValidationPhase, adaptiveStaticTracing;
+			uint32_t staticValidationPhase, reservedShadowPolicy;
 			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
 			float softness;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
-					  offsetof(Constants, adaptiveStaticTracing) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
+					  offsetof(Constants, reservedShadowPolicy) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
 					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
 		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
@@ -64,29 +64,13 @@ namespace DX12Native
 		}
 		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
 		{
-			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes);
-			winrt::com_ptr<ID3D12Resource> result;
-			DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
-				&desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(result.put())));
-			return result;
+			return Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(bytes),
+				D3D12_RESOURCE_STATE_GENERIC_READ);
 		}
 		winrt::com_ptr<ID3D12Resource> LocalBuffer(ID3D12Device* device, UINT64 bytes)
 		{
-			const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes);
-			winrt::com_ptr<ID3D12Resource> result;
-			DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
-				&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(result.put())));
-			return result;
-		}
-		void WriteUpload(ID3D12Resource* resource, const void* bytes, size_t count)
-		{
-			const D3D12_RANGE noRead{ 0, 0 };
-			void* mapped = nullptr;
-			DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
-			std::memcpy(mapped, bytes, count);
-			resource->Unmap(0, nullptr);
+			return Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(bytes),
+				D3D12_RESOURCE_STATE_COMMON);
 		}
 	}
 
@@ -209,7 +193,7 @@ namespace DX12Native
 					entry->allocationBytes = bytes;
 					lights = UploadBuffer(nativeDevice, sizeof(record));
 					lights->SetName(L"NativeLLF::StaticGuideLight");
-					WriteUpload(lights.get(), &record, sizeof(record));
+					Util::WriteNativeUpload(lights.get(), &record, sizeof(record));
 					D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 					heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 					heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -307,7 +291,7 @@ namespace DX12Native
 		{
 			auto selection = std::make_shared<Selection>();
 			selection->mapping.resize(count, UINT32_MAX);
-			if (!controls.adaptiveStaticTracing || !controls.staticLightGuides || controls.diagnosticGeometryMask != 0xffu)
+			if (!controls.UsesStaticGuides())
 				return selection;
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
@@ -488,8 +472,8 @@ namespace DX12Native
 				submission->words = UploadBuffer(device, wordBytes);
 				submission->lightLocal = LocalBuffer(device, bytes);
 				submission->wordsLocal = LocalBuffer(device, wordBytes);
-				WriteUpload(submission->light.get(), inventory->shadowEmitters.data(), size_t(bytes));
-				WriteUpload(submission->words.get(), inventory->shadowSourceWords.data(), wordBytes);
+				Util::WriteNativeUpload(submission->light.get(), inventory->shadowEmitters.data(), size_t(bytes));
+				Util::WriteNativeUpload(submission->words.get(), inventory->shadowSourceWords.data(), wordBytes);
 				const auto type = requested.commandQueue->GetDesc().Type;
 				DX::ThrowIfFailed(device->CreateCommandAllocator(type, IID_PPV_ARGS(submission->allocator.put())));
 				DX::ThrowIfFailed(device->CreateCommandList(0, type, submission->allocator.get(), nullptr, IID_PPV_ARGS(submission->commands.put())));
@@ -996,7 +980,7 @@ namespace DX12Native
 	{
 		if (!scene || !inventory || scene->scope != inventory->scope || !scene->acceleration || !scene->producerFence)
 			return;
-		if (!controls.adaptiveStaticTracing || !controls.staticLightGuides || controls.diagnosticGeometryMask != 0xffu)
+		if (!controls.UsesStaticGuides())
 			return;
 		try {
 			if (!staticGuides)
@@ -1045,7 +1029,7 @@ namespace DX12Native
 			auto inputs = SelectInputs(requested, inventoryOwner);
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
-				if (controls.adaptiveStaticTracing && controls.staticLightGuides && controls.diagnosticGeometryMask == 0xffu) {
+				if (controls.UsesStaticGuides()) {
 					if (!staticGuides)
 						staticGuides = std::make_shared<StaticGuideCache>();
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
@@ -1185,7 +1169,7 @@ namespace DX12Native
 								slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes);
 								slot->guideMapping->SetName(L"NativeLLF::StaticGuideMapping");
 							}
-							WriteUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
+							Util::WriteNativeUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
 						} catch (...) {
 							useGuides = false;
 						}
@@ -1198,10 +1182,10 @@ namespace DX12Native
 						controls.reach, controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 						{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 						{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-						frame & 15u, controls.adaptiveStaticTracing ? 1u : 0u,
+						frame & 15u, 1u,
 						slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, controls.softness
 					};
-					WriteUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
+					Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
 					slot->debugLights.clear();
 					slot->debugPreparedCount = 0;

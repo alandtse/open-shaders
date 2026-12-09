@@ -98,6 +98,7 @@ private:
 	void PrepareNativeFrame();
 	void ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t frame, const RE::BSShaderProperty* verifiedProperty);
 	void PrewarmShadowResources(uint32_t frame, uint32_t scope);
+	DX12Native::ShadowTraceControls ShadowControls(bool overdrive) const;
 	std::atomic<uint32_t> renderOwnerThread{ 0 };
 	uint32_t preparedNativeFrame = UINT32_MAX, preparedNativeScope = 0;
 	uint64_t tracedMoverRevision = 0, tracedActorRevision = 0;
@@ -112,22 +113,29 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
-	std::atomic<bool> staticLightGuides{ true };
-	std::atomic<bool> rtShadowsOverdrive{ false };
-	std::atomic<bool> softShadows{ true };
-	std::atomic<float> shadowSoftness{ 0.65f };
+	struct SettingsDefaults
+	{
+		static constexpr bool staticLightGuides = true, overdrive = false, softShadows = true, debugRTLights = false;
+		static constexpr float shadowSoftness = 0.65f;
+		static constexpr uint32_t runtimeRadius = DX12Native::kDefaultRuntimeUnificationRadius;
+		static constexpr uint32_t preparedRadius = DX12Native::kDefaultPreparedExclusionRadius;
+	};
+	std::atomic<bool> staticLightGuides{ SettingsDefaults::staticLightGuides };
+	std::atomic<bool> rtShadowsOverdrive{ SettingsDefaults::overdrive };
+	std::atomic<bool> softShadows{ SettingsDefaults::softShadows };
+	std::atomic<float> shadowSoftness{ SettingsDefaults::shadowSoftness };
 	// One immutable, ordered light selection shared by SCM and the RayQuery dispatch.
 	std::atomic<uint32_t> shadowLightScope{ 0 };
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
-	std::atomic<bool> debugRTLights{ false };
+	std::atomic<bool> debugRTLights{ SettingsDefaults::debugRTLights };
 	bool WantsLightPreview() const;
 	bool WantsShadowDiagnostic() const;
 	void DrawShadowDiagnostic();
 	std::atomic<uint32_t> shadowDiagnosticMode{ 0 }, shadowDiagnosticLight{ 0 }, shadowDiagnosticGeometry{ 0 };
 	std::atomic<bool> shadowDiagnosticReceiverOnly{ false };
 	std::array<std::atomic<uint64_t>, 8> geometryRejectionCounts{};
-	std::atomic<uint32_t> runtimeUnificationRadius{ DX12Native::kDefaultRuntimeUnificationRadius };
-	std::atomic<uint32_t> preparedExclusionRadius{ DX12Native::kDefaultPreparedExclusionRadius };
+	std::atomic<uint32_t> runtimeUnificationRadius{ SettingsDefaults::runtimeRadius };
+	std::atomic<uint32_t> preparedExclusionRadius{ SettingsDefaults::preparedRadius };
 	std::atomic<bool> coverageAudit{ false };
 	mutable std::atomic<uint64_t> coveredCasterChecks{ 0 }, missingCasterChecks{ 0 };
 };

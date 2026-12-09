@@ -414,20 +414,16 @@ namespace DX12Native
 			grid->requested.front().scope != packet.sourceCenter.scope) {
 			return false;
 		}
-		bool preparedOwns = false;
-		for (const auto& tile : grid->resident) {
-			if (!tile)
-				continue;
-			for (const auto& prepared : tile->shapes)
-				if (prepared && DX12::EquivalentGeometry(*prepared, *shape)) {
-					preparedOwns = true;
-					break;
-				}
-			if (preparedOwns)
-				break;
-		}
-		if (preparedOwns)
+		const auto indexed = grid->preparedGeometry ? grid->preparedGeometry->Contains(*shape) : std::nullopt;
+		if (indexed.value_or(false))
 			return true;
+		if (!indexed) {
+			for (const auto& tile : grid->resident)
+				if (tile)
+					for (const auto& prepared : tile->shapes)
+						if (prepared && DX12::EquivalentGeometry(*prepared, *shape))
+							return true;
+		}
 		// Serialize the final revision check with reset. The resource grid owns the immutable residency/geometry revision and its own publication lock.
 		std::scoped_lock lock(mutex);
 		if (closing || packet.generation != generation || canceled.contains(packet.runtimeObjectKey))

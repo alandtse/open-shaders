@@ -1,3 +1,4 @@
+#include "Utils/ParticleLightMath.h"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
@@ -312,7 +313,7 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilityCount(1u) == 1u);
 	CHECK(ShadowVisibilityCount(4096u) == kMaxLightVisibilitySlots);
 	CHECK(kRayTracedFade == 0.5f);
-	CHECK(kOffloadingNearRadius == 16.0f);
+	CHECK(kNativeNearExclusionRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
@@ -1033,10 +1034,10 @@ TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][
 {
 	using namespace DX12Native;
 	const auto normal = ExecutionPolicy(false), overdrive = ExecutionPolicy(true);
-	CHECK(normal.staticReach == 1.0f);
-	CHECK(normal.dynamicReach == 1.0f);
-	CHECK(overdrive.staticReach == 1.2f);
-	CHECK(overdrive.dynamicReach == 1.2f);
+	CHECK(normal.reach == 1.0f);
+	CHECK(overdrive.reach == 1.2f);
+	CHECK(StaticShadowReach(false) == normal.reach);
+	CHECK(StaticShadowReach(true) == overdrive.reach);
 	CHECK(normal.Admit(true, true, false));
 	CHECK(normal.Admit(true, false, true));
 	CHECK_FALSE(normal.Admit(false, true, true));
@@ -1281,4 +1282,20 @@ TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtim
 	CHECK(budget.limit == 2);
 	budget.Update(8, 1400, 1000, true);
 	CHECK(budget.limit == 8);
+}
+
+TEST_CASE("Shared particle math preserves LOD and grouping boundaries", "[dx12][lighting]")
+{
+	using namespace ParticleLighting;
+	CHECK(ParticleLod(10.0f, 20.0f, 40.0f) == 1.0f);
+	CHECK(ParticleLod(30.0f, 20.0f, 40.0f) == 0.5f);
+	CHECK(ParticleLod(40.0f, 20.0f, 40.0f) == 0.0f);
+	CHECK(ParticleLod(100.0f, 20.0f, 20.0f) == 1.0f);
+	CHECK(ParticleLod(100.0f, 20.0f, 0.0f) == 1.0f);
+	CHECK_FALSE(SplitParticleGroup(2.0f, 3.0f, 5.0f, true));
+	CHECK(SplitParticleGroup(2.0f, 4.0f, 5.0f, true));
+	CHECK(SplitParticleGroup(0.0f, 0.0f, 5.0f, false));
+	CHECK(WithinParticleDistance(100.0f, 10.0f));
+	CHECK_FALSE(WithinParticleDistance(101.0f, 10.0f));
+	CHECK(WithinParticleDistance(10000.0f, 0.0f));
 }

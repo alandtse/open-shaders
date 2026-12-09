@@ -51,16 +51,6 @@ namespace
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
 	}
 
-	void ClearStrictLightData(LightLimitFix::StrictLightDataCB& a_data, bool a_resetGeometryData) noexcept
-	{
-		a_data.NumStrictLights = 0;
-		a_data.ShadowBitMask = 0;
-		if (a_resetGeometryData) {
-			a_data.RoomIndex = -1;
-			a_data.FirstPerson = 0;
-			a_data.WorldEyePosition = float4{};
-		}
-	}
 
 	void SetPointLightTypeFlags(LightLimitFix::LightData& a_light, RE::BSLight* a_bsLight)
 	{
@@ -816,25 +806,13 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!shaderCache->IsEnabled())
 		return;
 
-	ClearStrictLightData(strictLightDataTemp, true);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, true);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
 
-	if (!roomNodes.empty()) {
-		if (auto* roomNode = ClusteredLighting::GetParentRoomNode(a_pass->geometry))
-			if (auto it = roomNodes.find(roomNode); it != roomNodes.end())
-				strictLightDataTemp.RoomIndex = it->second;
-	}
-
-	auto smState = globals::game::smState;
-	if (!smState)
-		return;
-	auto accumulator = *globals::game::currentAccumulator.get();
-	if (!accumulator)
-		return;
-
-	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	strictLightDataTemp.RoomIndex = ClusteredLighting::ResolveRoomIndex(a_pass->geometry, roomNodes);
+	const bool inWorld = ClusteredLighting::IsWorldGeometry();
 	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
 	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
@@ -849,19 +827,19 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass)
 {
 	if (!a_pass || !a_pass->sceneLights) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto smState = globals::game::smState;
 	if (!smState) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto accumulator = *globals::game::currentAccumulator.get();
 	if (!accumulator) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
@@ -876,7 +854,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
 	placedIntensity.Refresh();
 
-	ClearStrictLightData(strictLightDataTemp, false);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
 
@@ -934,7 +912,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 #if defined(_MSC_VER)
 	__except (1) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 	}
 #endif
 }

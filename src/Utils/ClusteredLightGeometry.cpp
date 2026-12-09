@@ -269,3 +269,10 @@ void ClusteredLighting::UnlockMagicLightLimit()
 		if (auto* setting = collection->GetSetting("iMagicLightMaxCount"))
 			setting->data.i = MAXINT32;
 }
+
+bool ClusteredLighting::IsWorldGeometry()
+{
+	const auto* smState = globals::game::smState;
+	auto* accumulator = globals::game::currentAccumulator.get() ? *globals::game::currentAccumulator.get() : nullptr;
+	return smState && accumulator && accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+}

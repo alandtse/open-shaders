@@ -25,7 +25,7 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMin;
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
-	uint AdaptiveStaticTracing;
+	uint ReservedShadowPolicy;
 	uint DiagnosticStride;
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
@@ -407,15 +407,8 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius, bool dynamicEligible)
 {
 	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
-	[branch] if (AdaptiveStaticTracing != 0u)
-	{
-		if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
-			return true;
-	}
-	else if (StaticOccluded(ray))
-	{
+	if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
 		return true;
-	}
 
 	// Trace dynamic casters exactly with conservative bounds.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);

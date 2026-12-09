@@ -65,8 +65,7 @@ namespace ParticleLighting
 		/** @brief Collect a recognized emitter, returning whether its pass should draw. */
 		bool CheckPass(RE::BSRenderPass* pass);
 		/** @brief Expand captured emitters relative to the frame's eye positions. */
-		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount,
-			void (*classify)(LightData&, const RE::NiAVObject&) = nullptr, bool directional = false);
+		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount);
 		// Native observation captures only values while the engine owns its scene.
 		// Expansion, grouping and LOD are pure CPU work on the native executor.
 		struct NativeSample
@@ -78,18 +77,12 @@ namespace ParticleLighting
 		{
 			std::vector<NativeSample> samples;
 			uint32_t sourceOrdinal = 0;
-			// Only the classification and initial fade belong to an observed
-			// emitter. Keep the aligned GPU record out of the CPU snapshot.
-			float4 nativeSpot{};
-			decltype(LightData::lightFlags) lightFlags{};
 			float fade = 1.0f, radiusMultiplier = 1.0f;
 			bool billboard = false;
 
 			LightData MakeLight() const
 			{
 				LightData light{};
-				light.nativeSpot = nativeSpot;
-				light.lightFlags = lightFlags;
 				light.fade = fade;
 				return light;
 			}
@@ -99,11 +92,9 @@ namespace ParticleLighting
 			std::shared_ptr<const Settings> controls;
 			RE::NiPoint3 eye{};
 			float fadeStart = 0.0f, fadeEnd = 0.0f;
-			bool directional = false;
 			std::vector<NativeEmitter> emitters;
 		};
-		NativeSnapshot CaptureNative(const RE::NiPoint3& eye,
-			void (*classify)(LightData&, const RE::NiAVObject&), bool directional);
+		NativeSnapshot CaptureNative(const RE::NiPoint3& eye);
 		static std::vector<LightData> ExpandNative(const NativeSnapshot& input,
 			std::vector<std::vector<uint32_t>>* provenance = nullptr);
 
@@ -168,7 +159,7 @@ namespace ParticleLighting
 		ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* pass);
 		bool AddParticleLight(RE::BSRenderPass* pass, ParticleLightReference reference);
 		void AppendLight(eastl::vector<LightData>& lights, LightData& light, const Settings& controls,
-			const RE::NiPoint3& eye, bool publishBaselineLuminance);
+			const RE::NiPoint3& eye);
 	};
 
 	/** @brief Submit one draw to the active engine particle-light collector. */

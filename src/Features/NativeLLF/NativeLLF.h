@@ -80,7 +80,6 @@ namespace NativeLLF
 		bool particleDetectionEnabled = false;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
-		std::vector<DX12::PreparedLight> nativeLights;
 		// Compact surface indices refer to the full lighting inventory.
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;

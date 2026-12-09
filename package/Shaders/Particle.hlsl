@@ -388,7 +388,6 @@ cbuffer PerGeometry : register(b2)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
-#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -433,14 +432,12 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
 
-#		if !defined(NATIVE_LLF)
 	[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		intensity *= LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
-#		endif
 
 	return intensity;
 }
@@ -536,11 +533,6 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 	[branch] if (scale > 0.0 && GetLightCluster(positionWS, eyeIndex, lightOffset, lightCount))
 	{
 		float3 pointLighting = 0.0;
-#		if defined(NATIVE_LLF)
-		const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) != 0;
-		const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0;
-		const NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(rasterPosition.xy), inWorld && !inReflection);
-#		endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -554,11 +546,6 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 
 			float3 lightDirection;
 			float intensity = GetPointLightIntensity(light, positionWS, eyeIndex, lightDirection);
-#		if defined(NATIVE_LLF)
-			float visibility;
-			NativeLightVisibility(light.nativeShadow, nativeReceiver, visibility);
-			intensity *= visibility;
-#		endif
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}

@@ -1265,7 +1265,6 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
-#			include "Common/NativeLightShadows.hlsli"
 #		endif
 
 #		if defined(IBL)
@@ -1461,7 +1460,6 @@ PS_OUTPUT main(PS_INPUT input)
 		uint lightOffset = clusterGrid.offset;
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
-#					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
 		float screenNoise = Random::InterleavedGradientNoise(Stereo::EyeStableNoiseCoord(input.HPosition.xy, SharedData::BufferDim.xy), SharedData::FrameCount);
@@ -1480,9 +1478,6 @@ PS_OUTPUT main(PS_INPUT input)
 			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
 		}
 
-#					else
-		NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), lightCount > 0 && inWorld && !inReflection);
-#					endif
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
 			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1511,10 +1506,6 @@ PS_OUTPUT main(PS_INPUT input)
 			// Sample the shadow instead of dropping the light outright; skip in reflection
 			// passes, where this pixel's world position is the mirrored camera's, not ours.
 			float lightShadow = 1.0;
-#					if defined(NATIVE_LLF)
-			if (lobeVisible)
-				NativeLightVisibility(light.nativeShadow, nativeReceiver, lightShadow);
-#					else
 			[branch] if (lobeVisible && inWorld && !inReflection && (light.lightFlags & LightLimitFix::LightFlags::Shadow))
 			{
 				bool shadowCoverage = false;
@@ -1535,7 +1526,6 @@ PS_OUTPUT main(PS_INPUT input)
 					lightShadow *= lerp(1.0, LightLimitFix::ContactShadows(viewPosition, screenNoise, normalize(lightPositionVS - viewPosition), lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
 				}
 			}
-#					endif
 
 			specularLighting += lightColor * lightShadow;
 		}

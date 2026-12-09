@@ -10,7 +10,7 @@ namespace DX12Native
 #	define NATIVE_POLICY_CONST static const
 #	define NATIVE_POLICY_FUNC
 #endif
-	NATIVE_POLICY_CONST float kOffloadingNearRadius = 16.0f;
+	NATIVE_POLICY_CONST float kNativeNearExclusionRadius = 16.0f;
 	NATIVE_POLICY_CONST float kRayTracedFade = 0.5f;
 	NATIVE_POLICY_CONST float kNativeSurfaceShadowReach = 1.2f;
 
