@@ -131,7 +131,7 @@ namespace DX12
 	// Immutable view of the nine resident runtime cells.
 	struct Grid
 	{
-		uint64_t geometryRevision = 0;
+		uint64_t geometryRevision = 0, preparedGeometryRevision = 0;
 		uint32_t size = kSubcellSizes.front();
 		bool wholeCell = false;
 		std::array<SubcellKey, kGridCapacity> requested{};  // Active 3x3, available to future native consumers.
@@ -180,7 +180,7 @@ namespace DX12
 		void CancelPending(std::optional<SubcellKey> key = std::nullopt);
 		// Retires runtime observations at loading boundaries while retaining prepared geometry.
 		void DiscardRuntimeShapes();
-		void RemoveRuntimeShape(uintptr_t object, uint32_t scope);
+		bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0);
 		// Retains an immutable render-consumer snapshot.
 		std::shared_ptr<const Grid> Snapshot() const { return snapshot.load(std::memory_order_acquire); }
 
@@ -240,7 +240,10 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 		return runtimePublicationEnabled.load(std::memory_order_acquire) &&
 		       grid.PublishRuntimeShape(std::move(shape), expectedScope);
 	}
-	void RemoveRuntimeShape(uintptr_t object, uint32_t scope) { grid.RemoveRuntimeShape(object, scope); }
+	bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0)
+	{
+		return grid.RemoveRuntimeShape(object, scope, expectedPreparedRevision);
+	}
 	bool IsActive() const;
 	// True while the main-thread loading menu notification is active.
 	bool IsLoading() const { return loadingActive.load(std::memory_order_acquire); }

@@ -1162,12 +1162,7 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(LightExclusionCount(8, 100) == 100);
 	CHECK(LightExclusionCount(2, 1) == 1);
 	CHECK(LightExclusionCount(5, 0) == 0);
-	CHECK(CharacterUpdateInterval(0, false) == 1);
-	CHECK(CharacterUpdateInterval(5, false) == 1);
-	CHECK(CharacterUpdateInterval(6, false) == 1);
-	CHECK(CharacterUpdateInterval(7, true) == 1);
-	CHECK(CharacterUpdateInterval(8, true) == 1);
-	CHECK(CharacterUpdateInterval(8, false) == 1);
+	CHECK(kCharacterUpdateInterval == 1u);
 	CHECK(kMaximumCharacterPoseAge == 1);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
 	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
@@ -1355,4 +1350,25 @@ TEST_CASE("Particle publication rejects invalid emission and geometry", "[dx12][
 	CHECK_FALSE(FinalizeParticleFade(inf, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
 	fade = nan;
 	CHECK_FALSE(FinalizeParticleFade(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
+}
+
+TEST_CASE("Prepared coverage holds expire without dropping runtime geometry holds", "[dx12][geometry]")
+{
+	using namespace DX12Native;
+	const HeldGeometryScope scope{ 1, 1, 0, 0, 4096 };
+	const std::array<float, 13> pose{};
+	const auto runtime = MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20);
+	const auto prepared = MakeHeldGeometryKey(0x3000, 0x2000, pose, 12, 20);
+	HeldGeometryCache cache;
+	cache.Remember(runtime, scope);
+	cache.Remember(prepared, scope, 5);
+	CHECK(cache.Holds(prepared, scope, 5));
+	CHECK_FALSE(cache.Holds(prepared, scope, 6));
+	CHECK(cache.Holds(runtime, scope, 6));
+	cache.Remember(prepared, scope, 6);
+	CHECK(cache.Holds(prepared, scope, 6));
+	auto changed = scope;
+	++changed.epoch;
+	CHECK_FALSE(cache.Holds(runtime, changed, 6));
+	CHECK_FALSE(cache.Holds(prepared, changed, 6));
 }

@@ -77,54 +77,75 @@ namespace DX12Native
 
 		[[nodiscard]] static size_t SetOf(const HeldGeometryKey& a_key) noexcept { return HeldGeometryKeyHash{}(a_key) & (kSets - 1); }
 
-		// Exact held-key lookup; scope changes clear the cache.
-		[[nodiscard]] bool Holds(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope)
+		// Exact held-key lookup; scope changes invalidate sets lazily.
+		[[nodiscard]] bool Holds(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope, uint64_t preparedRevision = 0)
 		{
-			if (a_scope != scope) {
+			if (sets.empty() || a_scope != scope) {
 				Adopt(a_scope);
 				return false;
 			}
-			for (const auto& slot : sets[SetOf(a_key)].ways)
-				if (slot.object && slot == a_key)
+			const auto& set = sets[SetOf(a_key)];
+			if (set.generation != generation)
+				return false;
+			for (const auto& slot : set.ways)
+				if (slot.key.object && slot.key == a_key && (!slot.preparedRevision || slot.preparedRevision == preparedRevision))
 					return true;
 			return false;
 		}
 
 		// Record a held key, replacing a slot when its set is full.
-		void Remember(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope)
+		void Remember(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope, uint64_t preparedRevision = 0)
 		{
 			if (!a_key.object)
 				return;
-			if (a_scope != scope)
+			if (sets.empty() || a_scope != scope)
 				Adopt(a_scope);
 			auto& set = sets[SetOf(a_key)];
-			for (const auto& slot : set.ways)
-				if (slot.object && slot == a_key)
+			if (set.generation != generation) {
+				set = {};
+				set.generation = generation;
+			}
+			for (auto& slot : set.ways)
+				if (slot.key.object && slot.key == a_key) {
+					slot.preparedRevision = preparedRevision;
 					return;
+				}
 			size_t way = 0;
-			while (way < kWays && set.ways[way].object)
+			while (way < kWays && set.ways[way].key.object)
 				++way;
 			if (way == kWays) {
 				way = set.victim;
 				set.victim = static_cast<uint8_t>((set.victim + 1) % kWays);
 			}
-			set.ways[way] = a_key;
+			set.ways[way] = { a_key, preparedRevision };
 		}
 
 	private:
+		struct Entry
+		{
+			HeldGeometryKey key;
+			uint64_t preparedRevision = 0;
+		};
 		struct Set
 		{
-			std::array<HeldGeometryKey, kWays> ways{};  // An empty slot has object 0.
+			std::array<Entry, kWays> ways{};
+			uint64_t generation = 0;
 			uint8_t victim = 0;
 		};
 
 		void Adopt(const HeldGeometryScope& a_scope)
 		{
+			if (sets.empty())
+				sets.resize(kSets);
 			scope = a_scope;
-			sets.assign(kSets, Set{});
+			if (++generation == 0) {
+				sets.assign(kSets, Set{});
+				generation = 1;
+			}
 		}
 
 		HeldGeometryScope scope;
+		uint64_t generation = 0;
 		std::vector<Set> sets;
 	};
 }

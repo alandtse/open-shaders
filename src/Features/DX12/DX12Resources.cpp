@@ -60,7 +60,9 @@ namespace DX12
 	void ResourceGrid::PublishSnapshot(std::shared_ptr<Grid> next)
 	{
 		const auto previous = snapshot.load(std::memory_order_acquire);
-		if (previous && previous->preparedGeometry && SamePreparedShapes(previous->resident, next->resident)) {
+		const bool samePrepared = previous && SamePreparedShapes(previous->resident, next->resident);
+		next->preparedGeometryRevision = samePrepared ? previous->preparedGeometryRevision : NextGeometryRevision();
+		if (samePrepared && previous->preparedGeometry) {
 			next->preparedGeometry = previous->preparedGeometry;
 		} else {
 			next->preparedGeometry.reset();
@@ -589,15 +591,17 @@ namespace DX12
 		PublishSnapshot(std::move(next));
 	}
 
-	void ResourceGrid::RemoveRuntimeShape(uintptr_t object, uint32_t scope)
+	bool ResourceGrid::RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision)
 	{
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		if (!scope || current->requested.front().scope != scope ||
-			std::ranges::none_of(current->runtimeShapes, [object](const auto& item) {
+			(expectedPreparedRevision && current->preparedGeometryRevision != expectedPreparedRevision))
+			return false;
+		if (!object || std::ranges::none_of(current->runtimeShapes, [object](const auto& item) {
 				return item.shape && item.shape->casterSource.geometry == object;
 			}))
-			return;
+			return true;
 		auto next = std::make_shared<Grid>(*current);
 		std::erase_if(next->runtimeShapes, [&](const auto& item) {
 			if (!item.shape || item.shape->casterSource.geometry != object)
@@ -607,6 +611,7 @@ namespace DX12
 		});
 		next->geometryRevision = NextGeometryRevision();
 		PublishSnapshot(std::move(next));
+		return true;
 	}
 
 	void ResourceGrid::DiscardRuntimeShapes()

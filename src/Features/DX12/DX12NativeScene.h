@@ -92,6 +92,7 @@ private:
 	bool nativeSessionStarted = false;  // Render/main-thread lifecycle.
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
+	void ResetNativeFrameState();
 	std::optional<GraphicsBackend> backend, shadowBackend;
 	bool EnsureShadowBackend();
 	bool CanPrepareNativeFrame() const;

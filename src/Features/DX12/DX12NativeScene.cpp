@@ -586,9 +586,9 @@ void DX12NativeScene::PrepareNativeFrame()
 	}
 	nativeSessionStarted = true;
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	nativeReadyFrame.store(frame, std::memory_order_release);
 	auto grid = globals::features::dx12Resources.GetGrid();
-	if (!grid || grid->requested.empty() || !grid->requested.front().scope) {
+	if (!grid || !grid->requested.front().scope) {
+		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 		shadowLightScope.store(0, std::memory_order_release);
 		return;
 	}
@@ -596,10 +596,12 @@ void DX12NativeScene::PrepareNativeFrame()
 	const auto location = Util::GetPlayerSpatialLocation();
 	if (!location || !location->cell->IsAttached() || (location->cell->IsExteriorCell() && !location->worldspace) ||
 		scope != (location->worldspace ? location->worldspace->GetFormID() : location->cell->GetFormID())) {
+		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 		shadowLightScope.store(0, std::memory_order_release);
 		return;
 	}
 	shadowLightScope.store(scope, std::memory_order_release);
+	nativeReadyFrame.store(frame, std::memory_order_release);
 	if (preparedNativeFrame == frame && preparedNativeScope == scope)
 		return;
 	preparedNativeFrame = frame;
@@ -614,8 +616,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->Prepare(*backend, frame, scope,
-			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
-			DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
+			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	}
 }
 
@@ -690,8 +691,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*backend, frame, built->scope,
-		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), false),
-		DX12::CharacterUpdateInterval(DX12::WorkloadBudget().Stage(), true));
+		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
@@ -868,37 +868,36 @@ void DX12NativeScene::ApplyPendingLoadingReset()
 {
 	if (!loadingResetPending.exchange(false, std::memory_order_acq_rel))
 		return;
-	NativeLLF::GetRenderer().ResetClusterPublication();
-	RetireNativeVisibility();
+	ResetNativeFrameState();
 	if (characterCasters)
 		characterCasters->Reset();
-	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
-	preparedNativeFrame = UINT32_MAX;
-	preparedNativeScope = 0;
-	worldCameraObservation = visibilityOfferCamera = {};
 	if (nativeSessionStarted) {
-		shadowLightScope.store(0, std::memory_order_release);
 		shadows.Reset();
 		acceleration.Reset();
 		geometryCapture.Reset();
 	}
 }
 
-void DX12NativeScene::OnRuntimeDisabled()
+void DX12NativeScene::ResetNativeFrameState()
 {
+	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
+	shadowLightScope.store(0, std::memory_order_release);
 	NativeLLF::GetRenderer().ResetClusterPublication();
 	RetireNativeVisibility();
-	characterCasters.reset();
-	loadingResetPending.store(false, std::memory_order_release);
-	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
 	worldCameraObservation = visibilityOfferCamera = {};
+}
+
+void DX12NativeScene::OnRuntimeDisabled()
+{
+	ResetNativeFrameState();
+	characterCasters.reset();
+	loadingResetPending.store(false, std::memory_order_release);
 	renderOwnerThread.store(0, std::memory_order_release);
 	if (!nativeSessionStarted)
 		return;
 	nativeSessionStarted = false;
-	shadowLightScope.store(0, std::memory_order_release);
 	shadows.Reset();
 	acceleration.Stop();
 	geometryCapture.Reset();
