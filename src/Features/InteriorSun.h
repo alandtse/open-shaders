@@ -36,6 +36,7 @@ public:
 	bool WantsRenderPassSkipHook() const override { return true; }
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	void ClearShaderCache() override;
+	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	void OnSceneTransitionReset(bool opening) override;
 
 	/** @brief Registers the menu open/close event handler for tracking main menu state. */
@@ -131,6 +132,7 @@ public:
 	virtual bool IsCore() const override { return true; };
 
 private:
+	std::atomic<bool> windowShadersChanged{ false };
 	struct StartShadowCamera
 	{
 		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);

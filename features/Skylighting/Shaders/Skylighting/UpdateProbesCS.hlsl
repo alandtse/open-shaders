@@ -17,7 +17,9 @@ struct DirectionalShadowLightData
 	float2 StartSplitDistances;
 	column_major float4x4 FocusShadowProj[4];
 	uint FocusShadowCount;
-	uint3 _pad0;
+	float DistantEndSplit;
+	uint2 _pad0;
+	column_major float4x4 DistantShadowProj;
 };
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t2);
 #endif

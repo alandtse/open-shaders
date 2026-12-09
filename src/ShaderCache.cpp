@@ -34,6 +34,7 @@
 #include "Utils/ShaderCompileFlags.h"
 #include "Utils/ShaderContentStore.h"
 #include "Utils/ShaderCostEstimate.h"
+#include "Utils/ShaderSourceDependencies.h"
 #include "Utils/StandaloneShaderCacheKey.h"
 #include "Utils/StringUtils.h"
 
@@ -70,151 +71,19 @@ namespace SIE
 		return status;
 	}
 
-	struct IncludeParseEntry
-	{
-		std::chrono::system_clock::time_point selfMTime;
-		std::vector<std::filesystem::path> includes;
-		std::optional<Util::ContentHash::Hash128> selfContentHash;
-	};
-
-	static std::string NormalizedPathKey(const std::filesystem::path& path)
-	{
-		// lexically_normal collapses ".."/"." spellings so aliases of one file share a key
-		// (and can't slip past the per-call cycle guard).
-		std::string key = path.lexically_normal().string();
-#ifdef _WIN32
-		std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-#endif
-		return key;
-	}
-
-	// Folds a_path's key + mtime into *a_fingerprint once per node's first visit,
-	// so it also changes on a closure shape change, unlike max mtime alone.
-	static void FoldClosureFingerprint(Util::ContentHash::Hash128* a_fingerprint, const std::string& a_key,
-		std::chrono::system_clock::time_point a_mtime)
-	{
-		if (!a_fingerprint)
-			return;
-		const int64_t ticks = a_mtime.time_since_epoch().count();
-		*a_fingerprint = Util::ContentHash::CombineHashes(*a_fingerprint,
-			Util::ContentHash::CombineHashes(Util::ContentHash::HashString(a_key), Util::ContentHash::HashBytes(&ticks, sizeof(ticks))));
-	}
-
-	/// Newest mtime across a shader source and its recursive quoted includes. Only the parsed
-	/// include lists are cached across calls (keyed by each file's own mtime); every query re-stats
-	/// the graph, so a changed descendant is always seen. The scan is textual (preprocessor-blind),
-	/// which over-approximates: an ifdef'd-out include still contributes its mtime. That errs
-	/// toward recompiling, never toward serving stale.
-	static std::chrono::system_clock::time_point GetMaxShaderMTimeInternal(
-		const std::filesystem::path& path,
-		const std::filesystem::path& shadersRoot,
-		std::unordered_map<std::string, IncludeParseEntry>& parseCache,
-		std::mutex& parseCacheMutex,
-		std::unordered_map<std::string, std::chrono::system_clock::time_point>& callResults,
-		Util::ContentHash::Hash128* fingerprint = nullptr)
-	{
-		const std::string key = NormalizedPathKey(path);
-		if (auto it = callResults.find(key); it != callResults.end())
-			return it->second;
-		// In-progress marker: an include cycle resolves to min() and drops out of the max.
-		callResults[key] = std::chrono::system_clock::time_point::min();
-
-		std::error_code ec;
-		const auto selfMTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(path, ec));
-		if (ec) {
-			// Unreadable source: report "just changed" so the cache recompiles rather than serving stale.
-			const auto now = std::chrono::system_clock::now();
-			callResults[key] = now;
-			// now() never repeats, so a closure containing this node never re-hits
-			// the digest memo below -- conservatively forces a recompile.
-			FoldClosureFingerprint(fingerprint, key, now);
-			return now;
-		}
-		FoldClosureFingerprint(fingerprint, key, selfMTime);
-
-		// Hold parseCacheMutex only around the shared-map lookup/insert; the stat above and the
-		// file read below run unlocked so parallel validity checks don't serialize on cold boot.
-		// The include list is copied out (never a pointer into the map) so a concurrent insert
-		// can't rehash it out from under the recursion.
-		std::vector<std::filesystem::path> includes;
-		bool cached = false;
-		{
-			std::lock_guard lock(parseCacheMutex);
-			if (auto it = parseCache.find(key); it != parseCache.end() && it->second.selfMTime == selfMTime) {
-				includes = it->second.includes;
-				cached = true;
-			}
-		}
-
-		if (!cached) {
-			std::ifstream ifs(path);
-			if (!ifs.is_open()) {
-				// Metadata readable but contents not (transient lock/AV): force a recompile
-				// rather than caching an empty include list and serving stale. Already
-				// folded into the fingerprint above; no second fold needed here.
-				const auto now = std::chrono::system_clock::now();
-				callResults[key] = now;
-				return now;
-			}
-			std::string line;
-			while (std::getline(ifs, line)) {
-				// Accept whitespace between '#' and "include" ("#	include" is the norm in
-				// this repo's nested-#if style).
-				size_t pos = line.find_first_not_of(" 	");
-				if (pos == std::string::npos || line[pos] != '#')
-					continue;
-				pos = line.find_first_not_of(" 	", pos + 1);
-				if (pos == std::string::npos || line.compare(pos, 7, "include") != 0)
-					continue;
-				// Accept both quoted and angle-bracket includes; under-tracking either
-				// form risks serving a stale cache, which the textual scan must never do.
-				const size_t afterInclude = pos + 7;
-				const size_t firstDelim = line.find_first_of("\"<", afterInclude);
-				if (firstDelim == std::string::npos)
-					continue;
-				const char closeDelim = line[firstDelim] == '"' ? '"' : '>';
-				const size_t secondDelim = line.find(closeDelim, firstDelim + 1);
-				if (secondDelim == std::string::npos || secondDelim == firstDelim + 1)
-					continue;
-				const std::string includeName = line.substr(firstDelim + 1, secondDelim - firstDelim - 1);
-
-				std::error_code rootEc, parentEc;
-				std::filesystem::path includePath = shadersRoot / includeName;
-				if (!std::filesystem::exists(includePath, rootEc)) {
-					includePath = path.parent_path() / includeName;
-					// Clean "not found" at both probes: an ifdef'd-out include for an uninstalled
-					// feature. Skipping matches the compiler (which never opens it). A probe IO error
-					// instead falls through so the stat below forces a recompile rather than serving stale.
-					if (!std::filesystem::exists(includePath, parentEc) && !rootEc && !parentEc)
-						continue;
-				}
-				includes.push_back(std::move(includePath));
-			}
-			std::lock_guard lock(parseCacheMutex);
-			parseCache[key] = IncludeParseEntry{ selfMTime, includes, std::nullopt };
-		}
-
-		auto maxTime = selfMTime;
-		for (const auto& includePath : includes)
-			maxTime = std::max(maxTime, GetMaxShaderMTimeInternal(includePath, shadersRoot, parseCache, parseCacheMutex, callResults, fingerprint));
-
-		callResults[key] = maxTime;
-		return maxTime;
-	}
-
 	// Shared by GetMaxShaderMTime and GetShaderContentDigest so a closure is
 	// parsed for #includes at most once per session no matter which caller
 	// (or both) queries it first.
-	std::unordered_map<std::string, IncludeParseEntry> g_shaderIncludeParseCache;
-	std::mutex g_shaderIncludeParseCacheMutex;
+	ShaderSourceDependencies g_shaderIncludeParseCache;
 
 	static std::chrono::system_clock::time_point GetMaxShaderMTime(
 		const std::filesystem::path& path,
 		const std::filesystem::path& shadersRoot,
+		ShaderIncludeParseCache& parseCache,
 		Util::ContentHash::Hash128* fingerprint = nullptr)
 	{
 		std::unordered_map<std::string, std::chrono::system_clock::time_point> callResults;
-		return GetMaxShaderMTimeInternal(path, shadersRoot, g_shaderIncludeParseCache, g_shaderIncludeParseCacheMutex, callResults, fingerprint);
+		return GetMaxShaderMTimeInternal(path, shadersRoot, parseCache, callResults, fingerprint);
 	}
 
 	// Root-only memo of GetShaderContentDigest's closure digest; interior nodes
@@ -261,9 +130,9 @@ namespace SIE
 			selfHash = Util::ContentHash::HashFile(path);
 			if (selfHash && !ec) {
 				std::lock_guard lock(parseCacheMutex);
-				auto& entry = parseCache[key];
-				entry.selfMTime = selfMTime;
-				entry.selfContentHash = selfHash;
+				// Only attach the hash to the parse that produced this mtime, or a stale include list pairs with it.
+				if (auto it = parseCache.find(key); it != parseCache.end() && it->second.selfMTime == selfMTime)
+					it->second.selfContentHash = selfHash;
 			}
 		}
 		if (!selfHash) {
@@ -294,7 +163,8 @@ namespace SIE
 		// Builds this call's closure fingerprint, checked against the digest memo
 		// below so a repeat call for the same source skips the recursive walk.
 		Util::ContentHash::Hash128 fingerprint{};
-		GetMaxShaderMTime(path, shadersRoot, &fingerprint);
+		const auto parseCache = g_shaderIncludeParseCache.Snapshot();
+		GetMaxShaderMTime(path, shadersRoot, *parseCache, &fingerprint);
 
 		const std::string rootKey = NormalizedPathKey(path);
 		{
@@ -305,7 +175,7 @@ namespace SIE
 		}
 
 		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>> callResults;
-		const auto result = GetShaderContentDigestInternal(path, g_shaderIncludeParseCache, g_shaderIncludeParseCacheMutex, callResults);
+		const auto result = GetShaderContentDigestInternal(path, parseCache->entries, parseCache->mutex, callResults);
 		if (result) {
 			std::lock_guard lock(g_shaderClosureDigestCacheMutex);
 			g_shaderClosureDigestCache[rootKey] = ClosureDigestEntry{ fingerprint, *result };
@@ -2406,7 +2276,7 @@ namespace SIE
 						if (ec) {
 							diskCacheOutdated = true;
 							logger::debug("Failed to read source mtime for {}: {}", Util::WStringToString(path), ec.message());
-						} else if (GetMaxShaderMTime(path, std::filesystem::path(path).parent_path()) > diskCacheTime) {
+						} else if (GetMaxShaderMTime(path, std::filesystem::path(path).parent_path(), *g_shaderIncludeParseCache.Snapshot()) > diskCacheTime) {
 							diskCacheOutdated = true;
 							logger::debug("Disk-cached shader {} outdated: source is newer than cache", SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true));
 						}
@@ -3298,6 +3168,19 @@ namespace SIE
 				feature->ClearShaderCache();
 			}
 		}
+	}
+
+	bool ShaderCache::ShaderSourceDependsOn(const std::filesystem::path& source, const std::filesystem::path& changed)
+	{
+		const auto key = NormalizedPathKey(std::filesystem::absolute(changed));
+		const auto absoluteSource = std::filesystem::absolute(source);
+		if (NormalizedPathKey(absoluteSource) == key)
+			return true;
+		if (Util::ToLowerAscii(changed.extension().string()) != ".hlsli")
+			return false;
+		std::unordered_map<std::string, std::chrono::system_clock::time_point> dependencies;
+		GetMaxShaderMTimeInternal(absoluteSource, Util::PathHelpers::GetShadersPath(), *g_shaderIncludeParseCache.Snapshot(), dependencies);
+		return dependencies.contains(key);
 	}
 
 	void ShaderCache::RequestClear()
@@ -6538,6 +6421,11 @@ namespace SIE
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		const std::string lowerExtension = Util::ToLowerAscii(extension);
+		if (lowerExtension == ".hlsl" || lowerExtension == ".hlsli") {
+			for (auto* feature : Feature::GetFeatureList())
+				if (feature->loaded)
+					feature->OnShaderSourceChanged(filePath);
+		}
 		if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsl") {
 			// Update cache with the modified shader
 			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);
@@ -6587,26 +6475,35 @@ namespace SIE
 		while (cache->UseFileWatcher()) {
 			lock.lock();
 			if (!queue.empty()) {
+				const auto addsInclude = [](const fileAction& event) {
+					return (event.action == efsw::Actions::Add || event.action == efsw::Actions::Moved) && Util::IEndsWith(event.filename, ".hlsli");
+				};
+				if (std::ranges::any_of(queue, addsInclude))
+					g_shaderIncludeParseCache.IncludeAdded();
+				// Feature shaders are not dependency-tracked, so any edit may fix a failed compile.
+				Util::ClearShaderCompileFailures();
 				bool clearCache = false;
 				for (fileAction fAction : queue) {
 					const std::filesystem::path filePath = std::filesystem::path(std::format("{}\\{}", fAction.dir, fAction.filename));
 					bool fileDone = false;
 					switch (fAction.action) {
 					case efsw::Actions::Add:
-						logger::debug("Detected Added path {}", filePath.string());
+						logger::debug("Detected Added path {}", Util::PathToUtf8(filePath));
 						UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					case efsw::Actions::Delete:
-						logger::debug("Detected Deleted path {}", filePath.string());
+						logger::debug("Detected Deleted path {}", Util::PathToUtf8(filePath));
 						break;
 					case efsw::Actions::Modified:
 						if (!std::filesystem::is_directory(filePath)) {
-							logger::debug("Detected Changed path {}", filePath.string());
+							logger::debug("Detected Changed path {}", Util::PathToUtf8(filePath));
 						}
 						UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					case efsw::Actions::Moved:
-						logger::debug("Detected Moved path {}", filePath.string());
+						logger::debug("Detected Moved path {}", Util::PathToUtf8(filePath));
+						if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl"))
+							UpdateCache(filePath, cache, clearCache, fileDone);
 						break;
 					default:
 						logger::error("Filewatcher received invalid action {}", magic_enum::enum_name(fAction.action));
@@ -6614,8 +6511,6 @@ namespace SIE
 					if (fileDone)
 						continue;
 				}
-				// Feature shaders are not dependency-tracked, so any edit may fix a failed compile.
-				Util::ClearShaderCompileFailures();
 				if (clearCache) {
 					// DeleteDiskCache() also resets boot-mismatch/rollback UI state that
 					// the menu reads unsynchronized on the main thread; this watcher
