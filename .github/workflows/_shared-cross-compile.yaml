@@ -74,6 +74,11 @@ jobs:
                   # Clang major.minor must match CommonLibVR's clang-cl prebuilt (22.1) or Prebuilt.cmake
                   # rejects the bundle and compiles CommonLib from source.
                   sudo apt-get install -y clang-22 clang-tools-22 lld-22 llvm-22 libclang-common-22-dev
+                  echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+
+            # The pinned toolchain only searches clang-cl and clang-cl-15..20, so a bare clang-cl must be 22.
+            - name: Verify clang-cl is version 22
+              run: clang-cl --version | grep -F "version 22."
 
             # Create the prefix here: left implicit, its first-run setup races the
             # shader/header-generation steps that trigger it and fails half-initialized.
