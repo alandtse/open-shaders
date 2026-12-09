@@ -567,7 +567,7 @@ namespace
 	}
 
 	// Called once from Install(): registers the two universal queries above for every known
-	// feature, then lets each feature register its own commands/queries via the virtual.
+	// feature; features register their own commands/queries at kPostPostLoad.
 	void RegisterDevBenchUx()
 	{
 		auto& registry = Util::DevBenchUx::Registry::GetSingleton();
@@ -578,7 +578,6 @@ namespace
 			registry.RegisterQuery(f->GetShortName(), "profilePreviewText",
 				"The tooltip text ApplyPerformanceProfile(profile) would show for this feature's profile button. Params: profile (performance|balanced|quality).",
 				&QueryGetProfilePreviewText);
-			f->RegisterUxActions();
 		}
 	}
 

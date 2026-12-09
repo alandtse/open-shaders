@@ -18,7 +18,6 @@
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
-#include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -36,6 +35,7 @@
 #include "Features/WetnessEffects.h"
 #include "Features/Wind/Wind.h"
 #include "TruePBR.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/Game.h"
 
 template <class... Ts>
@@ -65,7 +65,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::extendedMaterials.settings,
 		globals::features::dynamicCubemaps.settings,
 		globals::features::terrainShadows.GetCommonBufferData(),
-		globals::features::lightLimitFix.GetCommonBufferData(),
+		ClusteredLighting::GetActiveFrameData(),
 		globals::features::wetnessEffects.GetCommonBufferData(),
 		globals::features::skylighting.GetCommonBufferData(a_inWorld),
 		globals::features::cloudShadows.GetCommonBufferData(),

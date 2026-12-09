@@ -1,4 +1,5 @@
 #include "Feature.h"
+#include <mutex>
 
 #include <unordered_map>
 
@@ -401,10 +402,37 @@ void Feature::ApplyDrawHooks()
 	}
 }
 
-void Feature::ApplyPreShadowMapsHooks()
+const std::vector<Feature*>& Feature::GetDepthPrepassReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsDepthPrepassReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetOpaqueRasterReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsOpaqueRasterReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetPreShadowMapsHookFeatures()
 {
 	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features) {
+	return features;
+}
+
+void Feature::ApplyDepthPrepassReadyHooks()
+{
+	ForEachLoadedFeature(GetDepthPrepassReadyHookFeatures(), "OnDepthPrepassReady", [](Feature* feature) { feature->OnDepthPrepassReady(); }, true);
+}
+
+void Feature::ApplyOpaqueRasterReadyHooks()
+{
+	ForEachLoadedFeature(GetOpaqueRasterReadyHookFeatures(), "OnOpaqueRasterReady", [](Feature* feature) { feature->OnOpaqueRasterReady(); }, true);
+}
+
+void Feature::ApplyPreShadowMapsHooks()
+{
+	for (auto* feature : GetPreShadowMapsHookFeatures()) {
 		if (feature->loaded)
 			feature->PreShadowMaps();
 	}
@@ -494,6 +522,18 @@ namespace
 					g_loadingMenuOpenPending.store(true, std::memory_order_release);
 				else
 					g_loadingMenuClosePending.store(true, std::memory_order_release);
+				static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
+				for (auto* feature : subscribers) {
+					if (!feature->loaded)
+						continue;
+					try {
+						feature->OnLoadingMenuEvent(a_event->opening);
+					} catch (const std::exception& error) {
+						logger::error("{} loading notification failed: {}", feature->GetShortName(), error.what());
+					} catch (...) {
+						logger::error("{} loading notification failed", feature->GetShortName());
+					}
+				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
@@ -505,19 +545,25 @@ namespace
 	};
 }
 
-void Feature::DrainSceneTransitions()
+void Feature::RegisterSceneTransitionEvents()
 {
 	static std::atomic<bool> registered{ false };
-	if (!registered.load(std::memory_order_acquire)) {
-		if (auto* ui = globals::game::ui) {
-			// GetEventSource can be null before the UI is fully up; leave registered=false and retry
-			// next frame rather than dereferencing it.
-			if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
+	static std::once_flag registration;
+	if (registered.load(std::memory_order_acquire))
+		return;
+	if (auto* ui = globals::game::ui) {
+		if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
+			std::call_once(registration, [source] {
 				source->AddEventSink(SceneTransitionSink::GetSingleton());
 				registered.store(true, std::memory_order_release);
-			}
+			});
 		}
 	}
+}
+
+void Feature::DrainSceneTransitions()
+{
+	RegisterSceneTransitionEvents();
 
 	if (g_loadingMenuOpenPending.exchange(false, std::memory_order_acq_rel))
 		ForEachLoadedFeature("OnSceneTransitionReset(open)", [](Feature* f) { f->OnSceneTransitionReset(true); });

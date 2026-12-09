@@ -284,6 +284,9 @@ public:
 	 * @param opening true when the LoadingMenu is opening (old cell teardown), false when closing.
 	 */
 	virtual void OnSceneTransitionReset(bool /*opening*/) {}
+	// Main-thread loading notification; publish immutable data only.
+	virtual void OnLoadingMenuEvent(bool /*opening*/) {}
+	virtual bool WantsLoadingMenuEvent() const { return false; }
 	virtual void DrawSettings() {}
 
 	/**
@@ -489,6 +492,12 @@ public:
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
 
+	// Opt in before hook installation; subscriber lists remain fixed for this boot.
+	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	virtual void OnDepthPrepassReady() {}
+	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	virtual void OnOpaqueRasterReady() {}
+
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
 	virtual void PostShadowMaps() {}
@@ -627,8 +636,8 @@ public:
 	/**
 	 * @brief Registers this feature's one-shot ImGui commands (buttons that call a method,
 	 * not a settings write) and derived read-only queries with Util::DevBenchUx::Registry,
-	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h. Called once
-	 * per feature at boot from DevBenchBridge::Install(), so devbench exposure follows
+	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h, and binds any
+	 * menu hotkey actions it owns. Called once per feature at kPostPostLoad, so devbench exposure follows
 	 * automatically with no DevBenchBridge changes, the same way a new Settings field is
 	 * automatically get/set-able. Default empty: most features have nothing beyond settings.
 	 */
@@ -730,6 +739,11 @@ public:
 
 	/** @brief Visits PreShadowMaps() on every loaded feature that opted in via WantsPreShadowMapsHook(); the list is cached once. */
 	static void ApplyPreShadowMapsHooks();
+	static const std::vector<Feature*>& GetPreShadowMapsHookFeatures();
+	static const std::vector<Feature*>& GetDepthPrepassReadyHookFeatures();
+	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
+	static void ApplyDepthPrepassReadyHooks();
+	static void ApplyOpaqueRasterReadyHooks();
 	/** @brief Runs registered post-shadow-map work before the early prepasses. */
 	static void ApplyPostShadowMapsHooks();
 
@@ -777,6 +791,7 @@ public:
 	 * latches a flag; this drain runs the resets on the calling thread. Call once per frame from
 	 * the render path so feature resets serialize with render-thread menu/Prepass iteration.
 	 */
+	static void RegisterSceneTransitionEvents();
 	static void DrainSceneTransitions();
 
 	/**

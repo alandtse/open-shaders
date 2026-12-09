@@ -1,8 +1,10 @@
+#include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 namespace Util
@@ -12,7 +14,10 @@ namespace Util
 
 namespace
 {
-	constexpr int kMaximumPolls = 1000;
+	/** @brief Seconds to wait for WARP to finish copies a test expects to read back. */
+	constexpr double kReadbackTimeout = 10.0;
+	/** @brief Seconds to keep polling when a test expects nothing to be read back. */
+	constexpr double kNoReadbackWindow = 0.1;
 
 	struct Device
 	{
@@ -45,16 +50,18 @@ namespace
 		return *static_cast<const std::uint32_t*>(a_mapped.pData);
 	}
 
-	/** @brief Polls until @p a_expected results arrive, flushing between attempts so WARP finishes the copies. */
+	/** @brief Polls until @p a_expected results arrive or @p a_timeout seconds pass, flushing between attempts so WARP finishes the copies. */
 	template <class Ring, class Callback>
 	HRESULT PollUntil(Ring& a_ring, ID3D11DeviceContext* a_context, std::size_t a_expected, std::size_t& a_received, Callback&& a_callback,
-		const typename Ring::PollOptions& a_options = {})
+		const typename Ring::PollOptions& a_options = {}, double a_timeout = kReadbackTimeout)
 	{
 		HRESULT result = S_OK;
-		for (int attempt = 0; attempt < kMaximumPolls && a_received < a_expected; ++attempt) {
+		const double deadline = Util::GetNowSecs() + a_timeout;
+		while (a_received < a_expected && Util::GetNowSecs() < deadline) {
 			a_context->Flush();
 			if (const HRESULT polled = a_ring.Poll(a_context, a_callback, a_options); FAILED(polled))
 				result = polled;
+			std::this_thread::yield();
 		}
 		return result;
 	}
@@ -83,7 +90,8 @@ TEST_CASE("StagingReadbackRing reads slots oldest first with their metadata", "[
 		CHECK(a_slot.frame == Read(a_mapped[0]));
 		values.push_back(Read(a_mapped[0]));
 		++received;
-	});
+	},
+		{ .stopAtBusy = true });
 	CHECK(result == S_OK);
 	CHECK(values == std::vector<std::uint32_t>{ 10u, 20u, 30u });
 	CHECK(ring.Acquire() != nullptr);
@@ -123,7 +131,7 @@ TEST_CASE("StagingReadbackRing leaves slots younger than the minimum age pending
 
 	std::size_t received = 0;
 	const auto count = [&](const auto&, auto) { ++received; };
-	PollUntil(ring, d.context.get(), 1, received, count, { .minimumAge = 3, .currentFrame = 102 });
+	PollUntil(ring, d.context.get(), 1, received, count, { .minimumAge = 3, .currentFrame = 102 }, kNoReadbackWindow);
 	CHECK(received == 0);
 	PollUntil(ring, d.context.get(), 1, received, count, { .minimumAge = 3, .currentFrame = 103 });
 	CHECK(received == 1);
@@ -143,8 +151,50 @@ TEST_CASE("StagingReadbackRing Reset drops pending slots unread", "[readback]")
 	ring.Reset();
 	CHECK(ring.Acquire() == slot);
 	std::size_t received = 0;
-	PollUntil(ring, d.context.get(), 1, received, [&](const auto&, auto) { ++received; });
+	PollUntil(ring, d.context.get(), 1, received, [&](const auto&, auto) { ++received; }, {}, kNoReadbackWindow);
 	CHECK(received == 0);
+}
+
+namespace
+{
+	/** @brief Copies one texel from a default-usage texture created from @p a_desc through a one-slot ring and checks it. */
+	template <class Texture, class Desc, class CreateSource>
+	void CheckTextureReadback(Device& a_device, Desc a_desc, CreateSource&& a_createSource)
+	{
+		constexpr std::uint32_t kValue = 42u;
+		winrt::com_ptr<Texture> source;
+		REQUIRE(SUCCEEDED(a_createSource(a_desc, source.put())));
+		a_device.context->UpdateSubresource(source.get(), 0, nullptr, &kValue, sizeof(kValue), sizeof(kValue));
+		a_desc.Usage = D3D11_USAGE_STAGING;
+		a_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		Util::StagingReadbackRing<Texture, 1> ring;
+		ring.Create(a_device.device.get(), a_desc, "Test::Readback%zu");
+		auto* slot = ring.Acquire();
+		REQUIRE(slot);
+		a_device.context->CopyResource(slot->resources[0].get(), source.get());
+		ring.Submit(*slot, 0);
+		std::size_t received = 0;
+		PollUntil(ring, a_device.context.get(), 1, received, [&](const auto&, auto a_mapped) {
+			CHECK(Read(a_mapped[0]) == kValue);
+			++received;
+		});
+		CHECK(received == 1);
+	}
+}
+
+TEST_CASE("StagingReadbackRing reads back 1D and 3D textures", "[readback]")
+{
+	Device d;
+	SECTION("1D")
+	{
+		CheckTextureReadback<ID3D11Texture1D>(d, D3D11_TEXTURE1D_DESC{ 1, 1, 1, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT },
+			[&](const auto& a_desc, ID3D11Texture1D** a_out) { return d.device->CreateTexture1D(&a_desc, nullptr, a_out); });
+	}
+	SECTION("3D")
+	{
+		CheckTextureReadback<ID3D11Texture3D>(d, D3D11_TEXTURE3D_DESC{ 1, 1, 1, 1, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT },
+			[&](const auto& a_desc, ID3D11Texture3D** a_out) { return d.device->CreateTexture3D(&a_desc, nullptr, a_out); });
+	}
 }
 
 TEST_CASE("StagingReadbackRing frees a slot whose Map fails outright and reports the failure", "[readback]")
