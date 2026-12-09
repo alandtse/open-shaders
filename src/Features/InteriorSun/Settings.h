@@ -5,6 +5,12 @@ struct InteriorSunSettings
 	bool ForceDoubleSidedRendering = true;
 	float InteriorShadowDistance = 5000;
 	float WindowGlowMultiplier = 1.0f;
+	bool DetectOpenings = false;
+	bool TraceOpeningRims = false;
+	float MinimumOpeningWidth = 16.0f;
+	float MaximumOpeningWidth = 0.0f;
+	float MinimumDepthDrop = 64.0f;
+	int MinimumRimCoverage = 60;
 	float GlobalDirectionalIntensity = 1.0f;
 	float InteriorDirectionalIntensity = 1.0f;
 	float GlobalVolumetricIntensity = 1.0f;
