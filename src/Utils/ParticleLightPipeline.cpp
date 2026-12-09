@@ -824,7 +824,7 @@ namespace ParticleLighting
 				auto position = particleLight.node->world.translate;
 				for (int eye = 0; eye < eyeCount; ++eye) {
 					const auto relative = position - eyePositions[eye];
-					light.positionWS[eye].data = { relative.x, relative.y, relative.z };
+					light.positionWS[eye].data = float3{ relative.x, relative.y, relative.z };
 				}
 
 				light.lightFlags.set(LightFlags::Simple);
