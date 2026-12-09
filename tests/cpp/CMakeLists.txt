@@ -86,6 +86,7 @@ add_executable(
     test_atlas_allocator.cpp
     test_gpuparticles_slab.cpp
     test_gpuparticles_kernel.cpp
+    test_gpuparticles_emission.cpp
     test_mathutils.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp

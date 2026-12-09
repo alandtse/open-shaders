@@ -327,12 +327,19 @@ namespace GPUParticles
 		float colorTint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		float emissiveScale = 1.0f;
 		float worldPos[3] = { 0.0f, 0.0f, 0.0f };
+		bool positionPinned = false;
 		bool active = true;
 		uint32_t pendingBurstCount = 0;
+		float spawnCarry = 0.0f;
+		float lastWorldPos[3] = { 0.0f, 0.0f, 0.0f };
+		bool hasLastWorldPos = false;
 		float ttlRemaining = -1.0f;
 		float drainRemaining = 0.0f;
 		float lifeMax = 1.0f;
 		float ribbonLifetime = 0.0f;
+
+		/** @brief True when the instance sits at worldPos rather than following its host. */
+		bool UsesOwnPosition() const noexcept { return hostKind == HostKind::WorldPosition || positionPinned; }
 	};
 
 	/**
@@ -541,8 +548,10 @@ namespace GPUParticles
 				std::ranges::copy(a_overrides.colorTint, a_record.colorTint);
 			if (has(DynamicOverrides::kEmissive))
 				a_record.emissiveScale = a_overrides.emissiveScale;
-			if (has(DynamicOverrides::kPosition) && std::ranges::all_of(a_overrides.worldPos, [](float a_value) { return std::isfinite(a_value); }))
+			if (has(DynamicOverrides::kPosition) && std::ranges::all_of(a_overrides.worldPos, [](float a_value) { return std::isfinite(a_value); })) {
 				std::ranges::copy(a_overrides.worldPos, a_record.worldPos);
+				a_record.positionPinned = true;
+			}
 			if (has(DynamicOverrides::kActive))
 				a_record.active = a_overrides.active;
 		}
