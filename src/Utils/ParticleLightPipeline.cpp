@@ -316,6 +316,15 @@ namespace
 		return color;
 	}
 
+	float3 ParticleSampleColor(float3 color, float& alpha, const float3& tint, float tintAlpha, float saturation)
+	{
+		alpha *= tintAlpha;
+		color.x *= tint.x;
+		color.y *= tint.y;
+		color.z *= tint.z;
+		return ParticleColor(color, saturation);
+	}
+
 }
 
 namespace ParticleLighting
@@ -764,12 +773,11 @@ namespace ParticleLighting
 							particleLight.color.blue
 						};
 						if (particleRuntimeData.color) {
-							alpha *= particleRuntimeData.color[p].alpha;
-							color.x *= particleRuntimeData.color[p].red;
-							color.y *= particleRuntimeData.color[p].green;
-							color.z *= particleRuntimeData.color[p].blue;
+							const auto& tint = particleRuntimeData.color[p];
+							color = ParticleSampleColor(color, alpha, { tint.red, tint.green, tint.blue }, tint.alpha, controls.ParticleLightsSaturation);
+						} else {
+							color = ParticleColor(color, controls.ParticleLightsSaturation);
 						}
-						color = ParticleColor(color, controls.ParticleLightsSaturation);
 						clusteredLight.color += color * alpha * controls.ParticleBrightness;
 
 						clusteredLight.radius += radius * particleLight.radiusMult * controls.ParticleRadius;
@@ -891,13 +899,10 @@ namespace ParticleLighting
 					const auto& sample = captured.samples[i];
 					float alpha = observed.color.alpha;
 					float3 color{ observed.color.red, observed.color.green, observed.color.blue };
-					if (captured.hasColor) {
-						alpha *= sample.alpha;
-						color.x *= sample.emission.x;
-						color.y *= sample.emission.y;
-						color.z *= sample.emission.z;
-					}
-					color = ParticleColor(color, controls.ParticleLightsSaturation);
+					if (captured.hasColor)
+						color = ParticleSampleColor(color, alpha, sample.emission, sample.alpha, controls.ParticleLightsSaturation);
+					else
+						color = ParticleColor(color, controls.ParticleLightsSaturation);
 					emitter.samples.push_back({ sample.position, color, sample.radius, alpha });
 				}
 			}

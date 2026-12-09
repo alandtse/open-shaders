@@ -84,7 +84,7 @@ struct DX12NativeScene final : OverlayFeature
 	// Submit once the world camera and ordered light inventory are available.
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
-	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index) const;
+	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index, const NativeLLF::Frame* pinned = nullptr) const;
 
 private:
 	// Gates native scene work; never disables DX11 baseline shadows.

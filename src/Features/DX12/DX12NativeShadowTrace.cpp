@@ -62,10 +62,10 @@ namespace DX12Native
 			const bool reversed = order0 > order1;
 			return ((reversed ? w0 : w1) == 0.0f ? 3u : 1u) + uint32_t(reversed);
 		}
-		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes)
+		winrt::com_ptr<ID3D12Resource> UploadBuffer(ID3D12Device* device, UINT64 bytes, const wchar_t* name = nullptr)
 		{
 			return Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(bytes),
-				D3D12_RESOURCE_STATE_GENERIC_READ);
+				D3D12_RESOURCE_STATE_GENERIC_READ, name);
 		}
 		winrt::com_ptr<ID3D12Resource> LocalBuffer(ID3D12Device* device, UINT64 bytes)
 		{
@@ -187,12 +187,10 @@ namespace DX12Native
 					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget{}.Query(nativeDevice, 0).effectiveBytes)
 						return;
 					pipeline->Initialize(nativeDevice);
-					const auto properties = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-					DX::ThrowIfFailed(nativeDevice->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(entry->texture.put())));
-					entry->texture->SetName(L"NativeLLF::StaticGuideDepth");
+					entry->texture = Util::CreateNativeResource(nativeDevice, D3D12_HEAP_TYPE_DEFAULT, desc,
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"NativeLLF::StaticGuideDepth");
 					entry->allocationBytes = bytes;
-					lights = UploadBuffer(nativeDevice, sizeof(record));
-					lights->SetName(L"NativeLLF::StaticGuideLight");
+					lights = UploadBuffer(nativeDevice, sizeof(record), L"NativeLLF::StaticGuideLight");
 					Util::WriteNativeUpload(lights.get(), &record, sizeof(record));
 					D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 					heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -1073,13 +1071,8 @@ namespace DX12Native
 						const uint64_t allowance = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
 						if (!bytes || bytes == UINT64_MAX || bytes > allowance || tracked > allowance - bytes)
 							throw std::runtime_error("Shadow diagnostic allocation deferred by DXGI budget");
-						const auto gpuHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-						const auto cpuHeap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
-						winrt::com_ptr<ID3D12Resource> gpu, readback;
-						DX::ThrowIfFailed(device->CreateCommittedResource(&gpuHeap, D3D12_HEAP_FLAG_NONE, &gpuDesc,
-							D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(gpu.put())));
-						DX::ThrowIfFailed(device->CreateCommittedResource(&cpuHeap, D3D12_HEAP_FLAG_NONE, &cpuDesc,
-							D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(readback.put())));
+						auto gpu = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, gpuDesc, D3D12_RESOURCE_STATE_COMMON);
+						auto readback = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_READBACK, cpuDesc, D3D12_RESOURCE_STATE_COPY_DEST);
 						slot->diagnosticBuffer = std::move(gpu);
 						slot->diagnosticReadback = std::move(readback);
 						slot->allocationBytes += bytes;
@@ -1166,8 +1159,7 @@ namespace DX12Native
 						try {
 							const auto guideBytes = uint64_t(guides->mapping.size()) * sizeof(uint32_t);
 							if (!slot->guideMapping || slot->guideMapping->GetDesc().Width < guideBytes) {
-								slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes);
-								slot->guideMapping->SetName(L"NativeLLF::StaticGuideMapping");
+								slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes, L"NativeLLF::StaticGuideMapping");
 							}
 							Util::WriteNativeUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
 						} catch (...) {

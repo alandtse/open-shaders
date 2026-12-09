@@ -375,11 +375,7 @@ namespace DX12Native
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
 		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
-		void* mapped = nullptr;
-		const D3D12_RANGE noRead{ 0, 0 };
-		DX::ThrowIfFailed(a_build.sourceUpload->Map(0, &noRead, &mapped));
-		std::memcpy(mapped, instances.data(), size_t(bytes));
-		a_build.sourceUpload->Unmap(0, nullptr);
+		Util::WriteNativeUpload(a_build.sourceUpload.get(), instances.data(), size_t(bytes));
 
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
 		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;

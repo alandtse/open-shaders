@@ -3,7 +3,6 @@
 #include "DX12Resources.h"
 #include "GeometryEquivalencePolicy.h"
 
-#include <cmath>
 #include <mutex>
 #include <optional>
 #include <unordered_map>

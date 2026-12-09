@@ -1106,11 +1106,13 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
 }
 
-uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index) const
+uint32_t DX12NativeScene::NativeShadowSlot(uint32_t frame, uint32_t index, const NativeLLF::Frame* pinned) const
 {
-	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!boundCurrent || boundCurrent->frame != frame || !inventory || inventory->revision != tracedInventoryRevision ||
-		index >= inventory->raster.size())
+	if (!boundCurrent || boundCurrent->frame != frame)
+		return DX12Native::kNoLightShadow;
+	const auto owner = pinned ? std::shared_ptr<const NativeLLF::Frame>{} : NativeLLF::Get().Get(frame);
+	const auto* inventory = pinned ? pinned : owner.get();
+	if (!inventory || inventory->revision != tracedInventoryRevision || index >= inventory->raster.size())
 		return DX12Native::kNoLightShadow;
 	const uint32_t slot = inventory->raster[index].nativeShadow;
 	return slot < boundCurrent->visibilityLightCount ? slot : DX12Native::kNoLightShadow;

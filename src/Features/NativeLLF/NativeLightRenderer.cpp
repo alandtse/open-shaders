@@ -19,6 +19,13 @@
 
 namespace NativeLLF
 {
+	namespace
+	{
+		bool IsSelectedInventory(uint32_t frame, const Frame* inventory)
+		{
+			return inventory && Get().Get(frame).get() == inventory;
+		}
+	}
 
 	LightingRenderer& GetRenderer()
 	{
@@ -207,6 +214,7 @@ namespace NativeLLF
 		const auto count = std::min(uint32_t(pass->numLights - 1), capacity);
 		const bool interior = Util::IsInterior();
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
+		const bool shadowInventoryMatches = inWorld && IsSelectedInventory(frame, geometryInventory.get());
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
 		uint32_t collectedCount = 0;
 #if defined(_MSC_VER)
@@ -233,7 +241,9 @@ namespace NativeLLF
 							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
 						}
-						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
+						value.nativeShadow = shadowInventoryMatches ?
+						                         globals::features::dx12NativeScene.NativeShadowSlot(frame, index, geometryInventory.get()) :
+						                         DX12Native::kNoLightShadow;
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;
 					}
