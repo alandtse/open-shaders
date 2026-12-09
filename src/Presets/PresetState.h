@@ -24,10 +24,12 @@ namespace PresetState
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
+	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
+	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
 		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
-		"disabledScenePackIds", kPreferredScenePacksKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder"
+		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder"
 	};
 
 	/** @brief Reads explicit boot preferences and drops copied defaults from legacy settings. */
@@ -217,10 +219,10 @@ namespace PresetState
 
 	/** @brief Keeps disabled presets in their priority slots while accepting upstream changes to enabled order. */
 	inline std::vector<std::string> RetainBaselineOrder(std::span<const std::string> previous, std::span<const std::string> enabled,
-		std::span<const std::string> discovered, bool customized)
+		std::span<const std::string> discovered)
 	{
 		std::vector<std::string> result;
-		for (const auto source : { customized ? previous : discovered, discovered })
+		for (const auto source : { previous, discovered })
 			for (const auto& id : source)
 				if (std::ranges::find(discovered, id) != discovered.end() && std::ranges::find(result, id) == result.end())
 					result.push_back(id);

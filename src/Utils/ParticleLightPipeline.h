@@ -152,6 +152,7 @@ namespace ParticleLighting
 
 		eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
 		eastl::vector<ParticleLightInfo> queuedParticleLights;
+		// Baseline batches are promoted and consumed on the render thread; native capture synchronizes access.
 		eastl::vector<ParticleLightInfo> currentParticleLights;
 		std::mutex particleLightsQueueMutex;
 

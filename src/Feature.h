@@ -638,8 +638,8 @@ public:
 	/**
 	 * @brief Registers this feature's one-shot ImGui commands (buttons that call a method,
 	 * not a settings write) and derived read-only queries with Util::DevBenchUx::Registry,
-	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h. Called once
-	 * per feature at boot from DevBenchBridge::Install(), so devbench exposure follows
+	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h, and binds any
+	 * menu hotkey actions it owns. Called once per feature at kPostPostLoad, so devbench exposure follows
 	 * automatically with no DevBenchBridge changes, the same way a new Settings field is
 	 * automatically get/set-able. Default empty: most features have nothing beyond settings.
 	 */
@@ -720,6 +720,9 @@ public:
 
 	/** @brief Invalidates any cached compiled shaders owned by this feature. */
 	virtual void ClearShaderCache() {}
+
+	/** @brief Receives watched source edits on the watcher thread. Queue graphics work for the render thread. */
+	virtual void OnShaderSourceChanged(const std::filesystem::path&) {}
 
 	/** @brief Invalidates this feature's shader cache during a scene-scoped ("smart")
 	 *  clear. Defaults to the same eager ClearShaderCache() used by a full clear;

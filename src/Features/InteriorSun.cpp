@@ -1,9 +1,8 @@
 ﻿#include "InteriorSun.h"
 #include "I18n/I18n.h"
+#include "InteriorSunOpenings.h"
 #include "State.h"
 #include "Utils/MathUtils.h"
-
-#include "PhysicalSky.h"
 
 #define I18N_KEY_PREFIX "feature.interior_sun."
 
@@ -13,13 +12,24 @@ namespace
 {
 	constexpr float kWindowGlowMin = 0.0f;
 	constexpr float kWindowGlowMax = 5.0f;
+	constexpr float kMaxIntensity = 5.0f;
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorSun::Settings,
 	ForceDoubleSidedRendering,
 	InteriorShadowDistance,
-	WindowGlowMultiplier)
+	WindowGlowMultiplier,
+	DetectOpenings,
+	TraceOpeningRims,
+	MinimumOpeningWidth,
+	MaximumOpeningWidth,
+	MinimumDepthDrop,
+	MinimumRimCoverage,
+	GlobalDirectionalIntensity,
+	InteriorDirectionalIntensity,
+	GlobalVolumetricIntensity,
+	InteriorVolumetricIntensity)
 
 void InteriorSun::DrawSettings()
 {
@@ -40,12 +50,40 @@ void InteriorSun::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("window_glow_multiplier"), "Window Glow Multiplier"), &settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("window_glow_tooltip"), "Scales Emissive Multiple on interior shapes with External Emittance, Own Emit, and a matching window texture. A value of 1 preserves the mesh's glow."));
+	ImGui::BeginDisabled(globals::game::isVR);
+	ImGui::Checkbox(T(TKEY("detect_openings"), "Detect Physical Openings"), &settings.DetectOpenings);
+	ImGui::BeginDisabled(!settings.DetectOpenings);
+	ImGui::Checkbox(T(TKEY("trace_opening_rims"), "Trace Opening Rims"), &settings.TraceOpeningRims);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("trace_opening_rims_tooltip"), "Follow irregular rock edges in the shadow map. Min Depth Drop sets the clearance required behind the rim."));
+	ImGui::SliderFloat(T(TKEY("minimum_opening_width"), "Min Opening Width"), &settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("maximum_opening_width"), "Max Opening Width"), &settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("maximum_opening_width_tooltip"), "Set a width in game units to admit gaps between opposing edges, such as roof boards. Zero uses the entire enclosed opening."));
+	ImGui::SliderFloat(T(TKEY("minimum_depth_drop"), "Min Depth Drop"), &settings.MinimumDepthDrop, 8.0f, 512.0f, "%.0f");
+	ImGui::SliderInt(T(TKEY("minimum_rim_coverage"), "Min Rim Coverage"), &settings.MinimumRimCoverage, 1, 100, "%d%%");
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim."));
+	ImGui::EndDisabled();
+	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T(TKEY("light_intensity"), "Light Intensity"));
+	ImGui::SliderFloat(T(TKEY("global_directional_intensity"), "Global Directional Light"), &settings.GlobalDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_directional_intensity"), "Directional Light"), &settings.InteriorDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_directional_intensity_tooltip"), "Multiplies Global Directional Light. Set this in a scene preset to tune sunlight on surfaces in one interior."));
+	ImGui::SliderFloat(T(TKEY("global_volumetric_intensity"), "Global Volumetric Light"), &settings.GlobalVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("interior_volumetric_intensity"), "Volumetric Light"), &settings.InteriorVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
 }
 
 void InteriorSun::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.MinimumOpeningWidth = Util::ClampFiniteOrDefault(settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MinimumOpeningWidth);
+	settings.MaximumOpeningWidth = Util::ClampFiniteOrDefault(settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MaximumOpeningWidth);
 	settings.WindowGlowMultiplier = Util::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
+	for (auto* intensity : { &settings.GlobalDirectionalIntensity, &settings.InteriorDirectionalIntensity, &settings.GlobalVolumetricIntensity, &settings.InteriorVolumetricIntensity })
+		*intensity = Util::ClampFiniteOrDefault(*intensity, 0.0f, kMaxIntensity, 1.0f);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
 }
@@ -122,9 +160,7 @@ void InteriorSun::EarlyPrepass()
 
 bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
 {
-	auto& physicalSky = globals::features::physicalSky;
-	bool physicalSkyInteriorOverride = physicalSky.IsActive() && physicalSky.settings.forceEnableAllInteriorCells;
-	return cell && (cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell, RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting, static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows)) || physicalSkyInteriorOverride);
+	return cell && cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell, RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting, static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
 }
 
 RE::TESWorldSpace* InteriorSun::GetWorldSpace::thunk(RE::TES* tes)
@@ -153,6 +189,8 @@ void InteriorSun::DirShadowLightCulling::thunk(RE::BSShadowDirectionalLight* dir
 	auto* passedJobArrays = &jobArrays;
 
 	if (cell && singleton.isInteriorWithSun) {
+		if (singleton.settings.DetectOpenings)
+			singleton.ExtendOpeningDepth(cell, *dirLight);
 		const auto* loadedData = cell->GetRuntimeData().loadedData;
 		const auto portalGraph = loadedData ? loadedData->portalGraph : nullptr;
 		if (portalGraph) {

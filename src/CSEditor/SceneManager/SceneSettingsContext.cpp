@@ -95,11 +95,11 @@ bool SceneSettingsManager::IsSameSceneContext(const SceneContextId& lhs, const S
 }
 
 SceneSettingsManager::EffectiveContextEntries SceneSettingsManager::BuildEffectiveContextEntries(
-	const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted, std::optional<EntrySource> source)
+	const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted, std::optional<EntrySource> source, bool includePausedUser)
 {
 	EffectiveContextEntries effectiveEntries;
 	ForEachEntryByPriority(contextEntries, [&](const SettingEntry& entry) {
-		if ((!source || entry.source == *source) && !entry.paused && EntryBelongsToContext(entry, context))
+		if ((!source || entry.source == *source) && (!entry.paused || (includePausedUser && entry.source == EntrySource::User)) && EntryBelongsToContext(entry, context))
 			effectiveEntries[{ entry.featureShortName, entry.settingPath, entry.settingKey }] = &entry;
 	});
 	if (!includeDeleted)

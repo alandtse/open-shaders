@@ -60,6 +60,7 @@ public:
 
 	using LightFlags = PointLightFlags::Flags;
 
+	using PositionOpt = ClusteredLighting::PositionOpt;
 	using LightData = ClusteredLighting::LightData;
 
 	struct ClusterAABB

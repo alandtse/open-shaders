@@ -162,11 +162,10 @@ namespace
 	{
 		// A page holding entries always has somewhere to offer them, so destinations are never walked just to grey the button.
 		const std::string tooltip = ActionTooltip(T(TKEY("scene_page_copy"), "Copy"),
-			featureShortName.empty() ? T(TKEY("scene_page_copy_tooltip"),
-										   "Copies settings between this page and other times of day, interiors, weathers or locations, with a "
-										   "preview before anything changes.") :
-									   T(TKEY("scene_feature_copy_tooltip"), "Copies only this feature's settings between scenes, with a preview before anything changes."));
-		ImGui::BeginDisabled(!a_hasEntries && !SceneCopyModal::HasSources(a_context, featureShortName));
+			T(TKEY("scene_page_copy_tooltip"),
+				"Copies settings between this page and other times of day, interiors, weathers or locations, with a "
+				"preview before anything changes."));
+		ImGui::BeginDisabled(!a_hasEntries && !SceneCopyModal::HasSources());
 		if (Util::IconButton("##ScenePageCopy", SceneActionIcons::kCopy, tooltip.c_str()))
 			SceneCopyModal::Open(a_context, featureShortName);
 		ImGui::EndDisabled();

@@ -17,8 +17,6 @@
 #include "State.h"
 #include "TruePBR.h"
 #include "Util.h"
-#include "Utils/ClusteredLightGeometry.h"
-#include "Utils/ParticleLightPipeline.h"
 #include "Utils/ShaderDescriptor.h"
 #include "Utils/TracyZones.h"
 #include "Utils/VersionedRelocation.h"
@@ -44,6 +42,8 @@
 #include "Features/VR.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ClusteredLightGeometry.h"
+#include "Utils/ParticleLightPipeline.h"
 
 #include <optional>
 #include <unordered_map>

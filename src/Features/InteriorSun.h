@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "InteriorSun/Settings.h"
 #include "ShaderCache.h"
 
 struct InteriorSun : Feature
@@ -19,6 +20,11 @@ public:
 
 	/** @brief Draws the ImGui settings UI for Interior Sun configuration. */
 	virtual void DrawSettings() override;
+	bool HasDebugSection() const override { return true; }
+	/** Shows the interior shadow map with admitted openings highlighted. */
+	void DrawDebugSection() override;
+	/** Releases preview resources after the last frame that displays them. */
+	void Reset() override;
 	virtual void LoadSettings(json& o_json) override;
 	void MigrateLegacySettings(json& config) const override;
 	virtual void SaveSettings(json& o_json) override;
@@ -36,7 +42,9 @@ public:
 	bool WantsRenderPassSkipHook() const override { return true; }
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	void ClearShaderCache() override;
+	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	void OnSceneTransitionReset(bool opening) override;
+	void RegisterUxActions() override;
 
 	/** @brief Registers the menu open/close event handler for tracking main menu state. */
 	virtual void DataLoaded() override
@@ -45,12 +53,7 @@ public:
 		LoadWindowTextures();
 	}
 
-	struct Settings
-	{
-		bool ForceDoubleSidedRendering = true;
-		float InteriorShadowDistance = 5000;
-		float WindowGlowMultiplier = 1.0f;
-	};
+	using Settings = InteriorSunSettings;
 
 	Settings settings;
 
@@ -128,15 +131,21 @@ public:
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Surface directional-light multiplier for the current cell. */
+	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
+	/** @brief Directional scattering multiplier for the current cell. */
+	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
 	virtual bool IsCore() const override { return true; };
 
 private:
+	std::atomic<bool> windowShadersChanged{ false };
 	struct StartShadowCamera
 	{
 		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 	void LoadWindowTextures();
+	void ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light);
 	void InstallWindowGlowHooks();
 
 	enum class CellFlagExt : uint16_t

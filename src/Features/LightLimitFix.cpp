@@ -712,6 +712,8 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
+		particleLighting.ClearEmitters();
+		particleLighting.ClearBaselineLuminance();
 		ShadowCasterManager::ResetSession();
 		LightAttach::ResetTracking();
 		// Slots are reassigned to different lights across a cell transition;
@@ -733,6 +735,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 		loaded = false;
 		return;
 	}
+	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
 
@@ -764,7 +767,9 @@ void LightLimitFix::RestoreDefaultSettings()
 	if (globals::features::dx12Control.UsesNativeLLF()) {
 		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
+		return;
 	}
+	particleLighting.Configure(settings);
 }
 
 json LightLimitFix::GetDiagnostics()

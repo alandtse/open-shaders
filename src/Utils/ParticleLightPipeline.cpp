@@ -718,7 +718,10 @@ namespace ParticleLighting
 			clusteredLight = {};
 		};
 
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+		// Baseline collection is render-thread-owned; native collection retains queue synchronization.
+		std::unique_lock queueLock{ particleLightsQueueMutex, std::defer_lock };
+		if (classify || directional)
+			queueLock.lock();
 		for (const auto& particleLight : currentParticleLights) {
 			if (!particleLight.node)
 				continue;

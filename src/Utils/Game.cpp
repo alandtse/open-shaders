@@ -782,6 +782,7 @@ namespace Util
 			*readSucceeded = true;
 		__try {
 			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				// Use the pinned CommonLib SE/AE and VR userData offsets without recursive lookup.
 				if (auto* owner = REL::RelocateMember<RE::TESObjectREFR*>(object, 0x0F8, 0x110); owner && (!actorOnly || owner->IsActor()))
 					return owner;
 			}

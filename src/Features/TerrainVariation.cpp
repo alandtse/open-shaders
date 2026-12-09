@@ -6,8 +6,6 @@
 #include "Menu/Fonts.h"
 #include "State.h"
 
-#include <cctype>
-
 #define I18N_KEY_PREFIX "feature.terrain_variation."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -50,19 +48,9 @@ namespace
 
 	std::string CanonicaliseTexturePath(std::string_view a_path)
 	{
-		std::string canonical(a_path);
-		for (auto& character : canonical) {
-			character = character == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-		}
-
-		if (canonical.starts_with("data/")) {
-			canonical.erase(0, 5);
-		}
-		if (canonical.starts_with("textures/")) {
-			canonical.erase(0, 9);
-		}
-
-		return canonical;
+		auto canonical = Util::NormalizeTexturePath(a_path);
+		canonical.erase(0, Util::kTextureFolder.size() + 1);
+		return Util::ToForwardSlashes(std::move(canonical));
 	}
 
 	bool IsInLandscapeDirectory(std::string_view a_canonical)

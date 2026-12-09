@@ -466,7 +466,6 @@ void Deferred::DeferredPasses()
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.IsSpecularGIActive();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -503,9 +502,9 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                            // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                        // t9  Masks2Texture (vertexAO in .x, category in .y)
 			ssgi_ao,                                                                                         // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                                 // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                              // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                           // t13 SsgiSpecularTexture
+			ssgi_y,                                                                                          // t11 SsgiYTexture
+			ssgi_cocg,                                                                                       // t12 SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                    // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                             // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                             // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -752,7 +751,7 @@ void Deferred::ResetBlendStates()
 }
 
 template <typename T>
-void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd)
+void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightData& dd, const RE::BSShadowDirectionalLight& sun)
 {
 	const auto count = std::min(lightData.shadowmapDescriptors.size(), static_cast<uint32_t>(std::size(dd.ShadowProj)));
 	for (uint32_t i = 0; i < count; i++) {
@@ -761,6 +760,13 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 
 		DirectX::XMMATRIX invProj = DirectX::XMMatrixInverse(nullptr, proj);
 		DirectX::XMStoreFloat4x4(&dd.InvShadowProj[i], invProj);
+	}
+
+	constexpr auto distant = std::extent_v<decltype(dd.ShadowProj)>;
+	if (sun.shadowMapCount > distant && lightData.shadowmapDescriptors.size() > distant) {
+		const auto& descriptor = lightData.shadowmapDescriptors[distant];
+		dd.DistantEndSplit = sun.GetShadowDirectionalLightRuntimeData().endSplitDistances[distant];
+		dd.DistantShadowProj = *Util::AsReal(&descriptor.lightTransform);
 	}
 
 	dd.FocusShadowCount = 0;
@@ -815,9 +821,9 @@ void Deferred::CopyShadowLightData()
 	dd.StartSplitDistances = float2{ dirData.startSplitDistances[0], dirData.startSplitDistances[1] };
 
 	if (globals::game::isVR)
-		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd);
+		SetShadowCascadeParameters(sunShadowLight->GetVRRuntimeData(), dd, *sunShadowLight);
 	else
-		SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd);
+		SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd, *sunShadowLight);
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
 	DX::ThrowIfFailed(context->Map(directionalShadowLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
@@ -917,6 +923,12 @@ void Deferred::Hooks::InstallPostWaterHook()
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeSsgiSpecular) {
+		mainCompositeSsgiSpecular = ssgiSpecular;
+		mainCompositeCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 
 	if (globals::features::dynamicCubemaps.loaded)
@@ -929,6 +941,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)
@@ -950,6 +964,12 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
+	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
+	if (ssgiSpecular != mainCompositeInteriorSsgiSpecular) {
+		mainCompositeInteriorSsgiSpecular = ssgiSpecular;
+		mainCompositeInteriorCS.Reset();
+	}
+
 	std::vector<std::pair<const char*, const char*>> defines;
 	defines.push_back({ "INTERIOR", nullptr });
 
@@ -960,6 +980,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		defines.push_back({ "SSGI", nullptr });
 		if (!globals::features::screenSpaceGI.HasGIResources())
 			defines.push_back({ "SSGI_AO_ONLY", nullptr });
+		else if (ssgiSpecular)
+			defines.push_back({ "SSGI_SPECULAR", nullptr });
 	}
 
 	if (globals::features::ibl.loaded)

@@ -41,6 +41,7 @@ find_package(directxtk CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(xxHash CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(unordered_dense CONFIG REQUIRED)
 # test_generationclaim.cpp uses <thread>/<latch>; MSVC links this in
 # implicitly, but Threads::Threads keeps the target portable to other toolchains.
 find_package(Threads REQUIRED)
@@ -90,6 +91,7 @@ add_executable(
     test_rain_math.cpp
     test_llf_sanitize.cpp
     test_litregion.cpp
+    test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
     test_hdr_png_metadata.cpp
@@ -145,6 +147,7 @@ add_executable(
     test_desktop_mirror.cpp
     test_furshellassetscan.cpp
     test_furshelllimits.cpp
+    test_detailmaps_rulecache.cpp
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
@@ -239,6 +242,7 @@ foreach(cpp_test_target IN ITEMS cpp_tests screenshot_tests_devbench)
             Microsoft::DirectXTex
             magic_enum::magic_enum
             xxHash::xxhash
+            unordered_dense::unordered_dense
             spdlog::spdlog
             d3d11
             d3dcompiler

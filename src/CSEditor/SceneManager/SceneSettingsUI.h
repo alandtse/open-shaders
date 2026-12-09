@@ -77,6 +77,14 @@ namespace SceneSettingsUI
 	/** @brief Selects a location using the shared current/configured scene list. */
 	bool DrawLocationTargetPicker(std::optional<SceneSettingsManager::LocationTarget>& selected, float& scroll);
 
+	using SceneContext = SceneSettingsManager::SceneContextId;
+	/** @brief Edits the compatible destination periods for one checked scene. */
+	bool DrawDestinationPeriods(std::span<const SceneSettingsManager::CopySource> sets,
+		std::set<SceneSettingsManager::TimeOfDayPeriod>& selected);
+
+	/** @brief Draws a scene name with the picker's current-scene emphasis. */
+	void DrawScenePickerName(const char* label, bool current, const SceneContext* destination = nullptr);
+
 	/** @brief The undo target for the user's scene settings, every context at once. */
 	UndoHistory::Target MakeUndoTarget();
 }

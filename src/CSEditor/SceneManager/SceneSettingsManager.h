@@ -240,6 +240,8 @@ public:
 
 	/// Every scene file the pack of this name currently owns, across every scene directory in Presets/<Name>/.
 	static std::vector<std::filesystem::path> FindPresetFiles(const std::string& packId);
+	/// same, under any pack root
+	static std::vector<std::filesystem::path> FindPresetFiles(const std::filesystem::path& packRoot, const std::string& packId);
 
 	using PresetType = UnifiedPresetCatalog::PresetType;
 
@@ -752,7 +754,30 @@ public:
 		bool paused = false;
 		/// The source leaves this destination user entry's address unset, so an overwrite removes it.
 		bool removes = false;
+		std::optional<float> transitionSeconds;
+		SceneContextId source;
 	};
+
+	/// Source selections are ordered by the time the source was checked.
+	struct CopyRequest
+	{
+		SceneContextId source;
+		SceneContextId destination;
+		SettingSelection selection;
+		bool allSourcePeriods = false;
+		bool initializeEmptyModes = false;
+	};
+
+	struct PreparedCopy
+	{
+		SceneContextId destination;
+		std::vector<CopyCandidate> candidates;
+		bool initializeMode = false;
+	};
+
+	/// Resolves ordered requests against saved values before any destination changes.
+	std::vector<PreparedCopy> PrepareCopyBatch(std::span<const CopyRequest> requests, std::optional<EntrySource> layer,
+		std::string_view featureShortName = {}, const CopyFeatureFilter& features = {}) const;
 
 	/// Aggregate result of one transactional copy.
 	struct CopyResult
@@ -778,7 +803,7 @@ public:
 	/// settings yet: every weather and known location, not just the ones already authored.
 	std::vector<CopySource> GetCopyDestinations(const SceneContextId& source, std::string_view featureShortName = {},
 		std::optional<EntrySource> sourceLayer = std::nullopt, const SettingSelection& selection = std::nullopt,
-		bool allSourcePeriods = false, std::optional<bool> emptyDestinationMode = std::nullopt) const;
+		bool allSourcePeriods = false, bool initializeEmptyModes = false) const;
 	/// Inspect the settings and conflicts in a proposed copy without mutating state.
 	std::vector<CopyCandidate> GetCopyCandidates(const SceneContextId& source,
 		const SceneContextId& destination, std::string_view featureShortName = {}, const SettingSelection& selection = std::nullopt,
@@ -790,7 +815,9 @@ public:
 	CopyResult CopySettingsBatch(const SceneContextId& source, std::span<const SceneContextId> destinations,
 		CopyConflictPolicy conflictPolicy, std::string_view featureShortName = {}, const SettingSelection& selection = std::nullopt,
 		std::optional<EntrySource> sourceLayer = std::nullopt, bool allSourcePeriods = false,
-		std::optional<bool> emptyDestinationMode = std::nullopt, const CopyFeatureFilter& features = {});
+		bool initializeEmptyModes = false, const CopyFeatureFilter& features = {});
+	/// Applies one prepared snapshot with pending-edit protection across all destinations.
+	CopyResult ApplyCopyBatch(std::span<const PreparedCopy> copies, CopyConflictPolicy policy);
 	struct PresetSceneSetting
 	{
 		std::string key;
@@ -1519,11 +1546,11 @@ private:
 	/** @brief The winning entry per setting in one context; exports retain tombstones. */
 	static EffectiveContextEntries BuildEffectiveContextEntries(
 		const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted = false,
-		std::optional<EntrySource> source = std::nullopt);
+		std::optional<EntrySource> source = std::nullopt, bool includePausedUser = false);
 	/** @brief Resolves an exported scene's mode from its selected source layer. */
 	bool GetSceneExportTimeOfDayEnabled(const SceneContextId& context, std::optional<EntrySource> source) const;
 	/** @brief Whether a copy would read an unsaved preview or overwrite the retained dirty owner. */
-	bool CopyTouchesPendingEdit(const SceneContextId& source, const SceneContextId& destination,
+	bool CopyTouchesPendingEdit(const SceneContextId& destination,
 		std::span<const CopyCandidate> candidates, CopyConflictPolicy policy) const;
 	/** @brief The entry list backing a context, null when it has none. */
 	const std::vector<SettingEntry>* GetCopyContextEntries(const SceneContextId& context) const;
@@ -1549,12 +1576,10 @@ private:
 	/** @brief The source's winning entries, each checked for compatibility and conflict with the destination. */
 	std::vector<CopyCandidate> BuildCopyCandidates(const SceneContextId& source,
 		const SceneContextId& destination, std::string_view featureShortName, std::optional<EntrySource> sourceLayer) const;
-	/// Deferring the commit lets a fan-out over the periods land as one save.
-	CopyResult CopySettingsToContext(const SceneContextId& source, const SceneContextId& destination,
-		CopyConflictPolicy conflictPolicy, bool deferCommit, std::string_view featureShortName, const SettingSelection& selection = std::nullopt,
-		std::optional<EntrySource> sourceLayer = std::nullopt, const CopyFeatureFilter& features = {});
+	CopyResult ApplyCopyCandidates(const SceneContextId& destination, std::span<const CopyCandidate> candidates, CopyConflictPolicy policy);
 	/// Whether a context holds entries or is on the user's location list.
 	bool IsSceneContextAuthored(const SceneContextId& context) const;
+	static bool IsNormalSourceScene(const SceneContextId& source, SceneContextId target);
 	/// An empty weather or location with no explicit mode can adopt the mode chosen for a copy.
 	bool CanInitializeCopyMode(const SceneContextId& context) const;
 	/// Whether a context is the live weather or a link of the player's location chain.
