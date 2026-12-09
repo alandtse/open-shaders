@@ -410,7 +410,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Haga clic para volver a listar todos los ajustes.",
     "cs_editor.scene_copy_filter_tooltip": "Haga clic para listar solo estos en los detalles.",
     "cs_editor.scene_copy_from": "Desde",
-    "cs_editor.scene_copy_guide": "Ambas acciones escriben en los ajustes de usuario. Si varias fuentes contienen el mismo ajuste, se usa el valor de la primera seleccionada. Copiar nuevos conserva los valores existentes. Copiar y reemplazar los actualiza.",
+    "cs_editor.scene_copy_guide": "Ambas acciones escriben en los ajustes de usuario. Cada ajuste toma su valor de la primera fuente marcada en la que se haya seleccionado un valor compatible. Copiar nuevos conserva los valores existentes. Copiar y reemplazar los actualiza.",
     "cs_editor.scene_copy_in": "Copiar a esta escena",
     "cs_editor.scene_copy_matching_periods": "Todos los periodos",
     "cs_editor.scene_copy_new_tooltip": "Copia los ajustes que faltan en el destino.",

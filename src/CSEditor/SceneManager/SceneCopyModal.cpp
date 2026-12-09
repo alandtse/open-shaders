@@ -152,10 +152,9 @@ namespace
 		EntrySource layer = EntrySource::User;
 		struct Picks
 		{
-			std::set<SettingIdentity> selected;
+			std::set<SettingIdentity> excluded;
 			bool allSourcePeriods = false;
 			SceneSettingsManager::RevisionCache<SourceSettings> settings;
-			bool initialized = false;
 		};
 		std::map<std::pair<EntrySource, SceneContextId>, Picks> picks;
 		std::map<EntrySource, std::vector<SceneContextId>> checked;
@@ -199,7 +198,9 @@ namespace
 
 	std::string GetSourceValue(const CopyCandidate& setting)
 	{
-		return setting.deleted ? T(TKEY("scene_page_copy_removed"), "Mod value removed") : Util::Settings::FormatValue(setting.value);
+		return setting.deleted ? T(TKEY("scene_page_copy_removed"), "Mod value removed") :
+		       setting.paused  ? T(TKEY("scene_page_copy_disabled"), "Disabled") :
+		                         Util::Settings::FormatValue(setting.value);
 	}
 
 	SourceSettings GetSourceSettings(const SceneContextId& context, EntrySource layer, bool allPeriods)
@@ -370,7 +371,7 @@ namespace
 			filter = selected == 0 ? std::nullopt : std::optional{ options[selected - 1] };
 	}
 
-	/** @brief Dry-runs the plan. Mirrors CopySettingsToContext: a control lands, skips or drops as a whole. */
+	/** @brief Previews whole controls using the same conflict rules as ApplyCopyCandidates. */
 	CopySummary BuildSummary(const std::vector<PreparedCopy>& copies)
 	{
 		auto* manager = SceneSettingsManager::GetSingleton();
@@ -749,7 +750,7 @@ namespace
 	std::optional<CopyConflictPolicy> DrawFooter(const CopySummary& summary)
 	{
 		ImGui::AlignTextToFramePadding();
-		Util::HelpMarker(T(TKEY("scene_copy_guide"), "Both actions write to User Settings. The first checked source supplies each shared setting. Copy New keeps existing values. Copy and Replace updates them."));
+		Util::HelpMarker(T(TKEY("scene_copy_guide"), "Both actions write to User Settings. Each setting takes its value from the first checked source with a selected, compatible value. Copy New keeps existing values. Copy and Replace updates them."));
 
 		std::optional<CopyConflictPolicy> decision;
 		const auto copyCount = summary.Count(CopyOutcome::Copy);
@@ -795,11 +796,22 @@ namespace
 	}
 
 	bool DrawCopySettingChecks(const SourceSettings& settings,
-		std::set<SettingIdentity>& selected, std::string& query, bool chooseSource = false)
+		std::set<SettingIdentity>& excluded, std::string& query, bool chooseSource = false)
 	{
 		Util::SearchField("##CopySettingSearch", query, T("ui.search", "Search..."), -FLT_MIN, true);
-		const auto action = DrawSelectButtons(!settings.rows.empty(), selected.size());
-		bool changed = false;
+		const auto count = std::ranges::count_if(settings.rows, [&](const auto& row) { return row.compatible && !excluded.contains(row.setting); });
+		const auto action = DrawSelectButtons(!settings.rows.empty(), count);
+		bool changed = action.has_value();
+		if (action) {
+			for (const auto& row : settings.rows) {
+				if (!row.compatible)
+					continue;
+				if (*action)
+					excluded.erase(row.setting);
+				else
+					excluded.insert(row.setting);
+			}
+		}
 		const float height = PickerHeight();
 		if (!ImGui::BeginTable("##CopySourceSettings", 2, kDetailsTableFlags, ImVec2(0.0f, height)))
 			return changed;
@@ -820,14 +832,7 @@ namespace
 			ImGui::TableNextColumn();
 			ImGui::PushID(static_cast<int>(index));
 			const Util::DisableGuard disabled(!setting.compatible);
-			if (action && setting.compatible) {
-				if (*action)
-					selected.insert(setting.setting);
-				else
-					selected.erase(setting.setting);
-				changed = true;
-			}
-			bool checked = selected.contains(setting.setting);
+			bool checked = setting.compatible && !excluded.contains(setting.setting);
 			const bool toggled = ImGui::Checkbox("##include", &checked);
 			ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 			BrowserUI::EllipsizedText(label.c_str(), 0.0f, ImGui::GetStyleColorVec4(ImGuiCol_Text));
@@ -838,9 +843,9 @@ namespace
 				checked = !checked;
 			if (setting.compatible && (toggled || labelClicked)) {
 				if (checked)
-					selected.insert(setting.setting);
+					excluded.erase(setting.setting);
 				else
-					selected.erase(setting.setting);
+					excluded.insert(setting.setting);
 				changed = true;
 			}
 			ImGui::PopID();
@@ -896,15 +901,6 @@ namespace
 					return row.setting.featureShortName != session.featureShortName || (session.pageScope && !session.pageScope->contains(row.setting));
 				});
 			}
-			std::set<SettingIdentity> available;
-			for (const auto& row : settings.rows)
-				if (row.compatible)
-					available.insert(row.setting);
-			if (picks.initialized)
-				std::erase_if(picks.selected, [&](const auto& id) { return !available.contains(id); });
-			else
-				picks.selected = std::move(available);
-			picks.initialized = true;
 			return settings;
 		});
 		return picks;
@@ -997,7 +993,7 @@ namespace
 			GetPicks(picker, *focus, revision);
 			changed = true;
 		}
-		return DrawCopySettingChecks(picks.settings.value, picks.selected, picker.search) || changed;
+		return DrawCopySettingChecks(picks.settings.value, picks.excluded, picker.search) || changed;
 	}
 
 	bool DrawSourcePicker(SourcePicker& picker, const std::vector<CopySource>& sources, std::optional<SceneContextType> type,
@@ -1017,8 +1013,12 @@ namespace
 		std::vector<SourceChoice> choices;
 		for (const auto& context : picker.checked[picker.layer]) {
 			const auto& picks = GetPicks(picker, context, revision);
-			if (!picks.selected.empty())
-				choices.push_back({ context, picks.selected, picks.allSourcePeriods });
+			std::set<SettingIdentity> selected;
+			for (const auto& row : picks.settings.value.rows)
+				if (row.compatible && !picks.excluded.contains(row.setting))
+					selected.insert(row.setting);
+			if (!selected.empty())
+				choices.push_back({ context, std::move(selected), picks.allSourcePeriods });
 		}
 		return choices;
 	}
@@ -1164,7 +1164,10 @@ namespace
 		DrawSceneFilter("##SourceType", standalone.sourceType, kContextTypes, GetContextTypeLabel);
 		DrawSourcePicker(standalone, sources, standalone.sourceType, revision);
 		const auto& checked = standalone.checked[standalone.layer];
-		const bool any = std::ranges::any_of(checked, [&](const auto& context) { return !GetPicks(standalone, context, revision).selected.empty(); });
+		const bool any = std::ranges::any_of(checked, [&](const auto& context) {
+			const auto& picks = GetPicks(standalone, context, revision);
+			return std::ranges::any_of(picks.settings.value.rows, [&](const auto& row) { return row.compatible && !picks.excluded.contains(row.setting); });
+		});
 		const Util::DisableGuard disabled(!any || manager->HasPendingContextEdit());
 		const bool fromPreset = standalone.layer == EntrySource::Overwrite;
 		const auto* destinationLabel = fromPreset ? T(TKEY("scene_copy_out"), "Copy to Other Scenes") :

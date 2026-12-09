@@ -413,7 +413,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Click to list every setting again.",
     "cs_editor.scene_copy_filter_tooltip": "Click to list only these in the details.",
     "cs_editor.scene_copy_from": "From",
-    "cs_editor.scene_copy_guide": "Both actions write to User Settings. The first checked source supplies each shared setting. Copy New keeps existing values. Copy and Replace updates them.",
+    "cs_editor.scene_copy_guide": "Both actions write to User Settings. Each setting takes its value from the first checked source with a selected, compatible value. Copy New keeps existing values. Copy and Replace updates them.",
     "cs_editor.scene_copy_in": "Copy into This Scene",
     "cs_editor.scene_copy_matching_periods": "All periods",
     "cs_editor.scene_copy_new_tooltip": "Copies settings that are missing at the destination.",

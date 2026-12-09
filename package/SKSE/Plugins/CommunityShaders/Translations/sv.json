@@ -412,7 +412,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Klicka för att visa varje inställning igen.",
     "cs_editor.scene_copy_filter_tooltip": "Klicka för att visa endast dessa i detaljerna.",
     "cs_editor.scene_copy_from": "Från",
-    "cs_editor.scene_copy_guide": "Båda åtgärderna skriver till användarinställningarna. Om flera källor innehåller samma inställning används värdet från den först markerade källan. Kopiera nya behåller befintliga värden. Kopiera och ersätt uppdaterar dem.",
+    "cs_editor.scene_copy_guide": "Båda åtgärderna skriver till användarinställningarna. Varje inställning får sitt värde från den först markerade källan där ett kompatibelt värde har valts. Kopiera nya behåller befintliga värden. Kopiera och ersätt uppdaterar dem.",
     "cs_editor.scene_copy_in": "Kopiera till denna scen",
     "cs_editor.scene_copy_matching_periods": "Alla tidsperioder",
     "cs_editor.scene_copy_new_tooltip": "Kopierar inställningar som saknas i målscenen.",

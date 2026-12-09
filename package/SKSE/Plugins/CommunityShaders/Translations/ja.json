@@ -410,7 +410,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "クリックするとすべての設定を再び一覧表示します。",
     "cs_editor.scene_copy_filter_tooltip": "クリックすると詳細でこれらだけを一覧表示します。",
     "cs_editor.scene_copy_from": "コピー元",
-    "cs_editor.scene_copy_guide": "どちらの操作もユーザー設定に書き込みます。同じ設定が複数のコピー元にある場合は、最初にチェックしたコピー元の値を使います。新規コピーは既存の値を保持し、コピーして置換は既存の値を更新します。",
+    "cs_editor.scene_copy_guide": "どちらの操作もユーザー設定に書き込みます。各設定には、互換性のある値が選択されているコピー元のうち、最初にチェックしたものの値を使います。新規コピーは既存の値を保持し、コピーして置換は既存の値を更新します。",
     "cs_editor.scene_copy_in": "このシーンにコピー",
     "cs_editor.scene_copy_matching_periods": "すべての時間帯",
     "cs_editor.scene_copy_new_tooltip": "コピー先にない設定をコピーします。",

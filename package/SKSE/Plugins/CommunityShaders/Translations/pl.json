@@ -412,7 +412,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Kliknij, aby ponownie wyświetlić wszystkie ustawienia.",
     "cs_editor.scene_copy_filter_tooltip": "Kliknij, aby wyświetlić w szczegółach tylko te ustawienia.",
     "cs_editor.scene_copy_from": "Z",
-    "cs_editor.scene_copy_guide": "Obie akcje zapisują dane w ustawieniach użytkownika. Jeśli kilka źródeł zawiera to samo ustawienie, używana jest wartość z pierwszego zaznaczonego źródła. Kopiowanie nowych ustawień zachowuje istniejące wartości. Kopiowanie z zastąpieniem je aktualizuje.",
+    "cs_editor.scene_copy_guide": "Obie akcje zapisują dane w ustawieniach użytkownika. Każde ustawienie otrzymuje wartość z pierwszego zaznaczonego źródła, w którym wybrano zgodną wartość. Kopiowanie nowych ustawień zachowuje istniejące wartości. Kopiowanie z zastąpieniem je aktualizuje.",
     "cs_editor.scene_copy_in": "Kopiuj do tej sceny",
     "cs_editor.scene_copy_matching_periods": "Wszystkie pory dnia",
     "cs_editor.scene_copy_new_tooltip": "Kopiuje ustawienia, których brakuje w miejscu docelowym.",

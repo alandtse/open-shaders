@@ -410,7 +410,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Cliquez pour afficher à nouveau tous les paramètres.",
     "cs_editor.scene_copy_filter_tooltip": "Cliquez pour n'afficher que ceux-ci dans les détails.",
     "cs_editor.scene_copy_from": "De",
-    "cs_editor.scene_copy_guide": "Les deux actions écrivent dans les réglages utilisateur. Si plusieurs sources contiennent le même réglage, la première cochée fournit sa valeur. Copier les nouveaux réglages conserve les valeurs existantes. Copier et remplacer les met à jour.",
+    "cs_editor.scene_copy_guide": "Les deux actions écrivent dans les réglages utilisateur. Chaque réglage prend la valeur de la première source cochée dans laquelle une valeur compatible a été sélectionnée. Copier les nouveaux réglages conserve les valeurs existantes. Copier et remplacer les met à jour.",
     "cs_editor.scene_copy_in": "Copier dans cette scène",
     "cs_editor.scene_copy_matching_periods": "Toutes les périodes",
     "cs_editor.scene_copy_new_tooltip": "Copie les paramètres manquants dans la destination.",

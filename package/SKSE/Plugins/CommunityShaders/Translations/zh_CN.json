@@ -412,7 +412,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "单击可重新显示所有设置。",
     "cs_editor.scene_copy_filter_tooltip": "单击可仅在详情中显示这些项目。",
     "cs_editor.scene_copy_from": "来源",
-    "cs_editor.scene_copy_guide": "两种操作均写入用户设置。多个来源包含同一设置时，使用最先勾选的来源的值。“复制新增项”会保留现有值，“复制并替换”会更新现有值。",
+    "cs_editor.scene_copy_guide": "两种操作均写入用户设置。对于每项设置，将采用最先勾选且已为该设置选中兼容值的来源。“复制新增项”会保留现有值，“复制并替换”会更新现有值。",
     "cs_editor.scene_copy_in": "复制到此场景",
     "cs_editor.scene_copy_matching_periods": "所有时段",
     "cs_editor.scene_copy_new_tooltip": "复制目标场景中缺少的设置。",

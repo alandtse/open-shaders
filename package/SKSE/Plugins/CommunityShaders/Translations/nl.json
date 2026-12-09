@@ -410,7 +410,7 @@
     "cs_editor.scene_copy_filter_clear_tooltip": "Klik om weer elke instelling te tonen.",
     "cs_editor.scene_copy_filter_tooltip": "Klik om in de details alleen deze te tonen.",
     "cs_editor.scene_copy_from": "Van",
-    "cs_editor.scene_copy_guide": "Beide acties schrijven naar de gebruikersinstellingen. Als meerdere bronnen dezelfde instelling bevatten, bepaalt de eerst aangevinkte bron de waarde. Nieuwe instellingen kopiëren behoudt bestaande waarden. Kopiëren en vervangen werkt ze bij.",
+    "cs_editor.scene_copy_guide": "Beide acties schrijven naar de gebruikersinstellingen. Elke instelling krijgt de waarde van de eerste aangevinkte bron waarin een compatibele waarde is geselecteerd. Nieuwe instellingen kopiëren behoudt bestaande waarden. Kopiëren en vervangen werkt ze bij.",
     "cs_editor.scene_copy_in": "Naar deze scène kopiëren",
     "cs_editor.scene_copy_matching_periods": "Alle periodes",
     "cs_editor.scene_copy_new_tooltip": "Kopieert instellingen die op de bestemming ontbreken.",
