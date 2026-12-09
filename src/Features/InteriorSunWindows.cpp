@@ -523,7 +523,7 @@ namespace
 		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
 		SizeCascade(cascade, desc.Width, desc.Height);
 		const auto& settings = globals::features::interiorSun.settings;
-		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
+		cascade.detectOpenings = !auxiliary && !globals::game::isVR && settings.DetectOpenings && !windows.detectionFailed &&
 		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
 		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
 		if (!written)

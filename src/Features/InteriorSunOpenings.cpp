@@ -12,6 +12,7 @@ namespace InteriorSunOpenings
 		constexpr UINT kGroupSize = 8;
 		constexpr UINT kReduction = 4;
 		constexpr UINT kMaximumGrid = 1024;
+		constexpr UINT kMaximumRimPasses = 2 * kMaximumGrid / kGroupSize;
 		const std::array kFaceAxes{ -float3::UnitZ, float3::UnitZ, float3::UnitX, -float3::UnitX, float3::UnitY, -float3::UnitY };
 
 		struct alignas(16) Constants
@@ -336,8 +337,8 @@ namespace InteriorSunOpenings
 		auto changes = rimChanges->uav.get();
 		ctx->CSSetUnorderedAccessViews(1, 1, &changes, nullptr);
 		constexpr UINT clear[4]{};
-		bool changed;
-		do {
+		bool changed = true;
+		for (UINT pass = 0; changed && pass < kMaximumRimPasses; ++pass) {
 			ctx->ClearUnorderedAccessViewUint(changes, clear);
 			Dispatch(refineRims.get(), *grid.candidates, nullptr, base.depth->srv.get(), base.rim->srv.get());
 			Dispatch(refineRims.get(), *base.rim, nullptr, base.depth->srv.get(), grid.candidates->srv.get());
@@ -346,7 +347,7 @@ namespace InteriorSunOpenings
 			DX::ThrowIfFailed(ctx->Map(rimReadback->resource.get(), 0, D3D11_MAP_READ, 0, &mapped));
 			changed = *static_cast<const UINT*>(mapped.pData) != 0;
 			ctx->Unmap(rimReadback->resource.get(), 0);
-		} while (changed);
+		}
 	}
 
 	void Detector::BuildFace(Face& face, float3 axis, ID3D11RasterizerState* raster, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers)
