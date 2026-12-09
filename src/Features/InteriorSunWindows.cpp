@@ -100,20 +100,6 @@ namespace
 	WindowState windows;
 	thread_local bool renderThread = false;
 
-	std::string AssetPath(const char* path, std::string_view directory)
-	{
-		if (!path || !*path)
-			return {};
-		auto normalized = Util::FixFilePath(path);
-		if (normalized.starts_with('/'))
-			normalized.erase(0, 1);
-		if (normalized.starts_with("data/"))
-			normalized.erase(0, 5);
-		if (!normalized.starts_with(directory))
-			normalized.insert(0, directory);
-		return normalized;
-	}
-
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
 		if (!list.is_array())
@@ -121,10 +107,10 @@ namespace
 		for (const auto& item : list) {
 			if (!item.is_string())
 				return false;
-			auto mesh = AssetPath(item.get_ref<const std::string&>().c_str(), "meshes/");
-			if (!mesh.ends_with(".nif"))
+			auto mesh = Util::NormalizeMeshPath(item.get_ref<const std::string&>());
+			if (!Util::IsValidMeshPath(mesh))
 				return false;
-			meshes.push_back(std::move(mesh));
+			meshes.push_back(Util::ToForwardSlashes(std::move(mesh)));
 		}
 		return true;
 	}
@@ -136,7 +122,7 @@ namespace
 		thread_local std::map<std::string, const WindowTextureRule*, std::less<>> cache;
 		if (const auto cached = cache.find(path); cached != cache.end())
 			return cached->second;
-		const auto key = AssetPath(path, "textures/");
+		const auto key = Util::ToForwardSlashes(Util::NormalizeTexturePath(path));
 		auto it = windows.masks.find(key);
 		constexpr std::string_view pbr = "textures/pbr/";
 		if (it == windows.masks.end() && key.starts_with(pbr))
@@ -161,7 +147,7 @@ namespace
 		for (const char* candidate : { diffuse ? diffuse->name.c_str() : nullptr, path }) {
 			if (const auto* rule = FindTextureRule(candidate)) {
 				if (sourcePath)
-					*sourcePath = AssetPath(candidate, "textures/");
+					*sourcePath = Util::ToForwardSlashes(Util::NormalizeTexturePath(candidate));
 				return rule;
 			}
 		}
@@ -172,7 +158,10 @@ namespace
 	{
 		auto* base = ref ? ref->GetBaseObject() : nullptr;
 		auto* model = base ? base->As<RE::TESModel>() : nullptr;
-		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
+		const char* path = model ? model->GetModel() : nullptr;
+		if (!path || !*path)
+			return {};
+		return Util::ToForwardSlashes(Util::NormalizeMeshPath(path));
 	}
 
 	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
@@ -548,10 +537,11 @@ void InteriorSun::LoadWindowTextures()
 	if (!config)
 		return;
 	for (const auto& [source, value] : config->items()) {
-		auto key = AssetPath(source.c_str(), "textures/");
-		auto original = std::filesystem::path(key);
-		if (original.has_root_path() || std::ranges::find(original, "..") != original.end() || original.extension() != ".dds")
+		auto resolved = Util::NormalizeTexturePath(source);
+		if (!Util::IsValidTexturePath(resolved))
 			continue;
+		auto key = Util::ToForwardSlashes(std::move(resolved));
+		auto original = std::filesystem::path(key);
 		WindowTextureRule rule;
 		const json* mask = &value;
 		if (value.is_object()) {

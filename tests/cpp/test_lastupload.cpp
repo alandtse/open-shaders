@@ -67,3 +67,15 @@ TEST_CASE("Reset forces the next upload of the same data", "[LastUpload]")
 	last.Record(data);
 	CHECK_FALSE(last.Differs(data));
 }
+
+TEST_CASE("Inactive trailing bytes do not require a prefix upload", "[LastUpload]")
+{
+	LastUpload<Block> last;
+	Block data{};
+	last.Record(data);
+	data.values[3] = 4.0f;
+	CHECK_FALSE(last.DiffersPrefix(data, sizeof(float)));
+	CHECK(last.Differs(data));
+	data.values[0] = 1.0f;
+	CHECK(last.DiffersPrefix(data, sizeof(float)));
+}

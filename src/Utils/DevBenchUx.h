@@ -38,8 +38,8 @@ namespace Util::DevBenchUx
 	 * @brief Per-feature tables of devbench-invocable commands (one-shot, non-settings
 	 * actions) and queries (read-only computed values), the imperative/derived-state
 	 * counterpart to how Feature::SaveSettings/LoadSettings already make settings fields
-	 * devbench-drivable with no bridge changes. Populated once at boot by
-	 * DevBenchBridge::Install() from each Feature::RegisterUxActions() override -- see
+	 * devbench-drivable with no bridge changes. Populated once at kPostPostLoad
+	 * from each Feature::RegisterUxActions() override, with or without devbench -- see
 	 * FEATURE_COMMAND/FEATURE_QUERY below. Immutable after boot: safe for the devbench
 	 * listener thread to read without locking.
 	 */

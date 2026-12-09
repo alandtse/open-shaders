@@ -72,6 +72,7 @@ struct ReverseZ : Feature
 	virtual void SetupResources() override;
 	virtual void DataLoaded() override;
 	virtual void PostPostLoad() override;
+	static void InstallCameraHooks();
 	/** @brief Drops the VR occluder depth downscale shader so a hot reload recompiles it. */
 	virtual void ClearShaderCache() override;
 

@@ -1,4 +1,5 @@
 #include "ExponentialHeightFog.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 #include "Deferred.h"
 #include "Features/CSUtility.h"
@@ -184,7 +185,7 @@ namespace
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_far)
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (globals::features::lightLimitFix.loaded)
+		if (ClusteredLighting::IsActive())
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
@@ -506,12 +507,12 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("directional_scattering_intensity_tooltip"), "Strength of sun and moon light scattered by the volumetric fog, which forms the shadowed light shafts."));
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(!globals::features::lightLimitFix.loaded);
+	ImGui::BeginDisabled(!ClusteredLighting::IsActive());
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("local_light_scattering_intensity_tooltip"), "Strength of local light scattered by the volumetric fog, giving halos around torches, lamps and other light sources."));
 	ImGui::EndDisabled();
 	const bool hasScattering = settings.volumetricDirectionalScatteringIntensity > 0.0f || settings.volumetricSkyLightingIntensity > 0.0f ||
-	                           (globals::features::lightLimitFix.loaded && settings.volumetricLocalLightScatteringIntensity > 0.0f);
+	                           (ClusteredLighting::IsActive() && settings.volumetricLocalLightScatteringIntensity > 0.0f);
 	ImGui::BeginDisabled(!hasScattering);
 	ImGui::SliderFloat(T(TKEY("volumetric_scattering_distribution"), "Volumetric Scattering Distribution"), &settings.volumetricFogScatteringDistribution, -0.9f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("volumetric_scattering_distribution_tooltip"), "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even."));
@@ -913,11 +914,10 @@ void ExponentialHeightFog::Prepass()
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	const bool hasLocalLightData =
-		lightLimitFix.loaded &&
-		lightLimitFix.lights &&
-		lightLimitFix.lightIndexList &&
-		lightLimitFix.lightGrid;
+	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
+	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1] && localLightSrvs[2];
+	if (!hasLocalLightData)
+		localLightSrvs = {};
 	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
@@ -1147,14 +1147,9 @@ void ExponentialHeightFog::Prepass()
 				p.conservativeDepth->srv.get(),
 				p.hasPrevConservativeDepth && p.conservativeDepthHistory ? p.conservativeDepthHistory->srv.get() : nullptr
 			};
-			ID3D11ShaderResourceView* localLightSrvs[3]{
-				hasLocalLightData ? lightLimitFix.lights->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightIndexList->srv.get() : nullptr,
-				hasLocalLightData ? lightLimitFix.lightGrid->srv.get() : nullptr
-			};
 			ID3D11UnorderedAccessView* uavs[1]{ p.scattering->uav.get() };
 			context->CSSetShaderResources(0, 5, srvs);
-			context->CSSetShaderResources(35, 3, localLightSrvs);
+			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			if (p.lightScatteringCS) {

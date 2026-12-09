@@ -329,16 +329,12 @@ namespace Util
 		return cameraPosition.GetDistance(GetReferenceFocusPosition(a_ref));
 	}
 
-	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	static bool ProjectWorldFocusCoord(decltype(RE::Main::WorldRootCamera()) camera, const RE::NiPoint3& position, float2& a_focusCoord)
 	{
-		auto* camera = RE::Main::WorldRootCamera();
-		if (!camera || globals::game::isVR)
-			return false;
-
 		float screenX = 0.0f;
 		float screenY = 0.0f;
 		float screenZ = 0.0f;
-		if (!camera->WorldPtToScreenPt3(GetReferenceFocusPosition(a_ref), screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
+		if (!camera->WorldPtToScreenPt3(position, screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
 			!std::isfinite(screenX) || !std::isfinite(screenY) || screenZ <= 0.0f ||
 			screenX < 0.0f || screenX > 1.0f || screenY < 0.0f || screenY > 1.0f) {
 			return false;
@@ -347,6 +343,22 @@ namespace Util
 		// Engine projection uses bottom-left coordinates; depth sampling uses top-left.
 		a_focusCoord = float2(screenX, 1.0f - screenY);
 		return true;
+	}
+
+	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!a_ref || !camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, GetReferenceFocusPosition(a_ref), a_focusCoord);
+	}
+
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, position, a_focusCoord);
 	}
 
 	RE::NiPoint3 GetAverageEyePosition()
@@ -684,6 +696,40 @@ namespace Util
 
 		// The bound sphere encloses the square billboard, so its half-width is radius / sqrt(2)
 		return bound.radius * 0.70710678f / distance;
+	}
+
+	RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly, bool* readSucceeded) noexcept
+	{
+		constexpr uint32_t kParentLimit = 16;
+		if (readSucceeded)
+			*readSucceeded = true;
+		__try {
+			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				// Use the pinned CommonLib SE/AE and VR userData offsets without recursive lookup.
+				if (auto* owner = REL::RelocateMember<RE::TESObjectREFR*>(object, 0x0F8, 0x110); owner && (!actorOnly || owner->IsActor()))
+					return owner;
+			}
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			if (readSucceeded)
+				*readSucceeded = false;
+		}
+		return nullptr;
+	}
+
+	const RE::TESObjectCELL* GetPlayerCell()
+	{
+		const auto* player = globals::game::player;
+		return player ? player->GetParentCell() : nullptr;
+	}
+
+	std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation()
+	{
+		const auto* cell = GetPlayerCell();
+		if (!cell)
+			return std::nullopt;
+		const auto* player = globals::game::player;
+		const auto* worldspace = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
+		return PlayerSpatialLocation{ cell, worldspace, player->GetPosition() };
 	}
 
 	bool IsInterior()
