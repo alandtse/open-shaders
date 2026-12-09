@@ -394,6 +394,23 @@ namespace Util::Settings
 		return BuildOverride(current, target, Comparison::Control);
 	}
 
+	void ReconcileDetectedSettings(json& current, json& personal, json* pending, const json& detected, const json& preset)
+	{
+		for (const auto& [key, value] : detected.items()) {
+			if (value.is_null())
+				current.erase(key);
+			const auto actual = current.find(key);
+			const auto expected = preset.find(key);
+			if (actual != current.end() && !ControlValuesEqual(*actual, expected != preset.end() ? *expected : value)) {
+				personal[key] = *actual;
+			} else {
+				personal.erase(key);
+				if (pending)
+					pending->erase(key);
+			}
+		}
+	}
+
 	bool FavoritesDiffer(const json& current, const json& defaults)
 	{
 		const auto hasExtraPin = [](const json& a, const json& b) {
