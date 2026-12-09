@@ -43,7 +43,7 @@ bool TerrainHistoryMatches(float2 source, float2 previousSource, float hitT, flo
 		const float2 nowUV = ReflectionTerrainUV(nowXY);
 		const float2 oldUV = ReflectionTerrainUV(oldXY);
 		[branch] if (TerrainSourceCoordinatesValid(source, nowXY) && TerrainSourceCoordinatesValid(previousSource, oldXY) &&
-			ReflectionTerrainUVValid(nowUV) && ReflectionTerrainUVValid(oldUV))
+					 ReflectionTerrainUVValid(nowUV) && ReflectionTerrainUVValid(oldUV))
 		{
 			const float nowZ = ReflectionTerrainHeightAtUV(TerrainHeight, samplerLinearClamp, nowUV);
 			const float oldZ = ReflectionTerrainHeightAtUV(TerrainHeight, samplerLinearClamp, oldUV);

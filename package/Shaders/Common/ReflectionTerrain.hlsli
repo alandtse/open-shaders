@@ -126,8 +126,7 @@ float ReflectionGap(Texture2D<float> heights, SamplerState samp, float3 p)
 // Select the fallback before entering either trace. Do not query unbound bounds.
 bool ReflectionTerrainBoundsReady(Texture2D<float> heights, Texture2D<float> bounds, bool enabled)
 {
-	[branch] if (!enabled)
-		return false;
+	[branch] if (!enabled) return false;
 	uint w = 0u, h = 0u, bw = 0u, bh = 0u;
 	heights.GetDimensions(w, h);
 	bounds.GetDimensions(bw, bh);
