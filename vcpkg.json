@@ -10,7 +10,7 @@
                 "fmt",
                 "directxtk",
                 "rapidcsv",
-                { "name": "spdlog", "features": ["wchar"] }
+                { "name": "spdlog", "default-features": false, "features": ["wchar"] }
             ]
         },
         "devbench-bridge": {
