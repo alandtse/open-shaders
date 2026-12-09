@@ -9,7 +9,8 @@ StructuredBuffer<CacheBin> CacheBins : register(t1);
 RWStructuredBuffer<ProbeRecord> Probes : register(u0);
 RWStructuredBuffer<ProbeRecord> Cycles : register(u1);  // running mean of the current cycle; offset.x = updates in it
 
-static const uint kMaxIterations = 64;
+// Enough visits for diagonal rays without relying on parent-cell jumps.
+static const uint kMaxIterations = 80;
 static const float kFineReach = 768.0;  // level 0 up to here
 static const float kMidReach = 1792.0;  // level 1 up to here
 static const float kRayReach = 3328.0;
@@ -113,24 +114,11 @@ uint Trace(float3 origin, float3 dir, out float3 radiance, out float distance)
 	const float3 invDir = 1.0 / dir;
 
 	float t = 0;
-	uint knownLevel = kCacheLevels;
-	int3 knownParent = 0;
+	// Parent bins age independently, so an absent parent does not prove an empty child.
 	[loop] for (uint i = 0; i < kMaxIterations && t < kRayReach; ++i)
 	{
 		const uint level = t < kFineReach ? 0 : (t < kMidReach ? 1 : 2);
 		const float3 p = origin + dir * (t + kStepBias);
-		if (level < 2) {
-			const float parentSize = kCacheCellSize[level + 1];
-			const int3 parent = (int3)floor(p / parentSize);
-			if (knownLevel != level || any(knownParent != parent)) {
-				if (FindCacheSlot(CacheKeys, level + 1, parent) < 0) {
-					t = max(ExitDistance(origin, dir, invDir, parent, parentSize), t + kStepBias);
-					continue;
-				}
-				knownLevel = level;
-				knownParent = parent;
-			}
-		}
 
 		const float size = kCacheCellSize[level];
 		const int3 cell = (int3)floor(p / size);

@@ -475,6 +475,11 @@ void RadianceReflections::Draw()
 		ReleaseResources();
 		allocationFailed = false;
 	}
+	if (allocationExtent[0] != mainDesc.Width || allocationExtent[1] != mainDesc.Height) {
+		allocationFailed = false;
+		allocationExtent[0] = mainDesc.Width;
+		allocationExtent[1] = mainDesc.Height;
+	}
 	if (!resourcesReady) {
 		if (allocationFailed)
 			return;

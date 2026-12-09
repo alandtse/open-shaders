@@ -323,6 +323,7 @@ private:
 	bool previousReplaceAmbient = false;
 	float previousAmbientBounce = 1.0f;
 	bool allocationFailed = false;
+	uint allocationExtent[2] = {};
 	uint previousWorkSize[2] = {};
 	uint previousFullSize[2] = {};
 	uint previousFrame = 0;

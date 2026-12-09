@@ -87,6 +87,13 @@ uint ProbeSpacing0() { return kProbeSpacing0; }
 static const int kAlbedoCells = 256;
 static const float kAlbedoCellSize = 64.0;  // game units; shared with terrain reflections
 static const float kAlbedoSplatScale = 1024.0;
+
+// Bound the worst-case sum even when every work pixel lands in one cell.
+float AlbedoCellSplatScale()
+{
+	return min(kAlbedoSplatScale, 2.0e9 / max((float)WorkSize.x * WorkSize.y, 1.0) / 1.1);
+}
+
 static const float kAlbedoHistory = 20.0;   // frames of weight an albedo map cell averages over
 static const float kAlbedoConfident = 8.0;  // accumulated weight at which a cell no longer leans on the screen-wide average
 

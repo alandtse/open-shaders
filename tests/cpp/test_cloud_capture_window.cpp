@@ -51,7 +51,7 @@ TEST_CASE("Scheduled reflection pauses preserve cloud occlusion until a real cap
 	}
 	window.Record(clock.Frame(96));
 	CHECK(window.IsCurrent(clock.Frame(96)));
-	CHECK(window.IsCurrent(clock.Frame(103)));
+	CHECK(window.IsCurrent(clock.Frame(102)));
 	CHECK_FALSE(window.IsCurrent(clock.Frame(97 + window.maxGapFrames)));
 	window.Record(clock.Frame(97 + window.maxGapFrames));
 	CHECK_FALSE(window.IsCurrent(clock.Frame(97 + window.maxGapFrames)));

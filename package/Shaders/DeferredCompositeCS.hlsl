@@ -217,12 +217,14 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	RcTexture.GetDimensions(rcWidth, rcHeight);
 	rcActive = rcWidth != 0 && rcHeight != 0;
 	rcPixelActive = rcActive && depth != FrameBuffer::FarPlaneDepth() && all(dispatchID.xy < RcFullSize);
+	// Match the RC pack pass's first-person depth exclusion.
+	const bool rcFirstPerson = SharedData::GetScreenDepth(depth) < 16.5;
 	if (rcPixelActive) {
 		uint ambientW, ambientH;
 		RcAmbientTexture.GetDimensions(ambientW, ambientH);
 		rcAmbientActive = ambientW != 0 && ambientH != 0;
 		float4 rc;
-		[branch] if (IsRcSkin(MasksTexture[dispatchID.xy].xy))
+		[branch] if (!rcFirstPerson && IsRcSkin(MasksTexture[dispatchID.xy].xy))
 			rc = SampleRcSkin(dispatchID.xy, rcAmbientActive, rcTracedAmbient);
 		else
 		{
@@ -255,15 +257,16 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	if defined(RADIANCE_CASCADES)
 		[branch] if (rcActive)
 		{
-			ambientVisibility = RcReplaceAmbient ? ssgiAo.xxx : multiBounceSSGIAo;
+			const bool replaceAmbient = RcReplaceAmbient != 0 && !rcFirstPerson;
+			ambientVisibility = replaceAmbient ? ssgiAo.xxx : multiBounceSSGIAo;
 			[branch] if (rcAmbientActive)
 			{
 				const float3 traced = rcTracedAmbient;
 				const float lum = max(Color::RGBToLuminance(traced), EPSILON_DIVISION);
 				const float visibility = saturate(lum / max(vertexAO, EPSILON_DIVISION));
-				ambientVisibility = min(1.0, (RcReplaceAmbient ? visibility.xxx : MultiBounceAO(linAlbedo, visibility)) * traced / lum);
+				ambientVisibility = min(1.0, (replaceAmbient ? visibility.xxx : MultiBounceAO(linAlbedo, visibility)) * traced / lum);
 			}
-			if (RcReplaceAmbient)
+			if (replaceAmbient)
 				ambientVisibility *= RcAmbientKept;
 		}
 #	endif

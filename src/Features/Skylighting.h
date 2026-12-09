@@ -120,7 +120,7 @@ public:
 	/** @brief Whether current probe data can be consumed by optional deferred passes. */
 	bool IsProbeDataReady() const { return loaded && settings.EnableSkylighting && probeDataReady && HasProbeResources() && !queuedResetSkylighting.load(); }
 	/** @brief Whether the current probe grid has sunlight visibility data. */
-	bool IsShadowDataReady() const { return HasShadowData(); }
+	bool IsShadowDataReady() const { return IsProbeDataReady() && HasShadowData(); }
 
 	winrt::com_ptr<ID3D11SamplerState> comparisonSampler = nullptr;
 

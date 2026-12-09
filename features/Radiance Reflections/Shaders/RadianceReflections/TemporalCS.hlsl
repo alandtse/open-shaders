@@ -37,6 +37,8 @@ float HistoryMatch(int2 tap, float expectZ, float stillZ, float3 nWS, float tole
 	float match = 0;
 	[branch] if (all(tap >= 0) && all(tap < (int2)WorkSize))
 	{
+		if (PrevStats[tap].x <= 0)
+			return 0;
 		const float2 previousSource = PreviousSource[tap];
 		const uint kind = ReflectionSourceKind(source);
 		const uint oldKind = ReflectionSourceKind(previousSource);

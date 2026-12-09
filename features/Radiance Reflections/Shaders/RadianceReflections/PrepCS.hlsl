@@ -79,8 +79,17 @@ static const float kMaxSlope = 0.2;
 	const float3 nWS = dot(N, N) > 0.25 ? normalize(FrameBuffer::ViewToWorld(N, false)) : float3(0, 0, 1);
 	OutNormalWS[dtid.xy] = float4(nWS, 0);
 
-	// The lit diffuse target is pre-exposed and in scene encoding; reflections are composited in linear light.
-	float3 radiance = ColorManagement::SceneToLinear(PreExposure::Decode(SrcRadiance.SampleLevel(samplerLinearClamp, fullUV, 0).rgb));
+	// Decode each scene texel before averaging in linear light.
+	uint2 radianceSize;
+	SrcRadiance.GetDimensions(radianceSize.x, radianceSize.y);
+	const uint2 radianceExtent = min(radianceSize, FullSize);
+	float3 radiance = 0;
+	[unroll] for (uint k = 0; k < 4; ++k)
+	{
+		const uint2 tap = min(dtid.xy * 2 + uint2(k & 1, k >> 1), radianceExtent - 1);
+		radiance += Color::SceneGammaToLinear(PreExposure::Decode(SrcRadiance.Load(int3(tap, 0)).rgb));
+	}
+	radiance *= 0.25;
 	[branch] if (PrevSceneValid && !sky)
 	{
 		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.SampleLevel(samplerPointClamp, fullUV, 0)) * WorkSize - 0.5;

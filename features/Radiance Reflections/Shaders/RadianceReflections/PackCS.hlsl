@@ -51,9 +51,12 @@ RWTexture2D<float4> OutPacked : register(u0);
 		const float4 pnr = NormalRough[p];
 		const float nd = saturate(dot(pnr.xyz, centreNR.xyz));
 		w *= nd * nd * nd * nd * (pnr.w >= kSkipRoughness ? 0.0 : 1.0);
-		w += 1e-5;
 		acc += w * Reflection[p];
 		wsum += w;
+	}
+	if (wsum <= 1e-6) {
+		OutPacked[dtid.xy] = float4(0, 0, 0, 1);
+		return;
 	}
 	acc /= wsum;
 

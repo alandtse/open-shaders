@@ -53,8 +53,9 @@ void AddToCell(int2 cell, uint4 value, uint raw)
 		const float2 uv = (dtid.xy + 0.5) * RcpWorkSize;
 		const float2 border = min(uv, 1.0 - uv);
 		const float edge = saturate(min(border.x, border.y) / kEdgeBand);
-		value = (uint4)round(float4(albedo * weight, weight) * (edge * kAlbedoSplatScale));
-		raw = (uint)round(weight * kAlbedoSplatScale);
+		const float cellScale = AlbedoCellSplatScale();
+		value = (uint4)round(float4(albedo * weight, weight) * (edge * cellScale));
+		raw = (uint)round(weight * cellScale);
 		// The global totals include visible surfaces outside the spatial cache.
 		const float screenScale = min(64.0, 2.0e9 / max((float)WorkSize.x * WorkSize.y, 1.0) / 1.1);
 		screen = (uint4)round(float4(albedo * weight, weight) * screenScale);

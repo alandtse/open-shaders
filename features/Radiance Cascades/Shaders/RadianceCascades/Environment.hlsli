@@ -74,7 +74,7 @@ float3 EnvironmentRadiance(Environment e, float3 d)
 		visibility = Skylighting::EvaluateDiffuse(e.visibility, d, e.fade);
 #endif
 	const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(d)));
-	float3 radiance = ambient * visibility;
+	float3 radiance = ColorManagement::SceneToLinear(ambient) * visibility;
 #if defined(IBL)
 	if (e.ibl) {
 		// Mirrors ImageBasedLighting::GetDiffuseIBLOccluded; the IBL SH is projected along -direction.
@@ -84,12 +84,14 @@ float3 EnvironmentRadiance(Environment e, float3 d)
 		float3 sky = 0;
 		if (!SharedData::InInterior)
 			sky = Color::Saturation(max(0, SphericalHarmonics::Unproject(e.skyR, e.skyG, e.skyB, -d)), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+		env = ColorManagement::SceneToLinear(env);
+		sky = ColorManagement::SceneToLinear(sky);
 		if (SharedData::iblSettings.DALCMode == 3)
 			env *= visibility;
 		radiance = env + sky * visibility;
 	}
 #endif
-	return ColorManagement::SceneToLinear(radiance);
+	return radiance;
 }
 
 #endif

@@ -46,7 +46,7 @@ struct RadianceReflections : public Feature
 	/** @brief Keeps this frame's composited scene for the next frame's reflections. Called right after the deferred composite. */
 	void CaptureScene(ID3D11ShaderResourceView* composited);
 
-	/** @brief True when this frame's result reaches the composite: enabled, shaders compiled, and Screen Space Reflections off. */
+	/** @brief Eligibility check: enabled, shaders ready, dynamic cubemaps available, and no active opaque SSGI specular tracing. Use GetCompositeSRV() for published output. */
 	bool Reflects() const;
 
 	/** @brief Full-resolution reflection (rgb) and confidence (a) for the deferred composite, or null when not reflecting this frame. */
@@ -146,6 +146,7 @@ private:
 	void UpdateTerrainBounds();
 	bool GetCaptureSources(ID3D11ShaderResourceView*& position, ID3D11ShaderResourceView*& raw, float (&delta)[3]) const;
 	bool allocationFailed = false;
+	uint allocationExtent[2] = {};
 	uint previousFrame = 0;
 	uint previousFlags = 0;
 	uint previousFullSize[2] = {};

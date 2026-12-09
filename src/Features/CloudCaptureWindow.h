@@ -10,7 +10,7 @@ struct CloudCaptureWindow
 	/** @brief Frames needed to redraw every face once. */
 	uint32_t framesPerCube = 6;
 	/** @brief Longest gap in captures that still counts as the same sky. */
-	uint32_t maxGapFrames = 240;
+	uint32_t maxGapFrames = framesPerCube;
 
 	uint32_t lastCaptureFrame = kNeverCaptured;
 	/** @brief First frame of the current unbroken run of captures. */

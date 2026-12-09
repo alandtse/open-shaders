@@ -299,6 +299,11 @@ cortao_uint cortao_computeRayOcclusion(
 void cortao_constructSamplingBasis(cortao_float3 normal, out cortao_float3 tangent, out cortao_float3 bitangent)
 {
 	//Frisvad's arbitrary orthonormal tangent basis construction.
+	if (normal.z <= -0.9999) {
+		tangent = cortao_float3(0, -1, 0);
+		bitangent = cortao_float3(-1, 0, 0);
+		return;
+	}
 	cortao_float a = cortao_float(1.0) / (cortao_float(1.0) + normal.z);
 	cortao_float b = normal.x * normal.y * a;
 	tangent = cortao_float3(cortao_fma(normal.x * normal.x, a, cortao_float(-1.0)), b, normal.x);
@@ -308,6 +313,11 @@ void cortao_constructSamplingBasis(cortao_float3 normal, out cortao_float3 tange
 void cortao_constructTangentBasis(cortao_half3 normal, out cortao_half3 tangent, out cortao_half3 bitangent)
 {
 	//Also, frisvad's arbitrary orthonormal tangent basis construction, but copy-pasted and slightly tweaked.
+	if (normal.z <= -0.9999) {
+		tangent = cortao_half3(0, -1, 0);
+		bitangent = cortao_half3(-1, 0, 0);
+		return;
+	}
 	cortao_half a = cortao_half(1.0) / (cortao_half(1.0) + normal.z);
 	cortao_half b = normal.x * normal.y * a;
 	tangent = cortao_half3(cortao_fma(normal.x * normal.x, a, cortao_half(-1.0)), b, normal.x);

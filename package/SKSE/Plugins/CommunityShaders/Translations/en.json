@@ -4427,7 +4427,7 @@
     "feature.radiance_cascades.far_layer": "Far Layer",
     "feature.radiance_cascades.far_measure_albedo": "Measure Albedo From Screen",
     "feature.radiance_cascades.far_measure_albedo_tooltip": "Uses a smoothed screen-wide ground albedo for diffuse far lighting. The spatial cache is retained for terrain reflections. Bounce Albedo is used when this is off.",
-    "feature.radiance_cascades.far_needs_skylighting": "Far layer inactive: Skylighting is not loaded.",
+    "feature.radiance_cascades.far_needs_skylighting": "Far layer inactive: Skylighting probe data is unavailable.",
     "feature.radiance_cascades.far_size": "Far layer: %u x %u x %u (%s)",
     "feature.radiance_cascades.far_sky": "Sky Light",
     "feature.radiance_cascades.far_sky_tooltip": "Adds the sky's light to the far layer. Keep at 0 while the game's ambient is still applied, or the sky is counted twice.",

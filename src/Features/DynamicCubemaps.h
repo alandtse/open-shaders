@@ -79,6 +79,7 @@ public:
 	Util::LazyShader<ID3D11ComputeShader> detectCaptureLightingCS;
 	float3 cameraPreviousPosAdjust[2] = {};
 	float previousCaptureTime[2] = {};
+	/** @brief World of the last raw capture dispatch (0: environment, 1: reflections), not the published filtered cubemap. */
 	const void* captureWorld[2] = {};
 
 	Util::LazyShader<ID3D11ComputeShader> updateCubemapCS;

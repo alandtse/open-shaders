@@ -241,7 +241,7 @@ void RadianceCascades::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("far_enabled_tooltip"), "Light from beyond the screen-space reach, from probes on Skylighting's grid. Needs Skylighting; outdoors only."));
 	if (settings.Enabled && settings.FarLayer && !skyAvailable)
-		ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_PlotHistogram], "%s", T(TKEY("far_needs_skylighting"), "Far layer inactive: Skylighting is not loaded."));
+		ImGui::TextColored(ImGui::GetStyle().Colors[ImGuiCol_PlotHistogram], "%s", T(TKEY("far_needs_skylighting"), "Far layer inactive: Skylighting probe data is unavailable."));
 	ImGui::Checkbox(T(TKEY("far_measure_albedo"), "Measure Albedo From Screen"), &settings.FarMeasureAlbedo);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("far_measure_albedo_tooltip"), "Uses a smoothed screen-wide ground albedo for diffuse far lighting. The spatial cache is retained for terrain reflections. Bounce Albedo is used when this is off."));
@@ -560,6 +560,15 @@ void RadianceCascades::SetupAOResources()
 	aoSetupDone = true;
 
 	auto device = globals::d3d::device;
+	winrt::com_ptr<ID3D11Resource> table;
+	if (FAILED(DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\RadianceCascades\\CORTAO\\OccluderLUT16.dds", table.put(), aoOccluderTable.put()))) {
+		aoOccluderTable = nullptr;
+		logger::warn("[RadianceCascades] The traced AO's occluder table failed to load; AO falls back to the cascades.");
+		return;
+	}
+	Util::SetResourceName(table.get(), "RadianceCascades::AOOccluderTable");
+	Util::SetResourceName(aoOccluderTable.get(), "RadianceCascades::AOOccluderTable SRV");
+
 	const uint width = texPacked->desc.Width;
 	const uint height = texPacked->desc.Height;
 	aoMips = AOMipCount(width, height, kAOMaxMips);
@@ -578,15 +587,6 @@ void RadianceCascades::SetupAOResources()
 	texAO[0] = MakeTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceCascades::AOA");
 	texAO[1] = MakeTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceCascades::AOB");
 	aoCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<AOCB>(), "RadianceCascades::AOCB");
-
-	winrt::com_ptr<ID3D11Resource> table;
-	if (FAILED(DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\RadianceCascades\\CORTAO\\OccluderLUT16.dds", table.put(), aoOccluderTable.put()))) {
-		aoOccluderTable = nullptr;
-		logger::warn("[RadianceCascades] The traced AO's occluder table failed to load; AO falls back to the cascades.");
-		return;
-	}
-	Util::SetResourceName(table.get(), "RadianceCascades::AOOccluderTable");
-	Util::SetResourceName(aoOccluderTable.get(), "RadianceCascades::AOOccluderTable SRV");
 }
 
 bool RadianceCascades::TracedAOAvailable() const
@@ -603,7 +603,17 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 	try {
 		SetupAOResources();
 	} catch (...) {
+		aoCB.reset();
+		for (auto& view : uavAOPackedMips)
+			view = nullptr;
+		texAOPacked.reset();
+		texAORaw.reset();
+		texAOFiltered.reset();
+		for (auto& texture : texAO)
+			texture.reset();
 		aoOccluderTable = nullptr;
+		aoMips = aoHistoryFrame = 0;
+		logger::warn("[RadianceCascades] Traced AO allocation failed; AO falls back to the cascades.");
 		return false;
 	}
 	if (!aoOccluderTable)
@@ -1005,6 +1015,11 @@ void RadianceCascades::Draw(bool a_ssgiActive, const SkylightingInputs& skylight
 	if (resourcesReady && (texPacked->desc.Width != mainDesc.Width || texPacked->desc.Height != mainDesc.Height)) {
 		ReleaseResources();
 		allocationFailed = false;
+	}
+	if (allocationExtent[0] != mainDesc.Width || allocationExtent[1] != mainDesc.Height) {
+		allocationFailed = false;
+		allocationExtent[0] = mainDesc.Width;
+		allocationExtent[1] = mainDesc.Height;
 	}
 	if (!EnsureResources())
 		return;

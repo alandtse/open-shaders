@@ -44,7 +44,7 @@ int2 TexelCell(int2 texel, int2 origin)
 	[branch] if (sum.w > 0)
 	{
 		const float3 frame = (float3)sum.rgb / (float)sum.w;
-		const float seen = saturate(raw / (kFullWeight * kAlbedoSplatScale)) * ((float)sum.w / (float)raw);
+		const float seen = saturate(raw / (kFullWeight * AlbedoCellSplatScale())) * ((float)sum.w / (float)raw);
 		const float total = stored.a + seen;
 		stored = float4(lerp(stored.rgb, frame, seen / total), min(total, kAlbedoHistory));
 	}

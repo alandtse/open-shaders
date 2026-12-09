@@ -149,7 +149,7 @@ bool TraceReflectionTerrainBounded(Texture2D<float> heights, Texture2D<float> bo
 			if (minGap <= 0 && minT < hi)
 				hi = minT;
 			float lo = t;
-			[unroll] for (uint j = 0; j < 5; ++j)
+			[loop] for (uint j = 0; j < 24 && hi - lo > 0.25; ++j)
 			{
 				float mid = (lo + hi) * 0.5;
 				if (ReflectionGap(heights, samp, origin + ray * mid) > 0)

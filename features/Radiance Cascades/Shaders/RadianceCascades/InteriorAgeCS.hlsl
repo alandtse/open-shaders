@@ -75,7 +75,7 @@ bool SeenThrough(uint key, uint level)
 		CacheBin bin = CacheBins[binIndex];
 		uint age = bin.state & 0xFFFFu;
 		uint slabs = bin.state >> 16;
-		if (turnover && (slabs & 0xFFu) != 0u)
+		if (turnover)
 			slabs = (slabs & 0xFFu) << 8;
 
 		if (acc.count > 0) {
