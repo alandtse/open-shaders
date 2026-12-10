@@ -70,6 +70,7 @@ add_executable(
     test_runtimeupscalerpolicy.cpp
     test_vrapi_transition.cpp
     test_vrapi_abi.cpp
+    test_osapi.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -165,6 +166,7 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"

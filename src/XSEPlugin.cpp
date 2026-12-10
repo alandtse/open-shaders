@@ -10,6 +10,7 @@
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "OSAPI/OSPluginApi.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
@@ -79,6 +80,13 @@ SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 	return true;
 }
 
+// SKSE keeps one listener per plugin handle, so CSAP and OSAP share this callback.
+void PluginApiMessageHandler(SKSE::MessagingInterface::Message* message)
+{
+	CSPluginAPI::ModMessageHandler(message);
+	OSPluginAPI::ModMessageHandler(message);
+}
+
 void MessageHandler(SKSE::MessagingInterface::Message* message)
 {
 	switch (message->type) {
@@ -86,7 +94,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			// Null sender: consumer plugins dispatch the interface request to us by name.
 			auto messaging = SKSE::GetMessagingInterface();
-			if (!messaging || !messaging->RegisterListener(nullptr, CSPluginAPI::ModMessageHandler))
+			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
 				logger::info("Registered Community Shaders API message listener during PostLoad");
@@ -116,6 +124,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				auto shaderCache = globals::shaderCache;
 
+				globals::menu->RegisterPluginActions();
 				for (auto* feature : Feature::GetFeatureList())
 					feature->RegisterUxActions();
 
