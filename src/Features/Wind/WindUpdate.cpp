@@ -118,7 +118,7 @@ void Wind::UpdateWeatherWind()
 	                                      0.0f;
 	float2 weatherDirection{};
 	if (sky && std::isfinite(sky->windAngle)) {
-		weatherDirection = float2{ std::cos(sky->windAngle), std::sin(sky->windAngle) };
+		weatherDirection = float2{ -std::sin(sky->windAngle), std::cos(sky->windAngle) };
 	}
 	const float directionLength = std::hypot(weatherDirection.x, weatherDirection.y);
 	if (std::isfinite(directionLength) && directionLength > 0.0001f && std::isfinite(activeWindIntensity)) {
