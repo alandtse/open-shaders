@@ -245,13 +245,16 @@ bool Load()
 		}
 	}
 
-	for (const auto& plugin : Compatibility::outdatedPlugins) {
+	for (const auto& plugin : Compatibility::GetOutdatedPlugins()) {
+		if (!std::filesystem::exists(plugin.dll))
+			continue;
 		const auto version = Util::GetDllVersion(plugin.dll);
-		if (Util::IsBelowMinimum(version, plugin.minimumVersion)) {
+		if (Util::IsBelowMinimum(version, plugin.minimumVersion, plugin.blockUnreadableVersion)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
+			const auto versionString = version ? version->string(".") : "<unknown>"s;
 			auto errorMessage = plugin.reason.empty() ?
-			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
-			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
+			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
+			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
 			logger::error("{}", errorMessage);
 			errors.push_back(errorMessage);
 		}

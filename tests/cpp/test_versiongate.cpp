@@ -30,3 +30,10 @@ TEST_CASE("Version gate never blocks an unreadable version", "[versiongate]")
 {
 	REQUIRE_FALSE(Util::IsBelowMinimum(std::optional<Version>{}, minimum));
 }
+
+TEST_CASE("Version gate can block unreadable versions", "[versiongate]")
+{
+	REQUIRE(Util::IsBelowMinimum(std::optional<Version>{}, minimum, true));
+	REQUIRE_FALSE(Util::IsBelowMinimum(std::optional<Version>{ Version{ 2, 0, 0, 0 } }, minimum, true));
+	REQUIRE(Util::IsBelowMinimum(std::optional<Version>{ Version{ 1, 9, 9, 9 } }, minimum, true));
+}
