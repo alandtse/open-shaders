@@ -1829,7 +1829,8 @@ namespace ShadowCasterManager
 											"shadow slots lights can use. While the player or a character on screen\n"
 											"moves, a seated light still showing their last pose redraws past the\n"
 											"redraw budget (up to the same number a frame), so shadows on bodies do\n"
-											"not flicker. Costs GPU time when many lights surround moving bodies."));
+											"not flicker. The redraws need the shadow atlas. Costs GPU time when many\n"
+											"lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
 			if (ImGui::IsItemHovered())

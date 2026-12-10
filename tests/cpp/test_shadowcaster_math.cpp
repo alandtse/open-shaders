@@ -43,6 +43,7 @@ using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
 using ShadowCasterManager::ShadowFadeAlpha;
+using ShadowCasterManager::SharedRimHash;
 using ShadowCasterManager::SliceCappedLightCount;
 using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
@@ -54,7 +55,6 @@ using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
 using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
-using ShadowCasterManager::WithinSteadyReach;
 
 namespace
 {
@@ -264,13 +264,20 @@ TEST_CASE("SteadyBakeReach is the smallest reach a flickering light's bake serve
 	REQUIRE(SteadyBakeReach(1000.0f, 0.5f, 0.0f, 0.1f) == Catch::Approx(750.0f));
 }
 
-TEST_CASE("WithinSteadyReach leaves out a caster only the brighter flicker reaches", "[scm]")
+TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame does not reach", "[scm]")
 {
-	// A radius 1000 to 1055 flame: its steady reach is the dimmest radius.
-	REQUIRE(WithinSteadyReach(900.0f, 20.0f, 1000.0f));
-	REQUIRE(WithinSteadyReach(1010.0f, 20.0f, 1000.0f));
-	REQUIRE_FALSE(WithinSteadyReach(1040.0f, 20.0f, 1000.0f));
-	REQUIRE(WithinSteadyReach(1e6f, 1.0f, std::numeric_limits<float>::max()));
+	// Baked at radius 1050 with no swing: casters at 1010 and 1040 are past the dimmest radius.
+	const std::vector<ShadowCasterManager::RimCaster> baked{ { 1010.0f, 3 }, { 1040.0f, 5 } };
+	const std::vector<ShadowCasterManager::RimCaster> dim{ { 1010.0f, 3 } };
+	REQUIRE(SharedRimHash(dim, 1050.0f, 1020.0f, 0.0f) == SharedRimHash(baked, 1050.0f, 1020.0f, 0.0f));
+	REQUIRE(SharedRimHash(baked, 1050.0f, 1050.0f, 0.0f) == 8u);
+	// Gone at the same radius: the rims differ.
+	REQUIRE(SharedRimHash(dim, 1050.0f, 1050.0f, 0.0f) != SharedRimHash(baked, 1050.0f, 1050.0f, 0.0f));
+	// A brighter flame meets casters the bake could not; they are no change.
+	const std::vector<ShadowCasterManager::RimCaster> bright{ { 1010.0f, 3 }, { 1040.0f, 5 }, { 1090.0f, 7 } };
+	REQUIRE(SharedRimHash(bright, 1050.0f, 1100.0f, 0.0f) == SharedRimHash(baked, 1050.0f, 1100.0f, 0.0f));
+	// A caster inside the last swing is met or not by chance, so neither side counts it.
+	REQUIRE(SharedRimHash(baked, 1050.0f, 1050.0f, 16.0f) == 3u);
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
