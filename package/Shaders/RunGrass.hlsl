@@ -17,6 +17,7 @@
 #include "Common/Random.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/WaterHeight.hlsli"
 
 #define DEFERRED
 
@@ -255,6 +256,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	float2 flutter;
 	GrassWindResponse::Sample(input.InstanceData1.xy, rootWorldPosition.xy, previousRootWorldPosition.xy,
 		World[eyeIndex], PreviousWorld[eyeIndex], WindTimer, PreviousWindTimer,
+		WaterHeight::IsBelowSurface(rootWorldPosition - FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex),
 		currentResponse, previousResponse, flutter);
 	float3 bendAxis, previousBendAxis;
 	float bendAngle, previousBendAngle;
