@@ -1420,7 +1420,7 @@ namespace ShadowCasterManager
 					if (auto* ni = light->light.get()) {
 						st->bakePos = ShadowOrigin(ni);
 						st->bakeAtRest = StaticFromRest(light);
-						st->bakeRest = st->bakeAtRest ? RestOrigin(ni) : RE::NiPoint3{};
+						st->bakeRest = RestOrigin(ni);
 						st->bakePinned = ShadowsFromRest();
 						if (TolerantSplit()) {
 							// A pinned bake renders from the shadow camera's pose, not the live light's.
@@ -1462,7 +1462,11 @@ namespace ShadowCasterManager
 				// re-hash on every flicker jitter, queueing a rebake per flicker.
 				s_visitStaticHash = 0x9e3779b97f4a7c15ull;
 				if (auto* ni = light->light.get())
-					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f, StaticFromRest(light) ? RestOrigin(ni) : ShadowOrigin(ni));
+					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f, TolerantSplit() ? RestOrigin(ni) : ShadowOrigin(ni));
+				s_visitSteadyCenter = st->bakeRest;
+				s_visitSteadyRadius = std::numeric_limits<float>::max();
+				if (auto* ni = light->light.get(); ni && st->bakePoseValid && TolerantSplit())
+					s_visitSteadyRadius = SteadyBakeReach(st->bakeRadius, FlickerRadiusBand(FlickerIntensityAmplitude(ni)), FlickerMovementAmplitude(ni), kSplitRadiusTolerance);
 				s_visitBakeEpoch = st->bakeEpoch;
 			}
 			if (!repeatThisFrame)

@@ -361,6 +361,8 @@ namespace ShadowCasterManager
 	// with the light pose in EnableLight, folded per static caster by the hook.
 	// Unsynchronized by design: only the accumulate thread's walk folds into it.
 	std::uint64_t s_visitStaticHash{ 0 };
+	RE::NiPoint3 s_visitSteadyCenter{};
+	float s_visitSteadyRadius{ std::numeric_limits<float>::max() };
 
 	// Dynamic casters the current accumulate appended, counted on every pass
 	// (including StaticOnly, which filters them out but must still see them).
@@ -463,7 +465,7 @@ namespace ShadowCasterManager
 		s_visitBakeStale |= bakeStale;
 		// Every static caster folds into the hash regardless of pass, so a
 		// static-set change is seen during whichever accumulate runs this frame.
-		if (!dynamic)
+		if (!dynamic && WithinSteadyReach(geom.worldBound.center.GetDistance(s_visitSteadyCenter), geom.worldBound.radius, s_visitSteadyRadius))
 			FoldStaticCasterHash(geom, *rec);
 		switch (static_cast<CasterPass>(s_cullPassMode.load(std::memory_order_relaxed))) {
 		case CasterPass::StaticOnly:
