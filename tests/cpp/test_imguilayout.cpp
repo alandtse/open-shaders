@@ -347,6 +347,18 @@ TEST_CASE("Record geometry keeps manual sizes and resets its DPI history", "[img
 	CHECK(context->NextWindowData.SizeVal.y == Catch::Approx(410.0f));
 }
 
+TEST_CASE("A fractional work area moves a record without resizing it", "[imguilayout][dpi]")
+{
+	std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	ImGuiWindow window(context.get(), "RecordAtToolbarEdge");
+	window.Pos = ImVec2(60.0f, 153.0f);
+	window.SizeFull = ImVec2(1933.0f, 1933.0f);
+	const ImRect workArea(ImVec2(16.67f, 153.46666f), ImVec2(3823.33f, 2143.33f));
+	Util::ImGuiLayout::PrepareScaledWindow(&window, 1.67f, workArea, false);
+	REQUIRE(context->NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasPos);
+	CHECK_FALSE(context->NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSize);
+}
+
 TEST_CASE("Only valid owned ImGui layout markers prevent migration", "[imguilayout]")
 {
 	const auto prepared = Util::ImGuiLayout::Prepare(
