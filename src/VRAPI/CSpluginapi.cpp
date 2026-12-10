@@ -10,13 +10,16 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/SettingsPatch.h"
+#include "VRAPI/UpscalingTransition.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string_view>
 
 namespace CSPluginAPI
 {
@@ -38,6 +41,8 @@ namespace CSPluginAPI
 		// Per-feature coalesced patches: a later write to the same key supersedes the
 		// earlier one, and the whole map lands at the next frame boundary.
 		std::map<std::string, json> stagedPatches;
+		std::atomic_bool transitionSnapshotRequested{};
+		detail::UpscalingTransitionSnapshot transitionSnapshot;
 
 		CSInterface001 g_interface001;
 
@@ -102,7 +107,7 @@ namespace CSPluginAPI
 			case 4:
 				return DLSSProfile::kM;
 			default:
-				// 1 = J; 0 = Default, whose Streamline auto-selection also resolves to J.
+				// The legacy API has no Auto value, so Default reports J without identifying the driver's preset.
 				return DLSSProfile::kJ;
 			}
 		}
@@ -137,6 +142,51 @@ namespace CSPluginAPI
 			}
 		}
 
+		detail::UpscalingTransitionState CaptureUpscalingTransitionState()
+		{
+			auto& upscaling = globals::features::upscaling;
+			auto* state = globals::state;
+			auto* ui = globals::game::ui;
+			if (!globals::game::isVR || !upscaling.loaded || !upscaling.bootSnapshot.IsLatched() ||
+				!state || !ui || !state->worldRenderedThisFrame || state->IsPausedOrMenuOpen(ui) ||
+				ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) || upscaling.IsOpenCompositeUpscalingActive())
+				return {};
+
+			const auto& perfMode = upscaling.perfMode;
+			if (perfMode.IsExplicitScaleLatched() || upscaling.settings.vrRenderScale != 0.0f || perfMode.IsDisplaySizeChanged())
+				return {};
+
+			const bool renderScaleActive = perfMode.IsHookActive();
+			if (renderScaleActive &&
+				(!perfMode.ShouldHandlePost() || !perfMode.IsPresentingTestTexture() ||
+					!perfMode.GetRenderEyeWidth() || !perfMode.GetRenderEyeHeight() ||
+					state->screenSize.x != static_cast<float>(perfMode.GetRenderEyeWidth() * 2) ||
+					state->screenSize.y != static_cast<float>(perfMode.GetRenderEyeHeight()) ||
+					!upscaling.bootSnapshot.Boot(&Upscaling::Settings::renderAtUpscaleRes)))
+				return {};
+
+			const bool dlssAvailable = upscaling.streamline.featureDLSS;
+			detail::UpscalingTransitionState snapshot{
+				.ready = true,
+				.dlssAvailable = dlssAvailable,
+				.explicitDLSSProfile = upscaling.settings.presetDLSS >= 1 && upscaling.settings.presetDLSS <= 4,
+				.renderScaleRequested = upscaling.settings.renderAtUpscaleRes,
+				.renderScaleActive = renderScaleActive,
+				.requestedMethod = static_cast<UpscaleMethod>(dlssAvailable ? upscaling.settings.upscaleMethod : upscaling.settings.upscaleMethodNoDLSS),
+				.activeMethod = FromInternalUpscaleMethod(upscaling.GetUpscaleMethod()),
+				.requestedPreset = static_cast<UpscalePreset>(upscaling.settings.qualityMode),
+				.activePreset = static_cast<UpscalePreset>(renderScaleActive ? perfMode.GetLatchedQualityMode() : upscaling.settings.qualityMode),
+				.profile = PresetDLSSToDLSSProfile(upscaling.settings.presetDLSS)
+			};
+			const auto dlssMode = static_cast<FoveatedRender::DlssMode>(
+				std::min(upscaling.foveatedRender.settings.dlssMode, static_cast<uint32_t>(FoveatedRender::DlssMode::kFaster)));
+			for (uint32_t profile = 0; profile < snapshot.supportedDLSSProfiles.size(); ++profile) {
+				const auto preset = DLSSProfileToPresetDLSS(static_cast<DLSSProfile>(profile));
+				snapshot.supportedDLSSProfiles[profile] = preset && FoveatedRender::IsPresetCompatibleWithMode(*preset, dlssMode);
+			}
+			return snapshot;
+		}
+
 		void StagePatch(const char* a_shortName, const json& a_patch)
 		{
 			if (!a_patch.is_object())
@@ -148,6 +198,8 @@ namespace CSPluginAPI
 			json merged = slot;
 			merged.merge_patch(a_patch);
 			slot = std::move(merged);
+			if (std::string_view(a_shortName) == kFeatureUpscaling)
+				transitionSnapshot.Invalidate();
 		}
 
 		// Rewrites kDeferredUpscaleMethod to the field it actually targets, now that
@@ -170,13 +222,12 @@ namespace CSPluginAPI
 
 	void* GetApi(unsigned int revisionNumber)
 	{
-		// Accept revision 0 as "latest" and keep older revisions available for
-		// already-compiled consumers. New revisions only append vtable entries.
+		// Revisions 1-4 follow the CSX layout; later CSX revisions are refused until mirrored exactly.
 		if (revisionNumber != 0 &&
 			revisionNumber != CSInterfaceRevision001 &&
 			revisionNumber != CSInterfaceRevision002 &&
 			revisionNumber != CSInterfaceRevision003 &&
-			revisionNumber != CSInterfaceRevision) {
+			revisionNumber != CSInterfaceRevision004) {
 			return nullptr;
 		}
 
@@ -196,11 +247,18 @@ namespace CSPluginAPI
 
 	void ProcessStagedSettings()
 	{
+		const bool publishTransition = transitionSnapshotRequested.load(std::memory_order_relaxed);
+		const auto transitionState = publishTransition ? CaptureUpscalingTransitionState() : detail::UpscalingTransitionState{};
 		std::map<std::string, json> pending;
 		{
 			std::scoped_lock lock(stagedMutex);
+			if (publishTransition)
+				transitionSnapshot.Publish(transitionState);
 			if (stagedPatches.empty())
 				return;
+			// Keep the snapshot blocked through the unlocked apply and its render frame.
+			if (stagedPatches.contains(kFeatureUpscaling))
+				transitionSnapshot.Invalidate();
 			pending.swap(stagedPatches);
 		}
 		State::SettingsLayerGuard settingsLayerGuard;
@@ -365,6 +423,14 @@ namespace CSPluginAPI
 	bool CSInterface001::IsVRUpscalingProfileApplyAllowed()
 	{
 		return true;
+	}
+
+	VRUpscalingTransitionProfileDecision CSInterface001::GetVRUpscalingTransitionProfileDecision(
+		UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)
+	{
+		transitionSnapshotRequested.store(true, std::memory_order_relaxed);
+		std::scoped_lock lock(stagedMutex);
+		return transitionSnapshot.Decide(method, renderScaleModeEnabled, preset, profile);
 	}
 
 	namespace

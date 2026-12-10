@@ -1,16 +1,15 @@
 # Open Shaders SKSE API
 
 This document explains how another SKSE plugin can talk to Open Shaders (plugin name
-`CommunityShaders`) at runtime. The interface is binary-compatible with the sibling
-Community Shaders fork's revision-3 API, extended by Open Shaders revision 4.
-Plugins compiled against that fork's `include/VRAPI/CSinterface001.h` work unchanged
-against this one.
+`CommunityShaders`) at runtime. CSAP revisions 1 to 4 use CSX's virtual-method
+layout. Open Shaders-only features, such as wind, are not part of CSAP; see
+[Wind](#wind).
 
 ## Handshake Details
 
 - Target plugin name: `CommunityShaders`
 - Message type: `0x43534150` (`"CSAP"`, `CSMessage::kMessage_GetInterface`)
-- Supported revisions: `1`, `2`, `3`, `4` (and `0` for "latest")
+- Supported revisions: `1`, `2`, `3`, `4` (and `0`, which means `4`)
 - Build number: `getBuildNumber()` returns `9`
 
 To acquire the API interface:
@@ -27,9 +26,15 @@ The bundled convenience helper does all of this:
 - `include/VRAPI/CSinterface001.h` (the interface contract; the only file consumers need)
 - `src/VRAPI/CSinterface001.cpp` (optional `GetCSInterface001()` fetch-and-cache helper)
 
+The helper requests its compiled header's revision, currently 4. CSX documents
+`getBuildNumber() >= 10` as the condition for calling the revision-4 preflight.
+Open Shaders 2.26.0 reports build 9 with `SampleWind` in that slot, and this build
+also reports 9, so consumers that follow the rule do not call the preflight on
+Open Shaders.
+
 ### Consumer licensing
 
-`CSinterface001.h` and `CSinterface001.cpp` are licensed under
+`CSinterface001.h`, `CSinterface001.cpp` and `OSWindTypes.h` are licensed under
 LGPL-3.0-or-later (see `COPYING.LESSER`). All other files remain under
 the project's default license. Consult the license text for the terms
 that apply to your use.
@@ -40,6 +45,12 @@ Getters and wind sampling are safe from any thread. Setters may also be called f
 staged atomically and applied on the render thread at the start of the next frame, exactly
 as if it had been edited in the in-game menu. A getter called immediately after its setter
 may still return the previous value until that frame boundary passes.
+
+The revision-4 preflight reads a snapshot the render thread publishes each frame
+once any plugin has called the preflight. It returns `kBlocked` until two
+consecutive snapshots agree, and from a pending upscaling API change until two
+snapshots after it applies, so a caller retries on a later frame. Menu edits made
+after a snapshot are not reflected until the next one.
 
 ## Method Reference
 
@@ -69,8 +80,8 @@ may still return the previous value until that frame boundary passes.
   DLSS model preset (DLSS only; does not affect FSR). Supported: `kJ`, `kK`, `kL`,
   `kM`. `kF` is not available in this build's DLSS integration; setting it logs a
   warning and is ignored. Takes effect live. When the in-menu preset is `Default`
-  (automatic selection), the getter reports `kJ`, which is what automatic selection
-  resolves to.
+  (automatic selection), the getter reports `kJ`, since the ABI has no Auto value.
+  The revision-4 preflight treats requesting a profile while on Auto as a change.
 - `UpscaleMethod GetUpscaleMethod()` / `void SetUpscaleMethod(UpscaleMethod method)`:
   Upscaler backend (`kNone`, `kTAA`, `kFSR`, `kDLSS`). On systems without DLSS,
   `kDLSS` coerces to `kFSR`. Restart-gated while render-at-upscaled-resolution is
@@ -95,11 +106,35 @@ kept for ABI compatibility and are safe to call with any argument:
   Same semantics, with the explicit method included.
 - `uint32_t GetVRUpscalingApplyBlockReasons()`: Always returns `0` (never blocked).
 - `bool IsVRUpscalingProfileApplyAllowed()`: Always returns `true`.
+- `VRUpscalingTransitionProfileDecision GetVRUpscalingTransitionProfileDecision(UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile)`
+  (revision 4): Evaluates the target against the last stable VR frame snapshot.
+    - `kApply = 2`: call `SetVRUpscalingTransitionProfileForMethod` with the same
+      arguments. It is staged like any other setter.
+    - `kNoChange = 1`: the target already matches; do not call the setter.
+    - `kBlocked = 0`: keep the target and retry on a later frame. It is returned for
+      unsupported enum values, unavailable DLSS, non-VR sessions, the loading, main,
+      RaceSex and pause menus, OpenComposite upscaling, a custom scale, a display-size
+      change, incomplete PerfMode resources, a pending upscaling API change, and DLSS
+      profiles the foveation mode does not support (J and K in Faster mode, for any
+      DLSS target).
+    - Changes to Render Scale Mode, and method or quality changes while it is on,
+      need a restart in this build and return `kBlocked` for the rest of the session.
+      With Render Scale Mode off, method, quality and DLSS profile changes apply live;
+      with it on, only DLSS profile changes do.
 
 The advisory `CSVRRenderScaleTransitionFade*` constants in the header are retained for
 source compatibility only; they have no meaning here.
 
-### Wind Sampling
+## Wind
+
+Wind is an Open Shaders feature, not part of CSAP. Its record types are in
+`include/VRAPI/OSWindTypes.h`. Open Shaders' own interface, `OSAP` (message type
+`0x4F534150`), will carry wind for new consumers; it is not in this build.
+
+Open Shaders 2.26.0 put wind at CSAP revision-4 slots 22 and 23 (counting from
+zero). Slot 22 is now the transition preflight, so a consumer built against 2.26.0
+must not call `SampleWind` there. Slot 23 still holds
+`SampleWindExcludingHavokImpulses` for those consumers; CSX does not have it.
 
 - `bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count)`:
   Samples multiple world positions from one immutable wind simulation snapshot. The
@@ -117,7 +152,7 @@ source compatibility only; they have no meaning here.
     single batch avoids lock and ABI overhead for every object. The maximum batch size
     is `CSWindMaximumBatchSize` positions.
 
-- `SampleWindExcludingHavokImpulses` (revision 4): Returns `wind`, the full visual sample,
+- `SampleWindExcludingHavokImpulses`: Returns `wind`, the full visual sample,
   and `windExcludingHavokImpulses` from the same frame. The latter is base wind plus local
   gusts plus only transients **not** marked as native physics. The velocity
   vectors encode normalized wind responses, not measured object velocities
@@ -135,13 +170,13 @@ source compatibility only; they have no meaning here.
     The built-in routers mark Unrelenting Force, impacts with positive force in
     their projectile or explosion records, and VR thrown-weapon impacts as
     native. Other sources remain eligible for external physics pushes. The
-    sampler does not automatically discover every Havok event. Both sampling
-    methods are available in revision 4.
+    sampler does not automatically discover every Havok event.
 
 ## Compatibility Guidance
 
 - Always null-check the API pointer and treat a missing API as optional integration.
-- New virtual methods are only ever appended to the interface; never reordered.
+- CSAP follows CSX. Open Shaders accepts a new CSAP revision only after copying
+  CSX's layout for it, and adds no methods of its own to CSAP.
 - Settings changed through this API are persisted with Open Shaders' own settings when
   the user saves them in the menu; the API does not force a save itself.
 - Setters targeting a feature the user disabled at boot are ignored (and logged); the
