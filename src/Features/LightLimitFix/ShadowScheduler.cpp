@@ -1519,6 +1519,7 @@ namespace ShadowCasterManager
 				st->sawDynamicLastAccum = s_visitDynamicCount.load(std::memory_order_relaxed) != 0;
 			if (split && !repeatThisFrame) {
 				st->pendingHash = s_visitStaticHash;
+				bool rimUntested = false;
 				if (mode == CasterPass::StaticOnly && !skipAccumulate) {
 					st->bakeSawStatic = s_visitStaticCount.load(std::memory_order_relaxed) != 0;
 					std::swap(st->bakedRim, s_visitRim);
@@ -1527,6 +1528,7 @@ namespace ShadowCasterManager
 					const float radius = ni->GetLightRuntimeData().radius.x;
 					const float movement = FlickerMovementAmplitude(ni);
 					st->rimDiffers = SharedRimHash(s_visitRim, st->bakeRadius, radius, movement) != SharedRimHash(st->bakedRim, st->bakeRadius, radius, movement);
+					rimUntested = RimPastSharedReach(st->bakedRim, st->bakeRadius, radius, movement);
 				}
 				if (mode == CasterPass::DynamicOnly && s_visitBakeStale) {
 					st->bakeQueued = true;
@@ -1542,7 +1544,8 @@ namespace ShadowCasterManager
 					// cache, not one that was never good.
 					if (staticEmpty || st->mismatchStreak >= kMismatchesToRebake)
 						st->bakeQueued = true;
-				} else {
+				} else if (!(st->mismatchStreak != 0 && rimUntested)) {
+					// A dimmer flame cannot see a rim caster that went missing, so it leaves a started confirmation standing.
 					st->mismatchStreak = 0;
 				}
 				s_cullPassMode.store(static_cast<int>(CasterPass::All), std::memory_order_relaxed);

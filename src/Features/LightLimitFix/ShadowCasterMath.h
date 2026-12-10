@@ -335,6 +335,13 @@ namespace ShadowCasterManager
 		return sum;
 	}
 
+	/// True when the bake met a rim caster past the reach both flames share now, so this redraw cannot tell whether it is still there.
+	inline bool RimPastSharedReach(const std::vector<RimCaster>& a_bakedRim, float a_bakeRadius, float a_liveRadius, float a_movementAmplitude) noexcept
+	{
+		const float reach = std::min(a_bakeRadius, a_liveRadius) - a_movementAmplitude * kFlickerReachPerAmplitude;
+		return std::ranges::any_of(a_bakedRim, [reach](const RimCaster& c) { return c.edge > reach; });
+	}
+
 	// The tile class ladder, shared by the coverage classifier below and the
 	// atlas allocator's order mapping (the floor class == one allocator cell).
 	inline constexpr float kTileScaleFull = 1.0f;

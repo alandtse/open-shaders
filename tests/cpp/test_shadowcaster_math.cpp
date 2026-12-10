@@ -39,6 +39,7 @@ using ShadowCasterManager::ObjectMovingUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
+using ShadowCasterManager::RimPastSharedReach;
 using ShadowCasterManager::ShadowFadeAlpha;
 using ShadowCasterManager::SharedRimHash;
 using ShadowCasterManager::SliceCappedLightCount;
@@ -275,6 +276,16 @@ TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame do
 	REQUIRE(SharedRimHash(bright, 1050.0f, 1100.0f, 0.0f) == SharedRimHash(baked, 1050.0f, 1100.0f, 0.0f));
 	// A caster inside the last swing is met or not by chance, so neither side counts it.
 	REQUIRE(SharedRimHash(baked, 1050.0f, 1050.0f, 16.0f) == 3u);
+}
+
+TEST_CASE("RimPastSharedReach names a baked rim caster the current flame cannot test", "[scm]")
+{
+	const std::vector<ShadowCasterManager::RimCaster> baked{ { 1010.0f, 3 }, { 1040.0f, 5 } };
+	// Dimmed to 1020: the caster at 1040 is past the shared reach, so a removal there cannot be seen now.
+	REQUIRE(RimPastSharedReach(baked, 1050.0f, 1020.0f, 0.0f));
+	// Back at the bake radius every baked rim caster is tested.
+	REQUIRE_FALSE(RimPastSharedReach(baked, 1050.0f, 1050.0f, 0.0f));
+	REQUIRE_FALSE(RimPastSharedReach({}, 1050.0f, 900.0f, 0.0f));
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
