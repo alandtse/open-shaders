@@ -1847,6 +1847,10 @@ namespace ShadowCasterManager
 				SetSunCullCameras(sun);
 				sun->Accumulate(*GetAccumLightSlot(), 0, nullptr, vrFlag);
 
+				// The engine's scheduler allocates these right after the sun's Accumulate; its focus render draws with them unchecked.
+				if (ShadowField(sun, drawFocusShadows))
+					GameSetupFocusShadowAccumulators(sun);
+
 				if (sun->lensFlareData && !globals::game::isVR)
 					GameApplyLensFlare(sun);
 
