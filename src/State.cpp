@@ -1016,7 +1016,7 @@ json State::BuildSettingsSnapshot(json* live)
 	}
 	current["Menu"].erase("ShowSettingInformation");
 	auto* overrides = SettingsOverrideManager::GetSingleton();
-	const auto pending = overrides->GetPendingEdits(current);
+	auto pending = overrides->GetPendingEdits(current);
 	auto personal = current;
 
 	for (auto* feature : Feature::GetFeatureList()) {
@@ -1028,6 +1028,13 @@ json State::BuildSettingsSnapshot(json* live)
 			continue;
 		const auto saved = userFeatureEdits.find(name);
 		auto edits = Util::Settings::BuildUserOverride(personal[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+		if (const auto detected = feature->GetDetectedDefaults(); !detected.empty()) {
+			const auto preset = BaselineManager::GetSingleton()->BuildFeatureBaseline(feature->GetShortName(), *base);
+			auto delta = pending.find(name);
+			Util::Settings::ReconcileDetectedSettings(current.at(name), edits, delta == pending.end() ? nullptr : &*delta, detected, preset);
+			if (delta != pending.end() && delta->empty())
+				pending.erase(delta);
+		}
 		if (edits.empty())
 			personal.erase(name);
 		else
@@ -1520,12 +1527,9 @@ std::vector<Feature*> State::FindEditsUnderPack(const std::string& packId)
 {
 	std::vector<Feature*> result;
 	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-	json current;
-	SaveToJson(current);
-	auto personal = current;
-	auto* overrides = SettingsOverrideManager::GetSingleton();
-
-	const auto pending = overrides->GetPendingEdits(current);
+	const auto snapshot = BuildSettingsSnapshot();
+	const auto& personal = snapshot.at("personal");
+	const auto& pending = snapshot.at("pending");
 	auto* baselines = BaselineManager::GetSingleton();
 	for (auto* feature : Feature::GetFeatureList()) {
 		if (!feature->loaded || !feature->UsesMainSettings())
@@ -1535,8 +1539,7 @@ std::vector<Feature*> State::FindEditsUnderPack(const std::string& packId)
 		if (!base)
 			continue;
 		const auto mask = baselines->BuildFeatureBaseline(feature->GetShortName(), *base, packId);
-		const auto saved = userFeatureEdits.find(name);
-		auto edits = Util::Settings::BuildUserOverride(personal[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+		auto edits = personal.value(name, json::object());
 		if (const auto live = pending.find(name); live != pending.end())
 			edits.update(*live, true);
 		if (!Util::Settings::SelectSettings(edits, mask).empty())
@@ -2862,6 +2865,8 @@ void State::PrimeUserEdits()
 			feature->ApplyContextualDefaults(target);
 			if (target != *defaults)
 				Util::Settings::RestoreSettings(target, *defaults, Util::Settings::BuildControlOverride(current, target));
+			if (const auto detected = feature->GetDetectedDefaults(); !detected.empty())
+				target.merge_patch(detected);
 			const auto changed = Util::Settings::BuildControlOverride(current, target);
 			Util::Settings::MergeSettings(target, preset);
 			const auto edits = Util::Settings::BuildControlOverride(current, target);
