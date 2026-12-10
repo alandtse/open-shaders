@@ -225,11 +225,11 @@ set hotkey masks from `kDataLoaded` on.
   `kPending` with a ticket; it applies at the next frame. `kUnknownId`,
   `kUnavailable` (including every action before the first frame) and `kQueueFull`
   (64 requests already waiting) are returned immediately with no ticket.
-  `PollRequest(ticket)` then returns `kOk`, `kUnavailable` (the action could not
-  change, for example during first-time setup or while the editor asks to keep
-  unwritten changes) or `kFailed`. A result is kept for at most 600 frames, and
-  only the latest 256 across all plugins are kept; an older ticket reads
-  `kExpired`.
+  `PollRequest(ticket)` returns `kPending` while queued or being applied (poll
+  again), then `kOk`, `kUnavailable` (the action could not change, for example
+  during first-time setup or while the editor asks to keep unwritten changes) or
+  `kFailed`. A result is kept for at most 600 frames, and only the latest 256
+  across all plugins are kept; an older ticket reads `kExpired`.
 - Hotkey ids are the menu's hotkey setting names (`ToggleKey`,
   `CSEditorToggleKey`, `EffectToggleKey`, `OverlayToggleKey`,
   `Effects11ToggleKey` and so on). `SetHotkeyEnabled(pluginName, id, enabled)`
