@@ -2569,20 +2569,22 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		const auto shaderManager = globals::game::smState;
 		const RE::NiTransform& dalcTransform = shaderManager->directionalAmbientTransform;
 
-		auto shadowSceneNode = shaderManager->shadowSceneNode[0];
-		auto dirLight = skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get());
+		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
+		data.DirLightDirection = float4{ 0.0f, 0.0f, 1.0f, 0.0f };
+		const auto* sunLight = shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
+		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
+			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
+			data.DirLightColor = float4{ lightRuntimeData.diffuse.red, lightRuntimeData.diffuse.green, lightRuntimeData.diffuse.blue, 1.0f };
+			data.DirLightColor *= lightRuntimeData.fade;
 
-		auto& lightRuntimeData = dirLight->GetLightRuntimeData();
-		data.DirLightColor = float4{ lightRuntimeData.diffuse.red, lightRuntimeData.diffuse.green, lightRuntimeData.diffuse.blue, 1.0f };
-		data.DirLightColor *= lightRuntimeData.fade;
+			if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
+				data.DirLightColor *= imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
+			}
 
-		if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
-			data.DirLightColor *= imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
+			const auto& direction = dirLight->GetWorldDirection();
+			data.DirLightDirection = float4{ -direction.x, -direction.y, -direction.z, 0.0f };
+			data.DirLightDirection.Normalize();
 		}
-
-		const auto& direction = dirLight->GetWorldDirection();
-		data.DirLightDirection = float4{ -direction.x, -direction.y, -direction.z, 0.0f };
-		data.DirLightDirection.Normalize();
 
 		data.CameraData = Util::GetCameraData();
 		data.BufferDim = float4{ screenSize.x, screenSize.y, 1.0f / screenSize.x, 1.0f / screenSize.y };
