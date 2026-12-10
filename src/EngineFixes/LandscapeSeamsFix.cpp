@@ -6,6 +6,7 @@
 #include "TruePBR.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/LandscapeMaterialWeights.h"
 #include "Utils/MathUtils.h"
 
 namespace
@@ -54,25 +55,10 @@ namespace
 	void ReadQuad(RE::TESObjectLAND* a_land, uint32_t a_quad, LandscapeSeamsFix::Quad& a_out)
 	{
 		const auto& data = *a_land->loadedData;
-
-		auto* base = data.defQuadTextures[a_quad];
-		a_out.slots[0] = base != nullptr ? base : GetDefaultLandTexture();
-		for (uint32_t layer = 0; layer + 1 < LandscapeSeamsFix::EngineLayers; ++layer) {
-			a_out.slots[layer + 1] = data.quadTextures[a_quad][layer];
-		}
-
 		a_out.grid = std::make_unique<LandscapeSeamsFix::WeightGrid>();
 		auto& grid = *a_out.grid;
-		for (uint32_t vertex = 0; vertex < LandscapeSeamsFix::GridVertices; ++vertex) {
-			int total = 0;
-			for (uint32_t layer = 0; layer < LandscapeSeamsFix::EngineLayers; ++layer) {
-				total += static_cast<uint8_t>(data.percents[a_quad][vertex][layer]);
-			}
-			grid[0][vertex] = static_cast<uint8_t>(std::clamp(255 - total, 0, 255));
-			for (uint32_t layer = 0; layer + 1 < LandscapeSeamsFix::EngineLayers; ++layer) {
-				grid[layer + 1][vertex] = a_out.slots[layer + 1] != nullptr ? static_cast<uint8_t>(data.percents[a_quad][vertex][layer]) : uint8_t{ 0 };
-			}
-		}
+		LandscapeMaterialWeights::ReadNativeQuad(data, a_quad,
+			data.defQuadTextures[a_quad] != nullptr ? nullptr : GetDefaultLandTexture(), a_out.slots, grid);
 
 		for (int y = 0; y <= GridMax; ++y) {
 			for (int x = 0; x <= GridMax; ++x) {
@@ -470,7 +456,15 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		return nullptr;
 	Util::SetResourceName(resources->data.get(), "LandscapeSeamsFix::QuadData SRV");
 
+	resources->materialWeights = std::make_shared<Healed>(a_healed);
 	return resources;
+}
+
+std::shared_ptr<const LandscapeSeamsFix::Healed> LandscapeSeamsFix::GetMaterialWeights(const QuadKey& a_key)
+{
+	const std::shared_lock lock(mutex);
+	const auto it = quads.find(a_key);
+	return it != quads.end() && it->second.resources ? it->second.resources->materialWeights : nullptr;
 }
 
 void LandscapeSeamsFix::Rebuild(const std::vector<QuadKey>& a_keys)
@@ -515,6 +509,8 @@ void LandscapeSeamsFix::Rebuild(const std::vector<QuadKey>& a_keys)
 				std::swap(it->second.resources, built[i]);
 		}
 	}
+	if (!pending.empty())
+		materialRevision.fetch_add(1, std::memory_order_release);
 }
 
 void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
@@ -650,6 +646,8 @@ void LandscapeSeamsFix::Reset()
 		}
 	}
 
+	if (!released.empty())
+		materialRevision.fetch_add(1, std::memory_order_release);
 	for (auto* geometry : released) {
 		geometry->DecRefCount();
 	}

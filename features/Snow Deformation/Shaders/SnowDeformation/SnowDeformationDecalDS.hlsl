@@ -9,7 +9,7 @@
 	uint eye = PatchEye(constants);
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
-	precise float displacement = SampleDisplacement(windowPosition, BlanketAt(windowPosition));
+	precise float displacement = SampleDisplacement(windowPosition);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
 #if defined(VR)
