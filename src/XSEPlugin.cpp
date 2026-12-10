@@ -236,7 +236,7 @@ bool Load()
 		}
 	}
 
-	for (const auto& plugin : Compatibility::outdatedPlugins) {
+	for (const auto& plugin : Compatibility::GetOutdatedPlugins()) {
 		const auto version = Util::GetDllVersion(plugin.dll);
 		if (Util::IsBelowMinimum(version, plugin.minimumVersion)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
