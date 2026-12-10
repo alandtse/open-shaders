@@ -307,6 +307,21 @@ namespace ShadowCasterManager
 		return std::max(a_floor, std::min(a_band / (1.0f - a_band), kMaxFlickerRadiusTolerance));
 	}
 
+	/// Smallest reach from its rest spot a flickering light's cached bake serves; unlimited for a light that does not flicker.
+	inline float SteadyBakeReach(float a_bakeRadius, float a_band, float a_movementAmplitude, float a_toleranceFloor) noexcept
+	{
+		if (a_band <= 0.0f && a_movementAmplitude <= 0.0f)
+			return std::numeric_limits<float>::max();
+		const float dimmest = a_band > 0.0f ? a_bakeRadius * (1.0f - FlickerRadiusTolerance(a_band, a_toleranceFloor)) : a_bakeRadius;
+		return dimmest - a_movementAmplitude * kFlickerReachPerAmplitude;
+	}
+
+	/// True for a caster lit at every radius a flicker reaches; one only the brighter moments reach comes and goes with the flicker.
+	inline bool WithinSteadyReach(float a_distance, float a_boundRadius, float a_steadyRadius) noexcept
+	{
+		return a_distance - a_boundRadius <= a_steadyRadius;
+	}
+
 	// The tile class ladder, shared by the coverage classifier below and the
 	// atlas allocator's order mapping (the floor class == one allocator cell).
 	inline constexpr float kTileScaleFull = 1.0f;

@@ -45,11 +45,13 @@ using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
 using ShadowCasterManager::SplitBakeWithin;
 using ShadowCasterManager::StallBucket;
+using ShadowCasterManager::SteadyBakeReach;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
 using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
+using ShadowCasterManager::WithinSteadyReach;
 
 namespace
 {
@@ -246,6 +248,26 @@ TEST_CASE("WarpEdgeShiftPx scales a flame's drift by its nearest occluder's leve
 	// A light smaller than twice the occluder distance never shrinks the drift.
 	REQUIRE(WarpEdgeShiftPx(1.0f, 20.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(10.0f));
 	REQUIRE(WarpEdgeShiftPx(0.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == 0.0f);
+}
+
+TEST_CASE("SteadyBakeReach is the smallest reach a flickering light's bake serves", "[scm]")
+{
+	constexpr float unlimited = std::numeric_limits<float>::max();
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 0.0f, 0.1f) == unlimited);
+	// A swing alone takes one swing off the bake's radius, a flicker the share its bake may differ by.
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 8.0f, 0.1f) == Catch::Approx(991.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 0.0f, 0.1f) == Catch::Approx(900.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 8.0f, 0.1f) == Catch::Approx(891.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.5f, 0.0f, 0.1f) == Catch::Approx(750.0f));
+}
+
+TEST_CASE("WithinSteadyReach leaves out a caster only the brighter flicker reaches", "[scm]")
+{
+	// A radius 1000 to 1055 flame: its steady reach is the dimmest radius.
+	REQUIRE(WithinSteadyReach(900.0f, 20.0f, 1000.0f));
+	REQUIRE(WithinSteadyReach(1010.0f, 20.0f, 1000.0f));
+	REQUIRE_FALSE(WithinSteadyReach(1040.0f, 20.0f, 1000.0f));
+	REQUIRE(WithinSteadyReach(1e6f, 1.0f, std::numeric_limits<float>::max()));
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")

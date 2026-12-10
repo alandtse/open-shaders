@@ -485,6 +485,9 @@ namespace ShadowCasterManager
 
 	// Per-accumulate split-cache visitation state, reset/consumed by EnableLight.
 	extern std::uint64_t s_visitStaticHash;
+	/// Sphere of the current light that its flicker never shrinks below; casters outside it stay out of the static hash.
+	extern RE::NiPoint3 s_visitSteadyCenter;
+	extern float s_visitSteadyRadius;
 	extern std::atomic<uint32_t> s_visitDynamicCount;
 	extern std::atomic<uint32_t> s_visitStaticCount;
 	/// Classifier epoch the current light's cached bake was taken at.
