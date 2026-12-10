@@ -4,6 +4,9 @@
 #pragma once
 
 #include "VRAPI/CSinterface001.h"
+#include "VRAPI/LegacyWindInterface.h"
+
+#include <SKSE/SKSE.h>
 
 // Build compatibility level reported by getBuildNumber().
 inline constexpr unsigned int CSBuildNumber = 9;
@@ -21,7 +24,7 @@ namespace CSPluginAPI
 	void ProcessStagedSettings();
 
 	// This object provides access to Community Shaders' mod support API.
-	struct CSInterface001 : ICSInterface001
+	struct CSInterface001 : detail::LegacyWindInterface
 	{
 		// Must mirror ICSInterface001 virtual order exactly.
 		virtual unsigned int getBuildNumber() override;
@@ -56,7 +59,11 @@ namespace CSPluginAPI
 		virtual uint32_t GetVRUpscalingApplyBlockReasons() override;
 		virtual bool IsVRUpscalingProfileApplyAllowed() override;
 
-		virtual bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count) override;
+		virtual VRUpscalingTransitionProfileDecision GetVRUpscalingTransitionProfileDecision(UpscaleMethod method, bool renderScaleModeEnabled, UpscalePreset preset, DLSSProfile profile) override;
+
 		virtual bool SampleWindExcludingHavokImpulses(const WindVector* positions, WindSampleWithHavokExclusion* samples, uint32_t count) override;
+
+		/** @brief Samples full visual wind; not exposed through CSAP. */
+		bool SampleWind(const WindVector* positions, WindSample* samples, uint32_t count);
 	};
 }  // namespace CSPluginAPI
