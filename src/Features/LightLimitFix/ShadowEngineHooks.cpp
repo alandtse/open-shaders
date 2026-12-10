@@ -868,22 +868,24 @@ namespace ShadowCasterManager
 
 	// The engine's queued removal searches the list IsShadowLight picks, so a light still in
 	// s_normalConvert is never found in activeShadowLights and stays there.
-	static void ForgetConvertedLight(RE::ShadowSceneNode* ssn, RE::NiLight* light)
+	static void ForgetConvertedLight(RE::ShadowSceneNode* ssn, RE::BSLight* a_light)
 	{
 		if (ssn != GetShadowSceneNode())
 			return;
-		RE::BSShadowLight* removed = nullptr;
+		auto* light = a_light ? a_light->light.get() : nullptr;
+		bool converted = false;
 		if (light) {
 			std::unique_lock lock(s_normalConvertMutex);
-			const auto it = std::find_if(s_normalConvert.begin(), s_normalConvert.end(),
-				[&](const ConvertedLight& c) { return c.niLight == light; });
-			if (it != s_normalConvert.end()) {
-				removed = it->light;
-				s_normalConvert.erase(it);
-			}
+			// A bulk teardown leaves entries whose shadow light is freed while its NiLight returns on a new one.
+			std::erase_if(s_normalConvert, [&](const ConvertedLight& c) {
+				if (c.niLight != light)
+					return false;
+				converted |= c.light == a_light;
+				return true;
+			});
 		}
-		if (removed)
-			GameClearGeometryList(removed);
+		if (converted)
+			GameClearGeometryList(a_light);
 		if (light) {
 			std::scoped_lock lk(s_shadowConvertMutex);
 			s_shadowConvert.erase(light);
@@ -896,7 +898,7 @@ namespace ShadowCasterManager
 	{
 		static void thunk(RE::ShadowSceneNode* a_ssn, const RE::NiPointer<RE::BSLight>& a_light)
 		{
-			ForgetConvertedLight(a_ssn, a_light ? a_light->light.get() : nullptr);
+			ForgetConvertedLight(a_ssn, a_light.get());
 			func(a_ssn, a_light);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
