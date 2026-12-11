@@ -51,6 +51,12 @@ namespace GPUParticlesPool
 	static const uint kShapeCylinder = 3u;
 	static const uint kModeVolume = 1u;
 	static const uint kModeSurface = 2u;
+	/// A new particle starts up to this share into its life, so births of one frame do not all expire together.
+	static const float kBirthSpread = 0.05;
+
+	/// Emit stores a newborn's life as this negative mark, so the frame's simulate step does not age it before its first draw.
+	float NewbornLife(float a_life) { return -1.0 - a_life; }
+	float BornLife(float a_mark) { return -1.0 - a_mark; }
 	/// Shortest particle life; a zero, negative or NaN life would leave its slot neither alive nor free.
 	static const float kMinLife = 0.01;
 }

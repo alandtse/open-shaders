@@ -188,6 +188,7 @@ void GPUParticles::SetPresets(std::vector<GPUParticlesRuntime::ArchetypeSummary>
 void GPUParticles::OnSceneTransitionReset(bool)
 {
 	kernel.ResetAll();
+	drawChunks = 0;
 }
 
 void GPUParticles::Upload(Buffer& a_buffer, const void* a_data, size_t a_bytes)

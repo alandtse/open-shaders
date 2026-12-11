@@ -154,7 +154,7 @@ float3 ConeDirection(float3 axis, float spread, inout uint seed)
 	const float speed = lerp(instance.directionAndSpeedMin.w, instance.gravityAndSpeedMax.w, Random::f1(seed));
 	particle.velocity = ConeDirection(instance.directionAndSpeedMin.xyz, instance.prevPositionAndSpread.w, seed) * speed;
 	particle.maxLife = max(lerp(instance.lifeAndSurfaceBias.x, instance.lifeAndSurfaceBias.y, Random::f1(seed)), GPUParticlesPool::kMinLife);
-	particle.life = particle.maxLife * Random::f1(seed) * 0.05;
+	particle.life = GPUParticlesPool::NewbornLife(particle.maxLife * Random::f1(seed) * GPUParticlesPool::kBirthSpread);
 	particle.size = lerp(0.75, 1.25, Random::f1(seed));
 	particle.color = lerp(0.85, 1.15, Random::f1(seed)).xxx;
 	particle.instanceSlot = instance.slotParams.z;

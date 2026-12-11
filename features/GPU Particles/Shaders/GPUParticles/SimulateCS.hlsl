@@ -29,6 +29,12 @@ cbuffer SimulateCB : register(b0)
 	if (!(particle.maxLife > 0.0))
 		return;
 
+	if (particle.life < 0.0) {
+		particle.life = GPUParticlesPool::BornLife(particle.life);
+		Particles[slot] = particle;
+		return;
+	}
+
 	particle.life += DeltaTime;
 	if (!(particle.life < particle.maxLife)) {
 		particle.maxLife = 0.0;
