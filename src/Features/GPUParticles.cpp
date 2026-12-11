@@ -175,6 +175,7 @@ void GPUParticles::EarlyPrepass()
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float dt = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
 	drawChunks = 0;
+	drawsBlend = {};
 	worldCameraCopied = false;
 	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
 		return;
@@ -231,6 +232,7 @@ void GPUParticles::EarlyPrepass()
 					std::ranges::copy(look.color[key], rowLook.color[key]);
 				rowLook.softness = look.softness;
 				rowLook.additive = look.additive ? 1u : 0u;
+				drawsBlend[rowLook.additive] = true;
 			}
 		}
 		Upload(*looksBuffer, rowLooks.data(), rowLooks.size() * sizeof(InstanceLook));
@@ -352,6 +354,8 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 		const D3D11_VIEWPORT viewport{ width * eye, 0.0f, width, renderSize.y, 0.0f, 1.0f };
 		context->RSSetViewports(1, &viewport);
 		for (uint32_t additive = 0; additive < 2; ++additive) {
+			if (!drawsBlend[additive])
+				continue;
 			drawCB->Update(DispatchCB{ additive, eye, 0, 0 });
 			context->OMSetBlendState(additive ? additiveBlend.get() : alphaBlend.get(), nullptr, 0xffffffff);
 			context->DrawInstanced(4, drawChunks * GPUParticlesRuntime::kChunkSlots, 0, 0);

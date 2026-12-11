@@ -69,6 +69,7 @@ private:
 	std::vector<uint32_t> clearChunks;
 	std::vector<InstanceLook> rowLooks;
 	uint32_t drawChunks = 0;
+	std::array<bool, 2> drawsBlend{};
 	bool worldCameraCopied = false;
 	uint32_t frameIndex = 0;
 
