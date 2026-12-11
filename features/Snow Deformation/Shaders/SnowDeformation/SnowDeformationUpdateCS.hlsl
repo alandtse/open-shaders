@@ -148,8 +148,8 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 			height = BeforeAt(int2(texel));
 			height *= float2(retention.x, height.y > 0.0 ? rimRetention : retention.y);
 		} else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
-			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) / FIELD_TEXELS;
-			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
+			const float2 coarseCell = SDWrappedGridCell(windowPosition + Coarse.xy, float2(OriginCell.zw), (1.0 / Coarse.z), FIELD_TEXELS);
+			height = CoarseField.SampleLevel(FieldSampler, SDGridUV(coarseCell, 1.0 / FIELD_TEXELS), 0);
 		}
 	}
 

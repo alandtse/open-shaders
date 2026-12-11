@@ -22,12 +22,13 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, SDMaterial mat
 	float raise = 0.0;
 	[branch] if (MaterialOrigin.w > 0.5 && all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
 	{
-		const float4 data = BlanketRaise.SampleLevel(raiseSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0);
+		const float2 cellPosition = SDWrappedGridCell(worldPosition, float2(0.0, 0.0), BLANKET_CELL, BLANKET_TEXELS);
+		const float4 data = BlanketRaise.SampleLevel(raiseSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
 		known = data.w >= 0.999 && material.valid > 0.5;
 		procedural = material.valid * saturate(data.z) * (1.0 - material.first.x);
 		const float potential = SDBlanketHeight(data, material);
 		const float coverage = saturate(max(material.first.x, data.z));
-		raise = SDInitialBlanketHeight(coverage, potential, worldPosition);
+		raise = SDInitialBlanketHeight(coverage, potential, cellPosition);
 	}
 	return raise;
 }

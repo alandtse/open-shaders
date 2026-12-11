@@ -2,9 +2,9 @@
 #define __SNOW_DEFORMATION_UPDATE_PARAMS_HLSLI__
 
 #define MAX_STAMPS 96
-#define TILE_TEXELS 64
-#define FIELD_TEXELS 2048
 #include "SnowDeformation/Surface.hlsli"
+#define TILE_TEXELS SD_TILE_TEXELS
+#define FIELD_TEXELS SD_FIELD_TEXELS
 
 cbuffer UpdateParams : register(b0)
 {

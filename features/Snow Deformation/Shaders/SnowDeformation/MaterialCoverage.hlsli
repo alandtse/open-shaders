@@ -89,7 +89,7 @@ float SDBlanketNoise(float2 p, int mask)
 // Shape initial snow before stamps, not remaining snow after stamps.
 // Coverage (not the configured maximum height) controls where holes occur.
 // Fully covered snow retains the original thickness, including obstruction limits.
-float SDInitialBlanketHeight(float coverage, float potential, float2 worldPosition)
+float SDInitialBlanketHeight(float coverage, float potential, float2 cellPosition)
 {
 	// Two dyadic octaves: the existing blanket cell and twice that cell.
 	// Normalize their amplitudes to a unit-range threshold. The finer
@@ -105,8 +105,7 @@ float SDInitialBlanketHeight(float coverage, float potential, float2 worldPositi
 	[branch] if (coverage >= 1.0)
 		return potential;
 
-	// Use the same toroidal coordinates for draw and compute readers.
-	const float2 cellPosition = frac(worldPosition / (BLANKET_CELL * BLANKET_TEXELS)) * BLANKET_TEXELS;
+	// The caller passes the same wrapped cell used for the blanket texture.
 	const float coarse = SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1);
 	const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
 	const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
