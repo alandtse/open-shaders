@@ -1242,7 +1242,7 @@ namespace ShadowCasterManager
 	static bool s_playerWasMoving = false;
 
 	/// How far a body turns before its shadow pose counts as changed.
-	constexpr float kPoseTurnRadians = 0.035f;
+	constexpr float kPoseTurnRadians = 0.005f;
 
 	/// True while a hand's spell moves the arms: winding up, charging or releasing; not held ready or held in a concentration cast.
 	static bool CastAnimates(const RE::MagicCaster* a_caster)
@@ -1256,8 +1256,9 @@ namespace ShadowCasterManager
 		       a_caster->currentSpell->GetCastingType() != RE::MagicSystem::CastingType::kConcentration;
 	}
 
-	/// How far a bone that shapes a body's silhouette moves against its root before its shadow pose counts as changed.
-	constexpr float kPoseBoneUnits = 2.0f;
+	/// How far a bone that shapes a body's silhouette moves against its root before its shadow pose counts as changed: past what a
+	/// point light's depth bias hides, the body shadows itself from the old pose.
+	constexpr float kPoseBoneUnits = 0.25f;
 
 	/// The skeleton bones that shape a body's silhouette: crouching, sitting, staggering or a gesture moves them against the root.
 	constexpr std::array kPoseBoneNames{ "NPC Pelvis [Pelv]", "NPC Spine2 [Spn2]", "NPC Head [Head]", "NPC L Forearm [LLar]",

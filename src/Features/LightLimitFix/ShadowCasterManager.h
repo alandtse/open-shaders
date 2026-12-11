@@ -331,7 +331,8 @@ namespace ShadowCasterManager
 		bool SpotLitRegion = true;
 
 		/// Ranks lights that reach the player first and lets one with no usable atlas tile (any, with the atlas off) past the redraw
-		/// budget, so shadows on the player do not flicker.
+		/// budget, and redraws seated lights still showing a moving body's last pose (the player's, or an on-screen character's) past
+		/// it too, so shadows on bodies do not flicker.
 		bool ProtectPlayerShadows = true;
 
 		/// A light that falls outside the shadow count fades its shadow out before giving up its slot, and one given a slot again fades in.
