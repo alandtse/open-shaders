@@ -91,6 +91,7 @@ add_executable(
     test_gpuparticles_kernel.cpp
     test_gpuparticles_emission.cpp
     test_gpuparticles_frameplan.cpp
+    test_gpuparticles_emitterini.cpp
     test_mathutils.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp

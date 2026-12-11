@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Features/GPUParticles/EmitterIni.h"
 #include "Features/GPUParticles/FramePlan.h"
 #include "Features/GPUParticles/RuntimeKernel.h"
 #include "Utils/LazyShader.h"
@@ -40,11 +41,13 @@ private:
 	STATIC_ASSERT_ALIGNAS_16(DispatchCB);
 
 	bool CompileShaders();
+	void LoadEmitters();
 	void Upload(Buffer& a_buffer, const void* a_data, size_t a_bytes);
 	void Dispatch(ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* const (&a_srvs)[2], const DispatchCB& a_cb, uint32_t a_groups);
 
 	GPUParticlesRuntime::RuntimeKernel kernel{ kMaxInstances };
 	std::vector<GPUParticlesRuntime::EmitterParams> params;
+	std::vector<GPUParticlesRuntime::EmitterLook> looks;
 	GPUParticlesRuntime::FramePlan plan;
 	std::vector<GPUParticlesRuntime::PendingSlabClear> clears;
 	std::vector<uint32_t> clearRanges;

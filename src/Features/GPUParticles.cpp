@@ -59,8 +59,39 @@ void GPUParticles::SetupResources()
 	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
 
 	kernel.ConfigurePool(0, kSuperblocks, 0, {});
-	kernel.ResetAll();
+	LoadEmitters();
 	CompileShaders();
+}
+
+void GPUParticles::LoadEmitters()
+{
+	std::vector<GPUParticlesRuntime::ArchetypeSummary> summaries;
+	std::vector<GPUParticlesRuntime::EmitterParams> emitterParams;
+	looks.clear();
+	auto files = clib_util::distribution::get_configs(R"(Data\SKSE\Plugins\GPUParticles\Emitters)", "", ".ini");
+	std::ranges::sort(files);
+	for (const auto& path : files) {
+		CSimpleIniA ini;
+		ini.SetUnicode();
+		if (ini.LoadFile(path.c_str()) < 0) {
+			logger::warn("[GPU Particles] {} could not be read", path);
+			continue;
+		}
+		auto parsed = GPUParticlesRuntime::ParseEmitter([&](const char* a_section, const char* a_key) { return ini.GetValue(a_section, a_key); });
+		if (!parsed) {
+			logger::warn("[GPU Particles] {} names no emitter, or one this build does not draw (billboards with a sphere, point, box, cone or cylinder shape)", path);
+			continue;
+		}
+		if (std::ranges::any_of(summaries, [&](const auto& a_summary) { return a_summary.name == parsed->summary.name; })) {
+			logger::warn("[GPU Particles] {} repeats the emitter name {}; the first file keeps it", path, parsed->summary.name);
+			continue;
+		}
+		summaries.push_back(std::move(parsed->summary));
+		emitterParams.push_back(parsed->params);
+		looks.push_back(parsed->look);
+	}
+	logger::info("[GPU Particles] {} emitter(s) from {} file(s)", summaries.size(), files.size());
+	SetPresets(std::move(summaries), std::move(emitterParams));
 }
 
 void GPUParticles::ClearShaderCache()
