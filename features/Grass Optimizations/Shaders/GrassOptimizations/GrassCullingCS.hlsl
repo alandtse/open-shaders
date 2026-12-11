@@ -7,6 +7,7 @@
 #endif
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/WaterHeight.hlsli"
 
 cbuffer CullParams : register(b0)
 {
@@ -427,7 +428,9 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	float4 currentResponse, previousResponse;
 	float2 flutter;
 	GrassWindResponse::Sample(data1.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
-		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod, currentResponse, previousResponse, flutter);
+		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod,
+		WaterHeight::IsBelowSurface(world - FrameBuffer::CameraPosAdjust[0].xyz),
+		currentResponse, previousResponse, flutter);
 	float4 currentCollision = 0.0;
 	float4 previousCollision = 0.0;
 #ifdef GRASS_COLLISION

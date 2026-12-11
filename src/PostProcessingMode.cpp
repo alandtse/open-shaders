@@ -115,6 +115,11 @@ namespace PostProcessingMode
 		return true;
 	}
 
+	bool IsModeAvailable(Mode mode)
+	{
+		return IsAvailable(mode);
+	}
+
 	void Load(const json& a_general)
 	{
 		const auto saved = a_general.find(kSettingKey);

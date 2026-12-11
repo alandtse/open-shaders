@@ -68,6 +68,9 @@ add_executable(
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
     test_runtimeupscalerpolicy.cpp
+    test_vrapi_transition.cpp
+    test_vrapi_abi.cpp
+    test_osapi.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -167,6 +170,7 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"
@@ -196,6 +200,8 @@ target_compile_definitions(
     cpp_tests
     PRIVATE CPP_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
 )
+
+target_include_directories(cpp_tests PRIVATE "${CMAKE_SOURCE_DIR}/include")
 
 # Exercise capture policy in both production and DevBench configurations.
 add_executable(

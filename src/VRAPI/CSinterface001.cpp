@@ -3,6 +3,8 @@
 
 #include "VRAPI/CSinterface001.h"
 
+#include <SKSE/SKSE.h>
+
 // Stores the API after it has already been fetched.
 CSPluginAPI::ICSInterface001* g_CSInterface = nullptr;
 

@@ -29,6 +29,7 @@
 #include "SkySync.h"
 #include "State.h"
 #include "TerrainShadows.h"
+#include "Utils/ActionRegistry.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
@@ -570,6 +571,34 @@ void Effects11::RegisterUxActions()
 				Effects11Editor::GetSingleton().Toggle();
 		});
 	}
+
+	using Util::Actions::State;
+	auto& actions = Util::Actions::Registry::GetSingleton();
+	actions.RegisterAction(
+		"effects11.enabled", [this]() {
+			if (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11)
+				return State::Active;
+			return loaded && PostProcessingMode::IsModeAvailable(PostProcessingMode::Mode::Effects11) ? State::Inactive : State::Unavailable; },
+		[this](bool a_active) {
+			if (!loaded)
+				return false;
+			if ((PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) != a_active)
+				ToggleEnabled();
+			return (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) == a_active;
+		});
+	actions.RegisterAction(
+		"effects11.editor", [this]() {
+			if (!loaded)
+				return State::Unavailable;
+			return Effects11Editor::GetSingleton().IsOpen() ? State::Active : State::Inactive; },
+		[this](bool a_active) {
+			auto& editor = Effects11Editor::GetSingleton();
+			if (!loaded || HomePageRenderer::ShouldShowFirstTimeSetup())
+				return false;
+			if (editor.IsOpen() != a_active)
+				editor.Toggle();
+			return editor.IsOpen() == a_active;
+		});
 	FEATURE_COMMAND("openEditor", "Opens the Effects 11 preset editor. Params: none.", CommandOpenEditor);
 	FEATURE_COMMAND("closeEditor", "Closes the Effects 11 preset editor. Params: none.", CommandCloseEditor);
 	FEATURE_QUERY("getEditorState", "Returns whether the Effects 11 preset editor is open. Params: none.", QueryEditorState);

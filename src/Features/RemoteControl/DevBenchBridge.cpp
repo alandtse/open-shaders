@@ -42,6 +42,7 @@
 #	include "Features/RemoteControl/ToolSpecs/LightHighlightTool.h"
 #	include "Features/RemoteControl/ToolSpecs/MenuExt.h"
 #	include "Features/RemoteControl/ToolSpecs/NvPerfTool.h"
+#	include "Features/RemoteControl/ToolSpecs/OsActionsTool.h"
 #	include "Features/RemoteControl/ToolSpecs/PluginApiTool.h"
 #	include "Features/RemoteControl/ToolSpecs/ProfilerTool.h"
 #	include "Features/RemoteControl/ToolSpecs/SettingsTool.h"
@@ -52,6 +53,7 @@
 #	include "Globals.h"
 #	include "I18n/I18n.h"
 #	include "Menu.h"
+#	include "OSAPI/OSPluginApi.h"
 #	include "Presets/PresetProvider.h"
 #	include "Presets/UnifiedPresetCatalog.h"
 #	include "Profiler.h"
@@ -77,6 +79,7 @@
 #	include <functional>
 #	include <future>
 #	include <memory>
+#	include <array>
 #	include <mutex>
 #	include <optional>
 #	include <stdexcept>
@@ -1970,12 +1973,16 @@ namespace
 				 return json{ { "staged", true } }; } },
 			{ "GetVRUpscalingApplyBlockReasons", [](auto* i, const json&) { return json{ { "result", i->GetVRUpscalingApplyBlockReasons() } }; } },
 			{ "IsVRUpscalingProfileApplyAllowed", [](auto* i, const json&) { return json{ { "result", i->IsVRUpscalingProfileApplyAllowed() } }; } },
+			{ "GetVRUpscalingTransitionProfileDecision", [](auto* i, const json& p) {
+				 const auto decision = i->GetVRUpscalingTransitionProfileDecision(static_cast<UpscaleMethod>(p.at("method").get<uint32_t>()), p.at("renderScaleModeEnabled").get<bool>(), static_cast<UpscalePreset>(p.at("preset").get<uint32_t>()), static_cast<DLSSProfile>(p.at("profile").get<uint32_t>()));
+				 return json{ { "result", static_cast<uint32_t>(decision) } };
+			 } },
 			{ "SampleWind", [](auto* i, const json& p) {
 				 const CSPluginAPI::WindVector position{
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSample sample;
-				 if (!i->SampleWind(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::CSInterface001*>(i)->SampleWind(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 return WindSampleToJson(sample);
 			 } },
@@ -1984,7 +1991,7 @@ namespace
 					 p.value("x", 0.0f), p.value("y", 0.0f), p.value("z", 0.0f)
 				 };
 				 CSPluginAPI::WindSampleWithHavokExclusion sample;
-				 if (!i->SampleWindExcludingHavokImpulses(&position, &sample, 1))
+				 if (!static_cast<CSPluginAPI::detail::LegacyWindInterface*>(i)->SampleWindExcludingHavokImpulses(&position, &sample, 1))
 					 return json{ { "available", false } };
 				 json result = WindSampleToJson(sample.wind);
 				 result["windExcludingHavokImpulses"] = WindVectorToJson(sample.windExcludingHavokImpulses);
@@ -2012,6 +2019,56 @@ namespace
 	void PluginApiHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
 	{
 		RunHandler("openshaders.pluginapi", &BuildPluginApiResult, a_argsJson, a_sink, a_write);
+	}
+
+	constexpr std::array kActionResultNames{ "ok", "pending", "unknownId", "unavailable", "queueFull", "invalidArgs", "expired", "failed" };
+	constexpr std::array kActionStateNames{ "unavailable", "inactive", "active" };
+
+	template <std::size_t N>
+	const char* EnumName(const std::array<const char*, N>& a_names, uint32_t a_value)
+	{
+		return a_value < N ? a_names[a_value] : "unknown";
+	}
+
+	json BuildOsActionsResult(const json& a_args)
+	{
+		auto* osapi = static_cast<OSPluginAPI::IOSInterface001*>(OSPluginAPI::GetApi(OSPluginAPI::OSInterfaceRevision001));
+		auto* service = osapi ? static_cast<OSPluginAPI::IOSActionsService001*>(osapi->GetService(OSPluginAPI::ActionsServiceName, OSPluginAPI::ActionsServiceRevision001)) : nullptr;
+		if (!service)
+			return json{ { "error", "os.actions unavailable" } };
+		const auto result = [](OSPluginAPI::ActionResult a_result) { return EnumName(kActionResultNames, static_cast<uint32_t>(a_result)); };
+		const std::string method = a_args.value("method", std::string{});
+		const std::string id = a_args.value("id", std::string{});
+
+		if (method == "list") {
+			json actions = json::array();
+			for (uint32_t i = 0; const char* actionId = service->GetActionId(i); ++i)
+				actions.push_back({ { "id", actionId }, { "state", EnumName(kActionStateNames, static_cast<uint32_t>(service->GetActionState(actionId))) } });
+			json hotkeys = json::array();
+			for (uint32_t i = 0; const char* hotkeyId = service->GetHotkeyId(i); ++i)
+				hotkeys.push_back({ { "id", hotkeyId }, { "enabled", service->IsHotkeyEnabled(hotkeyId) } });
+			return json{ { "generation", service->GetStateGeneration() }, { "actions", std::move(actions) }, { "hotkeys", std::move(hotkeys) } };
+		}
+		if (method == "request") {
+			uint64_t ticket = 0;
+			const auto outcome = service->RequestActionActive(id.c_str(), a_args.value("active", true), &ticket);
+			json out{ { "result", result(outcome) }, { "id", id } };
+			if (outcome == OSPluginAPI::ActionResult::kPending)
+				out["ticket"] = ticket;
+			return out;
+		}
+		if (method == "poll")
+			return json{ { "result", result(service->PollRequest(a_args.value("ticket", uint64_t{ 0 }))) } };
+		if (method == "setHotkey") {
+			const std::string plugin = a_args.value("plugin", std::string{ "devbench" });
+			return json{ { "result", result(service->SetHotkeyEnabled(plugin.c_str(), id.c_str(), a_args.value("enabled", true))) }, { "enabled", service->IsHotkeyEnabled(id.c_str()) } };
+		}
+		return json{ { "error", "unknown method (list|request|poll|setHotkey)" }, { "method", method } };
+	}
+
+	void OsActionsHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
+	{
+		RunHandler("openshaders.osactions", &BuildOsActionsResult, a_argsJson, a_sink, a_write);
 	}
 
 	/** @brief Every known dev flag and its value, as {"flags": {name: value}}. */
@@ -2147,6 +2204,8 @@ namespace DevBenchBridge
 		dvb->RegisterTool("openshaders.settings", BrandedDescription(ToolSpecs::kSettingsTool), &SettingsToolHandler, nullptr);
 
 		dvb->RegisterTool("openshaders.pluginapi", BrandedDescription(ToolSpecs::kPluginApiTool), &PluginApiHandler, nullptr);
+
+		dvb->RegisterTool("openshaders.osactions", BrandedDescription(ToolSpecs::kOsActionsTool), &OsActionsHandler, nullptr);
 
 		// devbench 1.5.0+ generalized tool extensions: route the CS settings menu and the
 		// non-feature reads UNDER the base `menu` / `inspect` tools (menu invoke name=…,

@@ -1,61 +1,41 @@
 #ifndef __SNOW_DEFORMATION_SURFACE_HLSLI__
 #define __SNOW_DEFORMATION_SURFACE_HLSLI__
 
-// Based on Bottle-Compendium's packed R32_FLOAT field. Four low mantissa bits
-// hold the surface ID. IDs are always loaded discretely, never interpolated.
-static const uint SD_SURFACE_MASK = 15u;
-static const uint SD_SNOW = 0u;
-static const int SD_FIELD_MASK = 2047;
+// R is additional snow, G is original landscape. Both are signed world-unit offsets.
+static const float SDRimSupportDepth = 4.0;
+static const float SDSnowBuryDepth = 2.0;
 
-uint SDDecodeKind(float value)
+float SDBlanketFade(float2 position, float4 fade)
 {
-	return min(asuint(value) & SD_SURFACE_MASK, 7u);
+	const float2 delta = abs(position - fade.xy);
+	return saturate(max(delta.x, delta.y) * fade.z + fade.w);
 }
 
-float SDDecodeHeight(float value)
+float SDRemainingSnow(float raise, float snowField)
 {
-	return asfloat(asuint(value) & ~SD_SURFACE_MASK);
+	if (raise <= 0.0)
+		return 0.0;
+	const float supported = snowField > 0.0 ? snowField * saturate(raise / SDRimSupportDepth) : snowField;
+	return max(raise + supported, 0.0);
 }
 
-float SDPackSurface(float height, uint kind)
+// With no raised blanket, the R channel represents legacy procedural snow
+// relief. Its stored amplitude is coverage-weighted; only mask its dry edge.
+float SDFlatSnowHeight(float field, float procedural)
 {
-	const uint bits = asuint(height) & ~SD_SURFACE_MASK;
-	return (bits & 0x7f800000u) == 0u ? 0.0 : asfloat(bits | (kind & SD_SURFACE_MASK));
+	return field * saturate(procedural * 255.0);
 }
 
-// Hardware linear filtering of packed floats is safe for displacement magnitude:
-// the tag perturbs it by <=15 ULPs. Never decode a filtered value as a surface ID.
-float SDDominantPackedValue(Texture2D<float> field, float2 texel)
+float SDSurfaceHeight(float raise, float2 field, float fade = 1.0, float flatSnow = 0.0)
 {
-	const float nearest = field.Load(int3((int2)floor(texel) & SD_FIELD_MASK, 0));
-	if (nearest != 0.0)
-		return nearest;
-	const float2 p = texel - 0.5;
-	const int2 i = int2(floor(p));
-	const float2 f = frac(p);
-	const float4 values = float4(field.Load(int3(i & SD_FIELD_MASK, 0)),
-		field.Load(int3((i + int2(1, 0)) & SD_FIELD_MASK, 0)),
-		field.Load(int3((i + int2(0, 1)) & SD_FIELD_MASK, 0)),
-		field.Load(int3((i + int2(1, 1)) & SD_FIELD_MASK, 0)));
-	const float4 weights = abs(values) * float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-	const float a = max(weights.x, weights.y);
-	const float b = max(weights.z, weights.w);
-	return a >= b ? (weights.x >= weights.y ? values.x : values.y) : (weights.z >= weights.w ? values.z : values.w);
+	return field.y + (SDRemainingSnow(raise, field.x) + SDFlatSnowHeight(field.x, flatSnow)) * fade;
 }
 
-float SDSnowOnlyAt(Texture2D<float> field, int2 texel)
+// Signed material override: zero keeps ordinary Snow Cover, -1 reveals the base,
+// +1 fully buries it. Use unfaded thickness so player movement does not change it.
+float SDBurialBlend(float raise, float remaining, float fade)
 {
-	const float v = field.Load(int3(texel & SD_FIELD_MASK, 0));
-	return SDDecodeKind(v) == SD_SNOW ? SDDecodeHeight(v) : 0.0;
-}
-
-float SDSnowOnlyLinear(Texture2D<float> field, float2 texel)
-{
-	const float2 p = texel - 0.5;
-	const int2 i = int2(floor(p));
-	const float2 f = frac(p);
-	return lerp(lerp(SDSnowOnlyAt(field, i), SDSnowOnlyAt(field, i + int2(1, 0)), f.x),
-		lerp(SDSnowOnlyAt(field, i + int2(0, 1)), SDSnowOnlyAt(field, i + int2(1, 1)), f.x), f.y);
+	return raise > 0.0 ? (2.0 * saturate(remaining / SDSnowBuryDepth) - 1.0) * fade : 0.0;
 }
 
 #endif

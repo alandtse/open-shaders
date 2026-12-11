@@ -270,6 +270,9 @@ public:
 	/** @brief Runs a_action when the named persisted hotkey fires, so a feature can own a binding the menu stores. */
 	void BindHotkeyAction(std::string_view a_key, std::function<void()> a_action);
 
+	/** @brief Registers the menu's hotkeys and actions with Util::Actions::Registry for plugins (os.actions). */
+	void RegisterPluginActions();
+
 	/** @brief Render-thread state for the sliding navigation sidebar. */
 	struct SidebarState
 	{

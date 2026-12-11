@@ -651,6 +651,8 @@ public:
 	/** @brief Rewrites defaults that depend on the current settings, so a middle-click reset restores the right value.
 	 *  @param a_defaults The feature's default settings, in the shape SaveSettings writes. */
 	virtual void ApplyContextualDefaults(json& a_defaults) const { (void)a_defaults; }
+	/** @brief Returns detected defaults for edit tracking; null values identify runtime bookkeeping. */
+	virtual json GetDetectedDefaults() const { return nullptr; }
 
 	/**
 	 * @brief Toggles the "disabled at boot" state for this feature.

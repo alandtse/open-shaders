@@ -9,11 +9,11 @@
 #define FLAG_SEED 4
 
 StructuredBuffer<int4> TileList : register(t3);
-Texture2D<float> FieldBefore : register(t5);
-Texture2D<float> CoarseField : register(t6);
+Texture2D<float2> FieldBefore : register(t5);
+Texture2D<float2> CoarseField : register(t6);
 SamplerState FieldSampler : register(s1);
 
-RWTexture2D<float> Field : register(u0);
+RWTexture2D<float2> Field : register(u0);
 
 static const float GroundShoulder[8] = { 0.4, 0.35, 0.15, 0.2, 0.45, 0.45, 0.35, 0.4 };
 static const float GroundChurn[8] = { 1.0, 0.55, 0.4, 0.6, 0.5, 0.3, 0.4, 0.0 };
@@ -21,7 +21,7 @@ static const float GroundRimNoise[8] = { 1.0, 0.3, 0.6, 0.4, 0.5, 0.2, 0.5, 0.0 
 static const float GroundReposeSlope[8] = { 1.19175, 2.0, 0.67, 1.0, 1.4, 1.4, 1.3, 1.0 };
 static const float GroundReposeRate[8] = { 1.0, 0.3, 1.5, 1.0, 0.5, 0.5, 0.7, 0.0 };
 
-float BeforeAt(int2 texel)
+float2 BeforeAt(int2 texel)
 {
 	return FieldBefore.Load(int3(texel & (FIELD_TEXELS - 1), 0));
 }
@@ -114,30 +114,49 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	}
 	GroupMemoryBarrierWithGroupSync();
 
-	float height = 0.0;
-	uint kind = SD_SNOW;
-	[branch] if (!clear)
+	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	bool blanketKnown;
+	float procedural;
+	const float raise = RawRaiseAt(worldPosition, FieldSampler, blanketKnown, procedural);
+	const bool flatMode = BlanketShape.x <= 0.0 && Options.x > 0.5;
+	const float flatSnow = flatMode ? procedural : 0.0;
+	float weightSum = 0.0;
+	float terrainKeep = 0.0;
+	float rimWeightSum = 0.0;
+	float rimKeep = 0.0;
+	float terrainSlope = 0.0;
+	float terrainRepose = 0.0;
+	float terrainRimLimit = 0.0;
+	[unroll] for (uint kind = 0; kind < 7; ++kind)
 	{
-		[branch] if (!fresh)
-		{
-			const float before = BeforeAt(int2(texel));
-			kind = SDDecodeKind(before);
-			height = SDDecodeHeight(before) * SurfaceResponse[kind].w;
-		}
-		else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5)
-		{
-			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) * (1.0 / FIELD_TEXELS);
+		const float weight = SDMaterialWeight(material, kind) * SurfaceResponse[kind].x;
+		weightSum += weight;
+		terrainKeep += weight * SurfaceResponse[kind].w;
+		const float rimWeight = SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
+		rimWeightSum += rimWeight;
+		rimKeep += rimWeight * SurfaceResponse[kind].w;
+		terrainSlope += weight * (kind == 0 ? Shape.w : GroundReposeSlope[kind]);
+		terrainRepose += weight * GroundReposeRate[kind];
+		terrainRimLimit += SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
+	}
+	const float invWeight = weightSum > 0.0 ? rcp(weightSum) : 0.0;
+	const float2 retention = float2(SurfaceResponse[0].w, terrainKeep * invWeight);
+	const float rimRetention = rimWeightSum > 0.0 ? rimKeep / rimWeightSum : 0.0;
+	float2 height = 0.0;
+	if (!clear) {
+		if (!fresh) {
+			height = BeforeAt(int2(texel));
+			height *= float2(retention.x, height.y > 0.0 ? rimRetention : retention.y);
+		} else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
+			const float2 coarseTexel = ((windowPosition + Coarse.xy) * Coarse.z + float2(OriginCell.zw) + 0.5) / FIELD_TEXELS;
 			height = CoarseField.SampleLevel(FieldSampler, coarseTexel, 0);
-			kind = height == 0.0 ? SD_SNOW : SDDecodeKind(SDDominantPackedValue(CoarseField, coarseTexel * FIELD_TEXELS));
-			if (SurfaceResponse[kind].w == 0.0)
-				height = 0.0;
 		}
 	}
 
-	float target = 0.0;
-	uint targetKind = SD_SNOW;
-	float snowCover = -1.0;
-	float raise = -1.0;
+	// Do not reinterpret signed flat prints as raised-blanket history (or vice versa).
+	if (BlanketShape.y > 0.5)
+		height.x = 0.0;
+	float2 target = 0.0;
 	float churn = 0.0;
 	float rimNoise = 0.0;
 	float melt = 0.0;
@@ -165,7 +184,6 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float4 surface = StampSurface[i];
 		if (surface.w == -1.0)
 			continue;
-		const bool groundOnly = surface.w == -2.0;
 
 		const float halfLength = max(stamp.z, 1e-3);
 		const float distance = StampDistance(SweptDelta(windowPosition, stamp.xy, motion.xy), stamp, shape);
@@ -190,88 +208,100 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 			rim = shape.w * bump * bump;
 		}
 
-		const uint ground = surface.z > 1.5 ? min((uint)(surface.z - 1.0), 7u) : SD_SNOW;
-		const float4 response = SurfaceResponse[ground];
-		float groundPress = 0.0;
-		float groundRim = 0.0;
-		if (ground != SD_SNOW && response.x > 0.0) {
-			const float groundDistance = distance / max(response.y, 0.25);
-			groundPress = 1.0 - smoothstep(halfLength * GroundShoulder[ground], halfLength, groundDistance);
-			if (shape.w > 0.0 && rimSpan > 0.0) {
-				const float u = (groundDistance - halfLength) / (groundDistance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
-				const float bump = saturate(1.0 - u * u);
-				groundRim = shape.w * bump * bump;
-			}
-		}
-		if (press <= 0.0 && rim <= 0.0 && groundPress <= 0.0 && groundRim <= 0.0)
-			continue;
-
 		if (!noiseReady) {
 			noiseReady = true;
 			churn = Shape.z > 0.0 ? ChurnNoise(worldPosition) : 0.0;
 			rimNoise = Shape.y > 0.0 ? FractalNoise(worldPosition, 9.0) : 0.0;
 		}
-		if (snowCover < 0.0)
-			snowCover = SnowCoverAt(worldPosition, windowPosition, surface.x, surface.y);
+		const bool wade = surface.w > 0.5;
+		const float clearance = wade ? surface.w - 1.0 : motion.z;
+		const float snowDepth = stamp.w * press * max(1.0 + Shape.z * churn, 0.0);
+		const float snowRim = rim * max(1.0 + Shape.y * rimNoise, 0.0) * saturate(raise / max(BlanketShape.x, 0.001));
+		const bool canCarve = wade || motion.w > 0.0;
+		const float carve = canCarve ? max(raise - max(clearance, 0.0), 0.0) * press : 0.0;
+		const float demand = carve + snowDepth;
+		float blanketProfile = 0.0;
+		if (raise > 0.0 && clearance < raise + 2.0)
+			blanketProfile = demand > snowRim ? -min(demand - snowRim, raise) : snowRim - demand;
+		else if (flatSnow > 0.0 && !wade && clearance <= 2.0)
+			blanketProfile = flatSnow * (rim * max(1.0 + Shape.y * rimNoise, 0.0) - snowDepth);
 
-		const float snow = max(motion.z, snowCover);
-		// motion.w is the global blanket height; carving past the local raise leaves a negative field on bare ground.
-		float carve = motion.w;
-		[branch] if (surface.w > 0.5 || carve > 0.0)
-		{
-			if (raise < 0.0)
-				raise = RaiseAt(worldPosition, FieldSampler);
-			carve = surface.w > 0.5 ? max(raise - (surface.w - 1.0), 0.0) : min(carve, raise);
+		// Only a contact reaching the base can create new terrain displacement.
+		const float reachBase = raise <= 0.0 ? 1.0 : (canCarve ? saturate((max(demand - snowRim, -height.x) - raise) / max(snowDepth, 0.001)) : 0.0);
+		float terrainProfile = 0.0;
+		if (!wade && clearance <= 2.0 && weightSum > 0.0 && (raise <= 0.0 || reachBase > 0.0)) {
+			[unroll] for (uint kind = 0; kind < 7; ++kind)
+			{
+				const float weight = SDMaterialWeight(material, kind);
+				const float4 response = SurfaceResponse[kind];
+				if (weight <= 0.0 || response.x <= 0.0 || (surface.z > 1.5 && kind != 0))
+					continue;
+				const float groundDistance = distance / max(response.y, 0.25);
+				const float groundPress = 1.0 - smoothstep(halfLength * GroundShoulder[kind], halfLength, groundDistance);
+				float groundRim = 0.0;
+				if (shape.w > 0.0 && rimSpan > 0.0) {
+					const float u = (groundDistance - halfLength) / (groundDistance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
+					const float bump = saturate(1.0 - u * u);
+					groundRim = shape.w * bump * bump;
+				}
+				terrainProfile += weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
+											   stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
+			}
+			terrainProfile *= reachBase * (1.0 - flatSnow);
 		}
-		if (groundOnly && snow >= 0.5)
-			continue;
-		const float snowProfile = groundOnly ? 0.0 : (rim * max(1.0 + Shape.y * rimNoise, 0.0) - stamp.w * press * max(1.0 + Shape.z * churn, 0.0)) * snow - carve * press;
-		const float groundProfile = ground == SD_SNOW ? 0.0 :
-		                                                (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[ground] * rimNoise, 0.0) -
-															stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[ground] * churn, 0.0)) *
-		                                                    (1.0 - saturate(snow));
-		const float profile = snowProfile + groundProfile;
-		if (abs(profile) > abs(target)) {
-			target = profile;
-			targetKind = ground != SD_SNOW && snow < 0.5 && abs(groundProfile) > 0.0 ? ground : SD_SNOW;
-		}
+		if (abs(blanketProfile) > abs(target.x))
+			target.x = blanketProfile;
+		if (abs(terrainProfile) > abs(target.y))
+			target.y = terrainProfile;
 	}
 
-	if (target != 0.0 && kind != targetKind && abs(target) >= 0.02) {
-		height = 0.0;
-		kind = targetKind;
-	}
-	if (target < 0.0 && target < height) {
-		height = target;
-		kind = targetKind;
-	} else if (target > 0.0 && target > height && height >= 0.0) {
-		height = target;
-		kind = targetKind;
-	}
-
-	[branch] if (melt > 0.0 && Coarse.w > 0.0 && kind == SD_SNOW)
+	[unroll] for (uint channel = 0; channel < 2; ++channel)
 	{
+		if (target[channel] < 0.0 && target[channel] < height[channel])
+			height[channel] = target[channel];
+		else if (target[channel] > 0.0 && target[channel] > height[channel] && height[channel] >= 0.0)
+			height[channel] = target[channel];
+	}
+
+	if (melt > 0.0 && Coarse.w > 0.0) {
 		const float remains = pow(max(1.0 - melt, 0.0), Coarse.w);
-		height = meltFloor + (height - meltFloor) * remains;
+		if (flatMode)
+			height.x *= remains;
+		else
+			height.x = max(meltFloor, -raise) + (height.x - max(meltFloor, -raise)) * remains;
+		// Melt the estimated snow share of the actual response, not its raw texture weight.
+		const float snowShare = height.y > 0.0 ? (rimWeightSum > 0.0 ? material.first.x * SurfaceResponse[0].z / rimWeightSum : 0.0) : material.first.x * SurfaceResponse[0].x * invWeight;
+		height.y *= lerp(1.0, remains, saturate(snowShare));
 	}
 
-	[branch] if (!clear && !fresh && target == 0.0 && Options.w > 0.0)
-	{
-		const float maxStep = cellSize * (kind == SD_SNOW ? Shape.w : GroundReposeSlope[kind]);
-		const float v0 = BeforeAt(int2(texel) + int2(-1, 0));
-		const float v1 = BeforeAt(int2(texel) + int2(1, 0));
-		const float v2 = BeforeAt(int2(texel) + int2(0, -1));
-		const float v3 = BeforeAt(int2(texel) + int2(0, 1));
-		const float n0 = v0 != 0.0 && SDDecodeKind(v0) != kind ? height : SDDecodeHeight(v0) * SurfaceResponse[kind].w;
-		const float n1 = v1 != 0.0 && SDDecodeKind(v1) != kind ? height : SDDecodeHeight(v1) * SurfaceResponse[kind].w;
-		const float n2 = v2 != 0.0 && SDDecodeKind(v2) != kind ? height : SDDecodeHeight(v2) * SurfaceResponse[kind].w;
-		const float n3 = v3 != 0.0 && SDDecodeKind(v3) != kind ? height : SDDecodeHeight(v3) * SurfaceResponse[kind].w;
-		float pull = sign(n0 - height) * max(abs(n0 - height) - maxStep, 0.0);
+	if (!clear && !fresh && Options.w > 0.0) {
+		const float2 maxStep = cellSize * float2(Shape.w, terrainSlope * invWeight);
+		float2 n0 = BeforeAt(int2(texel) + int2(-1, 0));
+		n0 *= float2(retention.x, n0.y > 0.0 ? rimRetention : retention.y);
+		float2 n1 = BeforeAt(int2(texel) + int2(1, 0));
+		n1 *= float2(retention.x, n1.y > 0.0 ? rimRetention : retention.y);
+		float2 n2 = BeforeAt(int2(texel) + int2(0, -1));
+		n2 *= float2(retention.x, n2.y > 0.0 ? rimRetention : retention.y);
+		float2 n3 = BeforeAt(int2(texel) + int2(0, 1));
+		n3 *= float2(retention.x, n3.y > 0.0 ? rimRetention : retention.y);
+		float2 pull = sign(n0 - height) * max(abs(n0 - height) - maxStep, 0.0);
 		pull += sign(n1 - height) * max(abs(n1 - height) - maxStep, 0.0);
 		pull += sign(n2 - height) * max(abs(n2 - height) - maxStep, 0.0);
 		pull += sign(n3 - height) * max(abs(n3 - height) - maxStep, 0.0);
-		height += pull * 0.25 * saturate(Options.w * GroundReposeRate[kind]);
+		const float2 reposeStep = saturate(Options.w * float2(BlanketShape.y > 0.5 ? 0.0 : 1.0, terrainRepose * invWeight));
+		height += pull * 0.25 * reposeStep * float2(target.x == 0.0 ? 1.0 : 0.0, target.y == 0.0 ? 1.0 : 0.0);
 	}
 
-	Field[texel] = clear || SurfaceResponse[kind].w == 0.0 ? 0.0 : SDPackSurface(height, kind);
+	// Only measured physical loss can erase history. Never clamp to the camera fade.
+	if (flatMode) {
+		if (blanketKnown && flatSnow <= 0.0)
+			height.x = 0.0;
+		else
+			height.x = clamp(height.x, -64.0 * (1.0 + Shape.z), 64.0 * (1.0 + Shape.y));
+	} else if (blanketKnown)
+		height.x = raise > 0.0 ? max(height.x, -raise) : 0.0;
+	else if (BlanketShape.x <= 0.0)
+		height.x = 0.0;
+	height.y = clamp(height.y, -64.0 * (1.0 + Shape.z) * weightSum, 64.0 * (1.0 + Shape.y) * terrainRimLimit);
+	Field[texel] = clear ? float2(0.0, 0.0) : height;
 }

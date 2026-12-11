@@ -5251,7 +5251,7 @@
     "feature.snow_deformation.lifetime_tooltip": "脚印回填至其深度十分之一所需的秒数。下雪时回填更快。",
     "feature.snow_deformation.name": "积雪形变",
     "feature.snow_deformation.sink_actors": "陷入脚印",
-    "feature.snow_deformation.sink_actors_tooltip": "在没有雪毯时，将站在脚印中的角色下移脚印深度，以免他们浮在脚印上方。",
+    "feature.snow_deformation.sink_actors_tooltip": "仅当最终变形表面低于原始碰撞地形时降低角色位置，包括完全压实的雪毯。",
     "feature.snow_deformation.snow_drag": "积雪减速滚动物品",
     "feature.snow_deformation.snow_drag_strength": "阻力强度",
     "feature.snow_deformation.snow_drag_tooltip": "埋在雪堆中的物品会减速并更快停止滚动。需要雪毯高度大于零。",
