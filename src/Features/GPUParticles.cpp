@@ -6,6 +6,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "Utils/DevBenchUx.h"
 
 #define I18N_KEY_PREFIX "feature.gpu_particles."
 
@@ -244,6 +245,41 @@ void GPUParticles::EarlyPrepass()
 	context->CSSetConstantBuffers(0, 1, &noCb);
 	context->CSSetShader(nullptr, nullptr, 0);
 	++frameIndex;
+}
+
+void GPUParticles::RegisterUxActions()
+{
+	FEATURE_COMMAND("spawn",
+		"Start one effect of an emitter preset. Args: preset (an [Emitter] Name), position [x, y, z] in world units (default: 150 units ahead of the player, 50 up), seconds (default: until cleared).",
+		[](Feature* a_self, const json& a_args) {
+			auto* self = static_cast<GPUParticles*>(a_self);
+			GPUParticlesRuntime::SpawnRequest request;
+			request.presetName = a_args.value("preset", std::string{});
+			request.durationSeconds = a_args.value("seconds", -1.0f);
+			if (const auto position = a_args.find("position"); position != a_args.end() && position->is_array() && position->size() == 3) {
+				for (size_t axis = 0; axis < 3; ++axis)
+					request.worldPos[axis] = position->at(axis).get<float>();
+			} else if (const auto* player = globals::game::player) {
+				const auto origin = player->GetPosition();
+				const float heading = player->GetAngleZ();
+				request.worldPos[0] = origin.x + 150.0f * std::sin(heading);
+				request.worldPos[1] = origin.y + 150.0f * std::cos(heading);
+				request.worldPos[2] = origin.z + 50.0f;
+			}
+			if (self->kernel.Spawn(std::move(request)) == GPUParticlesRuntime::kInvalidToken)
+				logger::warn("[GPU Particles] devbench spawn: no preset of that name, or no free effect slot");
+		});
+	FEATURE_COMMAND("clear", "Stop every running effect and empty the particle pool.", [](Feature* a_self, const json&) {
+		static_cast<GPUParticles*>(a_self)->kernel.ResetAll();
+	});
+	FEATURE_RENDER_QUERY("status", "Return the loaded emitter presets, the live effects and the pool size.", [](const Feature* a_self, const json&) -> json {
+		const auto* self = static_cast<const GPUParticles*>(a_self);
+		json presets = json::array();
+		const auto registry = self->kernel.Archetypes();
+		for (size_t index = 0; index < registry->Size(); ++index)
+			presets.push_back(registry->At(index).name);
+		return { { "presets", presets }, { "liveEffects", self->kernel.Live().size() }, { "poolSlots", kPoolSlots }, { "spawnBudget", kSpawnBudget } };
+	});
 }
 
 void GPUParticles::OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget)

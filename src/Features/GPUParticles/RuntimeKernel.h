@@ -130,6 +130,9 @@ namespace GPUParticlesRuntime
 
 		size_t Size() const noexcept { return items_.size(); }
 
+		/** @brief The preset at @p a_index, which must be below Size(). */
+		const ArchetypeSummary& At(size_t a_index) const noexcept { return items_[a_index]; }
+
 	private:
 		struct NameHash
 		{

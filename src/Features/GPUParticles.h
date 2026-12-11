@@ -22,6 +22,7 @@ struct GPUParticles : Feature
 	virtual void EarlyPrepass() override;
 	virtual void OnSceneTransitionReset(bool a_opening) override;
 	virtual void OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget) override;
+	virtual void RegisterUxActions() override;
 
 	/** @brief Replaces the emitter presets; every running effect stops and the pool is wiped. Render thread only. */
 	void SetPresets(std::vector<GPUParticlesRuntime::ArchetypeSummary> a_summaries, std::vector<GPUParticlesRuntime::EmitterParams> a_params);
