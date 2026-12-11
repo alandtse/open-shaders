@@ -5439,6 +5439,8 @@
     "feature.tree_wind.near_scale": "Near-Band Sway",
     "feature.tree_wind.near_scale_tooltip": "Sway of the LOD trees right next to the loaded trees, to match their animation.",
     "feature.tree_wind.old_plugin_installed": "The Windswept Tree LOD plugin (K747_LodWind.dll) is installed. This feature replaces it: remove Windswept Tree LOD to use it.",
+    "feature.tree_wind.preset": "Preset",
+    "feature.tree_wind.preset_custom": "Custom",
     "feature.tree_wind.preset_default": "Default",
     "feature.tree_wind.preset_gentle": "Gentle",
     "feature.tree_wind.preset_windy": "Windy",

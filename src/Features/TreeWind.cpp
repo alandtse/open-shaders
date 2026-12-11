@@ -7,6 +7,9 @@
 #include "Globals.h"
 #include "RE/B/BGSDistantObjectBlock.h"
 #include "State.h"
+#include "Utils/UI.h"
+
+#include <array>
 
 #define I18N_KEY_PREFIX "feature.tree_wind."
 
@@ -60,14 +63,17 @@ void TreeWind::DrawSettings()
 	ImGui::Text("%s", std::vformat(T(TKEY("status_shapes"), "Tree LOD shapes with bend data: {}"), std::make_format_args(shapeCount)).c_str());
 
 	ImGui::SeparatorText(T(TKEY("presets"), "Presets"));
-	if (ImGui::Button(T(TKEY("preset_gentle"), "Gentle")))
-		ApplyPreset(Preset::Gentle);
-	ImGui::SameLine();
-	if (ImGui::Button(T(TKEY("preset_default"), "Default")))
-		ApplyPreset(Preset::Default);
-	ImGui::SameLine();
-	if (ImGui::Button(T(TKEY("preset_windy"), "Windy")))
-		ApplyPreset(Preset::Windy);
+	const std::array<const char*, 3> presetLabels = {
+		T(TKEY("preset_gentle"), "Gentle"),
+		T(TKEY("preset_default"), "Default"),
+		T(TKEY("preset_windy"), "Windy"),
+	};
+	Util::DrawPresetCombo(
+		T(TKEY("preset"), "Preset"),
+		TreeWindPresets::Match(settings),
+		presetLabels,
+		T(TKEY("preset_custom"), "Custom"),
+		[this](int index) { ApplyPreset(static_cast<Preset>(index)); });
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("presets_tooltip"), "Set the sway, speed, flutter and gust values. Distances and weather thresholds stay as they are."));
 	}
@@ -150,42 +156,7 @@ void TreeWind::RestoreDefaultSettings()
 
 void TreeWind::ApplyPreset(Preset a_preset)
 {
-	const Settings defaults{};
-	settings.Amplitude = defaults.Amplitude;
-	settings.BaseSpeed = defaults.BaseSpeed;
-	settings.WindSpeedGain = defaults.WindSpeedGain;
-	settings.BendExponent = defaults.BendExponent;
-	settings.TreeSpread = defaults.TreeSpread;
-	settings.Flutter = defaults.Flutter;
-	settings.FlutterShare = defaults.FlutterShare;
-	settings.FlutterSpeed = defaults.FlutterSpeed;
-	settings.GustStrengthCalm = defaults.GustStrengthCalm;
-	settings.GustRarityCalm = defaults.GustRarityCalm;
-	settings.GustStrengthStorm = defaults.GustStrengthStorm;
-	settings.GustRarityStorm = defaults.GustRarityStorm;
-
-	switch (a_preset) {
-	case Preset::Gentle:
-		settings.Amplitude = 25.0f;
-		settings.BaseSpeed = 0.15f;
-		settings.Flutter = 0.15f;
-		settings.FlutterShare = 0.4f;
-		settings.GustStrengthCalm = 0.25f;
-		settings.GustStrengthStorm = 1.0f;
-		settings.GustRarityStorm = 10.0f;
-		break;
-	case Preset::Windy:
-		settings.Amplitude = 55.0f;
-		settings.BaseSpeed = 0.27f;
-		settings.Flutter = 0.35f;
-		settings.FlutterShare = 0.8f;
-		settings.GustStrengthCalm = 1.0f;
-		settings.GustRarityCalm = 20.0f;
-		settings.GustStrengthStorm = 2.5f;
-		break;
-	case Preset::Default:
-		break;
-	}
+	TreeWindPresets::Apply(a_preset, settings);
 }
 
 struct TreeWind::Hooks
