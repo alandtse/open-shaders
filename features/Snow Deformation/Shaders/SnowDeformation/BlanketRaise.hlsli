@@ -15,14 +15,18 @@ float RaiseFadeAt(float2 worldPosition)
 // Unknown cells are not evidence of melted snow (e.g. during grid scrolling).
 float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, SDMaterial material, out bool known, out float procedural)
 {
-	const float2 cell = worldPosition * (1.0 / BLANKET_CELL);
-	const int2 inside = (int2)floor(cell) - BlanketCell.xy;
+	precise float2 cell = worldPosition * (1.0 / BLANKET_CELL);
+	const int2 worldCell = (int2)floor(cell);
+	const int2 inside = worldCell - BlanketCell.xy;
 	known = false;
 	procedural = 0.0;
 	float raise = 0.0;
 	[branch] if (MaterialOrigin.w > 0.5 && all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
 	{
-		const float2 cellPosition = SDWrappedGridCell(worldPosition, float2(0.0, 0.0), BLANKET_CELL, BLANKET_TEXELS);
+		// Reuse the floored cell from the validity check. Clear the ring-index
+		// bits to obtain the period origin, retaining the fractional cell.
+		const int2 periodOrigin = worldCell & ~(BLANKET_TEXELS - 1);
+		precise float2 cellPosition = cell - float2(periodOrigin);
 		const float4 data = BlanketRaise.SampleLevel(raiseSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
 		known = data.w >= 0.999 && material.valid > 0.5;
 		procedural = material.valid * saturate(data.z) * (1.0 - material.first.x);
