@@ -148,6 +148,12 @@ namespace ShadowCasterManager
 		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Pinned);
 	}
 
+	/// How far flicker moves the point a light's shadow is drawn from: nowhere in the pinned flicker mode.
+	static float ShadowMovementAmplitude(RE::NiLight* ni)
+	{
+		return ShadowsFromRest() ? 0.0f : FlickerMovementAmplitude(ni);
+	}
+
 	/// Where a light's shadow is drawn from: the rest position in the pinned flicker mode, so a fixture's shadow holds still while
 	/// the light flickers; the live position otherwise, which the warped mode reprojects the cached shadow to.
 	static RE::NiPoint3 ShadowOrigin(RE::NiLight* ni)
@@ -916,6 +922,14 @@ namespace ShadowCasterManager
 		       SplitBakeWithin(atRest, ShadowOrigin(ni), atRest ? RestOrigin(ni) : RE::NiPoint3{}, st.bakePos, st.bakeRest, kSplitPositionToleranceSq);
 	}
 
+	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
+	/// an unwarped copy would then draw the shadow from where the flame was.
+	static bool BakeBeyondCopyTolerance(RE::BSShadowLight* light, const SplitState& st)
+	{
+		auto* ni = light->light.get();
+		return ni && ShadowOrigin(ni).GetSquaredDistance(st.bakePos) > kSplitPositionToleranceSq;
+	}
+
 	/// Factor taking baked depth (normalised by the bake radius) to the live radius.
 	static float StaticDepthScale(RE::BSShadowLight* light, const SplitState& st)
 	{
@@ -1394,6 +1408,12 @@ namespace ShadowCasterManager
 						st->fullThisFrame = true;
 					}
 				}
+				// Past the copy tolerance only a reprojection can seed the tile, and a movers-only accumulate cannot add
+				// the still casters back, so a light that cannot be reprojected renders full.
+				if (mode == CasterPass::DynamicOnly && BakeBeyondCopyTolerance(light, *st) && !PrepareStaticWarp(slotIndex)) {
+					mode = CasterPass::All;
+					st->fullThisFrame = true;
+				}
 				bool staleOnlyBake = false;
 				if (mode == CasterPass::StaticOnly) {
 					const bool poseMatches = st->bakePoseValid && SplitPoseMatches(light, *st);
@@ -1449,7 +1469,7 @@ namespace ShadowCasterManager
 				s_visitSteadyCenter = st->bakeRest;
 				s_visitSteadyRadius = std::numeric_limits<float>::max();
 				if (auto* ni = light->light.get(); ni && st->bakePoseValid && TolerantSplit())
-					s_visitSteadyRadius = SteadyBakeReach(st->bakeRadius, FlickerRadiusBand(FlickerIntensityAmplitude(ni)), FlickerMovementAmplitude(ni), kSplitRadiusTolerance);
+					s_visitSteadyRadius = SteadyBakeReach(st->bakeRadius, FlickerRadiusBand(FlickerIntensityAmplitude(ni)), ShadowMovementAmplitude(ni), kSplitRadiusTolerance);
 				s_visitBakeEpoch = st->bakeEpoch;
 			}
 			if (!repeatThisFrame)
@@ -1526,7 +1546,7 @@ namespace ShadowCasterManager
 					st->rimDiffers = false;
 				} else if (auto* ni = light->light.get(); ni && !skipAccumulate) {
 					const float radius = ni->GetLightRuntimeData().radius.x;
-					const float movement = FlickerMovementAmplitude(ni);
+					const float movement = ShadowMovementAmplitude(ni);
 					st->rimDiffers = SharedRimHash(s_visitRim, st->bakeRadius, radius, movement) != SharedRimHash(st->bakedRim, st->bakeRadius, radius, movement);
 					rimUntested = RimPastSharedReach(st->bakedRim, st->bakeRadius, radius, movement);
 				}
@@ -1806,18 +1826,9 @@ namespace ShadowCasterManager
 
 	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy);
 
-	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
-	/// an unwarped copy would then draw the shadow from where the flame was.
-	static bool BakeBeyondCopyTolerance(RE::BSShadowLight* light, const SplitState& st)
-	{
-		auto* ni = light->light.get();
-		return ni && ShadowOrigin(ni).GetSquaredDistance(st.bakePos) > kSplitPositionToleranceSq;
-	}
-
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
-	/// warped flicker mode, otherwise copied (rescaled for radius drift). False when the reprojection
-	/// failed and the bake stands too far off to copy, which leaves the tile unseeded.
-	static bool SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, SplitState& st)
+	/// warped flicker mode, otherwise copied (rescaled for radius drift).
+	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
 	{
 		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
 			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
@@ -1825,14 +1836,9 @@ namespace ShadowCasterManager
 			float liveProj[16], liveInv[16];
 			if (ni && GetLightProjection(light, liveProj, liveInv) &&
 				WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
-				return true;
-			// An unwarped copy only matches near the bake pose, so the bake is judged at the live flame until the next one.
-			st.bakeInvProjValid = false;
-			if (BakeBeyondCopyTolerance(light, st))
-				return false;
+				return;
 		}
 		CopyStaticTileToLive(slot, StaticDepthScale(light, st));
-		return true;
 	}
 
 	// Run UpdateCamera + EnableLight + the validity scan in one SEH region: EnableLight can read a
@@ -4471,19 +4477,16 @@ namespace ShadowCasterManager
 							GetSlotStaticState(i, compositeHash, compositeValid, &compositeEmpty);
 							// Real content = a non-blank static seed, or movers this frame.
 							// Neither means this frame draws a flat tile: hold prior content instead.
-							bool composedContent =
+							const bool composedContent =
 								(compositeValid && !compositeEmpty) || st.sawDynamicLastAccum;
 							AtlasTileTexels liveTile{};
-							const bool heldContent = GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
-							bool compositeKeepPrior = !composedContent && heldContent;
+							const bool compositeKeepPrior = !composedContent &&
+							                                GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
 							s_budget.BeginLight(e.Light, 1);
-							// seed the tile with cached static depth
-							if (compositeValid && !compositeKeepPrior && !SeedLiveTileFromStatic(i, e.Light, st)) {
-								compositeValid = false;
-								composedContent = st.sawDynamicLastAccum;
-								compositeKeepPrior = !composedContent && heldContent;
-							}
-							if (!compositeValid) {
+							if (compositeValid) {
+								if (!compositeKeepPrior)
+									SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
+							} else {
 								if (!compositeKeepPrior)
 									ClearSlotTile(i);
 								st.bakeQueued = true;
@@ -4492,7 +4495,7 @@ namespace ShadowCasterManager
 							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
-							if ((!rendered || !composedContent) && !compositeValid && !compositeKeepPrior)
+							if (!rendered && !compositeValid && !compositeKeepPrior)
 								InvalidateSlotTileContent(i);
 							// A movers-only frame (invalid seed) must not swap a staged promotion
 							// in: keep sampling the old complete tile until a seeded composite lands.

@@ -716,6 +716,9 @@ namespace ShadowCasterManager
 	/// depthScale (bake radius / live radius) so it stays valid under radius flicker.
 	void CopyStaticTileToLive(int32_t poolSlot, float depthScale);
 
+	/// Readies the shaders and buffers WarpStaticTileToLive needs for the slot's tile. False when one cannot be made.
+	bool PrepareStaticWarp(int32_t poolSlot);
+
 	/// Reprojects the slot's static tile (baked at the pose given by invBake, normalised by
 	/// bakeRadius) onto the light's current pose (liveProj, liveRadius) and writes it into the
 	/// live tile. isOmni: 2 = dual paraboloid, 1 = hemisphere. Returns false when unavailable.
