@@ -525,7 +525,14 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		// Night Eye per-draw masks and actor affiliation. Keep these in the high reserved
+		// feature bits; the ExtraShaderDescriptor high bits are already occupied.
+		NightEyeEyeshine = 1u << 31,
+		NightEyeMask = 1u << 30,
+		NightEyeActor = 1u << 29,
+		NightEyeEnemy = 1u << 28,
+		NightEyeAlly = 1u << 27,
 	};
 
 	bool inWorld = false;

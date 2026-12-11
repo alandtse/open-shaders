@@ -1312,6 +1312,9 @@ bool UseSkylightingShadowVisibility()
 #	include "Common/SceneAmbient.hlsli"
 
 #	include "Common/LightingEval.hlsli"
+#	if defined(NIGHT_EYE)
+#		include "NightEye/NightEye.hlsli"
+#	endif
 #	if defined(CHARACTER_RAIN_SURFACE)
 #		include "WetnessEffects/CharacterRainLighting.hlsli"
 #	endif
@@ -4200,6 +4203,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	radianceSpecularColor *= Color::PBRLightingScale;
 #		endif
 	indirectLobeWeights.diffuse *= Color::PBRLightingScale;
+#	endif
+
+#	if defined(NIGHT_EYE)
+#		include "NightEye/LightingPS.hlsli"
 #	endif
 
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
