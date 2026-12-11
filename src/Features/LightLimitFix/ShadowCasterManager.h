@@ -447,9 +447,6 @@ namespace ShadowCasterManager
 		/// The light reaches the player: ranked first and exempt from the redraw budget.
 		bool playerProtected{ false };
 
-		/// The light reaches the player, kept past the protection cap: its shadow follows the moving player's pose.
-		bool shadesPlayer{ false };
-
 		/// Last frame another actor within reach changed shape: a tile sampled before it shows that body's old pose.
 		int32_t actorMotionFrame{ -1 };
 
@@ -527,7 +524,6 @@ namespace ShadowCasterManager
 			lastRenderedPos = { 0.0f, 0.0f, 0.0f };
 			lastImportance = 0.0f;
 			playerProtected = false;
-			shadesPlayer = false;
 			actorMotionFrame = -1;
 			lastGeomHash = 0;
 			pendingGeomHash = 0;

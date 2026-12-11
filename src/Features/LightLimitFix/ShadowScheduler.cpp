@@ -1417,7 +1417,7 @@ namespace ShadowCasterManager
 
 	static bool NeedsPlayerPose(const LightEntry& entry)
 	{
-		return entry.shadesPlayer && s_lastPlayerMotionFrame >= 0 &&
+		return entry.playerProtected && s_lastPlayerMotionFrame >= 0 &&
 		       GetSampledCasterFrame(entry.Index) < s_lastPlayerMotionFrame && PlayerWithinLightRadius(entry.Light, kPlayerCasterReachUnits);
 	}
 
@@ -1978,9 +1978,6 @@ namespace ShadowCasterManager
 
 		/// Reaches the player: ranked ahead of every other candidate.
 		bool playerProtected{ false };
-
-		/// Reaches the player, never cleared by the protection cap.
-		bool shadesPlayer{ false };
 	};
 
 	/// Q1: independent sphere-vs-frustum test, compared against the engine's
@@ -2326,8 +2323,7 @@ namespace ShadowCasterManager
 				auto& c = candidates.emplace_back();
 				c.light = l;
 				c.sun = false;
-				c.shadesPlayer = ShadowsPlayer(l);
-				c.playerProtected = c.shadesPlayer;
+				c.playerProtected = ShadowsPlayer(l);
 				float impact = 1.0f;
 				{
 					ZoneScopedN("SCM::ScoreCandidates::LightScore");
@@ -2962,7 +2958,6 @@ namespace ShadowCasterManager
 						if (c.light == e.Light) {
 							e.lastScore = c.score;
 							e.playerProtected = c.playerProtected;
-							e.shadesPlayer = c.shadesPlayer;
 							break;
 						}
 					}
