@@ -55,9 +55,6 @@ namespace ShadowCasterManager
 	extern bool s_externalConflict;
 	extern std::string s_conflictMessage;
 
-	// Per-frame slot count claimed by engine focus shadow renderer.
-	extern int s_focusShadowSlots;
-
 	// Width of vanilla shadow-caster bitmasks.
 	inline constexpr uint32_t kShadowMaskBits = 32u;
 
@@ -354,9 +351,6 @@ namespace ShadowCasterManager
 	// Slot allocator module (ShadowSlotAllocator.cpp)
 	// ---------------------------------------------------------------------
 
-	inline constexpr int32_t kFocusShadowBaseSlotIndex = 4;
-	inline constexpr int32_t kFocusShadowMaxSlots = 4;
-
 	extern std::int32_t s_initialShadowMapResolution;
 
 	/// VRAM allocation verdict vs DXGI budget limits.
@@ -542,8 +536,6 @@ namespace ShadowCasterManager
 	/// True while interior cell BSPortalGraph is transitionally null.
 	bool IsPortalGraphTransitioning();
 
-	/// Engine count of focus shadow actors.
-	int GetFocusShadowActorCount();
 	bool GetSunBool2();
 
 	/// Recomputes cached shadow-cull distance from settings.
@@ -552,7 +544,6 @@ namespace ShadowCasterManager
 	/// Couples shadow-cull distance to light fade-out distance.
 	void ApplyShadowToLightFadeMatch();
 
-	bool* GetFocusShadowSelected();
 	uint64_t* GetSunPtr();
 	uint32_t* GetAccumLightSlot();
 	uint32_t* GetMaskIndex();
@@ -567,8 +558,6 @@ namespace ShadowCasterManager
 	float GetVRDRSHeightRatio();
 
 	// Engine function wrappers
-	void GameSetupFocusShadowAccumulators(RE::BSShadowLight* light);
-	void GameSetupFocusShadowMaps(RE::BSShadowLight* light, RE::NiCamera* cam);
 	void GameEnableLight(RE::ShadowSceneNode* ssn, RE::BSLight* light);
 	void GameSetShadowCasterSlot(RE::ShadowSceneNode* ssn, RE::BSLight* light, uint32_t index, uint32_t unk);
 	void GameClearPortalVisibility(RE::BSPortalGraphEntry* entry);

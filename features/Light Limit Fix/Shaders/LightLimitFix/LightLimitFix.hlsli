@@ -173,49 +173,6 @@ namespace LightLimitFix
 			shadow = lerp(shadow, shadowBlend, cascadeSelect);
 		}
 
-		// Focus shadows: high-resolution actor shadows the engine renders to
-		// kSHADOWMAPS slices [kFocusShadowBaseSlotIndex .. +FocusShadowCount).
-		// Each focus matrix projects worldPositionWS into the actor's clip
-		// space; pixels outside [0,1] UV or [0,1] depth aren't covered and
-		// contribute no occlusion. Combine via min() so any occluding actor
-		// wins. Without this, the player's own shadow vanishes when LLF is
-		// on (the cascade has it at lower resolution; focus made it visible).
-		//
-		// Guards:
-		// - SharedData::lightLimitFixSettings.ShadowMapSlots bounds the slice
-		//   index so we never sample past the texture's allocated array size
-		//   (a real concern with ShadowLightCount < 8 in extended mode).
-		// - focusClip.w > EPSILON_DIVISION avoids div-by-zero NaN when the focus
-		//   matrix hasn't been populated yet (first frame of a scene load
-		//   before the engine's RenderShadowmaps has run the focus loop).
-		const uint focusShadowCount = DirectionalShadowLights[0].FocusShadowCount;
-		[unroll] for (uint fi = 0; fi < 4; fi++)
-		{
-			[branch] if (fi >= focusShadowCount) break;
-			const uint focusSlice = 4 + fi;  // kFocusShadowBaseSlotIndex
-			[branch] if (focusSlice >= SharedData::lightLimitFixSettings.ShadowMapSlots) break;
-			float4 focusClip = mul(DirectionalShadowLights[0].FocusShadowProj[fi], float4(worldPositionWS, 1));
-			[branch] if (focusClip.w <= EPSILON_DIVISION) continue;
-			focusClip.xyz /= focusClip.w;
-			float2 focusUV = focusClip.xy * 0.5 + 0.5;
-			[branch] if (all(focusUV >= 0.0) && all(focusUV <= 1.0) && focusClip.z >= 0.0 && focusClip.z <= 1.0)
-			{
-				float focusDepth = focusClip.z - DirectionalBias;
-				float focusVis = 0.0;
-				[loop] for (int fs = 0; fs < 8; fs++)
-				{
-					float2 fsOffset = mul(Random::SpiralSampleOffsets8[fs], rotationMatrix);
-					float2 fsUV = focusUV + fsOffset * PCFRadius2D;
-					focusVis += dot(float4(ShadowMaps.GatherRed(LinearSampler, float3(saturate(fsUV), focusSlice)) > focusDepth), 0.25);
-				}
-				focusVis /= 8.0;
-				shadow = min(shadow, focusVis);
-				// Fully occluded -- remaining focus actors can only multiply
-				// by zero, so skip their 8-tap GatherRed work on this pixel.
-				[branch] if (shadow <= 0.0) break;
-			}
-		}
-
 		// Within cascade 1's far edge, fade LLF's PCF out before data ends.
 		return lerp(shadow, 1.0, fadeFactor);
 	}

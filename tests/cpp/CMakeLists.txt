@@ -93,6 +93,7 @@ add_executable(
     test_gpuparticles_frameplan.cpp
     test_gpuparticles_emitterini.cpp
     test_mathutils.cpp
+    test_preset_helpers.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
