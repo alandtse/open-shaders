@@ -21,21 +21,21 @@ public:
 	struct Settings
 	{
 		bool Enabled = false;
-		float Amplitude = 40.0f;
-		float BaseSpeed = 0.2f;
+		float Amplitude = 25.0f;
+		float BaseSpeed = 0.15f;
 		float WindSpeedGain = 0.7f;
 		float BendExponent = 1.0f;
 		float TreeSpread = 6.0f;
-		float Flutter = 0.25f;
-		float FlutterShare = 0.6f;
+		float Flutter = 0.15f;
+		float FlutterShare = 0.4f;
 		float FlutterSpeed = 7.0f;
 		float MinDistance = 10000.0f;
 		float NearScale = 0.6f;
 		float NearRampEnd = 40000.0f;
-		float GustStrengthCalm = 0.5f;
+		float GustStrengthCalm = 0.25f;
 		float GustRarityCalm = 40.0f;
-		float GustStrengthStorm = 2.0f;
-		float GustRarityStorm = 4.0f;
+		float GustStrengthStorm = 1.0f;
+		float GustRarityStorm = 10.0f;
 		float GustWindCalm = 0.15f;
 		float GustWindStorm = 0.6f;
 		float GustRainy = 1.0f;
