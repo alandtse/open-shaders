@@ -152,21 +152,30 @@ float BlanketFadeAt(float2 windowPosition)
 	return SDBlanketFade(windowPosition, BlanketFade);
 }
 
-float BlanketRawAt(float2 windowPosition, out float flatSnow)
+float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potential)
 {
 	float raise = 0.0;
 	flatSnow = 0.0;
+	potential = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
 	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
 	{
 		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
 		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
 		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
-		raise = SDBlanketHeight(data, material);
+		potential = SDBlanketHeight(data, material);
+		// BlanketParams.xy is the world origin in wrapped 64-unit cells.
+		raise = SDInitialBlanketHeight(data, material, potential, windowPosition + BlanketParams.xy * 64.0);
 		if (BlanketWindow.z > 0.5)
 			flatSnow = material.valid * saturate(data.z) * (1.0 - material.first.x);
 	}
 	return raise;
+}
+
+float BlanketRawAt(float2 windowPosition, out float flatSnow)
+{
+	float potential;
+	return BlanketRawAt(windowPosition, flatSnow, potential);
 }
 
 float BlanketRawAt(float2 windowPosition)
@@ -178,6 +187,16 @@ float BlanketRawAt(float2 windowPosition)
 float BlanketAt(float2 windowPosition)
 {
 	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
+}
+
+// The hull stage must tessellate the *potential* blanket even if its
+// sampled endpoints happen to land in procedural holes.
+float BlanketPotentialAt(float2 windowPosition)
+{
+	float flatSnow;
+	float potential;
+	BlanketRawAt(windowPosition, flatSnow, potential);
+	return potential * BlanketFadeAt(windowPosition);
 }
 
 float2 SurfaceField(float2 windowPosition)

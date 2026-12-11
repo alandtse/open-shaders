@@ -26,7 +26,8 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known
 		const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler);
 		known = data.w >= 0.999 && material.valid > 0.5;
 		procedural = material.valid * saturate(data.z) * (1.0 - material.first.x);
-		raise = SDBlanketHeight(data, material);
+		const float potential = SDBlanketHeight(data, material);
+		raise = SDInitialBlanketHeight(data, material, potential, worldPosition);
 	}
 	return raise;
 }

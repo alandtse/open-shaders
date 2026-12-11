@@ -64,4 +64,38 @@ float SDBlanketHeight(float4 data, SDMaterial material)
 	return material.valid * min(data.x * max(material.first.x, saturate(data.z)), data.y);
 }
 
+// Periodic over the 8192-unit blanket torus: draw, update and probe stages
+// can use their existing wrapped or absolute world positions interchangeably.
+float SDBlanketHash(int2 cell, int mask)
+{
+	const uint2 q = uint2(cell & mask) * uint2(1597334673u, 3812015801u);
+	uint n = q.x ^ q.y;
+	n = (n ^ (n >> 16u)) * 2246822519u;
+	n ^= n >> 13u;
+	return (n >> 8u) * (1.0 / 16777216.0);
+}
+
+float SDBlanketNoise(float2 p, int mask)
+{
+	const int2 cell = int2(floor(p));
+	float2 f = frac(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return 2.0 * lerp(lerp(SDBlanketHash(cell, mask), SDBlanketHash(cell + int2(1, 0), mask), f.x),
+		lerp(SDBlanketHash(cell + int2(0, 1), mask), SDBlanketHash(cell + 1, mask), f.x), f.y) - 1.0;
+}
+
+// Shape initial snow before stamps, not remaining snow after stamps.
+// Coverage (not the configured maximum height) controls where holes occur.
+// Fully covered snow retains the original thickness, including obstruction limits.
+float SDInitialBlanketHeight(float4 data, SDMaterial material, float potential, float2 worldPosition)
+{
+	const float coverage = saturate(max(material.first.x, data.z));
+	[branch] if (potential <= 0.0 || coverage >= 1.0)
+		return max(potential, 0.0);
+	const float coarse = SDBlanketNoise(worldPosition / 64.0, 127);
+	const float fine = SDBlanketNoise(worldPosition / 32.0 + float2(19.7, 37.1), 255);
+	const float threshold = clamp(0.53 + 0.40 * coarse + 0.28 * fine, 0.12, 0.86);
+	return potential * smoothstep(threshold, threshold + 0.14, coverage);
+}
+
 #endif

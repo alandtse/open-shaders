@@ -10,7 +10,8 @@
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
 	float flatSnow;
-	precise float raise = BlanketRawAt(windowPosition, flatSnow);
+	float potential;
+	precise float raise = BlanketRawAt(windowPosition, flatSnow, potential);
 	precise float fade = BlanketFadeAt(windowPosition);
 	precise float2 field = SurfaceField(windowPosition);
 	precise float displacement = SDSurfaceHeight(raise, field, fade, flatSnow);
@@ -47,7 +48,9 @@
 	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : PackedSnow::Amount(SDFlatSnowHeight(field.x, flatSnow)) * fade;
 	output.LandBlendWeights2.z = blanketAmount;
 	output.PreviousWorldPosition.w = baseAmount * material.first.x;
-	output.ModelPosition.w = SDBurialBlend(raise, remainingSnow, fade);
+	// An initial hole must still reveal the base instead of falling back
+	// to ordinary Snow Cover. Potential denotes the uncarved footprint.
+	output.ModelPosition.w = SDBurialBlend(potential, remainingSnow, fade);
 	output.WorldPosition.w = baseAmount * groundAmount;
 
 	float2 gradient = 0.0;

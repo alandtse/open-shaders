@@ -3,7 +3,9 @@
 
 // R is additional snow, G is original landscape. Both are signed world-unit offsets.
 static const float SDRimSupportDepth = 4.0;
-static const float SDSnowBuryDepth = 2.0;
+// The physical blanket now contains the irregularities; keep the material
+// transition narrow so a visible hole is close to the actual terrain.
+static const float SDSnowBuryDepth = 0.75;
 
 float SDBlanketFade(float2 position, float4 fade)
 {
@@ -31,11 +33,12 @@ float SDSurfaceHeight(float raise, float2 field, float fade = 1.0, float flatSno
 	return field.y + (SDRemainingSnow(raise, field.x) + SDFlatSnowHeight(field.x, flatSnow)) * fade;
 }
 
-// Signed material override: zero keeps ordinary Snow Cover, -1 reveals the base,
-// +1 fully buries it. Use unfaded thickness so player movement does not change it.
-float SDBurialBlend(float raise, float remaining, float fade)
+// Potential is the original, uncarved footprint. A procedural hole inside
+// it must reveal the base even though its initial physical height is zero.
+// Zero outside the footprint retains native Snow Cover.
+float SDBurialBlend(float potential, float remaining, float fade)
 {
-	return raise > 0.0 ? (2.0 * saturate(remaining / SDSnowBuryDepth) - 1.0) * fade : 0.0;
+	return potential > 0.0 ? (2.0 * saturate(remaining / min(potential, SDSnowBuryDepth)) - 1.0) * fade : 0.0;
 }
 
 #endif

@@ -1,6 +1,6 @@
 #include "SnowDeformation/Common.hlsli"
 
-float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket)
+float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket, float minEndBlanket)
 {
 	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
 	{
@@ -15,7 +15,8 @@ float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlank
 	precise float2 windowHalf = lerp(windowA, windowB, 0.5);
 	precise float2 windowThreeQuarter = lerp(windowA, windowB, 0.75);
 	float activity = max(endActivity, max(ActivityAt(windowQuarter), max(ActivityAt(windowHalf), ActivityAt(windowThreeQuarter))));
-	float blanket = max(endBlanket, BlanketAt(windowHalf));
+	const float midBlanket = BlanketPotentialAt(windowHalf);
+	float blanket = max(endBlanket, midBlanket);
 
 	precise float factor = 1.0;
 	[branch] if (activity > 0.0 || blanket > 0.01)
@@ -25,6 +26,11 @@ float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlank
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
 		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
 		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w, 1.0, TessParams.x) : 1.0;
+		// Resolve shaped edges more finely, bounded by the existing pixel
+		// budget. Fully raised, unfaded blankets keep their original factor.
+		const float fullHeight = max(RangeParams.y - RangeParams.x, 0.0);
+		if (blanket > 0.01 && min(minEndBlanket, midBlanket) < fullHeight * 0.999)
+			blanketFactor = max(blanketFactor, min(fineFactor, clamp(edge * (1.0 / 8.0), 1.0, TessParams.x)));
 		factor = lerp(blanketFactor, max(blanketFactor, fineFactor), saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	return clamp(exp2(round(log2(max(factor, 1.0)))), 1.0, TessParams.x);
@@ -76,10 +82,10 @@ PatchConstants PatchConstantFunction(InputPatch<ControlPoint, 3> patch)
 		const float2 w1 = ToWindow(p1, eye);
 		const float2 w2 = ToWindow(p2, eye);
 		const float a0 = ActivityAt(w0), a1 = ActivityAt(w1), a2 = ActivityAt(w2);
-		const float b0 = BlanketAt(w0), b1 = BlanketAt(w1), b2 = BlanketAt(w2);
-		output.Edges[0] = EdgeFactor(p1, p2, eye, max(a1, a2), max(b1, b2));
-		output.Edges[1] = EdgeFactor(p2, p0, eye, max(a2, a0), max(b2, b0));
-		output.Edges[2] = EdgeFactor(p0, p1, eye, max(a0, a1), max(b0, b1));
+		const float b0 = BlanketPotentialAt(w0), b1 = BlanketPotentialAt(w1), b2 = BlanketPotentialAt(w2);
+		output.Edges[0] = EdgeFactor(p1, p2, eye, max(a1, a2), max(b1, b2), min(b1, b2));
+		output.Edges[1] = EdgeFactor(p2, p0, eye, max(a2, a0), max(b2, b0), min(b2, b0));
+		output.Edges[2] = EdgeFactor(p0, p1, eye, max(a0, a1), max(b0, b1), min(b0, b1));
 		output.Inside = max(output.Edges[0], max(output.Edges[1], output.Edges[2]));
 	}
 	return output;
