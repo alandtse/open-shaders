@@ -23,3 +23,19 @@ TEST_CASE("Water flowmap accepts matching mip reductions only", "[water][flowmap
 	REQUIRE_FALSE(MatchesTexture(0, 0, 0, 0));
 	REQUIRE_FALSE(MatchesTexture(64, 64, -1, 1));
 }
+
+TEST_CASE("Water flowmap validates source layout before decoding", "[water][flowmap]")
+{
+	using namespace WaterFlowmapLayout;
+	REQUIRE(ValidSourceLayout(64, 64, 1, 1, 6, true));
+	REQUIRE(ValidSourceLayout(64, 64, 1, 1, 7, true));
+	REQUIRE(ValidSourceLayout(64, 64, 1, 1, 1, false));
+	REQUIRE_FALSE(ValidSourceLayout(64, 64, 1, 1, 1, true));
+	REQUIRE_FALSE(ValidSourceLayout(64, 64, 1, 1, 0, false));
+	REQUIRE_FALSE(ValidSourceLayout(64, 64, 1, 1, 8, true));
+	REQUIRE_FALSE(ValidSourceLayout(64, 64, 1, 2, 6, true));
+	REQUIRE_FALSE(ValidSourceLayout(64, 64, 2, 1, 6, true));
+	REQUIRE_FALSE(ValidSourceLayout(128, 64, 1, 1, 6, true));
+	REQUIRE_FALSE(ValidSourceLayout(64, 32, 1, 1, 6, true));
+	REQUIRE_FALSE(ValidSourceLayout(std::numeric_limits<std::uint64_t>::max(), 64, 1, 1, 6, true));
+}

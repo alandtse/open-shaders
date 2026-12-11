@@ -19,3 +19,14 @@
 	ASSERT(IsFalse, WaterRefraction::TryGetUVBounds(float2(100, 100), float2(1, 100), 1, lo, hi));
 	ASSERT(IsTrue, all(lo == 0.0) && all(hi == 0.0));
 }
+
+[numthreads(1, 1, 1)] void TestWaterRefractionKeepsFractionalEyeFootprintsSeparate() {
+	float2 lo, hi;
+	ASSERT(IsTrue, WaterRefraction::TryGetUVBounds(float2(101.5, 53.5), float2(51.75, 27.25), 1, lo, hi));
+	ASSERT(IsTrue, lo.x >= 0.5);
+	ASSERT(IsTrue, lo.x * 101.5 >= 51.5 && lo.x * 51.75 >= 26.5);
+	ASSERT(IsTrue, all(lo <= hi));
+	ASSERT(IsTrue, WaterRefraction::TryGetUVBounds(float2(101.5, 53.5), float2(51.75, 27.25), 0, lo, hi));
+	ASSERT(IsTrue, hi.x < 0.5);
+	ASSERT(IsTrue, hi.x * 101.5 <= 49.5 && hi.x * 51.75 <= 24.5);
+}

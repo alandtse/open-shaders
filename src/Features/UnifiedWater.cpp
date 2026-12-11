@@ -303,11 +303,12 @@ void UnifiedWater::DataLoaded()
 		fail("Failed to load water mesh");
 		return;
 	}
-	if (!nif || nif->GetChildren().empty() || !nif->GetChildren().front()->AsNode() || nif->GetChildren().front()->AsNode()->GetChildren().empty()) {
+	if (!nif || nif->GetChildren().empty() || !nif->GetChildren().front() || !nif->GetChildren().front()->AsNode() || nif->GetChildren().front()->AsNode()->GetChildren().empty()) {
 		fail("Invalid water mesh hierarchy");
 		return;
 	}
-	const auto waterShape = nif->GetChildren().front()->AsNode()->GetChildren().front()->AsTriShape();
+	const auto waterChild = nif->GetChildren().front()->AsNode()->GetChildren().front();
+	const auto waterShape = waterChild ? waterChild->AsTriShape() : nullptr;
 	if (!waterShape) {
 		fail("Water mesh does not contain valid TriShape");
 		return;

@@ -175,8 +175,8 @@ bool Flowmap::LoadFlowmap(const std::filesystem::path& file)
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc;
 	Util::AsReal(sourceTex->rendererTexture->resourceView)->GetDesc(&viewDesc);
-	if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
-		logger::error("[Unified Water] [Flowmap] Texture view must expose a 2D map: {}", path);
+	if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || viewDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+		logger::error("[Unified Water] [Flowmap] Texture view must expose a linear BGRA8 2D map: {}", path);
 		return false;
 	}
 
@@ -260,12 +260,25 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 					continue;
 
 				const auto size = stream.stream->totalSize;
+				if (size == 0 || size > WaterFlowmapLayout::MaxSourceFileBytes) {
+					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} exceeds the single-cell DDS size limit", x, y);
+					continue;
+				}
 				std::vector<uint8_t> buffer(size);
-				stream.read(buffer.data(), size);
+				if (!stream.read(buffer.data(), size)) {
+					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} could not be read completely", x, y);
+					continue;
+				}
 
 				DirectX::TexMetadata meta{};
+				if (FAILED(DirectX::GetMetadataFromDDSMemory(buffer.data(), size, DirectX::DDS_FLAGS_NONE, meta)) ||
+					meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.IsCubemap() ||
+					!WaterFlowmapLayout::ValidSourceLayout(meta.width, meta.height, meta.depth, meta.arraySize, meta.mipLevels, useMips)) {
+					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} has an invalid single-cell layout", x, y);
+					continue;
+				}
 				DirectX::ScratchImage src;
-				auto hr = DirectX::LoadFromDDSMemory(buffer.data(), size, DirectX::DDS_FLAGS_NONE, &meta, src);
+				auto hr = DirectX::LoadFromDDSMemory(buffer.data(), size, DirectX::DDS_FLAGS_NONE, nullptr, src);
 				if (FAILED(hr)) {
 					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} failed to load", x, y);
 					continue;
@@ -304,11 +317,13 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 
 				D3D11_TEXTURE2D_DESC d{};
 				tex->GetDesc(&d);
-				if (d.Width != WaterFlowmapLayout::TexelsPerCell || d.Height != WaterFlowmapLayout::TexelsPerCell || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.MipLevels < WaterFlowmapLayout::MipCount) {
+				if (!WaterFlowmapLayout::ValidSourceLayout(d.Width, d.Height, 1, d.ArraySize, d.MipLevels, useMips) ||
+					d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.SampleDesc.Count != 1) {
 					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} is invalid", x, y);
 					continue;
 				}
 
+				Util::SetResourceName(tex.get(), "UnifiedWater::FlowCell");
 				mapMinX = std::min(mapMinX, x);
 				mapMinY = std::min(mapMinY, y);
 				mapMaxX = std::max(mapMaxX, x);
