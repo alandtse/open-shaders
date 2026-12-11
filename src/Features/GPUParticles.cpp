@@ -61,8 +61,14 @@ void GPUParticles::SetupResources()
 	rangeChunks = MakeBuffer<std::array<uint32_t, 2>>(kMaxChunks, false, "GPUParticles::ClearChunks");
 	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
 	looksBuffer = MakeBuffer<InstanceLook>(kMaxInstances, false, "GPUParticles::Looks");
-	drawCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
 	auto device = globals::d3d::device;
+	for (uint32_t pass = 0; pass < drawCBs.size(); ++pass) {
+		const DispatchCB values{ pass & 1, pass >> 1, 0, 0 };
+		const D3D11_BUFFER_DESC desc{ .ByteWidth = sizeof(values), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER };
+		const D3D11_SUBRESOURCE_DATA data{ .pSysMem = &values };
+		DX::ThrowIfFailed(device->CreateBuffer(&desc, &data, drawCBs[pass].put()));
+		Util::SetResourceName(drawCBs[pass].get(), "GPUParticles::DrawCB%u", pass);
+	}
 	D3D11_BLEND_DESC blendDesc{};
 	auto& target = blendDesc.RenderTarget[0];
 	target = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL };
@@ -331,7 +337,6 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
 	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
 	ID3D11Buffer* camera = worldCamera.get();
-	ID3D11Buffer* drawBuffer = drawCB->CB();
 	ID3D11ShaderResourceView* vsViews[4] = { particles->srv.get(), instances->srv.get(), chunks->srv.get(), looksBuffer->srv.get() };
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	context->IASetInputLayout(nullptr);
@@ -342,8 +347,6 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	context->PSSetShader(drawPS.get(), nullptr, 0);
 	context->VSSetConstantBuffers(12, 1, &camera);
 	context->PSSetConstantBuffers(12, 1, &camera);
-	context->VSSetConstantBuffers(0, 1, &drawBuffer);
-	context->PSSetConstantBuffers(0, 1, &drawBuffer);
 	context->VSSetShaderResources(0, 4, vsViews);
 	context->OMSetRenderTargets(1, &rtv, nullptr);
 	context->PSSetShaderResources(4, 1, &depthSRV);
@@ -356,7 +359,9 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 		for (uint32_t additive = 0; additive < 2; ++additive) {
 			if (!drawsBlend[additive])
 				continue;
-			drawCB->Update(DispatchCB{ additive, eye, 0, 0 });
+			ID3D11Buffer* drawBuffer = drawCBs[eye * 2 + additive].get();
+			context->VSSetConstantBuffers(0, 1, &drawBuffer);
+			context->PSSetConstantBuffers(0, 1, &drawBuffer);
 			context->OMSetBlendState(additive ? additiveBlend.get() : alphaBlend.get(), nullptr, 0xffffffff);
 			context->DrawInstanced(4, drawChunks * GPUParticlesRuntime::kChunkSlots, 0, 0);
 		}

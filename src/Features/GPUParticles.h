@@ -82,7 +82,7 @@ private:
 	eastl::unique_ptr<Buffer> ranges;
 	eastl::unique_ptr<Buffer> rangeChunks;
 	eastl::unique_ptr<Buffer> looksBuffer;
-	eastl::unique_ptr<ConstantBuffer> drawCB;
+	std::array<winrt::com_ptr<ID3D11Buffer>, 4> drawCBs;
 	winrt::com_ptr<ID3D11Buffer> worldCamera;
 	winrt::com_ptr<ID3D11BlendState> additiveBlend;
 	winrt::com_ptr<ID3D11BlendState> alphaBlend;
