@@ -21,6 +21,7 @@ struct GPUParticles : Feature
 	virtual void ClearShaderCache() override;
 	virtual void EarlyPrepass() override;
 	virtual void OnSceneTransitionReset(bool a_opening) override;
+	virtual void OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget) override;
 
 	/** @brief Replaces the emitter presets; every running effect stops and the pool is wiped. Render thread only. */
 	void SetPresets(std::vector<GPUParticlesRuntime::ArchetypeSummary> a_summaries, std::vector<GPUParticlesRuntime::EmitterParams> a_params);
@@ -40,6 +41,17 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(DispatchCB);
 
+	/** @brief One instance row's look over life; mirrors InstanceLook in Shaders/GPUParticles/BillboardDraw.hlsl. */
+	struct InstanceLook
+	{
+		float size[4];
+		float color[4][4];
+		float softness;
+		uint32_t additive;
+		float pad[2];
+	};
+	static_assert(sizeof(InstanceLook) == 96);
+
 	bool CompileShaders();
 	void LoadEmitters();
 	void Upload(Buffer& a_buffer, const void* a_data, size_t a_bytes);
@@ -52,6 +64,8 @@ private:
 	std::vector<GPUParticlesRuntime::PendingSlabClear> clears;
 	std::vector<uint32_t> clearRanges;
 	std::vector<uint32_t> clearChunks;
+	std::vector<InstanceLook> rowLooks;
+	uint32_t drawChunks = 0;
 	uint32_t frameIndex = 0;
 
 	eastl::unique_ptr<Buffer> particles;
@@ -62,10 +76,18 @@ private:
 	eastl::unique_ptr<Buffer> chunks;
 	eastl::unique_ptr<Buffer> ranges;
 	eastl::unique_ptr<Buffer> rangeChunks;
+	eastl::unique_ptr<Buffer> looksBuffer;
+	eastl::unique_ptr<ConstantBuffer> drawCB;
+	winrt::com_ptr<ID3D11BlendState> additiveBlend;
+	winrt::com_ptr<ID3D11BlendState> alphaBlend;
+	winrt::com_ptr<ID3D11RasterizerState> noCull;
+	winrt::com_ptr<ID3D11DepthStencilState> noDepth;
 	eastl::unique_ptr<ConstantBuffer> dispatchCB;
 
 	Util::LazyShader<ID3D11ComputeShader> clearCS;
 	Util::LazyShader<ID3D11ComputeShader> wipeCS;
 	Util::LazyShader<ID3D11ComputeShader> emitCS;
 	Util::LazyShader<ID3D11ComputeShader> simulateCS;
+	Util::LazyShader<ID3D11VertexShader> drawVS;
+	Util::LazyShader<ID3D11PixelShader> drawPS;
 };

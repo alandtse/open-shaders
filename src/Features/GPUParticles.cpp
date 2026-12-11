@@ -57,6 +57,24 @@ void GPUParticles::SetupResources()
 	ranges = MakeBuffer<std::array<uint32_t, 4>>(kMaxInstances, false, "GPUParticles::ClearRanges");
 	rangeChunks = MakeBuffer<std::array<uint32_t, 2>>(kMaxChunks, false, "GPUParticles::ClearChunks");
 	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
+	looksBuffer = MakeBuffer<InstanceLook>(kMaxInstances, false, "GPUParticles::Looks");
+	drawCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
+	auto device = globals::d3d::device;
+	D3D11_BLEND_DESC blendDesc{};
+	auto& target = blendDesc.RenderTarget[0];
+	target = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL };
+	DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, additiveBlend.put()));
+	Util::SetResourceName(additiveBlend.get(), "GPUParticles::AdditiveBlend");
+	target.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+	target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+	DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, alphaBlend.put()));
+	Util::SetResourceName(alphaBlend.get(), "GPUParticles::AlphaBlend");
+	const D3D11_RASTERIZER_DESC rasterDesc{ .FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE };
+	DX::ThrowIfFailed(device->CreateRasterizerState(&rasterDesc, noCull.put()));
+	Util::SetResourceName(noCull.get(), "GPUParticles::NoCull");
+	const D3D11_DEPTH_STENCIL_DESC depthDesc{ .DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS };
+	DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, noDepth.put()));
+	Util::SetResourceName(noDepth.get(), "GPUParticles::NoDepth");
 
 	kernel.ConfigurePool(0, kSuperblocks, 0, {});
 	LoadEmitters();
@@ -100,6 +118,8 @@ void GPUParticles::ClearShaderCache()
 	wipeCS.Reset();
 	emitCS.Reset();
 	simulateCS.Reset();
+	drawVS.Reset();
+	drawPS.Reset();
 	CompileShaders();
 }
 
@@ -108,7 +128,9 @@ bool GPUParticles::CompileShaders()
 	const bool ok = clearCS.Get(L"Data\\Shaders\\GPUParticles\\ClearCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::ClearCS") &&
 	                wipeCS.Get(L"Data\\Shaders\\GPUParticles\\ClearCS.hlsl", { { "WIPE", "" } }, "cs_5_0", "main", "GPUParticles::WipeCS") &&
 	                emitCS.Get(L"Data\\Shaders\\GPUParticles\\EmitCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::EmitCS") &&
-	                simulateCS.Get(L"Data\\Shaders\\GPUParticles\\SimulateCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::SimulateCS");
+	                simulateCS.Get(L"Data\\Shaders\\GPUParticles\\SimulateCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::SimulateCS") &&
+	                drawVS.Get(L"Data\\Shaders\\GPUParticles\\BillboardDraw.hlsl", {}, "vs_5_0", "VSMain", "GPUParticles::BillboardVS") &&
+	                drawPS.Get(L"Data\\Shaders\\GPUParticles\\BillboardDraw.hlsl", {}, "ps_5_0", "PSMain", "GPUParticles::BillboardPS");
 	if (!ok)
 		logger::error("[GPU Particles] a compute shader failed to compile; no particle is simulated until the shaders are rebuilt");
 	return ok;
@@ -149,6 +171,7 @@ void GPUParticles::EarlyPrepass()
 {
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float dt = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
+	drawChunks = 0;
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
 	if (kernel.Live().empty() && clears.empty() && !wipe)
 		return;
@@ -187,8 +210,26 @@ void GPUParticles::EarlyPrepass()
 			ID3D11ShaderResourceView* const views[2] = { instances->srv.get(), prefix->srv.get() };
 			Dispatch(emitCS.get(), views, { plan.totalSpawns, static_cast<uint32_t>(plan.prefix.size()), frameIndex, 0 }, Groups(plan.totalSpawns));
 		}
-		if (dt > 0.0f && !plan.chunks.empty()) {
+		rowLooks.resize(plan.instances.size());
+		for (size_t row = 0; row < plan.instances.size(); ++row) {
+			const uint32_t archetype = kernel.Record(plan.instances[row].slotParams[2]).archetypeIndex;
+			auto& rowLook = rowLooks[row];
+			rowLook = {};
+			if (archetype < looks.size()) {
+				const auto& look = looks[archetype];
+				std::ranges::copy(look.size, rowLook.size);
+				for (size_t key = 0; key < 4; ++key)
+					std::ranges::copy(look.color[key], rowLook.color[key]);
+				rowLook.softness = look.softness;
+				rowLook.additive = look.additive ? 1u : 0u;
+			}
+		}
+		Upload(*looksBuffer, rowLooks.data(), rowLooks.size() * sizeof(InstanceLook));
+		if (!plan.chunks.empty()) {
 			Upload(*chunks, plan.chunks.data(), plan.chunks.size() * sizeof(GPUParticlesRuntime::ActiveSlabChunk));
+			drawChunks = static_cast<uint32_t>(plan.chunks.size());
+		}
+		if (dt > 0.0f && !plan.chunks.empty()) {
 			ID3D11ShaderResourceView* const views[2] = { instances->srv.get(), chunks->srv.get() };
 			const uint32_t chunkCount = static_cast<uint32_t>(plan.chunks.size());
 			Dispatch(simulateCS.get(), views, { std::bit_cast<uint32_t>(dt), chunkCount, 0, 0 }, chunkCount);
@@ -203,6 +244,106 @@ void GPUParticles::EarlyPrepass()
 	context->CSSetConstantBuffers(0, 1, &noCb);
 	context->CSSetShader(nullptr, nullptr, 0);
 	++frameIndex;
+}
+
+void GPUParticles::OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget)
+{
+	if (a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !*globals::game::perFrame)
+		return;
+	CS_GPU_PASS("GPUParticles::Draw");
+	auto context = globals::d3d::context;
+	auto renderer = globals::game::renderer;
+	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
+	auto* rtv = Util::AsReal(main.RTV);
+	auto* depthSRV = Util::AsReal(depth.depthSRV);
+	if (!rtv || !depthSRV)
+		return;
+
+	D3D11_PRIMITIVE_TOPOLOGY oldTopology{};
+	winrt::com_ptr<ID3D11InputLayout> oldLayout;
+	winrt::com_ptr<ID3D11VertexShader> oldVS;
+	winrt::com_ptr<ID3D11PixelShader> oldPS;
+	winrt::com_ptr<ID3D11Buffer> oldVSCB0, oldVSCB12, oldPSCB0;
+	winrt::com_ptr<ID3D11ShaderResourceView> oldVSSRVs[4], oldPSSRV4;
+	winrt::com_ptr<ID3D11BlendState> oldBlend;
+	float oldBlendFactor[4]{};
+	UINT oldSampleMask = 0;
+	winrt::com_ptr<ID3D11RenderTargetView> oldRTV;
+	winrt::com_ptr<ID3D11DepthStencilView> oldDSV;
+	winrt::com_ptr<ID3D11RasterizerState> oldRaster;
+	winrt::com_ptr<ID3D11DepthStencilState> oldDepth;
+	UINT oldStencilRef = 0;
+	UINT viewportCount = 1;
+	D3D11_VIEWPORT oldViewport{};
+	context->IAGetPrimitiveTopology(&oldTopology);
+	context->IAGetInputLayout(oldLayout.put());
+	context->VSGetShader(oldVS.put(), nullptr, nullptr);
+	context->PSGetShader(oldPS.put(), nullptr, nullptr);
+	context->VSGetConstantBuffers(0, 1, oldVSCB0.put());
+	context->VSGetConstantBuffers(12, 1, oldVSCB12.put());
+	context->PSGetConstantBuffers(0, 1, oldPSCB0.put());
+	ID3D11ShaderResourceView* rawVSSRVs[4]{};
+	context->VSGetShaderResources(0, 4, rawVSSRVs);
+	for (size_t index = 0; index < 4; ++index)
+		oldVSSRVs[index].attach(rawVSSRVs[index]);
+	context->PSGetShaderResources(4, 1, oldPSSRV4.put());
+	context->OMGetBlendState(oldBlend.put(), oldBlendFactor, &oldSampleMask);
+	context->OMGetRenderTargets(1, oldRTV.put(), oldDSV.put());
+	context->RSGetState(oldRaster.put());
+	context->OMGetDepthStencilState(oldDepth.put(), &oldStencilRef);
+	context->RSGetViewports(&viewportCount, &oldViewport);
+
+	D3D11_TEXTURE2D_DESC targetDesc{};
+	Util::AsReal(main.texture)->GetDesc(&targetDesc);
+	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
+	ID3D11Buffer* perFrame = *globals::game::perFrame;
+	ID3D11Buffer* drawBuffer = drawCB->CB();
+	ID3D11ShaderResourceView* vsViews[4] = { particles->srv.get(), instances->srv.get(), chunks->srv.get(), looksBuffer->srv.get() };
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	context->IASetInputLayout(nullptr);
+	context->VSSetShader(drawVS.get(), nullptr, 0);
+	context->PSSetShader(drawPS.get(), nullptr, 0);
+	context->VSSetConstantBuffers(12, 1, &perFrame);
+	context->VSSetConstantBuffers(0, 1, &drawBuffer);
+	context->PSSetConstantBuffers(0, 1, &drawBuffer);
+	context->VSSetShaderResources(0, 4, vsViews);
+	context->PSSetShaderResources(4, 1, &depthSRV);
+	context->OMSetRenderTargets(1, &rtv, nullptr);
+	context->RSSetState(noCull.get());
+	context->OMSetDepthStencilState(noDepth.get(), 0);
+	for (uint32_t eye = 0; eye < eyes; ++eye) {
+		const float width = static_cast<float>(targetDesc.Width) / eyes;
+		const D3D11_VIEWPORT viewport{ width * eye, 0.0f, width, static_cast<float>(targetDesc.Height), 0.0f, 1.0f };
+		context->RSSetViewports(1, &viewport);
+		for (uint32_t additive = 0; additive < 2; ++additive) {
+			drawCB->Update(DispatchCB{ additive, eye, 0, 0 });
+			context->OMSetBlendState(additive ? additiveBlend.get() : alphaBlend.get(), nullptr, 0xffffffff);
+			context->DrawInstanced(4, drawChunks * GPUParticlesRuntime::kChunkSlots, 0, 0);
+		}
+	}
+
+	ID3D11Buffer* vsCB0 = oldVSCB0.get();
+	ID3D11Buffer* vsCB12 = oldVSCB12.get();
+	ID3D11Buffer* psCB0 = oldPSCB0.get();
+	ID3D11ShaderResourceView* vsSRVs[4] = { oldVSSRVs[0].get(), oldVSSRVs[1].get(), oldVSSRVs[2].get(), oldVSSRVs[3].get() };
+	ID3D11ShaderResourceView* psSRV4 = oldPSSRV4.get();
+	ID3D11RenderTargetView* restoredRTV = oldRTV.get();
+	context->IASetPrimitiveTopology(oldTopology);
+	context->IASetInputLayout(oldLayout.get());
+	context->VSSetShader(oldVS.get(), nullptr, 0);
+	context->PSSetShader(oldPS.get(), nullptr, 0);
+	context->VSSetConstantBuffers(0, 1, &vsCB0);
+	context->VSSetConstantBuffers(12, 1, &vsCB12);
+	context->PSSetConstantBuffers(0, 1, &psCB0);
+	context->VSSetShaderResources(0, 4, vsSRVs);
+	context->PSSetShaderResources(4, 1, &psSRV4);
+	context->OMSetBlendState(oldBlend.get(), oldBlendFactor, oldSampleMask);
+	context->OMSetRenderTargets(1, &restoredRTV, oldDSV.get());
+	context->RSSetState(oldRaster.get());
+	context->OMSetDepthStencilState(oldDepth.get(), oldStencilRef);
+	if (viewportCount)
+		context->RSSetViewports(1, &oldViewport);
 }
 
 #undef I18N_KEY_PREFIX
