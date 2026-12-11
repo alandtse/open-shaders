@@ -1306,6 +1306,11 @@ bool UseSkylightingShadowVisibility()
 #		include "Common/ViewMedium.hlsli"
 #	endif
 
+#	define SCENE_SUNLIGHT_HEADERS_INCLUDED
+#	include "Common/SceneSunlight.hlsli"
+
+#	include "Common/SceneAmbient.hlsli"
+
 #	include "Common/LightingEval.hlsli"
 #	if defined(CHARACTER_RAIN_SURFACE)
 #		include "WetnessEffects/CharacterRainLighting.hlsli"
@@ -3189,18 +3194,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 
-#	if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-	}
-#	endif
-
-#	if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled) {
-		dirLightColor *= PhysSky::SampleDirLightTr(SampColorSampler);
-		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampColorSampler, true);
-	}
-#	endif
+	dirLightColor = SceneSunlight::ApplyAtmosphere(dirLightColor, input.WorldPosition.xyz, eyeIndex, SampColorSampler);
 
 #	if defined(WATER_EFFECTS)
 	if (inWorld || inReflection)
@@ -3986,15 +3980,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	endif  // defined (HAIR)
 
 #	if defined(IBL)
-	if (ImageBasedLighting::UseForDraw()) {
-		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
-#		if defined(SKYLIGHTING) && !defined(INTERIOR)
-			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -ambientNormal, skylightingDiffuse, input.WorldPosition.xyz);
+#		if defined(SKYLIGHTING)
+	directionalAmbientColor = SceneAmbient::ApplyIBL(directionalAmbientColor, ambientNormal, skylightingDiffuse, input.WorldPosition.xyz, inWorld, inReflection);
 #		else
-			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal, input.WorldPosition.xyz);
+	directionalAmbientColor = SceneAmbient::ApplyIBL(directionalAmbientColor, ambientNormal, 1.0, input.WorldPosition.xyz, inWorld, inReflection);
 #		endif
-		}
-	}
 #	endif
 
 #	if defined(SNOW_COVER) && !defined(MODELSPACENORMALS)
@@ -4221,10 +4211,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
 #		endif
-#		if defined(IBL) && !defined(INTERIOR)
-	if (!ImageBasedLighting::UseForDraw())
-#		endif
-	{
+	if (SceneAmbient::SkylightingAppliesToAmbient()) {
 #		if defined(CAPTURE_REFLECTION_RADIANCE)
 		float3 radianceAmbientColor = directionalAmbientColor;
 		Skylighting::ApplySkylighting(radianceColor, radianceAmbientColor, skylightingAlbedo, skylightingDiffuse);

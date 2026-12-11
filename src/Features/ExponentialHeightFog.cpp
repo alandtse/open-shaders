@@ -823,7 +823,7 @@ std::array<double, 2> ExponentialHeightFog::GetMistTargetVelocity(const Settings
 		std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
 		const double speed = std::min<double>(kMaxMistDriftSpeed,
 			frameSettings.mistDriftSpeed * std::clamp(sky->windSpeed, 0.0f, 1.0f) * frameSettings.mistWindMultiplier);
-		return { std::sin(sky->windAngle) * speed, std::cos(sky->windAngle) * speed };
+		return { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed };
 	}
 	return { kMistManualDriftDirectionX * frameSettings.mistDriftSpeed, kMistManualDriftDirectionY * frameSettings.mistDriftSpeed };
 }

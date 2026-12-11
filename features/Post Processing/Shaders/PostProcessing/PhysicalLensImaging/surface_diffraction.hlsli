@@ -1,3 +1,5 @@
+#include "Common/Random.hlsli"
+
 // Unresolved equivalent-pupil defects. Analytic Fourier intensity of curved
 // Gaussian grooves and soft particles, summed incoherently. This is a
 // weak-scattering approximation, not a measured dirty front element or a full
@@ -7,12 +9,7 @@
 // The random dimensions/energy budget are synthetic assumptions, not measurements.
 float SurfaceRandom(uint seed)
 {
-	seed ^= seed >> 16;
-	seed *= 0x7feb352du;
-	seed ^= seed >> 15;
-	seed *= 0x846ca68bu;
-	seed ^= seed >> 16;
-	return float(seed & 0xffffffu) / 16777216.;
+	return float(Random::lowbias32(seed) & 0xffffffu) / 16777216.;
 }
 float CurvedGrooveSpectrum(float2 frequency, float2 axis, float lengthMM, float widthMM, float curvature)
 {

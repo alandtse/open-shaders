@@ -102,6 +102,17 @@ namespace Random
 		return fmix(h);
 	}
 
+	/** @brief lowbias32 integer hash (Wellons, hash-prospector). */
+	uint lowbias32(uint x)
+	{
+		x ^= x >> 16u;
+		x *= 2146121005u;  // 0x7FEB352D
+		x ^= x >> 15u;
+		x *= 2221713035u;  // 0x846CA68B
+		x ^= x >> 16u;
+		return x;
+	}
+
 	uint pcg(inout uint state)
 	{
 		uint prevState = state;
