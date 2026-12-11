@@ -141,7 +141,7 @@ bool GPUParticles::CompileShaders()
 	                drawVS.Get(L"Data\\Shaders\\GPUParticles\\BillboardDraw.hlsl", {}, "vs_5_0", "VSMain", "GPUParticles::BillboardVS") &&
 	                drawPS.Get(L"Data\\Shaders\\GPUParticles\\BillboardDraw.hlsl", {}, "ps_5_0", "PSMain", "GPUParticles::BillboardPS");
 	if (!ok)
-		logger::error("[GPU Particles] a compute shader failed to compile; no particle is simulated until the shaders are rebuilt");
+		logger::error("[GPU Particles] a shader failed to compile; no particle is simulated or drawn until the shaders are rebuilt");
 	return ok;
 }
 
