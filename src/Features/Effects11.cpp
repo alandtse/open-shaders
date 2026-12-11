@@ -1,6 +1,5 @@
 #include "Effects11.h"
 
-#include "Effects11/D3D11StateBackup.h"
 #include "Effects11/ENBExtender.h"
 #include "Effects11/ENBHelper.h"
 #include "Effects11/Editor/Effects11Editor.h"
@@ -10,6 +9,7 @@
 #include "Effects11/SettingManager.h"
 #include "Effects11/SettingsOwnership.h"
 #include "Effects11/WeatherManager.h"
+#include "Utils/D3D11StateBackup.h"
 
 #include "CloudShadows.h"
 #include "Deferred.h"
@@ -1589,7 +1589,7 @@ void Effects11::DrawVolumetricScattering()
 	vlBlurCB->Update(vlData);
 	ID3D11Buffer* vlDataCB = vlBlurCB->CB();
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
@@ -1817,7 +1817,7 @@ void Effects11::DrawSunRays()
 	data.maskExponent = light.maskExponent;
 	data.invScreenWidth = static_cast<float>(Util::EyeCount()) / std::max(resolution.x, 1.0f);
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
