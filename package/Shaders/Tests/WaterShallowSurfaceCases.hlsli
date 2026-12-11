@@ -57,6 +57,22 @@ void CheckShallowBoundsAndConnection()
 #else
 	ASSERT(IsTrue, WaterShallowSurface::IsDepthPixelInEyeBounds(int2(199, 99), 0, dimensions));
 #endif
+	const float3 rayStart = float3(0, 0, 1);
+	const float3 waterSurface = 0.0.xxx;
+	const float3 planeNormal = float3(0, 0, 1);
+	ASSERT(IsTrue, WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, -1), waterSurface, planeNormal, 128));
+	ASSERT(IsTrue, WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(256, 0, -1), waterSurface, planeNormal, 128));
+	bool distantProbeValid = WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(512, 0, -1), waterSurface, planeNormal, 128);
+	ASSERT(IsTrue, !distantProbeValid);
+	ASSERT(IsTrue, WaterShallowSurface::GetConnectedDeepWeight(distantProbeValid, 400, true, 400, 192, 128, 1) == 0.0);
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, 1), waterSurface, planeNormal, 128));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, 2), waterSurface, planeNormal, 128));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, 0.5), waterSurface, planeNormal, 128));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(0, 256, -257), waterSurface, float3(0, 1, 1), 128));
+	ASSERT(IsTrue, WaterShallowSurface::IsProbeWithinWorldReach(float3(20, 0, 1), float3(276, 0, -1), float3(20, 0, 0), planeNormal, 128));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, -1), waterSurface, planeNormal, 0));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(128, 0, -1), waterSurface, planeNormal, asfloat(0x7fc00000u)));
+	ASSERT(IsTrue, !WaterShallowSurface::IsProbeWithinWorldReach(rayStart, float3(asfloat(0x7f800000u), 0, -1), waterSurface, planeNormal, 128));
 	int2 midpoint;
 	int2 endpoint;
 	ASSERT(IsTrue, !WaterShallowSurface::TryGetProbeOffsets(float2(1, 0), 1.0, midpoint, endpoint));

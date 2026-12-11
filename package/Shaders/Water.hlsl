@@ -1759,7 +1759,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
 #						if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-	finalColor = lerp(finalColor, finalColorPreFog, shallowSurfaceLayerWeight);
+	float3 shallowSurfaceColor = finalColorPreFog * (shoreFadedSurface ? waterOpacity : 1.0);
+	finalColor = lerp(finalColor, shallowSurfaceColor, shallowSurfaceLayerWeight);
 #						endif
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization

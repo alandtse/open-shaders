@@ -47,6 +47,7 @@ bool TryGetUnifiedWaterProbeColumn(
 	float3 waterSurfacePosition,
 	float3 waterPlaneNormal,
 	float belowPlaneSign,
+	float maximumReach,
 	out float probeColumn)
 {
 	probeColumn = -1.0;
@@ -69,6 +70,12 @@ bool TryGetUnifiedWaterProbeColumn(
 			rawDepth,
 			eyeIndex,
 			scenePosition))
+		return false;
+
+	float3 rayStart;
+	if (!WaterShallowSurface::TryReconstructScenePosition(logicalUV, FrameBuffer::NearPlaneDepth(), eyeIndex,
+			FrameBuffer::CameraViewProjInverse[eyeIndex], rayStart) ||
+		!WaterShallowSurface::IsProbeWithinWorldReach(rayStart, scenePosition, waterSurfacePosition, waterPlaneNormal, maximumReach))
 		return false;
 
 	probeColumn =
@@ -222,6 +229,7 @@ float GetUnifiedWaterDeepContextWeight(
 			waterSurfacePosition,
 			waterPlaneNormal,
 			belowPlaneSign,
+			maximumReach,
 			midpointColumn);
 	}
 
@@ -238,6 +246,7 @@ float GetUnifiedWaterDeepContextWeight(
 			waterSurfacePosition,
 			waterPlaneNormal,
 			belowPlaneSign,
+			maximumReach,
 			endpointColumn);
 	}
 

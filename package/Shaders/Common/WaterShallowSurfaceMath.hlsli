@@ -89,6 +89,25 @@ namespace WaterShallowSurface
 		return any(endpoint != 0) && any(midpoint != 0) && any(midpoint != endpoint);
 	}
 
+	bool IsProbeWithinWorldReach(float3 rayStart, float3 scenePosition, float3 waterSurfacePosition,
+		float3 waterPlaneNormal, float maximumReach)
+	{
+		if (!all(FloatBits::IsFinite(rayStart)) || !all(FloatBits::IsFinite(scenePosition)) ||
+			!all(FloatBits::IsFinite(waterSurfacePosition)) || !all(FloatBits::IsFinite(waterPlaneNormal)) ||
+			!FloatBits::IsFinite(maximumReach) || maximumReach <= 0.0)
+			return false;
+		float3 ray = scenePosition - rayStart;
+		float planeRate = dot(ray, waterPlaneNormal);
+		if (!FloatBits::IsFinite(planeRate) || abs(planeRate) <= MinimumRange)
+			return false;
+		float planeFraction = dot(waterSurfacePosition - rayStart, waterPlaneNormal) / planeRate;
+		if (!FloatBits::IsFinite(planeFraction) || planeFraction < 0.0 || planeFraction > 1.0)
+			return false;
+		float3 planeOffset = rayStart + planeFraction * ray - waterSurfacePosition;
+		float distanceSquared = dot(planeOffset, planeOffset);
+		return FloatBits::IsFinite(distanceSquared) && distanceSquared <= maximumReach * maximumReach;
+	}
+
 	float GetConnectedDeepWeight(bool midpointValid, float midpointColumn, bool endpointValid, float endpointColumn,
 		float deepDepth, float transition, float authority)
 	{
