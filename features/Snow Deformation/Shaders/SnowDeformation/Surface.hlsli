@@ -39,10 +39,14 @@ float SDSurfaceHeight(float raise, float2 field, float fade = 1.0, float flatSno
 
 // Potential is the original, uncarved footprint. A procedural hole inside
 // it must reveal the base even though its initial physical height is zero.
-// Zero outside the footprint retains native Snow Cover.
+// Fade the override continuously into native Snow Cover at the outermost
+// thin edge. At or above the existing burial depth, keep the original rule.
 float SDBurialBlend(float potential, float remaining, float fade)
 {
-	return potential > 0.0 ? (2.0 * saturate(remaining / min(potential, SDSnowBuryDepth)) - 1.0) * fade : 0.0;
+	if (potential <= 0.0)
+		return 0.0;
+	const float influence = saturate(potential / SDSnowBuryDepth);
+	return (2.0 * saturate(remaining / min(potential, SDSnowBuryDepth)) - 1.0) * fade * influence;
 }
 
 #endif

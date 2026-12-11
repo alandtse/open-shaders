@@ -85,6 +85,37 @@ float4 ApplyVRRemap(float4 clip, uint eye)
 #endif
 }
 
+// A shared tessellated edge must evaluate the same clip position regardless
+// of the adjacent triangle's winding or third control point. Pow2 partitioning
+// supplies dyadic edge weights, so canonical endpoint order is sufficient.
+float4 SDInterpolateClipEdge(float4 a, float4 b, float wa, float wb)
+{
+	if (wa == 0.0)
+		return b;
+	if (wb == 0.0)
+		return a;
+	const bool reverse = a.x > b.x || (a.x == b.x && (a.y > b.y ||
+		(a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+	precise float4 first = reverse ? b : a;
+	precise float4 second = reverse ? a : b;
+	precise float weight = reverse ? wa : wb;
+	precise float4 position = first + (second - first) * weight;
+	return position;
+}
+
+float4 SDInterpolateClipPosition(float4 p0, float4 p1, float4 p2, float3 bary)
+{
+	// Keep interior evaluation unchanged; only canonicalize actual edges.
+	if (bary.x == 0.0)
+		return SDInterpolateClipEdge(p1, p2, bary.y, bary.z);
+	if (bary.y == 0.0)
+		return SDInterpolateClipEdge(p0, p2, bary.x, bary.z);
+	if (bary.z == 0.0)
+		return SDInterpolateClipEdge(p0, p1, bary.x, bary.y);
+	precise float4 position = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+	return position;
+}
+
 float3 ToCameraRelative(float4 clipPosition, uint eye)
 {
 	float4 translation = EYE_VALUE(Translation, eye);

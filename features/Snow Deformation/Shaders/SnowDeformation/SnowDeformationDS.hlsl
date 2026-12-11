@@ -7,7 +7,7 @@
 	DomainOutput output;
 
 	uint eye = PatchEye(constants);
-	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
+	precise float4 clipPosition = UndoVRRemap(SDInterpolateClipPosition(patch[0].Position, patch[1].Position, patch[2].Position, bary), eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
 	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	float flatSnow;

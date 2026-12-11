@@ -1,6 +1,6 @@
 #include "SnowDeformation/Common.hlsli"
 
-float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket, float minEndBlanket)
+float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket)
 {
 	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
 	{
@@ -25,13 +25,9 @@ float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlank
 		precise float edge = length(b - a);
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
 		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
-		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w, 1.0, TessParams.x) : 1.0;
-		// Procedural holes follow the existing user Triangle Size pixel budget,
-		// without forcing finer tessellation than the original blanket spacing.
-		// The activity-driven refinement below is unchanged for dynamic prints.
-		const float fullHeight = max(RangeParams.y - RangeParams.x, 0.0);
-		if (blanket > 0.01 && min(minEndBlanket, midBlanket) < fullHeight * 0.999)
-			blanketFactor = min(blanketFactor, fineFactor);
+		// Apply the existing Triangle Size budget to all blanket edges, not a
+		// separate full/partial-height classification that can switch abruptly.
+		precise float blanketFactor = blanket > 0.01 ? min(clamp(edge * BlanketParams.w, 1.0, TessParams.x), fineFactor) : 1.0;
 		factor = lerp(blanketFactor, max(blanketFactor, fineFactor), saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	return clamp(exp2(round(log2(max(factor, 1.0)))), 1.0, TessParams.x);
@@ -84,9 +80,9 @@ PatchConstants PatchConstantFunction(InputPatch<ControlPoint, 3> patch)
 		const float2 w2 = ToWindow(p2, eye);
 		const float a0 = ActivityAt(w0), a1 = ActivityAt(w1), a2 = ActivityAt(w2);
 		const float b0 = BlanketPotentialAt(w0), b1 = BlanketPotentialAt(w1), b2 = BlanketPotentialAt(w2);
-		output.Edges[0] = EdgeFactor(p1, p2, eye, max(a1, a2), max(b1, b2), min(b1, b2));
-		output.Edges[1] = EdgeFactor(p2, p0, eye, max(a2, a0), max(b2, b0), min(b2, b0));
-		output.Edges[2] = EdgeFactor(p0, p1, eye, max(a0, a1), max(b0, b1), min(b0, b1));
+		output.Edges[0] = EdgeFactor(p1, p2, eye, max(a1, a2), max(b1, b2));
+		output.Edges[1] = EdgeFactor(p2, p0, eye, max(a2, a0), max(b2, b0));
+		output.Edges[2] = EdgeFactor(p0, p1, eye, max(a0, a1), max(b0, b1));
 		output.Inside = max(output.Edges[0], max(output.Edges[1], output.Edges[2]));
 	}
 	return output;
