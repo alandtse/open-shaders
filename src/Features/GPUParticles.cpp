@@ -6,7 +6,9 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "State.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.gpu_particles."
 
@@ -173,10 +175,10 @@ void GPUParticles::EarlyPrepass()
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float dt = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
 	drawChunks = 0;
+	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
+		return;
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
 	if (kernel.Live().empty() && clears.empty() && !wipe)
-		return;
-	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
 		return;
 	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, [](const GPUParticlesRuntime::InstanceRecord&, float*) { return false; }, clears, plan);
 
@@ -189,14 +191,16 @@ void GPUParticles::EarlyPrepass()
 		ID3D11ShaderResourceView* const none[2] = {};
 		Dispatch(wipeCS.get(), none, { kPoolSlots, kMaxInstances, 0, 0 }, Groups(std::max(kPoolSlots, kMaxInstances)));
 	}
-	if (!clears.empty()) {
+	for (size_t next = 0; next < clears.size();) {
 		clearRanges.clear();
 		clearChunks.clear();
-		for (uint32_t index = 0; index < clears.size(); ++index) {
-			const auto& clear = clears[index];
+		for (uint32_t row = 0; next < clears.size() && row < kMaxInstances; ++next, ++row) {
+			const auto& clear = clears[next];
+			if (row != 0 && clearChunks.size() / 2 + clear.quota / GPUParticlesRuntime::kChunkSlots > kMaxChunks)
+				break;
 			clearRanges.insert(clearRanges.end(), { clear.slotBase, clear.quota, clear.deadCountIndex, 0u });
 			for (uint32_t base = 0; base < clear.quota; base += GPUParticlesRuntime::kChunkSlots)
-				clearChunks.insert(clearChunks.end(), { clear.slotBase + base, index });
+				clearChunks.insert(clearChunks.end(), { clear.slotBase + base, row });
 		}
 		Upload(*ranges, clearRanges.data(), clearRanges.size() * sizeof(uint32_t));
 		Upload(*rangeChunks, clearChunks.data(), clearChunks.size() * sizeof(uint32_t));
@@ -250,7 +254,7 @@ void GPUParticles::EarlyPrepass()
 void GPUParticles::RegisterUxActions()
 {
 	FEATURE_COMMAND("spawn",
-		"Start one effect of an emitter preset. Args: preset (an [Emitter] Name), position [x, y, z] in world units (default: 150 units ahead of the player, 50 up), seconds (default: until cleared).",
+		"Start one effect of an emitter preset. Args: preset (an [Emitter] Name), position [x, y, z] in world units (default: 150 units ahead of the player, 50 up), seconds (default, or 0 and below: until cleared).",
 		[](Feature* a_self, const json& a_args) {
 			auto* self = static_cast<GPUParticles*>(a_self);
 			GPUParticlesRuntime::SpawnRequest request;
@@ -269,7 +273,7 @@ void GPUParticles::RegisterUxActions()
 			if (self->kernel.Spawn(std::move(request)) == GPUParticlesRuntime::kInvalidToken)
 				logger::warn("[GPU Particles] devbench spawn: no preset of that name, or no free effect slot");
 		});
-	FEATURE_COMMAND("clear", "Stop every running effect and empty the particle pool.", [](Feature* a_self, const json&) {
+	FEATURE_RENDER_COMMAND("clear", "Stop every running effect and empty the particle pool.", [](Feature* a_self, const json&) {
 		static_cast<GPUParticles*>(a_self)->kernel.ResetAll();
 	});
 	FEATURE_RENDER_QUERY("status", "Return the loaded emitter presets, the live effects and the pool size.", [](const Feature* a_self, const json&) -> json {
@@ -330,8 +334,7 @@ void GPUParticles::OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget)
 	context->OMGetDepthStencilState(oldDepth.put(), &oldStencilRef);
 	context->RSGetViewports(&viewportCount, &oldViewport);
 
-	D3D11_TEXTURE2D_DESC targetDesc{};
-	Util::AsReal(main.texture)->GetDesc(&targetDesc);
+	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
 	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
 	ID3D11Buffer* perFrame = *globals::game::perFrame;
 	ID3D11Buffer* drawBuffer = drawCB->CB();
@@ -349,8 +352,8 @@ void GPUParticles::OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget)
 	context->RSSetState(noCull.get());
 	context->OMSetDepthStencilState(noDepth.get(), 0);
 	for (uint32_t eye = 0; eye < eyes; ++eye) {
-		const float width = static_cast<float>(targetDesc.Width) / eyes;
-		const D3D11_VIEWPORT viewport{ width * eye, 0.0f, width, static_cast<float>(targetDesc.Height), 0.0f, 1.0f };
+		const float width = renderSize.x / eyes;
+		const D3D11_VIEWPORT viewport{ width * eye, 0.0f, width, renderSize.y, 0.0f, 1.0f };
 		context->RSSetViewports(1, &viewport);
 		for (uint32_t additive = 0; additive < 2; ++additive) {
 			drawCB->Update(DispatchCB{ additive, eye, 0, 0 });
