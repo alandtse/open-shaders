@@ -363,7 +363,7 @@ namespace ShadowCasterManager
 	std::uint64_t s_visitStaticHash{ 0 };
 	RE::NiPoint3 s_visitSteadyCenter{};
 	float s_visitSteadyRadius{ std::numeric_limits<float>::max() };
-	std::vector<RimCaster> s_visitRim;
+	std::vector<RimCaster<RE::NiPoint3>> s_visitRim;
 
 	// Dynamic casters the current accumulate appended, counted on every pass
 	// (including StaticOnly, which filters them out but must still see them).
@@ -471,7 +471,7 @@ namespace ShadowCasterManager
 			if (edge <= s_visitSteadyRadius)
 				s_visitStaticHash += StaticCasterHash(geom, *rec);
 			else
-				s_visitRim.push_back({ edge, StaticCasterHash(geom, *rec) });
+				s_visitRim.push_back({ { geom.worldBound.center, geom.worldBound.radius }, StaticCasterHash(geom, *rec) });
 		}
 		switch (static_cast<CasterPass>(s_cullPassMode.load(std::memory_order_relaxed))) {
 		case CasterPass::StaticOnly:

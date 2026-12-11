@@ -551,17 +551,18 @@ namespace ShadowCasterManager
 	// atlas slot owns what's actually baked, so a realloc can't leave this stale.
 	struct SplitState
 	{
-		uint64_t pendingHash = 0;         ///< static hash observed on the latest accumulate
-		bool bakeQueued = true;           ///< a rebake is due -- next accumulate is StaticOnly
-		bool bakeThisFrame = false;       ///< this frame's accumulate was StaticOnly (render to cache)
-		uint8_t mismatchStreak = 0;       ///< consecutive accumulates whose hash differed from the bake
-		std::vector<RimCaster> bakedRim;  ///< casters the bake met past the reach its flicker always holds
-		bool rimDiffers = false;          ///< the latest accumulate met another rim than the bake
-		RE::NiPoint3 bakePos{};           ///< light position the static tile was baked at
-		RE::NiPoint3 bakeRest{};          ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
-		bool bakeAtRest = false;          ///< baked while StaticFromRest held
-		bool bakePinned = false;          ///< baked from the rest origin of the Pinned flicker mode
-		RE::NiMatrix3 bakeRot{};          ///< light rotation the static tile was baked at
+		uint64_t pendingHash = 0;    ///< static hash observed on the latest accumulate
+		bool bakeQueued = true;      ///< a rebake is due -- next accumulate is StaticOnly
+		bool bakeThisFrame = false;  ///< this frame's accumulate was StaticOnly (render to cache)
+		uint8_t mismatchStreak = 0;  ///< consecutive accumulates whose hash differed from the bake
+		/// Casters the bake met past the reach its flicker always holds.
+		std::vector<RimCaster<RE::NiPoint3>> bakedRim;
+		bool rimDiffers = false;  ///< the latest accumulate met another rim than the bake
+		RE::NiPoint3 bakePos{};   ///< light position the static tile was baked at
+		RE::NiPoint3 bakeRest{};  ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
+		bool bakeAtRest = false;  ///< baked while StaticFromRest held
+		bool bakePinned = false;  ///< baked from the rest origin of the Pinned flicker mode
+		RE::NiMatrix3 bakeRot{};  ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
 		float bakeInvProj[16]{};  ///< light-to-world matrix the static tile was baked with
 		bool bakeInvProjValid = false;
@@ -1545,10 +1546,10 @@ namespace ShadowCasterManager
 					std::swap(st->bakedRim, s_visitRim);
 					st->rimDiffers = false;
 				} else if (auto* ni = light->light.get(); ni && !skipAccumulate) {
-					const float radius = ni->GetLightRuntimeData().radius.x;
-					const float movement = ShadowMovementAmplitude(ni);
-					st->rimDiffers = SharedRimHash(s_visitRim, st->bakeRadius, radius, movement) != SharedRimHash(st->bakedRim, st->bakeRadius, radius, movement);
-					rimUntested = RimPastSharedReach(st->bakedRim, st->bakeRadius, radius, movement);
+					const Sphere<RE::NiPoint3> bake{ st->bakePos, st->bakeRadius };
+					const Sphere<RE::NiPoint3> live{ ShadowOrigin(ni), ni->GetLightRuntimeData().radius.x };
+					st->rimDiffers = SharedRimHash(s_visitRim, bake, live) != SharedRimHash(st->bakedRim, bake, live);
+					rimUntested = RimPastReach(st->bakedRim, live);
 				}
 				if (mode == CasterPass::DynamicOnly && s_visitBakeStale) {
 					st->bakeQueued = true;

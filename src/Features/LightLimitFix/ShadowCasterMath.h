@@ -316,30 +316,44 @@ namespace ShadowCasterManager
 		return dimmest - a_movementAmplitude * kFlickerReachPerAmplitude;
 	}
 
-	/// A still caster only the brighter moments of a flickering light reach: its nearest distance from the rest spot, and its hash.
+	/// A sphere in world space: a caster's bound, or the reach of a light where it stands.
+	template <class Point>
+	struct Sphere
+	{
+		Point center{};
+		float radius = 0.0f;
+
+		bool Meets(const Sphere& a_other) const noexcept
+		{
+			return center.GetDistance(a_other.center) <= radius + a_other.radius;
+		}
+	};
+
+	/// A still caster only some moments of a flickering light reach, and its hash.
+	template <class Point>
 	struct RimCaster
 	{
-		float edge;
+		Sphere<Point> bound;
 		uint64_t hash;
 	};
 
-	/// Summed hash of the rim casters met whatever the flame's swing at the smaller of the bake's and the live radius, so a baked
-	/// and a live rim of the same casters match at any flicker.
-	inline uint64_t SharedRimHash(const std::vector<RimCaster>& a_rim, float a_bakeRadius, float a_liveRadius, float a_movementAmplitude) noexcept
+	/// Summed hash of the rim casters both the bake's and the live reach meet, so a baked and a live rim of the same casters
+	/// match at any flicker.
+	template <class Point>
+	inline uint64_t SharedRimHash(const std::vector<RimCaster<Point>>& a_rim, const Sphere<Point>& a_bake, const Sphere<Point>& a_live) noexcept
 	{
-		const float reach = std::min(a_bakeRadius, a_liveRadius) - a_movementAmplitude * kFlickerReachPerAmplitude;
 		uint64_t sum = 0;
 		for (const auto& caster : a_rim)
-			if (caster.edge <= reach)
+			if (caster.bound.Meets(a_bake) && caster.bound.Meets(a_live))
 				sum += caster.hash;
 		return sum;
 	}
 
-	/// True when the bake met a rim caster past the reach both flames share now, so this redraw cannot tell whether it is still there.
-	inline bool RimPastSharedReach(const std::vector<RimCaster>& a_bakedRim, float a_bakeRadius, float a_liveRadius, float a_movementAmplitude) noexcept
+	/// True when the live reach misses a baked rim caster, so this redraw cannot tell whether it is still there.
+	template <class Point>
+	inline bool RimPastReach(const std::vector<RimCaster<Point>>& a_bakedRim, const Sphere<Point>& a_live) noexcept
 	{
-		const float reach = std::min(a_bakeRadius, a_liveRadius) - a_movementAmplitude * kFlickerReachPerAmplitude;
-		return std::ranges::any_of(a_bakedRim, [reach](const RimCaster& c) { return c.edge > reach; });
+		return std::ranges::any_of(a_bakedRim, [&a_live](const auto& caster) { return !caster.bound.Meets(a_live); });
 	}
 
 	// The tile class ladder, shared by the coverage classifier below and the

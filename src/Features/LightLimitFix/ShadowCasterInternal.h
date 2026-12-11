@@ -488,7 +488,7 @@ namespace ShadowCasterManager
 	/// Sphere of the current light that its flicker never shrinks below; a static caster outside it joins s_visitRim instead of the hash.
 	extern RE::NiPoint3 s_visitSteadyCenter;
 	extern float s_visitSteadyRadius;
-	extern std::vector<RimCaster> s_visitRim;
+	extern std::vector<RimCaster<RE::NiPoint3>> s_visitRim;
 	extern std::atomic<uint32_t> s_visitDynamicCount;
 	extern std::atomic<uint32_t> s_visitStaticCount;
 	/// Classifier epoch the current light's cached bake was taken at.

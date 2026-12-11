@@ -39,7 +39,7 @@ using ShadowCasterManager::ObjectMovingUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
-using ShadowCasterManager::RimPastSharedReach;
+using ShadowCasterManager::RimPastReach;
 using ShadowCasterManager::ShadowFadeAlpha;
 using ShadowCasterManager::SharedRimHash;
 using ShadowCasterManager::SliceCappedLightCount;
@@ -225,6 +225,7 @@ namespace
 	{
 		float x = 0.0f, y = 0.0f, z = 0.0f;
 		float GetSquaredDistance(const TestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+		float GetDistance(const TestPoint& o) const { return std::sqrt(GetSquaredDistance(o)); }
 	};
 }
 
@@ -262,30 +263,57 @@ TEST_CASE("SteadyBakeReach is the smallest reach a flickering light's bake serve
 	REQUIRE(SteadyBakeReach(1000.0f, 0.5f, 0.0f, 0.1f) == Catch::Approx(750.0f));
 }
 
-TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame does not reach", "[scm]")
+namespace
 {
-	// Baked at radius 1050 with no swing: casters at 1010 and 1040 are past the dimmest radius.
-	const std::vector<ShadowCasterManager::RimCaster> baked{ { 1010.0f, 3 }, { 1040.0f, 5 } };
-	const std::vector<ShadowCasterManager::RimCaster> dim{ { 1010.0f, 3 } };
-	REQUIRE(SharedRimHash(dim, 1050.0f, 1020.0f, 0.0f) == SharedRimHash(baked, 1050.0f, 1020.0f, 0.0f));
-	REQUIRE(SharedRimHash(baked, 1050.0f, 1050.0f, 0.0f) == 8u);
-	// Gone at the same radius: the rims differ.
-	REQUIRE(SharedRimHash(dim, 1050.0f, 1050.0f, 0.0f) != SharedRimHash(baked, 1050.0f, 1050.0f, 0.0f));
-	// A brighter flame meets casters the bake could not; they are no change.
-	const std::vector<ShadowCasterManager::RimCaster> bright{ { 1010.0f, 3 }, { 1040.0f, 5 }, { 1090.0f, 7 } };
-	REQUIRE(SharedRimHash(bright, 1050.0f, 1100.0f, 0.0f) == SharedRimHash(baked, 1050.0f, 1100.0f, 0.0f));
-	// A caster inside the last swing is met or not by chance, so neither side counts it.
-	REQUIRE(SharedRimHash(baked, 1050.0f, 1050.0f, 16.0f) == 3u);
+	using TestSphere = ShadowCasterManager::Sphere<TestPoint>;
+	using TestRim = std::vector<ShadowCasterManager::RimCaster<TestPoint>>;
+
+	/// A caster of radius 10 whose nearest side is a_edge along x from the light's rest spot at the origin.
+	ShadowCasterManager::RimCaster<TestPoint> RimAt(float a_edge, uint64_t a_hash)
+	{
+		return { { { a_edge + 10.0f, 0.0f, 0.0f }, 10.0f }, a_hash };
+	}
 }
 
-TEST_CASE("RimPastSharedReach names a baked rim caster the current flame cannot test", "[scm]")
+TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame does not reach", "[scm]")
 {
-	const std::vector<ShadowCasterManager::RimCaster> baked{ { 1010.0f, 3 }, { 1040.0f, 5 } };
-	// Dimmed to 1020: the caster at 1040 is past the shared reach, so a removal there cannot be seen now.
-	REQUIRE(RimPastSharedReach(baked, 1050.0f, 1020.0f, 0.0f));
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	const TestRim dim{ RimAt(1010.0f, 3) };
+	const TestSphere bake{ {}, 1050.0f };
+	REQUIRE(SharedRimHash(dim, bake, { {}, 1020.0f }) == SharedRimHash(baked, bake, { {}, 1020.0f }));
+	REQUIRE(SharedRimHash(baked, bake, bake) == 8u);
+	// Gone at the same radius: the rims differ.
+	REQUIRE(SharedRimHash(dim, bake, bake) != SharedRimHash(baked, bake, bake));
+	// A brighter flame meets casters the bake could not; they are no change.
+	const TestRim bright{ RimAt(1010.0f, 3), RimAt(1040.0f, 5), RimAt(1090.0f, 7) };
+	REQUIRE(SharedRimHash(bright, bake, { {}, 1100.0f }) == SharedRimHash(baked, bake, { {}, 1100.0f }));
+}
+
+TEST_CASE("SharedRimHash sees a caster removed past the reach a swinging flame always holds", "[scm]")
+{
+	// Baked with the flame swung 9 units toward a caster at 996 that the rest spot's reach of 1000 barely meets.
+	const TestRim baked{ RimAt(996.0f, 3), RimAt(1005.0f, 5) };
+	const TestSphere bake{ { 9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere toward{ { 8.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere away{ { -9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestRim gone{ RimAt(1005.0f, 5) };
+	REQUIRE(SharedRimHash(gone, bake, toward) != SharedRimHash(baked, bake, toward));
+	// Swung away neither is met, so nothing reads as gone.
+	REQUIRE(SharedRimHash({}, bake, away) == SharedRimHash(baked, bake, away));
+	REQUIRE(RimPastReach(baked, away));
+	REQUIRE_FALSE(RimPastReach(baked, toward));
+	// Baked swung away, a caster met only once the flame swings back is no change.
+	REQUIRE(SharedRimHash(baked, away, toward) == SharedRimHash({}, away, toward));
+}
+
+TEST_CASE("RimPastReach names a baked rim caster the current flame cannot test", "[scm]")
+{
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	// Dimmed to 1020: the caster at 1040 is out of reach, so a removal there cannot be seen now.
+	REQUIRE(RimPastReach(baked, TestSphere{ {}, 1020.0f }));
 	// Back at the bake radius every baked rim caster is tested.
-	REQUIRE_FALSE(RimPastSharedReach(baked, 1050.0f, 1050.0f, 0.0f));
-	REQUIRE_FALSE(RimPastSharedReach({}, 1050.0f, 900.0f, 0.0f));
+	REQUIRE_FALSE(RimPastReach(baked, TestSphere{ {}, 1050.0f }));
+	REQUIRE_FALSE(RimPastReach(TestRim{}, TestSphere{ {}, 900.0f }));
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
