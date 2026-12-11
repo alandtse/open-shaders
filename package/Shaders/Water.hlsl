@@ -1304,8 +1304,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float2 primaryDepthLogicalUV = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
 	float3 unifiedWaterSurfacePosition = input.WPosition.xyz;
 	float waterColumnDepthUnits = -1.0;
-	float shallowFallbackAvailability = SharedData::unifiedWaterSettings.ShallowFallbackStrength > 0.0 ?
-	                                        WaterShallowSurface::GetAvailability(length(input.WPosition.xyz), SharedData::unifiedWaterSettings.ShallowFallbackMaxDistance) :
+	float shallowFallbackAvailability = SharedData::unifiedWaterRuntime.x != 0 ?
+	                                        WaterShallowSurface::GetAvailability(length(input.WPosition.xyz), WaterShallowSurface::MaximumDistance) :
 	                                        0.0;
 	[branch] if (shallowFallbackAvailability > 0.0)
 	{
@@ -1589,12 +1589,12 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
 	float shallowSurfaceLayerWeight = 0.0;
 	float shoreContactWeight = WaterShallowSurface::GetShoreContactWeight(waterColumnDepthUnits,
-		SharedData::unifiedWaterSettings.ShoreDepthBlendRangeUnits,
-		SharedData::unifiedWaterSettings.ShoreContactMinFadePixels, shoreContactDepthFootprint);
+		WaterShallowSurface::EdgeFadeDepth,
+		WaterShallowSurface::MinimumEdgeFadeWidth, shoreContactDepthFootprint);
 	float shallowDepthWeight = WaterShallowSurface::GetDepthWeight(waterColumnDepthUnits,
-		SharedData::unifiedWaterSettings.ShallowSurfaceDepthRangeUnits);
+		WaterShallowSurface::ShallowSurfaceDepth);
 	float candidateWeight = WaterShallowSurface::GetCandidateWeight(shoreContactWeight, shallowDepthWeight,
-		SharedData::unifiedWaterSettings.ShallowFallbackStrength, diffuseOutput.nativeRefractionMul, shallowFallbackAvailability);
+		WaterShallowSurface::Strength, diffuseOutput.nativeRefractionMul, shallowFallbackAvailability);
 	[branch] if (candidateWeight > 1e-4)
 	{
 		float deepContext = GetUnifiedWaterDeepContextWeight(screenPosition, eyeIndex, primaryDepthLogicalUV,

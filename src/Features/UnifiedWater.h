@@ -1,11 +1,9 @@
 #pragma once
 #include "OverlayFeature.h"
 #include "UnifiedWater/Flowmap.h"
-#include "UnifiedWater/ShallowSettings.h"
 #include "UnifiedWater/WaterCache.h"
 
 #include <atomic>
-#include <mutex>
 
 /** @brief Replaces distant water tiles with LOD0 water to eliminate water LOD mismatch. */
 struct UnifiedWater : OverlayFeature
@@ -111,7 +109,7 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool HasDebugSection() const override { return true; }
 
-	/** @brief Draws diagnostic surface controls and flowmap/cache regeneration. */
+	/** @brief Draws flowmap and water-cache regeneration controls. */
 	virtual void DrawDebugSection() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
@@ -128,37 +126,19 @@ struct UnifiedWater : OverlayFeature
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
-	using ShallowSettings = UnifiedWaterSurface::Settings;
-	using ShallowBufferData = UnifiedWaterSurface::ShallowBufferData;
-
-	/** @brief UI controls serialized under selectedSettingsMutex; rendering reads the protected snapshot. */
-	ShallowBufferData shallowSettings;
-	/** @brief Diagnostic selection kept separate from the shader buffer. */
-	struct DebugSettings
+	/** @brief Resource readiness shared with water shaders. */
+	struct alignas(16) RuntimeData
 	{
-		bool UseOpenShadersDepthBehaviour = false;
-	} debugSettings;
-
-	/** @brief Publishes surface controls only while unified-water resources are usable. */
-	UnifiedWaterSurface::CommonBufferData GetShallowSettings() const;
-	/** @brief Draws the appearance and shore controls. */
-	void DrawSettings() override;
-	/** @brief Loads and normalizes shallow-surface controls. */
-	void LoadSettings(json& value) override;
-	/** @brief Saves selected controls independently of runtime readiness. */
-	void SaveSettings(json& value) override;
-	/** @brief Restores the CSX surface defaults. */
-	void RestoreDefaultSettings() override;
-	/** @brief Reports selected and effective surface strength for devbench. */
+		uint32_t shallowSurfaceReady = 0;
+		uint32_t pad[3]{};
+	};
+	static_assert(sizeof(RuntimeData) == 16);
+	/** @brief Enables fixed shallow-surface shading only while resources are usable. */
+	RuntimeData GetRuntimeData() const { return { IsShallowSurfaceReady() ? 1u : 0u }; }
+	/** @brief Reports shallow-surface resource readiness for devbench. */
 	json GetDiagnostics() override;
 
 private:
-	// Menu reset callbacks can serialize settings while the UI holds the selection lock.
-	std::recursive_mutex selectedSettingsMutex;
-	mutable std::mutex shallowSettingsMutex;
-	ShallowSettings publishedShallowSettings;
-	ShallowSettings GetSelectedShallowSettings() const;
-	void SetShallowSettings(ShallowSettings value);
 	std::atomic_bool shallowSurfaceReady{ false };
 	bool IsShallowSurfaceReady() const;
 	void PublishShallowSurfaceReadiness();

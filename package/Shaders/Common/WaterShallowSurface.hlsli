@@ -3,6 +3,18 @@
 
 #include "Common/WaterShallowSurfaceMath.hlsli"
 
+namespace WaterShallowSurface
+{
+	static const float Strength = 1.0;
+	static const float EdgeFadeDepth = 10.0;
+	static const float MaximumDistance = 26000.0;
+	static const float ConnectionSearchReach = 768.0;
+	static const float DeepContextDepth = 192.0;
+	static const float DeepContextTransition = 128.0;
+	static const float ShallowSurfaceDepth = 256.0;
+	static const float MinimumEdgeFadeWidth = 2.0;
+}
+
 #if defined(UNIFIED_WATER) && defined(DEPTH) && (!defined(VERTEX_ALPHA_DEPTH) || defined(VR)) && !defined(UNDERWATER) && !defined(LOD)
 #	define UNIFIED_WATER_SHALLOW_FALLBACK
 
@@ -98,18 +110,10 @@ float GetUnifiedWaterDeepContextWeight(
 	if (!FloatBits::IsFinite(centerColumn) || centerColumn < 0.0)
 		return 0.0;
 
-	float deepDepth = max(
-		SharedData::unifiedWaterSettings.DeepContextDepthUnits,
-		1.0);
-	float transition = max(
-		SharedData::unifiedWaterSettings.DeepContextTransitionUnits,
-		0.0);
-
-	float maximumReach = max(
-		SharedData::unifiedWaterSettings.DeepConnectionProbeReachUnits,
-		0.0);
+	const float deepDepth = WaterShallowSurface::DeepContextDepth;
+	const float transition = WaterShallowSurface::DeepContextTransition;
+	const float maximumReach = WaterShallowSurface::ConnectionSearchReach;
 	if (
-		maximumReach <= 0.0 ||
 		!all(FloatBits::IsFinite(columnGradient)) ||
 		!all(FloatBits::IsFinite(waterSurfaceDx)) ||
 		!all(FloatBits::IsFinite(waterSurfaceDy))) {
