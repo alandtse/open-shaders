@@ -1883,7 +1883,8 @@ namespace ShadowCasterManager
 					st->moverRefs = s_visitMoverRefs;
 					st->moversUnrooted = s_visitMoverUnrooted;
 					st->moversFrame = nowFrame;
-					if (owesPose)
+					// Only a split light takes the movers-only walk that reads this fingerprint.
+					if (owesPose && mode != CasterPass::All)
 						st->sceneGeomHash = hashHolds ? *sceneHash : ComputeSceneGeomHash(light, st->moverRefs);
 				}
 				s_cpuAccumN.fetch_add(1, std::memory_order_relaxed);
