@@ -5,6 +5,7 @@
 #include "I18n/I18n.h"
 #include "State.h"
 
+#include <cmath>
 #include <numbers>
 
 #define I18N_KEY_PREFIX "feature.procedural_aurora."
@@ -29,7 +30,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CurtainSize,
 	FringeColor,
 	BodyColor,
-	CrownColor)
+	CrownColor,
+	DisabledWorldspaces)
 
 namespace
 {
@@ -177,10 +179,9 @@ bool ProceduralAurora::IsActive() const
 
 void ProceduralAurora::DrawSettings()
 {
-	const bool managedByEffects11 = globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora);
-	const Util::LockedSection enbLock(managedByEffects11,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByEffects11);
+	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
+	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	{
@@ -189,7 +190,7 @@ void ProceduralAurora::DrawSettings()
 		const auto tonight = I18n::GetSingleton()->Format(TKEY("tonight"), { { "strength", strength }, { "preset", PresetName(night.colorPreset >= 0 ? night.colorPreset : MatchPreset()) } }, "Tonight: {strength}, {preset}");
 		ImGui::SameLine();
 		ImGui::TextDisabled("%s", tonight.c_str());
-		ImGui::TextDisabled("%s %.0f%%", T(TKEY("showing_now"), "Aurora in the sky now:"), auroraVisibility * 100.0f);
+		ImGui::TextDisabled("%s %.1f%%", T(TKEY("showing_now"), "Aurora in the sky now:"), auroraVisibility * 100.0f);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("showing_now_tooltip"), "Follows the vanilla aurora, which depends on the weather and time of day."));
 		}
@@ -257,14 +258,30 @@ void ProceduralAurora::DrawSettings()
 			ImGui::SliderFloat(T(TKEY("great_storm_chance"), "Great Storm Chance"), &settings.GreatStormChance, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("color_variety"), "Random Preset Chance"), &settings.ColorVariety, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		}
+
+		if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
+			Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "No aurora here, so realms like Sovngarde keep their own sky."));
+
+			if (Util::WorldspaceListEditor(settings.DisabledWorldspaces, worldspaceListMutex))
+				realmListChanged = true;
+
+			ImGui::TreePop();
+		}
 	}
+}
+
+bool ProceduralAurora::IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const
+{
+	const std::scoped_lock lock(worldspaceListMutex);
+	return Util::IsWorldspaceListed(settings.DisabledWorldspaces, worldspace);
 }
 
 ProceduralAurora::CommonBufferData ProceduralAurora::GetCommonBufferData()
 {
-	if (!IsActive()) {
+	if (!IsActive() || inOtherRealm.load(std::memory_order_relaxed)) {
 		auroraVisibility = 0.0f;
 		lastClockUpdate = {};
+		lastGameDays = -1.0;
 		return {};
 	}
 
@@ -304,11 +321,19 @@ ProceduralAurora::CommonBufferData ProceduralAurora::GetCommonBufferData()
 	data.Time = static_cast<float>(animationTime);
 	data.RayDetail = settings.RayDetail;
 	data.Softness = settings.Softness;
-	// Ease toward the vanilla visibility so the aurora never pops, even where vanilla only switches it on or off.
-	// On the first frame after enabling, start at the vanilla value, as the vanilla ribbons are culled from then on.
-	const float vanilla = vanillaVisibility.load(std::memory_order_relaxed);
+	// Ease toward the vanilla visibility so the aurora never pops; snap on the first frame and after time jumps
+	float vanilla = vanillaVisibility.load(std::memory_order_relaxed);
+	if (!std::isfinite(vanilla) || vanilla < kMinVisibility)
+		vanilla = 0.0f;
+	const double gameDays = globals::game::calendar ? static_cast<double>(globals::game::calendar->GetDaysPassed()) : -1.0;
+	const bool timeJumped = lastGameDays >= 0.0 && gameDays >= 0.0 && std::abs(gameDays - lastGameDays) > kTimeJumpDays;
+	lastGameDays = gameDays;
 	const float visibilityStep = static_cast<float>(std::clamp(delta, 0.0, 0.1)) * 0.5f;
-	auroraVisibility = firstFrame ? vanilla : auroraVisibility + std::clamp(vanilla - auroraVisibility, -visibilityStep, visibilityStep);
+	auroraVisibility = (firstFrame || timeJumped || !std::isfinite(auroraVisibility)) ?
+	                       vanilla :
+	                       auroraVisibility + std::clamp(vanilla - auroraVisibility, -visibilityStep, visibilityStep);
+	if (auroraVisibility < kMinVisibility)
+		auroraVisibility = 0.0f;
 	data.Atmosphere = float3{ auroraVisibility, settings.Haze, settings.Nebula };
 	data.CurtainSize = std::clamp(settings.CurtainSize, 0.5f, 2.0f);
 	data.CurtainCount = curtainCount;
@@ -334,7 +359,13 @@ uint32_t ProceduralAurora::GetNightIndex()
 void ProceduralAurora::OnSkyUpdate(RE::Sky* a_sky)
 {
 	ZoneScoped;
-	const bool hideRibbons = IsActive();
+	const auto* player = globals::game::player;
+	const auto worldspace = player ? player->GetWorldspace() : nullptr;
+	if (worldspace != lastWorldspace || realmListChanged.exchange(false)) {
+		lastWorldspace = worldspace;
+		inOtherRealm.store(IsWorldspaceDisabled(worldspace), std::memory_order_relaxed);
+	}
+	const bool hideRibbons = IsActive() && !inOtherRealm.load(std::memory_order_relaxed);
 	if (!hideRibbons && !ribbonsCulled)
 		return;
 
@@ -398,7 +429,10 @@ ProceduralAurora::Night ProceduralAurora::GetNight() const
 
 void ProceduralAurora::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = o_json;
+	}
 
 	// Keep hand-edited values inside the slider ranges; a non-finite value (NaN, inf) falls back to its default
 	const Settings defaults{};
@@ -424,6 +458,7 @@ void ProceduralAurora::LoadSettings(json& o_json)
 	for (const auto& [color, fallback] : colors)
 		for (size_t i = 0; i < color->size(); ++i)
 			sanitize((*color)[i], (*fallback)[i], 0.0f, 1.0f);
+	realmListChanged = true;
 }
 
 void ProceduralAurora::SaveSettings(json& o_json)
@@ -433,7 +468,11 @@ void ProceduralAurora::SaveSettings(json& o_json)
 
 void ProceduralAurora::RestoreDefaultSettings()
 {
-	settings = {};
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = {};
+	}
+	realmListChanged = true;
 }
 
 #undef I18N_KEY_PREFIX

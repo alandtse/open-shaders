@@ -1,4 +1,5 @@
 #include "Feature.h"
+#include <mutex>
 
 #include <unordered_map>
 
@@ -8,6 +9,7 @@
 #include "Features/CSUtility.h"
 #include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
+#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ProceduralSun.h"
@@ -32,6 +34,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -56,6 +59,7 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VanillaFresnel.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
@@ -293,9 +297,11 @@ namespace
 			&globals::features::terrainHelper,
 			&globals::features::vanillaFresnel,
 			&globals::features::volumetricLighting,
+			&globals::features::viewAtmosphere,
 			&globals::features::lodBlending,
 			&globals::features::hairSpecular,
 			&globals::features::interiorSun,
+			&globals::features::detailMaps,
 			&globals::features::furShells,
 			&globals::features::terrainVariation,
 			&globals::features::ibl,
@@ -318,6 +324,7 @@ namespace
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
+			&globals::features::physicalSky,
 			&globals::features::snowCover,
 			&globals::features::snowDeformation,
 			&globals::features::skin,
@@ -395,13 +402,48 @@ void Feature::ApplyDrawHooks()
 	}
 }
 
-void Feature::ApplyPreShadowMapsHooks()
+const std::vector<Feature*>& Feature::GetDepthPrepassReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsDepthPrepassReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetOpaqueRasterReadyHookFeatures()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsOpaqueRasterReadyHook(); });
+	return features;
+}
+
+const std::vector<Feature*>& Feature::GetPreShadowMapsHookFeatures()
 {
 	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features) {
+	return features;
+}
+
+void Feature::ApplyDepthPrepassReadyHooks()
+{
+	ForEachLoadedFeature(GetDepthPrepassReadyHookFeatures(), "OnDepthPrepassReady", [](Feature* feature) { feature->OnDepthPrepassReady(); }, true);
+}
+
+void Feature::ApplyOpaqueRasterReadyHooks()
+{
+	ForEachLoadedFeature(GetOpaqueRasterReadyHookFeatures(), "OnOpaqueRasterReady", [](Feature* feature) { feature->OnOpaqueRasterReady(); }, true);
+}
+
+void Feature::ApplyPreShadowMapsHooks()
+{
+	for (auto* feature : GetPreShadowMapsHookFeatures()) {
 		if (feature->loaded)
 			feature->PreShadowMaps();
 	}
+}
+
+void Feature::ApplyPostShadowMapsHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
+	for (auto* feature : features)
+		if (feature->loaded)
+			feature->PostShadowMaps();
 }
 
 void Feature::ApplyPointLightColorOverrides(float3& a_color)
@@ -480,6 +522,18 @@ namespace
 					g_loadingMenuOpenPending.store(true, std::memory_order_release);
 				else
 					g_loadingMenuClosePending.store(true, std::memory_order_release);
+				static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
+				for (auto* feature : subscribers) {
+					if (!feature->loaded)
+						continue;
+					try {
+						feature->OnLoadingMenuEvent(a_event->opening);
+					} catch (const std::exception& error) {
+						logger::error("{} loading notification failed: {}", feature->GetShortName(), error.what());
+					} catch (...) {
+						logger::error("{} loading notification failed", feature->GetShortName());
+					}
+				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
@@ -491,19 +545,25 @@ namespace
 	};
 }
 
-void Feature::DrainSceneTransitions()
+void Feature::RegisterSceneTransitionEvents()
 {
 	static std::atomic<bool> registered{ false };
-	if (!registered.load(std::memory_order_acquire)) {
-		if (auto* ui = globals::game::ui) {
-			// GetEventSource can be null before the UI is fully up; leave registered=false and retry
-			// next frame rather than dereferencing it.
-			if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
+	static std::once_flag registration;
+	if (registered.load(std::memory_order_acquire))
+		return;
+	if (auto* ui = globals::game::ui) {
+		if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
+			std::call_once(registration, [source] {
 				source->AddEventSink(SceneTransitionSink::GetSingleton());
 				registered.store(true, std::memory_order_release);
-			}
+			});
 		}
 	}
+}
+
+void Feature::DrainSceneTransitions()
+{
+	RegisterSceneTransitionEvents();
 
 	if (g_loadingMenuOpenPending.exchange(false, std::memory_order_acq_rel))
 		ForEachLoadedFeature("OnSceneTransitionReset(open)", [](Feature* f) { f->OnSceneTransitionReset(true); });
@@ -533,15 +593,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
 }
 
-const char* Feature::FindSettingsLockReason(std::string_view featureShortName)
+Feature::SettingsLock Feature::FindSettingsLock(std::string_view featureShortName)
 {
-	for (const auto* feature : GetFeatureList()) {
+	for (auto* feature : GetFeatureList()) {
 		if (feature->loaded) {
 			if (const auto* reason = feature->GetSettingsLockReason(featureShortName))
-				return reason;
+				return { feature, reason };
 		}
 	}
-	return nullptr;
+	return {};
 }
 
 bool Feature::FindSceneExposure(SceneExposure& a_out)

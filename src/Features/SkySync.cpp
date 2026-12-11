@@ -5,13 +5,18 @@
 
 #include "LinearLighting.h"
 #include "Utils/Climate.h"
+#include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.sky_sync."
 
+#include "PhysicalSky.h"
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
 	Enabled,
+	OverrideSkyNorth,
+	SkyNorthAngle,
 	UseAlternateSunPath,
 	MoonLightSource,
 	SunPath,
@@ -114,45 +119,17 @@ void SkySync::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("crescent_intensity"), "Crescent Intensity"), &settings.CrescentMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("full_moon_intensity"), "Full Moon Intensity"), &settings.FullMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 
+	ImGui::Checkbox(T(TKEY("override_sky_north"), "Override Sky North"), &settings.OverrideSkyNorth);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("override_sky_north_tooltip"), "Set the north heading for the sky and its lighting. The compass keeps the cell's original north."));
+	if (settings.OverrideSkyNorth)
+		ImGui::SliderFloat(T(TKEY("sky_north_angle"), "Sky North Angle"), &settings.SkyNorthAngle, 0.0f, 360.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+
 	if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
 		Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "Sky Sync leaves lighting to vanilla in these worldspaces."));
 
-		auto& worldspaces = settings.DisabledWorldspaces;
-		std::optional<size_t> removed;
-		if (ImGui::BeginTable("##DisabledWorldspaces", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-			ImGui::TableSetupColumn(T(TKEY("worldspace_editor_id"), "Worldspace Editor ID"), ImGuiTableColumnFlags_WidthStretch);
-			ImGui::TableSetupColumn("##Remove", ImGuiTableColumnFlags_WidthFixed);
-			ImGui::TableHeadersRow();
-			for (size_t i = 0; i < worldspaces.size(); ++i) {
-				// By index, since a hand-edited list may hold duplicates
-				ImGui::PushID(static_cast<int>(i));
-				ImGui::TableNextRow();
-				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(worldspaces[i].c_str());
-				ImGui::TableNextColumn();
-				if (ImGui::SmallButton("X"))
-					removed = i;
-				Util::AddTooltip(T(TKEY("remove_worldspace_tooltip"), "Remove from the list"));
-				ImGui::PopID();
-			}
-			ImGui::EndTable();
-		}
-		if (removed) {
-			worldspaces.erase(worldspaces.begin() + *removed);
+		if (Util::WorldspaceListEditor(settings.DisabledWorldspaces, worldspaceListMutex))
 			UpdateWorldspaceDisabled();
-		}
-
-		const auto player = globals::game::player;
-		const auto worldspace = player ? player->GetWorldspace() : nullptr;
-		const std::string editorID = worldspace && worldspace->GetFormEditorID() ? worldspace->GetFormEditorID() : "";
-		{
-			auto addGuard = Util::DisableGuard(editorID.empty() || IsWorldspaceDisabled(worldspace));
-			const auto addLabel = I18n::GetSingleton()->Format(TKEY("add_current_worldspace"), { { "name", editorID.empty() ? std::string("-") : editorID } }, "Add Current Worldspace ({name})");
-			if (Util::Button(addLabel.c_str())) {
-				worldspaces.push_back(editorID);
-				UpdateWorldspaceDisabled();
-			}
-		}
 
 		ImGui::TreePop();
 	}
@@ -160,7 +137,11 @@ void SkySync::DrawSettings()
 
 void SkySync::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = o_json;
+	}
+	settings.SkyNorthAngle = std::clamp(settings.SkyNorthAngle, 0.0f, 360.0f);
 	settings.MoonLightSource = std::clamp(settings.MoonLightSource, static_cast<int32_t>(MoonLightSource::Brightest), static_cast<int32_t>(MoonLightSource::Secunda));
 	settings.SunPath = std::clamp(settings.SunPath, static_cast<int32_t>(SunPath::Southern), static_cast<int32_t>(SunPath::Custom));
 	settings.CustomAngle = std::clamp(settings.CustomAngle, -90.0f, 90.0f);
@@ -177,9 +158,29 @@ void SkySync::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
+void SkySync::RegisterUxActions()
+{
+	FEATURE_QUERY("skyNorth", "Report the cell and applied sky north headings in degrees and the synchronized world-space sun direction.", [](const Feature* feature, const json&) -> json {
+		const auto self = static_cast<const SkySync*>(feature);
+		auto result = json::object();
+		auto* player = globals::game::player;
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		if (cell && cell == self->currentCell && self->skyRotationApplied) {
+			result["cellNorthDegrees"] = DirectX::XMConvertToDegrees(cell->GetNorthRotation());
+			result["skyNorthDegrees"] = DirectX::XMConvertToDegrees(self->currentSkyRotation);
+		}
+		if (const auto sun = self->GetCelestialDirection(Caster::Sun))
+			result["sunDirection"] = json::array({ sun->x, sun->y, sun->z });
+		return result;
+	});
+}
+
 void SkySync::RestoreDefaultSettings()
 {
-	settings = {};
+	{
+		const std::scoped_lock lock(worldspaceListMutex);
+		settings = {};
+	}
 	SetSunAngle();
 	UpdateWorldspaceDisabled();
 }
@@ -231,22 +232,20 @@ void SkySync::DisableOnConflict(std::string_view conflictName)
 void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 {
 	if (!settings.Enabled || !active || !sky) {
-		flashWeight = 0.0f;
+		directionalFlashActive = false;
 		return;
 	}
-
-	auto lightFactor = [&](bool dimmed) { return dimmed ? shadowFader.intensityFactor * currentDim : shadowFader.intensityFactor; };
 
 	auto& dirLight = sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	// Lightning strikes from overhead rather than the caster, so only the light under the flash is dimmed
 	const float flash = GetDirectionalFlash(sky);
 	const RE::NiColor flashLight{ std::min(flash, dirLight.red), std::min(flash, dirLight.green), std::min(flash, dirLight.blue) };
-	dirLight = (dirLight - flashLight) * lightFactor(settings.DimSunlightUnderHorizon) * shadowFader.casterFade + flashLight;
-	const float totalLight = dirLight.red + dirLight.green + dirLight.blue;
-	flashWeight = totalLight > 0.0f ? (flashLight.red + flashLight.green + flashLight.blue) / totalLight : 0.0f;
+	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) + flashLight;
+	directionalFlashActive = flashLight.red > 0.0f || flashLight.green > 0.0f || flashLight.blue > 0.0f;
 
-	if (gVolumetricLighting)
-		gVolumetricLighting->intensity *= lightFactor(settings.DimVolumetricLighting) * shadowFader.casterFade;
+	// Only dim VL when fade toggle is enabled.
+	if (gVolumetricLighting && settings.DimVolumetricLighting)
+		gVolumetricLighting->intensity *= GetLightFactor(settings.DimVolumetricLighting);
 }
 
 std::optional<float3> SkySync::GetCelestialLightWeights() const
@@ -310,6 +309,8 @@ void SkySync::ApplyMoonlightColors(RE::Sky* sky)
 
 float SkySync::GetDirectionalFlash(const RE::Sky* sky)
 {
+	if (globals::features::physicalSky.lightning.OwnsWeather())
+		return 0.f;
 	// Sky::SetColor caps the added flash at 1
 	return !sky->lastWeather && gWeatherFlashDirectional ? std::min(gWeatherFlashDirectional->GetFloat() * sky->flash, 1.0f) : 0.0f;
 }
@@ -364,7 +365,10 @@ RE::BSVolumetricLightingRenderData SkySync::BlendNightVolumetricLighting(const R
 
 void SkySync::Sky_Update::thunk(RE::Sky* sky, float deltaTime)
 {
+	auto& lightning = globals::features::physicalSky.lightning;
+	lightning.SuppressVanilla(sky);
 	func(sky, deltaTime);
+	lightning.SuppressVanilla(sky);
 	auto& skySync = globals::features::skySync;
 	skySync.PreparePendingTransitions();
 	if (skySync.Update(sky))
@@ -411,28 +415,32 @@ bool SkySync::Update(const RE::Sky* sky)
 	const auto cell = player->GetParentCell();
 	bool resetTransition = false;
 
-	if (cell != currentCell) {
+	const bool cellChanged = cell != currentCell;
+	if (cellChanged) {
 		const auto prevCell = currentCell;
 		const bool resetFaderForCellChange = cell && prevCell &&
 		                                     (cell->IsInteriorCell() != currentCellInterior ||
 												 cell->GetRuntimeData().worldSpace != currentCellWorldspace);
 		// Crossing exterior cells must not cut a sun/moon fade short; only a new space or a first cell snaps it
 		resetTransition = !prevCell || resetFaderForCellChange;
-		if (cell)
-			SetSkyRotation(sky, cell);
-		else
+		if (!cell)
 			currentCell = nullptr;  // keep the cache in sync so a cell-less frame doesn't reset every frame
 		if (resetFaderForCellChange)
 			shadowFader.Reset();
-		UpdateWorldspaceDisabled();
 	}
+	if (cell)
+		SetSkyRotation(sky, cell);
+	if (cellChanged)
+		UpdateWorldspaceDisabled();
 
 	// Exterior worldspaces run unless listed as disabled; interior cells require the sunlight-shadows flag.
-	if (worldspaceDisabled || (cell && cell->IsInteriorCell() && !cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows)))) {
+	if (worldspaceDisabled) {
 		// Vanilla drives the sun in a disabled worldspace, so a pending transition has nothing to wait for
-		return worldspaceDisabled && std::exchange(immediateTransitionReady, false);
+		return std::exchange(immediateTransitionReady, false);
 	}
-	active = true;
+	active = !cell || !cell->IsInteriorCell() || cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
+	if (!active && !interiorCelestialsRequested.load(std::memory_order_relaxed))
+		return false;
 
 	const float hour = sky->currentGameHour;
 
@@ -446,6 +454,8 @@ bool SkySync::Update(const RE::Sky* sky)
 	ProcessMoon(sky, Caster::Masser, directions, intensities);
 	ProcessMoon(sky, Caster::Secunda, directions, intensities);
 	std::copy(std::begin(directions), std::end(directions), std::begin(rawDirections));
+	if (!active)
+		return false;
 
 	sunBelowHorizon = sunHeight < 0.0f;
 	// A sun below the horizon never casts, so skip the search
@@ -476,8 +486,28 @@ bool SkySync::Update(const RE::Sky* sky)
 	UpdateMoonlightFade(fadeAdvance / SecondsPerGameHour, transitionCompleted);
 	// At night follow the light's own direction, so the dim stays continuous while it swings between moons
 	currentDim = sunBelowHorizon ? moonlightFade * GetHorizonDim(GetHeightAboveHorizon(shadowFader.dimDir)) : GetHorizonDim(sunHeight);
+	ApplyLightColor(sky);
 
 	return transitionCompleted || casterSettled;
+}
+
+void SkySync::ApplyLightColor(const RE::Sky* sky) const
+{
+	// Without an override the sun light keeps the weather sunlight, already cleared for this frame in Sky_Update
+	if (!workingLightColors)
+		return;
+
+	const auto [source, target] = GetLightBodies();
+	auto bodyLight = [&](Caster body) {
+		const int idx = static_cast<int>(body);
+		// Only a moon's fade alpha: Physical Sky bakes in its phase, and its horizon dim comes through currentDim.
+		// A set sun gives none, as currentDim follows the swing to the moon rather than the sun's own elevation.
+		const float bodyScale = body == Caster::Sun ? (sunBelowHorizon ? 0.0f : 1.0f) : colors[idx].w;
+		return (*workingLightColors)[idx] * bodyScale;
+	};
+	const float sourceShare = shadowFader.sourceShare;
+	const RE::NiColor color = bodyLight(source) * sourceShare + bodyLight(target) * (1.0f - sourceShare);
+	globals::features::linearLighting.SetSunlightColor(sky->sun->light.get(), color * GetLightFactor(settings.DimSunlightUnderHorizon));
 }
 
 float SkySync::GetHeightAboveHorizon(const RE::NiPoint3& dir) const
@@ -613,14 +643,18 @@ void SkySync::SetSunAngle()
 
 void SkySync::SetSkyRotation(const RE::Sky* sky, RE::TESObjectCELL* cell)
 {
-	// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
-	if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
-		return;
+	if (cell != currentCell) {
+		// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
+		if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
+			return;
 
-	currentCell = cell;
-	currentCellInterior = cell->IsInteriorCell();
-	currentCellWorldspace = cell->GetRuntimeData().worldSpace;
-	const float rotation = cell->GetNorthRotation();
+		currentCell = cell;
+		currentCellInterior = cell->IsInteriorCell();
+		currentCellWorldspace = cell->GetRuntimeData().worldSpace;
+		cellNorthRotation = cell->GetNorthRotation();
+	}
+	// A north marker's Z angle has the opposite sign to the cell's north rotation.
+	const float rotation = settings.OverrideSkyNorth ? -DirectX::XMConvertToRadians(settings.SkyNorthAngle) : cellNorthRotation;
 	if (rotation == currentSkyRotation)
 		return;
 
@@ -647,9 +681,8 @@ void SkySync::ResetSkyRotation(const RE::Sky* sky)
 
 bool SkySync::IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const
 {
-	const char* editorID = worldspace ? worldspace->GetFormEditorID() : nullptr;
-	// Editor IDs are case-insensitive in the engine
-	return editorID && std::ranges::any_of(settings.DisabledWorldspaces, [editorID](const std::string& listed) { return !_stricmp(listed.c_str(), editorID); });
+	const std::scoped_lock lock(worldspaceListMutex);
+	return Util::IsWorldspaceListed(settings.DisabledWorldspaces, worldspace);
 }
 
 std::pair<float, float> SkySync::GetSunHorizonHours(const RE::TESClimate::Timing& timing) const
@@ -697,10 +730,11 @@ void SkySync::ProcessSun(const RE::Sky* sky, const RE::NiPoint3& sunDir, float s
 	const auto sun = sky->sun;
 	// Vanilla's direction is replaced too: Sun::Update mirrors its night arc above the horizon, where a lowered effective horizon would reveal the disc
 	const RE::NiPoint3 dir = GetApparentDirection(sunDir, GetPlayerAltitude());
+	dirs[static_cast<int>(Caster::Sun)] = dir;
+	if (!sun->root || !sun->sunGlareNode || !sun->sunBase)
+		return;
 	SetSunPosition(sun, dir, GetSunDistance(sky));
 	FadeSunAtHorizon(sky, sunHeight);
-
-	dirs[static_cast<int>(Caster::Sun)] = dir;
 
 	if (const auto prop = skyrim_cast<RE::BSSkyShaderProperty*>(sun->sunBase->GetGeometryRuntimeData().shaderProperty.get()))
 		intensities[static_cast<int>(Caster::Sun)] = prop->kBlendColor.alpha;
@@ -746,6 +780,14 @@ void SkySync::ProcessMoon(const RE::Sky* sky, const Caster type, RE::NiPoint3 di
 	intensities[idx] = color.w * GetHorizonDim(GetHeightAboveHorizon(dirs[idx]));
 }
 
+RE::NiPoint3 SkySync::GetComputedDirection(const RE::Sky* sky, const Caster caster) const
+{
+	const auto idx = static_cast<size_t>(caster);
+	assert(idx < std::size(rawDirections));
+	const auto& dir = rawDirections[idx];
+	return sky && sky->root ? sky->root->world.rotate * dir : dir;
+}
+
 std::optional<RE::NiPoint3> SkySync::GetCelestialDirection(Caster caster) const
 {
 	if (caster == Caster::Zenith)
@@ -756,7 +798,7 @@ std::optional<RE::NiPoint3> SkySync::GetCelestialDirection(Caster caster) const
 	if (!loaded || !settings.Enabled || !active || !sky || !sky->root || index >= std::size(rawDirections))
 		return std::nullopt;
 
-	auto direction = sky->root->world.rotate * rawDirections[index];
+	auto direction = GetComputedDirection(sky, caster);
 	if (direction.Unitize() <= FLT_EPSILON)
 		return std::nullopt;
 	return direction;
@@ -789,6 +831,26 @@ SkySync::Caster SkySync::GetMoonLightCaster(const RE::Sky* sky) const
 	return moon == sky->secunda ? Caster::Secunda : Caster::Masser;
 }
 
+SkySync::DirectionalLightBlend SkySync::GetDirectionalLightBlend(const RE::Sky* sky) const
+{
+	const auto [source, target] = active ? GetLightBodies() : std::pair{ Caster::Sun, Caster::Sun };
+	assert(source != Caster::Zenith && target != Caster::Zenith);
+	const float targetWeight = active ? 1.0f - shadowFader.sourceShare : 1.0f;
+	// A hidden moon has no direction, so the blend leans entirely on the other body
+	RE::NiPoint3 direction = GetComputedDirection(sky, source) * (1.0f - targetWeight) + GetComputedDirection(sky, target) * targetWeight;
+	direction.Unitize();
+	return { source, target, targetWeight, direction, targetWeight < 0.5f ? source : target, std::abs(2.0f * targetWeight - 1.0f) };
+}
+
+std::pair<SkySync::Caster, SkySync::Caster> SkySync::GetLightBodies() const
+{
+	// The zenith has no light of its own: casterFade fades the body at the other end
+	const Caster source = shadowFader.source == Caster::Zenith ? shadowFader.target : shadowFader.source;
+	if (source == Caster::Zenith)
+		return { Caster::Sun, Caster::Sun };
+	return { source, shadowFader.target == Caster::Zenith ? source : shadowFader.target };
+}
+
 inline void SkySync::SetSunPosition(const RE::Sun* sun, const RE::NiPoint3& dir, const float distance)
 {
 	const auto position = dir * distance;
@@ -806,6 +868,7 @@ void SkySync::ShadowFader::Reset()
 	immediateTransitionRemaining = 0.0f;
 	transitioning = false;
 	intensityFactor = startIntensityFactor = 1.0f;
+	sourceShare = 0.0f;
 	casterFade = startCasterFade = 1.0f;
 }
 
@@ -848,7 +911,8 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 		source = target;
 		target = best;
 		startDir = currentDir;
-		startIntensityFactor = intensityFactor;
+		// The zenith casts no light, so there is nothing to fade out while leaving it
+		startIntensityFactor = source == Caster::Zenith ? 0.0f : intensityFactor;
 		startCasterFade = casterFade;
 		startCelestialDir = celestialDir;
 		startLightWeights = lightWeights;
@@ -869,6 +933,7 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 		celestialDir = celestialTargetDir;
 		lightWeights = targetLightWeights;
 		intensityFactor = 1.0f;
+		sourceShare = 0.0f;
 		casterFade = targetCasterFade;
 		immediateTransitionRemaining = 0.0f;
 		SetLighting(sky, currentDir);
@@ -919,19 +984,17 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 	// Fade out as the direction leaves the old caster and back in as it reaches the new one
 	const float fadeOut = startIntensityFactor * ComputeAlignmentFactor(currentDir, startDir);
 	intensityFactor = std::max(fadeOut, ComputeAlignmentFactor(currentDir, targetDir));
+	sourceShare = 1.0f - t;
 	casterFade = std::lerp(startCasterFade, targetCasterFade, t);
 	SetLighting(sky, currentDir);
 }
 
 void SkySync::ShadowFader::SetLighting(const RE::Sky* sky, RE::NiPoint3 dir)
 {
-	// Steer towards the strike for as long as the flash outshines the caster
-	if (const float flashWeight = globals::features::skySync.flashWeight; flashWeight > 0.0f) {
-		dir = dir + (ZenithDirection - dir) * flashWeight;
-		if (dir.Unitize() <= FLT_EPSILON)
-			dir = ZenithDirection;
-	}
-	ClampDirection(dir);
+	if (globals::features::skySync.directionalFlashActive)
+		dir = ZenithDirection;
+	else
+		ClampDirection(dir);
 
 	RE::NiMatrix3& m = sky->sun->light->local.rotate;
 	m.entry[0][0] = -dir.x;

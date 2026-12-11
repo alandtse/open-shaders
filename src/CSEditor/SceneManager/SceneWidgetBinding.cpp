@@ -431,9 +431,6 @@ namespace
 		if (inserted) {
 			const auto featureFiles = baselines->GetFeatureFiles(std::string{ a_setting.featureShortName });
 			for (auto info = featureFiles.rbegin(); info != featureFiles.rend(); ++info) {
-				// A file naming keys the feature lacks is never applied.
-				if (!(*info)->unknownKeys.empty())
-					continue;
 				if (const auto* value = SceneSettingsInternal::GetCatalogSerializedValue((*info)->values, a_setting)) {
 					source->second = { value, (*info)->packId };
 					break;
@@ -727,7 +724,9 @@ SceneWidgetBinding::BaselineLayer SceneWidgetBinding::Guard::ResolveBaselineLaye
 			a_packId = std::move(packId);
 		if (!beneath)
 			continue;
-		if (!SceneSettingsManager::AppliedValuesEqual(*beneath, ReadEditedValue(component)))
+		const auto* proxy = SceneWidgetInterceptor::GetArmedProxy();
+		const auto current = proxy && proxy->storedNumber ? json(*proxy->storedNumber) : ReadEditedValue(component);
+		if (!Util::Settings::ControlValuesEqual(current, *beneath))
 			return BaselineLayer::Edited;
 		fromPack |= packValue != nullptr;
 	}
@@ -1066,6 +1065,10 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		*static_cast<bool*>(a_storage) = checked != a_component.setting->invertedDisplay;
 		return;
 	}
+	if (value.kind == Kind::Int && a_stored.is_boolean()) {
+		*static_cast<int*>(a_storage) = a_stored.get<bool>() ? 1 : 0;
+		return;
+	}
 	if (!a_stored.is_number())
 		return;
 
@@ -1074,6 +1077,12 @@ void SceneWidgetBinding::Guard::WriteComponent(void* a_storage, const Component&
 		return;
 	switch (value.kind) {
 	case Kind::Int:
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto choice = std::ranges::find(proxy->choices, number);
+			if (choice == proxy->choices.end())
+				return;
+			number = static_cast<double>(choice - proxy->choices.begin());
+		}
 		*static_cast<int*>(a_storage) = static_cast<int>(number);
 		break;
 	case Kind::Float:
@@ -1109,6 +1118,12 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 	switch (value.kind) {
 	case Kind::Int:
 		number = *static_cast<const int*>(edited);
+		if (const auto* proxy = SceneWidgetInterceptor::GetArmedProxy(); proxy && !proxy->choices.empty()) {
+			const auto index = static_cast<size_t>(*static_cast<const int*>(edited));
+			if (index >= proxy->choices.size())
+				return {};
+			number = proxy->choices[index];
+		}
 		break;
 	case Kind::Float:
 	case Kind::FloatVector:
@@ -1125,6 +1140,8 @@ json SceneWidgetBinding::Guard::ReadEditedValue(const Component& a_component, co
 		return {};
 
 	// The catalog owns the persisted type, so an integer setting never lands as a float literal.
+	if (value.kind == Kind::Int && a_component.setting->valueType == SceneSettingsCatalog::ValueType::Boolean)
+		return json(number != 0.0);
 	return a_component.setting->valueType == SceneSettingsCatalog::ValueType::Integer ?
 	           json(static_cast<std::int64_t>(number)) :
 	           json(number);
@@ -1436,10 +1453,8 @@ void SceneWidgetBinding::Guard::Commit(bool editingPreset)
 
 bool SceneWidgetBinding::Guard::CanUseSceneActions() const
 {
-	return state == State::Absent || !CollectOwnedEntries().empty() ||
-	       (state != State::Deleted && std::ranges::any_of(components, [](const Component& component) {
-			   return static_cast<bool>(component.preset);
-		   }));
+	return state == State::Absent || state == State::Active || state == State::Paused || state == State::Deleted ||
+	       std::ranges::any_of(components, [](const Component& component) { return static_cast<bool>(component.preset); });
 }
 
 void SceneWidgetBinding::Guard::DrawSceneActions()
@@ -1449,12 +1464,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 	const float paddingX = ImGui::GetStyle().FramePadding.x;
 	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(paddingX, (size - fontSize) * 0.5f));
 	const SKSE::stl::scope_exit restorePadding([] { ImGui::PopStyleVar(); });
-	const auto addSetting = [size] {
-		const auto* label = T("feature.scene_manager.action.add_setting", "Add Setting");
-		const float padding = std::min(ImGui::GetStyle().FramePadding.x, ImGui::CalcTextSize(" ").x);
-		const float width = std::ceil(ImGui::CalcTextSize(label).x + padding * 2.0f);
-		return Util::LabeledButton("##AddSceneSetting", {}, label, ImVec2(width, size));
-	};
 	using Manager = SceneSettingsManager;
 	auto* manager = Manager::GetSingleton();
 	auto owned = CollectOwnedEntries();
@@ -1465,11 +1474,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 			if (const auto target = component.preset)
 				presets.push_back(target);
 
-	if (state == State::Absent && presets.empty()) {
-		if (addSetting())
-			EnableOverride();
-		return;
-	}
 	const auto entries = manager->GetContextEntries(contextId);
 	const bool editsPreset = std::ranges::any_of(presets, &PresetTarget::IsApplying);
 	const bool presetBlocked = editsPreset && manager->HasPendingContextEdit();
@@ -1480,17 +1484,17 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 	};
 
 	bool togglePause = false;
-	{
+	if (state != State::Absent || !presets.empty()) {
 		const Util::DisableGuard disabled(suppressed);
 		togglePause = SceneEntryTable::DrawPauseAction(paused, size);
+		nextAction();
 	}
-	nextAction();
 
 	std::optional<Manager::RestoreSource> restore;
-	bool add = false;
 	bool remove = false;
 	if (state == State::Absent && !editsPreset) {
-		add = addSetting();
+		if (Util::LabeledButton("##AddSceneSetting", {}, T("feature.scene_manager.action.add_setting", "Add Setting"), ImVec2(0.0f, size)))
+			EnableOverride();
 	} else {
 		for (const auto action : SceneEntryTable::GetRestoreActions(editsPreset ? Manager::EntrySource::Overwrite : Manager::EntrySource::User)) {
 			const bool presetCanRestore = std::ranges::any_of(presets, [&](const PresetTarget& target) {
@@ -1525,8 +1529,6 @@ void SceneWidgetBinding::Guard::DrawSceneActions()
 				if (entries[index].paused == paused)
 					manager->TogglePauseContextEntry(contextId, index);
 		}
-	} else if (add) {
-		EnableOverride();
 	} else if (restore) {
 		for (const auto& target : presets)
 			if (target.IsApplying())

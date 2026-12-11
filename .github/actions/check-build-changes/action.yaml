@@ -87,6 +87,12 @@ runs:
                     - 'tools/*.py'
                   cpp_tests:
                     - 'tests/cpp/**'
+                    - 'include/VRAPI/**'
+                    - 'src/VRAPI/**'
+                    - 'include/OSAPI/**'
+                    - 'src/OSAPI/**'
+                    - 'src/Utils/ActionRegistry.*'
+                    - 'src/Utils/RainMath.h'
                     - 'tests/ci-python-suites.txt'
                     - 'features/Skylighting/Shaders/Skylighting/UpdateProbesCS.hlsl'
                     - 'tools/feature-flip-impact.py'

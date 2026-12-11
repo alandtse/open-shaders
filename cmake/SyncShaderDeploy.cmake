@@ -19,6 +19,21 @@ read_preserved_runtime_prefixes(_preserve_runtime_prefixes)
 file(MAKE_DIRECTORY "${DST_DIR}")
 
 file(GLOB_RECURSE _src_files LIST_DIRECTORIES FALSE "${SRC_DIR}/*")
+# Deploy extracted includes before any consumer can trigger shader hot reload.
+set(_llf_dependencies)
+foreach(_src IN LISTS _src_files)
+    file(RELATIVE_PATH _rel "${SRC_DIR}" "${_src}")
+    if(
+        _rel STREQUAL "LightLimitFix/ContactShadows.hlsli"
+        OR _rel STREQUAL "LightLimitFix/LocalRasterShadows.hlsli"
+    )
+        list(APPEND _llf_dependencies "${_src}")
+    endif()
+endforeach()
+if(_llf_dependencies)
+    list(REMOVE_ITEM _src_files ${_llf_dependencies})
+    list(PREPEND _src_files ${_llf_dependencies})
+endif()
 set(_src_rels)
 foreach(_src IN LISTS _src_files)
     file(RELATIVE_PATH _rel "${SRC_DIR}" "${_src}")

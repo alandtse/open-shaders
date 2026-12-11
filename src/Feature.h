@@ -34,7 +34,7 @@ struct Feature
 		std::string id;                       ///< Stable per feature; keys the recent picks
 		std::string label;                    ///< Shown as the result title
 		std::string description;              ///< Extra searchable text
-		std::function<void()> focusCallback;  ///< Runs after the feature opens, to bring this setting into view
+		std::function<void()> focusCallback;  ///< Runs when the palette queues the feature page, before it draws; set state for the next draw rather than assume the page is open
 	};
 	/** @brief Override to list settings the Go To palette should find; none by default. */
 	virtual std::vector<SettingSearchEntry> GetSettingsSearchEntries() { return {}; }
@@ -102,6 +102,17 @@ struct Feature
 
 	/** @brief Gets additional shader define key-value pairs for this feature. */
 	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() { return {}; }
+
+	/**
+	 * @brief Descriptor bit that selects this feature's compiled Lighting variant, or 0 when it has none.
+	 *
+	 * The bit is masked out of the descriptor before the engine builds its define set, so it must not
+	 * collide with an engine, upstream or technique bit (see src/LightingBudget.h).
+	 */
+	virtual uint32_t GetLightingVariantFlag() const { return 0; }
+
+	/** @brief Preprocessor define compiled into the Lighting variant selected by GetLightingVariantFlag(). */
+	virtual std::string_view GetLightingVariantDefine() const { return {}; }
 
 protected:
 	/** @brief Builds a full Nexus Mods URL from a numeric mod ID. */
@@ -191,10 +202,10 @@ public:
 
 	/**
 	 * Whether the feature is disabled at boot by default (before any user override).
-	 * Alpha and Beta features start disabled on first install; users can still enable
+	 * Alpha and Beta features without EnableAtBoot start disabled on first install; users can still enable
 	 * them via the "Disable at Boot" menu.
 	 */
-	virtual bool IsDisabledByDefault() const { return GetReleaseStage() != ReleaseStage::Release; }
+	virtual bool IsDisabledByDefault() const { return FeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName()); }
 	virtual bool IsAlwaysEnabled() const { return false; }
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
@@ -211,8 +222,17 @@ public:
 	virtual const char* GetUnavailableMessage() const { return nullptr; }
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view) const { return nullptr; }
-	/** @brief Finds an active provider that owns the target feature's settings. */
-	static const char* FindSettingsLockReason(std::string_view featureShortName);
+	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
+	struct SettingsLock
+	{
+		Feature* owner = nullptr;
+		const char* reason = nullptr;
+		explicit operator bool() const { return reason != nullptr; }
+	};
+	/** @brief Finds the active provider that owns the target feature's settings, with its reason. */
+	static SettingsLock FindSettingsLock(std::string_view featureShortName);
+	/** @brief The reason from FindSettingsLock, or null. */
+	static const char* FindSettingsLockReason(std::string_view featureShortName) { return FindSettingsLock(featureShortName).reason; }
 
 	/**
 	 * @brief Whether the feature gets its own entry in the menu's feature list.
@@ -264,6 +284,9 @@ public:
 	 * @param opening true when the LoadingMenu is opening (old cell teardown), false when closing.
 	 */
 	virtual void OnSceneTransitionReset(bool /*opening*/) {}
+	// Main-thread loading notification; publish immutable data only.
+	virtual void OnLoadingMenuEvent(bool /*opening*/) {}
+	virtual bool WantsLoadingMenuEvent() const { return false; }
 	virtual void DrawSettings() {}
 
 	/**
@@ -469,6 +492,16 @@ public:
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
 
+	// Opt in before hook installation; subscriber lists remain fixed for this boot.
+	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	virtual void OnDepthPrepassReady() {}
+	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	virtual void OnOpaqueRasterReady() {}
+
+	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
+	virtual bool WantsPostShadowMapsHook() const { return false; }
+	virtual void PostShadowMaps() {}
+
 	/**
 	 * @brief True while the feature reads the Masks2 material-category lane, so forward eye draws write it.
 	 * Default false keeps the extra render-target bind off the eye draws for everyone else.
@@ -550,6 +583,8 @@ public:
 	void Save(json& o_json);
 	virtual void SaveSettings(json&) {}
 	virtual void LoadSettings(json&) {}
+	/** @brief Returns the serialized value type for each settings map keyed by user-supplied names. */
+	virtual json GetSettingMapEntrySchemas() const { return nullptr; }
 	/** @brief Migrates legacy sections before configuration defaults and user settings are layered. */
 	virtual void MigrateLegacySettings(json&) const {}
 	/** @brief Runs each registered feature's configuration migration. */
@@ -601,8 +636,8 @@ public:
 	/**
 	 * @brief Registers this feature's one-shot ImGui commands (buttons that call a method,
 	 * not a settings write) and derived read-only queries with Util::DevBenchUx::Registry,
-	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h. Called once
-	 * per feature at boot from DevBenchBridge::Install(), so devbench exposure follows
+	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h, and binds any
+	 * menu hotkey actions it owns. Called once per feature at kPostPostLoad, so devbench exposure follows
 	 * automatically with no DevBenchBridge changes, the same way a new Settings field is
 	 * automatically get/set-able. Default empty: most features have nothing beyond settings.
 	 */
@@ -616,6 +651,8 @@ public:
 	/** @brief Rewrites defaults that depend on the current settings, so a middle-click reset restores the right value.
 	 *  @param a_defaults The feature's default settings, in the shape SaveSettings writes. */
 	virtual void ApplyContextualDefaults(json& a_defaults) const { (void)a_defaults; }
+	/** @brief Returns detected defaults for edit tracking; null values identify runtime bookkeeping. */
+	virtual json GetDetectedDefaults() const { return nullptr; }
 
 	/**
 	 * @brief Toggles the "disabled at boot" state for this feature.
@@ -684,6 +721,9 @@ public:
 	/** @brief Invalidates any cached compiled shaders owned by this feature. */
 	virtual void ClearShaderCache() {}
 
+	/** @brief Receives watched source edits on the watcher thread. Queue graphics work for the render thread. */
+	virtual void OnShaderSourceChanged(const std::filesystem::path&) {}
+
 	/** @brief Invalidates this feature's shader cache during a scene-scoped ("smart")
 	 *  clear. Defaults to the same eager ClearShaderCache() used by a full clear;
 	 *  override this only if the feature can do something cheaper/smarter (e.g. a
@@ -704,6 +744,13 @@ public:
 
 	/** @brief Visits PreShadowMaps() on every loaded feature that opted in via WantsPreShadowMapsHook(); the list is cached once. */
 	static void ApplyPreShadowMapsHooks();
+	static const std::vector<Feature*>& GetPreShadowMapsHookFeatures();
+	static const std::vector<Feature*>& GetDepthPrepassReadyHookFeatures();
+	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
+	static void ApplyDepthPrepassReadyHooks();
+	static void ApplyOpaqueRasterReadyHooks();
+	/** @brief Runs registered post-shadow-map work before the early prepasses. */
+	static void ApplyPostShadowMapsHooks();
 
 	/** @brief The features that opted into ShouldSkipRenderPass() via WantsRenderPassSkipHook(), cached once; ForEachLoadedFeature skips unloaded ones. */
 	static const std::vector<Feature*>& GetRenderPassSkipFeatures();
@@ -749,6 +796,7 @@ public:
 	 * latches a flag; this drain runs the resets on the calling thread. Call once per frame from
 	 * the render path so feature resets serialize with render-thread menu/Prepass iteration.
 	 */
+	static void RegisterSceneTransitionEvents();
 	static void DrainSceneTransitions();
 
 	/**

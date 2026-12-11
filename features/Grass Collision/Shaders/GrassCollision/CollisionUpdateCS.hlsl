@@ -1,4 +1,5 @@
 #include "Common/Math.hlsli"
+#include "Common/WindConstants.hlsli"
 
 cbuffer PerFrameCB : register(b0)
 {

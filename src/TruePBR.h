@@ -4,6 +4,17 @@
 
 class BSLightingShaderMaterialPBR;
 
+/** @brief True when material's dynamic type is exactly T; GetFeature() and property flags cannot tell PBR materials from vanilla ones. */
+template <class T>
+bool IsMaterialOfType(const RE::BSShaderMaterial* material)
+{
+	static const auto* vtable = [] {
+		const T probe{};
+		return *reinterpret_cast<const void* const*>(&probe);
+	}();
+	return material != nullptr && *reinterpret_cast<const void* const*>(material) == vtable;
+}
+
 /** @brief The engine's default land texture, used where a land quad names none. */
 RE::TESLandTexture* GetDefaultLandTexture();
 
@@ -167,8 +178,6 @@ public:
 	/** @brief Creates and populates the 128x128 glint noise texture via a compute shader dispatch. */
 	void SetupGlintsTexture();
 	eastl::unique_ptr<Texture2D> glintsNoiseTexture = nullptr;
-
-	std::unordered_map<uint32_t, std::string> editorIDs;
 
 	struct PBRTextureSetData
 	{

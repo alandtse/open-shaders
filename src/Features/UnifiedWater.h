@@ -42,16 +42,16 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	/** @brief Hook that intercepts terrain block attachment to inject unified water meshes. */
-	struct BGSTerrainBlock_Attach
+	struct BGSTerrainChunk_Attach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	/** @brief Hook that intercepts terrain block detachment to clean up unified water meshes. */
-	struct BGSTerrainBlock_Detach
+	struct BGSTerrainChunk_Detach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
@@ -108,10 +108,8 @@ struct UnifiedWater : OverlayFeature
 		static bool Register();
 	};
 
-	virtual bool HasDebugSection() const override { return true; }
-
-	/** @brief Draws the Debug section (flowmap and water cache regeneration). */
-	virtual void DrawDebugSection() override;
+	/** @brief Draws the flowmap and water cache regeneration buttons. */
+	virtual void DrawSettings() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
 	virtual void DrawOverlay() override;

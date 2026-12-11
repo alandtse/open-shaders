@@ -1,12 +1,99 @@
 #include "Features/SnowDeformationMath.h"
+#include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 
 using Catch::Approx;
+
+TEST_CASE("Native terrain topology records the actual triangle diagonal", "[snow-deformation]")
+{
+	namespace Weights = LandscapeMaterialWeights;
+	Weights::CellDiagonals masks{};
+	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 0, 0 }, { 1, 0 }, { 1, 1 } }));
+	REQUIRE(Weights::DecodeDiagonal(masks[0]) == 0);
+	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 0, 0 }, { 0, 1 }, { 1, 1 } }));
+	REQUIRE(Weights::DecodeDiagonal(masks[0]) == 1);
+	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 1, 0 }, { 2, 0 }, { 1, 1 } }));
+	REQUIRE(Weights::AddTriangle(masks, { Weights::GridPoint{ 2, 0 }, { 1, 1 }, { 2, 1 } }));
+	REQUIRE(Weights::DecodeDiagonal(masks[1]) == 2);
+	REQUIRE_FALSE(Weights::AddTriangle(masks, { Weights::GridPoint{ 0, 0 }, { 2, 0 }, { 0, 1 } }));
+}
+
 namespace Math = SnowDeformationMath;
+
+TEST_CASE("Native landscape weights preserve base layer and missing texture semantics", "[snow-deformation]")
+{
+	namespace Weights = LandscapeMaterialWeights;
+	struct Texture
+	{};
+	struct LoadedData
+	{
+		Texture* defQuadTextures[4]{};
+		Texture* quadTextures[4][Weights::EngineLayers - 1]{};
+		std::uint8_t percents[4][Weights::GridVertices][Weights::EngineLayers]{};
+	};
+	LoadedData data{};
+	Texture fallback, layerTexture;
+	data.quadTextures[0][0] = &layerTexture;
+	data.percents[0][0][0] = 64;
+	data.percents[0][0][1] = 32;  // missing texture slot
+	data.percents[0][1][0] = 255;
+	data.percents[0][1][1] = 255;  // malformed overfull weights
+	std::array<Texture*, Weights::EngineLayers> slots{};
+	Weights::NativeGrid grid{};
+	Weights::ReadNativeQuad(data, 0, &fallback, slots, grid);
+	REQUIRE(slots[0] == &fallback);
+	REQUIRE(slots[1] == &layerTexture);
+	REQUIRE(grid[0][0] == 159);
+	REQUIRE(grid[1][0] == 64);
+	REQUIRE(grid[2][0] == 0);
+	REQUIRE(grid[0][1] == 0);
+	REQUIRE(grid[0][2] == 255);
+}
+
+TEST_CASE("Material aggregation retains rigid coverage and combines duplicate classes", "[snow-deformation]")
+{
+	namespace Weights = LandscapeMaterialWeights;
+	const std::array<std::uint8_t, 6> native{ 51, 26, 25, 153, 0, 0 };
+	const std::array<std::uint8_t, 6> kinds{ 0, 4, 4, 255, 0, 0 };
+	const auto weights = Weights::Aggregate(native, kinds);
+	REQUIRE(weights[0] == Approx(0.2f));
+	REQUIRE(weights[4] == Approx(0.2f));
+	REQUIRE(weights[Weights::Rigid] == Approx(0.6f));
+	Weights::MaterialWeights response{};
+	response[0] = 6.0f;
+	response[4] = 2.0f;
+	response[Weights::Rigid] = 99.0f;  // rigid remains rigid
+	REQUIRE(Weights::WeightedResponse(weights, response) == Approx(1.6f));
+	response[4] = 0.0f;  // disabling dirt must not amplify snow
+	REQUIRE(Weights::WeightedResponse(weights, response) == Approx(1.2f));
+	const auto empty = Weights::Aggregate(std::array<std::uint8_t, 6>{}, kinds);
+	REQUIRE(empty[Weights::Rigid] == 1.0f);
+}
+
+TEST_CASE("Object snow probes expire by submission frame and support displacement", "[snow-deformation]")
+{
+	REQUIRE(Math::ObjectProbeMatches(10, 22, 12, 0.5, 0.5, 0.5f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 23, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(23, 22, 12, 0.0, 0.0, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.8, 0.8, 0.0f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, 0.0, 0.0, 1.1f));
+	REQUIRE_FALSE(Math::ObjectProbeMatches(10, 11, 12, std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0f));
+}
+
+TEST_CASE("Soft ground retention respects material lifetime, rain, pause and disable", "[snow-deformation]")
+{
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 720.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 84.0f) == Approx(0.1f).margin(1e-5f));
+	REQUIRE(Math::GroundKeep(240.0f, 0.35f, 1.0f, true, true, 1.0f) < Math::GroundKeep(240.0f, 0.35f, 0.0f, true, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 3.0f, 1.0f, false, true, 1.0f) == Math::GroundKeep(240.0f, 3.0f, 0.0f, false, true, 1.0f));
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, true, 0.0f) == 1.0f);
+	REQUIRE(Math::GroundKeep(240.0f, 1.0f, 0.0f, false, false, 1.0f) == 0.0f);
+}
 
 TEST_CASE("A capsule gets one sample per diameter of length, within bounds", "[snow-deformation]")
 {
@@ -24,6 +111,68 @@ TEST_CASE("Samples run from point A to point B, a lone sample at the middle", "[
 	REQUIRE(Math::CapsuleSampleParameter(0, 3) == Approx(0.0f));
 	REQUIRE(Math::CapsuleSampleParameter(1, 3) == Approx(0.5f));
 	REQUIRE(Math::CapsuleSampleParameter(2, 3) == Approx(1.0f));
+}
+
+TEST_CASE("Contact clipping preserves grounded segments and rejects airborne or buried limbs", "[snow-deformation]")
+{
+	float first = 0.0f, last = 0.0f;
+	REQUIRE(Math::ClipContactInterval(0.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.2f));
+	REQUIRE(Math::ClipContactInterval(10.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.8f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(0.0f, 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE_FALSE(Math::ClipContactInterval(3.0f, 12.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(-50.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE_FALSE(Math::ClipContactInterval(std::numeric_limits<float>::quiet_NaN(), 0.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactInterval(-40.0f, 10.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.16f));
+	REQUIRE(last == Approx(0.84f));
+}
+
+TEST_CASE("Contact clipping resolves tiny nonzero clearance changes at the boundary", "[snow-deformation]")
+{
+	const float above = 2.000000476837158f;
+	const float below = 1.999999523162842f;
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(above, below, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.5f));
+	REQUIRE(last == Approx(1.0f));
+	REQUIRE(Math::ClipContactInterval(below, above, -32.0f, 2.0f, first, last));
+	REQUIRE(first == Approx(0.0f));
+	REQUIRE(last == Approx(0.5f));
+}
+
+TEST_CASE("Capsule contact clipping intersects terrain clearance and reach", "[snow-deformation]")
+{
+	float first = 0.0f, last = 1.0f;
+	REQUIRE(Math::ClipContactInterval(-40.0f, 24.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(-40.0f, 24.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(8.0f / 64.0f));
+	REQUIRE(last == Approx(24.0f / 64.0f));
+	REQUIRE(Math::ClipContactInterval(24.0f, -40.0f, -32.0f, 2.0f, first, last));
+	REQUIRE(Math::ClipContactReach(24.0f, -40.0f, -16.0f, first, last));
+	REQUIRE(first == Approx(40.0f / 64.0f));
+	REQUIRE(last == Approx(56.0f / 64.0f));
+	REQUIRE_FALSE(Math::ClipContactReach(24.0f, 20.0f, -16.0f, first, last));
+}
+
+TEST_CASE("Root fallback contacts are limited to actors without collision shapes", "[snow-deformation]")
+{
+	REQUIRE(Math::ShouldEmitRootFallbackPrint(false, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, false));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(false, true));
+	REQUIRE_FALSE(Math::ShouldEmitRootFallbackPrint(true, true));
+}
+
+TEST_CASE("Vertical capsules produce round contacts and horizontal capsules produce longer contacts", "[snow-deformation]")
+{
+	REQUIRE(Math::ContactHalfLength(3.0f, 0.0f) == Approx(3.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 2.0f) == Approx(4.0f));
+	REQUIRE(Math::ContactHalfLength(3.0f, 20.0f) == Approx(13.0f));
 }
 
 TEST_CASE("A hand touches snow only between the underground limit and the snow surface", "[snow-deformation]")
@@ -174,21 +323,36 @@ TEST_CASE("A float candidate holds its press until a positive read, then floats"
 	constexpr float minWeightScale = 0.1f;
 	constexpr uint64_t maxAge = 12;
 	const auto noSnow = [&](bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, float a_raise) {
-		return Math::MeasuredBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge, a_raise, carve) <= 0.0f;
+		return a_hasSample && Math::HasFreshBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge) &&
+		       Math::MeasuredBlanket(a_hasSample, a_sampleFrame, a_frame, maxAge, a_raise, carve) <= 0.0f;
 	};
 
 	REQUIRE(Math::ProbesSnow(true, carve, false, true));
-	REQUIRE(noSnow(false, 0, 1, 0.0f));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(true, 1, 4, 0.0f), weightScale, minWeightScale));
-	REQUIRE_FALSE(Math::PressesSnow(false, noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(noSnow(false, 0, 1, 0.0f));
+	REQUIRE(Math::PressesSnow(noSnow(false, 0, 1, 0.0f), weightScale, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(noSnow(true, 1, 4, 0.0f), weightScale, minWeightScale));
+	REQUIRE(Math::PressesSnow(noSnow(true, 1, 40, 8.0f), weightScale, minWeightScale));
 
 	const float blanket = Math::MeasuredBlanket(true, 1, 4, maxAge, 8.0f, carve);
-	const bool floating = blanket > 0.0f && Math::RestHeight(blanket, 0.0f, 0.0f) > 1.0f;
+	const float rest = Math::RestHeight(blanket, 0.0f, 0.25f);
 	REQUIRE_FALSE(noSnow(true, 1, 4, 8.0f));
-	REQUIRE(floating);
-	REQUIRE_FALSE(Math::PressesSnow(floating, false, weightScale, minWeightScale));
-	REQUIRE(Math::PressesSnow(false, false, weightScale, minWeightScale));
+	REQUIRE(rest > 1.0f);
+	REQUIRE(Math::PressesSnow(false, 0.25f, minWeightScale));
+	REQUIRE_FALSE(Math::PressesSnow(false, 0.05f, minWeightScale));
+	REQUIRE(Math::ExternalDepression(2.0f, 2.0f) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(2.03f, 2.0f) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(6.0f, 2.0f) == Approx(6.0f));
+	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(2.0f, 2.0f), 0.25f) == Approx(rest));
+	REQUIRE(Math::RestHeight(blanket, Math::ExternalDepression(6.0f, 2.0f), 0.25f) == Approx(Math::RestHeight(blanket, 6.0f, 0.25f)));
+
+	constexpr float churn = 0.8f;
+	const float sinkCap = blanket - rest;
+	const float cappedDepth = Math::FloatingStampDepth(10.0f, sinkCap, churn);
+	const float ownDent = Math::OwnStampDent(cappedDepth, churn, 0.0f);
+	REQUIRE(ownDent == Approx(sinkCap));
+	REQUIRE(Math::ExternalDepression(ownDent, ownDent) == Approx(0.0f));
+	REQUIRE(Math::ExternalDepression(ownDent + 0.5f, ownDent) == Approx(ownDent + 0.5f));
+	REQUIRE(Math::OwnStampDent(2.0f, churn, blanket) == Approx(2.0f * 1.8f + blanket));
 }
 
 TEST_CASE("Objects are probed only while gathering over carvable snow that needs a reading", "[snow-deformation]")
@@ -227,4 +391,38 @@ TEST_CASE("A harder landing carves a deeper print up to a cap", "[snow-deformati
 	REQUIRE(Math::ImpactDepthScale(400.0f, 400.0f, 2.0f) == Approx(2.0f));
 	REQUIRE(Math::ImpactDepthScale(4000.0f, 400.0f, 2.0f) == Approx(2.0f));
 	REQUIRE(Math::ImpactDepthScale(300.0f, 400.0f, 0.5f) == Approx(1.0f));
+}
+
+TEST_CASE("Print walls slump by elapsed time, not by frame count", "[snow-deformation]")
+{
+	REQUIRE(Math::ReposeStep(0.1f, 1.0f / 60.0f) == Approx(0.1f));
+	REQUIRE(Math::ReposeStep(0.1f, 1.0f / 120.0f) == Approx(0.05f));
+	REQUIRE(Math::ReposeStep(0.1f, 1.0f / 30.0f) == Approx(0.2f));
+	REQUIRE(Math::ReposeStep(0.1f, 0.0f) == 0.0f);
+	REQUIRE(Math::ReposeStep(0.1f, -1.0f) == 0.0f);
+	REQUIRE(Math::ReposeStep(0.1f, 0.25f) == 1.0f);
+}
+
+TEST_CASE("Snowfall follows the weather transition", "[snow-deformation]")
+{
+	REQUIRE(Math::BlendSnowfall(false, true, 0.0f) == Approx(0.0f));
+	REQUIRE(Math::BlendSnowfall(false, true, 0.25f) == Approx(0.25f));
+	REQUIRE(Math::BlendSnowfall(false, true, 1.0f) == Approx(1.0f));
+	REQUIRE(Math::BlendSnowfall(true, false, 0.25f) == Approx(0.75f));
+	REQUIRE(Math::BlendSnowfall(true, true, 0.4f) == Approx(1.0f));
+	REQUIRE(Math::BlendSnowfall(false, false, 0.4f) == Approx(0.0f));
+	REQUIRE(Math::BlendSnowfall(false, true, -2.0f) == Approx(0.0f));
+	REQUIRE(Math::BlendSnowfall(false, true, 3.0f) == Approx(1.0f));
+	REQUIRE(Math::BlendSnowfall(false, true, std::numeric_limits<float>::quiet_NaN()) == Approx(1.0f));
+}
+
+TEST_CASE("Prints fill to a tenth over their lifetime, faster as snowfall grows", "[snow-deformation]")
+{
+	constexpr float lifetime = 240.0f;
+	constexpr float refill = 0.05f;
+	REQUIRE(std::pow(Math::KeepPerSecond(lifetime, refill, 0.0f), lifetime) == Approx(0.1f).epsilon(0.001));
+	const float calm = Math::KeepPerSecond(lifetime, refill, 0.0f);
+	REQUIRE(Math::KeepPerSecond(lifetime, refill, 0.5f) == Approx(calm * 0.975f));
+	REQUIRE(Math::KeepPerSecond(lifetime, refill, 1.0f) == Approx(calm * 0.95f));
+	REQUIRE(Math::KeepPerSecond(lifetime, refill, 4.0f) == Approx(calm * 0.95f));
 }

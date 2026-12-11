@@ -8,10 +8,12 @@
 #include "../../Utils/Game.h"
 #include "../../Utils/StringUtils.h"
 #include "../../Utils/UI.h"
+#include "../LightLimitFix.h"
 #include "../Upscaling.h"
 #include "../VR.h"
 #include "I18n/I18n.h"
 #include "ShadowCasterInternal.h"
+#include "ShadowMeshExclusions.h"
 #include <imgui_internal.h>
 
 #define I18N_KEY_PREFIX "feature.light_limit_fix."
@@ -1156,7 +1158,7 @@ namespace ShadowCasterManager
 		DrawImpactCullSliders(settings);
 	}
 
-	void DrawSettings(Settings& settings)
+	void DrawSettings(Settings& settings, float& softShadowScale)
 	{
 		// ---- External conflict banner --------------------------------------
 		if (s_externalConflict) {
@@ -1597,6 +1599,18 @@ namespace ShadowCasterManager
 					Settings::kMinMaxRedrawPerFrame, maxRedraws);
 		}
 
+		if (!settings.Enabled)
+			ImGui::EndDisabled();
+
+		if (s_externalConflict)
+			ImGui::EndDisabled();
+
+		ImGui::SliderFloat(T("feature.light_limit_fix.soft_shadow_scale", "Soft Shadows by Light Size"), &softShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.soft_shadow_scale_tooltip", "Softens an inverse-square point light's shadow the farther it falls from what casts it, by the light's own size; linear lights have no size and stay hard. 0 keeps every shadow edge hard."));
+		}
+
+		const auto disableSchedulerControls = Util::DisableGuard(!settings.Enabled || s_externalConflict);
 		// ---- Shadow redraw scheduling ----------------------------------------
 		if (ImGui::TreeNode(T(TKEY("redraw_scheduling"), "Shadow Redraw Scheduling##RedrawScheduling"))) {
 			ImGui::SliderFloat(T(TKEY("redraw_interval_max_frames"), "Shadow Staleness Ceiling (frames)"),
@@ -1795,6 +1809,11 @@ namespace ShadowCasterManager
 			ImGui::TreePop();
 		}
 
+		if (ImGui::TreeNode(T(TKEY("shadow_meshes.heading"), "Shadow Mesh Exclusions"))) {
+			ShadowMeshExclusions::DrawSettings();
+			ImGui::TreePop();
+		}
+
 		// ---- Advanced (dynamic) -------------------------------------------
 		if (ImGui::TreeNode(T(TKEY("advanced"), "Advanced##ShadowScheduling"))) {
 			ImGui::Checkbox(T(TKEY("allow_immediate_draw_new_lights"), "Allow Immediate Draw for New Lights"), &settings.AllowDrawNewLight);
@@ -1806,9 +1825,9 @@ namespace ShadowCasterManager
 			ImGui::Checkbox(T(TKEY("protect_player_shadows"), "Protect Shadows on the Player"), &settings.ProtectPlayerShadows);
 			if (ImGui::IsItemHovered())
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
-											"Ranks the strongest lights that reach the player first, up to half the\n"
-											"shadow light count, and lets them redraw past the redraw budget, so\n"
-											"shadows on the player do not flicker. Costs GPU time when many lights\n"
+											"Ranks every light that reaches the player first and lets one with no\n"
+											"usable atlas tile (any, with the atlas off) redraw past the redraw budget,\n"
+											"so shadows on the player do not flicker. Costs GPU time when many lights\n"
 											"surround the player."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
@@ -1843,7 +1862,8 @@ namespace ShadowCasterManager
 				static constexpr uint32_t kAtlasResOptions[] = { 4096u, 8192u, kAtlasMaxResolution };
 				char atlasResPreview[16];
 				snprintf(atlasResPreview, sizeof(atlasResPreview), "%u", settings.AtlasResolution);
-				if (ImGui::BeginCombo(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), atlasResPreview)) {
+				if (Util::DrawSettingPreview(T(TKEY("atlas_resolution"), "Atlas Resolution (Restart Required)"), ImGuiDataType_U32, &settings.AtlasResolution,
+						[&](const char* label) { return ImGui::BeginCombo(label, atlasResPreview); })) {
 					for (uint32_t option : kAtlasResOptions) {
 						char label[16];
 						snprintf(label, sizeof(label), "%u", option);
@@ -2100,12 +2120,6 @@ namespace ShadowCasterManager
 		// alongside its own quick-stats line, so the table area has full
 		// testing context (cluster light count, shadow slot usage, etc.) in
 		// one place. See LightLimitFix::DrawSettings.
-
-		if (!settings.Enabled)
-			ImGui::EndDisabled();
-
-		if (s_externalConflict)
-			ImGui::EndDisabled();
 	}
 }
 

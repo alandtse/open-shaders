@@ -180,10 +180,9 @@ namespace WidgetFactory
 	 * @tparam WidgetType The widget class to instantiate per form.
 	 * @tparam FormType   The game form type to enumerate.
 	 * @param  widgets    The container to append new widget instances to.
-	 * @param  editorIDs  The editor-ID index shared by this initialization batch.
 	 */
 	template <typename WidgetType, typename FormType>
-	void PopulateWidgets(std::vector<std::unique_ptr<Widget>>& widgets, Util::FormEditorIDIndex& editorIDs, bool loadSavedSettings = true)
+	void PopulateWidgets(std::vector<std::unique_ptr<Widget>>& widgets, bool loadSavedSettings = true)
 	{
 		auto dataHandler = RE::TESDataHandler::GetSingleton();
 		if (!dataHandler)
@@ -195,7 +194,7 @@ namespace WidgetFactory
 		for (auto form : formArray) {
 			if (form) {
 				auto widget = std::make_unique<WidgetType>(form);
-				widget->CacheFormData(&editorIDs);
+				widget->CacheFormData();
 				if (loadSavedSettings)
 					widget->Load(false);
 				widgets.push_back(std::move(widget));
@@ -207,10 +206,9 @@ namespace WidgetFactory
 	 * @brief Populate a widget container with SimpleFormWidget instances for cache-only purposes.
 	 * @tparam FormType The game form type to enumerate.
 	 * @param  widgets  The container to append new SimpleFormWidget instances to.
-	 * @param  editorIDs The editor-ID index shared by this initialization batch.
 	 */
 	template <typename FormType>
-	void PopulateSimpleWidgets(std::vector<std::unique_ptr<Widget>>& widgets, Util::FormEditorIDIndex& editorIDs)
+	void PopulateSimpleWidgets(std::vector<std::unique_ptr<Widget>>& widgets)
 	{
 		auto dataHandler = RE::TESDataHandler::GetSingleton();
 		if (!dataHandler)
@@ -223,7 +221,7 @@ namespace WidgetFactory
 			if (form) {
 				auto widget = std::make_unique<SimpleFormWidget>();
 				widget->form = form;
-				widget->CacheFormData(&editorIDs);
+				widget->CacheFormData();
 				widgets.push_back(std::move(widget));
 			}
 		}
@@ -326,6 +324,9 @@ std::string ColorTimeLabel(const int i);
  * @return Translated label string.
  */
 std::string ColorTypeLabel(const int i);
+
+/** @brief Get a language-independent id for a weather colour type index, for persisted keys. */
+const char* ColorTypeId(const int i);
 
 enum ControlType
 {
@@ -491,16 +492,8 @@ namespace WeatherUtils
 	// Texture path helpers shared by precipitation and cloud layer widgets.
 	namespace TexturePath
 	{
-		inline constexpr std::string_view kTexturePrefix = "textures\\";
 		inline constexpr std::string_view kResourcePrefix = "Textures\\";
 		inline constexpr std::string_view kDdsExtension = ".dds";
-
-		/**
-		 * @brief Normalize a texture path: lowercase and convert forward slashes to backslashes.
-		 * @param path The texture path to normalize.
-		 * @return The normalized path string.
-		 */
-		std::string Normalize(std::string_view path);
 
 		/**
 		 * @brief Check if a normalized path ends with ".dds".

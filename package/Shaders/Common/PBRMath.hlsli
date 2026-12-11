@@ -2,6 +2,7 @@
 #define __PBR_MATH_HLSL__
 
 #include "Common/BRDF.hlsli"
+#include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
 
 namespace PBR
@@ -141,6 +142,19 @@ namespace PBR
 		return GetThinSurfaceNormal(faceNormal, V);
 	}
 
+	/// @brief Rebuild blue for a two-channel (BC5 UNORM) tangent-space normal map sample
+	/// @param rawNormal Raw 0..1 normal map sample, before any layer blend or unpack
+	/// @return The sample with blue rebuilt from red and green when blue is exactly 0, otherwise unchanged
+	/// @note BC5 samples with blue = 0 at every mip and under any filter, and no outward tangent-space normal
+	/// encodes it (z >= 0 means blue >= 0.5). Not for model-space normals, which can legitimately encode
+	/// blue = 0. BC5 SNORM is not supported: its red and green are already signed.
+	float3 ReconstructTwoChannelNormal(float3 rawNormal)
+	{
+		float2 xy = rawNormal.xy * 2.0f - 1.0f;
+		float z = sqrt(saturate(1.0f - dot(xy, xy)));
+		return rawNormal.z == 0.0f ? float3(rawNormal.xy, z * 0.5f + 0.5f) : rawNormal;
+	}
+
 	void GetThinSurfaceSubsurfaceAlbedos(float3 baseColor, float3 scatteringColor, float opacity, float balance,
 		out float reflectionWeight, out float3 frontTransmissionAlbedo, out float3 backTransmissionAlbedo)
 	{
@@ -172,25 +186,25 @@ namespace PBR
 	}
 
 	// The squared denominator preserves lobe energy as wrap broadens the terminator.
-	float2 GetThinSurfaceDiffuseCosines(float NdotL, float wrap)
+	float2 GetThinSurfaceDiffuseCosines(float NdotL, float wrap, float2 lightDisk)
 	{
 		float normalization = 1.0f / ((1.0f + wrap) * (1.0f + wrap));
-		return float2(saturate((NdotL + wrap) * normalization), saturate((wrap - NdotL) * normalization));
+		return float2(LightDisk::WrappedCosine(NdotL, wrap, normalization, lightDisk), LightDisk::WrappedCosine(-NdotL, wrap, normalization, lightDisk));
 	}
 
 	/** @brief Evaluates thin-surface diffuse lobes with separate reflection and transmission shadows. */
 	void GetThinSurfaceDirectScattering(float3 reflectionAlbedo, float3 transmissionAlbedo, float3 irradiance,
 		float NdotL, float wrap, float reflectionShadow, float transmissionShadow,
-		out float3 reflection, out float3 transmission)
+		out float3 reflection, out float3 transmission, float2 lightDisk = float2(0.0, 1.0))
 	{
-		float2 diffuseCosines = GetThinSurfaceDiffuseCosines(NdotL, wrap);
+		float2 diffuseCosines = GetThinSurfaceDiffuseCosines(NdotL, wrap, lightDisk);
 		reflection = reflectionAlbedo * diffuseCosines.x * irradiance * reflectionShadow;
 		transmission = transmissionAlbedo * diffuseCosines.y * irradiance * transmissionShadow;
 	}
 
 	void GetThinSurfaceDirectScattering(float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 backTransmissionAlbedo,
 		float3 shineThroughAlbedo, float opacity, float3 irradiance, float NdotL, float wrap, float reflectionShadow, float2 transmissionShadows,
-		out float3 reflection, out float3 transmission)
+		out float3 reflection, out float3 transmission, float2 lightDisk = float2(0.0, 1.0))
 	{
 		float3 transmittance = (1.0f - saturate(opacity)).xxx;
 #if defined(TRUE_PBR) && !defined(VSHADER) && (defined(TREE_ANIM) || defined(LIGHTING) || defined(GRASS_LIGHTING))
@@ -202,8 +216,8 @@ namespace PBR
 		// Share the wrapped shading response so flat sheet boundaries do not split the transmission lobe.
 		float3 transmissionAlbedo = saturate(shineThroughAlbedo * transmittance + backTransmissionAlbedo);
 		GetThinSurfaceDirectScattering(reflectionAlbedo, transmissionAlbedo, irradiance,
-			NdotL, wrap, reflectionShadow, transmissionShadows.y, reflection, transmission);
-		transmission += frontTransmissionAlbedo * saturate(NdotL) * irradiance * transmissionShadows.x;
+			NdotL, wrap, reflectionShadow, transmissionShadows.y, reflection, transmission, lightDisk);
+		transmission += frontTransmissionAlbedo * LightDisk::DiffuseCosine(NdotL, lightDisk) * irradiance * transmissionShadows.x;
 	}
 
 	// Normal-variance filtering from Tokuyoshi and Kaplanyan (2019).
@@ -219,6 +233,24 @@ namespace PBR
 	float GetFoliageShadowVisibility(float shadow, float opacity)
 	{
 		return lerp(1.0f - saturate(opacity), 1.0f, saturate(shadow));
+	}
+
+	/**
+	 * @brief Scales the occlusion baked into a vertex color by the Vertex AO Strength setting.
+	 *
+	 * The brightest channel is the authored occlusion and the color divided by it is the tint.
+	 * Strength 0 keeps only the tint, strength 1 keeps the authored color. Pure black has no
+	 * tint, so it reads as fully occluded white: black stays black at strength 1 and fades to
+	 * white as the strength goes to 0, matching how every other color behaves as it nears black.
+	 * @param vertexColor Linear vertex color.
+	 * @param strength Vertex AO strength in [0, 1].
+	 * @return Linear vertex color with its occlusion scaled by the strength.
+	 */
+	float3 ApplyVertexAOStrength(float3 vertexColor, float strength)
+	{
+		float vertexAO = max(max(vertexColor.r, vertexColor.g), vertexColor.b);
+		float3 tint = vertexAO > 0.0f ? vertexColor / max(vertexAO, EPSILON_DIVISION) : 1.0f;
+		return tint * lerp(1.0f, vertexAO, strength);
 	}
 
 	/// @brief Directional albedo of the OpenPBR fuzz layer (Zeltner et al. 2022 sheen)
@@ -290,15 +322,25 @@ namespace PBR
 		return max(wo.z, 0.0) * Math::INV_PI * scale * scale;
 	}
 
+	float FuzzLobe(float3 L, FuzzLTC ltc, float2 disk)
+	{
+		if (disk.x <= 0.0)
+			return FuzzLobe(L, ltc);
+		float3 center, x, y;
+		LightDisk::QuadratureAxes(L, disk, center, x, y);
+		return 0.25 * (FuzzLobe(center + x, ltc) + FuzzLobe(center - x, ltc) +
+						  FuzzLobe(center + y, ltc) + FuzzLobe(center - y, ltc));
+	}
+
 	/// @brief Evaluate the fuzz lobe on the viewer-side face of a thin-walled surface lit from behind
 	/// @param L Light direction, behind the surface
 	/// @param ltc Cached view-dependent fuzz parameters
 	/// @return Lobe value as FuzzLobe, zero for light in front; scale by the transmitted share of the light
 	/// @note OpenPBR thin-walled surfaces carry fuzz on both faces. Light transmitted through the surface reaches the
 	///       viewer-side fuzz continuing from the light, so that face sees it from the light's mirror image.
-	float FuzzLobeTransmitted(float3 L, FuzzLTC ltc)
+	float FuzzLobeTransmitted(float3 L, FuzzLTC ltc, float2 disk)
 	{
-		return FuzzLobe(reflect(L, ltc.N), ltc);
+		return FuzzLobe(reflect(L, ltc.N), ltc, disk);
 	}
 
 	/// @brief Calculate index of refraction for hair using Marschner model

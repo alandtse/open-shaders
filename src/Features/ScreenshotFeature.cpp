@@ -745,6 +745,15 @@ bool ScreenshotFeature::IsInMenu() const
 	return true;
 }
 
+void ScreenshotFeature::RegisterUxActions()
+{
+	if (auto* menu = globals::menu)
+		menu->BindHotkeyAction("ScreenshotKey", [this]() {
+			if (loaded)
+				captureRequested = true;
+		});
+}
+
 void ScreenshotFeature::PostPostLoad()
 {
 	ApplyVanillaScreenshotSetting();
@@ -812,6 +821,13 @@ void ScreenshotFeature::LoadSettings(json& a_json)
 	ApplyVanillaScreenshotSetting();
 }
 
+void ScreenshotFeature::ApplyContextualDefaults(json& defaults) const
+{
+	auto crop = subrect;
+	crop.LoadSettings(defaults);
+	crop.SaveSettings(defaults);
+}
+
 void ScreenshotFeature::SaveSettings(json& a_json)
 {
 	a_json["ScreenshotPath"] = screenshotPath;
@@ -832,11 +848,14 @@ void ScreenshotFeature::DrawSettings()
 	const bool hdrCaptureAvailable = IsFlatHdrScreenshotCapture();
 
 	if (hdrCaptureAvailable) {
-		int hdrFormat = hdrUseAvif ? 1 : 0;
-		ImGui::RadioButton(T(TKEY("hdr_png"), "HDR PNG"), &hdrFormat, 0);
-		ImGui::SameLine();
-		ImGui::RadioButton(T(TKEY("hdr_avif"), "HDR AVIF"), &hdrFormat, 1);
-		hdrUseAvif = hdrFormat != 0;
+		{
+			const SettingsControl::ProxyScope proxy(&hdrUseAvif, 1.0f);
+			int hdrFormat = hdrUseAvif ? 1 : 0;
+			ImGui::RadioButton(T(TKEY("hdr_png"), "HDR PNG"), &hdrFormat, 0);
+			ImGui::SameLine();
+			ImGui::RadioButton(T(TKEY("hdr_avif"), "HDR AVIF"), &hdrFormat, 1);
+			hdrUseAvif = hdrFormat != 0;
+		}
 		if (hdrUseAvif) {
 			ImGui::TextWrapped("%s",
 				T(TKEY("hdr_avif_note"),
@@ -887,6 +906,7 @@ void ScreenshotFeature::DrawSettings()
 		ImGui::Text("%s", T(TKEY("copy_to_clipboard_tooltip"), "Places the saved screenshot on the clipboard as a file (paste in Explorer or attach in chat apps)."));
 
 	if (!hdrCaptureAvailable) {
+		const SettingsControl::ProxyScope proxy(&sdrUsePng, 1.0f);
 		int sdrFormat = sdrUsePng ? 1 : 0;
 		ImGui::RadioButton(T(TKEY("format_bmp"), "BMP (lossless)"), &sdrFormat, 0);
 		ImGui::SameLine();

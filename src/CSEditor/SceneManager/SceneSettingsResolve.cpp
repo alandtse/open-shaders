@@ -15,6 +15,44 @@
 
 using namespace SceneSettingsInternal;
 
+template <class Resolve>
+static json BlendScenePeriods(const json& baseline,
+	const std::array<float, SceneSettingsManager::kPeriodCount>& factors, Resolve&& resolve)
+{
+	std::array<json, SceneSettingsManager::kPeriodCount> values;
+	const json* constant = nullptr;
+	bool uniform = true;
+	for (int index = 0; index < SceneSettingsManager::kPeriodCount; ++index) {
+		if (factors[index] <= 0.f)
+			continue;
+		values[index] = resolve(index);
+		if (constant)
+			uniform &= values[index] == *constant;
+		else
+			constant = &values[index];
+	}
+	// Constant settings must stay bit-exact to avoid invalidating render histories and generated maps.
+	if (constant && uniform)
+		return *constant;
+	json result = SceneBlend::EmptyLike(baseline);
+	for (int index = 0; index < SceneSettingsManager::kPeriodCount; ++index)
+		if (factors[index] > 0.f)
+			SceneBlend::Accumulate(result, values[index], factors[index]);
+	return result;
+}
+
+/** @brief The entry's value clamped to its control's range, so blends run on the value that is applied. */
+static json ClampToControlRange(const SceneSettingsManager::SettingEntry& entry)
+{
+	json value = entry.value;
+	if (!value.is_number())
+		return value;
+	if (const auto* setting = FindAllowedCatalogSetting(entry.featureShortName, entry.settingPath, entry.settingKey);
+		setting && ClampCatalogNumericValue(*setting, value))
+		WarnOnceAboutClampedSceneSetting(entry.featureShortName, *setting, entry.value, value);
+	return value;
+}
+
 void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransitions)
 {
 	if (resolverSuspended || sceneLayerSuspendDepth > 0 || replicaApplyDepth > 0)
@@ -75,9 +113,10 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	// Regions overlap within a cell, so region-scoped settings can go stale without the cell changing.
 	const bool locationContextChanged = locationId != lastResolvedLocationId || cellChanged ||
 	                                    regionId != lastResolvedRegionId || worldspaceId != lastResolvedWorldspaceId;
-	// Only walking between exterior cells of one worldspace eases; anything behind a loading screen
-	// has to be in place by the time the player sees it.
-	const bool walkedBetweenWorldspaceCells = allowLocationTransitions && cellChanged &&
+	// Only walking into another exterior cell or region of one worldspace eases; anything behind a
+	// loading screen has to be in place by the time the player sees it.
+	const bool walkedBetweenWorldspaceCells = allowLocationTransitions &&
+	                                          (cellChanged || regionId != lastResolvedRegionId) &&
 	                                          !suppressLocationTransitionUntilContextResolved &&
 	                                          !interior && !lastResolvedInterior &&
 	                                          lastResolvedCellId != 0 &&
@@ -89,10 +128,9 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	const auto& weather = blendSnapshot.weather;
 
 	const auto transitionTime = GetPauseAwareTime();
+	const bool usesGameHour = !interior || !cachedLocationPeriodValues.empty();
 	const bool blendAdvanced = std::abs(weather.lerp - lastResolvedWeatherLerp) >= kBlendEpsilon ||
-	                           // Indoors resolves nothing from the hour, so time alone cannot change it.
-	                           (!interior && (lastResolvedHour < 0.0f ||
-												 std::abs(hour - lastResolvedHour) >= kHourUpdateThreshold));
+	                           (usesGameHour && (lastResolvedHour < 0.0f || std::abs(hour - lastResolvedHour) >= kHourUpdateThreshold));
 	// Continuous blends reload every blended feature per resolve, so they share the transition tick rate.
 	// The wall clock paces it: the editor moves the hour while the game, and the game timer, is paused.
 	const auto now = std::chrono::steady_clock::now();
@@ -161,6 +199,11 @@ bool SceneSettingsManager::IsLocationTransitionFinished(const LocationTransition
 	return transition.duration <= 0.0f || now - transition.startTime >= transition.duration;
 }
 
+bool SceneSettingsManager::IsWithinTransitionTolerance(float lhs, float rhs)
+{
+	return std::abs(lhs - rhs) <= kBlendEpsilon * std::max(std::abs(lhs), std::abs(rhs));
+}
+
 void SceneSettingsManager::StartLocationTransitions(
 	const ResolvedSettingMap& resolved, float now, bool animateChanges)
 {
@@ -225,7 +268,7 @@ void SceneSettingsManager::StartLocationTransitions(
 		const auto targetValue = targetJson.get<float>();
 		if (!std::isfinite(startValue) || !std::isfinite(targetValue))
 			continue;
-		if (duration <= 0.0f || std::abs(targetValue - startValue) < kBlendEpsilon) {
+		if (duration <= 0.0f || IsWithinTransitionTolerance(targetValue, startValue)) {
 			if (activeLocationTransitions.erase(address) != 0)
 				locationTransitionBatchesDirty = true;
 			continue;
@@ -274,15 +317,16 @@ bool SceneSettingsManager::AdvanceLocationTransitions(float now)
 	bool appliedAny = false;
 	const auto retryNow = std::chrono::steady_clock::now();
 	for (auto& [featureShortName, batch] : locationTransitionBatches) {
-		// A batch nobody can see move is a save/load round trip for nothing. The final tick always
-		// applies, so the target value still lands exactly.
+		// Compare against the applied value, not the previous tick's candidate. A fixed
+		// absolute epsilon can suppress an entire cloud-density fade (e.g. 0.02 -> 0).
 		bool valuesMoved = false;
 		for (size_t index = 0; index < batch.transitions.size(); ++index) {
 			const auto& transition = *batch.transitions[index];
 			const auto eased = EaseLocationTransition(transition, now);
 			const bool finished = IsLocationTransitionFinished(transition, now);
-			valuesMoved = valuesMoved || finished ||
-			              std::abs(eased - batch.updates[index].value.get<float>()) >= kBlendEpsilon;
+			const auto appliedIt = appliedSettings.find(batch.addresses[index]);
+			valuesMoved = valuesMoved || finished || appliedIt == appliedSettings.end() ||
+			              !AppliedValuesEqual(appliedIt->second, json(eased));
 			// A restore lands on the baseline itself, which a float round trip of it need not equal.
 			const auto baselineIt = finished && transition.restoreAtEnd ? baselineSettings.find(batch.addresses[index]) :
 			                                                              baselineSettings.end();
@@ -360,7 +404,7 @@ void SceneSettingsManager::RetireFinishedLocationTransitions(float now)
 		auto appliedIt = appliedSettings.find(address);
 		if (!IsLocationTransitionFinished(transition, now) || appliedIt == appliedSettings.end() ||
 			!IsNumericValue(appliedIt->second) ||
-			std::abs(appliedIt->second.get<float>() - transition.targetValue) >= kBlendEpsilon) {
+			!IsWithinTransitionTolerance(appliedIt->second.get<float>(), transition.targetValue)) {
 			++transitionIt;
 			continue;
 		}
@@ -450,7 +494,7 @@ bool SceneSettingsManager::IsResolvableEntry(const SettingEntry& entry, SceneTyp
 	// restoring that address needs its baseline collected.
 	return IsEntryActive(entry) &&
 	       IsSettingAllowedForType(type, entry.featureShortName, entry.settingPath, entry.settingKey, floatsOnly) &&
-	       (!floatsOnly || IsNumericValue(entry.value));
+	       (!floatsOnly || SceneBlend::IsBlendable(entry.value));
 }
 
 bool SceneSettingsManager::HasActiveSceneEntriesCached()
@@ -513,7 +557,7 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 				collectGroupedBaselines(BuildWeatherValueGroups(weatherId));
 	}
 
-	const auto& locationTargets = GetCurrentLocationTargets();
+	const auto& locationTargets = GetCurrentLocationTargetKeys();
 	const bool rebuildLocationOverrides = collectLocationTransitionDurations || !cachedLocationOverridesValid;
 	if (rebuildLocationOverrides) {
 		for (const auto& target : locationTargets) {
@@ -799,15 +843,15 @@ void SceneSettingsManager::CollectPeriodValueGroups(
 		}
 		if (!IsResolvableEntry(entry, type))
 			return;
-		const auto value = entry.value.get<float>();
-		if (!std::isfinite(value))
+		const auto value = ClampToControlRange(entry);
+		if (!SceneBlend::IsBlendable(value))
 			return;
 		const auto address = GetEntryAddress(entry);
 		if (transitionDurations)
 			RecordLocationTransitionDuration(entry, address, *transitionDurations);
 		auto& periodValues = values[address];
 		for (int slot = firstPeriod; slot < lastPeriod; ++slot)
-			periodValues[slot] = value;
+			periodValues[slot].emplace(value);
 	});
 }
 
@@ -841,13 +885,12 @@ void SceneSettingsManager::ResolveTimeOfDaySettings(
 	const auto& factors = blendSnapshot.timeOfDayFactors;
 	for (const auto& [address, periodValues] : values) {
 		auto baselineIt = baselineSettings.find(address);
-		if (baselineIt == baselineSettings.end() || !IsNumericValue(baselineIt->second))
+		if (baselineIt == baselineSettings.end() || !SceneBlend::IsBlendable(baselineIt->second))
 			continue;
-		const auto baseline = baselineIt->second.get<float>();
-		float result = 0.0f;
-		for (int periodIndex = 0; periodIndex < kPeriodCount; ++periodIndex)
-			result += factors[periodIndex] * periodValues[periodIndex].value_or(baseline);
-		resolved[address] = result;
+		const auto baseline = baselineIt->second;
+		resolved[address] = BlendScenePeriods(baseline, factors, [&](int periodIndex) {
+			return periodValues[periodIndex].value_or(baseline);
+		});
 	}
 }
 
@@ -863,31 +906,30 @@ void SceneSettingsManager::ResolveWeatherSettings(
 	const auto& previousValues = BuildWeatherValueGroups(weather.previousWeatherId);
 
 	const auto resolveWeather = [&](const SettingAddress& address, const PeriodSettingMap& weatherValues,
-									float baseline) -> std::optional<float> {
+									const json& baseline) -> std::optional<json> {
 		auto weatherIt = weatherValues.find(address);
 		if (weatherIt == weatherValues.end())
 			return std::nullopt;
 		auto timeOfDayIt = timeOfDayValues.find(address);
-		float result = 0.0f;
-		for (int periodIndex = 0; periodIndex < kPeriodCount; ++periodIndex) {
+		json result = BlendScenePeriods(baseline, factors, [&](int periodIndex) {
 			const auto lower = timeOfDayIt != timeOfDayValues.end() ?
 			                       timeOfDayIt->second[periodIndex].value_or(baseline) :
 			                       baseline;
-			result += factors[periodIndex] * weatherIt->second[periodIndex].value_or(lower);
-		}
-		return result;
+			return weatherIt->second[periodIndex].value_or(lower);
+		});
+		return std::optional<json>{ std::in_place, std::move(result) };
 	};
 
 	const auto blendAddress = [&](const SettingAddress& address) {
 		auto baselineIt = baselineSettings.find(address);
-		if (baselineIt == baselineSettings.end() || !IsNumericValue(baselineIt->second))
+		if (baselineIt == baselineSettings.end() || !SceneBlend::IsBlendable(baselineIt->second))
 			return;
-		const auto baseline = baselineIt->second.get<float>();
+		const auto baseline = baselineIt->second;
 		// Where the time-of-day layer left this address is what an unconfigured weather blends from.
-		float lowerValue = baseline;
+		json lowerValue = baseline;
 		if (auto resolvedIt = resolved.find(address);
-			resolvedIt != resolved.end() && IsNumericValue(resolvedIt->second))
-			lowerValue = resolvedIt->second.get<float>();
+			resolvedIt != resolved.end() && SceneBlend::IsBlendable(resolvedIt->second))
+			lowerValue = resolvedIt->second;
 
 		const auto currentValue = resolveWeather(address, currentValues, baseline);
 		const auto previousValue = resolveWeather(address, previousValues, baseline);
@@ -895,7 +937,7 @@ void SceneSettingsManager::ResolveWeatherSettings(
 			return;
 		const auto from = previousValue.value_or(lowerValue);
 		const auto to = currentValue.value_or(lowerValue);
-		resolved[address] = from + (to - from) * weather.lerp;
+		resolved[address] = SceneBlend::Interpolate(from, to, weather.lerp);
 	};
 
 	for (const auto& [address, _] : currentValues)
@@ -933,11 +975,11 @@ void SceneSettingsManager::ResolveLocationLink(const std::vector<SettingEntry>& 
 		// A broader flat value is what this link's unset periods keep.
 		if (auto flatIt = resolved.find(address); flatIt != resolved.end()) {
 			auto baselineIt = baselineSettings.find(address);
-			const auto* seed = IsNumericValue(flatIt->second)       ? &flatIt->second :
-			                   baselineIt != baselineSettings.end() ? &baselineIt->second :
-			                                                          nullptr;
-			if (seed && IsNumericValue(*seed))
-				periodValues[address].fill(seed->get<float>());
+			const auto* seed = SceneBlend::IsBlendable(flatIt->second) ? &flatIt->second :
+			                   baselineIt != baselineSettings.end()    ? &baselineIt->second :
+			                                                             nullptr;
+			if (seed && SceneBlend::IsBlendable(*seed))
+				periodValues[address].fill(std::optional<json>{ std::in_place, *seed });
 			resolved.erase(flatIt);
 		}
 	}
@@ -950,17 +992,16 @@ void SceneSettingsManager::BlendLocationPeriodValues(ResolvedSettingMap& resolve
 	const auto& factors = blendSnapshot.timeOfDayFactors;
 	for (const auto& [address, values] : periodValues) {
 		auto baselineIt = baselineSettings.find(address);
-		if (baselineIt == baselineSettings.end() || !IsNumericValue(baselineIt->second))
+		if (baselineIt == baselineSettings.end() || !SceneBlend::IsBlendable(baselineIt->second))
 			continue;
 		// Unset periods fall through to whatever time of day and weather resolved beneath.
-		float lowerValue = baselineIt->second.get<float>();
+		json lowerValue = baselineIt->second;
 		if (auto resolvedIt = resolved.find(address);
-			resolvedIt != resolved.end() && IsNumericValue(resolvedIt->second))
-			lowerValue = resolvedIt->second.get<float>();
-		float result = 0.0f;
-		for (int periodIndex = 0; periodIndex < kPeriodCount; ++periodIndex)
-			result += factors[periodIndex] * values[periodIndex].value_or(lowerValue);
-		resolved[address] = result;
+			resolvedIt != resolved.end() && SceneBlend::IsBlendable(resolvedIt->second))
+			lowerValue = resolvedIt->second;
+		resolved[address] = BlendScenePeriods(lowerValue, factors, [&](int periodIndex) {
+			return values[periodIndex].value_or(lowerValue);
+		});
 	}
 }
 
@@ -996,7 +1037,7 @@ void SceneSettingsManager::OverlayAllEntries(ResolvedSettingMap& resolved, const
 		if (entry.deleted)
 			resolved.erase(address);
 		else
-			resolved[std::move(address)] = entry.value;
+			resolved[std::move(address)] = ClampToControlRange(entry);
 	});
 }
 

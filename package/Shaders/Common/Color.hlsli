@@ -562,6 +562,11 @@ namespace Color
 		return adjustment;
 	}
 
+	float LegacyLightFalloff(float attenuation)
+	{
+		return ENABLE_LL ? SkyrimGammaToLinear(attenuation) : attenuation;
+	}
+
 	float3 PointLight(float3 color, bool isLinear = false, uint lightFlags = 0)
 	{
 		return Light(color, isLinear, GetPointLightColorAdjustment(isLinear, lightFlags)) *
@@ -588,20 +593,21 @@ namespace Color
 #	if defined(PSHADER) && defined(CS_UTILITY) && !defined(LIGHT_LIMIT_FIX)
 		if (lightIndex >= MaxVanillaPointLightFlags)
 			return 0;
-		return lightIndex < PackedPointLightFlagVectorSize ? CSUtilityPointLightFlags0[lightIndex] : CSUtilityPointLightFlags1[lightIndex - PackedPointLightFlagVectorSize];
+		uint component = lightIndex % PackedPointLightFlagVectorSize;
+		return lightIndex < PackedPointLightFlagVectorSize ? CSUtilityPointLightFlags0[component] : CSUtilityPointLightFlags1[component];
 #	else
 		return 0;
 #	endif
 	}
 #	if defined(LIGHTING)
-	float3 EmitColor(float3 color)
+	float3 EmitColor(float3 color, float materialMultiplier = 1.0)
 	{
 		if (ENABLE_LL) {
 			const float emissiveSign = emissiveMult < 0.0f ? -1.0f : 1.0f;
 			const float emissiveDivisor = emissiveSign * max(abs(emissiveMult), MinEmissiveDivisor);
-			color = AdjustUtilityColor(GamutTransform(color / emissiveDivisor), SharedData::csUtilitySettings.emitColor) * emissiveMult;
+			color = AdjustUtilityColor(GamutTransform(color / emissiveDivisor), SharedData::csUtilitySettings.emitColor) * (emissiveMult * materialMultiplier);
 		} else
-			color = AdjustUtilityColor(color, SharedData::csUtilitySettings.emitColor);
+			color = AdjustUtilityColor(color * materialMultiplier, SharedData::csUtilitySettings.emitColor);
 		return color * SharedData::csUtilitySettings.emitColorMult;
 	}
 #	endif

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/MathUtils.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -10,6 +12,8 @@
 namespace SnowDeformationMath
 {
 	constexpr float Pi = 3.14159265f;
+	/** @brief Frame rate the per-step relaxation rates are tuned for. */
+	constexpr float kReposeReferenceFps = 60.0f;
 
 	/** @brief Ground footprint of a sphere or round print of a_radius. */
 	inline float CircleFootprint(float a_radius)
@@ -27,6 +31,51 @@ namespace SnowDeformationMath
 	inline float CapsuleFootprint(float a_groundLength, float a_radius)
 	{
 		return 2.0f * a_radius * (std::max(a_groundLength, 0.0f) + 2.0f * a_radius);
+	}
+
+	/** @brief Clip a linearly interpolated clearance to the allowed terrain-contact band. */
+	inline bool ClipContactInterval(float a_start, float a_end, float a_low, float a_high, float& a_first, float& a_last)
+	{
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_low) || !std::isfinite(a_high) || a_low > a_high)
+			return false;
+		const double delta = static_cast<double>(a_end) - a_start;
+		if (delta == 0.0) {
+			a_first = 0.0f;
+			a_last = 1.0f;
+			return a_start >= a_low && a_start <= a_high;
+		}
+		const double t0 = (static_cast<double>(a_low) - a_start) / delta;
+		const double t1 = (static_cast<double>(a_high) - a_start) / delta;
+		const double first = std::max(0.0, std::min(t0, t1));
+		const double intervalEnd = std::min(1.0, std::max(t0, t1));
+		if (first > intervalEnd)
+			return false;
+		a_first = static_cast<float>(first);
+		a_last = static_cast<float>(intervalEnd);
+		return true;
+	}
+
+	/** @brief Intersect an existing contact interval with the absolute shape-bottom reach limit. */
+	inline bool ClipContactReach(float a_start, float a_end, float a_max, float& a_first, float& a_last)
+	{
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || !std::isfinite(a_max) || a_first > a_last)
+			return false;
+		if (a_start > a_max && a_end > a_max)
+			return false;
+		if (a_start > a_max || a_end > a_max) {
+			const float crossing = static_cast<float>((static_cast<double>(a_max) - a_start) / (static_cast<double>(a_end) - a_start));
+			if (a_start > a_max)
+				a_first = std::max(a_first, crossing);
+			else
+				a_last = std::min(a_last, crossing);
+		}
+		return a_first <= a_last;
+	}
+
+	/** @brief Semi-major axis of an ellipse approximating the contacting capsule's planar projection. */
+	inline float ContactHalfLength(float a_radius, float a_planarSpan)
+	{
+		return a_radius + 0.5f * std::max(a_planarSpan, 0.0f);
 	}
 
 	/** @brief Weight per footprint area for a body of a_weight resting on a_area; 0 when either is unknown. */
@@ -90,6 +139,12 @@ namespace SnowDeformationMath
 		return a_moveX * a_moveX + a_moveY * a_moveY >= a_minMotion * a_minMotion;
 	}
 
+	/** @brief Whether to use the root-print fallback only when collision shapes and contact candidates are both absent. */
+	inline bool ShouldEmitRootFallbackPrint(bool a_hasCollisionShapes, bool a_hasContactCandidate) noexcept
+	{
+		return !a_hasCollisionShapes && !a_hasContactCandidate;
+	}
+
 	/** @brief Strength of an object's press, from 1 on the ground to 0 once its bottom is a_reach above it, so a falling item only dents the snow as it touches it. */
 	inline float ObjectPressFactor(float a_clearance, float a_reach)
 	{
@@ -125,10 +180,52 @@ namespace SnowDeformationMath
 		return std::max(surface - blanket * std::clamp(a_weightScale, 0.0f, 1.0f), 0.0f);
 	}
 
+	/** @brief Slope relaxation strength for an update of a_dt seconds, equal to a_rate at 60 fps and capped at 1, the stable limit of the four-neighbour relaxation. */
+	inline float ReposeStep(float a_rate, float a_dt)
+	{
+		return std::clamp(a_rate * std::max(a_dt, 0.0f) * kReposeReferenceFps, 0.0f, 1.0f);
+	}
+
+	/**
+	 * @brief Snowfall from 0 to 1 while the previous weather gives way to the current one as a_transition runs from 0 to 1.
+	 * @details A transition that is not finite counts as complete.
+	 */
+	inline float BlendSnowfall(bool a_previousSnows, bool a_currentSnows, float a_transition)
+	{
+		return std::lerp(a_previousSnows ? 1.0f : 0.0f, a_currentSnows ? 1.0f : 0.0f, Util::ClampFinite(a_transition, 0.0f, 1.0f, 1.0f));
+	}
+
+	/**
+	 * @brief Share of a print's depth left after one second: a_lifetime seconds fill it to a tenth, and snow falling at
+	 *        a_snowfall (0 to 1) fills a further a_refill share per second at full strength.
+	 */
+	inline float KeepPerSecond(float a_lifetime, float a_refill, float a_snowfall)
+	{
+		return std::pow(0.1f, 1.0f / std::max(a_lifetime, 1e-3f)) * (1.0f - a_refill * std::clamp(a_snowfall, 0.0f, 1.0f));
+	}
+
+	/** @brief Retention of a soft-ground impression. Lifetime is relative to the snow setting. */
+	inline float GroundKeep(float a_lifetime, float a_multiplier, float a_rainfall, bool a_sand, bool a_enabled, float a_deltaTime)
+	{
+		if (!a_enabled)
+			return 0.0f;
+		if (!(a_deltaTime > 0.0f))
+			return 1.0f;
+		const float lifetime = std::clamp(a_lifetime, 10.0f, 1800.0f) * std::clamp(a_multiplier, 0.1f, 5.0f);
+		return std::pow(KeepPerSecond(lifetime, a_sand ? 0.05f : 0.0f, a_rainfall), a_deltaTime);
+	}
+
 	/** @brief Whether a probe read a_sampleFrame exists and is at most a_maxAge frames older than a_frame. */
 	inline bool HasFreshBlanket(bool a_hasSample, uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge)
 	{
-		return a_hasSample && a_frame <= a_sampleFrame + a_maxAge;
+		return a_hasSample && a_sampleFrame <= a_frame && a_frame - a_sampleFrame <= a_maxAge;
+	}
+
+	/** @brief Reuse an object probe only at a nearby support location and within its original gather-frame lifetime. */
+	inline bool ObjectProbeMatches(uint64_t a_sampleFrame, uint64_t a_frame, uint64_t a_maxAge, double a_dx, double a_dy, float a_landDelta)
+	{
+		return HasFreshBlanket(true, a_sampleFrame, a_frame, a_maxAge) &&
+		       std::hypot(a_dx, a_dy) <= 1.0 && std::abs(a_landDelta) <= 1.0f;
 	}
 
 	/** @brief Blanket height under an object from a probe read a_sampleFrame, 0 when there is no fresh read, never above a_cap. */
@@ -145,10 +242,33 @@ namespace SnowDeformationMath
 		return a_gathering && a_carve > 0.0f && (a_snowDrag || a_floatCandidate);
 	}
 
-	/** @brief Whether an object contact carves the snow: not while it floats, nor while a float candidate has no snow under it (no fresh probe read, or a read of zero), nor when too light. */
-	inline bool PressesSnow(bool a_floating, bool a_noSnow, float a_weightScale, float a_minWeightScale)
+	/** @brief External snow depression under a max-combined field: ignore readings explained by the item's own dent, and return the full reading when a deeper external print exceeds it. */
+	inline float ExternalDepression(float a_depression, float a_ownDent, float a_tolerance = 0.05f)
 	{
-		return !a_floating && !a_noSnow && a_weightScale >= a_minWeightScale;
+		if (a_depression <= 0.0f)
+			return 0.0f;
+		if (a_ownDent > 0.0f && a_depression <= a_ownDent + std::max(a_tolerance, 0.0f))
+			return 0.0f;
+		return a_depression;
+	}
+
+	/** @brief Whether an object contact carves the snow: not while a fresh probe read shows no snow under a float candidate, nor when too light. */
+	inline bool PressesSnow(bool a_noSnow, float a_weightScale, float a_minWeightScale)
+	{
+		return !a_noSnow && a_weightScale >= a_minWeightScale;
+	}
+
+	/** @brief Cap a floating stamp's depth so even peak positive churn noise stays within a_sinkCap. */
+	inline float FloatingStampDepth(float a_stampDepth, float a_sinkCap, float a_churn)
+	{
+		const float cap = std::max(a_sinkCap, 0.0f) / (1.0f + std::max(a_churn, 0.0f));
+		return std::min(std::max(a_stampDepth, 0.0f), cap);
+	}
+
+	/** @brief Worst-case centre depression produced by an object's own stamp, including churn noise and blanket carve. */
+	inline float OwnStampDent(float a_stampDepth, float a_churn, float a_carve)
+	{
+		return std::max(a_stampDepth, 0.0f) * (1.0f + std::max(a_churn, 0.0f)) + std::max(a_carve, 0.0f);
 	}
 
 	/** @brief Whether snow physics still runs for an object: over snow, or while it floats and must be released. */

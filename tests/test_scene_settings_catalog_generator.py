@@ -51,6 +51,21 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
             for entry in cls.entries
         }
 
+    def test_shared_llf_settings_remain_addressable(self):
+        for key in (
+            "EnableParticleLights", "EnableParticleLightsCulling",
+            "EnableParticleLightsDetection", "EnableParticleLightsOptimization",
+            "ParticleLightsSaturation", "ParticleBrightness", "ParticleRadius",
+            "BillboardBrightness", "BillboardRadius", "ParticleClusterThreshold",
+            "MaxParticlesPerEmitter", "MaxParticleDistance",
+            "JsonPlacedLightIntensity", "JsonPlacedLightsInteriorsOnly",
+            "JsonPlacedLightsPortalStrictOnly",
+        ):
+            with self.subTest(key=key):
+                entry = self.entries_by_id[("LightLimitFix", "", key)]
+                self.assertEqual(entry["access"], f"settings.{key}")
+                self.assertTrue(entry["addressable"])
+
     def test_static_visibility_toggles_have_an_exact_ui_only_contract(self):
         source = r'''
 #define I18N_KEY_PREFIX "feature.example."
@@ -136,6 +151,120 @@ void Example::DrawExtra() {
         self.assertEqual(fields["mode"], "uint")
         self.assertEqual(fields["enabled"], "bool")
 
+    def test_versioned_json_initializer_discovers_only_direct_members(self):
+        source = '''
+        void to_json(nlohmann::json& j, const MapSettings& value)
+        {
+            j = { { "version", 2 }, { "type", value.type }, { "layers", value.layers } };
+        }
+        void to_json(nlohmann::json& j, const Renamed& value)
+        {
+            j = { { "other", value.field } };
+        }
+        void Example::SaveSettings(json& output)
+        {
+            auto profile = BuildProfile();
+            output = { { "gain", settings.gain }, { "profile", profile } };
+        }
+        void to_json(nlohmann::json& j, const Transformed& value)
+        {
+            j = { { "amount", value.amount * 2 } };
+        }
+        void to_json(nlohmann::json& j, const Conditional& value)
+        {
+            if (value.enabled) j = { { "amount", value.amount } };
+        }
+        // void to_json(nlohmann::json& j, const Commented& value) { j = { { "x", value.x } }; }
+        '''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Settings.cpp"
+            path.write_text(source, encoding="utf-8")
+            schemas = GENERATOR.collect_json_initializer_fields([path])
+        self.assertEqual(schemas, {
+            "MapSettings": {"type": "type", "layers": "layers"},
+            "Renamed": {"field": "other"},
+            "Example::Settings": {"gain": "gain"},
+        })
+
+    def test_parameter_origins_accept_only_constant_array_indices(self):
+        parameters = (("Settings", "value", None),)
+        self.assertEqual(
+            GENERATOR.find_parameter_origin("&value.layers[ 1 ].range.z", parameters),
+            (0, ("layers", "1", "range", "z")))
+        for expression in ("value.layers[index]", "value.layers[1 + 1]", "value.amount * 2"):
+            self.assertIsNone(GENERATOR.find_parameter_origin(expression, parameters))
+
+    def test_physical_sky_distribution_ranges_bind_both_intervals(self):
+        roots = [
+            (f"cloudMap/procedural/parameters/{layer}/range", -16.0, 16.0, -16.0, 16.0)
+            for layer in ("primary", "secondary", "coverageGain", "modeling", "modelingGain", "heightVariation")
+        ]
+        for path, input_min, input_max, output_min, output_max in roots:
+            for component, key in enumerate("xyzw"):
+                with self.subTest(path=path, component=key):
+                    entry = self.entries_by_id[("PhysicalSky", path, key)]
+                    self.assertEqual(entry["sourceWidget"], "DragFloat2")
+                    self.assertIn("SceneControllable", entry["flags"])
+                    self.assertIn("Transitionable", entry["flags"])
+                    self.assertEqual(entry["serializedPath"], path.rsplit("/", 1)[0])
+                    self.assertEqual(entry["serializedKey"], "range")
+                    self.assertEqual(entry["serializedComponent"], component)
+                    self.assertEqual(entry["aggregateStart"], 0 if component < 2 else 2)
+                    self.assertEqual(entry["aggregateCount"], 2)
+                    self.assertEqual((entry["minimum"], entry["maximum"]),
+                                     (input_min, input_max) if component < 2 else (output_min, output_max))
+
+    def test_local_cloud_is_one_blendable_scene_value(self):
+        entry = self.entries_by_id[("PhysicalSky", "cloudMap", "localCloud")]
+        self.assertEqual(entry["type"], "Blend")
+        self.assertEqual(entry["editorSemantic"], "Blend")
+        self.assertEqual(entry["serializedPath"], "cloudMap")
+        self.assertEqual(entry["serializedKey"], "localCloud")
+        self.assertEqual(entry["access"], "settings.cloudMap.localCloud")
+        for flag in ("Persisted", "SceneControllable", "Transitionable"):
+            self.assertIn(flag, entry["flags"])
+        self.assertTrue(entry["displayNameKey"])
+        self.assertFalse(any(item["feature"] == "PhysicalSky" and
+                             item["path"].startswith("cloudMap/localCloud/") for item in self.entries))
+
+    def test_supercell_storm_selection_is_transitionable(self):
+        entry = self.entries_by_id[("PhysicalSky", "", "supercellStorms")]
+        self.assertEqual(entry["type"], "Blend")
+        self.assertEqual(entry["editorSemantic"], "Blend")
+        self.assertEqual(entry["serializedKey"], "supercellStorms")
+        for flag in ("Persisted", "SceneControllable", "Transitionable"):
+            self.assertIn(flag, entry["flags"])
+
+    def test_physical_sky_weather_shape_binds_authoring_fields(self):
+        fields = {
+            "bottomSpreadScale": "cloud_bottom_spread_scale",
+            "bottomSpreadHeight": "cloud_bottom_spread_height",
+            "bottomSoftness": "cloud_bottom_softness",
+            "bottomSoftnessHeight": "cloud_bottom_softness_height",
+            "topExpansionScale": "cloud_top_expansion",
+            "densityScale": "cloud_density_scale",
+        }
+        for key, label in fields.items():
+            with self.subTest(setting=key):
+                entry = self.entries_by_id[("PhysicalSky", "cloudLayer/low", key)]
+                self.assertEqual(entry["type"], "Float")
+                for flag in ("Persisted", "Transitionable", "SceneControllable"):
+                    self.assertIn(flag, entry["flags"])
+                self.assertEqual(entry["serializedPath"], "cloudLayer/low")
+                self.assertEqual(entry["serializedKey"], key)
+                self.assertEqual(entry["serializedComponent"], -1)
+                self.assertEqual(entry["access"], f"settings.cloudLayer.low.{key}")
+                self.assertTrue(entry["addressable"])
+                self.assertEqual(entry["sourceWidget"], "SliderFloat")
+                self.assertEqual(entry["numericTransform"], "Identity")
+                self.assertEqual(entry["displayNameKey"], f"feature.physical_sky.{label}")
+                self.assertIn("feature.physical_sky.composition", entry["displayPathKeys"])
+                self.assertEqual((entry["minimum"], entry["maximum"]),
+                                 (0.001 if key == "bottomSpreadHeight" else 0.0, 1.0))
+        for key in ("coverageBottomPower", "coverageHeightRange", "bottomDensityPower",
+                    "bottomDensityWidth", "topExpansion", "lowDensityScale"):
+            self.assertNotIn(("PhysicalSky", "cloudLayer/low", key), self.entries_by_id)
+
     def test_multiline_and_cast_initializers_preserve_field_types(self):
         fields = GENERATOR.parse_struct_fields("""
             uint mode = (uint)Mode::Default;
@@ -173,6 +302,20 @@ void Example::DrawExtra() {
             "enabled": "bool",
         })
         self.assertEqual(members["RootFeature"]["settings"], "Settings")
+
+    def test_globally_qualified_local_base_resolves_inherited_fields(self):
+        source = """
+        struct RootFeature : Feature {
+            struct PerFrame { float strength = 1.0f; };
+            struct Settings : ::RootFeature::PerFrame { bool enabled = true; } settings;
+        };
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "RootFeature.h"
+            path.write_text(source, encoding="utf-8")
+            features = {"RootFeature": {"short": "RootFeature", "name": "RootFeature", "source": str(path)}}
+            fields = GENERATOR.collect_feature_struct_fields([path], features, {})
+        self.assertEqual(fields["RootFeature"]["Settings"], {"strength": "float", "enabled": "bool"})
 
     def test_casts_inside_template_arguments_do_not_hide_data_members(self):
         fields = GENERATOR.parse_top_level_fields('''
@@ -1461,11 +1604,17 @@ void Synthetic::DrawGeneral() {
     def test_brace_scoped_categories_match_exponential_height_fog(self):
         root = self.entries_by_id[("ExponentialHeightFog", "", "fogDensity")]
         volumetric = self.entries_by_id[
-            ("ExponentialHeightFog", "", "volumetricFogDistance")]
-        debug = self.entries_by_id[
-            ("ExponentialHeightFog", "", "volumetricGridSizeZ")]
+            ("ExponentialHeightFog", "", "volumetricFogStartDistance")]
+        noise = self.entries_by_id[
+            ("ExponentialHeightFog", "", "volumetricFogNoiseScale")]
         self.assertEqual(root["displayPath"], "Density and Height")
         self.assertEqual(volumetric["displayPath"], "")
+        self.assertEqual(noise["displayPath"], "Volumetric Noise")
+        self.assertIn("SceneControllable", noise["flags"])
+
+    def test_debug_section_settings_use_debug_display_path(self):
+        debug = self.entries_by_id[
+            ("ScreenSpaceGI", "", "DebugUseUnjitteredCameraReconstruction")]
         self.assertEqual(debug["displayPath"], "Debug")
         self.assertIn("SceneControllable", debug["flags"])
 
@@ -1534,8 +1683,11 @@ void Synthetic::DrawSettings() {
         self.assertEqual((binding.minimum, binding.maximum), (2.0, 8.0))
         self.assertEqual(binding.control_kind, "SliderFloat")
 
-    def test_integral_checkbox_adapter_is_a_toggle(self):
-        source = 'void Synthetic::DrawSettings() { Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled); }'
+    def test_checkbox_adapters_are_toggles(self):
+        source = '''void Synthetic::DrawSettings() {
+            Util::CheckboxFlag(T("enabled", "Enabled"), settings.enabled);
+            Util::InvertedCheckbox(T("show", "Show"), &settings.hidden);
+        }'''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Synthetic.cpp"
             path.write_text(source, encoding="utf-8")
@@ -1543,6 +1695,10 @@ void Synthetic::DrawSettings() {
         binding = index.bindings[("Synthetic", ("enabled",))]
         self.assertEqual(GENERATOR.resolve_editor_semantic(binding, "Integer"), "Toggle")
         self.assertEqual(binding.source_widget, "Checkbox")
+        inverted = index.bindings[("Synthetic", ("hidden",))]
+        self.assertEqual(inverted.control_kind, "InvertedCheckbox")
+        self.assertEqual(GENERATOR.resolve_editor_semantic(inverted, "Boolean"), "Toggle")
+        self.assertEqual(GENERATOR.SOURCE_WIDGET_ENTRY_POINTS[inverted.source_widget], ("Checkbox",))
 
     def test_custom_path_controls_are_discovered_from_the_shared_contract(self):
         source = r'''
@@ -1627,6 +1783,7 @@ void SyntheticFeature::SaveSettings(json& output) {
 void SyntheticFeature::DrawSettings() {
     ImGui::Checkbox("Visible", &visibleMember);
     ImGui::Checkbox("Private", &privateMember);
+    ImGui::SliderFloat("Nested amount", &settings.amount, 1.0f, 16.0f);
 }
 ''', encoding="utf-8")
                 entries = GENERATOR.build_entries(root)
@@ -1642,6 +1799,9 @@ void SyntheticFeature::DrawSettings() {
                     self.assertEqual(entry["addressable"], expected, key)
                 self.assertIn("Hidden", by_key["Hidden"]["flags"])
                 self.assertIn("Hidden", by_key["Private"]["flags"])
+                self.assertIn("SceneControllable", by_key["Nested"]["flags"])
+                self.assertEqual(by_key["Nested"]["displayName"], "Nested amount")
+                self.assertEqual(by_key["Nested"]["maximum"], 16.0)
                 output = root / "generated"
                 GENERATOR.write_catalog(entries, output)
                 adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
@@ -2086,6 +2246,30 @@ void SyntheticFeature::SaveSettings(json& output) { output = settings; }
         self.assertIn("static_cast<ExampleComponent*>", adapters)
         self.assertNotIn("FindSettingsComponent", adapters)
 
+    def test_features_without_addressable_settings_have_no_control_resolver(self):
+        template = next(entry for entry in self.entries if not entry["componentClass"])
+        direct = dict(template, featureClass="AddressableFeature", feature="AddressableFeature",
+                      featureName="Addressable Feature", include="AddressableFeature.h",
+                      path="settings", key="visible", access="settings.visible", addressable=True)
+        hidden = dict(direct, featureClass="MetadataOnlyFeature", feature="MetadataOnlyFeature",
+                      featureName="Metadata Only Feature", include="MetadataOnlyFeature.h",
+                      key="hidden", access="settings.hidden", addressable=False)
+        component = dict(hidden, key="component", componentClass="PrivateComponent",
+                         componentType="Private", componentContainer="components")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            GENERATOR.write_catalog([direct, hidden, component], output)
+            catalog = (output / "SceneSettingsCatalog.generated.cpp").read_text(encoding="utf-8")
+            adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
+                encoding="utf-8")
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "hidden"', catalog)
+        self.assertIn('"MetadataOnlyFeature", "Metadata Only Feature", "settings", "component"', catalog)
+        self.assertNotIn("ResolveMetadataOnlyFeatureSceneSettingControl", adapters)
+        self.assertNotIn("registeredMetadataOnlyFeatureSceneSettings", adapters)
+        self.assertIn("ResolveAddressableFeatureSceneSettingControl", adapters)
+        self.assertIn("registeredAddressableFeatureSceneSettings", adapters)
+        self.assertIn("&typedFeature->settings.visible", adapters)
+
     def test_persisted_vectors_and_arrays_are_cataloged_as_scalar_components(self):
         vector_entries = [
             entry for entry in self.entries
@@ -2111,6 +2295,22 @@ void SyntheticFeature::SaveSettings(json& output) { output = settings; }
                    if entry["editorSemantic"] == "Numeric" and not entry["hasNumericBounds"]]
         self.assertTrue(numeric)
         self.assertTrue(all("SceneControllable" in entry["flags"] for entry in numeric))
+
+    def test_physical_sky_wind_binds_serialized_vector_components(self):
+        for velocity in ("lowVelocity", "highVelocity"):
+            for index, component in enumerate(("x", "y")):
+                with self.subTest(velocity=velocity, component=component):
+                    entry = self.entries_by_id[
+                        ("PhysicalSky", f"cloudLayer/wind/{velocity}", component)]
+                    self.assertIn("SceneControllable", entry["flags"])
+                    self.assertIn("Transitionable", entry["flags"])
+                    self.assertEqual(entry["sourceWidget"], "SliderFloat2")
+                    self.assertEqual(entry["serializedPath"], "cloudLayer/wind")
+                    self.assertEqual(entry["serializedKey"], velocity)
+                    self.assertEqual(entry["serializedComponent"], index)
+                    self.assertEqual(entry["aggregateCount"], 2)
+                    self.assertEqual(entry["aggregateStart"], 0)
+                    self.assertEqual((entry["minimum"], entry["maximum"]), (-80.0, 80.0))
 
     def test_hidden_persisted_values_have_no_editor(self):
         hidden = [
@@ -2214,6 +2414,7 @@ namespace First
     {
         float gain = 1.0f;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, gain)
 }
 
 namespace Second::Inner
@@ -2224,12 +2425,15 @@ namespace Second::Inner
         float plainA, plainB;
         bool enabled = false;
     };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Tuning, enabled)
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Tuning.h"
             path.write_text(header, encoding="utf-8")
             bodies = GENERATOR.collect_struct_bodies([path])
+            self.assertEqual(GENERATOR.collect_nlohmann_macros([path]), {
+                "First::Tuning": ["gain"], "Second::Inner::Tuning": ["enabled"]})
         self.assertEqual(
             GENERATOR.parse_struct_fields(bodies["First::Tuning"][0]), {"gain": "float"})
         self.assertEqual(

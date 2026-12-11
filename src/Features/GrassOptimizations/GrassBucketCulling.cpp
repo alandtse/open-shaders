@@ -36,7 +36,7 @@ static void ComputeCameraRelativeFrustumPlanes(float (*out)[4], const Matrix& vi
 	setPlane(5, 3, 1.0f, 1, 1.0f);
 }
 
-void GrassOptimizations::CullGrass(const RE::NiCamera* camera)
+void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& view)
 {
 	auto* ctx = globals::d3d::context;
 
@@ -46,28 +46,27 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera)
 	FrustumSoA frustumSoAs[2];
 	for (uint32_t eye = 0; eye < eyeCount; ++eye) {
 		auto transform = camera->world;
-		if (globals::game::isVR)
-			transform.translate = Util::GetEyePosition(eye);
+		transform.translate = view.eyes[eye].posAdjust;
 		const auto& viewFrustum = globals::game::isVR ? camera->GetVRRuntimeData().eyeFrustums[eye] : camera->GetRuntimeData2().viewFrustum;
 		Util::ComputeFrustumPlanes(frustums[eye], viewFrustum, transform, frustumEdgePadding);
 		BuildFrustumSoA(frustumSoAs[eye], frustums[eye]);
 	}
-	const RE::NiPoint3 cameraTranslation = camera->world.translate;
-	const __m128 cameraPosition = _mm_setr_ps(cameraTranslation.x, cameraTranslation.y, cameraTranslation.z, 0.0f);
+	const RE::NiPoint3 eyePosition = globals::game::isVR ? camera->world.translate : view.eyes[0].posAdjust;
+	const __m128 cameraPosition = _mm_setr_ps(eyePosition.x, eyePosition.y, eyePosition.z, 0.0f);
 	const auto& frameBuffer = globals::game::frameBufferCached;
 
 	CullParamsCB params{};
 
 	params.eyeCount = eyeCount;
 	for (uint32_t eye = 0; eye < eyeCount; ++eye) {
-		const auto& viewProj = frameBuffer.GetCameraViewProj(eye);
-		const auto& position = frameBuffer.GetCameraPosAdjust(eye);
+		const auto& viewProj = view.eyes[eye].viewProj;
+		const auto& position = view.eyes[eye].posAdjust;
 		std::memcpy(params.cameraViewProj[eye], &viewProj, sizeof(params.cameraViewProj[eye]));
 		params.cameraPos[eye][0] = position.x;
 		params.cameraPos[eye][1] = position.y;
 		params.cameraPos[eye][2] = position.z;
 		if (globals::game::isVR) {
-			ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, frameBuffer.GetCameraViewProjUnjittered(eye));
+			ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, view.eyes[eye].viewProjUnjittered);
 		} else {
 			for (uint32_t plane = 0; plane < 6; ++plane) {
 				const auto& source = frustums[eye].cullingPlanes[plane];
@@ -81,7 +80,6 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera)
 		params.projectionWLength[eye] = std::sqrt(rowW[0] * rowW[0] + rowW[1] * rowW[1] + rowW[2] * rowW[2]);
 	}
 
-	params.minPixelSize = settings.MinPixelSize;
 	params.fullDetailPixelSize = settings.FullDetailPixelSize;
 	params.lodMinKeep = std::clamp(settings.MinDensity, 0.0f, 1.0f);
 	params.lodFadeBand = 0.15f;
@@ -91,12 +89,8 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera)
 	params.meshCostBias = settings.MeshCostBias;
 	params.projScale = screenHeight / (2.0f * std::abs(viewFrustum.fTop));
 	params.maxDistSq = maxDistSq;
-
-	const auto& rotate = camera->world.rotate;
-	cullForward = { rotate.entry[0][0], rotate.entry[1][0], rotate.entry[2][0] };
-	cullForwardDotEye = cullForward.Dot(cameraTranslation);
-	cullPixelsPerRadius = !viewFrustum.bOrtho && settings.MinPixelSize > 0.0f ? params.projScale / settings.MinPixelSize : 0.0f;
-	params.edgeFadeStart = std::clamp(settings.EdgeFadeStart, 0.0f, 1.0f);
+	params.edgeFadeEnabled = settings.EnableEdgeFade ? 1u : 0u;
+	params.edgeFadeFraction = std::clamp(settings.EdgeFadeFraction, 0.0f, 1.0f);
 
 	params.alphaParam1 = grassStartFadeDistance;
 	params.alphaParam2 = maxGrassDistance;
@@ -109,7 +103,6 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera)
 	params.reverseProjection = projection._33 * projection._43 < 0.0f ? 1.0f : 0.0f;
 	params.midLODPixelSize = settings.MidLODPixelSize;
 	params.farLODPixelSize = settings.EnableMidLOD ? std::min(settings.FarLODPixelSize, settings.MidLODPixelSize) : settings.FarLODPixelSize;
-	params.maxDist = std::sqrt(maxDistSq);
 
 	params.meshLODBandPx = std::max(0.0f, settings.MeshLODBandPixels);
 	params.occlusionDepthBias = std::max(0.0f, settings.OcclusionDepthBias);
@@ -213,24 +206,26 @@ bool GrassOptimizations::DispatchCull(ID3D11DeviceContext* ctx)
 	ctx->UpdateSubresource(cullBucketBuffer->resource.get(), 0, &box, cullEntries.data(), 0, 0);
 	cullDispatchCB->Update(params);
 
-	// UploadCullState binds Hi-Z, the slice table, cull parameters and the argument UAV.
+	// UploadCullState binds Hi-Z, the slice table and cull parameters.
 	ID3D11ShaderResourceView* pools[2] = { bucketStore.InstancePoolSRV(), bucketStore.GroupPoolSRV() };
 	ctx->CSSetShaderResources(0, 2, pools);
 	ID3D11ShaderResourceView* buckets = cullBucketBuffer->srv.get();
 	ctx->CSSetShaderResources(4, 1, &buckets);
 	ID3D11Buffer* paramsCB = cullDispatchCB->CB();
 	ctx->CSSetConstantBuffers(1, 1, &paramsCB);
-	ID3D11UnorderedAccessView* output = bucketStore.cullOutput.records->uav.get();
-	ctx->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+	ID3D11UnorderedAccessView* outputs[1 + kTierCount] = { bucketStore.arguments->uav.get() };
+	for (uint32_t tier = 0; tier < kTierCount; ++tier)
+		outputs[1 + tier] = bucketStore.cullOutput.tiers[tier]->UAV();
+	ctx->CSSetUnorderedAccessViews(0, ARRAYSIZE(outputs), outputs, nullptr);
 	ctx->Dispatch(params.dispatchWidth, (params.groupCount + params.dispatchWidth - 1) / params.dispatchWidth, 1);
 
 	return true;
 }
 
-bool GrassOptimizations::IsMainCameraPerFrame(const RE::NiPoint3& mainCameraPos)
+bool GrassOptimizations::IsMainCameraPerFrame(const RE::NiPoint3& eyePosition)
 {
 	const auto& posAdjust = globals::game::frameBufferCached.GetCameraPosAdjust();
-	const RE::NiPoint3 eyeOffset{ posAdjust.x - mainCameraPos.x, posAdjust.y - mainCameraPos.y, posAdjust.z - mainCameraPos.z };
+	const RE::NiPoint3 eyeOffset{ posAdjust.x - eyePosition.x, posAdjust.y - eyePosition.y, posAdjust.z - eyePosition.z };
 
 	return eyeOffset.SqrLength() < 64.0f * 64.0f;
 }
@@ -357,7 +352,7 @@ void GrassOptimizations::CullBucketSlices(GrassBucket& bucket, const FrustumSoA&
 {
 	bucket.sliceTableOffset = (uint32_t)sliceTableCPU.size();
 
-	const RunCullLimits limits = BucketCullLimits(bucket);
+	const float maxDistanceSq = BucketMaxDistanceSq(bucket);
 
 	// Merge new slices before computing bounds from cached runs.
 	if (bucket.rebuildPending && rebuildBudget) {
@@ -380,15 +375,7 @@ void GrassOptimizations::CullBucketSlices(GrassBucket& bucket, const FrustumSoA&
 	const __m128 bucketMax = _mm_setr_ps(coarseMax.x, coarseMax.y, coarseMax.z, 0.0f);
 
 	const __m128 nearest = _mm_max_ps(_mm_max_ps(_mm_sub_ps(bucketMin, cameraPosition), _mm_sub_ps(cameraPosition, bucketMax)), _mm_setzero_ps());
-	if (_mm_cvtss_f32(_mm_dp_ps(nearest, nearest, 0x71)) > limits.maxDistanceSq)
-		return;
-
-	const auto axisDepth = [](float forward, float lo, float hi, bool nearCorner) { return (forward >= 0.0f) == nearCorner ? forward * lo : forward * hi; };
-	const float coarseMinDepth = axisDepth(cullForward.x, coarseMin.x, coarseMax.x, true) + axisDepth(cullForward.y, coarseMin.y, coarseMax.y, true) +
-	                             axisDepth(cullForward.z, coarseMin.z, coarseMax.z, true) - cullForwardDotEye;
-	const float coarseMaxDepth = axisDepth(cullForward.x, coarseMin.x, coarseMax.x, false) + axisDepth(cullForward.y, coarseMin.y, coarseMax.y, false) +
-	                             axisDepth(cullForward.z, coarseMin.z, coarseMax.z, false) - cullForwardDotEye;
-	if (limits.useDepthPlane && coarseMinDepth > limits.maxViewDepth)
+	if (_mm_cvtss_f32(_mm_dp_ps(nearest, nearest, 0x71)) > maxDistanceSq)
 		return;
 
 	uint32_t planeMask;
@@ -397,18 +384,17 @@ void GrassOptimizations::CullBucketSlices(GrassBucket& bucket, const FrustumSoA&
 
 	const __m128 signBit = _mm_set1_ps(-0.0f);
 	const __m128 farthest = _mm_max_ps(_mm_andnot_ps(signBit, _mm_sub_ps(bucketMin, cameraPosition)), _mm_andnot_ps(signBit, _mm_sub_ps(bucketMax, cameraPosition)));
-	const bool allWithinLimits = _mm_cvtss_f32(_mm_dp_ps(farthest, farthest, 0x71)) <= limits.maxDistanceSq &&
-	                             (!limits.useDepthPlane || coarseMaxDepth <= limits.maxViewDepth);
+	const bool allWithinDistance = _mm_cvtss_f32(_mm_dp_ps(farthest, farthest, 0x71)) <= maxDistanceSq;
 
-	if (!planeMask && allWithinLimits) {
+	if (!planeMask && allWithinDistance) {
 		// Runs preserve group order, so a fully visible bucket needs one range.
 		if (!bucket.cullGroups.empty())
 			AppendVisibleGroups(bucket, 0, (uint32_t)bucket.cullGroups.size());
 
 	} else if (planeMask && bucket.sliceBlocksUseful) {
-		CullBucketSliceBlocks(bucket, frustumSoA, cameraPosition, planeMask, allWithinLimits, limits);
+		CullBucketSliceBlocks(bucket, frustumSoA, cameraPosition, planeMask, allWithinDistance, maxDistanceSq);
 	} else {
-		CullSliceRuns(bucket, frustumSoA, cameraPosition, 0, bucket.sliceRunCount, planeMask, allWithinLimits, limits);
+		CullSliceRuns(bucket, frustumSoA, cameraPosition, 0, bucket.sliceRunCount, planeMask, allWithinDistance, maxDistanceSq);
 	}
 }
 
@@ -420,41 +406,9 @@ bool GrassOptimizations::IsBucketEmpty(const GrassBucket& bucket, const CullPara
 		!(bucket.boundExtent >= 0.0f && std::isfinite(bucket.boundExtent)))
 		return false;
 
-	const double costStart = params.costBiasStartDist;
-	const double meshCost = (bucket.minPixelScale - 1.0) * params.meshCostBias;
-
 	const auto outsideEye = [&](const GrassGroupBounds& bounds, uint32_t eye) {
-		const double pixelNumerator = (double)bucket.drawResources.key.draw.modelRadius * params.projectionWLength[eye] * params.projScale;
-		const bool checkSize = pixelNumerator > 0.0 && std::isfinite(pixelNumerator) && params.minPixelSize > 0.0f && std::isfinite(params.minPixelSize) &&
-		                       params.meshCostBias >= 0.0f && params.meshCostBias <= 1.0f && bucket.minPixelScale >= 1.0f && std::isfinite(bucket.minPixelScale) &&
-		                       params.costBiasStartDist >= 0.0f && std::isfinite(params.costBiasStartDist);
-		const auto& rowW = params.cameraViewProj[eye][3];
-
 		// Expand bounds to cover rounding in the shader's camera-relative float arithmetic.
 		constexpr double kRoundoff = 1e-5;
-		if (checkSize) {
-			double minW = rowW[3] - std::abs(rowW[3]) * kRoundoff;
-			double minDistanceSq = 0.0;
-
-			for (int axis = 0; axis < 3; ++axis) {
-				const double lo = bounds.lo[axis];
-				const double hi = bounds.hi[axis];
-				const double eyePosition = params.cameraPos[eye][axis];
-				const double slack = 1.0 + (std::max(std::abs(lo), std::abs(hi)) + std::abs(eyePosition)) * kRoundoff;
-				const double w = rowW[axis];
-
-				minW += w * ((w >= 0.0 ? lo : hi) - eyePosition) - std::abs(w) * slack;
-				const double nearest = std::max(0.0, std::max(lo - eyePosition, eyePosition - hi) - slack);
-				minDistanceSq += nearest * nearest;
-			}
-
-			const double ramp = std::clamp((std::sqrt(minDistanceSq) - costStart) / std::max(costStart, 1e-4), 0.0, 1.0);
-			const double minPixels = params.minPixelSize * (1.0 + meshCost * ramp);
-
-			if (std::isfinite(minW) && pixelNumerator * bounds.maxScale * (1.0 + kRoundoff) < minPixels * std::max(minW, 1e-4))
-				return true;
-		}
-
 		const double radius = (double)bucket.boundExtent * bounds.maxScale + 128.0;
 		for (const auto& plane : frustums[eye].cullingPlanes) {
 			const double normal[3] = { plane.normal.x, plane.normal.y, plane.normal.z };
@@ -501,7 +455,7 @@ bool GrassOptimizations::IsBucketEmpty(const GrassBucket& bucket, const CullPara
 	return true;
 }
 
-GrassOptimizations::RunCullLimits GrassOptimizations::BucketCullLimits(const GrassBucket& bucket) const
+float GrassOptimizations::BucketMaxDistanceSq(const GrassBucket& bucket) const
 {
 	constexpr float kCameraOffsetMargin = 64.0f;
 	float maxDistance = maxGrassDistance + kCameraOffsetMargin;
@@ -510,14 +464,11 @@ GrassOptimizations::RunCullLimits GrassOptimizations::BucketCullLimits(const Gra
 	const float costRampEnd = 2.0f * std::max(0.0f, settings.CostBiasStartDistance);
 	const bool biasInRange = bias >= 0.0f && bias <= 1.0f;
 
-	// Tier costs are at least 1, so cost bias can only increase size thresholds and reduce distance limits.
-	float minMeshCost = bucket.minPixelScale;
 	float maxTierDistScale = bucket.distScale;
 	for (const auto* lod : bucket.lodMeshes) {
 		if (!lod)
 			continue;
 		const float cost = lod->GetMeshCost();
-		minMeshCost = std::min(minMeshCost, cost);
 		maxTierDistScale = std::max(maxTierDistScale, 1.0f / cost);
 	}
 
@@ -528,31 +479,16 @@ GrassOptimizations::RunCullLimits GrassOptimizations::BucketCullLimits(const Gra
 			maxDistance = std::min(maxDistance, costCutoff + kCameraOffsetMargin);
 	}
 
-	RunCullLimits limits;
-	limits.maxDistanceSq = maxDistance * maxDistance;
-
-	// The largest instance bounds the projected-size cutoff.
-	// Depth cannot exceed distance, so the full cost bias applies beyond the ramp's end.
-	if (biasInRange && cullPixelsPerRadius > 0.0f) {
-		const float radius = bucket.drawResources.key.draw.modelRadius * bucket.maxScale;
-		const float saturated = radius * cullPixelsPerRadius / (1.0f + (minMeshCost - 1.0f) * bias);
-		limits.maxViewDepth = (saturated >= costRampEnd ? saturated : radius * cullPixelsPerRadius) + kCameraOffsetMargin;
-		// MaxPlaneDistance is maxViewDepth minus the nearest box depth.
-		limits.depthPlane = { _mm_set1_ps(-cullForward.x), _mm_set1_ps(-cullForward.y), _mm_set1_ps(-cullForward.z),
-			_mm_set1_ps(-(cullForwardDotEye + limits.maxViewDepth)) };
-		limits.useDepthPlane = true;
-	}
-
-	return limits;
+	return maxDistance * maxDistance;
 }
 
-void GrassOptimizations::CullBucketSliceBlocks(GrassBucket& bucket, const FrustumSoA& frustumSoA, __m128 cameraPosition, uint32_t planeMask, bool allWithinLimits, const RunCullLimits& limits)
+void GrassOptimizations::CullBucketSliceBlocks(GrassBucket& bucket, const FrustumSoA& frustumSoA, __m128 cameraPosition, uint32_t planeMask, bool allWithinDistance, float maxDistanceSq)
 {
 	const __m128 zero = _mm_setzero_ps();
 	const __m128 cameraX = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(0, 0, 0, 0));
 	const __m128 cameraY = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(1, 1, 1, 1));
 	const __m128 cameraZ = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(2, 2, 2, 2));
-	const __m128 maxDistanceSq = _mm_set1_ps(limits.maxDistanceSq);
+	const __m128 maxDistanceSqV = _mm_set1_ps(maxDistanceSq);
 	const __m128 padding = _mm_set1_ps(bucket.boundsPadding);
 
 	const uint32_t blockCount = (bucket.sliceRunCount + GrassBucket::kRunsPerCullBlock - 1) / GrassBucket::kRunsPerCullBlock;
@@ -560,18 +496,14 @@ void GrassOptimizations::CullBucketSliceBlocks(GrassBucket& bucket, const Frustu
 		const auto& batch = bucket.sliceBlockBatches[firstBlock / 4];
 		const BoxBatch blocks(batch, padding);
 		uint32_t visibleMask = LaneMask(blockCount - firstBlock);
-		uint32_t withinLimitsMask = visibleMask;
+		uint32_t withinDistanceMask = visibleMask;
 
-		if (!allWithinLimits) {
-			visibleMask &= _mm_movemask_ps(_mm_cmple_ps(blocks.NearestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSq));
-			if (limits.useDepthPlane)
-				visibleMask &= ~_mm_movemask_ps(_mm_cmplt_ps(blocks.MaxPlaneDistance(limits.depthPlane), zero));
+		if (!allWithinDistance) {
+			visibleMask &= _mm_movemask_ps(_mm_cmple_ps(blocks.NearestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSqV));
 			if (!visibleMask)
 				continue;
 			// Skip per-run limits only when the entire block passes.
-			withinLimitsMask = _mm_movemask_ps(_mm_cmple_ps(blocks.FarthestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSq));
-			if (limits.useDepthPlane)
-				withinLimitsMask &= _mm_movemask_ps(_mm_cmpge_ps(blocks.MinPlaneDistance(limits.depthPlane), zero));
+			withinDistanceMask = _mm_movemask_ps(_mm_cmple_ps(blocks.FarthestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSqV));
 		}
 
 		// Planes containing a block need no tests on its runs.
@@ -590,37 +522,35 @@ void GrassOptimizations::CullBucketSliceBlocks(GrassBucket& bucket, const Frustu
 
 		for (; visibleMask; visibleMask &= visibleMask - 1) {
 			const uint32_t lane = std::countr_zero(visibleMask);
-			const bool withinLimits = (withinLimitsMask >> lane) & 1u;
+			const bool withinDistance = (withinDistanceMask >> lane) & 1u;
 
-			if (!childPlaneMasks[lane] && withinLimits) {
+			if (!childPlaneMasks[lane] && withinDistance) {
 				AppendVisibleGroups(bucket, batch.firstGroup[lane], batch.groupCount[lane]);
 				continue;
 			}
 
 			const uint32_t firstRun = (firstBlock + lane) * GrassBucket::kRunsPerCullBlock;
 			const uint32_t endRun = std::min(firstRun + GrassBucket::kRunsPerCullBlock, bucket.sliceRunCount);
-			CullSliceRuns(bucket, frustumSoA, cameraPosition, firstRun, endRun, childPlaneMasks[lane], withinLimits, limits);
+			CullSliceRuns(bucket, frustumSoA, cameraPosition, firstRun, endRun, childPlaneMasks[lane], withinDistance, maxDistanceSq);
 		}
 	}
 }
 
-void GrassOptimizations::CullSliceRuns(GrassBucket& bucket, const FrustumSoA& frustumSoA, __m128 cameraPosition, uint32_t firstRun, uint32_t endRun, uint32_t planeMask, bool withinLimits, const RunCullLimits& limits)
+void GrassOptimizations::CullSliceRuns(GrassBucket& bucket, const FrustumSoA& frustumSoA, __m128 cameraPosition, uint32_t firstRun, uint32_t endRun, uint32_t planeMask, bool withinDistance, float maxDistanceSq)
 {
 	const __m128 zero = _mm_setzero_ps();
 	const __m128 cameraX = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(0, 0, 0, 0));
 	const __m128 cameraY = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(1, 1, 1, 1));
 	const __m128 cameraZ = _mm_shuffle_ps(cameraPosition, cameraPosition, _MM_SHUFFLE(2, 2, 2, 2));
-	const __m128 maxDistanceSq = _mm_set1_ps(limits.maxDistanceSq);
+	const __m128 maxDistanceSqV = _mm_set1_ps(maxDistanceSq);
 	const __m128 padding = _mm_set1_ps(bucket.boundsPadding);
 
 	for (; firstRun < endRun; firstRun += 4) {
 		const auto& batch = bucket.sliceRunBatches[firstRun / 4];
 		const BoxBatch runs(batch, padding);
 		uint32_t visibleMask = LaneMask(endRun - firstRun);
-		if (!withinLimits) {
-			visibleMask &= _mm_movemask_ps(_mm_cmple_ps(runs.NearestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSq));
-			if (limits.useDepthPlane)
-				visibleMask &= ~_mm_movemask_ps(_mm_cmplt_ps(runs.MaxPlaneDistance(limits.depthPlane), zero));
+		if (!withinDistance) {
+			visibleMask &= _mm_movemask_ps(_mm_cmple_ps(runs.NearestDistanceSq(cameraX, cameraY, cameraZ), maxDistanceSqV));
 		}
 
 		for (uint32_t remainingPlanes = planeMask; visibleMask && remainingPlanes; remainingPlanes &= remainingPlanes - 1)
@@ -716,6 +646,14 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	params.hiZMipCount = (float)globals::hiZPyramid->GetMipCount();
 	cullParamsCB->Update(params);
 
+	static constexpr UINT firstDeformationSlot = 100;
+	ID3D11ShaderResourceView* savedDeformationSRVs[11]{};
+	ctx->CSGetShaderResources(firstDeformationSlot, ARRAYSIZE(savedDeformationSRVs), savedDeformationSRVs);
+	const SKSE::stl::scope_exit restoreDeformationSRVs([&]() noexcept {
+		ctx->CSSetShaderResources(firstDeformationSlot, ARRAYSIZE(savedDeformationSRVs), savedDeformationSRVs);
+		Util::SafeReleaseArray(savedDeformationSRVs);
+	});
+
 	// These fields must be updated before culling, regardless of SetupGeometry hook order.
 	if (globals::features::grassCollision.loaded) {
 		globals::features::grassCollision.Update();
@@ -757,17 +695,12 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 
 	ID3D11ShaderResourceView* sharedSRVs[2] = { useHiZ ? globals::hiZPyramid->GetSRV() : nullptr, sliceTable->srv.get() };
 	ctx->CSSetShaderResources(2, 2, sharedSRVs);
-	ID3D11UnorderedAccessView* argumentsUAV = bucketStore.arguments->uav.get();
-	ctx->CSSetUnorderedAccessViews(1, 1, &argumentsUAV, nullptr);
-
 	const bool dispatched = DispatchCull(ctx);
 
-	ID3D11UnorderedAccessView* nullUAVs[2] = {};
+	ID3D11UnorderedAccessView* nullUAVs[1 + kTierCount] = {};
 	ctx->CSSetUnorderedAccessViews(0, (UINT)std::size(nullUAVs), nullUAVs, nullptr);
 	ID3D11ShaderResourceView* nullSRVs[5] = {};
 	ctx->CSSetShaderResources(0, (UINT)std::size(nullSRVs), nullSRVs);
-	ID3D11ShaderResourceView* nullDeformationSRVs[11] = {};
-	ctx->CSSetShaderResources(100, ARRAYSIZE(nullDeformationSRVs), nullDeformationSRVs);
 	// Shared b5/b6 must stay bound for subsequent compute passes.
 	ID3D11Buffer* nullDeformationBuffers[2] = {};
 	ctx->CSSetConstantBuffers(3, ARRAYSIZE(nullDeformationBuffers), nullDeformationBuffers);

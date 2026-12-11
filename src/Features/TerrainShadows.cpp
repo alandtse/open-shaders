@@ -10,6 +10,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "IBL.h"
 #include "LODShadows.h"
 #include "SkySync.h"
 #include "State.h"
@@ -377,17 +378,20 @@ ID3D11ComputeShader* TerrainShadows::GetShadowUpdateProgram()
 bool TerrainShadows::IsHeightMapReady()
 {
 	auto worldspace = GetLandWorldspace();
-	return worldspace && cachedHeightmap && cachedHeightmap->worldspace == worldspace->GetFormEditorID();
+	return worldspace && texHeightMap && cachedHeightmap && cachedHeightmap->worldspace == worldspace->GetFormEditorID();
+}
+
+bool TerrainShadows::IsShadowMapReady()
+{
+	return loaded && settings.EnableTerrainShadow && IsHeightMapReady() && texShadowHeight && !needPrecompute && shadowHeightValid;
 }
 
 TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 {
-	if (globals::features::lodShadows.ReplacesTerrainShadows())
-		return {};
 	bool isHeightmapReady = IsHeightMapReady();
 
 	PerFrame data = {
-		.EnableTerrainShadow = settings.EnableTerrainShadow && isHeightmapReady && shadowHeightValid,
+		.EnableTerrainShadow = IsShadowMapReady(),
 	};
 
 	if (isHeightmapReady) {
@@ -659,7 +663,8 @@ void TerrainShadows::ReflectionsPrepass()
 
 void TerrainShadows::EarlyPrepass()
 {
-	if (globals::features::lodShadows.ReplacesTerrainShadows()) {
+	if (globals::features::lodShadows.ReplacesTerrainShadows() &&
+		(!settings.EnableTerrainShadow || !globals::features::ibl.UsesReflectionRadiance())) {
 		if (texShadowHeight) {
 			ID3D11ShaderResourceView* nullView = nullptr;
 			globals::d3d::context->PSSetShaderResources(60, 1, &nullView);

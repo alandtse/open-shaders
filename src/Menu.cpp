@@ -41,6 +41,7 @@
 #include "Menu/HomePageRenderer.h"
 #include "Menu/IconLoader.h"
 #include "Menu/MenuHeaderRenderer.h"
+#include "Menu/MenuHotkeys.h"
 #include "Menu/MenuShortcuts.h"
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
@@ -51,6 +52,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ActionRegistry.h"
 #include "Utils/ImGuiLayout.h"
 #include "Utils/MathUtils.h"
 #include "Utils/SettingsPatch.h"
@@ -242,6 +244,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SmartClearShaderCacheDefault,
 	BackgroundShaderCompilationOnBoot,
 	HideCompilationHUDInVR,
+	ShowPerformanceOverlay,
 	AutoHideFeatureList,
 	ReduceUIAnimations,
 	AnimationSpeed,
@@ -272,26 +275,6 @@ namespace
 
 namespace
 {
-	struct InputBindingSetting
-	{
-		const char* key;
-		std::vector<InputCombo> Menu::Settings::* member;
-		const char* legacyKey = nullptr;
-	};
-
-	constexpr InputBindingSetting kInputBindings[] = {
-		{ "ToggleKey", &Menu::Settings::ToggleKey, "Toggle Key" },
-		{ "SkipCompilationKey", &Menu::Settings::SkipCompilationKey, "Skip Compilation Key" },
-		{ "EffectToggleKey", &Menu::Settings::EffectToggleKey, "Toggle Effects Key" },
-		{ "OverlayToggleKey", &Menu::Settings::OverlayToggleKey },
-		{ "ShaderBlockPrevKey", &Menu::Settings::ShaderBlockPrevKey },
-		{ "ShaderBlockNextKey", &Menu::Settings::ShaderBlockNextKey },
-		{ "CSEditorToggleKey", &Menu::Settings::CSEditorToggleKey },
-		{ "ScreenshotKey", &Menu::Settings::ScreenshotKey },
-		{ "Effects11ToggleKey", &Menu::Settings::Effects11ToggleKey },
-		{ "Effects11EditorKey", &Menu::Settings::Effects11EditorKey },
-	};
-
 	struct CursorTypeKey
 	{
 		const char* key;
@@ -515,7 +498,7 @@ void Menu::Load(json& o_json)
 		}
 	};
 
-	for (const auto& binding : kInputBindings)
+	for (const auto& binding : HotkeyBindings())
 		migrateKey(o_json, binding.key, settings.*binding.member);
 
 	// Helper for new smart serialization with error handling
@@ -530,7 +513,7 @@ void Menu::Load(json& o_json)
 		}
 	};
 
-	for (const auto& binding : kInputBindings)
+	for (const auto& binding : HotkeyBindings())
 		loadComboList(o_json, binding.key, settings.*binding.member);
 
 	// Unknown or malformed values (hand-edited config, a section that no longer exists) open the first section
@@ -625,13 +608,13 @@ void Menu::Save(json& o_json)
 	o_json.erase("Theme");
 
 	// Manually save input combos using the smart serializer
-	for (const auto& binding : kInputBindings)
+	for (const auto& binding : HotkeyBindings())
 		InputCombo::ComboList::to_json(o_json[binding.key], settings.*binding.member);
 }
 
 void Menu::OverlayInputSettings(json& merged, const json& defaults, const json& userSettings)
 {
-	for (const auto& binding : kInputBindings) {
+	for (const auto& binding : HotkeyBindings()) {
 		merged[binding.key] = defaults.at(binding.key);
 		auto value = userSettings.find(binding.key);
 		if (value == userSettings.end() && binding.legacyKey)
@@ -729,7 +712,6 @@ bool Menu::LoadThemePreset(const std::string& themeName)
 			settings.SelectedThemePreset = themeName;
 			// Colours and Fonts undo steps belong to the theme they were made on
 			undoHistory.Forget("theme.");
-			EditorWindow::GetSingleton()->undoHistory.Forget("theme.");
 
 			// Schedule deferred font reload if font has changed
 			if (settings.Theme.FontName != MenuFonts::GetAtlasState().cachedFontName) {
@@ -1057,22 +1039,9 @@ void Menu::DrawSettings()
 	Util::Notifications::Draw();
 }
 
-UndoHistory& Menu::GetUndoHistory()
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
-const UndoHistory& Menu::GetUndoHistory() const
-{
-	auto* editor = EditorWindow::GetSingleton();
-	return editor->open ? editor->undoHistory : undoHistory;
-}
-
 void Menu::ClearUndoHistory()
 {
 	undoHistory.Forget("");
-	EditorWindow::GetSingleton()->undoHistory.Forget("");
 }
 
 void Menu::WatchFeatureUndo(Feature* feature)
@@ -1145,10 +1114,15 @@ void Menu::DrawEditorSettings(bool resetEditorLayout)
 		OnFocusChanged();
 		focusChanged = false;
 	}
+	const auto& context = *ImGui::GetCurrentContext();
+	const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
 	FeatureListRenderer::RenderFeatureList(0.0f, editorSelectedMenuId, featureSearch, pendingFeatureSelection, categoryExpansionStates, [this]() { DrawSettingsPage(); }, [this]() { DrawSettingsPage(true); }, true, editorSidebar.visible, resetEditorLayout);
+	if (!editedBefore && context.ActiveIdHasBeenEditedThisFrame)
+		globals::state->CheckCoreSettingsChanged();
 	if (shortcuts.empty())
 		shortcuts = MenuShortcuts::BuildTable(MakeShortcutActions());
 	GoToPalette::Draw(shortcuts);
+	undoHistory.EndFrame(ImGui::GetFrameCount(), Util::InteractionEndedThisFrame());
 }
 
 /**
@@ -1391,6 +1365,9 @@ void Menu::ProcessInputEventQueue()
 			logger::error("Render task failed (unknown)");
 		}
 	}
+	Util::Actions::Registry::GetSingleton().Pump([](std::string_view a_id, std::string_view a_what) {
+		logger::error("Plugin action {} failed: {}", a_id, a_what);
+	});
 
 	const int requestedSidebarVisibility = pendingSidebarVisibility.exchange(-1, std::memory_order_relaxed);
 	if (requestedSidebarVisibility != -1)
@@ -1500,8 +1477,8 @@ void Menu::ProcessInputEventQueue()
 					ew->AdjustFlySpeed(event.keyCode == 8 ? 1.0f : -1.0f);
 				}
 			} else if (flying) {
-				// Right-click exits free camera and play mode alongside the menu toggle binding.
-				if (event.keyCode == ImGuiMouseButton_Right && event.IsPressed())
+				// Free camera uses the right mouse button to descend.
+				if (ew->GetPreviewMode() == EditorWindow::PreviewMode::PlayMode && event.keyCode == ImGuiMouseButton_Right && event.IsPressed())
 					ew->ExitPreviewMode();
 			} else if (static_cast<int>(event.keyCode) < ImGuiMouseButton_COUNT) {
 				io.AddMouseButtonEvent(event.keyCode, event.IsPressed());
@@ -1518,109 +1495,35 @@ void Menu::ProcessInputEventQueue()
 
 			// Dispatch bound hotkey actions for `key`. Combo bindings (modifier + key)
 			// fire on key-down for responsiveness; single-key bindings fire on key-up.
-			bool effects11EditorToggled = false;
-			auto dispatchHotkeyActions = [this, key, &effects11EditorToggled](bool combosOnly) {
-				struct KeyAction
-				{
-					std::vector<InputCombo>& settingKey;
-					std::function<void()> action;
-				};
-				auto shaderCache = globals::shaderCache;
-				auto* editorWindow = EditorWindow::GetSingleton();
-				KeyAction keyActions[] = {
-					{ editorWindow && editorWindow->IsInPreviewMode() ? settings.ToggleKey : settings.CSEditorToggleKey, [editorWindow]() {
-						 if (!editorWindow)
-							 return;
-						 if (editorWindow->GetPreviewMode() == EditorWindow::PreviewMode::FreeCamera) {
-							 editorWindow->ToggleFreeCameraLock();
-						 } else if (editorWindow->IsInPreviewMode()) {
-							 editorWindow->ExitPreviewMode();
-						 } else {
-							 CSEditor::ToggleEditorWindow();
-						 }
-					 } },
-					{ settings.ToggleKey, [this]() {
-						 if (PresetExportPanel::IsOpen())
-							 PresetsPageRenderer::DismissPopups();
-						 if (!HomePageRenderer::ShouldShowFirstTimeSetup() && !EditorWindow::GetSingleton()->open) {
-							 if (IsEnabled) {
-								 Close();
-							 } else {
-								 Open();
-								 ImGui::GetIO().ClearInputKeys();  // Prevent toggle key from remaining "held" in ImGui after open.
-							 }
-						 } else if (HomePageRenderer::ShouldShowFirstTimeSetup()) {
-							 HomePageRenderer::MarkFirstTimeSetupComplete();
-						 }
-					 } },
-					{ settings.SkipCompilationKey, [this, shaderCache]() { if (!ShouldSwallowInput() && shaderCache->IsCompiling()) shaderCache->SetBackgroundCompilation(true); } },
-					{ settings.EffectToggleKey, [shaderCache]() { shaderCache->SetEnabled(!shaderCache->IsEnabled()); } },
-					{ settings.ShaderBlockPrevKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(); } },
-					{ settings.ShaderBlockNextKey, [this, shaderCache]() { if (settings.EnableShaderBlocking) shaderCache->IterateShaderBlock(false); } },
-					{ settings.OverlayToggleKey, []() { Menu::GetSingleton()->overlayVisible = !Menu::GetSingleton()->overlayVisible; } },
-					{ settings.ScreenshotKey, []() {
-						 if (globals::features::screenshotFeature.loaded)
-							 globals::features::screenshotFeature.captureRequested = true;
-					 } },
-					{ settings.Effects11ToggleKey, []() {
-#if defined(ENABLE_EFFECTS11)
-						 if (globals::features::effects11.loaded)
-							 globals::features::effects11.ToggleEnabled();
-#endif
-					 } },
-					{ settings.Effects11EditorKey, [&effects11EditorToggled]() {
-#if defined(ENABLE_EFFECTS11)
-						 if (!HomePageRenderer::ShouldShowFirstTimeSetup()) {
-							 Effects11Editor::GetSingleton().Toggle();
-							 effects11EditorToggled = true;
-						 }
-#endif
-					 } },
-				};
+			bool hotkeyConsumedEscape = false;
+			auto dispatchHotkeyActions = [this, key, &hotkeyConsumedEscape](bool combosOnly) {
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
 				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
 					return true;
-				for (const auto& ka : keyActions) {
-					const bool isCombo = ka.settingKey.size() > 1;
-					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(ka.settingKey, key)) {
-						ka.action();
+				auto* editorWindow = EditorWindow::GetSingleton();
+				const bool editorPreview = editorWindow && editorWindow->IsInPreviewMode();
+				for (const auto& binding : HotkeyBindings()) {
+					const auto& combo = settings.*(editorPreview && binding.previewMember ? binding.previewMember : binding.member);
+					const bool isCombo = combo.size() > 1;
+					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(combo, key) && Util::Actions::Registry::GetSingleton().IsHotkeyEnabled(binding.key)) {
+						hotkeyConsumedEscape = RunHotkeyAction(binding) && binding.consumesEscape;
 						return true;
 					}
 				}
 				return false;
 			};
 
-			if (!event.IsPressed()) {
-				struct HotkeyAction
-				{
-					std::vector<InputCombo>* settingKey;
-					bool* settingFlag;
-					std::function<void(std::vector<InputCombo>)> action;
-				};
-				HotkeyAction hotkeyActions[] = {
-					{ &settings.ToggleKey, &settingToggleKey, [this](std::vector<InputCombo> keys) {
-						 settings.ToggleKey = keys;
-						 settingToggleKey = false;
-						 if (!settings.FirstTimeSetupCompleted)
-							 settings.CSEditorToggleKey = DeriveCSEditorKey(keys);
-					 } },
-					{ &settings.SkipCompilationKey, &settingSkipCompilationKey, [this](std::vector<InputCombo> keys) { settings.SkipCompilationKey = keys; settingSkipCompilationKey = false; } },
-					{ &settings.EffectToggleKey, &settingsEffectsToggle, [this](std::vector<InputCombo> keys) { settings.EffectToggleKey = keys; settingsEffectsToggle = false; } },
-					{ &settings.OverlayToggleKey, &settingOverlayToggleKey, [this](std::vector<InputCombo> keys) { settings.OverlayToggleKey = keys; settingOverlayToggleKey = false; } },
-					{ &settings.ShaderBlockPrevKey, &settingShaderBlockPrevKey, [this](std::vector<InputCombo> keys) { settings.ShaderBlockPrevKey = keys; settingShaderBlockPrevKey = false; } },
-					{ &settings.ShaderBlockNextKey, &settingShaderBlockNextKey, [this](std::vector<InputCombo> keys) { settings.ShaderBlockNextKey = keys; settingShaderBlockNextKey = false; } },
-					{ &settings.CSEditorToggleKey, &settingCSEditorToggleKey, [this](std::vector<InputCombo> keys) { settings.CSEditorToggleKey = keys; settingCSEditorToggleKey = false; } },
-					{ &settings.ScreenshotKey, &settingScreenshotKey, [this](std::vector<InputCombo> keys) { settings.ScreenshotKey = keys; settingScreenshotKey = false; } },
-					{ &settings.Effects11ToggleKey, &settingEffects11ToggleKey, [this](std::vector<InputCombo> keys) { settings.Effects11ToggleKey = keys; settingEffects11ToggleKey = false; } },
-					{ &settings.Effects11EditorKey, &settingEffects11EditorKey, [this](std::vector<InputCombo> keys) { settings.Effects11EditorKey = keys; settingEffects11EditorKey = false; } },
-				};
+			if (key == VK_ESCAPE && !wasCapturingHotkey && HomePageRenderer::ShouldShowFirstTimeSetup()) {
+				if (!event.IsPressed() && !settings.ToggleKey.empty())
+					HomePageRenderer::MarkFirstTimeSetupComplete();
+			} else if (!event.IsPressed()) {
 				bool handled = false;
-				for (auto& h : hotkeyActions) {
-					if (*(h.settingFlag)) {
+				for (const auto& binding : HotkeyBindings()) {
+					if (this->*binding.capturing) {
 						// During first-time setup, don't capture Enter or Escape as hotkeys;
 						// they cancel capture instead
 						if (HomePageRenderer::ShouldShowFirstTimeSetup() && (key == VK_RETURN || key == VK_ESCAPE)) {
-							*(h.settingFlag) = false;  // Cancel hotkey capture mode
+							this->*binding.capturing = false;  // Cancel hotkey capture mode
 							handled = true;
 							break;
 						}
@@ -1651,7 +1554,10 @@ void Menu::ProcessInputEventQueue()
 
 						combo.push_back(InputCombo::Keyboard(key));
 
-						h.action(combo);
+						if (binding.member == &Settings::ToggleKey && !settings.FirstTimeSetupCompleted)
+							settings.CSEditorToggleKey = DeriveCSEditorKey(combo);
+						settings.*binding.member = combo;
+						this->*binding.capturing = false;
 						globals::state->CheckCoreSettingsChanged();  // capture bypasses the ImGui edit flag the draw loop watches
 						handled = true;
 						break;
@@ -1667,7 +1573,7 @@ void Menu::ProcessInputEventQueue()
 
 				// Handle ESC key for menu and editor window
 				auto* editorWindow = EditorWindow::GetSingleton();
-				if (key == VK_ESCAPE && !effects11EditorToggled) {
+				if (key == VK_ESCAPE && !hotkeyConsumedEscape) {
 					if (PresetsPageRenderer::CloseLightboxIfOpen()) {
 						// Screenshot lightbox takes priority over closing the menu.
 					} else if (editorWindow && editorWindow->IsInPreviewMode()) {
@@ -1702,17 +1608,9 @@ void Menu::ProcessInputEventQueue()
 			}
 
 			// Don't forward hotkey events to ImGui when input is captured (prevents e.g. End key scrolling the feature list)
-			// SkipCompilationKey (ESC) is excluded â€” ESC must reach ImGui for menu/dialog close.
-			const std::vector<InputCombo>* hotkeys[] = {
-				&settings.ToggleKey, &settings.EffectToggleKey,
-				&settings.OverlayToggleKey, &settings.ShaderBlockPrevKey, &settings.ShaderBlockNextKey,
-				&settings.CSEditorToggleKey,
-				&settings.ScreenshotKey,
-				&settings.Effects11ToggleKey,
-				&settings.Effects11EditorKey
-			};
-			bool isHotkey = ShouldSwallowInput() && std::any_of(std::begin(hotkeys), std::end(hotkeys),
-														[key](const auto* combo) { return InputCombo::MatchesKeyboardCombo(*combo, key); });
+			bool isHotkey = ShouldSwallowInput() && std::ranges::any_of(HotkeyBindings(), [this, key](const HotkeyBinding& binding) {
+				return binding.swallowInImGui && InputCombo::MatchesKeyboardCombo(settings.*binding.member, key);
+			});
 
 			// Always forward key-up events. Suppress key-down during active hotkeys and hotkey capture.
 			const bool isKeyDown = event.IsPressed();
@@ -1746,8 +1644,7 @@ void Menu::RecordDirectInputWheelDelta(std::int32_t delta)
 
 bool Menu::IsCapturingHotkeyInput() const
 {
-	return settingToggleKey || settingSkipCompilationKey || settingsEffectsToggle ||
-	       settingOverlayToggleKey || settingShaderBlockPrevKey || settingShaderBlockNextKey || settingCSEditorToggleKey || settingScreenshotKey || settingEffects11ToggleKey || settingEffects11EditorKey;
+	return std::ranges::any_of(HotkeyBindings(), [this](const HotkeyBinding& binding) { return this->*binding.capturing; });
 }
 
 void Menu::addToEventQueue(KeyEvent e)

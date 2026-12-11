@@ -63,6 +63,8 @@ public:
 		bool hasEffects11 = false;
 		bool hasCSPresets = false;
 		bool hasBaseline = false;
+		bool hasScenePipelineSettings = false;
+		bool hasBaselinePipelineSettings = false;
 		bool hasFormEdits = false;  ///< Ships CS Editor form edits under Forms/; applied as CS content.
 		/// Feature short names the pack's Baseline folder sets, sorted; empty without a baseline payload.
 		std::vector<std::string> baselineFeatures;
@@ -120,6 +122,8 @@ public:
 	static UnifiedPresetCatalog& GetSingleton();
 	/** @brief Discovers optional preset adapters through the canonical feature registry. */
 	static std::vector<PresetProvider*> GetProviders();
+	/** @brief Returns the adapter that can currently hand this feature to the preset settings layer, or null. */
+	static PresetProvider* FindHandoffProvider(std::string_view featureShortName);
 	/** @brief Returns the payload adapter for a manifest type, when installed. */
 	static PresetProvider* GetPayloadProvider(PresetType type);
 	/** @brief Returns the selected backend identifier, including an empty legacy identifier. */
@@ -171,9 +175,9 @@ public:
 	/** @brief Enabled presets whose settings conflict with the requested pack. */
 	std::vector<std::string> GetConflictingPacks(const std::string& id) const;
 
-	/** @brief Resolves a relative path against the game directory first, then the active pack root.
+	/** @brief Resolves a UTF-8 settings path against the game directory first, then the active pack root.
 	 *  @return The first existing candidate, or the path unchanged when neither exists. */
-	std::filesystem::path ResolveActivePackPath(const std::filesystem::path& path) const;
+	std::filesystem::path ResolveActivePackPath(std::string_view utf8Path) const;
 
 	/** @brief The pack with this id, or null. */
 	PackInfo* FindPack(const std::string& id);
@@ -255,6 +259,8 @@ public:
 	bool OpenPresetsFolder() const;
 	/** @brief Opens a pack's folder in Explorer, preferring its physical copy over the MO2 VFS path. */
 	bool OpenPackFolder(const std::string& id) const;
+	/** @brief Copies a pack under a new name; Discover lists it. @return The new id, or empty on failure. */
+	std::string DuplicatePack(const std::string& id, const std::string& newName);
 
 	/** @brief A pack's manifest file: `<PackId>.json`, else the legacy `preset.json` when only that exists. */
 	static std::filesystem::path GetPackManifestPath(const std::filesystem::path& packRoot);
@@ -285,9 +291,11 @@ private:
 	/** @brief Exposes loose legacy scenes without copying or rewriting their files. */
 	void DiscoverLegacyScenes();
 	/** @brief Rebuilds the catalog and its selection in memory. */
-	void ScanInstalledPacks(bool automatic);
+	void ScanInstalledPacks(bool automatic, bool startup = false);
 	/** @brief Discovers setting conflicts and selects new scene presets. */
-	void DiscoverSceneActivation(bool automatic);
+	void DiscoverSceneActivation(bool automatic, std::span<const std::string> returning);
+	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
+	void UpdatePackPipeline();
 	/** @brief Adds provider-owned library and legacy payloads not covered by unified packs. */
 	void DiscoverProviderPresets();
 	/** @brief Switches to the pipeline a pack chose, recording it as the pack layer's choice; the caller persists.
@@ -298,6 +306,7 @@ private:
 	static bool LoadTextureSRV(const std::filesystem::path& path, winrt::com_ptr<ID3D11ShaderResourceView>& outSRV);
 
 	std::vector<PackInfo> packs;
+	bool startupDiscoveryPending = true;
 	std::string activePackId;
 	std::vector<std::string> baselinePackIds;
 	std::vector<std::string> baselinePackOrder;

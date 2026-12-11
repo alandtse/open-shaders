@@ -71,11 +71,14 @@ jobs:
                   # wine64 named explicitly: with i386 multiarch on, apt can satisfy `wine` from
                   # wine32:i386 alone, leaving no 64-bit loader (x86-64 PEs fail "Bad EXE format").
                   sudo apt-get install -y ninja-build nasm wine wine64 wine32:i386 g++ lsb-release wget gnupg software-properties-common
-                  # Ubuntu noble already ships Clang 20 natively; installing from
-                  # apt.llvm.org (the old llvm.sh path) pulls a conflicting libllvm20
-                  # build and apt refuses the transaction. MSVC 14.51's STL headers
-                  # hard-require Clang 20+ (static_assert STL1000).
-                  sudo apt-get install -y clang-20 clang-tools-20 lld-20 llvm-20 libclang-common-20-dev
+                  # Clang major.minor must match CommonLibVR's clang-cl prebuilt (22.1) or Prebuilt.cmake
+                  # rejects the bundle and compiles CommonLib from source.
+                  sudo apt-get install -y clang-22 clang-tools-22 lld-22 llvm-22 libclang-common-22-dev
+                  echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+
+            # The pinned toolchain only searches clang-cl and clang-cl-15..20, so a bare clang-cl must be 22.
+            - name: Verify clang-cl is version 22
+              run: clang-cl --version | grep -F "version 22."
 
             # Create the prefix here: left implicit, its first-run setup races the
             # shader/header-generation steps that trigger it and fails half-initialized.
@@ -155,7 +158,7 @@ jobs:
                   # cross into ci-test's -ci-test-suffixed entries.
                   # Hash covers every VCPKG_OVERLAY_PORTS/TRIPLETS input, not just
                   # vcpkg.json -- an overlay-only change must also bust this key.
-                  key: ${{ runner.os }}-vcpkg-binpkgs${{ inputs.cache-key-suffix }}-x64-windows-clangcl-${{ hashFiles('main/vcpkg.json', 'main/vcpkg-configuration.json', 'main/cmake/ports/**', 'main/cmake/ports-linux-clangcl/**', 'main/cmake/triplets/**', 'main/extern/CommonLibSSE-NG/examples/linux-cross-compile/custom-ports/**', 'main/extern/CommonLibSSE-NG/cmake/toolchain-linux-clangcl.cmake') }}
+                  key: ${{ runner.os }}-vcpkg-binpkgs${{ inputs.cache-key-suffix }}-x64-windows-clangcl-llvm22-${{ hashFiles('main/vcpkg.json', 'main/vcpkg-configuration.json', 'main/cmake/ports/**', 'main/cmake/ports-linux-clangcl/**', 'main/cmake/triplets/**', 'main/extern/CommonLibSSE-NG/examples/linux-cross-compile/custom-ports/**', 'main/extern/CommonLibSSE-NG/cmake/toolchain-linux-clangcl.cmake') }}
                   restore-keys: |
                       ${{ runner.os }}-vcpkg-binpkgs${{ inputs.cache-key-suffix }}-x64-windows-clangcl-
 

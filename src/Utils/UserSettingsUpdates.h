@@ -1,0 +1,79 @@
+#pragma once
+
+#include "Presets/PresetState.h"
+
+#include <array>
+#include <charconv>
+#include <stdexcept>
+
+namespace UserSettingsUpdates
+{
+	using nlohmann::json;
+	inline constexpr auto kRevisionKey = "OpenShadersSettingsRevision";
+
+	struct Context
+	{
+		const json& bootDefaults;
+		const json& presetBoot;
+		const json& sources;
+		const json& customizations;
+	};
+
+	/** @brief Reads the file revision, treating unmarked imports as revision zero. */
+	inline unsigned Revision(const json& settings)
+	{
+		const auto entry = settings.find(kRevisionKey);
+		if (entry == settings.end())
+			return 0;
+		const auto value = entry->is_string() ? entry->get<std::string>() : entry->dump();
+		unsigned revision = 0;
+		const auto end = value.data() + value.size();
+		const auto result = std::from_chars(value.data(), end, revision);
+		if (result.ec != std::errc{} || result.ptr != end)
+			throw std::invalid_argument("Invalid OpenShadersSettingsRevision");
+		return revision;
+	}
+
+	/** @brief Aligns boot preferences and active preset overrides with the shipped shader cache. */
+	inline void EnableAtBoot(json& settings, const Context& context)
+	{
+		constexpr auto boot = "Disable at Boot";
+		auto custom = context.customizations;
+		bool overridesPreset = false;
+		for (const auto& [name, disabled] : context.bootDefaults.items()) {
+			if (name == "HorizonFix")
+				continue;
+			const auto path = json::json_pointer{} / boot / name;
+			if (disabled == true || settings.contains(path))
+				settings[path] = false;
+			const auto edit = json::json_pointer("/edits") / boot / name;
+			if (custom.contains(edit))
+				custom[edit] = false;
+			if (context.presetBoot.value(name, false)) {
+				overridesPreset = true;
+				// Reconciliation drops edits unless the active owner and its sources match.
+				custom["active"][boot][name] = true;
+				custom["sources"][path.to_string()] = context.sources.at(path.to_string());
+				custom[edit] = false;
+			}
+		}
+		if (overridesPreset || custom != context.customizations)
+			settings["Presets"][PresetState::kBaseSettingsCustomizationsKey] = std::move(custom);
+	}
+
+	// Append only: the file revision counts completed updates.
+	inline constexpr std::array kUpdates{ &EnableAtBoot };
+	inline constexpr auto kCurrentRevision = kUpdates.size();
+
+	/** @brief Applies missing updates in order to the complete user document. */
+	inline bool Apply(json& settings, const Context& context)
+	{
+		const auto revision = Revision(settings);
+		if (revision >= kCurrentRevision)
+			return false;
+		for (auto i = revision; i < kCurrentRevision; ++i)
+			kUpdates[i](settings, context);
+		settings[kRevisionKey] = std::to_string(kCurrentRevision);
+		return true;
+	}
+}

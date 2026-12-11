@@ -14,12 +14,92 @@
 #include "CSEditor/SceneManager/SceneEntryDraft.h"
 #include "CSEditor/SceneManager/SceneEntryPrecedence.h"
 #include "CSEditor/SceneManager/ScenePresetPauses.h"
+#include "Presets/BaselineCompatibility.h"
 #include "Presets/LegacyPreset.h"
 #include "Presets/PresetActivation.h"
 #include "Presets/PresetContent.h"
 #include "Presets/PresetState.h"
 #include "Utils/RenderTaskQueue.h"
 #include "Utils/SettingsPatch.h"
+
+TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[presets][baseline-compatibility]")
+{
+	const nlohmann::json upstream{
+		{ "EnableLocalShadows", true },
+		{ "LocalShadowFilterScale", 1.0 },
+		{ "LocalShadowResolution", 0 },
+		{ "LocalShadowSamples", 8 },
+		{ "LocalShadowSlots", 16 },
+	};
+	const nlohmann::json supported{
+		{ "EnableContactShadows", true },
+		{ "ShadowSettings", { { "MaxRedrawPerFrame", 8 } } },
+	};
+	auto values = upstream;
+	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
+	CHECK(values.empty());
+
+	values = upstream;
+	BaselineCompatibility::EraseIgnoredSettings("AnotherFeature", values);
+	CHECK(values == upstream);
+
+	values = upstream;
+	values.update(supported);
+	values["LocalShadowSlot"] = 16;
+	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
+	std::vector<std::string> unknown;
+	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
+	CHECK(unknown == std::vector<std::string>{ "LocalShadowSlot" });
+	values.erase("LocalShadowSlot");
+	CHECK(values == supported);
+}
+
+TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings", "[presets][baseline-compatibility]")
+{
+	const nlohmann::json supported{ { "volumetricFogEnabled", 0 }, { "volumetricFogStartDistance", 100.0 } };
+	auto values = supported;
+	values["volumetricDepthDistributionScale"] = 8.0;
+	values["volumetricFarGridPixelSize"] = 64;
+	values["volumetricFarGridSizeZ"] = 32;
+	values["volumetricFogDistance"] = 60000.0;
+	values["volumetricGridPixelSize"] = 16;
+	values["volumetricGridSizeZ"] = 64;
+	values["volumetricHistoryMissSampleCount"] = 4;
+	values["volumetricHistoryWeight"] = 0.96;
+	values["volumetricNearGridDistance"] = 8000.0;
+	values["volumetricSampleJitterMultiplier"] = 0.0;
+	values["volumetricShadowBias"] = 0.002;
+	values["volumetricUpsampleJitterMultiplier"] = 1.0;
+	values["volumetricGridSize"] = 64;
+
+	BaselineCompatibility::EraseIgnoredSettings("ExponentialHeightFog", values);
+	std::vector<std::string> unknown;
+	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
+	CHECK(unknown == std::vector<std::string>{ "volumetricGridSize" });
+	values.erase("volumetricGridSize");
+	CHECK(values == supported);
+}
+
+TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
+{
+	static constexpr std::string_view firstKeys[]{ "FirstKey" };
+	static constexpr std::string_view secondKeys[]{ "SecondKey", "SharedKey" };
+	static constexpr BaselineCompatibility::FeatureRule rules[]{
+		{ "FirstFeature", firstKeys },
+		{ "SecondFeature", secondKeys },
+	};
+	const nlohmann::json original{ { "FirstKey", 1 }, { "SecondKey", 2 }, { "SharedKey", true } };
+
+	auto values = original;
+	BaselineCompatibility::EraseIgnoredSettings<rules>("FirstFeature", values);
+	const nlohmann::json firstExpected{ { "SecondKey", 2 }, { "SharedKey", true } };
+	CHECK(values == firstExpected);
+
+	values = original;
+	BaselineCompatibility::EraseIgnoredSettings<rules>("SecondFeature", values);
+	const nlohmann::json secondExpected{ { "FirstKey", 1 } };
+	CHECK(values == secondExpected);
+}
 
 TEST_CASE("Scene presets take precedence over values saved for the same scene", "[presets][scene-settings]")
 {
@@ -155,6 +235,18 @@ TEST_CASE("Imported legacy globals retain their lower priority", "[presets][lega
 	REQUIRE(LegacyPreset::BuildPackId("Same Pack", true) != LegacyPreset::BuildPackId("Same Pack", false));
 }
 
+TEST_CASE("Fresh Base Settings preserve legacy overwrite order within the legacy slots", "[presets][legacy-presets]")
+{
+	const auto global = LegacyPreset::BuildPackId("DOSP", true);
+	const auto first = LegacyPreset::BuildPackId("!DOSP", false);
+	const auto second = LegacyPreset::BuildPackId("DOSP", false);
+	const std::array legacy{ global, first, second };
+	std::vector<std::string> installed{ global, "Dynamic Window Shadows", second, "Alpha", first };
+	PresetState::ApplyBaselineSubsetOrder(installed, legacy);
+	const auto fresh = PresetState::DiscoverBaselines(nlohmann::json::object(), installed);
+	REQUIRE(fresh.at("baselinePackIds") == nlohmann::json({ global, "Dynamic Window Shadows", first, "Alpha", second }));
+}
+
 TEST_CASE("Base Settings default to all enabled and retain explicit disabled choices", "[presets][legacy-presets]")
 {
 	const std::array<std::string, 3> order{ "Z Pack", "Alpha", "!Priority" };
@@ -208,7 +300,7 @@ TEST_CASE("Disabled Base Settings retain priority across startup and reactivatio
 {
 	const std::vector<std::string> installed{ "Z Pack", "Alpha", "!Priority" };
 	const std::vector<std::string> enabled{ "Z Pack", "!Priority" };
-	const auto order = PresetState::RetainBaselineOrder(installed, enabled, installed, false);
+	const auto order = PresetState::RetainBaselineOrder(installed, enabled, installed);
 	REQUIRE(order == installed);
 	REQUIRE(PresetState::OrderEnabledBaselines(order, enabled) == enabled);
 	auto reenabled = enabled;
@@ -216,15 +308,45 @@ TEST_CASE("Disabled Base Settings retain priority across startup and reactivatio
 	REQUIRE(PresetState::OrderEnabledBaselines(order, reenabled) == installed);
 	const std::vector<std::string> custom{ "!Priority", "Alpha", "Z Pack" };
 	const std::vector<std::string> customEnabled{ "!Priority", "Z Pack" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, installed, true) == custom);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, installed) == custom);
 	const auto restored = PresetState::RestorePrivateState({ { "baselinePackIds", customEnabled } }, { { "baselinePackOrder", custom } });
 	REQUIRE(PresetState::ReadIds(restored, "baselinePackOrder") == custom);
-	REQUIRE(PresetState::RetainBaselineOrder(custom, enabled, installed, true) == installed);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, enabled, installed) == installed);
 	const std::vector<std::string> removed{ "Z Pack", "!Priority" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, removed, true) == customEnabled);
+	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, removed) == customEnabled);
 	auto missing = enabled;
 	missing.push_back("Missing");
 	REQUIRE(PresetState::OrderEnabledBaselines(order, missing) == missing);
+}
+
+TEST_CASE("A new Base Settings preset wins on upgrade with independent CS default choices", "[presets]")
+{
+	const std::string shipped = "Default Post Processing";
+	const std::string addon = "ZZ New Base Settings";
+	const std::array installed{ addon, shipped };
+	PresetActivation::Candidate candidate{ shipped, {} };
+	PresetActivation::MarkDefaultAlternative(candidate.settings, shipped);
+
+	for (const bool sceneOn : { false, true }) {
+		for (const bool baseOn : { false, true }) {
+			CAPTURE(sceneOn, baseOn);
+			const std::vector<std::string> empty;
+			const std::vector<std::string> withDefault{ shipped };
+			const auto& savedScenes = sceneOn ? withDefault : empty;
+			const auto& savedBases = baseOn ? withDefault : empty;
+			const nlohmann::json csState{ { "activePackId", sceneOn ? shipped : "" }, { "baselinePackIds", savedBases } };
+			const auto priority = PresetState::RetainBaselineOrder(savedBases, savedBases, installed);
+			auto eligible = savedBases;
+			eligible.push_back(addon);
+			const auto discovered = PresetState::DiscoverBaselines(csState, eligible);
+			auto bases = PresetState::ReadIds(discovered, "baselinePackIds");
+			const auto scenes = PresetActivation::Select({ candidate }, savedScenes, {}, true);
+			PresetActivation::EnableSceneBaselines(bases, scenes.enabled, {}, [](const auto&) { return true; });
+
+			CHECK(scenes.enabled == savedScenes);
+			CHECK(PresetState::OrderEnabledBaselines(priority, bases) == eligible);
+		}
+	}
 }
 
 TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "[presets]")
@@ -246,6 +368,109 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Select(candidates, {}, existing, true).enabled == std::vector<std::string>{ "First", "Third" });
 	REQUIRE_FALSE(Conflicts({ { "same", 1 } }, { { "same", 1.0 } }));
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
+}
+
+TEST_CASE("Scene priority survives competing installs, manual choices and one absent startup", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate a{ "A", { { "scene/value", 1 } } };
+	const Candidate b{ "B", { { "scene/value", 2 } } };
+	const Candidate y{ "Y", { { "scene/value", 3 } } };
+	const Candidate z{ "Z", { { "scene/value", 4 } } };
+	auto state = nlohmann::json{ { PresetState::kPreferredScenePacksKey, { b.id } } };
+	std::vector<std::string> enabled{ b.id };
+	const auto startup = [&](std::vector<Candidate> candidates, bool automatic = true) {
+		state = PresetState::Normalize(PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump())));
+		std::map<std::string, Footprint> installed;
+		for (const auto& candidate : candidates)
+			installed.emplace(candidate.id, candidate.settings);
+		RetainInstalledChoices(state, [&](const auto& id) { return !installed.contains(id); });
+		const auto order = UpdateScenePackOrder(state, installed, enabled);
+		enabled = Select(std::move(candidates), enabled, PresetState::ReadIds(state, "disabledScenePackIds"), automatic, order).enabled;
+		return enabled;
+	};
+	REQUIRE(startup({ a, b }) == std::vector{ b.id });
+	REQUIRE(startup({ z, a, y, b }) == std::vector{ y.id });
+	REQUIRE(startup({ b, z, a, y }) == std::vector{ y.id });
+	REQUIRE(startup({ a, b }) == std::vector{ b.id });
+	REQUIRE(startup({ a, b, z }, false) == std::vector{ b.id });
+	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
+	RecordConflictChoice(state, a.id);
+	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
+	PresetState::SetDisabled(state, "disabledScenePackIds", z.id, true);
+	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
+	REQUIRE(startup({ a, b }) == std::vector{ a.id });
+	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
+}
+
+TEST_CASE("A returning Base Settings pack takes priority above the surviving manual order", "[presets]")
+{
+	const std::vector<std::string> discovered{ "Z", "M", "B", "A" };
+	const std::vector<std::string> previous{ "B", "A", "M" };
+	const std::vector<std::string> enabled{ "B", "M" };
+	const auto order = PresetState::RetainBaselineOrder(previous, enabled, discovered);
+	REQUIRE(order == std::vector<std::string>{ "B", "A", "M", "Z" });
+	REQUIRE(PresetState::OrderEnabledBaselines(order, std::vector<std::string>{ "Z", "M", "B" }) ==
+			std::vector<std::string>{ "B", "M", "Z" });
+	const auto absent = PresetState::RetainBaselineOrder(order, {}, std::vector<std::string>{ "Z", "M", "A" });
+	REQUIRE(PresetState::RetainBaselineOrder(absent, {}, discovered) == std::vector<std::string>{ "A", "M", "Z", "B" });
+}
+
+TEST_CASE("Unavailable preset slots survive a live refresh and expire individually at startup", "[presets]")
+{
+	using PresetActivation::ReconcileUnavailableChoices;
+	const char* key = "baselinePackOrder";
+	auto held = nlohmann::json::object();
+	std::vector<std::string> order{ "A", "B", "C", "D" };
+	const auto missing = [](const auto& id) { return id == "A" || id == "C"; };
+	ReconcileUnavailableChoices(held, key, order, missing, false);
+	REQUIRE(order == std::vector<std::string>{ "B", "D" });
+	std::ranges::reverse(order);
+	order.push_back("New");
+	ReconcileUnavailableChoices(held, key, order, missing, false);
+	REQUIRE(order == std::vector<std::string>{ "D", "B", "New" });
+	const auto restored = PresetState::RestorePrivateState({}, { { PresetState::kUnavailableChoicesKey, held } });
+	held = restored.at(PresetState::kUnavailableChoicesKey);
+	ReconcileUnavailableChoices(held, key, order, [](const auto& id) { return id == "A"; }, true);
+	REQUIRE(order == std::vector<std::string>{ "D", "C", "B", "New" });
+	REQUIRE(held.empty());
+}
+
+TEST_CASE("A returning scene respects manual choices made during its absence", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate a{ "A", { { "day", 1 } } };
+	const Candidate b{ "B", { { "night", 1 } } };
+	const Candidate c{ "C", { { "day", 2 } } };
+	auto held = nlohmann::json::object();
+	const char* key = "enabledScenePackIds";
+	std::vector<std::string> enabled{ a.id, b.id };
+	const auto missingA = [&](const auto& id) { return id == a.id; };
+	ReconcileUnavailableChoices(held, key, enabled, missingA, false);
+	REQUIRE(enabled == std::vector{ b.id });
+
+	auto expected = std::vector{ a.id, b.id };
+	SECTION("The original slots return when the user makes no change")
+	{
+		REQUIRE(held.at(key) == nlohmann::json::array({ a.id }));
+	}
+	SECTION("A later conflicting choice survives another refresh and a restart")
+	{
+		enabled.push_back(c.id);
+		ReconcileUnavailableChoices(held, key, enabled, missingA, false);
+		const auto restored = PresetState::RestorePrivateState({}, { { PresetState::kUnavailableChoicesKey, held } });
+		held = restored.at(PresetState::kUnavailableChoicesKey);
+		expected = { b.id, c.id };
+	}
+	SECTION("A later compatible choice preserves the original slots")
+	{
+		enabled.push_back("D");
+		expected.push_back("D");
+	}
+	const auto returning = PresetState::ReadIds(held, key);
+	ReconcileUnavailableChoices(held, key, enabled, [](const auto&) { return false; }, true);
+	const auto selected = Select({ a, b, c, { "D", {} } }, enabled, {}, false, {}, returning);
+	REQUIRE(selected.enabled == expected);
 }
 
 TEST_CASE("Confirmed preset conflicts survive restart and fall back to installed alternatives", "[presets]")
@@ -356,6 +581,22 @@ TEST_CASE("Preset file filters separate payload types without admitting other fi
 		for (auto filter : { FileFilter::All, FileFilter::Baseline, FileFilter::Scene, FileFilter::Records })
 			REQUIRE_FALSE(MatchesFileFilter(path, filter));
 	}
+}
+
+TEST_CASE("Only feature settings in baseline and scene payloads select a pipeline", "[presets]")
+{
+	using PresetContent::HasFeatureSettings;
+	const std::optional settings{ nlohmann::json{ { "Enabled", false } } };
+	const std::optional declared{ nlohmann::json{ { "_feature", "Example" }, { "Amount", 0 } } };
+	REQUIRE(HasFeatureSettings({ "Baseline/Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Baseline/!Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/~Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "InteriorOnly/Pack_Example.json", {}, settings }, "Example"));
+	REQUIRE(HasFeatureSettings({ "Weather/Day/One.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "InteriorOnly/Pack_Other.json", {}, declared }, "Other"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Forms/Plugin/Example.json", {}, declared }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::optional{ nlohmann::json{ { "_version", 1 } } } }, "Example"));
+	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::nullopt }, "Example"));
 }
 
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")
@@ -601,6 +842,38 @@ TEST_CASE("Scene drafts suspend and resume only their owned entries", "[presets]
 	REQUIRE_FALSE(draft.HasChanges(entries, matches));
 	draft.Suspend(entries, matches);
 	REQUIRE(entries[0].at("value") == 10);
+}
+
+TEST_CASE("Hidden toolbar undo and resume preserve other scene edits", "[presets][scene-draft]")
+{
+	using Entry = std::pair<int, int>;
+	std::vector<Entry> entries{ { 1, 10 }, { 2, 20 } };
+	const auto first = [](const Entry& entry) { return entry.first == 1; };
+	const auto second = [](const Entry& entry) { return entry.first == 2; };
+	SceneEntryDraft<Entry> a;
+	SceneEntryDraft<Entry> b;
+	a.Begin(entries, first);
+	const auto before = a.CaptureWorking(entries, first);
+	entries.front().second = 11;
+	a.Suspend(entries, first);
+	const auto after = a.CaptureWorking(entries, first);
+
+	b.Begin(entries, second);
+	entries.back().second = 21;
+	a.RestoreSelection(entries, before, first);
+	REQUIRE_FALSE(a.HasChanges(entries, first));
+	REQUIRE(entries.back().second == 21);
+	a.RestoreSelection(entries, after, first);
+	REQUIRE(entries.front().second == 10);
+	b.Accept(entries, second);
+	b.Suspend(entries, second);
+
+	entries.front().second = 12;
+	a.Resume(entries, first);
+	REQUIRE(entries.front().second == 11);
+	REQUIRE(entries.back().second == 21);
+	a.Suspend(entries, first);
+	REQUIRE(entries.front().second == 12);
 }
 
 TEST_CASE("Scene drafts retain unsaved additions and deletions until accepted", "[presets][scene-draft]")
@@ -997,4 +1270,22 @@ TEST_CASE("Climate period midpoints preview the selected phase", "[presets]")
 			REQUIRE(factors[index] == Catch::Approx(1.0f));
 		}
 	}
+}
+
+TEST_CASE("Shipped default presets are never composed together", "[presets]")
+{
+	PresetActivation::Candidate sky{ "Default Physical Sky", { { "base/PostProcessing", 1 } } };
+	PresetActivation::Candidate post{ "Default Post Processing", { { "scene/PostProcessing", 2 } } };
+	const PresetActivation::Candidate addon{ "Addon", { { "scene/Other", 3 } } };
+	const std::vector<std::string> enabled{ sky.id, post.id, addon.id };
+	PresetActivation::MarkDefaultAlternative(sky.settings, sky.id);
+	PresetActivation::MarkDefaultAlternative(post.settings, post.id);
+
+	const auto selection = PresetActivation::Select({ sky, post, addon }, enabled, {}, false);
+
+	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
+	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
+	CHECK(PresetActivation::Select({ sky, post, addon }, {}, {}, true, enabled).enabled == std::vector{ addon.id });
+	const std::array selectedPost{ post.id };
+	CHECK(PresetActivation::Select({ sky, post, addon }, selectedPost, {}, true, enabled).enabled == std::vector{ post.id, addon.id });
 }

@@ -27,6 +27,7 @@
 #include <format>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imgui_stdlib.h>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -56,7 +57,14 @@ namespace
 	constexpr const char* kManagePopup = "###ManagePresetSettings";
 	bool g_showThemes = false;
 	std::string g_selectedTheme;
-	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImU32 tint = IM_COL32_WHITE);
+	/** @brief How an image of another aspect ratio fills its box without stretching. */
+	enum class ImageFit
+	{
+		Contain,  ///< Whole image shown, centred; the leftover box area is left empty
+		Cover     ///< Box filled; the overflowing image edges are cropped
+	};
+	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding,
+		ImageFit fit = ImageFit::Contain, ImU32 tint = ImGui::GetColorU32(IM_COL32_WHITE));
 
 	ImVec4 ThemeAccent(const ThemeManager::ThemeInfo& info)
 	{
@@ -75,7 +83,7 @@ namespace
 		// The logo is stored large; the mip nearest the drawn size keeps small list icons from aliasing
 		if (logo.texture)
 			DrawRoundedImage(ImGui::GetWindowDrawList(), reinterpret_cast<ImTextureID>(Util::IconLoader::ViewForSize(logo.texture, ImVec2(size, size))),
-				ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), 0.0f, ImGui::GetColorU32(ThemeAccent(info)));
+				ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), 0.0f, ImageFit::Contain, ImGui::GetColorU32(ThemeAccent(info)));
 		else
 			Icons::DrawCenteredGlyph(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImVec2(size, size),
 				size, Icons::TI(ICON_TI_PALETTE), ImGui::GetColorU32(ThemeAccent(info)));
@@ -200,9 +208,102 @@ namespace
 		applyConfirmation.Request();
 	}
 
-	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImU32 tint)
+	constexpr float kDuplicateModalWidthEm = 24.0f;
+	constexpr const char* kDuplicatePopupId = "###DuplicatePack";
+	Util::DeferredModal duplicateModal;
+	std::string duplicateSourceId;
+	std::string duplicateName;
+	/// set on success, picked up by Render to select the copy
+	std::string duplicatedPackId;
+	bool duplicateFailed = false;
+
+	void RequestDuplicatePack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		dl->AddImageRounded(texture, p0, p1, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), tint, rounding);
+		duplicateSourceId = pack.id;
+		duplicateName = I18n::GetSingleton()->Format("menu.presets.duplicate_default_name", { { "name", pack.name } }, "{name} Copy");
+		duplicateFailed = false;
+		duplicateModal.Request();
+	}
+
+	void DrawDuplicateContents()
+	{
+		const auto& palette = globals::menu->GetTheme().StatusPalette;
+		if (ImGui::IsWindowAppearing())
+			ImGui::SetKeyboardFocusHere();
+		ImGui::SetNextItemWidth(-FLT_MIN);
+		const bool entered = ImGui::InputText("##DuplicateName", &duplicateName, ImGuiInputTextFlags_EnterReturnsTrue);
+		if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+			globals::menu->ConsumeEscape();
+
+		const auto newId = Util::FileHelpers::SanitizeFileName(duplicateName);
+		const bool hidden = Util::PathHelpers::IsHiddenLibraryEntry(std::string_view(newId));
+		const bool taken = !newId.empty() && !Util::PathHelpers::GetUnifiedPackPaths(newId).empty();
+		if (taken)
+			ImGui::TextColored(palette.Error, "%s", T("menu.presets.duplicate_taken", "A preset with this name already exists."));
+		else if (hidden)
+			ImGui::TextColored(palette.Error, "%s", T("menu.presets.duplicate_hidden", "Names starting with '_' or '.' are hidden from the Presets browser."));
+		else if (duplicateFailed)
+			ImGui::TextColored(palette.Error, "%s", T("menu.presets.duplicate_failed", "The preset could not be copied. See the log."));
+
+		const bool canDuplicate = !newId.empty() && !hidden && !taken;
+		ImGui::BeginDisabled(!canDuplicate);
+		const bool clicked = Util::Button(T("menu.presets.duplicate_confirm", "Duplicate"));
+		ImGui::EndDisabled();
+		if (canDuplicate && (clicked || entered)) {
+			const auto newPackId = UnifiedPresetCatalog::GetSingleton().DuplicatePack(duplicateSourceId, duplicateName);
+			duplicateFailed = newPackId.empty();
+			if (!duplicateFailed) {
+				duplicatedPackId = newPackId;
+				ImGui::CloseCurrentPopup();
+			}
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("ui.cancel", "Cancel")))
+			ImGui::CloseCurrentPopup();
+	}
+
+	/** @brief Width over height of a 2D texture view, or 1 when it cannot be read. */
+	float TextureAspect(ID3D11ShaderResourceView* view)
+	{
+		winrt::com_ptr<ID3D11Resource> resource;
+		view->GetResource(resource.put());
+		const auto texture = resource.try_as<ID3D11Texture2D>();
+		if (!texture)
+			return 1.0f;
+		D3D11_TEXTURE2D_DESC desc;
+		texture->GetDesc(&desc);
+		return desc.Height ? static_cast<float>(desc.Width) / static_cast<float>(desc.Height) : 1.0f;
+	}
+
+	/** @brief Draws an image in a rounded box at its own aspect ratio, never stretched. */
+	void DrawRoundedImage(ImDrawList* dl, ImTextureID texture, const ImVec2& p0, const ImVec2& p1, float rounding, ImageFit fit, ImU32 tint)
+	{
+		const float imageAspect = TextureAspect(reinterpret_cast<ID3D11ShaderResourceView*>(texture));
+		const float boxW = p1.x - p0.x;
+		const float boxH = p1.y - p0.y;
+		const float boxAspect = boxW / boxH;
+		const bool imageWiderThanBox = imageAspect > boxAspect;
+		ImVec2 min = p0, max = p1, uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
+		if (fit == ImageFit::Contain) {
+			if (imageWiderThanBox) {
+				const float inset = (boxH - boxW / imageAspect) * 0.5f;
+				min.y += inset;
+				max.y -= inset;
+			} else {
+				const float inset = (boxW - boxH * imageAspect) * 0.5f;
+				min.x += inset;
+				max.x -= inset;
+			}
+		} else if (imageWiderThanBox) {
+			const float crop = (1.0f - boxAspect / imageAspect) * 0.5f;
+			uv0.x = crop;
+			uv1.x = 1.0f - crop;
+		} else {
+			const float crop = (1.0f - imageAspect / boxAspect) * 0.5f;
+			uv0.y = crop;
+			uv1.y = 1.0f - crop;
+		}
+		dl->AddImageRounded(texture, min, max, uv0, uv1, tint, rounding);
 	}
 
 	/** @brief Circular translucent arrow button centered on center; returns true when clicked. */
@@ -281,7 +382,7 @@ namespace
 			T("menu.presets.filter_baseline", "Base Settings"), T("menu.presets.themes", "UI Themes") };
 	}
 
-	/** @brief Apply or disable the pack, open its folder, or request deletion. */
+	/** @brief Apply or disable the pack, duplicate it, open its folder, or request deletion. */
 	void DrawPackActions(UnifiedPresetCatalog& catalog, const UnifiedPresetCatalog::PackInfo& pack)
 	{
 		const auto& theme = globals::menu->GetTheme();
@@ -313,6 +414,11 @@ namespace
 			}
 		}
 		ImGui::EndDisabled();
+		if (pack.source == UnifiedPresetCatalog::SourceKind::UnifiedPack && pack.valid) {
+			BrowserUI::SameLineIfFits(Util::IconButtonSize());
+			if (Util::IconButton("##DuplicatePack", Icons::TI(ICON_TI_COPY), T("menu.presets.duplicate", "Duplicate Preset")))
+				RequestDuplicatePack(pack);
+		}
 
 		if (pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits) {
 			BrowserUI::SameLineIfFits(ImGui::CalcTextSize(T("menu.presets.manage_contents", "Manage Preset...")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
@@ -525,10 +631,17 @@ void PresetsPageRenderer::RenderList()
 	const char* activeLabel = T("menu.presets.active", "Active");
 	const char* inactiveLabel = T("common.inactive", "Inactive");
 	const char* invalidLabel = T("menu.presets.invalid", "Invalid");
+	float bodyHeight;
+	float metaHeight;
+	{
+		MenuFonts::FontRoleGuard sub(Menu::FontRole::Subtext);
+		metaHeight = ImGui::GetTextLineHeight();
+	}
 	float maxBadgesWidth = 0.0f;
 	float maxStatusWidth = 0.0f;
 	{
 		MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
+		bodyHeight = ImGui::GetTextLineHeight();
 		maxStatusWidth = std::max({ ImGui::CalcTextSize(activeLabel).x, ImGui::CalcTextSize(inactiveLabel).x, ImGui::CalcTextSize(invalidLabel).x });
 		for (size_t idx : indices) {
 			const auto& pack = catalog.GetPacks()[idx];
@@ -537,9 +650,10 @@ void PresetsPageRenderer::RenderList()
 	}
 	const bool badgesBesideName = textWidth - rowInset - maxBadgesWidth - statusGap - maxStatusWidth >= ImGui::GetFontSize() * kMinRowNameFontSizes;
 	const bool statusBesideBadges = badgesBesideName || maxBadgesWidth + statusGap + maxStatusWidth <= textWidth;
-	const float textLines = badgesBesideName ? 2.0f : statusBesideBadges ? 3.0f :
-	                                                                       4.0f;
-	const float rowHeight = std::max({ logoSize, ImGui::GetTextLineHeightWithSpacing() * textLines, controlsHeight }) + rowPad * 2.0f;
+	const float bodyLines = badgesBesideName ? 1.0f : statusBesideBadges ? 2.0f :
+	                                                                       3.0f;
+	const float textHeight = (bodyHeight + rowGap) * bodyLines + metaHeight;
+	const float rowHeight = std::max({ logoSize, textHeight, controlsHeight }) + rowPad * 2.0f;
 	std::string moveId;
 	bool moveRaise = false;
 
@@ -583,23 +697,24 @@ void PresetsPageRenderer::RenderList()
 		// Draw contents inside the selectable bounds, then park the cursor past the row so the
 		// next selectable cannot overlap this highlight.
 		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(isActive ? ImGuiCol_Text : ImGuiCol_TextDisabled));
-		ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + rowInset, rowOrigin.y + rowPad));
 
 		catalog.EnsureArtwork(pack);
 		{
+			// Centred in the row: a tall text block (warnings) would otherwise leave the logo hugging the top.
+			ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + rowInset, rowOrigin.y + (rowHeight - logoSize) * 0.5f));
 			ImGui::Dummy(ImVec2(logoSize, logoSize));
 			ImDrawList* dl = ImGui::GetWindowDrawList();
 			const ImVec2 p0 = ImGui::GetItemRectMin();
 			const ImVec2 p1 = ImGui::GetItemRectMax();
 			const float rounding = ImGui::GetStyle().FrameRounding;
+			dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ThemeManager::Constants::PRESET_LOGO_PLACEHOLDER_COLOR), rounding);
 			if (pack.logoSRV)
-				DrawRoundedImage(dl, reinterpret_cast<ImTextureID>(pack.logoSRV.get()), p0, p1, rounding,
+				DrawRoundedImage(dl, reinterpret_cast<ImTextureID>(pack.logoSRV.get()), p0, p1, rounding, ImageFit::Contain,
 					ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, isActive ? 1.0f : ImGui::GetStyle().DisabledAlpha)));
-			else
-				dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ThemeManager::Constants::PRESET_LOGO_PLACEHOLDER_COLOR), rounding);
 		}
 
-		ImGui::SameLine(0.0f, rowInset);
+		const float textTop = rowOrigin.y + (rowHeight - textHeight) * 0.5f;
+		ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + logoSize + 2.0f * rowInset, textTop));
 		ImGui::BeginGroup();
 		{
 			MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
@@ -608,13 +723,14 @@ void PresetsPageRenderer::RenderList()
 			BrowserUI::EllipsizedText(pack.name.c_str(), badgesBesideName ? textWidth - trailingWidth : textWidth,
 				ImGui::GetStyleColorVec4(ImGuiCol_Text));
 
-			if (badgesBesideName)
-				ImGui::SameLine(0.0f, rowInset);
+			if (badgesBesideName) {
+				const ImVec2 titleMax = ImGui::GetItemRectMax();
+				ImGui::SetCursorScreenPos(ImVec2(titleMax.x + rowInset, textTop));
+			}
 			DrawBackendBadges(pack.IsE11(), pack.IsCS(), pack.IsBaseline(), true, !isActive);
 			const float statusRight = rowOrigin.x + rowWidth - rowInset - (reorderable ? controlsWidth : 0.0f);
-			if (statusBesideBadges)
-				ImGui::SameLine(0.0f, statusGap);
-			ImGui::SetCursorScreenPos(ImVec2(statusRight - stateWidth, ImGui::GetCursorScreenPos().y));
+			const float statusY = statusBesideBadges ? ImGui::GetItemRectMin().y : ImGui::GetCursorScreenPos().y;
+			ImGui::SetCursorScreenPos(ImVec2(statusRight - stateWidth, statusY));
 			ImGui::TextColored(!pack.valid ? theme.StatusPalette.Error : isActive ? theme.StatusPalette.SuccessColor :
 																					ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
 				"%s", stateLabel);
@@ -690,8 +806,13 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 	}
 
 	const float badgesWidth = MeasureBackendBadgesWidth(pack->IsE11(), pack->IsCS(), pack->IsBaseline(), false);
-	const float posterH = ImGui::GetFrameHeight() * 6.0f;
-	const float posterW = posterH * (2.0f / 3.0f);  // movie-poster portrait
+	const float posterH = ImGui::GetFrameHeight() * ThemeManager::Constants::PRESET_POSTER_HEIGHT_FRAMES;
+	// The poster box takes the cover's aspect (within limits) so the image fills it; no cover keeps the portrait default.
+	float posterAspect = ThemeManager::Constants::PRESET_POSTER_ASPECT;
+	if (pack->coverSRV)
+		posterAspect = std::clamp(TextureAspect(pack->coverSRV.get()),
+			ThemeManager::Constants::PRESET_POSTER_MIN_ASPECT, ThemeManager::Constants::PRESET_POSTER_MAX_ASPECT);
+	const float posterW = posterH * posterAspect;
 
 	// A narrow pane would leave the title no room beside the badges, so they drop beneath it instead.
 	const bool badgesBesideTitle = ImGui::GetContentRegionAvail().x - posterW - badgesWidth - style.ItemSpacing.x * 2.0f >=
@@ -715,12 +836,10 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 			const float rounding = style.FrameRounding;
 			// Deliberately the pack's own cover art only - never a screenshot, so this stays a
 			// stable "poster" instead of jumping to whatever the filmstrip/hero viewer is showing.
-			if (ID3D11ShaderResourceView* poster = pack->coverSRV.get()) {
+			dl->AddRectFilled(origin, p1,
+				ImGui::GetColorU32(ThemeManager::Constants::PRESET_POSTER_PLACEHOLDER_COLOR), rounding);
+			if (ID3D11ShaderResourceView* poster = pack->coverSRV.get())
 				DrawRoundedImage(dl, reinterpret_cast<ImTextureID>(poster), origin, p1, rounding);
-			} else {
-				dl->AddRectFilled(origin, p1,
-					ImGui::GetColorU32(ThemeManager::Constants::PRESET_POSTER_PLACEHOLDER_COLOR), rounding);
-			}
 		}
 
 		// Top-aligned rather than centred in the poster's full height.
@@ -815,7 +934,7 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 			const ImVec2 p1 = ImGui::GetItemRectMax();
 			ImDrawList* dl = ImGui::GetWindowDrawList();
 			if (pack->screenshotSRVs[i])
-				DrawRoundedImage(dl, reinterpret_cast<ImTextureID>(pack->screenshotSRVs[i].get()), p0, p1, style.FrameRounding);
+				DrawRoundedImage(dl, reinterpret_cast<ImTextureID>(pack->screenshotSRVs[i].get()), p0, p1, style.FrameRounding, ImageFit::Cover);
 			if (isOpen || ImGui::IsItemHovered()) {
 				const ImU32 border = ImGui::GetColorU32(isOpen ?
 															theme.StatusPalette.InfoColor :
@@ -946,12 +1065,6 @@ void PresetsPageRenderer::RenderScreenshotLightbox()
 void PresetsPageRenderer::OpenExport()
 {
 	requestedPopup = PresetPopup::Create;
-	auto* editor = EditorWindow::GetSingleton();
-	if (editor->open)
-		editor->ShowMenuBrowser();
-	else
-		globals::menu->IsEnabled = true;
-	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kPresets));
 }
 
 void PresetsPageRenderer::OpenContents(const std::string& id)
@@ -963,6 +1076,12 @@ void PresetsPageRenderer::OpenContents(const std::string& id)
 void PresetsPageRenderer::ShowLibrary()
 {
 	closePopup = true;
+	auto* editor = EditorWindow::GetSingleton();
+	if (editor->open)
+		editor->ShowMenuBrowser();
+	else
+		globals::menu->IsEnabled = true;
+	globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kPresets));
 }
 
 bool PresetsPageRenderer::IsPopupOpen()
@@ -997,10 +1116,14 @@ void PresetsPageRenderer::DrawPopups()
 		const float scale = Util::GetUIScale();
 		const ImVec2 maximum(viewport->WorkSize.x - ImGui::GetStyle().WindowPadding.x * 2.0f,
 			viewport->WorkSize.y - ImGui::GetStyle().WindowPadding.y * 2.0f);
-		ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_DIALOG_WIDTH * scale, maximum.x),
-									 std::min(ThemeManager::Constants::PRESET_DIALOG_HEIGHT * scale, maximum.y)),
-			ImGuiCond_Appearing);
-		ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), maximum);
+		if (kind == PresetPopup::Create) {
+			ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_CREATE_DIALOG_WIDTH * scale, maximum.x), maximum.y));
+		} else {
+			ImGui::SetNextWindowSize(ImVec2(std::min(ThemeManager::Constants::PRESET_DIALOG_WIDTH * scale, maximum.x),
+										 std::min(ThemeManager::Constants::PRESET_DIALOG_HEIGHT * scale, maximum.y)),
+				ImGuiCond_Appearing);
+			ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), maximum);
+		}
 		const auto title = std::string(kind == PresetPopup::Create ? T("menu.presets.create", "Create Preset...") :
 																	 T("menu.presets.manage_contents", "Manage Preset...")) +
 		                   id;
@@ -1057,6 +1180,13 @@ void PresetsPageRenderer::Render()
 		else if (selectedPackId.empty() && !catalog.GetPacks().empty())
 			selectedPackId = catalog.GetPacks().front().id;
 	}
+	if (!duplicatedPackId.empty()) {
+		catalog.Discover(false);
+		searchBuffer.clear();
+		typeFilter.reset();
+		g_showThemes = false;
+		selectedPackId = std::exchange(duplicatedPackId, {});
+	}
 
 	ImGui::BeginChild("PresetsPage", ImVec2(0, 0), false);
 	DrawAutoApplyCheckbox();
@@ -1097,6 +1227,8 @@ void PresetsPageRenderer::Render()
 		if (!deleteFailed)
 			selectedPackId.clear();
 	}
+
+	DrawDuplicateModal();
 }
 
 void PresetsPageRenderer::RenderThemeList(float width)
@@ -1206,4 +1338,17 @@ void PresetsPageRenderer::RenderThemeDetail(const ImVec2& size)
 		ImGui::TextColored(globals::menu->GetTheme().StatusPalette.SuccessColor, "%s", T("menu.presets.active_theme", "This is the current menu theme."));
 	}
 	ImGui::EndChild();
+}
+
+void PresetsPageRenderer::RequestDuplicate(const UnifiedPresetCatalog::PackInfo& pack)
+{
+	RequestDuplicatePack(pack);
+}
+
+void PresetsPageRenderer::DrawDuplicateModal()
+{
+	if (duplicateModal.IsActive()) {
+		const auto title = std::format("{}{}", T("menu.presets.duplicate", "Duplicate Preset"), kDuplicatePopupId);
+		duplicateModal.Draw(title.c_str(), ImGui::GetFontSize() * kDuplicateModalWidthEm, DrawDuplicateContents);
+	}
 }

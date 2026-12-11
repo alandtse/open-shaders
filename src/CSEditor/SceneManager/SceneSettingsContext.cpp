@@ -95,11 +95,11 @@ bool SceneSettingsManager::IsSameSceneContext(const SceneContextId& lhs, const S
 }
 
 SceneSettingsManager::EffectiveContextEntries SceneSettingsManager::BuildEffectiveContextEntries(
-	const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted, std::optional<EntrySource> source)
+	const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted, std::optional<EntrySource> source, bool includePausedUser)
 {
 	EffectiveContextEntries effectiveEntries;
 	ForEachEntryByPriority(contextEntries, [&](const SettingEntry& entry) {
-		if ((!source || entry.source == *source) && !entry.paused && EntryBelongsToContext(entry, context))
+		if ((!source || entry.source == *source) && (!entry.paused || (includePausedUser && entry.source == EntrySource::User)) && EntryBelongsToContext(entry, context))
 			effectiveEntries[{ entry.featureShortName, entry.settingPath, entry.settingKey }] = &entry;
 	});
 	if (!includeDeleted)
@@ -109,7 +109,7 @@ SceneSettingsManager::EffectiveContextEntries SceneSettingsManager::BuildEffecti
 
 std::string SceneSettingsManager::GetOverwriteModName(const SettingEntry& entry)
 {
-	const auto stem = std::filesystem::path(entry.sourceFilename).stem().string();
+	const auto stem = Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(entry.sourceFilename).stem());
 	const auto lastUnderscore = stem.rfind('_');
 	return lastUnderscore == std::string::npos ? stem : stem.substr(0, lastUnderscore);
 }
@@ -201,41 +201,40 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 {
 	if (!IsValidSceneContext(context) || !Feature::FindFeatureByShortName(featureShortName))
 		return false;
-	if (contextEdit && (contextEdit->feature != featureShortName || contextEdit->context != context)) {
-		if (HasPendingContextEdit())
-			return false;
-		DiscardContextEdit();
-	}
-	if (contextEdit && contextEdit->entries.IsActive())
+	if (contextEdit && contextEdit->feature == featureShortName && contextEdit->context == context && contextEdit->entries.IsActive())
 		return true;
 	if ((context.type == SceneContextType::Weather && !TryEnsureWeatherDataLoaded()) ||
 		(context.type == SceneContextType::Location && !TryEnsureLocationDataLoaded()))
 		return false;
+	ParkContextEdit();
 	const auto savedDocument = BuildUserSettingsDocument(weatherDataLoaded, locationDataLoaded);
 	const bool locationAuthored = context.type == SceneContextType::Location &&
 	                              IsLocationTargetAuthored(context.locationType, context.locationFormKey);
 	auto* target = EnsureContextEntriesMut(context);
 	if (!target)
 		return false;
-	if (!contextEdit && context.type == SceneContextType::Location)
+	if (context.type == SceneContextType::Location)
 		GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = locationAuthored;
 	const auto matches = [&](const SettingEntry& entry) {
 		return entry.source == EntrySource::User && entry.featureShortName == featureShortName && entry.period == context.period;
 	};
-	if (!contextEdit) {
+	auto retained = parkedContextEdits.extract({ featureShortName, context });
+	if (retained.empty()) {
 		ContextEdit edit{ .context = context, .feature = featureShortName, .savedMode = GetContextUserMode(context), .workingMode = GetContextUserMode(context), .savedLocationAuthored = locationAuthored, .workingLocationAuthored = locationAuthored, .savedDocument = savedDocument };
-		const auto rules = GetSceneContextRules(context);
-		for (const auto& metadata : GetCatalogFeatureSettings(featureShortName)) {
-			auto path = SplitSettingPath(metadata.settingPath);
-			const std::string key{ metadata.settingKey };
-			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
-				edit.previewAddresses.push_back({ featureShortName, std::move(path), key });
-		}
-		EnsureBaselines(edit.previewAddresses);
 		edit.entries.Begin(*target, matches);
 		contextEdit = std::move(edit);
 	} else {
-		contextEdit->entries.Resume(*target, matches);
+		contextEdit = std::move(retained.mapped());
+		auto& edit = *contextEdit;
+		edit.savedDocument = savedDocument;
+		const auto mode = GetContextUserMode(context);
+		if (edit.savedMode == edit.workingMode)
+			edit.workingMode = mode;
+		edit.savedMode = mode;
+		if (edit.savedLocationAuthored == edit.workingLocationAuthored)
+			edit.workingLocationAuthored = locationAuthored;
+		edit.savedLocationAuthored = locationAuthored;
+		edit.entries.Resume(*target, matches);
 		if (!contextEdit->presetPauseChanges.empty())
 			ApplyPresetPauses();
 		RestoreContextUserMode(context, contextEdit->workingMode);
@@ -243,15 +242,89 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = contextEdit->workingLocationAuthored;
 		BumpEntryPresentationRevision();
 	}
+	if (contextEdit->previewAddresses.empty()) {
+		const auto rules = GetSceneContextRules(context);
+		for (const auto& metadata : GetCatalogFeatureSettings(featureShortName)) {
+			auto path = SplitSettingPath(metadata.settingPath);
+			const std::string key{ metadata.settingKey };
+			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
+				contextEdit->previewAddresses.push_back({ featureShortName, std::move(path), key });
+		}
+		EnsureBaselines(contextEdit->previewAddresses);
+	}
 	if ((context.type == SceneContextType::Weather || context.type == SceneContextType::Location) &&
 		IsSceneTimeOfDayEnabled(context) != (context.period != TimeOfDayPeriod::Count)) {
 		RestoreContextUserMode(context, context.period != TimeOfDayPeriod::Count);
 		if (context.type == SceneContextType::Location)
 			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = true;
-		MarkContextUserSettingsModified(context, false);
 	}
 	ReapplyIfActive();
 	return true;
+}
+
+SceneSettingsManager::ContextEditSnapshot SceneSettingsManager::CaptureContextEdit(const std::string& feature, const SceneContextId& context) const
+{
+	const auto retained = parkedContextEdits.find({ feature, context });
+	const auto* edit = contextEdit && contextEdit->feature == feature && contextEdit->context == context ? &*contextEdit :
+	                   retained != parkedContextEdits.end()                                              ? &retained->second :
+	                                                                                                       nullptr;
+	const auto* target = GetCopyContextEntries(context);
+	const auto matches = [&](const SettingEntry& entry) {
+		return entry.source == EntrySource::User && entry.featureShortName == feature && entry.period == context.period;
+	};
+	const bool hidden = edit && !edit->entries.IsActive();
+	ContextEditSnapshot snapshot;
+	if (target)
+		snapshot.entries = edit ? edit->entries.CaptureWorking(*target, matches) : SceneEntryDraft<SettingEntry>::Capture(*target, matches);
+	if (edit)
+		snapshot.presetPauses = edit->presetPauseChanges;
+	snapshot.mode = hidden ? edit->workingMode : GetContextUserMode(context);
+	snapshot.locationAuthored = context.type == SceneContextType::Location &&
+	                            (hidden ? edit->workingLocationAuthored : IsLocationTargetAuthored(context.locationType, context.locationFormKey));
+	return snapshot;
+}
+
+void SceneSettingsManager::RestoreContextEdit(const std::string& feature, const SceneContextId& context, const ContextEditSnapshot& snapshot)
+{
+	const auto mode = GetContextUserMode(context);
+	const bool authored = context.type == SceneContextType::Location && IsLocationTargetAuthored(context.locationType, context.locationFormKey);
+	auto* target = EnsureContextEntriesMut(context);
+	if (!target)
+		return;
+	const auto matches = [&](const SettingEntry& entry) {
+		return entry.source == EntrySource::User && entry.featureShortName == feature && entry.period == context.period;
+	};
+	if (contextEdit && contextEdit->context == context && contextEdit->feature == feature) {
+		auto& edit = *contextEdit;
+		edit.entries.RestoreSelection(*target, snapshot.entries, matches);
+		edit.presetPauseChanges = snapshot.presetPauses;
+		RestoreContextUserMode(context, snapshot.mode);
+		if (context.type == SceneContextType::Location)
+			GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = snapshot.locationAuthored;
+		ApplyPresetPauses();
+		BumpEntryPresentationRevision();
+		ReapplyIfActive();
+		return;
+	}
+	auto [it, inserted] = parkedContextEdits.try_emplace({ feature, context });
+	auto& edit = it->second;
+	if (inserted) {
+		edit.context = context;
+		edit.feature = feature;
+		edit.savedMode = mode;
+		edit.savedLocationAuthored = authored;
+		edit.entries.Begin(*target, matches);
+		edit.entries.Suspend(*target, matches);
+	}
+	edit.entries.RestoreSelection(*target, snapshot.entries, matches);
+	edit.presetPauseChanges = snapshot.presetPauses;
+	edit.workingMode = snapshot.mode;
+	edit.workingLocationAuthored = snapshot.locationAuthored;
+	if (context.type == SceneContextType::Location)
+		GetLocationConfigMut(context.locationType, context.locationFormKey).userAuthored = authored;
+	if (!edit.entries.HasChanges(*target, matches) && edit.presetPauseChanges.empty() && edit.workingMode == edit.savedMode &&
+		edit.workingLocationAuthored == edit.savedLocationAuthored)
+		parkedContextEdits.erase(it);
 }
 
 bool SceneSettingsManager::HasPendingContextEdit() const
@@ -275,17 +348,28 @@ bool SceneSettingsManager::IsContextEditing(std::string_view featureShortName) c
 
 bool SceneSettingsManager::IsContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const
 {
-	return contextEdit && contextEdit->feature == featureShortName && IsSameSceneContext(contextEdit->context, context) && HasPendingContextEdit();
+	return (contextEdit && contextEdit->feature == featureShortName && IsSameSceneContext(contextEdit->context, context) && HasPendingContextEdit()) ||
+	       IsParkedContextEditTarget(context, featureShortName);
+}
+
+bool SceneSettingsManager::IsParkedContextEditTarget(const SceneContextId& context, std::string_view featureShortName) const
+{
+	return std::ranges::any_of(parkedContextEdits, [&](const auto& pair) {
+		return pair.first.first == featureShortName && IsSameSceneContext(pair.first.second, context);
+	});
 }
 
 bool SceneSettingsManager::IsContextEditModeTarget(const SceneContextId& context) const
 {
-	if (!contextEdit || !HasPendingContextEdit() ||
-		(context.type != SceneContextType::Weather && context.type != SceneContextType::Location))
+	if (context.type != SceneContextType::Weather && context.type != SceneContextType::Location)
 		return false;
-	auto selected = context;
-	selected.period = contextEdit->context.period;
-	return IsSameSceneContext(contextEdit->context, selected);
+	const auto matches = [&](const SceneContextId& target) {
+		auto selected = context;
+		selected.period = target.period;
+		return IsSameSceneContext(target, selected);
+	};
+	return (contextEdit && HasPendingContextEdit() && matches(contextEdit->context)) ||
+	       std::ranges::any_of(parkedContextEdits, [&](const auto& pair) { return matches(pair.first.second); });
 }
 
 void SceneSettingsManager::SuspendContextEdit()
@@ -317,15 +401,16 @@ bool SceneSettingsManager::SaveContextEdit()
 	auto& edit = *contextEdit;
 	edit.saving = true;
 	const SKSE::stl::scope_exit restoreSaving([&edit]() noexcept { edit.saving = false; });
-	MarkContextUserSettingsModified(edit.context, false);
-	if (!WriteUserSettings())
-		return false;
 	const auto* target = GetCopyContextEntries(edit.context);
 	if (!target)
 		return false;
-	edit.entries.Accept(*target, [&](const SettingEntry& entry) {
+	const auto matches = [&](const SettingEntry& entry) {
 		return entry.source == EntrySource::User && entry.featureShortName == edit.feature && entry.period == edit.context.period;
-	});
+	};
+	MarkContextUserSettingsModified(edit.context, edit.entries.HasChanges(*target, matches));
+	if (!WriteUserSettings())
+		return false;
+	edit.entries.Accept(*target, matches);
 	edit.savedMode = edit.workingMode = GetContextUserMode(edit.context);
 	if (edit.context.type == SceneContextType::Location)
 		edit.savedLocationAuthored = edit.workingLocationAuthored = IsLocationTargetAuthored(edit.context.locationType, edit.context.locationFormKey);
@@ -333,6 +418,19 @@ bool SceneSettingsManager::SaveContextEdit()
 	ScenePresetPauses::Apply(presetPauses, edit.presetPauseChanges);
 	edit.presetPauseChanges.clear();
 	return true;
+}
+
+void SceneSettingsManager::ParkContextEdit()
+{
+	if (!contextEdit)
+		return;
+	SuspendContextEdit();
+	if (HasPendingContextEdit()) {
+		contextEdit->savedDocument = {};
+		parkedContextEdits.insert_or_assign(std::pair{ contextEdit->feature, contextEdit->context }, std::move(*contextEdit));
+	}
+	contextEdit.reset();
+	Util::EnvironmentControls::StopPreview();
 }
 
 void SceneSettingsManager::DiscardContextEdit()
@@ -417,11 +515,19 @@ void SceneSettingsManager::MarkContextUserSettingsModified(const SceneContextId&
 	}
 }
 
-void SceneSettingsManager::CommitContextUserEntryMutation(const SceneContextId& context, bool deferSave,
-	bool replaceMalformedEntries)
+bool SceneSettingsManager::PreviewOwns(const SceneContextId& context, std::string_view feature) const
 {
+	return IsContextEditPreviewActive() && contextEdit->feature == feature && IsSameSceneContext(contextEdit->context, context);
+}
+
+void SceneSettingsManager::CommitContextUserEntryMutation(const SceneContextId& context, std::string_view feature, bool deferSave)
+{
+	if (PreviewOwns(context, feature)) {
+		MarkEntriesLoaded();
+		return;
+	}
 	BumpEntryPresentationRevision();
-	MarkContextUserSettingsModified(context, replaceMalformedEntries);
+	MarkContextUserSettingsModified(context, true);
 	// A deferred edit holds the resolve with the save, so a drag does not run ResolveAndApply
 	// mid-DrawSettings for every feature holding an active scene override.
 	if (deferSave)
@@ -503,8 +609,11 @@ SceneSettingsManager::ContextEntrySummary SceneSettingsManager::GetFeatureSceneS
 	};
 	switch (type) {
 	case SceneContextType::Interior:
-	case SceneContextType::TimeOfDay:
 		collect({ .type = type });
+		break;
+	case SceneContextType::TimeOfDay:
+		// A concrete period opens the shared entry list, which collect scans across all periods.
+		collect({ .type = type, .period = TimeOfDayPeriod::Dawn });
 		break;
 	case SceneContextType::Weather:
 		for (const auto& [weatherId, _] : weatherSceneConfigs)
@@ -561,7 +670,7 @@ void SceneSettingsManager::SetContextEntriesPaused(const SceneContextId& context
 	if (!changed)
 		return;
 	if (source == EntrySource::User) {
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 	} else {
 		BumpEntryPresentationRevision();
 		ReapplyIfActive();
@@ -570,7 +679,7 @@ void SceneSettingsManager::SetContextEntriesPaused(const SceneContextId& context
 
 void SceneSettingsManager::ClearContextEntries(const SceneContextId& context, std::string_view featureShortName, const SettingSelection& selection)
 {
-	if (contextEdit && contextEdit->context == context && (featureShortName.empty() || featureShortName == contextEdit->feature))
+	if (contextEdit && contextEdit->context == context && featureShortName.empty())
 		DiscardContextEdit();
 	auto* contextEntries = GetContextEntriesMut(context);
 	if (!contextEntries)
@@ -583,7 +692,7 @@ void SceneSettingsManager::ClearContextEntries(const SceneContextId& context, st
 		       (!selection || selection->contains({ entry.featureShortName, entry.settingPath, entry.settingKey }));
 	});
 	if (removed != 0)
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 }
 
 bool SceneSettingsManager::HasAnyUserEntries() const
@@ -733,7 +842,7 @@ void SceneSettingsManager::RestoreSceneDefaults(const EntryLayerScope& scope)
 
 void SceneSettingsManager::SetEntryLayerPaused(EntrySource source, bool paused, const EntryLayerScope& scope)
 {
-	if (HasPendingContextEdit())
+	if (HasAnyPendingContextEdit())
 		return;
 	DiscardContextEdit();
 	bool changed = false;
@@ -765,7 +874,7 @@ SceneSettingsManager::EntryLayerFileResult SceneSettingsManager::DeleteEntryLaye
 	EntrySource source, const EntryLayerScope& scope)
 {
 	EntryLayerFileResult result;
-	if (HasPendingContextEdit()) {
+	if (HasAnyPendingContextEdit()) {
 		result.error = EntryLayerFileResult::Error::PendingEdit;
 		return result;
 	}
@@ -848,7 +957,7 @@ std::optional<size_t> SceneSettingsManager::AddContextSetting(const SceneContext
 	contextEntries->push_back(
 		MakeUserEntry(featureShortName, settingPath, settingKey, std::move(*value), context.period));
 
-	CommitContextUserEntryMutation(context, deferSave);
+	CommitContextUserEntryMutation(context, featureShortName, deferSave);
 	return FindContextUserEntry(context, featureShortName, settingPath, settingKey);
 }
 
@@ -864,6 +973,14 @@ void SceneSettingsManager::UpdateContextEntryValues(const SceneContextId& contex
 	if (!ApplyEntryValueUpdates(rules.label, rules.sceneType, *contextEntries, updates, rules.requireNumeric,
 			userEntriesChanged))
 		return;
+	if (IsContextEditPreviewActive() && std::ranges::all_of(updates, [&](const auto& update) {
+			const auto& entry = (*contextEntries)[update.index];
+			return entry.source == EntrySource::User && entry.period == context.period && PreviewOwns(context, entry.featureShortName);
+		})) {
+		resolverDirty = true;
+		MarkSceneValuesDirty();
+		return;
+	}
 	if (userEntriesChanged)
 		MarkContextUserSettingsModified(context, false);
 
@@ -907,7 +1024,7 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 {
 	if (values.empty())
 		return true;
-	if (!IsValidSceneContext(context))
+	if (!contextEdit || !contextEdit->entries.IsActive() || contextEdit->context != context)
 		return false;
 	const auto rules = GetSceneContextRules(context);
 	const auto sourceEntries = GetContextEntries(context);
@@ -915,6 +1032,8 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 	std::vector<EntryValueUpdate> updates;
 	for (const auto& [address, value] : values) {
 		const auto& [featureName, path, key] = address;
+		if (featureName != contextEdit->feature)
+			return false;
 		auto entry = std::ranges::find_if(nextEntries, [&](const SettingEntry& candidate) {
 			return candidate.source == EntrySource::User && candidate.featureShortName == featureName &&
 			       candidate.settingPath == path && candidate.settingKey == key && EntryBelongsToContext(candidate, context);
@@ -939,15 +1058,8 @@ bool SceneSettingsManager::ApplyContextUserValues(const SceneContextId& context,
 	auto* destination = EnsureContextEntriesMut(context);
 	if (!destination)
 		return false;
-	auto previousEntries = std::move(*destination);
-	*destination = std::move(nextEntries);
-	try {
-		CommitContextUserEntryMutation(context, true);
-	} catch (...) {
-		*destination = std::move(previousEntries);
-		BumpEntryPresentationRevision();
-		throw;
-	}
+	destination->swap(nextEntries);
+	MarkEntriesLoaded();
 	return true;
 }
 
@@ -965,6 +1077,13 @@ void SceneSettingsManager::RemoveContextSetting(const SceneContextId& context, s
 		logger::warn("[SceneSettings] Refusing to remove overwrite entry {} through the context façade",
 			GetSettingLogName(contextEntries[index].featureShortName,
 				contextEntries[index].settingPath, contextEntries[index].settingKey));
+		return;
+	}
+
+	if (PreviewOwns(context, contextEntries[index].featureShortName) && contextEntries[index].period == context.period) {
+		auto* target = GetContextEntriesMut(context);
+		target->erase(target->begin() + static_cast<ptrdiff_t>(index));
+		MarkEntriesLoaded();
 		return;
 	}
 
@@ -1002,7 +1121,7 @@ bool SceneSettingsManager::TombstoneContextSetting(const SceneContextId& context
 		auto& entry = (*contextEntries)[*existing];
 		entry.deleted = true;
 		entry.paused = false;
-		CommitContextUserEntryMutation(context);
+		CommitContextUserEntryMutation(context, featureShortName);
 		return true;
 	}
 
@@ -1016,7 +1135,7 @@ bool SceneSettingsManager::TombstoneContextSetting(const SceneContextId& context
 
 	contextEntries->push_back(
 		MakeUserEntry(featureShortName, settingPath, settingKey, std::move(value), context.period, true));
-	CommitContextUserEntryMutation(context);
+	CommitContextUserEntryMutation(context, featureShortName);
 	return true;
 }
 
@@ -1031,7 +1150,7 @@ void SceneSettingsManager::ClearContextTombstone(const SceneContextId& context,
 	if (!existing || *existing >= contextEntries->size() || !(*contextEntries)[*existing].deleted)
 		return;
 	contextEntries->erase(contextEntries->begin() + static_cast<ptrdiff_t>(*existing));
-	CommitContextUserEntryMutation(context);
+	CommitContextUserEntryMutation(context, featureShortName);
 }
 
 void SceneSettingsManager::TogglePauseContextEntry(const SceneContextId& context, size_t index, bool featureToolbar)
@@ -1042,7 +1161,9 @@ void SceneSettingsManager::TogglePauseContextEntry(const SceneContextId& context
 	auto& entry = (*contextEntries)[index];
 	if (entry.source == EntrySource::User) {
 		entry.paused = !entry.paused;
-		CommitContextUserEntryMutation(context);
+		auto entryContext = context;
+		entryContext.period = entry.period;
+		CommitContextUserEntryMutation(entryContext, entry.featureShortName);
 	} else if ((featureToolbar || !HasPendingContextEdit()) && SetPresetEntryPaused(entry, !entry.paused, featureToolbar)) {
 		BumpEntryPresentationRevision();
 		ReapplyIfActive();
@@ -1067,6 +1188,11 @@ void SceneSettingsManager::RevertContextEntryToDefault(const SceneContextId& con
 	entry.value = *defaultValue;
 	entry.originalValue = entry.value;
 	// Only the value moved, so the presentation caches hold: no revision bump, unlike a mutation.
+	if (entry.period == context.period && PreviewOwns(context, entry.featureShortName)) {
+		MarkSceneValuesDirty();
+		resolverDirty = true;
+		return;
+	}
 	MarkContextUserSettingsModified(context, false);
 	CommitSceneSettingChanges();
 }

@@ -8,6 +8,8 @@
 #include "Skin/Persistence/Characters.h"
 #include "Skin/Runtime/Surfaces.h"
 #include "Skin/Runtime/Textures.h"
+#include "Utils/LastUpload.h"
+#include "Utils/RevisionCache.h"
 
 #include <mutex>
 
@@ -52,7 +54,7 @@ struct Skin : Feature
 
 	struct Settings
 	{
-		bool EnableSkin = true;
+		bool EnableSkin = false;
 		SkinMaterials::Parameters DefaultProfile;
 		std::string DetailTexture = "Data/Shaders/Skin/skin_detail_n.dds";
 		float ExtraSkinWetness = 0.0f;
@@ -199,9 +201,11 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> savedSampler;
 	bool samplerBound = false;
 	eastl::unique_ptr<ConstantBuffer> PerGeometryCB;
+	Util::LastUpload<PerGeometryData> lastPerGeometryData;
 	Editor editor;
 	uint64_t revision = 1;
 	uint64_t characterRevision = 0;
+	Util::RevisionCache<std::array<SkinData, 2>> defaultData;
 	bool texturesDirty = false;
 	uint32_t lastPrune = 0;
 
@@ -217,6 +221,7 @@ private:
 	SkinMaterials::Material Compose(const std::string& a_key, const SkinCharacters::Customization* a_customization, Layer a_upTo);
 	void Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state);
 	SkinData MakeData(const SkinMaterials::Material& a_material, bool a_head) const;
+	const SkinData& DefaultData(bool a_head);
 	GeometryEntry& Observe(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
 
 	// Editor

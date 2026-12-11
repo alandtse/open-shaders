@@ -1,5 +1,7 @@
 #include "Material.h"
 
+#include "Utils/StringUtils.h"
+
 #include <cctype>
 #include <cmath>
 
@@ -83,15 +85,6 @@ namespace SkinMaterials
 
 	namespace
 	{
-		std::string Canonical(std::string_view a_path)
-		{
-			std::string path(a_path);
-			std::replace(path.begin(), path.end(), '\\', '/');
-			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			if (path.starts_with("data/"))
-				path.erase(0, 5);
-			return path;
-		}
 		size_t FindParameter(const std::string& a_name)
 		{
 			const auto fields = ParameterTable();
@@ -167,44 +160,20 @@ namespace SkinMaterials
 
 	std::string NormalizeTexturePath(std::string a_path)
 	{
-		a_path = Canonical(a_path);
 		if (a_path.empty())
 			return {};
-		if (!a_path.starts_with("textures/") || !a_path.ends_with(".dds") || a_path.size() > 1024 ||
-			a_path.find(':') != std::string::npos || a_path.find("//") != std::string::npos ||
-			a_path.find("/../") != std::string::npos || a_path.find("/./") != std::string::npos ||
-			std::any_of(a_path.begin(), a_path.end(), [](unsigned char c) { return c < 32; }))
+		auto rooted = Util::NormalizeTexturePath(a_path);
+		if (!Util::IsValidTexturePath(rooted))
 			throw std::runtime_error(T("feature.skin.choose_a_dds_resource_inside_textures", "Choose a DDS resource inside textures/."));
-		for (size_t start = 0; start < a_path.size();) {
-			const auto end = a_path.find('/', start);
-			const auto segment = a_path.substr(start, end == std::string::npos ? end : end - start);
-			const auto stem = segment.substr(0, segment.find('.'));
-			if (segment.empty() || segment.back() == '.' || segment.back() == ' ' ||
-				segment.find_first_of("<>\"|?*") != std::string::npos || stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
-				(stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem[3] >= '1' && stem[3] <= '9'))
-				throw std::runtime_error(T("feature.skin.choose_a_dds_resource_inside_textures", "Choose a DDS resource inside textures/."));
-			if (end == std::string::npos)
-				break;
-			start = end + 1;
-		}
-		return a_path;
+		return Util::ToForwardSlashes(std::move(rooted));
 	}
 
 	std::string TextureKey(std::string_view a_path)
 	{
-		auto path = Canonical(a_path);
-		if (path.empty())
+		if (a_path.empty())
 			return {};
-		// Texture names are usually relative to Data or to Data/textures, but some loaders keep a longer prefix.
-		if (!path.starts_with("textures/")) {
-			const auto nested = path.rfind("/textures/");
-			if (nested != std::string::npos)
-				path.erase(0, nested + 1);
-			else
-				path.insert(0, "textures/");
-		}
 		try {
-			return NormalizeTexturePath(std::move(path));
+			return NormalizeTexturePath(std::string(a_path));
 		} catch (const std::exception&) {
 			return {};
 		}

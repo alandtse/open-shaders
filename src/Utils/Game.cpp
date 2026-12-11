@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <mutex>
 #include <unordered_map>
@@ -328,16 +329,12 @@ namespace Util
 		return cameraPosition.GetDistance(GetReferenceFocusPosition(a_ref));
 	}
 
-	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	static bool ProjectWorldFocusCoord(decltype(RE::Main::WorldRootCamera()) camera, const RE::NiPoint3& position, float2& a_focusCoord)
 	{
-		auto* camera = RE::Main::WorldRootCamera();
-		if (!camera || globals::game::isVR)
-			return false;
-
 		float screenX = 0.0f;
 		float screenY = 0.0f;
 		float screenZ = 0.0f;
-		if (!camera->WorldPtToScreenPt3(GetReferenceFocusPosition(a_ref), screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
+		if (!camera->WorldPtToScreenPt3(position, screenX, screenY, screenZ, kScreenProjectionEpsilon) ||
 			!std::isfinite(screenX) || !std::isfinite(screenY) || screenZ <= 0.0f ||
 			screenX < 0.0f || screenX > 1.0f || screenY < 0.0f || screenY > 1.0f) {
 			return false;
@@ -348,12 +345,41 @@ namespace Util
 		return true;
 	}
 
+	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!a_ref || !camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, GetReferenceFocusPosition(a_ref), a_focusCoord);
+	}
+
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord)
+	{
+		auto* camera = RE::Main::WorldRootCamera();
+		if (!camera || globals::game::isVR)
+			return false;
+		return ProjectWorldFocusCoord(camera, position, a_focusCoord);
+	}
+
 	RE::NiPoint3 GetAverageEyePosition()
 	{
 		auto shadowState = globals::game::shadowState;
 		if (!globals::game::isVR)
 			return shadowState->GetRuntimeData().posAdjust.getEye();
 		return (shadowState->GetVRRuntimeData().posAdjust.getEye(0) + shadowState->GetVRRuntimeData().posAdjust.getEye(1)) * 0.5f;
+	}
+
+	bool IsFirstPersonPass()
+	{
+		auto* accumulator = *globals::game::currentAccumulator.get();
+		return accumulator && accumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kFirstPersonView;
+	}
+
+	float GetPassDistance(const RE::BSGeometry& a_geometry)
+	{
+		if (IsFirstPersonPass())
+			return 0.0f;
+		return std::max(0.0f, a_geometry.worldBound.center.GetDistance(GetEyePosition(0)) - a_geometry.worldBound.radius);
 	}
 
 	RE::NiPoint3 GetEyePosition(int eyeIndex)
@@ -371,6 +397,16 @@ namespace Util
 			return shadowState->GetRuntimeData().cameraData.getEye();
 		}
 		return shadowState->GetVRRuntimeData().cameraData.getEye(eyeIndex);
+	}
+
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry()
+	{
+		const auto* camera = RE::Main::WorldRootCamera();
+		auto* state = globals::game::graphicsState;
+		if (!camera || !state)
+			return nullptr;
+		auto* entry = state->FindCameraDataCache(camera, true);
+		return entry ? entry : state->FindCameraDataCache(camera, false);
 	}
 
 	float4 GetCameraData()
@@ -448,6 +484,63 @@ namespace Util
 		uint dispatchY = (uint)std::ceil(resolution.y / 8.0f);
 
 		return { dispatchX, dispatchY };
+	}
+
+	void ScreenRect::Include(const ScreenRect& a_other)
+	{
+		if (a_other.Empty())
+			return;
+		if (Empty()) {
+			*this = a_other;
+			return;
+		}
+		left = std::min(left, a_other.left);
+		top = std::min(top, a_other.top);
+		right = std::max(right, a_other.right);
+		bottom = std::max(bottom, a_other.bottom);
+	}
+
+	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size)
+	{
+		const auto& frameBuffer = globals::game::frameBufferCached;
+		const auto camera = frameBuffer.GetCameraPosAdjust();
+		const auto matrix = frameBuffer.GetCameraViewProjUnjittered().Transpose();
+
+		// Planes sit one pixel outside the view so jitter cannot move a rejected box on screen.
+		const float marginX = 1.f + 2.f / a_size.x, marginY = 1.f + 2.f / a_size.y;
+		uint32_t outside = 31u;
+		bool crossesEye = false;
+		float2 lower{ 1.f, 1.f }, upper{};
+		for (uint32_t corner = 0; corner < 8; ++corner) {
+			const float4 point{
+				a_center.x + (corner & 1u ? a_halfExtent.x : -a_halfExtent.x) - camera.x,
+				a_center.y + (corner & 2u ? a_halfExtent.y : -a_halfExtent.y) - camera.y,
+				a_center.z + (corner & 4u ? a_halfExtent.z : -a_halfExtent.z) - camera.z, 1.f
+			};
+			const auto clip = float4::Transform(point, matrix);
+			crossesEye |= clip.w <= 0.f;
+			if (clip.w > 0.f) {
+				const float x = clip.x / clip.w * .5f + .5f, y = .5f - clip.y / clip.w * .5f;
+				lower = float2{ std::min(lower.x, x), std::min(lower.y, y) };
+				upper = float2{ std::max(upper.x, x), std::max(upper.y, y) };
+			}
+			// Corner flags by plane; a plane that every corner is beyond rejects the box.
+			outside &= (clip.x < -clip.w * marginX ? 1u : 0u) | (clip.x > clip.w * marginX ? 2u : 0u) |
+			           (clip.y < -clip.w * marginY ? 4u : 0u) | (clip.y > clip.w * marginY ? 8u : 0u) | (clip.w <= 0.f ? 16u : 0u);
+		}
+		if (outside)
+			return {};
+		const float width = std::ceil(a_size.x), height = std::ceil(a_size.y);
+		if (crossesEye)
+			return { 0, 0, (uint)width, (uint)height };
+
+		// A pixel of slack covers the projection jitter.
+		return {
+			(uint)std::max(0.f, std::floor(lower.x * a_size.x) - 1.f),
+			(uint)std::max(0.f, std::floor(lower.y * a_size.y) - 1.f),
+			(uint)std::min(width, std::ceil(upper.x * a_size.x) + 1.f),
+			(uint)std::min(height, std::ceil(upper.y * a_size.y) + 1.f)
+		};
 	}
 
 	bool IsDynamicResolution()
@@ -591,6 +684,54 @@ namespace Util
 		return property ? std::clamp(property->kBlendColor.alpha, 0.0f, 1.0f) : 0.0f;
 	}
 
+	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback)
+	{
+		if (!a_billboard)
+			return a_fallback;
+
+		const auto& bound = a_billboard->worldBound;
+		const float distance = bound.center.GetDistance(a_viewer);
+		if (!std::isfinite(bound.radius) || !std::isfinite(distance) || bound.radius <= 0.0f || distance <= 0.0f)
+			return a_fallback;
+
+		// The bound sphere encloses the square billboard, so its half-width is radius / sqrt(2)
+		return bound.radius * 0.70710678f / distance;
+	}
+
+	RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly, bool* readSucceeded) noexcept
+	{
+		constexpr uint32_t kParentLimit = 16;
+		if (readSucceeded)
+			*readSucceeded = true;
+		__try {
+			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				// Use the pinned CommonLib SE/AE and VR userData offsets without recursive lookup.
+				if (auto* owner = REL::RelocateMember<RE::TESObjectREFR*>(object, 0x0F8, 0x110); owner && (!actorOnly || owner->IsActor()))
+					return owner;
+			}
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			if (readSucceeded)
+				*readSucceeded = false;
+		}
+		return nullptr;
+	}
+
+	const RE::TESObjectCELL* GetPlayerCell()
+	{
+		const auto* player = globals::game::player;
+		return player ? player->GetParentCell() : nullptr;
+	}
+
+	std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation()
+	{
+		const auto* cell = GetPlayerCell();
+		if (!cell)
+			return std::nullopt;
+		const auto* player = globals::game::player;
+		const auto* worldspace = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
+		return PlayerSpatialLocation{ cell, worldspace, player->GetPosition() };
+	}
+
 	bool IsInterior()
 	{
 		auto tes = RE::TES::GetSingleton();
@@ -687,8 +828,7 @@ namespace Util
 	{
 		if (!model || !model->GetModel())
 			return false;
-		auto path = ToLowerAscii(model->GetModel());
-		std::replace(path.begin(), path.end(), '/', '\\');
+		const auto path = ToGameAssetPath(model->GetModel());
 		return path.find("architecture\\") != std::string::npos || path.find("dungeons\\") != std::string::npos;
 	}
 
@@ -887,7 +1027,7 @@ namespace Util::EnvironmentControls
 
 		void PauseTimeInternal()
 		{
-			if (timePaused)
+			if (IsTimePaused())
 				return;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
 				savedTimeScale = calendar->timeScale->value;
@@ -1074,6 +1214,12 @@ namespace Util::EnvironmentControls
 		if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale && calendar->timeScale->value > 0.0f)
 			timePaused = false;
 		return timePaused;
+	}
+
+	bool IsTimePausedByPreview()
+	{
+		std::scoped_lock lock(environmentMutex);
+		return preview && preview->hour && !preview->previousTimePaused;
 	}
 
 	float GetSavedTimeScale()

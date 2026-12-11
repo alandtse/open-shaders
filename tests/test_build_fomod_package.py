@@ -31,7 +31,7 @@ def write_cache(path, blobs=("Sky/a.pso", "Sky/b.pso"), manifest=None, info=True
         (path / name).parent.mkdir(parents=True, exist_ok=True)
         (path / name).write_bytes(dxbc())
     entries = dict.fromkeys(blobs, DIGEST) if manifest is None else manifest
-    (path / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries}), encoding="utf-8")
+    (path / "Manifest.json").write_text(json.dumps({"schemaVersion": 1, "entries": entries, "bytecodeHashes": dict.fromkeys(entries, DIGEST)}), encoding="utf-8")
 
 
 class BuildFomodPackageTests(unittest.TestCase):
@@ -63,10 +63,25 @@ class BuildFomodPackageTests(unittest.TestCase):
         result = self.run_builder(self.root / "se", self.root / "vr")
         self.assertEqual(result.returncode, 0, result.stderr)
         config = self.module_config()
-        self.assertIn("SE/AE", config)
-        self.assertIn("VR", config)
+        group = ET.fromstring(config).find(".//group")
+        self.assertEqual(group.get("type"), "SelectExactlyOne")
+        plugins = group.find("plugins")
+        self.assertEqual(plugins.get("order"), "Explicit")
+        self.assertEqual([p.get("name") for p in plugins], ["SE/AE", "VR", "None (not recommended)"])
+        self.assertIsNone(group.find(".//fileDependency"))
+        for plugin in plugins:
+            rules = plugin.find("typeDescriptor/dependencyType")
+            self.assertEqual(rules.find("defaultType").get("name"), "Recommended" if plugin is plugins[-1] else "Optional")
+            patterns = rules.findall("patterns/pattern")
+            self.assertEqual([p.find("dependencies/gameDependency").get("version") for p in patterns], ["1.5.0", "1.4.0"])
+            for pattern, name in zip(patterns, ("SE/AE", "VR")):
+                self.assertEqual(pattern.find("type").get("name"), "Recommended" if plugin.get("name") == name else "Optional")
+        self.assertFalse(plugins[-1].findall("files/*"))
         self.assertTrue((self.out / "ShaderCache-SE-AE/ShaderCache/Info.ini").is_file())
         self.assertTrue((self.out / "ShaderCache-VR/ShaderCache/Info.ini").is_file())
+        for name in ("SE/AE", "VR"):
+            folder = plugins.find(f"plugin[@name='{name}']/files/folder")
+            self.assertEqual(folder.get("destination"), "SKSE/Plugins/CommunityShaders/PrecompiledShaderCache")
 
     def test_module_config_has_the_exact_filename(self):
         self.assertEqual(self.run_builder().returncode, 0)
@@ -155,6 +170,8 @@ class BuildFomodPackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("::warning::", result.stderr)
         self.assertNotIn("ShaderCache-SE-AE", self.module_config())
+        skip = ET.fromstring(self.module_config()).find(".//plugins")[-1]
+        self.assertEqual([t.get("name") for t in skip.findall(".//pattern/type")], ["Recommended", "Optional"])
         self.assertFalse((self.out / "ShaderCache-SE-AE").exists())
         self.assertTrue((self.out / "ShaderCache-VR/ShaderCache").is_dir())
 

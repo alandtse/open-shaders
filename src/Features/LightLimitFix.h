@@ -1,11 +1,13 @@
 #pragma once
 
 #include "Buffer.h"
-#include "Features/LightLimitFix/ParticleLights.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "OverlayFeature.h"
+#include "Utils/ClusteredLightData.h"
 #include "Utils/LazyShader.h"
-#include "Utils/PointLightFlags.h"
+#include "Utils/ParticleLightPipeline.h"
+#include "Utils/PlacedLightIntensity.h"
+#include "Utils/StagingReadbackRing.h"
 
 #include <array>
 #include <atomic>
@@ -22,18 +24,15 @@ private:
 	void DrawLightStatistics();
 	void DrawLightDebugSettings();
 
-	static constexpr uint32_t MAX_LIGHTS = 1024;
+	static constexpr uint32_t MAX_LIGHTS = ClusteredLighting::kMaxLights;
 	static_assert(MAX_LIGHTS <= 16 * 16 * 4);
 	// Per-cluster visible-light cap; sizes the global lightIndexList pool as
 	// clusterCount * CLUSTER_MAX_LIGHTS. MUST match MAX_CLUSTER_LIGHTS in the
 	// shader-side Common.hlsli or the cull pass can overrun the pool.
 	static constexpr uint32_t CLUSTER_MAX_LIGHTS = 128;
-	eastl::hash_map<RE::BSLight*, RE::NiLight*> effectLightValidationCache;
-
-	/** @brief Queues or culls a candidate particle light pass. Kept out of line so other passes skip its vector register saves. */
-	[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* a_pass);
 
 public:
+	static constexpr float kSoftShadowScaleMax = 2.0f;
 	virtual inline std::string GetName() override { return "Light Limit Fix"; }
 	virtual std::string GetDisplayName() override { return T("feature.light_limit_fix.name", "Light Limit Fix"); }
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
@@ -59,27 +58,8 @@ public:
 
 	using LightFlags = PointLightFlags::Flags;
 
-	struct PositionOpt
-	{
-		float3 data;
-		uint pad0;
-	};
-
-	struct alignas(16) LightData
-	{
-		float3 color;
-		float fade = 1.0f;
-		float radius;
-		float invRadius;
-		float fadeZone;
-		float sizeBias;
-		PositionOpt positionWS[2];
-		uint128_t roomFlags = uint32_t(0);
-		stl::enumeration<LightFlags> lightFlags;
-		uint32_t shadowMapIndex = 0;
-		float2 pad0;
-	};
-	STATIC_ASSERT_ALIGNAS_16(LightData);
+	using PositionOpt = ClusteredLighting::PositionOpt;
+	using LightData = ClusteredLighting::LightData;
 
 	struct ClusterAABB
 	{
@@ -133,105 +113,21 @@ public:
 	// Must match MAX_SHADOW_DEMAND_SLOTS in ShadowDemandCS.hlsl.
 	static constexpr uint32_t MAX_SHADOW_DEMAND_SLOTS = 128;
 
-	struct alignas(16) PerFrame
-	{
-		uint EnableContactShadows;
-		uint ContactShadowMaxSteps;
-		float ContactShadowMaxDistance;
-		float ContactShadowLength;
-		float ContactShadowDepthThickness;
-		float ContactShadowMinIntensity;
-		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
-		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU reads
-		// the cluster config from the wrong offsets. SharedData::LightLimitFixSettings mirrors it.
-		uint SunLitHair;  // 1: the forward hair pass reuses the directional shadow the deferred hair pass stored
-		// Cluster config (computed)
-		uint ClusterSize[4];
-		// Debug (last)
-		uint EnableLightsVisualisation;
-		uint LightsVisualisationMode;
-		uint EnableParticleContactShadows;
-		uint ClusteredLightCount;
-		float SoftShadowScale;
-		uint pad0[3];
-	};
-	STATIC_ASSERT_ALIGNAS_16(PerFrame);
-	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
-	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
-	// buffers require; it doesn't notice if a field is added, removed, or resized in a
-	// way that still happens to land on a 16-byte boundary. The shader-side mirror is
-	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
-	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
-	// field-for-field. Update both sides when the layout changes, then bump this constant.
-	static_assert(sizeof(PerFrame) == 80,
-		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
+	using PerFrame = ClusteredLighting::PerFrame;
 
 	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
 	PerFrame GetCommonBufferData();
 
-	struct alignas(16) StrictLightDataCB
-	{
-		uint NumStrictLights;
-		int RoomIndex;
-		uint ShadowBitMask;
-		uint FirstPerson;
-		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
-		LightData StrictLights[15];
-	};
-	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
+	using StrictLightDataCB = ClusteredLighting::StrictLightDataCB;
 
 	StrictLightDataCB strictLightDataTemp;
 
-	struct CachedParticleLight
-	{
-		float grey;
-		RE::NiPoint3 position;
-		float radius;
-	};
-
-	struct ParticleLightInfo
-	{
-		bool billboard;
-		RE::BSGeometry* node;
-		RE::NiColorA color;
-		float radiusMult = 1.0f;
-	};
-
-	struct ParticleLightReference
-	{
-		bool valid = false;
-		bool billboard = false;
-		// keeps billboard effect-material/emittance tint after detection
-		bool applyEffectMaterialTint = true;
-		ParticleLights::Config config{};
-		bool hasGradientConfig = false;
-		ParticleLights::GradientConfig gradientConfig{};
-		RE::NiColorA baseColor{ 1.0f, 1.0f, 1.0f, 1.0f };
-		std::uint64_t configVersion = 0;
-	};
-
-	// INI-driven particle-light configs (loaded in PostPostLoad). Lives on the feature
-	// rather than in globals since only LightLimitFix code consumes it.
-	ParticleLights particleLights;
-
-	eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
-	eastl::vector<ParticleLightInfo> queuedParticleLights;
-	eastl::vector<ParticleLightInfo> currentParticleLights;
-	std::mutex particleLightsQueueMutex;
-
-	// Mirrors currentParticleLights.size()/lightCount, read off the render thread by
-	// both the menu stat and GetDiagnostics() (see below).
-	std::atomic<uint32_t> particleLightCount{ 0 };
+	ParticleLighting::Pipeline particleLighting;
 	std::atomic<uint32_t> clusteredLightCount{ 0 };
-	/** @brief Particle lights accepted after expansion, clustering, and buffer filtering. */
 	std::atomic<uint32_t> bufferedParticleLightCount{ 0 };
 
-	std::shared_mutex cachedParticleLightsMutex;
-	eastl::vector<CachedParticleLight> cachedParticleLights;
-
 	// JSON-placed light cache (rebuilt per frame); paired with the light runtime metadata.
-	eastl::hash_map<RE::NiLight*, bool> jsonPlacedLightCache;
-	Util::FrameChecker jsonPlacedLightCacheFrameChecker;
+	Util::PlacedLightIntensity placedIntensity;
 
 	ConstantBuffer* strictLightDataCB = nullptr;
 
@@ -285,21 +181,9 @@ public:
 	// the jitter hash cycle (ShadowDemandCS.hlsl) advances every 8 taps.
 	static constexpr uint32_t kDemandTapCount = 1;
 	static constexpr uint32_t kShadowDemandRingSize = 3;
-	eastl::unique_ptr<Buffer> shadowDemandStaging[kShadowDemandRingSize]{};
-	eastl::unique_ptr<Buffer> shadowDemandMaxStaging[kShadowDemandRingSize]{};
-	// Idle = safe to CopyResource into; Pending = a Map attempt is outstanding
-	// (DO_NOT_WAIT, never a poll loop) -- don't overwrite until back to Idle.
-	enum class ShadowDemandRingState
-	{
-		Idle,
-		Pending
-	};
-	ShadowDemandRingState shadowDemandRingState[kShadowDemandRingSize]{};
-	uint64_t shadowDemandRingWriteFrame[kShadowDemandRingSize]{};
-	// Dispatched TapCount for this ring slot, read back at drain time -- a live
-	// devbench override change mid-flight can't normalize with the wrong divisor.
-	uint32_t shadowDemandRingTapCount[kShadowDemandRingSize]{};
-	uint32_t shadowDemandRingCursor = 0;
+	// Each slot holds the demand and max buffers, read together, and the TapCount dispatched with them --
+	// a live devbench override change mid-flight can't normalize with the wrong divisor.
+	Util::StagingReadbackRing<ID3D11Buffer, kShadowDemandRingSize, uint32_t, 2> shadowDemandReadback;
 	uint64_t shadowDemandFrameCounter = 0;
 	// Asymmetric EMA: instant attack, slow decay (a symmetric EMA stacks readback
 	// lag into visible lag after a camera turn). A slot with no reading yet must
@@ -420,32 +304,16 @@ public:
 	virtual void ClearShaderCache() override;
 
 	/**
-	 * @brief Calculates the distance from the camera to a light for culling purposes.
-	 * @param a_lightPosition World-space position of the light.
-	 * @param a_radius The light's effective radius.
-	 * @return The effective distance for sorting/culling.
-	 */
-	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
-	void AddCachedParticleLights(eastl::vector<LightData>& lightsData, LightLimitFix::LightData& light);
-
-	/**
 	 * @brief Sets the world-space position of a light relative to the cached eye position.
 	 * @param a_light The light data struct to update.
 	 * @param a_initialPosition The light's world-space position.
 	 * @param a_cached Whether to use the cached eye position or recompute it.
 	 */
 	void SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached = true);
-	void RefreshJsonPlacedLightCacheFrame();
-	bool IsJsonPlacedLight(RE::BSLight* a_bsLight, RE::NiLight* a_niLight);
-	void ApplyJsonPlacedLightIntensityScale(
-		LightData& a_light,
-		RE::BSLight* a_bsLight,
-		RE::NiLight* a_niLight,
-		bool a_isPortalStrict,
-		bool a_isInterior);
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
+	std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
 	virtual void EarlyPrepass() override;
@@ -460,23 +328,6 @@ public:
 
 	// Shadow rendering helpers (implemented in LightLimitFix/ShadowRenderer.cpp)
 
-	float CalculateLuminance(CachedParticleLight& light, RE::NiPoint3& point);
-	void AddParticleLightLuminance(RE::NiPoint3& targetPosition, int& numHits, float& lightLevel);
-
-	ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* a_pass);
-	bool AddParticleLight(RE::BSRenderPass* a_pass, ParticleLightReference a_reference);
-	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);
-	void ProcessQueuedParticleLights(eastl::vector<LightData>& lightsData);
-
-	/** @brief Adjusts the saturation of an RGB color value. */
-	static inline float3 Saturation(float3 color, float saturation)
-	{
-		const float grey = color.Dot(float3(0.3f, 0.59f, 0.11f));
-		color.x = std::max(std::lerp(grey, color.x, saturation), 0.0f);
-		color.y = std::max(std::lerp(grey, color.y, saturation), 0.0f);
-		color.z = std::max(std::lerp(grey, color.z, saturation), 0.0f);
-		return color;
-	}
 	/**
 	 * @brief Checks whether a BSLight is valid (non-null and not hidden).
 	 */
@@ -488,7 +339,7 @@ public:
 	 */
 	static inline bool IsGlobalLight(RE::BSLight* a_light);
 
-	struct Settings
+	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{
 		bool EnableContactShadows = false;
 		// Max raymarch steps at zero depth; linearly ramps to 0 at MaxDistance.
@@ -524,25 +375,6 @@ public:
 		/// Widens a point light's shadow edge with the distance between caster and receiver, sized by the light's own size; 0 keeps every edge hard.
 		float SoftShadowScale = 0.0f;
 
-		// Particle Lights.
-		bool EnableParticleLights = true;
-		bool EnableParticleLightsCulling = true;
-		bool EnableParticleLightsDetection = true;
-		bool EnableParticleLightsOptimization = true;
-		float ParticleLightsSaturation = 1.0f;
-		float ParticleBrightness = 1.0f;
-		float ParticleRadius = 1.0f;
-		float BillboardBrightness = 1.0f;
-		float BillboardRadius = 1.0f;
-		float ParticleClusterThreshold = 32.0f;
-		int MaxParticlesPerEmitter = 256;
-		float MaxParticleDistance = 6000.0f;
-
-		// JSON-placed light intensity (uses the light runtime metadata).
-		float JsonPlacedLightIntensity = 1.0f;
-		bool JsonPlacedLightsInteriorsOnly = false;
-		bool JsonPlacedLightsPortalStrictOnly = false;
-
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;
 		int LightAttachRefreshFrames = 60;
@@ -566,24 +398,6 @@ public:
 	/** @brief Contains vtable hooks for BSLightingShader, BSEffectShader, and BSWaterShader geometry setup. */
 	struct Hooks
 	{
-		struct BSLightingShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSEffectShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		struct BSWaterShader_SetupGeometry
-		{
-			static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
 		struct AIProcess_CalculateLightValue_GetLuminance
 		{
 			static float thunk(RE::ShadowSceneNode* shadowSceneNode,
@@ -595,35 +409,6 @@ public:
 				int32_t shadowBitMask);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
-
-		template <int N>
-		struct ValidLight
-		{
-			static bool thunk(RE::BSShaderProperty* a_property, RE::BSLight* a_light)
-			{
-				return func(a_property, a_light) && (a_light->portalStrict || !a_light->portalGraph || a_light->IsShadowLight());
-			}
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		using ValidLight1 = ValidLight<1>;
-		using ValidLight2 = ValidLight<2>;
-		using ValidLight3 = ValidLight<3>;
-
-		static void Install()
-		{
-			stl::write_thunk_call<AIProcess_CalculateLightValue_GetLuminance>(
-				REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
-			stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-			stl::write_vfunc<0x6, BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
-			stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-
-			stl::write_thunk_call<ValidLight1>(REL::RelocationID(100994, 107781).address() + 0x92);
-			stl::write_thunk_call<ValidLight2>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A, 0x133));
-			stl::write_thunk_call<ValidLight3>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
-
-			logger::info("[LLF] Installed hooks");
-		}
 	};
 
 	virtual bool SupportsVR() override { return true; };
@@ -672,38 +457,4 @@ public:
 
 private:
 	static void SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh);
-};
-
-template <>
-struct fmt::formatter<LightLimitFix::LightData>
-{
-	// Presentation format: 'f' - fixed.
-	char presentation = 'f';
-
-	// Parses format specifications of the form ['f'].
-	constexpr auto parse(format_parse_context& ctx) -> format_parse_context::iterator
-	{
-		auto it = ctx.begin(), end = ctx.end();
-		if (it != end && (*it == 'f'))
-			presentation = *it++;
-
-		// Check if reached the end of the range:
-		if (it != end && *it != '}')
-			throw format_error("invalid format");
-
-		// Return an iterator past the end of the parsed range:
-		return it;
-	}
-
-	// Formats the point p using the parsed format specification (presentation)
-	// stored in this formatter.
-	auto format(const LightLimitFix::LightData& l, format_context& ctx) const -> format_context::iterator
-	{
-		// ctx.out() is an output iterator to write to.
-		return fmt::format_to(ctx.out(), "{{address {:x} color {} radius {} posWS {} {}}}",
-			reinterpret_cast<uintptr_t>(&l),
-			(Vector3)l.color,
-			l.radius,
-			(Vector3)l.positionWS[0].data, (Vector3)l.positionWS[1].data);
-	}
 };

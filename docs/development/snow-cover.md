@@ -53,7 +53,7 @@ weather snow and fire counts.
 
 - Lighting applies snow after skylighting/water-height evaluation and
   before wetness. Grass and distant trees apply snow before lighting.
-  Full-detail terrain retains its legacy or PBR snow color. Static objects
+  Full-detail terrain retains its legacy or PBR snow color. Foliage, static objects
   and distant terrain use the loaded terrain's color path. On mixed terrain,
   positions beyond the loaded cells use the nearest edge cell.
 - Snow textures use PS slots `t38` through `t44`. Mixed terrain also uses

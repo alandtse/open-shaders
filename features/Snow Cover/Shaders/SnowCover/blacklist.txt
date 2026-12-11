@@ -1,1 +1,10 @@
 Decal # Any dynamic decal (impact, blood) is named like this it seems
+
+Decal:01
+Decal:02
+Decal:03
+Decal:04
+DecalExt:01
+DecalExt:02
+DecalExt:03
+DecalExt:04

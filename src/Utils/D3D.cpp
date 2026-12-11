@@ -1,8 +1,11 @@
 #include "D3D.h"
+#include <exception>
+#include <format>
 
 #include "Deferred.h"
 #include "Features/TerrainBlending.h"
 #include "ShaderCache.h"
+#include "ShaderCompileFailures.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -12,41 +15,20 @@
 #include <DirectXTex.h>
 #include <cassert>
 #include <d3dcompiler.h>
-#include <mutex>
-#include <unordered_set>
 
 namespace Util
 {
-	namespace
+	std::string DescribeCurrentD3DException()
 	{
-		std::mutex multithreadScopeMutex;
-		int multithreadScopeHolders = 0;
-		BOOL multithreadScopePriorProtection = FALSE;
-	}
-
-	MultithreadScope::MultithreadScope(ID3D11DeviceContext* context)
-	{
-		if (!context || FAILED(context->QueryInterface(multithread.put()))) {
-			multithread = nullptr;
-			return;
+		try {
+			throw;
+		} catch (const winrt::hresult_error& error) {
+			return std::format("HRESULT 0x{:08X}: {}", static_cast<uint32_t>(error.code()), winrt::to_string(error.message()));
+		} catch (const std::exception& error) {
+			return error.what();
+		} catch (...) {
+			return "unknown exception";
 		}
-		{
-			std::lock_guard lock(multithreadScopeMutex);
-			const BOOL prior = multithread->SetMultithreadProtected(TRUE);
-			if (multithreadScopeHolders++ == 0)
-				multithreadScopePriorProtection = prior;
-		}
-		multithread->Enter();
-	}
-
-	MultithreadScope::~MultithreadScope()
-	{
-		if (!multithread)
-			return;
-		multithread->Leave();
-		std::lock_guard lock(multithreadScopeMutex);
-		if (--multithreadScopeHolders == 0)
-			multithread->SetMultithreadProtected(multithreadScopePriorProtection);
 	}
 
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit)
@@ -176,14 +158,12 @@ namespace Util
 	// Per-frame getters would otherwise retry a failed compile every frame.
 	namespace
 	{
-		std::mutex shaderCompileFailuresMutex;
-		std::unordered_set<std::string> shaderCompileFailures;
+		ShaderCompileFailures shaderCompileFailures;
 	}
 
 	void ClearShaderCompileFailures()
 	{
-		std::lock_guard lock(shaderCompileFailuresMutex);
-		shaderCompileFailures.clear();
+		shaderCompileFailures.Clear();
 	}
 
 	winrt::com_ptr<ID3DBlob> CompileShaderBlob(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
@@ -195,16 +175,12 @@ namespace Util
 			else
 				failureKey += std::format("|{}={}", i.first, i.second ? i.second : "");
 		}
-		{
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			if (shaderCompileFailures.contains(failureKey))
-				return nullptr;
-		}
+		const auto generation = shaderCompileFailures.Begin(failureKey);
+		if (!generation)
+			return nullptr;
 		auto blob = globals::shaderCache->CompileStandaloneBlobCached(FilePath, Defines, ProgramType, Program);
-		if (!blob) {
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			shaderCompileFailures.insert(failureKey);
-		}
+		if (!blob)
+			shaderCompileFailures.Record(std::move(failureKey), *generation);
 		return blob;
 	}
 
@@ -482,8 +458,11 @@ namespace Util
 		namespace fs = std::filesystem;
 
 		DirectX::ScratchImage cpuImage;
-		if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
-			return hr;
+		{
+			const RendererLock lock(*globals::game::renderer);
+			if (const auto hr = CaptureTexture(device, context, tex, cpuImage); FAILED(hr))
+				return hr;
+		}
 
 		const auto parent = path.parent_path();
 		std::error_code ec;

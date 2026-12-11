@@ -90,6 +90,7 @@ PRIMITIVE_TYPES = {
     "unsigned long long": "Integer",
     "size_t": "Integer",
     "std::size_t": "Integer",
+    "SceneBlend": "Blend",
     "std::string": "String",
     "string": "String",
 }
@@ -562,6 +563,10 @@ def collect_nlohmann_macros(paths: list[Path]) -> dict[str, list[str]]:
             args = split_args(text[open_index + 1:close_index])
             if len(args) >= 2:
                 type_name = args[0].strip()
+                if "::" not in type_name:
+                    namespace = enclosing_namespace(text, start, collect_namespace_spans(text))
+                    if namespace:
+                        type_name = f"{namespace}::{type_name}"
                 fields = [a.strip().rstrip(";") for a in args[1:] if a.strip()]
                 if macros.get(type_name, fields) != fields:
                     conflicts.append(
@@ -585,6 +590,55 @@ def collect_namespace_spans(text: str) -> list[tuple[int, int, str]]:
         if end >= 0:
             spans.append((match.start(), end, match.group(1)))
     return spans
+
+
+def collect_json_initializer_fields(paths: list[Path]) -> dict[str, dict[str, str]]:
+    schemas: dict[str, dict[str, str]] = {}
+    signature = re.compile(
+        r'\bvoid\s+to_json\s*\(\s*nlohmann::json\s*&\s*(\w+)\s*,\s*'
+        r'const\s+([\w:]+)\s*&\s*(\w+)\s*\)\s*\{')
+    for path in paths:
+        raw = read_text(path)
+        text = masked_text(path)
+        for match in (*signature.finditer(text), *re.finditer(SAVE_SETTINGS_DEFINITION_RE, text)):
+            end = find_matching_brace(text, match.end() - 1)
+            if end < 0:
+                continue
+            direct_save = match.re is not signature
+            if direct_save:
+                parameter = re.search(r"&\s*(\w+)\s*\)\s*(?:const\s*)?\{$", match.group())
+                if not parameter:
+                    continue
+                target, type_name, value = parameter.group(1), f"{match.group(1)}::Settings", "settings"
+            else:
+                target, type_name, value = match.groups()
+            body = text[match.end():end]
+            prefix = r'(?:.*[;}])?' if direct_save else ''
+            assignment = re.fullmatch(
+                rf'{prefix}\s*{re.escape(target)}\s*=\s*\{{(.*)\}}\s*;\s*',
+                body, flags=re.DOTALL)
+            if not assignment:
+                continue
+            offset = match.end() + assignment.start(1)
+            initializer = raw[offset:offset + len(assignment.group(1))]
+            fields: dict[str, str] = {}
+            for item in split_args(initializer):
+                pair = re.fullmatch(r'\s*\{\s*"(\w+)"\s*,\s*(.*?)\s*\}\s*', item,
+                                    flags=re.DOTALL)
+                if not pair:
+                    break
+                key, expression = pair.groups()
+                member = re.fullmatch(rf'{re.escape(value)}\s*\.\s*(\w+)', expression)
+                if member:
+                    fields[member.group(1)] = key
+                elif not direct_save and not re.fullmatch(r'(?:\d+(?:\.\d+)?[uUfF]?|true|false|"[^"\n]*")', expression):
+                    break
+            else:
+                if fields:
+                    if type_name in schemas and schemas[type_name] != fields:
+                        raise SystemExit(f"conflicting JSON initializers for {type_name}")
+                    schemas[type_name] = fields
+    return schemas
 
 
 def collect_struct_bodies(paths: list[Path]) -> dict[str, list[str]]:
@@ -729,7 +783,10 @@ def parse_struct_bases(declaration_tail: str) -> list[str]:
     return bases
 
 
-def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
+def collect_feature_struct_fields(
+        paths: list[Path], features: dict[str, dict[str, str]],
+        external_fields: dict[str, dict[str, str]] | None = None
+        ) -> dict[str, dict[str, dict[str, str]]]:
     raw_feature_fields: dict[str, dict[str, dict[str, str]]] = {}
     feature_bases: dict[str, dict[str, list[str]]] = {}
     for path in paths:
@@ -760,8 +817,14 @@ def collect_feature_struct_fields(paths: list[Path], features: dict[str, dict[st
                 return dict(structs.get(struct_name, {}))
             merged: dict[str, str] = {}
             for base in feature_bases.get(feature_class, {}).get(struct_name, []):
+                base = base.lstrip(":")
                 base_name = base.split("::")[-1]
-                if base_name in structs:
+                # A qualified external base must be resolved by its full name.
+                # In particular, ParticleLighting::Settings is not the feature's
+                # own nested Settings, even though their short names coincide.
+                if "::" in base and not base.startswith(f"{feature_class}::"):
+                    merged.update((external_fields or {}).get(base, {}))
+                elif base_name in structs:
                     merged.update(resolve_fields(base_name, active | {struct_name}))
             merged.update(structs.get(struct_name, {}))
             resolved[struct_name] = merged
@@ -3005,11 +3068,10 @@ def find_parameter_origin(
     for index, (_, name, _) in enumerate(parameters):
         match = re.fullmatch(
             rf"\s*&?\s*{re.escape(name)}"
-            r"((?:\.[A-Za-z_]\w*)*)\s*",
+            r"((?:\.[A-Za-z_]\w*|\[\s*\d+\s*\])*)\s*",
             expression)
         if match:
-            member_path = tuple(
-                part for part in match.group(1).split(".") if part)
+            member_path = tuple(re.findall(r"[A-Za-z_]\w*|\d+", match.group(1)))
             return index, member_path
     return None
 
@@ -3752,7 +3814,8 @@ def resolve_record_array_radio_choices(
 
 def _project_standard_controls(
         paths: list[Path], provider_paths: list[Path],
-        component_containers: dict[str, dict[str, str]] | None = None) -> dict[
+        component_containers: dict[str, dict[str, str]] | None = None,
+        persisted_controls: dict[tuple[str, str], str] | None = None) -> dict[
             tuple[str, tuple[str, ...]], ControlBinding]:
     functions = collect_source_functions(paths, include_qualifiers=True)
     definitions: dict[str, list[SourceFunction]] = {}
@@ -3922,6 +3985,11 @@ def _project_standard_controls(
             setting_path = (
                 extract_control_setting_path(kind, args, local_aliases)
                 if function in draw_control_functions else None)
+            if persisted_controls and function in draw_control_functions:
+                storage = args[storage_index].strip().removeprefix("&").strip().removeprefix("this->")
+                persisted_key = persisted_controls.get((function.owner, storage))
+                if persisted_key:
+                    setting_path = (persisted_key,)
             if setting_path:
                 identity = function.owner, setting_path
                 add_metadata(identity, make_binding(
@@ -4410,9 +4478,10 @@ def _collect_reversible_numeric_bindings(
 
 def collect_control_index(
         paths: list[Path], provider_paths: list[Path] | None = None,
-        component_containers: dict[str, dict[str, str]] | None = None) -> ControlIndex:
+        component_containers: dict[str, dict[str, str]] | None = None,
+        persisted_controls: dict[tuple[str, str], str] | None = None) -> ControlIndex:
     provider_paths = provider_paths or paths
-    bindings = _project_standard_controls(paths, provider_paths, component_containers)
+    bindings = _project_standard_controls(paths, provider_paths, component_containers, persisted_controls)
     conflicts = set()
 
     def merge_unique(target, additions):
@@ -4755,6 +4824,12 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     src_paths = sorted({p for p in src_paths if p.exists()})
 
     macros = collect_nlohmann_macros(src_paths)
+    initializers = collect_json_initializer_fields(src_paths)
+    for type_name, members in initializers.items():
+        fields = list(members)
+        if type_name in macros and macros[type_name] != fields:
+            raise SystemExit(f"conflicting serialized fields for {type_name}")
+        macros[type_name] = fields
     parsed_struct_fields = {
         name: [parse_struct_fields(body) for body in bodies]
         for name, bodies in collect_struct_bodies(src_paths).items()}
@@ -4780,10 +4855,16 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     }
     settings_component_classes.update(child.child_class for child in serialized_components)
     settings_component_classes.update(child_type.split("::")[-1] for _, _, child_type, _ in owned_components)
-    feature_fields = collect_feature_struct_fields([p for p in src_paths if p.suffix == ".h"], features)
+    # Reuse the qualified declarations already collected from source. Never
+    # resolve an external base through an ambiguous short type name.
+    external_fields = {
+        name: fields for name, fields in struct_fields.items()
+        if "::" in name and name not in ambiguous_structs}
+    feature_fields = collect_feature_struct_fields(
+        [p for p in src_paths if p.suffix == ".h"], features, external_fields)
     component_fields = collect_feature_struct_fields(
         [p for p in src_paths if p.suffix == ".h"],
-        {child_class: {} for child_class in settings_component_classes})
+        {child_class: {} for child_class in settings_component_classes}, external_fields)
     component_members = collect_feature_member_fields(
         [p for p in src_paths if p.suffix == ".h"],
         {child_class: {} for child_class in settings_component_classes})
@@ -4805,7 +4886,15 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
     component_containers: dict[str, dict[str, str]] = {}
     for owner, member, child_type, _ in owned_components:
         component_containers.setdefault(owner, {})[member] = child_type.split("::")[-1]
-    control_index = collect_control_index(cpp_paths, src_paths, component_containers)
+    keys_by_member: dict[tuple[str, str], set[str]] = {}
+    for owner, fields in direct_persisted_fields.items():
+        for key, _, member in fields:
+            root, separator, _ = member.partition(".")
+            if separator and root in public_members.get(owner, {}):
+                keys_by_member.setdefault((owner, member), set()).add(key)
+    persisted_controls = {member: next(iter(keys)) for member, keys in keys_by_member.items()
+                          if len(keys) == 1}
+    control_index = collect_control_index(cpp_paths, src_paths, component_containers, persisted_controls)
     callback_setting_roots = collect_callback_controls(cpp_paths)[0]
 
     custom_path_controls = collect_custom_path_controls(cpp_paths)
@@ -4883,6 +4972,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             label, label_key = "", ""
         else:
             label, label_key = fallback_label or prettify(key), ""
+        if value_type == "Blend":
+            label, label_key = "Scene State", "feature.scene_manager.state_blend"
         ui_category = binding.category.text if binding else ""
         category_key = binding.category.key if binding else ""
         control_kind = binding.control_kind if binding else ""
@@ -4900,8 +4991,10 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             editor_semantic = {"Float": "Numeric", "Integer": "Numeric",
                                "Boolean": "Toggle"}.get(value_type, editor_semantic)
 
+        if value_type == "Blend" and not force_hidden:
+            editor_semantic = "Blend"
         flags = ["SceneSettingsCatalog::SettingFlag::Persisted"]
-        if value_type == "Float" and editor_semantic in {"Numeric", "Generic"}:
+        if editor_semantic == "Blend" or (value_type == "Float" and editor_semantic in {"Numeric", "Generic"}):
             flags.append("SceneSettingsCatalog::SettingFlag::Transitionable")
         if editor_semantic == "Toggle":
             flags.append("SceneSettingsCatalog::SettingFlag::BooleanControl")
@@ -5052,9 +5145,11 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
             if not value_type and clean_type(field_type).split("::")[-1] in enum_types:
                 value_type = "Integer"
             field_access = f"{access}.{field}"
+            serialized = initializers.get(full_type, {}).get(field, field)
             if value_type:
                 add_entry(
                     context, path, field, value_type, field_access,
+                    serialized_key=serialized,
                     metadata_owners=metadata_owners,
                     metadata_suffix_owners=metadata_suffix_owners)
                 continue
@@ -5079,7 +5174,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     context, path + [field], component, "Float",
                     f"{field_access}.{component}",
                     serialized_path=path,
-                    serialized_key=field,
+                    serialized_key=serialized,
                     serialized_component=component_index,
                     fallback_label=f"{prettify(field)} {component.upper()}",
                     display_member_path=path if grouped else path + [field],
@@ -5207,6 +5302,8 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                     f"{feature_class}.{root_member} has no discovered settings type")
             continue
         root_full_type = f"{feature_class}::{root_type.split('::')[-1]}"
+        if root_full_type not in macros:
+            root_full_type = catalog_class_aliases.get(feature_class, {}).get(root_type, root_full_type)
         # emit_type skips a type without a macro, which would drop the feature's whole catalog in silence.
         if root_full_type not in macros and f"{feature_class}::Settings" in macros:
             discovery_errors.append(
@@ -5313,7 +5410,7 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
         full_type = root_type if "::" in root_type else f"{namespace}::{root_type}"
         if not root_member or full_type not in macros:
             explicit = collect_direct_persisted_fields(
-                sources, members, collect_feature_struct_fields(headers, {child_class: {}}), enum_types)
+                sources, members, collect_feature_struct_fields(headers, {child_class: {}}, external_fields), enum_types)
             if explicit.get(child_class):
                 context = CatalogContext(feature_class, child_class, json_path_prefix=(key,),
                                          display_path_prefix=(prettify(key),))
@@ -5451,6 +5548,7 @@ namespace SceneSettingsCatalog
 \t\tInteger,
 \t\tFloat,
 \t\tString,
+\t\tBlend,
 \t};
 
 \tenum class EditorSemantic : std::uint8_t
@@ -5461,6 +5559,7 @@ namespace SceneSettingsCatalog
 \t\tNumeric,
 \t\tChoice,
 \t\tText,
+\t\tBlend,
 \t};
 
 \tenum class AggregateSemantic : std::uint8_t
@@ -5662,6 +5761,8 @@ namespace SceneSettingsCatalog
                 f'\t\t\tif (!candidate)\n\t\t\t\tcontinue;\n'
                 f'{joined_type_checks}\n\t\t}}')
         checks = "\n".join(part for part in [direct_checks, *component_checks] if part)
+        if not checks:
+            continue
         resolver_name = f"Resolve{feature_class}SceneSettingControl"
         feature_blocks.append(f'''\tconst SceneSettingsCatalog::SettingMetadata* {resolver_name}(
 \t\tFeature* feature, const void* valueAddress)
@@ -5796,6 +5897,7 @@ namespace SceneSettingsCatalog
 # PercentageSlider is Util::PercentageSlider over SliderFloat.
 SOURCE_WIDGET_ENTRY_POINTS = {
     "Checkbox": ("Checkbox",),
+    "InvertedCheckbox": ("Checkbox",),
     "ColorEdit3": ("ColorEdit3",),
     "ColorEdit4": ("ColorEdit4",),
     "Combo": ("Combo", "RadioButton"),
@@ -5803,8 +5905,10 @@ SOURCE_WIDGET_ENTRY_POINTS = {
     "DragFloat2": ("DragFloat2",),
     "DragFloat3": ("DragFloat3",),
     "DragFloat4": ("DragFloat4",),
+    "InputFloat": ("InputFloat",),
     "InputFloat2": ("InputFloat2",),
     "InputFloat3": ("InputFloat3",),
+    "InputScalar": ("InputScalar",),
     "InputInt": ("InputInt",),
     "PercentageSlider": ("SliderFloat",),
     "SliderAngle": ("SliderAngle",),
@@ -5867,7 +5971,7 @@ def validate_entries(
         semantic = entry["editorSemantic"]
         if allowed == (semantic == "None"):
             errors.append(f"invalid editor for {identity}")
-        if allowed and semantic != "Text":  # Text settings draw their own UI, no interceptor entry point
+        if allowed and semantic not in {"Text", "Blend"}:  # Custom controls bind through the context API.
             widget = entry.get("sourceWidget", "")
             if widget not in SOURCE_WIDGET_ENTRY_POINTS:
                 errors.append(

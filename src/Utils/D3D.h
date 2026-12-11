@@ -8,6 +8,7 @@
 #include <d3dcompiler.h>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <type_traits>
 #include <winrt/base.h>
 
@@ -19,6 +20,8 @@ namespace DirectX
 namespace Util
 {
 	class HeightMap;
+	/** @brief Formats the active DirectX or C++ exception; call only from a catch handler. */
+	std::string DescribeCurrentD3DException();
 	// The REX::W32 <-> SDK pairings live in CommonLib so every consumer shares one
 	// table; re-exported here to keep this codebase's Util:: call sites.
 	using REX::W32::AsReal;
@@ -61,24 +64,21 @@ namespace Util
 	void SetResourceName(ID3D11DeviceChild* Resource, const char* Format, ...);
 
 	/**
-	 * @brief Holds D3D11 multithread protection and the device lock on the immediate context for its scope.
-	 * Holders are reference counted: protection is restored to its prior state only when the last holder leaves,
-	 * so overlapping scopes never turn it off under each other. Protection must not outlive the scope; leaving it
-	 * on corrupts ReverseZ depth state.
+	 * @brief Holds the engine's renderer lock, which guards the immediate context, for its scope.
+	 * Never take it in a hook an engine job thread can reach (Present, movie draw): the render thread holds it
+	 * while waiting on those jobs, so blocking there deadlocks.
 	 */
-	class MultithreadScope
+	class RendererLock
 	{
 	public:
-		explicit MultithreadScope(ID3D11DeviceContext* context);
-		~MultithreadScope();
-		MultithreadScope(const MultithreadScope&) = delete;
-		MultithreadScope& operator=(const MultithreadScope&) = delete;
-
-		/** @brief False when ID3D11Multithread could not be obtained and no lock is held. */
-		explicit operator bool() const { return multithread != nullptr; }
+		explicit RendererLock(RE::BSGraphics::Renderer& renderer) :
+			renderer(renderer) { renderer.Lock(); }
+		~RendererLock() { renderer.Unlock(); }
+		RendererLock(const RendererLock&) = delete;
+		RendererLock& operator=(const RendererLock&) = delete;
 
 	private:
-		winrt::com_ptr<REX::W32::ID3D11Multithread> multithread;
+		RE::BSGraphics::Renderer& renderer;
 	};
 
 	/**

@@ -4,6 +4,7 @@
 #include "FeatureIssues.h"
 #include "I18n/I18n.h"
 #include "Presets/BaseSettingsCustomization.h"
+#include "Presets/BaselineCompatibility.h"
 #include "Presets/PresetState.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "SettingsOverrideManager.h"
@@ -66,20 +67,6 @@ size_t BaselineManager::DiscoverFiles()
 	discovered = true;
 	logger::info("Discovered {} Baseline files", files.size());
 	return files.size();
-}
-
-std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::path& filePath)
-{
-	const auto filename = Util::PathHelpers::ToUtf8(filePath.filename());
-	if (filePath.extension() != ".json" || filename.empty() || filename[0] == '.' || filename[0] == '~') {
-		return {};
-	}
-
-	auto name = Util::PathHelpers::ToUtf8(filePath.stem());
-	if (const auto underscore = name.find_last_of('_'); underscore != std::string::npos) {
-		name.erase(0, underscore + 1);
-	}
-	return name;
 }
 
 size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory, const std::string& packId)
@@ -147,6 +134,8 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 				if (baselineFile && !baselineFile->enabled) {
 					logger::info("Skipping Baseline file {}: its _metadata disables it", Util::PathHelpers::ToUtf8(entry.path()));
 				} else if (baselineFile) {
+					if (baselineFile->values.empty())
+						continue;
 					size_t index = files.size();
 					files.push_back(std::move(*baselineFile));
 
@@ -183,22 +172,26 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 
 	size_t appliedCount = 0;
 
+	// Each file is pruned against the shape the feature started with, not one earlier files have merged into.
+	const json canonicalShape = featureJson;
 	auto it = featureFileMap.find(featureName);
 	if (it != featureFileMap.end()) {
 		for (size_t index : it->second) {
 			auto& file = files[index];
-			if (!RejectsUnknownKeys(file, featureJson)) {
-				try {
-					Util::Settings::MergeSettings(featureJson, file.values);
-					appliedCount++;
-				} catch (const std::exception& e) {
-					logger::info("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
-					ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
-				}
+			PruneUnknownKeys(file, canonicalShape);
+			try {
+				Util::Settings::MergeSettings(featureJson, file.values);
+				appliedCount++;
+			} catch (const std::exception& e) {
+				logger::info("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
+				ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
 			}
 		}
 	}
 
+	if (appliedCount)
+		if (const auto* feature = Feature::FindRegisteredFeatureByShortName(featureName))
+			Util::Settings::FillEmptySettingMapEntries(featureJson, canonicalShape, feature->GetSettingMapEntrySchemas());
 	return appliedCount;
 }
 
@@ -211,10 +204,14 @@ json BaselineManager::BuildCustomizationSources()
 		const auto* defaults = feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 		if (!defaults)
 			return;
+		auto recognized = values;
 		std::vector<std::string> unknown;
-		Util::Settings::CollectUnknownSettingKeys(values, *defaults, "", unknown);
-		if (unknown.empty())
-			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), values } });
+		const auto mapEntries = feature->GetSettingMapEntrySchemas();
+		const auto schema = Util::Settings::BuildSettingsSchema(*defaults, values, mapEntries);
+		Util::Settings::PruneUnknownSettingKeys(recognized, schema, "", unknown);
+		Util::Settings::FillEmptySettingMapEntries(recognized, *defaults, mapEntries);
+		if (!recognized.empty())
+			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), recognized } });
 	};
 	for (const auto& pack : catalog.GetPacks()) {
 		if (!pack.valid)
@@ -265,9 +262,14 @@ json BaselineManager::BuildFeatureBaseline(const std::string& featureName, const
 		return result;
 	for (const auto index : found->second) {
 		auto& file = files[index];
-		if ((packId.empty() || file.packId == packId) && !RejectsUnknownKeys(file, known))
-			Util::Settings::MergeSettings(result, file.values);
+		if (!packId.empty() && file.packId != packId)
+			continue;
+		PruneUnknownKeys(file, known);
+		Util::Settings::MergeSettings(result, file.values);
 	}
+	if (auto* feature = Feature::FindRegisteredFeatureByShortName(featureName))
+		if (const auto* defaults = globals::state->GetFeatureDefaults(feature->GetName()))
+			Util::Settings::FillEmptySettingMapEntries(result, *defaults, feature->GetSettingMapEntrySchemas());
 	return result;
 }
 
@@ -300,7 +302,7 @@ bool BaselineManager::HasSettings(const std::string& featureName, std::span<cons
 	if (!discovered)
 		return false;
 	return std::ranges::any_of(files, [&](const auto& file) {
-		return (featureName.empty() || file.featureName == featureName) && file.enabled && file.unknownKeys.empty() &&
+		return (featureName.empty() || file.featureName == featureName) && file.enabled &&
 		       !file.values.empty() && IsApplicable(file) && (keys.empty() || std::ranges::any_of(keys, [&](const auto& key) { return file.values.contains(key); }));
 	});
 }
@@ -330,8 +332,10 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 		baselineFile->enabled = metadata->value("enabled", true);
 	}
 
-	baselineFile->values = SanitizeJsonData(*fileJson);
+	const auto* feature = Feature::FindRegisteredFeatureByShortName(baselineFile->featureName);
+	baselineFile->values = SanitizeJsonData(*fileJson, feature ? feature->GetSettingMapEntrySchemas() : json{});
 	Util::Settings::EraseMetadataKeys(baselineFile->values);
+	BaselineCompatibility::EraseIgnoredSettings(baselineFile->featureName, baselineFile->values);
 	return baselineFile;
 }
 
@@ -523,7 +527,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 	}
 }
 
-json BaselineManager::SanitizeJsonData(const json& jsonData)
+json BaselineManager::SanitizeJsonData(const json& jsonData, const json& mapEntries)
 {
 	try {
 		json sanitized = jsonData;
@@ -531,7 +535,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 		// Remove any potentially dangerous keys that start with system prefixes
 		std::vector<std::string> dangerousPrefixes = { "__", "System", "Windows", "HKEY_", "C:\\" };
 
-		std::function<void(json&)> sanitizeRecursive = [&](json& data) {
+		std::function<void(json&, bool)> sanitizeRecursive = [&](json& data, bool namedEntries) {
 			if (data.is_object()) {
 				auto it = data.begin();
 				while (it != data.end()) {
@@ -547,18 +551,18 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 						}
 					}
 
-					if (isDangerous) {
+					if (isDangerous && !namedEntries) {
 						logger::info("Removing potentially dangerous key from file: {}", key);
 						it = data.erase(it);
 					} else {
 						// Recursively sanitize the value
-						sanitizeRecursive(it.value());
+						sanitizeRecursive(it.value(), &data == &sanitized && mapEntries.contains(key));
 						++it;
 					}
 				}
 			} else if (data.is_array()) {
 				for (auto& element : data) {
-					sanitizeRecursive(element);
+					sanitizeRecursive(element, false);
 				}
 			} else if (data.is_string()) {
 				// Lengths and numeric ranges were checked by ValidateJsonDataTypes; only control characters remain to strip.
@@ -567,7 +571,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 			}
 		};
 
-		sanitizeRecursive(sanitized);
+		sanitizeRecursive(sanitized, false);
 		return sanitized;
 
 	} catch (const std::exception& e) {
@@ -576,26 +580,27 @@ json BaselineManager::SanitizeJsonData(const json& jsonData)
 	}
 }
 
-bool BaselineManager::RejectsUnknownKeys(BaselineFile& file, const json& featureJson)
+void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJson)
 {
-	// The merge would carry unknown keys through silently; an empty target has no shape, so keep the last verdict.
-	if (featureJson.is_object() && !featureJson.empty()) {
-		const bool alreadyReported = !file.unknownKeys.empty();
-		file.unknownKeys.clear();
-		Util::Settings::CollectUnknownSettingKeys(file.values, featureJson, "", file.unknownKeys);
-		if (!file.unknownKeys.empty() && !alreadyReported) {
-			std::string keys;
-			for (const auto& key : file.unknownKeys)
-				keys += (keys.empty() ? "" : ", ") + key;
-			logger::warn("Skipped Baseline file from {} to {}: unrecognized keys {}", file.packId, file.featureName, keys);
-			ReportFailure(file.packId, file.featureName, "Unrecognized settings keys: " + keys, Util::PathHelpers::FromUtf8(file.filePath));
-		}
-	}
-	return !file.unknownKeys.empty();
+	// The merge would carry unknown keys through silently; an empty target has no shape to prune against.
+	if (!featureJson.is_object() || featureJson.empty())
+		return;
+	std::vector<std::string> pruned;
+	const auto* feature = Feature::FindRegisteredFeatureByShortName(file.featureName);
+	const auto schema = Util::Settings::BuildSettingsSchema(featureJson, file.values, feature ? feature->GetSettingMapEntrySchemas() : json{});
+	Util::Settings::PruneUnknownSettingKeys(file.values, schema, "", pruned);
+	if (pruned.empty())
+		return;
+	std::string keys;
+	for (const auto& key : pruned)
+		keys += (keys.empty() ? "" : ", ") + key;
+	logger::warn("Ignored unrecognized keys in Baseline file from {} to {}: {}", file.packId, file.featureName, keys);
+	ReportFailure(file.packId, file.featureName, "Unrecognized settings keys: " + keys, Util::PathHelpers::FromUtf8(file.filePath), kLoadedWithIgnoredKeys);
+	file.unknownKeys.insert(file.unknownKeys.end(), pruned.begin(), pruned.end());
 }
 
 void BaselineManager::ReportFailure(const std::string& packId, const std::string& featureName, const std::string& errorMessage,
-	const std::filesystem::path& filePath)
+	const std::filesystem::path& filePath, std::string_view outcome)
 {
 	FeatureIssues::FeatureFileInfo fileInfo;
 	fileInfo.featureName = featureName;
@@ -611,9 +616,12 @@ void BaselineManager::ReportFailure(const std::string& packId, const std::string
 		fileInfo.timestampDisplay = ec ? "Unknown" : FeatureIssues::FormatFileTimestamp(fileInfo.latestTimestamp);
 	}
 
-	const auto fullErrorMessage = std::vformat(T("menu.issues.baseline_file_failed",
-												   "Base Settings file for feature '{}' from preset pack '{}' failed to load: {}"),
-		std::make_format_args(featureName, packId, errorMessage));
+	const auto* messageFormat = outcome == kLoadedWithIgnoredKeys ?
+	                                T("menu.issues.baseline_file_partial",
+										"Base Settings file for feature '{}' from preset pack '{}' loaded with some settings ignored: {}") :
+	                                T("menu.issues.baseline_file_failed",
+										"Base Settings file for feature '{}' from preset pack '{}' failed to load: {}");
+	const auto fullErrorMessage = std::vformat(messageFormat, std::make_format_args(featureName, packId, errorMessage));
 
 	FeatureIssues::AddFeatureIssue(
 		packId + "_" + featureName,  // Combined name as shortName

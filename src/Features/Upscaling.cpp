@@ -712,7 +712,7 @@ void Upscaling::OnRuntimeDisabled()
 void Upscaling::RegisterUxActions()
 {
 	FEATURE_COMMAND("applyFoveationPreset",
-		"Apply a named foveation crop preset (see openshaders.feature get shortName=Upscaling -> foveatedRender.CropPresets[].name, e.g. \"Center 75%\") -- the same code path as clicking the preset dropdown, including right-eye auto-mirror. Params: name (string).",
+		"Apply a named foveation crop preset (see openshaders.feature get shortName=Upscaling -> settings.foveatedRender.CropPresets[].name, e.g. \"Center 75%\") -- the same code path as clicking the preset dropdown, including right-eye auto-mirror. Params: name (string).",
 		[](Feature*, const json& args) {
 			const std::string name = args.value("name", std::string{});
 			if (!foveatedRender.subrectController.ApplyPresetByName(name))
@@ -720,7 +720,7 @@ void Upscaling::RegisterUxActions()
 		});
 
 	FEATURE_RENDER_QUERY("runtimeUpgradeStatus",
-		"Runtime upscaler capability and actual dispatch status: available, confirmedProvider, selected, enabledAtBoot, lastFramePath, contextProvider, and unavailableReason. Availability requires a device query and successful context creation; lastFramePath stays pending until dispatch. Change fsr4RuntimeEnable through openshaders.feature and restart to apply the selection.",
+		"Runtime upscaler capability and actual dispatch status: available, confirmedProvider, selected, enabledAtBoot, lastFramePath, contextProvider, and unavailableReason. Availability is checked only once FSR becomes the active upscaler and requires a device query and successful context creation; lastFramePath stays pending until dispatch. Non-AMD adapters use the host SDK unless an available upgrade was selected at boot. Change fsr4RuntimeEnable through openshaders.feature and restart to apply the selection.",
 		([](const Feature* self, const json&) -> json {
 			const auto& upscaling = *static_cast<const Upscaling*>(self);
 			const auto& runtime = upscaling.fidelityFX;
@@ -764,7 +764,7 @@ void Upscaling::RegisterUxActions()
 		CaptureNeuralRendering);
 
 	FEATURE_COMMAND("calibrateNeuralCrop",
-		"Start the Neural Rendering crop cost sweep: centred crops of shrinking area are forced for about half a minute over four passes while NREvaluate GPU time is measured, and the result (per-step best low-percentile times, stability ratio, floor, and the largest crop still within 5% of the floor) appears under neuralCalibration in openshaders.feature diagnostics. Fails if frame generation is active or Neural Rendering is not running. Params: none.",
+		"Start the Neural Rendering crop cost sweep: centred crops of shrinking area are forced for about half a minute over four passes while NREvaluate GPU time is measured, and the result (per-step best low-percentile times, stability ratio, floor, and the largest crop still within 5% of the floor) appears under neuralCalibration in openshaders.feature diagnostics. Fails if frame generation is active, Model Scale is below 1, or Neural Rendering is not running. Params: none.",
 		CalibrateNeuralCrop);
 }
 
@@ -993,9 +993,8 @@ void Upscaling::DrawFrameGenerationSettings()
 {
 	ImGui::PushTextWrapPos(0.0f);
 
-	bool fgEnabled = settings.frameGenerationMode != 0;
-	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
-		settings.frameGenerationMode = fgEnabled ? 1 : 0;
+	Util::CheckboxFlag(T(TKEY("frame_generation"), "Frame Generation"), settings.frameGenerationMode);
+	const bool fgEnabled = settings.frameGenerationMode != 0;
 	Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationMode,
 		T(TKEY("frame_generation_tooltip"),
 			"Enable frame generation for smoother motion. Uses AMD FSR unless NVIDIA DLSS-G is selected and available.\n"
@@ -1030,9 +1029,7 @@ void Upscaling::DrawFrameGenerationSettings()
 					"Saved to the driver profile for Skyrim, replacing an NVIDIA App DLSS-G model override."));
 		}
 
-		bool fgForce = settings.frameGenerationForceEnable != 0;
-		if (ImGui::Checkbox(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), &fgForce))
-			settings.frameGenerationForceEnable = fgForce ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("force_enable_frame_generation"), "Allow frame generation below 120 Hz"), settings.frameGenerationForceEnable);
 		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::frameGenerationForceEnable,
 			T(TKEY("force_enable_frame_generation_tooltip"),
 				"Bypass the high-refresh-rate monitor check so Frame Generation can run on lower-Hz\n"
@@ -1098,9 +1095,7 @@ void Upscaling::DrawFrameGenerationSettings()
 			Util::Text::WrappedWarning("%s", T(TKEY("fg_dlssg_unavailable"), "DLSS-G is unavailable this session; AMD FSR is in use."));
 		ImGui::Text("%s", T(TKEY("fsr_frame_gen_fixed_multiplier"), "AMD FSR Frame Generation: Fixed 2x"));
 
-		bool flEnabled = settings.frameLimitMode != 0;
-		if (ImGui::Checkbox(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), &flEnabled))
-			settings.frameLimitMode = flEnabled ? 1 : 0;
+		Util::CheckboxFlag(T(TKEY("frame_limit_vrr"), "Limit FPS to display refresh rate"), settings.frameLimitMode);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("fg_fsr_frame_limit_tooltip"),
 				"Caps FSR's total FPS to the display refresh rate.\n"
@@ -1358,10 +1353,11 @@ void Upscaling::LoadSettings(json& o_json)
 	// Missing schema fields take the current default during deserialization, so legacy settings need an explicit migration version.
 	const bool hadFsr4SchemaVersion = o_json.contains("fsr4RuntimeSelectionSchemaVersion");
 	const uint previousDLSSGPreset = settings.dlssgPreset;
+	const auto previousTuning = settings.neuralRenderingTuning;
 	settings = o_json;
 	settings.neuralRenderingTuning.Sanitize();
 	settings.neuralRenderingContexts.Sanitize();
-	neuralRendering.ResetHistory();
+	neuralRendering.OnTuningReplaced(previousTuning, settings.neuralRenderingTuning);
 	if (!hadFsr4SchemaVersion)
 		settings.fsr4RuntimeSelectionSchemaVersion = 0;
 	if (settings.fsr4RuntimeSelectionSchemaVersion < kFsr4RuntimeSelectionSchemaVersion) {
@@ -1440,9 +1436,10 @@ void Upscaling::LoadSettings(json& o_json)
 void Upscaling::RestoreDefaultSettings()
 {
 	const uint previousDLSSGPreset = settings.dlssgPreset;
+	const auto previousTuning = settings.neuralRenderingTuning;
 	settings = {};
 	SyncDLSSGPresetDriverProfile(previousDLSSGPreset);
-	neuralRendering.ResetHistory();
+	neuralRendering.OnTuningReplaced(previousTuning, settings.neuralRenderingTuning);
 	foveatedRender.RestoreDefaultSettings();
 	ApplyOpenCompositeUpscalingBlocker(true);
 }
@@ -1566,18 +1563,13 @@ struct FaceGen_CopyRenderTarget
 {
 	static RE::NiTexture::RendererData* thunk(RE::BSGraphics::Renderer* a_renderer, RE::RENDER_TARGET a_target, D3D11_USAGE a_usage)
 	{
-		auto source = a_renderer->GetRuntimeData().renderTargets[a_target].texture;
+		auto source = REX::W32::AsReal(a_renderer->GetRuntimeData().renderTargets[a_target].texture);
 		if (!source) {
 			logger::error("[Upscaling] FaceGen texture copy skipped: missing source render target");
 			return nullptr;
 		}
 
-		// The render target manager is inline, while CommonLib's getter dereferences it.
-		static REL::Relocation<RE::BSGraphics::RenderTargetManager*> renderTargetManager{ REL::RelocationID(524970, 411451) };
-		constexpr size_t kVRRenderTargetPropertiesSize = 0x28;
-		const size_t propertyStride = globals::game::isVR ? kVRRenderTargetPropertiesSize : sizeof(RE::BSGraphics::RenderTargetProperties);
-		const auto& properties = *reinterpret_cast<const RE::BSGraphics::RenderTargetProperties*>(
-			renderTargetManager.address() + static_cast<size_t>(a_target) * propertyStride);
+		const auto& properties = RE::BSGraphics::RenderTargetManager::GetSingleton()->GetRenderTargetProperties(static_cast<std::uint32_t>(a_target));
 		using CreateTexture = RE::NiTexture::RendererData*(RE::BSGraphics::Renderer*, uint32_t, uint32_t, const void*, D3D11_USAGE, DXGI_FORMAT, bool);
 		static REL::Relocation<CreateTexture> createTexture{ REL::VariantID(75511, 77303, 0xDBFCF0) };
 		auto texture = createTexture(a_renderer, properties.width, properties.height, nullptr, a_usage, DXGI_FORMAT_R8G8B8A8_UNORM, false);
@@ -1917,8 +1909,12 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 					}
 				}
 			}
-			if (a_upscalemethod == UpscaleMethod::kFSR)
+			if (a_upscalemethod == UpscaleMethod::kFSR) {
+				// The probe creates a D3D12 device, so only FSR users may reach it.
+				const auto displaySize = perfMode.IsHookActive() ? perfMode.GetDisplayScreenSize() : globals::state->screenSize;
+				fidelityFX.ProbeRuntimeUpscalerUpgrade(static_cast<uint32_t>(Util::EyeWidth(displaySize.x)), static_cast<uint32_t>(displaySize.y));
 				fidelityFX.CreateFSRResources();
+			}
 		}
 
 		// Create new upscaling method resources
@@ -2439,9 +2435,6 @@ void Upscaling::SetupResources()
 		return;
 	}
 
-	const auto displaySize = perfMode.IsHookActive() ? perfMode.GetDisplayScreenSize() : globals::state->screenSize;
-	fidelityFX.ProbeRuntimeUpscalerUpgrade(static_cast<uint32_t>(Util::EyeWidth(displaySize.x)), static_cast<uint32_t>(displaySize.y));
-
 	QueryPerformanceFrequency(&qpf);
 
 	auto renderer = globals::game::renderer;
@@ -2652,8 +2645,6 @@ void Upscaling::PostDisplay()
 
 	if (d3d12SwapChainActive)
 		globals::features::hdrDisplay.SetUIBuffer();
-
-	globals::state->UpdateSharedData(false, false);
 }
 
 void Upscaling::TimerSleepQPC(int64_t targetQPC, int64_t frequency)
@@ -3653,12 +3644,8 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	upscaling.neuralRendering.DrawBeforeUpscaling(upscaling.loaded && upscaling.settings.neuralRenderingEnabled, upscaling.settings.neuralRenderingContexts, upscaling.settings.neuralRenderingTuning, uint32_t(a_target), nrRenderSize);
 	upscaling.neuralRendering.CaptureBeforeUpscaling();
 
-	upscaling.frameGenerationPrepared = false;
-	if (upscaling.ShouldPrepareFrameGeneration()) {
-		if (postProcessing.loaded)
-			postProcessing.ClearBorderMotionVectorsForFrameGen();
-		upscaling.frameGenerationPrepared = upscaling.CopySharedD3D12Resources();
-	}
+	const bool prepareFrameGeneration = upscaling.ShouldPrepareFrameGeneration();
+	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.CopySharedD3D12Resources();
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA) {
 		upscaling.PerformUpscaling();

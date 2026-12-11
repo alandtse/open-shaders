@@ -7,10 +7,13 @@
 #include "Hooks.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
+#include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "OSAPI/OSPluginApi.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/EditorIDCache.h"
 #include "Utils/FileSystem.h"
 #include "Utils/VersionGate.h"
 #include "VRAPI/CSpluginapi.h"
@@ -77,6 +80,13 @@ SKSE_PLUGIN_QUERY(const SKSE::QueryInterface*, SKSE::PluginInfo* pluginInfo)
 	return true;
 }
 
+// SKSE keeps one listener per plugin handle, so CSAP and OSAP share this callback.
+void PluginApiMessageHandler(SKSE::MessagingInterface::Message* message)
+{
+	CSPluginAPI::ModMessageHandler(message);
+	OSPluginAPI::ModMessageHandler(message);
+}
+
 void MessageHandler(SKSE::MessagingInterface::Message* message)
 {
 	switch (message->type) {
@@ -84,7 +94,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			// Null sender: consumer plugins dispatch the interface request to us by name.
 			auto messaging = SKSE::GetMessagingInterface();
-			if (!messaging || !messaging->RegisterListener(nullptr, CSPluginAPI::ModMessageHandler))
+			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
 				logger::info("Registered Community Shaders API message listener during PostLoad");
@@ -94,6 +104,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
+			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;
@@ -103,6 +114,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				Deferred::Hooks::Install();
 				Hooks::Install();
+				Util::EditorIDCache::Install();
 				EngineFix::InstallOnPostPostLoadFixes();
 				FrameAnnotations::OnPostPostLoad();
 
@@ -111,6 +123,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					logger::info("FlatMapMarkersSSE detected, treating the world map as flat art");
 
 				auto shaderCache = globals::shaderCache;
+
+				globals::menu->RegisterPluginActions();
+				for (auto* feature : Feature::GetFeatureList())
+					feature->RegisterUxActions();
 
 				// Run feature PostPostLoad() first so features can disable themselves if needed
 				Feature::ForEachLoadedFeature("PostPostLoad", [](Feature* feature) { feature->PostPostLoad(); });
@@ -133,6 +149,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			if (errors.empty()) {
 				globals::OnDataLoaded();
+				Feature::RegisterSceneTransitionEvents();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -164,6 +181,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
+			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });
 			break;
@@ -174,7 +192,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 bool Load()
 {
 	if (REL::Module::IsVR()) {  // Pre-ReInit check; globals::game::isVR not populated yet
-		REL::IDDB::get().IsVRAddressLibraryAtLeastVersion("0.282.0", true);
+		REL::IDDB::get().IsVRAddressLibraryAtLeastVersion("0.311.0", true);
 	}
 
 	auto privateProfileRedirectorVersion = Util::GetDllVersion(L"Data/SKSE/Plugins/PrivateProfileRedirector.dll");
@@ -216,7 +234,7 @@ bool Load()
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
 
-	for (const auto& plugin : Compatibility::incompatiblePlugins) {
+	for (const auto& plugin : Compatibility::GetIncompatiblePlugins()) {
 		if (std::filesystem::exists(plugin.dll)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
 			auto errorMessage = plugin.reason.empty() ?
@@ -227,13 +245,16 @@ bool Load()
 		}
 	}
 
-	for (const auto& plugin : Compatibility::outdatedPlugins) {
+	for (const auto& plugin : Compatibility::GetOutdatedPlugins()) {
+		if (!std::filesystem::exists(plugin.dll))
+			continue;
 		const auto version = Util::GetDllVersion(plugin.dll);
-		if (Util::IsBelowMinimum(version, plugin.minimumVersion)) {
+		if (Util::IsBelowMinimum(version, plugin.minimumVersion, plugin.blockUnreadableVersion)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
+			const auto versionString = version ? version->string(".") : "<unknown>"s;
 			auto errorMessage = plugin.reason.empty() ?
-			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
-			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", version->string("."), dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
+			                        std::format("Incompatible version {} of {} detected ({} or newer required). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), Plugin::DISPLAY_NAME) :
+			                        std::format("Incompatible version {} of {} detected ({} or newer required; {}). Update or remove it to use {}.", versionString, dllName, plugin.minimumVersion.string("."), plugin.reason, Plugin::DISPLAY_NAME);
 			logger::error("{}", errorMessage);
 			errors.push_back(errorMessage);
 		}

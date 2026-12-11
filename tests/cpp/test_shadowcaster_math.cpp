@@ -36,7 +36,6 @@ using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
 using ShadowCasterManager::ObjectMotion;
 using ShadowCasterManager::ObjectMovingUntil;
-using ShadowCasterManager::PlayerProtectionCap;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
@@ -57,6 +56,20 @@ namespace
 	{
 		return texels / kShadowSizeToTexels;
 	}
+}
+
+TEST_CASE("Point shadow atlas resizes preserve authored bias and small-tile protection", "[scm][atlas]")
+{
+	using namespace ShadowCasterManager;
+	for (const float scale : { kTileScaleFull, kTileScaleHalf, kTileScaleQuarter, kTileScaleEighth, kTileScaleSixteenth }) {
+		CAPTURE(scale);
+		const float authoredBias = 25.0f * kShadowDepthBiasUnit;
+		REQUIRE(PointShadowBiasForUpload(authoredBias, scale) / scale == Approx(authoredBias));
+		REQUIRE(PointShadowBiasForUpload(kShadowDepthBiasUnit, scale) == kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.5f * kShadowDepthBiasUnit, scale) == 0.5f * kShadowDepthBiasUnit);
+		REQUIRE(PointShadowBiasForUpload(0.0f, scale) == 0.0f);
+	}
+	REQUIRE(PointShadowBiasForUpload(2.0f * kShadowDepthBiasUnit, kTileScaleQuarter) == kShadowDepthBiasUnit);
 }
 
 TEST_CASE("TileScaleTarget picks the smallest class meeting the target", "[scm]")
@@ -443,6 +456,16 @@ TEST_CASE("ShadowFadeAlpha caps the fade-in by the fade-out", "[scm]")
 	REQUIRE(ShadowFadeAlpha(10.2, 10.0, 10.1, fadeIn, fadeOut) == Approx(0.8f));
 }
 
+TEST_CASE("Only depth published to the sampled tile advances the player pose", "[scm]")
+{
+	using ShadowCasterManager::SampledCasterFrameAfterDraw;
+	REQUIRE(SampledCasterFrameAfterDraw(14, 15, true, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, true) == 14);
+	REQUIRE(SampledCasterFrameAfterDraw(14, -1, false, false) == -1);
+	REQUIRE(SampledCasterFrameAfterDraw(14, 17, false, true) == 17);
+	REQUIRE(SampledCasterFrameAfterDraw(-1, 18, false, false) == 18);
+}
+
 TEST_CASE("ResumedFadeStart continues from the strength shown", "[scm]")
 {
 	constexpr float duration = 0.25f;
@@ -530,10 +553,16 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
 }
 
-TEST_CASE("PlayerProtectionCap leaves half the slots to the lights in view", "[scm]")
+TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")
 {
-	REQUIRE(PlayerProtectionCap(16) == 8);
-	REQUIRE(PlayerProtectionCap(127) == 63);
-	REQUIRE(PlayerProtectionCap(1) == 1);
-	REQUIRE(PlayerProtectionCap(0) == 1);
+	using namespace ShadowCasterManager;
+	const auto refreshed = FrameAfterCasterRefresh(42);
+	REQUIRE(refreshed < 0);
+	REQUIRE_FALSE(DeferNewShadowLight(refreshed, false, false));
+	REQUIRE(FrameAfterCasterRefresh(refreshed) == refreshed);
+	const auto undrawn = FrameAfterCasterRefresh(-1);
+	REQUIRE(undrawn == -1);
+	REQUIRE(DeferNewShadowLight(undrawn, false, false));
+	REQUIRE_FALSE(DeferNewShadowLight(undrawn, true, false));
+	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
 }

@@ -70,8 +70,7 @@ public:
 	{
 		// If using a fallback ID, retry getting the real EditorID
 		if (isFallbackEditorID && form) {
-			const char* editorID = form->GetFormEditorID();
-			if (editorID && editorID[0] != '\0') {
+			if (auto editorID = Util::GetFormEditorID(form); !editorID.empty()) {
 				cachedEditorID = editorID;
 				isFallbackEditorID = false;
 				return editorID;
@@ -118,7 +117,7 @@ public:
 	}
 
 	/** @brief Cache the editor ID and save key from the form for fast subsequent lookups. */
-	void CacheFormData(Util::FormEditorIDIndex* editorIDs = nullptr)
+	void CacheFormData()
 	{
 		if (!form) {
 			cachedEditorID = "Invalid";
@@ -131,7 +130,7 @@ public:
 		cachedSaveKey = Util::GetFormFileKey(form);
 
 		// Try to resolve EditorID via shared utility
-		std::string editorId = Util::GetFormEditorID(form, editorIDs);
+		std::string editorId = Util::GetFormEditorID(form);
 		if (!editorId.empty()) {
 			cachedEditorID = editorId;
 			isFallbackEditorID = false;
@@ -229,7 +228,7 @@ public:
 		Preset,
 		Saved
 	};
-	/** @brief Whether the selected source supplies this record. */
+	/** @brief Whether the selected restore action is available for this record. */
 	bool HasSettingsSource(SettingsSource source) const;
 	/** @brief Restores this record from one source without writing any files. */
 	void RestoreSettings(SettingsSource source);
@@ -266,6 +265,8 @@ public:
 
 	/** @brief Restore original game values; editable widgets override the loading fallback. */
 	virtual void RevertChanges() { LoadSettings(); }
+	/** @brief Whether reverting would change the edited record. */
+	virtual bool CanRevertChanges() const { return false; }
 
 	/** @brief Returns true if the widget has unsaved modifications relative to its saved file. */
 	virtual bool HasUnsavedChanges() const { return false; }
@@ -553,6 +554,7 @@ public:
 		TrackEdits();
 	}
 	bool HasUnsavedChanges() const override { return !(settings == originalSettings); }
+	bool CanRevertChanges() const override { return !(settings == vanillaSettings); }
 	UndoHistory::SnapshotPtr CaptureEdits() const override { return UndoHistory::Capture(settings); }
 	void RestoreEdits(const UndoHistory::Snapshot& snapshot) override
 	{
