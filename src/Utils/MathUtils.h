@@ -98,6 +98,12 @@ namespace Util
 		return a_tau > T(0) ? T(1) - std::exp(-a_deltaTime / a_tau) : T(1);
 	}
 
+	/** @brief True when @p a_lhs and @p a_rhs are finite and strictly within @p a_epsilon. */
+	[[nodiscard]] inline bool ApproxEqual(float a_lhs, float a_rhs, float a_epsilon = 0.001f) noexcept
+	{
+		return std::isfinite(a_lhs) && std::isfinite(a_rhs) && std::abs(a_lhs - a_rhs) < a_epsilon;
+	}
+
 	/** @brief True when every component of the vector is finite. */
 	[[nodiscard]] inline bool IsFinite(const DirectX::SimpleMath::Vector3& a_value) noexcept
 	{

@@ -24,6 +24,7 @@
 #include "Utils/BootSnapshot.h"
 #include "Utils/ControlValue.h"
 #include "Utils/Input.h"
+#include "Utils/PresetHelpers.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/ShaderCacheClearScope.h"
 #include "Utils/StringUtils.h"
@@ -1163,6 +1164,40 @@ namespace Util
 		if (!SettingsControl::IsReplicating())
 			CommitDisplayedValue(*storedValue, shownIndex, displayIndex, [&values](int index) { return values[index]; });
 		return true;
+	}
+
+	/** @brief Draws a preset dropdown showing @p a_customLabel when @p a_currentIndex is out of range, calling @p a_onSelect with the picked index. */
+	template <class NameFn, class ApplyFn>
+	bool DrawPresetCombo(const char* a_label, int a_currentIndex, int a_presetCount, NameFn&& a_getName, const char* a_customLabel, ApplyFn&& a_onSelect)
+	{
+		const char* preview = (a_currentIndex >= 0 && a_currentIndex < a_presetCount) ? a_getName(a_currentIndex) : a_customLabel;
+		bool changed = false;
+		if (ImGui::BeginCombo(a_label, preview)) {
+			for (int i = 0; i < a_presetCount; ++i) {
+				const bool selected = i == a_currentIndex;
+				if (RoundedSelectable(a_getName(i), selected)) {
+					a_onSelect(i);
+					changed = true;
+				}
+				if (selected)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		return changed;
+	}
+
+	/** @brief Convenience overload of DrawPresetCombo taking a span of preset labels. */
+	template <class ApplyFn>
+	bool DrawPresetCombo(const char* a_label, int a_currentIndex, std::span<const char* const> a_labels, const char* a_customLabel, ApplyFn&& a_onSelect)
+	{
+		return DrawPresetCombo(
+			a_label,
+			a_currentIndex,
+			static_cast<int>(a_labels.size()),
+			[&](int index) { return a_labels[static_cast<size_t>(index)]; },
+			a_customLabel,
+			static_cast<ApplyFn&&>(a_onSelect));
 	}
 	const void* GetActiveControlStorageAddress();
 	/** @brief Main viewport size multiplied by scale. */
