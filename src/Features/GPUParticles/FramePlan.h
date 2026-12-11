@@ -88,13 +88,11 @@ namespace GPUParticlesRuntime
 	};
 
 	/**
-	 * @brief Fills @p a_out from every active or draining instance and advances each one's spawn carry, burst and last position.
-	 * @param a_hostPosition Called as (const InstanceRecord&, float[3]) for an instance that follows a host; false means the host is gone.
-	 * @param a_spawnBudget The most particles the whole frame may spawn; what a burst loses to it stays queued.
+	 * @brief Fills @p a_out from every active or draining instance and advances each one's spawn carry and last position.
+	 * @param a_spawnBudget The most particles the whole frame may spawn; what an instance loses to it is not carried over.
 	 */
-	template <class HostPosition>
-	void BuildFramePlan(RuntimeKernel& a_kernel, std::span<const EmitterParams> a_params, uint32_t a_deadCountBase, float a_simDt, bool a_paused,
-		uint32_t a_spawnBudget, HostPosition&& a_hostPosition, std::vector<PendingSlabClear>& a_outClears, FramePlan& a_out)
+	inline void BuildFramePlan(RuntimeKernel& a_kernel, std::span<const EmitterParams> a_params, uint32_t a_deadCountBase, float a_simDt, bool a_paused,
+		uint32_t a_spawnBudget, FramePlan& a_out)
 	{
 		a_out.instances.clear();
 		a_out.prefix.clear();
@@ -102,22 +100,14 @@ namespace GPUParticlesRuntime
 		a_out.totalSpawns = 0;
 		const bool advance = !a_paused && a_simDt > 0.0f;
 
-		for (size_t index = 0; index < a_kernel.Live().size();) {
-			const uint32_t slot = a_kernel.Live()[index];
+		for (const uint32_t slot : a_kernel.Live()) {
 			auto& record = a_kernel.Record(slot);
-			const bool emits = record.state == InstanceState::Active;
-			if ((!emits && record.state != InstanceState::Draining) || !record.slab.valid || record.archetypeIndex >= a_params.size()) {
-				++index;
+			if ((record.state != InstanceState::Active && record.state != InstanceState::Draining) || !record.slab.valid ||
+				record.archetypeIndex >= a_params.size())
 				continue;
-			}
 
-			float position[3] = { record.worldPos[0], record.worldPos[1], record.worldPos[2] };
-			if (emits && !record.UsesOwnPosition() && !a_hostPosition(record, position)) {
-				a_kernel.MarkHostLost(record.token, a_outClears);
-				if (index < a_kernel.Live().size() && a_kernel.Live()[index] != slot)
-					continue;
-			}
-			const bool spawning = advance && record.state == InstanceState::Active && record.active;
+			const float* position = record.worldPos;
+			const bool spawning = advance && record.state == InstanceState::Active;
 			const float* previous = record.hasLastWorldPos ? record.lastWorldPos : position;
 			const auto& params = a_params[record.archetypeIndex];
 			const uint32_t row = static_cast<uint32_t>(a_out.instances.size());
@@ -136,10 +126,8 @@ namespace GPUParticlesRuntime
 				a_out.chunks.push_back({ record.slab.slotBase + base, row });
 
 			if (spawning) {
-				const auto step = NextSpawn(params.rate, record.rateScale, a_simDt, record.spawnCarry, params.maxPerFrame, record.pendingBurstCount,
-					record.slab.quota);
+				const auto step = NextSpawn(params.rate, 1.0f, a_simDt, record.spawnCarry, params.maxPerFrame, 0, record.slab.quota);
 				const uint32_t granted = std::min(step.count, a_spawnBudget - a_out.totalSpawns);
-				record.pendingBurstCount = std::min(record.pendingBurstCount, step.count - granted);
 				record.spawnCarry = step.carry;
 				if (granted != 0) {
 					a_out.prefix.push_back({ a_out.totalSpawns + granted, a_out.totalSpawns, row, granted });
@@ -147,10 +135,9 @@ namespace GPUParticlesRuntime
 				}
 			}
 			if (advance) {
-				std::ranges::copy(position, record.lastWorldPos);
+				std::ranges::copy(position, position + 3, record.lastWorldPos);
 				record.hasLastWorldPos = true;
 			}
-			++index;
 		}
 	}
 }

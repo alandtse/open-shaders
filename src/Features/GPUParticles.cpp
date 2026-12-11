@@ -79,7 +79,7 @@ void GPUParticles::SetupResources()
 	DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, noDepth.put()));
 	Util::SetResourceName(noDepth.get(), "GPUParticles::NoDepth");
 
-	kernel.ConfigurePool(0, kSuperblocks, 0, {});
+	kernel.ConfigurePool(0, kSuperblocks, 0);
 	LoadEmitters();
 	CompileShaders();
 }
@@ -181,7 +181,7 @@ void GPUParticles::EarlyPrepass()
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
 	if (kernel.Live().empty() && clears.empty() && !wipe)
 		return;
-	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, [](const GPUParticlesRuntime::InstanceRecord&, float*) { return false; }, clears, plan);
+	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, plan);
 
 	CS_GPU_PASS("GPUParticles::Update");
 	auto context = globals::d3d::context;

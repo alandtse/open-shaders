@@ -1,12 +1,9 @@
 #include "Features/GPUParticles/EmissionMath.h"
-#include "Features/GPUParticles/RuntimeKernel.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
 #include <limits>
-#include <memory>
-#include <vector>
 
 using namespace GPUParticlesRuntime;
 
@@ -51,33 +48,4 @@ TEST_CASE("GPU particle spawn survives hostile rates", "[gpuparticles][emission]
 	}
 	CHECK(NextSpawn(5.0f, 1.0f, 1.0f, nan, 64, 0, 4096).count == 5);
 	CHECK(NextSpawn(5.0f, 1.0f, -1.0f, 0.0f, 64, 0, 4096).count == 0);
-}
-
-TEST_CASE("GPU particle position override pins an attached instance", "[gpuparticles][emission]")
-{
-	RuntimeKernel kernel{ 4 };
-	kernel.ConfigurePool(0, 2, 0, {});
-	kernel.ResetAll(std::make_shared<const ArchetypeRegistry>(std::vector<ArchetypeSummary>{ { .name = "Glow", .requestedQuota = 64 } }));
-	std::vector<PendingSlabClear> clears;
-	kernel.ConsumeAndAdvance(0.0f, false, clears);
-
-	const auto token = kernel.Spawn({ .presetName = "Glow", .hostKind = HostKind::ObjectRefNode, .targetHandle = 5, .nodeName = "NPC Head" });
-	kernel.ConsumeAndAdvance(0.016f, false, clears);
-	const auto* record = kernel.Find(token);
-	REQUIRE(record);
-	CHECK_FALSE(record->UsesOwnPosition());
-	CHECK(record->nodeNameHash == HashTag("NPC Head"));
-
-	REQUIRE(kernel.SetOverrides(token, { .fields = DynamicOverrides::kTint }));
-	kernel.ConsumeAndAdvance(0.016f, false, clears);
-	CHECK_FALSE(record->UsesOwnPosition());
-
-	REQUIRE(kernel.SetOverrides(token, { .fields = DynamicOverrides::kPosition, .worldPos = { 1.0f, 2.0f, 3.0f } }));
-	kernel.ConsumeAndAdvance(0.016f, false, clears);
-	CHECK(record->UsesOwnPosition());
-	CHECK(record->worldPos[2] == 3.0f);
-
-	REQUIRE(kernel.SetOverrides(token, { .fields = DynamicOverrides::kTint | DynamicOverrides::kPosition, .worldPos = { NAN, 0.0f, 0.0f } }));
-	kernel.ConsumeAndAdvance(0.016f, false, clears);
-	CHECK(record->worldPos[0] == 1.0f);
 }
