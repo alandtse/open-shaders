@@ -114,6 +114,38 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	}
 	GroupMemoryBarrierWithGroupSync();
 
+	// All group barriers have completed. Clearing a tile always writes zero.
+	[branch] if (clear) {
+		Field[texel] = 0.0;
+		return;
+	}
+
+	const bool seed = fresh && (flags & FLAG_SEED) != 0 && Options.z > 0.5;
+	float2 previous = 0.0;
+	[branch] if (!fresh)
+		previous = BeforeAt(int2(texel));
+
+	uint candidates = 0;
+	[unroll] for (uint wordIndex = 0; wordIndex < STAMP_WORDS; ++wordIndex)
+		candidates |= gsHits[wordIndex];
+
+	// No stamp can write this group. A zero history stays zero unless
+	// coarse seeding or repose from a nonzero neighbour can contribute.
+	[branch] if (candidates == 0 && !seed && all(previous == 0.0)) {
+		bool empty = true;
+		[branch] if (!fresh && Options.w > 0.0) {
+			const int2 p = int2(texel);
+			empty = all(BeforeAt(p + int2(-1, 0)) == 0.0) &&
+			        all(BeforeAt(p + int2(1, 0)) == 0.0) &&
+			        all(BeforeAt(p + int2(0, -1)) == 0.0) &&
+			        all(BeforeAt(p + int2(0, 1)) == 0.0);
+		}
+		[branch] if (empty) {
+			Field[texel] = 0.0;
+			return;
+		}
+	}
+
 	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	bool blanketKnown;
 	float procedural;
@@ -126,31 +158,28 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	float rimKeep = 0.0;
 	float terrainSlope = 0.0;
 	float terrainRepose = 0.0;
-	float terrainRimLimit = 0.0;
 	[unroll] for (uint kind = 0; kind < 7; ++kind)
 	{
-		const float weight = SDMaterialWeight(material, kind) * SurfaceResponse[kind].x;
+		const float materialWeight = SDMaterialWeight(material, kind);
+		const float4 response = SurfaceResponse[kind];
+		const float weight = materialWeight * response.x;
 		weightSum += weight;
-		terrainKeep += weight * SurfaceResponse[kind].w;
-		const float rimWeight = SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
+		terrainKeep += weight * response.w;
+		const float rimWeight = response.x > 0.0 ? materialWeight * response.z : 0.0;
 		rimWeightSum += rimWeight;
-		rimKeep += rimWeight * SurfaceResponse[kind].w;
+		rimKeep += rimWeight * response.w;
 		terrainSlope += weight * (kind == 0 ? Shape.w : GroundReposeSlope[kind]);
 		terrainRepose += weight * GroundReposeRate[kind];
-		terrainRimLimit += SurfaceResponse[kind].x > 0.0 ? SDMaterialWeight(material, kind) * SurfaceResponse[kind].z : 0.0;
 	}
 	const float invWeight = weightSum > 0.0 ? rcp(weightSum) : 0.0;
 	const float2 retention = float2(SurfaceResponse[0].w, terrainKeep * invWeight);
 	const float rimRetention = rimWeightSum > 0.0 ? rimKeep / rimWeightSum : 0.0;
 	float2 height = 0.0;
-	if (!clear) {
-		if (!fresh) {
-			height = BeforeAt(int2(texel));
-			height *= float2(retention.x, height.y > 0.0 ? rimRetention : retention.y);
-		} else if ((flags & FLAG_SEED) != 0 && Options.z > 0.5) {
-			const float2 coarseCell = SDWrappedGridCell(windowPosition + Coarse.xy, float2(OriginCell.zw), (1.0 / Coarse.z), FIELD_TEXELS);
-			height = CoarseField.SampleLevel(FieldSampler, SDGridUV(coarseCell, 1.0 / FIELD_TEXELS), 0);
-		}
+	if (!fresh) {
+		height = previous * float2(retention.x, previous.y > 0.0 ? rimRetention : retention.y);
+	} else if (seed) {
+		const float2 coarseCell = SDWrappedGridCell(windowPosition + Coarse.xy, float2(OriginCell.zw), (1.0 / Coarse.z), FIELD_TEXELS);
+		height = CoarseField.SampleLevel(FieldSampler, SDGridUV(coarseCell, 1.0 / FIELD_TEXELS), 0);
 	}
 
 	// Do not reinterpret signed flat prints as raised-blanket history (or vice versa).
@@ -302,6 +331,6 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		height.x = raise > 0.0 ? max(height.x, -raise) : 0.0;
 	else if (BlanketShape.x <= 0.0)
 		height.x = 0.0;
-	height.y = clamp(height.y, -64.0 * (1.0 + Shape.z) * weightSum, 64.0 * (1.0 + Shape.y) * terrainRimLimit);
-	Field[texel] = clear ? float2(0.0, 0.0) : height;
+	height.y = clamp(height.y, -64.0 * (1.0 + Shape.z) * weightSum, 64.0 * (1.0 + Shape.y) * rimWeightSum);
+	Field[texel] = height;
 }

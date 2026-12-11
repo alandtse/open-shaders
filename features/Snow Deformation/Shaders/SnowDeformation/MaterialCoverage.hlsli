@@ -35,12 +35,25 @@ SDMaterial SDMaterialAt(float2 relative, float enabled, SamplerState materialSam
 	float4 first, second;
 	if (diagonal == 1u || diagonal == 2u) {
 		float4 w;
-		if (diagonal == 1u)
-			w = f.x >= f.y ? float4(1.0 - f.x, f.x - f.y, 0.0, f.y) : float4(1.0 - f.y, 0.0, f.y - f.x, f.x);
-		else
-			w = f.x + f.y <= 1.0 ? float4(1.0 - f.x - f.y, f.x, f.y, 0.0) : float4(0.0, 1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
-		first = MaterialWeights0.Load(int3(origin, 0)) * w.x + MaterialWeights0.Load(int3(origin + int2(1, 0), 0)) * w.y + MaterialWeights0.Load(int3(origin + int2(0, 1), 0)) * w.z + MaterialWeights0.Load(int3(origin + 1, 0)) * w.w;
-		second = MaterialWeights1.Load(int3(origin, 0)) * w.x + MaterialWeights1.Load(int3(origin + int2(1, 0), 0)) * w.y + MaterialWeights1.Load(int3(origin + int2(0, 1), 0)) * w.z + MaterialWeights1.Load(int3(origin + 1, 0)) * w.w;
+		uint omitted;
+		if (diagonal == 1u) {
+			const bool lower = f.x >= f.y;
+			w = lower ? float4(1.0 - f.x, f.x - f.y, 0.0, f.y) : float4(1.0 - f.y, 0.0, f.y - f.x, f.x);
+			omitted = lower ? 2u : 1u;
+		} else {
+			const bool lower = f.x + f.y <= 1.0;
+			w = lower ? float4(1.0 - f.x - f.y, f.x, f.y, 0.0) : float4(0.0, 1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
+			omitted = lower ? 3u : 0u;
+		}
+		// Each triangle has exactly one unused corner. Keep the other
+		// three in the original accumulation order (00, 10, 01, 11).
+		const uint3 v = uint3(omitted == 0u ? 1u : 0u, omitted <= 1u ? 2u : 1u, omitted <= 2u ? 3u : 2u);
+		const int3 p0 = int3(origin + int2(v.x & 1u, v.x >> 1u), 0);
+		const int3 p1 = int3(origin + int2(v.y & 1u, v.y >> 1u), 0);
+		const int3 p2 = int3(origin + int2(v.z & 1u, v.z >> 1u), 0);
+		const float3 weights = float3(w[v.x], w[v.y], w[v.z]);
+		first = MaterialWeights0.Load(p0) * weights.x + MaterialWeights0.Load(p1) * weights.y + MaterialWeights0.Load(p2) * weights.z;
+		second = MaterialWeights1.Load(p0) * weights.x + MaterialWeights1.Load(p1) * weights.y + MaterialWeights1.Load(p2) * weights.z;
 	} else {
 		// Healed quads deliberately use the same bilinear interpolation as LandscapeSeams.
 		first = MaterialWeights0.SampleLevel(materialSampler, uv, 0);
