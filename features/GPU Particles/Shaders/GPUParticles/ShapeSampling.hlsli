@@ -1,8 +1,8 @@
 #ifndef GPU_PARTICLES_SHAPE_SAMPLING_HLSLI
 #define GPU_PARTICLES_SHAPE_SAMPLING_HLSLI
 
-#include "/Shaders/Common/Math.hlsli"
-#include "/Shaders/Common/Random.hlsli"
+#include "Common/Math.hlsli"
+#include "Common/Random.hlsli"
 
 /// Emitter shape sizes in the emitter's local frame; cones and cylinders run from the origin along +Z.
 struct GPUParticlesShape

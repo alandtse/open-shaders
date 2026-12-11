@@ -286,7 +286,7 @@ void GPUParticles::RegisterUxActions()
 	});
 }
 
-void GPUParticles::OnBeforePostProcessing(RE::RENDER_TARGET a_renderTarget)
+void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 {
 	if (a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !*globals::game::perFrame)
 		return;

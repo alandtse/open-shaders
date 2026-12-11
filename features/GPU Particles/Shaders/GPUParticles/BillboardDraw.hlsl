@@ -1,6 +1,6 @@
-#include "/Shaders/Common/FrameBuffer.hlsli"
-#include "/Shaders/Common/ReverseZ.hlsli"
-#include "/Shaders/GPUParticles/Common.hlsli"
+#include "Common/FrameBuffer.hlsli"
+#include "Common/ReverseZ.hlsli"
+#include "GPUParticles/Common.hlsli"
 
 /// One instance row's look over life; mirrored by GPUParticles::InstanceLook in C++ (96 bytes).
 struct InstanceLook

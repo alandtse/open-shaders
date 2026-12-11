@@ -1,4 +1,4 @@
-#include "/Shaders/GPUParticles/Common.hlsli"
+#include "GPUParticles/Common.hlsli"
 
 RWStructuredBuffer<ParticleData> Particles : register(u0);
 RWStructuredBuffer<uint> DeadList : register(u1);
