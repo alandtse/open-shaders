@@ -23,3 +23,8 @@
 {
 	CheckShallowWeightBounds();
 }
+
+/// @tags water, shallow-surface
+[numthreads(1, 1, 1)] void TestShallowReverseSurfaceComposition() {
+	CheckShallowSurfaceComposition();
+}

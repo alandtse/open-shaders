@@ -11,6 +11,18 @@ namespace WaterShallowSurface
 	static const float CullFadeRange = 2048.0;
 	static const float MinimumRange = 1e-4;
 
+	float3 GetSurfaceColor(float3 materialColor, float3 reflectionColor, float reflectionWeight,
+		float3 sunColor, float sunWeight)
+	{
+		return lerp(materialColor, reflectionColor, reflectionWeight) + sunColor * sunWeight;
+	}
+
+	float3 CompositeSurfaceLayer(float3 refractionColor, float3 waterColor, float waterOpacity,
+		float3 surfaceColor, float layerWeight)
+	{
+		return lerp(lerp(refractionColor, waterColor, waterOpacity), surfaceColor, layerWeight);
+	}
+
 	bool IsSceneDepthValid(float rawDepth, float emptyDepth)
 	{
 		return FloatBits::IsFinite(rawDepth) && rawDepth >= 0.0 && rawDepth <= 1.0 &&

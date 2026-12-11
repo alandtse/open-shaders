@@ -1,6 +1,26 @@
 #include "/Shaders/Common/WaterShallowSurfaceMath.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
+void CheckShallowSurfaceComposition()
+{
+	const float3 unitSurface = WaterShallowSurface::GetSurfaceColor(1.0.xxx, 1.0.xxx, 0.25, 0.0.xxx, 1.0);
+	ASSERT(IsTrue, all(unitSurface == 1.0));
+	ASSERT(IsTrue, all(abs(WaterShallowSurface::CompositeSurfaceLayer(1.0.xxx, 1.0.xxx, 0.1, unitSurface, 0.25) - 1.0) < 1e-6));
+
+	const float3 materialSurface = WaterShallowSurface::GetSurfaceColor(1.0.xxx, 0.0.xxx, 0.0, 0.0.xxx, 1.0);
+	ASSERT(IsTrue, all(abs(WaterShallowSurface::CompositeSurfaceLayer(0.0.xxx, 1.0.xxx, 0.1, materialSurface, 0.25) - 0.325) < 1e-6));
+	ASSERT(IsTrue, all(WaterShallowSurface::CompositeSurfaceLayer(0.25.xxx, 0.75.xxx, 0.5, materialSurface, 0.0) == 0.5));
+
+	const float3 reflectionSurface = WaterShallowSurface::GetSurfaceColor(0.0.xxx, 1.0.xxx, 0.25, 0.0.xxx, 1.0);
+	ASSERT(IsTrue, all(reflectionSurface == 0.25));
+	const float3 sunSurface = WaterShallowSurface::GetSurfaceColor(0.0.xxx, 0.0.xxx, 0.25, 1.0.xxx, 0.5);
+	ASSERT(IsTrue, all(sunSurface == 0.5));
+	ASSERT(IsTrue, all(abs(WaterShallowSurface::CompositeSurfaceLayer(0.0.xxx, 0.0.xxx, 0.001, sunSurface, 0.25) - 0.125) < 1e-6));
+
+	const float3 fullyFoggedSurface = 0.5.xxx;
+	ASSERT(IsTrue, all(WaterShallowSurface::CompositeSurfaceLayer(fullyFoggedSurface, fullyFoggedSurface, 0.1, fullyFoggedSurface, 0.25) == fullyFoggedSurface));
+}
+
 void CheckShallowDepthClassification()
 {
 	const float farDepth = FrameBuffer::FarPlaneDepth();
