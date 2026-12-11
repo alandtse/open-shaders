@@ -1733,11 +1733,11 @@ namespace ShadowCasterManager
 				// otherwise bakes every light in the same few frames and
 				// starves the redraw budget. Deferred bakes stay queued; with
 				// no valid seed the light renders full instead.
-				// A light owing a body a fresh pose defers its bake only while a cached seed still fits and no static change is
-				// confirmed, or a body that never stops would keep a removed object's shadow.
 				const bool seedFits = staticValid && !st->bakeStale && SplitPoseMatches(light, *st);
 				if (mode == CasterPass::StaticOnly &&
-					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u || (slotInRange && NeedsPose(s_lights.Lights[slotIndex]) && seedFits && st->mismatchStreak < kMismatchesToRebake))) {
+					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u ||
+						(slotInRange && DefersBakeForPose(NeedsPose(s_lights.Lights[slotIndex]), NeedsPlayerPose(s_lights.Lights[slotIndex]), seedFits,
+											st->mismatchStreak >= kMismatchesToRebake)))) {
 					st->bakeQueued = true;
 					if (seedFits) {
 						mode = CasterPass::DynamicOnly;

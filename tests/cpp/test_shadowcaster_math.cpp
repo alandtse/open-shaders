@@ -598,3 +598,17 @@ TEST_CASE("A caster refresh preserves redraw admission while its shadow content 
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, true, false));
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
 }
+
+TEST_CASE("DefersBakeForPose keeps a moving body's pose fresh without hiding a static change", "[scm][split]")
+{
+	using ShadowCasterManager::DefersBakeForPose;
+	// A fitting seed serves any body until a static change is confirmed.
+	REQUIRE(DefersBakeForPose(true, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(true, true, true, true));
+	// With no seed only the player's pose holds the bake back.
+	REQUIRE(DefersBakeForPose(true, true, false, false));
+	REQUIRE(DefersBakeForPose(true, true, false, true));
+	REQUIRE_FALSE(DefersBakeForPose(true, false, false, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, false, false));
+}

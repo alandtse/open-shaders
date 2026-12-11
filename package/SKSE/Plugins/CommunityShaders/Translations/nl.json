@@ -2033,7 +2033,7 @@
     "feature.light_limit_fix.promote_normal_to_shadow": "",
     "feature.light_limit_fix.promote_normal_to_shadow_tooltip": "",
     "feature.light_limit_fix.protect_player_shadows": "Schaduwen op de speler beschermen",
-    "feature.light_limit_fix.protect_player_shadows_tooltip": "Geeft alle lichten die de speler bereiken voorrang en laat ze het\nhertekenbudget overschrijden, zodat schaduwen op de speler niet flikkeren.\nKost GPU-tijd wanneer veel lichten de speler omringen.",
+    "feature.light_limit_fix.protect_player_shadows_tooltip": "",
     "feature.light_limit_fix.redraw_budget_ms": "",
     "feature.light_limit_fix.redraw_budget_ms_tooltip": "",
     "feature.light_limit_fix.redraw_due_gate_enabled": "",

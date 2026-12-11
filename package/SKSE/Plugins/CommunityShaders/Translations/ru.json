@@ -2033,7 +2033,7 @@
     "feature.light_limit_fix.promote_normal_to_shadow": "",
     "feature.light_limit_fix.promote_normal_to_shadow_tooltip": "",
     "feature.light_limit_fix.protect_player_shadows": "Защищать тени на игроке",
-    "feature.light_limit_fix.protect_player_shadows_tooltip": "Даёт приоритет источникам света, достигающим игрока, и разрешает им\nпревышать бюджет перерисовки, чтобы тени на игроке не мерцали.\nЗатрачивает время GPU, когда вокруг игрока много источников света.",
+    "feature.light_limit_fix.protect_player_shadows_tooltip": "",
     "feature.light_limit_fix.redraw_budget_ms": "",
     "feature.light_limit_fix.redraw_budget_ms_tooltip": "",
     "feature.light_limit_fix.redraw_due_gate_enabled": "",

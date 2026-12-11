@@ -2033,7 +2033,7 @@
     "feature.light_limit_fix.promote_normal_to_shadow": "",
     "feature.light_limit_fix.promote_normal_to_shadow_tooltip": "",
     "feature.light_limit_fix.protect_player_shadows": "Protéger les ombres sur le joueur",
-    "feature.light_limit_fix.protect_player_shadows_tooltip": "Donne la priorité aux lumières qui atteignent le joueur et leur permet\nde dépasser le budget de rendu pour éviter le scintillement des ombres\nsur le joueur. Consomme du temps GPU si de nombreuses lumières l’entourent.",
+    "feature.light_limit_fix.protect_player_shadows_tooltip": "",
     "feature.light_limit_fix.redraw_budget_ms": "",
     "feature.light_limit_fix.redraw_budget_ms_tooltip": "",
     "feature.light_limit_fix.redraw_due_gate_enabled": "",

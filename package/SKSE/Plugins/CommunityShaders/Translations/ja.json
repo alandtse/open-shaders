@@ -2033,7 +2033,7 @@
     "feature.light_limit_fix.promote_normal_to_shadow": "",
     "feature.light_limit_fix.promote_normal_to_shadow_tooltip": "",
     "feature.light_limit_fix.protect_player_shadows": "プレイヤー上の影を保護",
-    "feature.light_limit_fix.protect_player_shadows_tooltip": "プレイヤーに届くすべてのライトを優先し、再描画の予算を超えても\n描画することで、プレイヤー上の影のちらつきを防ぎます。\n周囲にライトが多い場合はGPU時間を消費します。",
+    "feature.light_limit_fix.protect_player_shadows_tooltip": "",
     "feature.light_limit_fix.redraw_budget_ms": "",
     "feature.light_limit_fix.redraw_budget_ms_tooltip": "",
     "feature.light_limit_fix.redraw_due_gate_enabled": "",

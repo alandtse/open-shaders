@@ -39,6 +39,14 @@ namespace ShadowCasterManager
 		return !playerProtected && !allowNewLight && lastDrawnFrame == kUndrawnShadowFrame;
 	}
 
+	/// True when a split light owing a moving body a fresh pose puts its rebake off: a fitting seed serves until a static change is
+	/// confirmed, or a body that never stops would keep a removed object's shadow. With no seed only the player's light waits,
+	/// rendering full meanwhile, since a bake frame keeps the tile's last pose.
+	inline constexpr bool DefersBakeForPose(bool a_owesPose, bool a_owesPlayerPose, bool a_seedFits, bool a_staticChangeConfirmed) noexcept
+	{
+		return a_seedFits ? a_owesPose && !a_staticChangeConfirmed : a_owesPlayerPose;
+	}
+
 	/// Shadow strength of a slot: the fade-in ramp from a_fadeStart (a_fadeIn seconds) capped by the fade-out ramp from
 	/// a_releaseStart (a_fadeOut seconds); a negative start means no ramp.
 	inline float ShadowFadeAlpha(double a_now, double a_fadeStart, double a_releaseStart, float a_fadeIn, float a_fadeOut) noexcept
