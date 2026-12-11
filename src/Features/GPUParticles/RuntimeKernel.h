@@ -293,7 +293,9 @@ namespace GPUParticlesRuntime
 					}
 				}
 				if (record.state == InstanceState::Draining) {
-					record.drainRemaining -= a_simDt - record.lastActiveDt;
+					// particles born in the step that ended emission skip that step's aging, so the drain starts with the next one
+					if (record.lastActiveDt <= 0.0f)
+						record.drainRemaining -= a_simDt;
 					if (record.drainRemaining <= 0.0f)
 						Reap(record, a_outClears);
 				}

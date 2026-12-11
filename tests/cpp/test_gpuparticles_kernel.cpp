@@ -69,9 +69,13 @@ TEST_CASE("GPU particle instances drain after their time and free everything", "
 	k.Step(0.2f);
 	REQUIRE(k.kernel.Find(token));
 	CHECK(k.kernel.Find(token)->state == InstanceState::Draining);
-	// the drain starts at the preset's longest life (0.5 s), aged only by the part of the step after the effect ended (0.2 - 0.084)
-	CHECK(k.kernel.Find(token)->drainRemaining > 0.38f);
-	CHECK(k.kernel.Find(token)->drainRemaining < 0.39f);
+	// the drain starts at the preset's longest life (0.5 s) and is not aged in the step that ended the effect: its last-born
+	// particles skip that step's aging on the GPU
+	CHECK(k.kernel.Find(token)->drainRemaining == 0.5f);
+	k.Step(0.2f);
+	REQUIRE(k.kernel.Find(token));
+	CHECK(k.kernel.Find(token)->drainRemaining > 0.29f);
+	CHECK(k.kernel.Find(token)->drainRemaining < 0.31f);
 	k.Step(0.6f);
 	CHECK(k.kernel.Find(token) == nullptr);
 	CHECK(k.kernel.Live().empty());

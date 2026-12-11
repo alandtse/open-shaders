@@ -394,7 +394,7 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 		context->VSGetShaderResources(slot, 1, savedVSViews[slot].put());
 
 	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
-	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
+	const uint32_t eyes = Util::EyeCount();
 	ID3D11Buffer* camera = worldCamera.get();
 	ID3D11ShaderResourceView* vsViews[4] = { particles->srv.get(), instances->srv.get(), chunks->srv.get(), looksBuffer->srv.get() };
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
