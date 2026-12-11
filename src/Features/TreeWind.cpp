@@ -322,7 +322,7 @@ void TreeWind::Reset()
 			float speed;
 			if (wind.GetPublishedAmbientWind(direction, speed)) {
 				windSpeed = std::clamp(speed, 0.0f, 1.0f);
-				windAngle = std::atan2(direction.x, direction.y);
+				windAngle = std::atan2(direction.y, direction.x);
 			}
 		}
 		const float weatherPct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);

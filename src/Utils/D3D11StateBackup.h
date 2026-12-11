@@ -4,7 +4,7 @@
 
 #include "Utils/D3D.h"
 
-namespace Effects11Util
+namespace Util
 {
 	static constexpr UINT kMaxSRVs = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
 	static constexpr UINT kMaxSamplers = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
@@ -13,9 +13,6 @@ namespace Effects11Util
 	static constexpr UINT kMaxVBs = D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
 	static constexpr UINT kMaxRTVs = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;
 	static constexpr UINT kMaxViewports = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-
-	using Util::SafeRelease;
-	using Util::SafeReleaseArray;
 
 	// Saves/restores the D3D11 pipeline state around the post-processing chain (VS/PS/CS only;
 	// HS/DS/GS/SO aren't used here). The destructor covers a throw between Save() and Restore().
@@ -72,10 +69,15 @@ namespace Effects11Util
 		ID3D11ShaderResourceView* csSRVs[kMaxSRVs] = {};
 		ID3D11SamplerState* csSamplers[kMaxSamplers] = {};
 		ID3D11UnorderedAccessView* csUAVs[kMaxUAVs] = {};
+		UINT csUAVCount = kMaxUAVs;
 
 		void Save(ID3D11DeviceContext* ctx)
 		{
 			savedCtx = ctx;
+			ID3D11Device* device{};
+			ctx->GetDevice(&device);
+			csUAVCount = device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? kMaxUAVs : D3D11_PS_CS_UAV_REGISTER_COUNT;
+			device->Release();
 			ctx->IAGetInputLayout(&iaInputLayout);
 			ctx->IAGetPrimitiveTopology(&iaTopology);
 			ctx->IAGetVertexBuffers(0, kMaxVBs, iaVertexBuffers, iaVBStrides, iaVBOffsets);
@@ -105,7 +107,7 @@ namespace Effects11Util
 			ctx->CSGetConstantBuffers(0, kMaxCBs, csCBs);
 			ctx->CSGetShaderResources(0, kMaxSRVs, csSRVs);
 			ctx->CSGetSamplers(0, kMaxSamplers, csSamplers);
-			ctx->CSGetUnorderedAccessViews(0, kMaxUAVs, csUAVs);
+			ctx->CSGetUnorderedAccessViews(0, csUAVCount, csUAVs);
 		}
 
 		void Restore(ID3D11DeviceContext* ctx)
@@ -137,7 +139,7 @@ namespace Effects11Util
 			ctx->CSSetConstantBuffers(0, kMaxCBs, csCBs);
 			ctx->CSSetShaderResources(0, kMaxSRVs, csSRVs);
 			ctx->CSSetSamplers(0, kMaxSamplers, csSamplers);
-			ctx->CSSetUnorderedAccessViews(0, kMaxUAVs, csUAVs, nullptr);
+			ctx->CSSetUnorderedAccessViews(0, csUAVCount, csUAVs, nullptr);
 		}
 
 		void Release()
