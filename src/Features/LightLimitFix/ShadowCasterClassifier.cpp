@@ -363,6 +363,7 @@ namespace ShadowCasterManager
 	std::uint64_t s_visitStaticHash{ 0 };
 	RE::NiPoint3 s_visitSteadyCenter{};
 	float s_visitSteadyRadius{ std::numeric_limits<float>::max() };
+	std::vector<RimCaster> s_visitRim;
 
 	// Dynamic casters the current accumulate appended, counted on every pass
 	// (including StaticOnly, which filters them out but must still see them).
@@ -375,9 +376,9 @@ namespace ShadowCasterManager
 	int s_visitBakeEpoch{ -1 };
 	bool s_visitBakeStale{ false };
 
-	// Folds one static caster into the running per-light static hash during the
-	// same accumulate that appends the movers -- no second caster walk needed.
-	static void FoldStaticCasterHash(RE::BSGeometry& geom, CasterMobility& r)
+	// Hash of one static caster, folded during the same accumulate that appends
+	// the movers -- no second caster walk needed.
+	static std::uint64_t StaticCasterHash(RE::BSGeometry& geom, CasterMobility& r)
 	{
 		if (!r.foldHashValid) {
 			// Summed, not chained/XORed: order-independent, and a caster appended
@@ -395,7 +396,7 @@ namespace ShadowCasterManager
 			r.foldHash = h;
 			r.foldHashValid = true;
 		}
-		s_visitStaticHash += r.foldHash;
+		return r.foldHash;
 	}
 
 	/// Why the engine registers no shadow-map pass for a caster (kNone = it may).
@@ -465,8 +466,13 @@ namespace ShadowCasterManager
 		s_visitBakeStale |= bakeStale;
 		// Every static caster folds into the hash regardless of pass, so a
 		// static-set change is seen during whichever accumulate runs this frame.
-		if (!dynamic && WithinSteadyReach(geom.worldBound.center.GetDistance(s_visitSteadyCenter), geom.worldBound.radius, s_visitSteadyRadius))
-			FoldStaticCasterHash(geom, *rec);
+		if (!dynamic) {
+			const float edge = geom.worldBound.center.GetDistance(s_visitSteadyCenter) - geom.worldBound.radius;
+			if (edge <= s_visitSteadyRadius)
+				s_visitStaticHash += StaticCasterHash(geom, *rec);
+			else
+				s_visitRim.push_back({ edge, StaticCasterHash(geom, *rec) });
+		}
 		switch (static_cast<CasterPass>(s_cullPassMode.load(std::memory_order_relaxed))) {
 		case CasterPass::StaticOnly:
 			if (dynamic) {

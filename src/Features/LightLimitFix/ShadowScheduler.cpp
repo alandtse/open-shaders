@@ -545,15 +545,17 @@ namespace ShadowCasterManager
 	// atlas slot owns what's actually baked, so a realloc can't leave this stale.
 	struct SplitState
 	{
-		uint64_t pendingHash = 0;    ///< static hash observed on the latest accumulate
-		bool bakeQueued = true;      ///< a rebake is due -- next accumulate is StaticOnly
-		bool bakeThisFrame = false;  ///< this frame's accumulate was StaticOnly (render to cache)
-		uint8_t mismatchStreak = 0;  ///< consecutive accumulates whose hash differed from the bake
-		RE::NiPoint3 bakePos{};      ///< light position the static tile was baked at
-		RE::NiPoint3 bakeRest{};     ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
-		bool bakeAtRest = false;     ///< baked while StaticFromRest held
-		bool bakePinned = false;     ///< baked from the rest origin of the Pinned flicker mode
-		RE::NiMatrix3 bakeRot{};     ///< light rotation the static tile was baked at
+		uint64_t pendingHash = 0;         ///< static hash observed on the latest accumulate
+		bool bakeQueued = true;           ///< a rebake is due -- next accumulate is StaticOnly
+		bool bakeThisFrame = false;       ///< this frame's accumulate was StaticOnly (render to cache)
+		uint8_t mismatchStreak = 0;       ///< consecutive accumulates whose hash differed from the bake
+		std::vector<RimCaster> bakedRim;  ///< casters the bake met past the reach its flicker always holds
+		bool rimDiffers = false;          ///< the latest accumulate met another rim than the bake
+		RE::NiPoint3 bakePos{};           ///< light position the static tile was baked at
+		RE::NiPoint3 bakeRest{};          ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
+		bool bakeAtRest = false;          ///< baked while StaticFromRest held
+		bool bakePinned = false;          ///< baked from the rest origin of the Pinned flicker mode
+		RE::NiMatrix3 bakeRot{};          ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
 		float bakeInvProj[16]{};  ///< light-to-world matrix the static tile was baked with
 		bool bakeInvProjValid = false;
@@ -894,6 +896,7 @@ namespace ShadowCasterManager
 	constexpr float kSplitRadiusTolerance = 0.10f;
 	constexpr float kSplitPositionToleranceSq = 4.0f * 4.0f;
 	constexpr uint8_t kPoseRebakeLatch = 8;
+	constexpr uint8_t kMismatchesToRebake = 3;
 
 	/// Tests whether a cached bake is still usable at this light's current transform and radius.
 	static bool SplitPoseMatches(RE::BSShadowLight* light, const SplitState& st)
@@ -1452,6 +1455,7 @@ namespace ShadowCasterManager
 			if (!repeatThisFrame)
 				st->accumMode = mode;
 			s_visitBakeStale = false;
+			s_visitRim.clear();
 			s_visitDynamicCount.store(0, std::memory_order_relaxed);
 			s_visitStaticCount.store(0, std::memory_order_relaxed);
 			s_cullPassMode.store(static_cast<int>(mode), std::memory_order_relaxed);
@@ -1515,8 +1519,15 @@ namespace ShadowCasterManager
 				st->sawDynamicLastAccum = s_visitDynamicCount.load(std::memory_order_relaxed) != 0;
 			if (split && !repeatThisFrame) {
 				st->pendingHash = s_visitStaticHash;
-				if (mode == CasterPass::StaticOnly && !skipAccumulate)
+				if (mode == CasterPass::StaticOnly && !skipAccumulate) {
 					st->bakeSawStatic = s_visitStaticCount.load(std::memory_order_relaxed) != 0;
+					std::swap(st->bakedRim, s_visitRim);
+					st->rimDiffers = false;
+				} else if (auto* ni = light->light.get(); ni && !skipAccumulate) {
+					const float radius = ni->GetLightRuntimeData().radius.x;
+					const float movement = FlickerMovementAmplitude(ni);
+					st->rimDiffers = SharedRimHash(s_visitRim, st->bakeRadius, radius, movement) != SharedRimHash(st->bakedRim, st->bakeRadius, radius, movement);
+				}
 				if (mode == CasterPass::DynamicOnly && s_visitBakeStale) {
 					st->bakeQueued = true;
 					st->bakeStale = true;
@@ -1524,12 +1535,12 @@ namespace ShadowCasterManager
 				// Queue a rebake only once the hash divergence PERSISTS (3
 				// accumulates), so a flickering hash that oscillates back to the
 				// baked value doesn't rebake, but a genuine set change does.
-				if (mode == CasterPass::DynamicOnly && st->pendingHash != bakedHash) {
+				if (mode == CasterPass::DynamicOnly && (st->pendingHash != bakedHash || st->rimDiffers)) {
 					if (st->mismatchStreak < 0xFF)
 						st->mismatchStreak++;
 					// staticEmpty bypasses the hysteresis: it protects a GOOD
 					// cache, not one that was never good.
-					if (staticEmpty || st->mismatchStreak >= 3)
+					if (staticEmpty || st->mismatchStreak >= kMismatchesToRebake)
 						st->bakeQueued = true;
 				} else {
 					st->mismatchStreak = 0;
@@ -1801,8 +1812,9 @@ namespace ShadowCasterManager
 	}
 
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
-	/// warped flicker mode, otherwise copied (rescaled for radius drift).
-	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, SplitState& st)
+	/// warped flicker mode, otherwise copied (rescaled for radius drift). False when the reprojection
+	/// failed and the bake stands too far off to copy, which leaves the tile unseeded.
+	static bool SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, SplitState& st)
 	{
 		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
 			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
@@ -1810,11 +1822,14 @@ namespace ShadowCasterManager
 			float liveProj[16], liveInv[16];
 			if (ni && GetLightProjection(light, liveProj, liveInv) &&
 				WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
-				return;
+				return true;
 			// An unwarped copy only matches near the bake pose, so the bake is judged at the live flame until the next one.
 			st.bakeInvProjValid = false;
+			if (BakeBeyondCopyTolerance(light, st))
+				return false;
 		}
 		CopyStaticTileToLive(slot, StaticDepthScale(light, st));
+		return true;
 	}
 
 	// Run UpdateCamera + EnableLight + the validity scan in one SEH region: EnableLight can read a
@@ -4453,16 +4468,19 @@ namespace ShadowCasterManager
 							GetSlotStaticState(i, compositeHash, compositeValid, &compositeEmpty);
 							// Real content = a non-blank static seed, or movers this frame.
 							// Neither means this frame draws a flat tile: hold prior content instead.
-							const bool composedContent =
+							bool composedContent =
 								(compositeValid && !compositeEmpty) || st.sawDynamicLastAccum;
 							AtlasTileTexels liveTile{};
-							const bool compositeKeepPrior = !composedContent &&
-							                                GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
+							const bool heldContent = GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
+							bool compositeKeepPrior = !composedContent && heldContent;
 							s_budget.BeginLight(e.Light, 1);
-							if (compositeValid) {
-								if (!compositeKeepPrior)
-									SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
-							} else {
+							// seed the tile with cached static depth
+							if (compositeValid && !compositeKeepPrior && !SeedLiveTileFromStatic(i, e.Light, st)) {
+								compositeValid = false;
+								composedContent = st.sawDynamicLastAccum;
+								compositeKeepPrior = !composedContent && heldContent;
+							}
+							if (!compositeValid) {
 								if (!compositeKeepPrior)
 									ClearSlotTile(i);
 								st.bakeQueued = true;
@@ -4471,7 +4489,7 @@ namespace ShadowCasterManager
 							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
-							if (!rendered && !compositeValid && !compositeKeepPrior)
+							if ((!rendered || !composedContent) && !compositeValid && !compositeKeepPrior)
 								InvalidateSlotTileContent(i);
 							// A movers-only frame (invalid seed) must not swap a staged promotion
 							// in: keep sampling the old complete tile until a seeded composite lands.

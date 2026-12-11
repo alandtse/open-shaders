@@ -316,10 +316,23 @@ namespace ShadowCasterManager
 		return dimmest - a_movementAmplitude * kFlickerReachPerAmplitude;
 	}
 
-	/// True for a caster lit at every radius a flicker reaches; one only the brighter moments reach comes and goes with the flicker.
-	inline bool WithinSteadyReach(float a_distance, float a_boundRadius, float a_steadyRadius) noexcept
+	/// A still caster only the brighter moments of a flickering light reach: its nearest distance from the rest spot, and its hash.
+	struct RimCaster
 	{
-		return a_distance - a_boundRadius <= a_steadyRadius;
+		float edge;
+		uint64_t hash;
+	};
+
+	/// Summed hash of the rim casters met whatever the flame's swing at the smaller of the bake's and the live radius, so a baked
+	/// and a live rim of the same casters match at any flicker.
+	inline uint64_t SharedRimHash(const std::vector<RimCaster>& a_rim, float a_bakeRadius, float a_liveRadius, float a_movementAmplitude) noexcept
+	{
+		const float reach = std::min(a_bakeRadius, a_liveRadius) - a_movementAmplitude * kFlickerReachPerAmplitude;
+		uint64_t sum = 0;
+		for (const auto& caster : a_rim)
+			if (caster.edge <= reach)
+				sum += caster.hash;
+		return sum;
 	}
 
 	// The tile class ladder, shared by the coverage classifier below and the
