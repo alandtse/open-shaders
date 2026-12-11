@@ -282,7 +282,7 @@ void GPUParticles::RegisterUxActions()
 		const auto registry = self->kernel.Archetypes();
 		for (size_t index = 0; index < registry->Size(); ++index)
 			presets.push_back(registry->At(index).name);
-		return { { "presets", presets }, { "liveEffects", self->kernel.Live().size() }, { "poolSlots", kPoolSlots }, { "spawnBudget", kSpawnBudget } };
+		return json({ { "presets", presets }, { "liveEffects", self->kernel.Live().size() }, { "poolSlots", kPoolSlots }, { "spawnBudget", kSpawnBudget } });
 	});
 }
 
