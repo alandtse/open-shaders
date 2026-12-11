@@ -318,40 +318,10 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	if (!rtv || !depthSRV)
 		return;
 
-	D3D11_PRIMITIVE_TOPOLOGY oldTopology{};
-	winrt::com_ptr<ID3D11InputLayout> oldLayout;
-	winrt::com_ptr<ID3D11VertexShader> oldVS;
-	winrt::com_ptr<ID3D11PixelShader> oldPS;
-	winrt::com_ptr<ID3D11Buffer> oldVSCB0, oldVSCB12, oldPSCB0, oldPSCB12;
-	winrt::com_ptr<ID3D11ShaderResourceView> oldVSSRVs[4], oldPSSRV4;
-	winrt::com_ptr<ID3D11BlendState> oldBlend;
-	float oldBlendFactor[4]{};
-	UINT oldSampleMask = 0;
-	winrt::com_ptr<ID3D11RenderTargetView> oldRTV;
-	winrt::com_ptr<ID3D11DepthStencilView> oldDSV;
-	winrt::com_ptr<ID3D11RasterizerState> oldRaster;
-	winrt::com_ptr<ID3D11DepthStencilState> oldDepth;
-	UINT oldStencilRef = 0;
-	UINT viewportCount = 1;
-	D3D11_VIEWPORT oldViewport{};
-	context->IAGetPrimitiveTopology(&oldTopology);
-	context->IAGetInputLayout(oldLayout.put());
-	context->VSGetShader(oldVS.put(), nullptr, nullptr);
-	context->PSGetShader(oldPS.put(), nullptr, nullptr);
-	context->VSGetConstantBuffers(0, 1, oldVSCB0.put());
-	context->VSGetConstantBuffers(12, 1, oldVSCB12.put());
-	context->PSGetConstantBuffers(0, 1, oldPSCB0.put());
-	context->PSGetConstantBuffers(12, 1, oldPSCB12.put());
-	ID3D11ShaderResourceView* rawVSSRVs[4]{};
-	context->VSGetShaderResources(0, 4, rawVSSRVs);
-	for (size_t index = 0; index < 4; ++index)
-		oldVSSRVs[index].attach(rawVSSRVs[index]);
-	context->PSGetShaderResources(4, 1, oldPSSRV4.put());
-	context->OMGetBlendState(oldBlend.put(), oldBlendFactor, &oldSampleMask);
-	context->OMGetRenderTargets(1, oldRTV.put(), oldDSV.put());
-	context->RSGetState(oldRaster.put());
-	context->OMGetDepthStencilState(oldDepth.put(), &oldStencilRef);
-	context->RSGetViewports(&viewportCount, &oldViewport);
+	Util::FullscreenPassScope savedState(context);
+	winrt::com_ptr<ID3D11ShaderResourceView> savedVSViews[4];
+	for (UINT slot = 0; slot < 4; ++slot)
+		context->VSGetShaderResources(slot, 1, savedVSViews[slot].put());
 
 	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
 	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
@@ -361,6 +331,9 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	context->IASetInputLayout(nullptr);
 	context->VSSetShader(drawVS.get(), nullptr, 0);
+	context->GSSetShader(nullptr, nullptr, 0);
+	context->HSSetShader(nullptr, nullptr, 0);
+	context->DSSetShader(nullptr, nullptr, 0);
 	context->PSSetShader(drawPS.get(), nullptr, 0);
 	context->VSSetConstantBuffers(12, 1, &camera);
 	context->PSSetConstantBuffers(12, 1, &camera);
@@ -382,29 +355,10 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 		}
 	}
 
-	ID3D11Buffer* vsCB0 = oldVSCB0.get();
-	ID3D11Buffer* vsCB12 = oldVSCB12.get();
-	ID3D11Buffer* psCB0 = oldPSCB0.get();
-	ID3D11Buffer* psCB12 = oldPSCB12.get();
-	ID3D11ShaderResourceView* vsSRVs[4] = { oldVSSRVs[0].get(), oldVSSRVs[1].get(), oldVSSRVs[2].get(), oldVSSRVs[3].get() };
-	ID3D11ShaderResourceView* psSRV4 = oldPSSRV4.get();
-	ID3D11RenderTargetView* restoredRTV = oldRTV.get();
-	context->IASetPrimitiveTopology(oldTopology);
-	context->IASetInputLayout(oldLayout.get());
-	context->VSSetShader(oldVS.get(), nullptr, 0);
-	context->PSSetShader(oldPS.get(), nullptr, 0);
-	context->VSSetConstantBuffers(0, 1, &vsCB0);
-	context->VSSetConstantBuffers(12, 1, &vsCB12);
-	context->PSSetConstantBuffers(0, 1, &psCB0);
-	context->PSSetConstantBuffers(12, 1, &psCB12);
-	context->VSSetShaderResources(0, 4, vsSRVs);
-	context->PSSetShaderResources(4, 1, &psSRV4);
-	context->OMSetBlendState(oldBlend.get(), oldBlendFactor, oldSampleMask);
-	context->OMSetRenderTargets(1, &restoredRTV, oldDSV.get());
-	context->RSSetState(oldRaster.get());
-	context->OMSetDepthStencilState(oldDepth.get(), oldStencilRef);
-	if (viewportCount)
-		context->RSSetViewports(1, &oldViewport);
+	for (UINT slot = 0; slot < 4; ++slot) {
+		ID3D11ShaderResourceView* view = savedVSViews[slot].get();
+		context->VSSetShaderResources(slot, 1, &view);
+	}
 }
 
 #undef I18N_KEY_PREFIX
