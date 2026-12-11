@@ -1,6 +1,7 @@
 #include "ResourceBrowser.h"
 
 #include "Files.h"
+#include "Utils/StringUtils.h"
 
 #include <cctype>
 #include <imgui_stdlib.h>
@@ -28,12 +29,7 @@ namespace SkinEditor
 		}
 		std::string StartDirectory(const std::string& a_start)
 		{
-			auto directory = Lower(a_start);
-			std::replace(directory.begin(), directory.end(), '\\', '/');
-			if (directory.starts_with("data/"))
-				directory.erase(0, 5);
-			if (!directory.starts_with("textures/"))
-				return Root;
+			auto directory = Util::ToForwardSlashes(Util::NormalizeTexturePath(a_start));
 			// The hint is a file, and it may come from an archive: show the nearest folder that exists loose.
 			std::error_code error;
 			do

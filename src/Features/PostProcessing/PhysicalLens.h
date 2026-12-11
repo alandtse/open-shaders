@@ -8,6 +8,7 @@
 #include "PhysicalLensPresets.h"
 #include "PhysicalLensZoom.h"
 #include "PostProcessFeature.h"
+#include "Utils/StagingReadbackRing.h"
 
 struct PhysicalLens : PostProcessFeature
 {
@@ -91,10 +92,9 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> focusCS;
 	std::unique_ptr<Texture2D> focusTexture, previousFocus;
 	std::unique_ptr<ConstantBuffer> focusParameters;
-	std::array<winrt::com_ptr<ID3D11Texture2D>, 3> focusReadback;
-	std::array<bool, 3> focusPending{};
-	std::array<unsigned, 3> focusFrames{};
-	unsigned lastFocusFrame = ~0u, completedFocusFrame = 0;
+	Util::StagingReadbackRing<ID3D11Texture2D, 3> focusReadback;
+	unsigned lastFocusFrame = ~0u;
+	uint64_t completedFocusFrame = 0;
 	float resolvedFocusM = 10;
 	PhysicalLensOptics::Model cachedLens{};
 	int cachedPreset = -1;

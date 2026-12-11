@@ -25,34 +25,22 @@ void FoliageLighting::DrawSettings()
 	ImGui::Indent();
 	auto enabledGuard = Util::DisableGuard(!settings.Enable);
 
-	bool enableFoliageScattering = settings.EnableFoliageScattering != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_foliage_scattering"), "Tree Foliage Scattering"), &enableFoliageScattering)) {
-		settings.EnableFoliageScattering = enableFoliageScattering;
-	}
+	Util::CheckboxFlag(T(TKEY("enable_foliage_scattering"), "Tree Foliage Scattering"), settings.EnableFoliageScattering);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_foliage_scattering_tooltip"), "Adds wrapped, view-dependent transmission to animated tree foliage."));
 	}
 
-	bool enableGrassScattering = settings.EnableGrassScattering != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_grass_scattering"), "Grass Scattering"), &enableGrassScattering)) {
-		settings.EnableGrassScattering = enableGrassScattering;
-	}
+	Util::CheckboxFlag(T(TKEY("enable_grass_scattering"), "Grass Scattering"), settings.EnableGrassScattering);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_grass_scattering_tooltip"), "Adds wrapped, view-dependent transmission to non-PBR grass lighting."));
 	}
 
-	bool enableFoliageAmbientBoost = settings.EnableFoliageAmbientBoost != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_foliage_ambient_boost"), "Tree Ambient Boost"), &enableFoliageAmbientBoost)) {
-		settings.EnableFoliageAmbientBoost = enableFoliageAmbientBoost;
-	}
+	Util::CheckboxFlag(T(TKEY("enable_foliage_ambient_boost"), "Tree Ambient Boost"), settings.EnableFoliageAmbientBoost);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_foliage_ambient_boost_tooltip"), "Adds the additive indirect ambient term to animated PBR foliage only."));
 	}
 
-	bool enableFoliageAmbientFlip = settings.EnableFoliageAmbientFlip != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_foliage_ambient_flip"), "Tree Ambient Backface Flip"), &enableFoliageAmbientFlip)) {
-		settings.EnableFoliageAmbientFlip = enableFoliageAmbientFlip;
-	}
+	Util::CheckboxFlag(T(TKEY("enable_foliage_ambient_flip"), "Tree Ambient Backface Flip"), settings.EnableFoliageAmbientFlip);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_foliage_ambient_flip_tooltip"), "Mirrors the ambient sampling normal for visible backside tree foliage cards."));
 	}

@@ -21,8 +21,9 @@ The package does not redistribute NVIDIA runtime binaries. Supply
 Initialization or evaluation errors pause NR and appear in the Upscaling panel and
 the existing CommunityShaders log. After correcting the error, use **Retry NR**,
 toggle NR off/on, or clear the shader cache to retry on the next rendered world
-frame. Resource setup also permits a retry. Failed GPU work is retired before
-releasing the failed runtime. There is no per-frame automatic retry.
+frame. Resource setup and a different **Runtime Build** also permit a retry.
+Failed GPU work is retired before releasing the failed runtime. There is no
+per-frame automatic retry.
 
 The Enable switch is disabled while the runtime on disk is one the pass would
 refuse, and its tooltip names the reason and the fix, so a missing file or a
@@ -47,12 +48,14 @@ The controls persist under `Upscaling.neuralRenderingTuning`:
 | UI control               | Config key               | Range                       | OS default | Evaluation parameter            |
 | ------------------------ | ------------------------ | --------------------------- | ---------- | ------------------------------- |
 | Style                    | `style`                  | Style 0 / Style 1 / Style 2 | 0          | `DLSSNR.Style`                  |
-| Intensity                | `intensity`              | 0–2                         | 1.0        | `DLSSNR.Intensity`              |
+| Intensity                | `intensity`              | 0–1                         | 1.0        | `DLSSNR.Intensity`              |
 | Local Tone Strength      | `localToneStrength`      | 0–2                         | 1.0        | `DLSSNR.LocalToneStrength`      |
 | Local Structure Strength | `localStructureStrength` | 0–2                         | 1.0        | `DLSSNR.LocalStructureStrength` |
 | Skin Structure Strength  | `skinStructureStrength`  | -1–2 (-1 displays Auto)     | -1         | `DLSSNR.SkinStructureStrength`  |
 | Colour Strength          | `colorStrength`          | 0–1                         | 0          | none (composite only)           |
 | Use Auto Mask            | `useAutoMask`            | Off / On                    | On         | `DLSSNR.UseAutoMask`            |
+
+Feature 18 clamps Intensity at 1, so settings above 1 load as 1.
 
 Colour Strength is not an evaluation parameter: the composite applies
 `ColorStrength` times the model's per-channel colour shift (its change in each
@@ -64,9 +67,10 @@ The shift is rescaled in linear light to leave luminance alone and fades out as 
 display proxy approaches clipping (peak channel 0.85 to 0.98), because a clipped proxy carries no
 usable colour offset. It is multiplicative, so HDR range above the proxy's white is preserved.
 
-The six evaluation parameters are written in `NR::Runtime::Evaluate()`. Committing a tuning edit
-recreates the Feature 18 handles because the runtime can latch appearance tuning
-during creation. Existing config values are preserved when present. Missing or
+The six evaluation parameters are written in `NR::Runtime::Evaluate()`. The runtime reads style,
+intensity, tone, structure and skin at every evaluate (checked in game on 310.8 and 310.9.16), so
+editing them keeps the Feature 18 handles; only **Use NGX Automatic Mask** recreates them.
+Existing config values are preserved when present. Missing or
 invalid values use the defaults above and are bounded to the documented ranges.
 **Restore NR Defaults** resets all seven controls; **Reset NR History** invalidates
 both eye histories without changing tuning.
@@ -225,7 +229,8 @@ profiler over four passes, and reports the fastest low-percentile GPU time per s
 `stabilityRatio` between passes, the cheapest step and the
 largest crop within `kKneeTolerance` of it under `neuralCalibration` in the
 diagnostics. It refuses to run with frame generation on, since frame generation
-paces the frame and skews the GPU zones.
+paces the frame and skews the GPU zones, and it fails while the model runs below
+the eye size, since the forced crop cannot reach it.
 
 Inside the crop the neural result eases in with a smoothstep ramp, so the different
 shading NR gives the crop does not end at a hard seam. The band on each side spans the
@@ -269,6 +274,9 @@ rising `neuralFrames` means the crop keeps moving, and a large
 `neuralResetDrainMs` per frame means those resets are costing real CPU time.
 
 ### Fovea crop
+
+Both crop sources are ignored while **Model Scale** is below 1 without peripheral
+compression, because the model then runs on the whole reduced frame.
 
 **Follow Foveation** (`Upscaling.neuralRenderingTuning.regionFollowFoveation`,
 default on) is the second region source. On VR, while FoveatedRender is active
@@ -372,9 +380,10 @@ is capped at 250 ms, and a non-finite jitter offset or one beyond a pixel reads 
 
 Feature resources and frame parameters are updated in place after creation.
 Appearance tuning is written before creation, and committed UI tuning changes
-recreate the persistent eye handles. A contract change must likewise retire
-queued GPU work before releasing the handles and recreate both eye instances
-when it changes creation-latched parameters.
+recreate the persistent eye handles, as does a settings load, DevBench set or
+restore of defaults that changes one of those values. A contract change must
+likewise retire queued GPU work before releasing the handles and recreate both
+eye instances when it changes creation-latched parameters.
 
 Unsigned, float and resource parameters are written through the public
 `NVSDK_NGX_Parameter::Set` overloads. The runtime sets only parameter names the
@@ -553,8 +562,18 @@ unless developer mode forces it through for evaluation as described under
 
 The NVIDIA-signed 310.9.16.0 `nvngx_dlssnr.dll` (SHA-256
 `2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F`) is pinned in
-`NR::kValidatedRuntimeSha256`. Any other 310.9.x build is accepted by version only, so it loads in developer
-mode or with **Use This Build Anyway**.
+`NR::kValidatedRuntimeSha256`, and so is the
+[openNR](https://github.com/clshortfuse/openNR) `compat-fp16-310.9.16` rebuild of it (SHA-256
+`CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED`, the profile's reference output,
+also distributed as `nvngx_dlssnr_compat-fp16-310.9.16-cuda13.4.3`). That build is unsigned; it keeps
+NVIDIA's RTX 50 kernels and weights and adds the FP16 kernels RTX 20, 30 and 40 cards need, which the
+NVIDIA build lacks. Its in-game check ran on an RTX 5090, which uses those RTX 50 kernels, so the
+channel order of its RTX 20 to 40 kernels is not verified here. Any other 310.9.x build is accepted by version only, so it loads in
+developer mode or with **Use This Build Anyway**.
+
+No build is preferred automatically: the pass loads the one selected under **Runtime Build**, by default
+the file directly in the Streamline folder. On RTX 50 cards prefer the NVIDIA-signed build; on RTX 20
+to 40 cards use the compat build.
 
 The runtime ships two networks chosen at feature creation by `DLSSNR.Hint.Render.Preset`.
 `Tuning::modelPreset` writes 1 (the original 310.8 network, the default) or 2 (the newest, faster one), and
@@ -671,6 +690,12 @@ pass reprojects that gain through the eye's motion vectors and rebuilds a proxy
 whose luminance ratio is the same gain. Crop, material alpha, tone filtering,
 category strengths and protection all still run, unchanged, for the reused eye;
 only its colours come from its own frame.
+
+The stored gain belongs to the last model frame, so a second reused frame in a
+row has to reach back further than one frame of motion. Every reuse pass writes
+the motion from its pixels to the stored gain, and the next one adds it, sampled
+where this frame's motion lands, to its own. A model frame starts the chain
+again.
 
 The reprojected position takes four bilinear taps of the stored gain. A tap is
 dropped, giving no gain rather than a stale one, when its depth differs by more

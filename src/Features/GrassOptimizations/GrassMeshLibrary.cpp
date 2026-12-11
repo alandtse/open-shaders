@@ -1,4 +1,5 @@
 #include "GrassMeshLibrary.h"
+#include "Features/GrassLighting.h"
 #include "GpuPass.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
@@ -41,7 +42,7 @@ bool GrassMeshLibrary::CreateDrawResources(GrassDrawResources& asset, RE::BSMult
 
 	auto* property = static_cast<RE::BSGrassShaderProperty*>(geometry.shaderProperty.get());
 	property->SetMaterial(asset.material.get(), false);
-	property->wavePeriod = asset.key.draw.wavePeriod;
+	property->GetGrassRuntimeData().wavePeriod = asset.key.draw.wavePeriod;
 
 	if (asset.key.draw.uniformScale)
 		property->flags.set(RE::BSShaderProperty::EShaderPropertyFlag::kUniformScale);
@@ -81,7 +82,7 @@ GrassMaterialKey GrassMeshLibrary::CaptureMaterial(RE::BSShaderMaterial* materia
 	GrassMaterialKey key;
 	if (pbr) {
 		auto* pm = static_cast<BSLightingShaderMaterialPBR*>(material);
-		key.textures = { m->diffuseTexture.get(), m->normalTexture.get(), pm->rmaosTexture.get(), pm->featuresTexture0.get(), pm->featuresTexture1.get(), pm->emissiveTexture.get() };
+		key.textures = { m->diffuseTexture.get(), m->normalTexture.get(), pm->rmaosTexture.get(), pm->featuresTexture0.get(), pm->featuresTexture1.get(), pm->emissiveTexture.get(), pm->displacementTexture.get() };
 		key.clampMode = (uint32_t)m->textureClampMode;
 		key.constants = TruePBR::GetGrassPBRConstants(pm);
 	} else {
@@ -293,8 +294,8 @@ void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODT
 				entry.indexCount = 3u * ts->GetTrishapeRuntimeData().triangleCount;
 				const auto& bound = ts->GetModelData().modelBound;
 				entry.boundExtent = bound.center.Length() + bound.radius;
-				entry.canopyHeight = bound.center.z > 1.0f ? 2.0f * bound.center.z : std::max(bound.center.z + bound.radius, 1.0f);
-				entry.occlusionRadius = bound.radius + std::hypot(bound.center.x, bound.center.y, bound.center.z - 0.5f * entry.canopyHeight);
+				entry.canopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);
+				entry.occlusionRadius = bound.radius + std::hypot(bound.center.x, bound.center.y, bound.center.z - 0.5f * std::abs(entry.canopyHeight));
 
 				if (entry.vertexStride != 0 && entry.indexCount != 0)
 					entry.state = LoadState::kReady;

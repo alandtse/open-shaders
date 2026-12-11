@@ -201,6 +201,8 @@ struct FoveatedRender
 	// Faster mode relies on Streamline's SBS-subrect read, which has no FSR
 	// equivalent -- forced to kDefault whenever FSR is the selected method.
 	DlssMode GetDlssMode() const;
+	/** @brief Tests a preset against an explicit mode, including a prospective DLSS target. */
+	static bool IsPresetCompatibleWithMode(uint presetIndex, DlssMode mode);
 	StretchMode GetStretchMode() const { return (StretchMode)std::min(settings.stretchMode, 2u); }
 	PeripheryAAMode GetPeripheryAAMode() const { return static_cast<PeripheryAAMode>(std::min(settings.peripheryAAMode, 1u)); }
 	SubrectBlendMode GetSubrectBlendMode() const { return static_cast<SubrectBlendMode>(std::min(settings.subrectBlendMode, 2u)); }

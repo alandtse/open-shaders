@@ -37,6 +37,16 @@ namespace Util::Settings
 	 * @return Changed values shaped like a_override; empty when they match.
 	 */
 	json BuildUserOverride(const json& a_current, const json& a_override);
+	/** @brief Returns added and changed values relative to a complete settings snapshot. */
+	json BuildSettingsDelta(const json& current, const json& baseline);
+	/** @brief Compares a control with its stored value, including numeric flags. */
+	bool ControlValuesEqual(const json& current, const json& target);
+	/** @brief Compares displayed values at control precision, including small slider edits. */
+	json BuildControlOverride(const json& current, const json& target);
+	/** @brief Reconciles detected defaults and bookkeeping with the personal and pending edit views. */
+	void ReconcileDetectedSettings(json& current, json& personal, json* pending, const json& detected, const json& preset);
+	/** @brief Compares pinned features, treating missing and unpinned entries alike. */
+	bool FavoritesDiffer(const json& current, const json& defaults);
 	/** @brief Retains explicitly saved keys even when their values equal the current baseline. */
 	json BuildUserOverride(const json& current, const json& baseline, const json& savedKeys);
 	/** @brief Removes top-level metadata from a settings object. */
@@ -45,6 +55,10 @@ namespace Util::Settings
 	void MergeSettings(json& target, const json& overlay);
 	/** @brief Validates a known setting's JSON type and numeric range. */
 	bool IsCompatibleSettingValue(const json& known, const json& value);
+	/** @brief Selects schema fields for an incoming document, using declared entry types for named maps. */
+	json BuildSettingsSchema(const json& known, const json& values, const json& mapEntries);
+	/** @brief Fills empty declarations of new map entries after preset layers have merged. */
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries);
 	/** @brief Removes known settings with incompatible types while preserving unknown keys. */
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys);
 
@@ -56,6 +70,10 @@ namespace Util::Settings
 	json SelectSettingPaths(const json& values, const std::vector<std::string>& paths);
 	/** @brief Erases one setting leaf and empty parent groups without removing metadata or array elements. */
 	bool EraseSettingPath(json& document, const json::json_pointer& pointer);
+
+	/** @brief Erases the keys of a_incoming that a_known lacks or holds with another type, appending their dotted paths to a_out. */
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out);
 
 	// Collects keys of a_incoming that a_known has no counterpart for, as dotted
 	// paths, recursing into nested groups. The settings serializers drop keys they
@@ -69,8 +87,7 @@ namespace Util::Settings
 	 * @param a_feature Feature whose settings are being patched.
 	 * @param a_patch Partial settings object; unrecognized keys are rejected (see o_unknownKeys)
 	 *        rather than silently dropped.
-	 * @param o_unknownKeys Filled with dotted-path keys a_patch names that the feature's
-	 *        SaveSettings blob doesn't, when this returns false.
+	 * @param o_unknownKeys Filled with paths the feature's settings schema rejects.
 	 * @return False (nothing applied) if a_patch names any unrecognized key; true otherwise.
 	 * @note Main/render thread only -- calls the feature's SaveSettings/LoadSettings directly.
 	 */

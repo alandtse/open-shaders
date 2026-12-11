@@ -62,10 +62,11 @@ namespace NR
 
 	// SHA-256 of the nvngx_dlssnr.dll builds whose channel order was verified in game. A build
 	// outside this list is refused, not rendered on trust.
-	inline constexpr std::array<std::string_view, 3> kValidatedRuntimeSha256{
+	inline constexpr std::array<std::string_view, 4> kValidatedRuntimeSha256{
 		"8270B350CD82DE5CE89806872CDD6B6A9249B80836B91BBEB3573470744CC206",
 		"E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E",
 		"2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F",
+		"CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED",
 	};
 
 	/** @brief True when a SHA-256 hex digest names a validated build; hex case is ignored. */
@@ -292,8 +293,8 @@ namespace NR
 		[[nodiscard]] RuntimeCapability Capability() const;
 		/**
 		 * @brief Creates or evaluates a full-resolution display-referred proxy for one OS eye.
-		 * @param protection Optional graded protection resources; a null alpha leaves DLSSNR.UIAlpha
-		 *        and DLSSNR.Backbuffer unbound. A bound alpha writes its four UIAlphaSubrect and four
+		 * @param protection Optional graded protection resources; a null alpha clears DLSSNR.UIAlpha
+		 *        and DLSSNR.Backbuffer. A bound alpha writes its four UIAlphaSubrect and four
 		 *        BackbufferSubrect keys equal to the output subrect.
 		 */
 		bool Evaluate(ID3D12GraphicsCommandList* commands, uint32_t eye,

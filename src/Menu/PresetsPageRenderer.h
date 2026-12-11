@@ -34,6 +34,12 @@ public:
 	/** @brief One informational label per backend the pack carries. */
 	static void DrawBackendBadges(bool hasE11, bool hasCSPresets, bool hasBaseline, bool compact, bool muted = false);
 
+	/** @brief Opens the Duplicate Preset dialog for the pack. */
+	static void RequestDuplicate(const UnifiedPresetCatalog::PackInfo& pack);
+
+	/** @brief Draws the Duplicate Preset dialog while it is open. */
+	static void DrawDuplicateModal();
+
 private:
 	/** @brief Search box and backend filter chips. */
 	static void RenderToolbar();

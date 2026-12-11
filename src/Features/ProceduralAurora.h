@@ -34,7 +34,7 @@ public:
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		float Brightness = 0.75f;
 		float Speed = 0.6f;  // real auroras drift slowly; storms speed up on their own
 		float RayDetail = 0.85f;
@@ -53,6 +53,8 @@ public:
 		std::array<float, 3> FringeColor = { 0.70f, 1.00f, 0.50f };
 		std::array<float, 3> BodyColor = { 0.15f, 1.00f, 0.45f };
 		std::array<float, 3> CrownColor = { 1.00f, 0.28f, 0.42f };
+		// Editor IDs; the defaults are realms whose own sky model sits in the aurora slot
+		std::vector<std::string> DisabledWorldspaces = { "Sovngarde", "DLC01SoulCairn", "DLC01Boneyard", "DLC2ApocryphaWorld" };
 	} settings;
 
 	struct alignas(16) CommonBufferData
@@ -119,10 +121,21 @@ private:
 
 	/** @brief Copies a color preset into the settings. */
 	void ApplyPreset(int index);
+	bool IsWorldspaceDisabled(const RE::TESWorldSpace* worldspace) const;
+
+	/** @brief Below this the aurora counts as off. */
+	static constexpr float kMinVisibility = 1.0f / 255.0f;
+	/** @brief In-game days between frames that count as a time jump. */
+	static constexpr double kTimeJumpDays = 1.0 / 24.0;
 
 	float auroraVisibility = 0.0f;                 // last value sent to the shader, shown in the menu
+	double lastGameDays = -1.0;                    // day count last frame, to spot time jumps
 	std::atomic<float> vanillaVisibility{ 0.0f };  // vanilla fade read in OnSkyUpdate: the ribbons' material alpha, 0 to 1
 	bool ribbonsCulled = false;                    // whether OnSkyUpdate last culled the vanilla ribbons
+	std::atomic<bool> inOtherRealm{ false };       // the player's worldspace is in DisabledWorldspaces
+	mutable std::mutex worldspaceListMutex;        // settings.DisabledWorldspaces: edited on the render thread, read in OnSkyUpdate
+	std::atomic<bool> realmListChanged{ true };    // DisabledWorldspaces changed, so OnSkyUpdate checks it again
+	RE::TESWorldSpace* lastWorldspace = nullptr;   // worldspace OnSkyUpdate last checked
 	float curtainCount = 0.0f;                     // curtains sent to the shader, eased toward the setting so they fade
 
 	// Animation clock, advanced on the CPU so speed changes never make the pattern jump

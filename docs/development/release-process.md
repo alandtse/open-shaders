@@ -99,7 +99,7 @@ Beta = True
 - `Feature::GetReleaseStage()` returns `ReleaseStage::{Release, Beta, Alpha}` by looking the short name up in the baked sets. Resolve it once and pass it around; it is not cached.
 - `IsAlpha()` / `IsBeta()` convenience predicates.
 - `static GetReleaseStageTag(ReleaseStage)` returns the localized `[ALPHA]` / `[BETA]` marker (empty for Release). It takes the stage so callers that already resolved it avoid a redundant lookup.
-- `IsDisabledByDefault()` returns `true` for any non-Release stage, so **Alpha/Beta features start disabled on first install**. Users can still enable them via the "Disable at Boot" menu; do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
+- Alpha and Beta features start disabled unless their feature INI sets `EnableAtBoot = True`. CMake and the AIO shader-cache builder read this flag. A saved "Disable at Boot" preference takes precedence.
 
 ### UI
 
@@ -140,7 +140,7 @@ The release attach job (`_attach-release-artifacts.yaml`) wraps the AIO in a FOM
 
 A release with a dropped cache is still valid; look for these warnings in the attach job when a cache option is unexpectedly missing.
 
-Release caches combine the validation matrix with the live-captured engine variants and standalone feature shaders in `.github/configs/shader-cache-inputs.json`. To refresh that supplementary capture, run the default AIO profile with Debug logging, load an outdoor scene, and run `python tools/build-shader-cache.py --capture-inputs <OpenShaders.log> .github/configs/shader-cache-inputs.json`. The builder checks the captured feature profile, removes debug compiler flags, and maps engine descriptors and macros to SE or VR. Standalone cache names use relative shader paths, so the installed game location does not change them. VR caches exclude features that do not support VR.
+Release caches combine the validation matrix with the live-captured engine variants and standalone feature shaders in `.github/configs/shader-cache-inputs.json`. Physical Sky queues all shaders when it loads at boot, including volumetric clouds. The release builder reads the same declarations from `src/Features/PhysicalSky/ShaderPrograms.def` for SE/AE and VR. To refresh that supplementary capture, run the default AIO profile with Debug logging, load an outdoor scene, and run `python tools/build-shader-cache.py --capture-inputs <OpenShaders.log> .github/configs/shader-cache-inputs.json`. The builder checks the captured feature profile, removes debug compiler flags, and maps engine descriptors and macros to SE or VR. Standalone cache names use relative shader paths, so the installed game location does not change them. VR caches exclude features that do not support VR.
 
 Both the local builder and release CI require zero shader warnings except the existing X1519 suppression. Verify extracted caches with `tools/verify_shader_cache.py artifact`, then use its `snapshot` and `session` commands for the live reuse check. A matching default installation must leave the cache unchanged and load every queued shader from disk; changing shader defines or installing shader overrides can require additional variants.
 

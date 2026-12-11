@@ -453,9 +453,24 @@ namespace BrowserUI
 		ImGui::PopStyleColor();
 	}
 
-	void PageHeader(Icons::GlyphRef icon, const char* title, const char* subtitle)
+	void PageHeader(Icons::GlyphRef icon, const char* title, const char* subtitle, bool centered)
 	{
 		ImGui::AlignTextToFramePadding();
+		if (centered) {
+			const float spacing = ImGui::GetStyle().ItemSpacing.x;
+			float width = 0.0f;
+			if (icon)
+				width += ImGui::CalcTextSize(icon.utf8).x + spacing;
+			{
+				MenuFonts::FontRoleGuard heading(Menu::FontRole::Subheading);
+				width += ImGui::CalcTextSize(title).x;
+			}
+			if (subtitle && subtitle[0])
+				width += spacing + ImGui::CalcTextSize(subtitle).x;
+			const float x = (ImGui::GetContentRegionAvail().x - width) * 0.5f;
+			if (x > 0.0f)
+				ImGui::SetCursorPosX(ImGui::GetCursorPosX() + x);
+		}
 		if (icon) {
 			Icons::FontGuard font(icon);
 			ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetAccent());
@@ -533,7 +548,7 @@ namespace BrowserUI
 	}
 
 	void StackedSplit(const char* id, float& topRatio, float defaultTopRatio, bool resetLayout, const PaneDrawer& drawTop,
-		const PaneDrawer& drawBottom)
+		const PaneDrawer& drawBottom, float bottomReveal)
 	{
 		constexpr float kSplitterThickness = 6.0f;
 		constexpr float kMinPaneHeight = 80.0f;
@@ -545,6 +560,12 @@ namespace BrowserUI
 		const float thickness = kSplitterThickness * scale;
 		const float minPaneHeight = kMinPaneHeight * scale;
 		float topHeight = std::clamp(avail.y * topRatio, minPaneHeight, std::max(minPaneHeight, avail.y - minPaneHeight - thickness));
+		if (bottomReveal < 1.0f) {
+			drawTop(ImVec2(avail.x, std::lerp(avail.y, topHeight, bottomReveal)));
+			if (ImGui::GetContentRegionAvail().y > 0.0f)
+				drawBottom(ImVec2(avail.x, 0.0f));
+			return;
+		}
 		drawTop(ImVec2(avail.x, topHeight));
 
 		const ImVec2 splitterPos = ImGui::GetCursorScreenPos();
@@ -567,8 +588,23 @@ namespace BrowserUI
 		const float scale = Util::GetUIScale();
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
 
+		if (spec.resetLayout) {
+			stackedRatio = spec.defaultStackedRatio;
+			const auto id = ImGui::GetID(spec.id);
+			if (auto* table = ImGui::TableFindByID(id))
+				table->IsResetAllRequest = true;
+			if (auto* saved = ImGui::TableSettingsFindByID(id)) {
+				saved->SaveFlags = ImGuiTableFlags_None;
+				ImGui::MarkIniSettingsDirty();
+			}
+		}
+
+		if (spec.detailReveal <= 0.0f) {
+			drawList(avail);
+			return;
+		}
 		if (avail.x < spec.besideMinWidth * scale) {
-			StackedSplit(spec.id, stackedRatio, spec.defaultStackedRatio, spec.resetLayout, drawList, drawDetail);
+			StackedSplit(spec.id, stackedRatio, spec.defaultStackedRatio, false, drawList, drawDetail, spec.detailReveal);
 			return;
 		}
 
@@ -579,18 +615,23 @@ namespace BrowserUI
 		ImGui::PopStyleVar();
 		if (!split)
 			return;
-		if (spec.resetLayout)
-			ImGui::TableResetSettings(ImGui::GetCurrentTable());
 		const float detailWidth = spec.detailWidth * scale;
-		ImGui::TableSetupColumn("##List", ImGuiTableColumnFlags_WidthStretch,
+		const bool sliding = spec.detailReveal < 1.0f;
+		const auto resizeFlags = sliding ? ImGuiTableColumnFlags_NoResize : ImGuiTableColumnFlags_None;
+		ImGui::TableSetupColumn("##List", ImGuiTableColumnFlags_WidthStretch | resizeFlags,
 			spec.stretchDetail ? std::max(ImGui::GetFontSize(), avail.x - detailWidth) : 0.0f);
-		ImGui::TableSetupColumn("##Detail", spec.stretchDetail ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed,
-			detailWidth);
+		auto& detail = ImGui::GetCurrentTable()->Columns[1];
+		const float expandedWidth = !spec.resetLayout && detail.WidthRequest > 0.0f ? detail.WidthRequest : detailWidth;
+		const auto detailFlags = spec.stretchDetail ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed;
+		ImGui::TableSetupColumn("##Detail", detailFlags | resizeFlags,
+			sliding ? std::max(1.0f, expandedWidth * spec.detailReveal) : detailWidth);
 		ImGui::TableNextRow();
 		ImGui::TableSetColumnIndex(0);
 		drawList(ImVec2(0.0f, ImGui::GetContentRegionAvail().y));
 		ImGui::TableSetColumnIndex(1);
-		drawDetail(ImVec2(0.0f, 0.0f));
+		drawDetail(ImVec2(sliding ? expandedWidth : 0.0f, 0.0f));
+		if (sliding)
+			detail.WidthRequest = expandedWidth;
 		ImGui::EndTable();
 	}
 }

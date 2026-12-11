@@ -68,10 +68,12 @@ private:
 	static constexpr uint32_t kDepthSliceCount = kMapCount * kDepthSlicesPerMap;
 	static constexpr uint32_t kResolution = 2048;
 	static constexpr uint32_t kDepthSlot = 117;
-	static constexpr uint32_t kMaskSlot = 127;
+	static constexpr uint32_t kPixelDepthSlot = 56;
+	static constexpr uint32_t kMaskSlot = 75;
 	static constexpr uint32_t kMaskDownsample = 2;
 	static constexpr uint32_t kDataSlot = 118;
-	static constexpr uint32_t kRayBoundsSlot = 61;
+	static constexpr uint32_t kPixelDataSlot = 57;
+	static constexpr uint32_t kRayBoundsSlot = 54;
 	static constexpr uint32_t kEffectMapBufferSlot = 7;
 	static constexpr uint32_t kRayBoundsTileSize = 16;
 	static constexpr uint32_t kRayBoundsResolution = kResolution / kRayBoundsTileSize;
@@ -161,7 +163,14 @@ private:
 	void CollectLoadedObjects(bool a_fullWalk);
 	void CollectScene(bool a_refreshLoaded, bool a_fullWalk);
 	void HashGeometry(RE::BSGeometry* a_geometry);
-	void Collect(RE::NiAVObject* a_object, bool a_ignoreAppCulling = false, bool a_loadedObject = false);
+	enum class GeometrySource
+	{
+		LODTerrain,
+		DistantObjectOrTree,
+		LoadedTerrain,
+		LoadedObject
+	};
+	void Collect(RE::NiAVObject* a_object, GeometrySource a_source);
 	void AddCaster(RE::BSGeometry* a_geometry);
 	void BeginMap(uint32_t a_index, const RE::NiPoint3& a_center, const RE::NiPoint3& a_direction);
 	void UpdateMaps(const RE::NiPoint3& a_center, const RE::NiPoint3& a_direction, bool a_refreshImmediately);

@@ -4,15 +4,17 @@
 #include <string>
 #include <vector>
 
-/// Preset authoring hosted by the Presets page, with upstream pack formats and export safeguards.
+/// Preset authoring dialog with upstream pack formats and export safeguards.
 namespace PresetExportPanel
 {
 	/// Whether scene, form or base settings can be exported.
 	bool CanExport();
 
-	/// Opens the Presets page at preset authoring.
+	/// Opens the preset authoring dialog over the current page.
 	void Open();
-	/** @brief Draws preset contents, metadata, artwork and compatibility on the Presets page. */
+	/** @brief Opens CS Preset export with the feature or current tab's scene settings selected. */
+	void OpenCS(const std::string& featureShortName, std::optional<std::vector<std::string>> pageKeys);
+	/** @brief Draws preset contents, metadata, artwork and compatibility in the dialog. */
 	void DrawPage();
 	/** @brief Returns whether export or its confirmation still owns input. */
 	bool IsOpen();
@@ -20,8 +22,8 @@ namespace PresetExportPanel
 	void Dismiss();
 
 	/**
-	 * @brief Opens Presets with Base Settings selected as the export type.
-	 * @param featureShortName Feature ticked to begin with, such as the one open in Base Settings.
+	 * @brief Opens the export dialog with Base Settings selected.
+	 * @param featureShortName Feature owning the settings in pageKeys.
 	 */
 	void OpenBaseline(const std::string& featureShortName = {}, std::optional<std::vector<std::string>> pageKeys = std::nullopt);
 

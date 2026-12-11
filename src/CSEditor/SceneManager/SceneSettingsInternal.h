@@ -6,7 +6,9 @@
 #include "Feature.h"
 #include "SceneSettingsCatalog.generated.h"
 #include "SceneSettingsPolicy.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Hash.h"
+#include "Utils/SceneBlend.h"
 #include "Utils/SettingsCatalog.h"
 #include "Utils/SettingsNumeric.h"
 
@@ -66,7 +68,7 @@ namespace SceneSettingsInternal
 	/** @brief Mixes a primitive's type and value into signature. */
 	void HashSceneSettingValue(size_t& signature, const json& value);
 
-	/** @brief Whether a value is a bool, number or string, the only kinds a scene entry holds. */
+	/** @brief Whether a value is an atomic scalar or a validated state blend. */
 	bool IsSceneSettingPrimitive(const json& value);
 
 	/** @brief Whether a scene type keeps its entries in a flat list: interior or time of day. */
@@ -77,8 +79,7 @@ namespace SceneSettingsInternal
 		SceneSettingsManager::TransitionControl control, std::string_view context);
 
 	/** @brief A directory's subdirectories or regular files in stable path order; errors are logged. */
-	std::vector<std::filesystem::path> GetSortedDirectoryPaths(
-		const std::filesystem::path& directory, bool directories, std::string_view context);
+	using Util::FileHelpers::GetSortedDirectoryPaths;
 
 	/** @brief A directory's .json files in stable path order. */
 	std::vector<std::filesystem::path> GetSortedJsonFiles(
@@ -111,7 +112,7 @@ namespace SceneSettingsInternal
 		const std::function<bool(const std::string&)>& namesTarget, bool replaceMalformedEntries,
 		const std::function<void(json&)>& dropAliasMetadata = {});
 
-	/** @brief Whether a value is a float: TOD and weather can only interpolate floats, not toggles or enums. */
+	/** @brief Whether a value is a floating-point scalar. */
 	bool IsNumericValue(const json& value);
 
 	/// A hand-written file may spell a float as `1`. The catalog accepts that for a float setting, so widen

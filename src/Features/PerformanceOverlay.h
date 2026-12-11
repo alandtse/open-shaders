@@ -131,9 +131,9 @@ struct PerformanceOverlay : OverlayFeature
 	std::string GetShortName() override { return "PerformanceOverlay"; }
 	virtual bool SupportsVR() override { return true; }
 	virtual bool IsCore() const override { return true; }
-	/** @brief Keeps these settings on the Performance page's Overlay tab. */
+	/** @brief Keeps these settings on the Performance page's Performance Overlay card. */
 	virtual bool IsInMenu() const override { return false; }
-	bool IsOverlayVisible() const override { return settings.ShowInOverlay; }
+	bool IsOverlayVisible() const override;
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.performance_overlay.description", "Real-time performance monitoring system that displays FPS, frame times, draw calls, VRAM usage, and detailed shader performance analysis."),
@@ -319,7 +319,6 @@ struct PerformanceOverlay : OverlayFeature
 		static constexpr int kMinFrameHistorySize = 120;             // 2s @ 60fps, 0.5s @ 240fps
 		static constexpr int kMaxFrameHistorySize = 1800;            // 30s @ 60fps, 7.5s @ 240fps
 
-		bool ShowInOverlay = true;       // was: Enabled
 		bool ShowWeatherPicker = false;  // Retains the enabled state from older weather-widget settings.
 		bool ShowDrawCalls = true;
 		bool ShowCSPasses = true;
@@ -360,8 +359,7 @@ struct PerformanceOverlay : OverlayFeature
 	void SetProfilerGroupShown(std::string_view group, bool shown);
 
 	/**
-	 * @brief Turns the overlay window on or off (Settings::ShowInOverlay). Safe to call from outside this feature's
-	 * settings, like SetProfilerGroupShown.
+	 * @brief Turns the overlay window on or off (Menu::Settings::ShowPerformanceOverlay) and saves it at once.
 	 * @param shown True to show the overlay while the global overlay toggle is on.
 	 */
 	void SetShowInOverlay(bool shown);
@@ -392,6 +390,9 @@ private:
 	bool hadWideContent = false;
 	float currentWindowWidth = 0.0f;
 	float lastContentHeight = 0.0f;
+
+	/// Where the window was put while no position is saved; cleared once one is.
+	std::optional<ImVec2> defaultPlacement;
 
 	/** @brief The settings' render pass picker: a filter chip per profiler group, with Show All / Hide All. */
 	void DrawProfilerGroupFilter();

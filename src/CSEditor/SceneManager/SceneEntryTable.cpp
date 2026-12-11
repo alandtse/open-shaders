@@ -1530,13 +1530,13 @@ namespace
 	{
 		Context context;
 		std::string feature;
-		std::uint64_t scopeRevision = 0;
 		int lastFrame = -1;
 		ViewState view;
 		std::vector<std::pair<Entry, json>> edits;
 		std::map<Manager::SettingIdentity, json> userEdits;
 	};
 	FeaturePresetDraft featurePresetDraft;
+	std::map<std::pair<std::string, Context>, FeaturePresetDraft> parkedPresetDrafts;
 	ViewState pagePresetView;
 	std::vector<std::pair<Entry, json>> pagePresetEdits;
 	ImGuiID pagePresetHost = 0;
@@ -2342,17 +2342,18 @@ void SceneEntryTable::FinishPagePresetFrame()
 		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
 }
 
-void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, std::string_view feature, std::uint64_t scopeRevision)
+void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, const std::string& feature)
 {
 	auto& draft = featurePresetDraft;
-	const int frame = ImGui::GetFrameCount();
-	if (draft.context != context || draft.feature != feature || draft.scopeRevision != scopeRevision || draft.lastFrame + 1 < frame) {
-		draft = {};
+	if (draft.context != context || draft.feature != feature) {
+		if (!draft.edits.empty() || !draft.userEdits.empty() || draft.view.choosePreset.IsActive() || draft.view.confirmPresetSave.IsOpen())
+			parkedPresetDrafts.insert_or_assign(std::pair{ draft.feature, draft.context }, std::move(draft));
+		auto retained = parkedPresetDrafts.extract({ feature, context });
+		draft = retained.empty() ? FeaturePresetDraft{} : std::move(retained.mapped());
 		draft.context = context;
 		draft.feature = feature;
-		draft.scopeRevision = scopeRevision;
 	}
-	draft.lastFrame = frame;
+	draft.lastFrame = ImGui::GetFrameCount();
 }
 
 const nlohmann::json* SceneEntryTable::GetFeaturePresetDraft(const Entry& entry)
@@ -2632,8 +2633,6 @@ void SceneEntryTable::EndPresetEditingIfHidden()
 	}
 	if (presetEditContext && lastPresetTableFrame != ImGui::GetFrameCount())
 		EndPresetEditing();
-	if (featurePresetDraft.lastFrame >= 0 && featurePresetDraft.lastFrame != ImGui::GetFrameCount())
-		featurePresetDraft = {};
 }
 
 bool SceneEntryTable::HasActiveDialog()

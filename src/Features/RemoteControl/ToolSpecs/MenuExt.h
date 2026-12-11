@@ -10,7 +10,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(\"Home\") or a feature's shortName (see openshaders.feature list) to navigate to on the next frame, same as clicking it in the left pane. tab: OPTIONAL tab label, )"
 		R"(at most 128 characters (visible text such as \"Neural Rendering\", or the id after ### with or without the ###; )"
 		R"(case is ignored and so is any [Alpha]-style suffix on the visible text) to select in whichever tab bar the menu draws, same as clicking it; )"
-		R"(give page too, and a tab inside another tab is found once that one is selected (call again with the inner tab). A request that finds no such tab within 600 menu frames is dropped with a warning in the log; )"
+		R"(the Performance page's cards answer the same way (Presets, Benchmark, Overlay, Profiling); give page too, and a tab inside another tab is found once that one is selected (call again with the inner tab). A request that finds no such tab within 600 menu frames is dropped with a warning in the log; )"
 		R"(the call still reports queued. sidebarVisible: OPTIONAL boolean to show or hide the sidebar with its slide animation without saving settings; )"
 		R"(false suppresses hover auto-hide expansion, true restores the configured auto-hide behavior. Use op=open when changing sidebar visibility. editorMode: OPTIONAL browser|menu to switch the OS Editor panel without saving settings; )"
 		R"(use op=open and page=CSEditor to open the editor first. )"

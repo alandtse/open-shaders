@@ -4,6 +4,7 @@
 #include "Common/Math.hlsli"
 #include "Common/Permutation.hlsli"
 #include "Common/TreeWindSpring.hlsli"
+#include "Common/WindConstants.hlsli"
 #include "Common/WindField.hlsli"
 
 namespace TreeWind

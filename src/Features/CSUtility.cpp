@@ -3,9 +3,11 @@
 #include "Bloom.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
-#include "LightLimitFix.h"
+#include "InteriorSun.h"
 #include "LinearLighting.h"
+#include "PostProcessingMode.h"
 #include "UnderwaterDepthOfField.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PointLightFlags.h"
 #include "Utils/UI.h"
@@ -126,6 +128,11 @@ namespace
 		ImGui::SliderFloat(a_label, &a_value, kMultiplierMin, a_max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	}
 
+	const char* ExteriorIntensityTooltip()
+	{
+		return T(TKEY("exterior_intensity_tooltip"), "Applies outdoors. Use Interior Sun to adjust sunlight intensity indoors.");
+	}
+
 	void DrawGammaOffsetSlider(const char* a_label, float& a_value)
 	{
 		ImGui::SliderFloat(a_label, &a_value, kGammaOffsetMin, kGammaOffsetMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -147,17 +154,22 @@ namespace
 		DrawColorAdjustmentSliders(a_name, a_settings.saturation, a_settings.gammaOffset);
 	}
 
+	void DrawNamedMultiplier(const char* a_name, float& a_multiplier, const char* a_tooltip, float a_min = kMultiplierMin, float a_max = kMultiplierMax)
+	{
+		const auto label = I18n::GetSingleton()->Format(TKEY("color_multiplier"), { { "name", a_name } }, "{name} Multiplier");
+		ImGui::SliderFloat(label.c_str(), &a_multiplier, a_min, a_max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (a_tooltip) {
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextWrapped("%s", a_tooltip);
+		}
+	}
+
 	void DrawLightGroup(const char* a_name, float& a_multiplier, CSUtility::ColorAdjustment& a_color, ImGuiTreeNodeFlags a_flags = ImGuiTreeNodeFlags_None, float a_min = kMultiplierMin, float a_max = kMultiplierMax, bool a_enabled = true, const char* a_tooltip = nullptr, const char* a_sliderName = nullptr)
 	{
 		if (ImGui::TreeNodeEx(a_name, a_flags)) {
 			const char* sliderName = a_sliderName ? a_sliderName : a_name;
 			ImGui::BeginDisabled(!a_enabled);
-			const auto label = I18n::GetSingleton()->Format(TKEY("color_multiplier"), { { "name", sliderName } }, "{name} Multiplier");
-			ImGui::SliderFloat(label.c_str(), &a_multiplier, a_min, a_max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			if (a_tooltip) {
-				if (auto _tt = Util::HoverTooltipWrapper())
-					ImGui::TextWrapped("%s", a_tooltip);
-			}
+			DrawNamedMultiplier(sliderName, a_multiplier, a_tooltip, a_min, a_max);
 			DrawColorAdjustmentSliders(sliderName, a_color);
 			ImGui::EndDisabled();
 			if (!a_enabled)
@@ -302,11 +314,14 @@ void CSUtility::DrawAtmosphereSettings()
 		ImGui::TreePop();
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("effects"), "Effects"))) {
-		ImGui::SliderFloat(T(TKEY("effect_brightness"), "Effect Brightness"), &settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("effect_brightness"), "Effects Brightness"), &settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("effect_brightness_tooltip"), "Scales effect lighting from the weather or ambient lighting. One preserves its brightness; lower values darken it and higher values brighten it."));
 		}
-		DrawColorAdjustmentSliders(T(TKEY("effects"), "Effects"), settings.effectColor);
+		DrawNamedMultiplier(T(TKEY("effect_lighting_multiplier"), "Effects"), settings.effectLightingMult,
+			T(TKEY("effect_lighting_multiplier_tooltip"), "Adjusts lighting on effect meshes according to their lighting influence."));
+		DrawColorAdjustmentSliders(T(TKEY("effect_source_lighting"), "Source Lighting"), settings.effectColor);
+		DrawColorAdjustmentSliders(T(TKEY("effect_combined_lighting"), "Combined Lighting"), settings.effectLightingColor);
 		ImGui::TreePop();
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("sky_statics"), "Sky Statics"))) {
@@ -314,11 +329,11 @@ void CSUtility::DrawAtmosphereSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("sky_static_brightness_tooltip"), "Scales sky static lighting from the weather or ambient lighting. One preserves its brightness; lower values darken it and higher values brighten it."));
 		}
-		DrawColorAdjustmentSliders(T(TKEY("sky_statics"), "Sky Statics"), settings.skyStaticColor);
 		ImGui::SliderFloat(T(TKEY("sky_static_transparency"), "Sky Static Transparency"), &settings.skyStaticTransparency, kSkyStaticTransparencyMin, kSkyStaticTransparencyMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("sky_static_transparency_tooltip"), "Fades sky static meshes. Zero preserves their current visibility; one makes them fully transparent."));
 		}
+		DrawColorAdjustmentSliders(T(TKEY("sky_statics"), "Sky Statics"), settings.skyStaticColor);
 		ImGui::TreePop();
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("vanilla_fog"), "Vanilla Fog"))) {
@@ -336,6 +351,8 @@ void CSUtility::DrawAtmosphereSettings()
 	}
 	if (ImGui::TreeNodeEx(T(TKEY("volumetric_lighting"), "Volumetric Lighting"))) {
 		DrawMultiplierSlider(T(TKEY("volumetric_lighting_intensity"), "Volumetric Lighting Intensity"), settings.vlIntensity);
+		if (auto tooltip = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", ExteriorIntensityTooltip());
 		ImGui::SliderFloat(T(TKEY("volumetric_lighting_saturation"), "Volumetric Lighting Saturation"), &settings.vlSaturation, kSaturationMin, kSaturationMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		DrawGammaOffsetSlider(T(TKEY("volumetric_lighting_gamma_offset"), "Volumetric Lighting Gamma Offset"), settings.vlGammaOffset);
 		ImGui::TreePop();
@@ -353,11 +370,12 @@ void CSUtility::DrawLightSettings()
 	if (!Util::BeginPillTabItem(T(TKEY("tab_multipliers"), "Light")))
 		return;
 	activeSettingsPage = SettingsPage::Light;
-	const bool linearLightingEnabled = globals::features::linearLighting.settings.enableLinearLighting;
+	const bool linearLightingEnabled = globals::features::linearLighting.IsSelectedByMode();
 	DrawLightGroup(T(TKEY("scene_brightness"), "Scene Brightness"), settings.sceneBrightness, settings.sceneColor, ImGuiTreeNodeFlags_None, kSceneBrightnessMin, kSceneBrightnessMax, true,
 		T(TKEY("scene_brightness_tooltip"), "Adjusts lighting and atmosphere together. One preserves the individual controls; lower values darken the scene and higher values brighten it."));
 	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor);
-	DrawLightGroup(T(TKEY("directional_light_multiplier"), "Directional Light"), settings.directionalLightMult, settings.directionalLightColor);
+	DrawLightGroup(T(TKEY("directional_light_multiplier"), "Directional Light"), settings.directionalLightMult, settings.directionalLightColor,
+		ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, true, ExteriorIntensityTooltip());
 	DrawLightGroup(T(TKEY("global_point_lighting"), "Global Point Lighting"), settings.pointLightMult, settings.pointLightColor);
 	DrawLightGroup(T(TKEY("global_point_lighting_linear"), "Global Point Lighting (Linear Flagged)"), settings.linearPointLightMult, settings.linearPointLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, linearLightingEnabled, nullptr,
 		T(TKEY("global_point_lighting_linear_label"), "Global Point Lighting (Linear)"));
@@ -375,10 +393,8 @@ void CSUtility::DrawMaterialSettings()
 	if (!Util::BeginPillTabItem(T(TKEY("materials"), "Materials")))
 		return;
 	activeSettingsPage = SettingsPage::Materials;
-	DrawLightGroup(T(TKEY("emissive_multiplier"), "Emissive"), settings.emitColorMult, settings.emitColor, ImGuiTreeNodeFlags_DefaultOpen);
 	DrawLightGroup(T(TKEY("glowmap_multiplier"), "Glowmaps"), settings.glowmapMult, settings.glowmapColor, ImGuiTreeNodeFlags_DefaultOpen);
-	DrawLightGroup(T(TKEY("effect_lighting_multiplier"), "Effects"), settings.effectLightingMult, settings.effectLightingColor, ImGuiTreeNodeFlags_DefaultOpen, kMultiplierMin, kMultiplierMax, true,
-		T(TKEY("effect_lighting_multiplier_tooltip"), "Adjusts lighting on effect meshes according to their lighting influence."));
+	DrawLightGroup(T(TKEY("emissive_multiplier"), "Emissive"), settings.emitColorMult, settings.emitColor, ImGuiTreeNodeFlags_DefaultOpen);
 	Util::EndPillTabItem();
 }
 
@@ -510,6 +526,8 @@ void CSUtility::RestoreCurrentPageDefaultSettings()
 		settings.vlIntensity = defaults.vlIntensity;
 		settings.sunGlareIntensity = defaults.sunGlareIntensity;
 		settings.effectColor = defaults.effectColor;
+		settings.effectLightingColor = defaults.effectLightingColor;
+		settings.effectLightingMult = defaults.effectLightingMult;
 		settings.skyStaticColor = defaults.skyStaticColor;
 		settings.sunGlareColor = defaults.sunGlareColor;
 		settings.fogSaturation = defaults.fogSaturation;
@@ -542,10 +560,8 @@ void CSUtility::RestoreCurrentPageDefaultSettings()
 	case SettingsPage::Materials:
 		settings.emitColor = defaults.emitColor;
 		settings.glowmapColor = defaults.glowmapColor;
-		settings.effectLightingColor = defaults.effectLightingColor;
 		settings.emitColorMult = defaults.emitColorMult;
 		settings.glowmapMult = defaults.glowmapMult;
-		settings.effectLightingMult = defaults.effectLightingMult;
 		break;
 	case SettingsPage::VanillaDepthOfField:
 		settings.sceneDof = defaults.sceneDof;
@@ -559,10 +575,10 @@ void CSUtility::RestoreCurrentPageDefaultSettings()
 
 std::vector<std::string> CSUtility::GetCurrentPageSettingKeys() const
 {
-	static constexpr std::array<std::string_view, 21> atmosphereKeys{ "useAmbientEffectLighting", "skyBrightness", "cloudBrightness", "skySaturation", "cloudSaturation", "skyGammaOffset", "cloudGammaOffset", "effectBrightness", "skyStaticBrightness", "skyStaticTransparency", "fogGammaOffset", "fogAlphaGammaOffset", "fogIntensity", "vlGammaOffset", "vlIntensity", "sunGlareIntensity", "effectColor", "skyStaticColor", "sunGlareColor", "fogSaturation", "vlSaturation" };
+	static constexpr std::array<std::string_view, 23> atmosphereKeys{ "useAmbientEffectLighting", "skyBrightness", "cloudBrightness", "skySaturation", "cloudSaturation", "skyGammaOffset", "cloudGammaOffset", "effectBrightness", "effectLightingColor", "effectLightingMult", "skyStaticBrightness", "skyStaticTransparency", "fogGammaOffset", "fogAlphaGammaOffset", "fogIntensity", "vlGammaOffset", "vlIntensity", "sunGlareIntensity", "effectColor", "skyStaticColor", "sunGlareColor", "fogSaturation", "vlSaturation" };
 	static constexpr std::array<std::string_view, 2> waterKeys{ "water", "waterGammaOffset" };
 	static constexpr std::array<std::string_view, 18> lightKeys{ "ambientLightMult", "directionalLightMult", "pointLightMult", "linearPointLightMult", "spotlightMult", "linearSpotlightMult", "omnidirectionalBulbMult", "linearOmnidirectionalBulbMult", "sceneBrightness", "sceneColor", "ambientLightColor", "directionalLightColor", "pointLightColor", "linearPointLightColor", "spotlightColor", "linearSpotlightColor", "omnidirectionalBulbColor", "linearOmnidirectionalBulbColor" };
-	static constexpr std::array<std::string_view, 6> materialKeys{ "emitColorMult", "glowmapMult", "effectLightingMult", "emitColor", "glowmapColor", "effectLightingColor" };
+	static constexpr std::array<std::string_view, 4> materialKeys{ "glowmapMult", "glowmapColor", "emitColorMult", "emitColor" };
 	static constexpr std::array<std::string_view, 2> depthOfFieldKeys{ "sceneDof", "underwaterDof" };
 	static constexpr std::array<std::string_view, 1> bloomKeys{ "bloomEnhancement" };
 
@@ -598,6 +614,9 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	Settings sanitizedSettings = settings;
 	SanitizeSettings(sanitizedSettings);
 
+	const auto* playerCell = globals::game::player ? globals::game::player->GetParentCell() : nullptr;
+	const bool exterior = playerCell && !playerCell->IsInteriorCell() && !(globals::game::tes && globals::game::tes->interiorCell);
+
 	const float brightnessDelta = sanitizedSettings.sceneBrightness - 1.0f;
 	const float gammaOffset = -brightnessDelta * kSceneGammaWeight;
 	const auto scaleMultiplier = [&](float a_value, float a_weight) {
@@ -617,7 +636,9 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.skyBrightness = sanitizedSettings.skyBrightness;
 	data.cloudBrightness = sanitizedSettings.cloudBrightness;
 	data.ambientLightMult = scaleMultiplier(sanitizedSettings.ambientLightMult, kSceneAmbientWeight);
-	data.directionalLightMult = scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight);
+	data.directionalLightMult = exterior ?
+	                                scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight) :
+	                                scaleMultiplier(1.0f, kSceneDirectionalWeight) * globals::features::interiorSun.GetDirectionalIntensity();
 	data.pointLightMult = scaleMultiplier(sanitizedSettings.pointLightMult, kScenePointWeight);
 	data.linearPointLightMult = scaleMultiplier(sanitizedSettings.linearPointLightMult, kScenePointWeight);
 	data.spotlightMult = sanitizedSettings.spotlightMult;
@@ -643,7 +664,7 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.fogIntensity = sanitizedSettings.fogIntensity;
 	data.waterGammaOffset = sanitizedSettings.waterGammaOffset + sanitizedSettings.sceneColor.gammaOffset + gammaOffset * kSceneWaterGammaWeight;
 	data.vlGammaOffset = sanitizedSettings.vlGammaOffset + sanitizedSettings.sceneColor.gammaOffset + gammaOffset * kSceneVolumetricGammaWeight;
-	data.vlIntensity = sanitizedSettings.vlIntensity;
+	data.vlIntensity = exterior ? sanitizedSettings.vlIntensity : globals::features::interiorSun.GetVolumetricIntensity();
 	data.sunGlareIntensity = sanitizedSettings.sunGlareIntensity;
 	data.waterCausticsStrength = sanitizedSettings.water.causticsStrength;
 	data.waterCausticsTiling = sanitizedSettings.water.causticsTiling;
@@ -681,7 +702,8 @@ void CSUtility::OnWeatherColorsUpdated(RE::Sky* a_sky)
 
 	const Settings defaults{};
 	a_sky->skyColor[RE::TESWeather::ColorTypes::kEffectLighting] *= Util::ClampFiniteOrDefault(settings.effectBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.effectBrightness);
-	a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
+	if (!PostProcessingMode::IsEffects11Rendering())
+		a_sky->skyColor[RE::TESWeather::ColorTypes::kSkyStatics] *= Util::ClampFiniteOrDefault(settings.skyStaticBrightness, kWeatherBrightnessMin, kWeatherBrightnessMax, defaults.skyStaticBrightness);
 }
 
 void CSUtility::UpdateVanillaPointLightData(RE::BSRenderPass* a_pass, uint32_t a_lightCount)
@@ -730,7 +752,7 @@ struct CSUtility::Hooks
 			func(a_shader, a_pass, a_renderFlags);
 
 			auto& csUtility = globals::features::csUtility;
-			if (!csUtility.loaded || globals::features::lightLimitFix.loaded)
+			if (!csUtility.loaded || ClusteredLighting::IsActive())
 				return;
 
 			const uint32_t lightCount = a_pass && a_pass->numLights > 0 ? a_pass->numLights - kFirstPointLightSceneIndex : 0;

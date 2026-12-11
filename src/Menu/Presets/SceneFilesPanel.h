@@ -1,10 +1,14 @@
 #pragma once
 
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
+
 #include <cstddef>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+
+struct ImGuiStorage;
 
 namespace SceneFilesPanel
 {
@@ -14,7 +18,7 @@ namespace SceneFilesPanel
 	void Draw();
 	/** @brief Draws the exporter's optional individual scene-setting selection. */
 	void DrawExportSelection(std::optional<std::set<std::string>>& selected, bool fromPreset,
-		std::string_view search, std::optional<bool> selectAll, float visibleLines);
+		std::string_view search, std::optional<bool> selectAll, float listHeight, ImGuiStorage& rowState);
 	struct ExportFileCounts
 	{
 		size_t selected;
@@ -22,6 +26,8 @@ namespace SceneFilesPanel
 	};
 	/** @brief Counts included scene files independently of the search filter. */
 	ExportFileCounts GetExportFileCounts(const std::optional<std::set<std::string>>& selected, bool fromPreset);
+	/** @brief Returns the export keys for scene values in the given feature or tab. */
+	std::set<std::string> GetExportSelection(const SceneSettingsManager::EntryLayerScope& scope, bool fromPreset);
 	/** @brief Whether the current source has selected scene values to export. */
 	bool HasExportSelection(const std::optional<std::set<std::string>>& selected, bool fromPreset);
 	/** @brief Draws the value editor and pending confirmations once per overlay frame. */

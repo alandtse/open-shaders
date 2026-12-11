@@ -25,7 +25,7 @@ public:
 
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.exponential_height_fog.description", "Exponential Height Fog adds a realistic fog effect that increases in density with height, enhancing atmospheric depth and immersion in the game environment."),
+		return { T("feature.exponential_height_fog.description", "Exponential Height Fog adds a realistic fog effect that thins with height, enhancing atmospheric depth and immersion in the game environment."),
 			{ T("feature.exponential_height_fog.key_feature_1", "Added exponential height fog effect"),
 				T("feature.exponential_height_fog.key_feature_2", "Adapted to vanilla fog settings"),
 				T("feature.exponential_height_fog.key_feature_3", "Creates atmospheric depth") } };
@@ -36,8 +36,6 @@ public:
 
 	/** @brief Draws the ImGui settings UI for fog parameters and volumetric fog options. */
 	virtual void DrawSettings() override;
-	virtual bool HasDebugSection() const override { return true; }
-	virtual void DrawDebugSection() override;
 	/** @brief Creates samplers and the volumetric fog constant buffer. */
 	virtual void SetupResources() override;
 	/** @brief Releases all cached volumetric fog compute shaders so they can be recompiled. */
@@ -51,9 +49,6 @@ public:
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
-
-	/** @brief Captures the current directional shadow map SRV for use in volumetric fog light scattering. */
-	void CaptureDirectionalShadowMap();
 
 	struct alignas(16) Settings
 	{
@@ -77,28 +72,16 @@ public:
 		float4 fogInscatteringColor = { 0.0f, 0.0f, 0.0f, 1.0f };
 		float originalFogColorAmount = 0.0f;
 		uint volumetricFogEnabled = 0;
-		uint volumetricGridPixelSize = 16;
-		uint volumetricGridSizeZ = 64;
-		float volumetricFogDistance = 60000.0f;
 		float volumetricFogStartDistance = 0.0f;
 		float volumetricFogNearFadeInDistance = 1000.0f;
-		float volumetricFogExtinctionScale = 1.0f;
 		float4 volumetricFogAlbedo = { 1.0f, 1.0f, 1.0f, 1.0f };
 		float4 volumetricFogEmissive = { 0.0f, 0.0f, 0.0f, 0.0f };
 		float volumetricDirectionalScatteringIntensity = 1.0f;
-		float volumetricShadowBias = 0.002f;
-		float volumetricDepthDistributionScale = 8.0f;
 		float volumetricSkyLightingIntensity = 1.0f;
 		float volumetricFogScatteringDistribution = 0.2f;
-		float volumetricHistoryWeight = 0.96f;
-		uint volumetricHistoryMissSampleCount = 4;
-		float volumetricSampleJitterMultiplier = 0.0f;
-		float volumetricUpsampleJitterMultiplier = 1.0f;
-		float volumetricNearGridDistance = 8000.0f;
-		uint volumetricFarGridPixelSize = 64;
-		uint volumetricFarGridSizeZ = 32;
+		float volumetricFogExtinctionScale = 1.0f;
 		float volumetricLocalLightScatteringIntensity = 1.0f;
-		uint useVanillaFogSettings = 1;
+		uint useVanillaFogSettings = 0;
 		float vanillaFogMaxOpacity = 1.0f;
 		float vanillaFogDensity = 0.0f;
 		float vanillaFogNear = 0.0f;
@@ -129,17 +112,19 @@ public:
 		float4 originalFogColorOverride = { 1.0f, 1.0f, 1.0f, 0.0f };  // rgb = replaces the weather fog colour, a = blend amount
 	} settings;
 	STATIC_ASSERT_ALIGNAS_16(Settings);
-	static_assert(offsetof(Settings, vanillaFogNearColor) == 256);
-	static_assert(offsetof(Settings, fogLightingInfluence) == 288);
-	static_assert(offsetof(Settings, distanceHazeMaxOpacity) == 292);
-	static_assert(offsetof(Settings, volumetricFogNoiseVelocity) == 320);
-	static_assert(offsetof(Settings, mistsEnabled) == 336);
-	static_assert(offsetof(Settings, mistDriftSpeed) == 352);
-	static_assert(offsetof(Settings, originalFogColorOverride) == 368);
-	static_assert(sizeof(Settings) == 384);
+	static_assert(offsetof(Settings, vanillaFogNearColor) == 208);
+	static_assert(offsetof(Settings, fogLightingInfluence) == 240);
+	static_assert(offsetof(Settings, distanceHazeMaxOpacity) == 244);
+	static_assert(offsetof(Settings, volumetricFogNoiseVelocity) == 272);
+	static_assert(offsetof(Settings, mistsEnabled) == 288);
+	static_assert(offsetof(Settings, mistDriftSpeed) == 304);
+	static_assert(offsetof(Settings, originalFogColorOverride) == 320);
+	static_assert(sizeof(Settings) == 336);
 
 	/** @brief Supplies weather colors and derives density and start distance when following vanilla fog. */
 	Settings GetCommonBufferData() const;
+	/** @brief Reports whether height fog contributes in the current scene. */
+	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed(); }
 
 private:
 	void DrawGeneralSettings();
@@ -147,6 +132,7 @@ private:
 	void DrawVolumetricSettings();
 
 	Settings previousFogSettings = {};
+	std::array<float, 3> previousDepthRange = {};
 	double previousMistTime = 0.0;
 	double mistDriftDistance = 0.0;
 	std::array<double, 2> mistDriftOffset = {};
@@ -163,7 +149,7 @@ private:
 		float4 frameJitterOffsets[16] = {};
 		float4 historyParameters = {};  // x = near weight, y = miss sample count, z = far weight, w = unused
 		float4 jitterParameters = {};   // x = LightScatteringSampleJitterMultiplier, y = StateFrameIndexMod8, zw = mist world-space drift
-		// Far volume grid (starts where the near volume ends, runs to volumetricFogDistance).
+		// The far grid continues from the near grid to the shared local range.
 		DirectX::XMUINT4 farGridSizeAndFlags = {};
 		float4 farInvGridSizeAndNearFade = {};
 		float4 farGridZParams = {};
@@ -207,7 +193,6 @@ private:
 	std::unique_ptr<ConstantBuffer> volumetricFogCB;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;
-	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
 	Util::LazyShader<ID3D11ComputeShader> materialSetupCS;
 	Util::LazyShader<ID3D11ComputeShader> farMaterialSetupCS;
 	Util::LazyShader<ID3D11ComputeShader> conservativeDepthCS;

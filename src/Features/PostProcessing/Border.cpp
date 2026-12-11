@@ -1,7 +1,7 @@
 #include "Border.h"
 
-#include "Deferred.h"
 #include "Features/PostProcessing.h"
+#include "Features/Upscaling.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
@@ -51,31 +51,6 @@ void Border::SetupResources()
 		borderCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BorderCB>(), "Post Processing Border CB");
 	}
 
-	logger::debug("Creating 2D textures...");
-	{
-		auto texDesc = owner->GetPipelineTextureDesc();
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-		};
-
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
-			.Format = texDesc.Format,
-			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MipSlice = 0 }
-		};
-
-		texDesc.MipLevels = srvDesc.Texture2D.MipLevels = 1;
-		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		texDesc.MiscFlags = 0;
-
-		texOutput = eastl::make_unique<Texture2D>(texDesc, "Post Processing Border Output");
-		texOutput->CreateSRV(srvDesc);
-		texOutput->CreateUAV(uavDesc);
-	}
-
 	CompileComputeShaders();
 }
 
@@ -110,7 +85,12 @@ void Border::ClearMotionVectorsForFrameGen()
 	if (settings.Scale.x <= 0.f && settings.Scale.y <= 0.f && settings.Scale.z <= 0.f && settings.Scale.w <= 0.f)
 		return;
 
-	auto renderer = globals::game::renderer;
+	const auto& swapChain = Upscaling::dx12SwapChain;
+	const auto* depth = swapChain.depthBufferShared12;
+	const auto* motion = swapChain.motionVectorBufferShared12;
+	if (!depth || !depth->srv || !motion || !motion->uav)
+		return;
+
 	auto context = globals::d3d::context;
 
 	float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
@@ -123,19 +103,13 @@ void Border::ClearMotionVectorsForFrameGen()
 	};
 	borderCB->Update(data);
 
-	auto* depthSRV = Util::GetCurrentSceneDepthSRV(false);
-	if (!depthSRV) {
-		return;
-	}
-	auto motion = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-
 	globals::state->BindSharedDataCS(context, false);
 	ID3D11Buffer* perFrameBuf = *globals::game::perFrame.get();
 	context->CSSetConstantBuffers(12, 1, &perFrameBuf);
 
-	ID3D11ShaderResourceView* srvs[1] = { depthSRV };
+	ID3D11ShaderResourceView* srvs[1] = { depth->srv };
 	context->CSSetShaderResources(0, 1, srvs);
-	ID3D11UnorderedAccessView* uavs[1] = { Util::AsReal(motion.UAV) };
+	ID3D11UnorderedAccessView* uavs[1] = { motion->uav };
 	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 	ID3D11Buffer* cb = borderCB->CB();
 	context->CSSetConstantBuffers(1, 1, &cb);
@@ -154,7 +128,11 @@ void Border::ClearMotionVectorsForFrameGen()
 
 void Border::Draw(TextureInfo& inout_tex)
 {
-	if (!AllShadersReady({ &borderCS }))
+	if (!owner || !AllShadersReady({ &borderCS }))
+		return;
+
+	auto* texOutput = owner->GetColorTarget(inout_tex.tex);
+	if (!texOutput)
 		return;
 
 	CS_GPU_PASS("PostProcessing::Border");
@@ -171,7 +149,7 @@ void Border::Draw(TextureInfo& inout_tex)
 	};
 	borderCB->Update(data);
 
-	auto* depthSRV = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV;
+	auto* depthSRV = REX::W32::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
 	if (!depthSRV) {
 		return;
 	}

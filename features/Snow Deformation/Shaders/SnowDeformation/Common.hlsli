@@ -1,6 +1,12 @@
 #ifndef __SNOW_DEFORMATION_COMMON_HLSLI__
 #define __SNOW_DEFORMATION_COMMON_HLSLI__
 
+#include "SnowDeformation/Surface.hlsli"
+#define SD_MATERIAL_REGISTER0 t5
+#define SD_MATERIAL_REGISTER1 t6
+#define SD_MATERIAL_TOPOLOGY_REGISTER t7
+#include "SnowDeformation/MaterialCoverage.hlsli"
+
 cbuffer DrawParams : register(b0)
 {
 	float4 InverseRow0;
@@ -21,7 +27,9 @@ cbuffer DrawParams : register(b0)
 	float4 FadeParams1;
 	int4 SlotParams1;
 	float4 BlanketWindow;
+	float4 BlanketFade;
 	float4 DetailParams;
+	float4 MaterialOrigin;
 #if defined(VR)
 	float4 InverseRow0R;
 	float4 InverseRow1R;
@@ -46,10 +54,10 @@ cbuffer VRValues : register(b13)
 #	define EYE_VALUE(name, eye) (name)
 #endif
 
-Texture2D<float> Field : register(t0);
+Texture2D<float2> Field : register(t0);
 Texture2D<float> Activity : register(t1);
-Texture2D<float> Blanket : register(t2);
-Texture2D<float> Field1 : register(t3);
+Texture2D<float4> Blanket : register(t2);
+Texture2D<float2> Field1 : register(t3);
 Texture2D<float> Activity1 : register(t4);
 SamplerState FieldSampler : register(s0);
 
@@ -114,13 +122,13 @@ float WindowFade1(float2 windowPosition1)
 	return FadeParams1.w > 0.5 ? 1.0 - saturate((max(fromCentre.x, fromCentre.y) - FadeParams1.y) * FadeParams1.z) : 0.0;
 }
 
-float SampleField(float2 windowPosition)
+float2 SampleField(float2 windowPosition)
 {
 	float fade0 = WindowFade(windowPosition);
 	precise float2 windowPosition1 = windowPosition + WindowOffset1.xy;
 	float fade1 = WindowFade1(windowPosition1);
-	float fine = 0.0;
-	float coarse = 0.0;
+	float2 fine = 0.0;
+	float2 coarse = 0.0;
 	[branch] if (fade0 > 0.0)
 	{
 		precise float2 texel = windowPosition * FieldParams.x + FieldParams.yz + 0.5;
@@ -139,22 +147,53 @@ float GradientStep(float2 windowPosition)
 	return lerp(FieldParams1.w, FadeParams.w, WindowFade(windowPosition));
 }
 
-float BlanketAt(float2 windowPosition)
+float BlanketFadeAt(float2 windowPosition)
+{
+	return SDBlanketFade(windowPosition, BlanketFade);
+}
+
+float BlanketRawAt(float2 windowPosition, out float flatSnow)
 {
 	float raise = 0.0;
+	flatSnow = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
 	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
 	{
 		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		raise = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
+		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
+		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		raise = SDBlanketHeight(data, material);
+		if (BlanketWindow.z > 0.5)
+			flatSnow = material.valid * saturate(data.z) * (1.0 - material.first.x);
 	}
 	return raise;
 }
 
-float SnowSurface(float raise, float field)
+float BlanketRawAt(float2 windowPosition)
 {
-	precise float surface = raise + field;
-	return BlanketParams.z > 0.5 ? max(surface, 0.0) : surface;
+	float flatSnow;
+	return BlanketRawAt(windowPosition, flatSnow);
+}
+
+float BlanketAt(float2 windowPosition)
+{
+	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
+}
+
+float2 SurfaceField(float2 windowPosition)
+{
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	float2 field = SampleField(windowPosition);
+	if (material.valid < 0.5 || material.second.w >= 0.999)
+		field.y = 0.0;
+	return field;
+}
+
+float SampleDisplacement(float2 windowPosition)
+{
+	float flatSnow;
+	const float raise = BlanketRawAt(windowPosition, flatSnow);
+	return SDSurfaceHeight(raise, SurfaceField(windowPosition), BlanketFadeAt(windowPosition), flatSnow);
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)
@@ -213,7 +252,7 @@ struct ControlPoint
 #		if defined(VR)
 	float4 ClipCull: TEXCOORD13;
 #		endif
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 #	endif
 #endif
 };
@@ -239,7 +278,7 @@ struct DomainOutput
 	float4 FogParam: COLOR1;
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
-	float3 ModelPosition: TEXCOORD12;
+	float4 ModelPosition: TEXCOORD12;  // xyz: original model position; w: blanket penetration
 };
 #elif defined(VR) && defined(DEPTH_ONLY) && defined(SD_STOCK_DEPTH)
 struct DomainOutput
@@ -277,7 +316,7 @@ float3 ControlPointWorld(ControlPoint controlPoint)
 {
 #if defined(SD_WORLD_POSITION)
 	return controlPoint.SD_WORLD_POSITION.xyz;
-#elif !defined(DEPTH_ONLY)
+#elif !defined(DEPTH_ONLY) && !defined(SD_LAYOUT)
 	return controlPoint.WorldPosition.xyz;
 #else
 	return 0.0;

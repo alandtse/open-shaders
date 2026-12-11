@@ -91,6 +91,7 @@ void CSEditor::OpenEditorWindow()
 		return;
 
 	EnsureDataLoaded();
+	editorWindow->ClearToolPromptSkip();
 	editorWindow->open = true;
 }
 
@@ -106,8 +107,10 @@ void CSEditor::ToggleEditorWindow()
 	}
 	if (!editorWindow->open && !EditorWindow::CanBeOpen())
 		return;
-	if (!editorWindow->open)
+	if (!editorWindow->open) {
 		EnsureDataLoaded();
+		editorWindow->ClearToolPromptSkip();
+	}
 	editorWindow->open = !editorWindow->open;
 }
 

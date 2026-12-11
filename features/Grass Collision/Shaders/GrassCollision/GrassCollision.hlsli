@@ -1,4 +1,5 @@
 #include "Common/Math.hlsli"
+#include "Common/WindConstants.hlsli"
 #include "GrassCollision/GrassCollisionField.hlsli"
 
 namespace GrassCollision

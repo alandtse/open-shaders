@@ -27,34 +27,17 @@ bool WidgetFactory::IsWidgetFocused(const Widget& widget)
 
 namespace WeatherUtils::TexturePath
 {
-	std::string Normalize(std::string_view path)
-	{
-		auto result = Util::ToLower(std::string(path));
-		std::replace(result.begin(), result.end(), '/', '\\');
-		return result;
-	}
-
 	bool HasDdsExtension(std::string_view path)
 	{
-		return Normalize(path).ends_with(kDdsExtension);
+		return Util::ToGameAssetPath(path).ends_with(kDdsExtension);
 	}
 
 	bool ExistsOnDisk(std::string_view path)
 	{
-		const std::string lower = Normalize(path);
-		if (!lower.ends_with(kDdsExtension))
+		const auto resourcePath = Util::NormalizeTexturePath(path);
+		if (!Util::IsValidTexturePath(resourcePath))
 			return false;
-
-		// Reject absolute paths and ".." traversal
-		const std::filesystem::path fsPath(lower);
-		if (fsPath.is_absolute())
-			return false;
-		for (const auto& part : fsPath)
-			if (part == "..")
-				return false;
-
 		// Resolve through the resource system so BSA-packed textures count as present
-		const std::string resourcePath = lower.starts_with(kTexturePrefix) ? lower : std::string(kTexturePrefix) + lower;
 		return RE::BSResourceNiBinaryStream(resourcePath).good();
 	}
 
@@ -62,7 +45,7 @@ namespace WeatherUtils::TexturePath
 	{
 		std::string result(kResourcePrefix);
 		result.append(path);
-		if (!Normalize(result).ends_with(kDdsExtension))
+		if (!Util::ToGameAssetPath(result).ends_with(kDdsExtension))
 			result += kDdsExtension;
 		return result;
 	}
@@ -570,6 +553,18 @@ std::string ColorTypeLabel(const int i)
 		break;
 	}
 	return label;
+}
+
+const char* ColorTypeId(const int i)
+{
+	// English labels, so forms saved before ids existed keep their keys.
+	static constexpr std::array<const char*, RE::TESWeather::ColorTypes::kTotal> kIds = {
+		"Sky Upper", "Fog Near", "Unknown", "Ambient", "Sunlight", "Sun", "Stars", "Sky Lower", "Horizon",
+		"Effect Lighting", "Cloud LOD Diffuse", "Cloud LOD Ambient", "Fog Far", "Sky Statics",
+		"Water Multiplier", "Sun Glare", "Moon Glare"
+	};
+	assert(i >= 0 && i < static_cast<int>(kIds.size()));
+	return kIds[i];
 }
 
 namespace WeatherUtils

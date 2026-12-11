@@ -6,11 +6,70 @@
 #include "Presets/BaseSettingsCustomization.h"
 #include "Utils/SettingsNumeric.h"
 #include "Utils/SettingsPatch.h"
+#include "Utils/UserSettingsUpdates.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <limits>
+
+TEST_CASE("User settings updates preserve unrelated data and run once per imported document", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
+	const auto empty = json::object();
+	json settings{ { "Version", "2-0-0-0" }, { "Other", json::array({ 1, nullptr, "keep" }) } };
+	SECTION("No boot list") {}
+	SECTION("Partial list") { settings["Disable at Boot"] = { { "Skin", true } }; }
+	SECTION("Full list")
+	{
+		settings["Disable at Boot"] = { { "Skin", true }, { "UnifiedWater", true }, { "HorizonFix", true }, { "Unknown", true } };
+	}
+	auto expected = settings;
+	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	for (const auto name : { "Skin", "UnifiedWater" })
+		if (expected.contains("Disable at Boot") && expected["Disable at Boot"].contains(name))
+			expected["Disable at Boot"][name] = false;
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings == expected);
+	settings["Disable at Boot"]["Skin"] = true;
+	CHECK_FALSE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings["Disable at Boot"]["Skin"] == true);
+	settings.erase(kRevisionKey);
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings["Disable at Boot"]["Skin"] == false);
+	settings[kRevisionKey] = "10";
+	CHECK_FALSE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings[kRevisionKey] == "10");
+	settings[kRevisionKey] = "invalid";
+	CHECK_THROWS_AS(Apply(settings, { defaults, empty, empty, empty }), std::invalid_argument);
+	CHECK(settings[kRevisionKey] == "invalid");
+}
+
+TEST_CASE("Boot updates survive preset reconciliation and restored private edits", "[settingspatch]")
+{
+	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
+	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } } };
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	auto previous = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
+	previous["edits"]["Disable at Boot"]["UnifiedWater"] = true;
+	previous["edits"]["Other"] = 42;
+	json settings = json::object();
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	const auto saved = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	CHECK(saved.at("edits").at("Other") == 42);
+	const auto reconciled = BaseSettingsCustomization::Reconcile(saved, sources, active);
+	auto effective = active;
+	Util::Settings::MergeSettings(effective, reconciled.state.at("edits"));
+	CHECK(effective.at("Disable at Boot") == json{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", true } });
+	settings.erase(UserSettingsUpdates::kRevisionKey);
+	settings.erase("Presets");
+	settings["Disable at Boot"]["Skin"] = true;
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved }));
+	CHECK(settings["Disable at Boot"]["Skin"] == false);
+	CHECK(settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey) == saved);
+}
 
 TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset edits", "[settingspatch][base-customization]")
 {
@@ -549,6 +608,82 @@ TEST_CASE("BuildUserOverride saves only changed nested override values", "[setti
 	REQUIRE(Util::Settings::BuildUserOverride(current, overridden) == expected);
 }
 
+TEST_CASE("Personal settings round-trip a newly added worldspace", "[settingspatch]")
+{
+	const json baseline{ { "worldspaceWhitelist", { { "Tamriel", { { "zBottom", -14500.0 } } } } } };
+	auto current = baseline;
+	current["worldspaceWhitelist"]["Sovngarde"] = { { "zBottom", 125.0 } };
+
+	const json expected{ { "worldspaceWhitelist", { { "Sovngarde", { { "zBottom", 125.0 } } } } } };
+	const auto saved = Util::Settings::BuildUserOverride(current, baseline, json::object());
+	REQUIRE(saved == expected);
+	REQUIRE(Util::Settings::BuildControlOverride(current, baseline) == expected);
+	REQUIRE(Util::Settings::BuildUserOverride(current, baseline).empty());
+
+	json restored{ { "Physical Sky", baseline } };
+	Util::Settings::OverlayRecognizedRootSettings(restored, json::parse(json{ { "Physical Sky", saved } }.dump()));
+	REQUIRE(restored.at("Physical Sky") == current);
+	REQUIRE(Util::Settings::BuildUserOverride(baseline, baseline, saved).empty());
+}
+
+TEST_CASE("Control differences retain small edits and ignore float storage rounding", "[settingspatch]")
+{
+	const json target{ { "tab", { { "gain", 0.0 }, { "color", { 0.1, 0.2 } } } } };
+	auto current = target;
+	current["tab"]["color"] = { 0.1f, 0.2f };
+	REQUIRE(Util::Settings::BuildControlOverride(current, target).empty());
+	current["tab"]["gain"] = 0.0000005f;
+	const auto edits = Util::Settings::BuildControlOverride(current, target);
+	REQUIRE(edits.at("tab").size() == 1);
+	REQUIRE(edits.at("tab").contains("gain"));
+	REQUIRE(Util::Settings::SelectSettings(edits, json{ { "tab", { { "color", true } } } }).empty());
+}
+
+TEST_CASE("Display detection is excluded from personal edits while manual overrides survive", "[settingspatch]")
+{
+	for (bool windowsHDR : { false, true }) {
+		const json detected{ { "enableHDR", windowsHDR }, { "hdrAutoDetected", nullptr } };
+		json current{ { "enableHDR", windowsHDR }, { "hdrAutoDetected", true }, { "hdrPaperWhite", 250 } };
+		auto personal = current;
+		auto pending = current;
+		Util::Settings::ReconcileDetectedSettings(current, personal, &pending, detected, json::object());
+		const json paperWhiteEdit{ { "hdrPaperWhite", 250 } };
+		REQUIRE(personal == paperWhiteEdit);
+		REQUIRE(pending == paperWhiteEdit);
+		REQUIRE_FALSE(current.contains("hdrAutoDetected"));
+
+		current["enableHDR"] = !windowsHDR;
+		Util::Settings::ReconcileDetectedSettings(current, personal, nullptr, detected, json::object());
+		REQUIRE(personal == current);
+
+		const json preset{ { "enableHDR", !windowsHDR } };
+		Util::Settings::ReconcileDetectedSettings(current, personal, nullptr, detected, preset);
+		REQUIRE(personal == paperWhiteEdit);
+	}
+}
+
+TEST_CASE("Boolean controls match only their exact numeric flag values", "[settingspatch]")
+{
+	const json preset{ { "enabled", true }, { "disabled", false } };
+	const json live{ { "enabled", 1u }, { "disabled", 0.0 } };
+	REQUIRE(Util::Settings::BuildControlOverride(live, preset).empty());
+	REQUIRE(Util::Settings::BuildControlOverride(preset, live).empty());
+	for (const auto value : { 0.0, 2.0, 1.00000001 })
+		REQUIRE(Util::Settings::BuildControlOverride(json{ { "enabled", value } }, preset).contains("enabled"));
+	REQUIRE(Util::Settings::BuildControlOverride(json{ { "disabled", 1 } }, preset).contains("disabled"));
+}
+
+TEST_CASE("Favorite differences count added and removed pins only", "[settingspatch]")
+{
+	const json pinned{ { "A", true } };
+	const json unpinned{ { "A", false } };
+	REQUIRE(Util::Settings::FavoritesDiffer(pinned, json::object()));
+	REQUIRE(Util::Settings::FavoritesDiffer(json::object(), pinned));
+	REQUIRE(Util::Settings::FavoritesDiffer(unpinned, pinned));
+	REQUIRE_FALSE(Util::Settings::FavoritesDiffer(unpinned, json::object()));
+	REQUIRE_FALSE(Util::Settings::FavoritesDiffer(pinned, json{ { "A", true }, { "B", false } }));
+}
+
 TEST_CASE("BuildUserOverride tolerates floating-point serialization noise", "[settingspatch]")
 {
 	const json current{ { "Strength", 1.000001 } };
@@ -581,6 +716,53 @@ TEST_CASE("CollectUnknownSettingKeys accepts an all-known flat patch", "[setting
 	std::vector<std::string> unknown;
 	Util::Settings::CollectUnknownSettingKeys(patch, known, "", unknown);
 	REQUIRE(unknown.empty());
+}
+
+TEST_CASE("Presets import named map entries and validate their fields", "[settingspatch][presets]")
+{
+	const json defaults{ { "worldspaceWhitelist", json::object() }, { "Fixed", { { "Amount", 0.0 } } } };
+	const json entryTypes{ { "worldspaceWhitelist", { { "zBottom", -14500.0 } } } };
+	const json payload{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 567 }, { "typo", 1 } } },
+													 { "Malformed", { { "zBottom", "invalid" } } },
+													 { "_ModWorld", { { "zBottom", -100 } } } } },
+		{ "Fixed", { { "Unknown", 2 } } } };
+	const auto schema = Util::Settings::BuildSettingsSchema(defaults, payload, entryTypes);
+	auto values = payload;
+	std::vector<std::string> rejected;
+	Util::Settings::PruneUnknownSettingKeys(values, schema, "", rejected);
+	CHECK(values == json{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 567 } } }, { "_ModWorld", { { "zBottom", -100 } } } } } });
+	CHECK(rejected == std::vector<std::string>{ "Fixed.Unknown", "worldspaceWhitelist.Blackreach.typo", "worldspaceWhitelist.Malformed.zBottom (wrong type)" });
+	CHECK(Util::Settings::SelectSettingPaths(values, { "/worldspaceWhitelist/Blackreach/zBottom", "/worldspaceWhitelist/_ModWorld/zBottom" }) == values);
+	CHECK(Util::Settings::SelectSettingsToCopy(values, json::object(), false).values == values);
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Preset", json{ { "Physical Sky", values } });
+	CHECK(sources.at("/Physical Sky/worldspaceWhitelist/_ModWorld/zBottom").at("Preset") == -100);
+}
+
+TEST_CASE("Disabling a preset removes the worldspace it supplied with an empty entry", "[settingspatch][presets]")
+{
+	const auto empty = json::object();
+	const json defaults{ { "worldspaceWhitelist", { { "Solstheim", { { "zBottom", 256 } } } } } };
+	const json entryTypes{ { "worldspaceWhitelist", { { "zBottom", -14500.0 } } } };
+	json preset{ { "worldspaceWhitelist", { { "Solstheim", empty }, { "Blackreach", empty } } } };
+	json earlier{ { "worldspaceWhitelist", { { "Blackreach", { { "zBottom", 42 } } } } } };
+	Util::Settings::MergeSettings(earlier, preset);
+	Util::Settings::FillEmptySettingMapEntries(earlier, defaults, entryTypes);
+	CHECK(earlier.at("worldspaceWhitelist").at("Blackreach").at("zBottom") == 42);
+
+	Util::Settings::FillEmptySettingMapEntries(preset, defaults, entryTypes);
+	const auto active = json{ { "Physical Sky", preset } };
+	json sources = empty;
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	REQUIRE(sources == json{ { "/Physical Sky/worldspaceWhitelist/Blackreach/zBottom", { { "Pack", -14500.0 } } } });
+	const auto enabled = BaseSettingsCustomization::Reconcile(empty, sources, active);
+	const auto disabled = BaseSettingsCustomization::Reconcile(enabled.state, sources, empty);
+	json live{ { "Physical Sky", defaults } };
+	Util::Settings::MergeSettings(live, active);
+	live["Physical Sky"]["worldspaceWhitelist"]["Sovngarde"] = { { "zBottom", 321 } };
+	Util::Settings::RestoreSettings(live, empty, disabled.removed);
+	CHECK(live.at("Physical Sky").at("worldspaceWhitelist") == json{
+																   { "Solstheim", { { "zBottom", 256 } } }, { "Sovngarde", { { "zBottom", 321 } } } });
 }
 
 TEST_CASE("Settings array validation preserves lists and rejects malformed fixed vectors", "[settingspatch]")

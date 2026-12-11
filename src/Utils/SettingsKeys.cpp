@@ -1,5 +1,7 @@
 #include "Utils/SettingsPatch.h"
 
+#include "Utils/SceneBlend.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -179,6 +181,38 @@ namespace Util::Settings
 		return known.type() == value.type();
 	}
 
+	json BuildSettingsSchema(const json& known, const json& values, const json& mapEntries)
+	{
+		json schema = json::object();
+		for (const auto& [key, value] : values.items()) {
+			const auto field = known.find(key);
+			if (field == known.end())
+				continue;
+			const auto entry = mapEntries.find(key);
+			if (entry == mapEntries.end() || !value.is_object()) {
+				schema[key] = *field;
+				continue;
+			}
+			auto& entries = schema[key] = json::object();
+			for (const auto& item : value.items())
+				entries[item.key()] = *entry;
+		}
+		return schema;
+	}
+
+	void FillEmptySettingMapEntries(json& values, const json& defaults, const json& mapEntries)
+	{
+		for (const auto& [key, entryDefaults] : mapEntries.items()) {
+			const auto entries = values.find(key);
+			const auto builtIn = defaults.find(key);
+			if (entries == values.end() || !entries->is_object() || builtIn == defaults.end())
+				continue;
+			for (auto& [name, entry] : entries->items())
+				if (entry.is_object() && entry.empty() && !builtIn->contains(name))
+					entry = entryDefaults;
+		}
+	}
+
 	void EraseMismatchedSettings(json& incoming, const json& known, const std::string& prefix, std::vector<std::string>& erasedKeys)
 	{
 		if (!incoming.is_object() || !known.is_object())
@@ -195,7 +229,8 @@ namespace Util::Settings
 				it = incoming.erase(it);
 				continue;
 			}
-			EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
+			if (!SceneBlend::IsValid(it.value()))
+				EraseMismatchedSettings(it.value(), *found, path, erasedKeys);
 			++it;
 		}
 	}
@@ -208,10 +243,10 @@ namespace Util::Settings
 			if (!node.is_object())
 				return result;
 			for (const auto& [key, value] : node.items()) {
-				if (key.starts_with('_'))
+				if (parent.empty() && key.starts_with('_'))
 					continue;
 				const auto path = parent / key;
-				if (value.is_object()) {
+				if (value.is_object() && !SceneBlend::IsValid(value)) {
 					auto nested = self(self, value, path);
 					if (!nested.empty())
 						result[key] = std::move(nested);
@@ -286,21 +321,50 @@ namespace Util::Settings
 		}
 	}
 
-	json BuildUserOverride(const json& a_current, const json& a_override)
+	bool ControlValuesEqual(const json& current, const json& target)
+	{
+		if (current == target)
+			return true;
+		if (current.is_number() && target.is_boolean())
+			return current.get<double>() == (target.get<bool>() ? 1.0 : 0.0);
+		if (current.is_boolean() && target.is_number())
+			return ControlValuesEqual(target, current);
+		if (current.is_number() && target.is_number() && (current.is_number_float() || target.is_number_float()))
+			return current.get<float>() == target.get<float>();
+		if (current.is_array() && target.is_array())
+			return std::ranges::equal(current, target, ControlValuesEqual);
+		return false;
+	}
+
+	enum class Comparison
+	{
+		ModOverride,
+		Baseline,
+		Control
+	};
+
+	static json BuildOverride(const json& a_current, const json& a_override, Comparison comparison)
 	{
 		json userOverride = json::object();
 		if (!a_current.is_object() || !a_override.is_object())
 			return userOverride;
 
-		for (const auto& [key, overrideValue] : a_override.items()) {
-			if (!a_current.contains(key))
+		for (const auto& [key, currentValue] : a_current.items()) {
+			const auto found = a_override.find(key);
+			if (found == a_override.end()) {
+				if (comparison != Comparison::ModOverride)
+					userOverride[key] = currentValue;
 				continue;
+			}
 
-			const auto& currentValue = a_current[key];
+			const auto& overrideValue = *found;
 			if (currentValue.is_object() && overrideValue.is_object()) {
-				json nestedOverride = BuildUserOverride(currentValue, overrideValue);
+				json nestedOverride = BuildOverride(currentValue, overrideValue, comparison);
 				if (!nestedOverride.empty())
 					userOverride[key] = std::move(nestedOverride);
+			} else if (comparison == Comparison::Control) {
+				if (!ControlValuesEqual(currentValue, overrideValue))
+					userOverride[key] = currentValue;
 			} else if (currentValue.is_number() && overrideValue.is_number()) {
 				double current = currentValue.get<double>();
 				double overridden = overrideValue.get<double>();
@@ -315,18 +379,62 @@ namespace Util::Settings
 		return userOverride;
 	}
 
-	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)
+	json BuildUserOverride(const json& a_current, const json& a_override)
+	{
+		return BuildOverride(a_current, a_override, Comparison::ModOverride);
+	}
+
+	json BuildSettingsDelta(const json& current, const json& baseline)
+	{
+		return BuildOverride(current, baseline, Comparison::Baseline);
+	}
+
+	json BuildControlOverride(const json& current, const json& target)
+	{
+		return BuildOverride(current, target, Comparison::Control);
+	}
+
+	void ReconcileDetectedSettings(json& current, json& personal, json* pending, const json& detected, const json& preset)
+	{
+		for (const auto& [key, value] : detected.items()) {
+			if (value.is_null())
+				current.erase(key);
+			const auto actual = current.find(key);
+			const auto expected = preset.find(key);
+			if (actual != current.end() && !ControlValuesEqual(*actual, expected != preset.end() ? *expected : value)) {
+				personal[key] = *actual;
+			} else {
+				personal.erase(key);
+				if (pending)
+					pending->erase(key);
+			}
+		}
+	}
+
+	bool FavoritesDiffer(const json& current, const json& defaults)
+	{
+		const auto hasExtraPin = [](const json& a, const json& b) {
+			for (const auto& [name, pinned] : a.items()) {
+				if (pinned == true && (!b.contains(name) || b.at(name) != true))
+					return true;
+			}
+			return false;
+		};
+		return hasExtraPin(current, defaults) || hasExtraPin(defaults, current);
+	}
+
+	static SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting, bool root)
 	{
 		SettingsCopy result;
 		if (!source.is_object())
 			return result;
 		for (const auto& [key, value] : source.items()) {
-			if (key.starts_with('_'))
+			if (root && key.starts_with('_'))
 				continue;
 			const auto existing = personal.is_object() ? personal.find(key) : personal.end();
 			const bool present = personal.is_object() && existing != personal.end();
 			if (value.is_object()) {
-				auto nested = SelectSettingsToCopy(value, present ? *existing : json::object(), replaceExisting);
+				auto nested = SelectSettingsToCopy(value, present ? *existing : json::object(), replaceExisting, false);
 				if (!nested.values.empty())
 					result.values[key] = std::move(nested.values);
 				result.copied += nested.copied;
@@ -345,12 +453,17 @@ namespace Util::Settings
 		return result;
 	}
 
+	SettingsCopy SelectSettingsToCopy(const json& source, const json& personal, bool replaceExisting)
+	{
+		return SelectSettingsToCopy(source, personal, replaceExisting, true);
+	}
+
 	bool EraseSettingPath(json& document, const json::json_pointer& setting)
 	{
 		if (setting.empty() || !document.contains(setting))
 			return false;
 		for (auto parent = setting; !parent.empty(); parent = parent.parent_pointer())
-			if (!document.at(parent.parent_pointer()).is_object() || parent.back().starts_with('_'))
+			if (!document.at(parent.parent_pointer()).is_object() || (parent.parent_pointer().empty() && parent.back().starts_with('_')))
 				return false;
 		auto pointer = setting;
 		while (!pointer.empty() && document.contains(pointer)) {
@@ -365,26 +478,49 @@ namespace Util::Settings
 
 	json BuildUserOverride(const json& current, const json& baseline, const json& savedKeys)
 	{
-		auto edits = BuildUserOverride(current, baseline);
+		auto edits = BuildSettingsDelta(current, baseline);
 		MergeSettings(edits, SelectSettings(current, savedKeys));
 		return edits;
+	}
+
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out)
+	{
+		if (!a_incoming.is_object())
+			return;
+		for (auto it = a_incoming.begin(); it != a_incoming.end();) {
+			if (a_prefix.empty() && it.key().starts_with('_')) {
+				++it;
+				continue;
+			}
+			const std::string path = a_prefix.empty() ? it.key() : a_prefix + "." + it.key();
+			if (!a_known.is_object() || !a_known.contains(it.key())) {
+				a_out.push_back(path);
+				it = a_incoming.erase(it);
+				continue;
+			}
+			const auto& known = a_known[it.key()];
+			if (!IsCompatibleSettingValue(known, it.value())) {
+				a_out.push_back(path + " (wrong type)");
+				it = a_incoming.erase(it);
+				continue;
+			}
+			// A null known value accepts any shape, so there is nothing to prune its children against.
+			if (it.value().is_object() && !it.value().empty() && !known.is_null() && !(SceneBlend::IsValid(known) && SceneBlend::IsValid(it.value()))) {
+				PruneUnknownSettingKeys(it.value(), known, path, a_out);
+				if (it.value().empty()) {
+					it = a_incoming.erase(it);
+					continue;
+				}
+			}
+			++it;
+		}
 	}
 
 	void CollectUnknownSettingKeys(const json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out)
 	{
-		if (!a_incoming.is_object())
-			return;
-		for (auto it = a_incoming.begin(); it != a_incoming.end(); ++it) {
-			if (it.key().starts_with('_'))
-				continue;
-			const std::string path = a_prefix.empty() ? it.key() : a_prefix + "." + it.key();
-			if (!a_known.is_object() || !a_known.contains(it.key()))
-				a_out.push_back(path);
-			else if (!IsCompatibleSettingValue(a_known[it.key()], it.value()))
-				a_out.push_back(path + " (wrong type)");
-			else if (it.value().is_object())
-				CollectUnknownSettingKeys(it.value(), a_known[it.key()], path, a_out);
-		}
+		auto scratch = a_incoming;
+		PruneUnknownSettingKeys(scratch, a_known, a_prefix, a_out);
 	}
 }

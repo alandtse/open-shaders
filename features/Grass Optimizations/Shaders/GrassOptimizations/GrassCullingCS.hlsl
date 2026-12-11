@@ -7,6 +7,7 @@
 #endif
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/WaterHeight.hlsli"
 
 cbuffer CullParams : register(b0)
 {
@@ -19,7 +20,7 @@ cbuffer CullParams : register(b0)
 	float4 CameraViewProj[8];
 	float4 CameraPos[2];
 
-	float MinPixelSize;
+	float _pad0;
 	float FullDetailPixelSize;
 	float LODMinKeep;
 	float LODFadeBand;
@@ -27,10 +28,10 @@ cbuffer CullParams : register(b0)
 	float MeshCostBias;
 	float ProjScale;
 	float MaxDistSq;
-	float EdgeFadeStart;
+	uint EdgeFadeEnabled;
 
 	float AlphaParam1;
-	float AlphaParam2;
+	float AlphaParam2;  // Base grass render distance.
 	float FadeNow;
 	float FadeInTimeRcp;
 
@@ -50,15 +51,14 @@ cbuffer CullParams : register(b0)
 	float CostBiasStartDist;
 
 	float FarLODPixelSize;
-	// Precomputed sqrt(MaxDistSq) for edge fading.
-	float MaxDist;
+	float EdgeFadeFraction;
 	// Values below 1 shrink the occlusion sphere for more aggressive culling.
 	float OcclusionTightness;
 	// Perspective depth is NDCDepthAtInfinity + NDCDepthNumerator / w.
 	float NDCDepthAtInfinity;
 
 	float NDCDepthNumerator;
-	float2 _pad0;
+	float2 _pad3;
 };
 
 // CullBucketCB fields followed by the dispatch range.
@@ -111,14 +111,14 @@ Texture2D<float> HiZ : register(t2);
 // x and y are the run's first source and dispatch group indices.
 StructuredBuffer<uint2> SliceTable : register(t3);
 
-// RunGrass resolves each output record against its source instance and group.
-RWByteAddressBuffer Compacted : register(u0);
-// Each tier's DrawIndexedInstanced arguments store the instance count at byte offset 4.
-RWByteAddressBuffer Args : register(u1);
-
 static const uint TierCount = 3;
 static const uint ArgsStride = 20;
 static const uint TierCulled = TierCount;
+
+// Each tier's DrawIndexedInstanced arguments store the instance count at byte offset 4.
+RWByteAddressBuffer Args : register(u0);
+// RunGrass resolves each output record against its source instance and group.
+RWStructuredBuffer<GrassInstance::CullRecord> Compacted[TierCount] : register(u1);
 
 // Aggregate survivors within each group to issue one global atomic per occupied tier.
 groupshared uint GroupTierCount[TierCount * 2];
@@ -287,16 +287,13 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 		return TierCulled;
 
 	const float pxScale = lerp(1.0, meshCost, effCostBias);
-	const float effMinPx = MinPixelSize * pxScale;
-
-	if (projPx < effMinPx)
-		return TierCulled;
-
 	float lodFade = 1.0;
 	const float effFullPx = FullDetailPixelSize * pxScale;
+	// Reach minimum density at a two-pixel radius before mesh cost bias.
+	const float minDensityPx = 2.0 * pxScale;
 
 	if (projPx < effFullPx) {
-		const float ratio = saturate((effFullPx - projPx) / max(effFullPx - effMinPx, 1e-4));
+		const float ratio = saturate((effFullPx - projPx) / max(effFullPx - minDensityPx, 1e-4));
 		const float keep = lerp(1.0, LODMinKeep, ratio);
 		const float densityRandom = RandFloat(rand.x);
 
@@ -308,16 +305,21 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 		lodFade = saturate((cutoff - densityRandom) / max(keep * LODFadeBand, 1e-4));
 	}
 
-	const float maxDist = MaxDist * abs(dScale);
-	const float edgeStart = maxDist * EdgeFadeStart;
-	const float edgeFade = saturate((maxDist - dist) / max(maxDist - edgeStart, 1e-4));
-
 	const float4 clipOffset = float4(CameraViewProj[eyeIndex * 4 + 0].w, CameraViewProj[eyeIndex * 4 + 1].w, CameraViewProj[eyeIndex * 4 + 2].w, CameraViewProj[eyeIndex * 4 + 3].w);
 	const float4 clip = ProjectDirection(dv, eyeIndex) + clipOffset;
-	const float distFade = 1.0 - saturate((length(FrameBuffer::ToStandardClip(clip, ReverseProjection > 0.5)) - AlphaParam1) / AlphaParam2);
+	float distFade = 1.0 - saturate((length(FrameBuffer::ToStandardClip(clip, ReverseProjection > 0.5)) - AlphaParam1) / AlphaParam2);
 	const float spawnFade = saturate((FadeNow - group.FadeStart) * FadeInTimeRcp);
 
-	fade = distFade * spawnFade * lodFade * edgeFade;
+	[branch] if (EdgeFadeEnabled != 0 && EdgeFadeFraction > 0.0)
+	{
+		const float cutoff = AlphaParam2 * abs(dScale);
+		const float fadeRange = cutoff * EdgeFadeFraction;
+		const float fadeStart = cutoff - fadeRange;
+		const float edgeFade = 1.0 - saturate((dist - fadeStart) / max(fadeRange, 1e-4));
+		distFade = min(distFade, edgeFade);
+	}
+
+	fade = distFade * spawnFade * lodFade;
 	if (fade <= InvisibleFadeCull)
 		return TierCulled;
 
@@ -329,7 +331,7 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	// Occlusion uses the canopy sphere without frustum deformation padding.
 	[branch] if (HiZEnabled > 0.5)
 	{
-		const float canopyMid = 0.5 * (tier == 0 ? Bucket.CanopyHeights.x : (tier == 1 ? Bucket.CanopyHeights.y : Bucket.CanopyHeights.z));
+		const float canopyMid = 0.5 * abs(tier == 0 ? Bucket.CanopyHeights.x : (tier == 1 ? Bucket.CanopyHeights.y : Bucket.CanopyHeights.z));
 		const float3 canopyOffset = canopyMid * (1.0 + sizeVariance) * float3(data2.z, data3.z, data3.w);
 
 		const float3 occCenter = dv + canopyOffset;
@@ -426,7 +428,9 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	float4 currentResponse, previousResponse;
 	float2 flutter;
 	GrassWindResponse::Sample(data1.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
-		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod, currentResponse, previousResponse, flutter);
+		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod,
+		WaterHeight::IsBelowSurface(world - FrameBuffer::CameraPosAdjust[0].xyz),
+		currentResponse, previousResponse, flutter);
 	float4 currentCollision = 0.0;
 	float4 previousCollision = 0.0;
 #ifdef GRASS_COLLISION
@@ -441,12 +445,13 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	{
 		if (eye >= EyeCount || tier[eye] == TierCulled)
 			continue;
-		const uint slot = Bucket.OutputOffset + (tier[eye] * EyeCount + eye) * Bucket.TierStride + GroupTierBase[eye * TierCount + tier[eye]] + localSlot[eye];
-		const uint byteOffset = slot * GrassInstance::RecordStride;
-		Compacted.Store4(byteOffset, uint4(sourceIndex, GrassInstance::PackRecord(groupIndex, fade[eye], flags[eye]), asuint(flutter)));
-		Compacted.Store4(byteOffset + GrassInstance::CurrentWindOffset, asuint(currentResponse));
-		Compacted.Store4(byteOffset + GrassInstance::PreviousWindOffset, asuint(previousResponse));
-		Compacted.Store4(byteOffset + GrassInstance::CurrentCollisionOffset, asuint(currentCollision));
-		Compacted.Store4(byteOffset + GrassInstance::PreviousCollisionOffset, asuint(previousCollision));
+		const uint slot = Bucket.OutputOffset + eye * Bucket.TierStride + GroupTierBase[eye * TierCount + tier[eye]] + localSlot[eye];
+		GrassInstance::CullRecord record = { sourceIndex, GrassInstance::PackRecord(groupIndex, fade[eye], flags[eye]), flutter,
+			currentResponse, previousResponse, currentCollision, previousCollision };
+		[unroll] for (uint outTier = 0; outTier < TierCount; ++outTier)
+		{
+			if (tier[eye] == outTier)
+				Compacted[outTier][slot] = record;
+		}
 	}
 }

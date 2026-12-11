@@ -110,6 +110,8 @@ namespace Util::EnvironmentControls
 	void ResumeTime();
 	/// Return whether the shared time control is paused.
 	bool IsTimePaused();
+	/** @brief True while the time pause belongs to a preview and ends with it. */
+	bool IsTimePausedByPreview();
 	/// Return the timescale to restore when resuming.
 	float GetSavedTimeScale();
 	/// Reset the running or saved timescale to its default.
@@ -216,10 +218,19 @@ namespace Util
 	float GetCameraDistanceToReference(RE::TESObjectREFR* a_ref);
 	/** @brief Projects a flat-runtime reference into top-left depth texture coordinates. */
 	bool GetReferenceFocusCoord(RE::TESObjectREFR* a_ref, float2& a_focusCoord);
+	/** @brief Projects a flat-runtime world position into top-left normalized screen coordinates. */
+	bool GetWorldFocusCoord(const RE::NiPoint3& position, float2& a_focusCoord);
 
 	RE::NiPoint3 GetAverageEyePosition();
 	RE::NiPoint3 GetEyePosition(int eyeIndex);
 	RE::BSGraphics::ViewData GetCameraData(int eyeIndex);
+	/** @brief The world camera's camera-table entry: the jittered one the scene draws with, else the unjittered one; null if neither exists. */
+	RE::BSGraphics::CameraStateData* FindWorldCameraEntry();
+
+	/** @brief Whether the engine is accumulating the first-person view. */
+	bool IsFirstPersonPass();
+	/** @brief Distance from the first eye to the near side of the geometry's bound; 0 in the first-person view. */
+	float GetPassDistance(const RE::BSGeometry& a_geometry);
 
 	float2 ConvertToDynamic(float2 a_size, bool a_ignoreLock = false);
 
@@ -229,6 +240,7 @@ namespace Util
 		// Conversion constants
 		constexpr float GAME_UNIT_TO_CM = 1.428f;
 		constexpr float GAME_UNIT_TO_M = GAME_UNIT_TO_CM / 100.0f;
+		constexpr float GAME_UNIT_TO_KM = GAME_UNIT_TO_M / 1000.0f;
 		constexpr float GAME_UNIT_TO_FEET = GAME_UNIT_TO_CM / 30.48f;
 		constexpr float GAME_UNIT_TO_INCHES = GAME_UNIT_TO_CM / 2.54f;
 
@@ -244,6 +256,7 @@ namespace Util
 		// Distance conversions
 		inline float GameUnitsToMeters(float gameUnits) { return gameUnits * GAME_UNIT_TO_M; }
 		inline float GameUnitsToCm(float gameUnits) { return gameUnits * GAME_UNIT_TO_CM; }
+		inline float GameUnitsToKm(float gameUnits) { return gameUnits * GAME_UNIT_TO_KM; }
 		inline float GameUnitsToFeet(float gameUnits) { return gameUnits * GAME_UNIT_TO_FEET; }
 		inline float GameUnitsToInches(float gameUnits) { return gameUnits * GAME_UNIT_TO_INCHES; }
 
@@ -307,6 +320,30 @@ namespace Util
 		uint y;
 	};
 	DispatchCount GetScreenDispatchCount(bool a_dynamic = true);
+
+	/** @brief Pixel rectangle with an inclusive minimum and an exclusive maximum. */
+	struct ScreenRect
+	{
+		uint left = 0;
+		uint top = 0;
+		uint right = 0;
+		uint bottom = 0;
+
+		[[nodiscard]] bool Empty() const { return right <= left || bottom <= top; }
+		[[nodiscard]] uint Width() const { return right - left; }
+		[[nodiscard]] uint Height() const { return bottom - top; }
+		/** @brief Grows to also cover a rectangle; empty rectangles are ignored. */
+		void Include(const ScreenRect& a_other);
+	};
+
+	/**
+	 * @brief Projects a world-space box to the pixel rectangle it covers, widened by one pixel.
+	 * @param a_center Box center in world space.
+	 * @param a_halfExtent Box half extents in world space.
+	 * @param a_size Target size in pixels; a fractional size is clamped to its ceiling.
+	 * @return The clamped rectangle, empty when the box is outside the view, or the whole target when it crosses the eye plane.
+	 */
+	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size);
 
 	/**
 	 * @brief Checks if dynamic resolution is currently enabled.
@@ -391,6 +428,24 @@ namespace Util
 	// TESForm formatting helpers
 	std::string FormatTESForm(const RE::TESForm* form);
 	std::string FormatWeather(const RE::TESWeather* weather);
+
+	/** @brief Tangent of a sky billboard angular half-width, or the fallback when its bound is unavailable. */
+	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
+
+	/** @brief Borrow the first scene owner (or first actor owner) in a bounded, AV-guarded parent walk; readSucceeded distinguishes faults. */
+	[[nodiscard]] RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly = false, bool* readSucceeded = nullptr) noexcept;
+
+	/** @brief Borrow the player's actual parent cell on the game thread, or nullptr. */
+	[[nodiscard]] const RE::TESObjectCELL* GetPlayerCell();
+
+	/** @brief Game-thread snapshot of the player's spatial location. Form pointers are borrowed. */
+	struct PlayerSpatialLocation
+	{
+		const RE::TESObjectCELL* cell;
+		const RE::TESWorldSpace* worldspace;  ///< Null for interiors or an unavailable exterior worldspace.
+		RE::NiPoint3 position;
+	};
+	[[nodiscard]] std::optional<PlayerSpatialLocation> GetPlayerSpatialLocation();
 
 	bool IsInterior();
 	/** @brief Returns the active interior cell or exterior worldspace's editor ID, or an empty view. */

@@ -3,9 +3,11 @@
 
 #include "Common/BRDF.hlsli"
 #include "Common/Game.hlsli"
+#include "Common/LightDisk.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
+#include "WetnessEffects/PuddleFill.hlsli"
 #include "WetnessEffects/optimized-ggx.hlsli"
 
 namespace WetnessEffects
@@ -664,11 +666,12 @@ namespace WetnessEffects
 		                      SharedData::wetnessEffectsSettings.EnableWallRain &&
 		                      SharedData::wetnessEffectsSettings.WallRainDensity > 0.0;
 		float impactCoverage = wallRainActive ? smoothstep(0.5, 0.9, vertexNormal.z) : 1.0;
+		const float impactOcclusionCutoff = 0.5;
 		bool shouldCalculateRaindrops = (vertexNormal.z > 0.0) &&
 		                                (impactCoverage > 0.0) &&
 		                                (SharedData::wetnessEffectsSettings.Raining > 0.0) &&
 		                                (SharedData::wetnessEffectsSettings.EnableRaindropFx) &&
-		                                (wetnessOcclusion > 0.5) && (calculateRipples || calculateSplashes) &&
+		                                (wetnessOcclusion > impactOcclusionCutoff) && (calculateRipples || calculateSplashes) &&
 		                                enableRaindrops;
 
 		[branch] if (shouldCalculateRaindrops)
@@ -688,7 +691,8 @@ namespace WetnessEffects
 		float shoreWetness = shoreFactor * SharedData::wetnessEffectsSettings.MaxShoreWetness;
 		float wetness = max(shoreWetness, rainWetness);
 
-		float puddleWetness = enablePuddleEffects ? SharedData::wetnessEffectsSettings.PuddleWetness * minWetnessAngle : 0.0;
+		float puddleFill = SharedData::wetnessEffectsSettings.PuddleWetness;
+		float puddleWetness = enablePuddleEffects ? puddleFill * minWetnessAngle : 0.0;
 		float puddle = wetness;
 
 		[branch] if (enablePuddleEffects && (wetness > 0.0 || puddleWetness > 0.0))
@@ -696,7 +700,15 @@ namespace WetnessEffects
 			float3 puddleCoords = (puddlePosition * 0.5 + 0.5) * 0.01 / SharedData::wetnessEffectsSettings.PuddleRadius;
 			puddle = Random::perlinNoise(puddleCoords) * 0.5 + 0.5;
 			puddle = puddle * ((minWetnessAngle / SharedData::wetnessEffectsSettings.PuddleMaxAngle) * SharedData::wetnessEffectsSettings.MaxPuddleWetness * 0.25) + 0.5;
-			puddle *= lerp(wetness, puddleWetness, saturate(puddle - 0.25));
+			const float shape = puddle;
+			const float poolWeight = saturate(shape - 0.25);
+			puddle *= lerp(wetness, puddleWetness, poolWeight);
+			if (puddleFill > 0.0) {
+				const float fullRain = rainWetnessOverride >= 0.0 ? rainWetness :
+				                                                    max(minWetnessAngle * SharedData::wetnessEffectsSettings.MaxRainWetness, raindropInfo.w) + rainWetnessAdd;
+				const float fullPuddle = shape * lerp(max(shoreWetness, fullRain), minWetnessAngle, poolWeight);
+				puddle = ResolveWeatherPuddles(puddle, fullPuddle, puddleFill, SharedData::wetnessEffectsSettings.PuddleMinWetness);
+			}
 		}
 
 		puddle *= saturate(wetnessOcclusion * 2.0) * nearFactor;
@@ -709,19 +721,23 @@ namespace WetnessEffects
 			state.glossinessSpecular *= shoreFactor;
 		}
 
-		float beadCoverage = 1.0;
-		[branch] if (state.glossinessSpecular > 0.0 || raindropInfo.w > 0.0 || any(raindropInfo.xyz != float3(0, 0, 1)))
+		float impactSurfaceCoverage = shouldCalculateRaindrops ? (calculateSplashes ? impactCoverage : flatnessAmount) : 0.0;
+		float beadCoverage = 1.0 - impactSurfaceCoverage;
+		[branch] if (enablePuddleEffects && flatnessAmount > 0.0 &&
+					 (state.glossinessSpecular > 0.0 || raindropInfo.w > 0.0 || any(raindropInfo.xyz != float3(0, 0, 1))))
 		{
-			flatnessAmount *= smoothstep(SharedData::wetnessEffectsSettings.PuddleMinWetness, 1.0, state.glossinessSpecular);
+			float puddleFlatness = flatnessAmount * smoothstep(SharedData::wetnessEffectsSettings.PuddleMinWetness, 1.0, state.glossinessSpecular);
 
-			float standingWater = enablePuddleEffects ? flatnessAmount : 0.0;
+			float standingWater = puddleFlatness;
 			float waterLevel = saturate((state.glossinessSpecular - SharedData::wetnessEffectsSettings.PuddleMinWetness) / max(1.0 - SharedData::wetnessEffectsSettings.PuddleMinWetness, 1e-4));
 			float heightCoverage = smoothstep(0.0, heightEdge, waterLevel - surfaceHeight.x);
 			standingWater *= lerp(1.0, heightCoverage, surfaceHeight.y);
 			float puddleCoverage = smoothstep(0.02, 0.1, standingWater);
-			beadCoverage = 1.0 - smoothstep(0.0, 0.02, standingWater);
-			float3 rippleNormal = normalize(lerp(float3(0, 0, 1), raindropInfo.xyz, lerp(flatnessAmount, 1.0, 0.5)));
-			state.normal = normalize(lerp(shadingNormal, rippleNormal, puddleCoverage));
+			beadCoverage *= 1.0 - smoothstep(0.0, 0.02, standingWater);
+			float3 rippleNormal = normalize(lerp(float3(0, 0, 1), raindropInfo.xyz, lerp(puddleFlatness, 1.0, 0.5)));
+			float3 filmNormal = lerp(shadingNormal, vertexNormal, saturate(state.glossinessSpecular) * flatnessAmount);
+			float3 waterNormal = normalize(lerp(filmNormal, float3(0, 0, 1), puddleCoverage));
+			state.normal = ReorientNormal(rippleNormal, waterNormal);
 		}
 
 		if (enableRainFlowEffects) {
@@ -760,7 +776,7 @@ namespace WetnessEffects
 		float specularScale,
 		inout float3 diffuse,
 		inout float3 specular,
-		inout float3 wetnessSpecular)
+		inout float3 wetnessSpecular, float2 lightDisk = float2(0.0, 1.0))
 	{
 		if (wetnessState.roughness >= 1.0)
 			return 1.0;
@@ -770,7 +786,7 @@ namespace WetnessEffects
 
 		const float3 N = wetnessState.normal;
 		const float3 V = viewDirection;
-		const float3 L = lightDirection;
+		const float3 L = LightDisk::SpecularDirection(N, V, lightDirection, lightDisk);
 		const float3 H = normalize(V + L);
 
 		float NdotL = clamp(dot(N, L), EPSILON_DOT_CLAMP, 1);
@@ -778,7 +794,7 @@ namespace WetnessEffects
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));
 
-		float D = BRDF::D_GGX(wetnessState.roughness, NdotH);
+		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, lightDisk);
 		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, NdotL);
 		float3 F = BRDF::F_Schlick(wetnessF0, VdotH);
 		float3 wetnessF = F * wetnessStrength;

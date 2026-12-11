@@ -38,7 +38,9 @@ struct DirectionalShadowLightData
 	// index < FocusShadowCount are valid.
 	column_major float4x4 FocusShadowProj[4];
 	uint FocusShadowCount;
-	uint3 _pad0;
+	float DistantEndSplit;
+	uint2 _pad0;
+	column_major float4x4 DistantShadowProj;
 };
 
 StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
@@ -58,7 +60,7 @@ namespace ShadowSampling
 		return SharedData::HasDirectionalShadows;
 	}
 
-	float GetTerrainCloudShadow(float3 positionWS, float3 offset, uint eyeIndex)
+	float GetTerrainCloudShadow(float3 positionWS, float3 offset, uint eyeIndex, bool sampleDistantShadow = true)
 	{
 		if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
 			return 1.0;
@@ -66,7 +68,7 @@ namespace ShadowSampling
 		float worldShadow = 1.0;
 #if defined(TERRAIN_SHADOWS)
 #	if defined(LOD_SHADOWS)
-		[branch] if (!LODShadows::ReplacesTerrainShadows())
+		[branch] if (!sampleDistantShadow || !LODShadows::ReplacesTerrainShadows())
 #	endif
 			worldShadow = TerrainShadows::GetTerrainShadow(positionWS + offset, LinearSampler);
 #endif
@@ -102,7 +104,7 @@ namespace ShadowSampling
 
 	float GetWorldShadow(float3 positionWS, float3 offset, uint eyeIndex, bool surface = false, bool sampleDistantShadow = true)
 	{
-		return GetTerrainCloudShadow(positionWS, offset, eyeIndex) * (sampleDistantShadow ? GetDistantShadow(positionWS + offset, eyeIndex, surface) : 1.0);
+		return GetTerrainCloudShadow(positionWS, offset, eyeIndex, sampleDistantShadow) * (sampleDistantShadow ? GetDistantShadow(positionWS + offset, eyeIndex, surface) : 1.0);
 	}
 
 	float Get3DFilteredShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, uint eyeIndex, out float surfaceShadow, bool sampleDistantShadow = true)
@@ -176,13 +178,13 @@ namespace ShadowSampling
 		return max(0, SharedData::GetAmbient(LightingSampleNormal));
 	}
 
-	float3 GetAmbientLighting()
+	float3 GetAmbientLighting(float3 positionMS)
 	{
 		float3 ambientColor = Color::Ambient(GetRawAmbientLighting());
 
 #if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
-			ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, ImageBasedLightingNormal);
+			ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, ImageBasedLightingNormal, positionMS);
 		}
 #endif
 
@@ -190,13 +192,13 @@ namespace ShadowSampling
 	}
 
 #if defined(SKYLIGHTING) && !defined(INTERIOR)
-	float3 GetAmbientLighting(float skylightingDiffuse)
+	float3 GetAmbientLightingOccluded(float skylightingDiffuse, float3 positionMS)
 	{
 		float3 ambientColor = Color::Ambient(GetRawAmbientLighting());
 
 #	if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
-			ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, ImageBasedLightingNormal, skylightingDiffuse);
+			ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, ImageBasedLightingNormal, skylightingDiffuse, positionMS);
 		}
 #	endif
 
@@ -210,12 +212,12 @@ namespace ShadowSampling
 		return Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, MinDirectionalLightMultiplier), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 	}
 
-	float3 GetSceneLightingColor()
+	float3 GetSceneLightingColor(float3 positionMS)
 	{
-		return GetAmbientLighting() + GetDirectionalLighting();
+		return GetAmbientLighting(positionMS) + GetDirectionalLighting();
 	}
 
-	void ExtractLighting(float3 inputColor, float3 ambientColorAmb, out float3 dirColor, out float3 ambientColor)
+	void ExtractLightingWithAmbient(float3 inputColor, float3 ambientColorAmb, out float3 dirColor, out float3 ambientColor)
 	{
 		float3 dirLightColorDir = GetDirectionalLighting();
 
@@ -232,15 +234,15 @@ namespace ShadowSampling
 	}
 
 #if defined(SKYLIGHTING) && !defined(INTERIOR)
-	void ExtractLighting(float3 inputColor, out float3 dirColor, out float3 ambientColor, float skylightingDiffuse)
+	void ExtractLighting(float3 inputColor, float3 positionMS, out float3 dirColor, out float3 ambientColor, float skylightingDiffuse)
 	{
-		ExtractLighting(inputColor, GetAmbientLighting(skylightingDiffuse), dirColor, ambientColor);
+		ExtractLightingWithAmbient(inputColor, GetAmbientLightingOccluded(skylightingDiffuse, positionMS), dirColor, ambientColor);
 	}
 #endif
 
-	void ExtractLighting(float3 inputColor, out float3 dirColor, out float3 ambientColor)
+	void ExtractLighting(float3 inputColor, float3 positionMS, out float3 dirColor, out float3 ambientColor)
 	{
-		ExtractLighting(inputColor, GetAmbientLighting(), dirColor, ambientColor);
+		ExtractLightingWithAmbient(inputColor, GetAmbientLighting(positionMS), dirColor, ambientColor);
 	}
 }
 

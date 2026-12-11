@@ -8,11 +8,18 @@
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/MathUtils.h"
+#include "Utils/RainWeather.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/UI.h"
 
 #include <array>
 #include <cmath>
+
+#include <RE/T/TESClimate.h>
+#include <RE/T/TESDataHandler.h>
+#include <RE/T/TESRegion.h>
+#include <RE/T/TESRegionDataWeather.h>
+#include <RE/W/WeatherType.h>
 
 #define I18N_KEY_PREFIX "feature.wetness_effects."
 
@@ -462,7 +469,56 @@ void WetnessEffects::PostPostLoad()
 
 void WetnessEffects::DataLoaded()
 {
+	CalibrateRainDensity();
 	CharacterRainSurfaces::RegisterEvents();
+}
+
+void WetnessEffects::CalibrateRainDensity()
+{
+	regularRainDensity = {};
+	regularRainWeathers.clear();
+	auto* dataHandler = RE::TESDataHandler::GetSingleton();
+	if (!dataHandler)
+		return;
+
+	constexpr RE::FormID kMagicStormWeatherId = 0x0D4886;
+	const auto* magicStorm = dataHandler->LookupForm<RE::TESWeather>(kMagicStormWeatherId, "Skyrim.esm");
+	const auto includeWeather = [&](const RE::WeatherType* entry) {
+		if (!entry || (!entry->chance && !entry->global))
+			return;
+		const auto* weather = entry->weather;
+		if (!weather || weather == magicStorm || weather->IsDeleted() || weather->IsIgnored() ||
+			regularRainWeathers.contains(weather->GetFormID()))
+			return;
+
+		Util::Rain::RainObservation observation;
+		Util::Rain::ReadAuthoredPrecipitation(*weather, globals::game::isVR, observation);
+		if (observation.authoredDensity && Util::Rain::DetectWeather(observation).intensity > 0.0f &&
+			regularRainDensity.Include(*observation.authoredDensity))
+			regularRainWeathers.insert(weather->GetFormID());
+	};
+
+	for (auto* climate : dataHandler->GetFormArray<RE::TESClimate>()) {
+		if (!climate || climate->IsDeleted() || climate->IsIgnored())
+			continue;
+		for (const auto* entry : climate->weatherList)
+			includeWeather(entry);
+	}
+	for (const auto* region : dataHandler->GetFormArray<RE::TESRegion>()) {
+		if (!region || !region->dataList || region->IsDeleted() || region->IsIgnored())
+			continue;
+		for (auto* regionData : region->dataList->regionDataList) {
+			if (!regionData || regionData->GetType() != RE::TESRegionData::Type::kWeather)
+				continue;
+			auto* weatherData = static_cast<RE::TESRegionDataWeather*>(regionData);
+			for (const auto* entry : weatherData->weatherTypes)
+				includeWeather(entry);
+		}
+	}
+
+	if (regularRainDensity.HasSpread())
+		logger::info("[{}] Rain density calibrated from {:.2f} to {:.2f} across {} regular weathers",
+			GetName(), regularRainDensity.minimum, regularRainDensity.maximum, regularRainWeathers.size());
 }
 
 void WetnessEffects::GameLoaded()
@@ -817,49 +873,22 @@ void WetnessEffects::DrawDebugSection()
 // UI/ImGui Helper Functions
 // =====================
 
-// Helper for meteorological rain type classification
-static void DrawRainTypeLabel(const char* prefix, float rate)
+static const char* GetRainStrengthLabel(Util::Rain::RainStrength strength)
 {
-	// Meteorological categories (mm/hr):
-	// Light: <2.5, Moderate: 2.5-7.5, Heavy: 7.5-15, Extreme: >15
-	const char* label = "";
-	ImVec4 valueColor = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-	Util::ColorCodedValueConfig config;
-	config.format = "%.2f mm/hr";
-	config.sameLine = true;
-	config.tooltipText = nullptr;
-	config.thresholds = {
-		{ 2.5f, ImVec4(0.5f, 0.7f, 1.0f, 1.0f) },    // Light (Blue)
-		{ 7.5f, ImVec4(0.2f, 0.8f, 0.2f, 1.0f) },    // Moderate (Green)
-		{ 15.0f, ImVec4(1.0f, 0.7f, 0.2f, 1.0f) },   // Heavy (Orange)
-		{ FLT_MAX, ImVec4(1.0f, 0.2f, 0.2f, 1.0f) }  // Extreme (Red)
-	};
-	if (rate < 2.5f) {
-		label = T(TKEY("rain_type_light"), "Light Rain");
-		valueColor = config.thresholds[0].color;
-	} else if (rate < 7.5f) {
-		label = T(TKEY("rain_type_moderate"), "Moderate Rain");
-		valueColor = config.thresholds[1].color;
-	} else if (rate < 15.0f) {
-		label = T(TKEY("rain_type_heavy"), "Heavy Rain");
-		valueColor = config.thresholds[2].color;
-	} else {
-		label = T(TKEY("rain_type_extreme"), "Extreme Rain");
-		valueColor = config.thresholds[3].color;
+	using Util::Rain::RainStrength;
+	switch (strength) {
+	case RainStrength::Light:
+		return T(TKEY("rain_type_light"), "Light Rain");
+	case RainStrength::Moderate:
+		return T(TKEY("rain_type_moderate"), "Moderate Rain");
+	case RainStrength::Heavy:
+		return T(TKEY("rain_type_heavy"), "Heavy Rain");
+	case RainStrength::Rain:
+		return T(TKEY("rain_type_generic"), "Rain");
+	case RainStrength::None:
+		return T(TKEY("rain_type_none"), "No Rain");
 	}
-	// Print prefix (uncolored), then value (colored), then meteorological label (colored, after value)
-	ImGui::Text("%s:", prefix);
-	ImGui::SameLine();
-	ImGui::TextColored(valueColor, config.format, rate);
-	ImGui::SameLine();
-	ImGui::TextColored(valueColor, "(%s)", label);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("meteorological_rain_types"), "Meteorological rain types:"));
-		ImGui::BulletText("%s", T(TKEY("rain_type_light_range"), "Light: <2.5 mm/hr"));
-		ImGui::BulletText("%s", T(TKEY("rain_type_moderate_range"), "Moderate: 2.5 - 7.5 mm/hr"));
-		ImGui::BulletText("%s", T(TKEY("rain_type_heavy_range"), "Heavy: 7.5 - 15 mm/hr"));
-		ImGui::BulletText("%s", T(TKEY("rain_type_extreme_range"), "Extreme: >15 mm/hr"));
-	}
+	return "";
 }
 
 // =====================
@@ -869,18 +898,14 @@ static void DrawRainTypeLabel(const char* prefix, float rate)
 void WetnessEffects::DrawCharacterRainSettings()
 {
 	ImGui::SeparatorText(T(TKEY("character_activation_exposure"), "Activation & Exposure"));
-	bool wetnessEnabled = settings.EnableWetnessEffects != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_wetness"), "Enable Wetness"), &wetnessEnabled)) {
-		settings.EnableWetnessEffects = wetnessEnabled;
+	if (Util::CheckboxFlag(T(TKEY("enable_wetness"), "Enable Wetness"), settings.EnableWetnessEffects)) {
 		Ripples::UpdateSettings();
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("enable_wetness_tooltip"), "Enables a wetness effect near water and when it is raining."));
 
 	ImGui::BeginDisabled(!settings.EnableWetnessEffects);
-	bool enabled = settings.EnableCharacterRainSpots != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_character_rain_spots"), "Enable Character Wet Drops"), &enabled))
-		settings.EnableCharacterRainSpots = enabled;
+	Util::CheckboxFlag(T(TKEY("enable_character_rain_spots"), "Enable Character Wet Drops"), settings.EnableCharacterRainSpots);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("character_rain_spots_tooltip"), "Three reflective water layers on compatible opaque skin, clothing and armor: tiny settled beads, fresh arriving drops, and long flowing rivulets. Activity follows Wetness rather than rain-particle visibility. Equipped weapons use stationary beads and a wet sheen instead of trails. All patterns remain attached to their model and require Enable Wetness."));
 	ImGui::EndDisabled();
@@ -934,9 +959,7 @@ void WetnessEffects::DrawCharacterRainSettings()
 	ImGui::Spacing();
 	ImGui::SeparatorText(T(TKEY("character_equipped_weapons"), "Equipped Weapons"));
 	ImGui::BeginDisabled(characterEffectsDisabled);
-	bool weaponDrops = settings.EnableWeaponRainDrops != 0;
-	if (ImGui::Checkbox(T(TKEY("enable_weapon_rain_drops"), "Stationary Water Beads"), &weaponDrops))
-		settings.EnableWeaponRainDrops = weaponDrops;
+	Util::CheckboxFlag(T(TKEY("enable_weapon_rain_drops"), "Stationary Water Beads"), settings.EnableWeaponRainDrops);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("weapon_rain_drops_tooltip"), "Adds model-attached droplets and a thin wet sheen to equipped weapons. Weapon droplets never slide or form vertical trails, so bows, staves and drawn weapons remain stable at any orientation."));
 	ImGui::EndDisabled();
@@ -964,71 +987,6 @@ void WetnessEffects::RestoreCharacterRainDefaults()
 	settings.EnableWeaponRainDrops = defaults.EnableWeaponRainDrops;
 }
 
-static float linearstep(float edge0, float edge1, float x)
-{
-	if (edge0 >= edge1)
-		return x >= edge1 ? 1.0f : 0.0f;
-	return std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-}
-
-float WetnessEffects::GetRainIntensity(RE::NiPointer<RE::BSGeometry> precipObject, RE::TESWeather* weather)
-{
-	if (!precipObject || !weather || !weather->precipitationData) {
-		return 0.0f;
-	}
-
-	auto& effect = precipObject->GetGeometryRuntimeData().shaderProperty;
-	auto shaderProp = effect.get();
-	auto particleShaderProperty = netimmerse_cast<RE::BSParticleShaderProperty*>(shaderProp);
-
-	if (!particleShaderProperty || !particleShaderProperty->particleEmitter) {
-		return 0.0f;
-	}
-
-	auto rain = (RE::BSParticleShaderRainEmitter*)(particleShaderProperty->particleEmitter);
-	if (!rain->emitterType.any(RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain)) {
-		return 0.0f;
-	}
-
-	auto maxDensity = weather->precipitationData->GetSettingValue(RE::BGSShaderParticleGeometryData::DataID::kParticleDensity).f;
-	return (maxDensity > 0.0f) ? std::min(1.0f, maxDensity / MAX_RAIN_PARTICLE_DENSITY) : 0.0f;
-}
-
-WetnessEffects::WeatherWetnessResult WetnessEffects::CalculateWeatherWetness(RE::TESWeather* weather, float weatherPct, bool isCurrentWeather) const
-{
-	WeatherWetnessResult result{};
-
-	if (!weather || !weather->precipitationData || !weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
-		return result;
-	}
-
-	if (isCurrentWeather) {
-		// Current weather uses fade-in logic
-		float fadeValue = weather->data.precipitationBeginFadeIn;
-		float fadeNormalized = fadeValue / 255.0f;
-		float fadeThreshold = 255.0f * (1.0f - fadeNormalized);
-		float weatherProgress = weatherPct * 255.0f;
-
-		if (fadeNormalized == 0.0f) {
-			// No fade-in period, use immediate wetness
-			result.wetness = (weatherPct > 0.1f) ? 1.0f : 0.0f;
-		} else {
-			result.wetness = linearstep(fadeThreshold, 255.0f, weatherProgress);
-		}
-		result.puddleWetness = pow(result.wetness, 2.0f);
-	} else {
-		// Last weather uses fade-out logic
-		float fadeValue = weather->data.precipitationEndFadeOut;
-		float fadeNormalized = fadeValue / 255.0f;
-		float fadeThreshold = 255.0f * fadeNormalized;
-		float weatherProgress = weatherPct * 255.0f;
-
-		result.wetness = 1.0f - linearstep(fadeThreshold, 255.0f, weatherProgress);
-		result.puddleWetness = pow(std::max(result.wetness, 1.0f - weatherPct), 0.25f);
-	}
-	return result;
-}
-
 // Helper function to calculate precipitation rate from shader data and settings
 float WetnessEffects::CalculatePrecipitationRate(float raindropChance, float raindropGridSizeGameUnits, float raindropIntervalSeconds, float mlPerDrop) const
 {
@@ -1051,11 +1009,7 @@ float WetnessEffects::CalculatePrecipitationRate(float raindropChance, float rai
 	// Calculate drops per second per grid cell
 	float dropsPerSecond = raindropChance / raindropIntervalSeconds;
 	float dropsPerSqMeterPerSec = dropsPerSecond / gridAreaSqMeters;
-	// Convert to equivalent mm/hr precipitation rate
-	// 1 mm/hr = 1 L/m^2/hr = 1 mL/cm^2/hr = 1 mm depth
-	const float SEC_PER_HOUR = 3600.0f;
-	const float SQ_M_TO_SQ_CM = 10000.0f;
-	return dropsPerSqMeterPerSec * mlPerDrop * SEC_PER_HOUR / SQ_M_TO_SQ_CM;
+	return Util::Rain::EstimateRainRateMmPerHour(dropsPerSqMeterPerSec, mlPerDrop);
 }
 
 // =====================
@@ -1094,9 +1048,11 @@ void WetnessEffects::ApplyClimatePreset(ClimatePreset preset)
 	// Removed clamping for all settings to allow full preset range
 }
 
-WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData() const
+WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData(RainAnalysis* rainAnalysis) const
 {
 	PerFrame data{};
+	if (rainAnalysis)
+		*rainAnalysis = {};
 
 	data.Raining = 0.0f;
 	data.Wetness = 0.0f;
@@ -1105,56 +1061,40 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData() const
 	if (settings.EnableWetnessEffects) {
 		if (auto sky = globals::game::sky) {
 			if (sky->mode.get() == RE::Sky::Mode::kFull) {
-				if (auto precip = sky->precip) {
-					{
-						auto precipObject = precip->currentPrecip;
-						if (!precipObject) {
-							precipObject = precip->lastPrecip;
-						}
-						auto particleShaderProperty = precipObject ? netimmerse_cast<RE::BSParticleShaderProperty*>(precipObject->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
-						if (particleShaderProperty && particleShaderProperty->particleEmitter) {
-							auto rain = (RE::BSParticleShaderRainEmitter*)(particleShaderProperty->particleEmitter);
-							data.OcclusionViewProj = rain->occlusionProjection;
-						}
+				const auto* precip = sky->precip;
+				const auto current = Util::Rain::ReadWeatherRain(sky->currentWeather, precip ? precip->currentPrecip.get() : nullptr,
+					precip ? precip->currentParticleDensity : 0.0f, globals::game::isVR);
+				const auto previous = Util::Rain::ReadWeatherRain(sky->lastWeather, precip ? precip->lastPrecip.get() : nullptr,
+					precip ? precip->lastParticleDensity : 0.0f, globals::game::isVR);
+				const float blend = sky->currentWeatherPct;
+				if (const auto* rain = current.liveEmitter ? current.liveEmitter : previous.liveEmitter)
+					data.OcclusionViewProj = rain->occlusionProjection;
+				const float currentRain = current.rain.intensity * Util::Rain::IncomingRainWeight(current.fadeIn, blend);
+				const float previousRain = previous.rain.intensity * Util::Rain::OutgoingRainWeight(previous.fadeOut, blend);
+				data.Raining = std::min(1.0f, (current.liveEmitter ? currentRain : 0.0f) + (previous.liveEmitter ? previousRain : 0.0f));
+
+				const auto densityRangeFor = [this](const RE::TESWeather* weather) {
+					return weather && regularRainWeathers.contains(weather->GetFormID()) ? &regularRainDensity : nullptr;
+				};
+				const auto* currentRange = densityRangeFor(sky->currentWeather);
+				const auto* previousRange = densityRangeFor(sky->lastWeather);
+				if (rainAnalysis && (currentRain > 0.0f || previousRain > 0.0f)) {
+					const bool useCurrent = currentRain >= previousRain;
+					rainAnalysis->strength = Util::Rain::ClassifyRainStrength(
+						useCurrent ? current.rain : previous.rain, useCurrent ? currentRange : previousRange);
+					auto* weather = useCurrent ? sky->currentWeather : sky->lastWeather;
+					if (weather) {
+						rainAnalysis->thunderstorm = std::ranges::any_of(weather->sounds, [](const auto* sound) {
+							return sound && sound->type.get() == RE::TESWeather::SoundType::kThunder;
+						});
 					}
-
-					// Extract rain intensities using helper function to avoid code duplication
-					float currentRaining = 0.0f;
-					float lastRaining = 0.0f;
-
-					if (precip->currentPrecip && sky->currentWeather) {
-						currentRaining = GetRainIntensity(precip->currentPrecip, sky->currentWeather);
-					}
-
-					if (precip->lastPrecip && sky->lastWeather) {
-						lastRaining = GetRainIntensity(precip->lastPrecip, sky->lastWeather);
-					}
-
-					// Apply the same fade-in/fade-out thresholds the game uses in
-					// Sky::IsRaining() to prevent CS effects appearing before the
-					// game's own rain particles become visible, with a smooth ramp
-					// from the threshold to full intensity.
-					float currentWeight = 0.0f;
-					if (sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
-						float fadeInThreshold = sky->currentWeather->data.precipitationBeginFadeIn * (1.0f / 255.0f);
-						currentWeight = linearstep(fadeInThreshold, 1.0f, sky->currentWeatherPct);
-					}
-
-					float lastWeight = 0.0f;
-					if (sky->lastWeather && sky->lastWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
-						float fadeOutThreshold = sky->lastWeather->data.precipitationEndFadeOut * (1.0f / 255.0f);
-						lastWeight = 1.0f - linearstep(0.0f, fadeOutThreshold, sky->currentWeatherPct);
-					}
-
-					data.Raining = (currentRaining * currentWeight) + (lastRaining * lastWeight);
 				}
-
-				WeatherWetnessResult currentWeatherResult = CalculateWeatherWetness(sky->currentWeather, sky->currentWeatherPct, true);
-				WeatherWetnessResult lastWeatherResult = CalculateWeatherWetness(sky->lastWeather, sky->currentWeatherPct, false);
-				float combinedWetness = std::min(1.0f, currentWeatherResult.wetness + lastWeatherResult.wetness);
-				float combinedPuddleWetness = std::min(1.0f, currentWeatherResult.puddleWetness + lastWeatherResult.puddleWetness);
-				data.Wetness = combinedWetness;
-				data.PuddleWetness = combinedPuddleWetness;
+				const auto surface = Util::Rain::BlendSurfaceWetness(
+					Util::Rain::SurfaceTargets(previous.rain, previousRange),
+					Util::Rain::SurfaceTargets(current.rain, currentRange),
+					blend, current.fadeIn, previous.fadeOut);
+				data.Wetness = surface.wetness;
+				data.PuddleWetness = surface.puddles;
 				if (debugSettings.EnableWetnessOverride) {
 					data.Wetness = debugSettings.WetnessOverride.y;
 				}
@@ -1249,6 +1189,8 @@ void WetnessEffects::UpdateCharacterRainData(PerFrame& a_data) const
 
 	a_data.CharacterImpactIntensity = weatherIntensity;
 	a_data.CharacterRetainedWetness = characterSurfaceWetness;
+	classifyCharacterRainSurfaces = (a_data.settings.EnableCharacterRainSpots && (characterSurfaceWetness > 0.0f || a_data.settings.CharacterSpotDebug)) ||
+	                                (a_data.settings.EnableWetnessEffects && a_data.settings.EnableRaindropFx && a_data.Raining > 0.0f);
 	a_data.CharacterStatePadding = float2(0.0f, 0.0f);
 }
 
@@ -1321,12 +1263,13 @@ void WetnessEffects::DrawWeatherAnalysis() const
 		ImGui::TextDisabled("%s", T(TKEY("analysis_weather_unavailable"), "Weather data is unavailable."));
 		return;
 	}
-	if (!sky->IsRaining()) {
+	RainAnalysis rainAnalysis;
+	const auto frameData = GetCommonBufferData(&rainAnalysis);
+	if (rainAnalysis.strength == Util::Rain::RainStrength::None && frameData.Raining <= 0.0f && frameData.Wetness <= 0.0f && frameData.PuddleWetness <= 0.0f) {
 		ImGui::TextDisabled("%s", T(TKEY("analysis_not_raining"), "Rain analysis is available while it is raining."));
 		return;
 	}
 
-	auto frameData = GetCommonBufferData();
 	const auto& presetInfo = CLIMATE_PRESET_INFO[static_cast<size_t>(climatePreset)];
 	Settings defaultSettings{};
 
@@ -1369,8 +1312,7 @@ void WetnessEffects::DrawWeatherAnalysis() const
 		float gridSizeGameUnits = 1.0f / frameData.settings.RaindropGridSize;
 		float gridSizeMeters = Util::Units::GameUnitsToMeters(gridSizeGameUnits);
 		float intervalSeconds = 1.0f / frameData.settings.RaindropInterval;
-		float weatherBasedRainRate = CalculatePrecipitationRate(frameData.settings.RaindropChance, gridSizeGameUnits, intervalSeconds);
-		float actualRainRate = weatherBasedRainRate;
+		const float estimatedRainRate = CalculatePrecipitationRate(frameData.settings.RaindropChance, gridSizeGameUnits, intervalSeconds);
 
 		// Theoretical max using preset values and intensity = 1.0
 		const auto& presetSettings = GetClimateSettings(climatePreset);
@@ -1395,10 +1337,16 @@ void WetnessEffects::DrawWeatherAnalysis() const
 			ImGui::Text(T(TKEY("interval_format"), "Interval: %.1f sec"), intervalSeconds);
 
 			ImGui::TableNextColumn();
-			// Live (Current):
-			DrawRainTypeLabel(T(TKEY("rain_label_current"), "Current"), actualRainRate);
-			// Max (in Heavy Rain):
-			DrawRainTypeLabel(T(TKEY("rain_label_max_heavy"), "Max (in Heavy Rain)"), theoreticalMaxRainRate);
+			if (regularRainDensity.HasSpread())
+				ImGui::Text(T(TKEY("regular_rain_density_range"), "Regular Rain Density: %.2f to %.2f"), regularRainDensity.minimum, regularRainDensity.maximum);
+			ImGui::Text(T(TKEY("weather_rain_strength_format"), "Weather Strength: %s"), GetRainStrengthLabel(rainAnalysis.strength));
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted(T(TKEY("weather_rain_strength_tooltip"), "Rain strength is relative to the regular rain densities in your load order."));
+			}
+			if (rainAnalysis.thunderstorm)
+				ImGui::TextUnformatted(T(TKEY("weather_thunderstorm"), "Thunderstorm"));
+			ImGui::Text(T(TKEY("estimated_rain_effect_rate_format"), "Estimated Effect Rate: %.2f mm/hr"), estimatedRainRate);
+			ImGui::Text(T(TKEY("estimated_preset_rain_rate_format"), "Preset Maximum Estimate: %.2f mm/hr"), theoreticalMaxRainRate);
 			ImGui::EndTable();
 		}
 	}

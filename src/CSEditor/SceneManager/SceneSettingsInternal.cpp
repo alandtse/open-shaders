@@ -48,11 +48,13 @@ namespace SceneSettingsInternal
 			CombineHash(signature, std::hash<double>{}(value.get<double>()));
 		else if (value.is_string())
 			CombineHash(signature, std::hash<std::string_view>{}(value.get_ref<const std::string&>()));
+		else if (SceneBlend::IsValid(value))
+			CombineHash(signature, std::hash<std::string>{}(value.dump()));
 	}
 
 	bool IsSceneSettingPrimitive(const json& value)
 	{
-		return value.is_boolean() || value.is_number_integer() || value.is_number_float() || value.is_string();
+		return value.is_boolean() || value.is_number_integer() || value.is_number_float() || value.is_string() || SceneBlend::IsValid(value);
 	}
 
 	bool IsEntryListSceneType(SceneSettingsManager::SceneType type)
@@ -73,42 +75,6 @@ namespace SceneSettingsInternal
 			return value;
 		logger::warn("[SceneSettings] {} in {} must be a number in {}..{}; ignoring it", key, context, spec.min, spec.max);
 		return std::nullopt;
-	}
-
-	std::vector<std::filesystem::path> GetSortedDirectoryPaths(
-		const std::filesystem::path& directory, bool directories, std::string_view context)
-	{
-		std::vector<std::filesystem::path> paths;
-		std::error_code ec;
-		std::filesystem::directory_iterator iterator(
-			directory, std::filesystem::directory_options::skip_permission_denied, ec);
-		if (ec) {
-			logger::error("[SceneSettings] Failed to enumerate {} '{}': {}", context, directory.string(), ec.message());
-			return paths;
-		}
-
-		const std::filesystem::directory_iterator end;
-		while (iterator != end) {
-			const auto& entry = *iterator;
-			std::error_code statusError;
-			const bool matches = directories ? entry.is_directory(statusError) : entry.is_regular_file(statusError);
-			if (statusError) {
-				logger::warn("[SceneSettings] Could not inspect '{}': {}", entry.path().string(), statusError.message());
-			} else if (matches) {
-				paths.push_back(entry.path());
-			}
-
-			iterator.increment(ec);
-			if (ec) {
-				logger::error("[SceneSettings] Failed while enumerating {} '{}': {}", context, directory.string(), ec.message());
-				break;
-			}
-		}
-
-		std::sort(paths.begin(), paths.end(), [](const auto& lhs, const auto& rhs) {
-			return lhs.generic_string() < rhs.generic_string();
-		});
-		return paths;
 	}
 
 	std::vector<std::filesystem::path> GetSortedJsonFiles(
@@ -467,6 +433,8 @@ namespace SceneSettingsInternal
 			return value.is_number_float() || value.is_number_integer();
 		case String:
 			return value.is_string();
+		case Blend:
+			return SceneBlend::IsValid(value);
 		default:
 			return false;
 		}
@@ -636,7 +604,7 @@ namespace SceneSettingsInternal
 				auto& allowed = allowedByType[index];
 				allowed.reserve(SceneSettingsCatalog::GetSettings().size());
 				for (const auto& candidate : SceneSettingsCatalog::GetSettings()) {
-					// Time-of-day blending interpolates, so only transitionable floats qualify.
+					// Time-of-day blending interpolates, so only transitionable values qualify.
 					const bool transitionable = sceneType != SceneSettingsManager::SceneType::TimeOfDay ||
 					                            SceneSettingsCatalog::HasFlag(candidate.flags,
 													SceneSettingsCatalog::SettingFlag::Transitionable);
@@ -811,7 +779,7 @@ namespace SceneSettingsInternal
 		}
 
 		if (requireNumeric && (!SceneSettingsCatalog::HasFlag(setting.flags, SceneSettingsCatalog::SettingFlag::Transitionable) ||
-								  !IsNumericValue(featureValue) || !IsNumericValue(value) || !std::isfinite(value.get<float>())))
+								  !SceneBlend::IsBlendable(featureValue) || !SceneBlend::IsBlendable(value)))
 			return false;
 		if (!requireNumeric && !IsSceneSettingPrimitive(value))
 			return false;

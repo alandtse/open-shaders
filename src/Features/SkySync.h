@@ -3,6 +3,8 @@
 
 #include "Utils/Moon.h"
 
+struct PhysicalSky;
+
 /** @brief Synchronizes volumetric lighting and shadow direction with actual sun and moon positions. */
 struct SkySync : Feature
 {
@@ -10,6 +12,8 @@ private:
 	static constexpr std::string_view MOD_ID = "153543";
 
 public:
+	friend struct PhysicalSky;
+
 	virtual inline std::string GetName() override { return "Sky Sync"; }
 	virtual std::string GetDisplayName() override { return T("feature.sky_sync.name", "Sky Sync"); }
 	virtual inline std::string GetShortName() override { return "SkySync"; }
@@ -31,6 +35,8 @@ public:
 	struct Settings
 	{
 		bool Enabled = true;
+		bool OverrideSkyNorth = false;
+		float SkyNorthAngle = 0.0f;
 		bool UseAlternateSunPath = false;
 		int32_t MoonLightSource = 0;
 		int32_t SunPath = 0;
@@ -59,6 +65,7 @@ public:
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
+	void RegisterUxActions() override;
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
@@ -114,11 +121,31 @@ public:
 	std::optional<RE::NiPoint3> GetCelestialDirection(Caster caster) const;
 
 	/**
+	 * @brief Gets the world-space direction Sky Sync computed for a sun or moon this frame, without GetCelestialDirection's fallbacks.
+	 * @return The direction, or zero if the body is hidden or its direction was not prepared this frame.
+	 */
+	RE::NiPoint3 GetComputedDirection(const RE::Sky* sky, Caster caster) const;
+
+	/**
 	 * @brief Moon selected by the "Moon light source" setting, when it is currently visible.
 	 * While Sky Sync steers the light at night, this is the moon the shadow fader is moving to, so moon rays follow the shadows.
 	 * @return Caster::Masser or Caster::Secunda, or Caster::Zenith when the chosen moon is hidden or faded out.
 	 */
 	Caster GetMoonLightCaster(const RE::Sky* sky) const;
+
+	/** @brief The bodies the directional light blends between while it swings from one to the other. */
+	struct DirectionalLightBlend
+	{
+		Caster source;
+		Caster target;
+		float targetWeight;      // follows the swing's progress, 1 when settled
+		RE::NiPoint3 direction;  // world space, between the two bodies' real directions; zero when neither has one
+		Caster discBody;         // the source for the first half of the swing, then the target
+		float discWeight;        // fades the disc out at the source and back in at the target, 1 when settled
+	};
+
+	/** @brief Blend of the bodies the directional light comes from, for discs and transmittance that should follow the light rather than the shadow direction. */
+	DirectionalLightBlend GetDirectionalLightBlend(const RE::Sky* sky) const;
 
 private:
 	enum class CellFlagExt : uint16_t
@@ -159,7 +186,8 @@ private:
 		bool transitioning = false;
 		float intensityFactor = 1.0f;  // scales directional light and VL while the caster changes
 		float startIntensityFactor = 1.0f;
-		float casterFade = 1.0f;  // additionally scales directional light and VL, fading them out towards the zenith fallback
+		float sourceShare = 0.0f;  // weight of the source body in the light's colour and disc, falling with the swing's progress
+		float casterFade = 1.0f;   // additionally scales directional light and VL, fading them out towards the zenith fallback
 		float startCasterFade = 1.0f;
 
 		/** @brief Fraction of the current transition completed, 0 to 1. */
@@ -204,10 +232,13 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	bool currentCellInterior = false;
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
-	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
-	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	std::atomic<bool> worldspaceDisabled{ false };  // currentCellWorldspace is in DisabledWorldspaces
+	std::atomic<bool> interiorCelestialsRequested{ false };
+	mutable std::mutex worldspaceListMutex;  // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
+	bool active = false;                     // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
+	float cellNorthRotation = 0.0f;
 	bool skyRotationApplied = false;  // survives the game-load cache reset until the root is restored
 	float lastGameHour = -1.0f;
 	bool immediateTransitionReady = false;
@@ -215,11 +246,12 @@ private:
 	float4 colors[BodyCount] = {};
 	RE::NiPoint3 rawDirections[BodyCount] = {};  // sky-local, before shadow elevation locking; zero when not computed this frame
 	float currentDim = 1.0f;
+	std::optional<std::array<RE::NiColor, 3>> workingLightColors = {};
 	float moonlightFade = 0.0f;
 	float twilightCap = 0.0f;
 	float moonNightWeight = 0.0f;
 	float lightNightWeight = 0.0f;
-	float flashWeight = 0.0f;  // lightning's share of this frame's directional light
+	bool directionalFlashActive = false;  // Sky::Update advances the flash timer after applying this frame's colors.
 	bool sunBelowHorizon = false;
 	ShadowFader shadowFader;
 
@@ -228,6 +260,15 @@ private:
 	void PreparePendingTransitions();
 
 	bool Update(const RE::Sky* sky);
+
+	/** @brief Scale on the directional light and VL from the caster swap, the zenith fade and, when dimmed, the horizon dim. */
+	float GetLightFactor(bool dimmed) const { return shadowFader.intensityFactor * shadowFader.casterFade * (dimmed ? currentDim : 1.0f); }
+
+	/** @brief Writes Physical Sky's caster colour to the sun light, scaled like the weather sunlight in OnSkyUpdateColors. */
+	void ApplyLightColor(const RE::Sky* sky) const;
+
+	/** @brief The fade's { source, target } bodies, with a zenith end replaced by the body at the other end, and the sun when both are the zenith. */
+	std::pair<Caster, Caster> GetLightBodies() const;
 
 	/** @brief Signed angle in radians of a sky-local direction above the effective horizon. */
 	float GetHeightAboveHorizon(const RE::NiPoint3& dir) const;

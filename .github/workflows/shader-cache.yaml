@@ -51,7 +51,7 @@ jobs:
                   python-version: "3.12"
 
             - name: Install hlslkit (pinned)
-              run: pip install pyyaml git+https://github.com/alandtse/hlslkit.git@682751d1d98ac13bab8e8a7e85b414b8b2a2f6a6
+              run: pip install pyyaml git+https://github.com/alandtse/hlslkit.git@de42eafb9b840bab0394a8318817c745025e0689
 
             - name: Build ${{ matrix.runtime }} cache from ${{ inputs.tag }} shaders
               shell: pwsh
@@ -111,9 +111,17 @@ jobs:
                   github-token: ${{ github.token }}
 
             - name: Package
+              env:
+                  RELEASE_TAG: ${{ inputs.tag }}
               run: |
-                  NAME="ShaderCache-${{ matrix.runtime }}-${{ inputs.tag }}.7z"
-                  bash .github/scripts/package-shader-cache.sh "$NAME"
+                  NAME="ShaderCache-${{ matrix.runtime }}-${RELEASE_TAG}.7z"
+                  git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG"
+                  if git show FETCH_HEAD:.github/configs/fomod-metadata.yaml 2>/dev/null | grep -E '^[[:space:]]*cache_destination:' >/dev/null; then
+                    bash .github/scripts/package-shader-cache.sh "$NAME"
+                  else
+                    # Older plugins read shipped blobs from the writable cache.
+                    mkdir -p SKSE && 7z a -t7z -mx=7 "$NAME" ShaderCache SKSE
+                  fi
                   ls -lh "$NAME"
 
             - name: Generate artifact attestation

@@ -168,7 +168,8 @@ void PhysicalLens::DrawSettings()
 		ImGui::TextUnformatted(T("feature.post_processing.physical_lens.alignment_hint", "Offsets individual ghosts for a less symmetrical arrangement. Zero restores a centered arrangement."));
 	if (!camera) {
 		bool infiniteFocus = settings.FocusDistanceM == 0;
-		if (ImGui::Checkbox(T("feature.post_processing.physical_lens.infinity", "Focus at Infinity"), &infiniteFocus))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.infinity", "Focus at Infinity"), ImGuiDataType_Float, &settings.FocusDistanceM,
+				[&](const char* label) { return ImGui::Checkbox(label, &infiniteFocus); }))
 			settings.FocusDistanceM = infiniteFocus ? 0.f : 10.f;
 		if (!infiniteFocus) {
 			constexpr float minimumFocus[] = { .5f, .4f, .85f, .7f, .5f, .5f };
@@ -196,12 +197,14 @@ void PhysicalLens::DrawSettings()
 		if (auto tooltip = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T("feature.post_processing.physical_lens.f_number_hint", "Higher values close the aperture, changing ghost shapes and producing larger, fainter starbursts."));
 		bool presetAperture = settings.ApertureBlades == 0;
-		if (ImGui::Checkbox(T("feature.post_processing.physical_lens.preset_aperture", "Use Lens Preset Aperture"), &presetAperture))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.preset_aperture", "Use Lens Preset Aperture"), ImGuiDataType_S32, &settings.ApertureBlades,
+				[&](const char* label) { return ImGui::Checkbox(label, &presetAperture); }))
 			settings.ApertureBlades = presetAperture ? 0 : int(ApertureBladeCount());
 		if (auto tooltip = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T("feature.post_processing.physical_lens.preset_aperture_hint", "Uses the selected lens preset's blade count. Turn off to choose your own blade count."));
 		int blades = int(ApertureBladeCount());
-		if (ImGui::SliderInt(T("feature.post_processing.physical_lens.blades", "Aperture Blades"), &blades, 3, 16))
+		if (Util::DrawSettingPreview(T("feature.post_processing.physical_lens.blades", "Aperture Blades"), ImGuiDataType_S32, &settings.ApertureBlades,
+				[&](const char* label) { return ImGui::SliderInt(label, &blades, 3, 16); }))
 			settings.ApertureBlades = blades;
 		ImGui::SliderFloat(T("feature.post_processing.physical_lens.rotation", "Aperture Rotation"), &settings.ApertureRotation, -180.f, 180.f, "%.1f deg");
 	}
@@ -293,11 +296,20 @@ void PhysicalLens::SetupResources()
 {
 	resourcesReady = false;
 	outputReady = cameraReady = waveReady = false;
+	splatIndices = nullptr;
+	indirect = nullptr;
+	indirectUAV = nullptr;
+	indirectSRV = nullptr;
+	planArguments = nullptr;
+	planArgumentsUAV = nullptr;
+	additive = nullptr;
+	twoSided = nullptr;
+	sampler = nullptr;
 	if (!IsActive())
 		return;
 	cachedPreset = -1;
 	lastFocusFrame = ~0u;
-	focusPending.fill(false);
+	focusReadback.Reset();
 	D3D11_TEXTURE2D_DESC edgeDesc{};
 	edgeDesc.Width = edgeDesc.Height = PhysicalLensGhostWave::Size;
 	edgeDesc.ArraySize = edgeDesc.SampleDesc.Count = 1;
@@ -634,7 +646,7 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 	auto* source = dof && dof->IsActive() ? dof->GetFocusTexture(frame) : nullptr;
 	const bool reset = lastFocusFrame == ~0u || frame != lastFocusFrame + 1 || globals::state->ShouldResetHistory();
 	if (reset) {
-		focusPending.fill(false);
+		focusReadback.Reset();
 		completedFocusFrame = 0;
 		resolvedFocusM = camera.ManualDistanceM;
 	}
@@ -659,25 +671,15 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 		desc.BindFlags = 0;
 		desc.Usage = D3D11_USAGE_STAGING;
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		for (auto& texture : focusReadback) {
-			winrt::check_hresult(globals::d3d::device->CreateTexture2D(&desc, nullptr, texture.put()));
-			Util::SetResourceName(texture.get(), "PhysicalLens::FocusReadback");
-		}
+		focusReadback.Create(globals::d3d::device, desc, "PhysicalLens::FocusReadback%zu");
 	}
-	for (unsigned i = 0; i < focusReadback.size(); ++i) {
-		if (!focusPending[i])
-			continue;
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (SUCCEEDED(ctx->Map(focusReadback[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-			float metres = *static_cast<const float*>(mapped.pData) * 1000.f;
-			if (focusFrames[i] >= completedFocusFrame && std::isfinite(metres) && metres > 0) {
-				resolvedFocusM = metres;
-				completedFocusFrame = focusFrames[i];
-			}
-			ctx->Unmap(focusReadback[i].get(), 0);
-			focusPending[i] = false;
+	focusReadback.Poll(ctx, [this](const auto& slot, auto mapped) {
+		const float metres = *static_cast<const float*>(mapped[0].pData) * 1000.f;
+		if (slot.frame >= completedFocusFrame && std::isfinite(metres) && metres > 0) {
+			resolvedFocusM = metres;
+			completedFocusFrame = slot.frame;
 		}
-	}
+	});
 	if (source) {
 		// Keep the fallback's history warm when DoF is disabled next frame.
 		ctx->CopyResource(previousFocus->resource.get(), source);
@@ -732,13 +734,9 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 	}
 	lastFocusFrame = frame;
 	// Never block or overwrite an in-flight readback under GPU contention.
-	for (unsigned i = 0; i < focusReadback.size(); ++i) {
-		if (focusPending[i])
-			continue;
-		ctx->CopyResource(focusReadback[i].get(), source);
-		focusFrames[i] = frame;
-		focusPending[i] = true;
-		break;
+	if (auto* slot = focusReadback.Acquire()) {
+		ctx->CopyResource(slot->resources[0].get(), source);
+		focusReadback.Submit(*slot, frame);
 	}
 	return resolvedFocusM;
 }
@@ -1110,7 +1108,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 	auto* exposure = owner ? owner->GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure) : nullptr;
 	auto* local = owner ? owner->GetPipelineFeature<LocalExposure>(PostProcessing::FeaturePipelineIndex::LocalExposure) : nullptr;
 	const bool hasExposure = exposure && exposure->IsActive() && exposure->GetAdaptationSRV();
-	data.exposureDecode = 1.f;
+	data.exposureDecode = 1.f / globals::state->preExposure;
 	data.autoExposure = hasExposure ? 1.f : 0.f;
 	data.manualExposure = local && local->enabled && local->GetLogLuminanceSRV() ? local->settings.Exposure : 1.f;
 	parameters->Update(data);

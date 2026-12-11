@@ -281,6 +281,17 @@ static float emissiveMult = 1.0;
 		}
 	}
 
+	for (uint linearEnabled = 0; linearEnabled < 2; ++linearEnabled) {
+		SharedData::linearLightingSettings.enableLinearLighting = linearEnabled;
+		for (uint i = 0; i < 5; ++i) {
+			float gain = abs(gains[i]);
+			emissiveMult = 6.0;
+			float3 window = Color::EmitColor(input * emissiveMult, gain);
+			emissiveMult *= gain;
+			ASSERT(IsTrue, all(abs(window - Color::EmitColor(input * emissiveMult)) < 0.00001));
+		}
+	}
+
 	SharedData::csUtilitySettings.emitColor = float2(1.0, 0.0);
 	SharedData::csUtilitySettings.glowmapColor = float2(1.0, 0.0);
 	SharedData::csUtilitySettings.glowmapMult = 1.0;
@@ -306,5 +317,16 @@ static float emissiveMult = 1.0;
 		float3 encoded = Color::EffectLightToGamma(working);
 		float3 adjusted = Color::AdjustUtilityEffectColor(encoded, adjustment);
 		ASSERT(IsTrue, all(abs(Color::EffectLight(adjusted) - Color::AdjustUtilityColor(working, adjustment)) < 0.00001));
+	}
+}
+
+/// @tags color, gamma, lighting
+[numthreads(1, 1, 1)] void TestLegacyLightFalloff() {
+	const float samples[] = { 0.0, 0.05, 0.5, 1.0 };
+	for (uint i = 0; i < 4; ++i) {
+		SharedData::linearLightingSettings.enableLinearLighting = false;
+		ASSERT(IsTrue, Color::LegacyLightFalloff(samples[i]) == samples[i]);
+		SharedData::linearLightingSettings.enableLinearLighting = true;
+		ASSERT(IsTrue, abs(Color::LinearToSkyrimGamma(Color::LegacyLightFalloff(samples[i])) - samples[i]) < 0.000001);
 	}
 }

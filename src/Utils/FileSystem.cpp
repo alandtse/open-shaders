@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <psapi.h>
+#include <stdexcept>
 
 namespace Util
 {
@@ -438,6 +440,20 @@ namespace Util
 	// File system utilities implementation
 	namespace FileHelpers
 	{
+		std::vector<char> ReadBoundedBinary(const std::filesystem::path& path, std::uintmax_t maxBytes)
+		{
+			std::ifstream file(path, std::ios::binary | std::ios::ate);
+			const auto size = static_cast<std::streamoff>(file.tellg());
+			if (!file || size <= 0 || static_cast<std::uintmax_t>(size) > maxBytes ||
+				static_cast<std::uintmax_t>(size) > std::numeric_limits<size_t>::max() || size > std::numeric_limits<std::streamsize>::max())
+				throw std::runtime_error("Binary file missing, empty or exceeds size limit: " + PathHelpers::ToUtf8(path));
+			std::vector<char> bytes(static_cast<size_t>(size));
+			file.seekg(0);
+			if (!file.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+				throw std::runtime_error("Binary file read failed: " + PathHelpers::ToUtf8(path));
+			return bytes;
+		}
+
 		std::optional<unsigned> PrepareImGuiLayout(const std::filesystem::path& path)
 		{
 			std::error_code error;
@@ -633,34 +649,71 @@ namespace Util
 			}
 		}
 
-		template <class Json>
-		std::optional<Json> ReadJsonFile(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes, std::string* error)
+		std::vector<std::filesystem::path> GetSortedDirectoryPaths(
+			const std::filesystem::path& directory, bool directories, std::string_view context)
 		{
-			std::ifstream file(path);
+			std::vector<std::filesystem::path> paths;
+			std::error_code ec;
+			std::filesystem::directory_iterator iterator(
+				directory, std::filesystem::directory_options::skip_permission_denied, ec);
+			if (ec) {
+				logger::error("[FileSystem] Failed to enumerate {} '{}': {}", context, Util::PathHelpers::ToUtf8(directory), ec.message());
+				return paths;
+			}
+
+			const std::filesystem::directory_iterator end;
+			while (iterator != end) {
+				const auto& entry = *iterator;
+				std::error_code statusError;
+				const bool matches = directories ? entry.is_directory(statusError) : entry.is_regular_file(statusError);
+				if (statusError) {
+					logger::warn("[FileSystem] Could not inspect '{}': {}", Util::PathHelpers::ToUtf8(entry.path()), statusError.message());
+				} else if (matches) {
+					paths.push_back(entry.path());
+				}
+
+				iterator.increment(ec);
+				if (ec) {
+					logger::error("[FileSystem] Failed while enumerating {} '{}': {}", context, Util::PathHelpers::ToUtf8(directory), ec.message());
+					break;
+				}
+			}
+
+			std::sort(paths.begin(), paths.end());
+			return paths;
+		}
+
+		template <class Json>
+		std::optional<Json> ReadJsonFile(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes, std::string* error, bool allowComments)
+		{
+			std::ifstream file(path, std::ios::binary | (maxBytes ? std::ios::ate : std::ios::in));
 			if (!file.is_open())
 				return std::nullopt;
 			if (maxBytes) {
-				std::error_code ec;
-				const auto size = std::filesystem::file_size(path, ec);
-				if (ec || size > maxBytes) {
-					ReportReadFailure(path, context, ec ? ec.message() : std::format("{} bytes exceeds the {} byte limit", size, maxBytes), error);
+				const std::streamoff size = file.tellg();
+				if (size < 0 || !file.seekg(0, std::ios::beg)) {
+					ReportReadFailure(path, context, "failed to seek the open file", error);
+					return std::nullopt;
+				}
+				if (static_cast<std::uintmax_t>(size) > maxBytes) {
+					ReportReadFailure(path, context, std::format("{} bytes exceeds the {} byte limit", size, maxBytes), error);
 					return std::nullopt;
 				}
 			}
 			try {
-				return Json::parse(file);
+				return Json::parse(file, nullptr, true, allowComments);
 			} catch (const std::exception& e) {
 				ReportReadFailure(path, context, e.what(), error);
 				return std::nullopt;
 			}
 		}
 
-		template std::optional<nlohmann::json> ReadJsonFile<nlohmann::json>(const std::filesystem::path&, std::string_view, std::uintmax_t, std::string*);
-		template std::optional<nlohmann::ordered_json> ReadJsonFile<nlohmann::ordered_json>(const std::filesystem::path&, std::string_view, std::uintmax_t, std::string*);
+		template std::optional<nlohmann::json> ReadJsonFile<nlohmann::json>(const std::filesystem::path&, std::string_view, std::uintmax_t, std::string*, bool);
+		template std::optional<nlohmann::ordered_json> ReadJsonFile<nlohmann::ordered_json>(const std::filesystem::path&, std::string_view, std::uintmax_t, std::string*, bool);
 
-		std::optional<nlohmann::json> ReadJsonObject(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes, std::string* error)
+		std::optional<nlohmann::json> ReadJsonObject(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes, std::string* error, bool allowComments)
 		{
-			auto document = ReadJsonFile(path, context, maxBytes, error);
+			auto document = ReadJsonFile(path, context, maxBytes, error, allowComments);
 			if (document && !document->is_object()) {
 				ReportReadFailure(path, context, "root is not a JSON object", error);
 				return std::nullopt;

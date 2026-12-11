@@ -1,6 +1,5 @@
 #include "NeuralRendering.h"
 
-#include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/Upscaling.h"
 #include "Globals.h"
@@ -21,6 +20,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/IsolatedContextState.h"
 #include "Utils/LazyShader.h"
 #include "Utils/RegionOverlay.h"
 #include "Utils/Subrect.h"
@@ -223,13 +223,16 @@ struct NeuralRendering::Impl
 		std::unique_ptr<Texture2D> resolved, toneData;
 		/** @brief Eye-stagger history: the model frame's log input luma and tone delta, its depth guide, and the proxy a reuse frame feeds the composite. Allocated only while the stagger can run. */
 		std::unique_ptr<Texture2D> gainHistory, depthHistory, reuseOutput;
+		/** @brief Motion from a reused pixel back to the stored gain, written on every reuse frame and read on the next. */
+		std::array<std::unique_ptr<Texture2D>, 2> chainedMotion;
+		uint32_t chainedMotionLatest = 0;
+		uint64_t chainedMotionFrame = NR::Cadence::kNoModelFrame;
 		DirectX::SimpleMath::Vector3 position{}, forward{};
 	};
 	std::array<Eye, 2> eyes;
 	winrt::com_ptr<ID3D11DeviceContext1> context;
-	winrt::com_ptr<ID3DDeviceContextState> isolated;
-	/** @brief True under RenderDoc, whose wrapped context cannot swap context states; NR then saves and clears only the compute bindings it uses. */
-	bool manualState = false;
+	/** @brief Unavailable under RenderDoc; NR then saves and clears only the compute bindings it uses. */
+	Util::IsolatedContextState isolation;
 	struct ComputeBindings
 	{
 		static constexpr UINT kBuffers = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
@@ -295,7 +298,7 @@ struct NeuralRendering::Impl
 
 	void ClearPipeline()
 	{
-		if (manualState)
+		if (!isolation.Available())
 			ComputeBindings::Clear(context.get());
 		else
 			context->ClearState();
@@ -369,11 +372,13 @@ struct NeuralRendering::Impl
 		float4 cameraData{};         ///< The projection terms SharedData carries; the guide's own depth is a raw value.
 		uint32_t depthReversed = 0;  ///< True when the guide holds reverse-Z depth, which Feature 18 is told separately.
 		uint32_t crossEye = 0;       ///< True when the other eye's stored gain is bound for a rejected sample to fall back on.
-		uint32_t pad[2]{};
+		uint32_t chainMotion = 0;    ///< True when the previous frame also reused, so its chained motion is walked too.
+		uint32_t pad = 0;
 		DirectX::SimpleMath::Matrix stereoMap;  ///< Column-vector map from this eye's clip space to the other eye's, the engine's own eye-to-eye conversion folded into one matrix.
 	};
 	static_assert(offsetof(GainReuseData, depthReversed) == 16);
 	static_assert(offsetof(GainReuseData, crossEye) == 20);
+	static_assert(offsetof(GainReuseData, chainMotion) == 24);
 	static_assert(offsetof(GainReuseData, stereoMap) == 32);
 	static_assert(sizeof(GainReuseData) == 96);
 	std::unique_ptr<ConstantBuffer> colorBuffer;
@@ -505,7 +510,6 @@ struct NeuralRendering::Impl
 
 	void Initialize()
 	{
-		manualState = RenderDoc::IsLoaded();
 		interop.Initialize();
 		// Reuse the interfaces the interop already queried: they are the same device and context, and
 		// the derived types satisfy the context-state and sampler calls below. Re-querying for the
@@ -514,12 +518,7 @@ struct NeuralRendering::Impl
 		if (!device || !interop.Context1())
 			throw std::runtime_error("NR needs a D3D11.1 device and immediate context");
 		context.copy_from(interop.Context1());
-		const auto level = globals::d3d::device->GetFeatureLevel();
-		if (!manualState) {
-			DX::ThrowIfFailed(device->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION,
-				__uuidof(ID3D11Device), nullptr, isolated.put()));
-			Util::SetResourceName(isolated.get(), "NeuralRendering::ContextState");
-		}
+		isolation.Initialize(device, context.get(), "NeuralRendering::ContextState");
 		D3D11_SAMPLER_DESC samplerDesc{};
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -822,6 +821,14 @@ struct NeuralRendering::Impl
 		eye.reuseOutput = std::make_unique<Texture2D>(desc, std::format("NeuralRendering::Eye{} ReuseOutput", i).c_str());
 		eye.reuseOutput->CreateSRV(srv);
 		eye.reuseOutput->CreateUAV(uav);
+		desc.Format = srv.Format = uav.Format = DXGI_FORMAT_R16G16_FLOAT;
+		for (uint32_t index = 0; index < eye.chainedMotion.size(); ++index) {
+			auto& chained = eye.chainedMotion[index];
+			chained = std::make_unique<Texture2D>(desc, std::format("NeuralRendering::Eye{} ChainedMotion{}", i, index).c_str());
+			chained->CreateSRV(srv);
+			chained->CreateUAV(uav);
+		}
+		eye.chainedMotionFrame = NR::Cadence::kNoModelFrame;
 	}
 
 	/** @brief Frees the stagger textures while the stagger is off, so a VR session does not hold two extra render-resolution surfaces. */
@@ -831,17 +838,18 @@ struct NeuralRendering::Impl
 			eye.gainHistory.reset();
 			eye.depthHistory.reset();
 			eye.reuseOutput.reset();
+			eye.chainedMotion = {};
 		}
 	}
 
 	/** @brief Binds the color-transfer block plus the GainReuseCS block, which carries the guide's depth convention. */
-	void BindGainBuffers(uint32_t i, bool crossEye = false)
+	void BindGainBuffers(uint32_t i, bool crossEye = false, bool chainMotion = false)
 	{
 		ColorTransferData data{ width, height, i * width };
 		SetRegion(data, i);
 		data.colorStrength = colorStrength;
 		colorBuffer->Update(data);
-		GainReuseData reuse{ Util::GetCameraData(), globals::features::reverseZ.IsActive() ? 1u : 0u, crossEye ? 1u : 0u };
+		GainReuseData reuse{ Util::GetCameraData(), globals::features::reverseZ.IsActive() ? 1u : 0u, crossEye ? 1u : 0u, chainMotion ? 1u : 0u };
 		if (crossEye) {
 			const auto& frameBuffer = globals::game::frameBufferCached;
 			const auto offset = frameBuffer.GetCameraPosAdjust(i) - frameBuffer.GetCameraPosAdjust(1 - i);
@@ -872,10 +880,11 @@ struct NeuralRendering::Impl
 		context->CSSetShader(shader, nullptr, 0);
 		context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 		ClearPipeline();
+		eye.chainedMotionFrame = NR::Cadence::kNoModelFrame;
 	}
 
 	/** @brief Rebuilds one eye's proxy from its stored gain reprojected by motion, so the composite applies the same tone edit for a frame the model did not run. */
-	void ReuseGain(uint32_t i, bool crossEye = false)
+	void ReuseGain(uint32_t i, uint64_t frameNumber, bool crossEye = false)
 	{
 		CS_GPU_PASS("Upscaling::NRReuseGain");
 		auto* shader = reuseGain.Get(L"Data/Shaders/Upscaling/NeuralRendering/GainReuseCS.hlsl",
@@ -883,9 +892,11 @@ struct NeuralRendering::Impl
 		if (!shader)
 			throw std::runtime_error("NR gain-reuse shader unavailable");
 		auto& eye = eyes[i];
-		BindGainBuffers(i, crossEye);
+		const bool chainMotion = NR::Cadence::ContinuesMotionChain(frameNumber, eye.chainedMotionFrame);
+		const uint32_t next = eye.chainedMotionLatest ^ 1u;
+		BindGainBuffers(i, crossEye, chainMotion);
 		ID3D11ShaderResourceView* inputs[]{ eye.color->srv, nullptr, eye.depth->srv, eye.motion->srv,
-			eye.gainHistory->srv.get(), eye.depthHistory->srv.get() };
+			eye.gainHistory->srv.get(), eye.depthHistory->srv.get(), eye.chainedMotion[eye.chainedMotionLatest]->srv.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
 		if (crossEye) {
 			ID3D11ShaderResourceView* otherInputs[]{ eyes[1 - i].gainHistory->srv.get(), eyes[1 - i].depthHistory->srv.get() };
@@ -893,11 +904,13 @@ struct NeuralRendering::Impl
 		}
 		auto* sampler = linearSampler.get();
 		context->CSSetSamplers(0, 1, &sampler);
-		auto* output = eye.reuseOutput->uav.get();
-		context->CSSetUnorderedAccessViews(2, 1, &output, nullptr);
+		ID3D11UnorderedAccessView* outputs[]{ eye.reuseOutput->uav.get(), eye.chainedMotion[next]->uav.get() };
+		context->CSSetUnorderedAccessViews(2, ARRAYSIZE(outputs), outputs, nullptr);
 		context->CSSetShader(shader, nullptr, 0);
 		context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 		ClearPipeline();
+		eye.chainedMotionLatest = next;
+		eye.chainedMotionFrame = frameNumber;
 	}
 
 	/**
@@ -1345,31 +1358,23 @@ struct NeuralRendering::Impl
 		captureFrame = diagnostic.number;
 		struct ContextScope
 		{
+			Util::ScopedContextStateSwap swap;
 			ID3D11DeviceContext1* context;
-			winrt::com_ptr<ID3DDeviceContextState> previous;
 			ComputeBindings saved;
-			bool manual;
-			ContextScope(ID3D11DeviceContext1* ctx, ID3DDeviceContextState* isolated, bool manualBindings) :
-				context(ctx), manual(manualBindings)
+			ContextScope(const Util::IsolatedContextState& a_isolation, ID3D11DeviceContext1* ctx) :
+				swap(a_isolation), context(ctx)
 			{
-				if (manual) {
-					saved.Save(context);
-					ComputeBindings::Clear(context);
+				if (swap.Active())
 					return;
-				}
-				context->SwapDeviceContextState(isolated, previous.put());
-				context->ClearState();
+				saved.Save(context);
+				ComputeBindings::Clear(context);
 			}
 			~ContextScope()
 			{
-				if (manual) {
+				if (!swap.Active())
 					saved.Restore(context);
-					return;
-				}
-				context->ClearState();
-				context->SwapDeviceContextState(previous.get(), nullptr);
 			}
-		} scope(context.get(), isolated.get(), manualState);
+		} scope(isolation, context.get());
 		// The stagger's own gain history would be blended into frame generation's interpolation, and a
 		// second eye's evaluation is what frame generation expects, so it is off whenever it is active.
 		const bool frameGeneration = FrameGenerationActive();
@@ -1388,10 +1393,6 @@ struct NeuralRendering::Impl
 		reconstructionMode = selectedReconstruction;
 		reconstructionFallback = requestedReconstruction != selectedReconstruction;
 		const bool sbs = sbsEnabled;
-		if (lowRes && !peripheralPlan.Active()) {
-			region = {};
-			actorBox = {};
-		}
 		if (sbs)
 			PlanSbs();
 		else
@@ -1651,7 +1652,7 @@ struct NeuralRendering::Impl
 			for (uint32_t i = 0; i < eyeCount; ++i) {
 				if (!reuseFrame[i])
 					continue;
-				ReuseGain(i, tuning.crossEyeGain && globals::game::isVR && eyeCount == 2 && !reuseFrame[1 - i]);
+				ReuseGain(i, static_cast<uint64_t>(diagnostic.number), tuning.crossEyeGain && globals::game::isVR && eyeCount == 2 && !reuseFrame[1 - i]);
 			}
 		}
 		for (uint32_t i = 0; i < eyeCount; ++i) {
@@ -1732,6 +1733,8 @@ void NeuralRendering::UpdateCalibration()
 		calibration.Fail(NR::CropCalibration::Failure::kFrameGeneration);
 	} else if (publishedState.load(std::memory_order_relaxed) != Status::State::kActive || !resources.eyes || !resources.width || !resources.height) {
 		calibration.Fail(NR::CropCalibration::Failure::kNotActive);
+	} else if (calibrationCropRejected.load(std::memory_order_relaxed)) {
+		calibration.Fail(NR::CropCalibration::Failure::kReducedModel);
 	} else {
 		float gpuMs = 0.0f;
 		if (globals::profiler) {
@@ -1770,6 +1773,7 @@ NR::CropCalibration::Result NeuralRendering::GetCalibration() const
 void NeuralRendering::UpdateRegionOfInterest()
 {
 	if (calibrationRequested.exchange(false, std::memory_order_relaxed)) {
+		calibrationCropRejected.store(false, std::memory_order_relaxed);
 		calibration.Start();
 		std::scoped_lock lock(regionMutex);
 		calibrationResult = calibration.GetResult();
@@ -1891,6 +1895,12 @@ bool NeuralRendering::DialogueOpen()
 
 void NeuralRendering::SetupResources() { retryRequested = recreate = resetHistory = true; }
 void NeuralRendering::ResetHistory() { resetHistory = true; }
+void NeuralRendering::OnTuningReplaced(const NR::Tuning& previous, const NR::Tuning& current)
+{
+	if (current.CreationValuesDiffer(previous))
+		recreate = true;
+	resetHistory = true;
+}
 void NeuralRendering::ClearShaderCache() { retryRequested = clearShaders = resetHistory = true; }
 
 NR::CombatPauseSnapshot NeuralRendering::ResolveCombatPause(bool enabled)
@@ -2529,16 +2539,12 @@ void NeuralRendering::DrawSettings(bool& enabled, NR::Context::Profiles& context
 	};
 	const bool styleChanged = Util::Combo(T(TKEY("style"), "Style"), &tuning.style, styleLabels);
 	changed |= styleChanged;
-	bool recreateTuning = styleChanged;
-	changed |= ImGui::SliderFloat(T(TKEY("intensity"), "Intensity"), &tuning.intensity, NR::Tuning::kMinStrength, NR::Tuning::kMaxStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	recreateTuning |= ImGui::IsItemDeactivatedAfterEdit();
+	bool recreateTuning = false;
+	changed |= ImGui::SliderFloat(T(TKEY("intensity"), "Intensity"), &tuning.intensity, NR::Tuning::kMinStrength, NR::Tuning::kMaxIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T(TKEY("local_tone"), "Local Tone Strength"), &tuning.localToneStrength, NR::Tuning::kMinStrength, NR::Tuning::kMaxStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	recreateTuning |= ImGui::IsItemDeactivatedAfterEdit();
 	changed |= ImGui::SliderFloat(T(TKEY("local_structure"), "Local Structure Strength"), &tuning.localStructureStrength, NR::Tuning::kMinStrength, NR::Tuning::kMaxStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	recreateTuning |= ImGui::IsItemDeactivatedAfterEdit();
 	changed |= ImGui::SliderFloat(T(TKEY("skin_structure"), "Skin Structure Strength"), &tuning.skinStructureStrength, NR::Tuning::kAutomaticSkinStructure, NR::Tuning::kMaxStrength,
 		tuning.skinStructureStrength == NR::Tuning::kAutomaticSkinStructure ? T(TKEY("skin_auto"), "Auto") : "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	recreateTuning |= ImGui::IsItemDeactivatedAfterEdit();
 	changed |= ImGui::SliderFloat(T(TKEY("color_strength"), "Colour Strength"), &tuning.colorStrength, NR::Tuning::kMinColorStrength, NR::Tuning::kMaxColorStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("color_strength_tooltip"),
@@ -2601,7 +2607,7 @@ void NeuralRendering::DrawSettings(bool& enabled, NR::Context::Profiles& context
 		if (calibrationState.state == NR::CropCalibration::State::kRunning) {
 			ImGui::TextUnformatted(T(TKEY("crop_calibrate_running"), "Calibrating..."));
 		} else if (calibrationState.state == NR::CropCalibration::State::kFailed) {
-			ImGui::TextUnformatted(T(TKEY("crop_calibrate_failed"), "Calibration failed: frame generation on, Neural Rendering not running, or no timing data."));
+			ImGui::TextUnformatted(T(TKEY("crop_calibrate_failed"), "Calibration failed: frame generation on, Model Scale below 1, Neural Rendering not running, or no timing data."));
 		} else if (calibrationState.state == NR::CropCalibration::State::kDone) {
 			for (size_t step = 0; step < NR::CropCalibration::kSteps; ++step)
 				ImGui::Text("%3.0f%%: %.2f ms", NR::CropCalibration::kFractions[step] * 100.0f, calibrationState.stepMs[step]);
@@ -2814,6 +2820,10 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 	try {
 		// A retry raised after the decision stays pending for the next frame instead of being consumed by a skip.
 		const bool retry = retryPending && retryRequested.exchange(false);
+		const bool starting = action == NR::FrameAction::InitializeThenRun || action == NR::FrameAction::RebuildThenRun;
+		// Consumed before the drain, so a drain that throws latches instead of rebuilding every frame.
+		if (starting)
+			swapRuntime.store(false, std::memory_order_relaxed);
 		if (action == NR::FrameAction::RebuildThenRun) {
 			// Retire both APIs before releasing a failed runtime and its shared resources.
 			impl->interop.Drain();
@@ -2849,9 +2859,8 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			return;
 		}
 		// A rebuilt runtime starts uninitialized, so both actions end in Initialize().
-		if (action == NR::FrameAction::InitializeThenRun || action == NR::FrameAction::RebuildThenRun) {
+		if (starting) {
 			work.allowUnverifiedRuntime = allowUnverifiedRuntime.load(std::memory_order_relaxed);
-			swapRuntime.store(false, std::memory_order_relaxed);
 			work.runtimeVariant = GetRuntimeVariant();
 			work.Initialize();
 			const auto luid = work.interop.AdapterLuid();
@@ -2959,13 +2968,16 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 		uint32_t reset = NR::Diagnostics::FrameResetReasons(resetHistory.exchange(false), work.lastFrame, state->frameCount);
 		auto boundedTuning = effective;
 		boundedTuning.Sanitize();
-		const bool cropActive = boundedTuning.regionOfInterest || calibrationRunning;
+		const bool cropUsable = NR::ModelTakesCrop(lowExtent.first, compression.Active());
+		const bool cropActive = cropUsable && (boundedTuning.regionOfInterest || calibrationRunning);
+		if (calibrationRunning && !cropUsable)
+			calibrationCropRejected.store(true, std::memory_order_relaxed);
 		work.region = cropActive ? GetRegionOfInterest() : Util::Region::StereoRegion{};
 		work.actorBox = cropActive ? GetActorBox() : Util::Region::StereoRegion{};
 		const bool actorCrop = work.region.active && !calibrationRunning;
 		const bool foveatedRouteSuspended = state->IsMainOrLoadingMenuOpen();
 		bool foveaClip = false;
-		if (boundedTuning.regionFollowFoveation && !calibrationRunning && !foveatedRouteSuspended) {
+		if (cropUsable && boundedTuning.regionFollowFoveation && !calibrationRunning && !foveatedRouteSuspended) {
 			const auto& foveated = globals::features::upscaling.foveatedRender;
 			Util::Subrect::UVRegion leftUV, rightUV;
 			if (foveated.GetClipUV(0, leftUV) && foveated.GetClipUV(1, rightUV)) {

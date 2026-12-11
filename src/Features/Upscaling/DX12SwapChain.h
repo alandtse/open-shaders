@@ -19,20 +19,7 @@
 
 #include <directx/d3dx12.h>
 
-class WrappedResource
-{
-public:
-	// a_name follows Util::SetResourceName's "Feature::Name" convention; views get " SRV"/
-	// " UAV"/" RTV" suffixes. Pass empty to leave resources unnamed.
-	WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device, const std::string& a_name = {});
-	~WrappedResource();
-
-	ID3D11Texture2D* resource11 = nullptr;
-	ID3D11ShaderResourceView* srv = nullptr;
-	ID3D11UnorderedAccessView* uav = nullptr;
-	ID3D11RenderTargetView* rtv = nullptr;
-	winrt::com_ptr<ID3D12Resource> resource;
-};
+#include "GraphicsInterop.h"
 
 /** @brief D3D12 fence shared into D3D11; value is the last value handed out by Next(). */
 struct SharedFence
@@ -162,6 +149,8 @@ public:
 	bool IsAntiLag2Active() const { return antiLag2Context && antiLag2Enabled; }
 
 	void CreateD3D12Device(IDXGIAdapter* a_adapter);
+	/** @brief Releases the device, queue and command lists; only for a device no swap chain or shared resource uses. */
+	void ReleaseD3D12Device();
 	void CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc);
 	void CreateSwapChainDirect(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc);
 
@@ -240,6 +229,7 @@ public:
 	void CreateSharedResources();
 
 private:
+	bool lastPresentWasLoadingScreen = false;
 	std::unique_ptr<AMD::AntiLag2DX12::Context> antiLag2Context;
 	bool antiLag2Enabled = false;
 	bool antiLag2UpdateFailureLogged = false;

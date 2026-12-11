@@ -4,19 +4,14 @@ RWTexture2D<float> ConservativeDepthTexture : register(u0);
 
 void GetCellDepthCoords(uint2 cellID, out int2 minCoord, out int2 maxCoord)
 {
-	float2 volumeUVMin = (float2(cellID) - 0.5f.xx) * VolumetricFogInvGridSize.xy;
-	float2 volumeUVMax = (float2(cellID + 1u) + 0.5f.xx) * VolumetricFogInvGridSize.xy;
-	float2 volumeUVCenter = (float2(cellID) + 0.5f.xx) * VolumetricFogInvGridSize.xy;
+	float2 volumeUVMin = saturate((float2(cellID) - 0.5f.xx) * VolumetricFogInvGridSize.xy);
+	float2 volumeUVMax = saturate((float2(cellID + 1u) + 0.5f.xx) * VolumetricFogInvGridSize.xy);
 
-	uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(volumeUVCenter);
-	float2 eyeUVMin = saturate(Stereo::ConvertFromStereoUV(volumeUVMin, eyeIndex));
-	float2 eyeUVMax = saturate(Stereo::ConvertFromStereoUV(volumeUVMax, eyeIndex));
-
-	// The volume spans the whole view, while the depth buffer occupies the active
-	// dynamic-resolution region. Include every depth pixel touched by this froxel.
+	// The volume and the depth buffer are both packed side by side, so the froxel's
+	// packed UV maps straight onto depth pixels in either eye.
 	float2 renderSize = SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
-	float2 sampleCoordMin = min(eyeUVMin, eyeUVMax) * renderSize;
-	float2 sampleCoordMax = max(eyeUVMin, eyeUVMax) * renderSize;
+	float2 sampleCoordMin = min(volumeUVMin, volumeUVMax) * renderSize;
+	float2 sampleCoordMax = max(volumeUVMin, volumeUVMax) * renderSize;
 
 	minCoord = int2(floor(sampleCoordMin));
 	maxCoord = int2(ceil(sampleCoordMax)) - 1;

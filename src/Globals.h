@@ -5,6 +5,7 @@
 #include <d3d11.h>
 
 #include <atomic>
+#include <d3d11.h>
 
 struct CloudShadows;
 struct CloudRelight;
@@ -25,6 +26,8 @@ struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;
 struct FurShells;
+struct DetailMaps;
+struct PhysicalSky;
 struct RainRefraction;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
@@ -40,6 +43,7 @@ struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
 struct VR;
+class ViewAtmosphere;
 struct WaterEffects;
 struct SceneSelector;
 struct PerformanceOverlay;
@@ -135,6 +139,8 @@ namespace globals
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;
 		extern FurShells furShells;
+		extern DetailMaps detailMaps;
+		extern PhysicalSky physicalSky;
 		extern RainRefraction rainRefraction;
 		extern ScreenSpaceGI screenSpaceGI;
 		extern ScreenSpaceShadows screenSpaceShadows;
@@ -150,6 +156,7 @@ namespace globals
 		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
 		extern VR vr;
+		extern ViewAtmosphere viewAtmosphere;
 		extern WaterEffects waterEffects;
 		extern SceneSelector sceneSelector;
 		extern PerformanceOverlay performanceOverlay;
@@ -322,7 +329,7 @@ namespace globals
 
 		extern RE::BSGraphics::PixelShader** currentPixelShader;
 		extern RE::BSGraphics::VertexShader** currentVertexShader;
-		extern REX::EnumSet<RE::BSGraphics::ShaderFlags, uint32_t>* stateUpdateFlags;
+		extern REX::TEnumSet<RE::BSGraphics::ShaderFlags, uint32_t>* stateUpdateFlags;
 
 		extern RE::Setting* bEnableLandFade;
 		extern RE::Setting* bShadowsOnGrass;

@@ -4,8 +4,12 @@
 #include <DirectXTex.h>
 #include <cassert>
 
+#include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "LinearLighting.h"
+#include "PhysicalSky.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -256,7 +260,7 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	auto context = globals::d3d::context;
 
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
-	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	auto& main = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
 
 	ID3D11ShaderResourceView* srvs[2] = { Util::AsReal(depth.depthSRV), Util::AsReal(main.SRV) };
 	context->CSSetShaderResources(0, 2, srvs);
@@ -295,8 +299,6 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	ID3D11Buffer* buffer = updateCubemapCB->CB();
 	context->CSSetConstantBuffers(0, 1, &buffer);
 
-	context->CSSetSamplers(0, 1, &computeSampler);
-
 	auto* shader = a_reflections ? (fakeReflections ? GetComputeShaderUpdateFakeReflections() : GetComputeShaderUpdateReflections()) : GetComputeShaderUpdate();
 	auto* detectShader = GetComputeShaderDetectLighting();
 	if (shader && detectShader) {
@@ -328,9 +330,6 @@ bool DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	context->CSSetConstantBuffers(0, 1, &buffer);
 
 	context->CSSetShader(nullptr, nullptr, 0);
-
-	ID3D11SamplerState* nullSampler = { nullptr };
-	context->CSSetSamplers(0, 1, &nullSampler);
 
 	return shader && detectShader;
 }
@@ -859,7 +858,7 @@ void DynamicCubemaps::SetupResources()
 
 void DynamicCubemaps::Reset()
 {
-	activeReflections = globals::state->activeReflections;
+	activeReflections = globals::state->activeReflections || (WaterReflectionCubemapFix::HasExteriorCapture() && !Util::IsInterior());
 
 	if (globals::game::sky)
 		fakeReflections = activeReflections && globals::game::sky->flags.any(RE::Sky::Flags::kHideSky);

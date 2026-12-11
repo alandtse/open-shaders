@@ -20,21 +20,21 @@ private:
 public:
 	struct Settings
 	{
-		bool Enabled = true;
-		float Amplitude = 80.0f;
-		float BaseSpeed = 0.6f;
-		float WindSpeedGain = 1.4f;
-		float BendExponent = 1.5f;
-		float TreeSpread = 2.5f;
+		bool Enabled = false;
+		float Amplitude = 40.0f;
+		float BaseSpeed = 0.2f;
+		float WindSpeedGain = 0.7f;
+		float BendExponent = 1.0f;
+		float TreeSpread = 6.0f;
 		float Flutter = 0.25f;
 		float FlutterShare = 0.6f;
 		float FlutterSpeed = 7.0f;
 		float MinDistance = 10000.0f;
 		float NearScale = 0.6f;
 		float NearRampEnd = 40000.0f;
-		float GustStrengthCalm = 1.0f;
+		float GustStrengthCalm = 0.5f;
 		float GustRarityCalm = 40.0f;
-		float GustStrengthStorm = 4.0f;
+		float GustStrengthStorm = 2.0f;
 		float GustRarityStorm = 4.0f;
 		float GustWindCalm = 0.15f;
 		float GustWindStorm = 0.6f;
@@ -113,6 +113,8 @@ private:
 	std::unique_ptr<ConstantBuffer> windOnCB;
 	std::unique_ptr<ConstantBuffer> windOffCB;
 
+	bool canStreamWeights = false;
+	std::atomic_bool prepareModdedCrowns{ false };
 	TreeShapes::BendWeights bendWeights;
 	// Bend data of the tree LOD shape being drawn, nullptr for every other draw
 	ID3D11ShaderResourceView* drawBendWeights = nullptr;

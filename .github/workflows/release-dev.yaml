@@ -110,6 +110,7 @@ jobs:
             # A release of this exact SHA imports these instead of recompiling (see release-semantic.yaml).
             upload-compiled-shaders: true
             compiled-shaders-retention-days: 7
+            skipped-stages-o3-validation: ${{ github.event_name == 'schedule' }}
 
     shader-cost-snapshot:
         name: Record shader compile cost snapshot

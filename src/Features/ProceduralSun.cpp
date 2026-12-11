@@ -24,7 +24,8 @@ namespace
 {
 	constexpr float kMinimumAngularRadius = DirectX::XMConvertToRadians(0.05f);
 	constexpr float kMaximumAngularRadius = DirectX::XMConvertToRadians(5.0f);
-	constexpr float kMaximumDiskIntensity = 20.0f;
+	// A physical disc (L = E / solid angle) is ~3700x the sunlight at the default radius
+	constexpr float kMaximumDiskIntensity = 5000.0f;
 	constexpr float kMinimumEdgeSoftness = 0.01f;
 	constexpr float kMaximumEdgeSoftness = 1.0f;
 	constexpr float kMinimumHaloAngularWidth = DirectX::XMConvertToRadians(0.05f);
@@ -69,15 +70,13 @@ void ProceduralSun::DrawSettings()
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection settingsLock(lockReason != nullptr, lockReason);
 
-	bool enabled = settings.enabled != 0;
-	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enabled))
-		settings.enabled = enabled;
+	Util::CheckboxFlag(T(TKEY("enabled"), "Enabled"), settings.enabled);
 
 	ImGui::SliderAngle(T(TKEY("angular_radius"), "Angular Radius"), &settings.sunDiskAngularRadius, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("angular_radius_tooltip"), "The real sun's angular radius is about 0.27 degrees. The 0.53 degree default preserves Jiaye's established procedural-sun scale."));
 
-	ImGui::SliderFloat(T(TKEY("disk_intensity"), "Disk Intensity"), &settings.diskIntensity, 0.0f, kMaximumDiskIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat(T(TKEY("disk_intensity"), "Disk Intensity"), &settings.diskIntensity, 0.0f, kMaximumDiskIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("disk_intensity_tooltip"), "Brightness of the procedural disc before the existing sky brightness and HDR adjustments."));
 
@@ -89,11 +88,9 @@ void ProceduralSun::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("cloud_occlusion_strength_tooltip"), "Additional fading of the disc and halo behind clouds. 0 preserves normal cloud blending; higher values hide the sun more strongly. Clear sky is unchanged."));
 
-	bool haloEnabled = settings.haloEnabled != 0;
-	if (ImGui::Checkbox(T(TKEY("halo_enabled"), "Enable Halo"), &haloEnabled))
-		settings.haloEnabled = haloEnabled;
+	Util::CheckboxFlag(T(TKEY("halo_enabled"), "Enable Halo"), settings.haloEnabled);
 
-	ImGui::BeginDisabled(!haloEnabled);
+	ImGui::BeginDisabled(!settings.haloEnabled);
 	ImGui::SliderAngle(T(TKEY("halo_width"), "Halo Width"), &settings.haloAngularWidth, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("halo_width_tooltip"), "Angular distance the halo extends beyond the edge of the sun disc."));

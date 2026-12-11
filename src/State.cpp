@@ -27,6 +27,7 @@
 #include "Features/FoveatedCommon.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
+#include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PostProcessing.h"
 #include "Features/RainRefraction.h"
@@ -42,9 +43,11 @@
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
 #include "Features/VRStereoOptimizations.h"
+#include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/Wind/Wind.h"
 #include "HiZPyramid.h"
+#include "I18n/I18n.h"
 #include "Menu.h"
 #include "PostProcessingMode.h"
 #include "Presets/BaseSettingsCustomization.h"
@@ -60,6 +63,7 @@
 #include "Utils/SettingsPatch.h"
 #include "Utils/SphericalHarmonics.h"
 #include "Utils/TracyZones.h"
+#include "Utils/UserSettingsUpdates.h"
 #include "VRAPI/CSpluginapi.h"
 #include "VanillaBinding.h"
 
@@ -93,7 +97,7 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 
 void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 {
-	permutationData.ExtraShaderDescriptor &= ~(static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSun) | static_cast<uint32_t>(State::ExtraShaderDescriptors::IsMoon) | static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSkyScattering));
+	permutationData.ExtraShaderDescriptor &= ~(static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSun) | static_cast<uint32_t>(State::ExtraShaderDescriptors::IsMoon) | static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSecunda) | static_cast<uint32_t>(State::ExtraShaderDescriptors::NoSkyScattering));
 
 	if (!a_pass || !a_pass->shaderProperty)
 		return;
@@ -111,8 +115,14 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 		skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_SUN_GLARE) {
 		permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSun);
 	}
-	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_MOON)
-		permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsMoon);
+	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_MOON ||
+		skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_MOON_SHADOW) {
+		if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_MOON)
+			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsMoon);
+		const auto* sky = globals::game::sky;
+		if (sky && sky->secunda && (a_pass->geometry == sky->secunda->moonMesh.get() || a_pass->geometry == sky->secunda->shadowMesh.get()))
+			permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsSecunda);
+	}
 }
 
 void State::UpdateEffectShaderPermutation(RE::BSRenderPass* a_pass)
@@ -255,8 +265,7 @@ void State::Draw()
 		if (currentShader && updateShader) {
 			if (currentShader->shaderType.get() == RE::BSShader::Type::Utility) {
 				if (currentPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmask)) {
-					if (globals::features::exponentialHeightFog.loaded)
-						globals::features::exponentialHeightFog.CaptureDirectionalShadowMap();
+					globals::deferred->CaptureDirectionalShadowMap();
 				}
 			}
 		}
@@ -264,7 +273,7 @@ void State::Draw()
 		if (currentShader)
 			Feature::ApplyDrawHooks();
 
-		if (globals::menu->overlayVisible && globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
+		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
 			Debug();
 
 		// Active Shaders counts draws per frame whether or not the performance overlay is up
@@ -381,6 +390,19 @@ bool State::ReplacesTonemap(RE::RENDER_TARGET a_output)
 #endif
 }
 
+State::SharedDataCB State::sharedData{};
+
+void State::SetPostProcessingFallback(bool fallback)
+{
+	postProcessingFallback = fallback;
+	const auto owner = static_cast<uint>(fallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
+	if (sharedData.TonemapOwner == owner)
+		return;
+
+	sharedData.TonemapOwner = owner;
+	sharedDataCB->Update(sharedData);
+}
+
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 #if defined(ENABLE_EFFECTS11)
@@ -429,10 +451,10 @@ void State::SetGrassFlags(bool sphereNormal, bool pbr)
 /**
  * @brief Resets per-frame state and publishes frame counter to off-thread readers.
  *
- * Ends the current profiler frame, resets all loaded features, updates the
- * timer if the game is not paused, caches current menu open states, clears
- * shader descriptor tracking, increments and atomically publishes the frame
- * count, and disables reflection and improved snow shaders.
+ * Ends the current profiler frame, updates the timer if the game is not paused,
+ * caches current menu open states, resets all loaded features, clears shader
+ * descriptor tracking, increments and atomically publishes the frame count, and
+ * disables reflection and improved snow shaders.
  */
 void State::Reset()
 {
@@ -446,13 +468,6 @@ void State::Reset()
 	// only surface kFrameLatency frames later, so that lag is expected, not
 	// an off-by-one to correct for.
 	globals::profiler->EndFrame(frameCount);
-
-	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
-	LandscapeSeamsFix::GetInstance().Reset();
-	LODBlendRingFix::GetInstance().Update();
-	SunShadowMaskFix::Update();
-
-	worldRenderedThisFrame = false;
 
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
@@ -471,12 +486,20 @@ void State::Reset()
 		isStatsMenuOpen = false;
 	}
 
+	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
+	LandscapeSeamsFix::GetInstance().Reset();
+	LODBlendRingFix::GetInstance().Update();
+	SunShadowMaskFix::Update();
+
+	worldRenderedThisFrame = false;
+
 	lastModifiedPixelDescriptor = 0;
 	lastModifiedVertexDescriptor = 0;
 	lastPixelDescriptor = 0;
 	lastVertexDescriptor = 0;
 	std::memset(&permutationDataPrevious, 0xFF, sizeof(PermutationCB));
 	frameCount++;
+	postProcessingFallback = false;
 	// Publish for off-thread readers (e.g. the MCP listener thread).
 	frameCountAtomic.store(frameCount, std::memory_order_relaxed);
 
@@ -596,6 +619,32 @@ static json BuildPresetBootSettings()
 	return result;
 }
 
+static void UpdateUserSettings(const std::filesystem::path& path, json& settings, const json& defaults)
+{
+	try {
+		if (UserSettingsUpdates::Revision(settings) >= UserSettingsUpdates::kCurrentRevision)
+			return;
+
+		// Discovery can save newly activated packs, so update the resulting document.
+		auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		catalog.Discover();
+		auto document = std::filesystem::exists(path) ? Util::FileHelpers::ReadJsonObject(path, "user settings update") :
+		                                                std::optional<json>(json::object());
+		if (!document)
+			return;
+		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
+		const UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
+			BaselineManager::GetSingleton()->BuildCustomizationSources(), previous };
+		if (UserSettingsUpdates::Apply(*document, context) &&
+			Util::FileHelpers::WriteJsonAtomically(path, *document, 1, "user settings update")) {
+			settings = std::move(*document);
+			logger::info("Updated user settings to revision {}", UserSettingsUpdates::kCurrentRevision);
+		}
+	} catch (const std::exception& e) {
+		logger::error("Could not update user settings: {}", e.what());
+	}
+}
+
 static json PrepareUserFeatureSettings(json& settings, const json& userSettings, const json& baselineMask, bool normalized)
 {
 	// Feature migrations must distinguish missing fields from explicit defaults.
@@ -612,7 +661,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	if (auto* manager = SceneSettingsManager::GetSingleton()) {
 		if (a_configMode == ConfigMode::DEFAULT)
 			manager->DiscardContextEdit();
-		else if (manager->HasPendingContextEdit()) {
+		else if (manager->HasAnyPendingContextEdit()) {
 			SceneSettingsUI::WarnPendingContextEdit();
 			return;
 		}
@@ -689,18 +738,22 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		std::ifstream userFile(userConfigFilePath);
 		if (userFile.is_open()) {
 			try {
-				json parsed;
-				userFile >> parsed;
+				json parsed = json::parse(userFile);
 				if (!parsed.is_object()) {
 					if (restoring)
 						return;
-				} else
+				} else {
 					userSettings = std::move(parsed);
+					userFile.close();
+					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
+				}
 			} catch (const json::exception& e) {
 				logger::warn("Error parsing user config file: {}", e.what());
 				if (restoring)
 					return;
 			}
+		} else if (std::error_code ec; !std::filesystem::exists(userConfigFilePath, ec) && !ec) {
+			UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 		}
 	}
 	if (a_configMode == ConfigMode::USER)
@@ -782,6 +835,8 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				if (ec)
 					logger::warn("Could not determine install state for feature '{}': {}", featureName, ec.message());
 				feature->installed = ec || iniExists;
+				if ((restoring || restoringDefaults) && !feature->loaded)
+					continue;
 				bool isDisabled = !feature->IsAlwaysEnabled() && ((disabledFeatures.contains(featureName) && disabledFeatures[featureName]) || !feature->conflictMessage.empty());
 				if (!isDisabled) {
 					logger::info("Loading Feature: '{}'", featureName);
@@ -949,7 +1004,7 @@ void State::MarkPresetSettingsSaved(const json& settings)
 	baseSettingsInvalidations = json::object();
 }
 
-json State::BuildSettingsSnapshot()
+json State::BuildSettingsSnapshot(json* live)
 {
 	json current;
 	SaveToJson(current);
@@ -961,7 +1016,7 @@ json State::BuildSettingsSnapshot()
 	}
 	current["Menu"].erase("ShowSettingInformation");
 	auto* overrides = SettingsOverrideManager::GetSingleton();
-	const auto pending = overrides->GetPendingEdits(current);
+	auto pending = overrides->GetPendingEdits(current);
 	auto personal = current;
 
 	for (auto* feature : Feature::GetFeatureList()) {
@@ -973,6 +1028,13 @@ json State::BuildSettingsSnapshot()
 			continue;
 		const auto saved = userFeatureEdits.find(name);
 		auto edits = Util::Settings::BuildUserOverride(personal[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+		if (const auto detected = feature->GetDetectedDefaults(); !detected.empty()) {
+			const auto preset = BaselineManager::GetSingleton()->BuildFeatureBaseline(feature->GetShortName(), *base);
+			auto delta = pending.find(name);
+			Util::Settings::ReconcileDetectedSettings(current.at(name), edits, delta == pending.end() ? nullptr : &*delta, detected, preset);
+			if (delta != pending.end() && delta->empty())
+				pending.erase(delta);
+		}
 		if (edits.empty())
 			personal.erase(name);
 		else
@@ -980,9 +1042,14 @@ json State::BuildSettingsSnapshot()
 	}
 	if (const auto base = featureSettingsBases.find("Disable at Boot"); base != featureSettingsBases.end()) {
 		auto edits = Util::Settings::BuildUserOverride(personal["Disable at Boot"], *base, userBootPreferences);
-		personal["Disable at Boot"] = std::move(edits);
+		if (edits.empty())
+			personal.erase("Disable at Boot");
+		else
+			personal["Disable at Boot"] = std::move(edits);
 	}
 	personal.erase(UnifiedPresetCatalog::kUserSettingsKey);
+	if (live)
+		*live = std::move(current);
 	return { { "personal", std::move(personal) }, { "pending", pending } };
 }
 
@@ -1070,7 +1137,7 @@ bool State::ReapplyPresetLayers()
 		base.update(baselines->BuildFeatureBaseline(feature->GetShortName(), base), true);
 		auto layered = base;
 		auto edits = topEdits.value(name, json::object());
-		Util::Settings::MergeSettings(edits, Util::Settings::BuildUserOverride(personal[name], *oldBase));
+		Util::Settings::MergeSettings(edits, Util::Settings::BuildSettingsDelta(personal[name], *oldBase));
 		Util::Settings::RestoreSettings(edits, json::object(), active[name]);
 		Util::Settings::MergeSettings(edits, workingCustomizations.at("edits").value(name, json::object()));
 		layered.update(edits, true);
@@ -1229,7 +1296,9 @@ State::SavedFeatureSettings State::ReadSavedFeatureSettings(Feature& feature) co
 	if (!settings.at(name).is_object())
 		throw std::runtime_error("Saved feature layers must be a JSON object");
 	std::vector<std::string> invalidSettings;
-	Util::Settings::EraseMismatchedSettings(settings[name], *base, "", invalidSettings);
+	// Defaults give the types: a Baseline may hold a boolean where the feature stores a number.
+	const auto* defaults = GetFeatureDefaults(name);
+	Util::Settings::EraseMismatchedSettings(settings[name], defaults ? *defaults : *base, "", invalidSettings);
 	if (!invalidSettings.empty())
 		throw std::runtime_error(std::format("Saved feature layers have an invalid value for '{}'", invalidSettings.front()));
 
@@ -1255,7 +1324,8 @@ bool State::CopyFeatureSettingsToUser(Feature* feature, const json& settings)
 	const bool previousChanged = settingsChanged;
 	try {
 		std::vector<std::string> invalid;
-		Util::Settings::CollectUnknownSettingKeys(settings, previous, "", invalid);
+		const auto schema = Util::Settings::BuildSettingsSchema(previous, settings, feature->GetSettingMapEntrySchemas());
+		Util::Settings::CollectUnknownSettingKeys(settings, schema, "", invalid);
 		if (!invalid.empty())
 			throw std::runtime_error(std::format("Invalid copied setting '{}'", invalid.front()));
 		auto saved = ReadSavedFeatureSettings(*feature);
@@ -1457,12 +1527,9 @@ std::vector<Feature*> State::FindEditsUnderPack(const std::string& packId)
 {
 	std::vector<Feature*> result;
 	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-	json current;
-	SaveToJson(current);
-	auto personal = current;
-	auto* overrides = SettingsOverrideManager::GetSingleton();
-
-	const auto pending = overrides->GetPendingEdits(current);
+	const auto snapshot = BuildSettingsSnapshot();
+	const auto& personal = snapshot.at("personal");
+	const auto& pending = snapshot.at("pending");
 	auto* baselines = BaselineManager::GetSingleton();
 	for (auto* feature : Feature::GetFeatureList()) {
 		if (!feature->loaded || !feature->UsesMainSettings())
@@ -1472,8 +1539,7 @@ std::vector<Feature*> State::FindEditsUnderPack(const std::string& packId)
 		if (!base)
 			continue;
 		const auto mask = baselines->BuildFeatureBaseline(feature->GetShortName(), *base, packId);
-		const auto saved = userFeatureEdits.find(name);
-		auto edits = Util::Settings::BuildUserOverride(personal[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+		auto edits = personal.value(name, json::object());
 		if (const auto live = pending.find(name); live != pending.end())
 			edits.update(*live, true);
 		if (!Util::Settings::SelectSettings(edits, mask).empty())
@@ -1798,6 +1864,8 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 		try {
 			json existingSettings;
 			existingConfig >> existingSettings;
+			if (a_configMode == ConfigMode::USER && existingSettings.contains(UserSettingsUpdates::kRevisionKey))
+				settings[UserSettingsUpdates::kRevisionKey] = existingSettings.at(UserSettingsUpdates::kRevisionKey);
 			for (auto* feature : Feature::GetFeatureList()) {
 				const std::string featureSettingsName = feature->GetName();
 				if (!feature->loaded && existingSettings.contains(featureSettingsName) && existingSettings[featureSettingsName].is_object()) {
@@ -1829,10 +1897,11 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 			for (auto* feature : Feature::GetFeatureList()) {
 				const auto name = feature->GetName();
 				const auto base = featureSettingsBases.find(name);
-				if (!feature->loaded || !feature->HasPersonalSettings() || base == featureSettingsBases.end())
+				if (!feature->HasPersonalSettings() || base == featureSettingsBases.end())
 					continue;
 				const auto saved = userFeatureEdits.find(name);
-				settings[name] = Util::Settings::BuildUserOverride(settings[name], *base, saved != userFeatureEdits.end() ? *saved : json::object());
+				const auto& edits = saved != userFeatureEdits.end() ? *saved : json::object();
+				settings[name] = feature->loaded ? Util::Settings::BuildUserOverride(settings[name], *base, edits) : edits;
 				if (settings[name].empty())
 					settings.erase(name);
 				PresetState::MarkNormalizedFeatureEdits(presetState, name);
@@ -1891,19 +1960,27 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 	const auto configPath = GetConfigPath(ConfigMode::USER);
 	std::error_code ec;
 	const bool fileExists = std::filesystem::exists(configPath, ec);
-	if (ec)
-		return false;
 	const auto saved = fileExists ? Util::FileHelpers::ReadJsonObject(configPath, "user config") : std::optional<json>(json::object());
-	if (!saved)
+	if (ec || !saved) {
+		CheckSettingsChanged();
 		return false;
+	}
 	const auto current = CaptureCoreSettings();
 	json patch = json::object();
+	json trackedFields = json::object();
 	for (const auto path : paths) {
 		const json::json_pointer pointer{ std::string(path) };
-		if (current.contains(pointer) && (!saved->contains(pointer) || saved->at(pointer) != current.at(pointer)))
+		if (!current.contains(pointer))
+			continue;
+		if (!saved->contains(pointer) || saved->at(pointer) != current.at(pointer))
 			patch[pointer] = current.at(pointer);
+		if (!std::ranges::contains(SELF_SAVING_SETTINGS, path))
+			trackedFields[pointer] = true;
 	}
-	return patch.empty() || SaveFeaturePreference(patch, false);
+	const bool persisted = patch.empty() || SaveFeaturePreference(patch, false);
+	if (!trackedFields.empty())
+		CheckSettingsChanged(persisted ? trackedFields : json::object());
+	return persisted;
 }
 
 bool State::SaveFeaturePreference(const json& patch, bool trackInSnapshot)
@@ -1957,6 +2034,7 @@ bool State::SetFeatureBootEnabled(const std::string& featureName, bool enabled)
 		return false;
 	userBootPreferences[featureName] = !enabled;
 	SetFeatureDisabled(featureName, !enabled);
+	InvalidateEditsUnderBaselines();
 	globals::shaderCache->MarkExpectedFeatureFlip();
 	return true;
 }
@@ -1987,6 +2065,7 @@ bool State::SetFeatureFavorite(const std::string& featureName, bool favorite)
 	if (!SaveFeaturePreference(json{ { "Favorites", { { featureName, favorite } } } }))
 		return false;
 	favoriteFeatures[featureName] = favorite;
+	InvalidateEditsUnderBaselines();
 	return true;
 }
 
@@ -2263,11 +2342,11 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
 
 				{
-					uint32_t technique = 0x3F & (a_pixelDescriptor >> 24);
-					if (technique != (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODLand &&
-						technique != (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODLandNoise &&
-						technique != (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODObjects &&
-						technique != (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODObjectHD)
+					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
+					if (technique != SIE::ShaderCache::LightingShaderTechniques::LODLand &&
+						technique != SIE::ShaderCache::LightingShaderTechniques::LODLandNoise &&
+						technique != SIE::ShaderCache::LightingShaderTechniques::LODObjects &&
+						technique != SIE::ShaderCache::LightingShaderTechniques::LODObjectHD)
 						a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Specular |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::SoftLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::RimLighting |
@@ -2285,21 +2364,21 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 					a_pixelDescriptor |= (uint32_t)SIE::ShaderCache::LightingShaderFlags::Deferred;
 
 				{
-					uint32_t technique = 0x3F & (a_vertexDescriptor >> 24);
-					if (technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::Glowmap ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::Parallax ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::Facegen ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::FacegenRGBTint ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODObjects ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::LODObjectHD ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::MultiIndexSparkle ||
-						technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::Hair)
+					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_vertexDescriptor);
+					if (technique == SIE::ShaderCache::LightingShaderTechniques::Glowmap ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::Parallax ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::Facegen ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::FacegenRGBTint ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::LODObjects ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::LODObjectHD ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::MultiIndexSparkle ||
+						technique == SIE::ShaderCache::LightingShaderTechniques::Hair)
 						a_vertexDescriptor &= ~(0x3F << 24);
 				}
 
 				{
-					uint32_t technique = 0x3F & (a_pixelDescriptor >> 24);
-					if (technique == (uint32_t)SIE::ShaderCache::LightingShaderTechniques::Glowmap)
+					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
+					if (technique == SIE::ShaderCache::LightingShaderTechniques::Glowmap)
 						a_pixelDescriptor &= ~(0x3F << 24);
 				}
 			}
@@ -2478,8 +2557,14 @@ void State::SetAdapterDescription(const std::wstring& description)
 
 void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] bool a_prepass)
 {
+	// preExposure stays 1: HLSL PreExposure is identity because the world target is gamma encoded.
 	{
-		SharedDataCB data{};
+		auto& data = sharedData;
+		data = {};
+		data.PreExposure = preExposure;
+		data.RcpPreExposure = 1.0f / preExposure;
+		data.PreviousPreExposure = previousPreExposure;
+		data.PreExposureHistoryRatio = preExposure / previousPreExposure;
 
 		const auto shaderManager = globals::game::smState;
 		const RE::NiTransform& dalcTransform = shaderManager->directionalAmbientTransform;
@@ -2522,6 +2607,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		data.FrameCount = frameCount * temporal;
 		data.FrameCountAlwaysActive = frameCount;
+		data.ResetHistory = ShouldResetHistory();
 
 		// Out-of-world refreshes (VR UI pass, upscaling) keep the last in-world tiles: zeroed tiles read as
 		// water at camera height and the VR underwater mask then floods everything below the horizon.
@@ -2557,6 +2643,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 				}
 			}
 		}
+		data.PostWaterComposite = a_inWorld && globals::features::viewAtmosphere.CompositeEnabled() ? 1u : 0u;
 
 		data.InInterior = Util::IsInterior();
 		data.HasDirectionalShadows = HasDirectionalShadows();
@@ -2664,6 +2751,8 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 		}
 
+		data.TonemapOwner = static_cast<uint>(postProcessingFallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
+
 		sharedDataCB->Update(data);
 	}
 
@@ -2761,9 +2850,81 @@ void State::PrimeUserEdits()
 {
 	if (!userEditsCache.is_null())
 		return;
-	const auto snapshot = BuildSettingsSnapshot();
+	json live;
+	const auto snapshot = BuildSettingsSnapshot(&live);
+	settingsStatus.clear();
+	globalSettingsStatus = {};
+	for (auto* feature : Feature::GetFeatureList()) {
+		const auto name = feature->GetName();
+		const auto* base = GetFeatureBase(name);
+		const auto* defaults = GetFeatureDefaults(name);
+		if (feature->loaded && feature->UsesMainSettings() && base && defaults && live.contains(name)) {
+			const auto& current = live.at(name);
+			const auto preset = BaselineManager::GetSingleton()->BuildFeatureBaseline(feature->GetShortName(), *base);
+			auto target = *defaults;
+			feature->ApplyContextualDefaults(target);
+			if (target != *defaults)
+				Util::Settings::RestoreSettings(target, *defaults, Util::Settings::BuildControlOverride(current, target));
+			if (const auto detected = feature->GetDetectedDefaults(); !detected.empty())
+				target.merge_patch(detected);
+			const auto changed = Util::Settings::BuildControlOverride(current, target);
+			Util::Settings::MergeSettings(target, preset);
+			const auto edits = Util::Settings::BuildControlOverride(current, target);
+			const auto overlap = Util::Settings::SelectSettings(edits, preset);
+			for (const auto& layer : { "personal", "pending" }) {
+				if (savedSettingsSnapshot.contains(layer) && savedSettingsSnapshot.at(layer).contains(name))
+					Util::Settings::MergeSettings(target, savedSettingsSnapshot.at(layer).at(name));
+			}
+			const auto unsaved = Util::Settings::BuildControlOverride(current, target);
+			auto& fields = settingsStatus[feature];
+			for (const auto& [key, value] : current.items()) {
+				if (edits.contains(key) || preset.contains(key) || changed.contains(key) || unsaved.contains(key))
+					fields[key] = { edits.contains(key), preset.contains(key), changed.contains(key), overlap.contains(key), unsaved.contains(key) };
+			}
+			globalSettingsStatus.restoreDefaults |= !changed.empty();
+			globalSettingsStatus.applyPreset |= !overlap.empty();
+			globalSettingsStatus.user |= !edits.empty();
+			globalSettingsStatus.preset |= !preset.empty();
+		}
+		live.erase(name);
+	}
+	auto& menu = live["Menu"];
+	menu.erase("FirstTimeSetupCompleted");
+	// Loading an empty theme selection resolves it to the built-in Default theme.
+	if (menu.value("SelectedThemePreset", std::string{}) == "Default")
+		menu.erase("SelectedThemePreset");
+	globalSettingsStatus.restoreDefaults |= Util::Settings::FavoritesDiffer(live.at("Favorites"), defaultSettingsBaseline.value("Favorites", json::object()));
+	live.erase("Favorites");
+	globalSettingsStatus.restoreDefaults |= !Util::Settings::BuildControlOverride(live, defaultSettingsBaseline).empty();
+	globalSettingsStatus.applyPreset |= !Util::Settings::BuildUserOverride(live["Disable at Boot"], BuildPresetBootSettings()).empty();
 	userEditsCache = snapshot.at("personal");
 	userEditsCache.update(snapshot.at("pending"), true);
+}
+
+State::SettingsStatus State::GetSettingsStatus(Feature* feature, bool currentPage)
+{
+	PrimeUserEdits();
+	if (!feature) {
+		globalSettingsStatus.restoreSaved = HasSavedSettings() && HasUnsavedChanges();
+		return globalSettingsStatus;
+	}
+	SettingsStatus status;
+	const auto found = settingsStatus.find(feature);
+	if (found == settingsStatus.end())
+		return status;
+	const bool scoped = currentPage && feature->HasScopedDefaultSettings();
+	const auto keys = scoped ? feature->GetCurrentPageSettingKeys() : std::vector<std::string>{};
+	for (const auto& [key, field] : found->second) {
+		if (scoped && !std::ranges::contains(keys, key))
+			continue;
+		status.user |= field.user;
+		status.preset |= field.preset;
+		status.restoreDefaults |= field.restoreDefaults;
+		status.applyPreset |= field.applyPreset;
+		status.restoreSaved |= field.restoreSaved;
+	}
+	status.restoreSaved = status.restoreSaved && HasSavedSettings(feature, scoped);
+	return status;
 }
 
 json State::GetUserEdits(Feature* feature)

@@ -5,6 +5,46 @@
 #include <imgui_internal.h>
 #include <memory>
 
+TEST_CASE("Short progress fills follow the rounded track corners", "[imguilayout][progress]")
+{
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	ImGui::GetDrawListSharedData()->SetCircleTessellationMaxError(ImGui::GetStyle().CircleTessellationMaxError);
+	const ImRect track(52.0f, 98.0f, 722.0f, 160.0f);
+	for (const float rounding : { 0.0f, 12.0f, 40.0f }) {
+		for (const float fraction : { 0.0f, 3.0f / 3398, 1.0f / 195, 25.0f / 3398, 9.0f / 197, 0.5f, 1.0f }) {
+			CAPTURE(rounding, fraction);
+			ImDrawList list(ImGui::GetDrawListSharedData());
+			list._ResetForNewFrame();
+			list.Flags &= ~ImDrawListFlags_AntiAliasedFill;
+			list.PushClipRect(track.Min, track.Max);
+			list.AddRectFilled(track.Min, track.Max, IM_COL32_WHITE, rounding);
+			const int start = list.VtxBuffer.Size;
+			Util::ImGuiLayout::DrawProgressFill(&list, track, fraction, IM_COL32_WHITE, rounding);
+			if (fraction == 0.0f) {
+				CHECK(list.VtxBuffer.Size == start);
+				continue;
+			}
+			REQUIRE(list.VtxBuffer.Size > start);
+			float right = track.Min.x;
+			for (int i = start; i < list.VtxBuffer.Size; ++i) {
+				const auto p = list.VtxBuffer[i].pos;
+				right = std::max(right, p.x);
+				for (int j = 0; j < start; ++j) {
+					const auto a = list.VtxBuffer[j].pos;
+					const auto b = list.VtxBuffer[(j + 1) % start].pos;
+					REQUIRE((b.x - a.x) * (p.y - a.y) >= (b.y - a.y) * (p.x - a.x) - 0.001f);
+				}
+			}
+			for (const auto& cmd : list.CmdBuffer)
+				if (cmd.ElemCount)
+					right = std::min(right, cmd.ClipRect.z);
+			CHECK(right > track.Min.x);
+			CHECK(right == Catch::Approx(track.Min.x + track.GetWidth() * fraction).margin(1.0));
+			CHECK(list.GetClipRectMax().x == track.Max.x);
+		}
+	}
+}
+
 TEST_CASE("Selectable text keeps its inset when labels overflow", "[imguilayout][selectable]")
 {
 	for (const float scale : { 0.707f, 1.0f, 1.414f }) {
@@ -80,6 +120,33 @@ TEST_CASE("Selectable text keeps its inset when labels overflow", "[imguilayout]
 		CHECK(disabledPadded.textColor == disabledNative.textColor);
 		const auto fixedWidth = frame("MMMMMMMMMMMMMMMMMMMMMMMMMMMMMM", true, 0, 100.0f * scale);
 		CHECK(fixedWidth.textRight <= shortLabel.textLeft + 100.0f * scale);
+	}
+}
+
+TEST_CASE("Auto-sized tab popups fit the longest label and its highlight inset", "[imguilayout][selectable]")
+{
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	auto& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.DisplaySize = ImVec2(1024.0f, 768.0f);
+	io.Fonts->AddFontDefault();
+	REQUIRE(io.Fonts->Build());
+	constexpr float inset = 12.0f;
+	constexpr auto longest = "Weapon Throw VR";
+	for (int frame = 0; frame < 4; ++frame) {
+		ImGui::NewFrame();
+		ImGui::Begin("Tab strip");
+		if (frame == 0)
+			ImGui::OpenPopup("Overflow");
+		REQUIRE(ImGui::BeginPopup("Overflow"));
+		const float available = ImGui::GetContentRegionAvail().x;
+		for (const char* label : { "Dragons", longest, "Heavy Impacts" })
+			Util::ImGuiLayout::SelectableWithTextInset(&ImGui::Selectable, label, false, 0, {}, inset);
+		if (frame == 3)
+			CHECK(available >= ImGui::CalcTextSize(longest).x + inset);
+		ImGui::EndPopup();
+		ImGui::End();
+		ImGui::EndFrame();
 	}
 }
 
@@ -278,6 +345,18 @@ TEST_CASE("Record geometry keeps manual sizes and resets its DPI history", "[img
 	REQUIRE(context->NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSize);
 	CHECK(context->NextWindowData.SizeVal.x == Catch::Approx(410.0f));
 	CHECK(context->NextWindowData.SizeVal.y == Catch::Approx(410.0f));
+}
+
+TEST_CASE("A fractional work area moves a record without resizing it", "[imguilayout][dpi]")
+{
+	std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	ImGuiWindow window(context.get(), "RecordAtToolbarEdge");
+	window.Pos = ImVec2(60.0f, 153.0f);
+	window.SizeFull = ImVec2(1933.0f, 1933.0f);
+	const ImRect workArea(ImVec2(16.67f, 153.46666f), ImVec2(3823.33f, 2143.33f));
+	Util::ImGuiLayout::PrepareScaledWindow(&window, 1.67f, workArea, false);
+	REQUIRE(context->NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasPos);
+	CHECK_FALSE(context->NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasSize);
 }
 
 TEST_CASE("Only valid owned ImGui layout markers prevent migration", "[imguilayout]")
