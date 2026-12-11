@@ -4,7 +4,10 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/MathUtils.h"
+#include "Utils/UI.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -81,10 +84,7 @@ namespace
 
 	bool SameColor(const std::array<float, 3>& a, const std::array<float, 3>& b)
 	{
-		for (size_t i = 0; i < 3; i++)
-			if (std::abs(a[i] - b[i]) > 0.002f)
-				return false;
-		return true;
+		return std::ranges::equal(a, b, [](float lhs, float rhs) { return Util::ApproxEqual(lhs, rhs, 0.002f); });
 	}
 
 	// OKLCh (lightness, chroma, hue in radians) of a display-space color, with dim colors lifted toward an even
@@ -152,12 +152,9 @@ namespace
 
 int ProceduralAurora::MatchPreset() const
 {
-	for (size_t i = 0; i < kColorPresets.size(); i++) {
-		const auto& preset = kColorPresets[i];
-		if (SameColor(settings.FringeColor, preset.fringe) && SameColor(settings.BodyColor, preset.body) && SameColor(settings.CrownColor, preset.crown))
-			return static_cast<int>(i);
-	}
-	return -1;
+	return Util::MatchPreset(kColorPresets, [this](const ColorPreset& preset) {
+		return SameColor(settings.FringeColor, preset.fringe) && SameColor(settings.BodyColor, preset.body) && SameColor(settings.CrownColor, preset.crown);
+	});
 }
 
 void ProceduralAurora::ApplyPreset(int index)
@@ -197,17 +194,13 @@ void ProceduralAurora::DrawSettings()
 	}
 	ImGui::Spacing();
 
-	const int current = MatchPreset();
-	if (ImGui::BeginCombo(T(TKEY("preset"), "Preset"), PresetName(current))) {
-		for (int i = 0; i < static_cast<int>(kColorPresets.size()); i++) {
-			const bool selected = i == current;
-			if (ImGui::Selectable(PresetName(i), selected))
-				ApplyPreset(i);
-			if (selected)
-				ImGui::SetItemDefaultFocus();
-		}
-		ImGui::EndCombo();
-	}
+	Util::DrawPresetCombo(
+		T(TKEY("preset"), "Preset"),
+		MatchPreset(),
+		static_cast<int>(kColorPresets.size()),
+		[](int index) { return PresetName(index); },
+		PresetName(-1),
+		[this](int index) { ApplyPreset(index); });
 
 	constexpr ImGuiColorEditFlags swatch = ImGuiColorEditFlags_NoInputs;
 	ImGui::ColorEdit3(T(TKEY("crown_color"), "Top"), settings.CrownColor.data(), swatch);

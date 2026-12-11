@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cmath>
+#include <span>
 
 #include <RE/T/TESClimate.h>
 #include <RE/T/TESDataHandler.h>
@@ -264,16 +265,6 @@ static constexpr std::array<ClimatePresetInfo, 6> CLIMATE_PRESET_INFO = {
 			MONSOON_EFFECTS,
 			{ 2.0f, 2.5f, 2.0f, 1.0f, 2.0f, 0.2f } } }
 };
-
-// Extract just the settings for the actual climate preset array
-static const std::array<WetnessEffects::ClimateSettings, 6> CLIMATE_PRESETS = { {
-	CLIMATE_PRESET_INFO[0].settings,  // Custom (placeholder)
-	CLIMATE_PRESET_INFO[1].settings,  // Legacy
-	CLIMATE_PRESET_INFO[2].settings,  // Nordic Standard
-	CLIMATE_PRESET_INFO[3].settings,  // Arctic Tundra
-	CLIMATE_PRESET_INFO[4].settings,  // Temperate Coastal
-	CLIMATE_PRESET_INFO[5].settings   // Monsoon/Extreme
-} };
 
 static const char* GetClimatePresetDisplayName(size_t a_index)
 {
@@ -1019,10 +1010,10 @@ float WetnessEffects::CalculatePrecipitationRate(float raindropChance, float rai
 const WetnessEffects::ClimateSettings& WetnessEffects::GetClimateSettings(ClimatePreset preset)
 {
 	auto index = static_cast<size_t>(preset);
-	if (index >= CLIMATE_PRESETS.size()) {
+	if (index >= CLIMATE_PRESET_INFO.size()) {
 		index = magic_enum::enum_integer<ClimatePreset>(defaultPreset);  // Use defaultPreset
 	}
-	return CLIMATE_PRESETS[index];
+	return CLIMATE_PRESET_INFO[index].settings;
 }
 
 void WetnessEffects::ApplyClimatePreset(ClimatePreset preset)
@@ -1355,19 +1346,11 @@ void WetnessEffects::DrawWeatherAnalysis() const
 // Helper function to auto-detect which preset matches current settings
 void WetnessEffects::DetectCurrentPreset()
 {
-	if (DoesCurrentSettingsMatchPreset(ClimatePreset::Legacy)) {
-		climatePreset = ClimatePreset::Legacy;
-	} else if (DoesCurrentSettingsMatchPreset(ClimatePreset::NordicStandard)) {
-		climatePreset = ClimatePreset::NordicStandard;
-	} else if (DoesCurrentSettingsMatchPreset(ClimatePreset::ArcticTundra)) {
-		climatePreset = ClimatePreset::ArcticTundra;
-	} else if (DoesCurrentSettingsMatchPreset(ClimatePreset::TemperateCoastal)) {
-		climatePreset = ClimatePreset::TemperateCoastal;
-	} else if (DoesCurrentSettingsMatchPreset(ClimatePreset::MonsoonExtreme)) {
-		climatePreset = ClimatePreset::MonsoonExtreme;
-	} else {
-		climatePreset = ClimatePreset::Custom;
-	}
+	const int matched = Util::MatchPreset(std::span{ CLIMATE_PRESET_INFO }.subspan(1), [this](const ClimatePresetInfo& info) {
+		const auto idx = static_cast<size_t>(&info - CLIMATE_PRESET_INFO.data());
+		return DoesCurrentSettingsMatchPreset(static_cast<ClimatePreset>(idx));
+	});
+	climatePreset = matched >= 0 ? static_cast<ClimatePreset>(matched + 1) : ClimatePreset::Custom;
 }
 
 bool WetnessEffects::DoesCurrentSettingsMatchPreset(ClimatePreset preset) const
@@ -1386,9 +1369,8 @@ bool WetnessEffects::DoesCurrentSettingsMatchPreset(ClimatePreset preset) const
 	float expectedWeatherTransitionSpeed = defaultSettings.WeatherTransitionSpeed * climate.transitionSpeed;
 	float expectedRaindropChance = climate.raindropChance;
 
-	const float tolerance = 0.001f;
-	return (std::abs(settings.MaxRainWetness - expectedMaxRainWetness) < tolerance &&
-			std::abs(settings.MaxPuddleWetness - expectedMaxPuddleWetness) < tolerance &&
-			std::abs(settings.WeatherTransitionSpeed - expectedWeatherTransitionSpeed) < tolerance &&
-			std::abs(settings.RaindropChance - expectedRaindropChance) < tolerance);
+	return Util::ApproxEqual(settings.MaxRainWetness, expectedMaxRainWetness) &&
+	       Util::ApproxEqual(settings.MaxPuddleWetness, expectedMaxPuddleWetness) &&
+	       Util::ApproxEqual(settings.WeatherTransitionSpeed, expectedWeatherTransitionSpeed) &&
+	       Util::ApproxEqual(settings.RaindropChance, expectedRaindropChance);
 }
