@@ -913,6 +913,7 @@ namespace ShadowCasterManager
 	constexpr float kSplitRadiusTolerance = 0.10f;
 	constexpr float kSplitPositionToleranceSq = 4.0f * 4.0f;
 	constexpr uint8_t kPoseRebakeLatch = 8;
+	constexpr uint8_t kMismatchesToRebake = 3;
 
 	/// Tests whether a cached bake is still usable at this light's current transform and radius.
 	static bool SplitPoseMatches(RE::BSShadowLight* light, const SplitState& st)
@@ -1731,11 +1732,11 @@ namespace ShadowCasterManager
 				// otherwise bakes every light in the same few frames and
 				// starves the redraw budget. Deferred bakes stay queued; with
 				// no valid seed the light renders full instead.
-				// A light owing the player a fresh pose defers its bake only while a cached seed still fits; with none it bakes once,
-				// or every later pose refresh would render the whole scene.
+				// A light owing a body a fresh pose defers its bake only while a cached seed still fits and no static change is
+				// confirmed, or a body that never stops would keep a removed object's shadow.
 				const bool seedFits = staticValid && !st->bakeStale && SplitPoseMatches(light, *st);
 				if (mode == CasterPass::StaticOnly &&
-					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u || (slotInRange && NeedsPose(s_lights.Lights[slotIndex]) && seedFits))) {
+					(s_staticBakeCount.load(std::memory_order_relaxed) >= 2u || (slotInRange && NeedsPose(s_lights.Lights[slotIndex]) && seedFits && st->mismatchStreak < kMismatchesToRebake))) {
 					st->bakeQueued = true;
 					if (seedFits) {
 						mode = CasterPass::DynamicOnly;
@@ -1859,6 +1860,9 @@ namespace ShadowCasterManager
 						outcome = MoverWalk::kStaleList;
 					} else if (st->moversUnrooted) {
 						outcome = MoverWalk::kUnrooted;
+					} else if (st->mismatchStreak != 0) {
+						// Only whole walks count toward a rebake.
+						outcome = MoverWalk::kSceneChanged;
 					} else if (sceneHash = ComputeSceneGeomHash(light, st->moverRefs); *sceneHash != st->sceneGeomHash) {
 						outcome = MoverWalk::kSceneChanged;
 					} else {
@@ -2710,7 +2714,7 @@ namespace ShadowCasterManager
 					s_schedDiag.candidates_chosen++;
 				if (c.excess)
 					s_schedDiag.candidates_excess++;
-				if (c.playerProtected) {
+				if (c.playerProtected && !c.invalid) {
 					s_schedDiag.player_protected++;
 					s_playerProtectedTotal.fetch_add(1, std::memory_order_relaxed);
 					if (c.excess) {
@@ -3111,7 +3115,7 @@ namespace ShadowCasterManager
 			// Zero-demand skip, tested after sleep so the two never double-count.
 			// schedDirty stays at its last value so a wrongly-skipped truly-dirty
 			// light still shows starvation risk; skippedThisFrame freezes the stall counter.
-			if (!e.playerProtected && DemandSkipEligible(e, i, now)) {
+			if (!e.playerProtected && !NeedsPose(e) && DemandSkipEligible(e, i, now)) {
 				s_schedDiag.demand_skips++;
 				s_demandSkipTotal.fetch_add(1, std::memory_order_relaxed);
 				e.skippedThisFrame = true;
@@ -3490,16 +3494,14 @@ namespace ShadowCasterManager
 		e->awaitingTileResult = true;
 	}
 
-	/// Redraws each seated light in a_lights still showing a moving body's last pose, past the budget once it is spent: a stale
-	/// body shadow is the flicker.
+	/// Redraws each seated light in a_lights still showing a moving body's last pose, past the budget once it is spent: one left
+	/// for a later frame darkens the body for a frame.
 	static void FollowPoses(const std::vector<LightEntry*>& a_lights, int32_t now, int& maxRedraw, int32_t& budgetRemain,
 		bool a_latchGeomHash)
 	{
 		for (auto* e : a_lights) {
-			if (e->RedrawFrame || !NeedsPose(*e))
-				continue;
 			AtlasTileTexels held{};
-			if (!GetSlotTileTexels(e->Index, held) || !held.contentValid)
+			if (e->RedrawFrame || !NeedsPose(*e) || !GetSlotTileTexels(e->Index, held) || !held.contentValid)
 				continue;
 			const int32_t cost = s_budget.GetCost(e->Light);
 			if (maxRedraw <= 0 || cost > budgetRemain) {
@@ -3828,18 +3830,17 @@ namespace ShadowCasterManager
 				ZoneScopedN("SCM::ScheduleLoop::SortAdmit");
 				SortAndAdmitPendingLights(pending, now, maxRedraw, budgetRemain, isFirst, cfMaxRedrawStart,
 					cfBudgetStart, cfIsFirstStart, anyCostRejected, starvationFloorFrames);
-				if (AtlasActive())
-					FollowPoses(pending, now, maxRedraw, budgetRemain, true);
 			}
 
+			// Before the pose follow, which its replay does not make.
 			AuditDemandCounterfactual(auditDemand, pending, highPrioritySkips, cfMaxRedrawStart, cfBudgetStart,
 				cfIsFirstStart, starvationFloorFrames, maxRedraw, budgetRemain, anyCostRejected, now);
+			if (AtlasActive())
+				FollowPoses(pending, now, maxRedraw, budgetRemain, true);
 		} else if (AtlasActive()) {
-			// With no budget the pass is skipped, but a seated light still showing a moving body's last pose is redrawn
-			// unless the pass would leave it to its demand skip.
+			// With no budget the pass is skipped, but a seated light still showing a moving body's last pose is redrawn.
 			static std::vector<LightEntry*> seated;
 			GatherSeatedLights(seated, true);
-			std::erase_if(seated, [now](const LightEntry* e) { return !e->shadesPlayer && DemandSkipEligible(*e, e->Index, now); });
 			FollowPoses(seated, now, maxRedraw, budgetRemain, false);
 		}
 	}

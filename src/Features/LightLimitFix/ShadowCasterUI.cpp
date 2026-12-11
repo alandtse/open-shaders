@@ -1826,9 +1826,11 @@ namespace ShadowCasterManager
 			if (ImGui::IsItemHovered())
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
 											"Ranks every light that reaches the player first and lets one with no\n"
-											"usable atlas tile (any, with the atlas off) redraw past the redraw budget,\n"
-											"so shadows on the player do not flicker. Costs GPU time when many lights\n"
-											"surround the player."));
+											"usable atlas tile (any, with the atlas off) redraw past the redraw budget.\n"
+											"While the player or a character on screen moves, a seated light still\n"
+											"showing their last pose redraws past the budget too, so shadows on\n"
+											"bodies do not flicker. Those redraws need the shadow atlas. Costs GPU\n"
+											"time when many lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
 			if (ImGui::IsItemHovered())
