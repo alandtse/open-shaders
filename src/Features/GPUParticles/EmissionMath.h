@@ -22,11 +22,12 @@ namespace GPUParticlesRuntime
 		uint32_t a_quota) noexcept
 	{
 		const double carry = std::isfinite(a_carry) ? std::clamp(static_cast<double>(a_carry), 0.0, 1.0) : 0.0;
-		const double wanted = static_cast<double>(a_rate) * a_rateScale * a_dt;
-		const double total = std::isfinite(wanted) && wanted > 0.0 ? carry + wanted : carry;
+		const auto positive = [](float a_value) { return std::isfinite(a_value) && a_value > 0.0f; };
+		const double wanted = positive(a_rate) && positive(a_rateScale) && positive(a_dt) ? static_cast<double>(a_rate) * a_rateScale * a_dt : 0.0;
+		const double total = std::isfinite(wanted) ? carry + wanted : carry;
 		const double whole = std::floor(std::min(total, static_cast<double>(a_quota)));
 		const uint32_t fromRate = std::min(static_cast<uint32_t>(whole), a_maxPerFrame);
 		const uint32_t count = a_burst > a_quota - fromRate ? a_quota : fromRate + a_burst;
-		return { count, whole >= a_quota ? 0.0f : static_cast<float>(total - whole) };
+		return { count, whole >= a_quota ? 0.0f : std::min(static_cast<float>(total - whole), std::nextafter(1.0f, 0.0f)) };
 	}
 }

@@ -146,8 +146,15 @@ namespace GPUParticlesRuntime
 			extent = std::max(extent, 0.0f);
 		p.surfaceBias = number("Shape", "SurfaceBias", 0.5f, 0.0f, 1.0f);
 		const auto shapeMode = text("Shape", "Mode");
-		const bool volume = shapeMode.empty() || shapeMode.find("olume") != std::string_view::npos || EqualsNoCase(shapeMode, "Both");
-		const bool surface = shapeMode.find("urface") != std::string_view::npos || EqualsNoCase(shapeMode, "Both");
+		bool volume = shapeMode.empty();
+		bool surface = false;
+		for (size_t start = 0; start <= shapeMode.size();) {
+			const size_t end = std::min(shapeMode.find_first_of("|, ", start), shapeMode.size());
+			const auto word = Trim(shapeMode.substr(start, end - start));
+			volume |= EqualsNoCase(word, "Volume") || EqualsNoCase(word, "Both");
+			surface |= EqualsNoCase(word, "Surface") || EqualsNoCase(word, "Both");
+			start = end + 1;
+		}
 		p.shapeMode = (volume ? 1u : 0u) | (surface ? 2u : 0u);
 		if (p.shapeMode == 0u)
 			p.shapeMode = 1u;

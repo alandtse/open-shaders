@@ -95,13 +95,9 @@ namespace GPUParticlesRuntime
 	class TokenTable
 	{
 	public:
-		explicit TokenTable(uint32_t a_capacity) { Configure(a_capacity); }
-
-		void Configure(uint32_t a_capacity)
+		explicit TokenTable(uint32_t a_capacity) :
+			entries_(a_capacity)
 		{
-			std::lock_guard lock(mutex_);
-			entries_.assign(a_capacity, {});
-			free_.clear();
 			for (uint32_t slot = a_capacity; slot > 0; --slot)
 				free_.push_back(slot - 1);
 		}
@@ -170,7 +166,7 @@ namespace GPUParticlesRuntime
 		std::string presetName;
 		float worldPos[3] = { 0.0f, 0.0f, 0.0f };
 		float durationSeconds = -1.0f;
-		bool allowLargeQuota = false;
+		bool allowLargeQuota = true;
 	};
 
 	/** @brief A pool range the GPU must clear before its new owner first emits into it. */
@@ -195,6 +191,7 @@ namespace GPUParticlesRuntime
 		float ttlRemaining = -1.0f;
 		float drainRemaining = 0.0f;
 		float lifeMax = 1.0f;
+		float lastActiveDt = 0.0f;  ///< Seconds of this step spent active by an instance that began draining in it.
 	};
 
 	/**
@@ -225,35 +222,36 @@ namespace GPUParticlesRuntime
 		}
 
 		/**
-		 * @brief Queues a new instance at a world position; the token is valid at once and the instance starts at the next drain.
+		 * @brief Queues a spawn request at a world position; safe from any thread.
+		 * @return A token for the queued request, valid at once. The next drain may still refuse it (no pool range left), which
+		 * retires the token; a reset retires it too.
 		 * @details Each queued spawn holds a token, so the queue never outgrows the token table.
 		 */
 		InstanceToken Spawn(SpawnRequest a_request)
 		{
+			std::lock_guard lock(queueMutex_);
 			const auto registry = Archetypes();
 			const auto* archetype = registry->Find(a_request.presetName);
 			if (!archetype || SlabAllocator::QuantizeQuota(archetype->requestedQuota, a_request.allowLargeQuota) == 0)
 				return kInvalidToken;
 			const InstanceToken token = tokens_.Allocate();
-			if (token == kInvalidToken)
-				return kInvalidToken;
-			std::lock_guard lock(queueMutex_);
-			queue_.push_back({ token, std::move(a_request) });
+			if (token != kInvalidToken)
+				queue_.push_back({ token, std::move(a_request) });
 			return token;
 		}
 
 		/** @brief Drops every instance and queued spawn and swaps in @p a_registry when given; the GPU pool must be wiped. */
 		void ResetAll(std::shared_ptr<const ArchetypeRegistry> a_registry = nullptr)
 		{
-			if (a_registry) {
-				std::unique_lock lock(archetypeMutex_);
-				archetypes_ = std::move(a_registry);
-			}
 			{
 				std::lock_guard lock(queueMutex_);
+				if (a_registry) {
+					std::unique_lock registryLock(archetypeMutex_);
+					archetypes_ = std::move(a_registry);
+				}
 				queue_.clear();
+				tokens_.RetireAll();
 			}
-			tokens_.RetireAll();
 			slabs_.Reset();
 			for (const uint32_t slot : live_)
 				instances_[slot] = {};
@@ -285,13 +283,17 @@ namespace GPUParticlesRuntime
 			for (size_t index = 0; index < live_.size();) {
 				const uint32_t slot = live_[index];
 				auto& record = instances_[slot];
+				record.lastActiveDt = 0.0f;
 				if (record.state == InstanceState::Active && record.ttlRemaining > 0.0f) {
+					const float activeFor = record.ttlRemaining;
 					record.ttlRemaining -= a_simDt;
-					if (record.ttlRemaining <= 0.0f)
+					if (record.ttlRemaining <= 0.0f) {
 						StartDrain(record);
+						record.lastActiveDt = activeFor;
+					}
 				}
 				if (record.state == InstanceState::Draining) {
-					record.drainRemaining -= a_simDt;
+					record.drainRemaining -= a_simDt - record.lastActiveDt;
 					if (record.drainRemaining <= 0.0f)
 						Reap(record, a_outClears);
 				}
@@ -312,9 +314,13 @@ namespace GPUParticlesRuntime
 
 		/** @brief Slots of every active or draining instance, in no fixed order. */
 		std::span<const uint32_t> Live() const noexcept { return live_; }
+
+		/** @brief The record at @p a_slot, which must come from Live(); render thread only. */
 		InstanceRecord& Record(uint32_t a_slot) noexcept { return instances_[a_slot]; }
+		/** @brief The record at @p a_slot, which must come from Live(); render thread only. */
 		const InstanceRecord& Record(uint32_t a_slot) const noexcept { return instances_[a_slot]; }
 
+		/** @brief The pool's allocator; render thread only. */
 		const SlabAllocator& Slabs() const noexcept { return slabs_; }
 
 		/** @brief Queued spawns dropped so far because the pool had no range left for them. */

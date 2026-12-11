@@ -17,6 +17,7 @@ namespace GPUParticlesRuntime
 		uint32_t superblockCount = 1;
 		uint32_t subIndex = 0;
 		bool valid = false;
+		uint32_t id = 0;  ///< Unique per allocation, so a stale copy never frees the range's next owner.
 	};
 
 	/**
@@ -42,7 +43,7 @@ namespace GPUParticlesRuntime
 				}
 			}
 			if (!a_allowMultiSuperblock)
-				return kSuperblockSlots;
+				return 0;
 			if (a_requested > UINT32_MAX - kSuperblockSlots)
 				return 0;
 			return (a_requested + kSuperblockSlots - 1u) / kSuperblockSlots * kSuperblockSlots;
@@ -53,14 +54,16 @@ namespace GPUParticlesRuntime
 		{
 			baseSlot_ = a_baseSlot;
 			superblocks_.assign(a_superblockCount, {});
+			ids_.assign(static_cast<size_t>(a_superblockCount) * kMaxSubs, 0u);
 			Reset();
 		}
 
-		/** @brief Frees every allocation at once. */
+		/** @brief Frees every allocation at once; no handle taken before stays valid. */
 		void Reset() noexcept
 		{
 			for (auto& partials : partialByClass_)
 				partials.clear();
+			std::ranges::fill(ids_, 0u);
 			for (uint32_t index = 0; index < SuperblockCount(); ++index)
 				superblocks_[index] = { baseSlot_ + index * kSuperblockSlots };
 		}
@@ -97,7 +100,7 @@ namespace GPUParticlesRuntime
 			if (superblock.freeMask == 0)
 				partials.pop_back();
 
-			a_out = { superblock.baseSlot + subIndex * sizeClass, sizeClass, superblockIndex, 1u, subIndex, true };
+			a_out = { superblock.baseSlot + subIndex * sizeClass, sizeClass, superblockIndex, 1u, subIndex, true, Stamp(superblockIndex, subIndex) };
 			return true;
 		}
 
@@ -116,10 +119,12 @@ namespace GPUParticlesRuntime
 			}
 			auto& superblock = superblocks_[a_alloc.superblockIndex];
 			const uint64_t bit = a_alloc.subIndex < 64u ? 1ull << a_alloc.subIndex : 0;
-			if (superblock.run || superblock.sizeClass != a_alloc.quota || bit == 0 || (superblock.freeMask & bit) != 0) {
+			if (superblock.run || superblock.sizeClass != a_alloc.quota || bit == 0 || (superblock.freeMask & bit) != 0 ||
+				!Owns(a_alloc.superblockIndex, a_alloc.subIndex, a_alloc.id)) {
 				a_alloc = {};
 				return;
 			}
+			ids_[IdIndex(a_alloc.superblockIndex, a_alloc.subIndex)] = 0u;
 
 			const bool wasFull = superblock.freeMask == 0;
 			superblock.freeMask |= bit;
@@ -146,6 +151,24 @@ namespace GPUParticlesRuntime
 
 	private:
 		static constexpr uint32_t kNone = UINT32_MAX;
+		static constexpr uint32_t kMaxSubs = kSuperblockSlots / kSizeClasses[0];
+
+		static constexpr size_t IdIndex(uint32_t a_superblock, uint32_t a_sub) noexcept
+		{
+			return static_cast<size_t>(a_superblock) * kMaxSubs + a_sub;
+		}
+
+		uint32_t Stamp(uint32_t a_superblock, uint32_t a_sub) noexcept
+		{
+			nextId_ = nextId_ == UINT32_MAX ? 1u : nextId_ + 1u;
+			ids_[IdIndex(a_superblock, a_sub)] = nextId_;
+			return nextId_;
+		}
+
+		bool Owns(uint32_t a_superblock, uint32_t a_sub, uint32_t a_id) const noexcept
+		{
+			return a_id != 0u && a_sub < kMaxSubs && ids_[IdIndex(a_superblock, a_sub)] == a_id;
+		}
 
 		struct Superblock
 		{
@@ -177,7 +200,7 @@ namespace GPUParticlesRuntime
 				const uint32_t first = index + 1 - a_blocks;
 				for (uint32_t block = first; block <= index; ++block)
 					superblocks_[block] = { superblocks_[block].baseSlot, kSuperblockSlots, 0, 1, true };
-				a_out = { superblocks_[first].baseSlot, a_blocks * kSuperblockSlots, first, a_blocks, 0, true };
+				a_out = { superblocks_[first].baseSlot, a_blocks * kSuperblockSlots, first, a_blocks, 0, true, Stamp(first, 0u) };
 				return true;
 			}
 			return false;
@@ -187,18 +210,21 @@ namespace GPUParticlesRuntime
 		{
 			const auto first = superblocks_.begin() + a_alloc.superblockIndex;
 			const auto last = first + a_alloc.superblockCount;
-			const bool owned = a_alloc.quota == a_alloc.superblockCount * kSuperblockSlots &&
+			const bool owned = a_alloc.quota == a_alloc.superblockCount * kSuperblockSlots && Owns(a_alloc.superblockIndex, 0u, a_alloc.id) &&
 			                   std::all_of(first, last, [](const Superblock& a_block) {
 								   return a_block.run && a_block.allocatedCount == 1;
 							   });
 			if (!owned)
 				return;
+			ids_[IdIndex(a_alloc.superblockIndex, 0u)] = 0u;
 			for (auto block = first; block != last; ++block)
 				*block = { block->baseSlot };
 		}
 
 		uint32_t baseSlot_ = 0;
+		uint32_t nextId_ = 0;
 		std::vector<Superblock> superblocks_;
+		std::vector<uint32_t> ids_;
 		std::array<std::vector<uint32_t>, kSizeClasses.size()> partialByClass_{};
 	};
 }

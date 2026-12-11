@@ -107,7 +107,8 @@ namespace GPUParticlesRuntime
 				continue;
 
 			const float* position = record.worldPos;
-			const bool spawning = advance && record.state == InstanceState::Active;
+			const float emitDt = record.state == InstanceState::Active ? a_simDt : record.lastActiveDt;
+			const bool spawning = advance && emitDt > 0.0f;
 			const float* previous = record.hasLastWorldPos ? record.lastWorldPos : position;
 			const auto& params = a_params[record.archetypeIndex];
 			const uint32_t row = static_cast<uint32_t>(a_out.instances.size());
@@ -126,7 +127,7 @@ namespace GPUParticlesRuntime
 				a_out.chunks.push_back({ record.slab.slotBase + base, row });
 
 			if (spawning) {
-				const auto step = NextSpawn(params.rate, 1.0f, a_simDt, record.spawnCarry, params.maxPerFrame, 0, record.slab.quota);
+				const auto step = NextSpawn(params.rate, 1.0f, emitDt, record.spawnCarry, params.maxPerFrame, 0, record.slab.quota);
 				const uint32_t granted = std::min(step.count, a_spawnBudget - a_out.totalSpawns);
 				record.spawnCarry = step.carry;
 				if (granted != 0) {

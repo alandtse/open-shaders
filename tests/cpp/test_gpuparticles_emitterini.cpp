@@ -3,8 +3,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <initializer_list>
 #include <map>
 #include <string>
+#include <utility>
 
 using namespace GPUParticlesRuntime;
 
@@ -137,4 +139,16 @@ TEST_CASE("start and end keys expand before the four keys override", "[gpupartic
 	CHECK(parsed->look.color[3][2] == 1.0f);
 	CHECK(parsed->look.color[3][3] == Catch::Approx(128.0f / 255.0f));
 	CHECK_FALSE(parsed->look.additive == false);
+}
+
+TEST_CASE("shape mode tokens match whole words in any case", "[gpuparticles]")
+{
+	for (const auto& [mode, expected] : std::initializer_list<std::pair<const char*, uint32_t>>{
+			 { "SURFACE", 2u }, { "volume | SURFACE", 3u }, { "Volume, Surface", 3u }, { "both", 3u }, { "Surfaces", 1u }, { "", 1u } }) {
+		auto ini = FirePillar();
+		ini.values[{ "Shape", "Mode" }] = mode;
+		const auto parsed = ParseEmitter(ini);
+		REQUIRE(parsed);
+		CHECK(parsed->params.shapeMode == expected);
+	}
 }

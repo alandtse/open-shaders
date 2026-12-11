@@ -71,7 +71,15 @@ private:
 	uint32_t drawChunks = 0;
 	std::array<bool, 2> drawsBlend{};
 	bool worldCameraCopied = false;
+	bool failed = false;
+	static constexpr uint32_t kMaxUpdateFailures = 3;
+	uint32_t updateFailures = 0;
 	uint32_t frameIndex = 0;
+
+	/** @brief Logs @p a_error, drops every GPU resource and keeps the feature off until the game restarts. */
+	void Fail(const char* a_where, const std::exception& a_error);
+	void CreateResources();
+	void RunUpdate(float a_dt, bool a_wipe);
 
 	eastl::unique_ptr<Buffer> particles;
 	eastl::unique_ptr<Buffer> deadList;

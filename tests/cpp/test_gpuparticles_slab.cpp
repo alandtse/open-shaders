@@ -21,7 +21,7 @@ TEST_CASE("GPU particle slab quotas round up to their size class", "[gpuparticle
 	CHECK(SlabAllocator::QuantizeQuota(1) == 64);
 	CHECK(SlabAllocator::QuantizeQuota(65) == 256);
 	CHECK(SlabAllocator::QuantizeQuota(1025) == 4096);
-	CHECK(SlabAllocator::QuantizeQuota(5000) == 4096);
+	CHECK(SlabAllocator::QuantizeQuota(5000) == 0);
 	CHECK(SlabAllocator::QuantizeQuota(5000, true) == 8192);
 	CHECK(SlabAllocator::QuantizeQuota(UINT32_MAX, true) == 0);
 }
@@ -112,4 +112,45 @@ TEST_CASE("GPU particle slabs reuse a full superblock once one range is freed", 
 	allocator.Free(again);
 	CHECK(allocator.FreeSuperblockCount() == 1);
 	CHECK(allocator.Allocate(64, otherClass));
+}
+
+TEST_CASE("GPU particle slabs ignore a stale copy freed after its range is reused", "[gpuparticles][slab]")
+{
+	SlabAllocator allocator;
+	allocator.Configure(0, 2);
+	SlabAllocation first;
+	REQUIRE(allocator.Allocate(64, first));
+	const SlabAllocation stale = first;
+	allocator.Free(first);
+	SlabAllocation reused;
+	REQUIRE(allocator.Allocate(64, reused));
+	REQUIRE(reused.slotBase == stale.slotBase);
+	SlabAllocation copy = stale;
+	allocator.Free(copy);
+	SlabAllocation other;
+	REQUIRE(allocator.Allocate(64, other));
+	CHECK(other.slotBase != reused.slotBase);
+
+	SlabAllocation run;
+	REQUIRE(allocator.Allocate(8192, run, true) == false);
+	allocator.Free(reused);
+	allocator.Free(other);
+	REQUIRE(allocator.Allocate(8192, run, true));
+	const SlabAllocation staleRun = run;
+	allocator.Free(run);
+	SlabAllocation runAgain;
+	REQUIRE(allocator.Allocate(8192, runAgain, true));
+	SlabAllocation runCopy = staleRun;
+	allocator.Free(runCopy);
+	CHECK(allocator.FreeSuperblockCount() == 0);
+
+	const SlabAllocation beforeReset = runAgain;
+	allocator.Reset();
+	SlabAllocation afterReset;
+	REQUIRE(allocator.Allocate(8192, afterReset, true));
+	SlabAllocation resetCopy = beforeReset;
+	allocator.Free(resetCopy);
+	CHECK(allocator.FreeSuperblockCount() == 0);
+	allocator.Free(afterReset);
+	CHECK(allocator.FreeSuperblockCount() == 2);
 }

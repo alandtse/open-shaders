@@ -136,7 +136,7 @@ TEST_CASE("GPU particle frame plan spawns nothing while paused", "[gpuparticles]
 	CHECK_FALSE(rig.kernel.Find(token)->hasLastWorldPos);
 }
 
-TEST_CASE("GPU particle frame plan keeps a draining instance's rows without spawning", "[gpuparticles][frameplan]")
+TEST_CASE("GPU particle frame plan keeps a draining instance's rows and spawns only while active", "[gpuparticles][frameplan]")
 {
 	Rig rig;
 	const auto token = rig.Spawn("steady", 0.0f, 0.05f);
@@ -144,9 +144,14 @@ TEST_CASE("GPU particle frame plan keeps a draining instance's rows without spaw
 	REQUIRE(rig.kernel.Find(token));
 	CHECK(rig.kernel.Find(token)->state == InstanceState::Draining);
 	REQUIRE(rig.plan.instances.size() == 1);
+	CHECK(rig.plan.instances[0].shapeParams[3] == 1);
+	CHECK(rig.plan.totalSpawns == 6);
+	CHECK(rig.plan.chunks.size() == 4);
+
+	rig.Frame(0.1f);
+	REQUIRE(rig.plan.instances.size() == 1);
 	CHECK(rig.plan.instances[0].shapeParams[3] == 0);
 	CHECK(rig.plan.prefix.empty());
-	CHECK(rig.plan.chunks.size() == 4);
 
 	for (int frame = 0; frame < 30 && rig.kernel.Find(token); ++frame)
 		rig.Frame(0.1f);
@@ -164,4 +169,31 @@ TEST_CASE("GPU particle frame plan skips a preset index it has no parameters for
 	CHECK(rig.plan.instances.empty());
 	CHECK(rig.plan.chunks.empty());
 	CHECK(rig.plan.prefix.empty());
+}
+
+TEST_CASE("GPU particle effect shorter than a frame still emits for its active part", "[gpuparticles][frameplan]")
+{
+	Rig rig;
+	rig.params[0].rate = 1024.0f;
+	rig.Spawn("steady", 0.0f, 0.015625f);
+	rig.Frame(0.03125f);
+	CHECK(rig.plan.totalSpawns == 16);
+	rig.Frame(0.03125f);
+	CHECK(rig.plan.totalSpawns == 0);
+}
+
+TEST_CASE("GPU particle drain counts only the part of a frame after the effect ended", "[gpuparticles][frameplan]")
+{
+	Rig rig;
+	rig.kernel.ResetAll(std::make_shared<const ArchetypeRegistry>(std::vector<ArchetypeSummary>{
+		{ .name = "blink", .requestedQuota = 64, .lifeMax = 0.0234375f },
+	}));
+	rig.params = { { .rate = 1024.0f, .maxPerFrame = 1000 } };
+	const auto token = rig.Spawn("blink", 0.0f, 0.015625f);
+	rig.Frame(0.03125f);
+	REQUIRE(rig.kernel.Find(token));
+	CHECK(rig.kernel.Find(token)->state == InstanceState::Draining);
+	CHECK(rig.plan.totalSpawns == 16);
+	rig.Frame(0.03125f);
+	CHECK_FALSE(rig.kernel.Find(token));
 }

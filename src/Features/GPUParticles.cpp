@@ -49,7 +49,41 @@ void GPUParticles::DrawSettings()
 	ImGui::Text("%s %u / %u", T(TKEY("live_effects"), "Live effects:"), static_cast<uint32_t>(kernel.Live().size()), kMaxInstances);
 }
 
+void GPUParticles::Fail(const char* a_where, const std::exception& a_error)
+{
+	logger::error("[GPU Particles] {} failed ({}); the feature stays off until the game restarts", a_where, a_error.what());
+	failed = true;
+	drawChunks = 0;
+	kernel.ResetAll();
+	particles.reset();
+	deadList.reset();
+	deadCounts.reset();
+	instances.reset();
+	prefix.reset();
+	chunks.reset();
+	ranges.reset();
+	rangeChunks.reset();
+	looksBuffer.reset();
+	dispatchCB.reset();
+	for (auto& drawCB : drawCBs)
+		drawCB = nullptr;
+	worldCamera = nullptr;
+	additiveBlend = nullptr;
+	alphaBlend = nullptr;
+	noCull = nullptr;
+	noDepth = nullptr;
+}
+
 void GPUParticles::SetupResources()
+{
+	try {
+		CreateResources();
+	} catch (const std::exception& e) {
+		Fail("Creating its GPU resources", e);
+	}
+}
+
+void GPUParticles::CreateResources()
 {
 	particles = MakeBuffer<GPUParticlesRuntime::ParticleData>(kPoolSlots, true, "GPUParticles::Particles");
 	deadList = MakeBuffer<uint32_t>(kPoolSlots, true, "GPUParticles::DeadList");
@@ -59,7 +93,7 @@ void GPUParticles::SetupResources()
 	chunks = MakeBuffer<GPUParticlesRuntime::ActiveSlabChunk>(kMaxChunks, false, "GPUParticles::Chunks");
 	ranges = MakeBuffer<std::array<uint32_t, 4>>(kMaxInstances, false, "GPUParticles::ClearRanges");
 	rangeChunks = MakeBuffer<std::array<uint32_t, 2>>(kMaxChunks, false, "GPUParticles::ClearChunks");
-	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
+	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>(), "GPUParticles::DispatchCB");
 	looksBuffer = MakeBuffer<InstanceLook>(kMaxInstances, false, "GPUParticles::Looks");
 	auto device = globals::d3d::device;
 	for (uint32_t pass = 0; pass < drawCBs.size(); ++pass) {
@@ -183,7 +217,7 @@ void GPUParticles::EarlyPrepass()
 	drawChunks = 0;
 	drawsBlend = {};
 	worldCameraCopied = false;
-	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
+	if (failed || !clearCS || !wipeCS || !emitCS || !simulateCS)
 		return;
 	const uint32_t refusedBefore = kernel.RefusedSpawns();
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
@@ -193,12 +227,36 @@ void GPUParticles::EarlyPrepass()
 		return;
 	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, plan);
 
+	auto context = globals::d3d::context;
+	try {
+		RunUpdate(dt, wipe);
+		updateFailures = 0;
+	} catch (const std::exception& e) {
+		logger::warn("[GPU Particles] a frame's upload failed ({}); every effect was stopped and the pool is wiped next frame", e.what());
+		kernel.ResetAll();
+		drawChunks = 0;
+		if (++updateFailures >= kMaxUpdateFailures)
+			Fail("Uploading a frame", e);
+	}
+
+	ID3D11UnorderedAccessView* const noUavs[3] = {};
+	ID3D11ShaderResourceView* const noSrvs[2] = {};
+	ID3D11Buffer* const noCb = nullptr;
+	context->CSSetUnorderedAccessViews(0, 3, noUavs, nullptr);
+	context->CSSetShaderResources(0, 2, noSrvs);
+	context->CSSetConstantBuffers(0, 1, &noCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+	++frameIndex;
+}
+
+void GPUParticles::RunUpdate(float a_dt, bool a_wipe)
+{
 	CS_GPU_PASS("GPUParticles::Update");
 	auto context = globals::d3d::context;
 	ID3D11UnorderedAccessView* uavs[3] = { particles->uav.get(), deadList->uav.get(), deadCounts->uav.get() };
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 
-	if (wipe) {
+	if (a_wipe) {
 		ID3D11ShaderResourceView* const none[2] = {};
 		Dispatch(wipeCS.get(), none, { kPoolSlots, kMaxInstances, 0, 0 }, Groups(std::max(kPoolSlots, kMaxInstances)));
 	}
@@ -246,34 +304,30 @@ void GPUParticles::EarlyPrepass()
 			Upload(*chunks, plan.chunks.data(), plan.chunks.size() * sizeof(GPUParticlesRuntime::ActiveSlabChunk));
 			drawChunks = static_cast<uint32_t>(plan.chunks.size());
 		}
-		if (dt > 0.0f && !plan.chunks.empty()) {
+		if (a_dt > 0.0f && !plan.chunks.empty()) {
 			ID3D11ShaderResourceView* const views[2] = { instances->srv.get(), chunks->srv.get() };
 			const uint32_t chunkCount = static_cast<uint32_t>(plan.chunks.size());
-			Dispatch(simulateCS.get(), views, { std::bit_cast<uint32_t>(dt), chunkCount, 0, 0 }, chunkCount);
+			Dispatch(simulateCS.get(), views, { std::bit_cast<uint32_t>(a_dt), chunkCount, 0, 0 }, chunkCount);
 		}
 	}
-
-	ID3D11UnorderedAccessView* const noUavs[3] = {};
-	ID3D11ShaderResourceView* const noSrvs[2] = {};
-	ID3D11Buffer* const noCb = nullptr;
-	context->CSSetUnorderedAccessViews(0, 3, noUavs, nullptr);
-	context->CSSetShaderResources(0, 2, noSrvs);
-	context->CSSetConstantBuffers(0, 1, &noCb);
-	context->CSSetShader(nullptr, nullptr, 0);
-	++frameIndex;
 }
 
 void GPUParticles::Prepass()
 {
 	ID3D11Buffer* perFrame = *globals::game::perFrame;
-	if (drawChunks == 0 || !perFrame)
+	if (failed || drawChunks == 0 || !perFrame)
 		return;
 	if (!worldCamera) {
 		D3D11_BUFFER_DESC desc{};
 		perFrame->GetDesc(&desc);
 		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.CPUAccessFlags = 0;
-		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, worldCamera.put()));
+		try {
+			DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, worldCamera.put()));
+		} catch (const std::exception& e) {
+			Fail("Creating its camera buffer", e);
+			return;
+		}
 		Util::SetResourceName(worldCamera.get(), "GPUParticles::WorldCamera");
 	}
 	globals::d3d::context->CopyResource(worldCamera.get(), perFrame);
@@ -286,6 +340,10 @@ void GPUParticles::RegisterUxActions()
 		"Start one effect of an emitter preset. Args: preset (an [Emitter] Name), position [x, y, z] in world units (default: 150 units ahead of the player, 50 up), seconds (default, or 0 and below: until cleared).",
 		[](Feature* a_self, const json& a_args) {
 			auto* self = static_cast<GPUParticles*>(a_self);
+			if (self->failed) {
+				logger::warn("[GPU Particles] devbench spawn: the feature is off after a GPU failure (see the error above); restart the game");
+				return;
+			}
 			GPUParticlesRuntime::SpawnRequest request;
 			request.presetName = a_args.value("preset", std::string{});
 			request.durationSeconds = a_args.value("seconds", -1.0f);
@@ -317,7 +375,7 @@ void GPUParticles::RegisterUxActions()
 
 void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 {
-	if (a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !worldCameraCopied)
+	if (failed || a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !worldCameraCopied)
 		return;
 	CS_GPU_PASS("GPUParticles::Draw");
 	auto context = globals::d3d::context;

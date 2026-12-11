@@ -49,3 +49,12 @@ TEST_CASE("GPU particle spawn survives hostile rates", "[gpuparticles][emission]
 	CHECK(NextSpawn(5.0f, 1.0f, 1.0f, nan, 64, 0, 4096).count == 5);
 	CHECK(NextSpawn(5.0f, 1.0f, -1.0f, 0.0f, 64, 0, 4096).count == 0);
 }
+
+TEST_CASE("GPU particle spawn rejects each negative factor and keeps the carry below one", "[gpuparticles][emission]")
+{
+	CHECK(NextSpawn(-5.0f, -1.0f, 1.0f, 0.0f, 64, 0, 256).count == 0);
+	CHECK(NextSpawn(5.0f, -1.0f, -1.0f, 0.0f, 64, 0, 256).count == 0);
+	CHECK(NextSpawn(-5.0f, -1.0f, 1.0f, 0.0f, 64, 3, 256).count == 3);
+	const auto step = NextSpawn(std::nextafter(32.0f, 0.0f), 1.0f, 0.015625f, 0.5f, 64, 0, 4096);
+	CHECK(step.carry < 1.0f);
+}

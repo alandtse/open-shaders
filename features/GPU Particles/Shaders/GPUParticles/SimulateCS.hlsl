@@ -29,6 +29,7 @@ cbuffer SimulateCB : register(b0)
 	if (!(particle.maxLife > 0.0))
 		return;
 
+	particle.life += DeltaTime;
 	if (!(particle.life < particle.maxLife)) {
 		particle.maxLife = 0.0;
 		Particles[slot] = particle;
@@ -41,6 +42,5 @@ cbuffer SimulateCB : register(b0)
 
 	particle.velocity += instance.gravityAndSpeedMax.xyz * DeltaTime;
 	particle.position += particle.velocity * DeltaTime;
-	particle.life += DeltaTime;
 	Particles[slot] = particle;
 }
