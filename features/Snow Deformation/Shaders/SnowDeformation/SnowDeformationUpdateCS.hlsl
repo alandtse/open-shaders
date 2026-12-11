@@ -100,7 +100,7 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 		groundRim = rimHeight * bump * bump;
 	}
 	return weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
-								   stampDepth * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
+						stampDepth * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
 }
 
 [numthreads(8, 8, 1)] void main(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex) {
@@ -130,7 +130,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 		const float4 bounds = StampBounds[candidate];
 		// Support-only probes never modify the field. Reject them once per
 		// candidate, before publishing the group mask.
-		[branch] if (all(groupHigh >= bounds.xy) && all(groupLow <= bounds.zw)) {
+		[branch] if (all(groupHigh >= bounds.xy) && all(groupLow <= bounds.zw))
+		{
 			if (StampSurface[candidate].w != -1.0)
 				InterlockedOr(gsHits[candidate >> 5], 1u << (candidate & 31));
 		}
@@ -138,7 +139,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	GroupMemoryBarrierWithGroupSync();
 
 	// All group barriers have completed. Clearing a tile always writes zero.
-	[branch] if (clear) {
+	[branch] if (clear)
+	{
 		Field[texel] = 0.0;
 		return;
 	}
@@ -159,9 +161,11 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 
 	// No stamp can write this group. A zero history stays zero unless
 	// coarse seeding or repose from a nonzero neighbour can contribute.
-	[branch] if (checkEmpty) {
+	[branch] if (checkEmpty)
+	{
 		bool empty = true;
-		[branch] if (cachedNeighbours) {
+		[branch] if (cachedNeighbours)
+		{
 			const int2 p = int2(texel);
 			n0 = BeforeAt(p + int2(-1, 0));
 			n1 = BeforeAt(p + int2(1, 0));
@@ -169,7 +173,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 			n3 = BeforeAt(p + int2(0, 1));
 			empty = all(n0 == 0.0) && all(n1 == 0.0) && all(n2 == 0.0) && all(n3 == 0.0);
 		}
-		[branch] if (empty) {
+		[branch] if (empty)
+		{
 			Field[texel] = 0.0;
 			return;
 		}
@@ -193,7 +198,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	float rimKeep = rimWeightSum * snowResponse.w;
 	float terrainSlope = weightSum * Shape.w;
 	float terrainRepose = weightSum * GroundReposeRate[0];
-	[branch] if (softGround) {
+	[branch] if (softGround)
+	{
 		[unroll] for (uint kind = 1; kind < 7; ++kind)
 		{
 			const float materialWeight = SDMaterialWeight(material, kind);
@@ -297,7 +303,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 		float terrainProfile = 0.0;
 		if (!wade && clearance <= 2.0 && weightSum > 0.0 && (raise <= 0.0 || reachBase > 0.0)) {
 			terrainProfile = GroundProfileForMaterial(material, 0, distance, halfLength, rimSpan, shape.w, stamp.w, rimNoise, churn);
-			[branch] if (softGround && surface.z <= 1.5) {
+			[branch] if (softGround && surface.z <= 1.5)
+			{
 				[unroll] for (uint kind = 1; kind < 7; ++kind)
 					terrainProfile += GroundProfileForMaterial(material, kind, distance, halfLength, rimSpan, shape.w, stamp.w, rimNoise, churn);
 			}
@@ -330,7 +337,8 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 
 	if (relax) {
 		const float2 maxStep = cellSize * float2(Shape.w, terrainSlope * invWeight);
-		[branch] if (!cachedNeighbours) {
+		[branch] if (!cachedNeighbours)
+		{
 			const int2 p = int2(texel);
 			n0 = BeforeAt(p + int2(-1, 0));
 			n1 = BeforeAt(p + int2(1, 0));

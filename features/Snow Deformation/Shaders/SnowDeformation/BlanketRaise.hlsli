@@ -42,8 +42,7 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known
 	const int2 inside = (int2)floor(worldPosition * (1.0 / BLANKET_CELL)) - BlanketCell.xy;
 	known = false;
 	procedural = 0.0;
-	[branch] if (MaterialOrigin.w <= 0.5 || any(inside < 0) || any(inside >= BLANKET_TEXELS - 1))
-		return 0.0;
+	[branch] if (MaterialOrigin.w <= 0.5 || any(inside < 0) || any(inside >= BLANKET_TEXELS - 1)) return 0.0;
 	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler);
 	return RawRaiseAt(worldPosition, raiseSampler, material, known, procedural);
 }

@@ -96,7 +96,8 @@ float SDBlanketNoise(float2 p, int mask)
 	float2 f = frac(p);
 	f = f * f * (3.0 - 2.0 * f);
 	return 2.0 * lerp(lerp(SDBlanketHash(cell, mask), SDBlanketHash(cell + int2(1, 0), mask), f.x),
-		lerp(SDBlanketHash(cell + int2(0, 1), mask), SDBlanketHash(cell + 1, mask), f.x), f.y) - 1.0;
+					 lerp(SDBlanketHash(cell + int2(0, 1), mask), SDBlanketHash(cell + 1, mask), f.x), f.y) -
+	       1.0;
 }
 
 // Shape initial snow before stamps, not remaining snow after stamps.
@@ -113,20 +114,16 @@ float SDInitialBlanketHeight(float coverage, float potential, float2 cellPositio
 	static const float fineAmplitude = coarseAmplitude * octaveRatio;
 	static const float minThreshold = fineAmplitude;
 	static const float maxThreshold = 1.0 - fineAmplitude;
-	[branch] if (potential <= 0.0 || coverage <= minThreshold)
-		return 0.0;
-	[branch] if (coverage >= 1.0)
-		return potential;
+	[branch] if (potential <= 0.0 || coverage <= minThreshold) return 0.0;
+	[branch] if (coverage >= 1.0) return potential;
 
 	// The caller passes the same wrapped cell used for the blanket texture.
 	const float coarse = SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1);
 	const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
 	const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
 	const float high = clamp(coarseThreshold + fineAmplitude, minThreshold, maxThreshold);
-	[branch] if (coverage <= low)
-		return 0.0;
-	[branch] if (coverage >= min(high + coarseAmplitude, 1.0))
-		return potential;
+	[branch] if (coverage <= low) return 0.0;
+	[branch] if (coverage >= min(high + coarseAmplitude, 1.0)) return potential;
 
 	// Warp the existing fine octave by half a fine cell, proportional to
 	// the coarse result. A half-cell phase avoids aligned lattice corners.

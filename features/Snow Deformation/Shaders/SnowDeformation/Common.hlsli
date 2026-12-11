@@ -95,7 +95,7 @@ float4 SDInterpolateClipEdge(float4 a, float4 b, float wa, float wb)
 	if (wb == 0.0)
 		return a;
 	const bool reverse = a.x > b.x || (a.x == b.x && (a.y > b.y ||
-		(a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+														 (a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
 	precise float4 first = reverse ? b : a;
 	precise float4 second = reverse ? a : b;
 	precise float weight = reverse ? wa : wb;
@@ -211,8 +211,7 @@ float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float cover
 	flatSnow = 0.0;
 	coverage = 0.0;
 	cellPosition = 0.0;
-	[branch] if (BlanketParams.z <= 0.5 || any(inside < 0.0) || any(inside >= (BLANKET_TEXELS - 1) * BLANKET_CELL))
-		return 0.0;
+	[branch] if (BlanketParams.z <= 0.5 || any(inside < 0.0) || any(inside >= (BLANKET_TEXELS - 1) * BLANKET_CELL)) return 0.0;
 	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	return BlanketSampleAt(windowPosition, material, flatSnow, coverage, cellPosition);
 }
