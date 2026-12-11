@@ -175,6 +175,7 @@ void GPUParticles::EarlyPrepass()
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float dt = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
 	drawChunks = 0;
+	worldCameraCopied = false;
 	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
 		return;
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
@@ -251,6 +252,23 @@ void GPUParticles::EarlyPrepass()
 	++frameIndex;
 }
 
+void GPUParticles::Prepass()
+{
+	ID3D11Buffer* perFrame = *globals::game::perFrame;
+	if (drawChunks == 0 || !perFrame)
+		return;
+	if (!worldCamera) {
+		D3D11_BUFFER_DESC desc{};
+		perFrame->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.CPUAccessFlags = 0;
+		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, worldCamera.put()));
+		Util::SetResourceName(worldCamera.get(), "GPUParticles::WorldCamera");
+	}
+	globals::d3d::context->CopyResource(worldCamera.get(), perFrame);
+	worldCameraCopied = true;
+}
+
 void GPUParticles::RegisterUxActions()
 {
 	FEATURE_COMMAND("spawn",
@@ -288,13 +306,13 @@ void GPUParticles::RegisterUxActions()
 
 void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 {
-	if (a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !*globals::game::perFrame)
+	if (a_renderTarget != RE::RENDER_TARGET::kMAIN || drawChunks == 0 || !drawVS || !drawPS || !worldCameraCopied)
 		return;
 	CS_GPU_PASS("GPUParticles::Draw");
 	auto context = globals::d3d::context;
 	auto renderer = globals::game::renderer;
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
-	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
+	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 	auto* rtv = Util::AsReal(main.RTV);
 	auto* depthSRV = Util::AsReal(depth.depthSRV);
 	if (!rtv || !depthSRV)
@@ -304,7 +322,7 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	winrt::com_ptr<ID3D11InputLayout> oldLayout;
 	winrt::com_ptr<ID3D11VertexShader> oldVS;
 	winrt::com_ptr<ID3D11PixelShader> oldPS;
-	winrt::com_ptr<ID3D11Buffer> oldVSCB0, oldVSCB12, oldPSCB0;
+	winrt::com_ptr<ID3D11Buffer> oldVSCB0, oldVSCB12, oldPSCB0, oldPSCB12;
 	winrt::com_ptr<ID3D11ShaderResourceView> oldVSSRVs[4], oldPSSRV4;
 	winrt::com_ptr<ID3D11BlendState> oldBlend;
 	float oldBlendFactor[4]{};
@@ -323,6 +341,7 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	context->VSGetConstantBuffers(0, 1, oldVSCB0.put());
 	context->VSGetConstantBuffers(12, 1, oldVSCB12.put());
 	context->PSGetConstantBuffers(0, 1, oldPSCB0.put());
+	context->PSGetConstantBuffers(12, 1, oldPSCB12.put());
 	ID3D11ShaderResourceView* rawVSSRVs[4]{};
 	context->VSGetShaderResources(0, 4, rawVSSRVs);
 	for (size_t index = 0; index < 4; ++index)
@@ -336,19 +355,20 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 
 	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
 	const uint32_t eyes = globals::game::isVR ? 2u : 1u;
-	ID3D11Buffer* perFrame = *globals::game::perFrame;
+	ID3D11Buffer* camera = worldCamera.get();
 	ID3D11Buffer* drawBuffer = drawCB->CB();
 	ID3D11ShaderResourceView* vsViews[4] = { particles->srv.get(), instances->srv.get(), chunks->srv.get(), looksBuffer->srv.get() };
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	context->IASetInputLayout(nullptr);
 	context->VSSetShader(drawVS.get(), nullptr, 0);
 	context->PSSetShader(drawPS.get(), nullptr, 0);
-	context->VSSetConstantBuffers(12, 1, &perFrame);
+	context->VSSetConstantBuffers(12, 1, &camera);
+	context->PSSetConstantBuffers(12, 1, &camera);
 	context->VSSetConstantBuffers(0, 1, &drawBuffer);
 	context->PSSetConstantBuffers(0, 1, &drawBuffer);
 	context->VSSetShaderResources(0, 4, vsViews);
-	context->PSSetShaderResources(4, 1, &depthSRV);
 	context->OMSetRenderTargets(1, &rtv, nullptr);
+	context->PSSetShaderResources(4, 1, &depthSRV);
 	context->RSSetState(noCull.get());
 	context->OMSetDepthStencilState(noDepth.get(), 0);
 	for (uint32_t eye = 0; eye < eyes; ++eye) {
@@ -365,6 +385,7 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	ID3D11Buffer* vsCB0 = oldVSCB0.get();
 	ID3D11Buffer* vsCB12 = oldVSCB12.get();
 	ID3D11Buffer* psCB0 = oldPSCB0.get();
+	ID3D11Buffer* psCB12 = oldPSCB12.get();
 	ID3D11ShaderResourceView* vsSRVs[4] = { oldVSSRVs[0].get(), oldVSSRVs[1].get(), oldVSSRVs[2].get(), oldVSSRVs[3].get() };
 	ID3D11ShaderResourceView* psSRV4 = oldPSSRV4.get();
 	ID3D11RenderTargetView* restoredRTV = oldRTV.get();
@@ -375,6 +396,7 @@ void GPUParticles::OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget)
 	context->VSSetConstantBuffers(0, 1, &vsCB0);
 	context->VSSetConstantBuffers(12, 1, &vsCB12);
 	context->PSSetConstantBuffers(0, 1, &psCB0);
+	context->PSSetConstantBuffers(12, 1, &psCB12);
 	context->VSSetShaderResources(0, 4, vsSRVs);
 	context->PSSetShaderResources(4, 1, &psSRV4);
 	context->OMSetBlendState(oldBlend.get(), oldBlendFactor, oldSampleMask);

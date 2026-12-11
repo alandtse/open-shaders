@@ -20,6 +20,8 @@ struct GPUParticles : Feature
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	virtual void EarlyPrepass() override;
+	/** @brief Keeps the world camera for the draw: the first-person view rewrites the engine's frame buffer before the world pass ends. */
+	virtual void Prepass() override;
 	virtual void OnSceneTransitionReset(bool a_opening) override;
 	virtual void OnWorldRenderEnd(RE::RENDER_TARGET a_renderTarget) override;
 	virtual void RegisterUxActions() override;
@@ -67,6 +69,7 @@ private:
 	std::vector<uint32_t> clearChunks;
 	std::vector<InstanceLook> rowLooks;
 	uint32_t drawChunks = 0;
+	bool worldCameraCopied = false;
 	uint32_t frameIndex = 0;
 
 	eastl::unique_ptr<Buffer> particles;
@@ -79,6 +82,7 @@ private:
 	eastl::unique_ptr<Buffer> rangeChunks;
 	eastl::unique_ptr<Buffer> looksBuffer;
 	eastl::unique_ptr<ConstantBuffer> drawCB;
+	winrt::com_ptr<ID3D11Buffer> worldCamera;
 	winrt::com_ptr<ID3D11BlendState> additiveBlend;
 	winrt::com_ptr<ID3D11BlendState> alphaBlend;
 	winrt::com_ptr<ID3D11RasterizerState> noCull;
