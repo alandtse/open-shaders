@@ -1852,7 +1852,10 @@ namespace ShadowCasterManager
 				// attach otherwise casts nothing forever.
 				s_healAttached.clear();
 				s_visitMoverRefs.clear();
+				s_visitMoverSeen.clear();
 				s_visitMoverUnrooted = false;
+				// Only a split light on flat takes the movers-only walk, so only its full walk records the movers.
+				s_visitCollectMovers = mode != CasterPass::All && !globals::game::isVR;
 				const bool owesPose = slotIndex >= 0 && slotIndex < s_lights.Size && NeedsPose(s_lights.Lights[slotIndex]);
 				std::optional<std::uint64_t> sceneHash;
 				if (owesPose && !globals::game::isVR && mode == CasterPass::DynamicOnly && !repeatThisFrame && s_settings.CasterCullAngularMin <= 0.0f) {
@@ -1879,13 +1882,18 @@ namespace ShadowCasterManager
 					s_cpuAccumUs.fetch_add(TimeUs([&] { light->Accumulate(idx, idx, nullptr); }), std::memory_order_relaxed);
 					s_accumRebuildAttach.store(false, std::memory_order_relaxed);
 					// The hash taken before the walk still holds when the walk attached nothing and met the same movers.
-					const bool hashHolds = sceneHash && !healing && st->moverRefs == s_visitMoverRefs;
-					st->moverRefs = s_visitMoverRefs;
-					st->moversUnrooted = s_visitMoverUnrooted;
-					st->moversFrame = nowFrame;
-					// Only a split light takes the movers-only walk that reads this fingerprint.
-					if (owesPose && mode != CasterPass::All)
-						st->sceneGeomHash = hashHolds ? *sceneHash : ComputeSceneGeomHash(light, st->moverRefs);
+					if (s_visitCollectMovers) {
+						const bool hashHolds = sceneHash && !healing && st->moverRefs == s_visitMoverRefs;
+						st->moverRefs = s_visitMoverRefs;
+						st->moversUnrooted = s_visitMoverUnrooted;
+						st->moversFrame = nowFrame;
+						if (owesPose)
+							st->sceneGeomHash = hashHolds ? *sceneHash : ComputeSceneGeomHash(light, st->moverRefs);
+					} else {
+						// No mover list was recorded, so the next movers-only walk waits for a full walk that records one.
+						st->moversFrame = 0;
+						st->moversUnrooted = true;
+					}
 				}
 				s_cpuAccumN.fetch_add(1, std::memory_order_relaxed);
 				s_splitAccumByMode[static_cast<int>(mode)].fetch_add(1, std::memory_order_relaxed);
@@ -3497,8 +3505,10 @@ namespace ShadowCasterManager
 		bool a_latchGeomHash)
 	{
 		for (auto* e : a_lights) {
-			AtlasTileTexels held{};
-			if (e->RedrawFrame || !NeedsPose(*e) || !GetSlotTileTexels(e->Index, held) || !held.contentValid)
+			// The tile being sampled, not a staged promotion's: the sampled one still shows the old pose.
+			AtlasRectUV sampled{};
+			if (e->RedrawFrame || !NeedsPose(*e) || !GetSlotAtlasRectUV(e->Index, sampled) ||
+				DeferNewShadowLight(e->LastDrawnFrame, s_settings.AllowDrawNewLight, e->playerProtected))
 				continue;
 			const int32_t cost = s_budget.GetCost(e->Light);
 			if (maxRedraw <= 0 || cost > budgetRemain) {
@@ -3626,7 +3636,7 @@ namespace ShadowCasterManager
 				};
 
 				for (auto* e : pending) {
-					if (DemandSkipCandidate(*e))
+					if (!NeedsPose(*e) && DemandSkipCandidate(*e))
 						continue;
 					if (cfMaxRedraw <= 0 || cfBudget <= 0)
 						break;

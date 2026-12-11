@@ -1595,7 +1595,9 @@ namespace ShadowCasterManager
 						"Acts as a safety valve regardless of budget -- the budget controls time spent,\n"
 						"this controls count. The sun directional light always counts as one redraw.\n"
 						"Minimum is %d (lower values cause shadow flicker as redraw rotation outpaces TAA).\n"
-						"Upper bound matches the Shadow Light Count setting (%d)."),
+						"Upper bound matches the Shadow Light Count setting (%d).\n"
+						"With Protect Shadows on the Player and the shadow atlas on, a light still showing a\n"
+						"moving body's last pose redraws past this cap."),
 					Settings::kMinMaxRedrawPerFrame, maxRedraws);
 		}
 

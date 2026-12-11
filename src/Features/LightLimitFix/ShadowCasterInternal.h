@@ -496,8 +496,12 @@ namespace ShadowCasterManager
 	extern bool s_visitBakeStale;
 	/// References owning the moving casters the current walk met, so a later redraw can walk only them.
 	extern std::vector<RE::FormID> s_visitMoverRefs;
+	/// The references already in s_visitMoverRefs.
+	extern std::unordered_set<RE::FormID> s_visitMoverSeen;
 	/// The current walk met a moving caster that belongs to no reference: that light keeps its full walk.
 	extern bool s_visitMoverUnrooted;
+	/// The current walk can seed a later movers-only walk (a split light, flat), so it records its movers.
+	extern bool s_visitCollectMovers;
 	/// True when the engine registers no shadow-map pass for `geom` (an effect, particle or water shader, refraction, alpha
 	/// blending, or a distance fade below full), so the caster walk skips it.
 	bool CastsNoShadowPass(RE::BSGeometry& geom);

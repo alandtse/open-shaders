@@ -373,17 +373,21 @@ namespace ShadowCasterManager
 	int s_visitBakeEpoch{ -1 };
 	bool s_visitBakeStale{ false };
 	std::vector<RE::FormID> s_visitMoverRefs;
+	std::unordered_set<RE::FormID> s_visitMoverSeen;
 	bool s_visitMoverUnrooted{ false };
+	bool s_visitCollectMovers{ false };
 
 	static void NoteMover(const RE::TESObjectREFR* a_owner)
 	{
+		if (!s_visitCollectMovers)
+			return;
 		// A movers-only redraw walks the movers' references: a mover with none keeps the light's full walk.
 		if (!a_owner) {
 			s_visitMoverUnrooted = true;
 			return;
 		}
 		const auto id = a_owner->GetFormID();
-		if ((s_visitMoverRefs.empty() || s_visitMoverRefs.back() != id) && std::ranges::find(s_visitMoverRefs, id) == s_visitMoverRefs.end())
+		if (s_visitMoverSeen.insert(id).second)
 			s_visitMoverRefs.push_back(id);
 	}
 

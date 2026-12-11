@@ -266,6 +266,9 @@ TEST_CASE("AnyPointMovedPast notes a bone that left its reference spot", "[scm]"
 	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 70.0f }, { 20.0f, 0.0f, 60.0f } }, reference, units));
 	// A bone list of another length cannot be compared.
 	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 100.0f } }, reference, units));
+	// At the quarter-unit cutoff a 0.375 move counts: its square (0.14) passes 0.0625 but not 0.25.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.375f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
+	REQUIRE_FALSE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.2f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
 }
 
 TEST_CASE("FrameTimePercentile returns the 60fps fallback with no samples", "[scm]")
