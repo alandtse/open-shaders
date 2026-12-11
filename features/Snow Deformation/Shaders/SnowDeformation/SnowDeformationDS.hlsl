@@ -9,11 +9,12 @@
 	uint eye = PatchEye(constants);
 	precise float4 clipPosition = UndoVRRemap(patch[0].Position * bary.x + patch[1].Position * bary.y + patch[2].Position * bary.z, eye);
 	precise float2 windowPosition = ToWindow(ToCameraRelative(clipPosition, eye), eye);
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	float flatSnow;
 	float potential;
-	precise float raise = BlanketRawAt(windowPosition, flatSnow, potential);
+	precise float raise = BlanketRawAt(windowPosition, material, flatSnow, potential);
 	precise float fade = BlanketFadeAt(windowPosition);
-	precise float2 field = SurfaceField(windowPosition);
+	precise float2 field = SurfaceField(windowPosition, material);
 	precise float displacement = SDSurfaceHeight(raise, field, fade, flatSnow);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement, eye);
 	output.Position = ApplyVRRemap(displacedPosition, eye);
@@ -39,7 +40,6 @@
 
 	output.WorldPosition.z += displacement;
 	output.PreviousWorldPosition.z += displacement;
-	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	const float baseAmount = PackedSnow::Amount(field.y);
 	float groundAmount = 0.0;
 	[unroll] for (uint kind = 1; kind < 7; ++kind)

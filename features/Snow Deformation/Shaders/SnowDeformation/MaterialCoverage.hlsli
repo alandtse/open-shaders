@@ -1,6 +1,8 @@
 #ifndef __SNOW_DEFORMATION_MATERIAL_COVERAGE_HLSLI__
 #define __SNOW_DEFORMATION_MATERIAL_COVERAGE_HLSLI__
 
+#include "SnowDeformation/Surface.hlsli"
+
 #ifndef SD_MATERIAL_REGISTER0
 #	define SD_MATERIAL_REGISTER0 t7
 #	define SD_MATERIAL_REGISTER1 t8
@@ -89,26 +91,37 @@ float SDBlanketNoise(float2 p, int mask)
 // Fully covered snow retains the original thickness, including obstruction limits.
 float SDInitialBlanketHeight(float coverage, float potential, float2 worldPosition)
 {
-	[branch] if (potential <= 0.0 || coverage <= 0.12)
+	// Two dyadic octaves: the existing blanket cell and twice that cell.
+	// Normalize their amplitudes to a unit-range threshold. The finer
+	// amplitude also defines the end margins; the coarse amplitude defines
+	// the smooth physical transition width.
+	static const float octaveRatio = 0.5;
+	static const float coarseAmplitude = 0.5 / (1.0 + octaveRatio);
+	static const float fineAmplitude = coarseAmplitude * octaveRatio;
+	static const float minThreshold = fineAmplitude;
+	static const float maxThreshold = 1.0 - fineAmplitude;
+	[branch] if (potential <= 0.0 || coverage <= minThreshold)
 		return 0.0;
 	[branch] if (coverage >= 1.0)
 		return potential;
 
-	// Broader slopes are resolvable at the original blanket tessellation density.
-	// Both octaves still repeat exactly over the wrapped 8192-unit grid.
-	const float width = 0.30;
-	const float fineAmplitude = 0.18;
-	const float coarseThreshold = 0.53 + 0.40 * SDBlanketNoise(worldPosition / 128.0, 63);
-	const float low = clamp(coarseThreshold - fineAmplitude, 0.12, 0.86);
-	const float high = clamp(coarseThreshold + fineAmplitude, 0.12, 0.86);
-	// The fine octave cannot change the result outside these bounds.
+	// Use the same toroidal coordinates for draw and compute readers.
+	const float2 cellPosition = frac(worldPosition / (BLANKET_CELL * BLANKET_TEXELS)) * BLANKET_TEXELS;
+	const float coarse = SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1);
+	const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
+	const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
+	const float high = clamp(coarseThreshold + fineAmplitude, minThreshold, maxThreshold);
 	[branch] if (coverage <= low)
 		return 0.0;
-	[branch] if (coverage >= min(high + width, 1.0))
+	[branch] if (coverage >= min(high + coarseAmplitude, 1.0))
 		return potential;
-	const float fine = SDBlanketNoise(worldPosition / 64.0 + float2(19.7, 37.1), 127);
-	const float threshold = clamp(coarseThreshold + fineAmplitude * fine, 0.12, 0.86);
-	return potential * smoothstep(threshold, min(threshold + width, 1.0), coverage);
+
+	// Warp the existing fine octave by half a fine cell, proportional to
+	// the coarse result. A half-cell phase avoids aligned lattice corners.
+	const float2 warped = cellPosition + octaveRatio * (1.0 + coarse * float2(1.0, -1.0));
+	const float fine = SDBlanketNoise(warped, BLANKET_TEXELS - 1);
+	const float threshold = clamp(coarseThreshold + fineAmplitude * fine, minThreshold, maxThreshold);
+	return potential * smoothstep(threshold, min(threshold + coarseAmplitude, 1.0), coverage);
 }
 
 #endif

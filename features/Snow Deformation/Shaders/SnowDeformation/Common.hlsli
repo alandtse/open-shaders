@@ -154,17 +154,16 @@ float BlanketFadeAt(float2 windowPosition)
 
 // Sample the footprint without evaluating the procedural height function.
 // The hull shader only needs this potential, not the final carved height.
-float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float coverage)
+float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flatSnow, out float coverage)
 {
 	float potential = 0.0;
 	flatSnow = 0.0;
 	coverage = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
-	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
+	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < (BLANKET_TEXELS - 1) * BLANKET_CELL))
 	{
-		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
-		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		precise float2 texel = windowPosition * (1.0 / BLANKET_CELL) + BlanketParams.xy + 0.5;
+		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / BLANKET_TEXELS), 0);
 		potential = SDBlanketHeight(data, material);
 		coverage = saturate(max(material.first.x, data.z));
 		if (BlanketWindow.z > 0.5)
@@ -173,12 +172,30 @@ float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float cover
 	return potential;
 }
 
+// Avoid material reads outside the blanket for hull and blanket-only queries.
+float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float coverage)
+{
+	precise float2 inside = windowPosition - BlanketWindow.xy;
+	flatSnow = 0.0;
+	coverage = 0.0;
+	[branch] if (BlanketParams.z <= 0.5 || any(inside < 0.0) || any(inside >= (BLANKET_TEXELS - 1) * BLANKET_CELL))
+		return 0.0;
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	return BlanketSampleAt(windowPosition, material, flatSnow, coverage);
+}
+
+float BlanketRawAt(float2 windowPosition, SDMaterial material, out float flatSnow, out float potential)
+{
+	float coverage;
+	potential = BlanketSampleAt(windowPosition, material, flatSnow, coverage);
+	return SDInitialBlanketHeight(coverage, potential, windowPosition + BlanketParams.xy * BLANKET_CELL);
+}
+
 float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potential)
 {
 	float coverage;
 	potential = BlanketSampleAt(windowPosition, flatSnow, coverage);
-	// BlanketParams.xy is the world origin in wrapped 64-unit cells.
-	return SDInitialBlanketHeight(coverage, potential, windowPosition + BlanketParams.xy * 64.0);
+	return SDInitialBlanketHeight(coverage, potential, windowPosition + BlanketParams.xy * BLANKET_CELL);
 }
 
 float BlanketRawAt(float2 windowPosition, out float flatSnow)
@@ -207,20 +224,27 @@ float BlanketPotentialAt(float2 windowPosition)
 	return BlanketSampleAt(windowPosition, flatSnow, coverage) * BlanketFadeAt(windowPosition);
 }
 
-float2 SurfaceField(float2 windowPosition)
+float2 SurfaceField(float2 windowPosition, SDMaterial material)
 {
-	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	float2 field = SampleField(windowPosition);
 	if (material.valid < 0.5 || material.second.w >= 0.999)
 		field.y = 0.0;
 	return field;
 }
 
+float2 SurfaceField(float2 windowPosition)
+{
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	return SurfaceField(windowPosition, material);
+}
+
 float SampleDisplacement(float2 windowPosition)
 {
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	float flatSnow;
-	const float raise = BlanketRawAt(windowPosition, flatSnow);
-	return SDSurfaceHeight(raise, SurfaceField(windowPosition), BlanketFadeAt(windowPosition), flatSnow);
+	float potential;
+	const float raise = BlanketRawAt(windowPosition, material, flatSnow, potential);
+	return SDSurfaceHeight(raise, SurfaceField(windowPosition, material), BlanketFadeAt(windowPosition), flatSnow);
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)

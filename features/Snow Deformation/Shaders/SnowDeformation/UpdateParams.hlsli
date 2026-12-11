@@ -4,8 +4,7 @@
 #define MAX_STAMPS 96
 #define TILE_TEXELS 64
 #define FIELD_TEXELS 2048
-#define BLANKET_TEXELS 128
-#define BLANKET_CELL 64
+#include "SnowDeformation/Surface.hlsli"
 
 cbuffer UpdateParams : register(b0)
 {

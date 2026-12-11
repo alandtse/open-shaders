@@ -13,7 +13,7 @@ float RaiseFadeAt(float2 worldPosition)
 }
 
 // Unknown cells are not evidence of melted snow (e.g. during grid scrolling).
-float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known, out float procedural)
+float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, SDMaterial material, out bool known, out float procedural)
 {
 	const float2 cell = worldPosition * (1.0 / BLANKET_CELL);
 	const int2 inside = (int2)floor(cell) - BlanketCell.xy;
@@ -23,7 +23,6 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known
 	[branch] if (MaterialOrigin.w > 0.5 && all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
 	{
 		const float4 data = BlanketRaise.SampleLevel(raiseSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0);
-		const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler);
 		known = data.w >= 0.999 && material.valid > 0.5;
 		procedural = material.valid * saturate(data.z) * (1.0 - material.first.x);
 		const float potential = SDBlanketHeight(data, material);
@@ -31,6 +30,17 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known
 		raise = SDInitialBlanketHeight(coverage, potential, worldPosition);
 	}
 	return raise;
+}
+
+float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known, out float procedural)
+{
+	const int2 inside = (int2)floor(worldPosition * (1.0 / BLANKET_CELL)) - BlanketCell.xy;
+	known = false;
+	procedural = 0.0;
+	[branch] if (MaterialOrigin.w <= 0.5 || any(inside < 0) || any(inside >= BLANKET_TEXELS - 1))
+		return 0.0;
+	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, raiseSampler);
+	return RawRaiseAt(worldPosition, raiseSampler, material, known, procedural);
 }
 
 float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, out bool known)

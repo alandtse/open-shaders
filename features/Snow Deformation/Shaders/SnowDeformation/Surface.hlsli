@@ -1,6 +1,10 @@
 #ifndef __SNOW_DEFORMATION_SURFACE_HLSLI__
 #define __SNOW_DEFORMATION_SURFACE_HLSLI__
 
+// Shared blanket-grid dimensions; must match the existing CPU allocation.
+#define BLANKET_TEXELS 128
+#define BLANKET_CELL 64
+
 // R is additional snow, G is original landscape. Both are signed world-unit offsets.
 static const float SDRimSupportDepth = 4.0;
 // The physical blanket now contains the irregularities; keep the material

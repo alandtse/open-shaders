@@ -117,7 +117,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	const SDMaterial material = SDMaterialAt(worldPosition - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	bool blanketKnown;
 	float procedural;
-	const float raise = RawRaiseAt(worldPosition, FieldSampler, blanketKnown, procedural);
+	const float raise = RawRaiseAt(worldPosition, FieldSampler, material, blanketKnown, procedural);
 	const bool flatMode = BlanketShape.x <= 0.0 && Options.x > 0.5;
 	const float flatSnow = flatMode ? procedural : 0.0;
 	float weightSum = 0.0;
