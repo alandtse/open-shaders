@@ -1,15 +1,11 @@
 #ifndef PHYSICAL_LENS_MICROSTRUCTURE
 #define PHYSICAL_LENS_MICROSTRUCTURE
+#include "Common/Random.hlsli"
 // Equivalent-pupil optical depth and optical path (micrometres), evaluated in
 // millimetres. Matches PhysicalLensMicrostructure.h's independent CPU reference.
 float MicroRandom(uint key)
 {
-	key ^= key >> 16;
-	key *= 0x7feb352d;
-	key ^= key >> 15;
-	key *= 0x846ca68b;
-	key ^= key >> 16;
-	return (key & 0xffffff) / 16777216.;
+	return (Random::lowbias32(key) & 0xffffff) / 16777216.;
 }
 float2 Microstructure(float2 position, float pixelWidthMM, uint seed)
 {
