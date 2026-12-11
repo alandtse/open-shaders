@@ -159,7 +159,9 @@ private:
 	ShallowSettings publishedShallowSettings;
 	ShallowSettings GetSelectedShallowSettings() const;
 	void SetShallowSettings(ShallowSettings value);
+	std::atomic_bool shallowSurfaceReady{ false };
 	bool IsShallowSurfaceReady() const;
+	void PublishShallowSurfaceReadiness();
 
 	RE::NiPointer<RE::BSTriShape> waterMesh;
 	Flowmap* flowmap = nullptr;

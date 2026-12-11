@@ -1313,8 +1313,8 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 scenePosition;
 		float3 planeNormal = ReflectPlane[eyeIndex].xyz;
 		float planeLength = length(planeNormal);
-		if (WaterFinite::IsFinite(planeLength) && planeLength > 1e-6 &&
-			WaterFinite::IsFinite(input.HPosition.z) && all(WaterFinite::IsFinite(unifiedWaterSurfacePosition)) &&
+		if (FloatBits::IsFinite(planeLength) && planeLength > 1e-6 &&
+			FloatBits::IsFinite(input.HPosition.z) && all(FloatBits::IsFinite(unifiedWaterSurfacePosition)) &&
 			!FrameBuffer::IsNearerDepth(primaryRawDepth, input.HPosition.z) &&
 			TryGetUnifiedWaterScenePosition(primaryDepthLogicalUV, primaryRawDepth, eyeIndex, scenePosition))
 			waterColumnDepthUnits = abs(dot(scenePosition - unifiedWaterSurfacePosition, planeNormal / planeLength));

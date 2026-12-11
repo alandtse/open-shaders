@@ -74,7 +74,7 @@ bool TryGetUnifiedWaterProbeColumn(
 	probeColumn =
 		belowPlaneSign *
 		dot(scenePosition - waterSurfacePosition, waterPlaneNormal);
-	return WaterFinite::IsFinite(probeColumn) && probeColumn > 0.0;
+	return FloatBits::IsFinite(probeColumn) && probeColumn > 0.0;
 }
 
 float GetUnifiedWaterDeepContextWeight(
@@ -88,7 +88,7 @@ float GetUnifiedWaterDeepContextWeight(
 	float3 waterSurfaceDx,
 	float3 waterSurfaceDy)
 {
-	if (!WaterFinite::IsFinite(centerColumn) || centerColumn < 0.0)
+	if (!FloatBits::IsFinite(centerColumn) || centerColumn < 0.0)
 		return 0.0;
 
 	float deepDepth = max(
@@ -103,14 +103,14 @@ float GetUnifiedWaterDeepContextWeight(
 		0.0);
 	if (
 		maximumReach <= 0.0 ||
-		!all(WaterFinite::IsFinite(columnGradient)) ||
-		!all(WaterFinite::IsFinite(waterSurfaceDx)) ||
-		!all(WaterFinite::IsFinite(waterSurfaceDy))) {
+		!all(FloatBits::IsFinite(columnGradient)) ||
+		!all(FloatBits::IsFinite(waterSurfaceDx)) ||
+		!all(FloatBits::IsFinite(waterSurfaceDy))) {
 		return 0.0;
 	}
 
 	float gradientMagnitude = length(columnGradient);
-	if (!WaterFinite::IsFinite(gradientMagnitude) || gradientMagnitude <= 1e-4)
+	if (!FloatBits::IsFinite(gradientMagnitude) || gradientMagnitude <= 1e-4)
 		return 0.0;
 
 	float2 probeDirection = columnGradient / gradientMagnitude;
@@ -118,7 +118,7 @@ float GetUnifiedWaterDeepContextWeight(
 		probeDirection.x * waterSurfaceDx +
 		probeDirection.y * waterSurfaceDy;
 	float surfaceUnitsPerPixel = length(directionalSurfaceStep);
-	if (!WaterFinite::IsFinite(surfaceUnitsPerPixel) || surfaceUnitsPerPixel <= 1e-4)
+	if (!FloatBits::IsFinite(surfaceUnitsPerPixel) || surfaceUnitsPerPixel <= 1e-4)
 		return 0.0;
 
 	int2 renderDimensions = GetUnifiedWaterDepthRenderDimensions();
@@ -131,7 +131,7 @@ float GetUnifiedWaterDeepContextWeight(
 		UnifiedWaterDeepProbeMaxRadiusPixels,
 		length(eyeRenderDimensions));
 	if (
-		!WaterFinite::IsFinite(requestedRadiusPixels) ||
+		!FloatBits::IsFinite(requestedRadiusPixels) ||
 		requestedRadiusPixels < UnifiedWaterDeepProbeMinRadiusPixels ||
 		representableRadiusPixels < UnifiedWaterDeepProbeMinRadiusPixels) {
 		return 0.0;
@@ -148,7 +148,7 @@ float GetUnifiedWaterDeepContextWeight(
 	float probeNearFieldConfidence = 1.0;
 #	if defined(VR)
 	float waterSurfaceViewDistance = length(waterSurfacePosition);
-	if (!WaterFinite::IsFinite(waterSurfaceViewDistance))
+	if (!FloatBits::IsFinite(waterSurfaceViewDistance))
 		return 0.0;
 	float nearFieldFadeStart = maximumReach;
 	float nearFieldFadeEnd = max(
@@ -198,14 +198,14 @@ float GetUnifiedWaterDeepContextWeight(
 
 	float3 waterPlaneNormal = ReflectPlane[eyeIndex].xyz;
 	float waterPlaneNormalLength = length(waterPlaneNormal);
-	if (!WaterFinite::IsFinite(waterPlaneNormalLength) || waterPlaneNormalLength <= 1e-6)
+	if (!FloatBits::IsFinite(waterPlaneNormalLength) || waterPlaneNormalLength <= 1e-6)
 		return 0.0;
 	waterPlaneNormal /= waterPlaneNormalLength;
 
 	float centerPlaneOffset = dot(
 		centerScenePosition - waterSurfacePosition,
 		waterPlaneNormal);
-	if (!WaterFinite::IsFinite(centerPlaneOffset) || abs(centerPlaneOffset) <= 1e-4)
+	if (!FloatBits::IsFinite(centerPlaneOffset) || abs(centerPlaneOffset) <= 1e-4)
 		return 0.0;
 	float belowPlaneSign = centerPlaneOffset < 0.0 ? -1.0 : 1.0;
 

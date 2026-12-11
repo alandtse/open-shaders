@@ -31,14 +31,20 @@ void UnifiedWater::SetShallowSettings(ShallowSettings value)
 
 bool UnifiedWater::IsShallowSurfaceReady() const
 {
-	if (!loaded || !IsWaterDataReady() || !flowmap || !gFlowMapSourceTex || !gFlowMapSize)
-		return false;
-	if (flowmap->GetWidth() <= 0 || flowmap->GetHeight() <= 0 || *gFlowMapSize != flowmap->GetWidth() ||
-		!std::isfinite(flowmap->GetInverseWidth()) || flowmap->GetInverseWidth() <= 0.0f ||
-		!std::isfinite(flowmap->GetInverseHeight()) || flowmap->GetInverseHeight() <= 0.0f)
-		return false;
+	return loaded && shallowSurfaceReady.load(std::memory_order_acquire);
+}
+
+void UnifiedWater::PublishShallowSurfaceReadiness()
+{
 	RE::NiPointer<RE::NiSourceTexture> texture;
-	return flowmap->TryGetFlowmap(texture) && gFlowMapSourceTex->get() == texture.get();
+	const bool ready = IsWaterDataReady() && flowmap && gFlowMapSourceTex && gFlowMapSize &&
+	                   flowmap->GetWidth() > 0 && flowmap->GetHeight() > 0 && *gFlowMapSize == flowmap->GetWidth() &&
+	                   std::isfinite(flowmap->GetInverseWidth()) && flowmap->GetInverseWidth() > 0.0f &&
+	                   std::isfinite(flowmap->GetInverseHeight()) && flowmap->GetInverseHeight() > 0.0f &&
+	                   flowmap->TryGetFlowmap(texture) && texture->rendererTexture &&
+	                   texture->rendererTexture->texture && texture->rendererTexture->resourceView &&
+	                   gFlowMapSourceTex->get() == texture.get();
+	shallowSurfaceReady.store(ready, std::memory_order_release);
 }
 
 UnifiedWaterSurface::CommonBufferData UnifiedWater::GetShallowSettings() const
@@ -140,8 +146,10 @@ void UnifiedWater::DrawDebugSection()
 	}
 
 	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap")) && flowmap) {
+		shallowSurfaceReady.store(false, std::memory_order_release);
 		if (flowmap->RegenerateAndLoadFlowmap())
 			SetFlowmapTex();
+		PublishShallowSurfaceReadiness();
 	}
 
 	if (Util::Button(T(TKEY("regenerate_caches"), "Regenerate Caches")) && waterCache)

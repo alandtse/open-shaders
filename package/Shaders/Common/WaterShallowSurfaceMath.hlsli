@@ -1,9 +1,9 @@
 #ifndef WATER_SHALLOW_SURFACE_MATH_HLSLI
 #define WATER_SHALLOW_SURFACE_MATH_HLSLI
 
+#include "Common/FloatBits.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/VR.hlsli"
-#include "Common/WaterFinite.hlsli"
 
 namespace WaterShallowSurface
 {
@@ -13,7 +13,7 @@ namespace WaterShallowSurface
 
 	bool IsSceneDepthValid(float rawDepth, float emptyDepth)
 	{
-		return WaterFinite::IsFinite(rawDepth) && rawDepth >= 0.0 && rawDepth <= 1.0 &&
+		return FloatBits::IsFinite(rawDepth) && rawDepth >= 0.0 && rawDepth <= 1.0 &&
 		       FrameBuffer::IsNearerDepth(rawDepth, emptyDepth) &&
 		       FrameBuffer::IsNearerDepth(FrameBuffer::ToNativeDepth(NearDepthMargin), rawDepth);
 	}
@@ -28,7 +28,7 @@ namespace WaterShallowSurface
 		float4x4 inverseViewProjection, out float3 scenePosition)
 	{
 		scenePosition = 0.0.xxx;
-		if (!all(WaterFinite::IsFinite(logicalUV)) || !WaterFinite::IsFinite(rawDepth))
+		if (!all(FloatBits::IsFinite(logicalUV)) || !FloatBits::IsFinite(rawDepth))
 			return false;
 #if defined(VR)
 		float2 clipPosition = Stereo::ConvertFromStereoUV(logicalUV, eyeIndex, 1) * 2.0 - 1.0;
@@ -36,15 +36,15 @@ namespace WaterShallowSurface
 		float2 clipPosition = (logicalUV * 2.0 - 1.0) * float2(1.0, -1.0);
 #endif
 		float4 positionH = mul(inverseViewProjection, float4(clipPosition, rawDepth, 1.0));
-		if (!all(WaterFinite::IsFinite(positionH)) || abs(positionH.w) <= 1e-6)
+		if (!all(FloatBits::IsFinite(positionH)) || abs(positionH.w) <= 1e-6)
 			return false;
 		scenePosition = positionH.xyz / positionH.w;
-		return all(WaterFinite::IsFinite(scenePosition));
+		return all(FloatBits::IsFinite(scenePosition));
 	}
 
 	float GetAvailability(float viewDistance, float maximumDistance)
 	{
-		if (!WaterFinite::IsFinite(viewDistance) || !WaterFinite::IsFinite(maximumDistance) || maximumDistance <= 0.0)
+		if (!FloatBits::IsFinite(viewDistance) || !FloatBits::IsFinite(maximumDistance) || maximumDistance <= 0.0)
 			return 0.0;
 		float fadeRange = min(CullFadeRange, 0.25 * maximumDistance);
 		return 1.0 - smoothstep(maximumDistance - fadeRange, maximumDistance, viewDistance);
@@ -52,10 +52,10 @@ namespace WaterShallowSurface
 
 	float GetShoreContactWeight(float columnDepth, float blendRange, float minimumFadePixels, float depthFootprint)
 	{
-		if (!WaterFinite::IsFinite(columnDepth) || columnDepth < 0.0 ||
-			!WaterFinite::IsFinite(blendRange) || !WaterFinite::IsFinite(minimumFadePixels))
+		if (!FloatBits::IsFinite(columnDepth) || columnDepth < 0.0 ||
+			!FloatBits::IsFinite(blendRange) || !FloatBits::IsFinite(minimumFadePixels))
 			return 0.0;
-		float adaptiveRange = WaterFinite::IsFinite(depthFootprint) ?
+		float adaptiveRange = FloatBits::IsFinite(depthFootprint) ?
 		                          max(minimumFadePixels, 0.0) * max(depthFootprint, 0.0) :
 		                          0.0;
 		float effectiveRange = max(max(blendRange, 0.0), adaptiveRange);
@@ -64,7 +64,7 @@ namespace WaterShallowSurface
 
 	float GetDepthWeight(float columnDepth, float depthRange)
 	{
-		if (!WaterFinite::IsFinite(columnDepth) || columnDepth < 0.0 || !WaterFinite::IsFinite(depthRange))
+		if (!FloatBits::IsFinite(columnDepth) || columnDepth < 0.0 || !FloatBits::IsFinite(depthRange))
 			return 0.0;
 		float depth = saturate(columnDepth / max(depthRange, 1.0));
 		return 1.0 - depth * depth * depth * (depth * (depth * 6.0 - 15.0) + 10.0);
@@ -72,7 +72,7 @@ namespace WaterShallowSurface
 
 	float GetCandidateWeight(float shoreWeight, float depthWeight, float strength, float nativeRefractionMul, float availability)
 	{
-		if (!WaterFinite::IsFinite(nativeRefractionMul))
+		if (!FloatBits::IsFinite(nativeRefractionMul))
 			return 0.0;
 		return 0.5 * saturate(shoreWeight) * saturate(depthWeight) * saturate(strength) *
 		       (1.0 - saturate(nativeRefractionMul)) * saturate(availability);
@@ -82,7 +82,7 @@ namespace WaterShallowSurface
 	{
 		midpoint = 0;
 		endpoint = 0;
-		if (!all(WaterFinite::IsFinite(direction)) || !WaterFinite::IsFinite(radius) || radius <= 0.0)
+		if (!all(FloatBits::IsFinite(direction)) || !FloatBits::IsFinite(radius) || radius <= 0.0)
 			return false;
 		endpoint = int2(round(direction * radius));
 		midpoint = int2(round(0.5 * float2(endpoint)));
@@ -92,10 +92,10 @@ namespace WaterShallowSurface
 	float GetConnectedDeepWeight(bool midpointValid, float midpointColumn, bool endpointValid, float endpointColumn,
 		float deepDepth, float transition, float authority)
 	{
-		if (!midpointValid || !WaterFinite::IsFinite(midpointColumn) || midpointColumn <= 0.0)
+		if (!midpointValid || !FloatBits::IsFinite(midpointColumn) || midpointColumn <= 0.0)
 			return 0.0;
 		float deepestColumn = midpointColumn;
-		if (endpointValid && WaterFinite::IsFinite(endpointColumn))
+		if (endpointValid && FloatBits::IsFinite(endpointColumn))
 			deepestColumn = max(deepestColumn, endpointColumn);
 		float deepEvidence = transition > MinimumRange ?
 		                         smoothstep(max(deepDepth - transition, 0.0), deepDepth, deepestColumn) :
