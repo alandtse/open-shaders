@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace GPUParticles
+namespace GPUParticlesRuntime
 {
 	using InstanceToken = uint64_t;
 	inline constexpr InstanceToken kInvalidToken = 0;

@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace GPUParticles
+namespace GPUParticlesRuntime
 {
 	/** @brief One pool slot; mirrors ParticleData in Shaders/GPUParticles/Common.hlsli. */
 	struct ParticleData

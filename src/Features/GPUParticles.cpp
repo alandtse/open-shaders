@@ -1,0 +1,177 @@
+#include "GPUParticles.h"
+
+#include <bit>
+#include <imgui.h>
+
+#include "Globals.h"
+#include "GpuPass.h"
+#include "I18n/I18n.h"
+
+#define I18N_KEY_PREFIX "feature.gpu_particles."
+
+namespace
+{
+	constexpr float kMaxDeltaTime = 0.1f;
+	constexpr uint32_t kGroupSize = 64;
+	constexpr uint32_t kMaxChunks = GPUParticles::kPoolSlots / GPUParticlesRuntime::kChunkSlots;
+
+	template <class T>
+	eastl::unique_ptr<Buffer> MakeBuffer(uint32_t a_count, bool a_gpuWritten, const char* a_name)
+	{
+		auto buffer = eastl::make_unique<Buffer>(StructuredBufferDesc<T>(a_count, a_gpuWritten, !a_gpuWritten), nullptr, a_name);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER };
+		srvDesc.Buffer.NumElements = a_count;
+		buffer->CreateSRV(srvDesc);
+		if (a_gpuWritten) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER };
+			uavDesc.Buffer.NumElements = a_count;
+			buffer->CreateUAV(uavDesc);
+		}
+		return buffer;
+	}
+
+	uint32_t Groups(size_t a_threads)
+	{
+		return static_cast<uint32_t>((a_threads + kGroupSize - 1) / kGroupSize);
+	}
+}
+
+std::pair<std::string, std::vector<std::string>> GPUParticles::GetFeatureSummary()
+{
+	return { T(TKEY("description"), "Particle effects simulated on the GPU, from a shared pool every effect draws its particles from"), {} };
+}
+
+void GPUParticles::DrawSettings()
+{
+	ImGui::Text("%s %u / %u", T(TKEY("live_effects"), "Live effects:"), static_cast<uint32_t>(kernel.Live().size()), kMaxInstances);
+}
+
+void GPUParticles::SetupResources()
+{
+	particles = MakeBuffer<GPUParticlesRuntime::ParticleData>(kPoolSlots, true, "GPUParticles::Particles");
+	deadList = MakeBuffer<uint32_t>(kPoolSlots, true, "GPUParticles::DeadList");
+	deadCounts = MakeBuffer<uint32_t>(kMaxInstances, true, "GPUParticles::DeadCounts");
+	instances = MakeBuffer<GPUParticlesRuntime::InstanceSimData>(kMaxInstances, false, "GPUParticles::Instances");
+	prefix = MakeBuffer<GPUParticlesRuntime::EmitPrefixEntry>(kMaxInstances, false, "GPUParticles::EmitPrefix");
+	chunks = MakeBuffer<GPUParticlesRuntime::ActiveSlabChunk>(kMaxChunks, false, "GPUParticles::Chunks");
+	ranges = MakeBuffer<std::array<uint32_t, 4>>(kMaxInstances, false, "GPUParticles::ClearRanges");
+	rangeChunks = MakeBuffer<std::array<uint32_t, 2>>(kMaxChunks, false, "GPUParticles::ClearChunks");
+	dispatchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchCB>());
+
+	kernel.ConfigurePool(0, kSuperblocks, 0, {});
+	kernel.ResetAll();
+	CompileShaders();
+}
+
+void GPUParticles::ClearShaderCache()
+{
+	clearCS.Reset();
+	wipeCS.Reset();
+	emitCS.Reset();
+	simulateCS.Reset();
+	CompileShaders();
+}
+
+bool GPUParticles::CompileShaders()
+{
+	const bool ok = clearCS.Get(L"Data\\Shaders\\GPUParticles\\ClearCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::ClearCS") &&
+	                wipeCS.Get(L"Data\\Shaders\\GPUParticles\\ClearCS.hlsl", { { "WIPE", "" } }, "cs_5_0", "main", "GPUParticles::WipeCS") &&
+	                emitCS.Get(L"Data\\Shaders\\GPUParticles\\EmitCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::EmitCS") &&
+	                simulateCS.Get(L"Data\\Shaders\\GPUParticles\\SimulateCS.hlsl", {}, "cs_5_0", "main", "GPUParticles::SimulateCS");
+	if (!ok)
+		logger::error("[GPU Particles] a compute shader failed to compile; no particle is simulated until the shaders are rebuilt");
+	return ok;
+}
+
+void GPUParticles::SetPresets(std::vector<GPUParticlesRuntime::ArchetypeSummary> a_summaries, std::vector<GPUParticlesRuntime::EmitterParams> a_params)
+{
+	params = std::move(a_params);
+	kernel.ResetAll(std::make_shared<const GPUParticlesRuntime::ArchetypeRegistry>(std::move(a_summaries)));
+}
+
+void GPUParticles::OnSceneTransitionReset(bool)
+{
+	kernel.ResetAll();
+}
+
+void GPUParticles::Upload(Buffer& a_buffer, const void* a_data, size_t a_bytes)
+{
+	auto context = globals::d3d::context;
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	DX::ThrowIfFailed(context->Map(a_buffer.resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+	std::memcpy(mapped.pData, a_data, std::min<size_t>(a_bytes, a_buffer.desc.ByteWidth));
+	context->Unmap(a_buffer.resource.get(), 0);
+}
+
+void GPUParticles::Dispatch(ID3D11ComputeShader* a_shader, ID3D11ShaderResourceView* const (&a_srvs)[2], const DispatchCB& a_cb, uint32_t a_groups)
+{
+	auto context = globals::d3d::context;
+	dispatchCB->Update(a_cb);
+	ID3D11Buffer* cb = dispatchCB->CB();
+	context->CSSetConstantBuffers(0, 1, &cb);
+	context->CSSetShaderResources(0, 2, a_srvs);
+	context->CSSetShader(a_shader, nullptr, 0);
+	context->Dispatch(a_groups, 1, 1);
+}
+
+void GPUParticles::EarlyPrepass()
+{
+	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
+	const float dt = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
+	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
+	if (kernel.Live().empty() && clears.empty() && !wipe)
+		return;
+	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
+		return;
+	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, [](const GPUParticlesRuntime::InstanceRecord&, float*) { return false; }, clears, plan);
+
+	CS_GPU_PASS("GPUParticles::Update");
+	auto context = globals::d3d::context;
+	ID3D11UnorderedAccessView* uavs[3] = { particles->uav.get(), deadList->uav.get(), deadCounts->uav.get() };
+	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+
+	if (wipe) {
+		ID3D11ShaderResourceView* const none[2] = {};
+		Dispatch(wipeCS.get(), none, { kPoolSlots, kMaxInstances, 0, 0 }, Groups(std::max(kPoolSlots, kMaxInstances)));
+	}
+	if (!clears.empty()) {
+		clearRanges.clear();
+		clearChunks.clear();
+		for (uint32_t index = 0; index < clears.size(); ++index) {
+			const auto& clear = clears[index];
+			clearRanges.insert(clearRanges.end(), { clear.slotBase, clear.quota, clear.deadCountIndex, 0u });
+			for (uint32_t base = 0; base < clear.quota; base += GPUParticlesRuntime::kChunkSlots)
+				clearChunks.insert(clearChunks.end(), { clear.slotBase + base, index });
+		}
+		Upload(*ranges, clearRanges.data(), clearRanges.size() * sizeof(uint32_t));
+		Upload(*rangeChunks, clearChunks.data(), clearChunks.size() * sizeof(uint32_t));
+		const uint32_t chunkCount = static_cast<uint32_t>(clearChunks.size() / 2);
+		ID3D11ShaderResourceView* const views[2] = { ranges->srv.get(), rangeChunks->srv.get() };
+		Dispatch(clearCS.get(), views, { chunkCount, 0, 0, 0 }, chunkCount);
+	}
+	if (!plan.instances.empty()) {
+		Upload(*instances, plan.instances.data(), plan.instances.size() * sizeof(GPUParticlesRuntime::InstanceSimData));
+		if (plan.totalSpawns != 0) {
+			Upload(*prefix, plan.prefix.data(), plan.prefix.size() * sizeof(GPUParticlesRuntime::EmitPrefixEntry));
+			ID3D11ShaderResourceView* const views[2] = { instances->srv.get(), prefix->srv.get() };
+			Dispatch(emitCS.get(), views, { plan.totalSpawns, static_cast<uint32_t>(plan.prefix.size()), frameIndex, 0 }, Groups(plan.totalSpawns));
+		}
+		if (dt > 0.0f && !plan.chunks.empty()) {
+			Upload(*chunks, plan.chunks.data(), plan.chunks.size() * sizeof(GPUParticlesRuntime::ActiveSlabChunk));
+			ID3D11ShaderResourceView* const views[2] = { instances->srv.get(), chunks->srv.get() };
+			const uint32_t chunkCount = static_cast<uint32_t>(plan.chunks.size());
+			Dispatch(simulateCS.get(), views, { std::bit_cast<uint32_t>(dt), chunkCount, 0, 0 }, chunkCount);
+		}
+	}
+
+	ID3D11UnorderedAccessView* const noUavs[3] = {};
+	ID3D11ShaderResourceView* const noSrvs[2] = {};
+	ID3D11Buffer* const noCb = nullptr;
+	context->CSSetUnorderedAccessViews(0, 3, noUavs, nullptr);
+	context->CSSetShaderResources(0, 2, noSrvs);
+	context->CSSetConstantBuffers(0, 1, &noCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+	++frameIndex;
+}
+
+#undef I18N_KEY_PREFIX

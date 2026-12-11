@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace GPUParticles
+namespace GPUParticlesRuntime
 {
 	/** @brief One emitter's slot range in the particle pool. */
 	struct SlabAllocation

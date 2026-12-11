@@ -17,6 +17,7 @@
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FoliageLighting.h"
 #include "Features/FurShells.h"
+#include "Features/GPUParticles.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -94,6 +95,7 @@ namespace globals
 		GrassLighting grassLighting{};
 		FoliageLighting foliageLighting{};
 		GrassOptimizations grassOptimizations{};
+		GPUParticles gpuParticles{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};

@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-using namespace GPUParticles;
+using namespace GPUParticlesRuntime;
 
 namespace
 {

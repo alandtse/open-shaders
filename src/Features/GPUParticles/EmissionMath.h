@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace GPUParticles
+namespace GPUParticlesRuntime
 {
 	/** @brief How many particles an instance spawns this frame, and the fraction it carries into the next. */
 	struct SpawnStep

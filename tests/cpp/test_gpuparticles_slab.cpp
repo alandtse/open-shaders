@@ -4,8 +4,8 @@
 
 #include <vector>
 
-using GPUParticles::SlabAllocation;
-using GPUParticles::SlabAllocator;
+using GPUParticlesRuntime::SlabAllocation;
+using GPUParticlesRuntime::SlabAllocator;
 
 namespace
 {

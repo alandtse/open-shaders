@@ -8,7 +8,7 @@
 #include <memory>
 #include <vector>
 
-using namespace GPUParticles;
+using namespace GPUParticlesRuntime;
 
 TEST_CASE("GPU particle spawn rate carries its fraction across frames", "[gpuparticles][emission]")
 {
