@@ -34,3 +34,10 @@
 	ASSERT(IsTrue, all(abs(hi - float2(50.5 / 51.0, 26.5 / 27.0)) < 1e-6));
 	ASSERT(IsTrue, all(WaterRefraction::ClampUV(float2(-1, 2), 0.5.xx, lo, hi) == float2(lo.x, hi.y)));
 }
+
+	[numthreads(1, 1, 1)] void TestWaterRefractionPreservesSingleTexelBuffers()
+{
+	float2 lo, hi;
+	ASSERT(IsTrue, WaterRefraction::TryGetUVBounds(1.0.xx, 1.0.xx, 0, lo, hi));
+	ASSERT(IsTrue, all(lo == 0.5) && all(hi == lo));
+}

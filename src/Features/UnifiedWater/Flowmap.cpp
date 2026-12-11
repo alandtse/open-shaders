@@ -1,8 +1,10 @@
 #include "Flowmap.h"
+#include "FlowmapCacheSelection.h"
 #include "FlowmapLayout.h"
 
 #include "LoadWatchdog.h"
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 #include "Utils/StringUtils.h"
 #include "WaterCache.h"
 #include <DDSTextureLoader.h>
@@ -49,6 +51,11 @@ bool Flowmap::RegenerateAndLoadFlowmap(bool useMips)
 		return false;
 	}
 
+	if (!PersistSelection(generatedPath)) {
+		logger::warn("[Unified Water] [Flowmap] Replacement loaded but selection could not be saved; retaining old caches");
+		return true;
+	}
+
 	LoadWatchdog::SetStep("clearing old flowmaps", "file access to Data\\textures\\water\\flowmaps is blocked (mod manager virtual file system or antivirus)");
 	std::vector<std::filesystem::path> cachedPaths;
 	if (FindFlowmaps(cachedPaths)) {
@@ -89,8 +96,32 @@ bool Flowmap::FindFlowmaps(std::vector<std::filesystem::path>& paths)
 	return true;
 }
 
+bool Flowmap::PersistSelection(const std::filesystem::path& file) const
+{
+	return Util::FileHelpers::WriteJsonAtomically(
+		Util::PathHelpers::GetCommunityShaderPath() / "UWFlowmap.json",
+		WaterFlowmapCacheSelection::Create(cacheIdentity, file.filename().string()),
+		2, "Unified Water flowmap selection");
+}
+
 bool Flowmap::LoadFlowmap()
 {
+	const auto selectionPath = Util::PathHelpers::GetCommunityShaderPath() / "UWFlowmap.json";
+	std::error_code ec;
+	const bool hasSelection = std::filesystem::exists(selectionPath, ec);
+	if (ec) {
+		logger::warn("[Unified Water] [Flowmap] Cannot inspect cache selection: {}", ec.message());
+		return false;
+	}
+	if (hasSelection) {
+		const auto document = Util::FileHelpers::ReadJsonFile(selectionPath, "Unified Water flowmap selection", WaterFlowmapCacheSelection::MaxFileBytes);
+		const auto selected = document ? WaterFlowmapCacheSelection::Read(*document, cacheIdentity) : std::nullopt;
+		if (!selected) {
+			logger::warn("[Unified Water] [Flowmap] Cache selection is invalid or stale; regeneration required");
+			return false;
+		}
+		return LoadFlowmap(Util::PathHelpers::GetDataPath() / "textures" / "water" / "flowmaps" / *selected);
+	}
 	std::vector<std::filesystem::path> candidates;
 	if (!FindFlowmaps(candidates))
 		return false;
@@ -99,7 +130,10 @@ bool Flowmap::LoadFlowmap()
 		logger::warn("[Unified Water] [Flowmap] Expected one cached flowmap, found {}; regeneration required", candidates.size());
 		return false;
 	}
-	return LoadFlowmap(candidates.front());
+	if (!LoadFlowmap(candidates.front()))
+		return false;
+	PersistSelection(candidates.front());
+	return true;
 }
 
 bool Flowmap::LoadFlowmap(const std::filesystem::path& file)

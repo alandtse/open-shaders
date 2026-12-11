@@ -4,6 +4,9 @@
 class Flowmap
 {
 public:
+	/** @brief Binds persisted cache selection to the current load order and plugin version. */
+	explicit Flowmap(uint64_t cacheIdentity) : cacheIdentity(cacheIdentity) {}
+
 	/**
 	 * @brief Retrieves the loaded flowmap texture if available.
 	 * @param outFlowmapTex Output parameter set to the flowmap texture on success.
@@ -39,6 +42,7 @@ public:
 	bool RegenerateAndLoadFlowmap(bool useMips = true);
 
 private:
+	const uint64_t cacheIdentity;
 	RE::NiPointer<RE::NiSourceTexture> flowmapTex = nullptr;
 	int32_t width = 0;
 	int32_t height = 0;
@@ -47,6 +51,7 @@ private:
 	int32_t offsetX = 0;
 	int32_t offsetY = 0;
 
+	bool PersistSelection(const std::filesystem::path& file) const;
 	bool LoadFlowmap();
 	bool LoadFlowmap(const std::filesystem::path& file);
 	static bool FindFlowmaps(std::vector<std::filesystem::path>& paths);

@@ -315,11 +315,11 @@ void UnifiedWater::DataLoaded()
 	}
 	auto loadedWaterMesh = RE::NiPointer(waterShape);
 	logger::debug("[Unified Water] Water mesh loaded");
-	auto loadedFlowmap = std::make_unique<Flowmap>();
 	auto loadedWaterCache = std::make_unique<WaterCache>();
 	const LoadWatchdog watchdog;
 	uint64_t loadOrderHash = 0;
 	const bool loadOrderChanged = LoadOrderChanged(loadOrderHash);
+	auto loadedFlowmap = std::make_unique<Flowmap>(loadOrderHash);
 	if (loadOrderChanged)
 		logger::info("[Unified Water] Load order or plugin version changed, regenerating flowmap and caches");
 	const bool flowmapLoaded = loadOrderChanged ? loadedFlowmap->RegenerateAndLoadFlowmap() : loadedFlowmap->LoadOrGenerateFlowmap();

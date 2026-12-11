@@ -29,6 +29,10 @@ namespace WaterRefraction
 		maxUV = min(
 			(floor(eyeMaxUV * refractionRenderSize) - 0.5) / refractionRenderSize,
 			(floor(eyeMaxUV * depthRenderSize) - 0.5) / depthRenderSize);
+		// Division can round a boundary outside its footprint; move inward by one float step.
+		bool2 hasInterior = minUV < maxUV;
+		minUV = asfloat(asuint(minUV) + uint2(hasInterior));
+		maxUV = asfloat(asuint(maxUV) - uint2(hasInterior));
 		return all(minUV <= maxUV);
 	}
 
