@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "TreeWind/TreeShapes.h"
+#include "TreeWind/TreeWindPresets.h"
 
 /**
  * @brief Wind sway for DynDOLOD tree LOD.
@@ -21,21 +22,21 @@ public:
 	struct Settings
 	{
 		bool Enabled = false;
-		float Amplitude = 40.0f;
-		float BaseSpeed = 0.2f;
+		float Amplitude = TreeWindPresets::kDefault.amplitude;
+		float BaseSpeed = TreeWindPresets::kDefault.baseSpeed;
 		float WindSpeedGain = 0.7f;
 		float BendExponent = 1.0f;
 		float TreeSpread = 6.0f;
-		float Flutter = 0.25f;
-		float FlutterShare = 0.6f;
+		float Flutter = TreeWindPresets::kDefault.flutter;
+		float FlutterShare = TreeWindPresets::kDefault.flutterShare;
 		float FlutterSpeed = 7.0f;
 		float MinDistance = 10000.0f;
 		float NearScale = 0.6f;
 		float NearRampEnd = 40000.0f;
-		float GustStrengthCalm = 0.5f;
-		float GustRarityCalm = 40.0f;
-		float GustStrengthStorm = 2.0f;
-		float GustRarityStorm = 4.0f;
+		float GustStrengthCalm = TreeWindPresets::kDefault.gustStrengthCalm;
+		float GustRarityCalm = TreeWindPresets::kDefault.gustRarityCalm;
+		float GustStrengthStorm = TreeWindPresets::kDefault.gustStrengthStorm;
+		float GustRarityStorm = TreeWindPresets::kDefault.gustRarityStorm;
 		float GustWindCalm = 0.15f;
 		float GustWindStorm = 0.6f;
 		float GustRainy = 1.0f;
@@ -55,12 +56,7 @@ public:
 	};
 	static_assert(sizeof(WindCB) % 16 == 0);
 
-	enum class Preset
-	{
-		Gentle,
-		Default,
-		Windy
-	};
+	using Preset = TreeWindPresets::Preset;
 
 	Settings settings;
 
