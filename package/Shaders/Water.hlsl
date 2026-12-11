@@ -1214,14 +1214,16 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float sampledDepth;
 	float4 sampledDistanceMul;
 	float3 sampledWorldPosition;
-	[branch] if (!TryGetWaterRefractionSample(refractionUvRaw, viewDirection, eyeIndex, sampledDepth, sampledDistanceMul, sampledWorldPosition))
+	[branch] if (TryGetWaterRefractionSample(refractionUvRaw, viewDirection, eyeIndex, sampledDepth, sampledDistanceMul, sampledWorldPosition))
+	{
+		depth = sampledDepth;
+		distanceMul = sampledDistanceMul;
+		refractionWorldPosition = sampledWorldPosition;
+	}
+	else
 	{
 		refractionUvRaw = fallbackRefractionUV;
-		[branch] if (!TryGetWaterRefractionSample(refractionUvRaw, viewDirection, eyeIndex, sampledDepth, sampledDistanceMul, sampledWorldPosition)) return GetWaterDiffuseColorWithoutRefraction(normal, viewDirection, fresnel);
 	}
-	depth = sampledDepth;
-	distanceMul = sampledDistanceMul;
-	refractionWorldPosition = sampledWorldPosition;
 #				endif
 
 	float2 refractionUV = FrameBuffer::DynamicResolutionParams1.xy *
