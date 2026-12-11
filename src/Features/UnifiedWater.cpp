@@ -211,8 +211,7 @@ void UnifiedWater::PublishShallowSurfaceReadiness()
 	                   flowmap->GetWidth() > 0 && flowmap->GetHeight() > 0 && *gFlowMapSize == flowmap->GetWidth() &&
 	                   std::isfinite(flowmap->GetInverseWidth()) && flowmap->GetInverseWidth() > 0.0f &&
 	                   std::isfinite(flowmap->GetInverseHeight()) && flowmap->GetInverseHeight() > 0.0f &&
-	                   flowmap->TryGetFlowmap(texture) && texture->rendererTexture &&
-	                   texture->rendererTexture->texture && texture->rendererTexture->resourceView &&
+	                   flowmap->TryGetFlowmap(texture) &&
 	                   gFlowMapSourceTex->get() == texture.get();
 	shallowSurfaceReady.store(ready, std::memory_order_release);
 }

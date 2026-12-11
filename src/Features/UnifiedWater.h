@@ -122,6 +122,8 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
+	/** @brief Fixed surface parameters need no settings persistence or toolbar. */
+	bool UsesMainSettings() const override { return false; }
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;

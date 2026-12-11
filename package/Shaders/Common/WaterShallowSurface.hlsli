@@ -221,40 +221,32 @@ float GetUnifiedWaterDeepContextWeight(
 	float belowPlaneSign = centerPlaneOffset < 0.0 ? -1.0 : 1.0;
 
 	float midpointColumn = -1.0;
-	bool midpointValid = false;
-	if (WaterShallowSurface::IsDepthPixelInEyeBounds(
-			midpointPixel,
-			eyeIndex,
-			renderDimensions)) {
-		midpointValid = TryGetUnifiedWaterProbeColumn(
-			midpointPixel,
-			eyeIndex,
-			renderDimensions,
-			waterSurfacePosition,
-			waterPlaneNormal,
-			belowPlaneSign,
-			maximumReach,
-			midpointColumn);
+	bool midpointValid = TryGetUnifiedWaterProbeColumn(
+		midpointPixel,
+		eyeIndex,
+		renderDimensions,
+		waterSurfacePosition,
+		waterPlaneNormal,
+		belowPlaneSign,
+		maximumReach,
+		midpointColumn);
+	[branch] if (!midpointValid)
+	{
+		return 0.0;
 	}
 
 	float endpointColumn = -1.0;
-	bool endpointValid = false;
-	if (WaterShallowSurface::IsDepthPixelInEyeBounds(
-			endpointPixel,
-			eyeIndex,
-			renderDimensions)) {
-		endpointValid = TryGetUnifiedWaterProbeColumn(
-			endpointPixel,
-			eyeIndex,
-			renderDimensions,
-			waterSurfacePosition,
-			waterPlaneNormal,
-			belowPlaneSign,
-			maximumReach,
-			endpointColumn);
-	}
+	bool endpointValid = TryGetUnifiedWaterProbeColumn(
+		endpointPixel,
+		eyeIndex,
+		renderDimensions,
+		waterSurfacePosition,
+		waterPlaneNormal,
+		belowPlaneSign,
+		maximumReach,
+		endpointColumn);
 
-	return WaterShallowSurface::GetConnectedDeepWeight(midpointValid, midpointColumn,
+	return WaterShallowSurface::GetConnectedDeepWeight(true, midpointColumn,
 		endpointValid, endpointColumn, deepDepth, transition, probeAuthority);
 }
 

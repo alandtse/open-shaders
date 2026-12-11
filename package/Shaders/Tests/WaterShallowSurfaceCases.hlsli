@@ -10,6 +10,8 @@ void CheckShallowSurfaceComposition()
 	const float3 materialSurface = WaterShallowSurface::GetSurfaceColor(1.0.xxx, 0.0.xxx, 0.0, 0.0.xxx, 1.0);
 	ASSERT(IsTrue, all(abs(WaterShallowSurface::CompositeSurfaceLayer(0.0.xxx, 1.0.xxx, 0.1, materialSurface, 0.25) - 0.325) < 1e-6));
 	ASSERT(IsTrue, all(WaterShallowSurface::CompositeSurfaceLayer(0.25.xxx, 0.75.xxx, 0.5, materialSurface, 0.0) == 0.5));
+	ASSERT(IsTrue, all(WaterShallowSurface::CompositeSurfaceLayer(0.25.xxx, 0.75.xxx, 0.5, asfloat(0x7fc00000u).xxx, 0.0) == 0.5));
+	ASSERT(IsTrue, all(WaterShallowSurface::CompositeSurfaceLayer(0.25.xxx, 0.75.xxx, 0.5, materialSurface, asfloat(0x7fc00000u)) == 0.5));
 
 	const float3 reflectionSurface = WaterShallowSurface::GetSurfaceColor(0.0.xxx, 1.0.xxx, 0.25, 0.0.xxx, 1.0);
 	ASSERT(IsTrue, all(reflectionSurface == 0.25));

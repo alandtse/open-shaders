@@ -20,7 +20,12 @@ namespace WaterShallowSurface
 	float3 CompositeSurfaceLayer(float3 refractionColor, float3 waterColor, float waterOpacity,
 		float3 surfaceColor, float layerWeight)
 	{
-		return lerp(lerp(refractionColor, waterColor, waterOpacity), surfaceColor, layerWeight);
+		float3 compositeColor = lerp(refractionColor, waterColor, waterOpacity);
+		[branch] if (layerWeight > 0.0)
+		{
+			compositeColor = lerp(compositeColor, surfaceColor, layerWeight);
+		}
+		return compositeColor;
 	}
 
 	bool IsSceneDepthValid(float rawDepth, float emptyDepth)

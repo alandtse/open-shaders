@@ -1694,8 +1694,11 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #						if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-	float3 shallowSurfaceColor = WaterShallowSurface::GetSurfaceColor(diffuseOutput.refractionDiffuseColor,
-		specularColor, specularFraction, sunColor, sunMul);
+	const bool restoreShallowSurface = shallowSurfaceLayerWeight > 0.0;
+	float3 shallowSurfaceColor = 0.0.xxx;
+	[branch] if (restoreShallowSurface)
+		shallowSurfaceColor = WaterShallowSurface::GetSurfaceColor(diffuseOutput.refractionDiffuseColor,
+			specularColor, specularFraction, sunColor, sunMul);
 #						endif
 
 #						if defined(PHYSICAL_SKY)
@@ -1705,12 +1708,14 @@ PS_OUTPUT main(PS_INPUT input)
 		const float4 apSample = PhysSky::SampleAp(waterViewDir, input.HPosition.xy, waterDist, ApSampler);
 		finalColorPreFog = finalColorPreFog * apSample.w + apSample.xyz;
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-		shallowSurfaceColor = shallowSurfaceColor * apSample.w + apSample.xyz;
+		[branch] if (restoreShallowSurface)
+			shallowSurfaceColor = shallowSurfaceColor * apSample.w + apSample.xyz;
 #							endif
 		if (!SharedData::PostWaterComposite) {
 			finalColorPreFog = PhysSky::CompositeVolumetricClouds(finalColorPreFog, input.HPosition.xy);
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-			shallowSurfaceColor = PhysSky::CompositeVolumetricClouds(shallowSurfaceColor, input.HPosition.xy);
+			[branch] if (restoreShallowSurface)
+				shallowSurfaceColor = PhysSky::CompositeVolumetricClouds(shallowSurfaceColor, input.HPosition.xy);
 #							endif
 		}
 	}
@@ -1739,29 +1744,34 @@ PS_OUTPUT main(PS_INPUT input)
 				preFogColor *= linearFogFade;
 				finalColorPreFog = lerp(finalColorPreFog, preFogColor, exponentialHeightFog.w);
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-				shallowSurfaceColor = lerp(shallowSurfaceColor, preFogColor, exponentialHeightFog.w);
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = lerp(shallowSurfaceColor, preFogColor, exponentialHeightFog.w);
 #							endif
 			} else {
 				finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-				shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							endif
 				float3 expFogColor = exponentialHeightFog.xyz * linearFogFade;
 				finalColorPreFog = lerp(finalColorPreFog, expFogColor, exponentialHeightFog.w);
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-				shallowSurfaceColor = lerp(shallowSurfaceColor, expFogColor, exponentialHeightFog.w);
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = lerp(shallowSurfaceColor, expFogColor, exponentialHeightFog.w);
 #							endif
 			}
 		} else {
 			finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-			shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+			[branch] if (restoreShallowSurface)
+				shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							endif
 		}
 #						else
 		finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
-		shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+		[branch] if (restoreShallowSurface)
+			shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
 #							endif
 #						endif
 	}
