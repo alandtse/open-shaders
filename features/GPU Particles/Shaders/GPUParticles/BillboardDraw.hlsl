@@ -30,6 +30,7 @@ struct VSOutput
 	float4 position: SV_POSITION;
 	float4 color: COLOR0;
 	float2 corner: TEXCOORD0;
+	nointerpolation float softness: TEXCOORD1;
 };
 
 float Curve4(float4 keys, float age)
@@ -69,7 +70,15 @@ VSOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	output.position = mul(FrameBuffer::CameraViewProj[EyeIndex], float4(positionCS, 1.0));
 	output.color = ColorAt(look, age) * float4(particle.color, 1.0);
 	output.corner = corner;
+	output.softness = look.softness;
 	return output;
+}
+
+/// Distance from the eye along the view axis for a post-projection depth; works for forward and reverse Z.
+float ViewDistance(float depth)
+{
+	const float4 view = mul(FrameBuffer::CameraProjInverse[EyeIndex], float4(0.0, 0.0, depth, 1.0));
+	return abs(view.z / view.w);
 }
 
 float4 PSMain(VSOutput input) : SV_Target
@@ -77,7 +86,12 @@ float4 PSMain(VSOutput input) : SV_Target
 	const float sceneDepth = SceneDepth.Load(int3(input.position.xy, 0));
 	if (sceneDepth != input.position.z && FrameBuffer::NearerDepth(sceneDepth, input.position.z) == sceneDepth)
 		discard;
+	// Soft particles: fade out over Softness world units in front of the scene, so the billboard
+	// does not cut a hard line where it meets geometry. Softness 0 keeps the hard edge.
+	float depthFade = 1.0;
+	if (input.softness > 0.0)
+		depthFade = saturate((ViewDistance(sceneDepth) - ViewDistance(input.position.z)) / input.softness);
 	const float falloff = pow(saturate(1.0 - dot(input.corner, input.corner)), 1.5);
-	const float alpha = input.color.a * falloff;
+	const float alpha = input.color.a * falloff * depthFade;
 	return AdditivePass != 0u ? float4(input.color.rgb * alpha, 0.0) : float4(input.color.rgb, alpha);
 }
