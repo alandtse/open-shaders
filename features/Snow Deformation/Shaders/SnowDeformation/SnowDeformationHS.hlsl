@@ -26,11 +26,12 @@ float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlank
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
 		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
 		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w, 1.0, TessParams.x) : 1.0;
-		// Resolve shaped edges more finely, bounded by the existing pixel
-		// budget. Fully raised, unfaded blankets keep their original factor.
+		// Procedural holes follow the existing user Triangle Size pixel budget,
+		// without forcing finer tessellation than the original blanket spacing.
+		// The activity-driven refinement below is unchanged for dynamic prints.
 		const float fullHeight = max(RangeParams.y - RangeParams.x, 0.0);
 		if (blanket > 0.01 && min(minEndBlanket, midBlanket) < fullHeight * 0.999)
-			blanketFactor = max(blanketFactor, min(fineFactor, clamp(edge * (1.0 / 8.0), 1.0, TessParams.x)));
+			blanketFactor = min(blanketFactor, fineFactor);
 		factor = lerp(blanketFactor, max(blanketFactor, fineFactor), saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	return clamp(exp2(round(log2(max(factor, 1.0)))), 1.0, TessParams.x);

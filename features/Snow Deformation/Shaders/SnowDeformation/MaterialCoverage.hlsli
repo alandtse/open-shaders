@@ -87,15 +87,28 @@ float SDBlanketNoise(float2 p, int mask)
 // Shape initial snow before stamps, not remaining snow after stamps.
 // Coverage (not the configured maximum height) controls where holes occur.
 // Fully covered snow retains the original thickness, including obstruction limits.
-float SDInitialBlanketHeight(float4 data, SDMaterial material, float potential, float2 worldPosition)
+float SDInitialBlanketHeight(float coverage, float potential, float2 worldPosition)
 {
-	const float coverage = saturate(max(material.first.x, data.z));
-	[branch] if (potential <= 0.0 || coverage >= 1.0)
-		return max(potential, 0.0);
-	const float coarse = SDBlanketNoise(worldPosition / 64.0, 127);
-	const float fine = SDBlanketNoise(worldPosition / 32.0 + float2(19.7, 37.1), 255);
-	const float threshold = clamp(0.53 + 0.40 * coarse + 0.28 * fine, 0.12, 0.86);
-	return potential * smoothstep(threshold, threshold + 0.14, coverage);
+	[branch] if (potential <= 0.0 || coverage <= 0.12)
+		return 0.0;
+	[branch] if (coverage >= 1.0)
+		return potential;
+
+	// Broader slopes are resolvable at the original blanket tessellation density.
+	// Both octaves still repeat exactly over the wrapped 8192-unit grid.
+	const float width = 0.30;
+	const float fineAmplitude = 0.18;
+	const float coarseThreshold = 0.53 + 0.40 * SDBlanketNoise(worldPosition / 128.0, 63);
+	const float low = clamp(coarseThreshold - fineAmplitude, 0.12, 0.86);
+	const float high = clamp(coarseThreshold + fineAmplitude, 0.12, 0.86);
+	// The fine octave cannot change the result outside these bounds.
+	[branch] if (coverage <= low)
+		return 0.0;
+	[branch] if (coverage >= min(high + width, 1.0))
+		return potential;
+	const float fine = SDBlanketNoise(worldPosition / 64.0 + float2(19.7, 37.1), 127);
+	const float threshold = clamp(coarseThreshold + fineAmplitude * fine, 0.12, 0.86);
+	return potential * smoothstep(threshold, min(threshold + width, 1.0), coverage);
 }
 
 #endif

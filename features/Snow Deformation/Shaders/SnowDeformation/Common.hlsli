@@ -152,11 +152,13 @@ float BlanketFadeAt(float2 windowPosition)
 	return SDBlanketFade(windowPosition, BlanketFade);
 }
 
-float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potential)
+// Sample the footprint without evaluating the procedural height function.
+// The hull shader only needs this potential, not the final carved height.
+float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float coverage)
 {
-	float raise = 0.0;
+	float potential = 0.0;
 	flatSnow = 0.0;
-	potential = 0.0;
+	coverage = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
 	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
 	{
@@ -164,12 +166,19 @@ float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potentia
 		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
 		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 		potential = SDBlanketHeight(data, material);
-		// BlanketParams.xy is the world origin in wrapped 64-unit cells.
-		raise = SDInitialBlanketHeight(data, material, potential, windowPosition + BlanketParams.xy * 64.0);
+		coverage = saturate(max(material.first.x, data.z));
 		if (BlanketWindow.z > 0.5)
 			flatSnow = material.valid * saturate(data.z) * (1.0 - material.first.x);
 	}
-	return raise;
+	return potential;
+}
+
+float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potential)
+{
+	float coverage;
+	potential = BlanketSampleAt(windowPosition, flatSnow, coverage);
+	// BlanketParams.xy is the world origin in wrapped 64-unit cells.
+	return SDInitialBlanketHeight(coverage, potential, windowPosition + BlanketParams.xy * 64.0);
 }
 
 float BlanketRawAt(float2 windowPosition, out float flatSnow)
@@ -194,9 +203,8 @@ float BlanketAt(float2 windowPosition)
 float BlanketPotentialAt(float2 windowPosition)
 {
 	float flatSnow;
-	float potential;
-	BlanketRawAt(windowPosition, flatSnow, potential);
-	return potential * BlanketFadeAt(windowPosition);
+	float coverage;
+	return BlanketSampleAt(windowPosition, flatSnow, coverage) * BlanketFadeAt(windowPosition);
 }
 
 float2 SurfaceField(float2 windowPosition)
