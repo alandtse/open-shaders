@@ -51,11 +51,11 @@ TEST_CASE("GPU particle slabs survive long allocate and free cycles", "[gpuparti
 	SlabAllocator allocator;
 	allocator.Configure(0, 8);
 	for (uint32_t cycle = 0; cycle < 20000; ++cycle) {
-		SlabAllocation run, small;
+		SlabAllocation run, tiny;
 		REQUIRE(allocator.Allocate(3 * SlabAllocator::kSuperblockSlots, run, true));
-		REQUIRE(allocator.Allocate(1 + cycle % 4096, small));
-		CHECK_FALSE(Overlaps(run, small));
-		allocator.Free(small);
+		REQUIRE(allocator.Allocate(1 + cycle % 4096, tiny));
+		CHECK_FALSE(Overlaps(run, tiny));
+		allocator.Free(tiny);
 		allocator.Free(run);
 	}
 	CHECK(allocator.FreeSuperblockCount() == 8);
