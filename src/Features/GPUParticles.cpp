@@ -178,7 +178,10 @@ void GPUParticles::EarlyPrepass()
 	worldCameraCopied = false;
 	if (!clearCS || !wipeCS || !emitCS || !simulateCS)
 		return;
+	const uint32_t refusedBefore = kernel.RefusedSpawns();
 	const bool wipe = kernel.ConsumeAndAdvance(dt, paused, clears);
+	if (refusedBefore == 0 && kernel.RefusedSpawns() != 0)
+		logger::warn("[GPU Particles] the particle pool is full; an effect was not started (logged once)");
 	if (kernel.Live().empty() && clears.empty() && !wipe)
 		return;
 	GPUParticlesRuntime::BuildFramePlan(kernel, params, 0, dt, paused, kSpawnBudget, plan);
@@ -294,13 +297,13 @@ void GPUParticles::RegisterUxActions()
 	FEATURE_RENDER_COMMAND("clear", "Stop every running effect and empty the particle pool.", [](Feature* a_self, const json&) {
 		static_cast<GPUParticles*>(a_self)->kernel.ResetAll();
 	});
-	FEATURE_RENDER_QUERY("status", "Return the loaded emitter presets, the live effects and the pool size.", [](const Feature* a_self, const json&) -> json {
+	FEATURE_RENDER_QUERY("status", "Return the loaded emitter presets, the live effects, the spawns the full pool refused and the pool size.", [](const Feature* a_self, const json&) -> json {
 		const auto* self = static_cast<const GPUParticles*>(a_self);
 		json presets = json::array();
 		const auto registry = self->kernel.Archetypes();
 		for (size_t index = 0; index < registry->Size(); ++index)
 			presets.push_back(registry->At(index).name);
-		return json({ { "presets", presets }, { "liveEffects", self->kernel.Live().size() }, { "poolSlots", kPoolSlots }, { "spawnBudget", kSpawnBudget } });
+		return json({ { "presets", presets }, { "liveEffects", self->kernel.Live().size() }, { "refusedSpawns", self->kernel.RefusedSpawns() }, { "poolSlots", kPoolSlots }, { "spawnBudget", kSpawnBudget } });
 	});
 }
 

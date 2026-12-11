@@ -123,12 +123,14 @@ TEST_CASE("GPU particle kernel refuses a spawn the pool cannot hold and gives it
 	const auto first = k.kernel.Spawn(At("Big"));
 	k.Step(0.016f);
 	REQUIRE(k.kernel.Find(first));
+	CHECK(k.kernel.RefusedSpawns() == 0);
 
 	const auto second = k.kernel.Spawn(At("Big"));
 	REQUIRE(second != kInvalidToken);
 	k.clears.clear();
 	k.Step(0.016f);
 	CHECK(k.kernel.Find(second) == nullptr);
+	CHECK(k.kernel.RefusedSpawns() == 1);
 	CHECK(k.kernel.Live().size() == 1);
 	CHECK(k.clears.empty());
 

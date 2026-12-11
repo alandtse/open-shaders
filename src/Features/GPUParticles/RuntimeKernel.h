@@ -317,6 +317,9 @@ namespace GPUParticlesRuntime
 
 		const SlabAllocator& Slabs() const noexcept { return slabs_; }
 
+		/** @brief Queued spawns dropped so far because the pool had no range left for them. */
+		uint32_t RefusedSpawns() const noexcept { return refusedSpawns_; }
+
 	private:
 		struct QueuedSpawn
 		{
@@ -333,6 +336,7 @@ namespace GPUParticlesRuntime
 			const auto* archetype = a_registry.Find(request.presetName);
 			SlabAllocation slab;
 			if (!archetype || !slabs_.Allocate(archetype->requestedQuota, slab, request.allowLargeQuota)) {
+				++refusedSpawns_;
 				tokens_.Retire(slot);
 				return;
 			}
@@ -375,6 +379,7 @@ namespace GPUParticlesRuntime
 		}
 
 		uint32_t deadCountBase_ = 0;
+		uint32_t refusedSpawns_ = 0;
 		mutable std::shared_mutex archetypeMutex_;
 		std::shared_ptr<const ArchetypeRegistry> archetypes_ = std::make_shared<const ArchetypeRegistry>(std::vector<ArchetypeSummary>{});
 		SlabAllocator slabs_;
