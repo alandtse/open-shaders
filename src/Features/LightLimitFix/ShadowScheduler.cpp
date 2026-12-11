@@ -1913,7 +1913,7 @@ namespace ShadowCasterManager
 						st->mismatchStreak++;
 					// staticEmpty bypasses the hysteresis: it protects a GOOD
 					// cache, not one that was never good.
-					if (staticEmpty || st->mismatchStreak >= 3)
+					if (staticEmpty || st->mismatchStreak >= kMismatchesToRebake)
 						st->bakeQueued = true;
 				} else if (!narrowWalk) {
 					st->mismatchStreak = 0;
