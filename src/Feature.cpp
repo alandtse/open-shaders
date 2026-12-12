@@ -31,6 +31,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
 #include "Features/LODShadows.h"
+#include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
@@ -321,6 +322,7 @@ namespace
 			&globals::features::rainRefraction,
 			&globals::features::unifiedWater,
 			&globals::features::horizonFix,
+			&globals::features::lightBleedFix,
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
