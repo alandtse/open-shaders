@@ -31,6 +31,7 @@ struct SSPPCollisionCandidate
 	float3 Normal;
 	uint Channel;
 	float3 SurfaceVelocity;
+	uint ActorIdentity;
 	uint2 Surface;
 	float2 SurfaceUV, SurfaceFootprint;
 };
@@ -300,7 +301,9 @@ void SSPPQueryActors(float3 startPosition, float3 endPosition,
 	selected.Position = hit.Position;
 	selected.Normal = hit.Normal;
 	selected.SurfaceVelocity = hit.Velocity;
+	selected.ActorIdentity = hit.Identity;
 	selected.Channel = SSPP_COLLISION_PLAYER;
+	selected.Surface.y = hit.Capsule + 1;  // 1-based capsule ID (0 = none) for the equip-time paint LUT.
 	SSPPRecordCollisionDiagnostic(SSPP_COLLISION_PLAYER, SSPP_DIAGNOSTIC_COLLISION_HITS);
 }
 

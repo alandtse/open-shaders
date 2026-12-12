@@ -22,6 +22,12 @@
 #define EPSILON_PROJECTION_DIVISION 1e-5f   // For projection-scale denominators in debug geometry
 #define EPSILON_LOG_INPUT 1e-7f             // Minimum uniform sample before log
 
+#define EPSILON_LIFETIME_COARSE 0.001f             // Minimum particle or splat lifetime before age/lifetime division
+#define EPSILON_DIVISION_COARSEST 0.001f           // For division by positive physical magnitudes that need a larger floor than EPSILON_DIVISION_COARSE
+#define EPSILON_LENGTH_SQ_DEGENERATE_COARSE 1e-5f  // Coarser minimum squared length before normalizing a low-precision direction
+#define EPSILON_MAPPING_SCALE 1e-9f                // Minimum ripple mapping scale before division
+#define EPSILON_SCALE_RECIPROCAL 1e-20f            // Minimum coating scale before its reciprocal
+
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 
 // GetWaterData returns .w = INT_MIN (~-2.147e9) when the tile is out of the 5x5 grid.

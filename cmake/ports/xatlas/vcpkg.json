@@ -1,0 +1,17 @@
+{
+    "name": "xatlas",
+    "version-date": "2022-07-25",
+    "description": "Mesh parameterization and UV atlas packing.",
+    "homepage": "https://github.com/jpcy/xatlas",
+    "license": "MIT",
+    "dependencies": [
+        {
+            "name": "vcpkg-cmake",
+            "host": true
+        },
+        {
+            "name": "vcpkg-cmake-config",
+            "host": true
+        }
+    ]
+}

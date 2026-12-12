@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
@@ -477,6 +478,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] double SimulatedSeconds() const noexcept { return simulatedSeconds; }
 		/// Most recent asynchronously read-back counter snapshot.
 		[[nodiscard]] const DiagnosticsSnapshot& Diagnostics() const noexcept { return diagnostics; }
+		/// Writes the actor-collision simulation buffers and counters to directory.
+		void DumpActorCollisionInputs(const std::filesystem::path& directory) const;
 		/** Override scheduling cadence for session-only DevBench comparisons; zero disables it. */
 		void SetReorderInterval(std::uint32_t interval) noexcept { reorderInterval.store((std::min)(interval, 64U), std::memory_order_relaxed); }
 

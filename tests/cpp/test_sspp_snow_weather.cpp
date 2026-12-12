@@ -13,6 +13,7 @@ TEST_CASE("Snow profiles resolve overrides and inherit live defaults", "[sspp][s
 {
 	Properties defaults;
 	CHECK(Parse({ { "Brightness", .7 }, { "Coverage", 4 }, { "CoatingBrightness", .5 } }).Resolve(defaults).coverage == 4);
+	CHECK(Parse(nlohmann::json::object()).Resolve(defaults).coatingBrightness == .75F);
 	CHECK(defaults.stretch == 1);
 	CHECK(Parse({ { "Stretch", 3 } }).Resolve(defaults).stretch == 3);
 	defaults.stretch = 2;

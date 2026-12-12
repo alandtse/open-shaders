@@ -9,6 +9,8 @@
 /** @brief Replaces distant water tiles with LOD0 water to eliminate water LOD mismatch. */
 struct UnifiedWater : OverlayFeature
 {
+	using PostSetupGeometryObserver = void (*)();
+
 	virtual inline std::string GetName() override { return "Unified Water"; }
 	virtual std::string GetDisplayName() override { return T("feature.unified_water.name", "Unified Water"); }
 	/** @brief Returns the short identifier used for file paths and logging. */
@@ -128,6 +130,10 @@ struct UnifiedWater : OverlayFeature
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
+	/** @brief Installs the water SetupGeometry hook once, for observers that run without Unified Water loaded. */
+	static void InstallSetupGeometryHook();
+	/// Sets the observer called after the water SetupGeometry hook runs; nullptr removes it.
+	static void SetPostSetupGeometryObserver(PostSetupGeometryObserver a_observer) noexcept;
 	/// Returns a borrowed flowmap view, or nullptr when unavailable.
 	ID3D11ShaderResourceView* GetFlowmapSRV() const
 	{

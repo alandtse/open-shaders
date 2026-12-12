@@ -1,4 +1,5 @@
 #include "PhysicalSnow.h"
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SceneShadowBindings.h"
 
 #include "Deferred.h"
@@ -84,10 +85,23 @@ void PhysicalSnow::SetupResources()
 	try {
 		SetupRuntime();
 		ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().AddObserver(this);
+		ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().SetChannelProvider(
+			ScreenSpacePhysicalParticles::CoatingChannel::kSnow, this);
 	} catch (const std::exception& error) {
 		setupFailed = true;
 		logger::error("[PhysicalSnow] Setup failed: {}", error.what());
 	}
+}
+
+ScreenSpacePhysicalParticles::CoatingChannelState PhysicalSnow::CoatingState() const noexcept
+{
+	return {
+		.enabled = loaded && settings.enabled,
+		.lifetime = activeSettings.actorMeltDuration,
+		.depositScale = activeSettings.actorSnowSize,
+		.roughness = activeSettings.roughness,
+		.brightness = activeSettings.coatingBrightness,
+	};
 }
 
 void PhysicalSnow::SetupRuntime()
@@ -180,7 +194,12 @@ void PhysicalSnow::ConfigureRuntime()
 	waterRule.separationOffset = 0.05F;
 	runtime.SetCollisionRule(flightProfile, CollisionChannel::kWater, waterRule);
 	CollisionRuleGPU actorRule{};
-	actorRule.response = static_cast<std::uint32_t>(CollisionResponse::kKill);
+	actorRule.response = static_cast<std::uint32_t>(CollisionResponse::kEmitEventAndKill);
+	actorRule.eventRoute = ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Register().index;
+	actorRule.eventPayloadID = 1;
+	actorRule.flags = static_cast<std::uint32_t>(CollisionRuleFlags::kBounceUnpaintable);
+	actorRule.restitutionOverride = 0.3F;
+	actorRule.frictionOverride = 0.15F;
 	runtime.SetCollisionRule(flightProfile, CollisionChannel::kPlayer, actorRule);
 
 	ParticleTemplateGPU particle{};

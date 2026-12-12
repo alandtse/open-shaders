@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../Actors/CoatingChannel.h"
 #include "Buffer.h"
 #include "Feature.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
@@ -14,7 +15,8 @@
 
 struct PhysicalSnow final :
     Feature,
-    ScreenSpacePhysicalParticles::Core::IParticleRuntimeObserver
+    ScreenSpacePhysicalParticles::Core::IParticleRuntimeObserver,
+    ScreenSpacePhysicalParticles::ICoatingChannelProvider
 {
 public:
 	struct Settings : PhysicalSnowWeather::Properties
@@ -72,6 +74,7 @@ public:
 		diagnosticOrigin = origin;
 		diagnosticBurst.store(true);
 	}
+	ScreenSpacePhysicalParticles::CoatingChannelState CoatingState() const noexcept override;
 
 private:
 	struct alignas(16) RenderCB

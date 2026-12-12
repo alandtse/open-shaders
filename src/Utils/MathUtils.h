@@ -31,6 +31,29 @@ namespace Util
 	/** @brief Minimum absolute plane-normal component before the plane is solved for height. */
 	inline constexpr float kMinimumPlaneNormalComponent = 1e-3f;
 
+	/** @brief Minimum denominator for divisions by small positive fractions or physical magnitudes, coarser than kDivisionEpsilon. */
+	inline constexpr float kCoarsestDivisionEpsilon = 1e-3f;
+
+	/** @brief Minimum blood splat lifetime before age divisions. */
+	inline constexpr float kSplatLifetimeEpsilon = 1e-3f;
+
+	/** @brief Minimum length of an axis before its direction is usable. */
+	inline constexpr float kMinimumAxisLength = 1e-5f;
+	/** @brief Minimum non-degenerate geometry bound radius. */
+	inline constexpr float kMinimumBoundRadius = 1e-3f;
+
+	/** @brief Near-zero transform scale magnitude treated as degenerate. */
+	inline constexpr float kZeroScaleEpsilon = 1e-6f;
+
+	/** @brief Transform scale magnitude below which a coating decay scale has collapsed. */
+	inline constexpr float kDegenerateScaleEpsilon = 1e-12f;
+
+	/** @brief Maximum difference allowed between uniform scale components. */
+	inline constexpr float kUniformScaleEpsilon = 1e-4f;
+
+	/** @brief Minimum 2D solve determinant before its inversion; double because the guarded determinant is double. */
+	inline constexpr double kDegenerateDeterminantEpsilon = 1e-20;
+
 	/**
      * @brief Mixes a 32-bit value into a running 64-bit hash. boost::hash_combine
      * constants (0x9e3779b9, golden-ratio reciprocal) chosen for bit distribution.

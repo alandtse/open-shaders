@@ -130,6 +130,7 @@ struct SSPPSimulationProfile
 
 static const uint SSPP_QUERY_ACTOR_CAPSULES = 1u << 5u;
 static const uint SSPP_COLLISION_RULE_INCOMING_SETTLE = 1u << 4u;
+static const uint SSPP_COLLISION_RULE_BOUNCE_UNPAINTABLE = 1u << 5u;
 
 struct SSPPCollisionRule
 {

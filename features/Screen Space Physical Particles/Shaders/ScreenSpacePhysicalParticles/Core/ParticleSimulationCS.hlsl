@@ -29,6 +29,8 @@ static uint RibbonSimulationClass;
 
 #include "ScreenSpacePhysicalParticles/Core/Collision/VegetationCollision.hlsli"
 
+#include "ScreenSpacePhysicalParticles/Actors/ActorPaintContact.hlsli"
+
 groupshared uint SSPPSurvivorCount;
 groupshared uint SSPPSurvivorBase;
 groupshared uint SSPPSurvivorGranted;
@@ -285,6 +287,10 @@ uint SSPPResolveCollisionResponse(SSPPCollisionRule rule, SSPPSimulationProfile 
 {
 	float3 surfaceVelocity = hit.SurfaceVelocity;
 	uint resolvedResponse = rule.Response;
+	if (hit.Channel == SSPP_COLLISION_PLAYER && resolvedResponse == SSPP_RESPONSE_EMIT_EVENT_AND_KILL &&
+		(rule.Flags & SSPP_COLLISION_RULE_BOUNCE_UNPAINTABLE) != 0u &&
+		!SSPPActorCanPaint(hit, contactCenter))
+		resolvedResponse = SSPP_RESPONSE_BOUNCE;
 	if ((rule.Flags & SSPP_COLLISION_RULE_INCOMING_SETTLE) != 0) {
 		float3 incoming = impactVelocity - surfaceVelocity;
 		float normalSpeed = dot(incoming, normal);
@@ -310,7 +316,7 @@ SSPPParticleExitEvent SSPPBuildExitEvent(uint particleID, SSPPCollisionCandidate
 	SSPPParticleAuxState auxiliary, float4 appearance, float3 contactCenter, float3 impactVelocity, float3 normal)
 {
 	SSPPParticleExitEvent eventRecord = (SSPPParticleExitEvent)0;
-	eventRecord.SurfaceSlot = hit.Surface.x;
+	eventRecord.SurfaceSlot = hit.Channel == SSPP_COLLISION_PLAYER ? hit.ActorIdentity : hit.Surface.x;
 	eventRecord.SurfaceGeneration = hit.Surface.y;
 	eventRecord.SurfaceUV = hit.SurfaceUV;
 	eventRecord.SurfaceFootprint = hit.SurfaceFootprint;

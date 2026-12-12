@@ -12,6 +12,7 @@ Community Shaders is GPL-3.0 (see COPYING.txt) WITH the Modding Exception and GP
 | `Shaders/Common/FastMath.hlsli`                                                                                                       | Michal Drobot   | MIT        | Header in file                                                                     |
 | `Shaders/Common/Color.hlsli` (color conversion section)                                                                               | Google LLC      | Apache-2.0 | Header in file                                                                     |
 | `Shaders/Common/Color.hlsli` (Luma Framework adaptation)                                                                              | Filippo Tarpini | MIT        | Comment in file                                                                    |
+| xatlas (vcpkg, compiled into the plugin)                                                                                              | Jonathan Young  | MIT        | [LICENSE-xatlas-MIT.txt](LICENSE-xatlas-MIT.txt)                                   |
 
 ## Inspired by
 

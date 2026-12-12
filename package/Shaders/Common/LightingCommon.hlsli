@@ -77,6 +77,9 @@ namespace Glints
 struct MaterialProperties
 {
 	float3 BaseColor;
+#ifdef SSPP_ACTOR_COATINGS
+	float ActorCoatingCoverage;
+#endif
 #if defined(TRUE_PBR) || defined(CS_SKIN_SHADING)
 	float3 DirectSpecularEnergyCompensation;
 #endif

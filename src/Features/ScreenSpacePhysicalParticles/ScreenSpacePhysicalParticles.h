@@ -16,8 +16,10 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	{
 		bool enabled{ true };
 		bool detailedProfiling{ false };
+		int actorCoatingCount{ 50 };
 		int actorCollisionCount{ 16 };
 		float actorCollisionRadius{ 2048.0F };
+		float actorCoatingRadius{ 4096.0F };
 		std::int32_t particleCapacity{ 65536 };
 		float maximumEmitterDistanceMeters{ 0.0F };
 		std::int32_t orthographicResolution{ 1024 };
@@ -69,6 +71,8 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	bool debugBurstRejected{};
 
 private:
+	/** @brief Draws the actor coating limits and their VRAM estimate. */
+	void DrawActorCoatingPage();
 	/** @brief Draws the wind field settings owned by EnvironmentalFields. */
 	void DrawWindFieldPage();
 	/** @brief Draws the global particle capacity and per-feature occupancy. */

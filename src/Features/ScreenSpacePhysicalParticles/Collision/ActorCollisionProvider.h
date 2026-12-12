@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../../features/Screen Space Physical Particles/Shaders/ScreenSpacePhysicalParticles/Core/Collision/ActorCollisionLimits.hlsli"
 #include "Buffer.h"
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -16,7 +17,7 @@ namespace ScreenSpacePhysicalParticles
 	public:
 		static constexpr std::uint32_t kMaximumActors = SSPP_ACTOR_COLLISION_ACTORS;
 		static constexpr std::uint32_t kVolumesPerActor = SSPP_ACTOR_CAPSULES;
-		static constexpr std::uint32_t kResidentActors = 64;
+		static constexpr std::uint32_t kResidentActors = SSPP_RESIDENT_ACTORS;
 		struct alignas(16) CapsuleGPU
 		{
 			float3 pointA{};
@@ -24,9 +25,9 @@ namespace ScreenSpacePhysicalParticles
 			float3 pointB{};
 			float inverseDelta{};
 			float3 previousA{};
-			float padA{};
+			float forwardX{};
 			float3 previousB{};
-			float padB{};
+			float forwardY{};
 			float4 frameReference{};
 		};
 		struct alignas(16) ActorGPU
@@ -80,6 +81,8 @@ namespace ScreenSpacePhysicalParticles
 		struct Snapshot
 		{
 			std::array<ActorGPU, kMaximumActors> actors{};
+			std::vector<ActorCoatings::Pose> surfaces;
+			std::vector<ActorCoatings::Resident> residents;
 			std::uint32_t count{}, generation{};
 			std::uint64_t sequence{};
 			double time{};
@@ -91,6 +94,13 @@ namespace ScreenSpacePhysicalParticles
 		};
 		struct History
 		{
+			struct ReferenceMesh
+			{
+				RE::NiPointer<RE::BSGeometry> geometry;
+				RE::NiPointer<RE::NiSkinInstance> skin;
+				RE::NiPointer<RE::NiSkinData> data;
+				std::shared_ptr<const ActorReferencePose> reference;
+			};
 			struct BoneCapsule
 			{
 				RE::NiPointer<RE::NiAVObject> bone;
@@ -103,6 +113,7 @@ namespace ScreenSpacePhysicalParticles
 			ActorGPU actor{};
 			std::vector<BoneCapsule> bones;
 			std::shared_ptr<const std::string> skeleton;
+			std::vector<ReferenceMesh> referenceMeshes;
 			std::uint32_t nativeCapsules{};
 			std::uint32_t approximatedShapes{};
 		};
@@ -115,6 +126,7 @@ namespace ScreenSpacePhysicalParticles
 		void ApplyPendingReset() noexcept;
 		void CaptureGameThreadSnapshot();
 		void CacheSkeleton(History& history);
+		void PrepareReferencePoses(History& history, std::span<ActorCoatings::Pose> poses);
 		void PublishGameThreadSnapshot(Snapshot&& a_snapshot) noexcept;
 		bool ConsumeLatestSnapshot(Snapshot& a_snapshot) noexcept;
 		void UploadSnapshot(Snapshot&& a_snapshot);
@@ -134,5 +146,10 @@ namespace ScreenSpacePhysicalParticles
 		std::array<double, 512> preparationSamples{};
 		std::uint32_t preparationSampleCount{}, preparationSampleIndex{};
 		bool hookInstalled{};
+	};
+	struct ActorReferencePose
+	{
+		ActorCollisionProvider::ActorGPU actor{};
+		std::shared_ptr<const std::string> key;
 	};
 }

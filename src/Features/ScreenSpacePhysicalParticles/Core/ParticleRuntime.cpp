@@ -2,6 +2,7 @@
 #include "Utils/ActorUtils.h"
 
 #include "Deferred.h"
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/WindField.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
@@ -19,6 +20,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -26,6 +28,60 @@
 
 namespace ScreenSpacePhysicalParticles::Core
 {
+	void ParticleRuntime::DumpActorCollisionInputs(const std::filesystem::path& directory) const
+	{
+		if (!ready)
+			return;
+		const auto save = [&](const char* name, ID3D11Buffer* buffer) {
+			if (!buffer)
+				return;
+			D3D11_BUFFER_DESC desc{};
+			buffer->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			winrt::com_ptr<ID3D11Buffer> staging;
+			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, staging.put())))
+				return;
+			Util::SetResourceName(staging.get(), "SSPP::ReadbackStaging");
+			auto* context = globals::d3d::context;
+			context->CopyResource(staging.get(), buffer);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+				std::ofstream file(directory / name, std::ios::binary);
+				file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
+				context->Unmap(staging.get(), 0);
+			}
+		};
+		save("positions.bin", positionAge->resource.get());
+		save("velocities.bin", velocityLifetime->resource.get());
+		save("metadata.bin", metadata->resource.get());
+		save("appearance.bin", appearance->resource.get());
+		save("contact.bin", contactData->resource.get());
+		save("dynamic.bin", dynamicArenas[currentArena]->resource.get());
+		save("profiles.bin", simulationProfileBuffer->resource.get());
+		save("rules.bin", collisionRuleBuffer->resource.get());
+		save("counters.bin", counters->resource.get());
+		save("events.bin", eventArena->resource.get());
+		save("camera-snapshot.bin", cameraFrameSnapshot.get());
+		save("camera-current.bin", *globals::game::perFrame.get());
+		const auto saveTexture = [&](const char* name, ID3D11ShaderResourceView* view) {
+			if (!view)
+				return;
+			winrt::com_ptr<ID3D11Resource> resource;
+			view->GetResource(resource.put());
+			auto texture = resource.try_as<ID3D11Texture2D>();
+			if (texture)
+				Util::SaveTextureToFile(globals::d3d::device, globals::d3d::context, directory / name, texture.get());
+		};
+		const auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
+		saveTexture("grass-masks.dds", Util::AsReal(targets[MASKS].SRV));
+		saveTexture("grass-motion.dds", Util::AsReal(targets[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV));
+		saveTexture("grass-depth.dds", Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV));
+		std::ofstream file(directory / "particles.json");
+		file << nlohmann::json{ { "capacity", capacity }, { "arena", currentArena }, { "frame", frameCounter }, { "profiles", simulationProfileKeys }, { "dynamicCounter", currentArena == 0 ? kDynamicA : kDynamicB }, { "collisionQueries", kCollisionQueries }, { "collisionHits", kCollisionHits }, { "collisionResponses", kCollisionResponses }, { "eventsProduced", kEventsProducedByRoute }, { "eventsConsumed", kEventsConsumedByRoute }, { "eventCount", kEventCount } }.dump(2);
+	}
+
 	namespace
 	{
 		constexpr std::uint32_t kReorderMinimumActiveParticles = 4096;
@@ -2363,7 +2419,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		                           0U;
 		if (auto* player = globals::game::player) {
 			const auto p = player->GetPosition();
-			constants.actorCollisionSphere = float4{ p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCollisionRadius };
+			constants.actorCollisionSphere = float4{ p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCoatingRadius };
 		}
 		constants.solidCenter = heightField.Center();
 		constants.solidHalfExtent = heightField.HalfExtent();
@@ -2447,6 +2503,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			Util::AsReal(targets[NORMALROUGHNESS].SRV)
 		};
 		context->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
+		ID3D11ShaderResourceView* paintLookup[]{ ActorCoatings::GetSingleton().LookupSRV(), nullptr,
+			ActorCoatings::GetSingleton().LookupBindingsSRV(), ActorCoatings::GetSingleton().MeshBindingsSRV() };
+		context->CSSetShaderResources(16, 4, paintLookup);
 		ID3D11UnorderedAccessView* uavs[8]{
 			positionAge->uav.get(),
 			velocityLifetime->uav.get(),
@@ -2489,6 +2548,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
 		ID3D11ShaderResourceView* nullSRVs[std::size(srvs)]{};
 		context->CSSetShaderResources(0, static_cast<UINT>(std::size(nullSRVs)), nullSRVs);
+		ID3D11ShaderResourceView* nullLookup[4]{};
+		context->CSSetShaderResources(16, 4, nullLookup);
 		ID3D11ShaderResourceView* nullForceSRVs[WindField::kCascadeCount]{};
 		context->CSSetShaderResources(25, WindField::kCascadeCount, nullForceSRVs);
 	}

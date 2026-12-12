@@ -9,9 +9,9 @@ struct SSPPActorCapsule
 	float3 PointB;
 	float InverseDelta;
 	float3 PreviousA;
-	float PadA;
+	float ForwardX;
 	float3 PreviousB;
-	float PadB;
+	float ForwardY;
 	float4 FrameReference;
 };
 struct SSPPActor
@@ -58,9 +58,9 @@ SSPPActorCapsule SSPPLoadCapsule(uint actor, uint capsule)
 	result.PointB = b.xyz;
 	result.InverseDelta = b.w;
 	result.PreviousA = previousA.xyz;
-	result.PadA = previousA.w;
+	result.ForwardX = previousA.w;
 	result.PreviousB = previousB.xyz;
-	result.PadB = previousB.w;
+	result.ForwardY = previousB.w;
 	result.FrameReference = ActorVolumeData[offset + 4];
 	return result;
 }

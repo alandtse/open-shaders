@@ -76,7 +76,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		kResetAge = 1U << 0U,
 		kRequireSettle = 1U << 1U,
 		kSettleNormalSpeed = 1U << 2U,
-		kIncomingSettle = 1U << 4U
+		kIncomingSettle = 1U << 4U,
+		kBounceUnpaintable = 1U << 5U
 	};
 
 	enum class CollisionQueryPolicy : std::uint32_t
