@@ -342,34 +342,10 @@ std::unique_ptr<Buffer> GrassBucketStore::CreateStructuredBuffer(uint32_t count,
 	return buffer;
 }
 
-std::unique_ptr<Buffer> GrassBucketStore::CreateRawBuffer(uint64_t bytes, uint32_t bindings, uint32_t misc, const char* name)
-{
-	if (bytes > UINT32_MAX)
-		throw std::length_error("Grass buffer exceeds D3D11 ByteWidth");
-
-	D3D11_BUFFER_DESC desc{};
-	desc.ByteWidth = (UINT)bytes;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = bindings;
-	desc.MiscFlags = misc | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-
-	auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
-	if (bindings & D3D11_BIND_UNORDERED_ACCESS) {
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-		uav.Format = DXGI_FORMAT_R32_TYPELESS;
-		uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uav.Buffer.NumElements = desc.ByteWidth / 4;
-		uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-		buffer->CreateUAV(uav);
-	}
-
-	return buffer;
-}
-
 std::unique_ptr<Buffer> GrassBucketStore::CreateInstancePoolBuffer(uint32_t capacity)
 {
 	try {
-		auto buffer = CreateRawBuffer((uint64_t)capacity * kSourceStride, D3D11_BIND_SHADER_RESOURCE, 0, "GrassOptimizations::InstancePool");
+		auto buffer = Util::CreateRawBuffer((uint64_t)capacity * kSourceStride, D3D11_BIND_SHADER_RESOURCE, 0, "GrassOptimizations::InstancePool");
 		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = DXGI_FORMAT_R32_TYPELESS;
 		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
@@ -426,7 +402,7 @@ bool GrassBucketStore::EnsureArgsCapacity(uint32_t count)
 	const uint64_t capacity = std::max<uint64_t>(count, 2ull * argsCapacity);
 
 	try {
-		auto buffer = CreateRawBuffer(capacity * (Util::EyeCount()) * kTierCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
+		auto buffer = Util::CreateRawBuffer(capacity * (Util::EyeCount()) * kTierCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
 		arguments = std::move(buffer);
 		argsCapacity = (uint32_t)capacity;
 

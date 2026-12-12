@@ -9,9 +9,6 @@
 struct GrassDrawResources;
 struct GrassMaterialKey;
 
-/** @brief Returns the vertex stride in bytes from a descriptor that stores it in four-byte units. */
-constexpr uint32_t VertexStrideFromDesc(uint64_t descVal) { return static_cast<uint32_t>((4 * descVal) & 0x3C); }
-
 /** @brief Manages grass mesh identities, draw resources, texture classification and optional LOD meshes. */
 class GrassMeshLibrary
 {
