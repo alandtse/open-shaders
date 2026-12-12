@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "OverlayFeature.h"
 #include "UnifiedWater/Flowmap.h"
 #include "UnifiedWater/WaterCache.h"
@@ -108,8 +108,10 @@ struct UnifiedWater : OverlayFeature
 		static bool Register();
 	};
 
-	/** @brief Draws the flowmap and water cache regeneration buttons. */
-	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+
+	/** @brief Draws flowmap and water-cache regeneration controls. */
+	virtual void DrawDebugSection() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
 	virtual void DrawOverlay() override;
@@ -121,22 +123,30 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
+	/** @brief Fixed surface parameters need no settings persistence or toolbar. */
+	bool UsesMainSettings() const override { return false; }
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
-	/** @brief Shader readiness published after water resources initialize. */
+	/** @brief Resource readiness shared with water shaders. */
 	struct alignas(16) RuntimeData
 	{
 		uint32_t active = 0;
-		uint32_t pad[3]{};
+		uint32_t shallowSurfaceReady = 0;
+		uint32_t pad[2]{};
 	};
 	static_assert(sizeof(RuntimeData) == 16);
 	/** @brief Supplies readiness to both shader stages without changing compile defines. */
-	RuntimeData GetRuntimeData() const { return { loaded && IsWaterDataReady() ? 1u : 0u }; }
+	RuntimeData GetRuntimeData() const { return { loaded && IsWaterDataReady() ? 1u : 0u, IsShallowSurfaceReady() ? 1u : 0u }; }
+	/** @brief Reports shallow-surface resource readiness for devbench. */
+	json GetDiagnostics() override;
 
 private:
 	std::atomic_bool waterDataReady{ false };
+	std::atomic_bool shallowSurfaceReady{ false };
+	bool IsShallowSurfaceReady() const;
+	void PublishShallowSurfaceReadiness();
 	struct CacheBuildState
 	{
 		WaterCache::BuildProgressSnapshot progress{};
