@@ -3810,7 +3810,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		DirectLightingOutput pointLightOutput;
 #			if defined(LIGHT_BLEED_FIX)
 		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
-			lightShadow *= LightBleedFix::GetVisibility(light.positionWS[eyeIndex].xyz, input.WorldPosition.xyz, eyeIndex, SampColorSampler);
+			lightShadow *= LightBleedFix::GetVisibility(light.positionWS[eyeIndex].xyz, input.WorldPosition.xyz, worldPositionOffset, SampColorSampler);
 #			endif
 		float pointLightShadow = lightShadow * parallaxShadow * contactShadow;
 #			if defined(TRUE_PBR)

@@ -14,31 +14,33 @@ namespace LightBleedFix
 		float2 Pad;
 	};
 
-	// Bound by the plugin for the Lighting pixel shader
+	// t32/t33 are free in Community Shaders 1.8.4 and Open Shaders; they must
+	// match CubeDepthMap.h kLbfFirstSlot (32).
 	TextureCubeArray<float> CubeDepth : register(t32);
 	StructuredBuffer<OccluderLight> Lights : register(t33);
 
-	// The plugin's light cap
+	// Must equal CubeDepthMap.h kCubeMaxLights.
 	static const uint MaxLights = 16;
-	static const float Bias = 0.01;           // in dist/radius units
-	static const float MatchDistSq = 0.0625;  // 0.25 game units
+	static const float Bias = 0.01;        // in dist/radius units
+	static const float MatchDistSq = 24.0 * 24.0;  // 24 units; must stay above the plugin's rebuild move limit (16)
 
 	static const float2 PcfTaps[8] = {
 		float2(-0.326212, -0.405805), float2(-0.840144, -0.073580),
-		float2(-0.695914, 0.457137), float2(-0.203345, 0.620716),
-		float2(0.962340, -0.194983), float2(0.473434, -0.480026),
-		float2(0.519456, 0.767022), float2(0.185461, -0.893124)
+		float2(-0.695914,  0.457137), float2(-0.203345,  0.620716),
+		float2( 0.962340, -0.194983), float2( 0.473434, -0.480026),
+		float2( 0.519456,  0.767022), float2( 0.185461, -0.893124)
 	};
 
-	// lightPos and pixelPos are camera-relative for this eye (light.positionWS[eyeIndex] / input.WorldPosition)
-	float GetVisibility(float3 lightPos, float3 pixelPos, uint eyeIndex, SamplerState samp)
+	// lightPos and pixelPos are camera-relative (same space as light.positionWS / input.WorldPosition);
+	// worldPositionOffset converts them to world space (FrameBuffer::CameraPosAdjust.xyz).
+	float GetVisibility(float3 lightPos, float3 pixelPos, float3 worldPositionOffset, SamplerState samp)
 	{
-		float3 lightWS = lightPos + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		float3 lightWS = lightPos + worldPositionOffset;
+		float3 pixelWS = pixelPos + worldPositionOffset;
 		uint best = 0xFFFFFFFFu;
 		float bestSq = MatchDistSq;
 
-		[loop] for (uint i = 0; i < MaxLights; i++)
-		{
+		[loop] for (uint i = 0; i < MaxLights; i++) {
 			OccluderLight o = Lights[i];
 			if (o.Enabled == 0)
 				continue;
@@ -56,12 +58,13 @@ namespace LightBleedFix
 			return 1.0;
 
 		OccluderLight o = Lights[best];
-		float3 toPixel = pixelPos - lightPos;
+		// The cube was drawn around the light at its build position (o.PositionWS),
+		// so the live light position must no longer be used as the cube origin.
+		float3 toPixel = pixelWS - o.PositionWS;
 		float dist = length(toPixel) / o.Radius;
 		float softness = o.Pad.x;
 
-		[branch] if (softness <= 0.001)
-		{
+		if (softness <= 0.001) {
 			float stored = CubeDepth.SampleLevel(samp, float4(toPixel, (float)o.Slot), 0);
 			return (dist - Bias <= stored) ? 1.0 : 0.0;
 		}
@@ -73,8 +76,7 @@ namespace LightBleedFix
 
 		float bias = Bias + 0.5 * softness / o.Radius;  // offset taps tilt the depth compare; avoid acne
 		float lit = 0.0;
-		[unroll] for (uint t = 0; t < 8; t++)
-		{
+		[unroll] for (uint t = 0; t < 8; t++) {
 			float3 d = toPixel + (right * PcfTaps[t].x + up * PcfTaps[t].y) * softness;
 			float stored = CubeDepth.SampleLevel(samp, float4(d, (float)o.Slot), 0);
 			lit += (dist - bias <= stored) ? 1.0 : 0.0;
