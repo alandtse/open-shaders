@@ -272,7 +272,7 @@ public:
 	/** @brief Releases and recreates transient state (e.g. on resolution change). */
 	virtual void Reset() {}
 
-	/** @brief Releases runtime overrides on the main thread before loaded changes from true to false; default no-op. */
+	/** @brief Releases runtime overrides on the render thread before loaded changes from true to false; default no-op. */
 	virtual void OnRuntimeDisabled() {}
 
 	/**

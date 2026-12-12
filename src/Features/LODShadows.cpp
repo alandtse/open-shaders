@@ -156,7 +156,7 @@ void LODShadows::RegisterUxActions()
 	FEATURE_COMMAND("rebuild", "Invalidate the LOD depth cache and reset GPU update statistics.", [](Feature* a_self, const json&) {
 		static_cast<LODShadows*>(a_self)->resetRequested = true;
 	});
-	FEATURE_RENDER_QUERY("diagnostics", "Return map resolution and coverage, terrain replacement state, geometry and caster counts, cache direction errors, build and render frames, plus GPU timings with their submission frames. Timings exclude final mask sampling and forward shadow sampling in lighting passes.", [](const Feature* a_self, const json&) -> json {
+	FEATURE_QUERY("diagnostics", "Return map resolution and coverage, terrain replacement state, geometry and caster counts, cache direction errors, build and render frames, plus GPU timings with their submission frames. Timings exclude final mask sampling and forward shadow sampling in lighting passes.", [](const Feature* a_self, const json&) -> json {
 		const auto* self = static_cast<const LODShadows*>(a_self);
 		return self->BuildDiagnostics();
 	});
