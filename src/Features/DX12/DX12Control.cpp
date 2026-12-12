@@ -7,10 +7,24 @@
 #include "State.h"
 #include "Utils/UI.h"
 
+bool DX12Control::HasAnyPendingRestart() const
+{
+	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
+}
+
+void DX12Control::DrawUnloadedUI()
+{
+	DrawSimpleSettings();
+	if (!failedLoadedMessage.empty())
+		Feature::DrawUnloadedUI();
+}
+
 void DX12Control::DrawSimpleSettings()
 {
-	ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &settings.Enabled);
-	if (settings.Enabled != bootActive.load(std::memory_order_acquire))
+	bool enabled = !globals::state->IsFeatureDisabled(GetShortName());
+	if (ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &enabled))
+		globals::state->SetFeatureBootEnabled(GetShortName(), enabled);
+	if (HasAnyPendingRestart())
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "A game restart is required; DX12 Resources retains its boot state until then."));
 	if (!IsActive())
 		return;
@@ -74,12 +88,11 @@ void DX12Control::DrawSettings()
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
-	settings.Enabled = input.value("Enabled", defaults.Enabled);
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
 	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
-	if (!bootCaptured) {
-		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
-		bootActive.store(settings.Enabled, std::memory_order_release);
+	if (!bootCaptured && loaded && !globals::game::isVR) {
+		nativeLLFOwnership.store(true, std::memory_order_release);
+		bootActive.store(true, std::memory_order_release);
 		bootCaptured = true;
 	}
 	if (IsActive() && !globals::game::isVR)
@@ -88,7 +101,7 @@ void DX12Control::LoadSettings(json& input)
 
 void DX12Control::SaveSettings(json& output)
 {
-	output = { { "Enabled", settings.Enabled }, { "DynamicBudget", settings.Budget.enabled },
+	output = { { "DynamicBudget", settings.Budget.enabled },
 		{ "TargetPreFGFPS", settings.Budget.targetFps } };
 }
 
