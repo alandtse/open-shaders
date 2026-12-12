@@ -112,8 +112,11 @@ public:
 		THEME
 	};
 
-	/** @brief Per-draw-call hook: updates feature state, constant buffers, and overlay. */
-	void Draw();
+	/**
+	 * @brief Per-draw-call hook: updates feature state, constant buffers, and overlay.
+	 * @param a_isCompute True when the engine is setting up a compute dispatch rather than a draw.
+	 */
+	void Draw(bool a_isCompute);
 	/** @brief Keeps one GPU timer open across each contiguous batch of Grass draw calls. */
 	void UpdateGrassGpuPass();
 	/** @brief Accumulates per-shader-type draw call counts and frame timing for the performance overlay. */

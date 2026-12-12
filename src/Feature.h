@@ -480,6 +480,7 @@ public:
 	/**
 	 * @brief Called on the render thread for every draw the shader cache sets up, for every loaded
 	 * feature that opted in via WantsDrawHook(). Runs thousands of times a frame.
+	 * @note Never called for compute dispatches.
 	 */
 	virtual void OnDraw() {}
 

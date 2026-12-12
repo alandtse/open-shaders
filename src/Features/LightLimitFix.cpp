@@ -1261,6 +1261,8 @@ void LightLimitFix::UpdateLights()
 						Feature::ApplyPointLightColorOverrides(light.color);
 
 						SetPointLightTypeFlags(light, bsLight);
+						if (!bsLight->affectWater)
+							light.lightFlags.set(LightFlags::NoWater);
 						light.fade *= bsLight->lodDimmer;
 						const bool isPortalStrict = !IsGlobalLight(bsLight);
 
@@ -1297,6 +1299,8 @@ void LightLimitFix::UpdateLights()
 					Feature::ApplyPointLightColorOverrides(light.color);
 
 					SetPointLightTypeFlags(light, shadowLight);
+					if (!shadowLight->affectWater)
+						light.lightFlags.set(LightFlags::NoWater);
 					light.fade *= shadowLight->lodDimmer;
 
 					if (!IsGlobalLight(shadowLight)) {

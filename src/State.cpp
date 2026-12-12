@@ -202,7 +202,7 @@ void State::BindSharedDataCS(ID3D11DeviceContext* a_context, bool a_withFeatureD
 	a_context->CSSetConstantBuffers(kSharedDataRegister, a_withFeatureData ? ARRAYSIZE(buffers) : 1, buffers);
 }
 
-void State::Draw()
+void State::Draw(bool a_isCompute)
 {
 	TracyZones::Count(TracyZones::Family::StateDraw);
 	CS_DRAW_ZONE("State::Draw");
@@ -270,7 +270,8 @@ void State::Draw()
 			}
 		}
 
-		if (currentShader)
+		// SetDirtyStates also runs for dispatches, and currentShader keeps the last graphics technique
+		if (currentShader && !a_isCompute)
 			Feature::ApplyDrawHooks();
 
 		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
@@ -2358,6 +2359,7 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 					a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask;
 				}
 
+				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
 
 				if (deferred->deferredPass || a_forceDeferred)
