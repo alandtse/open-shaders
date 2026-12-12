@@ -132,6 +132,13 @@ add_executable(
     test_unifiedpresets.cpp
     test_weatherstorm.cpp
     test_windfield.cpp
+    test_sspp_ambient_gusts.cpp
+    test_sspp_gameplay_force_limits.cpp
+    test_sspp_height_scroll.cpp
+    test_sspp_pressure_filter.cpp
+    test_sspp_snow_rate.cpp
+    test_sspp_snow_weather.cpp
+    test_sspp_wind_readback.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp
@@ -187,6 +194,7 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/FurShells/AssetScan.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/WindField.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
 )
 
 target_include_directories(

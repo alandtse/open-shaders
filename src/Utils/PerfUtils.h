@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <vector>
 
 namespace Util
@@ -113,6 +114,25 @@ namespace Util
 	constexpr bool QpcDeadlinePending(int64_t now, int64_t deadline)
 	{
 		return now > 0 && deadline > now;
+	}
+
+	/**
+	 * @brief Linearly interpolated percentile of ascending-sorted samples; 0 when empty.
+	 * @param a_sorted Samples in ascending order.
+	 * @param a_fraction Percentile in [0, 1], clamped.
+	 * @return Interpolated percentile value.
+	 */
+	template <class T>
+	T Percentile(std::span<const T> a_sorted, double a_fraction)
+	{
+		if (a_sorted.empty())
+			return T{};
+		a_fraction = std::clamp(a_fraction, 0.0, 1.0);
+		const auto position = a_fraction * static_cast<double>(a_sorted.size() - 1U);
+		const auto lower = static_cast<std::size_t>(position);
+		const auto upper = std::min(lower + 1U, a_sorted.size() - 1U);
+		const auto fraction = position - static_cast<double>(lower);
+		return static_cast<T>(a_sorted[lower] + (a_sorted[upper] - a_sorted[lower]) * fraction);
 	}
 
 	/**

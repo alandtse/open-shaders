@@ -213,7 +213,7 @@ namespace Util
 		return blob;
 	}
 
-	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
+	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** bytecode)
 	{
 		auto device = globals::d3d::device;
 		auto shaderBlob = CompileShaderBlob(FilePath, Defines, ProgramType, Program);
@@ -230,6 +230,10 @@ namespace Util
 		} else if (!_stricmp(ProgramType, "vs_5_0") || !_stricmp(ProgramType, "vs_4_0")) {
 			ID3D11VertexShader* shader = nullptr;
 			hr = device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
+		} else if (!_stricmp(ProgramType, "gs_5_0")) {
+			ID3D11GeometryShader* shader = nullptr;
+			hr = device->CreateGeometryShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
 			regShader = shader;
 		} else if (!_stricmp(ProgramType, "hs_5_0")) {
 			ID3D11HullShader* shader = nullptr;
@@ -252,6 +256,8 @@ namespace Util
 			return nullptr;
 		}
 		SetResourceName(regShader, "%s:%s", str.c_str(), Program);
+		if (bytecode)
+			*bytecode = shaderBlob.detach();
 		return regShader;
 	}
 

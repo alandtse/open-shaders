@@ -367,7 +367,7 @@ void GrassOptimizations::DrawBucket(GrassBucket& b)
 	const uint64_t descVal = b.drawResources.key.vertexDesc;
 	auto* meshVB = b.drawResources.vertexBuffer.get();
 	auto* indexB = b.drawResources.indexBuffer.get();
-	const UINT vertexStride = VertexStrideFromDesc(descVal);
+	const UINT vertexStride = Util::VertexStrideFromDesc(descVal);
 	if (!meshVB || !indexB || !vertexStride)
 		return;
 

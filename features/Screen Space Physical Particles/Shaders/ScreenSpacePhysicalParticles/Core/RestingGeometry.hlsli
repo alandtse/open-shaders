@@ -1,0 +1,22 @@
+#ifndef SSPP_RESTING_GEOMETRY
+#define SSPP_RESTING_GEOMETRY
+#include "Common/Math.hlsli"
+
+float SSPPRestingTilt(float seed)
+{
+	return (frac(sin(seed * 127.1f + 311.7f) * 43758.5453f) * 2.0f - 1.0f) * 0.13962634f;
+}
+
+float3 SSPPRestingNormal(float3 normal, float seed, bool water)
+{
+	float3 n = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(normal) : float3(0, 0, 1);
+	float3 axis = abs(n.z) < 0.999f ? float3(0, 0, 1) : float3(0, 1, 0);
+	float3 right = normalize(cross(axis, n));
+	float sine, cosine;
+	sincos(seed * Math::TAU, sine, cosine);
+	float3 up = -right * sine + cross(n, right) * cosine;
+	float tiltSine, tiltCosine;
+	sincos(water ? 0 : SSPPRestingTilt(seed), tiltSine, tiltCosine);
+	return normalize(n * tiltCosine - up * tiltSine);
+}
+#endif

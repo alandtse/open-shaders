@@ -1,0 +1,253 @@
+#include "Common/FrameBuffer.hlsli"
+#include "Common/Math.hlsli"
+#include "ScreenSpacePhysicalParticles/ColorCompat.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
+#include "ScreenSpacePhysicalParticles/ProceduralQuad.hlsli"
+
+#if defined(PSHADER)
+#	include "Common/Color.hlsli"
+SamplerState SnowLightingSampler : register(s0);
+SamplerState SnowAtlasSampler : register(s1);
+Texture2D<float4> SnowAtlas : register(t0);
+static const float SSPP_SNOW_ATLAS_PEAK_ALPHA_INVERSE = 255.0f / 136.0f;
+#	define LinearSampler SnowLightingSampler
+#	include "Common/ShadowSampling.hlsli"
+#	define SCENE_SUNLIGHT_SAMPLER SnowLightingSampler
+#	include "Common/SceneSunlight.hlsli"
+#	include "Common/SceneAmbient.hlsli"
+#	include "ScreenSpacePhysicalParticles/ParticleLighting.hlsli"
+#endif
+
+cbuffer PhysicalSnowRender : register(b0)
+{
+	float CurrentTime;
+	uint WaterPass;
+	uint VisibleSegmentBase;
+	uint ParticleCapacity;
+
+	float MeltExpansion;
+	float SnowOpacity;
+	float SnowRoughness;
+	float SnowTransmission;
+	float SnowStretch;
+	float SnowBrightness;
+	float SnowDensity;
+	float CameraDelta;
+
+	uint SceneGammaTarget;
+	float ViewportHeight;
+	uint2 _pad0;
+};
+
+static const float BirthGrowSeconds = 0.75f;
+static const float MinimumFlakeRadiusPixels = 1.5f;
+
+struct VertexOutput
+{
+	float4 Position: SV_POSITION;
+	float2 UV: TEXCOORD0;
+	nointerpolation float Opacity: TEXCOORD1;
+	float3 WorldPosition: TEXCOORD2;
+	nointerpolation float3 Normal: TEXCOORD3;
+	nointerpolation uint AtlasIndex: TEXCOORD4;
+	nointerpolation float SurfacePhase: TEXCOORD5;
+#if defined(VR)
+	float ClipDistance: SV_ClipDistance0;
+	float CullDistance: SV_CullDistance0;
+	nointerpolation uint EyeIndex: TEXCOORD6;
+#endif
+};
+
+#if defined(VSHADER)
+#	if defined(TERMINAL_SNOW)
+#		include "PhysicalSnow/PhysicalSnowTerminal.hlsli"
+StructuredBuffer<SnowTerminal> TerminalSnow : register(t0);
+#	else
+StructuredBuffer<float4> PositionAge : register(t0);
+StructuredBuffer<float4> VelocityLifetime : register(t1);
+StructuredBuffer<float4> Appearance : register(t2);
+StructuredBuffer<float4> ContactData : register(t4);
+StructuredBuffer<uint> VisibleParticleIDs : register(t5);
+#	endif
+
+void BuildSurfaceFrame(float3 normal, out float3 right, out float3 up)
+{
+	float3 reference = abs(normal.z) < 0.999f ?
+	                       float3(0.0f, 0.0f, 1.0f) :
+	                       float3(0.0f, 1.0f, 0.0f);
+	right = normalize(cross(reference, normal));
+	up = cross(normal, right);
+}
+
+VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+{
+	uint localIndex, eye;
+	SSPPUnpackInstance(instanceID, localIndex, eye);
+#	if !defined(TERMINAL_SNOW)
+	instanceID = vertexID / 6u;
+	const uint corners[6] = { 0u, 1u, 2u, 2u, 1u, 3u };
+	vertexID = corners[vertexID % 6u];
+#	endif
+	VertexOutput output = (VertexOutput)0;
+#	if defined(TERMINAL_SNOW)
+	SnowTerminal snow = TerminalSnow[localIndex];
+	float4 positionAge = float4(snow.PositionBirth.xyz, max(CurrentTime - snow.PositionBirth.w, 0));
+	float4 velocityLifetime = float4(0, 0, 0, snow.NormalLifetime.w);
+	float4 appearance = snow.Appearance;
+	const bool terminal = true;
+	const bool attached = false;
+	bool waterMelt = WaterPass != 0u;
+	if (positionAge.w >= velocityLifetime.w) {
+		output.Position = float4(0, 0, -1, 1);
+		return output;
+	}
+#	else
+	uint particleID = VisibleParticleIDs[VisibleSegmentBase + instanceID];
+	if (particleID >= ParticleCapacity)
+		return output;
+
+	float4 positionAge = PositionAge[particleID];
+	float4 velocityLifetime = VelocityLifetime[particleID];
+	float4 appearance = Appearance[particleID];
+	const bool waterMelt = false;
+	const bool terminal = false;
+	float4 contact = ContactData[particleID];
+	bool attached = contact.w == -4.0;
+#	endif
+	float life = saturate(positionAge.w / max(velocityLifetime.w, EPSILON_LIFETIME));
+	float radius = max(appearance.x, 0.0f);
+	float opacity = saturate(appearance.y);
+	float3 quadRight;
+	float3 quadUp;
+	float angle = appearance.z * Math::TAU;
+	float sineValue;
+	float cosineValue;
+	sincos(angle, sineValue, cosineValue);
+	output.Normal = normalize(float3(sineValue * 0.6f, cosineValue * 0.6f, 1.0f));
+
+	if (terminal || attached) {
+#	if defined(TERMINAL_SNOW)
+		float3 normal = snow.NormalLifetime.xyz;
+#	else
+		float3 normal = contact.xyz;
+#	endif
+		normal = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ?
+		             normalize(normal) :
+		             float3(0.0f, 0.0f, 1.0f);
+		BuildSurfaceFrame(normal, quadRight, quadUp);
+		output.Normal = normal;
+		if (waterMelt)
+			radius *= lerp(1.0f, max(MeltExpansion, 1.0f), life * life);
+		opacity *= terminal ? (1.0f - life) * (1.0f - life) : saturate((1.0f - life) * 10.0f);
+	} else {
+		quadRight = mul(
+			FrameBuffer::CameraViewInverse[eye],
+			float4(1.0f, 0.0f, 0.0f, 0.0f))
+		                .xyz;
+		quadUp = mul(
+			FrameBuffer::CameraViewInverse[eye],
+			float4(0.0f, 1.0f, 0.0f, 0.0f))
+		             .xyz;
+		float birth = smoothstep(0.0f, BirthGrowSeconds, positionAge.w);
+		radius *= birth;
+		opacity *= birth * saturate((1.0f - life) * 10.0f);
+		float depth = mul(FrameBuffer::CameraViewProj[eye], float4(positionAge.xyz - FrameBuffer::CameraPosAdjust[eye].xyz, 1.0f)).w;
+		float radiusPixels = radius * abs(FrameBuffer::CameraProj[eye][1][1]) * 0.5f * ViewportHeight / max(depth, EPSILON_DIVISION_COARSE);
+		float rasterScale = max(1.0f, MinimumFlakeRadiusPixels / max(radiusPixels, EPSILON_DIVISION_COARSE));
+		radius *= rasterScale;
+		opacity /= rasterScale * rasterScale;
+	}
+
+	float3 rotatedRight = quadRight * cosineValue + quadUp * sineValue;
+	float3 rotatedUp = -quadRight * sineValue + quadUp * cosineValue;
+#	if !defined(TERMINAL_SNOW)
+	if (!attached && SnowStretch > 0) {
+		float3 velocity = velocityLifetime.xyz;
+		float2 motion = float2(dot(velocity, quadRight), dot(velocity, quadUp));
+		float speedSquared = dot(motion, motion);
+		if (speedSquared > EPSILON_LENGTH_SQ_DEGENERATE) {
+			float speed = sqrt(speedSquared);
+			float3 axis = (quadRight * motion.x + quadUp * motion.y) / speed;
+			float extension = min(speed * SnowStretch / 120.0f, radius * 4) / max(radius, EPSILON_DIVISION);
+			rotatedRight += axis * (dot(rotatedRight, axis) * extension);
+			rotatedUp += axis * (dot(rotatedUp, axis) * extension);
+		}
+	}
+#	endif
+	float2 corner = GetProceduralQuadCorner(vertexID);
+	float3 cameraRelative = positionAge.xyz - FrameBuffer::CameraPosAdjust[eye].xyz;
+	if (attached)
+		cameraRelative += output.Normal * .1f;
+	float3 vertexPosition = cameraRelative +
+	                        (rotatedRight * corner.x + rotatedUp * corner.y) * radius;
+	output.Position = mul(
+		FrameBuffer::CameraViewProj[eye],
+		float4(vertexPosition, 1.0f));
+	output.Opacity = opacity;
+	output.UV = corner * 0.5f + 0.5f;
+	output.WorldPosition = vertexPosition;
+	output.AtlasIndex = min((uint)(appearance.z * 16.0f), 15u);
+	output.SurfacePhase = (terminal || attached) ? 1.0f : 0.0f;
+	Stereo::VR_OUTPUT stereo = SSPPStereoVSOutput(output.Position, eye);
+	output.Position = stereo.VRPosition;
+#	if defined(VR)
+	output.EyeIndex = eye;
+	output.ClipDistance = stereo.ClipDistance;
+	output.CullDistance = stereo.CullDistance;
+#	endif
+	return output;
+}
+#endif
+
+#if defined(PSHADER)
+float4 PSMain(VertexOutput input) :
+	SV_TARGET
+{
+	uint eye = 0u;
+#	if defined(VR)
+	eye = input.EyeIndex;
+#	endif
+	float2 cell = float2(input.AtlasIndex % 4u, input.AtlasIndex / 4u);
+	float2 uvDx = ddx(input.UV);
+	float2 uvDy = ddy(input.UV);
+	float footprintSquared = max(dot(uvDx, uvDx), dot(uvDy, uvDy)) * (32.0f * 32.0f);
+	float upperMip = ceil(clamp(0.5f * log2(max(footprintSquared, 1.0f)), 0.0f, 3.0f));
+	// Clamp only the border: trilinear filtering must stay inside the coarser sampled cell.
+	float inset = exp2(upperMip) * (0.5f / 32.0f);
+	float2 localUV = clamp(input.UV, inset, 1.0f - inset);
+	float4 flake = SnowAtlas.SampleGrad(
+		SnowAtlasSampler, (cell + localUV) * 0.25f, uvDx * 0.25f, uvDy * 0.25f);
+	float coverage = saturate(flake.a * SSPP_SNOW_ATLAS_PEAK_ALPHA_INVERSE);
+	coverage = saturate(coverage * SnowDensity);
+	float alpha = coverage * input.Opacity * SnowOpacity;
+	clip(alpha - (1.0f / 255.0f));
+	float3 normal = input.Normal;
+	float3 lightDirection = SharedData::DirLightDirection.xyz;
+	float diffuseWeight = lerp(abs(dot(normal, lightDirection)), 1.0f, SnowTransmission);
+#	if defined(IBL) || defined(SKYLIGHTING)
+	float skylightVisibility = SSPPParticleLighting::SkylightVisibility(input.WorldPosition, normal);
+#	endif
+	float3 ambient = Color::Ambient(max(0.0f,
+		0.5f * (SharedData::GetAmbient(normal) + SharedData::GetAmbient(-normal))));
+#	if defined(IBL)
+	if (SharedData::iblSettings.EnableIBL)
+		ambient = 0.5f * (SceneAmbient::ApplyIBL(ambient, normal, skylightVisibility, input.WorldPosition, true, false) +
+							 SceneAmbient::ApplyIBL(ambient, -normal, skylightVisibility, input.WorldPosition, true, false));
+#	endif
+	float shadow = SSPPParticleLighting::DirectionalShadow(input.WorldPosition, eye);
+	float3 directional = SceneSunlight::GetDirectionalLighting(input.WorldPosition, eye) * shadow;
+	float3 albedo = Color::Albedo(Color::DiffuseToWorking(flake.rgb));
+	float3 color = albedo * SnowBrightness * (ambient + directional * diffuseWeight * SSPPColor::BRDFScale);
+#	if defined(SKYLIGHTING)
+	if (SceneAmbient::SkylightingAppliesToAmbient()) {
+		float3 snowAlbedo = albedo * SnowBrightness;
+		float3 ambientPart = snowAlbedo * ambient;
+		float3 skylitColor = ambientPart + snowAlbedo * directional * diffuseWeight * SSPPColor::BRDFScale;
+		Skylighting::ApplySkylighting(skylitColor, ambientPart, snowAlbedo, skylightVisibility);
+		color = skylitColor;
+	}
+#	endif
+	color = SSPPColor::ToSceneTarget(color, SceneGammaTarget);
+	return float4(color, alpha);
+}
+#endif

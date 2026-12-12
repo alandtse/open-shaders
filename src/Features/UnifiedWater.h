@@ -128,6 +128,24 @@ struct UnifiedWater : OverlayFeature
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
+	/// Returns a borrowed flowmap view, or nullptr when unavailable.
+	ID3D11ShaderResourceView* GetFlowmapSRV() const
+	{
+		RE::NiPointer<RE::NiSourceTexture> texture;
+		return flowmap && flowmap->TryGetFlowmap(texture) && texture && texture->rendererTexture ? Util::AsReal(texture->rendererTexture->resourceView) : nullptr;
+	}
+
+	/// Returns the flowmap origin and size in world cells; false when unavailable.
+	bool GetFlowmapMapping(float& a_offsetX, float& a_offsetY, float& a_width, float& a_height) const
+	{
+		if (!flowmap || flowmap->GetWidth() <= 0 || flowmap->GetHeight() <= 0)
+			return false;
+		a_offsetX = static_cast<float>(flowmap->GetOffsetX());
+		a_offsetY = static_cast<float>(flowmap->GetOffsetY());
+		a_width = static_cast<float>(flowmap->GetWidth());
+		a_height = static_cast<float>(flowmap->GetHeight());
+		return true;
+	}
 
 	/** @brief Resource readiness shared with water shaders. */
 	struct alignas(16) RuntimeData

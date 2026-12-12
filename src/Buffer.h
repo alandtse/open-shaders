@@ -1,6 +1,8 @@
 #pragma once
 
 #include <d3d11.h>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #include <Windows.Foundation.h>
@@ -288,6 +290,34 @@ public:
 private:
 	std::string name_;
 };
+
+namespace Util
+{
+	/** @brief Creates a default-usage raw buffer, with a raw UAV when bindings include unordered access. */
+	inline std::unique_ptr<Buffer> CreateRawBuffer(uint64_t bytes, uint32_t bindings, uint32_t misc, const char* name)
+	{
+		if (bytes > UINT32_MAX)
+			throw std::length_error("Raw buffer exceeds D3D11 ByteWidth");
+
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = (UINT)bytes;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = bindings;
+		desc.MiscFlags = misc | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+
+		auto buffer = std::make_unique<Buffer>(desc, nullptr, name);
+		if (bindings & D3D11_BIND_UNORDERED_ACCESS) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+			uav.Format = DXGI_FORMAT_R32_TYPELESS;
+			uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uav.Buffer.NumElements = desc.ByteWidth / 4;
+			uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+			buffer->CreateUAV(uav);
+		}
+
+		return buffer;
+	}
+}
 
 /** @brief RAII wrapper around a D3D11 1D texture with SRV, UAV, and RTV support. */
 class Texture1D

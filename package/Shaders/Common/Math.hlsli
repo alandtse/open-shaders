@@ -10,6 +10,18 @@
 #define EPSILON_WEIGHT_SUM 1e-10f   // For weight normalization
 #define EPSILON_LENGTH_SQ 1e-20f    // Minimum dot(v,v) before rsqrt to avoid inf on degenerate vectors
 
+#define EPSILON_DIVISION_COARSE 1e-4f       // For division by positive physical magnitudes (depth, radius, time, gravity)
+#define EPSILON_DIVISION_FINE 1e-8f         // For inversion or normalization by squared lengths, depth deltas or clip w that can be near zero
+#define EPSILON_LENGTH_SQ_DEGENERATE 1e-6f  // Minimum squared length of a direction, normal or motion vector before normalizing
+#define EPSILON_LENGTH_SQ_INVERSE 1e-12f    // Minimum squared length before it is inverted or normalized
+#define EPSILON_LIFETIME 1e-4f              // Minimum positive particle lifetime
+#define EPSILON_SWEEP_DISTANCE 1e-5f        // Minimum sweep travel, approach or distance change for a contact
+#define EPSILON_DEPTH_RANGE_DIVISION 1e-5f  // For radial-depth range normalization denominators
+#define EPSILON_SPEED 1e-5f                 // Minimum speed before a velocity is normalized to a direction
+#define EPSILON_FLUID_WEIGHT 1e-5f          // Minimum fluid cell weight before its velocity is divided out
+#define EPSILON_PROJECTION_DIVISION 1e-5f   // For projection-scale denominators in debug geometry
+#define EPSILON_LOG_INPUT 1e-7f             // Minimum uniform sample before log
+
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 
 // GetWaterData returns .w = INT_MIN (~-2.147e9) when the tile is out of the 5x5 grid.

@@ -21,6 +21,7 @@
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
 #include "Common/VRReproject.hlsli"
+#include "Common/VegetationMotion.hlsli"
 #include "VRStereoOptimizations/cbuffers.hlsli"
 #include "VRStereoOptimizations/modes.hlsli"
 
@@ -152,7 +153,9 @@ static const int kEpipolarSearchRadius = 4;
 	AlbedoRW[px] = albedoSum / weightSum;
 	SpecularRW[px] = specularSum / weightSum;
 	ReflectanceRW[px] = reflectanceSum / weightSum;
-	MasksRW[px] = masksSum / weightSum;
+	// The vegetation marker is an exact value, so a vegetation tap is copied instead of averaged.
+	float3 nearestMasks = MasksRW[nearest];
+	MasksRW[px] = VegetationMotion::IsVegetation(nearestMasks) ? nearestMasks : masksSum / weightSum;
 	// The category id is never averaged; a reprojected pixel inherits the nearest tap's code.
 	Masks2RW[px] = float2(masks2Sum / weightSum, Masks2RW[nearest].y);
 	float3 averagedNormal = normalSum / weightSum;

@@ -22,6 +22,7 @@
 #include "Common/Skinned.hlsli"
 #include "Common/Triplanar.hlsli"
 #include "Common/VR.hlsli"
+#include "Common/VegetationMotion.hlsli"
 
 #if defined(VSHADER)
 #	include "Common/TreeWind.hlsli"
@@ -4452,6 +4453,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			endif
 #		endif
 
+#		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
+	if (dot(input.WorldPosition.xyz, input.WorldPosition.xyz) < VegetationMotion::Range * VegetationMotion::Range)
+		psout.Masks.xy = float2(0, VegetationMotion::Marker);
+#		endif
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).
 	// A blended class ID decodes to None, so hair snaps to fully replace or leave the category.

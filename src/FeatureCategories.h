@@ -11,6 +11,7 @@ namespace FeatureCategories
 	inline constexpr std::string_view kLandscapeAndTextures = "Landscape & Textures";
 	inline constexpr std::string_view kLighting = "Lighting";
 	inline constexpr std::string_view kMaterials = "Materials";
+	inline constexpr std::string_view kParticles = "Particles";
 	inline constexpr std::string_view kOther = "Other";
 	inline constexpr std::string_view kPostProcessing = "Post-Processing";
 	inline constexpr std::string_view kSky = "Sky";
@@ -19,5 +20,5 @@ namespace FeatureCategories
 
 	/** @brief Order in which categories are listed in feature menus. */
 	inline constexpr std::array kMenuOrder = { kDisplay, kUtility, kCharacters, kFoliage, kLighting, kMaterials,
-		kPostProcessing, kSky, kLandscapeAndTextures, kWater, kOther };
+		kParticles, kPostProcessing, kSky, kLandscapeAndTextures, kWater, kOther };
 }

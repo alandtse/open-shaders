@@ -200,40 +200,52 @@ namespace
 		PackedFloat4 StampBounds[SnowDeformation::kMaxStamps];
 	};
 	STATIC_ASSERT_ALIGNAS_16(UpdateParams);
+}
 
-	struct alignas(16) DrawParams
+struct alignas(16) SnowDeformation::DrawParams
+{
+	PackedFloat4 InverseRow0;
+	PackedFloat4 InverseRow1;
+	PackedFloat4 InverseRow2;
+	PackedFloat4 Translation;
+	PackedFloat4 DepthColumn;
+	PackedFloat4 WindowOffset;
+	PackedFloat4 EyePosition;
+	PackedFloat4 FieldParams;
+	PackedFloat4 FadeParams;
+	PackedFloat4 TessParams;
+	PackedFloat4 RangeParams;
+	int32_t SlotParams[4];
+	PackedFloat4 BlanketParams;
+	PackedFloat4 WindowOffset1;
+	PackedFloat4 FieldParams1;
+	PackedFloat4 FadeParams1;
+	int32_t SlotParams1[4];
+	PackedFloat4 BlanketWindow;
+	PackedFloat4 BlanketFade;
+	PackedFloat4 DetailParams;
+	PackedFloat4 MaterialOrigin;
+	PackedFloat4 InverseRow0R;
+	PackedFloat4 InverseRow1R;
+	PackedFloat4 InverseRow2R;
+	PackedFloat4 TranslationR;
+	PackedFloat4 DepthColumnR;
+	PackedFloat4 WindowOffsetR;
+	PackedFloat4 EyePositionR;
+};
+
+namespace
+{
+	struct alignas(16) HeightOverlayParams
 	{
-		PackedFloat4 InverseRow0;
-		PackedFloat4 InverseRow1;
-		PackedFloat4 InverseRow2;
-		PackedFloat4 Translation;
-		PackedFloat4 DepthColumn;
-		PackedFloat4 WindowOffset;
-		PackedFloat4 EyePosition;
-		PackedFloat4 FieldParams;
-		PackedFloat4 FadeParams;
-		PackedFloat4 TessParams;
-		PackedFloat4 RangeParams;
-		int32_t SlotParams[4];
-		PackedFloat4 BlanketParams;
-		PackedFloat4 WindowOffset1;
-		PackedFloat4 FieldParams1;
-		PackedFloat4 FadeParams1;
-		int32_t SlotParams1[4];
-		PackedFloat4 BlanketWindow;
-		PackedFloat4 BlanketFade;
-		PackedFloat4 DetailParams;
-		PackedFloat4 MaterialOrigin;
-		PackedFloat4 InverseRow0R;
-		PackedFloat4 InverseRow1R;
-		PackedFloat4 InverseRow2R;
-		PackedFloat4 TranslationR;
-		PackedFloat4 DepthColumnR;
-		PackedFloat4 WindowOffsetR;
-		PackedFloat4 EyePositionR;
+		float2 OverlayCenter{};
+		float OverlayHalfExtent = 0.0f;
+		float OverlayTexelSize = 0.0f;
+		float2 FineOrigin{};
+		uint32_t OverlayDimension = 0;
+		float MissingHeight = -100000.0f;
 	};
-	STATIC_ASSERT_ALIGNAS_16(DrawParams);
-	static_assert(sizeof(DrawParams) == 28 * 16);
+	STATIC_ASSERT_ALIGNAS_16(HeightOverlayParams);
 
 	struct TileEntry
 	{
@@ -1250,7 +1262,8 @@ void SnowDeformation::SetupResources()
 	}
 
 	updateConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<UpdateParams>(), "SnowDeformation::UpdateParams");
-	drawConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DrawParams>(), "SnowDeformation::DrawParams");
+	drawConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<SnowDeformation::DrawParams>(), "SnowDeformation::DrawParams");
+	heightOverlayConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<HeightOverlayParams>(), "SnowDeformation::HeightOverlayCB");
 
 	D3D11_SAMPLER_DESC samplerDesc{};
 	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1277,6 +1290,7 @@ void SnowDeformation::ClearShaderCache()
 	copyCS = nullptr;
 	probeCS = nullptr;
 	blanketCS = nullptr;
+	heightOverlayCS = nullptr;
 	lightingHS = nullptr;
 	lightingDS = nullptr;
 	depthHS = nullptr;
@@ -1343,8 +1357,10 @@ bool SnowDeformation::EnsureShaders()
 		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {}, "cs_5_0")));
 	if (!blanketCS)
 		blanketCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines, "cs_5_0")));
+	if (!heightOverlayCS)
+		heightOverlayCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0")));
 
-	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS);
+	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS && heightOverlayCS);
 	if (shaderCompileFailed)
 		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
 	return !shaderCompileFailed;
@@ -3954,12 +3970,8 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 		return true;
 
 	const auto& fine = levels[0];
-	const auto& coarse = levels[1];
 	const double originX = static_cast<double>(fine.windowTileX) * fine.tileSize;
 	const double originY = static_cast<double>(fine.windowTileY) * fine.tileSize;
-	const double coarseOriginX = static_cast<double>(coarse.windowTileX) * coarse.tileSize;
-	const double coarseOriginY = static_cast<double>(coarse.windowTileY) * coarse.tileSize;
-	const float maxBound = std::max(fine.maxBound, coarse.maxBound);
 
 	const int thirdRow = perspective ? 3 : 2;
 	struct EyeBlock
@@ -4008,39 +4020,122 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 	params.DepthColumnR = rightEye.depthColumn;
 	params.WindowOffsetR = rightEye.windowOffset;
 	params.EyePositionR = rightEye.eyePosition;
-	params.FieldParams = { 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels),
-		static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
-	params.FadeParams = { fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
 	const float spacingScale = a_kind == DrawKind::Shadow ? 2.0f : 1.0f;
-	params.TessParams = { kMaxTessellation, 1.0f / (kMinSpacing * spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
-	params.MaterialOrigin = { static_cast<float>(originX - static_cast<double>(coverageX) * 2048.0), static_cast<float>(originY - static_cast<double>(coverageY) * 2048.0), uploadedCoverageWorld == windowWorldspace ? 1.0f : 0.0f, 0.0f };
-	params.DetailParams = { mainPixelScale, 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * spacingScale), 1.0f / kAmplitudePixels, 0.0f };
-	const bool blanket = blanketActive && blanketTextureValid;
-	params.RangeParams = { maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
-	const double blanketPeriod = static_cast<double>(kBlanketTexels);
-	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
-	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
-	params.BlanketParams = { static_cast<float>(blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX),
-		static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / kBlanketSpacing };
-	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketTextureMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketTextureMinY) * kBlanketCell - originY), blanket && blanketHeight <= 0.0f ? 1.0f : 0.0f, 0.0f };
-	constexpr float blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
-	params.BlanketFade = blanket ? PackedFloat4{ static_cast<float>(static_cast<double>(blanketTextureCentre.x) - originX), static_cast<float>(static_cast<double>(blanketTextureCentre.y) - originY), blanketFadeScale, 1.0f - kBlanketFadeStart * blanketFadeScale } : PackedFloat4{};
-	params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
-	params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
-	params.SlotParams[2] = kWindowTiles;
-	params.SlotParams[3] = static_cast<int32_t>(kSlots - 1);
-	params.WindowOffset1 = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse.tileSize, 1.0f / coarse.tileSize };
-	params.FieldParams1 = { 1.0f / coarse.cellSize, static_cast<float>((static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1)) * kTileTexels),
-		static_cast<float>((static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1)) * kTileTexels), 2.0f * coarse.cellSize };
-	params.FadeParams1 = { coarse.tileSize * 0.5f, coarse.fadeStart, 1.0f / (coarse.fadeEnd - coarse.fadeStart), coarse.windowValid ? 1.0f : 0.0f };
-	params.SlotParams1[0] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1));
-	params.SlotParams1[1] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1));
-	params.SlotParams1[2] = kWindowTiles;
-	params.SlotParams1[3] = static_cast<int32_t>(kSlots - 1);
+	PopulateFieldDrawParams(params, spacingScale, a_clamped);
 	drawConstants->Update(params);
 
 	boundCamera = key;
 	return true;
+}
+
+void SnowDeformation::PopulateFieldDrawParams(DrawParams& o_params, float a_spacingScale, bool a_clamped) const
+{
+	STATIC_ASSERT_ALIGNAS_16(DrawParams);
+	static_assert(sizeof(DrawParams) == 28 * 16);
+	const auto& fine = levels[0];
+	const auto& coarse = levels[1];
+	const double originX = static_cast<double>(fine.windowTileX) * fine.tileSize;
+	const double originY = static_cast<double>(fine.windowTileY) * fine.tileSize;
+	const double coarseOriginX = static_cast<double>(coarse.windowTileX) * coarse.tileSize;
+	const double coarseOriginY = static_cast<double>(coarse.windowTileY) * coarse.tileSize;
+	const float maxBound = std::max(fine.maxBound, coarse.maxBound);
+	const bool blanket = blanketActive && blanketTextureValid;
+	const double blanketPeriod = static_cast<double>(kBlanketTexels);
+	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
+	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
+
+	o_params.FieldParams = { 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels),
+		static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
+	o_params.FadeParams = { fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
+	o_params.TessParams = { kMaxTessellation, 1.0f / (kMinSpacing * a_spacingScale), 1.0f / kDetailDistance, kMinNormalZ };
+	o_params.MaterialOrigin = { static_cast<float>(originX - static_cast<double>(coverageX) * 2048.0), static_cast<float>(originY - static_cast<double>(coverageY) * 2048.0), uploadedCoverageWorld == windowWorldspace ? 1.0f : 0.0f, 0.0f };
+	o_params.DetailParams.x = mainPixelScale;
+	o_params.DetailParams.y = 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * a_spacingScale);
+	o_params.DetailParams.z = 1.0f / kAmplitudePixels;
+	o_params.RangeParams = { maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
+	o_params.BlanketParams = { static_cast<float>(blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX),
+		static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / kBlanketSpacing };
+	o_params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketTextureMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketTextureMinY) * kBlanketCell - originY), blanket && blanketHeight <= 0.0f ? 1.0f : 0.0f, 0.0f };
+	constexpr float blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
+	o_params.BlanketFade = blanket ? PackedFloat4{ static_cast<float>(static_cast<double>(blanketTextureCentre.x) - originX), static_cast<float>(static_cast<double>(blanketTextureCentre.y) - originY), blanketFadeScale, 1.0f - kBlanketFadeStart * blanketFadeScale } : PackedFloat4{};
+	o_params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
+	o_params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
+	o_params.SlotParams[2] = kWindowTiles;
+	o_params.SlotParams[3] = static_cast<int32_t>(kSlots - 1);
+	o_params.WindowOffset1 = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse.tileSize, 1.0f / coarse.tileSize };
+	o_params.FieldParams1 = { 1.0f / coarse.cellSize, static_cast<float>((static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1)) * kTileTexels),
+		static_cast<float>((static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1)) * kTileTexels), 2.0f * coarse.cellSize };
+	o_params.FadeParams1 = { coarse.tileSize * 0.5f, coarse.fadeStart, 1.0f / (coarse.fadeEnd - coarse.fadeStart), coarse.windowValid ? 1.0f : 0.0f };
+	o_params.SlotParams1[0] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileX) & (kSlots - 1));
+	o_params.SlotParams1[1] = static_cast<int32_t>(static_cast<uint32_t>(coarse.windowTileY) & (kSlots - 1));
+	o_params.SlotParams1[2] = kWindowTiles;
+	o_params.SlotParams1[3] = static_cast<int32_t>(kSlots - 1);
+}
+
+bool SnowDeformation::HasHeightFieldOverlay() const noexcept
+{
+	return loaded && settings.Enabled && !shaderCompileFailed && windowValid &&
+	       levels[0].windowValid && levels[0].texture && (blanketActive || levels[0].maxBound > 0.0f || levels[1].maxBound > 0.0f);
+}
+
+void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a_context)
+{
+	if (!HasHeightFieldOverlay() || !a_context.context || !a_context.baseHeightSRV ||
+		!a_context.terrainHeightSRV || !a_context.heightUAV || a_context.dimension == 0 ||
+		!EnsureShaders() || !heightOverlayCS || !heightOverlayConstants || !drawConstants || !fieldSampler)
+		return;
+
+	CS_GPU_PASS("SnowDeformation::HeightFieldOverlay");
+	const auto& fine = levels[0];
+	const double originX = static_cast<double>(fine.windowTileX) * fine.tileSize;
+	const double originY = static_cast<double>(fine.windowTileY) * fine.tileSize;
+
+	DrawParams params{};
+	PopulateFieldDrawParams(params, 1.0f, false);
+	drawConstants->Update(params);
+
+	HeightOverlayParams overlayParams{};
+	overlayParams.OverlayCenter = float2{ a_context.centerX, a_context.centerY };
+	overlayParams.OverlayHalfExtent = a_context.halfExtent;
+	overlayParams.OverlayTexelSize = a_context.texelSize;
+	overlayParams.FineOrigin = float2{ static_cast<float>(originX), static_cast<float>(originY) };
+	overlayParams.OverlayDimension = a_context.dimension;
+	overlayParams.MissingHeight = a_context.missingHeight;
+	heightOverlayConstants->Update(overlayParams);
+
+	auto* ctx = a_context.context;
+	ID3D11Buffer* cbs[]{ drawConstants->CB(), heightOverlayConstants->CB() };
+	ID3D11ShaderResourceView* srvs[]{
+		levels[0].texture->srv.get(),
+		nullptr,
+		blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr,
+		levels[1].windowValid && levels[1].texture ? levels[1].texture->srv.get() : nullptr,
+		nullptr,
+		coverageTextures[0]->srv.get(),
+		coverageTextures[1]->srv.get(),
+		coverageTextures[2]->srv.get(),
+		a_context.baseHeightSRV,
+		a_context.terrainHeightSRV
+	};
+	ID3D11SamplerState* sampler = fieldSampler.get();
+	ID3D11UnorderedAccessView* uav = a_context.heightUAV;
+	ctx->CSSetConstantBuffers(0, 2, cbs);
+	ctx->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
+	ctx->CSSetSamplers(0, 1, &sampler);
+	ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+	ctx->CSSetShader(heightOverlayCS.get(), nullptr, 0);
+	const uint32_t groups = (a_context.dimension + 7U) / 8U;
+	ctx->Dispatch(groups, groups, 1U);
+
+	ID3D11ShaderResourceView* nullSRVs[std::size(srvs)]{};
+	ID3D11UnorderedAccessView* nullUAV{};
+	ID3D11SamplerState* nullSampler{};
+	ID3D11Buffer* nullCBs[2]{};
+	ctx->CSSetShader(nullptr, nullptr, 0);
+	ctx->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	ctx->CSSetShaderResources(0, static_cast<UINT>(std::size(nullSRVs)), nullSRVs);
+	ctx->CSSetSamplers(0, 1, &nullSampler);
+	ctx->CSSetConstantBuffers(0, 2, nullCBs);
 }
 
 void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind)
