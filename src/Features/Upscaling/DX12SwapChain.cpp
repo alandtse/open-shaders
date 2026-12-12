@@ -612,54 +612,6 @@ HANDLE DX12SwapChain::GetFrameLatencyWaitableObject()
 	return swapChain->GetFrameLatencyWaitableObject();
 }
 
-void SharedFence::Create(ID3D12Device* a_device12, ID3D11Device5* a_device11, const char* a_name)
-{
-	DX::ThrowIfFailed(a_device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence12)));
-	winrt::handle sharedHandle;
-	DX::ThrowIfFailed(a_device12->CreateSharedHandle(fence12.get(), nullptr, GENERIC_ALL, nullptr, sharedHandle.put()));
-	DX::ThrowIfFailed(a_device11->OpenSharedFence(sharedHandle.get(), IID_PPV_ARGS(&fence11)));
-
-	fence12->SetName(winrt::to_hstring(a_name).c_str());
-	Util::SetResourceName(fence11.get(), "%s", a_name);
-}
-
-SharedFence::WaitOutcome SharedFence::CpuWaitOutcome(uint64_t a_value, DWORD a_timeoutMs, DWORD* a_error) const
-{
-	const auto failed = [a_error](DWORD a_lastError) {
-		if (a_error)
-			*a_error = a_lastError;
-		return WaitOutcome::kFailed;
-	};
-	if (!fence12 || a_value == 0)
-		return WaitOutcome::kComplete;
-	if (fence12->GetCompletedValue() >= a_value)
-		return WaitOutcome::kComplete;
-
-	winrt::handle fenceEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-	if (!fenceEvent)
-		return failed(GetLastError());
-	if (const HRESULT registration = fence12->SetEventOnCompletion(a_value, fenceEvent.get()); FAILED(registration))
-		return failed(static_cast<DWORD>(registration));
-
-	winrt::com_ptr<ID3D12Device> device12;
-	DWORD waitedMs = 0;
-	while (waitedMs < a_timeoutMs) {
-		const DWORD sliceMs = std::min<DWORD>(kRemovalPollMs, a_timeoutMs - waitedMs);
-		const DWORD waitResult = WaitForSingleObject(fenceEvent.get(), sliceMs);
-		if (waitResult == WAIT_OBJECT_0)
-			return WaitOutcome::kComplete;
-		if (waitResult != WAIT_TIMEOUT)
-			return failed(GetLastError());
-		waitedMs += sliceMs;
-		if (!device12)
-			fence12->GetDevice(IID_PPV_ARGS(&device12));
-		if (device12 && FAILED(device12->GetDeviceRemovedReason()))
-			return WaitOutcome::kFailed;
-	}
-
-	return WaitOutcome::kTimeout;
-}
-
 DXGISwapChainProxy::DXGISwapChainProxy(IDXGISwapChain4* a_swapChain)
 {
 	swapChain = a_swapChain;

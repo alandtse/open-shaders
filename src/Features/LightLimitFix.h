@@ -11,8 +11,10 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 
 struct LightLimitFix : OverlayFeature
 {
@@ -34,7 +36,7 @@ private:
 public:
 	static constexpr float kSoftShadowScaleMax = 2.0f;
 	virtual inline std::string GetName() override { return "Light Limit Fix"; }
-	virtual std::string GetDisplayName() override { return T("feature.light_limit_fix.name", "Light Limit Fix"); }
+	virtual std::string GetDisplayName() override;
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
@@ -114,11 +116,10 @@ public:
 	static constexpr uint32_t MAX_SHADOW_DEMAND_SLOTS = 128;
 
 	using PerFrame = ClusteredLighting::PerFrame;
-
-	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
-	PerFrame GetCommonBufferData();
-
 	using StrictLightDataCB = ClusteredLighting::StrictLightDataCB;
+
+	/** @brief Populate the shared lighting constants for baseline rendering. */
+	PerFrame GetCommonBufferData();
 
 	StrictLightDataCB strictLightDataTemp;
 
@@ -126,7 +127,6 @@ public:
 	std::atomic<uint32_t> clusteredLightCount{ 0 };
 	std::atomic<uint32_t> bufferedParticleLightCount{ 0 };
 
-	// JSON-placed light cache (rebuilt per frame); paired with the light runtime metadata.
 	Util::PlacedLightIntensity placedIntensity;
 
 	ConstantBuffer* strictLightDataCB = nullptr;
@@ -313,6 +313,7 @@ public:
 
 	/** @brief Gathers all active scene lights and uploads them to the GPU light buffer. */
 	void UpdateLights();
+	/** @brief Expose lighting records and the boot-selected cluster layout to consumers. */
 	std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
@@ -325,8 +326,6 @@ public:
 	bool BindShadowResourcesCS() const;
 	/** @brief Unbinds the compute-stage slots bound by BindShadowResourcesCS. */
 	void UnbindShadowResourcesCS() const;
-
-	// Shadow rendering helpers (implemented in LightLimitFix/ShadowRenderer.cpp)
 
 	/**
 	 * @brief Checks whether a BSLight is valid (non-null and not hidden).
@@ -395,7 +394,6 @@ public:
 
 	eastl::hash_map<RE::NiNode*, uint8_t> roomNodes;
 
-	/** @brief Contains vtable hooks for BSLightingShader, BSEffectShader, and BSWaterShader geometry setup. */
 	struct Hooks
 	{
 		struct AIProcess_CalculateLightValue_GetLuminance
@@ -454,7 +452,4 @@ public:
 		static float thunk(RE::BSLight* bsLight, RE::NiPoint3* targetPosition, RE::NiLight* refLight);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
-
-private:
-	static void SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh);
 };

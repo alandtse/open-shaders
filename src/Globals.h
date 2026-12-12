@@ -5,7 +5,6 @@
 #include <d3d11.h>
 
 #include <atomic>
-#include <d3d11.h>
 
 struct CloudShadows;
 struct CloudRelight;
@@ -22,6 +21,10 @@ struct HairSpecular;
 struct HorizonFix;
 struct IBL;
 struct LightLimitFix;
+namespace NativeLLF
+{
+	class LightingFeature;
+}
 struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;
@@ -67,6 +70,9 @@ struct Skin;
 struct SceneManager;
 struct ReverseZ;
 struct ProceduralAurora;
+struct DX12Control;
+struct DX12Resources;
+struct DX12NativeScene;
 
 class State;
 class Deferred;
@@ -136,6 +142,7 @@ namespace globals
 		extern HorizonFix horizonFix;
 		extern IBL ibl;
 		extern LightLimitFix lightLimitFix;
+		extern NativeLLF::LightingFeature nativeLLF;
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;
@@ -185,6 +192,9 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern SceneManager sceneManager;
 		extern ProceduralAurora proceduralAurora;
+		extern DX12Control dx12Control;
+		extern DX12Resources dx12Resources;
+		extern DX12NativeScene dx12NativeScene;
 
 		namespace llf
 		{

@@ -2,6 +2,8 @@
 // (src/Features/LightLimitFix/ShadowCasterMath.h): the shadow-light pointer
 // plausibility check and the frame-time 90th-percentile.
 
+#include "Features/DX12/DX12ControlMode.h"
+#include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 
 #include <catch2/catch_approx.hpp>
@@ -32,6 +34,7 @@ using ShadowCasterManager::kShadowSizeToTexels;
 using ShadowCasterManager::kSlotHoldMargin;
 using ShadowCasterManager::kTileScaleFloor;
 using ShadowCasterManager::kVanillaShadowSliceCount;
+using ShadowCasterManager::LitLodDimmer;
 using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
 using ShadowCasterManager::ObjectMotion;
@@ -314,6 +317,24 @@ TEST_CASE("RimPastReach names a baked rim caster the current flame cannot test",
 	// Back at the bake radius every baked rim caster is tested.
 	REQUIRE_FALSE(RimPastReach(baked, TestSphere{ {}, 1050.0f }));
 	REQUIRE_FALSE(RimPastReach(TestRim{}, TestSphere{ {}, 900.0f }));
+}
+
+TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[scm]")
+{
+	const auto shadow = [] { return true; };
+	const auto plain = [] { return false; };
+	REQUIRE(LitLodDimmer(0.0f, shadow) == 1.0f);
+	REQUIRE(LitLodDimmer(1.0f, shadow) == 1.0f);
+	REQUIRE(LitLodDimmer(0.25f, shadow) == 0.25f);
+	REQUIRE(LitLodDimmer(0.0f, plain) == 0.0f);
+	REQUIRE(LitLodDimmer(0.25f, plain) == 0.25f);
+
+	int asked = 0;
+	const auto counted = [&asked] { return ++asked > 0; };
+	REQUIRE(LitLodDimmer(0.25f, counted) == 0.25f);
+	REQUIRE(asked == 0);
+	REQUIRE(LitLodDimmer(0.0f, counted) == 1.0f);
+	REQUIRE(asked == 1);
 }
 
 TEST_CASE("HeldFlickerRadius holds through every flickered radius and follows a real change", "[scm]")
@@ -667,4 +688,38 @@ TEST_CASE("A caster refresh preserves redraw admission while its shadow content 
 	REQUIRE(DeferNewShadowLight(undrawn, false, false));
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, true, false));
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
+}
+
+TEST_CASE("Overdrive preserves authored shadow flags and promotes groups of four distinct emitters", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	for (uint32_t n = 1; n <= 8; ++n) {
+		CHECK(ShadowEligible(true, n));
+		CHECK(ShadowEligible(false, n) == (n >= 4));
+	}
+}
+
+TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
+{
+	struct Light
+	{
+		struct Vec
+		{
+			float x, y, z;
+		};
+		Vec color, position;
+		float fade, radius, emitterRadius;
+		bool eligible;
+	};
+	const Light held{ { 1, 0.5f, 0.25f }, { 1, 2, 3 }, 0.8f, 100, 4, true };
+	Light live{ { 0.5f, 0.25f, 0.1f }, { 5, 6, 7 }, 0.4f, 50, 2, false };
+	DX12Native::FullShadowDetail::HoldFlickerEmission(live, held);
+	CHECK(live.color.x == held.color.x);
+	CHECK(live.color.y == held.color.y);
+	CHECK(live.color.z == held.color.z);
+	CHECK(live.fade == held.fade);
+	CHECK(live.radius == held.radius);
+	CHECK(live.emitterRadius == held.emitterRadius);
+	CHECK(live.position.x == 5);
+	CHECK_FALSE(live.eligible);
 }

@@ -265,6 +265,13 @@ namespace ShadowCasterManager
 		return a_amplitude > 0.0f && a_x * a_x + a_y * a_y + a_z * a_z <= reach * reach;
 	}
 
+	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
+	template <class IsShadowLight>
+	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)
+	{
+		return a_lodDimmer == 0.0f && a_isShadowLight() ? 1.0f : a_lodDimmer;
+	}
+
 	/// True when a split shadow's bake is still close enough: the light's rest spot to the bake's while judged at rest, else the
 	/// live shadow origin to the pose the bake was drawn from.
 	template <class Point>

@@ -154,6 +154,9 @@ def default_feature_option_defines(source_root: Path) -> tuple:
         text = source.read_text(encoding="utf-8", errors="replace")
         if "::GetShaderDefineOptions()" not in text:
             continue
+        # NativeLLF is an exclusive boot owner, not a default feature option.
+        if source.name == "NativeLightingFeature.cpp" and 'return { { "NATIVE_LLF", "1" } };' in text:
+            continue
         header = source.with_suffix(".h").read_text(encoding="utf-8", errors="replace")
         owner = re.search(r'GetShaderDefineName\(\)[^{]*\{\s*return\s+"(\w+)"', header)
         body = re.search(r'::GetShaderDefineOptions\(\)\s*\{(.*?)\n\}', text, re.DOTALL)
@@ -584,7 +587,7 @@ def filter_profile_defines(config: Path, out: Path, drop: set, source_root: Path
     if reverse_z and reverse_z not in global_defines:
         drop = drop | {reverse_z}
     drop = drop | {feature_names[name] for name in unsupported_runtime_features(source_root, runtime)
-                   if feature_names.get(name)}
+                   if feature_names.get(name) and name != "NativeLLF"}
 
     def scrub(node):
         if isinstance(node, dict):
@@ -1031,6 +1034,30 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
     return requests
 
 
+NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
+
+
+def native_llf_cache_path(relative: str) -> str:
+    path = Path(relative)
+    return (path.parent / (path.stem + NATIVE_LLF_CACHE_SUFFIX + path.suffix)).as_posix()
+
+
+def native_llf_available(source_root: Path, runtime: str) -> bool:
+    return runtime == "SE" and (source_root / "src/Features/NativeLLF/NativeLightingFeature.cpp").is_file()
+
+
+def native_llf_key(key: str) -> str:
+    names = engine_macros(key)
+    names.update({"LIGHT_LIMIT_FIX": None, "NATIVE_LLF": "1"})
+    return key.split(":", 2)[0] + ":Pixel:" + "".join(
+        name + (f"={value}" if value else "") + " " for name, value in sorted(names.items()))
+
+
+def native_llf_candidate(relative: str, source: str) -> bool:
+    path = Path(relative)
+    return source == "Lighting.hlsl" and path.parent.as_posix() == "Lighting" and path.suffix == ".pso" and NATIVE_LLF_CACHE_SUFFIX not in path.stem
+
+
 def release_shader_permutations(config: Path, runtime: str, source_root: Path) -> dict:
     """Combine the validation matrix with separately captured cache coverage."""
     permutations = cache_shader_permutations(config, runtime)
@@ -1039,6 +1066,10 @@ def release_shader_permutations(config: Path, runtime: str, source_root: Path) -
         if relative in permutations and permutations[relative] != permutation:
             raise ValueError(f"Captured shader conflicts with validation matrix: {relative}")
         permutations[relative] = permutation
+    if native_llf_available(source_root, runtime):
+        for relative, (source, key) in list(permutations.items()):
+            if native_llf_candidate(relative, source):
+                permutations[native_llf_cache_path(relative)] = (source, native_llf_key(key))
     return permutations
 
 
@@ -1055,6 +1086,10 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory() as directory:
         config = filter_profile_defines(CONFIGS[runtime], Path(directory) / "profile.yaml", strip)
         base = cache_shader_permutations(config, runtime)
+        if native_llf_available(REPO, runtime):
+            for relative, (source, key) in list(base.items()):
+                if native_llf_candidate(relative, source):
+                    base[native_llf_cache_path(relative)] = (source, native_llf_key(key))
     requests = {}
     for record in records:
         if record["kind"] == "standalone":
@@ -1092,8 +1127,9 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         relative, request = item
         destination = cache / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
+        native = NATIVE_LLF_CACHE_SUFFIX in destination.stem
         command = [fxc, "/nologo", "/T", request["profile"], "/E", request["entryPoint"],
-                   "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
+                   "/Od" if native else "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
         for name, value in request["defines"]:
             # FXC consumes the next argument when an empty macro ends immediately after '='.
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
@@ -1104,7 +1140,8 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         if (request["source"] == "PostProcessing/ColorGrading/colorgrading.hlsl"
                 and dict(request["defines"]).get("TONEMAP_FUNC") == "OpenDRTTransform"):
             known = "X3571"
-        if result.returncode or set(warnings) - {"X1519", known}:
+        accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if native else {"X1519", known}
+        if result.returncode or set(warnings) - accepted:
             return f"Supplementary shader failed release validation: {relative}\n{diagnostics}"
         if known in warnings:
             print(f"{relative}: known FXC warning {known}")
@@ -1158,6 +1195,11 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
     for relative, (stage, identity) in sorted(candidates.items()):
         if skips_optimization(relative) and (cache_dir / relative).is_file():
             tasks.append((stage, identity, cache_dir / relative))
+            if native_llf_available(REPO, runtime) and native_llf_candidate(relative, identity["source"]):
+                defines = {define.partition("=")[0]: define for define in identity["defines"]}
+                defines.update({"LIGHT_LIMIT_FIX": "LIGHT_LIMIT_FIX", "NATIVE_LLF": "NATIVE_LLF=1"})
+                native_identity = permutation_identity(identity["source"], sorted(defines.values()))
+                tasks.append((stage, native_identity, cache_dir / native_llf_cache_path(relative)))
     return tasks
 
 
@@ -1165,6 +1207,8 @@ def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, includ
     """The runtime's unoptimized compile, minus strictness and disk-cache validation."""
     command = [fxc, "/nologo", "/T", _PROFILE_BY_STAGE[stage], "/E", "main", "/Od",
                "/Fo", str(destination)]
+    if NATIVE_LLF_CACHE_SUFFIX in destination.stem:
+        command.extend(("/Ges", "/Vd"))
     for directory in include_dirs:
         command.extend(("/I", directory))
     for define in identity["defines"]:
@@ -1207,7 +1251,7 @@ def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, f
     if failures:
         raise ValueError("\n".join(failures))
     # Pixel shaders only: the skip set is defined over (feature, Pixel) and nothing else.
-    print(f"{runtime}: recompiled {len(tasks)} pixel-shader permutations with /Od")
+    print(f"{runtime}: compiled {len(tasks)} pixel-shader permutations with /Od (including NativeLLF where available)")
 
 
 def global_digest_table(runtime: str) -> dict:
@@ -1298,7 +1342,7 @@ def profile_strip_defines(source_root: Path, profile: str, runtime: str = "SE") 
     all_stems = {p.stem for p in (source_root / "features").glob("*/Shaders/Features/*.ini")}
     include = aio_feature_stems(source_root) if profile == "aio" else all_stems
     excluded = (all_stems - include) | disabled
-    strip = {defines[stem] for stem in excluded if defines.get(stem)}
+    strip = {defines[stem] for stem in excluded if defines.get(stem) and stem != "NativeLLF"}
     return strip, include, disabled
 
 

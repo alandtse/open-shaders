@@ -4,6 +4,7 @@
 #include "ShaderCompileStatus.h"
 #include "ShaderFileWatcher.h"
 #include "Util.h"
+#include "Utils/PerfUtils.h"
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 #	include <DevBenchAPI.h>
@@ -80,10 +81,10 @@ namespace SIE
 		const std::filesystem::path& path,
 		const std::filesystem::path& shadersRoot,
 		ShaderIncludeParseCache& parseCache,
-		Util::ContentHash::Hash128* fingerprint = nullptr)
+		Util::ContentHash::Hash128* fingerprint = nullptr, bool* complete = nullptr)
 	{
 		std::unordered_map<std::string, std::chrono::system_clock::time_point> callResults;
-		return GetMaxShaderMTimeInternal(path, shadersRoot, parseCache, callResults, fingerprint);
+		return GetMaxShaderMTimeInternal(path, shadersRoot, parseCache, callResults, fingerprint, complete);
 	}
 
 	// Root-only memo of GetShaderContentDigest's closure digest; interior nodes
@@ -99,13 +100,12 @@ namespace SIE
 	/// Merkle-style content digest over a shader source and its recursive quoted
 	/// includes (path-sorted, so ordering doesn't affect the result). Reads the
 	/// same parse cache GetMaxShaderMTimeInternal populates rather than
-	/// re-scanning for #includes itself. nullopt only if the root is unreadable;
-	/// an unreadable descendant is skipped, not fatal to the whole digest.
+	/// re-scanning for #includes itself. Incomplete reads cannot validate a digest.
 	static std::optional<Util::ContentHash::Hash128> GetShaderContentDigestInternal(
 		const std::filesystem::path& path,
 		std::unordered_map<std::string, IncludeParseEntry>& parseCache,
 		std::mutex& parseCacheMutex,
-		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>>& callResults)
+		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>>& callResults, bool& complete)
 	{
 		const std::string key = NormalizedPathKey(path);
 		if (auto it = callResults.find(key); it != callResults.end())
@@ -119,10 +119,12 @@ namespace SIE
 		std::vector<std::filesystem::path> includes;
 		{
 			std::lock_guard lock(parseCacheMutex);
-			if (auto it = parseCache.find(key); it != parseCache.end()) {
+			if (auto it = parseCache.find(key); !ec && it != parseCache.end() && it->second.selfMTime == selfMTime) {
 				includes = it->second.includes;
-				if (!ec && it->second.selfMTime == selfMTime && it->second.selfContentHash.has_value())
-					selfHash = it->second.selfContentHash;
+				selfHash = it->second.selfContentHash;
+			} else {
+				complete = false;
+				return std::nullopt;
 			}
 		}
 
@@ -136,6 +138,7 @@ namespace SIE
 			}
 		}
 		if (!selfHash) {
+			complete = false;
 			callResults[key] = std::nullopt;
 			return std::nullopt;
 		}
@@ -148,7 +151,7 @@ namespace SIE
 
 		auto combined = *selfHash;
 		for (const auto& [includeKey, includePath] : keyedIncludes) {
-			if (auto childHash = GetShaderContentDigestInternal(includePath, parseCache, parseCacheMutex, callResults))
+			if (auto childHash = GetShaderContentDigestInternal(includePath, parseCache, parseCacheMutex, callResults, complete))
 				combined = Util::ContentHash::CombineHashes(combined, *childHash);
 		}
 
@@ -164,7 +167,10 @@ namespace SIE
 		// below so a repeat call for the same source skips the recursive walk.
 		Util::ContentHash::Hash128 fingerprint{};
 		const auto parseCache = g_shaderIncludeParseCache.Snapshot();
-		GetMaxShaderMTime(path, shadersRoot, *parseCache, &fingerprint);
+		bool complete = true;
+		GetMaxShaderMTime(path, shadersRoot, *parseCache, &fingerprint, &complete);
+		if (!complete)
+			return std::nullopt;
 
 		const std::string rootKey = NormalizedPathKey(path);
 		{
@@ -175,7 +181,9 @@ namespace SIE
 		}
 
 		std::unordered_map<std::string, std::optional<Util::ContentHash::Hash128>> callResults;
-		const auto result = GetShaderContentDigestInternal(path, parseCache->entries, parseCache->mutex, callResults);
+		const auto result = GetShaderContentDigestInternal(path, parseCache->entries, parseCache->mutex, callResults, complete);
+		if (!complete)
+			return std::nullopt;
 		if (result) {
 			std::lock_guard lock(g_shaderClosureDigestCacheMutex);
 			g_shaderClosureDigestCache[rootKey] = ClosureDigestEntry{ fingerprint, *result };
@@ -2017,6 +2025,24 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
+		static bool HasNativeLLFDefine(std::span<const D3D_SHADER_MACRO> defines)
+		{
+			return std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+		}
+
+		// NativeLLF is a Lighting pixel-shader consumer; vertex bytecode retains baseline identity.
+		static void RestrictNativeLLFDefine(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
+		{
+			if (shaderClass == ShaderClass::Pixel)
+				return;
+			const auto end = std::remove_if(defines.begin(), defines.end(), [](const auto& macro) {
+				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
+			});
+			std::fill(end, defines.end(), D3D_SHADER_MACRO{});
+		}
+
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
 		{
 			const std::string_view name = shader.fxpFilename;
@@ -2027,7 +2053,18 @@ namespace SIE
 			}
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
-			const std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			// Only native Lighting pixel permutations need a separate /Od cache entry.
+			if (shaderClass == ShaderClass::Pixel && shader.shaderType.get() == RE::BSShader::Type::Lighting) {
+				std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
+				GetShaderDefines(shader, descriptor, std::span{ defines });
+				const auto stateDefines = globals::state->GetDefines();
+				if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
+						return define.first == "NATIVE_LLF";
+					})) {
+					suffix += L"-NativeLLF-Od";
+				}
+			}
 
 			const std::wstring wname(name.begin(), name.end());
 			switch (shaderClass) {
@@ -2048,6 +2085,7 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
+			RestrictNativeLLFDefine(shaderClass, defines);
 			if (exclude) {
 				for (auto& define : defines)
 					if (define.Name && exclude->contains(define.Name))
@@ -2122,6 +2160,7 @@ namespace SIE
 				}
 			}
 			result.key = Util::CompileDedupe::MakeKey({ keyText, "main", GetShaderProfile(a_class), a_flags, GetCompilerIdentity() });
+			logger::info("[FXC trace] preprocessed {} ({} bytes); acquiring shared compile {}", a_pathString, result.source.size(), result.key->ToHex());
 			auto acquired = GetCompileDedupe().Acquire(*result.key);
 			result.compileFailed = acquired.compileFailed;
 			if (acquired.compileFailed)
@@ -2228,8 +2267,9 @@ namespace SIE
 				// existed) would otherwise pay that cost every boot, forever.
 				if (const auto recorded = GetShaderCacheManifest().Get(GetManifestKey(diskPath))) {
 					if (std::filesystem::exists(path)) {
+						decidedByDigest = true;
+						diskCacheOutdated = true;
 						if (computeSourceDigest()) {
-							decidedByDigest = true;
 							const auto combined = Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key));
 							diskCacheOutdated = *recorded != combined.ToHex();
 							if (diskCacheOutdated) {
@@ -2348,6 +2388,7 @@ namespace SIE
 			}
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
+			RestrictNativeLLFDefine(shaderClass, std::span{ defines }.subspan(lastIndex));
 
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {
@@ -2375,6 +2416,9 @@ namespace SIE
 			// Track includes
 			TrackingIncludeHandler includeHandler(path);
 
+			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
+			const bool nativeLLF = HasNativeLLFDefine(defines);
+			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
 			if (equivalentCandidate) {
@@ -2419,6 +2463,7 @@ namespace SIE
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
 			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
+
 			const auto& capturedIncludes = fromSnapshot ? preprocessHandler.includes : includeHandler.includes;
 			// If the include handler captured any includes, register them so the watcher
 			// can invalidate dependents even if this compilation fails. Do NOT clear
@@ -2477,6 +2522,7 @@ namespace SIE
 			}
 #endif
 
+			logger::info("[FXC trace] publication begin {}", traceName);
 			// strip debug info
 			if (!debugCompile && !dedupeHit) {
 				winrt::com_ptr<ID3DBlob> strippedShaderBlob;
@@ -2537,8 +2583,10 @@ namespace SIE
 			}
 			if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, shared.origin == SharedCompileSource::ActiveCache, a_taskGeneration)) {
 				// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
+				logger::info("[FXC trace] publication rejected {}", traceName);
 				return nullptr;
 			}
+			logger::info("[FXC trace] publication complete {}", traceName);
 			return shaderBlob;
 		}
 
@@ -3639,9 +3687,9 @@ namespace SIE
 			ownedDefines.emplace_back(stageDefine, "");
 			ownedDefines.emplace_back("WINPC", "");
 			ownedDefines.emplace_back("DX11", "");
+			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			key.flags = flags;
 
-			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			const auto source = Util::StandaloneShaderCacheKey::SourceName(srcPath);
 			key.compileDigest = Util::StandaloneShaderCacheKey::MakeKey(source, entryPoint, profile, flags, ownedDefines);
 			if (spdlog::should_log(spdlog::level::debug)) {

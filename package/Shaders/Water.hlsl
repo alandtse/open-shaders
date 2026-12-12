@@ -1534,8 +1534,10 @@ PS_OUTPUT main(PS_INPUT input)
 
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-		uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
+		uint lightOffset = clusterGrid.offset;
+		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
@@ -1544,7 +1546,6 @@ PS_OUTPUT main(PS_INPUT input)
 		sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 		float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
 		// from another camera, so main-view depth can't be raymarched there.
@@ -1558,8 +1559,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
-			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light) || (light.lightFlags & LightLimitFix::LightFlags::NoWater)) {
 				continue;
 			}
@@ -1567,7 +1568,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WPosition.xyz;
 			float lightDist = length(lightDirection);
 
-			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 
 			float3 normalizedLightDirection = normalize(lightDirection);
 

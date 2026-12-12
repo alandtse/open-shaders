@@ -4,6 +4,8 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "Menu.h"
@@ -3613,6 +3615,8 @@ void Upscaling::Main_UpdateJitter::thunk(RE::BSGraphics::State* a_state)
 	globals::features::upscaling.ConfigureTAA();
 	func(a_state);
 	globals::features::upscaling.ConfigureUpscaling(a_state);
+	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF() && a_state == globals::game::graphicsState)
+		globals::features::dx12NativeScene.OnFrameJitterReady();
 }
 
 void Upscaling::MenuManagerDrawInterfaceStartHook::thunk(int64_t a1)

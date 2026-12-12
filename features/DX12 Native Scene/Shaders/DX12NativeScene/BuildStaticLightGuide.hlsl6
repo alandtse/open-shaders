@@ -1,0 +1,83 @@
+#include "Common/NativeRayVisibility.hlsli"
+
+RaytracingAccelerationStructure Scene : register(t0);
+StructuredBuffer<float4> Lights : register(t2);
+RWTexture2DArray<float> Guide : register(u0);
+
+cbuffer GuideInputs : register(b0)
+{
+	uint FirstLight;
+	uint LightCount;
+	uint StaticCasterMask;
+	uint Resolution;
+	float ShadowReach;
+	float NearExclusionRadius;
+};
+
+static const uint kLightStride = 4u;
+static const float kGuideMiss = -1.0f;
+static const float kGuideInvalid = -2.0f;
+
+float3 OctahedralDirection(float2 uv)
+{
+	const float2 p = uv * 2.0f - 1.0f;
+	float3 n = float3(p, 1.0f - abs(p.x) - abs(p.y));
+	if (n.z < 0.0f)
+		n.xy = (1.0f - abs(n.yx)) * float2(p.x < 0.0f ? -1.0f : 1.0f, p.y < 0.0f ? -1.0f : 1.0f);
+	return normalize(n);
+}
+
+float3 GuideDirection(float2 uv, float4 cone)
+{
+	if (cone.w <= 0.0f)
+		return OctahedralDirection(uv);
+
+	const float3 forward = normalize(cone.xyz);
+	const float3 axis = abs(forward.z) < 0.999f ? float3(0, 0, 1) : float3(0, 1, 0);
+	const float3 right = normalize(cross(axis, forward));
+	const float3 up = cross(forward, right);
+	const float2 p = (uv * 2.0f - 1.0f) * rsqrt(cone.w);
+	return normalize(forward + right * p.x + up * p.y);
+}
+
+float StaticBlockerDistance(float3 position, float3 direction, float nearDistance, float farDistance, uint mask)
+{
+	RayDesc ray;
+	ray.Origin = position;
+	ray.Direction = direction;
+	ray.TMin = nearDistance;
+	ray.TMax = farDistance;
+	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	while (query.Proceed()) {}
+	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : kGuideMiss;
+}
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+	uint width, height, layers;
+	Guide.GetDimensions(width, height, layers);
+	if (id.x >= width || id.y >= height || id.z >= layers || id.z >= LightCount)
+		return;
+
+	const uint lightIndex = FirstLight + id.z;
+	const uint mask = StaticCasterMask & kStaticCasters;
+	float result = kGuideInvalid;
+	// Center samples are advisory; a miss is not proof of empty angular coverage.
+	if (Resolution != 0u && width == Resolution && height == Resolution &&
+		lightIndex >= FirstLight && mask != 0u) {
+		const float4 light = Lights[lightIndex * kLightStride];
+		const float4 cone = Lights[lightIndex * kLightStride + 2u];
+		const float exclusionScale = Lights[lightIndex * kLightStride + 3u].x;
+		const float nearDistance = max(kNativeRayMinDistance, NearExclusionRadius * max(1.0f, exclusionScale));
+		const float farDistance = light.w * ShadowReach;
+		const bool validCone = cone.w <= 0.0f || dot(cone.xyz, cone.xyz) > 1e-8f;
+		if (all(isfinite(light)) && all(isfinite(cone)) && validCone && isfinite(exclusionScale) &&
+			isfinite(nearDistance) && isfinite(farDistance) && farDistance > nearDistance) {
+			const float2 uv = (float2(id.xy) + 0.5f) / float(Resolution);
+			const float3 direction = GuideDirection(uv, cone);
+			if (all(isfinite(direction)))
+				result = StaticBlockerDistance(light.xyz, direction, nearDistance, farDistance, mask);
+		}
+	}
+	Guide[id] = result;
+}

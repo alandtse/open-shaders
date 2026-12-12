@@ -1375,9 +1375,7 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Returns true when LightLimitFix wants to cull this render pass because the geometry was
-	// recognized as a particle light marked with `Cull = true` in its INI config. The SEH guard
-	// fails open so a transient bad render-pass pointer cannot crash a render-thread hook.
+	// A transient invalid render-pass pointer must leave the draw eligible.
 	bool ShouldSkipRenderPassForParticleLights(RE::BSRenderPass* a_pass)
 	{
 #if defined(_MSC_VER)

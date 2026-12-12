@@ -1175,7 +1175,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		numStrictLights = LightLimitFix::NumStrictLights;
 		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
 		{
-			LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+			LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 			numClusteredLights = clusterGrid.lightCount;
 			lightOffset = clusterGrid.offset;
 		}
@@ -1194,8 +1194,8 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		if (i < numStrictLights) {
 			light = LightLimitFix::StrictLights[i];
 		} else {
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
-			light = LightLimitFix::lights[clusteredLightIndex];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (i - numStrictLights));
+			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 		}

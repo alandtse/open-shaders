@@ -302,3 +302,23 @@ TEST_CASE_METHOD(IncludeFixture, "Oversized includes fail before buffer allocati
 	CHECK_FALSE(file.data);
 	CHECK(file.size == 0);
 }
+
+TEST_CASE_METHOD(IncludeFixture, "An incomplete dependency scan cannot validate a shader digest", "[shader-include]")
+{
+	const auto shaders = directory / "Data/Shaders";
+	const auto source = shaders / "Root.hlsl";
+	std::ofstream(source) << "#include \"Common/Test.hlsli\"\n";
+	SIE::ShaderIncludeParseCache cache;
+	std::unordered_map<std::string, std::chrono::system_clock::time_point> dependencies;
+	Util::ContentHash::Hash128 fingerprint{};
+	bool complete = true;
+	SIE::GetMaxShaderMTimeInternal(source, shaders, cache, dependencies, &fingerprint, &complete);
+	REQUIRE(complete);
+	std::filesystem::remove(path);
+	dependencies.clear();
+	complete = true;
+	Util::ContentHash::Hash128 after{};
+	SIE::GetMaxShaderMTimeInternal(source, shaders, cache, dependencies, &after, &complete);
+	CHECK_FALSE(complete);
+	CHECK(after != fingerprint);
+}

@@ -10,7 +10,7 @@
 #endif
 
 #ifndef SCENE_SUNLIGHT_HEADERS_INCLUDED
-#	if defined(EXP_HEIGHT_FOG)
+#	if defined(EXP_HEIGHT_FOG) && !defined(SCENE_SUNLIGHT_SKIP_HEIGHT_FOG)
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 #	if defined(PHYSICAL_SKY)
@@ -24,7 +24,7 @@ namespace SceneSunlight
 	float3 ApplyAtmosphere(float3 sunColor, float3 positionWS, uint eyeIndex, SamplerState samp)
 	{
 		float3 dirLightColor = sunColor;
-#if defined(EXP_HEIGHT_FOG)
+#if defined(EXP_HEIGHT_FOG) && !defined(SCENE_SUNLIGHT_SKIP_HEIGHT_FOG)
 		if (SharedData::exponentialHeightFogSettings.enabled)
 			dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 #endif

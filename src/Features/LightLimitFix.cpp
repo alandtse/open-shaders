@@ -1,11 +1,13 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
+#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -47,17 +49,6 @@ namespace
 		a_settings.SoftShadowScale =
 			Util::ClampFiniteOrDefault(a_settings.SoftShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, 0.0f);
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
-	}
-
-	void ClearStrictLightData(LightLimitFix::StrictLightDataCB& a_data, bool a_resetGeometryData) noexcept
-	{
-		a_data.NumStrictLights = 0;
-		a_data.ShadowBitMask = 0;
-		if (a_resetGeometryData) {
-			a_data.RoomIndex = -1;
-			a_data.FirstPerson = 0;
-			a_data.WorldEyePosition = float4{};
-		}
 	}
 
 	void SetPointLightTypeFlags(LightLimitFix::LightData& a_light, RE::BSLight* a_bsLight)
@@ -207,6 +198,11 @@ bool LightLimitFix::MatchesPerformanceProfile(PerfProfile profile) const
 	constexpr float kEpsilon = 1e-4f;
 	return std::abs(settings.ShadowSettings.ShadowImpactFloor - preset.floor) <= kEpsilon &&
 	       std::abs(settings.ShadowSettings.CasterCullAngularMin - preset.cull) <= kEpsilon;
+}
+
+std::string LightLimitFix::GetDisplayName()
+{
+	return T("feature.light_limit_fix.name", "Light Limit Fix");
 }
 
 void LightLimitFix::DrawSettings()
@@ -543,7 +539,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
-	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
+	perFrame.EnableParticleContactShadows = perFrame.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
@@ -568,9 +564,7 @@ void LightLimitFix::SetupResources()
 		lightCullingCB = new ConstantBuffer(ConstantBufferDesc<LightCullingCB>(), "LLF::LightCullingCB");
 		shadowDemandCB = new ConstantBuffer(ConstantBufferDesc<ShadowDemandCB>(), "LLF::ShadowDemandCB");
 		shadowDepthPyramidCB = new ConstantBuffer(ConstantBufferDesc<ShadowDepthPyramidCB>(), "LLF::ShadowDepthPyramidCB");
-	}
 
-	{
 		D3D11_BUFFER_DESC sbDesc{};
 		sbDesc.Usage = D3D11_USAGE_DEFAULT;
 		sbDesc.CPUAccessFlags = 0;
@@ -725,6 +719,11 @@ void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	SanitizeSettings(settings);
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
+		loaded = false;
+		return;
+	}
 	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
@@ -746,13 +745,19 @@ void LightLimitFix::SaveSettings(json& o_json)
 {
 	SanitizeSettings(settings);
 	o_json = settings;
-	ShadowCasterManager::SaveINISettings();
+	if (!globals::features::dx12Control.UsesNativeLLF())
+		ShadowCasterManager::SaveINISettings();
 }
 
 void LightLimitFix::RestoreDefaultSettings()
 {
 	settings = {};
 	SanitizeSettings(settings);
+	if (globals::features::dx12Control.UsesNativeLLF()) {
+		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
+		loaded = false;
+		return;
+	}
 	particleLighting.Configure(settings);
 }
 
@@ -800,26 +805,13 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!shaderCache->IsEnabled())
 		return;
 
-	ClearStrictLightData(strictLightDataTemp, true);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, true);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
 
-	if (!roomNodes.empty()) {
-		if (RE::NiNode* roomNode = ClusteredLighting::GetParentRoomNode(a_pass->geometry)) {
-			if (auto it = roomNodes.find(roomNode); it != roomNodes.cend())
-				strictLightDataTemp.RoomIndex = it->second;
-		}
-	}
-
-	auto smState = globals::game::smState;
-	if (!smState)
-		return;
-	auto accumulator = *globals::game::currentAccumulator.get();
-	if (!accumulator)
-		return;
-
-	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	strictLightDataTemp.RoomIndex = ClusteredLighting::ResolveRoomIndex(a_pass->geometry, roomNodes);
+	const bool inWorld = ClusteredLighting::IsWorldGeometry();
 	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
 	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
@@ -834,19 +826,19 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass)
 {
 	if (!a_pass || !a_pass->sceneLights) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto smState = globals::game::smState;
 	if (!smState) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto accumulator = *globals::game::currentAccumulator.get();
 	if (!accumulator) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
@@ -861,9 +853,10 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
 	placedIntensity.Refresh();
 
-	ClearStrictLightData(strictLightDataTemp, false);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
+
 #if defined(_MSC_VER)
 	__try
 #endif
@@ -918,7 +911,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 #if defined(_MSC_VER)
 	__except (1) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 	}
 #endif
 }
@@ -1002,6 +995,7 @@ void LightLimitFix::Prepass()
 	demandSample.tileCount = clusterSize[0] * clusterSize[1];
 	ShadowCasterManager::SetShadowDemand(demandSample);
 	ShadowCasterManager::Update(settings.ShadowSettings, globals::game::smState->shadowSceneNode[0], nullptr);
+
 	const uint32_t previousLightCount = lightCount;
 	UpdateLights();
 	if (lightCount != previousLightCount)
@@ -1009,6 +1003,14 @@ void LightLimitFix::Prepass()
 
 	auto views = GetClusterViews();
 	context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
+}
+
+std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
+{
+	if (!loaded || !lights)
+		return {};
+
+	return { lights->srv.get(), lightIndexList ? lightIndexList->srv.get() : nullptr, lightGrid ? lightGrid->srv.get() : nullptr };
 }
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)
@@ -1035,7 +1037,6 @@ void LightLimitFix::PostPostLoad()
 	LightAttach::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
-
 	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
 	stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
 }
@@ -1045,14 +1046,9 @@ RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh
 	const auto niLight = func(ligh, refr, root, forceDynamic, useLightRadius, affectRequesterOnly);
 
 	if (ligh && root && niLight)
-		SetExtLightData(niLight, ligh);
+		LLFCommon::InitializeRuntimeLightData(niLight, ligh);
 
 	return niLight;
-}
-
-void LightLimitFix::SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh)
-{
-	LLFCommon::InitializeRuntimeLightData(niLight, ligh);
 }
 
 LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::NiLight* niLight) const
@@ -1121,6 +1117,20 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 	bsLight->luminance = luminance;
 
 	return luminance;
+}
+
+float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
+	RE::ShadowSceneNode* shadowSceneNode,
+	RE::NiPoint3& targetPosition,
+	int& numHits,
+	float& sunLightLevel,
+	float& lightLevel,
+	RE::NiLight& refLight,
+	int32_t shadowBitMask)
+{
+	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
+	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
+	return ret;
 }
 
 void LightLimitFix::DataLoaded()
@@ -1194,9 +1204,7 @@ void LightLimitFix::UpdateLights()
 		// Drop last frame's particle lights too: AddParticleLightLuminance reads
 		// cachedParticleLights on the gameplay thread, so a bare early-return here
 		// would leave stale lights contributing to NPC light-level detection.
-		{
-			particleLighting.ClearBaselineLuminance();
-		}
+		particleLighting.ClearBaselineLuminance();
 		UpdateStructure();
 	};
 
@@ -1742,26 +1750,4 @@ void LightLimitFix::UpdateShadowDemand()
 			shadowDemandDrainCount = 0;
 		}
 	}
-}
-
-float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
-	RE::ShadowSceneNode* shadowSceneNode,
-	RE::NiPoint3& targetPosition,
-	int& numHits,
-	float& sunLightLevel,
-	float& lightLevel,
-	RE::NiLight& refLight,
-	int32_t shadowBitMask)
-{
-	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
-	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
-	return ret;
-}
-
-std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
-{
-	if (!loaded || !lights || !lightIndexList || !lightGrid)
-		return {};
-
-	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }

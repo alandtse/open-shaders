@@ -12,6 +12,8 @@
 #include "WaterReflectionSchedule.h"
 
 #include "Features/CSEditor.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -969,12 +971,34 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
 	static const bool hasPreShadowHooks = !Feature::GetPreShadowMapsHookFeatures().empty();
-	if (hasPreShadowHooks)
+	if (hasPreShadowHooks) {
 		Feature::ApplyPreShadowMapsHooks();
+		// All native producer hooks have run. Primary DXR no longer needs the depth prepass.
+		if (globals::features::dx12Control.UsesNativeLLF())
+			globals::features::dx12NativeScene.DispatchNativeVisibility();
+	}
 	func();
 	Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
 };
+
+void Deferred::Hooks::InstallDepthPrepassHook()
+{
+	if (!globals::game::isVR && !Feature::GetDepthPrepassReadyHookFeatures().empty())
+		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
+}
+
+void Deferred::Hooks::Main_RenderShadowmasks::thunk(bool a1)
+{
+	if (auto* state = globals::game::graphicsState) {
+		static uint32_t lastFrame = UINT32_MAX;
+		if (state->GetFrameCount() != lastFrame) {
+			lastFrame = state->GetFrameCount();
+			Feature::ApplyDepthPrepassReadyHooks();
+		}
+	}
+	func(a1);
+}
 
 void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 {
@@ -1070,22 +1094,4 @@ void Deferred::Hooks::Renderer_ResetState::thunk(void* This)
 {
 	func(This);
 	VanillaBinding::BindSharedConstantBuffers();
-}
-
-void Deferred::Hooks::InstallDepthPrepassHook()
-{
-	if (!globals::game::isVR && !Feature::GetDepthPrepassReadyHookFeatures().empty())
-		stl::detour_thunk<Main_RenderShadowmasks>(REL::RelocationID(100422, 107140));
-}
-
-void Deferred::Hooks::Main_RenderShadowmasks::thunk(bool a1)
-{
-	if (auto* state = globals::game::graphicsState) {
-		static uint32_t lastFrame = UINT32_MAX;
-		if (state->GetFrameCount() != lastFrame) {
-			lastFrame = state->GetFrameCount();
-			Feature::ApplyDepthPrepassReadyHooks();
-		}
-	}
-	func(a1);
 }

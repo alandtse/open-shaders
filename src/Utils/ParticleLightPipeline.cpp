@@ -1,7 +1,10 @@
 #include "ParticleLightPipeline.h"
 #include "LightingOwnership.h"
+#include "ParticleLightMath.h"
+#include "Utils/TracyZones.h"
 
 #include "Feature.h"
+#include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 
 #include "Globals.h"
@@ -286,6 +289,43 @@ namespace
 		color.z = std::max(std::lerp(grey, color.z, saturation), 0.0f);
 		return color;
 	}
+
+	uint32_t ParticleSampleCount(RE::NiPSysData& data, const ParticleLighting::Settings& controls)
+	{
+		const auto& raw = data.GetParticlesRuntimeData();
+		if (!raw.radii || !raw.sizes || !raw.positions || !data.maxNumVertices)
+			return 0;
+		uint32_t count = std::min(uint32_t(data.GetActiveVertexCount()), uint32_t(data.maxNumVertices));
+		if (raw.numVertices)
+			count = std::min(count, uint32_t(raw.numVertices));
+		return std::min(count, uint32_t(std::max(1, controls.MaxParticlesPerEmitter)));
+	}
+
+	RE::NiPoint3 ParticleOrigin(RE::NiParticleSystem& system, RE::BSGeometry& node)
+	{
+		if (system.GetParticleSystemRuntimeData().isWorldspace)
+			return {};
+		return node.GetModelData().modelBound.radius * node.world.scale != node.worldBound.radius ?
+		           node.worldBound.center :
+		           node.world.translate;
+	}
+
+	float3 ParticleColor(float3 color, float saturation)
+	{
+		color = Saturation(color, saturation);
+		Feature::ApplyPointLightColorOverrides(color);
+		return color;
+	}
+
+	float3 ParticleSampleColor(float3 color, float& alpha, const float3& tint, float tintAlpha, float saturation)
+	{
+		alpha *= tintAlpha;
+		color.x *= tint.x;
+		color.y *= tint.y;
+		color.z *= tint.z;
+		return ParticleColor(color, saturation);
+	}
+
 }
 
 namespace ParticleLighting
@@ -317,17 +357,20 @@ namespace ParticleLighting
 	void Pipeline::Install(const bool* enabled)
 	{
 		ownerEnabled = enabled;
+		if (!settings.load(std::memory_order_acquire))
+			Configure(Settings{});
 		particleLights.GetConfigs();
 		activePipeline.store(this, std::memory_order_release);
 	}
 
 	void Pipeline::Configure(const Settings& controls)
 	{
-		std::lock_guard lock{ settingsMutex };
-		if (settings == controls)
-			return;
-		settings = controls;
-		passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
+		std::scoped_lock lock(settingsMutex);
+		const auto previous = settings.load(std::memory_order_acquire);
+		if (!previous || *previous != controls) {
+			settings.store(std::make_shared<const Settings>(controls), std::memory_order_release);
+			passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
+		}
 	}
 
 	bool Pipeline::DetectionEnabled() const
@@ -343,21 +386,23 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		currentParticleLights.clear();
-		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-		std::swap(currentParticleLights, queuedParticleLights);
-		emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-		// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
-		particleLightsReferences.clear();
+		eastl::vector<ParticleLightInfo> retired;
+		{
+			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+			retired.swap(currentParticleLights);
+			currentParticleLights.swap(queuedParticleLights);
+			emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
+			particleLightsReferences.clear();
+		}
 	}
 
 	void Pipeline::ClearEmitters()
 	{
-		currentParticleLights.clear();
-		eastl::vector<ParticleLightInfo> retired;
+		eastl::vector<ParticleLightInfo> retiredCurrent, retiredQueued;
 		{
 			std::lock_guard lock{ particleLightsQueueMutex };
-			retired.swap(queuedParticleLights);
+			retiredCurrent.swap(currentParticleLights);
+			retiredQueued.swap(queuedParticleLights);
 			particleLightsReferences.clear();
 			emitterCount.store(0, std::memory_order_relaxed);
 		}
@@ -629,29 +674,11 @@ namespace ParticleLighting
 		static float& lightFadeEnd = RE::Sky::GetLightLODEndFadeSquared();
 		const float3 luminanceWeights = float3(ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue);
 
-		if (controls.MaxParticleDistance > 0.0f) {
-			const float maxDistSq = controls.MaxParticleDistance * controls.MaxParticleDistance;
-			const auto& pos = light.positionWS[0].data;  // camera-relative
-			const float distSq = (pos.x * pos.x) + (pos.y * pos.y) + (pos.z * pos.z);
-			if (distSq > maxDistSq)
-				return;
-		}
-
-		const float distance = light.positionWS[0].data.Dot(light.positionWS[0].data) - light.radius * light.radius;
-
-		float dimmer = 0.0f;
-		// lightFadeEnd <= lightFadeStart guards a zero/negative denominator below
-		// (equal engine globals would otherwise divide by zero → NaN into lighting).
-		if (distance < lightFadeStart || lightFadeEnd == 0.0f || lightFadeEnd <= lightFadeStart)
-			dimmer = 1.0f;
-		else if (distance <= lightFadeEnd)
-			dimmer = 1.0f - ((distance - lightFadeStart) / (lightFadeEnd - lightFadeStart));
-		else
-			dimmer = 0.0f;
-
-		light.fade *= dimmer;
-		const float luminanceScale = light.fade;
-		if ((light.color.x + light.color.y + light.color.z) * luminanceScale > 1e-4 && light.radius > 1e-4) {
+		const auto& pos = light.positionWS[0].data;
+		const float distanceSquared = pos.Dot(pos);
+		if (FinalizeParticleFade(distanceSquared, light.radius, controls.MaxParticleDistance, lightFadeStart, lightFadeEnd,
+				light.color.x, light.color.y, light.color.z, light.fade)) {
+			const float luminanceScale = light.fade;
 			light.invRadius = 1.f / light.radius;
 			lightsData.push_back(light);
 
@@ -671,10 +698,10 @@ namespace ParticleLighting
 
 	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount)
 	{
-		const auto controls = [&] {
-			std::lock_guard lock{ settingsMutex };
-			return settings;
-		}();
+		const auto currentSettings = settings.load(std::memory_order_acquire);
+		if (!currentSettings)
+			return;
+		const auto& controls = *currentSettings;
 		std::unique_lock lock{ cachedParticleLightsMutex };
 		cachedParticleLights.clear();
 
@@ -713,39 +740,14 @@ namespace ParticleLighting
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
 				if (auto* particleData = LightingOwnership::PayloadForCollection(particleLight.data, particleSystem->GetParticlesRuntimeData().particleData)) {
-					auto& particleSystemRuntimeData = particleSystem->GetParticleSystemRuntimeData();
 					auto& particleRuntimeData = particleData->GetParticlesRuntimeData();
-
-					if (!particleRuntimeData.radii || !particleRuntimeData.sizes || !particleRuntimeData.positions)
+					const uint32_t numVertices = ParticleSampleCount(*particleData, controls);
+					if (!numVertices)
 						continue;
-
-					std::uint32_t numVertices = static_cast<std::uint32_t>(particleData->GetActiveVertexCount());
-					const std::uint32_t runtimeMaxVertices = static_cast<std::uint32_t>(particleData->maxNumVertices);
-					const std::uint32_t runtimeNumVertices = static_cast<std::uint32_t>(particleRuntimeData.numVertices);
-					if (runtimeMaxVertices == 0)
-						continue;
-					numVertices = std::min(numVertices, runtimeMaxVertices);
-					if (runtimeNumVertices > 0)
-						numVertices = std::min(numVertices, runtimeNumVertices);
-
-					std::uint32_t maxPerEmitter = static_cast<std::uint32_t>(std::max(1, controls.MaxParticlesPerEmitter));
-					if (numVertices > maxPerEmitter)
-						numVertices = maxPerEmitter;
-
-					for (std::uint32_t p = 0; p < numVertices; p++) {
-						float radius = particleRuntimeData.radii[p] * particleRuntimeData.sizes[p];
-
-						auto initialPosition = particleRuntimeData.positions[p];
-						if (!particleSystemRuntimeData.isWorldspace) {
-							// First-person meshes report a scaled model bound vs world bound mismatch.
-							if ((particleLight.node->GetModelData().modelBound.radius * particleLight.node->world.scale) != particleLight.node->worldBound.radius) {
-								const auto& center = particleLight.node->worldBound.center;
-								initialPosition = { initialPosition.x + center.x, initialPosition.y + center.y, initialPosition.z + center.z };
-							} else {
-								const auto& translate = particleLight.node->world.translate;
-								initialPosition = { initialPosition.x + translate.x, initialPosition.y + translate.y, initialPosition.z + translate.z };
-							}
-						}
+					const auto origin = ParticleOrigin(*particleSystem, *particleLight.node);
+					for (uint32_t p = 0; p < numVertices; ++p) {
+						const float radius = particleRuntimeData.radii[p] * particleRuntimeData.sizes[p];
+						const auto initialPosition = particleRuntimeData.positions[p] + origin;
 
 						RE::NiPoint3 positionWS{
 							initialPosition.x - eyePositions[0].x,
@@ -760,8 +762,7 @@ namespace ParticleLighting
 							auto averagePosition = clusteredLight.positionWS[0].data / (float)clusteredLights;
 							float positionDiff = positionWS.GetDistance({ averagePosition.x, averagePosition.y, averagePosition.z });
 
-							if ((radiusDiff + positionDiff) > controls.ParticleClusterThreshold ||
-								!controls.EnableParticleLightsOptimization) {
+							if (SplitParticleGroup(radiusDiff, positionDiff, controls.ParticleClusterThreshold, controls.EnableParticleLightsOptimization)) {
 								flushClusteredLight();
 							}
 						}
@@ -773,13 +774,11 @@ namespace ParticleLighting
 							particleLight.color.blue
 						};
 						if (particleRuntimeData.color) {
-							alpha *= particleRuntimeData.color[p].alpha;
-							color.x *= particleRuntimeData.color[p].red;
-							color.y *= particleRuntimeData.color[p].green;
-							color.z *= particleRuntimeData.color[p].blue;
+							const auto& tint = particleRuntimeData.color[p];
+							color = ParticleSampleColor(color, alpha, { tint.red, tint.green, tint.blue }, tint.alpha, controls.ParticleLightsSaturation);
+						} else {
+							color = ParticleColor(color, controls.ParticleLightsSaturation);
 						}
-						color = Saturation(color, controls.ParticleLightsSaturation);
-						Feature::ApplyPointLightColorOverrides(color);
 						clusteredLight.color += color * alpha * controls.ParticleBrightness;
 
 						clusteredLight.radius += radius * particleLight.radiusMult * controls.ParticleRadius;
@@ -798,8 +797,7 @@ namespace ParticleLighting
 				light.color.y = particleLight.color.green;
 				light.color.z = particleLight.color.blue;
 
-				light.color = Saturation(light.color, controls.ParticleLightsSaturation);
-				Feature::ApplyPointLightColorOverrides(light.color);
+				light.color = ParticleColor(light.color, controls.ParticleLightsSaturation);
 
 				light.fade = particleLight.color.alpha * controls.BillboardBrightness;
 				light.radius = particleLight.node->worldBound.radius * particleLight.radiusMult * controls.BillboardRadius;
@@ -818,6 +816,181 @@ namespace ParticleLighting
 		}
 
 		flushClusteredLight();
+	}
+
+	Pipeline::NativeSnapshot Pipeline::CaptureNative(const RE::NiPoint3& eye)
+	{
+		ZoneScopedN("NativeLLF::ObserveParticles");
+		NativeSnapshot result;
+		result.controls = settings.load(std::memory_order_acquire);
+		if (!result.controls || !result.controls->EnableParticleLights)
+			return result;
+		result.eye = eye;
+		result.fadeStart = RE::Sky::GetLightLODStartFadeSquared();
+		result.fadeEnd = RE::Sky::GetLightLODEndFadeSquared();
+		const auto& controls = *result.controls;
+		// The existing output and per-emitter caps define the worst-case
+		// captured sample budget; no unbounded accumulation across frames.
+		const size_t maxSamples = size_t(MAX_LIGHTS) * size_t(std::max(1, controls.MaxParticlesPerEmitter));
+		size_t sampleCount = 0;
+		std::scoped_lock lock(particleLightsQueueMutex);
+		result.emitters.reserve(std::min<size_t>(currentParticleLights.size(), MAX_LIGHTS));
+		// Several render passes can enqueue the same geometry. Preserve baseline
+		// expansion but count its physical emitter only once for shadow promotion.
+		struct GeometrySamples
+		{
+			bool billboard = false, hasColor = false;
+			const RE::NiPSysData* payload = nullptr;
+			std::vector<NativeSample> samples;
+		};
+		std::unordered_map<const RE::NiAVObject*, uint32_t> emitterOrdinals;
+		std::unordered_map<const RE::NiAVObject*, GeometrySamples> geometrySamples;
+		for (const auto& observed : currentParticleLights) {
+			if (!observed.node)
+				continue;
+			auto* system = observed.billboard ? nullptr : static_cast<RE::NiParticleSystem*>(observed.node.get());
+			auto* data = system ? LightingOwnership::PayloadForCollection(observed.data, system->GetParticlesRuntimeData().particleData) : nullptr;
+			if (!observed.billboard && !data)
+				continue;
+			if (sampleCount >= maxSamples)
+				break;
+			NativeEmitter emitter;
+			emitter.sourceOrdinal = emitterOrdinals.try_emplace(observed.node.get(), uint32_t(emitterOrdinals.size())).first->second;
+			emitter.billboard = observed.billboard;
+			emitter.radiusMultiplier = observed.radiusMult;
+			const auto [found, inserted] = geometrySamples.try_emplace(observed.node.get());
+			auto& captured = found->second;
+			if (inserted || captured.billboard != observed.billboard || captured.payload != data) {
+				captured = {};
+				captured.billboard = observed.billboard;
+				captured.payload = data;
+				const auto& node = *observed.node;
+				if (observed.billboard) {
+					const auto& p = node.world.translate;
+					captured.samples.push_back({ { p.x, p.y, p.z }, {}, node.worldBound.radius });
+				} else {
+					auto& raw = data->GetParticlesRuntimeData();
+					const uint32_t count = uint32_t(std::min<size_t>(ParticleSampleCount(*data, controls), maxSamples - sampleCount));
+					if (!count)
+						continue;
+					const auto origin = ParticleOrigin(*system, *observed.node);
+					captured.hasColor = raw.color != nullptr;
+					captured.samples.reserve(count);
+					for (uint32_t i = 0; i < count; ++i) {
+						const auto p = raw.positions[i] + origin;
+						NativeSample sample{ { p.x, p.y, p.z }, {}, raw.radii[i] * raw.sizes[i] };
+						if (captured.hasColor) {
+							sample.emission = { raw.color[i].red, raw.color[i].green, raw.color[i].blue };
+							sample.alpha = raw.color[i].alpha;
+						}
+						captured.samples.push_back(sample);
+					}
+				}
+			}
+			const size_t count = std::min(captured.samples.size(), maxSamples - sampleCount);
+			if (!count)
+				continue;
+			emitter.samples.reserve(count);
+			if (observed.billboard) {
+				auto color = ParticleColor({ observed.color.red, observed.color.green, observed.color.blue }, controls.ParticleLightsSaturation);
+				emitter.fade = observed.color.alpha;
+				emitter.samples.push_back({ captured.samples.front().position, color, captured.samples.front().radius });
+			} else {
+				for (size_t i = 0; i < count; ++i) {
+					const auto& sample = captured.samples[i];
+					float alpha = observed.color.alpha;
+					float3 color{ observed.color.red, observed.color.green, observed.color.blue };
+					if (captured.hasColor)
+						color = ParticleSampleColor(color, alpha, sample.emission, sample.alpha, controls.ParticleLightsSaturation);
+					else
+						color = ParticleColor(color, controls.ParticleLightsSaturation);
+					emitter.samples.push_back({ sample.position, color, sample.radius, alpha });
+				}
+			}
+			sampleCount += emitter.samples.size();
+			if (!emitter.samples.empty())
+				result.emitters.push_back(std::move(emitter));
+		}
+		TracyPlot("NativeLLF.particleGeometryObservations", int64_t(geometrySamples.size()));
+		TracyPlot("NativeLLF.particleEmitterObservations", int64_t(result.emitters.size()));
+		return result;
+	}
+
+	std::vector<Pipeline::LightData> Pipeline::ExpandNative(const NativeSnapshot& input,
+		std::vector<std::vector<uint32_t>>* provenance)
+	{
+		ZoneScopedN("NativeLLF::ExpandParticles");
+		std::vector<LightData> result;
+		if (!input.controls || !input.controls->EnableParticleLights)
+			return result;
+		const auto& controls = *input.controls;
+		result.reserve(std::min<size_t>(input.emitters.size(), MAX_LIGHTS));
+		const float3 eye{ input.eye.x, input.eye.y, input.eye.z };
+		const auto append = [&](LightData light, float3 world, const std::vector<uint32_t>& members) {
+			if (result.size() >= MAX_LIGHTS)
+				return;
+			const auto relative = world - eye;
+			if (!FinalizeParticleFade(relative.Dot(relative), light.radius, controls.MaxParticleDistance, input.fadeStart, input.fadeEnd,
+					light.color.x, light.color.y, light.color.z, light.fade))
+				return;
+			light.invRadius = 1.0f / light.radius;
+			light.lightFlags.set(LightFlags::Simple);
+			light.lightFlags.set(LightFlags::Particle);
+			light.positionWS[0].data = world;
+			light.positionWS[1].data = world;
+			result.push_back(light);
+			if (provenance)
+				provenance->push_back(members);
+		};
+		LightData cluster{};
+		std::vector<uint32_t> members;
+		DX12Native::FullShadowDetail::PeakEmission peak;
+		float3 positionSum{};
+		uint32_t count = 0;
+		const auto flush = [&] {
+			if (!count)
+				return;
+			cluster.radius /= float(count);
+			peak.Apply(cluster);
+			append(cluster, positionSum / float(count) + eye, members);
+			members.clear();
+			cluster = {};
+			peak = {};
+			positionSum = {};
+			count = 0;
+		};
+		for (const auto& emitter : input.emitters) {
+			const uint32_t ordinal = emitter.sourceOrdinal;
+			if (result.size() >= MAX_LIGHTS)
+				break;
+			for (const auto& sample : emitter.samples) {
+				if (emitter.billboard) {
+					auto light = emitter.MakeLight();
+					light.color = sample.emission;
+					light.fade *= controls.BillboardBrightness;
+					light.radius = sample.radius * emitter.radiusMultiplier * controls.BillboardRadius;
+					append(light, sample.position, std::vector<uint32_t>{ ordinal });
+					continue;
+				}
+				if (count) {
+					const auto average = positionSum / float(count);
+					const auto delta = (sample.position - eye) - average;
+					const float radiusDiff = std::abs(cluster.radius / float(count) - sample.radius);
+					if (SplitParticleGroup(radiusDiff, std::sqrt(delta.Dot(delta)), controls.ParticleClusterThreshold, controls.EnableParticleLightsOptimization))
+						flush();
+				}
+				if (!count)
+					cluster = emitter.MakeLight();
+				peak.Consider(sample.emission * sample.alpha * controls.ParticleBrightness, emitter.fade);
+				if (members.empty() || members.back() != ordinal)
+					members.push_back(ordinal);
+				cluster.radius += sample.radius * emitter.radiusMultiplier * controls.ParticleRadius;
+				positionSum += sample.position - eye;
+				++count;
+			}
+		}
+		flush();
+		return result;
 	}
 
 }

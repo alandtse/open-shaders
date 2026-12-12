@@ -6,26 +6,6 @@ are pointed here too. This is the single source of agent guidance: keep detail i
 
 Act as an experienced graphics-programming and Skyrim-modding engineer: performance-aware, compatible across SE/AE/VR, and delivering complete working solutions.
 
-## Quick Checklist (Most Violated Rules)
-
-Each rule is stated once, in the section named in brackets.
-
-- **PR title & commits:** Conventional Commits `type(scope): description`, title <= 50 chars, body wrapped to 72, target `dev` (never `main`). Fix a stale title with `gh pr edit <num> --title "..."` (the title becomes the release commit message). [Git & Release]
-- **Comments:** 0 lines by default, and at most 2 when the WHY is non-obvious. [Comments]
-- **Minimal churn:** touch only the lines the change requires. [Code Quality]
-- **DRY:** new, synced and ported code reuses our utilities; search our whole tree first. [Code Quality]
-- **Feature boundaries:** treat every other feature as optional; guard each use and never copy its bindings. [Code Quality]
-- **D3D naming:** name every D3D11 resource with `Util::SetResourceName` and every D3D12 object with `SetName`. [DirectX Naming]
-- **Perf instrumentation:** `CS_GPU_PASS` at every render-pass entry point, including ported code. [Performance]
-- **Threads & lifetime:** no thread, process or D3D work at static init, atomic cross-thread settings, stop-token workers, nothing escapes a thread body. [Concurrency & Lifetime]
-- **VR maintenance:** keep VR divergence minimal; resolve merge conflicts in favor of keeping VR. [VR]
-- **Verify in game:** runtime-affecting changes are verified via devbench on VR plus one flat variant. [Testing]
-- **Humans on GitHub:** agents never respond to human reviewers or commenters. [Git & Release]
-- **Tests:** test the real code in Catch2; no source-text assertions (except architecture lints), no pasted-slice or Python-compiled `src/` stubs, and every new test is run by a named CI step. [Testing]
-- **Git safety & upstream sync:** never force-push shared branches, never hand-create tags or bump the version, merge upstream and never cherry-pick. [Git & Release]
-
----
-
 ## Fork Identity & Logo Policy
 
 - **Keep as `CommunityShaders` (do not rename the C++ runtime identity, so users can switch to or from upstream without losing settings):** CMake `PROJECT_NAME`, DLL name, `SKSE/Plugins/CommunityShaders/`, the ImGui window ID after `###`, asset paths under `package/Interface/CommunityShaders/`, and HLSL include paths.
@@ -43,10 +23,8 @@ Each rule is stated once, in the section named in brackets.
 
 ## Comments
 
-- **Default to none.** Write one only when the WHY is non-obvious to a reader of this file and it passes three gates: (1) name the concrete "X changes → Y breaks silently"; (2) it is not derivable from adjacent code, and for a magic number you extract a named constant instead; (3) it is not project common knowledge.
-- **A survivor is one sentence, fact + consequence, 2 lines at most** (3-4 only as a rare absolute ceiling). Design rationale, rejected alternatives, calculations, history, "see commit/PR" pointers, and one-off incident or tool names (e.g. "the RenderDoc CTD") go in the PR body. No mid-function tutorials.
-- **Describe present code only,** never absent or removed code. Exception: a regression-risk warning naming removed code so it is not restored (e.g. "do not restore `cs-logo.png`").
-- **Doxygen** for all public declarations and API methods, especially graphics-related ones; keep it concise.
+- Default to no comment; use one physical line only for a non-obvious invariant, consequence or public API contract. Keep Doxygen on public declarations; use named constants for limits.
+- Describe current code, not implementation history or rejected alternatives; put rationale in the PR.
 
 ---
 
@@ -61,6 +39,7 @@ Each rule is stated once, in the section named in brackets.
 - **Shared accessors:** always use `Util::SetResourceName`, `Util::GetGameSettingValue` and the cached `globals::game::*` pointers (`Globals.h`) instead of `RE::*::GetSingleton()` (e.g. `globals::game::player`); `Globals.cpp` itself calls it to fill that cache. Cached flags such as `globals::game::isVR` live there too.
 - **Feature boundaries:** treat every other feature as optional, core included: a non-core feature's files can be missing from a package, and even a core feature can be unloaded at runtime (turned off at boot, missing or mismatched `.ini`, no VR support). Guard each use: `#if defined(X)` around its HLSL include and the code that needs it, and in C++ a `loaded` check whose other branch binds nulls or keeps the path without it. Take its resources through a bind method it owns or through code in `package/Shaders/Common/`, never by copying its register slots or bind list. Central engine files (`Hooks.cpp`, `State.cpp`/`.h`, `Globals.h`) stay feature-agnostic beyond registration (`globals::features`) and generic hook points (`GetActiveConstraints()`, `DrawSettings`, `SetupResources`, `Draw`, `Prepass`); do not add a branch, field or hook wired to one feature's private need. A new interception point is exposed as a virtual any feature can use (see `docs/new-feature-template/`).
 - **Scene depth in shaders** goes through the `Common/ReverseZ.hlsli` helpers (convert, compare, reduce, far/near values) so reverse-Z builds stay correct: [Reverse-Z consumers](docs/development/reverse-z-consumers.md).
+- **Native HLSL:** keep DXC-only `.hlsl6` separate from FXC; validate production DXIL and legacy DXBC independently. See [Shader Development Workflow](docs/development/shader-workflow.md#native-dx12-shaders).
 - **New shared HLSL concerns get their own `.hlsli`** in `package/Shaders/Common/` rather than growing an existing shared header: a broad header makes every consumer's shader validation re-run and risks upstream merge conflicts. This does not mandate splitting existing headers.
 - **ImGui:** pair `BeginTable()` with `EndTable()`; use RAII for style changes; use central Theme constants for spacing; reach private methods through callbacks and keep UI state in `Menu`. Pinned imgui 1.92.6 docking: check signatures in the vcpkg-installed `imgui.h`, not older snippets. ImVec2/ImVec4 operators are not enabled (`PCH.h` includes `imgui.h` first), so write arithmetic component-wise.
 - **Translation keys:** never end a `TKEY` name in a plural suffix (`_zero`, `_one`, `_two`, `_few`, `_many`, `_other`): Weblate treats it as a plural form and writes the missing sibling into each locale as an empty key absent from `en.json`, which fails the sync check. `tools/extract-i18n.py` rejects such keys; use `_single`, `_else`, `_misc` or similar.
@@ -106,6 +85,14 @@ Each rule is stated once, in the section named in brackets.
 
 ---
 
+## Native DX12
+
+- Preserve upstream LLF/SCM with native DX12 off; no native capture, tasks or dispatch. Native activation is boot-gated and non-VR.
+- Use the dedicated scheduler and owned snapshots; preserve scope/revision checks, current-frame surface visibility and fence retirement. Do not add depth-prepass dependencies, speculative raster fallbacks or unnecessary waits.
+- NativeLLF owns light collection and ordered publications for DX11 surface lighting and DXR shadows; keep defaults, limits and ABI in code. See [Lighting Extension Points](docs/development/lighting-extension-points.md#native-dx12-lighting).
+
+---
+
 ## Error Handling & Security
 
 - Features disable cleanly on shader-compile or DirectX failures and fall back to a working render path rather than crashing or corrupting state.
@@ -128,9 +115,10 @@ Each rule is stated once, in the section named in brackets.
 
 ## Git & Release Invariants
 
+- **PR titles and commits:** Conventional Commits `type(scope): description`, title <= 50 chars, body wrapped to 72. Fix stale PR titles with `gh pr edit <num> --title "..."`.
 - **PRs target `dev`, never `main`;** never push to a shared branch without explicit OK. `main` must remain an ancestor of `dev`; after a hotfix promotion the workflow auto-rebase-reconciles `dev` (its force-push is the one allowed exception).
 - **Hooks:** never bypass commit hooks (`--no-verify`); fix the cause.
-- **Commit-type traps:** a build/CI/test change labeled `fix:` burns a patch release (use `build:`/`ci:`/`test:`); a refactor labeled `feat:` forces a minor; an internal perf win is `refactor:`; prefer a specific type over `chore:`.
+- **Commit-type traps:** a build/CI/test change labeled `fix:` burns a patch release (use `build:`/`ci:`/`test:`); a refactor labeled `feat:` forces a minor; an unmeasured internal perf win is `refactor:`; prefer a specific type over `chore:`.
 - **Commit and PR text:** a fix to code introduced earlier on the same unreleased branch is folded into that commit, not a new `fix:`. `#N` is always a real issue or PR reference. Describe the change for a reviewer, not the session (no rebase, conflict or force-push narration). A formatter-only change is its own commit.
 - **Humans on GitHub:** an agent does not respond to human reviewers or commenters on PRs or issues: no replies, no resolving their threads, no re-requesting their review, no `@`-mentions. Surface the comment and a drafted reply to the user, who posts it. Replying to and resolving a bot's findings is allowed. Read review bodies as well as threads: "outside diff range" findings have no thread.
 - **Never, without explicit user direction:** force-push or rebase `main`, `dev` or `hotfix/*`; create `v*` tags (semantic-release owns them); bump `CMakeLists.txt`'s `VERSION`; PR a feature branch into `main`; run `Release: Semantic Version` on `hotfix/X.Y.x` for the current line (use `ff_target` into `main`).
@@ -153,7 +141,4 @@ Each rule is stated once, in the section named in brackets.
 
 ## Maintaining This File
 
-- **Update in the same PR,** not a follow-up, when a convention here changes.
-- **State each rule once;** the checklist is an index, not a second copy.
-- **Audit every 3-6 months:** cut ALL-CAPS bans that restate a capable model's native taste or contradict current practice.
-- **Prefer a doc link over inline detail** once a section would exceed ~8 lines.
+Update rules in the same PR; state each once and link to detailed documentation instead of duplicating it.

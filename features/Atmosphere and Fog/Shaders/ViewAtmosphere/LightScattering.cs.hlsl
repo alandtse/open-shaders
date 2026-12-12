@@ -135,7 +135,7 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 	const uint2 seed = Random::pcg2d(uint2(coord.x - eye.index * (grid.size.x >> 1), coord.y) + uint2(coord.z * 313u, MediumLevel * 997u));
 	const float jitter = lerp(0.5, Random::R2Modified(SharedData::FrameCountAlwaysActive, seed / 4294967295.0).x, info.history.y);
 	const float2 xyJitter = Random::R2Modified(SharedData::FrameCountAlwaysActive, seed.yx / 4294967295.0) - 0.5;
-	const float3 offset = float3(0.5 + xyJitter * info.history.z, jitter);
+	float3 offset = float3(0.5 + xyJitter * info.history.z, jitter);
 	const float3 position = ViewAtmosphere::Position(grid, coord, offset);
 	const float3 center = ViewAtmosphere::Position(grid, coord, 0.5);
 	const float3 direction = normalize(position);

@@ -1,0 +1,164 @@
+#include "NativeLightingFeature.h"
+
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
+#include "Globals.h"
+#include "NativeLLF.h"
+#include "NativeLightRenderer.h"
+#include "Utils/ClusteredLightGeometry.h"
+#include "Utils/DevBenchUx.h"
+#include "Utils/MathUtils.h"
+
+#include <algorithm>
+
+namespace ParticleLighting
+{
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+		ParticleLighting::Settings,
+		EnableParticleLights,
+		EnableParticleLightsCulling,
+		EnableParticleLightsDetection,
+		EnableParticleLightsOptimization,
+		ParticleLightsSaturation,
+		ParticleBrightness,
+		ParticleRadius,
+		BillboardBrightness,
+		BillboardRadius,
+		ParticleClusterThreshold,
+		MaxParticlesPerEmitter,
+		MaxParticleDistance)
+}
+
+namespace Util
+{
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+		PlacedLightSettings,
+		JsonPlacedLightIntensity,
+		JsonPlacedLightsInteriorsOnly,
+		JsonPlacedLightsPortalStrictOnly)
+}
+
+namespace NativeLLF
+{
+	std::vector<std::pair<std::string_view, std::string_view>> LightingFeature::GetShaderDefineOptions()
+	{
+		return { { "NATIVE_LLF", "1" } };
+	}
+
+	void LightingFeature::LoadSettings(json& input)
+	{
+		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
+		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
+		hasNativeSettings = input.contains("ParticleLights") || input.contains("PlacedLights") || input.contains("SunLitHair");
+		loaded = globals::features::dx12Control.UsesNativeLLF();
+		if (loaded)
+			ApplySettings();
+		else
+			EnforceFixedSettings();
+	}
+
+	void LightingFeature::SaveSettings(json& output)
+	{
+		if (!loaded && !hasNativeSettings) {
+			output = json::object();
+			return;
+		}
+		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings } };
+	}
+
+	void LightingFeature::RestoreDefaultSettings()
+	{
+		json defaults = json::object();
+		LoadSettings(defaults);
+	}
+
+	void LightingFeature::ImportLegacySettings(const ParticleLighting::Settings& particles,
+		const Util::PlacedLightSettings& placed)
+	{
+		if (!loaded || hasNativeSettings)
+			return;
+		particleSettings = particles;
+		placedSettings = placed;
+		hasNativeSettings = true;
+		ApplySettings();
+	}
+
+	void LightingFeature::EnforceFixedSettings()
+	{
+		particleSettings.EnableParticleLights = true;
+		particleSettings.EnableParticleLightsCulling = true;
+		particleSettings.EnableParticleLightsDetection = true;
+		particleSettings.EnableParticleLightsOptimization = true;
+	}
+
+	void LightingFeature::ApplySettings()
+	{
+		EnforceFixedSettings();
+		ParticleLighting::Sanitize(particleSettings);
+		Util::SanitizePlacedLightSettings(placedSettings);
+		Get().ConfigureInputs(particleSettings, placedSettings);
+	}
+
+	void LightingFeature::PostPostLoad()
+	{
+		InstallEngineLightHooks();
+		GetRenderer().InstallHooks();
+	}
+
+	void LightingFeature::DataLoaded()
+	{
+		ClusteredLighting::UnlockMagicLightLimit();
+	}
+
+	void LightingFeature::SetupResources()
+	{
+		GetRenderer().SetupResources();
+	}
+
+	bool LightingFeature::WantsPreShadowMapsHook() const
+	{
+		return globals::features::dx12Control.UsesNativeLLF();
+	}
+
+	void LightingFeature::PreShadowMaps()
+	{
+		// The engine-owned observation hook feeds the native executor even before DX11 requests the light buffer or a shadow consumer runs.
+		if (auto* graphics = globals::game::graphicsState)
+			Get().ObserveFrame(graphics->GetFrameCount());
+		GetRenderer().PrepareClusters();
+		// Surface visibility submits first; fog retains its independent consumer offer.
+	}
+
+	void LightingFeature::Prepass()
+	{
+		GetRenderer().Prepass();
+	}
+
+	void LightingFeature::Reset()
+	{
+		Get().AdvanceParticleInput();
+		GetRenderer().Reset();
+	}
+
+	void LightingFeature::OnSceneTransitionReset(bool opening)
+	{
+		if (opening)
+			Get().Reset();
+	}
+
+	void LightingFeature::RegisterUxActions()
+	{
+		FEATURE_QUERY("inventory",
+			"Returns the current native light inventory counts and frame. Params: none.",
+			([](const Feature*, const json&) {
+				const auto snapshot = Get().GetLatest();
+				if (!snapshot)
+					return json::object();
+				auto status = InventoryStatus(*snapshot);
+				status["lights"] = snapshot->sources.size();
+				status["particles"] = snapshot->particleCount;
+				status["backgroundGroupingPublications"] = snapshot->backgroundGroupingPublications;
+				return status;
+			}));
+	}
+}

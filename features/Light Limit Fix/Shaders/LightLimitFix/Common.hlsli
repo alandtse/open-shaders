@@ -54,7 +54,9 @@ struct Light
 	uint4 roomFlags;
 	uint lightFlags;
 	uint shadowMapIndex;
-	float2 pad0;
+	uint nativeShadow;
+	uint nativeSourceIndex;
+	float4 nativeSpot;
 };
 
 // ---------------------------------------------------------------------------
