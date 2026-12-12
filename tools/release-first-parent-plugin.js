@@ -53,19 +53,29 @@ function getFirstParentContextCommits(context) {
 // Angular-preset-compatible header parse: `type(scope)!: subject`, with the
 // rest of the raw message as body/footer.
 const HEADER_RE = /^(\w+)(?:\(([^)]*)\))?(!)?:\s*(.*)$/;
-const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE:\s*([\s\S]*)/m;
+const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE:/m;
+// Ends a note at a squash message's commit list or trailers, which would
+// otherwise be published as part of the breaking change.
+const BREAKING_NOTE_END_RE = /^(?:\* \w+(?:\([^)]*\))?!?: |-{3,}\s*$|(?:co-authored|signed-off)-by:)/im;
+
+function parseBreakingNotes(message) {
+  return message
+    .split(BREAKING_FOOTER_RE)
+    .slice(1)
+    .map((section) => section.split(BREAKING_NOTE_END_RE)[0].trim())
+    .filter(Boolean);
+}
 
 function parseCommit(commit) {
   const lines = commit.message.split('\n');
   const header = lines[0] || '';
   const match = HEADER_RE.exec(header);
-  const breakingFooterMatch = BREAKING_FOOTER_RE.exec(commit.message);
   return {
     ...commit,
     type: match ? match[1] : null,
     scope: match ? match[2] || null : null,
-    breaking: Boolean((match && match[3]) || breakingFooterMatch),
-    breakingBody: breakingFooterMatch ? breakingFooterMatch[1].trim() : null,
+    breaking: Boolean((match && match[3]) || BREAKING_FOOTER_RE.test(commit.message)),
+    breakingNotes: parseBreakingNotes(commit.message),
     subject: match ? match[4] : header,
   };
 }
@@ -154,11 +164,9 @@ function generateNotes(pluginConfig, context) {
       : versionHeading;
   parts.push(`# ${versionLink} (${date})`);
 
-  const breaking = commits.filter((c) => c.breaking && c.breakingBody);
-  if (breaking.length > 0) {
-    parts.push(
-      `### ⚠ BREAKING CHANGES\n\n${breaking.map((c) => `* ${c.breakingBody}`).join('\n\n')}`
-    );
+  const breakingNotes = commits.flatMap((c) => c.breakingNotes);
+  if (breakingNotes.length > 0) {
+    parts.push(`### ⚠ BREAKING CHANGES\n\n${breakingNotes.map((note) => `* ${note}`).join('\n\n')}`);
   }
 
   for (const section of NOTE_SECTIONS) {
