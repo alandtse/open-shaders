@@ -52,7 +52,7 @@ float SDSurfaceHeight(float raise, float2 field, float fade = 1.0, float flatSno
 	return field.y + (SDRemainingSnow(raise, field.x) + SDFlatSnowHeight(field.x, flatSnow)) * fade;
 }
 
-// potential is the uncarved footprint, so a procedural hole still reveals the base.
+// Signed override (-1 reveals the base, +1 buries it). potential is the uncarved footprint, so holes reveal the base.
 float SDBurialBlend(float potential, float remaining, float fade)
 {
 	if (potential <= 0.0)

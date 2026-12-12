@@ -12,12 +12,12 @@ float RaiseFadeAt(float2 worldPosition)
 	return SDBlanketFade(worldPosition - float2(OriginCell.xy) * Control.z, BlanketFade);
 }
 
-// Unknown cells are not evidence of melted snow (e.g. during grid scrolling).
 bool SDRaiseCellInside(int2 inside)
 {
 	return MaterialOrigin.w > 0.5 && all(inside >= 0) && all(inside < BLANKET_TEXELS - 1);
 }
 
+// Unknown cells are not evidence of melted snow (e.g. during grid scrolling).
 float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, SDMaterial material, out bool known, out float procedural)
 {
 	precise float2 cell = worldPosition * (1.0 / BLANKET_CELL);

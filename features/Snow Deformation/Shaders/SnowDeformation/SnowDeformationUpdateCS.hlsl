@@ -64,6 +64,13 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	return length(normalized) * halfLength;
 }
 
+float RimHeightAt(float height, float distance, float halfLength, float rimSpan)
+{
+	const float u = (distance - halfLength) / (distance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
+	const float bump = saturate(1.0 - u * u);
+	return height * bump * bump;
+}
+
 float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, float halfLength, float rimSpan, float rimHeight, float stampDepth, float rimNoise, float churn)
 {
 	const float weight = SDMaterialWeight(material, kind);
@@ -74,9 +81,7 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	const float groundPress = 1.0 - smoothstep(halfLength * GroundShoulder[kind], halfLength, groundDistance);
 	float groundRim = 0.0;
 	if (rimHeight > 0.0 && rimSpan > 0.0) {
-		const float u = (groundDistance - halfLength) / (groundDistance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
-		const float bump = saturate(1.0 - u * u);
-		groundRim = rimHeight * bump * bump;
+		groundRim = RimHeightAt(rimHeight, groundDistance, halfLength, rimSpan);
 	}
 	return weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
 						stampDepth * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
@@ -248,9 +253,7 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 		const float rimSpan = halfLength * Shape.x;
 		[branch] if (shape.w > 0.0 && rimSpan > 0.0)
 		{
-			const float u = (distance - halfLength) / (distance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
-			const float bump = saturate(1.0 - u * u);
-			rim = shape.w * bump * bump;
+			rim = RimHeightAt(shape.w, distance, halfLength, rimSpan);
 		}
 
 		if (!noiseReady) {
