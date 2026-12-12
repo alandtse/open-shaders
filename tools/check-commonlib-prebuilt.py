@@ -2,6 +2,7 @@
 """Fail when CommonLib's prebuilt bundle would be rejected: submodule off a release tag, or spdlog differing from CommonLib's."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -54,8 +55,16 @@ def spdlog_mismatch(ours, theirs):
     )
 
 
+GIT_REPOSITORY_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def git_env():
+    """Return the environment without the variables that make Git ignore cwd."""
+    return {name: value for name, value in os.environ.items() if name not in GIT_REPOSITORY_VARIABLES}
+
+
 def git(*args, cwd=SUBMODULE):
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(["git", *args], cwd=cwd, env=git_env(), capture_output=True, text=True)
     return result.returncode, result.stdout.strip()
 
 
