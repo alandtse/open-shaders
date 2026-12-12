@@ -18,6 +18,7 @@ struct GrassCollision;
 struct GrassLighting;
 struct FoliageLighting;
 struct GrassOptimizations;
+struct GPUParticles;
 struct HairSpecular;
 struct HorizonFix;
 struct IBL;
@@ -132,6 +133,7 @@ namespace globals
 		extern GrassLighting grassLighting;
 		extern FoliageLighting foliageLighting;
 		extern GrassOptimizations grassOptimizations;
+		extern GPUParticles gpuParticles;
 		extern HairSpecular hairSpecular;
 		extern HorizonFix horizonFix;
 		extern IBL ibl;

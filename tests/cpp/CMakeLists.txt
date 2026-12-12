@@ -87,6 +87,11 @@ add_executable(
     test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
+    test_gpuparticles_slab.cpp
+    test_gpuparticles_kernel.cpp
+    test_gpuparticles_emission.cpp
+    test_gpuparticles_frameplan.cpp
+    test_gpuparticles_emitterini.cpp
     test_mathutils.cpp
     test_preset_helpers.cpp
     test_snowcover_math.cpp
