@@ -8,15 +8,15 @@ namespace DevBenchBridge::ToolSpecs
 		R"(Devbench-registered one-shot commands and read-only queries -- the imperative/derived-state counterpart to openshaders.feature's settings get/set. A feature exposes these via FEATURE_COMMAND/FEATURE_QUERY in its Feature::RegisterUxActions() override (see Utils/DevBenchUx.h); )"
 		R"(every feature also gets two built-in queries for free: matchesPerformanceProfile and profilePreviewText (params: profile=performance|balanced|quality), )"
 		R"(mirroring Feature::MatchesPerformanceProfile/GetProfilePreviewText so a profile button's highlighted/tooltip state is readable without re-deriving it from raw settings. Upscaling runtimeUpgradeStatus reports device-query/context-confirmed runtime upgrade availability, provider identity, boot selection, last dispatched path and failure reason. Action-dispatched. listCommands/listQueries: params shortName, )"
-		R"(returns [{name,description,executionThread}], where executionThread is main or render. Actions default to main; FEATURE_RENDER_COMMAND/FEATURE_RENDER_QUERY opt into the render thread that owns UI and preset state. invokeCommand: params shortName, name, args (object, optional) -- queued onto the registered owner thread, fire-and-forget. )"
+		R"(returns [{name,description}]. invokeCommand: params shortName, name, args (object, optional) -- queued onto the render thread, fire-and-forget. )"
 		R"(SkySync skyNorth reports the cell and applied sky rotations and the world-space sun direction. LightLimitFix reloadShadowMeshExclusions rereads point-light NIF lists. Its shadowMeshExclusions query reports loaded files, invalid files, unresolved models and skipped draws. )"
-		R"(invokeQuery: params shortName, name, args (object, optional) -- waits up to 5000ms for that owner thread and returns the result. Unknown shortName/name returns a plain error, never a crash. SceneManager queries presets and presetSceneSettings expose startup activation, Base Settings priority including disabled packs, and selected scene values; commands managePreset, copyPresetSettings, copyPresetRecords and deletePresetSettings use the Presets page backend. InteriorSun query windowShadows reports previewAllocated and the displayed previewCascades. Wind command setTreeBendEnabled takes mesh (string) and enabled (boolean), changing broad bending independently of leaf flutter.")"
+		R"(invokeQuery: params shortName, name, args (object, optional) -- waits up to 5000ms for the render thread and returns the result. Unknown shortName/name returns a plain error, never a crash. SceneManager queries presets and presetSceneSettings expose startup activation, Base Settings priority including disabled packs, and selected scene values; commands managePreset, copyPresetSettings, copyPresetRecords and deletePresetSettings use the Presets page backend. InteriorSun query windowShadows reports previewAllocated and the displayed previewCascades. Wind command setTreeBendEnabled takes mesh (string) and enabled (boolean), changing broad bending independently of leaf flutter.")"
 		R"(,"inputSchema":{
 	"type": "object",
 	"properties": {
 		"action": {
 			"type": "string",
-			"description": "List registered owner-thread metadata, queue a command, or wait for an owner-thread query.",
+			"description": "List registered actions, queue a command, or wait for a query; both run on the render thread.",
 			"enum": ["listCommands","listQueries","invokeCommand","invokeQuery"]
 		},
 		"shortName": {"type":"string"},
