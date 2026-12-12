@@ -107,7 +107,15 @@ namespace ScreenSpacePhysicalParticles
 		entry.bones.clear();
 		entry.nativeCapsules = entry.approximatedShapes = 0;
 		const float unit = RE::bhkWorld::GetWorldScaleInverse();
-		const auto point = [](const RE::hkVector4& v) { return RE::NiPoint3{ v.quad.m128_f32[0], v.quad.m128_f32[1], v.quad.m128_f32[2] }; };
+		const auto lanes = [](const RE::hkVector4& v) {
+			alignas(16) std::array<float, 4> values;
+			_mm_store_ps(values.data(), v.quad);
+			return values;
+		};
+		const auto point = [&](const RE::hkVector4& v) {
+			const auto values = lanes(v);
+			return RE::NiPoint3{ values[0], values[1], values[2] };
+		};
 		RE::BSVisit::TraverseScenegraphObjects(entry.root.get(), [&](RE::NiAVObject* bone) {
 			using Control = RE::BSVisit::BSVisitControl;
 			auto* collision = bone->collisionObject ? bone->collisionObject->AsBhkNiCollisionObject() : nullptr;
@@ -164,8 +172,8 @@ namespace ScreenSpacePhysicalParticles
 			                    std::abs(axis.y) <= std::abs(axis.z)                                         ? RE::NiPoint3{ 0, 1, 0 } :
 			                                                                                                   RE::NiPoint3{ 0, 0, 1 };
 			if (const auto* transformed = skyrim_cast<const RE::bhkRigidBodyT*>(wrapper)) {
-				const auto& q = transformed->rotation.vec.quad;
-				const RE::NiQuaternion rotation{ q.m128_f32[3], q.m128_f32[0], q.m128_f32[1], q.m128_f32[2] };
+				const auto q = lanes(transformed->rotation.vec);
+				const RE::NiQuaternion rotation{ q[3], q[0], q[1], q[2] };
 				const auto matrix = rotation.ToRotation();
 				const auto translation = point(transformed->translation) * unit;
 				capsule.a = matrix * capsule.a + translation;
@@ -362,8 +370,8 @@ namespace ScreenSpacePhysicalParticles
 				expand(capsule.previousA);
 				expand(capsule.previousB);
 			};
-			output.minimum = { FLT_MAX, FLT_MAX, FLT_MAX };
-			output.maximum = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			output.minimum = float3{ FLT_MAX, FLT_MAX, FLT_MAX };
+			output.maximum = float3{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
 			output.capsuleCount = static_cast<std::uint32_t>(next.bones.size());
 			for (unsigned capsule = 0; capsule < next.bones.size(); ++capsule) {
 				const auto& source = next.bones[capsule];

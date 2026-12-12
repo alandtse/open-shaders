@@ -201,7 +201,7 @@ namespace ScreenSpacePhysicalParticles
 		constants.airDensity = std::clamp(settings.airDensity, 0.1F, 5.0F);
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			const auto& captured = cascades[index];
-			constants.originsCellSizes[index] = { captured.origin.x, captured.origin.y, captured.origin.z, captured.cellSize };
+			constants.originsCellSizes[index] = float4{ captured.origin.x, captured.origin.y, captured.origin.z, captured.cellSize };
 		}
 		samplingCB->Update(constants);
 		constants.enabled = 0;
@@ -349,14 +349,14 @@ namespace ScreenSpacePhysicalParticles
 		constants.deltaTime = a_delta;
 		constants.damping = settings.velocityHalfLife > 0.0F ? std::exp2(-a_delta / settings.velocityHalfLife) : 1.0F;
 		constants.maximumSpeed = std::clamp(settings.maximumSpeed, 1.0F, 14000.0F);
-		constants.ambientVelocity = { ambientVelocity.x, ambientVelocity.y, ambientVelocity.z, 0.0F };
-		constants.ambientGusts = { std::clamp(settings.ambientGustStrength, 0.0F, 1.0F),
+		constants.ambientVelocity = float4{ ambientVelocity.x, ambientVelocity.y, ambientVelocity.z, 0.0F };
+		constants.ambientGusts = float4{ std::clamp(settings.ambientGustStrength, 0.0F, 1.0F),
 			1.0F / std::clamp(settings.ambientGustScale, 700.0F, 14000.0F), coreAmbientScale, coreTransientScale };
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			const auto& previous = cascades[index];
-			constants.previousOrigins[index] = { previous.origin.x, previous.origin.y, previous.origin.z, previous.cellSize };
+			constants.previousOrigins[index] = float4{ previous.origin.x, previous.origin.y, previous.origin.z, previous.cellSize };
 			const auto& destination = a_voxels.Cascade(index);
-			constants.currentOrigins[index] = { destination.origin.x, destination.origin.y, destination.origin.z, destination.cellSize };
+			constants.currentOrigins[index] = float4{ destination.origin.x, destination.origin.y, destination.origin.z, destination.cellSize };
 		}
 		return constants;
 	}

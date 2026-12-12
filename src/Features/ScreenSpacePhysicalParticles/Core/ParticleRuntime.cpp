@@ -261,7 +261,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		for (std::uint32_t profileID = 0; profileID < simulationProfiles.size(); ++profileID) {
 			auto& profile = simulationProfiles[profileID];
-			profile.acceleration = { 0.0F, 0.0F, -180.0F };
+			profile.acceleration = float3{ 0.0F, 0.0F, -180.0F };
 			profile.drag = 0.12F;
 			profile.restitution = 0.42F;
 			profile.friction = 0.18F;
@@ -2009,7 +2009,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		static constexpr std::array<float, 4> lateralOffsets{ -24.0F, -8.0F, 8.0F, 0.0F };
 		for (std::uint32_t index = 0; index < requests.size(); ++index) {
 			requests[index] = base;
-			requests[index].origin = {
+			requests[index].origin = float3{
 				a_origin.x + base.right.x * lateralOffsets[index],
 				a_origin.y + base.right.y * lateralOffsets[index],
 				a_origin.z + base.right.z * lateralOffsets[index]
@@ -2363,7 +2363,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		                           0U;
 		if (auto* player = globals::game::player) {
 			const auto p = player->GetPosition();
-			constants.actorCollisionSphere = { p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCollisionRadius };
+			constants.actorCollisionSphere = float4{ p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCollisionRadius };
 		}
 		constants.solidCenter = heightField.Center();
 		constants.solidHalfExtent = heightField.HalfExtent();
@@ -2772,7 +2772,7 @@ namespace ScreenSpacePhysicalParticles::Core
 					slot.restingInputs->UpdateRestingInputs(resting);
 				const auto collision = BuildCollisionFrameConstants();
 				resting.waterAvailable = collision.waterHeightAvailable;
-				resting.waterMapping = { collision.waterCenter.x, collision.waterCenter.y, collision.waterHalfExtent, collision.waterTexelSize };
+				resting.waterMapping = float4{ collision.waterCenter.x, collision.waterCenter.y, collision.waterHalfExtent, collision.waterTexelSize };
 				globals::features::unifiedWater.GetFlowmapMapping(resting.flowMapping.x, resting.flowMapping.y, resting.flowMapping.z, resting.flowMapping.w);
 				restingCB->Update(resting);
 				ID3D11Buffer* restingConstants = restingCB->CB();

@@ -612,7 +612,7 @@ namespace ScreenSpacePhysicalParticles
 		a_context.sceneKey =
 			a_context.interior || !a_context.worldspace ? a_context.cellKey : a_context.worldspaceKey;
 		const float scrollStep = std::max(dimension / 128U, 1U) * kSolidWorldUnitsPerTexel;
-		a_context.nextCenter = {
+		a_context.nextCenter = float2{
 			std::floor(a_context.playerPosition.x / scrollStep) * scrollStep,
 			std::floor(a_context.playerPosition.y / scrollStep) * scrollStep
 		};
@@ -1283,7 +1283,7 @@ namespace ScreenSpacePhysicalParticles
 		lastWaterSnapshotRevision = 0;
 		ready = false;
 		waterReady = false;
-		center = {};
+		center = float2{};
 		halfExtent = static_cast<float>(dimension) * kSolidWorldUnitsPerTexel * 0.5F;
 		topZ = 0.0F;
 		bottomZ = 0.0F;
@@ -1300,7 +1300,7 @@ namespace ScreenSpacePhysicalParticles
 		captureFrame = {};
 		recaptureRequested = false;
 		worldRootUnavailableLogged = false;
-		waterCenter = {};
+		waterCenter = float2{};
 		waterHalfExtent = kExteriorHalfExtent;
 		lastInterior = false;
 		hasCaptureAnchor = false;

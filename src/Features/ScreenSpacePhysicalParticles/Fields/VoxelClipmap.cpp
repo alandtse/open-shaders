@@ -155,7 +155,7 @@ namespace ScreenSpacePhysicalParticles
 			next.height = RequestedHeight(i);
 			next.cellSize = settings.cellSizes[i];
 			const float half = next.dimension * 0.5F;
-			next.origin = { (std::floor(a_playerPosition.x / next.cellSize) - half) * next.cellSize,
+			next.origin = float3{ (std::floor(a_playerPosition.x / next.cellSize) - half) * next.cellSize,
 				(std::floor(a_playerPosition.y / next.cellSize) - half) * next.cellSize,
 				(std::floor(a_playerPosition.z / next.cellSize + 0.5F) - next.height * 0.5F) * next.cellSize };
 			EnsureVolume(i, next.dimension, next.height);

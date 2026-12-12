@@ -69,9 +69,9 @@ namespace ScreenSpacePhysicalParticles
 		const float pitch = debugPitch * (std::numbers::pi_v<float> / 180.0F);
 		const float horizontal = std::cos(pitch) * debugStrength;
 		WindField::Emitter emitter{};
-		emitter.position = { position.x, position.y, position.z + kDebugEmitterChestHeightUnits };
+		emitter.position = float3{ position.x, position.y, position.z + kDebugEmitterChestHeightUnits };
 		emitter.radius = debugRadius;
-		emitter.acceleration = {
+		emitter.acceleration = float3{
 			std::sin(yaw) * horizontal, std::cos(yaw) * horizontal,
 			std::sin(pitch) * debugStrength
 		};
@@ -91,7 +91,7 @@ namespace ScreenSpacePhysicalParticles
 			float speed{};
 			if (outdoors && globals::features::wind.GetPublishedAmbientWind(direction, speed) && std::isfinite(speed)) {
 				const float velocity = speed * multiplier * WindField::kUnitsPerSecondPerFieldSpeed;
-				ambientVelocity = { direction.x * velocity, direction.y * velocity, 0.0F };
+				ambientVelocity = float3{ direction.x * velocity, direction.y * velocity, 0.0F };
 			}
 			field.SetAmbientWind(ambientVelocity);
 			return;
@@ -104,7 +104,7 @@ namespace ScreenSpacePhysicalParticles
 			const float speed = ambientIntensity * std::clamp(ambientWindMaximum, 0.0F, 20.0F) *
 			                    std::clamp(ambientWindMultiplier, 0.0F, 5.0F) * WindField::kUnitsPerMeter;
 			// Sky windAngle is CCW from +X, the same direction the engine moves rain and snow.
-			ambientVelocity = { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed, 0.0F };
+			ambientVelocity = float3{ std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed, 0.0F };
 		}
 		field.SetAmbientWind(ambientVelocity);
 	}

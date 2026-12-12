@@ -506,7 +506,7 @@ void PhysicalSnow::UpdateEmitter()
 		kSectorBackground
 	};
 	if (!std::isfinite(sector.y) || !std::isfinite(sector.z))
-		sector = { 0.0F, RE::NI_PI, 1.0F, 1.0F };
+		sector = float4{ 0.0F, RE::NI_PI, 1.0F, 1.0F };
 	const float yawChange = std::abs(std::remainder(sector.x - viewSector.x, 2.0F * RE::NI_PI));
 	const bool turned = yawChange > kSectorUpdateRadians || std::abs(sector.y - viewSector.y) > kSectorUpdateRadians ||
 	                    std::abs(sector.z - viewSector.z) > 0.02F;
@@ -520,18 +520,18 @@ void PhysicalSnow::UpdateEmitter()
 
 	EmitterDesc desc{};
 	desc.origin = targetCenter;
-	desc.forward = { 0.0F, 0.0F, -1.0F };
-	desc.right = { 1.0F, 0.0F, 0.0F };
-	desc.vertical = { 0.0F, 1.0F, 0.0F };
+	desc.forward = float3{ 0.0F, 0.0F, -1.0F };
+	desc.right = float3{ 1.0F, 0.0F, 0.0F };
+	desc.vertical = float3{ 0.0F, 1.0F, 0.0F };
 	desc.seed = 0x5A0F411U;
 	desc.particleTemplate = particleTemplate;
 	desc.emissionProfile = emissionProfile;
-	desc.boundsMin = {
+	desc.boundsMin = float3{
 		targetCenter.x - radius,
 		targetCenter.y - radius,
 		position.z
 	};
-	desc.boundsMax = {
+	desc.boundsMax = float3{
 		targetCenter.x + radius,
 		targetCenter.y + radius,
 		targetCenter.z
@@ -605,10 +605,10 @@ void PhysicalSnow::EarlyPrepass()
 		using namespace ScreenSpacePhysicalParticles::Core;
 		BurstRequestGPU request{};
 		const auto position = burstOrigin.value_or(player->GetPosition() + RE::NiPoint3{ 0, 0, player->GetHeight() + 50 });
-		request.origin = { position.x, position.y, position.z };
-		request.forward = { 0, 0, -1 };
-		request.right = { 1, 0, 0 };
-		request.vertical = { 0, 1, 0 };
+		request.origin = float3{ position.x, position.y, position.z };
+		request.forward = float3{ 0, 0, -1 };
+		request.right = float3{ 1, 0, 0 };
+		request.vertical = float3{ 0, 1, 0 };
 		request.count = 256;
 		request.particleTemplate = particleTemplate;
 		request.ownerFeature = ownerFeature;
@@ -619,8 +619,8 @@ void PhysicalSnow::EarlyPrepass()
 		request.radius = { { 3, 3 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
 		request.opacity = { { 1, 1 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
 		request.spawnShape = static_cast<std::uint32_t>(EmitterShape::kBox);
-		request.spawnBoundsMin = { position.x - 30, position.y - 30, request.origin.z };
-		request.spawnBoundsMax = { position.x + 30, position.y + 30, request.origin.z };
+		request.spawnBoundsMin = float3{ position.x - 30, position.y - 30, request.origin.z };
+		request.spawnBoundsMax = float3{ position.x + 30, position.y + 30, request.origin.z };
 		(void)runtime.QueueBurst(request);
 	}
 	const auto* worldspace = cell ? cell->GetRuntimeData().worldSpace : nullptr;

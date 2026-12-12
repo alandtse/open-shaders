@@ -390,14 +390,14 @@ namespace ScreenSpacePhysicalParticles
 		recaptureRequested = false;
 
 		const auto position = player->GetPosition();
-		captureActorPosition = { position.x, position.y, position.z };
+		captureActorPosition = float3{ position.x, position.y, position.z };
 		const auto& renderCameraPosition = globals::game::frameBufferCached.GetCameraPosAdjust();
 		if (!std::isfinite(renderCameraPosition.x) ||
 			!std::isfinite(renderCameraPosition.y) ||
 			!std::isfinite(renderCameraPosition.z)) {
 			return;
 		}
-		origin = {
+		origin = float3{
 			renderCameraPosition.x,
 			renderCameraPosition.y,
 			renderCameraPosition.z
@@ -504,8 +504,8 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::Reset() noexcept
 	{
-		origin = {};
-		captureActorPosition = {};
+		origin = float3{};
+		captureActorPosition = float3{};
 		capturedGeometryCount = 0;
 		capturedTerrainCount = 0;
 		capturedStaticCount = 0;

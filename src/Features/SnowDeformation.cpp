@@ -4095,10 +4095,10 @@ void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a
 	drawConstants->Update(params);
 
 	HeightOverlayParams overlayParams{};
-	overlayParams.OverlayCenter = { a_context.centerX, a_context.centerY };
+	overlayParams.OverlayCenter = float2{ a_context.centerX, a_context.centerY };
 	overlayParams.OverlayHalfExtent = a_context.halfExtent;
 	overlayParams.OverlayTexelSize = a_context.texelSize;
-	overlayParams.FineOrigin = { static_cast<float>(originX), static_cast<float>(originY) };
+	overlayParams.FineOrigin = float2{ static_cast<float>(originX), static_cast<float>(originY) };
 	overlayParams.OverlayDimension = a_context.dimension;
 	overlayParams.MissingHeight = a_context.missingHeight;
 	heightOverlayConstants->Update(overlayParams);

@@ -159,7 +159,7 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 	ScreenSpacePhysicalParticles::Core::RestingInputs water{};
 	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	water.waterAvailable = height.WaterReady();
-	water.waterMapping = { height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
+	water.waterMapping = float4{ height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
 	water.flowSpeed = owner.activeSettings.waterFlowSpeed;
 	globals::features::unifiedWater.GetFlowmapMapping(water.flowMapping.x, water.flowMapping.y, water.flowMapping.z, water.flowMapping.w);
 	waterInputs->Update(water);
