@@ -45,6 +45,7 @@ namespace GrassWindSpring
 		float FlutterWaveScale;
 		float TransientResponseRadians;
 		float TransientFlutterHalfLife;
+		float AmbientRippleScale;
 	};
 
 	float EvaluateFlutterAmplitudeMultiplier(float windSpeed)

@@ -132,6 +132,8 @@ void Wind::SanitizeSettings(Settings& a_settings)
 		kWindFieldGustAdvectionMultiplierMin, kWindFieldGustAdvectionMultiplierMax, defaults.windFieldGustAdvectionMultiplier);
 	a_settings.windFieldGustCoverage = Util::ClampFinite(a_settings.windFieldGustCoverage,
 		kWindFieldGustCoverageMin, kWindFieldGustCoverageMax, defaults.windFieldGustCoverage);
+	a_settings.windFieldStormStrength = Util::ClampFinite(a_settings.windFieldStormStrength,
+		kWindFieldStormStrengthMin, kWindFieldStormStrengthMax, defaults.windFieldStormStrength);
 	a_settings.windFieldGustEdgeSoftness = Util::ClampFinite(a_settings.windFieldGustEdgeSoftness,
 		kWindFieldGustEdgeSoftnessMin, kWindFieldGustEdgeSoftnessMax, defaults.windFieldGustEdgeSoftness);
 	a_settings.windFieldGustDistortionStrength = Util::ClampFinite(a_settings.windFieldGustDistortionStrength,
@@ -187,6 +189,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	windFieldGustAdvectionMultiplier,
 	windFieldGustAdvectionResponse,
 	windFieldGustCoverage,
+	windFieldStormStrength,
 	windFieldGustEdgeSoftness,
 	enableWindFieldGustDistortion,
 	windFieldGustDistortionStrength,
@@ -213,7 +216,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	grassWindFlutterFrequency,
 	grassWindFlutterGustInfluence,
 	grassWindFlutterWaveScale,
-	grassWindFlutterAmplitudeResponse)
+	grassWindFlutterAmplitudeResponse,
+	grassWindStormRipple)
 
 void Wind::SetTreeWindTestEnabled(bool a_enabled)
 {
@@ -237,6 +241,12 @@ json Wind::GetDiagnostics()
 {
 	const auto [universalOverrideEnabled, universalValues] = TreeWindPatcher::GetUniversalOverride();
 	return json{
+		{ "windStorminess", windStorminess },
+		{ "windFieldStormStrength", settings.windFieldStormStrength },
+		{ "grassWindStormRipple", settings.grassWindStormRipple },
+		{ "windGustCoverageContrastLow", windFieldTuning.contrastLow },
+		{ "windGustCoverageContrastHigh", windFieldTuning.contrastHigh },
+		{ "windGustAmplitude", windFieldTuning.gustAmplitude },
 		{ "treeWindRuleCount", TreeWindPatcher::GetRuleCount() },
 		{ "treeWindUnsavedRuleCount", TreeWindPatcher::GetUnsavedRuleCount() },
 		{ "treeWindConflictingFiles", TreeWindPatcher::GetConflictingFiles() },
@@ -276,6 +286,17 @@ json Wind::GetDiagnostics()
 
 void Wind::RegisterUxActions()
 {
+	FEATURE_COMMAND("setStormResponse",
+		"Set how weather storminess shapes wind. Optional args: strength (0-1, 0 disables storm gusts) and grassRipple (0-1, share of grass ripple left between gusts in a full storm).",
+		[](Feature* feature, const json& args) {
+			auto* wind = static_cast<Wind*>(feature);
+			if (args.contains("strength") && args["strength"].is_number())
+				wind->settings.windFieldStormStrength = Util::ClampFinite(args["strength"].get<float>(),
+					kWindFieldStormStrengthMin, kWindFieldStormStrengthMax, wind->settings.windFieldStormStrength);
+			if (args.contains("grassRipple") && args["grassRipple"].is_number())
+				wind->settings.grassWindStormRipple = Util::ClampFinite(args["grassRipple"].get<float>(),
+					kGrassWindStormRippleMin, kGrassWindStormRippleMax, wind->settings.grassWindStormRipple);
+		});
 	FEATURE_COMMAND("setGrassTransientBendStrength",
 		"Set grass transient bend strength from 0 to 180 degrees per unit, independently of ambient bending. Args: strength (number).",
 		[](Feature* feature, const json& args) {
@@ -578,6 +599,7 @@ void Wind::RestoreCurrentPageDefaultSettings()
 		settings.windFieldGustAdvectionMultiplier = defaults.windFieldGustAdvectionMultiplier;
 		settings.windFieldGustAdvectionResponse = defaults.windFieldGustAdvectionResponse;
 		settings.windFieldGustCoverage = defaults.windFieldGustCoverage;
+		settings.windFieldStormStrength = defaults.windFieldStormStrength;
 		settings.windFieldGustEdgeSoftness = defaults.windFieldGustEdgeSoftness;
 		settings.enableWindFieldGustDistortion = defaults.enableWindFieldGustDistortion;
 		settings.windFieldGustDistortionStrength = defaults.windFieldGustDistortionStrength;
@@ -614,13 +636,14 @@ void Wind::RestoreCurrentPageDefaultSettings()
 
 std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 {
-	static constexpr std::array<std::string_view, 12> windFieldKeys{
+	static constexpr std::array<std::string_view, 13> windFieldKeys{
 		"windFieldGustScale",
 		"windFieldGustCrosswindScale",
 		"windFieldGustAmplitude",
 		"windFieldGustAdvectionMultiplier",
 		"windFieldGustAdvectionResponse",
 		"windFieldGustCoverage",
+		"windFieldStormStrength",
 		"windFieldGustEdgeSoftness",
 		"enableWindFieldGustDistortion",
 		"windFieldGustDistortionStrength",
@@ -644,7 +667,7 @@ std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 		"treeTransientSpringFrequency",
 		"treeTransientSpringDamping"
 	};
-	static constexpr std::array<std::string_view, 21> grassKeys{
+	static constexpr std::array<std::string_view, 22> grassKeys{
 		"grassTransientBendStrength",
 		"grassTransientFlutterHalfLife",
 		"grassTransientFlutterStrength",
@@ -665,7 +688,8 @@ std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 		"grassWindFlutterFrequency",
 		"grassWindFlutterGustInfluence",
 		"grassWindFlutterWaveScale",
-		"grassWindFlutterAmplitudeResponse"
+		"grassWindFlutterAmplitudeResponse",
+		"grassWindStormRipple"
 	};
 
 	switch (uiState.activeSettingsPage) {
@@ -804,6 +828,7 @@ void Wind::UpdateWindEffects(float a_frameTime)
 
 void Wind::OnSceneTransitionReset(bool)
 {
+	snapWindStorminess = true;
 	for (auto& effect : windEffects)
 		effect->Reset();
 }
