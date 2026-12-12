@@ -64,6 +64,13 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	return length(normalized) * halfLength;
 }
 
+float RimHeightAt(float height, float distance, float halfLength, float rimSpan)
+{
+	const float u = (distance - halfLength) / (distance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
+	const float bump = saturate(1.0 - u * u);
+	return height * bump * bump;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex) {
 	const int4 entry = TileList[groupID.y];
 	const uint2 slot = uint2(entry.x & 0xFF, (entry.x >> 8) & 0xFF);
@@ -183,9 +190,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		const float rimSpan = halfLength * Shape.x;
 		[branch] if (shape.w > 0.0 && rimSpan > 0.0)
 		{
-			const float u = (distance - halfLength) / (distance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
-			const float bump = saturate(1.0 - u * u);
-			rim = shape.w * bump * bump;
+			rim = RimHeightAt(shape.w, distance, halfLength, rimSpan);
 		}
 
 		if (!noiseReady) {
@@ -220,9 +225,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 				const float groundPress = 1.0 - smoothstep(halfLength * GroundShoulder[kind], halfLength, groundDistance);
 				float groundRim = 0.0;
 				if (shape.w > 0.0 && rimSpan > 0.0) {
-					const float u = (groundDistance - halfLength) / (groundDistance >= halfLength ? 2.0 * rimSpan : 0.5 * rimSpan);
-					const float bump = saturate(1.0 - u * u);
-					groundRim = shape.w * bump * bump;
+					groundRim = RimHeightAt(shape.w, groundDistance, halfLength, rimSpan);
 				}
 				terrainProfile += weight * (groundRim * response.z * max(1.0 + Shape.y * GroundRimNoise[kind] * rimNoise, 0.0) -
 											   stamp.w * groundPress * response.x * max(1.0 + Shape.z * GroundChurn[kind] * churn, 0.0));
