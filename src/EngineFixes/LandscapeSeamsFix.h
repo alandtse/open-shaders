@@ -3,6 +3,7 @@
 #include "EngineFix.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
@@ -66,8 +67,10 @@ struct LandscapeSeamsFix : EngineFix
 	};
 	static_assert(sizeof(QuadData) == 96);
 
+	struct Healed;
 	struct Resources
 	{
+		std::shared_ptr<const Healed> materialWeights;
 		winrt::com_ptr<ID3D11ShaderResourceView> weights;
 		winrt::com_ptr<ID3D11ShaderResourceView> data;
 		std::array<std::array<RE::NiSourceTexturePtr, TexturesPerExtra>, MaxExtraLayers> extras;
@@ -101,6 +104,9 @@ struct LandscapeSeamsFix : EngineFix
 	bool IsBlended(RE::BSGeometry* a_geometry);
 	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124. Render thread only, before the draw. */
 	void Bind(RE::BSGeometry* a_geometry);
+	/** @brief Returns the published, rendered seam weights for a loaded quad. */
+	std::shared_ptr<const Healed> GetMaterialWeights(const QuadKey& a_key);
+	uint64_t GetMaterialRevision() const { return materialRevision.load(std::memory_order_acquire); }
 	/** @brief Reads a newly set up land record's quads and rebuilds them and their neighbours. */
 	void TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land);
 
@@ -111,6 +117,7 @@ private:
 	std::shared_ptr<Resources> CreateResources(const Healed& a_healed) const;
 	void Rebuild(const std::vector<QuadKey>& a_keys);
 
+	std::atomic_uint64_t materialRevision{ 0 };
 	std::shared_mutex mutex;
 	std::unordered_map<QuadKey, Quad, QuadKeyHash> quads;
 	std::unordered_map<RE::BSGeometry*, QuadKey> loadedQuads;

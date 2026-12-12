@@ -30,6 +30,7 @@
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
+#include "Features/UnifiedWater.h"
 #include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/WetnessEffects.h"
@@ -101,5 +102,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralAurora.GetCommonBufferData(),
+		globals::features::unifiedWater.GetRuntimeData(),
 		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

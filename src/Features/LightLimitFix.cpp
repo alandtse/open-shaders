@@ -1147,10 +1147,10 @@ bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 
 void LightLimitFix::RegisterUxActions()
 {
-	FEATURE_RENDER_COMMAND("reloadShadowMeshExclusions",
+	FEATURE_COMMAND("reloadShadowMeshExclusions",
 		"Reload every JSON file in LightLimitFix/ShadowMeshExclusions and refresh point-light shadows. Params: none.",
 		[](Feature*, const json&) { ShadowMeshExclusions::Reload(); });
-	FEATURE_RENDER_QUERY("shadowMeshExclusions",
+	FEATURE_QUERY("shadowMeshExclusions",
 		"Lists point-light shadow mesh exclusions by JSON filename, invalid files, unresolved NIFs, and cumulative skipped shadow draws. Params: none.",
 		[](const Feature*, const json&) { return ShadowMeshExclusions::Inspect(); });
 	FEATURE_COMMAND("forcePassGuardTrips",
@@ -1270,6 +1270,8 @@ void LightLimitFix::UpdateLights()
 						Feature::ApplyPointLightColorOverrides(light.color);
 
 						SetPointLightTypeFlags(light, bsLight);
+						if (!bsLight->affectWater)
+							light.lightFlags.set(LightFlags::NoWater);
 						light.fade *= bsLight->lodDimmer;
 						const bool isPortalStrict = !IsGlobalLight(bsLight);
 
@@ -1306,6 +1308,8 @@ void LightLimitFix::UpdateLights()
 					Feature::ApplyPointLightColorOverrides(light.color);
 
 					SetPointLightTypeFlags(light, shadowLight);
+					if (!shadowLight->affectWater)
+						light.lightFlags.set(LightFlags::NoWater);
 					light.fade *= shadowLight->lodDimmer;
 
 					if (!IsGlobalLight(shadowLight)) {

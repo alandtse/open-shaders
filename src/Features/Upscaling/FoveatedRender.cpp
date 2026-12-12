@@ -268,9 +268,14 @@ float FoveatedRender::GetRenderScaleForQuality(uint qualityMode)
 
 bool FoveatedRender::IsPresetCompatibleWithMode(uint presetIndex) const
 {
+	return IsPresetCompatibleWithMode(presetIndex, GetDlssMode());
+}
+
+bool FoveatedRender::IsPresetCompatibleWithMode(uint presetIndex, DlssMode mode)
+{
 	// Preset indices: 0=Default, 1=J, 2=K, 3=L, 4=M, 5=F
 	// Faster mode: J(1) and K(2) are incompatible.
-	if (GetDlssMode() == DlssMode::kFaster) {
+	if (mode == DlssMode::kFaster) {
 		return presetIndex != 1 && presetIndex != 2;
 	}
 	return true;

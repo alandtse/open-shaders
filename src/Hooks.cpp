@@ -732,7 +732,7 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 void Hooks::BSGraphics_SetDirtyStates::thunk(bool isCompute)
 {
 	func(isCompute);
-	globals::state->Draw();
+	globals::state->Draw(isCompute);
 	if (!isCompute) {
 		globals::state->BindVertexPermutationData();
 		VanillaBinding::BindDrawResources();

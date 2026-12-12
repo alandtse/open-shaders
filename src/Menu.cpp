@@ -52,6 +52,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/ActionRegistry.h"
 #include "Utils/ImGuiLayout.h"
 #include "Utils/MathUtils.h"
 #include "Utils/SettingsPatch.h"
@@ -1364,6 +1365,9 @@ void Menu::ProcessInputEventQueue()
 			logger::error("Render task failed (unknown)");
 		}
 	}
+	Util::Actions::Registry::GetSingleton().Pump([](std::string_view a_id, std::string_view a_what) {
+		logger::error("Plugin action {} failed: {}", a_id, a_what);
+	});
 
 	const int requestedSidebarVisibility = pendingSidebarVisibility.exchange(-1, std::memory_order_relaxed);
 	if (requestedSidebarVisibility != -1)
@@ -1473,7 +1477,7 @@ void Menu::ProcessInputEventQueue()
 					ew->AdjustFlySpeed(event.keyCode == 8 ? 1.0f : -1.0f);
 				}
 			} else if (flying) {
-				// Free camera uses the right mouse button to descend.
+				// Right-click exits play mode (alongside the CSEditorToggleKey combo); free camera uses it to descend.
 				if (ew->GetPreviewMode() == EditorWindow::PreviewMode::PlayMode && event.keyCode == ImGuiMouseButton_Right && event.IsPressed())
 					ew->ExitPreviewMode();
 			} else if (static_cast<int>(event.keyCode) < ImGuiMouseButton_COUNT) {
@@ -1501,7 +1505,7 @@ void Menu::ProcessInputEventQueue()
 				for (const auto& binding : HotkeyBindings()) {
 					const auto& combo = settings.*(editorPreview && binding.previewMember ? binding.previewMember : binding.member);
 					const bool isCombo = combo.size() > 1;
-					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(combo, key)) {
+					if (isCombo == combosOnly && InputCombo::MatchesKeyboardCombo(combo, key) && Util::Actions::Registry::GetSingleton().IsHotkeyEnabled(binding.key)) {
 						hotkeyConsumedEscape = RunHotkeyAction(binding) && binding.consumesEscape;
 						return true;
 					}

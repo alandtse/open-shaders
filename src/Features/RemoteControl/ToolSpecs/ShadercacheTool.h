@@ -5,7 +5,7 @@ namespace DevBenchBridge::ToolSpecs
 	/** Devbench descriptor JSON for openshaders.shadercache. {brand} is expanded at registration. */
 	inline constexpr const char* kShadercacheTool =
 		R"({"description":")"
-		R"(Manage {brand}' compiled shader cache. clear, deleteDisk, activeOnly, acceptRebuild, and discardPrevious are queued onto the main thread. restorePrevious queues onto the render thread, matching the UI and its saved configuration access. )"
+		R"(Manage {brand}' compiled shader cache. clear, deleteDisk, activeOnly, acceptRebuild, restorePrevious, and discardPrevious are queued onto the render thread, the same thread the menu buttons run them on. )"
 		R"(These queued operations are fire-and-forget. backgroundCompile and contentStore apply immediately on the calling (devbench listener) thread. clear: drop the IN-MEMORY cache only; )"
 		R"(with the disk cache enabled shaders can reload from the writable cache or the installed precompiled pack. deleteDisk: delete the writable disk caches, bypass the precompiled pack until restart, and drop the in-memory cache, )"
 		R"(forcing a full cold recompile (use this for compile benchmarks). activeOnly: the in-game 'smart clear' -- captures whatever shaders are on screen over two windows, )"
@@ -26,7 +26,7 @@ namespace DevBenchBridge::ToolSpecs
 	"properties": {
 		"action": {
 			"type": "string",
-			"description": "restorePrevious queues on render; other queued cache operations use main. backgroundCompile drops unstarted precompiles and switches to rendering-requested compilation. backgroundCompile, contentStore, and exportTrace run on the calling thread.",
+			"description": "Queued cache operations run on the render thread. backgroundCompile drops unstarted precompiles and switches to rendering-requested compilation. backgroundCompile, contentStore, and exportTrace run on the calling thread.",
 			"enum": [
 				"clear",
 				"deleteDisk",

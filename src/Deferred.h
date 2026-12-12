@@ -30,23 +30,16 @@ public:
 		float4x4 InvShadowProj[2];
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
-		// Focus shadow projection matrices, written by SCM each frame for the
-		// active FocusShadowActors (player + tracked NPCs, max 4). Each matrix
-		// projects world-space to the focus shadow's clip space; HLSL samples
-		// kSHADOWMAPS slice (4 + i) for matrix i to get the per-actor high-res
-		// shadow. FocusShadowCount in [0..4]; entries beyond it are ignored.
-		float4x4 FocusShadowProj[4];
-		uint FocusShadowCount;
 		float DistantEndSplit;
-		uint pad0[2];
+		uint pad0[3];
 		float4x4 DistantShadowProj;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
 	// Size guard catches silent layout drift between this and the HLSL mirror
 	// in ShadowSampling.hlsli; any size change here corrupts every uploaded
 	// directional shadow record so we want it to fail at compile time.
-	// 9 float4x4 (Shadow + Inv + Focus + Distant) + 2 float4 (splits + focus/distant data).
-	static_assert(sizeof(DirectionalShadowLightData) == 9 * sizeof(float4x4) + 2 * sizeof(float4),
+	// 5 float4x4 (Shadow + Inv + Distant) + 2 float4 (splits + distant split/pad).
+	static_assert(sizeof(DirectionalShadowLightData) == 5 * sizeof(float4x4) + 2 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from its HLSL mirrors in ShadowSampling.hlsli, "
 		"UpdateProbesCS.hlsl, and VolumetricFogLightScatteringCS.hlsl");
 	// The sizeof guard above only catches drift that changes total size, not field order --

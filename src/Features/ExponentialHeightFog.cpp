@@ -202,6 +202,7 @@ namespace
 void ExponentialHeightFog::RestoreDefaultSettings()
 {
 	settings = {};
+	disableInWorldMap = false;
 }
 
 void ExponentialHeightFog::LoadSettings(json& o_json)
@@ -212,18 +213,20 @@ void ExponentialHeightFog::LoadSettings(json& o_json)
 	settings.volumetricFogNoiseType = std::min(settings.volumetricFogNoiseType, kVolumetricNoiseTypeCount - 1u);
 	settings.vanillaFogStrength = std::clamp(std::isfinite(settings.vanillaFogStrength) ? settings.vanillaFogStrength : Settings{}.vanillaFogStrength, 0.0f, 4.0f);
 	settings.fogLightingInfluence = std::clamp(std::isfinite(settings.fogLightingInfluence) ? settings.fogLightingInfluence : Settings{}.fogLightingInfluence, 0.0f, 1.0f);
+	disableInWorldMap = o_json.value("disableInWorldMap", false);
 }
 
 void ExponentialHeightFog::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["disableInWorldMap"] = disableInWorldMap;
 }
 
 ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 {
 	Settings data = settings;
 	data.volumetricDirectionalScatteringIntensity *= globals::features::interiorSun.GetVolumetricIntensity();
-	data.enabled = data.enabled && !IsSuppressed();
+	data.enabled = data.enabled && !IsSuppressed() && !IsHiddenInWorldMap();
 	ClampDistanceHazeSettings(data);
 	ClampMistSettings(data);
 	data.vanillaFogDensity = 0.0f;
@@ -281,12 +284,19 @@ bool ExponentialHeightFog::IsSuppressed() const
 	return globals::state->IsFlatWorldMapOpen();
 }
 
+bool ExponentialHeightFog::IsHiddenInWorldMap() const
+{
+	return disableInWorldMap && globals::state->isMapMenuOpen;
+}
+
 void ExponentialHeightFog::DrawSettings()
 {
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
 	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 	Util::CheckboxFlag(T(TKEY("enable_exp_height_fog"), "Enable Exponential Height Fog"), settings.enabled);
+	ImGui::Checkbox(T(TKEY("disable_in_world_map"), "Disable in World Map"), &disableInWorldMap);
+	Util::HoverTip(T(TKEY("disable_in_world_map_tooltip"), "Does not draw height fog while the world map is open."));
 	if (!Util::BeginPillTabBar("##ExponentialHeightFogTabs"))
 		return;
 
@@ -823,7 +833,7 @@ std::array<double, 2> ExponentialHeightFog::GetMistTargetVelocity(const Settings
 		std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
 		const double speed = std::min<double>(kMaxMistDriftSpeed,
 			frameSettings.mistDriftSpeed * std::clamp(sky->windSpeed, 0.0f, 1.0f) * frameSettings.mistWindMultiplier);
-		return { std::sin(sky->windAngle) * speed, std::cos(sky->windAngle) * speed };
+		return { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed };
 	}
 	return { kMistManualDriftDirectionX * frameSettings.mistDriftSpeed, kMistManualDriftDirectionY * frameSettings.mistDriftSpeed };
 }

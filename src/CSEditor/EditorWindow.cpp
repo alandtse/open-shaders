@@ -1628,7 +1628,8 @@ void EditorWindow::UpdateOpenState()
 
 	// Closing would discard a tool's unwritten changes, so a user's close waits for an answer. A forced
 	// close (a loading screen) cannot wait, so it discards and says so.
-	if (!open && wasOpen && !std::exchange(skipToolPrompt, false)) {
+	const bool suppressToolPrompt = std::exchange(skipToolPrompt, false);
+	if (!open && wasOpen && !suppressToolPrompt) {
 		const auto tools = GetExternalTools();
 		if (const auto found = std::ranges::find_if(tools, [](ExternalTool* tool) { return tool->HasUnwrittenChanges(); }); found != tools.end()) {
 			if (CanBeOpen()) {

@@ -104,7 +104,7 @@ blocked, the worker retains its own state and directory custody until the
 call finishes; the deadline does not claim to cancel filesystem I/O.
 Pending reference callbacks are cleared before waiting. No wall-clock
 capture deadline is imposed. Draining GPU copies needs continued renders.
-The bridge's existing main-thread dispatch guard applies to command
+The bridge's existing render-thread dispatch guard applies to command
 dispatch, not to sequence duration or file completion.
 
 ## Evidence and resource ownership

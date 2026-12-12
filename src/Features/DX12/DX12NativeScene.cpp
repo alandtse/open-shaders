@@ -1037,7 +1037,7 @@ json DX12NativeScene::GetStatus() const
 
 void DX12NativeScene::RegisterUxActions()
 {
-	FEATURE_RENDER_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
+	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature* self, const json&) -> json { return static_cast<const DX12NativeScene*>(self)->GetStatus(); });
 }
 

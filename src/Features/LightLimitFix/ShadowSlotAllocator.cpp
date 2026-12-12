@@ -19,27 +19,6 @@ namespace ShadowCasterManager
 	// LightContainer methods
 	// =========================================================================
 
-	// Engine writes focus shadows to kSHADOWMAPS slots
-	// [kFocusShadowBaseSlotIndex .. +s_focusShadowSlots) (DAT_141867188 = 4
-	// in vanilla, max 4 actors). Two predicates separate "could be claimed"
-	// from "currently claimed":
-	//   IsFocusShadowReservableSlot(i) -- in the full [4..8) range that
-	//     focus might use. FindFreeIndex treats these as last-resort so an
-	//     actor appearance rarely needs to evict anything.
-	//   IsFocusShadowSlot(i) -- currently held by an active focus actor;
-	//     never allocated, and any point light here gets ejected at
-	//     scheduling time.
-
-	static inline bool IsFocusShadowReservableSlot(int32_t i)
-	{
-		return i >= kFocusShadowBaseSlotIndex && i < kFocusShadowBaseSlotIndex + kFocusShadowMaxSlots;
-	}
-
-	static inline bool IsFocusShadowSlot(int32_t i)
-	{
-		return i >= kFocusShadowBaseSlotIndex && i < kFocusShadowBaseSlotIndex + s_focusShadowSlots;
-	}
-
 	int32_t LightContainer::FindFreeIndex(bool shadowSlot, int32_t shadowCount, int32_t convertCount) const
 	{
 		// Pool layout when Sun=true:  [0]=sun, [1..shadowCount]=point lights, [shadowCount+1..]=converted
@@ -50,47 +29,15 @@ namespace ShadowCasterManager
 		// (target 2), not kSHADOWMAPS (target 4), so slot 0 in our pool maps
 		// to a kSHADOWMAPS slice the sun never writes -- safe to leave as a
 		// bookkeeping placeholder.
-		//
-		// Slots 4..7 are the engine's focus shadow range. Two-pass allocation:
-		// preferred slots first (avoiding 4..7 entirely so an actor appearance
-		// rarely needs to evict), then 4..7 as fallback for slots not
-		// currently claimed by an active focus actor.
 		const int32_t sunOff = Sun ? 1 : 0;
 		const int32_t shadowEnd = sunOff + shadowCount;
-		auto scanShadow = [&](auto reservablePolicy) -> int32_t {
-			for (int i = sunOff; i < shadowEnd; i++) {
-				if (reservablePolicy(i))
-					continue;
-				if (IsFocusShadowSlot(i))
-					continue;  // actively held by focus right now
-				if (!Lights[i].Light)
-					return i;
-			}
-			return -1;
-		};
 		if (shadowSlot) {
-			// First pass: skip the entire focus-reservable range so a focus
-			// actor appearance ideally finds those slots already empty.
-			if (int32_t i = scanShadow([](int32_t k) { return IsFocusShadowReservableSlot(k); }); i >= 0)
-				return i;
-			// Fallback: fill the unclaimed focus-reservable slots from the
-			// top down. Engine packs FocusShadowActors densely from slot
-			// kFocusShadowBaseSlotIndex upward (player first, then tracked
-			// NPCs in priority order), so slot 7 is the LAST to be claimed
-			// as focus count grows. Placing a point light there has the
-			// lowest probability of being evicted later.
-			for (int32_t i = kFocusShadowBaseSlotIndex + kFocusShadowMaxSlots - 1; i >= kFocusShadowBaseSlotIndex; --i) {
-				if (i >= shadowEnd)
-					continue;
-				if (IsFocusShadowSlot(i))
-					continue;
+			for (int i = sunOff; i < shadowEnd; i++) {
 				if (!Lights[i].Light)
 					return i;
 			}
 			return -1;
 		}
-		// Converted lights live past the shadow range and never collide with
-		// focus slots (focus base is 4, converted base is >= sunOff + shadowCount > 4).
 		const int32_t convBase = shadowEnd;
 		for (int i = convBase; i < convBase + convertCount; i++) {
 			if (!Lights[i].Light)

@@ -1,7 +1,11 @@
 import importlib.util
 import json
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("check_commonlib_prebuilt", ROOT / "tools" / "check-commonlib-prebuilt.py")
@@ -50,6 +54,14 @@ class SpdlogDependencyTests(unittest.TestCase):
         dependency = check.spdlog_dependency(manifest)
         self.assertIsNone(check.spdlog_mismatch(dependency, dependency))
 
+    def test_missing_own_declaration_is_reported(self):
+        theirs = check.spdlog_dependency({"dependencies": [{"name": "spdlog", "default-features": False}]})
+        self.assertIn("declares no spdlog", check.spdlog_mismatch(None, theirs))
+
+    def test_missing_commonlib_declaration_passes(self):
+        ours = check.spdlog_dependency({"dependencies": ["spdlog"]})
+        self.assertIsNone(check.spdlog_mismatch(ours, None))
+
     def test_repository_spdlog_matches_submodule(self):
         submodule = ROOT / "extern" / "CommonLibSSE-NG" / "vcpkg.json"
         if not submodule.exists():
@@ -57,6 +69,47 @@ class SpdlogDependencyTests(unittest.TestCase):
         ours = check.spdlog_dependency(json.loads((ROOT / "vcpkg.json").read_text(encoding="utf-8")))
         theirs = check.spdlog_dependency(json.loads(submodule.read_text(encoding="utf-8")))
         self.assertIsNone(check.spdlog_mismatch(ours, theirs))
+
+
+class DirtyTreeTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]):
+            subprocess.run(["git", *args], cwd=self.repo, env=check.git_env(), check=True)
+        (self.repo / "a.txt").write_text("a\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=self.repo, env=check.git_env(), check=True)
+        subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"],
+            cwd=self.repo,
+            env=check.git_env(),
+            check=True,
+        )
+
+    def test_clean_tree(self):
+        self.assertFalse(check.tree_is_dirty(self.repo))
+
+    def test_untracked_file_is_clean(self):
+        (self.repo / "b.txt").write_text("b\n", encoding="utf-8")
+        self.assertFalse(check.tree_is_dirty(self.repo))
+
+    def test_modified_tracked_file_is_dirty(self):
+        (self.repo / "a.txt").write_text("changed\n", encoding="utf-8")
+        self.assertTrue(check.tree_is_dirty(self.repo))
+
+    def test_staged_change_is_dirty(self):
+        (self.repo / "a.txt").write_text("changed\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=self.repo, env=check.git_env(), check=True)
+        self.assertTrue(check.tree_is_dirty(self.repo))
+
+    def test_inherited_git_variables_do_not_redirect_the_check(self):
+        (self.repo / "a.txt").write_text("changed\n", encoding="utf-8")
+        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: str(self.repo / "elsewhere")}):
+                self.assertIs(check.tree_is_dirty(self.repo), True)
+
+    def test_failed_status_is_unknown(self):
+        (self.repo / ".git" / "index").write_bytes(b"not an index")
+        self.assertIs(check.tree_is_dirty(self.repo), check.UNKNOWN)
 
 
 if __name__ == "__main__":

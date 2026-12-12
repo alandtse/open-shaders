@@ -94,8 +94,9 @@ namespace Util::ImGuiLayout
 		if (reset || window->DockIsActive)
 			return;
 		const ImRect rectangle(window->Pos, ImVec2(window->Pos.x + window->SizeFull.x, window->Pos.y + window->SizeFull.y));
-		const auto fitted = ScaleWindowRect(rectangle, scale / previousScale, workArea);
-		if (scale != previousScale || fitted.GetSize().x != window->SizeFull.x || fitted.GetSize().y != window->SizeFull.y)
+		const bool scaleChanged = scale != previousScale;
+		const auto fitted = scaleChanged ? ScaleWindowRect(rectangle, scale / previousScale, workArea) : ConstrainWindowRect(rectangle, workArea);
+		if (scaleChanged || window->SizeFull.x > workArea.GetWidth() || window->SizeFull.y > workArea.GetHeight())
 			ImGui::SetNextWindowSize(fitted.GetSize(), ImGuiCond_Always);
 		if (fitted.Min.x != window->Pos.x || fitted.Min.y != window->Pos.y)
 			ImGui::SetNextWindowPos(fitted.Min, ImGuiCond_Always);

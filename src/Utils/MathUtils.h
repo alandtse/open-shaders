@@ -98,10 +98,34 @@ namespace Util
 		return a_tau > T(0) ? T(1) - std::exp(-a_deltaTime / a_tau) : T(1);
 	}
 
-	/** @brief True when every component of the vector is finite. */
+	/** @brief True when every argument is finite. */
+	template <class... T>
+	[[nodiscard]] inline bool AreFinite(T... a_values) noexcept
+	{
+		return (... && std::isfinite(a_values));
+	}
+
+	/** @brief True when @p a_lhs and @p a_rhs are finite and strictly within @p a_epsilon. */
+	[[nodiscard]] inline bool ApproxEqual(float a_lhs, float a_rhs, float a_epsilon = 0.001f) noexcept
+	{
+		return std::isfinite(a_lhs) && std::isfinite(a_rhs) && std::abs(a_lhs - a_rhs) < a_epsilon;
+	}
+
+	/** @brief True when every component of the vector is finite; also accepts a braced initializer. */
 	[[nodiscard]] inline bool IsFinite(const DirectX::SimpleMath::Vector3& a_value) noexcept
 	{
-		return std::isfinite(a_value.x) && std::isfinite(a_value.y) && std::isfinite(a_value.z);
+		return AreFinite(a_value.x, a_value.y, a_value.z);
+	}
+
+	/** @brief True when every component of a vector or point with x, y, z and optionally w (SimpleMath, NiPoint3) is finite. */
+	template <class V>
+		requires requires(const V& a_value) { a_value.x; a_value.y; a_value.z; }
+	[[nodiscard]] inline bool IsFinite(const V& a_value) noexcept
+	{
+		if constexpr (requires { a_value.w; })
+			return AreFinite(a_value.x, a_value.y, a_value.z, a_value.w);
+		else
+			return AreFinite(a_value.x, a_value.y, a_value.z);
 	}
 
 	/**

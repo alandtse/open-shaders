@@ -35,7 +35,7 @@ void CSEditor::PostPostLoad()
 
 void CSEditor::RegisterUxActions()
 {
-	FEATURE_RENDER_QUERY("cursorState",
+	FEATURE_QUERY("cursorState",
 		"Read the UI cursor presentation mode, verified native visibility, pointer coordinates, loading-screen fallback and visibility-counter ownership. No args; no settings are changed. Check alongside inspect profiler frameGeneration when comparing menu and loading transitions.",
 		([](const Feature*, const json&) -> json { return Util::CursorLoader::GetDiagnostics(); }));
 }
@@ -91,6 +91,7 @@ void CSEditor::OpenEditorWindow()
 		return;
 
 	EnsureDataLoaded();
+	editorWindow->ClearToolPromptSkip();
 	editorWindow->open = true;
 }
 
@@ -106,8 +107,10 @@ void CSEditor::ToggleEditorWindow()
 	}
 	if (!editorWindow->open && !EditorWindow::CanBeOpen())
 		return;
-	if (!editorWindow->open)
+	if (!editorWindow->open) {
 		EnsureDataLoaded();
+		editorWindow->ClearToolPromptSkip();
+	}
 	editorWindow->open = !editorWindow->open;
 }
 

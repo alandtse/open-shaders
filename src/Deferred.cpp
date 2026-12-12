@@ -768,36 +768,6 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 		dd.DistantEndSplit = sun.GetShadowDirectionalLightRuntimeData().endSplitDistances[distant];
 		dd.DistantShadowProj = *Util::AsReal(&descriptor.lightTransform);
 	}
-
-	dd.FocusShadowCount = 0;
-	if (!lightData.drawFocusShadows)
-		return;
-
-	// Focus shadow matrices (one per active focus actor; engine writes them
-	// to focusShadowmapDescriptors[i].lightTransform during its per-cascade
-	// render). The shader samples kSHADOWMAPS slice (4 + i) for each entry
-	// to recover the player/NPC high-resolution shadow.
-	const auto focusCount = std::min(
-		static_cast<uint32_t>(std::size(lightData.focusShadowmapDescriptors)),
-		static_cast<uint32_t>(std::size(dd.FocusShadowProj)));
-	// Preserve descriptor->slice correspondence by writing FocusShadowProj[i]
-	// for descriptor[i] -- the LLF shader samples kSHADOWMAPS slice (4 + fi)
-	// using fi as the matrix index, so packing densely (e.g. via a separate
-	// counter) would pair matrix N with the wrong shadow slice when there are
-	// disabled holes between descriptors. Disabled descriptors leave their
-	// FocusShadowProj slot at the default-zero matrix; the shader's existing
-	// `focusClip.w <= EPSILON_DIVISION` guard treats that as "no actor in
-	// this slice" and skips sampling. FocusShadowCount is the upper iteration
-	// bound (last enabled index + 1) so the shader still exits early when
-	// trailing slots are empty.
-	for (uint32_t i = 0; i < focusCount; i++) {
-		const auto& desc = lightData.focusShadowmapDescriptors[i];
-		if (!desc.isEnabled)
-			continue;  // descriptor unused this frame -- leave FocusShadowProj[i] at zero
-		auto proj = DirectX::XMLoadFloat4x4(Util::AsReal(&desc.lightTransform));
-		DirectX::XMStoreFloat4x4(&dd.FocusShadowProj[i], proj);
-		dd.FocusShadowCount = i + 1;
-	}
 }
 
 void Deferred::CopyShadowLightData()

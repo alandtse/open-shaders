@@ -391,6 +391,7 @@ namespace NativeLLF
 		auto& result = input.value;
 		result.lightFlags = snapshot.flags;
 		result.lightFlags.reset(F::Shadow);
+		result.lightFlags.set(!source->affectWater, F::NoWater);
 		result.color = { snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
 		result.radius = snapshot.radius;
 		result.fade = snapshot.fade;
@@ -1112,8 +1113,8 @@ namespace NativeLLF
 			peak.Apply(light);
 			// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
 			const auto& emitter = frame->raster[peak.source];
-			for (const auto falloff : { F::InverseSquare, F::Linear })
-				raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
+			for (const auto flag : { F::InverseSquare, F::Linear, F::NoWater })
+				raster.lightFlags.set(emitter.lightFlags.any(flag), flag);
 			raster.sizeBias = emitter.sizeBias;
 			if (moveOrigin)
 				centre.Apply(light.position);
@@ -1794,7 +1795,8 @@ namespace NativeLLF
 									cached.lastOwnerUpdate, distance, excluded)) {
 								++ownerReuses;
 								const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
-								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues;
+								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues &&
+								                  cached.input.value.lightFlags.any(F::NoWater) == !source->affectWater;
 								if (same) {
 									if (!preparedCandidates.empty())
 										livePlaced.insert(cached.placedID);

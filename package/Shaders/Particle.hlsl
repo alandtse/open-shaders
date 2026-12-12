@@ -696,6 +696,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.w = grayScaleAlpha;
 #	endif
 
+#	if defined(ENVCUBE)
 	float3 propertyColor = 0.0;
 
 	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(screenPosition * SharedData::BufferDim.zw);
@@ -708,20 +709,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirShadow;
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz, screenPosition, eyeIndex, dirShadow);
 	dirLightColor *= dirShadow;
-#	if defined(PHYSICAL_SKY) && defined(RAIN)
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
 	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz) * (1.0 / 3.14159265));
-#	endif
+#		endif
 	float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1))));
-#	if defined(IBL)
+#		if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
-#	endif
+#		endif
 
 	const ParticleSurface unlit = (ParticleSurface)0;
 	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
 	AddPointLighting(positionWS.xyz, input.Position.xyz, eyeIndex, unlit, 1.0, propertyColor);
+#	else
+	float3 propertyColor = ColorScale;
+#	endif
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;
 	psout.Color.w = baseColor.w;

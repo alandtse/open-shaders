@@ -8,10 +8,14 @@
 namespace GrassWindResponse
 {
 	void Sample(float2 instanceCoordinates, float2 rootWorldPosition, float2 previousRootWorldPosition,
-		float4x4 worldMatrix, float4x4 previousWorldMatrix, float windTimer, float previousWindTimer,
+		float4x4 worldMatrix, float4x4 previousWorldMatrix, float windTimer, float previousWindTimer, bool underwater,
 		out float4 currentResponse, out float4 previousResponse, out float2 flutter)
 	{
 		currentResponse = previousResponse = float4(0.0f, 0.0f, 0.0f, -1.0f);
+		if (underwater) {
+			flutter = 0.0f.xx;
+			return;
+		}
 		float intensityScale = GrassWind::GetWindIntensityOverrideScale();
 		flutter = float2(
 					  GrassWind::CalculateFlutterWave(instanceCoordinates, windTimer),

@@ -871,7 +871,7 @@ void InteriorSun::Reset()
 
 void InteriorSun::RegisterUxActions()
 {
-	FEATURE_RENDER_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, shadow distances, and the active debug previews.", [](const Feature* feature, const json&) -> json {
+	FEATURE_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, shadow distances, and the active debug previews.", [](const Feature* feature, const json&) -> json {
 		auto result = json::object();
 		const auto self = static_cast<const InteriorSun*>(feature);
 		result["configuredDistance"] = self->settings.InteriorShadowDistance;

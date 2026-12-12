@@ -148,7 +148,7 @@ namespace NativeLLF
 
 	void LightingFeature::RegisterUxActions()
 	{
-		FEATURE_RENDER_QUERY("inventory",
+		FEATURE_QUERY("inventory",
 			"Returns the current native light inventory counts and frame. Params: none.",
 			([](const Feature*, const json&) {
 				const auto snapshot = Get().GetLatest();

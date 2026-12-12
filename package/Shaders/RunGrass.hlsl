@@ -17,6 +17,7 @@
 #include "Common/Random.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/WaterHeight.hlsli"
 
 #define DEFERRED
 
@@ -255,6 +256,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	float2 flutter;
 	GrassWindResponse::Sample(input.InstanceData1.xy, rootWorldPosition.xy, previousRootWorldPosition.xy,
 		World[eyeIndex], PreviousWorld[eyeIndex], WindTimer, PreviousWindTimer,
+		WaterHeight::IsBelowSurface(rootWorldPosition - FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex),
 		currentResponse, previousResponse, flutter);
 	float3 bendAxis, previousBendAxis;
 	float bendAngle, previousBendAngle;
@@ -688,7 +690,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 		float4 normalSample = TexNormalSampler.SampleBias(SampNormalSampler, uv, SharedData::MipBias);
 		float3x3 tbn = GrassLighting::CalculateTBN(vertexNormal, -input.WorldPosition.xyz, input.TexCoord.xy);
-		normal = normalize(mul(GrassLighting::TransformNormal(PBR::ReconstructTwoChannelNormal(normalSample.xyz)), tbn));
+		normal = normalize(mul(GrassLighting::TransformNormal(Math::ReconstructTwoChannelNormal(normalSample.xyz)), tbn));
 
 		rawRMAOS = TexRMAOSSampler.SampleBias(SampRMAOSSampler, uv, SharedData::MipBias) *
 		           float4(PBRParams1.x, 1, 1, PBRParams1.y);

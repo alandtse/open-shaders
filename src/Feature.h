@@ -272,7 +272,7 @@ public:
 	/** @brief Releases and recreates transient state (e.g. on resolution change). */
 	virtual void Reset() {}
 
-	/** @brief Releases runtime overrides on the main thread before loaded changes from true to false; default no-op. */
+	/** @brief Releases runtime overrides on the render thread before loaded changes from true to false; default no-op. */
 	virtual void OnRuntimeDisabled() {}
 
 	/**
@@ -488,6 +488,7 @@ public:
 	/**
 	 * @brief Called on the render thread for every draw the shader cache sets up, for every loaded
 	 * feature that opted in via WantsDrawHook(). Runs thousands of times a frame.
+	 * @note Never called for compute dispatches.
 	 */
 	virtual void OnDraw() {}
 
@@ -653,6 +654,8 @@ public:
 	/** @brief Rewrites defaults that depend on the current settings, so a middle-click reset restores the right value.
 	 *  @param a_defaults The feature's default settings, in the shape SaveSettings writes. */
 	virtual void ApplyContextualDefaults(json& a_defaults) const { (void)a_defaults; }
+	/** @brief Returns detected defaults for edit tracking; null values identify runtime bookkeeping. */
+	virtual json GetDetectedDefaults() const { return nullptr; }
 
 	/**
 	 * @brief Toggles the "disabled at boot" state for this feature.
