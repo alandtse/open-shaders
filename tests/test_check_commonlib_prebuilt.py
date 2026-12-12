@@ -101,10 +101,15 @@ class DirtyTreeTests(unittest.TestCase):
         subprocess.run(["git", "add", "a.txt"], cwd=self.repo, env=check.git_env(), check=True)
         self.assertTrue(check.tree_is_dirty(self.repo))
 
-    def test_inherited_git_dir_does_not_redirect_the_check(self):
+    def test_inherited_git_variables_do_not_redirect_the_check(self):
         (self.repo / "a.txt").write_text("changed\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.repo / "elsewhere")}):
-            self.assertTrue(check.tree_is_dirty(self.repo))
+        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: str(self.repo / "elsewhere")}):
+                self.assertIs(check.tree_is_dirty(self.repo), True)
+
+    def test_failed_status_is_unknown(self):
+        (self.repo / ".git" / "index").write_bytes(b"not an index")
+        self.assertIs(check.tree_is_dirty(self.repo), check.UNKNOWN)
 
 
 if __name__ == "__main__":
