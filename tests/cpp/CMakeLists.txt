@@ -130,6 +130,7 @@ add_executable(
     test_versiongate.cpp
     test_presetinclude.cpp
     test_unifiedpresets.cpp
+    test_weatherstorm.cpp
     test_windfield.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
