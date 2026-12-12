@@ -76,9 +76,9 @@ float3 SampleAmbientWind(float3 position)
 float3 SampleAmbientWind(float3 position)
 {
 	float3 mean = AmbientVelocity.xyz;
-	if (AmbientGusts.x == 0.0f || dot(mean, mean) < 1.0e-8f)
+	if (AmbientGusts.x == 0.0f || dot(mean, mean) < EPSILON_DIVISION_FINE)
 		return mean;
-	float2 forward = mean.xy * rsqrt(max(dot(mean.xy, mean.xy), 1.0e-8f));
+	float2 forward = mean.xy * rsqrt(max(dot(mean.xy, mean.xy), EPSILON_DIVISION_FINE));
 	float2 sideways = float2(-forward.y, forward.x);
 	float2 q = float2(dot(position.xy, forward), dot(position.xy, sideways)) * AmbientGusts.y;
 	float t = AmbientVelocity.w;
@@ -115,7 +115,7 @@ float3 SamplePrevious(float3 position, float3 ambient)
 			else
 				sample = PreviousVelocity3.SampleLevel(LinearClamp, uvw, 0);
 			float fluidWeight = 1.0f - saturate(sample.w);
-			float3 localVelocity = fluidWeight > 1.0e-5f ? sample.xyz / max(fluidWeight, 1.0e-5f) : 0.0f;
+			float3 localVelocity = fluidWeight > EPSILON_FLUID_WEIGHT ? sample.xyz / max(fluidWeight, EPSILON_FLUID_WEIGHT) : 0.0f;
 			velocity += localVelocity * (remaining * weight);
 			remaining *= 1.0f - weight;
 			if (remaining <= 0.0f)
@@ -131,7 +131,7 @@ bool SegmentBlocked(float3 start, float3 destination)
 	int3 cell = (int3)floor(start);
 	int3 endCell = (int3)floor(destination);
 	int3 step = int3(delta.x >= 0.0f ? 1 : -1, delta.y >= 0.0f ? 1 : -1, delta.z >= 0.0f ? 1 : -1);
-	float3 inverseDelta = rcp(max(abs(delta), 1.0e-8f));
+	float3 inverseDelta = rcp(max(abs(delta), EPSILON_DIVISION_FINE));
 	float3 boundary = (float3)cell + float3(step.x > 0, step.y > 0, step.z > 0);
 	float3 next = abs(boundary - start) * inverseDelta;
 	[loop] for (uint index = 0; index < Dimensions.x + Dimensions.y + Dimensions.z; ++index)
@@ -159,7 +159,7 @@ bool SegmentBlocked(float3 start, float3 destination)
 float3 ClampSpeed(float3 velocity)
 {
 	float speedSquared = dot(velocity, velocity);
-	return velocity * min(1.0f, MaximumSpeed * rsqrt(max(speedSquared, 1.0e-12f)));
+	return velocity * min(1.0f, MaximumSpeed * rsqrt(max(speedSquared, EPSILON_LENGTH_SQ_INVERSE)));
 }
 
 bool ResolveSurfaceSource(inout ForceSource source)
@@ -238,7 +238,7 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 		float falloff = 1.0f - distanceSquared / (radius * radius);
 		float sourceTime = source.Impulse > 0.5f ? ImpulseScale : DeltaTime;
 		float3 force = source.Impulse > 1.5f ?
-		                   offset * (source.Force.x * rsqrt(max(distanceSquared, 1.0e-8f))) :
+		                   offset * (source.Force.x * rsqrt(max(distanceSquared, EPSILON_DIVISION_FINE))) :
 		                   source.Force;
 		velocity += force * (falloff * falloff * sourceTime);
 	}

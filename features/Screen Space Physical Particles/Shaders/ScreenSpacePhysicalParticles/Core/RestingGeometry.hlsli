@@ -9,7 +9,7 @@ float SSPPRestingTilt(float seed)
 
 float3 SSPPRestingNormal(float3 normal, float seed, bool water)
 {
-	float3 n = dot(normal, normal) > 1e-6f ? normalize(normal) : float3(0, 0, 1);
+	float3 n = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(normal) : float3(0, 0, 1);
 	float3 axis = abs(n.z) < 0.999f ? float3(0, 0, 1) : float3(0, 1, 0);
 	float3 right = normalize(cross(axis, n));
 	float sine, cosine;

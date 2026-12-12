@@ -1,3 +1,4 @@
+#include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 
 #include "ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
@@ -95,7 +96,7 @@ void SSPPApplyTransitionOverrides(
 	if (forceAgeReset || (rule.Flags & SSPP_COLLISION_RULE_RESET_AGE) != 0u)
 		positionAge.w = 0.0f;
 	if (rule.NextLifetimeOverride >= 0.0f)
-		velocityLifetime.w = max(rule.NextLifetimeOverride, 1.0e-4f);
+		velocityLifetime.w = max(rule.NextLifetimeOverride, EPSILON_LIFETIME);
 }
 
 bool SSPPValidateTransitionTargets(SSPPCollisionRule rule)
@@ -223,7 +224,7 @@ float3 SSPPIntegrateDynamicStep(uint particleID, SSPPSimulationProfile profile,
 	[branch] if (profile.PlateResponse > 0.0f)
 	{
 		float4 orientation = ContactData[particleID];
-		if (dot(orientation.xyz, orientation.xyz) < 1e-6f) {
+		if (dot(orientation.xyz, orientation.xyz) < EPSILON_LENGTH_SQ_DEGENERATE) {
 			float sine, cosine;
 			sincos(appearance.z * Math::TAU, sine, cosine);
 			orientation = float4(normalize(float3(sine * 0.2f, cosine * 0.2f, 1)), sine < 0 ? -2.0f : 2.0f);
@@ -257,7 +258,7 @@ bool SSPPAttachToSweptVegetation(SSPPParticleReference reference, uint4 metadata
 	positionAge.xyz = surface.Position;
 	velocityLifetime.xyz = stepTime > 0 ? VegetationMotion::PredictDelta(surface.Position, surface.ClipW,
 											  VegetationMotionVectors.Load(int3(surface.Pixel, 0))) /
-	                                          max(stepTime, 1e-4) :
+	                                          max(stepTime, EPSILON_DIVISION_COARSE) :
 	                                      0;
 	ContactData[reference.ParticleID] = float4(SSPPVegetationNormal(surface), SSPP_GRASS_ATTACHED);
 	SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);

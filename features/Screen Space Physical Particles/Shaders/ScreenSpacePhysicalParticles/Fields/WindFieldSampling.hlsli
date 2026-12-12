@@ -1,5 +1,6 @@
 #ifndef SSPP_FORCE_FIELD_SAMPLING
 #define SSPP_FORCE_FIELD_SAMPLING
+#include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldLattice.hlsli"
 
 Texture3D<float4> SSPPForceVelocity0 : register(t25);
@@ -56,7 +57,7 @@ float3 SSPPSampleWindField(float3 worldPosition)
 			else
 				sample = SSPPForceVelocity3.SampleLevel(SSPPForceSampler, uvw, 0);
 			float fluidWeight = 1.0f - saturate(sample.w);
-			float3 localVelocity = fluidWeight > 1.0e-5f ? sample.xyz / max(fluidWeight, 1.0e-5f) : 0.0f;
+			float3 localVelocity = fluidWeight > EPSILON_FLUID_WEIGHT ? sample.xyz / max(fluidWeight, EPSILON_FLUID_WEIGHT) : 0.0f;
 			velocity += localVelocity * (remaining * weight);
 			remaining *= 1.0f - weight;
 			if (remaining <= 0.0f)

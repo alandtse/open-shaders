@@ -1,6 +1,8 @@
 #ifndef SSPP_WATER_RIPPLES
 #define SSPP_WATER_RIPPLES
 
+#include "Common/Math.hlsli"
+
 Texture2D<float4> WaterRipples : register(t6);
 SamplerState WaterRippleSampler : register(s1);
 
@@ -22,6 +24,6 @@ float2 SSPPWaterRippleVelocity(float3 position, float4 mapping)
 	// Engine ripple texture encodes height, vertical velocity, and negative UV height gradients.
 	float2 flux = wave.y * float2(wave.z, -wave.w);
 	float magnitude = length(flux);
-	return flux * (min(SSPP_RIPPLE_MAXIMUM_SPEED, SSPP_RIPPLE_SPEED_SCALE * sqrt(magnitude)) / max(magnitude, 1e-6f));
+	return flux * (min(SSPP_RIPPLE_MAXIMUM_SPEED, SSPP_RIPPLE_SPEED_SCALE * sqrt(magnitude)) / max(magnitude, EPSILON_DIVISION));
 }
 #endif

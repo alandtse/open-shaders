@@ -1,4 +1,5 @@
 #include "Common/FrameBuffer.hlsli"
+#include "Common/Math.hlsli"
 
 cbuffer VoxelDebug : register(b0)
 {
@@ -59,7 +60,7 @@ void EmitArrow(float3 center, float3 direction, float strength, inout TriangleSt
 	};
 	float clipW = abs(mul(FrameBuffer::CameraViewProj[0], float4(center, 1.0f)).w);
 	float worldPerPixel = 2.0f * clipW /
-	                      max(ViewportSize.y * length(FrameBuffer::CameraViewProj[0][1].xyz), 1.0e-5f);
+	                      max(ViewportSize.y * length(FrameBuffer::CameraViewProj[0][1].xyz), EPSILON_PROJECTION_DIVISION);
 	float extent = max(CellSize * lerp(0.35f, 0.9f, strength), 8.0f * worldPerPixel);
 	float3 tail = center - direction * (0.5f * extent);
 	float3 tip = center + direction * (0.5f * extent);

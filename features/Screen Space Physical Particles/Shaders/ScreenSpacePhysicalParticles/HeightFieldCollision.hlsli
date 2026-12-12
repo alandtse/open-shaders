@@ -1,6 +1,8 @@
 #ifndef SSPP_HEIGHT_FIELD_COLLISION_INCLUDED
 #define SSPP_HEIGHT_FIELD_COLLISION_INCLUDED
 
+#include "Common/Math.hlsli"
+
 // Height textures store world Z, missing texels are < -90000, and texture +Y points along world -Y.
 static const float SSPP_MISSING_HEIGHT = -90000.0f;
 static const float SSPP_HEIGHT_FIELD_CONTACT_EPSILON = 0.05f;
@@ -256,7 +258,7 @@ bool SSPP_SweepHeightField(
 
 	float startDistance = startBottom - startHeight;
 	if (startDistance < -SSPP_HEIGHT_FIELD_CONTACT_EPSILON ||
-		startDistance - endDistance <= 1.0e-5f)
+		startDistance - endDistance <= EPSILON_SWEEP_DISTANCE)
 		return false;
 
 	float startT = 0.0f, endT = 1.0f;
@@ -269,7 +271,7 @@ bool SSPP_SweepHeightField(
 	{
 		float hitT = lerp(startT, endT, saturate(startDistance / (startDistance - endDistance)));
 		float planeDerivative = segment.z - dot(planeSlope, segmentTexels);
-		if (planeDerivative < -1.0e-5f) {
+		if (planeDerivative < -EPSILON_SWEEP_DISTANCE) {
 			float predictedT = planeT - planeDistance / planeDerivative;
 			if (predictedT >= startT && predictedT <= endT)
 				hitT = predictedT;

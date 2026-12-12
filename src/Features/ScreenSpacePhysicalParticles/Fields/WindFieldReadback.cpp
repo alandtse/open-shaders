@@ -1,4 +1,5 @@
 #include "WindFieldReadback.h"
+#include "Utils/MathUtils.h"
 
 #include <wrl/client.h>
 
@@ -48,7 +49,7 @@ namespace ScreenSpacePhysicalParticles
 					filtered[channel] += value[channel] * blend;
 			}
 			const float fluid = 1.0F - std::clamp(filtered[3], 0.0F, 1.0F);
-			if (fluid > 1.0e-5F)
+			if (fluid > Util::kFluidWeightEpsilon)
 				for (unsigned axis = 0; axis < 3; ++axis)
 					result[axis] += filtered[axis] * (remaining * weight / fluid);
 			remaining *= 1.0F - weight;
@@ -120,10 +121,10 @@ namespace ScreenSpacePhysicalParticles
 			result = std::make_shared<WindFieldSnapshot>(a_slot.meta);
 			for (unsigned i = 0; i < kWindCascadeCount; ++i) {
 				auto& grid = result->cascades[i];
-				grid.cells.resize(grid.width * grid.width * grid.height);
+				grid.cells.resize(static_cast<std::size_t>(grid.width) * grid.width * grid.height);
 				for (unsigned z = 0; z < grid.height; ++z)
 					for (unsigned y = 0; y < grid.width; ++y)
-						std::memcpy(&grid.cells[(z * grid.width + y) * grid.width],
+						std::memcpy(&grid.cells[(static_cast<std::size_t>(z) * grid.width + y) * grid.width],
 							static_cast<const std::byte*>(a_mapped[i].pData) + z * a_mapped[i].DepthPitch + y * a_mapped[i].RowPitch,
 							grid.width * sizeof(grid.cells[0]));
 			}

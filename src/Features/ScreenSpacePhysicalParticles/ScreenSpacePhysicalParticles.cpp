@@ -118,7 +118,7 @@ namespace
 		float directionX = a_marker.directionUV.x * size.x;
 		float directionY = a_marker.directionUV.y * size.y;
 		const float directionLength = std::sqrt(directionX * directionX + directionY * directionY);
-		if (!std::isfinite(directionLength) || directionLength <= 1.0e-6F)
+		if (!std::isfinite(directionLength) || directionLength <= Util::kZeroVectorEpsilon)
 			return;
 		directionX /= directionLength;
 		directionY /= directionLength;

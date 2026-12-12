@@ -25,6 +25,8 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr std::uint32_t kMaximumSources = kMaximumImpulses + kMaximumEmitters + AmbientGusts::kCapacity;
 		static_assert(kMaximumSources == 100, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
 		static constexpr float kUnitsPerMeter = 70.0F;
+		/** @brief Default air kinematic viscosity in m^2/s. */
+		static constexpr float kDefaultKinematicViscosity = 1.5e-5F;
 		static constexpr std::uint64_t kBytesPerCell = 36;
 		/** @brief Game units per second per core Wind field speed; mirrors Common/WindUnits.hlsli. */
 		static constexpr float kUnitsPerSecondPerFieldSpeed = 400.0F;
@@ -36,9 +38,9 @@ namespace ScreenSpacePhysicalParticles
 			bool enabled{ true };
 			std::uint32_t refreshFrames{ 2 };
 			std::uint32_t solverFrequency{ 30 };
-			float velocityHalfLife{ 0.7F };       ///< Half-life of relaxation toward ambient; zero stops the grid tracking it.
-			float kinematicViscosity{ 1.5e-5F };  // m^2/s.
-			float airDensity{ 1.225F };           // kg/m^3; homogeneous, constant temperature.
+			float velocityHalfLife{ 0.7F };                          ///< Half-life of relaxation toward ambient; zero stops the grid tracking it.
+			float kinematicViscosity{ kDefaultKinematicViscosity };  // m^2/s.
+			float airDensity{ 1.225F };                              // kg/m^3; homogeneous, constant temperature.
 			std::uint32_t pressureIterations{ 20 };
 			float maximumSpeed{ 3500.0F };
 			float ambientGustStrength{ 0.55F };

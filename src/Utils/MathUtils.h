@@ -13,6 +13,24 @@ namespace Util
 	/** @brief Tolerance for near-zero/near-equal comparisons on normalized [0,1] values (e.g. a degenerate slider range). Not a universal epsilon -- other precision needs (near-zero vector length, perceptual UI thresholds) use their own tolerance. */
 	inline constexpr float kNormalizedRangeEpsilon = 1e-5f;
 
+	/** @brief Minimum denominator for a division that must not divide by zero. */
+	inline constexpr float kDivisionEpsilon = 1e-6f;
+
+	/** @brief Near-zero vector length or squared length, below which a vector is treated as degenerate before normalizing. */
+	inline constexpr float kZeroVectorEpsilon = 1e-6f;
+
+	/** @brief Minimum non-degenerate transform scale magnitude. */
+	inline constexpr float kNearZeroScaleEpsilon = 1e-5f;
+
+	/** @brief Rounding headroom added to elapsed time before flooring it to a step count. */
+	inline constexpr float kStepRoundingEpsilon = 1e-6f;
+
+	/** @brief Minimum fluid cell weight before its velocity is divided out. */
+	inline constexpr float kFluidWeightEpsilon = 1e-5f;
+
+	/** @brief Minimum absolute plane-normal component before the plane is solved for height. */
+	inline constexpr float kMinimumPlaneNormalComponent = 1e-3f;
+
 	/**
      * @brief Mixes a 32-bit value into a running 64-bit hash. boost::hash_combine
      * constants (0x9e3779b9, golden-ratio reciprocal) chosen for bit distribution.

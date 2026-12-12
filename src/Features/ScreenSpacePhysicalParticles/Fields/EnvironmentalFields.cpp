@@ -7,6 +7,7 @@
 #include "GpuPass.h"
 #include "Profiler.h"
 #include "State.h"
+#include "Utils/DebugSection.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
@@ -20,6 +21,7 @@ namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
 namespace
 {
 	constexpr float kDebugEmitterChestHeightUnits = 90.0F;
+	constexpr float kMinimumKinematicViscosity = 0.000001F;
 }
 
 namespace ScreenSpacePhysicalParticles
@@ -303,7 +305,7 @@ namespace ScreenSpacePhysicalParticles
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.lower_frequencies_trade_temporal_accuracy_for_fewer_solves_viscosity_and_transport_st", "Simulation steps per second. Lower values reduce cost and temporal accuracy."));
 		UI::SliderFloat(T("feature.screen_space_physical_particles.field.air_density", "Air density"), &field.settings.airDensity, 0.1F, 5.0F, "%.3f kg/m3", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.homogeneous_air_density_used_by_particle_drag_and_buoyancy_velocity_impulses_already_", "Air density used for particle drag and buoyancy."));
-		UI::SliderFloat(T("feature.screen_space_physical_particles.field.kinematic_viscosity", "Kinematic viscosity"), &field.settings.kinematicViscosity, 0.000001F, 1.0F, "%.6f m2/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.kinematic_viscosity", "Kinematic viscosity"), &field.settings.kinematicViscosity, kMinimumKinematicViscosity, 1.0F, "%.6f m2/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.momentum_diffusivity_nu_air_default_is_0_000015_m2_s_much_higher_values_model_enhance", "Momentum diffusion. Higher values smooth wind and may require extra solver steps."));
 		int iterations = static_cast<int>(field.settings.pressureIterations);
 		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.pressure_iterations", "Pressure iterations"), &iterations, 20, 100, "%d", ImGuiSliderFlags_AlwaysClamp))
@@ -395,13 +397,16 @@ namespace ScreenSpacePhysicalParticles
 
 	void EnvironmentalFields::DrawDebugPage()
 	{
+		Util::DebugSection section;
+		if (!section)
+			return;
 		auto& field = WindField::GetSingleton();
 		if (forceDebug)
 			UI::SliderFloat(T("feature.screen_space_physical_particles.field.arrow_opacity", "Arrow opacity"), &forceDebugOpacity, 0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.impulses_merged_u_dropped_u", "Impulses merged: %u | dropped: %u"), field.MergedImpulses(), field.RejectedImpulses());
 		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.pending_simulation_time_3f_s", "Pending simulation time: %.3f s"), field.PendingSeconds());
 
-		if (ImGui::TreeNode(T("feature.screen_space_physical_particles.field.debug_directional_emitter", "Debug directional emitter"))) {
+		if (ImGui::TreeNode(T("feature.screen_space_physical_particles.field.debug_directional_emitter", "Directional emitter"))) {
 			if (ImGui::Button(debugEmitterEnabled.load(std::memory_order_acquire) ? T("feature.screen_space_physical_particles.field.stop_directional_force", "Stop directional force") : T("feature.screen_space_physical_particles.field.start_directional_force", "Start directional force")))
 				debugEmitterEnabled.store(!debugEmitterEnabled.load(std::memory_order_relaxed), std::memory_order_release);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.continuously_adds_force_at_player_chest_height_following_the_player_s_facing_directio", "Continuously adds force at player chest height, following the player's facing direction."));
@@ -432,7 +437,7 @@ namespace ScreenSpacePhysicalParticles
 		config.refreshFrames = std::clamp(a_json.value("RefreshFrames", config.refreshFrames), 1U, 30U);
 		config.solverFrequency = std::clamp(a_json.value("SolverFrequency", config.solverFrequency), 15U, 60U);
 		config.velocityHalfLife = std::clamp(a_json.value("FollowHalfLife", config.velocityHalfLife), 0.0F, 30.0F);
-		config.kinematicViscosity = std::clamp(a_json.value("KinematicViscosity", config.kinematicViscosity), 0.000001F, 1.0F);
+		config.kinematicViscosity = std::clamp(a_json.value("KinematicViscosity", config.kinematicViscosity), kMinimumKinematicViscosity, 1.0F);
 		config.airDensity = std::clamp(a_json.value("AirDensity", config.airDensity), 0.1F, 5.0F);
 		config.pressureIterations = std::clamp(a_json.value("PressureIterations", config.pressureIterations), 20U, 100U);
 		config.maximumSpeed = std::clamp(a_json.value("MaximumSpeed", config.maximumSpeed), 50.0F, 14000.0F);

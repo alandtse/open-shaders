@@ -1,3 +1,4 @@
+#include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleEmitterCommon.hlsli"
 
 #include "ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
@@ -37,7 +38,7 @@ float2 SSPPSampleStandardNormalPair(
 {
 	float u1 = max(
 		SSPPRandom01(seed, particleOrdinal, generation, streamBase),
-		1.0e-7f);
+		EPSILON_LOG_INPUT);
 	float u2 = SSPPRandom01(seed, particleOrdinal, generation, streamBase + 1u);
 	float radius = sqrt(-2.0f * log(u1));
 	float angle = Math::TAU * u2;
@@ -212,7 +213,7 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 		}
 		float lifetime = max(SSPPSampleDistribution(
 								 request.Lifetime, request.Seed, ordinal, generation, 3u),
-			1.0e-4f);
+			EPSILON_LIFETIME);
 		float radius = max(SSPPSampleDistribution(
 							   request.Radius, request.Seed, ordinal, generation, 4u),
 			0.0f);
@@ -240,7 +241,7 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 		                      isfinite(generalScalar);
 		if (!finiteParticle) {
 			speed = 0.0f;
-			lifetime = 0.0001f;
+			lifetime = EPSILON_LIFETIME;
 			radius = 0.0f;
 			opacity = 0.0f;
 			direction = float3(0.0f, 0.0f, 1.0f);

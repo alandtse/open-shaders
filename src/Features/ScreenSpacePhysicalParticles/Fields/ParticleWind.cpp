@@ -139,7 +139,7 @@ namespace ScreenSpacePhysicalParticles
 				if (!snapshot || !a_data || !a_modifier->target)
 					return true;
 				const auto& system = *a_modifier->target;
-				if (!std::isfinite(system.world.scale) || std::abs(system.world.scale) < 1.0e-5F)
+				if (!std::isfinite(system.world.scale) || std::abs(system.world.scale) < Util::kNearZeroScaleEpsilon)
 					return true;
 				const auto worldToLocal = system.world.rotate.Transpose();
 				auto* info = a_data->GetPSysRuntimeData().particleInfo;

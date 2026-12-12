@@ -43,7 +43,7 @@ namespace
 	{
 		if (!std::isfinite(a_plane.normal.x) || !std::isfinite(a_plane.normal.y) ||
 			!std::isfinite(a_plane.normal.z) || !std::isfinite(a_plane.constant) ||
-			std::abs(a_plane.normal.z) < 0.001F) {
+			std::abs(a_plane.normal.z) < Util::kMinimumPlaneNormalComponent) {
 			return false;
 		}
 		a_height =

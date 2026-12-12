@@ -2,6 +2,7 @@
 #define SCREEN_SPACE_PHYSICAL_PARTICLES_CORE_COLLISION_INCLUDED
 
 #include "Common/FrameBuffer.hlsli"
+#include "Common/Math.hlsli"
 
 StructuredBuffer<SSPPCollisionRule> CollisionRules : register(t2);
 Texture2DArray<float> RadialDepth : register(t3);
@@ -83,7 +84,7 @@ float SSPPSegmentParameter(float3 startPosition, float3 endPosition, float3 samp
 {
 	float3 segment = endPosition - startPosition;
 	return saturate(dot(samplePosition - startPosition, segment) /
-					max(dot(segment, segment), 1.0e-8f));
+					max(dot(segment, segment), EPSILON_DIVISION_FINE));
 }
 
 SSPPCollisionCandidate SSPPQueryHeightSolid(
@@ -250,7 +251,7 @@ void SSPPQueryWater(
 		if (previousValid && currentValid && previousSignedHeight >= 0.0f &&
 			currentSignedHeight <= 0.0f && segment.z < 0.0f) {
 			float crossing = saturate(previousSignedHeight /
-									  max(previousSignedHeight - currentSignedHeight, 1.0e-6f));
+									  max(previousSignedHeight - currentSignedHeight, EPSILON_DIVISION));
 			candidate.Valid = 1u;
 			candidate.TimeOfImpact = lerp(previousT, currentT, crossing);
 			float3 center = lerp(previousPosition, currentPosition, crossing);

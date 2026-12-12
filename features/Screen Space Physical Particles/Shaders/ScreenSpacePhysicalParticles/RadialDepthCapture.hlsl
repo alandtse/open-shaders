@@ -1,3 +1,5 @@
+#include "Common/Math.hlsli"
+
 cbuffer Capture : register(b0)
 {
 	float4 WorldRow0;
@@ -79,7 +81,7 @@ float4 ProjectToFace(float3 relative, uint face, float projectionQ)
 }
 
 [maxvertexcount(18)] void main(triangle VS_OUTPUT input[3], inout TriangleStream<GS_OUTPUT> outputStream) {
-	float projectionQ = FarPlane / max(FarPlane - NearPlane, 1.0e-4f);
+	float projectionQ = FarPlane / max(FarPlane - NearPlane, EPSILON_DIVISION_COARSE);
 	[unroll] for (uint face = 0u; face < 6u; ++face)
 	{
 		float4 clip0 = ProjectToFace(input[0].CaptureRelativePosition, face, projectionQ);
@@ -125,7 +127,7 @@ RWTexture2DArray<float> RadialDepth : register(u0);
 	}
 
 	float denominator = FarPlane - depth * (FarPlane - NearPlane);
-	float forwardDistance = NearPlane * FarPlane / max(denominator, 1.0e-5f);
+	float forwardDistance = NearPlane * FarPlane / max(denominator, EPSILON_DEPTH_RANGE_DIVISION);
 	float2 facePosition =
 		((float2(dispatchID.xy) + 0.5f) / float2(width, height)) * 2.0f - 1.0f;
 	float radialDistance = forwardDistance * sqrt(1.0f + dot(facePosition, facePosition));

@@ -413,7 +413,7 @@ float SSPPSampleDistribution(
 float3 SSPPSafeNormalize(float3 value, float3 fallback)
 {
 	float lengthSquared = dot(value, value);
-	return lengthSquared > 1.0e-8f ? value * rsqrt(lengthSquared) : fallback;
+	return lengthSquared > EPSILON_DIVISION_FINE ? value * rsqrt(lengthSquared) : fallback;
 }
 
 uint SSPPListAddress(uint listID, uint listIndex)

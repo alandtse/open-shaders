@@ -1,5 +1,6 @@
 #ifndef SSPP_PARTICLE_FORCES
 #define SSPP_PARTICLE_FORCES
+#include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSampling.hlsli"
 
@@ -7,7 +8,7 @@ float SSPPAerodynamicBeta(SSPPSimulationProfile profile)
 {
 	return profile.MassPerArea > 0.0f && profile.MaterialDensity > 0.0f ?
 	           0.5f * max(SSPPAirDensity, 0.0f) * max(profile.AerodynamicDragCoefficient, 0.0f) /
-	               (profile.MassPerArea * max(SSPPUnitsPerMeter, 1.0e-6f)) :
+	               (profile.MassPerArea * max(SSPPUnitsPerMeter, EPSILON_DIVISION)) :
 	           0.0f;
 }
 
@@ -20,7 +21,7 @@ float3 SSPPSphericalAcceleration(float3 position, SSPPSimulationProfile profile)
 			break;
 		float3 offset = profile.SphericalCenterStrength[index].xyz - position;
 		float lengthSquared = dot(offset, offset);
-		float inverseLength = rsqrt(max(lengthSquared, 1.0e-12f));
+		float inverseLength = rsqrt(max(lengthSquared, EPSILON_LENGTH_SQ_INVERSE));
 		float strength = profile.SphericalCenterStrength[index].w;
 		[branch] if (profile.SphericalDecay[index] > 0)
 			strength *= exp(-profile.SphericalDecay[index] * lengthSquared * inverseLength);
@@ -120,7 +121,7 @@ float3 SSPPIntegratePlate(float3 wind, float3 velocity, float elapsed, float rad
 	{
 		relative += acceleration * (0.5f * dt);
 		float speed = length(relative);
-		float3 air = -relative / max(speed, 1e-5f);
+		float3 air = -relative / max(speed, EPSILON_SPEED);
 		float incidence = dot(normal, air);
 		float alignment = incidence * dot(cross(normal, air), axis);
 		float flutter = 0.8f * sin((age + (step + 0.5f) * dt) * frequency + phase);
@@ -147,7 +148,7 @@ float SSPPSurfaceAirOffset(float3 position)
 	{
 		float4 mapping = SSPPForceOriginsCellSizes[cascade];
 		float3 dimensions = (float3)SSPPForceDimensions(cascade);
-		float3 cell = (position - mapping.xyz) / max(mapping.w, 1.0e-6f);
+		float3 cell = (position - mapping.xyz) / max(mapping.w, EPSILON_DIVISION);
 		float3 margin = min(2.0f, dimensions * 0.25f);
 		if (all(cell >= margin) && all(cell < dimensions - margin)) {
 			float3 border = min(cell, dimensions - cell);
@@ -169,9 +170,9 @@ bool SSPPClearsSurface(float3 velocity, float3 normal, float radius, SSPPSimulat
 	float gravity = max(-dot(profile.Acceleration, normal), 0);
 	float speed = max(dot(velocity, normal), 0);
 	float drag = 1.5f * SSPPAerodynamicBeta(profile);
-	float rise = drag > 1e-6f ? log(1 + drag * speed * speed / max(gravity, 1e-4f)) / (2 * drag) :
-	                            speed * speed / max(2 * gravity, 1e-4f);
-	return gravity < 1e-4f || rise >= max(0.5f * radius, 4.0f);
+	float rise = drag > EPSILON_DIVISION ? log(1 + drag * speed * speed / max(gravity, EPSILON_DIVISION_COARSE)) / (2 * drag) :
+	                                       speed * speed / max(2 * gravity, EPSILON_DIVISION_COARSE);
+	return gravity < EPSILON_DIVISION_COARSE || rise >= max(0.5f * radius, 4.0f);
 }
 
 bool SSPPPlateClearsSurface(float3 wind, float3 velocity, float3 normal, float radius,
@@ -200,7 +201,7 @@ bool SSPPTryWakeFromAir(float3 position, float3 normal, float elapsed, SSPPSimul
 		return false;
 	float beta = SSPPAerodynamicBeta(profile);
 	float lengthSquared = dot(normal, normal);
-	if (SSPPForceEnabled == 0u || beta <= 0.0f || !isfinite(lengthSquared) || lengthSquared < 1.0e-6f) {
+	if (SSPPForceEnabled == 0u || beta <= 0.0f || !isfinite(lengthSquared) || lengthSquared < EPSILON_LENGTH_SQ_DEGENERATE) {
 		velocity = 0.0f;
 		return false;
 	}
@@ -213,7 +214,7 @@ bool SSPPTryWakeFromAir(float3 position, float3 normal, float elapsed, SSPPSimul
 	                max(1.0f - max(SSPPAirDensity, 0.0f) / profile.MaterialDensity, 0.0f);
 	float3 aerodynamicForce = beta * length(target) * target;
 	if (profile.PlateResponse > 0.0f) {
-		plateNormal = dot(plateNormal, plateNormal) > 1.0e-6f ? plateNormal : normal;
+		plateNormal = dot(plateNormal, plateNormal) > EPSILON_LENGTH_SQ_DEGENERATE ? plateNormal : normal;
 		float faceSpeed = dot(target, plateNormal);
 		aerodynamicForce = beta * (0.05f * length(target) * (target - plateNormal * faceSpeed) +
 									  1.5f * abs(faceSpeed) * faceSpeed * plateNormal);

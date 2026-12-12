@@ -4873,7 +4873,7 @@
     "feature.screen_space_physical_particles.field.continuously_adds_force_at_player_chest_height_following_the_player_s_facing_directio": "Continuously adds force at player chest height, following the player's facing direction.",
     "feature.screen_space_physical_particles.field.core_wind_sets_ambient": "The Wind feature supplies ambient speed, gusts and gameplay wind; the multiplier still scales them.",
     "feature.screen_space_physical_particles.field.debug": "Debug",
-    "feature.screen_space_physical_particles.field.debug_directional_emitter": "Debug directional emitter",
+    "feature.screen_space_physical_particles.field.debug_directional_emitter": "Directional emitter",
     "feature.screen_space_physical_particles.field.disturbance_damping_half_life": "Disturbance damping half-life",
     "feature.screen_space_physical_particles.field.disturbance_damping_half_life_tooltip": "Time for particle wind to close half its gap to the weather wind, including weapon and spell pushes. Lower values follow gusts more closely; zero stops following it.",
     "feature.screen_space_physical_particles.field.duration_of_each_gust_source_varied_by_20": "Duration of each gust source, varied by 20%.",

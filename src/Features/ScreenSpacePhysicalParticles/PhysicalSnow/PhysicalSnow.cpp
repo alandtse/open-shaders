@@ -17,6 +17,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/MathUtils.h"
 #include "Utils/WorldCamera.h"
 
 #include <algorithm>
@@ -32,6 +33,7 @@ namespace
 	constexpr float kSectorUpdateRadians = 0.035F;
 	constexpr float kCullRadiusScale = 8.0F;
 	constexpr float kCollisionSurfaceOffsetUnits = 0.10F;
+	constexpr float kMinimumHorizontalComponent = 1.0e-3F;
 }
 
 class PhysicalSnow::Renderer final : public ScreenSpacePhysicalParticles::Core::IParticleRenderer
@@ -490,7 +492,7 @@ void PhysicalSnow::UpdateEmitter()
 	const auto& viewProjection = worldCamera.eyes[0].viewProj;
 	const float3 depthAxis{ viewProjection._41, viewProjection._42, viewProjection._43 };
 	const float depthScale = depthAxis.Length();
-	const bool perspective = cameraValid && depthScale > 1.0e-6F && std::isfinite(depthScale);
+	const bool perspective = cameraValid && depthScale > Util::kDivisionEpsilon && std::isfinite(depthScale);
 	const float3 forward = perspective ? depthAxis / depthScale : float3{};
 	const float horizontal = std::hypot(forward.x, forward.y);
 	const float xScale = perspective ? float3{ viewProjection._11, viewProjection._12, viewProjection._13 }.Length() / depthScale : 0.0F;
@@ -498,7 +500,7 @@ void PhysicalSnow::UpdateEmitter()
 	const float steep = std::clamp((std::abs(forward.z) - 0.5F) / 0.4F, 0.0F, 1.0F);
 	const float playerDistance = std::hypot(position.x - camera.x, position.y - camera.y);
 	float4 sector{
-		std::isfinite(horizontal) && horizontal > 1.0e-3F ? std::atan2(forward.y, forward.x) : viewSector.x,
+		std::isfinite(horizontal) && horizontal > kMinimumHorizontalComponent ? std::atan2(forward.y, forward.x) : viewSector.x,
 		std::lerp(std::min(halfFov + kSectorMarginRadians, RE::NI_PI), RE::NI_PI, steep),
 		std::min(std::max(playerDistance + kPlayerMarginMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter, kMinimumInnerMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter) / radius, 1.0F),
 		kSectorBackground

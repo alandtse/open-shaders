@@ -2,6 +2,7 @@
 #define SSPP_VEGETATION_COLLISION_INCLUDED
 
 #include "Common/GBuffer.hlsli"
+#include "Common/Math.hlsli"
 #include "Common/VegetationMotion.hlsli"
 
 Texture2D<float> VegetationDepth : register(t11);
@@ -128,7 +129,7 @@ bool SSPPFollowVegetation(float3 position, float3 previousVelocity, float elapse
 		return false;
 	normal = SSPPVegetationNormal(sample);
 	moved = elapsed > 0 ? sample.Position : position;
-	velocity = elapsed > 0 ? (moved - position) / max(elapsed, 1e-4) : previousVelocity;
+	velocity = elapsed > 0 ? (moved - position) / max(elapsed, EPSILON_DIVISION_COARSE) : previousVelocity;
 	return true;
 }
 
@@ -166,7 +167,7 @@ bool SSPPVegetationCrossing(float3 start, float3 segment, float lengthSquared, f
 	confirmed = (SSPPVegetationSample)0;
 	supported = false;
 	float denominator = first.DepthDelta - last.DepthDelta;
-	if (first.DepthDelta * last.DepthDelta > 0 || abs(denominator) < 1e-8)
+	if (first.DepthDelta * last.DepthDelta > 0 || abs(denominator) < EPSILON_DIVISION_FINE)
 		return false;
 	float t = lerp(a, b, saturate(first.DepthDelta / denominator));
 	SSPPVegetationSample contact;
@@ -186,11 +187,11 @@ bool SSPPSweepVegetation(float3 start, float3 end, float separation,
 	if (dot(relative, relative) > VegetationMotion::Range * VegetationMotion::Range)
 		return false;
 	float3 segment = end - start;
-	float lengthSquared = max(dot(segment, segment), 1e-8);
+	float lengthSquared = max(dot(segment, segment), EPSILON_DIVISION_FINE);
 	SSPPVegetationSample last, first;
 	bool lastValid = SSPPSampleVegetation(end, last);
 	float4 startClip = mul(FrameBuffer::CameraViewProj[0], float4(start - FrameBuffer::CameraPosAdjust[0].xyz, 1));
-	float2 startScreen = (startClip.xy / max(startClip.w, 1e-8) * float2(.5, -.5) + .5) *
+	float2 startScreen = (startClip.xy / max(startClip.w, EPSILON_DIVISION_FINE) * float2(.5, -.5) + .5) *
 	                     FrameBuffer::DynamicResolutionParams1.xy * SSPPVegetationEyeSize();
 	float2 travel = abs(last.Screen - startScreen);
 	uint steps = startClip.w > 0 ? (uint)clamp(ceil(max(travel.x, travel.y)), 1, 3) : 3;

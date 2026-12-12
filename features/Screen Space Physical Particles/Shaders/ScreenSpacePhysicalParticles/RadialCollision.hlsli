@@ -1,6 +1,8 @@
 #ifndef SSPP_RADIAL_COLLISION_INCLUDED
 #define SSPP_RADIAL_COLLISION_INCLUDED
 
+#include "Common/Math.hlsli"
+
 // Consumers supply RadialDepth (world-unit first-hit distance), RadialDepthAvailable, RadialOrigin, and RadialRange.
 static const float3 RadialForward[6] = {
 	float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0),
@@ -29,7 +31,7 @@ bool RadialSurface(float3 position, out uint3 pixel, out float3 surface)
 	surface = 0;
 	float3 ray = position - RadialOrigin;
 	float distanceSquared = dot(ray, ray);
-	if (RadialDepthAvailable == 0 || distanceSquared < 1e-8f ||
+	if (RadialDepthAvailable == 0 || distanceSquared < EPSILON_DIVISION_FINE ||
 		distanceSquared > RadialRange * RadialRange)
 		return false;
 	float3 magnitude = abs(ray);
@@ -83,7 +85,7 @@ bool RadialNormal(uint3 pixel, float3 surface, uint dimension, out float3 normal
 	}
 	float3 crossValue = cross(tangents[0], tangents[1]);
 	float square = dot(crossValue, crossValue);
-	if (square < 1e-12f)
+	if (square < EPSILON_LENGTH_SQ_INVERSE)
 		return false;
 	normal = crossValue * rsqrt(square);
 	if (dot(normal, surface - RadialOrigin) > 0)
@@ -129,7 +131,7 @@ bool SweepRadial(float3 startPosition, float3 endPosition, float contactOffset,
 		return false;
 	float3 movement = endPosition - startPosition;
 	float travel = length(movement);
-	if (travel < 1e-5f)
+	if (travel < EPSILON_SWEEP_DISTANCE)
 		return false;
 	float3 radialStart = startPosition - RadialOrigin;
 	float reach = RadialRange + travel + 1.0f;
@@ -163,7 +165,7 @@ bool SweepRadial(float3 startPosition, float3 endPosition, float contactOffset,
 			normal = -normal;
 		float approach = -dot(movement, normal);
 		float startDistance = dot(startPosition - surface, normal) - max(contactOffset, 0);
-		if (approach < 1e-5f || startDistance < -0.05f || startDistance > approach)
+		if (approach < EPSILON_SWEEP_DISTANCE || startDistance < -0.05f || startDistance > approach)
 			continue;
 		float t = max(startDistance, 0) / approach;
 		float3 contact = lerp(startPosition, endPosition, t) - normal * max(contactOffset, 0);

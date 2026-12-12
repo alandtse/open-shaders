@@ -1,5 +1,6 @@
 #ifndef SSPP_ACTOR_COLLISION_INCLUDED
 #define SSPP_ACTOR_COLLISION_INCLUDED
+#include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/Collision/ActorCollisionLimits.hlsli"
 struct SSPPActorCapsule
 {
@@ -79,19 +80,19 @@ SSPPActorHit SSPPSweepActorCapsule(float3 start, float3 end, float separation, S
 	{
 		float3 a = lerp(capsule.PreviousA, capsule.PointA, t), b = lerp(capsule.PreviousB, capsule.PointB, t);
 		float3 particleCenter = lerp(start, end, t), axis = b - a;
-		float along = saturate(dot(particleCenter - a, axis) / max(dot(axis, axis), 1e-8f));
+		float along = saturate(dot(particleCenter - a, axis) / max(dot(axis, axis), EPSILON_DIVISION_FINE));
 		float3 center = a + axis * along, delta = particleCenter - center;
 		float distance = length(delta);
 		if (distance <= radius + 0.01f) {
 			hit.Valid = 1;
 			hit.Time = t;
-			hit.Normal = distance > 1e-5f ? delta / distance : float3(0, 0, 1);
+			hit.Normal = distance > EPSILON_SWEEP_DISTANCE ? delta / distance : float3(0, 0, 1);
 			hit.Position = center + hit.Normal * capsule.Radius;
 			hit.CurrentPosition = lerp(capsule.PointA, capsule.PointB, along) + hit.Normal * capsule.Radius;
 			hit.Velocity = lerp(da, db, along) * capsule.InverseDelta;
 			return hit;
 		}
-		if (speed < 1e-6f)
+		if (speed < EPSILON_DIVISION)
 			break;
 		t += (distance - radius) / speed;
 		if (t > 1)
@@ -102,7 +103,7 @@ SSPPActorHit SSPPSweepActorCapsule(float3 start, float3 end, float separation, S
 bool SSPPWithinActorCollisionRange(float3 start, float3 end, float separation, float4 sphere)
 {
 	float3 move = end - start;
-	float t = saturate(dot(sphere.xyz - start, move) / max(dot(move, move), 1e-12));
+	float t = saturate(dot(sphere.xyz - start, move) / max(dot(move, move), EPSILON_LENGTH_SQ_INVERSE));
 	float3 offset = lerp(start, end, t) - sphere.xyz;
 	float radius = sphere.w + separation;
 	return sphere.w > 0 && dot(offset, offset) <= radius * radius;
@@ -137,7 +138,7 @@ SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, u
 			if (c.Radius <= 0 || any(hi < capLo) || any(lo > capHi))
 				continue;
 			SSPPActorHit hit = SSPPSweepActorCapsule(start, end, separation, c);
-			if (hit.Valid != 0 && (hit.Time > 0 || dot(end - start - hit.Velocity / max(c.InverseDelta, 1e-6f), hit.Normal) < 0) && (best.Valid == 0 || hit.Time < best.Time)) {
+			if (hit.Valid != 0 && (hit.Time > 0 || dot(end - start - hit.Velocity / max(c.InverseDelta, EPSILON_DIVISION), hit.Normal) < 0) && (best.Valid == 0 || hit.Time < best.Time)) {
 				best = hit;
 				best.Identity = actor.Identity;
 				best.Capsule = j;

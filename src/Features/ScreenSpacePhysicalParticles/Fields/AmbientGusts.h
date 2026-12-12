@@ -14,6 +14,10 @@ namespace ScreenSpacePhysicalParticles
 	{
 	public:
 		static constexpr unsigned kCapacity = 4;
+		/** @brief Minimum horizontal wind speed that can start a gust. */
+		static constexpr float kMinimumWindSpeed = 1.0e-3F;
+		/** @brief Minimum wind component along an axis before it scales gust travel. */
+		static constexpr float kMinimumWindComponent = 1.0e-5F;
 		enum class Kind : unsigned
 		{
 			Along,
@@ -57,7 +61,7 @@ namespace ScreenSpacePhysicalParticles
 				available[kind] = Kind(kind);
 			const float speed = std::hypot(wind[0], wind[1]);
 			if (settings.frequency <= 0.0F || settings.strength <= 0.0F ||
-				!std::isfinite(speed) || speed < 1.0e-3F) {
+				!std::isfinite(speed) || speed < kMinimumWindSpeed) {
 				Reset();
 				return {};
 			}
@@ -100,7 +104,7 @@ namespace ScreenSpacePhysicalParticles
 					float travelScale = std::min(1.0F, 2.0F * g.radius / (speed * g.duration));
 					for (unsigned axis = 0; axis < 3; ++axis) {
 						g.start[axis] = center[axis] + offset[axis];
-						if (axis < 2 && std::abs(wind[axis]) > 1.0e-5F)
+						if (axis < 2 && std::abs(wind[axis]) > kMinimumWindComponent)
 							travelScale = std::min(travelScale, 2.0F * (halfExtent[axis] - std::abs(offset[axis])) / (std::abs(wind[axis]) * g.duration));
 					}
 					g.velocity = { wind[0] * travelScale, wind[1] * travelScale, 0.0F };

@@ -63,7 +63,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		float3 Normalize(const float3& a_value) noexcept
 		{
-			if (a_value.LengthSquared() <= 1.0e-6F)
+			if (a_value.LengthSquared() <= Util::kZeroVectorEpsilon)
 				return { 0.0F, 1.0F, 0.0F };
 			auto normalized = a_value;
 			normalized.Normalize();

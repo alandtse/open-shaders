@@ -267,7 +267,7 @@ namespace ScreenSpacePhysicalParticles
 		const float smallestCell = std::max(a_voxels.Cascade(0).cellSize, 1.0F);
 		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, 1.0F) * kUnitsPerMeter * kUnitsPerMeter;
 		return std::min(1.0F / std::clamp(settings.solverFrequency, 15U, 60U),
-			smallestCell * smallestCell / std::max(6.0F * viscosity, 1.0e-6F));
+			smallestCell * smallestCell / std::max(6.0F * viscosity, Util::kDivisionEpsilon));
 	}
 
 	void WindField::AllocateVolumes(const VoxelClipmap& a_voxels)
@@ -465,7 +465,7 @@ namespace ScreenSpacePhysicalParticles
 			return;
 		const float delta = SolverStepSeconds(a_voxels);
 		elapsed = std::min(elapsed, float(kMaximumSubsteps) * delta);
-		const auto steps = static_cast<std::uint32_t>(std::min(float(kMaximumSubsteps), std::floor((elapsed + 1.0e-6F) / delta)));
+		const auto steps = static_cast<std::uint32_t>(std::min(float(kMaximumSubsteps), std::floor((elapsed + Util::kStepRoundingEpsilon) / delta)));
 		if (steps == 0)
 			return;
 		AllocateVolumes(a_voxels);

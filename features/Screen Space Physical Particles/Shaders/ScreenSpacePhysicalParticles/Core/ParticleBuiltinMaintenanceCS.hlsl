@@ -8,6 +8,8 @@ static const uint SSPP_MAINTENANCE_DEBUG_WAKE = 2u;
 static const uint SSPP_MAINTENANCE_DRAIN = 3u;
 static const uint SSPP_MAINTENANCE_RESTING = 4u;
 
+static const float SSPP_AGE_WEIGHT_MINIMUM_LIFETIME = 1.0e-3f;
+
 StructuredBuffer<SSPPParticleReference> PersistentInputArena : register(t0);
 StructuredBuffer<uint4> ParticleMetadata : register(t1);
 StructuredBuffer<SSPPSimulationProfile> SimulationProfiles : register(t2);
@@ -258,7 +260,7 @@ void AdvanceMaintenanceAge(inout SSPPMaintenanceDecision decision, float4 veloci
 				float2 offset = decision.PositionAge.xy - RestRetireCenterRadius.xy;
 				distanceWeight = 0.25f + 0.75f * saturate(length(offset) / RestRetireCenterRadius.w);
 			}
-			float ageWeight = 0.25f + 0.75f * saturate(decision.PositionAge.w / max(velocityLifetime.w, 1.0e-3f));
+			float ageWeight = 0.25f + 0.75f * saturate(decision.PositionAge.w / max(velocityLifetime.w, SSPP_AGE_WEIGHT_MINIMUM_LIFETIME));
 			effectiveElapsed = elapsed * (1.0f + 63.0f * pressure * pressure * distanceWeight * ageWeight);
 		}
 	}

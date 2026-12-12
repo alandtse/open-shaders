@@ -13,6 +13,8 @@ namespace ScreenSpacePhysicalParticles
 		std::uint32_t padding[2]{};
 		std::array<float, 100> coefficients{};
 
+		static constexpr double kNegligibleTail = 1.0e-6;
+
 		/** @brief Builds the coefficients for a_iterations Jacobi iterations, clamped to the supported range. */
 		static PressureFilter Build(std::uint32_t a_iterations)
 		{
@@ -34,7 +36,7 @@ namespace ScreenSpacePhysicalParticles
 			}
 			result.degree = result.iterations - 1;
 			double tail = 0;
-			while (result.degree > 0 && tail + sum[result.degree] < 1.0e-6)
+			while (result.degree > 0 && tail + sum[result.degree] < kNegligibleTail)
 				tail += sum[result.degree--];
 			for (std::uint32_t k = 0; k <= result.degree; ++k)
 				result.coefficients[k] = static_cast<float>(sum[k]);

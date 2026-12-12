@@ -114,7 +114,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	float4 contact = ContactData[particleID];
 	bool attached = contact.w == -4.0;
 #	endif
-	float life = saturate(positionAge.w / max(velocityLifetime.w, 1.0e-4f));
+	float life = saturate(positionAge.w / max(velocityLifetime.w, EPSILON_LIFETIME));
 	float radius = max(appearance.x, 0.0f);
 	float opacity = saturate(appearance.y);
 	float3 quadRight;
@@ -131,7 +131,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 #	else
 		float3 normal = contact.xyz;
 #	endif
-		normal = dot(normal, normal) > 1.0e-6f ?
+		normal = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ?
 		             normalize(normal) :
 		             float3(0.0f, 0.0f, 1.0f);
 		BuildSurfaceFrame(normal, quadRight, quadUp);
@@ -152,8 +152,8 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 		radius *= birth;
 		opacity *= birth * saturate((1.0f - life) * 10.0f);
 		float depth = mul(FrameBuffer::CameraViewProj[eye], float4(positionAge.xyz - FrameBuffer::CameraPosAdjust[eye].xyz, 1.0f)).w;
-		float radiusPixels = radius * abs(FrameBuffer::CameraProj[eye][1][1]) * 0.5f * ViewportHeight / max(depth, 1.0e-4f);
-		float rasterScale = max(1.0f, MinimumFlakeRadiusPixels / max(radiusPixels, 1.0e-4f));
+		float radiusPixels = radius * abs(FrameBuffer::CameraProj[eye][1][1]) * 0.5f * ViewportHeight / max(depth, EPSILON_DIVISION_COARSE);
+		float rasterScale = max(1.0f, MinimumFlakeRadiusPixels / max(radiusPixels, EPSILON_DIVISION_COARSE));
 		radius *= rasterScale;
 		opacity /= rasterScale * rasterScale;
 	}
@@ -165,10 +165,10 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 		float3 velocity = velocityLifetime.xyz;
 		float2 motion = float2(dot(velocity, quadRight), dot(velocity, quadUp));
 		float speedSquared = dot(motion, motion);
-		if (speedSquared > 1e-6) {
+		if (speedSquared > EPSILON_LENGTH_SQ_DEGENERATE) {
 			float speed = sqrt(speedSquared);
 			float3 axis = (quadRight * motion.x + quadUp * motion.y) / speed;
-			float extension = min(speed * SnowStretch / 120.0f, radius * 4) / max(radius, 1e-6);
+			float extension = min(speed * SnowStretch / 120.0f, radius * 4) / max(radius, EPSILON_DIVISION);
 			rotatedRight += axis * (dot(rotatedRight, axis) * extension);
 			rotatedUp += axis * (dot(rotatedUp, axis) * extension);
 		}

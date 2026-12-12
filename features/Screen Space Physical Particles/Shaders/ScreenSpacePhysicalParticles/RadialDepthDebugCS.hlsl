@@ -1,3 +1,5 @@
+#include "Common/Math.hlsli"
+
 Texture2DArray<float> RadialDepth : register(t0);
 RWTexture2D<float4> Output : register(u0);
 
@@ -67,7 +69,7 @@ bool CrossTileToFace(uint2 tile, out uint face)
 	}
 
 	float normalized = log2(1.0f + distance) /
-	                   max(log2(1.0f + MaximumDistance), 1.0e-5f);
+	                   max(log2(1.0f + MaximumDistance), EPSILON_DEPTH_RANGE_DIVISION);
 	float value = 1.0f - saturate(normalized);
 	Output[dispatchID.xy] = float4(value.xxx, 1.0f);
 }
