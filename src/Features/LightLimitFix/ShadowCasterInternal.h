@@ -479,6 +479,10 @@ namespace ShadowCasterManager
 
 	// Per-accumulate split-cache visitation state, reset/consumed by EnableLight.
 	extern std::uint64_t s_visitStaticHash;
+	/// Sphere of the current light that its flicker never shrinks below; a static caster outside it joins s_visitRim instead of the hash.
+	extern RE::NiPoint3 s_visitSteadyCenter;
+	extern float s_visitSteadyRadius;
+	extern std::vector<RimCaster<RE::NiPoint3>> s_visitRim;
 	extern std::atomic<uint32_t> s_visitDynamicCount;
 	extern std::atomic<uint32_t> s_visitStaticCount;
 	/// Classifier epoch the current light's cached bake was taken at.
@@ -700,6 +704,9 @@ namespace ShadowCasterManager
 	/// Copies slot's static tile into live atlas tile, multiplying baked depth by
 	/// depthScale (bake radius / live radius) so it stays valid under radius flicker.
 	void CopyStaticTileToLive(int32_t poolSlot, float depthScale);
+
+	/// Readies the shaders and buffers WarpStaticTileToLive needs for the slot's tile. False when one cannot be made.
+	bool PrepareStaticWarp(int32_t poolSlot);
 
 	/// Reprojects the slot's static tile (baked at the pose given by invBake, normalised by
 	/// bakeRadius) onto the light's current pose (liveProj, liveRadius) and writes it into the

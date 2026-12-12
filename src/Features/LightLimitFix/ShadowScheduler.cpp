@@ -148,29 +148,44 @@ namespace ShadowCasterManager
 		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Pinned);
 	}
 
-	/// True for a light whose flicker moves it while its shadow is drawn from the live flame (Live and Warped): the flame leaves any
-	/// bake's pose every frame, so a cached bake would show the shadow from where the flame was.
-	static bool FlickersFromLiveOrigin(RE::NiLight* ni)
+	/// How far flicker moves the point a light's shadow is drawn from: nowhere in the pinned flicker mode.
+	static float ShadowMovementAmplitude(RE::NiLight* ni)
 	{
-		return ni && !ShadowsFromRest() && FlickerMovementAmplitude(ni) > 0.0f;
+		return ShadowsFromRest() ? 0.0f : FlickerMovementAmplitude(ni);
 	}
 
 	/// Where a light's shadow is drawn from: the rest position in the pinned flicker mode, so a fixture's shadow holds still while
-	/// the light flickers; the live position otherwise, so the warped and live modes keep the shadow dancing with the flame.
+	/// the light flickers; the live position otherwise, which the warped mode reprojects the cached shadow to.
 	static RE::NiPoint3 ShadowOrigin(RE::NiLight* ni)
 	{
 		return ShadowsFromRest() ? RestOrigin(ni) : ni->world.translate;
 	}
 
-	/// Shared by the redraw hash and static-cache hash so both agree on what
-	/// "moved" means.
-	static std::uint64_t FoldLightPose(std::uint64_t h, RE::NiLight* ni, float posStep)
+	/// True when the static half of a split shadow is judged at the light's rest spot: the warped flicker mode reprojects a
+	/// paraboloid bake to the live flame, so a flicker swing must not rebake it.
+	static bool StaticFromRest(RE::BSShadowLight* light)
+	{
+		return TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && light->GetIsParabolicLight();
+	}
+
+	/// True for a light whose flicker moves it while Warped reprojects only a paraboloid's cached depth: its cached tile would stay at
+	/// the bake spot, so it renders full.
+	static bool FlickerUnwarped(RE::BSShadowLight* light)
+	{
+		auto* ni = light->light.get();
+		return ni && TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && !light->GetIsParabolicLight() &&
+		       FlickerMovementAmplitude(ni) > 0.0f;
+	}
+
+	/// Shared by the redraw hash and static-cache hash so both quantize a move
+	/// the same way; each passes the origin it judges from.
+	static std::uint64_t FoldLightPose(std::uint64_t h, RE::NiLight* ni, float posStep, const RE::NiPoint3& origin)
 	{
 		const float kPosStep = std::max(posStep, 1.0f);
 		constexpr float kRotStep = 0.01f;
 		constexpr float kRadiusStep = 1.0f;
 
-		const auto t = ShadowOrigin(ni);
+		const auto& t = origin;
 		h = HashCombineFloat(h, QuantizeFloat(t.x, kPosStep));
 		h = HashCombineFloat(h, QuantizeFloat(t.y, kPosStep));
 		h = HashCombineFloat(h, QuantizeFloat(t.z, kPosStep));
@@ -206,7 +221,7 @@ namespace ShadowCasterManager
 		h = h * 31 + static_cast<std::uint64_t>(
 						 AnchoredRadiusForHash(ni, ni->GetLightRuntimeData().radius.x) / 64.0f);
 
-		h = FoldLightPose(h, ni, posStep);
+		h = FoldLightPose(h, ni, posStep, ShadowOrigin(ni));
 
 		// Caster set + each caster's worldBound (engine-updated). Same steps
 		// the pose fold uses, so caster motion and light motion agree on what
@@ -540,9 +555,14 @@ namespace ShadowCasterManager
 		bool bakeQueued = true;      ///< a rebake is due -- next accumulate is StaticOnly
 		bool bakeThisFrame = false;  ///< this frame's accumulate was StaticOnly (render to cache)
 		uint8_t mismatchStreak = 0;  ///< consecutive accumulates whose hash differed from the bake
-		RE::NiPoint3 bakePos{};      ///< light position the static tile was baked at
-		bool bakePinned = false;     ///< baked from the rest origin of the Pinned flicker mode
-		RE::NiMatrix3 bakeRot{};     ///< light rotation the static tile was baked at
+		/// Casters the bake met past the reach its flicker always holds.
+		std::vector<RimCaster<RE::NiPoint3>> bakedRim;
+		bool rimDiffers = false;  ///< the latest accumulate met another rim than the bake
+		RE::NiPoint3 bakePos{};   ///< light position the static tile was baked at
+		RE::NiPoint3 bakeRest{};  ///< rest spot at the bake, judged in place of bakePos while bakeAtRest
+		bool bakeAtRest = false;  ///< baked while StaticFromRest held
+		bool bakePinned = false;  ///< baked from the rest origin of the Pinned flicker mode
+		RE::NiMatrix3 bakeRot{};  ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
 		float bakeInvProj[16]{};  ///< light-to-world matrix the static tile was baked with
 		bool bakeInvProjValid = false;
@@ -883,6 +903,7 @@ namespace ShadowCasterManager
 	constexpr float kSplitRadiusTolerance = 0.10f;
 	constexpr float kSplitPositionToleranceSq = 4.0f * 4.0f;
 	constexpr uint8_t kPoseRebakeLatch = 8;
+	constexpr uint8_t kMismatchesToRebake = 3;
 
 	/// Tests whether a cached bake is still usable at this light's current transform and radius.
 	static bool SplitPoseMatches(RE::BSShadowLight* light, const SplitState& st)
@@ -892,12 +913,22 @@ namespace ShadowCasterManager
 			return ni && st.bakePoseValid &&
 			       ni->GetLightRuntimeData().radius.x == st.bakeRadius &&
 			       ShadowOrigin(ni) == st.bakePos && ni->world.rotate == st.bakeRot;
-		if (!ni || !st.bakePoseValid || ni->world.rotate != st.bakeRot || st.bakePinned != ShadowsFromRest())
+		if (!ni || !st.bakePoseValid || ni->world.rotate != st.bakeRot || st.bakePinned != ShadowsFromRest() ||
+			st.bakeAtRest != StaticFromRest(light))
 			return false;
 		const float radius = ni->GetLightRuntimeData().radius.x;
 		const float tolerance = FlickerRadiusTolerance(FlickerRadiusBand(FlickerIntensityAmplitude(ni)), kSplitRadiusTolerance);
+		const bool atRest = st.bakeAtRest && st.bakeInvProjValid;
 		return std::abs(radius - st.bakeRadius) <= tolerance * st.bakeRadius &&
-		       ShadowOrigin(ni).GetSquaredDistance(st.bakePos) <= kSplitPositionToleranceSq;
+		       SplitBakeWithin(atRest, ShadowOrigin(ni), atRest ? RestOrigin(ni) : RE::NiPoint3{}, st.bakePos, st.bakeRest, kSplitPositionToleranceSq);
+	}
+
+	/// True when the shadow origin stands farther from the bake than the split tolerance, which only a bake judged at rest allows:
+	/// an unwarped copy would then draw the shadow from where the flame was.
+	static bool BakeBeyondCopyTolerance(RE::BSShadowLight* light, const SplitState& st)
+	{
+		auto* ni = light->light.get();
+		return ni && ShadowOrigin(ni).GetSquaredDistance(st.bakePos) > kSplitPositionToleranceSq;
 	}
 
 	/// Factor taking baked depth (normalised by the bake radius) to the live radius.
@@ -1039,6 +1070,8 @@ namespace ShadowCasterManager
 	constexpr float kWarpEdgeErrOffPx = 0.5f;
 	constexpr uint32_t kWarpOffFrames = 8;
 	constexpr float kWarpNearClampUnits = 35.0f;
+	/// The nearest an occluder is taken to stand from a flame when the gate judges a shadow edge's shift.
+	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
 	/// Flicker-tolerant match against the last-enabled snapshot.
@@ -1278,8 +1311,8 @@ namespace ShadowCasterManager
 		// casters (RAII-cleared after); pick this accumulate's filter mode
 		// BEFORE it runs -- StaticOnly on a queued rebake, else DynamicOnly.
 		{
-			// A carried light's camera faces its holder and a live flickering flame leaves any bake's pose: both render full.
-			bool split = StaticAtlasReady() && !carrier && !FlickersFromLiveOrigin(light->light.get());
+			// A carried light's camera faces its holder, which the bake's pose does not record: it renders full.
+			bool split = StaticAtlasReady() && !carrier && !FlickerUnwarped(light);
 			const uint32_t nowFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 			SplitState* st = &s_splitState[light];
 			// A second accumulate this frame is skipped below, so it keeps the first call's split decision.
@@ -1293,13 +1326,18 @@ namespace ShadowCasterManager
 			uint64_t bakedHash = 0;
 			bool staticValid = false;
 			bool staticEmpty = false;
+			// A latch earned in another flicker mode says nothing about this one's drift, so a mode change retries at once.
+			const bool latchModeChanged = st->bakePoseValid && (st->bakePinned != ShadowsFromRest() || st->bakeAtRest != StaticFromRest(light));
 			if (split && !repeatThisFrame && st->splitExcluded &&
-				SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames)) {
+				(latchModeChanged || SplitLatchBackoff::RetryDue(nowFrame, st->latchedFrame, st->latchRetryFrames))) {
 				st->splitExcluded = false;
 				st->poseRebakes = 0;
 				st->poseWindowStart = nowFrame;
 				st->bakeQueued = true;
-				st->latchRetryFrames = SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
+				// Left valid, the other mode's bake latches the light again and retries it every frame.
+				if (latchModeChanged)
+					st->bakePoseValid = false;
+				st->latchRetryFrames = latchModeChanged ? SplitLatchBackoff::kInitialRetryFrames : SplitLatchBackoff::NextRetryFrames(st->latchRetryFrames);
 				s_splitLatchRetryTotal.fetch_add(1, std::memory_order_relaxed);
 			}
 			if (split && !repeatThisFrame) {
@@ -1351,6 +1389,12 @@ namespace ShadowCasterManager
 						st->fullThisFrame = true;
 					}
 				}
+				// Past the copy tolerance only a reprojection can seed the tile, and a movers-only accumulate cannot add
+				// the still casters back, so a light that cannot be reprojected renders full.
+				if (mode == CasterPass::DynamicOnly && BakeBeyondCopyTolerance(light, *st) && !PrepareStaticWarp(slotIndex)) {
+					mode = CasterPass::All;
+					st->fullThisFrame = true;
+				}
 				bool staleOnlyBake = false;
 				if (mode == CasterPass::StaticOnly) {
 					const bool poseMatches = st->bakePoseValid && SplitPoseMatches(light, *st);
@@ -1359,6 +1403,8 @@ namespace ShadowCasterManager
 						s_splitLatchMismatchTotal.fetch_add(1, std::memory_order_relaxed);
 					if (auto* ni = light->light.get()) {
 						st->bakePos = ShadowOrigin(ni);
+						st->bakeAtRest = StaticFromRest(light);
+						st->bakeRest = RestOrigin(ni);
 						st->bakePinned = ShadowsFromRest();
 						if (TolerantSplit()) {
 							// A pinned bake renders from the shadow camera's pose, not the live light's.
@@ -1400,12 +1446,17 @@ namespace ShadowCasterManager
 				// re-hash on every flicker jitter, queueing a rebake per flicker.
 				s_visitStaticHash = 0x9e3779b97f4a7c15ull;
 				if (auto* ni = light->light.get())
-					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f);
+					s_visitStaticHash = FoldLightPose(s_visitStaticHash, ni, 16.0f, TolerantSplit() ? RestOrigin(ni) : ShadowOrigin(ni));
+				s_visitSteadyCenter = st->bakeRest;
+				s_visitSteadyRadius = std::numeric_limits<float>::max();
+				if (auto* ni = light->light.get(); ni && st->bakePoseValid && TolerantSplit())
+					s_visitSteadyRadius = SteadyBakeReach(st->bakeRadius, FlickerRadiusBand(FlickerIntensityAmplitude(ni)), ShadowMovementAmplitude(ni), kSplitRadiusTolerance);
 				s_visitBakeEpoch = st->bakeEpoch;
 			}
 			if (!repeatThisFrame)
 				st->accumMode = mode;
 			s_visitBakeStale = false;
+			s_visitRim.clear();
 			s_visitDynamicCount.store(0, std::memory_order_relaxed);
 			s_visitStaticCount.store(0, std::memory_order_relaxed);
 			s_cullPassMode.store(static_cast<int>(mode), std::memory_order_relaxed);
@@ -1469,8 +1520,17 @@ namespace ShadowCasterManager
 				st->sawDynamicLastAccum = s_visitDynamicCount.load(std::memory_order_relaxed) != 0;
 			if (split && !repeatThisFrame) {
 				st->pendingHash = s_visitStaticHash;
-				if (mode == CasterPass::StaticOnly && !skipAccumulate)
+				bool rimUntested = false;
+				if (mode == CasterPass::StaticOnly && !skipAccumulate) {
 					st->bakeSawStatic = s_visitStaticCount.load(std::memory_order_relaxed) != 0;
+					std::swap(st->bakedRim, s_visitRim);
+					st->rimDiffers = false;
+				} else if (auto* ni = light->light.get(); ni && !skipAccumulate) {
+					const Sphere<RE::NiPoint3> bake{ st->bakePos, st->bakeRadius };
+					const Sphere<RE::NiPoint3> live{ ShadowOrigin(ni), ni->GetLightRuntimeData().radius.x };
+					st->rimDiffers = SharedRimHash(s_visitRim, bake, live) != SharedRimHash(st->bakedRim, bake, live);
+					rimUntested = RimPastReach(st->bakedRim, live);
+				}
 				if (mode == CasterPass::DynamicOnly && s_visitBakeStale) {
 					st->bakeQueued = true;
 					st->bakeStale = true;
@@ -1478,14 +1538,15 @@ namespace ShadowCasterManager
 				// Queue a rebake only once the hash divergence PERSISTS (3
 				// accumulates), so a flickering hash that oscillates back to the
 				// baked value doesn't rebake, but a genuine set change does.
-				if (mode == CasterPass::DynamicOnly && st->pendingHash != bakedHash) {
+				if (mode == CasterPass::DynamicOnly && (st->pendingHash != bakedHash || st->rimDiffers)) {
 					if (st->mismatchStreak < 0xFF)
 						st->mismatchStreak++;
 					// staticEmpty bypasses the hysteresis: it protects a GOOD
 					// cache, not one that was never good.
-					if (staticEmpty || st->mismatchStreak >= 3)
+					if (staticEmpty || st->mismatchStreak >= kMismatchesToRebake)
 						st->bakeQueued = true;
-				} else {
+				} else if (!(st->mismatchStreak != 0 && rimUntested)) {
+					// A dimmer flame cannot see a rim caster that went missing, so it leaves a started confirmation standing.
 					st->mismatchStreak = 0;
 				}
 				s_cullPassMode.store(static_cast<int>(CasterPass::All), std::memory_order_relaxed);
@@ -1744,13 +1805,14 @@ namespace ShadowCasterManager
 		return pin && GetFlickerMode() == 1;
 	}
 
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot);
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy);
 
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
 	/// warped flicker mode, otherwise copied (rescaled for radius drift).
 	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
 	{
-		if (TolerantSplit() && GetFlickerMode() == 2 && st.bakeInvProjValid && light->GetIsParabolicLight() && WarpIsVisible(light, st, slot)) {
+		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
+			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
 			const auto* ni = light->light.get();
 			float liveProj[16], liveInv[16];
 			if (ni && GetLightProjection(light, liveProj, liveInv) &&
@@ -1999,12 +2061,12 @@ namespace ShadowCasterManager
 	}
 
 	/// True when reprojecting the cached static tile would move the light's shadow edge by
-	/// more than a pixel on screen; otherwise the plain copy is visually indistinguishable.
-	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot)
+	/// more than a pixel on screen and the tile is seen; always past the copy tolerance.
+	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy)
 	{
 		if (!s_settings.WarpVisibilityGate)
 			return true;
-		if (s_settings.WarpZeroDemandSkip && slot >= 0 && slot < s_lights.Size && DemandSampleUsable()) {
+		if (!beyondCopy && s_settings.WarpZeroDemandSkip && slot >= 0 && slot < s_lights.Size && DemandSampleUsable()) {
 			const auto& entry = s_lights.Lights[slot];
 			const int32_t demandSlot = DemandSlotFor(entry);
 			if (entry.Light == light && demandSlot >= 0 && s_shadowDemand.maxLatest[demandSlot] <= kDemandUntouchedMaxRaw &&
@@ -2019,7 +2081,7 @@ namespace ShadowCasterManager
 		const float drift = std::sqrt(ShadowOrigin(ni).GetSquaredDistance(st.bakePos));
 		const float radius = ni->GetLightRuntimeData().radius.x;
 		float nearestEyeDistance = 0.0f;
-		if (!OwnSphereInFrustum(ni->world.translate, radius, nearestEyeDistance)) {
+		if (!OwnSphereInFrustum(ni->world.translate, radius, nearestEyeDistance) && !beyondCopy) {
 			s_warpsSkippedOffscreen.fetch_add(1, std::memory_order_relaxed);
 			s_warpGate.erase(reinterpret_cast<uintptr_t>(light));
 			return false;
@@ -2031,10 +2093,10 @@ namespace ShadowCasterManager
 		float edgeErrPx = 0.0f;
 		for (int eye = 0; eye < eyes; ++eye) {
 			const float focalPx = 0.5f * eyeWidthPx * std::abs(globals::game::frameBufferCached.GetCameraProjUnjittered(eye)._11);
-			edgeErrPx = std::max(edgeErrPx, drift * focalPx / d);
+			edgeErrPx = std::max(edgeErrPx, WarpEdgeShiftPx(drift, radius, kWarpNearOccluderUnits, focalPx, d));
 		}
 		auto& gate = s_warpGate[reinterpret_cast<uintptr_t>(light)];
-		if (edgeErrPx > kWarpEdgeErrOnPx) {
+		if (beyondCopy || edgeErrPx > kWarpEdgeErrOnPx) {
 			gate.active = true;
 			gate.belowStreak = 0;
 		} else if (edgeErrPx < kWarpEdgeErrOffPx) {
