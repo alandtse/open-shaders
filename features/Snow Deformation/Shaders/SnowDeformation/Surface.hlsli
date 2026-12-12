@@ -26,6 +26,16 @@ float2 SDGridUV(float2 cell, float inverseSize)
 static const float SDRimSupportDepth = 4.0;
 static const float SDSnowBuryDepth = 0.75;
 
+// Separable cubic fades preserve the square field's inner and outer bounds,
+// while avoiding the derivative crease where max(abs(x), abs(y)) switches axes.
+// Shared by draw and support-probe shaders; does not change the outer blanket fade.
+float SDFieldFade(float2 position, float centre, float start, float inverseWidth)
+{
+	const float2 t = 1.0 - saturate((abs(position - centre) - start) * inverseWidth);
+	const float2 weight = t * t * (3.0 - 2.0 * t);
+	return weight.x * weight.y;
+}
+
 float SDBlanketFade(float2 position, float4 fade)
 {
 	const float2 delta = abs(position - fade.xy);

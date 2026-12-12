@@ -145,14 +145,12 @@ float2 ToWindow(float3 cameraRelative, uint eye)
 
 float WindowFade(float2 windowPosition)
 {
-	float2 fromCentre = abs(windowPosition - FadeParams.x);
-	return 1.0 - saturate((max(fromCentre.x, fromCentre.y) - FadeParams.y) * FadeParams.z);
+	return SDFieldFade(windowPosition, FadeParams.x, FadeParams.y, FadeParams.z);
 }
 
 float WindowFade1(float2 windowPosition1)
 {
-	float2 fromCentre = abs(windowPosition1 - FadeParams1.x);
-	return FadeParams1.w > 0.5 ? 1.0 - saturate((max(fromCentre.x, fromCentre.y) - FadeParams1.y) * FadeParams1.z) : 0.0;
+	return FadeParams1.w > 0.5 ? SDFieldFade(windowPosition1, FadeParams1.x, FadeParams1.y, FadeParams1.z) : 0.0;
 }
 
 float2 SampleField(float2 windowPosition)
