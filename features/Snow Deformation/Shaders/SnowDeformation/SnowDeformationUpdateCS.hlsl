@@ -1,5 +1,6 @@
 #include "SnowDeformation/BlanketRaise.hlsli"
 #include "SnowDeformation/Coverage.hlsli"
+#include "SnowDeformation/Noise.hlsli"
 #include "SnowDeformation/Surface.hlsli"
 #include "SnowDeformation/UpdateParams.hlsli"
 
@@ -28,34 +29,13 @@ float2 BeforeAt(int2 texel)
 
 groupshared uint gsHits[STAMP_WORDS];
 
-uint HashCell(int2 cell)
-{
-	uint2 q = uint2(cell) * uint2(1597334673u, 3812015801u);
-	uint n = (q.x ^ q.y) * 1597334673u;
-	n ^= n >> 15;
-	return n * 2246822519u;
-}
-
-float ValueNoise(float2 position)
-{
-	float2 base = floor(position);
-	float2 f = position - base;
-	f = f * f * (3.0 - 2.0 * f);
-	int2 cell = int2(base);
-	float a = HashCell(cell) * (1.0 / 4294967296.0);
-	float b = HashCell(cell + int2(1, 0)) * (1.0 / 4294967296.0);
-	float c = HashCell(cell + int2(0, 1)) * (1.0 / 4294967296.0);
-	float d = HashCell(cell + int2(1, 1)) * (1.0 / 4294967296.0);
-	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 float FractalNoise(float2 worldPosition, float wavelength)
 {
 	const float2x2 turn = float2x2(0.7986, -0.6018, 0.6018, 0.7986);
 	float2 position = worldPosition / wavelength;
-	float noise = ValueNoise(position);
+	float noise = SDValueNoise(position);
 	position = mul(turn, position) * 2.03;
-	noise += 0.5 * ValueNoise(position);
+	noise += 0.5 * SDValueNoise(position);
 	return noise * (2.0 / 1.5) - 1.0;
 }
 

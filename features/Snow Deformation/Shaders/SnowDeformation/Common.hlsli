@@ -85,6 +85,12 @@ float4 ApplyVRRemap(float4 clip, uint eye)
 #endif
 }
 
+// Canonical endpoint order for an edge shared by two patches.
+bool SDEdgeReversed(float4 a, float4 b)
+{
+	return a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+}
+
 float3 ToCameraRelative(float4 clipPosition, uint eye)
 {
 	float4 translation = EYE_VALUE(Translation, eye);

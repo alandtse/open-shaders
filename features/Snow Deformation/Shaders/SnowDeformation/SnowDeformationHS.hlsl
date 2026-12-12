@@ -2,7 +2,7 @@
 
 float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket)
 {
-	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
+	[flatten] if (SDEdgeReversed(float4(a, 0.0), float4(b, 0.0)))
 	{
 		float3 swap = a;
 		a = b;
