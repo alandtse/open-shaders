@@ -1093,35 +1093,37 @@ namespace
 		auto* cache = globals::shaderCache;
 		if (!cache)
 			return json{ { "error", "shader cache unavailable" } };
-		auto* task = SKSE::GetTaskInterface();
-		if (!task)
-			return json{ { "error", "SKSE task interface unavailable" } };
 		const uint frame = EnqueuedFrame();
+		const auto onRenderThread = [](std::function<void()> a_run) { return QueueOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Render); };
 
-		// Mutating cache ops touch the live ShaderCache (and, for deleteDisk, the filesystem)
-		// - marshal to the owning thread. Recompiles are observable via inspect(kind=shadercache)
+		// Cache ops must run on the render thread: SKSE tasks run concurrently with it, and overlapping Clear() calls double-release shaders.
+		// Recompiles are observable via inspect(kind=shadercache)
 		// + the openshaders.shaderRecompiled event. NOTE clear vs deleteDisk: clear only drops
 		// the in-memory maps, so with the disk cache enabled shaders reload from Data/ShaderCache
 		// rather than recompiling — only deleteDisk guarantees a cold recompile.
 		if (action == "clear") {
-			task->AddTask([cache]() { cache->Clear(); });
+			if (!onRenderThread([cache]() { cache->Clear(); }))
+				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "clear" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "in-memory cache dropped; shaders reload from the disk cache if present, else recompile (use deleteDisk to force a cold recompile)" } };
 		}
 		if (action == "deleteDisk") {
 			// Delete on disk AND drop the in-memory cache — otherwise existing variants keep
 			// serving from memory and the promised full recompile never happens (mirrors
 			// PerformClearShaderCache and the ShaderCache invalidation path).
-			task->AddTask([cache]() {
+			const auto deleteAndClear = [cache]() {
 				cache->DeleteDiskCache();
 				cache->Clear();
-			});
+			};
+			if (!onRenderThread(deleteAndClear))
+				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "writable and in-memory caches cleared; precompiled pack bypassed until restart for a cold recompile" } };
 		}
 		if (action == "activeOnly") {
 			// Mirrors the in-game "smart clear" button's ActiveOnly scope: only evicts
 			// shaders actually on screen across two capture windows, exposed here so that
 			// scope (CompilationSet::Forget's re-arm path) is exercisable without the UI.
-			task->AddTask([cache]() { cache->BeginActiveShaderCapture(); });
+			if (!onRenderThread([cache]() { cache->BeginActiveShaderCapture(); }))
+				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "activeOnly" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "scoped (smart) clear started; captures on-screen shaders over two windows, then evicts+recompiles just those (see inspect(kind=shadercache) and openshaders.shaderRecompiled)" } };
 		}
 		if (action == "backgroundCompile") {
@@ -1139,19 +1141,21 @@ namespace
 		if (action == "acceptRebuild") {
 			// Mirrors the in-game held-cache prompt's "rebuild" button (HomePageRenderer.cpp):
 			// discards the held cache's stale-feature blobs and rebuilds for the current setup.
-			task->AddTask([cache]() { cache->AcceptCacheRebuild(); });
+			if (!onRenderThread([cache]() { cache->AcceptCacheRebuild(); }))
+				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "acceptRebuild" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "accepted the feature-set change; disk cache rebuilding for the current setup, see inspect(kind=shadercache)" } };
 		}
 		if (action == "restorePrevious") {
 			// Mirrors the in-game held-cache prompt's "restore previous" button; cancels an
 			// in-progress compile if one is running. Only takes effect after a restart.
-			if (!QueueOnThread([cache]() { cache->RestorePreviousDiskCache(); }, Util::DevBenchUx::ExecutionThread::Render))
+			if (!onRenderThread([cache]() { cache->RestorePreviousDiskCache(); }))
 				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "restorePrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "cancels any in-progress compile and needs a compatible previous cache; check OpenShaders.log or inspect(kind=shadercache).featureSetRevertPending for the outcome, then restart to load it" } };
 		}
 		if (action == "discardPrevious") {
 			// Mirrors the in-game "keep current cache" button: drops the rollback cache so the mismatch notice clears.
-			task->AddTask([cache]() { cache->DiscardPreviousDiskCache(); });
+			if (!onRenderThread([cache]() { cache->DiscardPreviousDiskCache(); }))
+				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
 			return json{ { "action", "discardPrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "refused while a feature-set change awaits commit or a restore is pending; check inspect(kind=shadercache).featureSetChanged and OpenShaders.log for the outcome" } };
 		}
 		if (action == "exportTrace") {
