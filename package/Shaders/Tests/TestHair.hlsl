@@ -424,3 +424,37 @@ namespace TestConstants
 		ASSERT(IsTrue, spec.x < 100.0f);  // Reasonable upper bound
 	}
 }
+
+// ============================================================================
+// DIRECT LIGHT OUTPUT ROUTING TESTS
+// ============================================================================
+
+/// @tags hair, marschner, direct
+[numthreads(1, 1, 1)] void TestMarschnerDirectOutputRouting() {
+	SharedData::hairSpecularSettings.DiffuseMult = 1.0f;
+	SharedData::hairSpecularSettings.SpecularMult = 1.0f;
+	SharedData::hairSpecularSettings.Transmission = 1.0f;
+
+	DirectContext context = (DirectContext)0;
+	context.lightColor = float3(1, 1, 1);
+	context.detailedShadow = 1.0f;
+	context.hairShadow = 1.0f;
+
+	float3 T = float3(1, 0, 0);
+	float3 N = float3(0, 0, 1);
+	float3 V = normalize(float3(0, 0.5, 1));
+	float3 L = normalize(float3(0.2, -0.5, 1));
+	float3 baseColor = float3(0.5, 0.3, 0.2);
+	float shininess = 50.0f;
+
+	float3 specular, diffuse;
+	Hair::GetHairMarschnerDirect(T, L, V, shininess, baseColor, context.lightColor, 1.0f, context.lightDisk, specular, diffuse);
+
+	float3 dirDiffuse, dirSpecular, dirTransmission;
+	Hair::GetHairDirectLightMarschner(dirDiffuse, dirSpecular, dirTransmission, T, L, V, N, N, context, shininess, float2(0, 0), baseColor);
+
+	ASSERT(IsTrue, all(dirDiffuse == 0.0f));
+	ASSERT(IsTrue, all(dirSpecular == 0.0f));
+	ASSERT(IsTrue, all(diffuse > 0.0f));
+	ASSERT(IsTrue, all(abs(dirTransmission - (specular + diffuse)) < TestConstants::EXACT_TOLERANCE));
+}

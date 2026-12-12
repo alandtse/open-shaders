@@ -272,7 +272,7 @@ public:
 	/** @brief Releases and recreates transient state (e.g. on resolution change). */
 	virtual void Reset() {}
 
-	/** @brief Releases runtime overrides on the main thread before loaded changes from true to false; default no-op. */
+	/** @brief Releases runtime overrides on the render thread before loaded changes from true to false; default no-op. */
 	virtual void OnRuntimeDisabled() {}
 
 	/**
@@ -488,6 +488,7 @@ public:
 	/**
 	 * @brief Called on the render thread for every draw the shader cache sets up, for every loaded
 	 * feature that opted in via WantsDrawHook(). Runs thousands of times a frame.
+	 * @note Never called for compute dispatches.
 	 */
 	virtual void OnDraw() {}
 
@@ -638,8 +639,8 @@ public:
 	/**
 	 * @brief Registers this feature's one-shot ImGui commands (buttons that call a method,
 	 * not a settings write) and derived read-only queries with Util::DevBenchUx::Registry,
-	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h. Called once
-	 * per feature at boot from DevBenchBridge::Install(), so devbench exposure follows
+	 * via the FEATURE_COMMAND/FEATURE_QUERY macros -- see Utils/DevBenchUx.h, and binds any
+	 * menu hotkey actions it owns. Called once per feature at kPostPostLoad, so devbench exposure follows
 	 * automatically with no DevBenchBridge changes, the same way a new Settings field is
 	 * automatically get/set-able. Default empty: most features have nothing beyond settings.
 	 */
@@ -653,6 +654,8 @@ public:
 	/** @brief Rewrites defaults that depend on the current settings, so a middle-click reset restores the right value.
 	 *  @param a_defaults The feature's default settings, in the shape SaveSettings writes. */
 	virtual void ApplyContextualDefaults(json& a_defaults) const { (void)a_defaults; }
+	/** @brief Returns detected defaults for edit tracking; null values identify runtime bookkeeping. */
+	virtual json GetDetectedDefaults() const { return nullptr; }
 
 	/**
 	 * @brief Toggles the "disabled at boot" state for this feature.
@@ -720,6 +723,9 @@ public:
 
 	/** @brief Invalidates any cached compiled shaders owned by this feature. */
 	virtual void ClearShaderCache() {}
+
+	/** @brief Receives watched source edits on the watcher thread. Queue graphics work for the render thread. */
+	virtual void OnShaderSourceChanged(const std::filesystem::path&) {}
 
 	/** @brief Invalidates this feature's shader cache during a scene-scoped ("smart")
 	 *  clear. Defaults to the same eager ClearShaderCache() used by a full clear;

@@ -42,14 +42,19 @@ using ShadowCasterManager::ObjectMovingUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
+using ShadowCasterManager::RimPastReach;
 using ShadowCasterManager::ShadowFadeAlpha;
+using ShadowCasterManager::SharedRimHash;
 using ShadowCasterManager::SliceCappedLightCount;
 using ShadowCasterManager::SlotHeldScore;
 using ShadowCasterManager::SphereWhollyBehindPlane;
+using ShadowCasterManager::SplitBakeWithin;
 using ShadowCasterManager::StallBucket;
+using ShadowCasterManager::SteadyBakeReach;
 using ShadowCasterManager::SteadyScoreFade;
 using ShadowCasterManager::TileScaleForCoverage;
 using ShadowCasterManager::TileScaleTarget;
+using ShadowCasterManager::WarpEdgeShiftPx;
 using ShadowCasterManager::WithinFlickerReach;
 
 namespace
@@ -215,6 +220,103 @@ TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 0.0f, 0.0f));
 	REQUIRE_FALSE(WithinFlickerReach(0.0f, 0.0f, 8.0f, amplitude));
 	REQUIRE_FALSE(WithinFlickerReach(40.0f, 0.0f, 0.0f, amplitude));
+}
+
+namespace
+{
+	struct TestPoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const TestPoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+		float GetDistance(const TestPoint& o) const { return std::sqrt(GetSquaredDistance(o)); }
+	};
+}
+
+TEST_CASE("SplitBakeWithin judges a rest bake by its rest spot alone", "[scm]")
+{
+	constexpr float toleranceSq = 16.0f;
+	const TestPoint rest{ 100.0f, 0.0f, 50.0f };
+	const TestPoint bakedAt{ 106.0f, 0.0f, 50.0f };  // drawn at one flicker extreme
+	const TestPoint swung{ 94.0f, 0.0f, 50.0f };     // the other extreme, 12 units from the bake
+	REQUIRE(SplitBakeWithin(true, swung, rest, bakedAt, rest, toleranceSq));
+	REQUIRE_FALSE(SplitBakeWithin(false, swung, rest, bakedAt, rest, toleranceSq));
+	// The fixture itself moved: the rest spot left the bake's.
+	const TestPoint moved{ 105.0f, 0.0f, 50.0f };
+	REQUIRE_FALSE(SplitBakeWithin(true, bakedAt, moved, bakedAt, rest, toleranceSq));
+	REQUIRE(SplitBakeWithin(false, bakedAt, moved, bakedAt, rest, toleranceSq));
+}
+
+TEST_CASE("WarpEdgeShiftPx scales a flame's drift by its nearest occluder's leverage", "[scm]")
+{
+	// A holder 16 units from a radius-400 flame throws its edge 24 times the drift onto the far wall.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(240.0f));
+	// A light smaller than twice the occluder distance never shrinks the drift.
+	REQUIRE(WarpEdgeShiftPx(1.0f, 20.0f, 16.0f, 1000.0f, 100.0f) == Catch::Approx(10.0f));
+	REQUIRE(WarpEdgeShiftPx(0.0f, 400.0f, 16.0f, 1000.0f, 100.0f) == 0.0f);
+}
+
+TEST_CASE("SteadyBakeReach is the smallest reach a flickering light's bake serves", "[scm]")
+{
+	constexpr float unlimited = std::numeric_limits<float>::max();
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 0.0f, 0.1f) == unlimited);
+	// A swing alone takes one swing off the bake's radius, a flicker the share its bake may differ by.
+	REQUIRE(SteadyBakeReach(1000.0f, 0.0f, 8.0f, 0.1f) == Catch::Approx(991.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 0.0f, 0.1f) == Catch::Approx(900.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.05f, 8.0f, 0.1f) == Catch::Approx(891.0f));
+	REQUIRE(SteadyBakeReach(1000.0f, 0.5f, 0.0f, 0.1f) == Catch::Approx(750.0f));
+}
+
+namespace
+{
+	using TestSphere = ShadowCasterManager::Sphere<TestPoint>;
+	using TestRim = std::vector<ShadowCasterManager::RimCaster<TestPoint>>;
+
+	/// A caster of radius 10 whose nearest side is a_edge along x from the light's rest spot at the origin.
+	ShadowCasterManager::RimCaster<TestPoint> RimAt(float a_edge, uint64_t a_hash)
+	{
+		return { { { a_edge + 10.0f, 0.0f, 0.0f }, 10.0f }, a_hash };
+	}
+}
+
+TEST_CASE("SharedRimHash tells a removed rim caster from one the dimmer flame does not reach", "[scm]")
+{
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	const TestRim dim{ RimAt(1010.0f, 3) };
+	const TestSphere bake{ {}, 1050.0f };
+	REQUIRE(SharedRimHash(dim, bake, { {}, 1020.0f }) == SharedRimHash(baked, bake, { {}, 1020.0f }));
+	REQUIRE(SharedRimHash(baked, bake, bake) == 8u);
+	// Gone at the same radius: the rims differ.
+	REQUIRE(SharedRimHash(dim, bake, bake) != SharedRimHash(baked, bake, bake));
+	// A brighter flame meets casters the bake could not; they are no change.
+	const TestRim bright{ RimAt(1010.0f, 3), RimAt(1040.0f, 5), RimAt(1090.0f, 7) };
+	REQUIRE(SharedRimHash(bright, bake, { {}, 1100.0f }) == SharedRimHash(baked, bake, { {}, 1100.0f }));
+}
+
+TEST_CASE("SharedRimHash sees a caster removed past the reach a swinging flame always holds", "[scm]")
+{
+	// Baked with the flame swung 9 units toward a caster at 996 that the rest spot's reach of 1000 barely meets.
+	const TestRim baked{ RimAt(996.0f, 3), RimAt(1005.0f, 5) };
+	const TestSphere bake{ { 9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere toward{ { 8.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestSphere away{ { -9.0f, 0.0f, 0.0f }, 1000.0f };
+	const TestRim gone{ RimAt(1005.0f, 5) };
+	REQUIRE(SharedRimHash(gone, bake, toward) != SharedRimHash(baked, bake, toward));
+	// Swung away neither is met, so nothing reads as gone.
+	REQUIRE(SharedRimHash({}, bake, away) == SharedRimHash(baked, bake, away));
+	REQUIRE(RimPastReach(baked, away));
+	REQUIRE_FALSE(RimPastReach(baked, toward));
+	// Baked swung away, a caster met only once the flame swings back is no change.
+	REQUIRE(SharedRimHash(baked, away, toward) == SharedRimHash({}, away, toward));
+}
+
+TEST_CASE("RimPastReach names a baked rim caster the current flame cannot test", "[scm]")
+{
+	const TestRim baked{ RimAt(1010.0f, 3), RimAt(1040.0f, 5) };
+	// Dimmed to 1020: the caster at 1040 is out of reach, so a removal there cannot be seen now.
+	REQUIRE(RimPastReach(baked, TestSphere{ {}, 1020.0f }));
+	// Back at the bake radius every baked rim caster is tested.
+	REQUIRE_FALSE(RimPastReach(baked, TestSphere{ {}, 1050.0f }));
+	REQUIRE_FALSE(RimPastReach(TestRim{}, TestSphere{ {}, 900.0f }));
 }
 
 TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[scm]")

@@ -785,6 +785,7 @@ namespace SIE
 		 */
 		bool ShaderModifiedSince(const std::string& a_type, system_clock::time_point a_current);
 
+		/** @brief Drops every cached shader. Render thread only; other threads call RequestClear(). */
 		void Clear();
 		void Clear(RE::BSShader::Type a_type);
 		/**
@@ -797,6 +798,8 @@ namespace SIE
 		 * drained by ProcessPendingClear() from the render thread once per frame.
 		 */
 		void RequestClear();
+		/** @brief Checks a source and its recursive includes against a watched file. */
+		static bool ShaderSourceDependsOn(const std::filesystem::path& source, const std::filesystem::path& changed);
 		/** @brief Drains a pending RequestClear() by running Clear() on the calling (render) thread. Must be called once per frame from the render thread. */
 		void ProcessPendingClear();
 		/**

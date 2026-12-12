@@ -45,10 +45,7 @@ namespace DX12Native
 			if (!observed.shape)
 				continue;
 			++inputs->observedShapes;
-			const auto prepared = std::span(inputs->geometry).first(preparedCount);
-			if (std::ranges::any_of(prepared, [&](const auto& shape) {
-					return DX12::EquivalentGeometry(*shape, *observed.shape);
-				})) {
+			if (DX12::ContainsPreparedGeometry(grid, *observed.shape)) {
 				++inputs->duplicateShapes;
 				continue;
 			}

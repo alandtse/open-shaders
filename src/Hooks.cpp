@@ -17,8 +17,6 @@
 #include "State.h"
 #include "TruePBR.h"
 #include "Util.h"
-#include "Utils/ClusteredLightGeometry.h"
-#include "Utils/ParticleLightPipeline.h"
 #include "Utils/ShaderDescriptor.h"
 #include "Utils/TracyZones.h"
 #include "Utils/VersionedRelocation.h"
@@ -44,6 +42,8 @@
 #include "Features/VR.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/Wind/Wind.h"
+#include "Utils/ClusteredLightGeometry.h"
+#include "Utils/ParticleLightPipeline.h"
 
 #include <optional>
 #include <unordered_map>
@@ -104,14 +104,14 @@ void RegisterShaderBytecode(void* Shader, const void* Bytecode, size_t BytecodeL
 	// Grab a copy since the pointer isn't going to be valid forever
 	auto codeCopy = std::make_shared<ShaderBytecode>(BytecodeLength);
 	memcpy(codeCopy->data(), Bytecode, BytecodeLength);
-	logger::debug(fmt::runtime("Saving shader at index {:x} with {} bytes:\t{:x}"), (std::uintptr_t)Shader, BytecodeLength, (std::uintptr_t)Bytecode);
+	logger::debug("Saving shader at index {:x} with {} bytes:\t{:x}", (std::uintptr_t)Shader, BytecodeLength, (std::uintptr_t)Bytecode);
 	std::scoped_lock lock(ShaderBytecodeMutex);
 	ShaderBytecodeMap.insert_or_assign(Shader, std::move(codeCopy));
 }
 
 std::shared_ptr<const ShaderBytecode> GetShaderBytecode(void* Shader)
 {
-	logger::debug(fmt::runtime("Loading shader at index {:x}"), (std::uintptr_t)Shader);
+	logger::debug("Loading shader at index {:x}", (std::uintptr_t)Shader);
 	std::scoped_lock lock(ShaderBytecodeMutex);
 	const auto entry = ShaderBytecodeMap.find(Shader);
 	return entry == ShaderBytecodeMap.end() ? nullptr : entry->second;
@@ -732,7 +732,7 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 void Hooks::BSGraphics_SetDirtyStates::thunk(bool isCompute)
 {
 	func(isCompute);
-	globals::state->Draw();
+	globals::state->Draw(isCompute);
 	if (!isCompute) {
 		globals::state->BindVertexPermutationData();
 		VanillaBinding::BindDrawResources();

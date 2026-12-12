@@ -721,7 +721,7 @@ void Upscaling::RegisterUxActions()
 				logger::warn("[FOVEATED] applyFoveationPreset preset {} not found; not applied", json(name).dump());
 		});
 
-	FEATURE_RENDER_QUERY("runtimeUpgradeStatus",
+	FEATURE_QUERY("runtimeUpgradeStatus",
 		"Runtime upscaler capability and actual dispatch status: available, confirmedProvider, selected, enabledAtBoot, lastFramePath, contextProvider, and unavailableReason. Availability is checked only once FSR becomes the active upscaler and requires a device query and successful context creation; lastFramePath stays pending until dispatch. Non-AMD adapters use the host SDK unless an available upgrade was selected at boot. Change fsr4RuntimeEnable through openshaders.feature and restart to apply the selection.",
 		([](const Feature* self, const json&) -> json {
 			const auto& upscaling = *static_cast<const Upscaling*>(self);
@@ -1565,7 +1565,7 @@ struct FaceGen_CopyRenderTarget
 {
 	static RE::NiTexture::RendererData* thunk(RE::BSGraphics::Renderer* a_renderer, RE::RENDER_TARGET a_target, D3D11_USAGE a_usage)
 	{
-		auto source = a_renderer->GetRuntimeData().renderTargets[a_target].texture;
+		auto source = REX::W32::AsReal(a_renderer->GetRuntimeData().renderTargets[a_target].texture);
 		if (!source) {
 			logger::error("[Upscaling] FaceGen texture copy skipped: missing source render target");
 			return nullptr;

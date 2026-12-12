@@ -43,6 +43,8 @@ namespace Util::Settings
 	bool ControlValuesEqual(const json& current, const json& target);
 	/** @brief Compares displayed values at control precision, including small slider edits. */
 	json BuildControlOverride(const json& current, const json& target);
+	/** @brief Reconciles detected defaults and bookkeeping with the personal and pending edit views. */
+	void ReconcileDetectedSettings(json& current, json& personal, json* pending, const json& detected, const json& preset);
 	/** @brief Compares pinned features, treating missing and unpinned entries alike. */
 	bool FavoritesDiffer(const json& current, const json& defaults);
 	/** @brief Retains explicitly saved keys even when their values equal the current baseline. */

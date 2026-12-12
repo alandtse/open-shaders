@@ -782,6 +782,7 @@ namespace Util
 			*readSucceeded = true;
 		__try {
 			for (uint32_t depth = 0; object && depth < kParentLimit; ++depth, object = object->parent) {
+				// Use the pinned CommonLib SE/AE and VR userData offsets without recursive lookup.
 				if (auto* owner = REL::RelocateMember<RE::TESObjectREFR*>(object, 0x0F8, 0x110); owner && (!actorOnly || owner->IsActor()))
 					return owner;
 			}
@@ -966,6 +967,13 @@ namespace Util
 			for (auto& child : node->GetChildren())
 				CollectFireGeometry(child.get(), hidden, a_hasFire, a_samples);
 		}
+	}
+
+	RE::TESWorldSpace* GetLandDataWorldspace(RE::TESWorldSpace* worldSpace)
+	{
+		while (worldSpace && worldSpace->parentWorld && worldSpace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLandData))
+			worldSpace = worldSpace->parentWorld;
+		return worldSpace;
 	}
 
 	void WorldToCell(const RE::NiPoint2& worldPos, int32_t& x, int32_t& y)

@@ -639,6 +639,29 @@ TEST_CASE("Control differences retain small edits and ignore float storage round
 	REQUIRE(Util::Settings::SelectSettings(edits, json{ { "tab", { { "color", true } } } }).empty());
 }
 
+TEST_CASE("Display detection is excluded from personal edits while manual overrides survive", "[settingspatch]")
+{
+	for (bool windowsHDR : { false, true }) {
+		const json detected{ { "enableHDR", windowsHDR }, { "hdrAutoDetected", nullptr } };
+		json current{ { "enableHDR", windowsHDR }, { "hdrAutoDetected", true }, { "hdrPaperWhite", 250 } };
+		auto personal = current;
+		auto pending = current;
+		Util::Settings::ReconcileDetectedSettings(current, personal, &pending, detected, json::object());
+		const json paperWhiteEdit{ { "hdrPaperWhite", 250 } };
+		REQUIRE(personal == paperWhiteEdit);
+		REQUIRE(pending == paperWhiteEdit);
+		REQUIRE_FALSE(current.contains("hdrAutoDetected"));
+
+		current["enableHDR"] = !windowsHDR;
+		Util::Settings::ReconcileDetectedSettings(current, personal, nullptr, detected, json::object());
+		REQUIRE(personal == current);
+
+		const json preset{ { "enableHDR", !windowsHDR } };
+		Util::Settings::ReconcileDetectedSettings(current, personal, nullptr, detected, preset);
+		REQUIRE(personal == paperWhiteEdit);
+	}
+}
+
 TEST_CASE("Boolean controls match only their exact numeric flag values", "[settingspatch]")
 {
 	const json preset{ { "enabled", true }, { "disabled", false } };

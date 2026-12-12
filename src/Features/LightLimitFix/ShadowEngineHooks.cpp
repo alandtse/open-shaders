@@ -334,15 +334,6 @@ namespace ShadowCasterManager
 		return !ssn || ssn->GetRuntimeData().portalGraph == nullptr;
 	}
 
-	// Engine's per-frame count of focus shadow actors (player + tracked NPCs);
-	// max is iNumFocusShadow:Display (default 4). The engine renders one
-	// high-resolution shadow per entry into kSHADOWMAPS slots
-	// [g_focusShadowBaseSlotIndex .. +count). Used by the scheduler to
-	// dynamically reserve that range out of the point-light pool.
-	int GetFocusShadowActorCount()
-	{
-		return RE::BSShaderManager::GetFocusShadowActorCount();
-	}
 	bool GetSunBool2()
 	{
 		return RE::BSShaderManager::IsSunShadowCasterCalculationDisabled();
@@ -403,10 +394,6 @@ namespace ShadowCasterManager
 		ShadowDistanceCurrent() = base;
 	}
 
-	bool* GetFocusShadowSelected()
-	{
-		return &RE::BSShaderManager::GetFocusShadowSelected();
-	}
 	uint64_t* GetSunPtr()
 	{
 		return reinterpret_cast<uint64_t*>(&RE::BSShaderManager::GetSelectedShadowDirectionalLight());
@@ -470,21 +457,6 @@ namespace ShadowCasterManager
 	}
 
 	// ---------- engine function wrappers ----------
-
-	// Engine BSShadowDirectionalLight::SetupFocusShadowAccumulators: allocates + registers
-	// the per-focus-actor BSShaderAccumulators (one per FocusShadowActors entry).
-	void GameSetupFocusShadowAccumulators(RE::BSShadowLight* light)
-	{
-		static_cast<RE::BSShadowDirectionalLight*>(light)->SetupFocusShadowAccumulators();
-	}
-
-	// Engine BSShadowDirectionalLight::SetupFocusShadowMaps (RelocationID 100817/107601);
-	// populates the per-actor focusShadowmapDescriptors -- a no-op without focus-shadow
-	// actors, so the old "DirectionalLight" name was misleading.
-	void GameSetupFocusShadowMaps(RE::BSShadowLight* light, RE::NiCamera* cam)
-	{
-		static_cast<RE::BSShadowDirectionalLight*>(light)->SetupFocusShadowMaps(cam);
-	}
 
 	void GameEnableLight(RE::ShadowSceneNode* ssn, RE::BSLight* light)
 	{
@@ -868,22 +840,24 @@ namespace ShadowCasterManager
 
 	// The engine's queued removal searches the list IsShadowLight picks, so a light still in
 	// s_normalConvert is never found in activeShadowLights and stays there.
-	static void ForgetConvertedLight(RE::ShadowSceneNode* ssn, RE::NiLight* light)
+	static void ForgetConvertedLight(RE::ShadowSceneNode* ssn, RE::BSLight* a_light)
 	{
 		if (ssn != GetShadowSceneNode())
 			return;
-		RE::BSShadowLight* removed = nullptr;
+		auto* light = a_light ? a_light->light.get() : nullptr;
+		bool converted = false;
 		if (light) {
 			std::unique_lock lock(s_normalConvertMutex);
-			const auto it = std::find_if(s_normalConvert.begin(), s_normalConvert.end(),
-				[&](const ConvertedLight& c) { return c.niLight == light; });
-			if (it != s_normalConvert.end()) {
-				removed = it->light;
-				s_normalConvert.erase(it);
-			}
+			// A bulk teardown leaves entries whose shadow light is freed while its NiLight returns on a new one.
+			std::erase_if(s_normalConvert, [&](const ConvertedLight& c) {
+				if (c.niLight != light)
+					return false;
+				converted |= c.light == a_light;
+				return true;
+			});
 		}
-		if (removed)
-			GameClearGeometryList(removed);
+		if (converted)
+			GameClearGeometryList(a_light);
 		if (light) {
 			std::scoped_lock lk(s_shadowConvertMutex);
 			s_shadowConvert.erase(light);
@@ -896,7 +870,7 @@ namespace ShadowCasterManager
 	{
 		static void thunk(RE::ShadowSceneNode* a_ssn, const RE::NiPointer<RE::BSLight>& a_light)
 		{
-			ForgetConvertedLight(a_ssn, a_light ? a_light->light.get() : nullptr);
+			ForgetConvertedLight(a_ssn, a_light.get());
 			func(a_ssn, a_light);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1156,6 +1130,43 @@ namespace ShadowCasterManager
 		if (s_externalConflict)
 			return;
 
+		// Do not gate on settings.Enabled or ShadowLightCount: SE/AE 1.6.1170 ignore
+		// Hooks.cpp's INI write after CRT init, and unsuppressed focus loops CTD
+		// without a crashlog when accumulators are unallocated.
+		{
+			// ids 10245/10247 are absent from the 1.7.99 address library: 1.7.99 inlines both
+			// standalone thunks into their caller and consolidates them to a single live
+			// copy, so this patches that one instruction directly instead of a function entry.
+			const uint8_t xorRax[6] = { 0x48, 0x31, 0xC0, 0x90, 0x90, 0x90 };
+			if (REL::Module::get().version() == REL::Version(1, 7, 104, 0)) {
+				// Raw offset (unstable across 1.7.x point releases) -- verify the bytes
+				// before writing so a version that moved this instruction fails safe.
+				const uint8_t expected[6] = { 0x8B, 0x05, 0xAE, 0xE5, 0xBE, 0x00 };
+				const uint8_t xorEax[6] = { 0x31, 0xC0, 0x90, 0x90, 0x90, 0x90 };
+				const auto target = REL::Offset(0x14eaab4).address();
+				if (!REL::safe_write(target, xorEax, sizeof(xorEax), expected))
+					logger::warn("[SCM] focus-shadow suppression: unexpected bytes at 0x14eaab4 (game version moved this instruction), skipping patch");
+			} else if (REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0))) {
+				// Raw offset (unstable across 1.7.x point releases) -- verify the bytes
+				// before writing so a version that moved this instruction fails safe.
+				const uint8_t expected[6] = { 0x8B, 0x05, 0x0E, 0xE8, 0xBE, 0x00 };
+				const uint8_t xorEax[6] = { 0x31, 0xC0, 0x90, 0x90, 0x90, 0x90 };
+				const auto target = REL::Offset(0x14ea854).address();
+				if (!REL::safe_write(target, xorEax, sizeof(xorEax), expected))
+					logger::warn("[SCM] focus-shadow suppression: unexpected bytes at 0x14ea854 (game version moved this instruction), skipping patch");
+			} else {
+				static REL::RelocationID uid1(10209, 10247);
+				REL::safe_write(uid1.address(), xorRax, 6);
+
+				static REL::RelocationID uid2(10207, 10245);
+				REL::safe_write(uid2.address(), xorRax, 6);
+			}
+
+			static REL::RelocationID uid3(513201, 390932);
+			const uint8_t zero = 0;
+			REL::safe_write(uid3.address(), &zero, 1);
+		}
+
 		if (!settings.Enabled) {
 			logger::info("[SCM] Shadow caster manager disabled -- skipping hook installation.");
 			return;
@@ -1306,51 +1317,6 @@ namespace ShadowCasterManager
 		// no-op unless a cascade armed s_pendingTileScale.
 		if (long rc = stl::detour_thunk<Hook_UpdateViewPort>(REL::RelocationID(75455, 77240)))
 			logger::error("[SCM] Failed to install Hook_UpdateViewPort ({})", rc);
-
-		// Suppress the engine's focus shadow path in extended mode (matches
-		// Intellightent's mitigation). In extended mode parabolic lights
-		// occupy kSHADOWMAPS slots [4..7] -- the same range g_focusShadow-
-		// BaseSlotIndex (=4) reserves for focus rendering. If the engine
-		// enters BSShadowParabolicLight::Render's focus loop on a parabolic
-		// light in those slots it CTDs without a crashlog. Two layers of
-		// defense: these byte patches zero the engine's global gate, and
-		// ScheduleShadowCasters scrubs drawFocusShadows on every light
-		// per-frame to clear stale flags. The per-frame scrub alone would
-		// suffice; the patches make the suppression robust against any
-		// engine path that bypasses the per-light flag.
-		if (extended) {
-			// ids 10245/10247 are absent from the 1.7.99 address library: 1.7.99 inlines both
-			// standalone thunks into their caller and consolidates them to a single live
-			// copy, so this patches that one instruction directly instead of a function entry.
-			const uint8_t xorRax[6] = { 0x48, 0x31, 0xC0, 0x90, 0x90, 0x90 };
-			if (REL::Module::get().version() == REL::Version(1, 7, 104, 0)) {
-				// Raw offset (unstable across 1.7.x point releases) -- verify the bytes
-				// before writing so a version that moved this instruction fails safe.
-				const uint8_t expected[6] = { 0x8B, 0x05, 0xAE, 0xE5, 0xBE, 0x00 };
-				const uint8_t xorEax[6] = { 0x31, 0xC0, 0x90, 0x90, 0x90, 0x90 };
-				const auto target = REL::Offset(0x14eaab4).address();
-				if (!REL::safe_write(target, xorEax, sizeof(xorEax), expected))
-					logger::warn("[SCM] focus-shadow suppression: unexpected bytes at 0x14eaab4 (game version moved this instruction), skipping patch");
-			} else if (REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0))) {
-				// Raw offset (unstable across 1.7.x point releases) -- verify the bytes
-				// before writing so a version that moved this instruction fails safe.
-				const uint8_t expected[6] = { 0x8B, 0x05, 0x0E, 0xE8, 0xBE, 0x00 };
-				const uint8_t xorEax[6] = { 0x31, 0xC0, 0x90, 0x90, 0x90, 0x90 };
-				const auto target = REL::Offset(0x14ea854).address();
-				if (!REL::safe_write(target, xorEax, sizeof(xorEax), expected))
-					logger::warn("[SCM] focus-shadow suppression: unexpected bytes at 0x14ea854 (game version moved this instruction), skipping patch");
-			} else {
-				static REL::RelocationID uid1(10209, 10247);
-				REL::safe_write(uid1.address(), xorRax, 6);
-
-				static REL::RelocationID uid2(10207, 10245);
-				REL::safe_write(uid2.address(), xorRax, 6);
-			}
-
-			static REL::RelocationID uid3(513201, 390932);
-			const uint8_t zero = 0;
-			REL::safe_write(uid3.address(), &zero, 1);
-		}
 
 		// Screen-space shadow-mask pass: no-op RenderShadowLightsWithUtilityShader (100423/107141)
 		// on all runtimes. Its loop indexes a 4-entry blend-mode table by BSShadowLight::maskIndex;

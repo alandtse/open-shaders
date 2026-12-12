@@ -51,16 +51,6 @@ namespace
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
 	}
 
-	void ClearStrictLightData(LightLimitFix::StrictLightDataCB& a_data, bool a_resetGeometryData) noexcept
-	{
-		a_data.NumStrictLights = 0;
-		a_data.ShadowBitMask = 0;
-		if (a_resetGeometryData) {
-			a_data.RoomIndex = -1;
-			a_data.FirstPerson = 0;
-			a_data.WorldEyePosition = float4{};
-		}
-	}
 
 	void SetPointLightTypeFlags(LightLimitFix::LightData& a_light, RE::BSLight* a_bsLight)
 	{
@@ -712,6 +702,8 @@ void LightLimitFix::OnSceneTransitionReset(bool opening)
 	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
+		particleLighting.ClearEmitters();
+		particleLighting.ClearBaselineLuminance();
 		ShadowCasterManager::ResetSession();
 		LightAttach::ResetTracking();
 		// Slots are reassigned to different lights across a cell transition;
@@ -733,6 +725,7 @@ void LightLimitFix::LoadSettings(json& o_json)
 		loaded = false;
 		return;
 	}
+	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
 
@@ -764,7 +757,9 @@ void LightLimitFix::RestoreDefaultSettings()
 	if (globals::features::dx12Control.UsesNativeLLF()) {
 		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
+		return;
 	}
+	particleLighting.Configure(settings);
 }
 
 json LightLimitFix::GetDiagnostics()
@@ -811,25 +806,13 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	if (!shaderCache->IsEnabled())
 		return;
 
-	ClearStrictLightData(strictLightDataTemp, true);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, true);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
 
-	if (!roomNodes.empty()) {
-		if (auto* roomNode = ClusteredLighting::GetParentRoomNode(a_pass->geometry))
-			if (auto it = roomNodes.find(roomNode); it != roomNodes.end())
-				strictLightDataTemp.RoomIndex = it->second;
-	}
-
-	auto smState = globals::game::smState;
-	if (!smState)
-		return;
-	auto accumulator = *globals::game::currentAccumulator.get();
-	if (!accumulator)
-		return;
-
-	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	strictLightDataTemp.RoomIndex = ClusteredLighting::ResolveRoomIndex(a_pass->geometry, roomNodes);
+	const bool inWorld = ClusteredLighting::IsWorldGeometry();
 	// The flat viewmodel rebases b12's posAdjust and cannot use the world-camera cluster grid.
 	const bool firstPerson = inWorld && !globals::game::isVR && Util::IsFirstPersonPass();
 	strictLightDataTemp.FirstPerson = firstPerson ? 1u : 0u;
@@ -844,19 +827,19 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass)
 {
 	if (!a_pass || !a_pass->sceneLights) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto smState = globals::game::smState;
 	if (!smState) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
 	auto accumulator = *globals::game::currentAccumulator.get();
 	if (!accumulator) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 		return;
 	}
 
@@ -871,7 +854,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
 	placedIntensity.Refresh();
 
-	ClearStrictLightData(strictLightDataTemp, false);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
 
@@ -929,7 +912,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 #if defined(_MSC_VER)
 	__except (1) {
-		ClearStrictLightData(strictLightDataTemp, false);
+		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 	}
 #endif
 }
@@ -1075,7 +1058,7 @@ LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::N
 
 	if (runtimeData->flags.none(LightFlags::Initialised)) {
 		const auto userData = niLight->GetUserData();
-		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name);
+		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name.c_str());
 		runtimeData->flags.set(LightFlags::Initialised);
 	}
 
@@ -1164,10 +1147,10 @@ bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 
 void LightLimitFix::RegisterUxActions()
 {
-	FEATURE_RENDER_COMMAND("reloadShadowMeshExclusions",
+	FEATURE_COMMAND("reloadShadowMeshExclusions",
 		"Reload every JSON file in LightLimitFix/ShadowMeshExclusions and refresh point-light shadows. Params: none.",
 		[](Feature*, const json&) { ShadowMeshExclusions::Reload(); });
-	FEATURE_RENDER_QUERY("shadowMeshExclusions",
+	FEATURE_QUERY("shadowMeshExclusions",
 		"Lists point-light shadow mesh exclusions by JSON filename, invalid files, unresolved NIFs, and cumulative skipped shadow draws. Params: none.",
 		[](const Feature*, const json&) { return ShadowMeshExclusions::Inspect(); });
 	FEATURE_COMMAND("forcePassGuardTrips",
@@ -1287,6 +1270,8 @@ void LightLimitFix::UpdateLights()
 						Feature::ApplyPointLightColorOverrides(light.color);
 
 						SetPointLightTypeFlags(light, bsLight);
+						if (!bsLight->affectWater)
+							light.lightFlags.set(LightFlags::NoWater);
 						light.fade *= bsLight->lodDimmer;
 						const bool isPortalStrict = !IsGlobalLight(bsLight);
 
@@ -1323,6 +1308,8 @@ void LightLimitFix::UpdateLights()
 					Feature::ApplyPointLightColorOverrides(light.color);
 
 					SetPointLightTypeFlags(light, shadowLight);
+					if (!shadowLight->affectWater)
+						light.lightFlags.set(LightFlags::NoWater);
 					light.fade *= shadowLight->lodDimmer;
 
 					if (!IsGlobalLight(shadowLight)) {

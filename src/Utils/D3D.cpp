@@ -2,9 +2,11 @@
 #include <exception>
 #include <format>
 
+#include "Buffer.h"
 #include "Deferred.h"
 #include "Features/TerrainBlending.h"
 #include "ShaderCache.h"
+#include "ShaderCompileFailures.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -14,8 +16,6 @@
 #include <DirectXTex.h>
 #include <cassert>
 #include <d3dcompiler.h>
-#include <mutex>
-#include <unordered_set>
 
 namespace Util
 {
@@ -30,6 +30,34 @@ namespace Util
 		} catch (...) {
 			return "unknown exception";
 		}
+	}
+
+	Texture2D* CreateSquareTexture(uint32_t dim, DXGI_FORMAT format, bool unorderedAccess, const char* name)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = dim;
+		desc.Height = dim;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = format;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (unorderedAccess ? D3D11_BIND_UNORDERED_ACCESS : 0u);
+		auto texture = std::make_unique<Texture2D>(desc, name);
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		texture->CreateSRV(srvDesc);
+
+		if (unorderedAccess) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = format;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+			texture->CreateUAV(uavDesc);
+		}
+		return texture.release();
 	}
 
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit)
@@ -159,14 +187,12 @@ namespace Util
 	// Per-frame getters would otherwise retry a failed compile every frame.
 	namespace
 	{
-		std::mutex shaderCompileFailuresMutex;
-		std::unordered_set<std::string> shaderCompileFailures;
+		ShaderCompileFailures shaderCompileFailures;
 	}
 
 	void ClearShaderCompileFailures()
 	{
-		std::lock_guard lock(shaderCompileFailuresMutex);
-		shaderCompileFailures.clear();
+		shaderCompileFailures.Clear();
 	}
 
 	winrt::com_ptr<ID3DBlob> CompileShaderBlob(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
@@ -178,16 +204,12 @@ namespace Util
 			else
 				failureKey += std::format("|{}={}", i.first, i.second ? i.second : "");
 		}
-		{
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			if (shaderCompileFailures.contains(failureKey))
-				return nullptr;
-		}
+		const auto generation = shaderCompileFailures.Begin(failureKey);
+		if (!generation)
+			return nullptr;
 		auto blob = globals::shaderCache->CompileStandaloneBlobCached(FilePath, Defines, ProgramType, Program);
-		if (!blob) {
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			shaderCompileFailures.insert(failureKey);
-		}
+		if (!blob)
+			shaderCompileFailures.Record(std::move(failureKey), *generation);
 		return blob;
 	}
 

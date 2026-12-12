@@ -241,9 +241,11 @@ The Modding Libraries include:
 
 ### SKSE Plugin API
 
-[LGPL-3.0-or-later](COPYING.LESSER): `include/VRAPI/CSinterface001.h` and
-`src/VRAPI/CSinterface001.cpp` only (see [API.md](API.md)). Everything else
-under `VRAPI/` remains [Default](#default).
+[LGPL-3.0-or-later](COPYING.LESSER): `include/VRAPI/CSinterface001.h`,
+`src/VRAPI/CSinterface001.cpp`, `include/VRAPI/OSWindTypes.h`,
+`include/OSAPI/OSInterface001.h` and `src/OSAPI/OSInterface001.cpp` only (see
+[API.md](API.md)). Everything else under `VRAPI/` and `OSAPI/` remains
+[Default](#default).
 
 ### AI use and attribution
 

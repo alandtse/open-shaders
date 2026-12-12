@@ -52,6 +52,8 @@ public:
 	void ShowMenuBrowser();
 	/** @brief Closes after resolving unwritten external changes, then runs the requested action. */
 	void RequestClose(std::function<void()> proceed = {});
+	/** @brief Clears any pending close authorization so a reopened editor prompts again. */
+	void ClearToolPromptSkip() { skipToolPrompt = false; }
 	bool open = false;
 	bool showWeatherDebug = false;  // optional Weather Debug window, off by default (not persisted)
 	bool showCloudWeatherMaps = false;

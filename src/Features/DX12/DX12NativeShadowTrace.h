@@ -33,13 +33,14 @@ namespace DX12Native
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
-		float nearExclusionRadius = kOffloadingNearRadius;
-		bool adaptiveStaticTracing = true;
+		float nearExclusionRadius = kNativeNearExclusionRadius;
 		bool staticLightGuides = true;
 		float softness = 0.0f;
 		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
 		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+
+		bool UsesStaticGuides() const { return staticLightGuides && diagnosticGeometryMask == 0xffu; }
 	};
 
 	inline constexpr uint32_t kShadowDiagnosticAxis = 128;

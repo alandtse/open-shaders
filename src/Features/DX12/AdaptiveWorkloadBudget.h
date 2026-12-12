@@ -27,10 +27,7 @@ namespace DX12
 	}
 
 	// Animated characters are deadline-critical at every workload stage.
-	inline constexpr unsigned CharacterUpdateInterval(unsigned, bool)
-	{
-		return 1u;
-	}
+	inline constexpr unsigned kCharacterUpdateInterval = 1u;
 
 	inline constexpr uint32_t kMaximumCharacterPoseAge = 1u;
 

@@ -1198,19 +1198,15 @@ namespace ShadowCasterManager
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 
-	bool WarpStaticTileToLive(int32_t poolSlot, const float* invBake, const float* liveProj, float bakeRadius, float liveRadius, uint32_t isOmni)
+	bool PrepareStaticWarp(int32_t poolSlot)
 	{
 		AtlasTileTexels t{};
-		if (!StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t) || bakeRadius <= 0.0f || liveRadius <= 0.0f)
-			return false;
 		auto* device = globals::d3d::device;
-		auto* context = globals::d3d::context;
-		if (!device || !context)
+		if (!device || !StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t))
 			return false;
 		constexpr auto shaderPath = L"Data\\Shaders\\LightLimitFix\\ShadowDepthWarp.hlsl";
-		auto* cs = s_atlas.warpCS.Get(shaderPath, { { "CSHADER", "" } }, "cs_5_0", "main", "SCM::ShadowDepthWarp CS");
-		auto* ps = s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS");
-		if (!cs || !ps)
+		if (!s_atlas.warpCS.Get(shaderPath, { { "CSHADER", "" } }, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
+			!s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS"))
 			return false;
 
 		auto& scratch = s_atlas.warpScratch[t.size];
@@ -1247,6 +1243,16 @@ namespace ShadowCasterManager
 				return false;
 			Util::SetResourceName(s_atlas.warpResolveParams.get(), "SCM::ShadowDepthWarp Resolve Params");
 		}
+		return true;
+	}
+
+	bool WarpStaticTileToLive(int32_t poolSlot, const float* invBake, const float* liveProj, float bakeRadius, float liveRadius, uint32_t isOmni)
+	{
+		AtlasTileTexels t{};
+		auto* context = globals::d3d::context;
+		if (!context || bakeRadius <= 0.0f || liveRadius <= 0.0f || !PrepareStaticWarp(poolSlot) || !GetSlotTileTexels(poolSlot, t))
+			return false;
+		auto& scratch = s_atlas.warpScratch[t.size];
 
 		CS_GPU_PASS("SCM::Render::StaticWarp");
 		const UINT clearValue[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
@@ -1274,7 +1280,7 @@ namespace ShadowCasterManager
 		auto* scratchUav = scratch.uav.get();
 		Util::FullscreenPassScope savedState(context);
 		context->OMSetRenderTargets(0, nullptr, s_atlas.dsv.get());
-		context->CSSetShader(cs, nullptr, 0);
+		context->CSSetShader(s_atlas.warpCS.get(), nullptr, 0);
 		context->CSSetConstantBuffers(0, 1, &paramsBuffer);
 		context->CSSetShaderResources(0, 1, &staticSrv);
 		context->CSSetUnorderedAccessViews(0, 1, &scratchUav, nullptr);
@@ -1302,7 +1308,7 @@ namespace ShadowCasterManager
 		context->HSSetShader(nullptr, nullptr, 0);
 		context->DSSetShader(nullptr, nullptr, 0);
 		context->GSSetShader(nullptr, nullptr, 0);
-		context->PSSetShader(ps, nullptr, 0);
+		context->PSSetShader(s_atlas.warpResolvePS.get(), nullptr, 0);
 		auto* resolveBuffer = s_atlas.warpResolveParams.get();
 		context->PSSetConstantBuffers(0, 1, &resolveBuffer);
 		auto* warpedSrv = scratch.srv.get();

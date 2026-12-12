@@ -49,11 +49,12 @@ namespace NativeLLF
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
 		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
-		EnforceFixedSettings();
 		hasNativeSettings = input.contains("ParticleLights") || input.contains("PlacedLights") || input.contains("SunLitHair");
 		loaded = globals::features::dx12Control.UsesNativeLLF();
 		if (loaded)
 			ApplySettings();
+		else
+			EnforceFixedSettings();
 	}
 
 	void LightingFeature::SaveSettings(json& output)
@@ -62,7 +63,7 @@ namespace NativeLLF
 			output = json::object();
 			return;
 		}
-		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings }, { "SunLitHair", true } };
+		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings } };
 	}
 
 	void LightingFeature::RestoreDefaultSettings()
@@ -78,7 +79,6 @@ namespace NativeLLF
 			return;
 		particleSettings = particles;
 		placedSettings = placed;
-		EnforceFixedSettings();
 		hasNativeSettings = true;
 		ApplySettings();
 	}
@@ -148,7 +148,7 @@ namespace NativeLLF
 
 	void LightingFeature::RegisterUxActions()
 	{
-		FEATURE_RENDER_QUERY("inventory",
+		FEATURE_QUERY("inventory",
 			"Returns the current native light inventory counts and frame. Params: none.",
 			([](const Feature*, const json&) {
 				const auto snapshot = Get().GetLatest();

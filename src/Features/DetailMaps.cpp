@@ -29,8 +29,7 @@ namespace
 	constexpr uint32_t DetailFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::DetailMaps);
 	constexpr uint32_t ReflectionsFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
 	constexpr uint32_t TextureSlot = 23;
-	constexpr size_t MaxEntries = 8192;
-	constexpr int32_t NoMatch = -1;
+	using DetailMapsRules::NoMatch;
 	constexpr int32_t Excluded = -2;
 	constexpr uint32_t NoSet = std::numeric_limits<uint32_t>::max();
 	constexpr float MaxStrength = 4.0f;
@@ -170,6 +169,7 @@ void DetailMaps::DrawSettings()
 	ImGui::Text("%s: %zu", T(TKEY("set_count"), "Detail sets"), sets.size());
 	ImGui::Text("%s: %zu", T(TKEY("rule_count"), "Rules"), rules.size());
 	ImGui::Text("%s: %u", T(TKEY("pass_count"), "Detail draws last frame"), lastPassCount);
+	ImGui::Text("%s: %u", T(TKEY("match_count"), "Rule matches last frame"), lastMatchCount);
 	for (const auto& error : ruleErrors)
 		ImGui::TextColored(Util::Colors::GetError(), "%s", error.c_str());
 }
@@ -253,15 +253,7 @@ void DetailMaps::Reload()
 	ruleErrors.clear();
 	LoadSets();
 	LoadRules();
-	entries.clear();
-	ForgetLastRule();
-}
-
-void DetailMaps::ForgetLastRule()
-{
-	lastDiffuse = nullptr;
-	lastSet = nullptr;
-	lastRule = NoMatch;
+	ruleCache.Clear();
 }
 
 int32_t DetailMaps::MatchRule(const char* a_path) const
@@ -288,26 +280,11 @@ int32_t DetailMaps::FindRule(RE::BSRenderPass* a_pass)
 	if (!diffuse)
 		return NoMatch;
 	RE::BSTextureSet* set = material->textureSet.get();
-	if (diffuse == lastDiffuse && set == lastSet)
-		return lastRule;
-
-	auto it = entries.find(diffuse);
-	if (it == entries.end() || it->second.name != diffuse->name || (it->second.fallbackSet && it->second.fallbackSet != set)) {
-		int32_t rule = MatchRule(diffuse->name.c_str());
-		const RE::BSTextureSet* fallbackSet = nullptr;
-		if (rule == NoMatch && set) {
-			rule = MatchRule(set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
-			fallbackSet = set;
-		}
-		if (entries.size() >= MaxEntries)
-			entries.clear();
-		it = entries.insert_or_assign(diffuse, Entry{ diffuse->name, std::max(rule, NoMatch), fallbackSet }).first;
-	}
-
-	lastDiffuse = diffuse;
-	lastSet = set;
-	lastRule = it->second.rule;
-	return lastRule;
+	const char* setPath = set ? set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
+	return ruleCache.Find(diffuse, diffuse->name, set, setPath, [this](const char* a_path) {
+		++matchCount;
+		return MatchRule(a_path);
+	});
 }
 
 bool DetailMaps::ShouldPrecompile(uint32_t a_descriptor) const
@@ -410,14 +387,16 @@ void DetailMaps::Prepass()
 {
 	lastPassCount = passCount;
 	passCount = 0;
+	lastMatchCount = matchCount;
+	matchCount = 0;
 }
 
 void DetailMaps::Reset()
 {
 	EndPass();
-	ForgetLastRule();
-	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
-		entries.clear();
+	ruleCache.ForgetLast();
+	if (!ruleCache.Empty() && globals::state->IsMainOrLoadingMenuOpen())
+		ruleCache.Clear();
 }
 
 void DetailMaps::SetupResources()
@@ -427,13 +406,13 @@ void DetailMaps::SetupResources()
 
 void DetailMaps::RegisterUxActions()
 {
-	FEATURE_RENDER_COMMAND("reload", "Reread the Detail Maps rules and sets, like the Reload Rules and Sets button.", [](Feature* a_self, const json&) {
+	FEATURE_COMMAND("reload", "Reread the Detail Maps rules and sets, like the Reload Rules and Sets button.", [](Feature* a_self, const json&) {
 		static_cast<DetailMaps*>(a_self)->Reload();
 	});
 	FEATURE_COMMAND("openPackPage", "Open the Detailed Maps Nexus page, like the Get Detailed Maps button.", [](Feature*, const json&) {
 		Util::FileHelpers::OpenWithShell(PackUrl);
 	});
-	FEATURE_RENDER_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws last frame and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
+	FEATURE_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws and rule matches last frame (0 once warm), and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
 		return static_cast<const DetailMaps*>(a_self)->BuildStatus();
 	});
 }
@@ -445,6 +424,7 @@ json DetailMaps::BuildStatus() const
 		{ "rules", rules.size() },
 		{ "errors", ruleErrors },
 		{ "detailDrawsLastFrame", lastPassCount },
+		{ "ruleMatchesLastFrame", lastMatchCount },
 		{ "packMissing", loaded && !HasContent() },
 	};
 }

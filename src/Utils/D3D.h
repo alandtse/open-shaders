@@ -17,11 +17,17 @@ namespace DirectX
 	class ScratchImage;
 }
 
+class Texture2D;
+
 namespace Util
 {
 	class HeightMap;
 	/** @brief Formats the active DirectX or C++ exception; call only from a catch handler. */
 	std::string DescribeCurrentD3DException();
+
+	/** @brief Creates a single-mip square texture with an SRV and optional UAV. The caller owns the result. */
+	Texture2D* CreateSquareTexture(uint32_t dim, DXGI_FORMAT format, bool unorderedAccess, const char* name);
+
 	// The REX::W32 <-> SDK pairings live in CommonLib so every consumer shares one
 	// table; re-exported here to keep this codebase's Util:: call sites.
 	using REX::W32::AsReal;

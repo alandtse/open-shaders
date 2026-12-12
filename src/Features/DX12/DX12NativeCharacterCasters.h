@@ -7,6 +7,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "GraphicsInterop.h"
 #include "NativeCasterBounds.h"
 #include "NativeGeometryPolicy.h"
 #include "RE/B/BSAtomic.h"
@@ -69,12 +70,7 @@ namespace DX12Native
 		static winrt::com_ptr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes,
 			D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags)
 		{
-			const auto properties = CD3DX12_HEAP_PROPERTIES(heap);
-			const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
-			winrt::com_ptr<ID3D12Resource> result;
-			DX::ThrowIfFailed(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
-				&desc, state, nullptr, IID_PPV_ARGS(result.put())));
-			return result;
+			return Util::CreateNativeResource(device, heap, CD3DX12_RESOURCE_DESC::Buffer(bytes, flags), state);
 		}
 		template <class T>
 		static winrt::com_ptr<ID3D12Resource> Table(ID3D12Device* device, const std::vector<T>& values)
@@ -309,7 +305,7 @@ namespace DX12Native
 			std::vector<ActorPartInput> pendingParts;
 			size_t slot = 0;
 			uint32_t interval = 0, rejected = 0;
-			bool attempted = false, admitted = false;
+			bool attempted = false, admitted = false, empty = false;
 			std::shared_ptr<CharacterCasterFrame> result;
 			std::string failure;
 		};
@@ -346,11 +342,7 @@ namespace DX12Native
 		template <class T>
 		static void UpdateTable(ID3D12Resource* resource, const std::vector<T>& values)
 		{
-			void* mapped = nullptr;
-			const D3D12_RANGE noRead{};
-			DX::ThrowIfFailed(resource->Map(0, &noRead, &mapped));
-			std::memcpy(mapped, values.data(), values.size() * sizeof(T));
-			resource->Unmap(0, nullptr);
+			Util::WriteNativeUpload(resource, values.data(), values.size() * sizeof(T));
 		}
 
 		static bool Finite(const auto& values)
@@ -1151,6 +1143,7 @@ namespace DX12Native
 				input.rejected = input.snapshot.rejected;
 				if (input.pendingParts.empty() && (input.snapshot.vertices.empty() || input.snapshot.indices.empty())) {
 					actorInfluences[group].Trim(input.snapshot.parts);
+					input.empty = true;
 					input.failure = "No admitted character parts";
 					return;
 				}
@@ -1176,8 +1169,10 @@ namespace DX12Native
 						input.rejected = input.snapshot.rejected;
 						if (!input.snapshot.vertices.empty() && !input.snapshot.indices.empty())
 							owner->RecordActor(work->backend, work->frame, work->scope, group, input);
-						else
+						else {
+							input.empty = true;
 							input.failure = "No admitted character parts";
+						}
 					} catch (...) {
 						try {
 							input.failure = "Character native preparation failed";
@@ -1209,7 +1204,7 @@ namespace DX12Native
 						continue;
 					rejectedParts += input.rejected;
 					failure = std::move(input.failure);
-					if (input.result || failure == "No admitted character parts") {
+					if (input.result || input.empty) {
 						actorFrames[group] = std::move(input.result);
 						++actorRevision;
 					}
@@ -1454,6 +1449,7 @@ namespace DX12Native
 			const auto player = actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
 			if (!hasMovers && !(npc && player))
 				return;
+			std::shared_ptr<CharacterCasterFrame>* attempted = nullptr;
 			try {
 				Initialize(backend);
 				auto device = backend.d3d12Device.try_as<ID3D12Device5>();
@@ -1465,6 +1461,9 @@ namespace DX12Native
 				if (selected == moverSlots.end())
 					return;
 				auto next = *selected ? *selected : std::make_shared<CharacterCasterFrame>();
+				attempted = &*selected;
+				*attempted = next;
+				next->readyValue = 0;
 				next->frame = frame;
 				next->scope = scope;
 				next->allowedAge = 0;
@@ -1492,8 +1491,6 @@ namespace DX12Native
 					DX::ThrowIfFailed(next->allocator->Reset());
 					DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), nullptr));
 				}
-				// Publish the slot before recording. A failed submission is never reused until a rescue fence retires the recorded work.
-				*selected = next;
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 				instances.reserve((hasMovers ? movers.size() : 0u) + 2u);
@@ -1610,10 +1607,9 @@ namespace DX12Native
 				combined = std::move(next);
 			} catch (const std::exception& error) {
 				failure = error.what();
-				// Drop failed, unsubmitted recording contexts. Submitted but untracked ones stay quarantined until shutdown/device loss.
-				for (auto& slot : moverSlots)
-					if (slot && slot->frame == frame && slot->readyValue != UINT64_MAX)
-						slot.reset();
+				// Only the attempted unsubmitted slot is invalidated; submitted work retains its fence ownership.
+				if (attempted && *attempted && !(*attempted)->readyValue)
+					attempted->reset();
 			}
 		}
 

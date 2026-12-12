@@ -1783,6 +1783,7 @@ void SyntheticFeature::SaveSettings(json& output) {
 void SyntheticFeature::DrawSettings() {
     ImGui::Checkbox("Visible", &visibleMember);
     ImGui::Checkbox("Private", &privateMember);
+    ImGui::SliderFloat("Nested amount", &settings.amount, 1.0f, 16.0f);
 }
 ''', encoding="utf-8")
                 entries = GENERATOR.build_entries(root)
@@ -1798,6 +1799,9 @@ void SyntheticFeature::DrawSettings() {
                     self.assertEqual(entry["addressable"], expected, key)
                 self.assertIn("Hidden", by_key["Hidden"]["flags"])
                 self.assertIn("Hidden", by_key["Private"]["flags"])
+                self.assertIn("SceneControllable", by_key["Nested"]["flags"])
+                self.assertEqual(by_key["Nested"]["displayName"], "Nested amount")
+                self.assertEqual(by_key["Nested"]["maximum"], 16.0)
                 output = root / "generated"
                 GENERATOR.write_catalog(entries, output)
                 adapters = (output / "FeatureSceneSettingsAdapters.generated.cpp").read_text(
@@ -1871,6 +1875,11 @@ void Synthetic::DrawSettings() {
 
     def test_catalog_satisfies_the_build_time_minimum(self):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS)
+
+    def test_unified_water_has_no_tunable_scene_settings(self):
+        water = [entry for entry in self.entries
+                 if entry["feature"] == "UnifiedWater"]
+        self.assertEqual(water, [])
 
     def test_catalog_validation_rejects_lost_scene_bindings(self):
         # Persisted-but-hidden entries alone must not satisfy the gate.

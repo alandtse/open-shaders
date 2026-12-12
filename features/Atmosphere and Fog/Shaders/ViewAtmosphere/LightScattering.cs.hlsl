@@ -42,13 +42,13 @@ float MediumVisibility(float3 position, uint eyeIndex, out float atmosphereVisib
 	if ((ViewAtmosphere::Data[0].flags.z & 512u) && CloudShadows::IntersectCloudDist(position, SharedData::DirLightDirection.xyz) >= 0.0)
 		layerShadow = CloudShadows::GetCloudShadowMult(position, LinearSampler);
 #endif
-	const float volumeShadow = PhysSky::GetDirlightTransmittance(position + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler, true).x;
+	const float volumeShadow = PhysSky::SampleCloudTransmittance(position + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler, true).x;
 	const float2 remap = SharedData::physSkyData.cloudShadowRemapRange;
 	// MS LUTs assume clear-sky illumination. Keep cloud transport on that source
 	// beyond the direct-shadow box, including light scattered by the clouds.
 	diffuseVisibility = atmosphereVisibility * PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::GetCloudDiffuseTransmittance(position + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 	atmosphereVisibility *= PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::Remap(volumeShadow, remap.x, remap.y, 0, 1);
-	visibility *= layerShadow * volumeShadow;
+	visibility *= layerShadow * (SharedData::physSkyData.directionalLightEnabled ? volumeShadow : 1.0);
 	return saturate(visibility);
 }
 
@@ -136,13 +136,6 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 	const float jitter = lerp(0.5, Random::R2Modified(SharedData::FrameCountAlwaysActive, seed / 4294967295.0).x, info.history.y);
 	const float2 xyJitter = Random::R2Modified(SharedData::FrameCountAlwaysActive, seed.yx / 4294967295.0) - 0.5;
 	float3 offset = float3(0.5 + xyJitter * info.history.z, jitter);
-#if defined(EXP_HEIGHT_FOG) && defined(LIGHT_LIMIT_FIX) && defined(NATIVE_LLF)
-	const bool nativeReceiver = MediumLevel == 0u && VolumetricFogHasLocalLights;
-	if (nativeReceiver)
-		offset = 0.5.xxx;
-#else
-	static const bool nativeReceiver = false;
-#endif
 	const float3 position = ViewAtmosphere::Position(grid, coord, offset);
 	const float3 center = ViewAtmosphere::Position(grid, coord, 0.5);
 	const float3 direction = normalize(position);
@@ -178,7 +171,7 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 	const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered[eye.index], float4(previous, 1));
 	const float2 uv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
 	const float previousDistance = length(previous);
-	if (!nativeReceiver && info.history.x > 0.0 && SharedData::ResetHistory == 0u && clip.w > 0.0 && all(uv > 0.0) && all(uv < 1.0) && previousDistance >= grid.depth.x && previousDistance < grid.depth.y) {
+	if (info.history.x > 0.0 && SharedData::ResetHistory == 0u && clip.w > 0.0 && all(uv > 0.0) && all(uv < 1.0) && previousDistance >= grid.depth.x && previousDistance < grid.depth.y) {
 		const float slice = ViewAtmosphere::SourceSlice(grid, previousDistance);
 		const float3 historyUv = ViewAtmosphere::AtlasUv(grid, uv, clamp(slice, 0.0, float(grid.size.z - 1u)), eye.index);
 		const float4 old = MediumHistory.SampleLevel(LinearSampler, historyUv, 0);

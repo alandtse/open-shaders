@@ -1,9 +1,10 @@
-﻿#pragma once
+#pragma once
 #include "OverlayFeature.h"
 #include "UnifiedWater/Flowmap.h"
 #include "UnifiedWater/WaterCache.h"
 
 #include <atomic>
+#include <mutex>
 
 /** @brief Replaces distant water tiles with LOD0 water to eliminate water LOD mismatch. */
 struct UnifiedWater : OverlayFeature
@@ -41,14 +42,14 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	/** @brief Hook that intercepts terrain block attachment to inject unified water meshes. */
-	struct BGSTerrainBlock_Attach
+	struct BGSTerrainChunk_Attach
 	{
 		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	/** @brief Hook that intercepts terrain block detachment to clean up unified water meshes. */
-	struct BGSTerrainBlock_Detach
+	struct BGSTerrainChunk_Detach
 	{
 		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -107,8 +108,10 @@ struct UnifiedWater : OverlayFeature
 		static bool Register();
 	};
 
-	/** @brief Draws the flowmap and water cache regeneration buttons. */
-	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+
+	/** @brief Draws flowmap and water-cache regeneration controls. */
+	virtual void DrawDebugSection() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
 	virtual void DrawOverlay() override;
@@ -120,11 +123,38 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
+	/** @brief Fixed surface parameters need no settings persistence or toolbar. */
+	bool UsesMainSettings() const override { return false; }
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
+	/** @brief Resource readiness shared with water shaders. */
+	struct alignas(16) RuntimeData
+	{
+		uint32_t active = 0;
+		uint32_t shallowSurfaceReady = 0;
+		uint32_t pad[2]{};
+	};
+	static_assert(sizeof(RuntimeData) == 16);
+	/** @brief Supplies readiness to both shader stages without changing compile defines. */
+	RuntimeData GetRuntimeData() const { return { loaded && IsWaterDataReady() ? 1u : 0u, IsShallowSurfaceReady() ? 1u : 0u }; }
+	/** @brief Reports shallow-surface resource readiness for devbench. */
+	json GetDiagnostics() override;
+
 private:
+	std::atomic_bool waterDataReady{ false };
+	std::atomic_bool shallowSurfaceReady{ false };
+	bool IsShallowSurfaceReady() const;
+	void PublishShallowSurfaceReadiness();
+	struct CacheBuildState
+	{
+		WaterCache::BuildProgressSnapshot progress{};
+		bool running = false;
+		bool failed = false;
+	};
+	std::mutex stagedCacheBuildMutex;
+	CacheBuildState stagedCacheBuild;
 	RE::NiPointer<RE::BSTriShape> waterMesh;
 	Flowmap* flowmap = nullptr;
 	WaterCache* waterCache = nullptr;
@@ -140,9 +170,10 @@ private:
 	std::atomic_bool mapMenuOpen{ false };
 
 	void SetFlowmapTex() const;
-	/** @brief Returns whether the water mesh and cache built in DataLoaded are available; hooks installed in PostPostLoad run before it and survive its failure paths. */
+	/** @brief Returns whether DataLoaded published validated water resources for hooks and shaders. */
 	bool IsWaterDataReady() const;
 	bool IsExteriorWorldspaceActive() const;
 	void UpdateWaterLODCull() const;
-	static bool LoadOrderChanged();
+	static bool LoadOrderChanged(uint64_t& hash);
+	static void PersistLoadOrderHash(uint64_t hash);
 };

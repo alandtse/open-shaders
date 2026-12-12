@@ -2,16 +2,30 @@
 #include "SnowDeformation/Surface.hlsli"
 #include "SnowDeformation/UpdateParams.hlsli"
 
-Texture2D<float> Field : register(t0);
+Texture2D<float2> Field : register(t0);
+Texture2D<float2> CoarseField : register(t6);
 SamplerState FieldSampler : register(s0);
 RWBuffer<float> Depths : register(u0);
 
-float FieldAt(float2 windowPosition)
+float2 FieldAt(float2 windowPosition)
 {
 	float2 texel = windowPosition / Control.z + float2(OriginCell.xy & (FIELD_TEXELS - 1)) + 0.5;
 	float2 fromCentre = abs(windowPosition - Probe.x);
 	float fade = 1.0 - saturate((max(fromCentre.x, fromCentre.y) - Probe.y) * Probe.z);
-	return SDSnowOnlyLinear(Field, texel) * fade;
+	float2 fine = Field.SampleLevel(FieldSampler, texel / FIELD_TEXELS, 0);
+	float2 coarse = 0.0;
+	if (Coarse.z > 0.0 && fade < 1.0) {
+		const float2 coarsePosition = windowPosition + Coarse.xy;
+		const float2 fromCoarse = abs(coarsePosition - Probe.x * 4.0);
+		const float coarseFade = 1.0 - saturate((max(fromCoarse.x, fromCoarse.y) - Probe.y * 4.0) * (Probe.z / 4.0));
+		const float2 coarseTexel = coarsePosition * Coarse.z + float2(OriginCell.zw) + 0.5;
+		coarse = CoarseField.SampleLevel(FieldSampler, coarseTexel / FIELD_TEXELS, 0) * coarseFade;
+	}
+	float2 value = lerp(coarse, fine, fade);
+	const SDMaterial material = SDMaterialAt(windowPosition + float2(OriginCell.xy) * Control.z - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	if (material.valid < 0.5 || material.second.w >= 0.999)
+		value.y = 0.0;
+	return value;
 }
 
 [numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
@@ -21,16 +35,21 @@ float FieldAt(float2 windowPosition)
 
 	const float4 stamp = Stamps[i];
 	// Dropped-item probes use the real support point, not the actor's averaged footprint.
-	// Only a positive blanket can enable snow support; include any rendered depression
-	// there, even when the packed displacement carries a different material tag.
+	// Only a positive blanket can enable snow support. Keep the terrain offset separate.
 	if (StampSurface[i].w == -1.0) {
-		const float2 texel = stamp.xy / Control.z + float2(OriginCell.xy & (FIELD_TEXELS - 1)) + 0.5;
-		const float2 fromCentre = abs(stamp.xy - Probe.x);
-		const float fade = 1.0 - saturate((max(fromCentre.x, fromCentre.y) - Probe.y) * Probe.z);
-		const float raise = RaiseAt(stamp.xy + float2(OriginCell.xy) * Control.z, FieldSampler);
-		const float field = Field.SampleLevel(FieldSampler, texel / FIELD_TEXELS, 0) * fade;
-		Depths[i] = raise > 0.0 ? min(max(-field, 0.0), raise) : 0.0;
+		const float2 world = stamp.xy + float2(OriginCell.xy) * Control.z;
+		bool known;
+		const float rawRaise = RawRaiseAt(world, FieldSampler, known);
+		const SDMaterial material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		const bool dryWithoutBlanket = MaterialOrigin.w <= 0.5 && Options.x <= 0.5 && material.valid > 0.5 && material.first.x <= 0.0;
+		const float fade = RaiseFadeAt(world);
+		const float raise = rawRaise * fade;
+		const float2 field = FieldAt(stamp.xy);
+		// Positive rims do not lift dropped objects above the undisturbed support plane.
+		Depths[i] = max(raise - SDRemainingSnow(rawRaise, field.x) * fade, 0.0);
 		Depths[MAX_STAMPS + i] = raise;
+		Depths[2 * MAX_STAMPS + i] = field.y;
+		Depths[3 * MAX_STAMPS + i] = (known || dryWithoutBlanket) ? 1.0 : 0.0;
 		return;
 	}
 	const float4 shape = StampShape[i];
@@ -45,9 +64,19 @@ float FieldAt(float2 windowPosition)
 		[unroll] for (int x = 0; x < 4; x++)
 		{
 			const float2 offset = (float2(x, y) - 1.5) * (Probe.w / 1.5);
-			height += FieldAt(stamp.xy + forward * (offset.x * halfLength) + right * (offset.y * halfWidth));
+			const float2 position = stamp.xy + forward * (offset.x * halfLength) + right * (offset.y * halfWidth);
+			const float2 world = position + float2(OriginCell.xy) * Control.z;
+			const float raise = RawRaiseAt(world, FieldSampler);
+			// Sink only below the original Havok terrain, not relative to the blanket top.
+			height += max(-SDSurfaceHeight(raise, FieldAt(position), RaiseFadeAt(world), FlatSnowAt(world, FieldSampler)), 0.0);
 		}
 	}
-	Depths[i] = max(-height / 16.0, 0.0);
-	Depths[MAX_STAMPS + i] = RaiseAt(stamp.xy + float2(OriginCell.xy) * Control.z, FieldSampler);
+	Depths[i] = height / 16.0;
+	const float2 world = stamp.xy + float2(OriginCell.xy) * Control.z;
+	const float raise = RawRaiseAt(world, FieldSampler);
+	const float fade = RaiseFadeAt(world);
+	const float2 centre = FieldAt(stamp.xy);
+	Depths[MAX_STAMPS + i] = SDRemainingSnow(raise, centre.x) * fade;
+	Depths[2 * MAX_STAMPS + i] = centre.y;
+	Depths[3 * MAX_STAMPS + i] = raise * fade;
 }

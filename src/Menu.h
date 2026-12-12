@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -265,6 +266,12 @@ public:
 	{
 		renderTasks.Enqueue(std::move(task));
 	}
+
+	/** @brief Runs a_action when the named persisted hotkey fires, so a feature can own a binding the menu stores. */
+	void BindHotkeyAction(std::string_view a_key, std::function<void()> a_action);
+
+	/** @brief Registers the menu's hotkeys and actions with Util::Actions::Registry for plugins (os.actions). */
+	void RegisterPluginActions();
 
 	/** @brief Render-thread state for the sliding navigation sidebar. */
 	struct SidebarState
@@ -745,6 +752,14 @@ public:
 private:
 	Settings settings;
 	bool backgroundVisible = true;
+
+	struct HotkeyBinding;  ///< Defined in Menu/MenuHotkeys.h.
+	/** @brief Rows in dispatch order: the first row whose binding matches a key wins. */
+	static std::span<const HotkeyBinding> HotkeyBindings();
+	/** @return Whether a built-in or bound action ran. */
+	bool RunHotkeyAction(const HotkeyBinding& a_binding);
+	std::mutex hotkeyHandlersMutex;
+	std::map<std::string, std::function<void()>, std::less<>> hotkeyHandlers;
 
 	std::string cachedIniPath;  // io.IniFilename must point to a string that lives for the duration of the runtime
 

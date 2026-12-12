@@ -391,6 +391,7 @@ namespace NativeLLF
 		auto& result = input.value;
 		result.lightFlags = snapshot.flags;
 		result.lightFlags.reset(F::Shadow);
+		result.lightFlags.set(!source->affectWater, F::NoWater);
 		result.color = { snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
 		result.radius = snapshot.radius;
 		result.fade = snapshot.fade;
@@ -907,9 +908,7 @@ namespace NativeLLF
 				// NativeLLF publishes particle-derived emitters as ordinary point lights. Provenance remains CPU-side; do not select particle shading in FXC.
 				particle.lightFlags.reset(F::Particle);
 				particle.lightFlags.reset(F::Simple);
-				particle.lightFlags.reset(F::Spot);
 				particle.lightFlags.set(F::OmniDirectional);
-				particle.nativeSpot = {};
 				if (!Valid(particle))
 					continue;
 				Source record{};
@@ -920,7 +919,6 @@ namespace NativeLLF
 				record.light.fade = particle.fade;
 				record.light.radius = particle.radius;
 				record.light.flags = particle.lightFlags.underlying();
-				record.light.nativeSpot = particle.nativeSpot;
 				frame->sources.push_back(std::move(record));
 				frame->raster.push_back(particle);
 			}
@@ -1115,8 +1113,8 @@ namespace NativeLLF
 			peak.Apply(light);
 			// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
 			const auto& emitter = frame->raster[peak.source];
-			for (const auto falloff : { F::InverseSquare, F::Linear })
-				raster.lightFlags.set(emitter.lightFlags.any(falloff), falloff);
+			for (const auto flag : { F::InverseSquare, F::Linear, F::NoWater })
+				raster.lightFlags.set(emitter.lightFlags.any(flag), flag);
 			raster.sizeBias = emitter.sizeBias;
 			if (moveOrigin)
 				centre.Apply(light.position);
@@ -1323,7 +1321,6 @@ namespace NativeLLF
 					if (observed.shape && !std::ranges::contains(*tiles, observed.tile))
 						tiles->push_back(observed.tile);
 			}
-			frame->nativeLights.resize(frame->sources.size());
 			Parallel(Lane::LightCollection, frame->sources.size(), 64, [tiles, policy](Work& job, size_t first, size_t end) {
 					const auto& player = job.observation->playerPosition;
 					const auto& grid = job.observation->residency;
@@ -1332,7 +1329,7 @@ namespace NativeLLF
 						auto& light = source.light;
 						auto& raster = job.frame->raster[i];
 						// Fail open when coverage is unknown; dispatch still requires a compatible TLAS.
-						const double reach = double(light.radius) * policy.staticReach;
+						const double reach = double(light.radius) * policy.reach;
 						source.activeGridShadowCaster = !grid || tiles->empty() || grid->wholeCell ||
 							std::ranges::any_of(*tiles, [&](const auto& tile) {
 								return tile.scope == job.frame->scope && DX12Native::ShadowInfluenceIntersectsTile(
@@ -1346,8 +1343,7 @@ namespace NativeLLF
 						}
 						light.nativeShadowEligible = policy.Admit(source.authoredShadowCaster, source.activeGridShadowCaster, source.proximityShadowCaster);
 						SetWorldPosition(raster, light.position);
-						job.frame->nativeLights[i] = light;
-					} }, [](Work& job) { job.PublishPackedInventory(); });
+						} }, [](Work& job) { job.PublishPackedInventory(); });
 		}
 
 		void PublishPackedInventory()
@@ -1425,7 +1421,7 @@ namespace NativeLLF
 					const auto& p = frame->sources[i].light.position;
 					// Cover both raster influence and the larger deterministic shadow reach.
 					const bool admitted = frame->raster[i].nativeShadow < shadowCount;
-					const float shadowRadius = admitted ? frame->nativeLights[i].radius * DX12Native::StaticShadowReach(frame->rtShadowsOverdrive) : 0.0f;
+					const float shadowRadius = admitted ? frame->sources[i].light.radius * DX12Native::StaticShadowReach(frame->rtShadowsOverdrive) : 0.0f;
 					const float radius = std::max(frame->raster[i].radius, shadowRadius * 1.00001f);
 					observed.push_back({ { p.x, p.y, p.z }, radius });
 				}
@@ -1799,7 +1795,8 @@ namespace NativeLLF
 									cached.lastOwnerUpdate, distance, excluded)) {
 								++ownerReuses;
 								const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
-								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues;
+								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues &&
+								                  cached.input.value.lightFlags.any(F::NoWater) == !source->affectWater;
 								if (same) {
 									if (!preparedCandidates.empty())
 										livePlaced.insert(cached.placedID);
@@ -1934,7 +1931,7 @@ namespace NativeLLF
 		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
 		TracyPlot("NativeLLF.preparedReferenceHandleHits", int64_t(preparedHandleHits));
 		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
-		input->particles = particleInput.CaptureNative(input->eyes[0], nullptr, false);
+		input->particles = particleInput.CaptureNative(input->eyes[0]);
 		std::ranges::sort(input->live, {}, &Observation::Live::identity);
 		if (workloadStage) {
 			input->liveIndices.clear();

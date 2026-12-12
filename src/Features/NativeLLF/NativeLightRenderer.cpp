@@ -21,11 +21,9 @@ namespace NativeLLF
 {
 	namespace
 	{
-		bool IsWorldGeometry()
+		bool IsSelectedInventory(uint32_t frame, const Frame* inventory)
 		{
-			const auto* smState = globals::game::smState;
-			auto* accumulator = globals::game::currentAccumulator.get() ? *globals::game::currentAccumulator.get() : nullptr;
-			return smState && accumulator && accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+			return inventory && Get().Get(frame).get() == inventory;
 		}
 	}
 
@@ -167,18 +165,10 @@ namespace NativeLLF
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}
 
-	void LightingRenderer::ClearGeometryLights()
-	{
-		geometry.NumStrictLights = 0;
-		geometry.ShadowBitMask = 0;
-	}
 
 	void LightingRenderer::BeginGeometry(RE::BSRenderPass* pass)
 	{
-		ClearGeometryLights();
-		geometry.RoomIndex = -1;
-		geometry.FirstPerson = 0;
-		geometry.WorldEyePosition = {};
+		ClusteredLighting::ClearStrictLightData(geometry, true);
 		geometryInventory.reset();
 		if (!globals::shaderCache->IsEnabled() || !pass || !pass->geometry)
 			return;
@@ -186,12 +176,9 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
 		geometryInventory = graphics ? Get().Get(frame) : nullptr;
-		if (geometryInventory && !geometryInventory->roomIndices.empty()) {
-			if (auto* room = ClusteredLighting::GetParentRoomNode(pass->geometry))
-				if (const auto it = geometryInventory->roomIndices.find(room); it != geometryInventory->roomIndices.end())
-					geometry.RoomIndex = it->second;
-		}
-		const bool worldGeometry = IsWorldGeometry();
+		if (geometryInventory)
+			geometry.RoomIndex = ClusteredLighting::ResolveRoomIndex(pass->geometry, geometryInventory->roomIndices);
+		const bool worldGeometry = ClusteredLighting::IsWorldGeometry();
 		if (worldGeometry && Util::IsFirstPersonPass()) {
 			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
 			worldEye = { eye.x, eye.y, eye.z };
@@ -214,11 +201,11 @@ namespace NativeLLF
 
 	void LightingRenderer::PopulateGeometry(RE::BSRenderPass* pass)
 	{
-		ClearGeometryLights();
+		ClusteredLighting::ClearStrictLightData(geometry, false);
 		if (!pass || !pass->sceneLights || pass->numLights <= 1)
 			return;
 
-		const bool inWorld = IsWorldGeometry();
+		const bool inWorld = ClusteredLighting::IsWorldGeometry();
 		if (inWorld && !geometry.FirstPerson)
 			return;
 
@@ -227,6 +214,7 @@ namespace NativeLLF
 		const auto count = std::min(uint32_t(pass->numLights - 1), capacity);
 		const bool interior = Util::IsInterior();
 		const auto frame = globals::game::graphicsState ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
+		const bool shadowInventoryMatches = inWorld && IsSelectedInventory(frame, geometryInventory.get());
 		uint32_t collected[ClusteredLighting::kStrictLightCapacity]{};
 		uint32_t collectedCount = 0;
 #if defined(_MSC_VER)
@@ -253,7 +241,9 @@ namespace NativeLLF
 							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
 						}
-						value.nativeShadow = globals::features::dx12NativeScene.NativeShadowSlot(frame, index);
+						value.nativeShadow = shadowInventoryMatches ?
+						                         globals::features::dx12NativeScene.NativeShadowSlot(frame, index, geometryInventory.get()) :
+						                         DX12Native::kNoLightShadow;
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;
 					}
@@ -267,7 +257,7 @@ namespace NativeLLF
 		}
 #if defined(_MSC_VER)
 		__except (1) {
-			ClearGeometryLights();
+			ClusteredLighting::ClearStrictLightData(geometry, false);
 		}
 #endif
 	}

@@ -5,6 +5,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
@@ -184,7 +185,7 @@ namespace
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_far)
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (ClusteredLighting::IsActive())
+		if (ClusteredLighting::SupportsLocalVolumeLights())
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
@@ -201,6 +202,7 @@ namespace
 void ExponentialHeightFog::RestoreDefaultSettings()
 {
 	settings = {};
+	disableInWorldMap = false;
 }
 
 void ExponentialHeightFog::LoadSettings(json& o_json)
@@ -211,17 +213,20 @@ void ExponentialHeightFog::LoadSettings(json& o_json)
 	settings.volumetricFogNoiseType = std::min(settings.volumetricFogNoiseType, kVolumetricNoiseTypeCount - 1u);
 	settings.vanillaFogStrength = std::clamp(std::isfinite(settings.vanillaFogStrength) ? settings.vanillaFogStrength : Settings{}.vanillaFogStrength, 0.0f, 4.0f);
 	settings.fogLightingInfluence = std::clamp(std::isfinite(settings.fogLightingInfluence) ? settings.fogLightingInfluence : Settings{}.fogLightingInfluence, 0.0f, 1.0f);
+	disableInWorldMap = o_json.value("disableInWorldMap", false);
 }
 
 void ExponentialHeightFog::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["disableInWorldMap"] = disableInWorldMap;
 }
 
 ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 {
 	Settings data = settings;
-	data.enabled = data.enabled && !IsSuppressed();
+	data.volumetricDirectionalScatteringIntensity *= globals::features::interiorSun.GetVolumetricIntensity();
+	data.enabled = data.enabled && !IsSuppressed() && !IsHiddenInWorldMap();
 	ClampDistanceHazeSettings(data);
 	ClampMistSettings(data);
 	data.vanillaFogDensity = 0.0f;
@@ -279,12 +284,19 @@ bool ExponentialHeightFog::IsSuppressed() const
 	return globals::state->IsFlatWorldMapOpen();
 }
 
+bool ExponentialHeightFog::IsHiddenInWorldMap() const
+{
+	return disableInWorldMap && globals::state->isMapMenuOpen;
+}
+
 void ExponentialHeightFog::DrawSettings()
 {
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
 	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
 	Util::CheckboxFlag(T(TKEY("enable_exp_height_fog"), "Enable Exponential Height Fog"), settings.enabled);
+	ImGui::Checkbox(T(TKEY("disable_in_world_map"), "Disable in World Map"), &disableInWorldMap);
+	Util::HoverTip(T(TKEY("disable_in_world_map_tooltip"), "Does not draw height fog while the world map is open."));
 	if (!Util::BeginPillTabBar("##ExponentialHeightFogTabs"))
 		return;
 
@@ -505,12 +517,12 @@ void ExponentialHeightFog::DrawVolumetricSettings()
 	ImGui::SliderFloat(T(TKEY("directional_scattering_intensity"), "Directional Scattering Intensity"), &settings.volumetricDirectionalScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("directional_scattering_intensity_tooltip"), "Strength of sun and moon light scattered by the volumetric fog, which forms the shadowed light shafts."));
 	ImGui::SliderFloat(T(TKEY("sky_lighting_scattering_intensity"), "Sky Lighting Scattering Intensity"), &settings.volumetricSkyLightingIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::BeginDisabled(!ClusteredLighting::IsActive());
+	ImGui::BeginDisabled(!ClusteredLighting::SupportsLocalVolumeLights());
 	ImGui::SliderFloat(T(TKEY("local_light_scattering_intensity"), "Local Light Scattering Intensity"), &settings.volumetricLocalLightScatteringIntensity, 0.0f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("local_light_scattering_intensity_tooltip"), "Strength of local light scattered by the volumetric fog, giving halos around torches, lamps and other light sources."));
 	ImGui::EndDisabled();
 	const bool hasScattering = settings.volumetricDirectionalScatteringIntensity > 0.0f || settings.volumetricSkyLightingIntensity > 0.0f ||
-	                           (ClusteredLighting::IsActive() && settings.volumetricLocalLightScatteringIntensity > 0.0f);
+	                           (ClusteredLighting::SupportsLocalVolumeLights() && settings.volumetricLocalLightScatteringIntensity > 0.0f);
 	ImGui::BeginDisabled(!hasScattering);
 	ImGui::SliderFloat(T(TKEY("volumetric_scattering_distribution"), "Volumetric Scattering Distribution"), &settings.volumetricFogScatteringDistribution, -0.9f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	Util::HoverTip(T(TKEY("volumetric_scattering_distribution_tooltip"), "Henyey-Greenstein asymmetry of the volumetric fog. Positive values brighten fog looking toward lights; negative values brighten it looking away; 0 is even."));
@@ -821,7 +833,7 @@ std::array<double, 2> ExponentialHeightFog::GetMistTargetVelocity(const Settings
 		std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
 		const double speed = std::min<double>(kMaxMistDriftSpeed,
 			frameSettings.mistDriftSpeed * std::clamp(sky->windSpeed, 0.0f, 1.0f) * frameSettings.mistWindMultiplier);
-		return { std::sin(sky->windAngle) * speed, std::cos(sky->windAngle) * speed };
+		return { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed };
 	}
 	return { kMistManualDriftDirectionX * frameSettings.mistDriftSpeed, kMistManualDriftDirectionY * frameSettings.mistDriftSpeed };
 }
@@ -912,8 +924,8 @@ void ExponentialHeightFog::Prepass()
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
-	const bool hasLocalLightData = ClusteredLighting::HasActiveClusterViews(localLightSrvs);
+	auto localLightSrvs = ClusteredLighting::GetVolumeClusterViews();
+	const bool hasLocalLightData = ClusteredLighting::HasVolumeClusterViews(localLightSrvs);
 	if (!hasLocalLightData)
 		localLightSrvs = {};
 	const bool hasLocalShadowData = hasLocalLightData && ClusteredLighting::BindActiveVolumeShadowResourcesCS();

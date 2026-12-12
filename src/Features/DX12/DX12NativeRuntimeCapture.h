@@ -62,9 +62,15 @@ namespace DX12Native
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};
-		bool Process(const Packet& packet);
-		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, bool keep) noexcept;
+		struct CaptureResult
+		{
+			bool keep = false;
+			uint64_t preparedRevision = 0;
+		};
+		CaptureResult Process(const Packet& packet);
+		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result) noexcept;
 		void Invalidate() noexcept;
+		void ResetCaptureLocked();
 
 		std::mutex mutex;
 		std::condition_variable finished;
@@ -72,7 +78,11 @@ namespace DX12Native
 		std::vector<Packet> staged;
 		size_t outstanding = 0;
 		bool closing = false;
-		std::unordered_map<uint64_t, uint64_t> captured;  // Latest accepted pose per physical object.
+		struct CaptureRecord
+		{
+			uint64_t identity = 0, preparedRevision = 0;
+		};
+		std::unordered_map<uint64_t, CaptureRecord> captured;
 		std::unordered_set<uint64_t> pending, canceled;
 		struct TrackedObject
 		{

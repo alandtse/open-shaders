@@ -7,6 +7,7 @@ namespace ClusteredLighting
 {
 	inline constexpr uint32_t kMaxLights = 1024;
 	inline constexpr uint32_t kStrictLightCapacity = 15;
+	using LightFlags = PointLightFlags::Flags;
 
 	struct PositionOpt
 	{
@@ -24,13 +25,13 @@ namespace ClusteredLighting
 		float sizeBias;
 		PositionOpt positionWS[2];
 		uint128_t roomFlags = uint32_t(0);
-		stl::enumeration<PointLightFlags::Flags> lightFlags;
+		stl::enumeration<LightFlags> lightFlags;
 		uint32_t shadowMapIndex = 0;
 		uint32_t nativeShadow = DX12Native::kNoLightShadow;
 		uint32_t nativeSourceIndex = UINT32_MAX;
 		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
-	static_assert(sizeof(LightData) == 112);
+	static_assert(alignof(LightData) == 16 && sizeof(LightData) == 112);
 
 	struct alignas(16) PerFrame
 	{
@@ -56,7 +57,8 @@ namespace ClusteredLighting
 		float NativeShadowFade;
 		uint pad0;
 	};
-	static_assert(sizeof(PerFrame) == 80);
+	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) == 80,
+		"ClusteredLighting::PerFrame must match SharedData::LightLimitFixSettings.");
 
 	struct alignas(16) StrictLightDataCB
 	{
@@ -67,5 +69,5 @@ namespace ClusteredLighting
 		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
 		LightData StrictLights[kStrictLightCapacity];
 	};
-	static_assert(sizeof(StrictLightDataCB) % 16 == 0);
+	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
 }

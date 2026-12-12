@@ -1,6 +1,5 @@
 #include "Effects11.h"
 
-#include "Effects11/D3D11StateBackup.h"
 #include "Effects11/ENBExtender.h"
 #include "Effects11/ENBHelper.h"
 #include "Effects11/Editor/Effects11Editor.h"
@@ -10,6 +9,7 @@
 #include "Effects11/SettingManager.h"
 #include "Effects11/SettingsOwnership.h"
 #include "Effects11/WeatherManager.h"
+#include "Utils/D3D11StateBackup.h"
 
 #include "CloudShadows.h"
 #include "Deferred.h"
@@ -17,6 +17,8 @@
 #include "GpuPass.h"
 #include "IBL.h"
 #include "LODShadows.h"
+#include "Menu.h"
+#include "Menu/HomePageRenderer.h"
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
 #include "Presets/PresetProvider.h"
@@ -27,6 +29,7 @@
 #include "SkySync.h"
 #include "State.h"
 #include "TerrainShadows.h"
+#include "Utils/ActionRegistry.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
@@ -45,7 +48,7 @@ namespace
 	float GetMainTargetRadianceLimit()
 	{
 		const auto renderer = globals::game::renderer;
-		const auto rtv = renderer ? renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV : nullptr;
+		const auto rtv = renderer ? REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV) : nullptr;
 		if (!rtv)
 			return 1.0f;
 
@@ -558,16 +561,54 @@ namespace
 
 void Effects11::RegisterUxActions()
 {
+	if (auto* menu = globals::menu) {
+		menu->BindHotkeyAction("Effects11ToggleKey", [this]() {
+			if (loaded)
+				ToggleEnabled();
+		});
+		menu->BindHotkeyAction("Effects11EditorKey", []() {
+			if (!HomePageRenderer::ShouldShowFirstTimeSetup())
+				Effects11Editor::GetSingleton().Toggle();
+		});
+	}
+
+	using Util::Actions::State;
+	auto& actions = Util::Actions::Registry::GetSingleton();
+	actions.RegisterAction(
+		"effects11.enabled", [this]() {
+			if (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11)
+				return State::Active;
+			return loaded && PostProcessingMode::IsModeAvailable(PostProcessingMode::Mode::Effects11) ? State::Inactive : State::Unavailable; },
+		[this](bool a_active) {
+			if (!loaded)
+				return false;
+			if ((PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) != a_active)
+				ToggleEnabled();
+			return (PostProcessingMode::Get() == PostProcessingMode::Mode::Effects11) == a_active;
+		});
+	actions.RegisterAction(
+		"effects11.editor", [this]() {
+			if (!loaded)
+				return State::Unavailable;
+			return Effects11Editor::GetSingleton().IsOpen() ? State::Active : State::Inactive; },
+		[this](bool a_active) {
+			auto& editor = Effects11Editor::GetSingleton();
+			if (!loaded || HomePageRenderer::ShouldShowFirstTimeSetup())
+				return false;
+			if (editor.IsOpen() != a_active)
+				editor.Toggle();
+			return editor.IsOpen() == a_active;
+		});
 	FEATURE_COMMAND("openEditor", "Opens the Effects 11 preset editor. Params: none.", CommandOpenEditor);
 	FEATURE_COMMAND("closeEditor", "Closes the Effects 11 preset editor. Params: none.", CommandCloseEditor);
 	FEATURE_QUERY("getEditorState", "Returns whether the Effects 11 preset editor is open. Params: none.", QueryEditorState);
-	FEATURE_RENDER_QUERY("listPresetLocations",
+	FEATURE_QUERY("listPresetLocations",
 		"ENB preset locations found on disk (game root, Data, and Data subfolders) and which one is active. Params: none.",
 		QueryListPresetLocations);
-	FEATURE_RENDER_COMMAND("rescanPresetLocations",
+	FEATURE_COMMAND("rescanPresetLocations",
 		"Re-scans game root, Data root, and Data subfolders for enbseries.ini + enbseries\\ pairs -- the same code path as clicking Rescan. Does not change the active selection. Params: none.",
 		CommandRescanPresetLocations);
-	FEATURE_RENDER_COMMAND("selectPresetLocation",
+	FEATURE_COMMAND("selectPresetLocation",
 		"Selects a discovered ENB preset location and hot-swaps to it -- the same code path as picking it from the dropdown (reloads settings, reapplies effects, no restart). Params: root (string, must match a listPresetLocations root value).",
 		CommandSelectPresetLocation);
 	FEATURE_QUERY("getSettingValue",
@@ -576,10 +617,10 @@ void Effects11::RegisterUxActions()
 	FEATURE_COMMAND("setBoolSetting",
 		"Sets a bool ini-backed setting's value, the same code path as clicking its checkbox -- does not persist until saveAndApply/save runs. Params: key (string), category (string, e.g. 'GLOBAL'), value (bool).",
 		CommandSetBoolSetting);
-	FEATURE_RENDER_COMMAND("saveAndApply",
+	FEATURE_COMMAND("saveAndApply",
 		"Saves all Effects11 settings and effect ini files to disk, then reloads settings and recompiles the current preset effects on the render thread. Params: none.",
 		CommandSaveAndApply);
-	FEATURE_RENDER_COMMAND("loadAndApply",
+	FEATURE_COMMAND("loadAndApply",
 		"Reloads all Effects11 settings from disk and recompiles the current preset effects on the render thread. Params: none.",
 		CommandLoadAndApply);
 	FEATURE_QUERY("getWeatherState",
@@ -1548,7 +1589,7 @@ void Effects11::DrawVolumetricScattering()
 	vlBlurCB->Update(vlData);
 	ID3D11Buffer* vlDataCB = vlBlurCB->CB();
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
@@ -1776,7 +1817,7 @@ void Effects11::DrawSunRays()
 	data.maskExponent = light.maskExponent;
 	data.invScreenWidth = static_cast<float>(Util::EyeCount()) / std::max(resolution.x, 1.0f);
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = globals::deferred->linearSampler;

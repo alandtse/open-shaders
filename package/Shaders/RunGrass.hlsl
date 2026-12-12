@@ -17,6 +17,7 @@
 #include "Common/Random.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/WaterHeight.hlsli"
 
 #define DEFERRED
 
@@ -255,6 +256,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	float2 flutter;
 	GrassWindResponse::Sample(input.InstanceData1.xy, rootWorldPosition.xy, previousRootWorldPosition.xy,
 		World[eyeIndex], PreviousWorld[eyeIndex], WindTimer, PreviousWindTimer,
+		WaterHeight::IsBelowSurface(rootWorldPosition - FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex),
 		currentResponse, previousResponse, flutter);
 	float3 bendAxis, previousBendAxis;
 	float bendAngle, previousBendAngle;
@@ -549,7 +551,6 @@ float GetLODBrightness(float tier)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
-#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -689,7 +690,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 		float4 normalSample = TexNormalSampler.SampleBias(SampNormalSampler, uv, SharedData::MipBias);
 		float3x3 tbn = GrassLighting::CalculateTBN(vertexNormal, -input.WorldPosition.xyz, input.TexCoord.xy);
-		normal = normalize(mul(GrassLighting::TransformNormal(normalSample.xyz), tbn));
+		normal = normalize(mul(GrassLighting::TransformNormal(Math::ReconstructTwoChannelNormal(normalSample.xyz)), tbn));
 
 		rawRMAOS = TexRMAOSSampler.SampleBias(SampRMAOSSampler, uv, SharedData::MipBias) *
 		           float4(PBRParams1.x, 1, 1, PBRParams1.y);
@@ -886,7 +887,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightCount = clusterGrid.lightCount;
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -898,12 +898,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
 				float lightShadow = 1.0;
-#					if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					lightShadow = nativeVisibility;
-				}
-#					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					float2 rotation;
 					sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
@@ -912,7 +906,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					bool shadowCoverage = false;
 					lightShadow = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				}
-#					endif
 				float3 lightDirection = lightVector / max(lightDist, EPSILON_DIVISION);
 				lightShadow = ColorManagement::SceneColor::ScaleByLinear(lightShadow, canopyVisibility * (sphereNormal ? 1.0 : GrassLighting::GetClumpLightVisibility(clumpNormal, lightDirection)));
 
@@ -1370,7 +1363,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1389,14 +1381,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#					if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					shadowComponent = nativeVisibility;
-					lightShadow = nativeVisibility;
-					shadowCoverage = true;
-				}
-#					else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path which
@@ -1409,7 +1393,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
-#					endif
 
 				float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -1641,7 +1624,6 @@ PS_OUTPUT main(PS_INPUT input)
 		if (lightCount) {
 			uint lightOffset = clusterGrid.offset;
 
-			NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.HPosition.xy), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1661,14 +1643,6 @@ PS_OUTPUT main(PS_INPUT input)
 
 				float shadowComponent = 1.0;
 				bool shadowCoverage = false;
-#				if defined(NATIVE_LLF)
-				float nativeVisibility;
-				if (!(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
-					shadowComponent = nativeVisibility;
-					lightShadow = nativeVisibility;
-					shadowCoverage = true;
-				}
-#				else
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 					// Per-pixel PCF rotation + world-space position for new SLF shadow API.
 					// Replaces the old shadowColor[light.shadowLightIndex] vanilla path.
@@ -1679,7 +1653,6 @@ PS_OUTPUT main(PS_INPUT input)
 					shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 					lightShadow *= shadowComponent;
 				}
-#				endif
 
 				lightColor *= lightShadow;
 

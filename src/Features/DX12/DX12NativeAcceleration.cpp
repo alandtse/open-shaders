@@ -1,4 +1,5 @@
 #include "DX12NativeAcceleration.h"
+#include "GraphicsInterop.h"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
@@ -100,7 +101,6 @@ namespace DX12Native
 	{
 		if (!a_size)
 			throw std::runtime_error("Zero-size native acceleration allocation");
-		const auto heap = CD3DX12_HEAP_PROPERTIES(a_heap);
 		const auto flags = a_heap == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
 		const auto desc = CD3DX12_RESOURCE_DESC::Buffer(a_size, flags);
 		const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
@@ -108,10 +108,7 @@ namespace DX12Native
 			throw std::runtime_error("Invalid native acceleration allocation");
 		if (bytes > videoBudget.Query(device.get(), 0).effectiveBytes)
 			throw AllocationDeferred{};
-		winrt::com_ptr<ID3D12Resource> resource;
-		DX::ThrowIfFailed(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, a_state, nullptr, IID_PPV_ARGS(resource.put())));
-		resource->SetName(a_name);
-		return resource;
+		return Util::CreateNativeResource(device.get(), a_heap, desc, a_state, a_name);
 	}
 
 	void AccelerationScene::Begin(Build& a_build)
@@ -200,20 +197,18 @@ namespace DX12Native
 
 		a_build.sourceUpload = Buffer(batch.sourceBytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::RigidGeometryUpload");
-		void* mapped = nullptr;
-		const D3D12_RANGE noRead{ 0, 0 };
-		DX::ThrowIfFailed(a_build.sourceUpload->Map(0, &noRead, &mapped));
-		const D3D12_GPU_VIRTUAL_ADDRESS sourceAddress = a_build.sourceUpload->GetGPUVirtualAddress();
-		for (size_t i = 0; i < planned.size(); ++i) {
-			auto& entry = planned[i];
-			const uint64_t source = batch.slices[i].source;
-			auto* destination = static_cast<uint8_t*>(mapped) + source;
-			std::memcpy(destination, entry.shape->positions.data(), size_t(entry.vertexBytes));
-			std::memcpy(destination + entry.vertexBytes, entry.shape->indices.data(), entry.shape->indices.size() * sizeof(uint32_t));
-			entry.triangle.Triangles.VertexBuffer.StartAddress = sourceAddress + source;
-			entry.triangle.Triangles.IndexBuffer = sourceAddress + source + entry.vertexBytes;
+		{
+			Util::NativeUploadMapping mapping(a_build.sourceUpload.get());
+			const D3D12_GPU_VIRTUAL_ADDRESS sourceAddress = a_build.sourceUpload->GetGPUVirtualAddress();
+			for (size_t i = 0; i < planned.size(); ++i) {
+				auto& entry = planned[i];
+				const uint64_t source = batch.slices[i].source;
+				mapping.Write(size_t(source), entry.shape->positions.data(), size_t(entry.vertexBytes));
+				mapping.Write(size_t(source + entry.vertexBytes), entry.shape->indices.data(), entry.shape->indices.size() * sizeof(uint32_t));
+				entry.triangle.Triangles.VertexBuffer.StartAddress = sourceAddress + source;
+				entry.triangle.Triangles.IndexBuffer = sourceAddress + source + entry.vertexBytes;
+			}
 		}
-		a_build.sourceUpload->Unmap(0, nullptr);
 
 		a_build.scratch = Buffer(batch.scratchBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASScratch");
@@ -378,11 +373,7 @@ namespace DX12Native
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
 		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
-		void* mapped = nullptr;
-		const D3D12_RANGE noRead{ 0, 0 };
-		DX::ThrowIfFailed(a_build.sourceUpload->Map(0, &noRead, &mapped));
-		std::memcpy(mapped, instances.data(), size_t(bytes));
-		a_build.sourceUpload->Unmap(0, nullptr);
+		Util::WriteNativeUpload(a_build.sourceUpload.get(), instances.data(), size_t(bytes));
 
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
 		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;

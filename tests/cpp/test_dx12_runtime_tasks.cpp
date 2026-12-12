@@ -1,3 +1,4 @@
+#include "Utils/ParticleLightMath.h"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
@@ -8,6 +9,7 @@
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
+#include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
@@ -312,7 +314,7 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilityCount(1u) == 1u);
 	CHECK(ShadowVisibilityCount(4096u) == kMaxLightVisibilitySlots);
 	CHECK(kRayTracedFade == 0.5f);
-	CHECK(kOffloadingNearRadius == 16.0f);
+	CHECK(kNativeNearExclusionRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
@@ -1033,10 +1035,10 @@ TEST_CASE("Native shadow profiles share admission and exact proximity", "[dx12][
 {
 	using namespace DX12Native;
 	const auto normal = ExecutionPolicy(false), overdrive = ExecutionPolicy(true);
-	CHECK(normal.staticReach == 1.0f);
-	CHECK(normal.dynamicReach == 1.0f);
-	CHECK(overdrive.staticReach == 1.2f);
-	CHECK(overdrive.dynamicReach == 1.2f);
+	CHECK(normal.reach == 1.0f);
+	CHECK(overdrive.reach == 1.2f);
+	CHECK(StaticShadowReach(false) == normal.reach);
+	CHECK(StaticShadowReach(true) == overdrive.reach);
 	CHECK(normal.Admit(true, true, false));
 	CHECK(normal.Admit(true, false, true));
 	CHECK_FALSE(normal.Admit(false, true, true));
@@ -1160,12 +1162,7 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(LightExclusionCount(8, 100) == 100);
 	CHECK(LightExclusionCount(2, 1) == 1);
 	CHECK(LightExclusionCount(5, 0) == 0);
-	CHECK(CharacterUpdateInterval(0, false) == 1);
-	CHECK(CharacterUpdateInterval(5, false) == 1);
-	CHECK(CharacterUpdateInterval(6, false) == 1);
-	CHECK(CharacterUpdateInterval(7, true) == 1);
-	CHECK(CharacterUpdateInterval(8, true) == 1);
-	CHECK(CharacterUpdateInterval(8, false) == 1);
+	CHECK(kCharacterUpdateInterval == 1u);
 	CHECK(kMaximumCharacterPoseAge == 1);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
 	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
@@ -1281,4 +1278,108 @@ TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtim
 	CHECK(budget.limit == 2);
 	budget.Update(8, 1400, 1000, true);
 	CHECK(budget.limit == 8);
+}
+
+TEST_CASE("Shared particle math preserves LOD and grouping boundaries", "[dx12][lighting]")
+{
+	using namespace ParticleLighting;
+	CHECK(ParticleLod(10.0f, 20.0f, 40.0f) == 1.0f);
+	CHECK(ParticleLod(30.0f, 20.0f, 40.0f) == 0.5f);
+	CHECK(ParticleLod(40.0f, 20.0f, 40.0f) == 0.0f);
+	CHECK(ParticleLod(100.0f, 20.0f, 20.0f) == 1.0f);
+	CHECK(ParticleLod(100.0f, 20.0f, 0.0f) == 1.0f);
+	CHECK_FALSE(SplitParticleGroup(2.0f, 3.0f, 5.0f, true));
+	CHECK(SplitParticleGroup(2.0f, 4.0f, 5.0f, true));
+	CHECK(SplitParticleGroup(0.0f, 0.0f, 5.0f, false));
+	CHECK(WithinParticleDistance(100.0f, 10.0f));
+	CHECK_FALSE(WithinParticleDistance(101.0f, 10.0f));
+	CHECK(WithinParticleDistance(10000.0f, 0.0f));
+}
+
+TEST_CASE("Prepared ownership ignores noncanonical duplicate identities", "[dx12][geometry]")
+{
+	struct Shape
+	{
+		uint64_t identity;
+		int value;
+	};
+	struct Tile
+	{
+		std::vector<std::shared_ptr<const Shape>> shapes;
+		int metadata = 0;
+	};
+	const auto first = std::make_shared<const Shape>(Shape{ 1, 10 });
+	const auto duplicate = std::make_shared<const Shape>(Shape{ 1, 20 });
+	const auto anonymous = std::make_shared<const Shape>(Shape{ 0, 30 });
+	const auto a = std::make_shared<Tile>(Tile{ { first } });
+	const auto b = std::make_shared<Tile>(Tile{ { duplicate, anonymous } });
+	const std::array tiles{ a, b };
+	const auto equivalent = [](const Shape& x, const Shape& y) { return x.value == y.value; };
+	CHECK(DX12::CanonicalPreparedMatch(tiles, *first, equivalent));
+	CHECK_FALSE(DX12::CanonicalPreparedMatch(tiles, *duplicate, equivalent));
+	CHECK(DX12::CanonicalPreparedMatch(tiles, *anonymous, equivalent));
+	auto metadataOnly = tiles;
+	metadataOnly[0] = std::make_shared<Tile>(*a);
+	metadataOnly[0]->metadata = 1;
+	CHECK(DX12::SamePreparedShapes(tiles, metadataOnly));
+	metadataOnly[0]->shapes = { duplicate };
+	CHECK_FALSE(DX12::SamePreparedShapes(tiles, metadataOnly));
+}
+
+TEST_CASE("Geometry equivalence rejects nonfinite components", "[dx12][geometry]")
+{
+	using DX12::EquivalentGeometryComponent;
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	CHECK(EquivalentGeometryComponent(0.0f, 0.01f));
+	CHECK_FALSE(EquivalentGeometryComponent(0.0f, 0.011f));
+	CHECK_FALSE(EquivalentGeometryComponent(nan, 0.0f));
+	CHECK_FALSE(EquivalentGeometryComponent(0.0f, nan));
+	CHECK_FALSE(EquivalentGeometryComponent(inf, inf));
+}
+
+TEST_CASE("Particle publication rejects invalid emission and geometry", "[dx12][lighting]")
+{
+	using ParticleLighting::FinalizeParticleFade;
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	float fade = 1.0f;
+	CHECK(FinalizeParticleFade(31.0f, 1.0f, 0.0f, 20.0f, 40.0f, 1.0f, 1.0f, 1.0f, fade));
+	CHECK(fade == 0.5f);
+	CHECK_FALSE(FinalizeParticleFade(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, nan, 1.0f, 1.0f, fade));
+	CHECK_FALSE(FinalizeParticleFade(inf, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
+	fade = nan;
+	CHECK_FALSE(FinalizeParticleFade(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, fade));
+}
+
+TEST_CASE("Prepared coverage holds expire without dropping runtime geometry holds", "[dx12][geometry]")
+{
+	using namespace DX12Native;
+	const HeldGeometryScope scope{ 1, 1, 0, 0, 4096 };
+	const std::array<float, 13> pose{};
+	const auto runtime = MakeHeldGeometryKey(0x1000, 0x2000, pose, 12, 20);
+	const auto prepared = MakeHeldGeometryKey(0x3000, 0x2000, pose, 12, 20);
+	HeldGeometryCache cache;
+	cache.Remember(runtime, scope);
+	cache.Remember(prepared, scope, 5);
+	CHECK(cache.Holds(prepared, scope, 5));
+	CHECK_FALSE(cache.Holds(prepared, scope, 6));
+	CHECK(cache.Holds(runtime, scope, 6));
+	cache.Remember(prepared, scope, 6);
+	CHECK(cache.Holds(prepared, scope, 6));
+	auto changed = scope;
+	++changed.epoch;
+	CHECK_FALSE(cache.Holds(runtime, changed, 6));
+	CHECK_FALSE(cache.Holds(prepared, changed, 6));
+}
+
+TEST_CASE("Native scheduling metadata preserves critical lane policy", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(kTaskLanePolicies[static_cast<size_t>(TaskLane::SurfaceVisibility)].deadlineUs == 500);
+	CHECK(kTaskLanePolicies[static_cast<size_t>(TaskLane::CharacterPrepare)].priority == WorkerPriority::Deadline);
+	CHECK_FALSE(IsBackgroundTask(TaskLane::CharacterPrepare));
+	CHECK(TaskLaneLimit(TaskLane::CharacterPrepare, 8) == 1);
+	CHECK(IsBackgroundTask(TaskLane::RuntimeGeometry));
+	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
 }

@@ -1,13 +1,19 @@
 #include "InteriorSun.h"
+#include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
 #include "GpuPass.h"
+#include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
+#include "Utils/DevBenchUx.h"
 #include "Utils/ExternalEmittance.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
+
+#define I18N_KEY_PREFIX "feature.interior_sun."
 
 namespace
 {
@@ -15,6 +21,7 @@ namespace
 	constexpr UINT kCasterSlot = 69;
 	constexpr size_t kCascadeCount = 3;
 	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
+	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
 
 	struct Pane
@@ -22,12 +29,14 @@ namespace
 		RE::NiPointer<RE::BSGeometry> geometry;
 		RE::NiSourceTexturePtr mask;
 		std::string sourcePath;
+		bool transmitOnly{};
 	};
 
 	struct LoadedReference
 	{
 		RE::NiPointer<RE::NiAVObject> root;
 		std::vector<Pane> panes;
+		std::vector<RE::NiPointer<RE::BSGeometry>> shell;
 		std::string meshPath;
 		bool seen{};
 	};
@@ -36,6 +45,7 @@ namespace
 	{
 		RE::NiSourceTexturePtr mask;
 		bool useDiffuseMask{};
+		bool transmitOnly{};
 		std::optional<std::vector<std::string>> whitelist;
 		std::vector<std::string> blacklist;
 
@@ -49,7 +59,8 @@ namespace
 	struct alignas(16) PaneConstants
 	{
 		float alphaReference;
-		float padding[3]{};
+		uint32_t transmitOnly;
+		float padding[2]{};
 		DirectX::XMFLOAT4X4 worldViewProj;
 		float4 uvTransform;
 	};
@@ -60,6 +71,8 @@ namespace
 		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		UINT width{}, height{};
 		bool written{};
+		bool detectOpenings{};
+		InteriorSunOpenings::Projection openings;
 	};
 
 	struct Pipeline
@@ -88,9 +101,14 @@ namespace
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		std::array<Cascade, kCascadeCount> cascades;
 		Cascade volumetricCasterEntry;
+		Cascade mergedEntry;
+		InteriorSunOpenings::Detector detector;
+		float3 shellMin{}, shellMax{};
+		std::unique_ptr<InteriorSunOpenings::ShadowMapPreview> preview;
 		RE::TESObjectCELL* cell{};
 		std::chrono::steady_clock::time_point nextScan{};
 		Pipeline pipeline;
+		bool detectionFailed{};
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
@@ -100,20 +118,6 @@ namespace
 	WindowState windows;
 	thread_local bool renderThread = false;
 
-	std::string AssetPath(const char* path, std::string_view directory)
-	{
-		if (!path || !*path)
-			return {};
-		auto normalized = Util::FixFilePath(path);
-		if (normalized.starts_with('/'))
-			normalized.erase(0, 1);
-		if (normalized.starts_with("data/"))
-			normalized.erase(0, 5);
-		if (!normalized.starts_with(directory))
-			normalized.insert(0, directory);
-		return normalized;
-	}
-
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
 		if (!list.is_array())
@@ -121,10 +125,10 @@ namespace
 		for (const auto& item : list) {
 			if (!item.is_string())
 				return false;
-			auto mesh = AssetPath(item.get_ref<const std::string&>().c_str(), "meshes/");
-			if (!mesh.ends_with(".nif"))
+			auto mesh = Util::NormalizeMeshPath(item.get_ref<const std::string&>());
+			if (!Util::IsValidMeshPath(mesh))
 				return false;
-			meshes.push_back(std::move(mesh));
+			meshes.push_back(Util::ToForwardSlashes(std::move(mesh)));
 		}
 		return true;
 	}
@@ -136,7 +140,7 @@ namespace
 		thread_local std::map<std::string, const WindowTextureRule*, std::less<>> cache;
 		if (const auto cached = cache.find(path); cached != cache.end())
 			return cached->second;
-		const auto key = AssetPath(path, "textures/");
+		const auto key = Util::ToForwardSlashes(Util::NormalizeTexturePath(path));
 		auto it = windows.masks.find(key);
 		constexpr std::string_view pbr = "textures/pbr/";
 		if (it == windows.masks.end() && key.starts_with(pbr))
@@ -161,7 +165,7 @@ namespace
 		for (const char* candidate : { diffuse ? diffuse->name.c_str() : nullptr, path }) {
 			if (const auto* rule = FindTextureRule(candidate)) {
 				if (sourcePath)
-					*sourcePath = AssetPath(candidate, "textures/");
+					*sourcePath = Util::ToForwardSlashes(Util::NormalizeTexturePath(candidate));
 				return rule;
 			}
 		}
@@ -172,7 +176,10 @@ namespace
 	{
 		auto* base = ref ? ref->GetBaseObject() : nullptr;
 		auto* model = base ? base->As<RE::TESModel>() : nullptr;
-		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
+		const char* path = model ? model->GetModel() : nullptr;
+		if (!path || !*path)
+			return {};
+		return Util::ToForwardSlashes(Util::NormalizeMeshPath(path));
 	}
 
 	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
@@ -211,6 +218,8 @@ namespace
 	void CollectPanes(RE::TESObjectCELL* cell)
 	{
 		std::vector<Pane> panes;
+		std::vector<InteriorSunOpenings::ShellShape> shell;
+		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		if (windows.cell != cell)
 			windows.references.clear();
@@ -223,6 +232,8 @@ namespace
 			if (reference.root.get() != root) {
 				reference.root.reset(root);
 				reference.panes.clear();
+				reference.shell.clear();
+				auto base = ref->GetBaseObject();
 				reference.meshPath = MeshPath(ref);
 				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* geometry) {
 					auto& data = geometry->GetGeometryRuntimeData();
@@ -235,12 +246,25 @@ namespace
 						if (rule && rule->Matches(reference.meshPath)) {
 							auto* mask = rule->useDiffuseMask ? diffuse : rule->mask.get();
 							if (mask)
-								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path) });
+								reference.panes.push_back({ RE::NiPointer<RE::BSGeometry>(geometry), RE::NiSourceTexturePtr(mask), std::move(path), rule->transmitOnly });
 						}
 					}
+					if (base && base->Is(RE::FormType::Static, RE::FormType::StaticCollection) && !data.skinInstance &&
+						geometry->AsTriShape() && property && property->material && property->material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
+						property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows) && geometry->worldBound.radius > 0 &&
+						(!data.alphaProperty || !data.alphaProperty->GetAlphaBlending() || data.alphaProperty->GetAlphaTesting()))
+						reference.shell.emplace_back(geometry);
 					return RE::BSVisit::BSVisitControl::kContinue;
 				});
 			}
+			for (const auto& geometry : reference.shell)
+				if (geometry->GetGeometryRuntimeData().rendererData && !geometry->GetAppCulled()) {
+					shell.push_back({ geometry, geometry->world });
+					const auto& bound = geometry->worldBound;
+					const float3 center{ bound.center.x, bound.center.y, bound.center.z };
+					shellMin = float3::Min(shellMin, center - float3(bound.radius));
+					shellMax = float3::Max(shellMax, center + float3(bound.radius));
+				}
 			for (const auto& pane : reference.panes)
 				if (geometries.insert(pane.geometry.get()).second)
 					panes.push_back(pane);
@@ -251,6 +275,9 @@ namespace
 			reference.seen = false;
 		if (windows.cell != cell || geometries != windows.geometries)
 			logger::info("[Interior Sun] Cell {:08X}: {} mapped window shapes", cell->GetFormID(), panes.size());
+		windows.shellMin = shellMin;
+		windows.shellMax = shellMax;
+		windows.detector.SetShell(std::move(shell));
 		windows.cell = cell;
 		windows.panes = std::move(panes);
 		windows.geometries = std::move(geometries);
@@ -270,7 +297,7 @@ namespace
 			{ "INTERIOR_WINDOW_PANE", "1" }, { "RENDER_SHADOWMAP", "1" }, { "TEXTURE", "1" }, { "ALPHA_TEST", "1" },
 			{ "SHADOWFILTER", "0" }, { "SHADOWSPLITCOUNT", "3" }
 		};
-		panePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Utility.hlsl", paneDefines, "ps_5_0")));
+		panePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, paneDefines, "ps_5_0")));
 		initializePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "InitializeDepthPS")));
 		opaquePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "OpaqueCasterPS")));
 		if (!fullscreenVS || !panePS || !initializePS || !opaquePS)
@@ -336,7 +363,7 @@ namespace
 		if (inserted) {
 			auto defines = SIE::ShaderCache::GetTechniqueDefines(shader, descriptor);
 			defines.emplace_back("INTERIOR_WINDOW_CASTER", "1");
-			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Utility.hlsl", defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
+			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
 		}
 		return it->second.get();
 	}
@@ -391,6 +418,7 @@ namespace
 		auto material = data.shaderProperty->material;
 		cb.uvTransform = float4{ material->texCoordScale[0].x, material->texCoordScale[0].y, material->texCoordOffset[0].x, material->texCoordOffset[0].y };
 		cb.alphaReference = data.alphaProperty && data.alphaProperty->GetAlphaTesting() ? data.alphaProperty->alphaThreshold / 255.0f : 0.5f;
+		cb.transmitOnly = pane.transmitOnly;
 		pipeline.constants->Update(cb);
 		context->IASetInputLayout(pipeline.Layout(uvOffset));
 		auto vertices = Util::AsReal(mesh->vertexBuffer);
@@ -463,8 +491,8 @@ namespace
 		for (auto& pane : windows.panes)
 			drew |= DrawPane(pane, eye, adjust);
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
-		if (!drew || !dsv)
-			return drew;
+		if (cascade.detectOpenings || !drew || !dsv)
+			return drew || cascade.detectOpenings;
 
 		context->OMSetRenderTargets(0, nullptr, dsv);
 		context->OMSetDepthStencilState(pipeline.writeDepth.get(), 0);
@@ -490,9 +518,19 @@ namespace
 		D3D11_TEXTURE2D_DESC desc;
 		Util::AsReal(targets[target].texture)->GetDesc(&desc);
 		const bool auxiliary = target == RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM;
+		if (auxiliary && windows.panes.empty())
+			return false;
 		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
 		SizeCascade(cascade, desc.Width, desc.Height);
-		if (!Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get()))
+		const auto& settings = globals::features::interiorSun.settings;
+		cascade.detectOpenings = !auxiliary && !globals::game::isVR && settings.DetectOpenings && !windows.detectionFailed &&
+		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
+		if (windows.preview && !cascade.detectOpenings && !auxiliary) {
+			cascade.openings.target = target;
+			cascade.openings.slice = slice;
+		}
+		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
+		if (!written)
 			return false;
 		windows.current = &cascade;
 		windows.target = target;
@@ -548,10 +586,11 @@ void InteriorSun::LoadWindowTextures()
 	if (!config)
 		return;
 	for (const auto& [source, value] : config->items()) {
-		auto key = AssetPath(source.c_str(), "textures/");
-		auto original = std::filesystem::path(key);
-		if (original.has_root_path() || std::ranges::find(original, "..") != original.end() || original.extension() != ".dds")
+		auto resolved = Util::NormalizeTexturePath(source);
+		if (!Util::IsValidTexturePath(resolved))
 			continue;
+		auto key = Util::ToForwardSlashes(std::move(resolved));
+		auto original = std::filesystem::path(key);
 		WindowTextureRule rule;
 		const json* mask = &value;
 		if (value.is_object()) {
@@ -559,6 +598,13 @@ void InteriorSun::LoadWindowTextures()
 				(value.contains("blacklist") && !ReadMeshList(value.at("blacklist"), rule.blacklist))) {
 				logger::warn("[Interior Sun] Invalid mesh list for {}", source);
 				continue;
+			}
+			if (const auto it = value.find("transmitOnly"); it != value.end()) {
+				if (!it->is_boolean()) {
+					logger::warn("[Interior Sun] Invalid transmitOnly value for {}", source);
+					continue;
+				}
+				rule.transmitOnly = it->get<bool>();
 			}
 			mask = value.contains("mask") ? &value.at("mask") : nullptr;
 		}
@@ -588,8 +634,52 @@ void InteriorSun::LoadWindowTextures()
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
 
+void InteriorSun::OnShaderSourceChanged(const std::filesystem::path& path)
+{
+	if (SIE::ShaderCache::ShaderSourceDependsOn(kUtilityShader, path) || SIE::ShaderCache::ShaderSourceDependsOn(kShader, path))
+		windowShadersChanged.store(true, std::memory_order_release);
+}
+
+void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light)
+{
+	if (globals::game::isVR || windows.cell != cell || windows.failed || windows.detectionFailed || windows.shellMin.x > windows.shellMax.x)
+		return;
+	auto& maps = light.GetRuntimeData().shadowmapDescriptors;
+	const auto count = std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) });
+	if (!count || !maps[0].camera || !globals::game::player)
+		return;
+	const auto& nearSplit = maps[0].camera->GetRuntimeData2().viewFrustum;
+	const float receiverReach = (nearSplit.fFar - nearSplit.fNear) * 0.5f;
+	const auto player = globals::game::player->GetPosition();
+	for (UINT i = 0; i < count; ++i) {
+		auto& map = maps[i];
+		if (!map.camera)
+			continue;
+		auto& camera = *map.camera;
+		auto& frustum = camera.GetRuntimeData2().viewFrustum;
+		auto& depth = camera.GetRuntimeData().worldToCam[2];
+		const float range = frustum.fFar - frustum.fNear;
+		if (!frustum.bOrtho || !(range > 0))
+			continue;
+		// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
+		const float3 axis{ depth[0], depth[1], depth[2] };
+		const float receiver = axis.Dot(float3{ player.x, player.y, player.z }) + depth[3] + receiverReach / range;
+		const auto farCorner = float3::Max(axis * windows.shellMin, axis * windows.shellMax);
+		const float shell = farCorner.x + farCorner.y + farCorner.z + depth[3];
+		constexpr float maxRangeScale = 2.0f;  // Limit shadow depth precision loss to one bit.
+		const float extent = std::min({ receiver, shell, maxRangeScale });
+		if (!(extent > 1.0f))
+			continue;
+		frustum.fFar = frustum.fNear + range * extent;
+		for (auto& value : depth)
+			value /= extent;
+	}
+}
+
 void InteriorSun::PreShadowMaps()
 {
+	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
+		ClearShaderCache();
 	renderThread = true;
 	if (windows.receiverBound) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
@@ -607,7 +697,7 @@ void InteriorSun::PreShadowMaps()
 	}
 	if (windows.cell != cell || std::chrono::steady_clock::now() >= windows.nextScan)
 		CollectPanes(cell);
-	if (windows.panes.empty() || windows.failed)
+	if ((windows.panes.empty() && !settings.DetectOpenings) || windows.failed)
 		return;
 	try {
 		if (!windows.pipeline.constants && !windows.pipeline.Initialize()) {
@@ -677,6 +767,10 @@ bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 
 void InteriorSun::PostShadowMaps()
 {
+	auto* preview = windows.preview.get();
+	if (preview)
+		for (auto& cascade : preview->cascades)
+			cascade.drawn = false;
 	if (!windows.shadowPhase)
 		return;
 	UnbindCaster();
@@ -686,6 +780,29 @@ void InteriorSun::PostShadowMaps()
 	for (size_t i = 0; i < kCascadeCount; ++i) {
 		auto& cascade = windows.cascades[i];
 		if (cascade.written) {
+			if (cascade.detectOpenings) {
+				try {
+					auto panes = windows.panes.empty() ? nullptr : cascade.srv.get();
+					auto& merged = panes ? windows.mergedEntry : cascade;
+					if (panes)
+						SizeCascade(merged, cascade.width, cascade.height);
+					auto& pipeline = windows.pipeline;
+					windows.detector.Draw(cascade.openings, panes, merged.rtv.get(), merged.srv.get(),
+						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i);
+					if (panes) {
+						std::swap(cascade.srv, merged.srv);
+						std::swap(cascade.rtv, merged.rtv);
+					}
+				} catch (const std::exception& e) {
+					logger::error("[Interior Sun] Could not combine physical openings: {}", e.what());
+					windows.detectionFailed = true;
+					cascade.detectOpenings = false;
+					if (windows.panes.empty())
+						continue;
+				}
+			}
+			if (preview && !cascade.detectOpenings)
+				preview->Draw(i, cascade.openings, cascade.srv.get(), windows.pipeline.fullscreenVS.get(), windows.pipeline.raster.get());
 			entries[i] = cascade.srv.get();
 			windows.receiverBound = true;
 		}
@@ -696,8 +813,10 @@ void InteriorSun::PostShadowMaps()
 
 void InteriorSun::OnSceneTransitionReset(bool)
 {
+	windows.preview.reset();
 	windows.cell = nullptr;
 	windows.references.clear();
+	windows.detector.SetShell({});
 	windows.panes.clear();
 	windows.geometries.clear();
 }
@@ -706,6 +825,78 @@ void InteriorSun::ClearShaderCache()
 {
 	UnbindCaster();
 	windows.pipeline = {};
+	windows.detector = {};
+	windows.preview.reset();
 	windows.nextScan = {};
+	windows.detectionFailed = false;
 	windows.failed = false;
+}
+
+void InteriorSun::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+	section.Hint(T(TKEY("shadow_map_legend"), "Gray shows shadow depth. Orange marks detected openings and open parts of mapped windows."));
+	if (windows.receiverBound) {
+		if (!windows.preview)
+			windows.preview = std::make_unique<InteriorSunOpenings::ShadowMapPreview>(kCascadeCount);
+		auto& preview = *windows.preview;
+		preview.visibleThisFrame = true;
+		const auto count = std::ranges::count(preview.cascades, true, &InteriorSunOpenings::ShadowMapPreview::Cascade::drawn);
+		const float gap = 2.0f * ImGui::GetStyle().CellPadding.x;
+		const float rowWidth = float(count) * preview.kPreviewSize + float(count - 1) * gap;
+		if (count && ImGui::BeginTable("##ShadowMaps", int(count), ImGuiTableFlags_SizingStretchSame, { std::min(rowWidth, ImGui::GetContentRegionAvail().x), 0 })) {
+			for (size_t i = 0; i < preview.cascades.size(); ++i) {
+				const auto& cascade = preview.cascades[i];
+				if (!cascade.drawn || !ImGui::TableNextColumn())
+					continue;
+				ImGui::Text(T(TKEY("shadow_cascade"), "Shadow Cascade %u"), unsigned(i));
+				const float size = std::clamp(ImGui::GetContentRegionAvail().x, 1.0f, float(cascade.image->desc.Width));
+				ImGui::Image(cascade.image->srv.get(), { size, size });
+			}
+			ImGui::EndTable();
+		}
+		if (count)
+			return;
+	}
+	ImGui::TextDisabled("%s", T(TKEY("shadow_map_unavailable"), "Waiting for an interior sun shadow map."));
+}
+
+void InteriorSun::Reset()
+{
+	if (windows.preview && !std::exchange(windows.preview->visibleThisFrame, false))
+		windows.preview.reset();
+}
+
+void InteriorSun::RegisterUxActions()
+{
+	FEATURE_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, shadow distances, and the active debug previews.", [](const Feature* feature, const json&) -> json {
+		auto result = json::object();
+		const auto self = static_cast<const InteriorSun*>(feature);
+		result["configuredDistance"] = self->settings.InteriorShadowDistance;
+		result["activeDistance"] = RE::BSShaderManager::GetShadowDistanceCurrent();
+		result["sunlit"] = self->IsActiveInteriorSun();
+		auto& paths = result["matchedTextures"] = json::object();
+		for (const auto& pane : windows.panes)
+			paths[pane.sourcePath] = paths.value(pane.sourcePath, 0u) + 1u;
+		auto& meshes = result["matchedMeshes"] = json::object();
+		for (const auto& [id, reference] : windows.references)
+			for (const auto& pane : reference.panes) {
+				auto& count = meshes[pane.sourcePath][reference.meshPath];
+				count = count.is_null() ? 1u : count.get<unsigned>() + 1u;
+			}
+		result["mappings"] = windows.masks.size();
+		result["panes"] = windows.panes.size();
+		result["cascades"] = windows.receiverBound ? std::ranges::count(windows.cascades, true, &Cascade::written) : 0;
+		result["openingCascades"] = windows.receiverBound ? std::ranges::count_if(windows.cascades, [](const Cascade& c) { return c.written && c.detectOpenings; }) : 0;
+		result["failed"] = windows.failed;
+		auto& displayed = result["previewCascades"] = json::array();
+		result["previewAllocated"] = bool(windows.preview);
+		if (windows.preview)
+			for (size_t i = 0; i < windows.preview->cascades.size(); ++i)
+				if (windows.preview->cascades[i].drawn)
+					displayed.push_back(i);
+		return result;
+	});
 }

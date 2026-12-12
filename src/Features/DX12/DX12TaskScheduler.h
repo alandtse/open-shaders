@@ -42,21 +42,59 @@ namespace DX12
 	};
 
 	inline constexpr size_t kTaskLaneCount = static_cast<size_t>(TaskLane::Count);
-	inline constexpr std::array<const char*, kTaskLaneCount> kTaskLaneNames{
-		"Acceleration", "Clusters", "Grouping", "RuntimeGeometry", "SceneDecode", "SceneModel", "ScenePrepare", "LightCollection", "StaticGuide", "SurfaceVisibility", "AlphaBake", "CharacterPrepare"
+	enum class WorkerPriority : uint8_t
+	{
+		Background,
+		Deadline,
+		LoadingScene
 	};
+
+	struct TaskLanePolicy
+	{
+		const char* name;
+		const char* queuePlot;
+		const char* executionPlot;
+		double deadlineUs;
+		WorkerPriority priority;
+		bool background;
+		bool serial;
+	};
+
+#define DX12_TASK_POLICY(name, deadline, priority, background, serial) \
+	{ #name, "DX12." #name ".QueueUs", "DX12." #name ".ExecutionUs", deadline, WorkerPriority::priority, background, serial }
+	inline constexpr std::array<TaskLanePolicy, kTaskLaneCount> kTaskLanePolicies{{
+		DX12_TASK_POLICY(Acceleration, 4000, Background, false, false),
+		DX12_TASK_POLICY(Clusters, 8000, Background, false, false),
+		DX12_TASK_POLICY(Grouping, 2500, Deadline, false, false),
+		DX12_TASK_POLICY(RuntimeGeometry, 6000, Background, true, false),
+		DX12_TASK_POLICY(SceneDecode, 24000, LoadingScene, true, false),
+		DX12_TASK_POLICY(SceneModel, 24000, LoadingScene, true, true),
+		DX12_TASK_POLICY(ScenePrepare, 24000, LoadingScene, true, false),
+		DX12_TASK_POLICY(LightCollection, 1500, Deadline, false, false),
+		DX12_TASK_POLICY(StaticGuide, 10000, Background, true, false),
+		DX12_TASK_POLICY(SurfaceVisibility, 500, Deadline, false, false),
+		DX12_TASK_POLICY(AlphaBake, 48000, Background, true, true),
+		DX12_TASK_POLICY(CharacterPrepare, 1000, Deadline, false, true)
+	}};
+#undef DX12_TASK_POLICY
+
+	inline constexpr auto kTaskLaneNames = [] {
+		std::array<const char*, kTaskLaneCount> names{};
+		for (size_t i = 0; i < names.size(); ++i)
+			names[i] = kTaskLanePolicies[i].name;
+		return names;
+	}();
 
 	// Engine resources and the single character publication producer are serialized; ordinary geometry conversion remains parallel.
 	constexpr unsigned TaskLaneLimit(TaskLane lane, unsigned capacity)
 	{
-		return lane == TaskLane::SceneModel || lane == TaskLane::AlphaBake || lane == TaskLane::CharacterPrepare ? 1u : capacity;
+		return lane < TaskLane::Count && kTaskLanePolicies[static_cast<size_t>(lane)].serial ? 1u : capacity;
 	}
 
 	// Reserve native worker headroom for frame-critical producers without changing shadow admission or the physical pool.
 	constexpr bool IsBackgroundTask(TaskLane lane)
 	{
-		return lane == TaskLane::SceneDecode || lane == TaskLane::SceneModel || lane == TaskLane::ScenePrepare ||
-		       lane == TaskLane::StaticGuide || lane == TaskLane::AlphaBake || lane == TaskLane::RuntimeGeometry;
+		return lane < TaskLane::Count && kTaskLanePolicies[static_cast<size_t>(lane)].background;
 	}
 
 	constexpr unsigned BackgroundTaskLimit(unsigned capacity, bool loading, double engineCpu, bool compiling, bool overdrive, unsigned requestedStage = 0)
@@ -199,18 +237,10 @@ namespace DX12
 				return false;
 			}
 			// Start at most one runner per submission. An existing runner takes another ready task after completion, including fence continuations.
-			if (runners < capacity && HasRunnableLocked()) {
-				++runners;
-				try {
-					pool->detach_task([this] { Run(); });
-				} catch (...) {
-					--runners;
-					if (!runners) {
-						queue.pop_back();
-						++stats.rejected;
-						return false;
-					}
-				}
+			if (runners < capacity && HasRunnableLocked() && !StartRunnerLocked() && !runners) {
+				queue.pop_back();
+				++stats.rejected;
+				return false;
 			}
 			++stats.submitted;
 			return true;
@@ -341,16 +371,22 @@ namespace DX12
 			background.Update(desired, tick(), ticksPerSecond, loading);
 		}
 
-		void WakeRunnableLocked()
+		bool StartRunnerLocked()
 		{
-			if (!accepting || !pool || runners >= capacity || !HasRunnableLocked())
-				return;
 			++runners;
 			try {
 				pool->detach_task([this] { Run(); });
+				return true;
 			} catch (...) {
 				--runners;
+				return false;
 			}
+		}
+
+		void WakeRunnableLocked()
+		{
+			if (accepting && pool && runners < capacity && HasRunnableLocked())
+				StartRunnerLocked();
 		}
 
 		bool RunnableLocked(TaskLane lane) const
@@ -375,9 +411,6 @@ namespace DX12
 			// Use relative deadlines and FIFO within urgency classes; aging prevents starvation without preemption.
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
-				constexpr std::array<double, kTaskLaneCount> deadlineUs{
-					4000, 8000, 2500, 6000, 24000, 24000, 24000, 1500, 10000, 500, 48000, 1000
-				};
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
@@ -385,7 +418,7 @@ namespace DX12
 					const auto lane = static_cast<L>(i);
 					if (!RunnableLocked(lane))
 						continue;
-					const double slack = deadlineUs[i] - Elapsed(pending[i].front().queued, now);
+					const double slack = kTaskLanePolicies[i].deadlineUs - Elapsed(pending[i].front().queued, now);
 					if (best == L::Count || slack < bestSlack) {
 						best = lane;
 						bestSlack = slack;
@@ -393,15 +426,10 @@ namespace DX12
 				}
 				return best;
 			}
-			// Weighted round robin: latency-sensitive lighting during gameplay, residency work during loads. Every eligible lane gets service.
-			constexpr std::array gameplay{ L::SurfaceVisibility, L::LightCollection, L::Grouping, L::Acceleration,
-				L::Clusters, L::RuntimeGeometry, L::SurfaceVisibility, L::LightCollection, L::Grouping,
-				L::SceneDecode, L::ScenePrepare, L::SceneModel, L::Clusters, L::SurfaceVisibility, L::StaticGuide, L::Acceleration, L::AlphaBake, L::CharacterPrepare };
-			constexpr std::array load{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
+			// Weighted round robin during loading; every eligible lane receives service.
+			constexpr std::array order{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
 				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare };
-			// Under engine/FXC pressure do not promote background residency over imminent render work, even during a load. Both schedules include every lane.
-			const auto& order = loading && engineCpuFraction < 0.9 && !shaderCompiling ? load : gameplay;
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];
 				if (RunnableLocked(lane))

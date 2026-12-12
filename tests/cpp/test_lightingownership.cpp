@@ -10,8 +10,14 @@ TEST_CASE("Geometry ownership preserves full LLF and lighting-only fallback", "[
 	int populated = 0;
 	int classified = 0;
 	const auto populate = [&] { ++populated; };
-	const auto lighting = [&] { ++classified; return true; };
-	const auto effect = [&] { ++classified; return false; };
+	const auto lighting = [&] {
+		++classified;
+		return true;
+	};
+	const auto effect = [&] {
+		++classified;
+		return false;
+	};
 
 	CHECK_FALSE(LightingOwnership::PopulateIfOwned(false, true, lighting, populate));
 	CHECK(populated == 0);
