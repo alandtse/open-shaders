@@ -36,15 +36,11 @@ namespace NativeLLF
 		void Reset() override;
 		void OnSceneTransitionReset(bool opening) override;
 
-		// Carry existing controls forward when the native settings section is absent.
-		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
-
 	private:
 		void ApplySettings();
 		void EnforceFixedSettings();
 
 		ParticleLighting::Settings particleSettings;
 		Util::PlacedLightSettings placedSettings;
-		bool hasNativeSettings = false;
 	};
 }

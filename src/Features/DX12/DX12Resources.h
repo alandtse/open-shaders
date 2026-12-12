@@ -233,16 +233,16 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 	void OnSceneTransitionReset(bool opening) override;
 	void OnRuntimeDisabled() override;
 	// Returns current geometry residency without traversing engine objects.
-	std::shared_ptr<const DX12::Grid> GetGrid() const { return grid.Snapshot(); }
+	std::shared_ptr<const DX12::Grid> GetGrid() const { return grid ? grid->Snapshot() : nullptr; }
 	// Accepts a bounded, static renderer observation for native geometry (never for raster suppression).
 	bool PublishRuntimeShape(std::shared_ptr<const DX12::Shape> shape, uint32_t expectedScope = 0)
 	{
 		return runtimePublicationEnabled.load(std::memory_order_acquire) &&
-		       grid.PublishRuntimeShape(std::move(shape), expectedScope);
+		       grid && grid->PublishRuntimeShape(std::move(shape), expectedScope);
 	}
 	bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0)
 	{
-		return grid.RemoveRuntimeShape(object, scope, expectedPreparedRevision);
+		return grid && grid->RemoveRuntimeShape(object, scope, expectedPreparedRevision);
 	}
 	bool IsActive() const;
 	// True while the main-thread loading menu notification is active.
@@ -332,7 +332,7 @@ private:
 	bool preparationSuspended = false;
 	bool preparationActive = false;
 	std::atomic<bool> runtimePublicationEnabled{ false };
-	DX12::ResourceGrid grid;
+	std::optional<DX12::ResourceGrid> grid;
 	std::unique_ptr<DX12::ScenePrepWorker> worker;
 	uint32_t workerRestarts = 0;
 	bool workerUnavailable = false;
@@ -346,8 +346,6 @@ private:
 	std::vector<DX12::SubcellKey> inFlight;
 	std::optional<DX12::SubcellKey> consolidationInFlight;
 	uint32_t inFlightSize = 0;
-	std::atomic<std::shared_ptr<const DX12::PreparationStats>> generationStats{
-		std::make_shared<const DX12::PreparationStats>()
-	};
+	std::atomic<std::shared_ptr<const DX12::PreparationStats>> generationStats{};
 	Settings settings;
 };

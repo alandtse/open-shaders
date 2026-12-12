@@ -332,6 +332,7 @@ namespace globals
 		if (shaderCache)
 			shaderCache->StopCompilation();
 		// Native CPU work has its own lifecycle, independent of shader shutdown.
+		if (features::dx12Control.UsesNativeLLF())
 		DX12::ShutdownTaskScheduler();
 	}
 

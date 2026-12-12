@@ -28,14 +28,15 @@ void DX12Control::DrawSimpleSettings()
 
 void DX12Control::DrawSettings()
 {
+	if (!IsActive()) {
+		DrawSimpleSettings();
+		return;
+	}
 	const bool developerMode = globals::state && globals::state->IsDeveloperMode();
 	if (!Util::BeginPillTabBar("##DX12Tabs"))
 		return;
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.stats", "Stats"))) {
-		if (IsActive()) {
-			globals::features::dx12Resources.DrawResourceStatus();
-		} else
-			ImGui::TextDisabled("%s", T("menu.dx12.resources.inactive", "DX12 Resources is inactive."));
+		globals::features::dx12Resources.DrawResourceStatus();
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.settings", "Settings"))) {
@@ -76,12 +77,13 @@ void DX12Control::LoadSettings(json& input)
 	settings.Enabled = input.value("Enabled", defaults.Enabled);
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
 	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
-	DX12::WorkloadBudget().Configure(settings.Budget);
 	if (!bootCaptured) {
 		nativeLLFOwnership.store(settings.Enabled && !globals::game::isVR, std::memory_order_release);
 		bootActive.store(settings.Enabled, std::memory_order_release);
 		bootCaptured = true;
 	}
+	if (IsActive() && !globals::game::isVR)
+		DX12::WorkloadBudget().Configure(settings.Budget);
 }
 
 void DX12Control::SaveSettings(json& output)

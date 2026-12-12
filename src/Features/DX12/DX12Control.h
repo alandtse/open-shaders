@@ -10,7 +10,7 @@ struct DX12Control final : Feature
 {
 	struct Settings
 	{
-		bool Enabled = true;  // Native activation is selected at boot; changing this requires a restart.
+		bool Enabled = false;  // Native activation is selected at boot; changing this requires a restart.
 		DX12::AdaptiveBudgetSettings Budget;
 	};
 

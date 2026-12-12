@@ -334,7 +334,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 effectFailed ||
 			 globals::features::performanceOverlay.IsOverlayVisible() ||
 			 globals::features::sceneSelector.IsOverlayVisible() ||
-			 globals::features::dx12NativeScene.IsOverlayVisible() ||
+			 (globals::features::dx12NativeScene.loaded && globals::features::dx12NativeScene.IsOverlayVisible()) ||
 			 renderDoc->ShouldShowOverlay() ||
 			 globals::features::vr.HelperRequestsRender());
 }

@@ -49,7 +49,6 @@ namespace NativeLLF
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
 		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
-		hasNativeSettings = input.contains("ParticleLights") || input.contains("PlacedLights") || input.contains("SunLitHair");
 		loaded = globals::features::dx12Control.UsesNativeLLF();
 		if (loaded)
 			ApplySettings();
@@ -59,10 +58,6 @@ namespace NativeLLF
 
 	void LightingFeature::SaveSettings(json& output)
 	{
-		if (!loaded && !hasNativeSettings) {
-			output = json::object();
-			return;
-		}
 		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings } };
 	}
 
@@ -70,17 +65,6 @@ namespace NativeLLF
 	{
 		json defaults = json::object();
 		LoadSettings(defaults);
-	}
-
-	void LightingFeature::ImportLegacySettings(const ParticleLighting::Settings& particles,
-		const Util::PlacedLightSettings& placed)
-	{
-		if (!loaded || hasNativeSettings)
-			return;
-		particleSettings = particles;
-		placedSettings = placed;
-		hasNativeSettings = true;
-		ApplySettings();
 	}
 
 	void LightingFeature::EnforceFixedSettings()
@@ -148,6 +132,8 @@ namespace NativeLLF
 
 	void LightingFeature::RegisterUxActions()
 	{
+		if (!loaded)
+			return;
 		FEATURE_QUERY("inventory",
 			"Returns the current native light inventory counts and frame. Params: none.",
 			([](const Feature*, const json&) {

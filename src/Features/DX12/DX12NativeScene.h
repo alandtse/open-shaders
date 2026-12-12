@@ -42,7 +42,7 @@ struct DX12NativeScene final : OverlayFeature
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
-	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
+	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return runtime ? runtime->acceleration.GetScene() : nullptr; }
 	// Native scene work follows boot-latched NativeLLF ownership.
 	bool AllowsNativeSceneWork() const;
 	void DrawOverlay() override;
@@ -54,13 +54,13 @@ struct DX12NativeScene final : OverlayFeature
 	// Prepares a loading destination through the same acceleration worker without scene ownership.
 	void PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid);
 	// Retires a whole-cell build when it cannot fit the current DXGI budget.
-	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return acceleration.WholeCellBudgetDeferred(revision); }
+	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return runtime && runtime->acceleration.WholeCellBudgetDeferred(revision); }
 	bool RetireBudgetDeferredWholeCell(uint64_t revision)
 	{
-		if (!acceleration.WholeCellBudgetDeferred(revision))
+		if (!IsWholeCellBudgetDeferred(revision))
 			return false;
-		acceleration.Reset();
-		geometryCapture.Reset();
+		runtime->acceleration.Reset();
+		runtime->geometryCapture.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
@@ -106,9 +106,13 @@ private:
 	bool preparingNativeFrame = false;
 	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
 	int64_t dispatchOfferQpc = 0;
-	DX12Native::RuntimeGeometryCapture geometryCapture;
-	DX12Native::AccelerationWorker acceleration;
-	DX12Native::ShadowMaskTrace shadows;
+	struct Runtime
+	{
+		DX12Native::RuntimeGeometryCapture geometryCapture;
+		DX12Native::AccelerationWorker acceleration;
+		DX12Native::ShadowMaskTrace shadows;
+	};
+	std::optional<Runtime> runtime;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;

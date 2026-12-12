@@ -7,7 +7,6 @@
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
-#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -721,7 +720,6 @@ void LightLimitFix::LoadSettings(json& o_json)
 	settings = o_json;
 	SanitizeSettings(settings);
 	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
 		return;
 	}
@@ -755,7 +753,6 @@ void LightLimitFix::RestoreDefaultSettings()
 	settings = {};
 	SanitizeSettings(settings);
 	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
 		loaded = false;
 		return;
 	}

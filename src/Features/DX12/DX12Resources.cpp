@@ -1061,7 +1061,8 @@ void DX12Resources::CancelPreparationWork()
 		worker->Cancel();
 		worker->DrainRetiredObjects();
 	}
-	grid.CancelPending();
+	if (grid)
+		grid->CancelPending();
 	if (loadingGrid)
 		loadingGrid->CancelPending();
 	inFlight.clear();
@@ -1080,7 +1081,7 @@ void DX12Resources::OnSceneTransitionReset(bool opening)
 	alphaScope = 0;
 	alphaRetryAfter = 0;
 	if (preparationActive)
-		grid.DiscardRuntimeShapes();
+		grid->DiscardRuntimeShapes();
 	loadingGrid.reset();
 	loadingGridSerial = 0;
 	loadingConsolidationAttemptScope = 0;
@@ -1088,6 +1089,8 @@ void DX12Resources::OnSceneTransitionReset(bool opening)
 
 void DX12Resources::ResetPreparation()
 {
+	if (!grid)
+		return;
 	lastPreparationFrame = UINT32_MAX;
 	lastPreparationCell = 0;
 	runtimePublicationEnabled.store(false, std::memory_order_release);
@@ -1106,7 +1109,7 @@ void DX12Resources::ResetPreparation()
 	alphaCache.reset();
 	alphaScope = 0;
 	alphaRetryAfter = 0;
-	grid.Clear();
+	grid->Clear();
 	preparationActive = false;
 	lastVisitedCell = previousVisitedCell = distinctTransitions = 0;
 	lastExteriorGridX = lastExteriorGridY = std::numeric_limits<int32_t>::min();
@@ -1151,6 +1154,8 @@ void DX12Resources::DrawSettings()
 
 void DX12Resources::DrawDevResourceStatus()
 {
+	if (!grid)
+		return;
 	if (!globals::state || !globals::state->IsDeveloperMode())
 		return;
 	if (preparationSuspended) {
@@ -1246,6 +1251,8 @@ void DX12Resources::DrawDevResourceStatus()
 
 void DX12Resources::DrawResourceStatus()
 {
+	if (!grid)
+		return;
 	if (preparationSuspended) {
 		ImGui::TextDisabled("%s", T("menu.dx12.resources.suspended", "Native scene preparation suspended."));
 		return;
@@ -1348,11 +1355,20 @@ void DX12Resources::DrawResourceStatus()
 
 void DX12Resources::LoadSettings(json& input)
 {
+	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR) {
+		loaded = false;
+		return;
+	}
 	const uint32_t requested = input.value("SubcellSize", DX12::kSubcellSizes.front());
 	const uint32_t selected = std::ranges::contains(DX12::kSubcellSizes, requested) ?
 	                              requested :
 	                              DX12::kSubcellSizes.front();
 	const bool consolidate = input.value("ConsolidateInterior", true);
+	if (!grid) {
+		auto stats = std::make_shared<const DX12::PreparationStats>();
+		grid.emplace();
+		generationStats.store(std::move(stats), std::memory_order_release);
+	}
 	if (settings.SubcellSize != selected || settings.ConsolidateInterior != consolidate) {
 		settings.SubcellSize = selected;
 		settings.ConsolidateInterior = consolidate;
@@ -1367,12 +1383,8 @@ void DX12Resources::SaveSettings(json& output)
 
 void DX12Resources::RestoreDefaultSettings()
 {
-	const uint32_t defaultSize = DX12::kSubcellSizes.front();
-	if (settings.SubcellSize != defaultSize || !settings.ConsolidateInterior) {
-		settings.SubcellSize = defaultSize;
-		settings.ConsolidateInterior = true;
-		ResetPreparation();
-	}
+	json defaults = json::object();
+	LoadSettings(defaults);
 }
 
 void DX12Resources::RecordPublication(PublicationState state, DX12::SubcellKey key, bool predictive, bool wholeCell, std::string detail)
@@ -1864,6 +1876,8 @@ bool DX12Resources::WantsPreShadowMapsHook() const { return IsActive(); }
 
 void DX12Resources::PreShadowMaps()
 {
+	if (!grid)
+		return;
 	if (!IsActive() || globals::game::quitGame) {
 		OnRuntimeDisabled();
 		return;
@@ -1906,7 +1920,7 @@ void DX12Resources::PreShadowMaps()
 		if (cellID == previousVisitedCell)
 			distinctTransitions = 0;
 		else if (++distinctTransitions >= DX12::kRetiredCacheFlushTransitions) {
-			grid.FlushRetiredCache();
+			grid->FlushRetiredCache();
 			distinctTransitions = 0;
 		}
 		previousVisitedCell = lastVisitedCell;
@@ -1915,7 +1929,7 @@ void DX12Resources::PreShadowMaps()
 		lastVisitedCell = cellID;
 	if (consolidationAttemptScope && consolidationAttemptScope != scope)
 		consolidationAttemptScope = 0;
-	if (const auto current = grid.Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
+	if (const auto current = grid->Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
 											  globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(current->geometryRevision)) {
 		const auto now = Util::GetQpcTicks();
 		if (deferredWholeRevision != current->geometryRevision) {
@@ -1924,7 +1938,7 @@ void DX12Resources::PreShadowMaps()
 			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
 		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
 				   globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
-			grid.Clear();
+			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000),
 				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
@@ -1937,12 +1951,12 @@ void DX12Resources::PreShadowMaps()
 		deferredWholeRevision = UINT64_MAX;
 	}
 	preparationActive = true;
-	grid.Advance(scope, settings.SubcellSize, location->position.x, location->position.y);
+	grid->Advance(scope, settings.SubcellSize, location->position.x, location->position.y);
 	if (loadingGrid) {
 		CancelPreparationWork();
 		if (loadingGridSerial == loadingSerial.load(std::memory_order_acquire)) {
-			grid.MergePrepared(*loadingGrid->Snapshot());
-			if (grid.Snapshot()->wholeCell)
+			grid->MergePrepared(*loadingGrid->Snapshot());
+			if (grid->Snapshot()->wholeCell)
 				consolidationAttemptScope = scope;
 		}
 		loadingGrid.reset();
@@ -1953,15 +1967,15 @@ void DX12Resources::PreShadowMaps()
 		const auto gy = globals::game::tes->currentGridY;
 		if (lastExteriorGridX != std::numeric_limits<int32_t>::min() &&
 			(gx != lastExteriorGridX || gy != lastExteriorGridY))
-			grid.RefreshUnattachedTiles();
+			grid->RefreshUnattachedTiles();
 		lastExteriorGridX = gx;
 		lastExteriorGridY = gy;
 	} else {
 		lastExteriorGridX = lastExteriorGridY = std::numeric_limits<int32_t>::min();
 	}
 	runtimePublicationEnabled.store(true, std::memory_order_release);
-	PumpPreparation(grid, cell, world, consolidationAttemptScope, false);
-	PumpAlphaBake(grid);
+	PumpPreparation(*grid, cell, world, consolidationAttemptScope, false);
+	PumpAlphaBake(*grid);
 }
 
 void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
@@ -2041,6 +2055,8 @@ void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
 
 void DX12Resources::OnRuntimeDisabled()
 {
+	if (!grid)
+		return;
 	SuspendPreparation();
 	// Keep the executor alive during suspension; terminal disable/exit drains retained engine objects.
 	if (!globals::features::dx12Control.IsActive() || globals::game::quitGame) {
