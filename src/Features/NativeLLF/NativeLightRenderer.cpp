@@ -165,7 +165,6 @@ namespace NativeLLF
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}
 
-
 	void LightingRenderer::BeginGeometry(RE::BSRenderPass* pass)
 	{
 		ClusteredLighting::ClearStrictLightData(geometry, true);

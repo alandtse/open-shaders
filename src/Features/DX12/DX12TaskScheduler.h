@@ -62,8 +62,7 @@ namespace DX12
 
 #define DX12_TASK_POLICY(name, deadline, priority, background, serial) \
 	{ #name, "DX12." #name ".QueueUs", "DX12." #name ".ExecutionUs", deadline, WorkerPriority::priority, background, serial }
-	inline constexpr std::array<TaskLanePolicy, kTaskLaneCount> kTaskLanePolicies{{
-		DX12_TASK_POLICY(Acceleration, 4000, Background, false, false),
+	inline constexpr std::array<TaskLanePolicy, kTaskLaneCount> kTaskLanePolicies{ { DX12_TASK_POLICY(Acceleration, 4000, Background, false, false),
 		DX12_TASK_POLICY(Clusters, 8000, Background, false, false),
 		DX12_TASK_POLICY(Grouping, 2500, Deadline, false, false),
 		DX12_TASK_POLICY(RuntimeGeometry, 6000, Background, true, false),
@@ -74,8 +73,7 @@ namespace DX12
 		DX12_TASK_POLICY(StaticGuide, 10000, Background, true, false),
 		DX12_TASK_POLICY(SurfaceVisibility, 500, Deadline, false, false),
 		DX12_TASK_POLICY(AlphaBake, 48000, Background, true, true),
-		DX12_TASK_POLICY(CharacterPrepare, 1000, Deadline, false, true)
-	}};
+		DX12_TASK_POLICY(CharacterPrepare, 1000, Deadline, false, true) } };
 #undef DX12_TASK_POLICY
 
 	inline constexpr auto kTaskLaneNames = [] {

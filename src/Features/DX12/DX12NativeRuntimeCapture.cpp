@@ -213,7 +213,7 @@ namespace DX12Native
 			if (pending.contains(objectKey))
 				return;
 			if (const auto held = captured.find(objectKey); held != captured.end() && held->second.identity == id &&
-				(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
+															(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
 				if (candidate.heldKey)
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid), held->second.preparedRevision);
 				return;
@@ -418,7 +418,7 @@ namespace DX12Native
 		if (closing || packet.generation != generation || canceled.contains(packet.objectKey))
 			return {};
 		if (prepared && globals::features::dx12Resources.RemoveRuntimeShape(packet.casterSource.geometry,
-				packet.sourceCenter.scope, grid->preparedGeometryRevision))
+							packet.sourceCenter.scope, grid->preparedGeometryRevision))
 			return { true, grid->preparedGeometryRevision };
 		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
 			std::move(shape), packet.sourceCenter.scope);

@@ -39,8 +39,8 @@ namespace DX12
 			thread_local bool named = false;
 			const auto kind = kTaskLanePolicies[static_cast<size_t>(lane)].priority;
 			const int priority = loading && kind == WorkerPriority::LoadingScene ? THREAD_PRIORITY_ABOVE_NORMAL :
-			                     kind == WorkerPriority::Deadline               ? THREAD_PRIORITY_NORMAL :
-			                                                                      THREAD_PRIORITY_BELOW_NORMAL;
+			                     kind == WorkerPriority::Deadline                ? THREAD_PRIORITY_NORMAL :
+			                                                                       THREAD_PRIORITY_BELOW_NORMAL;
 			if (previousPriority != priority && SetThreadPriority(GetCurrentThread(), priority))
 				previousPriority = priority;
 			if (!named) {
