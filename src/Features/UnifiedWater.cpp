@@ -5,6 +5,7 @@
 #include "Menu/ThemeManager.h"
 #include "UnifiedWater/LoadWatchdog.h"
 #include "Util.h"
+#include "Utils/DebugSection.h"
 #include "Utils/MathUtils.h"
 #include "Utils/VersionedRelocation.h"
 
@@ -198,11 +199,39 @@ void UnifiedWater::TESWaterSystem_AddWater::thunk(RE::TESWaterSystem* waterSyste
 	func(waterSystem, water, waterType, waterHeight, multiBounds, noDisplacement, isProcedural);
 }
 
-void UnifiedWater::DrawSettings()
+bool UnifiedWater::IsShallowSurfaceReady() const
 {
+	return loaded && shallowSurfaceReady.load(std::memory_order_acquire);
+}
+
+void UnifiedWater::PublishShallowSurfaceReadiness()
+{
+	RE::NiPointer<RE::NiSourceTexture> texture;
+	const bool ready = IsWaterDataReady() && flowmap && gFlowMapSourceTex && gFlowMapSize &&
+	                   flowmap->GetWidth() > 0 && flowmap->GetHeight() > 0 && *gFlowMapSize == flowmap->GetWidth() &&
+	                   std::isfinite(flowmap->GetInverseWidth()) && flowmap->GetInverseWidth() > 0.0f &&
+	                   std::isfinite(flowmap->GetInverseHeight()) && flowmap->GetInverseHeight() > 0.0f &&
+	                   flowmap->TryGetFlowmap(texture) &&
+	                   gFlowMapSourceTex->get() == texture.get();
+	shallowSurfaceReady.store(ready, std::memory_order_release);
+}
+
+json UnifiedWater::GetDiagnostics()
+{
+	return { { "shallowSurfaceReady", IsShallowSurfaceReady() } };
+}
+
+void UnifiedWater::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
 	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap")) && IsWaterDataReady()) {
+		shallowSurfaceReady.store(false, std::memory_order_release);
 		if (flowmap->RegenerateAndLoadFlowmap())
 			SetFlowmapTex();
+		PublishShallowSurfaceReadiness();
 	}
 
 	if (Util::Button(T(TKEY("regenerate_caches"), "Regenerate Caches")) && IsWaterDataReady())
@@ -287,6 +316,7 @@ void UnifiedWater::DataLoaded()
 		std::scoped_lock lock(stagedCacheBuildMutex);
 		stagedCacheBuild = {};
 	}
+	shallowSurfaceReady.store(false, std::memory_order_release);
 	auto args = RE::BSModelDB::DBTraits::ArgsType();
 	args.unk8 = false;
 	args.unkA = false;
@@ -356,6 +386,8 @@ void UnifiedWater::DataLoaded()
 	waterDataReady.store(true, std::memory_order_release);
 	if (loadOrderChanged)
 		PersistLoadOrderHash(loadOrderHash);
+
+	PublishShallowSurfaceReadiness();
 
 	if (!MenuOpenCloseEventHandler::Register()) {
 		logger::warn("[Unified Water] MenuOpenCloseEventHandler registration failed");

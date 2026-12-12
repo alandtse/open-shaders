@@ -1122,6 +1122,10 @@ float GetFresnelValue(float3 normal, float3 viewDirection)
 	return lerp(SharedData::csUtilitySettings.waterFresnelMin, SharedData::csUtilitySettings.waterFresnelMax, waterFresnel);
 }
 
+#			if defined(UNIFIED_WATER)
+#				include "Common/WaterShallowSurface.hlsli"
+#			endif
+
 struct DiffuseOutput
 {
 	float3 refractionColor;
@@ -1129,6 +1133,7 @@ struct DiffuseOutput
 	float depth;
 	float refractionMul;
 	float3 refractedViewDirection;
+	float nativeRefractionMul;
 };
 
 DiffuseOutput GetWaterDiffuseColorWithoutRefraction(float3 normal, float3 viewDirection, float fresnel)
@@ -1138,6 +1143,7 @@ DiffuseOutput GetWaterDiffuseColorWithoutRefraction(float3 normal, float3 viewDi
 	output.refractionDiffuseColor = output.refractionColor;
 	output.depth = 1;
 	output.refractionMul = 1;
+	output.nativeRefractionMul = 1;
 	output.refractedViewDirection = viewDirection;
 	return output;
 }
@@ -1264,6 +1270,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionColor = refractionColor;
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
+	output.nativeRefractionMul = refractionMul;
 	output.refractionMul = saturate(refractionMul * SharedData::csUtilitySettings.waterMuddiness);
 	float3 refractedDelta = refractionWorldPosition.xyz - input.WPosition.xyz;
 	output.refractedViewDirection = all(FloatBits::IsFinite(refractedDelta)) && dot(refractedDelta, refractedDelta) > 1e-6 ? normalize(refractedDelta) : viewDirection;
@@ -1337,6 +1344,32 @@ PS_OUTPUT main(PS_INPUT input)
 	bool isSpecular = false;
 
 	float depth = 0;
+
+#			if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+	float primaryRawDepth = FrameBuffer::FarPlaneDepth();
+	float2 primaryDepthLogicalUV = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+	float3 unifiedWaterSurfacePosition = input.WPosition.xyz;
+	float waterColumnDepthUnits = -1.0;
+	float shallowFallbackAvailability = SharedData::unifiedWaterRuntime.y != 0 ?
+	                                        WaterShallowSurface::GetAvailability(length(input.WPosition.xyz), WaterShallowSurface::MaximumDistance) :
+	                                        0.0;
+	[branch] if (shallowFallbackAvailability > 0.0)
+	{
+		primaryRawDepth = DepthTex.Load(int3(screenPosition, 0)).x;
+		float3 scenePosition;
+		float3 planeNormal = ReflectPlane[eyeIndex].xyz;
+		float planeLength = length(planeNormal);
+		if (FloatBits::IsFinite(planeLength) && planeLength > 1e-6 &&
+			FloatBits::IsFinite(input.HPosition.z) && all(FloatBits::IsFinite(unifiedWaterSurfacePosition)) &&
+			!FrameBuffer::IsNearerDepth(primaryRawDepth, input.HPosition.z) &&
+			TryGetUnifiedWaterScenePosition(primaryDepthLogicalUV, primaryRawDepth, eyeIndex, scenePosition))
+			waterColumnDepthUnits = abs(dot(scenePosition - unifiedWaterSurfacePosition, planeNormal / planeLength));
+	}
+	float2 waterColumnGradient = float2(ddx_fine(waterColumnDepthUnits), ddy_fine(waterColumnDepthUnits));
+	float shoreContactDepthFootprint = fwidth(waterColumnDepthUnits);
+	float3 waterSurfaceDx = ddx_fine(unifiedWaterSurfacePosition);
+	float3 waterSurfaceDy = ddy_fine(unifiedWaterSurfacePosition);
+#			endif
 
 #			if defined(DEPTH)
 #				if defined(VERTEX_ALPHA_DEPTH)
@@ -1599,6 +1632,26 @@ PS_OUTPUT main(PS_INPUT input)
 	float sunMul = depthControl.w;
 	bool shoreFadedSurface = false;
 
+#					if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+	float shallowSurfaceLayerWeight = 0.0;
+	float shoreContactWeight = WaterShallowSurface::GetShoreContactWeight(waterColumnDepthUnits,
+		WaterShallowSurface::EdgeFadeDepth,
+		WaterShallowSurface::MinimumEdgeFadeWidth, shoreContactDepthFootprint);
+	float shallowDepthWeight = WaterShallowSurface::GetDepthWeight(waterColumnDepthUnits,
+		WaterShallowSurface::ShallowSurfaceDepth);
+	float candidateWeight = WaterShallowSurface::GetCandidateWeight(shoreContactWeight, shallowDepthWeight,
+		WaterShallowSurface::Strength, diffuseOutput.nativeRefractionMul, shallowFallbackAvailability);
+	[branch] if (candidateWeight > 1e-4)
+	{
+		float deepContext = GetUnifiedWaterDeepContextWeight(screenPosition, eyeIndex, primaryDepthLogicalUV,
+			primaryRawDepth, unifiedWaterSurfacePosition, waterColumnDepthUnits, waterColumnGradient, waterSurfaceDx, waterSurfaceDy);
+		shallowSurfaceLayerWeight = candidateWeight * (1.0 - saturate(deepContext));
+#						if !defined(VR) || !defined(VOLUMETRIC_SHADOWS)
+		shallowSurfaceLayerWeight *= saturate(surfaceShadow);
+#						endif
+	}
+#					endif
+
 	if (SharedData::enbSettings.EnableWater) {
 		sunColor *= SharedData::enbSettings.WaterSunSpecularMultiplier;
 #					if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && defined(REFRACTIONS)
@@ -1612,6 +1665,10 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+#						if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+	float3 shallowSurfaceColor = lerp(diffuseOutput.refractionDiffuseColor, specularColor, lerp(1.0, fresnel, distanceBlendFactor)) + sunColor * sunMul;
+	finalColorPreFog = lerp(finalColorPreFog, shallowSurfaceColor, shallowSurfaceLayerWeight);
+#						endif
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
@@ -1683,14 +1740,31 @@ PS_OUTPUT main(PS_INPUT input)
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
 
+#						if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+	const bool restoreShallowSurface = shallowSurfaceLayerWeight > 0.0;
+	float3 shallowSurfaceColor = 0.0.xxx;
+	[branch] if (restoreShallowSurface)
+		shallowSurfaceColor = WaterShallowSurface::GetSurfaceColor(diffuseOutput.refractionDiffuseColor,
+			specularColor, specularFraction, sunColor, sunMul);
+#						endif
+
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		const float3 waterViewDir = normalize(input.WPosition.xyz);
 		const float waterDist = length(input.WPosition.xyz);
 		const float4 apSample = PhysSky::SampleAp(waterViewDir, input.HPosition.xy, waterDist, ApSampler);
 		finalColorPreFog = finalColorPreFog * apSample.w + apSample.xyz;
-		if (!SharedData::PostWaterComposite)
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+		[branch] if (restoreShallowSurface)
+			shallowSurfaceColor = shallowSurfaceColor * apSample.w + apSample.xyz;
+#							endif
+		if (!SharedData::PostWaterComposite) {
 			finalColorPreFog = PhysSky::CompositeVolumetricClouds(finalColorPreFog, input.HPosition.xy);
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+			[branch] if (restoreShallowSurface)
+				shallowSurfaceColor = PhysSky::CompositeVolumetricClouds(shallowSurfaceColor, input.HPosition.xy);
+#							endif
+		}
 	}
 #						endif
 
@@ -1717,16 +1791,36 @@ PS_OUTPUT main(PS_INPUT input)
 				preFogColor = exponentialHeightFog.xyz;
 				preFogColor *= linearFogFade;
 				finalColorPreFog = lerp(finalColorPreFog, preFogColor, exponentialHeightFog.w);
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = lerp(shallowSurfaceColor, preFogColor, exponentialHeightFog.w);
+#							endif
 			} else {
 				finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							endif
 				float3 expFogColor = exponentialHeightFog.xyz * linearFogFade;
 				finalColorPreFog = lerp(finalColorPreFog, expFogColor, exponentialHeightFog.w);
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+				[branch] if (restoreShallowSurface)
+					shallowSurfaceColor = lerp(shallowSurfaceColor, expFogColor, exponentialHeightFog.w);
+#							endif
 			}
 		} else {
 			finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+			[branch] if (restoreShallowSurface)
+				shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							endif
 		}
 #						else
 		finalColorPreFog = Color::BlendFog(finalColorPreFog, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+		[branch] if (restoreShallowSurface)
+			shallowSurfaceColor = Color::BlendFog(shallowSurfaceColor, preFogColor, fogDistanceFactor, 1.0, GetWaterFogFade(eyeIndex));
+#							endif
 #						endif
 	}
 
@@ -1748,7 +1842,12 @@ PS_OUTPUT main(PS_INPUT input)
 		refractionColor = Color::BlendFog(refractionColor, fogColor, fogFactor);
 	}
 
+#						if defined(UNIFIED_WATER_SHALLOW_FALLBACK)
+	float3 finalColor = WaterShallowSurface::CompositeSurfaceLayer(refractionColor, finalColorPreFog,
+		waterOpacity, shallowSurfaceColor, shallowSurfaceLayerWeight);
+#						else
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
+#						endif
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);
