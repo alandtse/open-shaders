@@ -48,7 +48,11 @@
 	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : PackedSnow::Amount(SDFlatSnowHeight(field.x, flatSnow)) * fade;
 	output.LandBlendWeights2.z = blanketAmount;
 	output.PreviousWorldPosition.w = baseAmount * material.first.x;
-	output.ModelPosition.w = SDBurialBlend(potential, remainingSnow, fade);
+	// Encode the burial payload on every vertex of a raised-blanket draw.
+	if (BlanketParams.z > 0.5 && BlanketWindow.z <= 0.5)
+		output.ModelPosition.zw = SDBurialInterpolants(potential, remainingSnow, fade);
+	else
+		output.ModelPosition.w = SDBurialBlend(potential, remainingSnow, fade);
 	output.WorldPosition.w = baseAmount * groundAmount;
 
 	float2 gradient = 0.0;

@@ -1092,6 +1092,7 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 #		include "SnowDeformation/PackedSnow.hlsli"
+#		include "SnowDeformation/Surface.hlsli"
 #	endif
 
 #	if defined(EMAT)
@@ -1290,7 +1291,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	const float groundCompaction = input.WorldPosition.w;
 	const float authoredSnowCompaction = input.PreviousWorldPosition.w;
-	const float snowBlanketBlend = clamp(input.ModelPosition.w, -1.0, 1.0);
+	const float snowBlanketBlend = SDDecodeBurialInterpolants(input.ModelPosition.zw);
 	const float snowBurial = saturate(snowBlanketBlend);
 	input.WorldPosition.w = 1.0;
 	input.PreviousWorldPosition.w = 1.0;
@@ -2994,6 +2995,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 	if (attachWetnessToModel)
 		wetnessRipplePosition = input.ModelPosition.xyz;
+#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	// The tagged payload replaces model-space z only on raised terrain.
+	if (SDHasBurialInterpolants(input.ModelPosition.w))
+		wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#		endif
 #		if !(defined(SKIN) && defined(CS_SKIN))
 	bool enableWetnessPuddleEffects = !wetnessSkinned && !actorRainSurface;
 #		else

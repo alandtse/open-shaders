@@ -71,4 +71,30 @@ float SDBurialBlend(float potential, float remaining, float fade)
 	return (2.0 * saturate(remaining / min(potential, SDSnowBuryDepth)) - 1.0) * fade * influence;
 }
 
+// Deferred burial saturation: reuse existing TEXCOORD12.zw.
+static const float SDBurialInterpolantTag = 2.0;
+
+float2 SDBurialInterpolants(float potential, float remaining, float fade)
+{
+	if (potential <= 0.0)
+		return float2(0.0, SDBurialInterpolantTag);
+	const float depth = min(potential, SDSnowBuryDepth);
+	const float weight = saturate(potential / SDSnowBuryDepth) * fade;
+	const float ratio = min(remaining, 2.0 * depth) / depth;
+	return float2(weight * ratio, SDBurialInterpolantTag + weight);
+}
+
+bool SDHasBurialInterpolants(float taggedWeight)
+{
+	return taggedWeight > 1.0;
+}
+
+float SDDecodeBurialInterpolants(float2 data)
+{
+	if (!SDHasBurialInterpolants(data.y))
+		return clamp(data.y, -1.0, 1.0);
+	const float weight = saturate(data.y - SDBurialInterpolantTag);
+	return 2.0 * clamp(data.x, 0.0, weight) - weight;
+}
+
 #endif
