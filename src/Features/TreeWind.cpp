@@ -7,6 +7,7 @@
 #include "Globals.h"
 #include "RE/B/BGSDistantObjectBlock.h"
 #include "State.h"
+#include "Utils/WeatherStorm.h"
 
 #define I18N_KEY_PREFIX "feature.tree_wind."
 
@@ -288,24 +289,15 @@ void TreeWind::SetupResources()
 	windOffCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOff");
 }
 
-float TreeWind::GetStorminess(const RE::TESWeather* a_weather) const
+float TreeWind::GetStorminess(const RE::Sky& a_sky) const
 {
-	if (!a_weather)
-		return 0.0f;
-
-	// Vanilla weather wind barely differs between clear and storm, so the weather type counts too
-	using Flag = RE::TESWeather::WeatherDataFlag;
-	float typeStorminess = 0.0f;
-	if (a_weather->data.flags.any(Flag::kRainy))
-		typeStorminess = settings.GustRainy;
-	else if (a_weather->data.flags.any(Flag::kSnow))
-		typeStorminess = settings.GustSnow;
-	else if (a_weather->data.flags.any(Flag::kCloudy))
-		typeStorminess = settings.GustCloudy;
-
-	const float wind = static_cast<float>(a_weather->data.windSpeed) / 255.0f;
-	const float windStorminess = std::clamp((wind - settings.GustWindCalm) / std::max(settings.GustWindStorm - settings.GustWindCalm, 0.01f), 0.0f, 1.0f);
-	return std::clamp(std::max(typeStorminess, windStorminess), 0.0f, 1.0f);
+	return Util::WeatherStorm::Of(a_sky, {
+											 .rainy = settings.GustRainy,
+											 .snow = settings.GustSnow,
+											 .cloudy = settings.GustCloudy,
+											 .calmWindSpeed = settings.GustWindCalm,
+											 .stormWindSpeed = settings.GustWindStorm,
+										 });
 }
 
 void TreeWind::Reset()
@@ -325,10 +317,7 @@ void TreeWind::Reset()
 				windAngle = std::atan2(direction.y, direction.x);
 			}
 		}
-		const float weatherPct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
-		storminess = sky->lastWeather ?
-		                 GetStorminess(sky->currentWeather) * weatherPct + GetStorminess(sky->lastWeather) * (1.0f - weatherPct) :
-		                 GetStorminess(sky->currentWeather);
+		storminess = GetStorminess(*sky);
 	}
 
 	const float gustStrength = std::lerp(settings.GustStrengthCalm, settings.GustStrengthStorm, storminess);
