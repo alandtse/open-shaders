@@ -88,6 +88,7 @@ add_executable(
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp
+    test_preset_helpers.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
@@ -130,6 +131,7 @@ add_executable(
     test_presetinclude.cpp
     test_unifiedpresets.cpp
     test_windfield.cpp
+    test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp
     test_nr_cadence.cpp

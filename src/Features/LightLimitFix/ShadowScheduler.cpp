@@ -1221,26 +1221,6 @@ namespace ShadowCasterManager
 	{
 		EraseFromConvertList(light);
 
-		// Gated on s_focusShadowSlots so the engine's focus accumulate only runs when
-		// ScheduleShadowCasters reserved the focus slot range this frame -- otherwise
-		// it would write focus depth into slices point lights hold.
-		if (s_focusShadowSlots > 0) {
-			bool drawFocus = ShadowField(light, drawFocusShadows);
-			if (drawFocus || (!*GetFocusShadowSelected() && light->GetIsFrustumOrDirectionalLight())) {
-				GameSetupFocusShadowMaps(light, camera);
-				GameSetupFocusShadowAccumulators(light);
-				if (globals::game::isVR) {
-					for (auto& desc : light->GetVRRuntimeData().focusShadowmapDescriptors) {
-						desc.vrRenderTarget[0] = RE::RENDER_TARGET_DEPTHSTENCIL::kNONE;
-						desc.vrRenderTarget[1] = RE::RENDER_TARGET_DEPTHSTENCIL::kNONE;
-					}
-				}
-				ShadowField(light, drawFocusShadows) = true;
-				*GetFocusShadowSelected() = true;
-				*GetSunPtr() = reinterpret_cast<uint64_t>(light);
-			}
-		}
-
 		WithCarrierFacing(light, carrier, [&] { GameEnableLight(ssn, light); });
 		GameSetShadowCasterSlot(ssn, light, *GetAccumLightSlot(), 1);
 
@@ -1822,19 +1802,6 @@ namespace ShadowCasterManager
 		}
 	}
 
-	static void ReserveFocusShadowSlots()
-	{
-		ZoneScopedN("SCM::Scheduler::ReserveFocus");
-		// Reserve pool slots matching the engine's focus-shadow actor count;
-		// eject any point light occupying a slot the engine now claims for
-		// focus rendering (reassigned to a free slot, or falls through to excess).
-		s_focusShadowSlots = std::clamp(GetFocusShadowActorCount(), 0, kFocusShadowMaxSlots);
-		for (int i = kFocusShadowBaseSlotIndex; i < kFocusShadowBaseSlotIndex + s_focusShadowSlots && i < s_lights.Size; ++i) {
-			if (s_lights.Lights[i].Light)
-				s_lights.Lights[i].Clear();
-		}
-	}
-
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
 	{
 		ZoneScopedN("SCM::Scheduler::SetupSun");
@@ -1864,18 +1831,15 @@ namespace ShadowCasterManager
 	static void ScrubFocusShadowFlags(RE::ShadowSceneNode* ssn)
 	{
 		ZoneScopedN("SCM::Scheduler::ScrubFocus");
-		// Extended mode: scrub drawFocusShadows on every active light and the sun --
-		// a stale flag on a parabolic light in slot [4..7] sends
-		// BSShadowParabolicLight::Render into its focus loop on a non-directional
-		// light and CTDs. Belt-and-braces alongside the SetupResources patches.
-		if (s_settings.ShadowLightCount > 4) {
-			for (auto& sp : ssn->GetRuntimeData().activeShadowLights) {
-				if (auto* l = sp.get())
-					ShadowField(l, drawFocusShadows) = false;
-			}
-			if (auto* sun2 = ssn->GetRuntimeData().sunShadowDirLight)
-				ShadowField(sun2, drawFocusShadows) = false;
+		// Unconditionally clear drawFocusShadows: a stale flag sends
+		// BSShadowDirectionalLight/ParabolicLight::Render into focus rendering with
+		// unallocated accumulators and CTDs without a crashlog.
+		for (auto& sp : ssn->GetRuntimeData().activeShadowLights) {
+			if (auto* l = sp.get())
+				ShadowField(l, drawFocusShadows) = false;
 		}
+		if (auto* sun2 = ssn->GetRuntimeData().sunShadowDirLight)
+			ShadowField(sun2, drawFocusShadows) = false;
 	}
 
 	static void ScoreShadowCandidates(RE::ShadowSceneNode* ssn, RE::NiCamera* camera,
@@ -2131,9 +2095,7 @@ namespace ShadowCasterManager
 			// (keeps diffuse via clusters, drops redraw), same path as over-budget.
 			if (c.belowFloor) {
 				c.excess = true;
-			}
-			// Effective point-light capacity excludes engine-claimed focus shadow slots.
-			else if (wantCount < s_settings.ShadowLightCount - s_focusShadowSlots) {
+			} else if (wantCount < s_settings.ShadowLightCount) {
 				c.chosen = true;
 				wantCount++;
 				ResumeAfterRelease(c.light);
@@ -4136,8 +4098,6 @@ namespace ShadowCasterManager
 		const bool wantDiag = Menu::GetSingleton()->IsEnabled ||
 		                      s_schedDumpFrames.load(std::memory_order_relaxed) > 0;
 		s_casterCountersEnabled.store(wantDiag, std::memory_order_relaxed);
-
-		ReserveFocusShadowSlots();
 
 		// Do NOT clear shadowLightsAccum or reset the slot counter here:
 		// ResetCalculatedShadowCasterLights (called before this hook) already did that

@@ -72,15 +72,15 @@ function parseCommit(commit) {
 
 const RELEASE_ORDER = ['patch', 'minor', 'major'];
 
-// Only the two matcher shapes .releaserc.js actually passes: { breaking, release }
-// and { type, release }.
+// First rule whose every given matcher (breaking, type, scope) fits the commit.
 function matchCustomRule(rules, commit) {
-  if (!rules) return undefined;
-  for (const rule of rules) {
-    if (rule.breaking !== undefined && Boolean(rule.breaking) === commit.breaking) return rule.release;
-    if (rule.type !== undefined && rule.type === commit.type) return rule.release;
-  }
-  return undefined;
+  const rule = (rules || []).find(
+    ({ breaking, type, scope }) =>
+      (breaking === undefined || Boolean(breaking) === commit.breaking) &&
+      (type === undefined || type === commit.type) &&
+      (scope === undefined || scope === commit.scope)
+  );
+  return rule && rule.release;
 }
 
 function defaultReleaseType(commit) {

@@ -43,8 +43,6 @@ namespace ShadowCasterManager
 	bool s_externalConflict = false;
 	std::string s_conflictMessage;
 
-	int s_focusShadowSlots = 0;
-
 	int32_t s_redrawHistory[kRedrawHistorySize] = {};
 	int32_t s_redrawHistoryPos = 0;
 	int32_t s_redrawSum = 0;
