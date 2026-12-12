@@ -15,8 +15,10 @@
 #	include <Tracy/TracyD3D11.hpp>
 #endif
 
+struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
+struct ID3D11UnorderedAccessView;
 struct ImVec4;
 class PresetProvider;
 
@@ -399,6 +401,25 @@ public:
 	/** @brief Called in the main world pass just before the engine renders blended decals, after terrain blending's deferred passes. */
 	virtual void OnBeforeBlendedDecals() {}
 
+	/** @brief Context passed to features that apply dynamic surface height offsets over captured orthographic height fields. */
+	struct HeightFieldOverlayContext
+	{
+		ID3D11DeviceContext* context = nullptr;
+		ID3D11ShaderResourceView* baseHeightSRV = nullptr;
+		ID3D11ShaderResourceView* terrainHeightSRV = nullptr;
+		ID3D11UnorderedAccessView* heightUAV = nullptr;
+		uint32_t dimension = 0;
+		float centerX = 0.0f;
+		float centerY = 0.0f;
+		float halfExtent = 0.0f;
+		float texelSize = 0.0f;
+		float missingHeight = -100000.0f;
+	};
+	/** @brief True when this feature applies a dynamic height offset over captured orthographic height fields. */
+	virtual bool HasHeightFieldOverlay() const noexcept { return false; }
+	/** @brief Applies dynamic height displacement (such as snow drifts) over a captured orthographic height field. */
+	virtual void ApplyHeightFieldOverlay(const HeightFieldOverlayContext&) {}
+
 	/** @brief Replacement scene in engine color encoding, with borrowed resources valid during the post-processing pass. */
 	struct PostProcessingInput
 	{
@@ -535,6 +556,15 @@ public:
 	 * @return True to drop this pass instead of drawing it.
 	 */
 	virtual bool ShouldSkipRenderPass(const RE::BSRenderPass* /*a_pass*/) { return false; }
+
+	/** @brief Called at the start of the deferred passes, after the G-buffer is filled and before it is composited. */
+	virtual void BeforeDeferredComposite() {}
+
+	/** @brief Called after the deferred composite produces forward scene color. */
+	virtual void PostComposite() {}
+
+	/** @brief Called after world geometry and water, before first-person rendering. */
+	virtual void PostWorld() {}
 
 	/**
 	 * @brief Called during disk-cache shader loading to generate additional shader permutations.

@@ -1,0 +1,18 @@
+{
+  "Weathers": [
+    {
+      "Plugin": "YourWeatherPlugin.esp",
+      "FormID": "0x1234",
+      "Settings": {
+        "EmissionDensity": 1.2,
+        "FallSpeedMeters": 0.8,
+        "WindInfluence": 1.0,
+        "FlutterStrength": 0.9,
+        "MinimumSize": 1.0,
+        "MaximumSize": 2.5,
+        "Stretch": 2.0,
+        "Opacity": 0.95
+      }
+    }
+  ]
+}

@@ -4818,6 +4818,60 @@ def collect_callback_controls(paths: list[Path]) -> tuple[
     return roots, tuple(projected)
 
 
+def collect_float_property_tables(paths: list[Path]):
+    """Read scalar property tables shared by SaveSettings and slider controls."""
+    headers = [path for path in paths if path.suffix == ".h"]
+    for path in paths:
+        if path.suffix != ".cpp":
+            continue
+        text = read_text(path)
+        for save in re.finditer(SAVE_SETTINGS_DEFINITION_RE, masked_text(path)):
+            end = find_matching_brace(text, save.end() - 1)
+            body = mask_cpp_source(text[save.end():end])
+            loop = re.search(
+                r"for\s*\(const auto& (\w+) : (\w+)::(\w+)\)\s*"
+                r"\w+\[\1\.key\] = (\w+)\.\*\1\.member;", body)
+            if not loop:
+                continue
+            row, namespace, table, root = loop.groups()
+            # Only a table used directly by a clamped scalar slider has this metadata contract.
+            control = re.search(
+                rf'UI::SliderFloat\({row}\.label\(\),\s*&\({root}\.\*{row}\.member\),\s*'
+                rf'{row}\.minimum,\s*{row}\.maximum,\s*{row}\.format,\s*ImGuiSliderFlags_AlwaysClamp\)', text)
+            if not control:
+                continue
+            candidates = [header for header in headers if re.search(
+                rf"namespace\s+{re.escape(namespace)}\s*\{{", masked_text(header))]
+            if len(candidates) != 1:
+                raise ValueError(f"ambiguous property table namespace {namespace}")
+            source = read_text(candidates[0])
+            schema = class_body(candidates[0], "Field")
+            expected = ("constchar*key;floatProperties::*member;constchar*(*label)();"
+                        "floatminimum,maximum;constchar*format;unsignedpage;constchar*(*tooltip)();")
+            if schema is None or re.sub(r"\s+", "", mask_cpp_source(schema)) != expected:
+                raise ValueError(f"unsupported scalar property schema in {namespace}")
+            declaration = re.search(rf"\bstd::array\s+{re.escape(table)}\s*\{{", mask_cpp_source(source))
+            if not declaration:
+                raise ValueError(f"missing property table {namespace}::{table}")
+            end = find_matching_brace(source, declaration.end() - 1)
+            rows = source[declaration.end():end]
+            for entry in re.finditer(r"\bField\s*\{", mask_cpp_source(rows)):
+                end = find_matching_brace(rows, entry.end() - 1)
+                values = split_args(rows[entry.end():end])
+                if len(values) != 8:
+                    raise ValueError(f"invalid scalar property row in {namespace}::{table}")
+                key, pointer, label, low, high, _, _, tooltip = values
+                member = re.fullmatch(r"&Properties::(\w+)", pointer.strip())
+                minimum = resolve_numeric_expression(low, {})
+                maximum = resolve_numeric_expression(high, {})
+                key = parse_cpp_string_expression(key)
+                label, tooltip = extract_i18n_call(label, ""), extract_i18n_call(tooltip, "")
+                if not member or not key or not label or not tooltip or minimum is None or maximum is None:
+                    raise ValueError(f"unresolved scalar property row in {namespace}::{table}")
+                yield (save.group(1), root, key, member.group(1), LocalizedText(label[1], label[0]),
+                       LocalizedText(tooltip[1], tooltip[0]), minimum, maximum)
+
+
 def build_entries(source_dir: Path) -> list[dict[str, object]]:
     src_paths = list((source_dir / "src").rglob("*.cpp")) + list((source_dir / "src").rglob("*.h"))
     src_paths += [source_dir / "src" / "TruePBR.cpp", source_dir / "src" / "TruePBR.h"]
@@ -5310,6 +5364,13 @@ def build_entries(source_dir: Path) -> list[dict[str, object]]:
                 f"{feature_class}::SaveSettings root '{root_member}' is not its persisted Settings type")
             continue
         emit_type(CatalogContext(feature_class, feature_class), root_full_type, [], root_member)
+
+    for owner, root, key, member, label, tooltip, minimum, maximum in collect_float_property_tables(src_paths):
+        binding = ControlBinding(
+            owner, (key,), label, tooltip, "SliderFloat",
+            minimum, maximum, source_widget="SliderFloat", clamp_numeric_input=True)
+        add_entry(CatalogContext(owner, owner), [], key, "Float", f"{root}.{member}",
+                  binding_override=BindingMatch(binding, 0))
 
     for feature_class, children in settings_components.items():
         for (child_class, child_type, component_container,

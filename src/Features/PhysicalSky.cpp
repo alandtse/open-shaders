@@ -2289,6 +2289,16 @@ void PhysicalSky::EarlyPrepass()
 	}
 }
 
+void PhysicalSky::BindShadowResources(ID3D11DeviceContext* a_context) const
+{
+	ID3D11ShaderResourceView* transmittance = texTrLut ? texTrLut->srv.get() : nullptr;
+	ID3D11ShaderResourceView* cloudShadowMean = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
+	ID3D11ShaderResourceView* cloudShadowVolume = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
+	a_context->PSSetShaderResources(61, 1, &transmittance);
+	a_context->PSSetShaderResources(69, 1, &cloudShadowMean);
+	a_context->PSSetShaderResources(112, 1, &cloudShadowVolume);
+}
+
 void PhysicalSky::ReflectionsPrepass()
 {
 	if (cbData.enabled) {
