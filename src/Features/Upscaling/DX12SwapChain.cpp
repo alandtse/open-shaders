@@ -373,6 +373,21 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 		return DXGI_ERROR_UNSUPPORTED;
 	}
 
+	// Streamline uses the resize arguments verbatim when allocating its proxy textures.
+	if (useDLSSG && (!width || !height)) {
+		HWND hwnd{};
+		const HRESULT hr = swapChain->GetHwnd(&hwnd);
+		if (FAILED(hr))
+			return hr;
+		RECT client{};
+		if (!GetClientRect(hwnd, &client))
+			return HRESULT_FROM_WIN32(GetLastError());
+		if (!width)
+			width = static_cast<UINT>(std::max(1L, client.right));
+		if (!height)
+			height = static_cast<UINT>(std::max(1L, client.bottom));
+	}
+
 	// These references are to FidelityFX replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed
 	// before CS records another copy.

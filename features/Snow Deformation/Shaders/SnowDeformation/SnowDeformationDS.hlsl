@@ -48,8 +48,6 @@
 	const float blanketAmount = raise > 0.0 ? PackedSnow::Amount(field.x) * saturate(remainingSnow / PackedSnow::FullDepth) * fade : PackedSnow::Amount(SDFlatSnowHeight(field.x, flatSnow)) * fade;
 	output.LandBlendWeights2.z = blanketAmount;
 	output.PreviousWorldPosition.w = baseAmount * material.first.x;
-	// An initial hole must still reveal the base instead of falling back
-	// to ordinary Snow Cover. Potential denotes the uncarved footprint.
 	output.ModelPosition.w = SDBurialBlend(potential, remainingSnow, fade);
 	output.WorldPosition.w = baseAmount * groundAmount;
 

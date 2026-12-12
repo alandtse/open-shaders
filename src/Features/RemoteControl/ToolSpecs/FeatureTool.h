@@ -11,6 +11,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(handoff: params shortName, enabled (required boolean); true gives a feature Effects 11 replaces back to {brand} and false returns it, the same as Control with {brand}; saved for the active preset pack, and refused when nothing can hand the feature off. )"
 		R"(get: params shortName, returns {shortName, settings}, settings being the )"
 		R"(SaveSettings blob (null if the feature has no override: it has no settings for set or reset to change, and set refuses a null settings). Anti-Lag 2 is automatic for a supported FSR Frame Generation session, with no independent setting or FPS cap. )"
+		R"(UnifiedWater has no tunable settings; shallow-surface restoration uses fixed parameters. Diagnostics reports shallowSurfaceReady. )"
 		R"(GrassLighting.EnableNewLightingModel (integer 0/1, default 0), shown as Thin-Surface Grass Lighting, opts into thin-surface scattering, canopy occlusion and clump shading; 0 retains legacy grass lighting without disabling rendering optimizations. )"
 		R"(DeveloperTools owns RenderDoc capture settings under RenderDoc, including restart-gated Enable RenderDoc Capture; legacy top-level RenderDoc settings migrate automatically. )"
 		R"(Upscaling exposes enableDLSSFrameGen (boolean, default false); )"

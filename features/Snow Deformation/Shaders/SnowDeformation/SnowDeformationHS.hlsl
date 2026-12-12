@@ -2,7 +2,7 @@
 
 float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlanket)
 {
-	[flatten] if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
+	[flatten] if (SDEdgeReversed(float4(a, 0.0), float4(b, 0.0)))
 	{
 		float3 swap = a;
 		a = b;
@@ -25,8 +25,6 @@ float EdgeFactor(float3 a, float3 b, uint eye, float endActivity, float endBlank
 		precise float edge = length(b - a);
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
 		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
-		// Apply the existing Triangle Size budget to all blanket edges, not a
-		// separate full/partial-height classification that can switch abruptly.
 		precise float blanketFactor = blanket > 0.01 ? min(clamp(edge * BlanketParams.w, 1.0, TessParams.x), fineFactor) : 1.0;
 		factor = lerp(blanketFactor, max(blanketFactor, fineFactor), saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}

@@ -38,7 +38,11 @@ const commitAnalyzer = hotfixLine
         ],
       },
     ]
-  : './tools/release-first-parent-plugin.js';
+  : [
+      './tools/release-first-parent-plugin.js',
+      // The plugin API is not user facing: end users need no action when it breaks.
+      { releaseRules: [{ breaking: true, scope: 'api', release: 'minor' }] },
+    ];
 
 module.exports = {
   // 'main' is the stable release channel. It only ever advances by fast-

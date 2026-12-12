@@ -55,9 +55,6 @@ namespace ShadowCasterManager
 	extern bool s_externalConflict;
 	extern std::string s_conflictMessage;
 
-	// Per-frame slot count claimed by engine focus shadow renderer.
-	extern int s_focusShadowSlots;
-
 	// Width of vanilla shadow-caster bitmasks.
 	inline constexpr uint32_t kShadowMaskBits = 32u;
 
@@ -354,9 +351,6 @@ namespace ShadowCasterManager
 	// Slot allocator module (ShadowSlotAllocator.cpp)
 	// ---------------------------------------------------------------------
 
-	inline constexpr int32_t kFocusShadowBaseSlotIndex = 4;
-	inline constexpr int32_t kFocusShadowMaxSlots = 4;
-
 	extern std::int32_t s_initialShadowMapResolution;
 
 	/// VRAM allocation verdict vs DXGI budget limits.
@@ -485,6 +479,10 @@ namespace ShadowCasterManager
 
 	// Per-accumulate split-cache visitation state, reset/consumed by EnableLight.
 	extern std::uint64_t s_visitStaticHash;
+	/// Sphere of the current light that its flicker never shrinks below; a static caster outside it joins s_visitRim instead of the hash.
+	extern RE::NiPoint3 s_visitSteadyCenter;
+	extern float s_visitSteadyRadius;
+	extern std::vector<RimCaster<RE::NiPoint3>> s_visitRim;
 	extern std::atomic<uint32_t> s_visitDynamicCount;
 	extern std::atomic<uint32_t> s_visitStaticCount;
 	/// Classifier epoch the current light's cached bake was taken at.
@@ -542,8 +540,6 @@ namespace ShadowCasterManager
 	/// True while interior cell BSPortalGraph is transitionally null.
 	bool IsPortalGraphTransitioning();
 
-	/// Engine count of focus shadow actors.
-	int GetFocusShadowActorCount();
 	bool GetSunBool2();
 
 	/// Recomputes cached shadow-cull distance from settings.
@@ -552,7 +548,6 @@ namespace ShadowCasterManager
 	/// Couples shadow-cull distance to light fade-out distance.
 	void ApplyShadowToLightFadeMatch();
 
-	bool* GetFocusShadowSelected();
 	uint64_t* GetSunPtr();
 	uint32_t* GetAccumLightSlot();
 	uint32_t* GetMaskIndex();
@@ -567,8 +562,6 @@ namespace ShadowCasterManager
 	float GetVRDRSHeightRatio();
 
 	// Engine function wrappers
-	void GameSetupFocusShadowAccumulators(RE::BSShadowLight* light);
-	void GameSetupFocusShadowMaps(RE::BSShadowLight* light, RE::NiCamera* cam);
 	void GameEnableLight(RE::ShadowSceneNode* ssn, RE::BSLight* light);
 	void GameSetShadowCasterSlot(RE::ShadowSceneNode* ssn, RE::BSLight* light, uint32_t index, uint32_t unk);
 	void GameClearPortalVisibility(RE::BSPortalGraphEntry* entry);
@@ -711,6 +704,9 @@ namespace ShadowCasterManager
 	/// Copies slot's static tile into live atlas tile, multiplying baked depth by
 	/// depthScale (bake radius / live radius) so it stays valid under radius flicker.
 	void CopyStaticTileToLive(int32_t poolSlot, float depthScale);
+
+	/// Readies the shaders and buffers WarpStaticTileToLive needs for the slot's tile. False when one cannot be made.
+	bool PrepareStaticWarp(int32_t poolSlot);
 
 	/// Reprojects the slot's static tile (baked at the pose given by invBake, normalised by
 	/// bakeRadius) onto the light's current pose (liveProj, liveRadius) and writes it into the

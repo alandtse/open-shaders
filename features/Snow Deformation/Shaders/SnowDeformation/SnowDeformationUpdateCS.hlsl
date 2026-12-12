@@ -1,5 +1,6 @@
 #include "SnowDeformation/BlanketRaise.hlsli"
 #include "SnowDeformation/Coverage.hlsli"
+#include "SnowDeformation/Noise.hlsli"
 #include "SnowDeformation/Surface.hlsli"
 #include "SnowDeformation/UpdateParams.hlsli"
 
@@ -28,34 +29,13 @@ float2 BeforeAt(int2 texel)
 
 groupshared uint gsHits[STAMP_WORDS];
 
-uint HashCell(int2 cell)
-{
-	uint2 q = uint2(cell) * uint2(1597334673u, 3812015801u);
-	uint n = (q.x ^ q.y) * 1597334673u;
-	n ^= n >> 15;
-	return n * 2246822519u;
-}
-
-float ValueNoise(float2 position)
-{
-	float2 base = floor(position);
-	float2 f = position - base;
-	f = f * f * (3.0 - 2.0 * f);
-	int2 cell = int2(base);
-	float a = HashCell(cell) * (1.0 / 4294967296.0);
-	float b = HashCell(cell + int2(1, 0)) * (1.0 / 4294967296.0);
-	float c = HashCell(cell + int2(0, 1)) * (1.0 / 4294967296.0);
-	float d = HashCell(cell + int2(1, 1)) * (1.0 / 4294967296.0);
-	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 float FractalNoise(float2 worldPosition, float wavelength)
 {
 	const float2x2 turn = float2x2(0.7986, -0.6018, 0.6018, 0.7986);
 	float2 position = worldPosition / wavelength;
-	float noise = ValueNoise(position);
+	float noise = SDValueNoise(position);
 	position = mul(turn, position) * 2.03;
-	noise += 0.5 * ValueNoise(position);
+	noise += 0.5 * SDValueNoise(position);
 	return noise * (2.0 / 1.5) - 1.0;
 }
 
@@ -84,7 +64,6 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 	return length(normalized) * halfLength;
 }
 
-// Evaluate a single material using the existing stamp profile.
 float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, float halfLength, float rimSpan, float rimHeight, float stampDepth, float rimNoise, float churn)
 {
 	const float weight = SDMaterialWeight(material, kind);
@@ -128,8 +107,6 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	const uint count = clear ? 0 : min((uint)Control.y, (uint)MAX_STAMPS);
 	for (uint candidate = groupIndex; candidate < count; candidate += 64) {
 		const float4 bounds = StampBounds[candidate];
-		// Support-only probes never modify the field. Reject them once per
-		// candidate, before publishing the group mask.
 		[branch] if (all(groupHigh >= bounds.xy) && all(groupLow <= bounds.zw))
 		{
 			if (StampSurface[candidate].w != -1.0)
@@ -138,7 +115,6 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	}
 	GroupMemoryBarrierWithGroupSync();
 
-	// All group barriers have completed. Clearing a tile always writes zero.
 	[branch] if (clear)
 	{
 		Field[texel] = 0.0;
@@ -159,8 +135,6 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	const bool cachedNeighbours = checkEmpty && relax;
 	float2 n0 = 0.0, n1 = 0.0, n2 = 0.0, n3 = 0.0;
 
-	// No stamp can write this group. A zero history stays zero unless
-	// coarse seeding or repose from a nonzero neighbour can contribute.
 	[branch] if (checkEmpty)
 	{
 		bool empty = true;
@@ -186,8 +160,7 @@ float GroundProfileForMaterial(SDMaterial material, uint kind, float distance, f
 	const float raise = RawRaiseAt(worldPosition, FieldSampler, material, blanketKnown, procedural);
 	const bool flatMode = BlanketShape.x <= 0.0 && Options.x > 0.5;
 	const float flatSnow = flatMode ? procedural : 0.0;
-	// Authored snow always has a response. Other material depths are zero
-	// when disabled by the CPU; their radius/rim settings can remain nonzero.
+	// Depths are zero for CPU-disabled materials, but their rim settings can be nonzero.
 	bool softGround = false;
 	[unroll] for (uint kind = 1; kind < 7; ++kind)
 		softGround = softGround || SurfaceResponse[kind].x > 0.0;

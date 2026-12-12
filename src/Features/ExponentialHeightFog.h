@@ -124,7 +124,7 @@ public:
 	/** @brief Supplies weather colors and derives density and start distance when following vanilla fog. */
 	Settings GetCommonBufferData() const;
 	/** @brief Reports whether height fog contributes in the current scene. */
-	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed(); }
+	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed() && !IsHiddenInWorldMap(); }
 
 private:
 	void DrawGeneralSettings();
@@ -139,6 +139,8 @@ private:
 	std::array<double, 2> mistDriftVelocity = {};
 	std::array<double, 2> mistShapeAnimation = { kMistInitialShapeAngle, 0.0 };
 	uint32_t lastMistAnimationFrame = UINT32_MAX;
+	/** @brief Skips drawing height fog while the world map is open; CPU-side, not part of Settings. */
+	bool disableInWorldMap = false;
 
 	struct VolumetricFogCB
 	{
@@ -166,6 +168,8 @@ private:
 	void AdvanceMistShape(double elapsed);
 	void UpdateMistAnimation(const Settings& frameSettings);
 
+	/** @brief The world map is open and the user chose not to draw height fog there. Accumulation is unaffected. */
+	bool IsHiddenInWorldMap() const;
 	void EnsureVolumetricResources();
 	void ReleaseVolumetricResources();
 	void BindIntegratedLightScattering();

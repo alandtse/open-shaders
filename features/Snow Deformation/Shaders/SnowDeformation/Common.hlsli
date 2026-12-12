@@ -85,17 +85,20 @@ float4 ApplyVRRemap(float4 clip, uint eye)
 #endif
 }
 
-// A shared tessellated edge must evaluate the same clip position regardless
-// of the adjacent triangle's winding or third control point. Pow2 partitioning
-// supplies dyadic edge weights, so canonical endpoint order is sufficient.
+// Canonical endpoint order for an edge shared by two patches.
+bool SDEdgeReversed(float4 a, float4 b)
+{
+	return a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+}
+
+// Shared edges must evaluate in endpoint order, or adjacent patches crack.
 float4 SDInterpolateClipEdge(float4 a, float4 b, float wa, float wb)
 {
 	if (wa == 0.0)
 		return b;
 	if (wb == 0.0)
 		return a;
-	const bool reverse = a.x > b.x || (a.x == b.x && (a.y > b.y ||
-														 (a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+	const bool reverse = SDEdgeReversed(a, b);
 	precise float4 first = reverse ? b : a;
 	precise float4 second = reverse ? a : b;
 	precise float weight = reverse ? wa : wb;
@@ -105,7 +108,6 @@ float4 SDInterpolateClipEdge(float4 a, float4 b, float wa, float wb)
 
 float4 SDInterpolateClipPosition(float4 p0, float4 p1, float4 p2, float3 bary)
 {
-	// Keep interior evaluation unchanged; only canonicalize actual edges.
 	if (bary.x == 0.0)
 		return SDInterpolateClipEdge(p1, p2, bary.y, bary.z);
 	if (bary.y == 0.0)
@@ -183,8 +185,11 @@ float BlanketFadeAt(float2 windowPosition)
 	return SDBlanketFade(windowPosition, BlanketFade);
 }
 
-// Sample the footprint without evaluating the procedural height function.
-// The hull shader only needs this potential, not the final carved height.
+bool SDBlanketWindowContains(float2 inside)
+{
+	return BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < (BLANKET_TEXELS - 1) * BLANKET_CELL);
+}
+
 float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flatSnow, out float coverage, out float2 cellPosition)
 {
 	float potential = 0.0;
@@ -192,7 +197,7 @@ float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flat
 	coverage = 0.0;
 	cellPosition = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
-	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < (BLANKET_TEXELS - 1) * BLANKET_CELL))
+	[branch] if (SDBlanketWindowContains(inside))
 	{
 		cellPosition = SDWrappedGridCell(windowPosition, BlanketParams.xy, BLANKET_CELL, BLANKET_TEXELS);
 		const float4 data = Blanket.SampleLevel(FieldSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
@@ -204,14 +209,13 @@ float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flat
 	return potential;
 }
 
-// Avoid material reads outside the blanket for hull and blanket-only queries.
 float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float coverage, out float2 cellPosition)
 {
 	precise float2 inside = windowPosition - BlanketWindow.xy;
 	flatSnow = 0.0;
 	coverage = 0.0;
 	cellPosition = 0.0;
-	[branch] if (BlanketParams.z <= 0.5 || any(inside < 0.0) || any(inside >= (BLANKET_TEXELS - 1) * BLANKET_CELL)) return 0.0;
+	[branch] if (!SDBlanketWindowContains(inside)) return 0.0;
 	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	return BlanketSampleAt(windowPosition, material, flatSnow, coverage, cellPosition);
 }
@@ -249,8 +253,7 @@ float BlanketAt(float2 windowPosition)
 	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
 }
 
-// The hull stage must tessellate the *potential* blanket even if its
-// sampled endpoints happen to land in procedural holes.
+// The hull shader needs potential height, or procedural holes lose tessellation.
 float BlanketPotentialAt(float2 windowPosition)
 {
 	float flatSnow;

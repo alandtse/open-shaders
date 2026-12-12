@@ -7,6 +7,12 @@ Texture2D<float2> CoarseField : register(t6);
 SamplerState FieldSampler : register(s0);
 RWBuffer<float> Depths : register(u0);
 
+float ProbeRaiseAt(float2 world, out SDMaterial material, out bool known, out float procedural)
+{
+	material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	return RawRaiseAt(world, FieldSampler, material, known, procedural);
+}
+
 float2 FieldAt(float2 windowPosition, SDMaterial material)
 {
 	const float2 cell = SDWrappedGridCell(windowPosition, float2(OriginCell.xy & (FIELD_TEXELS - 1)), Control.z, FIELD_TEXELS);
@@ -37,10 +43,10 @@ float2 FieldAt(float2 windowPosition, SDMaterial material)
 	// Only a positive blanket can enable snow support. Keep the terrain offset separate.
 	if (StampSurface[i].w == -1.0) {
 		const float2 world = stamp.xy + float2(OriginCell.xy) * Control.z;
-		const SDMaterial material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+		SDMaterial material;
 		bool known;
 		float procedural;
-		const float rawRaise = RawRaiseAt(world, FieldSampler, material, known, procedural);
+		const float rawRaise = ProbeRaiseAt(world, material, known, procedural);
 		const bool dryWithoutBlanket = MaterialOrigin.w <= 0.5 && Options.x <= 0.5 && material.valid > 0.5 && material.first.x <= 0.0;
 		const float fade = RaiseFadeAt(world);
 		const float raise = rawRaise * fade;
@@ -67,20 +73,20 @@ float2 FieldAt(float2 windowPosition, SDMaterial material)
 			const float2 offset = (float2(x, y) - 1.5) * (Probe.w / 1.5);
 			const float2 position = stamp.xy + forward * (offset.x * halfLength) + right * (offset.y * halfWidth);
 			const float2 world = position + float2(OriginCell.xy) * Control.z;
-			const SDMaterial material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+			SDMaterial material;
 			bool known;
 			float procedural;
-			const float raise = RawRaiseAt(world, FieldSampler, material, known, procedural);
+			const float raise = ProbeRaiseAt(world, material, known, procedural);
 			// Sink only below the original Havok terrain, not relative to the blanket top.
 			height += max(-SDSurfaceHeight(raise, FieldAt(position, material), RaiseFadeAt(world), flatMode ? procedural : 0.0), 0.0);
 		}
 	}
 	Depths[i] = height / 16.0;
 	const float2 world = stamp.xy + float2(OriginCell.xy) * Control.z;
-	const SDMaterial material = SDMaterialAt(world - MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	SDMaterial material;
 	bool known;
 	float procedural;
-	const float raise = RawRaiseAt(world, FieldSampler, material, known, procedural);
+	const float raise = ProbeRaiseAt(world, material, known, procedural);
 	const float fade = RaiseFadeAt(world);
 	const float2 centre = FieldAt(stamp.xy, material);
 	Depths[MAX_STAMPS + i] = SDRemainingSnow(raise, centre.x) * fade;

@@ -1876,6 +1876,11 @@ void Synthetic::DrawSettings() {
     def test_catalog_satisfies_the_build_time_minimum(self):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS)
 
+    def test_unified_water_has_no_tunable_scene_settings(self):
+        water = [entry for entry in self.entries
+                 if entry["feature"] == "UnifiedWater"]
+        self.assertEqual(water, [])
+
     def test_catalog_validation_rejects_lost_scene_bindings(self):
         # Persisted-but-hidden entries alone must not satisfy the gate.
         persisted_only = [

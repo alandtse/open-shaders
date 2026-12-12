@@ -632,6 +632,45 @@ ID3D11ComputeShader* TerrainBlending::GetDepthBlendShader()
 	return depthBlendShader.Get(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl", {}, "cs_5_0", "main", "TerrainBlending::DepthBlendShader");
 }
 
+ID3D11ComputeShader* TerrainBlending::GetMergeDepthShader()
+{
+	return mergeDepthShader.Get(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl", { { "MERGE", "" } }, "cs_5_0", "main", "TerrainBlending::MergeDepthShader");
+}
+
+void TerrainBlending::MergeSceneDepthIntoBlend()
+{
+	if (!settings.Enabled || !blendedDepthTexture || !blendedDepthTexture16 || !depthSRVBackup)
+		return;
+
+	auto* shader = GetMergeDepthShader();
+	if (!shader)
+		return;
+
+	auto context = globals::d3d::context;
+
+	// Main depth must be unbound as a DSV before reading it as an SRV.
+	context->OMSetRenderTargets(0, nullptr, nullptr);
+	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+
+	// The backup SRV still views main depth, including late writes.
+	ID3D11ShaderResourceView* views[1] = { depthSRVBackup };
+	context->CSSetShaderResources(0, 1, views);
+
+	ID3D11UnorderedAccessView* uavs[2] = { blendedDepthTexture->uav.get(), blendedDepthTexture16->uav.get() };
+	context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
+
+	context->CSSetShader(shader, nullptr, 0);
+
+	auto dispatchCount = Util::GetScreenDispatchCount();
+	context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+
+	ID3D11ShaderResourceView* nullViews[1] = { nullptr };
+	context->CSSetShaderResources(0, 1, nullViews);
+	ID3D11UnorderedAccessView* nullUavs[2] = { nullptr, nullptr };
+	context->CSSetUnorderedAccessViews(0, ARRAYSIZE(nullUavs), nullUavs, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
 void TerrainBlending::SetupResources()
 {
 	auto renderer = globals::game::renderer;
@@ -824,6 +863,7 @@ void TerrainBlending::ClearShaderCache()
 {
 	terrainOffsetVertexShader.Reset();
 	depthBlendShader.Reset();
+	mergeDepthShader.Reset();
 }
 
 void TerrainBlending::Hooks::Main_RenderDepth::thunk(bool a1, bool a2)
