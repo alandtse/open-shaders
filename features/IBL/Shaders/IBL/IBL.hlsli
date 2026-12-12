@@ -103,20 +103,19 @@ namespace ImageBasedLighting
 		const float dalcAmount = SharedData::iblSettings.DALCAmount;
 		float3 iblRatio = 1.0f.xxx;
 
-		[branch] if (dalcAmount == 0.0f)
+		[branch] if (dalcAmount != 0.0f)
 		{
-			return iblRatio;
-		}
-		else[branch] if (SharedData::iblSettings.DALCMode >= 2)
-		{
-			float dalcLuminance = Color::RGBToLuminance(Color::Ambient(SharedData::GetAmbient(0.0f)));
-			float iblLuminance = Color::RGBToLuminance(max(0, GetEnvIBL(0.0f)));
-			float ratio = iblLuminance > 0.001f ? dalcLuminance / iblLuminance : 1.0f;
-			iblRatio = lerp(1.0f, ratio, dalcAmount);
-		}
-		else
-		{
-			iblRatio = EnvIBLTexture.Load(int3(3, 0, 0)).xyz;
+			[branch] if (SharedData::iblSettings.DALCMode >= 2)
+			{
+				float dalcLuminance = Color::RGBToLuminance(Color::Ambient(SharedData::GetAmbient(0.0f)));
+				float iblLuminance = Color::RGBToLuminance(max(0, GetEnvIBL(0.0f)));
+				float ratio = iblLuminance > 0.001f ? dalcLuminance / iblLuminance : 1.0f;
+				iblRatio = lerp(1.0f, ratio, dalcAmount);
+			}
+			else
+			{
+				iblRatio = EnvIBLTexture.Load(int3(3, 0, 0)).xyz;
+			}
 		}
 
 		return iblRatio;
