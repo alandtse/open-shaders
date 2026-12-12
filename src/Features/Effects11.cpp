@@ -602,13 +602,13 @@ void Effects11::RegisterUxActions()
 	FEATURE_COMMAND("openEditor", "Opens the Effects 11 preset editor. Params: none.", CommandOpenEditor);
 	FEATURE_COMMAND("closeEditor", "Closes the Effects 11 preset editor. Params: none.", CommandCloseEditor);
 	FEATURE_QUERY("getEditorState", "Returns whether the Effects 11 preset editor is open. Params: none.", QueryEditorState);
-	FEATURE_RENDER_QUERY("listPresetLocations",
+	FEATURE_QUERY("listPresetLocations",
 		"ENB preset locations found on disk (game root, Data, and Data subfolders) and which one is active. Params: none.",
 		QueryListPresetLocations);
-	FEATURE_RENDER_COMMAND("rescanPresetLocations",
+	FEATURE_COMMAND("rescanPresetLocations",
 		"Re-scans game root, Data root, and Data subfolders for enbseries.ini + enbseries\\ pairs -- the same code path as clicking Rescan. Does not change the active selection. Params: none.",
 		CommandRescanPresetLocations);
-	FEATURE_RENDER_COMMAND("selectPresetLocation",
+	FEATURE_COMMAND("selectPresetLocation",
 		"Selects a discovered ENB preset location and hot-swaps to it -- the same code path as picking it from the dropdown (reloads settings, reapplies effects, no restart). Params: root (string, must match a listPresetLocations root value).",
 		CommandSelectPresetLocation);
 	FEATURE_QUERY("getSettingValue",
@@ -617,10 +617,10 @@ void Effects11::RegisterUxActions()
 	FEATURE_COMMAND("setBoolSetting",
 		"Sets a bool ini-backed setting's value, the same code path as clicking its checkbox -- does not persist until saveAndApply/save runs. Params: key (string), category (string, e.g. 'GLOBAL'), value (bool).",
 		CommandSetBoolSetting);
-	FEATURE_RENDER_COMMAND("saveAndApply",
+	FEATURE_COMMAND("saveAndApply",
 		"Saves all Effects11 settings and effect ini files to disk, then reloads settings and recompiles the current preset effects on the render thread. Params: none.",
 		CommandSaveAndApply);
-	FEATURE_RENDER_COMMAND("loadAndApply",
+	FEATURE_COMMAND("loadAndApply",
 		"Reloads all Effects11 settings from disk and recompiles the current preset effects on the render thread. Params: none.",
 		CommandLoadAndApply);
 	FEATURE_QUERY("getWeatherState",
