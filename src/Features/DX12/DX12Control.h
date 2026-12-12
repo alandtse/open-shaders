@@ -17,7 +17,7 @@ struct DX12Control final : Feature
 	std::string GetShortName() override { return "DX12"; }
 	std::string_view GetCategory() const override { return FeatureCategories::kDX12; }
 	bool IsCore() const override { return true; }
-	bool IsDisabledByDefault() const override { return true; }
+	bool AllowsPresetBootPreference() const override { return false; }
 	bool HasCustomBootUI() const override { return true; }
 	bool HasAnyPendingRestart() const override;
 	bool SupportsVR() override { return false; }

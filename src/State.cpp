@@ -613,7 +613,7 @@ static json BuildPresetBootSettings()
 			continue;
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto preference = pack->disableAtBoot.find(feature->GetShortName());
-			if (!feature->IsAlwaysEnabled() && preference != pack->disableAtBoot.end())
+			if (!feature->IsAlwaysEnabled() && feature->AllowsPresetBootPreference() && preference != pack->disableAtBoot.end())
 				result[feature->GetShortName()] = preference->second;
 		}
 	}

@@ -205,9 +205,12 @@ def default_disabled_features(source_root: Path) -> set:
     out = set()
     for ini_path in sorted((source_root / "features").glob("*/Shaders/Features/*.ini")):
         content = ini_path.read_text(encoding="utf-8-sig", errors="replace")
-        if stage_from_content(content) != STAGE_RELEASE and not re.search(
+        boot_disabled = re.search(
+            r"^[ \t]*EnableAtBoot[ \t]*=[ \t]*(?:false|0|no|off)(?=[ \t\r\n;#]|$)", content, re.I | re.M
+        )
+        if boot_disabled or (stage_from_content(content) != STAGE_RELEASE and not re.search(
             r"^[ \t]*EnableAtBoot[ \t]*=[ \t]*(?:true|1|yes|on)(?=[ \t\r\n;#]|$)", content, re.I | re.M
-        ):
+        )):
             out.add(ini_path.stem)
     return out
 
