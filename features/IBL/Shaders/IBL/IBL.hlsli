@@ -97,35 +97,28 @@ namespace ImageBasedLighting
 	// Ratio / settings helpers
 	// ============================================================================
 
-	/// Compute ratio between DALC and IBL for brightness/color matching.
-	float3 GetIBLRatio()
+	/// DALC-to-IBL matching ratio. Modes 2-3 skip the env dispatch that caches it, so compute it live.
+	float3 GetCachedIBLRatio()
 	{
 		const float dalcAmount = SharedData::iblSettings.DALCAmount;
-		float3 matchedRatio = 1.0f.xxx;
+		float3 iblRatio = 1.0f.xxx;
+
 		[branch] if (dalcAmount != 0.0f)
 		{
-			float3 dalc0 = Color::Ambient(SharedData::GetAmbient(0.f));
-
-			sh2 iblSHR = EnvIBLTexture.Load(int3(0, 0, 0));
-			sh2 iblSHG = EnvIBLTexture.Load(int3(1, 0, 0));
-			sh2 iblSHB = EnvIBLTexture.Load(int3(2, 0, 0));
-
-			float colorR = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHR, float3(0, 0, 0));
-			float colorG = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHG, float3(0, 0, 0));
-			float colorB = SphericalHarmonics::SHHallucinateZH3Irradiance(iblSHB, float3(0, 0, 0));
-			float3 ibl0 = max(0, float3(colorR, colorG, colorB) / Math::PI);
-
-			if (SharedData::iblSettings.DALCMode == 1) {
-				float3 ratio = dalc0 / max(ibl0, 0.001);
-				matchedRatio = lerp(1.0, ratio, dalcAmount);
-			} else {
-				float dalcLum = Color::RGBToLuminance(dalc0);
-				float iblLum = Color::RGBToLuminance(ibl0);
-				float ratio = (iblLum > 0.001) ? (dalcLum / iblLum) : 1.0;
-				matchedRatio = lerp(1.0, ratio, dalcAmount);
+			[branch] if (SharedData::iblSettings.DALCMode >= 2)
+			{
+				float dalcLuminance = Color::RGBToLuminance(Color::Ambient(SharedData::GetAmbient(0.0f)));
+				float iblLuminance = Color::RGBToLuminance(max(0, GetEnvIBL(0.0f)));
+				float ratio = iblLuminance > 0.001f ? dalcLuminance / iblLuminance : 1.0f;
+				iblRatio = lerp(1.0f, ratio, dalcAmount);
+			}
+			else
+			{
+				iblRatio = EnvIBLTexture.Load(int3(3, 0, 0)).xyz;
 			}
 		}
-		return matchedRatio;
+
+		return iblRatio;
 	}
 
 	// ============================================================================
@@ -134,8 +127,8 @@ namespace ImageBasedLighting
 
 	float3 GetEnvIBLColor(float3 rayDir)
 	{
-		float3 ratio = GetIBLRatio();
-		return Color::Saturation(GetEnvIBL(rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * ratio;
+		float3 iblRatio = GetCachedIBLRatio();
+		return Color::Saturation(GetEnvIBL(rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * iblRatio;
 	}
 
 	float3 GetSkyIBLColor(float3 rayDir)
@@ -275,7 +268,7 @@ namespace ImageBasedLighting
 									   dot(EnvIBLTexture.Load(int3(0, 0, 0)), phase),
 									   dot(EnvIBLTexture.Load(int3(1, 0, 0)), phase),
 									   dot(EnvIBLTexture.Load(int3(2, 0, 0)), phase)));
-		envColor = Color::Saturation(envColor, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * GetIBLRatio();
+		envColor = Color::Saturation(envColor, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * GetCachedIBLRatio();
 		float3 skyColor = 0.0;
 		if (!SharedData::InInterior) {
 			skyColor = max(0.0, float3(

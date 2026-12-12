@@ -184,7 +184,7 @@ void State::BindVertexPermutationData(const RE::BSShader* a_shader)
 
 	const auto shaderType = a_shader->shaderType.get();
 	if (shaderType != RE::BSShader::Type::Lighting && shaderType != RE::BSShader::Type::Utility &&
-		shaderType != RE::BSShader::Type::Grass && shaderType != RE::BSShader::Type::Sky)
+		shaderType != RE::BSShader::Type::Grass && shaderType != RE::BSShader::Type::Sky && shaderType != RE::BSShader::Type::Water)
 		return;
 
 	ID3D11Buffer* buffers[] = {
@@ -202,7 +202,7 @@ void State::BindSharedDataCS(ID3D11DeviceContext* a_context, bool a_withFeatureD
 	a_context->CSSetConstantBuffers(kSharedDataRegister, a_withFeatureData ? ARRAYSIZE(buffers) : 1, buffers);
 }
 
-void State::Draw()
+void State::Draw(bool a_isCompute)
 {
 	TracyZones::Count(TracyZones::Family::StateDraw);
 	CS_DRAW_ZONE("State::Draw");
@@ -270,7 +270,8 @@ void State::Draw()
 			}
 		}
 
-		if (currentShader)
+		// SetDirtyStates also runs for dispatches, and currentShader keeps the last graphics technique
+		if (currentShader && !a_isCompute)
 			Feature::ApplyDrawHooks();
 
 		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
@@ -2358,6 +2359,7 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 					a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask;
 				}
 
+				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
 
 				if (deferred->deferredPass || a_forceDeferred)
@@ -2569,20 +2571,22 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		const auto shaderManager = globals::game::smState;
 		const RE::NiTransform& dalcTransform = shaderManager->directionalAmbientTransform;
 
-		auto shadowSceneNode = shaderManager->shadowSceneNode[0];
-		auto dirLight = skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get());
+		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
+		data.DirLightDirection = float4{ 0.0f, 0.0f, 1.0f, 0.0f };
+		const auto* sunLight = shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
+		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
+			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
+			data.DirLightColor = float4{ lightRuntimeData.diffuse.red, lightRuntimeData.diffuse.green, lightRuntimeData.diffuse.blue, 1.0f };
+			data.DirLightColor *= lightRuntimeData.fade;
 
-		auto& lightRuntimeData = dirLight->GetLightRuntimeData();
-		data.DirLightColor = float4{ lightRuntimeData.diffuse.red, lightRuntimeData.diffuse.green, lightRuntimeData.diffuse.blue, 1.0f };
-		data.DirLightColor *= lightRuntimeData.fade;
+			if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
+				data.DirLightColor *= imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
+			}
 
-		if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
-			data.DirLightColor *= imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
+			const auto& direction = dirLight->GetWorldDirection();
+			data.DirLightDirection = float4{ -direction.x, -direction.y, -direction.z, 0.0f };
+			data.DirLightDirection.Normalize();
 		}
-
-		const auto& direction = dirLight->GetWorldDirection();
-		data.DirLightDirection = float4{ -direction.x, -direction.y, -direction.z, 0.0f };
-		data.DirLightDirection.Normalize();
 
 		data.CameraData = Util::GetCameraData();
 		data.BufferDim = float4{ screenSize.x, screenSize.y, 1.0f / screenSize.x, 1.0f / screenSize.y };

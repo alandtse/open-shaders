@@ -294,6 +294,23 @@ namespace ShadowCasterManager
 		return a_amplitude > 0.0f && a_x * a_x + a_y * a_y + a_z * a_z <= reach * reach;
 	}
 
+	/// True when a split shadow's bake is still close enough: the light's rest spot to the bake's while judged at rest, else the
+	/// live shadow origin to the pose the bake was drawn from.
+	template <class Point>
+	inline bool SplitBakeWithin(bool a_atRest, const Point& a_live, const Point& a_rest, const Point& a_bakePos, const Point& a_bakeRest,
+		float a_toleranceSq) noexcept
+	{
+		return (a_atRest ? a_rest.GetSquaredDistance(a_bakeRest) : a_live.GetSquaredDistance(a_bakePos)) <= a_toleranceSq;
+	}
+
+	/// Screen pixels a cached shadow's edge moves when its flame drifts by a_drift: an edge on a receiver moves by the drift x
+	/// (receiver - occluder) / occluder, taken with the receiver at the light's radius and the occluder at a_nearOccluder.
+	inline float WarpEdgeShiftPx(float a_drift, float a_radius, float a_nearOccluder, float a_focalPx, float a_eyeDistance) noexcept
+	{
+		const float leverage = std::max(1.0f, (a_radius - a_nearOccluder) / a_nearOccluder);
+		return a_drift * leverage * a_focalPx / a_eyeDistance;
+	}
+
 	/// Share of its brightest radius a flicker or pulse can take from an inverse-square light, whose radius follows the square
 	/// root of a fade the flicker scales down by up to the Light record's intensity amplitude.
 	inline float FlickerRadiusBand(float a_intensityAmplitude) noexcept
@@ -317,6 +334,55 @@ namespace ShadowCasterManager
 	inline float FlickerRadiusTolerance(float a_band, float a_floor) noexcept
 	{
 		return std::max(a_floor, std::min(a_band / (1.0f - a_band), kMaxFlickerRadiusTolerance));
+	}
+
+	/// Smallest reach from its rest spot a flickering light's cached bake serves; unlimited for a light that does not flicker.
+	inline float SteadyBakeReach(float a_bakeRadius, float a_band, float a_movementAmplitude, float a_toleranceFloor) noexcept
+	{
+		if (a_band <= 0.0f && a_movementAmplitude <= 0.0f)
+			return std::numeric_limits<float>::max();
+		const float dimmest = a_band > 0.0f ? a_bakeRadius * (1.0f - FlickerRadiusTolerance(a_band, a_toleranceFloor)) : a_bakeRadius;
+		return dimmest - a_movementAmplitude * kFlickerReachPerAmplitude;
+	}
+
+	/// A sphere in world space: a caster's bound, or the reach of a light where it stands.
+	template <class Point>
+	struct Sphere
+	{
+		Point center{};
+		float radius = 0.0f;
+
+		bool Meets(const Sphere& a_other) const noexcept
+		{
+			return center.GetDistance(a_other.center) <= radius + a_other.radius;
+		}
+	};
+
+	/// A still caster only some moments of a flickering light reach, and its hash.
+	template <class Point>
+	struct RimCaster
+	{
+		Sphere<Point> bound;
+		uint64_t hash;
+	};
+
+	/// Summed hash of the rim casters both the bake's and the live reach meet, so a baked and a live rim of the same casters
+	/// match at any flicker.
+	template <class Point>
+	inline uint64_t SharedRimHash(const std::vector<RimCaster<Point>>& a_rim, const Sphere<Point>& a_bake, const Sphere<Point>& a_live) noexcept
+	{
+		uint64_t sum = 0;
+		for (const auto& caster : a_rim)
+			if (caster.bound.Meets(a_bake) && caster.bound.Meets(a_live))
+				sum += caster.hash;
+		return sum;
+	}
+
+	/// True when the live reach misses a baked rim caster, so this redraw cannot tell whether it is still there.
+	template <class Point>
+	inline bool RimPastReach(const std::vector<RimCaster<Point>>& a_bakedRim, const Sphere<Point>& a_live) noexcept
+	{
+		return std::ranges::any_of(a_bakedRim, [&a_live](const auto& caster) { return !caster.bound.Meets(a_live); });
 	}
 
 	// The tile class ladder, shared by the coverage classifier below and the

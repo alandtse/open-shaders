@@ -155,6 +155,7 @@ void SkySync::LoadSettings(json& o_json)
 
 void SkySync::SaveSettings(json& o_json)
 {
+	const std::scoped_lock lock(worldspaceListMutex);
 	o_json = settings;
 }
 
