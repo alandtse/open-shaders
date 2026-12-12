@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/MathUtils.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -23,7 +25,7 @@ namespace WindStorm
 	[[nodiscard]] inline float Approach(float a_value, float a_target, float a_frameTime) noexcept
 	{
 		const float step = std::isfinite(a_frameTime) ? std::max(a_frameTime, 0.0f) : 0.0f;
-		return a_value + (a_target - a_value) * (1.0f - std::exp(-step / kBlendSeconds));
+		return a_value + (a_target - a_value) * Util::ExpBlend(step, kBlendSeconds);
 	}
 
 	/** @brief Storms raise how much of the field gusts (more and longer gusts) and how hard they hit. */

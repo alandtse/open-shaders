@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "../WindStorm.h"
+
 struct WindSettings
 {
 	struct GrassWindSpringQualityRange
@@ -86,6 +88,7 @@ namespace WindSettingsLimits
 	inline constexpr float kWindFieldGustCrosswindScaleMax = 65536.0f;
 	inline constexpr float kWindFieldGustAmplitudeMin = 0.0f;
 	inline constexpr float kWindFieldGustAmplitudeMax = 1.0f;
+	inline constexpr float kWindFieldTestGustAmplitudeMax = kWindFieldGustAmplitudeMax * (1.0f + WindStorm::kStormAmplitudeGain);
 	inline constexpr float kWindFieldGustAdvectionMultiplierMin = 0.0f;
 	inline constexpr float kWindFieldGustAdvectionMultiplierMax = 8.0f;
 	inline constexpr float kWindFieldGustCoverageMin = 0.0f;

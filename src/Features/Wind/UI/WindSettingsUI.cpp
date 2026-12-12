@@ -483,7 +483,7 @@ void Wind::DrawTreeWindTestSettings()
 		kWindFieldGustScaleMin, kWindFieldGustScaleMax, "%.0f units",
 		ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 	ImGui::SliderFloat(T(TKEY("tree_wind_test_amplitude"), "Gust Amplitude"), &runtimeState.treeWindTest.gustAmplitude,
-		kWindFieldGustAmplitudeMin, kWindFieldGustAmplitudeMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		kWindFieldGustAmplitudeMin, kWindFieldTestGustAmplitudeMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
 	ImGui::TreePop();
 }

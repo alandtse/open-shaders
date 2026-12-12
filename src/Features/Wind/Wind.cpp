@@ -229,7 +229,7 @@ void Wind::SetTreeWindTestEnabled(bool a_enabled)
 		runtimeState.treeWindTest.gustScale = Util::ClampFinite(windFieldTuning.gustScale,
 			kWindFieldGustScaleMin, kWindFieldGustScaleMax, settings.windFieldGustScale);
 		runtimeState.treeWindTest.gustAmplitude = Util::ClampFinite(windFieldTuning.gustAmplitude,
-			kWindFieldGustAmplitudeMin, kWindFieldGustAmplitudeMax, settings.windFieldGustAmplitude);
+			kWindFieldGustAmplitudeMin, kWindFieldTestGustAmplitudeMax, settings.windFieldGustAmplitude);
 		runtimeState.treeWindTest.gustAdvectionMultiplier = Util::ClampFinite(
 			windFieldTuning.gustAdvectionMultiplier,
 			kWindFieldGustAdvectionMultiplierMin, kWindFieldGustAdvectionMultiplierMax, settings.windFieldGustAdvectionMultiplier);
@@ -286,7 +286,7 @@ json Wind::GetDiagnostics()
 
 void Wind::RegisterUxActions()
 {
-	FEATURE_COMMAND("setStormResponse",
+	FEATURE_RENDER_COMMAND("setStormResponse",
 		"Set how weather storminess shapes wind. Optional args: strength (0-1, 0 disables storm gusts) and grassRipple (0-1, share of grass ripple left between gusts in a full storm).",
 		[](Feature* feature, const json& args) {
 			auto* wind = static_cast<Wind*>(feature);
@@ -416,7 +416,7 @@ void Wind::RegisterUxActions()
 	FEATURE_COMMAND("revertTreeWindRules", "Revert live tree wind edits made since the JSON was loaded or saved.",
 		[](Feature*, const json&) { TreeWindPatcher::RevertUnsavedChanges(); });
 	FEATURE_COMMAND("setTreeWindTestConditions",
-		"Set runtime-only tree wind test conditions. Optional params: enabled (boolean), speed (0-2), gustScale (128-16384), gustAmplitude (0-1), gustAdvectionMultiplier (0-8).",
+		"Set runtime-only tree wind test conditions. Optional params: enabled (boolean), speed (0-2), gustScale (128-16384), gustAmplitude (0-1.75), gustAdvectionMultiplier (0-8).",
 		[](Feature* feature, const json& args) {
 			auto* utility = static_cast<Wind*>(feature);
 			if (args.contains("enabled") && args["enabled"].is_boolean())
@@ -428,7 +428,7 @@ void Wind::RegisterUxActions()
 					kWindFieldGustScaleMin, kWindFieldGustScaleMax, utility->runtimeState.treeWindTest.gustScale);
 			if (args.contains("gustAmplitude") && args["gustAmplitude"].is_number())
 				utility->runtimeState.treeWindTest.gustAmplitude = Util::ClampFinite(args["gustAmplitude"].get<float>(),
-					kWindFieldGustAmplitudeMin, kWindFieldGustAmplitudeMax, utility->runtimeState.treeWindTest.gustAmplitude);
+					kWindFieldGustAmplitudeMin, kWindFieldTestGustAmplitudeMax, utility->runtimeState.treeWindTest.gustAmplitude);
 			if (args.contains("gustAdvectionMultiplier") && args["gustAdvectionMultiplier"].is_number())
 				utility->runtimeState.treeWindTest.gustAdvectionMultiplier = Util::ClampFinite(args["gustAdvectionMultiplier"].get<float>(),
 					kWindFieldGustAdvectionMultiplierMin, kWindFieldGustAdvectionMultiplierMax,

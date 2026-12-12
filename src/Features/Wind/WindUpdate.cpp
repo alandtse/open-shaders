@@ -82,6 +82,9 @@ namespace
 
 void Wind::UpdateStorminess(float a_frameTime)
 {
+	// The tree wind test holds the weather it captured.
+	if (runtimeState.treeWindTest.enabled)
+		return;
 	const float target = GetSkyStorminess(globals::game::sky);
 	windStorminess = snapWindStorminess ? target : WindStorm::Approach(windStorminess, target, a_frameTime);
 	snapWindStorminess = false;
@@ -92,9 +95,10 @@ void Wind::Reset()
 	const bool gamePaused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float frameTime = gamePaused ? 0.0f : std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
 	UpdateStorminess(frameTime);
-	const float storm = runtimeState.treeWindTest.enabled ? 0.0f : windStorminess * settings.windFieldStormStrength;
+	const float storm = windStorminess * settings.windFieldStormStrength;
 	const auto gusts = WindStorm::ShapeGusts({ settings.windFieldGustCoverage, GetEffectiveWindGustAmplitude() }, storm);
-	windFieldTuning.gustAmplitude = gusts.amplitude;
+	// The test amplitude was captured with the storm gain already applied.
+	windFieldTuning.gustAmplitude = runtimeState.treeWindTest.enabled ? GetEffectiveWindGustAmplitude() : gusts.amplitude;
 	windFieldTuning.gustScale = GetEffectiveWindGustScale();
 	windFieldTuning.frontAspectRatio =
 		settings.windFieldGustCrosswindScale / windFieldTuning.gustScale;
