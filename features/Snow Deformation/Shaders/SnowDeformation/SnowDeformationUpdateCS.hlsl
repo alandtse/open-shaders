@@ -33,9 +33,9 @@ float FractalNoise(float2 worldPosition, float wavelength)
 {
 	const float2x2 turn = float2x2(0.7986, -0.6018, 0.6018, 0.7986);
 	float2 position = worldPosition / wavelength;
-	float noise = SDValueNoise(position);
+	float noise = SDFootprintNoise(position);
 	position = mul(turn, position) * 2.03;
-	noise += 0.5 * SDValueNoise(position);
+	noise += 0.5 * SDFootprintNoise(position);
 	return noise * (2.0 / 1.5) - 1.0;
 }
 

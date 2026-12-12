@@ -290,15 +290,40 @@ namespace Random
 		return float(iqint3(asuint(cell))) * (1.0f / 4294967296.0f);
 	}
 
-	/** @brief Interpolates cell noise with cubic smoothing weights. */
-	float ValueNoise2D(float2 p)
+	/** @brief Lattice corners (00, 10, 01, 11) around a point and their cubic blend weights. */
+	struct NoiseCell
 	{
-		int2 cell = int2(floor(p));
-		float2 fr = p - cell;
-		fr = fr * fr * (3.0 - 2.0 * fr);
-		float lower = lerp(CellNoise2D(cell), CellNoise2D(cell + int2(1, 0)), fr.x);
-		float upper = lerp(CellNoise2D(cell + int2(0, 1)), CellNoise2D(cell + int2(1, 1)), fr.x);
-		return lerp(lower, upper, fr.y);
+		int4 x;
+		int4 y;
+		float2 weight;
+	};
+
+	/** @brief Finds the corners around p. mask wraps the lattice: a power-of-two period minus one. */
+	NoiseCell ValueNoiseCell(float2 p, int mask = -1)
+	{
+		const float2 base = floor(p);
+		const float2 f = p - base;
+		const int2 cell = int2(base);
+		NoiseCell result;
+		result.x = (cell.x + int4(0, 1, 0, 1)) & mask;
+		result.y = (cell.y + int4(0, 0, 1, 1)) & mask;
+		result.weight = f * f * (3.0 - 2.0 * f);
+		return result;
+	}
+
+	/** @brief Blends one value per corner, in NoiseCell order. */
+	float BlendNoiseCell(float4 values, float2 weight)
+	{
+		return lerp(lerp(values.x, values.y, weight.x), lerp(values.z, values.w, weight.x), weight.y);
+	}
+
+	/** @brief Interpolates cell noise with cubic smoothing weights. */
+	float ValueNoise2D(float2 p, int mask = -1)
+	{
+		const NoiseCell c = ValueNoiseCell(p, mask);
+		const float4 values = float4(CellNoise2D(int2(c.x.x, c.y.x)), CellNoise2D(int2(c.x.y, c.y.y)),
+			CellNoise2D(int2(c.x.z, c.y.z)), CellNoise2D(int2(c.x.w, c.y.w)));
+		return BlendNoiseCell(values, c.weight);
 	}
 
 	// Skip cells whose bounds cannot contain a closer feature.
