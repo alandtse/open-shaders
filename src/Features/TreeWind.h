@@ -107,8 +107,8 @@ public:
 	struct Hooks;
 
 private:
-	/** @brief How stormy a weather is, 0 calm to 1 storm: the larger of its type and its own wind speed. */
-	float GetStorminess(const RE::TESWeather* a_weather) const;
+	/** @brief How stormy the sky's weather is, 0 calm to 1 storm, with this feature's weights. */
+	float GetStorminess(const RE::Sky& a_sky) const;
 
 	std::unique_ptr<ConstantBuffer> windOnCB;
 	std::unique_ptr<ConstantBuffer> windOffCB;
