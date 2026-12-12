@@ -132,6 +132,7 @@ add_executable(
     test_unifiedpresets.cpp
     test_weatherstorm.cpp
     test_windfield.cpp
+    test_windstorm.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp

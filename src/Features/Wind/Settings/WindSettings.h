@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "../WindStorm.h"
+
 struct WindSettings
 {
 	struct GrassWindSpringQualityRange
@@ -29,6 +31,7 @@ struct WindSettings
 	float windFieldGustAdvectionMultiplier = 0.93f;
 	std::array<float, 3> windFieldGustAdvectionResponse{ 0.20f, 0.50f, 0.75f };
 	float windFieldGustCoverage = 0.50f;
+	float windFieldStormStrength = 1.0f;
 	float windFieldGustEdgeSoftness = 0.31f;
 	bool enableWindFieldGustDistortion = true;
 	float windFieldGustDistortionStrength = 1.0f;
@@ -57,6 +60,7 @@ struct WindSettings
 	float grassWindFlutterFrequency = 1.0f;
 	float grassWindFlutterGustInfluence = 2.0f;
 	float grassWindFlutterWaveScale = 2.0f;
+	float grassWindStormRipple = 0.30f;
 	std::array<float, 3> grassWindFlutterAmplitudeResponse{ 1.0f, 1.5f, 2.0f };
 };
 
@@ -84,10 +88,15 @@ namespace WindSettingsLimits
 	inline constexpr float kWindFieldGustCrosswindScaleMax = 65536.0f;
 	inline constexpr float kWindFieldGustAmplitudeMin = 0.0f;
 	inline constexpr float kWindFieldGustAmplitudeMax = 1.0f;
+	inline constexpr float kWindFieldTestGustAmplitudeMax = kWindFieldGustAmplitudeMax * (1.0f + WindStorm::kStormAmplitudeGain);
 	inline constexpr float kWindFieldGustAdvectionMultiplierMin = 0.0f;
 	inline constexpr float kWindFieldGustAdvectionMultiplierMax = 8.0f;
 	inline constexpr float kWindFieldGustCoverageMin = 0.0f;
 	inline constexpr float kWindFieldGustCoverageMax = 1.0f;
+	inline constexpr float kWindFieldStormStrengthMin = 0.0f;
+	inline constexpr float kWindFieldStormStrengthMax = 1.0f;
+	inline constexpr float kGrassWindStormRippleMin = 0.0f;
+	inline constexpr float kGrassWindStormRippleMax = 1.0f;
 	inline constexpr float kWindFieldGustEdgeSoftnessMin = 0.0f;
 	inline constexpr float kWindFieldGustEdgeSoftnessMax = 1.0f;
 	inline constexpr float kWindFieldGustDistortionStrengthMin = 0.0f;

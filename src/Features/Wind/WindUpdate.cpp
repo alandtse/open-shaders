@@ -4,7 +4,9 @@
 #include <cmath>
 
 #include "Features/Wind/Trees/TreeWindPatcher.h"
+#include "Features/Wind/WindStorm.h"
 #include "Globals.h"
+#include "Utils/WeatherStorm.h"
 
 namespace
 {
@@ -19,6 +21,14 @@ namespace
 		       std::isfinite(a_source.decayTime) && std::isfinite(a_source.collisionRadius) &&
 		       std::isfinite(a_source.sideSpreadTangent) && std::isfinite(a_source.sideStrength) &&
 		       std::isfinite(a_source.verticalScale) && std::isfinite(a_source.falloffWidth);
+	}
+
+	float GetSkyStorminess(const RE::Sky* a_sky)
+	{
+		// Interiors keep the last exterior weather, so only a full sky counts.
+		if (!a_sky || a_sky->mode.get() != RE::Sky::Mode::kFull)
+			return 0.0f;
+		return Util::WeatherStorm::Of(*a_sky);
 	}
 
 	struct WindSelection
@@ -70,14 +80,30 @@ namespace
 	}
 }
 
+void Wind::UpdateStorminess(float a_frameTime)
+{
+	// The tree wind test holds the weather it captured.
+	if (runtimeState.treeWindTest.enabled)
+		return;
+	const float target = GetSkyStorminess(globals::game::sky);
+	windStorminess = snapWindStorminess ? target : WindStorm::Approach(windStorminess, target, a_frameTime);
+	snapWindStorminess = false;
+}
+
 void Wind::Reset()
 {
-	windFieldTuning.gustAmplitude = GetEffectiveWindGustAmplitude();
+	const bool gamePaused = globals::game::ui && globals::game::ui->GameIsPaused();
+	const float frameTime = gamePaused ? 0.0f : std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
+	UpdateStorminess(frameTime);
+	const float storm = windStorminess * settings.windFieldStormStrength;
+	const auto gusts = WindStorm::ShapeGusts({ settings.windFieldGustCoverage, GetEffectiveWindGustAmplitude() }, storm);
+	// The test amplitude was captured with the storm gain already applied.
+	windFieldTuning.gustAmplitude = runtimeState.treeWindTest.enabled ? GetEffectiveWindGustAmplitude() : gusts.amplitude;
 	windFieldTuning.gustScale = GetEffectiveWindGustScale();
 	windFieldTuning.frontAspectRatio =
 		settings.windFieldGustCrosswindScale / windFieldTuning.gustScale;
 	windFieldTuning.gustAdvectionMultiplier = GetEffectiveWindGustAdvectionMultiplier();
-	const float gustThreshold = 1.0f - settings.windFieldGustCoverage;
+	const float gustThreshold = 1.0f - gusts.coverage;
 	const float gustHalfSoftness = settings.windFieldGustEdgeSoftness * 0.5f;
 	windFieldTuning.contrastLow = std::clamp(gustThreshold - gustHalfSoftness, 0.0f, 1.0f);
 	windFieldTuning.contrastHigh = std::clamp(gustThreshold + gustHalfSoftness, 0.0f, 1.0f);
@@ -86,8 +112,6 @@ void Wind::Reset()
 	                                         0.0f;
 	windFieldTuning.distortionScale = settings.windFieldGustDistortionScale;
 	windFieldTuning.distortionSpeed = settings.windFieldGustDistortionSpeed;
-	const bool gamePaused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const float frameTime = gamePaused ? 0.0f : std::max(RE::GetSecondsSinceLastFrame(), 0.0f);
 	UpdateWindEffects(frameTime);
 	AdvanceWindHistory(frameTime);
 	UpdateWeatherWind();

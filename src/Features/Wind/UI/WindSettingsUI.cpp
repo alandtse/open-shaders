@@ -181,6 +181,7 @@ void Wind::DrawWindFieldSettings()
 	ImGui::Text("%s: %.2f", T(TKEY("wind_field_weather_wind"), "Weather Wind"), weatherWindSpeed);
 	ImGui::Text("%s: %.2f", T(TKEY("wind_field_local_wind"), "Local Wind"), localWindSpeed);
 	ImGui::Text("%s: %+.2f", T(TKEY("wind_field_ambient_gust"), "Ambient Gust"), ambientGust);
+	ImGui::Text("%s: %.2f", T(TKEY("wind_field_storminess"), "Storminess"), windStorminess);
 	ImGui::Text("%s: %.2f units/s", T(TKEY("wind_field_advection_speed_readout"), "Advection Speed"),
 		windFieldAdvectionSpeed);
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -254,6 +255,11 @@ void Wind::DrawWindFieldSettings()
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("wind_field_gust_amplitude_tooltip"),
 				"Fractional velocity deviation around the mean; 0.35 produces a 0.65x to 1.35x range."));
+		ImGui::SliderFloat(T(TKEY("wind_field_storm_strength"), "Storm Response"), &settings.windFieldStormStrength,
+			kWindFieldStormStrengthMin, kWindFieldStormStrengthMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_field_storm_strength_tooltip"),
+				"How strongly rain, snow, clouds and windy weather add gusts. Storms bring more, longer and harder gusts; clear weather is unchanged. 0 turns it off."));
 		const auto& tuning = windFieldTuning;
 		ImGui::Text("Base advection %.2f units/s at wind speed 1.0, front aspect %.2f",
 			tuning.gustAdvectionBaseSpeed, tuning.frontAspectRatio);
@@ -477,7 +483,7 @@ void Wind::DrawTreeWindTestSettings()
 		kWindFieldGustScaleMin, kWindFieldGustScaleMax, "%.0f units",
 		ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 	ImGui::SliderFloat(T(TKEY("tree_wind_test_amplitude"), "Gust Amplitude"), &runtimeState.treeWindTest.gustAmplitude,
-		kWindFieldGustAmplitudeMin, kWindFieldGustAmplitudeMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		kWindFieldGustAmplitudeMin, kWindFieldTestGustAmplitudeMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
 	ImGui::TreePop();
 }
@@ -922,6 +928,11 @@ void Wind::DrawGrassWindSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("grass_wind_flutter_wave_scale_tooltip"),
 			"Controls the spatial density of traveling flutter waves without changing gust travel distance. Lower values produce broader, more widely spaced waves so nearby grass flutters together; higher values produce smaller, more numerous waves that vary more rapidly across the landscape."));
+	ImGui::SliderFloat(T(TKEY("grass_wind_storm_ripple"), "Storm Ripple"), &settings.grassWindStormRipple,
+		kGrassWindStormRippleMin, kGrassWindStormRippleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("grass_wind_storm_ripple_tooltip"),
+			"How much ambient flutter is left in a full storm. 1 leaves it unchanged; lower values make storm grass lean with the gusts and ripple less."));
 	const char* flutterAmplitudeResponseLabels[]{
 		T(TKEY("grass_wind_flutter_amplitude_low"), "Low Wind Flutter (0.1)"),
 		T(TKEY("grass_wind_flutter_amplitude_medium"), "Medium Wind Flutter (0.5)"),
