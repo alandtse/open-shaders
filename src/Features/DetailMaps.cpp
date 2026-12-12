@@ -406,13 +406,13 @@ void DetailMaps::SetupResources()
 
 void DetailMaps::RegisterUxActions()
 {
-	FEATURE_RENDER_COMMAND("reload", "Reread the Detail Maps rules and sets, like the Reload Rules and Sets button.", [](Feature* a_self, const json&) {
+	FEATURE_COMMAND("reload", "Reread the Detail Maps rules and sets, like the Reload Rules and Sets button.", [](Feature* a_self, const json&) {
 		static_cast<DetailMaps*>(a_self)->Reload();
 	});
 	FEATURE_COMMAND("openPackPage", "Open the Detailed Maps Nexus page, like the Get Detailed Maps button.", [](Feature*, const json&) {
 		Util::FileHelpers::OpenWithShell(PackUrl);
 	});
-	FEATURE_RENDER_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws and rule matches last frame (0 once warm), and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
+	FEATURE_QUERY("status", "Return the loaded set and rule counts, rule errors, detail draws and rule matches last frame (0 once warm), and whether the pack is missing.", [](const Feature* a_self, const json&) -> json {
 		return static_cast<const DetailMaps*>(a_self)->BuildStatus();
 	});
 }

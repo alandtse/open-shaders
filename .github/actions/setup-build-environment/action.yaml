@@ -233,6 +233,7 @@ runs:
               echo "VCPKG_BINARY_SOURCES=clear;files,${{ github.workspace }}/vcpkg_binary_cache,readwrite" >> "$GITHUB_ENV"
 
         - name: Cache vcpkg binary packages (trusted, restore + save)
+          id: vcpkg_binpkgs
           if: steps.trust.outputs.trusted == 'true'
           uses: actions/cache@v5
           with:
@@ -249,6 +250,15 @@ runs:
               key: ${{ runner.os }}-vcpkg-binpkgs-msvc${{ steps.msvc_version.outputs.version }}@${{ hashFiles('CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'extern/CommonLibSSE-NG/vcpkg.json') }}
               restore-keys: |
                   ${{ runner.os }}-vcpkg-binpkgs-msvc${{ steps.msvc_version.outputs.version }}@
+
+        # vcpkg archives only what it installs, so packages restored with the
+        # build directory would be missing from a binary cache saved under a new key.
+        - name: Reinstall vcpkg packages to fill a new binary cache
+          if: steps.trust.outputs.trusted == 'true' && steps.vcpkg_binpkgs.outputs.cache-hit != 'true'
+          shell: bash
+          env:
+              BUILD_DIR: ${{ inputs.build-dir }}
+          run: rm -rf "${BUILD_DIR:?}/vcpkg_installed"
 
         - name: Remove stale CMake cache if configuration changed
           shell: pwsh

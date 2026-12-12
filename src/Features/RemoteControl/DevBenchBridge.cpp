@@ -97,14 +97,13 @@ namespace
 		return storage.emplace_back(I18n::ExpandBrand(a_template)).c_str();
 	}
 
-	// Main thread only: the only features toggle may switch back on. One off for any other
+	// Render thread only: the only features toggle may switch back on. One off for any other
 	// reason was never loaded, or turned itself off during boot, and must stay off.
 	std::unordered_set<Feature*> g_toggledOffFeatures;
-	std::mutex g_featureSettingsMutex;
 
 	// Current render frame, used as a coarse "enqueued at" stamp so callers can poll
 	// `inspect kind=openshaders` until frame_count advances past it (i.e. a queued
-	// main-thread task has had at least one tick to run). Safe from any thread (atomic load).
+	// render task has had at least one tick to run). Safe from any thread (atomic load).
 	uint EnqueuedFrame()
 	{
 		return globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
@@ -146,75 +145,53 @@ namespace
 		a_write(a_sink, dumped.c_str());
 	}
 
-	bool QueueOnThread(std::function<void()> a_run, Util::DevBenchUx::ExecutionThread a_thread)
+	// SKSE tasks run on job threads alongside the frame, so bridge work queues onto the render thread.
+	bool QueueOnRenderThread(std::function<void()> a_run)
 	{
-		if (a_thread == Util::DevBenchUx::ExecutionThread::Render) {
-			if (!globals::menu)
-				return false;
-			globals::menu->RequestRenderTask(std::move(a_run));
-			return true;
-		}
-		auto* task = SKSE::GetTaskInterface();
-		if (!task)
+		if (!globals::menu)
 			return false;
-		task->AddTask(std::move(a_run));
+		globals::menu->RequestRenderTask(std::move(a_run));
 		return true;
 	}
 
-	json UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread a_thread)
+	json UnavailableRenderQueue()
 	{
-		return json{ { "error", a_thread == Util::DevBenchUx::ExecutionThread::Render ? "Menu render queue unavailable" : "SKSE task interface unavailable" } };
+		return json{ { "error", "Menu render queue unavailable" } };
 	}
 
-	// Run a task on its registered owner thread and return its result. Bridge handlers run on devbench's
+	// Run a task on the render thread and return its result. Bridge handlers run on devbench's
 	// listener thread; work that touches state the render/UI thread mutates (A/B fields, JSON
 	// snapshots, feature settings, capture triggers) must marshal or it races. Blocks the
-	// handler briefly, bounded so a stalled owner thread (e.g. mid-load) can't hang it.
+	// handler briefly, bounded so a stalled render thread (e.g. mid-load) can't hang it.
 	//
 	// The body may have SIDE EFFECTS (set/reset apply settings; capture triggers a frame), so a
 	// `cancelled` flag is checked at task entry: if we already gave up waiting, the task skips
 	// the body rather than mutating state after we reported a timeout. shared_ptr state so a
 	// task that runs after we return doesn't dangle. (Best-effort: a task that starts exactly at
 	// the timeout boundary can still run — the flag eliminates the common stalled-thread case.)
-	json RunOnThread(std::function<json()> a_run, Util::DevBenchUx::ExecutionThread a_thread)
+	json RunOnRenderThread(std::function<json()> a_run)
 	{
-		const std::string threadName = a_thread == Util::DevBenchUx::ExecutionThread::Render ? "render" : "main";
 		auto prom = std::make_shared<std::promise<json>>();
 		auto cancelled = std::make_shared<std::atomic<bool>>(false);
 		auto fut = prom->get_future();
-		const bool queued = QueueOnThread([prom, cancelled, threadName, run = std::move(a_run)]() {
+		const bool queued = QueueOnRenderThread([prom, cancelled, run = std::move(a_run)]() {
 			if (cancelled->load(std::memory_order_acquire))
 				return;  // handler already timed out and returned — don't run a side-effecting body late
 			try {
 				prom->set_value(run());
 			} catch (const std::exception& e) {
-				prom->set_value(json{ { "error", std::format("task threw on {} thread", threadName) }, { "detail", e.what() } });
+				prom->set_value(json{ { "error", "task threw on render thread" }, { "detail", e.what() } });
 			} catch (...) {
-				prom->set_value(json{ { "error", std::format("task threw on {} thread", threadName) }, { "detail", "non-std exception" } });
+				prom->set_value(json{ { "error", "task threw on render thread" }, { "detail", "non-std exception" } });
 			}
-		},
-			a_thread);
+		});
 		if (!queued)
-			return UnavailableTaskQueue(a_thread);
+			return UnavailableRenderQueue();
 		if (fut.wait_for(std::chrono::milliseconds(5000)) != std::future_status::ready) {
 			cancelled->store(true, std::memory_order_release);
-			return json{ { "error", std::format("{} thread did not run within 5000ms (mid-load?)", threadName) } };
+			return json{ { "error", "render thread did not run within 5000ms (mid-load?)" } };
 		}
 		return fut.get();
-	}
-
-	json RunOnMainThread(std::function<json()> a_run)
-	{
-		return RunOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Main);
-	}
-
-	json RunFeatureSettingsOnRenderThread(std::function<json()> a_run)
-	{
-		return RunOnThread([run = std::move(a_run)] {
-			const std::scoped_lock lock(g_featureSettingsMutex);
-			return run();
-		},
-			Util::DevBenchUx::ExecutionThread::Render);
 	}
 
 	// ---- feature: list / get / set / reset / toggle -----------------------------------
@@ -275,7 +252,7 @@ namespace
 		const std::string action = a_args.value("action", std::string("list"));
 
 		if (action == "list") {
-			return RunFeatureSettingsOnRenderThread([]() {
+			return RunOnRenderThread([]() {
 				// One guard for the whole listing: FeatureEntry diffs live settings bytes against
 				// boot values, which a scene override would otherwise report as a pending restart.
 				State::SettingsLayerGuard settingsLayerGuard;
@@ -292,7 +269,7 @@ namespace
 			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
 				return json{ { "error", "missing required boolean parameter 'enabled'" } };
 			const bool enabled = a_args["enabled"].get<bool>();
-			return RunFeatureSettingsOnRenderThread([shortName, action, enabled]() -> json {
+			return RunOnRenderThread([shortName, action, enabled]() -> json {
 				auto& features = Feature::GetFeatureList();
 				const auto target = std::ranges::find_if(features, [&shortName](Feature* feature) { return feature->GetShortName() == shortName; });
 				if (target == features.end())
@@ -311,7 +288,7 @@ namespace
 			if (!a_args.contains("enabled") || !a_args["enabled"].is_boolean())
 				return json{ { "error", "missing required boolean parameter 'enabled'" } };
 			const bool enabled = a_args["enabled"].get<bool>();
-			return RunFeatureSettingsOnRenderThread([shortName, enabled]() -> json {
+			return RunOnRenderThread([shortName, enabled]() -> json {
 				if (!UnifiedPresetCatalog::FindHandoffProvider(shortName))
 					return json{ { "error", "no preset provider can hand off this feature right now" }, { "shortName", shortName } };
 				if (!UnifiedPresetCatalog::GetSingleton().SetSceneControl(shortName, enabled))
@@ -337,26 +314,21 @@ namespace
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
 			if (target->IsAlwaysEnabled())
 				return json{ { "error", "feature is always enabled" }, { "shortName", shortName } };
-			auto* task = SKSE::GetTaskInterface();
-			if (!task)
-				return json{ { "error", "SKSE task interface unavailable" }, { "shortName", shortName } };
 			const uint frame = EnqueuedFrame();
 			// If `enabled` is omitted we flip the CURRENT value — but that read must happen on
-			// the main thread INSIDE the task: computing !target->loaded here on the listener
+			// the render thread INSIDE the task: computing !target->loaded here on the listener
 			// thread lets concurrent toggles all observe the same stale value and enqueue
 			// identical results. With an explicit `enabled`, apply it verbatim.
 			// Threading contract: Feature::loaded is a public flag the render pipeline reads
 			// per-frame via ForEachLoadedFeature without synchronization, hot-toggled by direct
-			// assignment — touch it ONLY on the main thread. The applied value is reported via
+			// assignment — touch it ONLY on the render thread. The applied value is reported via
 			// the openshaders.feature.changed event (authoritative; the response can't know an
 			// implicit flip's result synchronously).
 			const bool hasExplicit = a_args.contains("enabled");
 			const bool explicitVal = a_args.value("enabled", false);
-			task->AddTask([target, hasExplicit, explicitVal, shortName]() {
-				std::unique_lock lock(g_featureSettingsMutex);
+			const bool queued = QueueOnRenderThread([target, hasExplicit, explicitVal, shortName]() {
 				const bool applied = hasExplicit ? explicitVal : !target->loaded;
 				if (applied && !target->loaded && !g_toggledOffFeatures.contains(target)) {
-					lock.unlock();
 					if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 						const std::string payload = json{ { "shortName", shortName }, { "error", "feature was not loaded at boot; enable it at boot and restart" } }.dump();
 						dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
@@ -369,7 +341,6 @@ namespace
 				const bool wantsUnsupportedRuntime = applied && globals::game::isVR && !target->SupportsVR();
 				const bool devOverride = globals::state && globals::state->IsDeveloperMode();
 				if (wantsUnsupportedRuntime && !devOverride) {
-					lock.unlock();
 					if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 						const std::string payload = json{ { "shortName", shortName }, { "error", "feature does not support the current runtime; enable rejected" } }.dump();
 						dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
@@ -391,12 +362,13 @@ namespace
 					}
 					globals::shaderCache->ResetActiveShaderTracking();
 				}
-				lock.unlock();
 				if (auto* dvb = DevBenchAPI::GetDevBenchInterface001()) {
 					const std::string payload = json{ { "shortName", shortName }, { "enabled", applied } }.dump();
 					dvb->EmitEvent("openshaders.feature.changed", payload.c_str());
 				}
 			});
+			if (!queued)
+				return UnavailableRenderQueue();
 			json r{ { "action", "toggle" }, { "shortName", shortName }, { "queued", true }, { "enqueued_at_frame", frame } };
 			if (hasExplicit)
 				r["requested"] = explicitVal;  // implicit flip's result arrives via the event
@@ -409,7 +381,7 @@ namespace
 		// Resolve the loaded feature inside the queued action so toggles cannot stale a listener-side lookup.
 
 		if (action == "get") {
-			return RunFeatureSettingsOnRenderThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -423,7 +395,7 @@ namespace
 		// Live runtime stats (not persisted settings) via Feature::GetDiagnostics;
 		// see LightLimitFix for the reference override. Empty object if unimplemented.
 		if (action == "diagnostics") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -435,7 +407,7 @@ namespace
 		// via Feature::GetRuntimeFlags/SetRuntimeFlag; see LightLimitFix for
 		// the reference override. Empty object / false if unimplemented.
 		if (action == "runtimeGet") {
-			return RunOnMainThread([shortName]() -> json {
+			return RunOnRenderThread([shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -450,7 +422,7 @@ namespace
 				return json{ { "error", "missing required boolean parameter 'value'" } };
 			std::string flagName = a_args["name"];
 			bool flagValue = a_args["value"];
-			return RunOnMainThread([shortName, flagName, flagValue]() -> json {
+			return RunOnRenderThread([shortName, flagName, flagValue]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -473,7 +445,7 @@ namespace
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
 			json blob = a_args["settings"];
-			return RunFeatureSettingsOnRenderThread([blob, shortName]() mutable -> json {
+			return RunOnRenderThread([blob, shortName]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -501,7 +473,7 @@ namespace
 			const std::string settingKey = a_args.value("key", std::string{});
 			if (!settingPath.empty() && settingKey.empty())
 				return json{ { "error", "path requires key" }, { "shortName", shortName }, { "path", settingPath } };
-			return RunFeatureSettingsOnRenderThread([shortName, settingPath, settingKey]() -> json {
+			return RunOnRenderThread([shortName, settingPath, settingKey]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -612,8 +584,7 @@ namespace
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
 			const uint frame = EnqueuedFrame();
 			const auto fn = entry->fn;
-			const auto executionThread = entry->executionThread;
-			const bool queued = QueueOnThread([target, fn, actionArgs, shortName, name]() {
+			const bool queued = QueueOnRenderThread([target, fn, actionArgs, shortName, name]() {
 				try {
 					fn(target, actionArgs);
 					logger::info("DevBenchBridge: menu(invokeCommand, {}.{}) ran", shortName, name);
@@ -622,10 +593,9 @@ namespace
 				} catch (...) {
 					logger::error("DevBenchBridge: menu(invokeCommand, {}.{}) threw (unknown)", shortName, name);
 				}
-			},
-				executionThread);
+			});
 			if (!queued)
-				return UnavailableTaskQueue(executionThread);
+				return UnavailableRenderQueue();
 			return json{ { "action", "invokeCommand" }, { "shortName", shortName }, { "name", name }, { "queued", true }, { "enqueued_at_frame", frame } };
 		}
 
@@ -636,12 +606,11 @@ namespace
 			Feature* target = Feature::FindRegisteredFeatureByShortName(shortName);
 			if (!target)
 				return json{ { "error", "unknown or missing shortName" }, { "shortName", shortName } };
-			// Copy request data before handing it to the registered state owner's queue.
+			// Copy request data before handing it to the render queue.
 			const auto fn = entry->fn;
-			return RunOnThread([target, fn, actionArgs]() {
+			return RunOnRenderThread([target, fn, actionArgs]() {
 				return fn(target, actionArgs);
-			},
-				entry->executionThread);
+			});
 		}
 
 		return json{ { "error", "unknown action (listCommands|listQueries|invokeCommand|invokeQuery)" }, { "action", action } };
@@ -761,12 +730,11 @@ namespace
 		};
 	}
 
-	// FeatureIssues' backing vector is main-thread-owned (populated at boot and by the
-	// in-menu refresh action) with no lock of its own -- marshal onto the main thread
-	// like every other main-thread-state read in this file, rather than racing it.
+	// FeatureIssues' backing vector is render-thread-owned (populated at boot and by the
+	// in-menu refresh action) and GetFeatureIssues returns it unlocked.
 	json BuildInspectFeatureIssuesResult(const json&)
 	{
-		return RunOnMainThread([]() -> json {
+		return RunOnRenderThread([]() -> json {
 			json issues = json::array();
 			for (const auto& issue : FeatureIssues::GetFeatureIssues())
 				issues.push_back(FeatureIssueToJson(issue));
@@ -1010,7 +978,7 @@ namespace
 		RunHandler("inspect llfshadows", &BuildInspectShadowsResult, a_argsJson, a_sink, a_write);
 	}
 
-	// Marshaled to the main thread: GetResults() returns a live reference the
+	// Marshaled to the render thread: GetResults() returns a live reference the
 	// render thread clears+rebuilds every frame, and TimerResult's history
 	// pointers dangle across a knownTimers reallocation -- nothing from it
 	// may be read or retained off that thread.
@@ -1019,7 +987,7 @@ namespace
 		auto* profiler = globals::profiler;
 		if (!profiler)
 			return json{ { "error", "profiler unavailable" } };
-		return RunOnThread([profiler]() -> json {
+		return RunOnRenderThread([profiler]() -> json {
 			// Calling this tool is itself a capture request, the same as any
 			// visible consumer (the Profiling menu, a feature panel).
 			profiler->RequestCapture();
@@ -1076,8 +1044,7 @@ namespace
 				{ "maxTimers", Profiler::kMaxTimers },
 				{ "timers", timers },
 			};
-		},
-			Util::DevBenchUx::ExecutionThread::Render);
+		});
 	}
 
 	void InspectProfilerHandler(void*, const char* a_argsJson, void* a_sink, DevBenchAPI::WriteFn a_write)
@@ -1094,16 +1061,15 @@ namespace
 		if (!cache)
 			return json{ { "error", "shader cache unavailable" } };
 		const uint frame = EnqueuedFrame();
-		const auto onRenderThread = [](std::function<void()> a_run) { return QueueOnThread(std::move(a_run), Util::DevBenchUx::ExecutionThread::Render); };
 
-		// Cache ops must run on the render thread: SKSE tasks run concurrently with it, and overlapping Clear() calls double-release shaders.
+		// Cache ops must run on the render thread: overlapping Clear() calls double-release shaders.
 		// Recompiles are observable via inspect(kind=shadercache)
 		// + the openshaders.shaderRecompiled event. NOTE clear vs deleteDisk: clear only drops
 		// the in-memory maps, so with the disk cache enabled shaders reload from Data/ShaderCache
 		// rather than recompiling — only deleteDisk guarantees a cold recompile.
 		if (action == "clear") {
-			if (!onRenderThread([cache]() { cache->Clear(); }))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->Clear(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "clear" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "in-memory cache dropped; shaders reload from the disk cache if present, else recompile (use deleteDisk to force a cold recompile)" } };
 		}
 		if (action == "deleteDisk") {
@@ -1114,16 +1080,16 @@ namespace
 				cache->DeleteDiskCache();
 				cache->Clear();
 			};
-			if (!onRenderThread(deleteAndClear))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread(deleteAndClear))
+				return UnavailableRenderQueue();
 			return json{ { "action", "deleteDisk" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "writable and in-memory caches cleared; precompiled pack bypassed until restart for a cold recompile" } };
 		}
 		if (action == "activeOnly") {
 			// Mirrors the in-game "smart clear" button's ActiveOnly scope: only evicts
 			// shaders actually on screen across two capture windows, exposed here so that
 			// scope (CompilationSet::Forget's re-arm path) is exercisable without the UI.
-			if (!onRenderThread([cache]() { cache->BeginActiveShaderCapture(); }))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->BeginActiveShaderCapture(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "activeOnly" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "scoped (smart) clear started; captures on-screen shaders over two windows, then evicts+recompiles just those (see inspect(kind=shadercache) and openshaders.shaderRecompiled)" } };
 		}
 		if (action == "backgroundCompile") {
@@ -1141,21 +1107,21 @@ namespace
 		if (action == "acceptRebuild") {
 			// Mirrors the in-game held-cache prompt's "rebuild" button (HomePageRenderer.cpp):
 			// discards the held cache's stale-feature blobs and rebuilds for the current setup.
-			if (!onRenderThread([cache]() { cache->AcceptCacheRebuild(); }))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->AcceptCacheRebuild(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "acceptRebuild" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "accepted the feature-set change; disk cache rebuilding for the current setup, see inspect(kind=shadercache)" } };
 		}
 		if (action == "restorePrevious") {
 			// Mirrors the in-game held-cache prompt's "restore previous" button; cancels an
 			// in-progress compile if one is running. Only takes effect after a restart.
-			if (!onRenderThread([cache]() { cache->RestorePreviousDiskCache(); }))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->RestorePreviousDiskCache(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "restorePrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "cancels any in-progress compile and needs a compatible previous cache; check OpenShaders.log or inspect(kind=shadercache).featureSetRevertPending for the outcome, then restart to load it" } };
 		}
 		if (action == "discardPrevious") {
 			// Mirrors the in-game "keep current cache" button: drops the rollback cache so the mismatch notice clears.
-			if (!onRenderThread([cache]() { cache->DiscardPreviousDiskCache(); }))
-				return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			if (!QueueOnRenderThread([cache]() { cache->DiscardPreviousDiskCache(); }))
+				return UnavailableRenderQueue();
 			return json{ { "action", "discardPrevious" }, { "queued", true }, { "enqueued_at_frame", frame }, { "note", "refused while a feature-set change awaits commit or a restore is pending; check inspect(kind=shadercache).featureSetChanged and OpenShaders.log for the outcome" } };
 		}
 		if (action == "exportTrace") {
@@ -1216,13 +1182,13 @@ namespace
 		if (!profiler)
 			return json{ { "error", "profiler unavailable" } };
 		if (action == "enable") {
-			return RunOnMainThread([profiler]() -> json {
+			return RunOnRenderThread([profiler]() -> json {
 				profiler->SetUserEnabled(true);
 				return json{ { "action", "enable" }, { "enabled", true } };
 			});
 		}
 		if (action == "disable") {
-			return RunOnMainThread([profiler]() -> json {
+			return RunOnRenderThread([profiler]() -> json {
 				profiler->SetUserEnabled(false);
 				return json{ { "action", "disable" }, { "enabled", false } };
 			});
@@ -1257,10 +1223,10 @@ namespace
 			uint32_t frameCount = 1;
 			if (a_args.contains("frames") && a_args["frames"].is_number())
 				frameCount = static_cast<uint32_t>(std::clamp(a_args["frames"].get<int>(), 1, 120));
-			// All on the main thread: Feature::loaded is mutated by queued toggle tasks there,
+			// All on the render thread: Feature::loaded is mutated by queued toggle tasks there,
 			// and TriggerCapture invalidates RenderDoc's non-atomic capture-list cache the
 			// UI/render thread reads.
-			return RunOnMainThread([frameCount, frame]() -> json {
+			return RunOnRenderThread([frameCount, frame]() -> json {
 				auto* renderDoc = &globals::features::renderDoc;
 				if (!globals::features::developerTools.loaded)
 					return json{ { "error", "Developer Tools feature is not loaded" }, { "hint", "openshaders.feature(action='list') shows DeveloperTools.loaded" } };
@@ -1275,8 +1241,8 @@ namespace
 		}
 
 		if (kind == "screenshot") {
-			// loaded read on the main thread (toggle tasks mutate it); the request flag is atomic.
-			return RunOnMainThread([frame]() -> json {
+			// loaded read on the render thread (toggle tasks mutate it); the request flag is atomic.
+			return RunOnRenderThread([frame]() -> json {
 				auto* shot = &globals::features::screenshotFeature;
 				if (!shot->loaded)
 					return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1402,7 +1368,7 @@ namespace
 	 *
 	 * Captures run over the next frames on the render thread, so `capture` only queues one and returns its id; poll
 	 * `result` (or wait for the openshaders.nvperf.completed event) for its counters. No call here touches the
-	 * immediate context, so none marshals to the main thread.
+	 * immediate context, so none marshals to the render thread.
 	 */
 	json BuildNvPerfResult(const json& a_args)
 	{
@@ -1517,7 +1483,7 @@ namespace
 				dvb->EmitEvent(a_topic, text.c_str());
 		};
 		const uint frame = EnqueuedFrame();
-		return RunOnMainThread([request = std::move(request), emit, frame]() mutable -> json {
+		return RunOnRenderThread([request = std::move(request), emit, frame]() mutable -> json {
 			auto* shot = &globals::features::screenshotFeature;
 			if (!shot->loaded)
 				return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1536,7 +1502,7 @@ namespace
 	json BuildBurstStatusResult(const json& a_args)
 	{
 		const auto runId = a_args.value("runId", uint64_t{ 0 });
-		return RunOnMainThread([runId]() -> json {
+		return RunOnRenderThread([runId]() -> json {
 			const auto status = globals::features::screenshotFeature.GetBurstStatus(runId);
 			if (!status)
 				return json{ { "error", "no such burst" } };
@@ -1585,7 +1551,7 @@ namespace
 				dvb->EmitEvent("capture.ready", text.c_str());
 		};
 		const uint frame = EnqueuedFrame();
-		return RunOnMainThread([request = std::move(request), frame]() mutable -> json {
+		return RunOnRenderThread([request = std::move(request), frame]() mutable -> json {
 			auto* shot = &globals::features::screenshotFeature;
 			if (!shot->loaded)
 				return json{ { "error", "Screenshot feature is not loaded" } };
@@ -1606,7 +1572,7 @@ namespace
 		try {
 			const auto request = json::parse(args ? args : "{}");
 			auto* host = static_cast<DevBenchAPI::IDevBenchInterface001*>(context);
-			result = RunOnMainThread([request, host] {
+			result = RunOnRenderThread([request, host] {
 				return globals::features::screenshotFeature.HandleReferenceCapture(request, [host](const json& completion) {
 					const auto text = DumpForDevBench(completion);
 					host->EmitEvent("capture.ready", text.c_str());
@@ -1665,7 +1631,7 @@ namespace
 	 * @brief Builds the response of the openshaders.frames tool.
 	 *
 	 * Start and stop take effect at the next Present on the render thread; nothing here touches game state, so none
-	 * marshals to the main thread.
+	 * marshals to the render thread.
 	 */
 	json BuildFramesResult(const json& a_args)
 	{
@@ -1705,7 +1671,7 @@ namespace
 		if (!state)
 			return json{ { "error", "State singleton unavailable" } };
 		if (!globals::menu)
-			return UnavailableTaskQueue(Util::DevBenchUx::ExecutionThread::Render);
+			return UnavailableRenderQueue();
 		const uint frame = EnqueuedFrame();
 
 		// State::Save/Load read and write the on-disk USER config and touch every feature's
@@ -1742,7 +1708,7 @@ namespace
 		if (action == "status") {
 			const auto shortName = a_args.value("shortName", std::string{});
 			const bool currentTab = a_args.value("currentTab", false);
-			return RunOnThread([state, shortName, currentTab]() -> json {
+			return RunOnRenderThread([state, shortName, currentTab]() -> json {
 				auto* feature = shortName.empty() ? nullptr : Feature::FindFeatureByShortName(shortName);
 				if (!shortName.empty() && !feature)
 					return json{ { "error", "feature not found" }, { "shortName", shortName } };
@@ -1757,18 +1723,17 @@ namespace
 					{ "canUndo", globals::menu->CanUndo() }, { "canRedo", globals::menu->CanRedo() },
 					{ "unsavedSettings", state->HasUnsavedChanges() }, { "settingsChanges", state->GetUnsavedSettingsChanges() },
 					{ "unsavedRecords", records }, { "unsavedSceneSettings", SceneSettingsManager::GetSingleton()->HasUnsavedChanges() } };
-			},
-				Util::DevBenchUx::ExecutionThread::Render);
+			});
 		}
 		if (action == "reapplyBaseSettings") {
-			return RunOnThread([state]() -> json { return { { "applied", state->ReapplyBaseSettings() } }; }, Util::DevBenchUx::ExecutionThread::Render);
+			return RunOnRenderThread([state]() -> json { return { { "applied", state->ReapplyBaseSettings() } }; });
 		}
 		if (action == "loadFeature") {
 			const auto featureName = a_args.find("shortName");
 			if (featureName == a_args.end() || !featureName->is_string() || featureName->get_ref<const std::string&>().empty())
 				return json{ { "error", "missing required nonempty string parameter 'shortName'" }, { "action", action } };
 			const auto shortName = featureName->get<std::string>();
-			return RunOnThread([state, shortName]() -> json {
+			return RunOnRenderThread([state, shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
@@ -1780,8 +1745,7 @@ namespace
 					return json{ { "error", "could not restore saved feature settings; check OpenShaders.log" }, { "shortName", shortName } };
 				logger::info("DevBenchBridge: settings(loadFeature, {}) applied", shortName);
 				return json{ { "action", "loadFeature" }, { "shortName", shortName }, { "applied", true } };
-			},
-				Util::DevBenchUx::ExecutionThread::Render);
+			});
 		}
 		if (action == "reset") {
 			// Restore every feature to its defaults, then persist.
@@ -1888,7 +1852,7 @@ namespace
 			Menu::GetSingleton()->RequestTab(tab);
 
 		// SetVisible touches the ImGui context and the IsEnabled flag the render thread owns, so
-		// it can't run on this listener thread (nor on the SKSE main thread). Enqueue an atomic
+		// it can't run on this listener thread (nor in an SKSE task). Enqueue an atomic
 		// request the render loop consumes next frame, mirroring the ToggleKey path.
 		Menu::GetSingleton()->RequestVisibility(req);
 		if (sidebarVisibility != a_args.end())
@@ -2087,7 +2051,7 @@ namespace
 	/**
 	 * @brief Builds the response of the openshaders.devflags tool.
 	 *
-	 * Flags are atomics read on any thread, so nothing marshals to the main thread.
+	 * Flags are atomics read on any thread, so nothing marshals to the render thread.
 	 */
 	json BuildDevFlagsResult(const json& a_args)
 	{
@@ -2153,12 +2117,8 @@ namespace DevBenchBridge
 		const auto now = std::chrono::steady_clock::now();
 		if (now < nextCheck)
 			return;
-		std::unique_lock lock(g_featureSettingsMutex, std::try_to_lock);
-		if (!lock)
-			return;
 		nextCheck = now + std::chrono::seconds(1);
 		const auto conditions = GatherNoticeConditions();
-		lock.unlock();
 		static Util::DevBenchNotices::Reconciler reconciler;
 		const auto delta = reconciler.Update(Util::DevBenchNotices::Evaluate(conditions));
 		for (const auto& key : delta.clear)
