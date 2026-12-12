@@ -21,7 +21,7 @@ namespace LightBleedFix
 
 	// Must equal CubeDepthMap.h kCubeMaxLights.
 	static const uint MaxLights = 16;
-	static const float Bias = 0.01;           // in dist/radius units
+	static const float Bias = 0.01;                // in dist/radius units
 	static const float MatchDistSq = 24.0 * 24.0;  // 24 units; must stay above the plugin's rebuild move limit (16)
 
 	static const float2 PcfTaps[8] = {
