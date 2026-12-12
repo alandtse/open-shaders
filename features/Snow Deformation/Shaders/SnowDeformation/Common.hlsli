@@ -85,6 +85,39 @@ float4 ApplyVRRemap(float4 clip, uint eye)
 #endif
 }
 
+// Canonical endpoint order for an edge shared by two patches.
+bool SDEdgeReversed(float4 a, float4 b)
+{
+	return a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && (a.z > b.z || (a.z == b.z && a.w > b.w)))));
+}
+
+// Shared edges must evaluate in endpoint order, or adjacent patches crack.
+float4 SDInterpolateClipEdge(float4 a, float4 b, float wa, float wb)
+{
+	if (wa == 0.0)
+		return b;
+	if (wb == 0.0)
+		return a;
+	const bool reverse = SDEdgeReversed(a, b);
+	precise float4 first = reverse ? b : a;
+	precise float4 second = reverse ? a : b;
+	precise float weight = reverse ? wa : wb;
+	precise float4 position = first + (second - first) * weight;
+	return position;
+}
+
+float4 SDInterpolateClipPosition(float4 p0, float4 p1, float4 p2, float3 bary)
+{
+	if (bary.x == 0.0)
+		return SDInterpolateClipEdge(p1, p2, bary.y, bary.z);
+	if (bary.y == 0.0)
+		return SDInterpolateClipEdge(p0, p2, bary.x, bary.z);
+	if (bary.z == 0.0)
+		return SDInterpolateClipEdge(p0, p1, bary.x, bary.y);
+	precise float4 position = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+	return position;
+}
+
 float3 ToCameraRelative(float4 clipPosition, uint eye)
 {
 	float4 translation = EYE_VALUE(Translation, eye);
@@ -131,13 +164,13 @@ float2 SampleField(float2 windowPosition)
 	float2 coarse = 0.0;
 	[branch] if (fade0 > 0.0)
 	{
-		precise float2 texel = windowPosition * FieldParams.x + FieldParams.yz + 0.5;
-		fine = Field.SampleLevel(FieldSampler, texel * FieldParams.w, 0);
+		const float2 cell = SDWrappedGridCell(windowPosition, FieldParams.yz, WindowOffset.z / SD_TILE_TEXELS, SD_FIELD_TEXELS);
+		fine = Field.SampleLevel(FieldSampler, SDGridUV(cell, FieldParams.w), 0);
 	}
 	[branch] if (fade1 > 0.0 && fade0 < 1.0)
 	{
-		precise float2 texel = windowPosition1 * FieldParams1.x + FieldParams1.yz + 0.5;
-		coarse = Field1.SampleLevel(FieldSampler, texel * FieldParams.w, 0) * fade1;
+		const float2 cell = SDWrappedGridCell(windowPosition1, FieldParams1.yz, WindowOffset1.z / SD_TILE_TEXELS, SD_FIELD_TEXELS);
+		coarse = Field1.SampleLevel(FieldSampler, SDGridUV(cell, FieldParams.w), 0) * fade1;
 	}
 	return lerp(coarse, fine, fade0);
 }
@@ -152,21 +185,61 @@ float BlanketFadeAt(float2 windowPosition)
 	return SDBlanketFade(windowPosition, BlanketFade);
 }
 
-float BlanketRawAt(float2 windowPosition, out float flatSnow)
+bool SDBlanketWindowContains(float2 inside)
 {
-	float raise = 0.0;
+	return BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < (BLANKET_TEXELS - 1) * BLANKET_CELL);
+}
+
+float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flatSnow, out float coverage, out float2 cellPosition)
+{
+	float potential = 0.0;
 	flatSnow = 0.0;
+	coverage = 0.0;
+	cellPosition = 0.0;
 	precise float2 inside = windowPosition - BlanketWindow.xy;
-	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
+	[branch] if (SDBlanketWindowContains(inside))
 	{
-		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		const float4 data = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
-		const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
-		raise = SDBlanketHeight(data, material);
+		cellPosition = SDWrappedGridCell(windowPosition, BlanketParams.xy, BLANKET_CELL, BLANKET_TEXELS);
+		const float4 data = Blanket.SampleLevel(FieldSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
+		potential = SDBlanketHeight(data, material);
+		coverage = saturate(max(material.first.x, data.z));
 		if (BlanketWindow.z > 0.5)
 			flatSnow = material.valid * saturate(data.z) * (1.0 - material.first.x);
 	}
-	return raise;
+	return potential;
+}
+
+float BlanketSampleAt(float2 windowPosition, out float flatSnow, out float coverage, out float2 cellPosition)
+{
+	precise float2 inside = windowPosition - BlanketWindow.xy;
+	flatSnow = 0.0;
+	coverage = 0.0;
+	cellPosition = 0.0;
+	[branch] if (!SDBlanketWindowContains(inside)) return 0.0;
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	return BlanketSampleAt(windowPosition, material, flatSnow, coverage, cellPosition);
+}
+
+float BlanketRawAt(float2 windowPosition, SDMaterial material, out float flatSnow, out float potential)
+{
+	float coverage;
+	float2 cellPosition;
+	potential = BlanketSampleAt(windowPosition, material, flatSnow, coverage, cellPosition);
+	return SDInitialBlanketHeight(coverage, potential, cellPosition);
+}
+
+float BlanketRawAt(float2 windowPosition, out float flatSnow, out float potential)
+{
+	float coverage;
+	float2 cellPosition;
+	potential = BlanketSampleAt(windowPosition, flatSnow, coverage, cellPosition);
+	return SDInitialBlanketHeight(coverage, potential, cellPosition);
+}
+
+float BlanketRawAt(float2 windowPosition, out float flatSnow)
+{
+	float potential;
+	return BlanketRawAt(windowPosition, flatSnow, potential);
 }
 
 float BlanketRawAt(float2 windowPosition)
@@ -180,20 +253,36 @@ float BlanketAt(float2 windowPosition)
 	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
 }
 
-float2 SurfaceField(float2 windowPosition)
+// The hull shader needs potential height, or procedural holes lose tessellation.
+float BlanketPotentialAt(float2 windowPosition)
 {
-	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	float flatSnow;
+	float coverage;
+	float2 cellPosition;
+	return BlanketSampleAt(windowPosition, flatSnow, coverage, cellPosition) * BlanketFadeAt(windowPosition);
+}
+
+float2 SurfaceField(float2 windowPosition, SDMaterial material)
+{
 	float2 field = SampleField(windowPosition);
 	if (material.valid < 0.5 || material.second.w >= 0.999)
 		field.y = 0.0;
 	return field;
 }
 
+float2 SurfaceField(float2 windowPosition)
+{
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
+	return SurfaceField(windowPosition, material);
+}
+
 float SampleDisplacement(float2 windowPosition)
 {
+	const SDMaterial material = SDMaterialAt(windowPosition + MaterialOrigin.xy, MaterialOrigin.z, FieldSampler);
 	float flatSnow;
-	const float raise = BlanketRawAt(windowPosition, flatSnow);
-	return SDSurfaceHeight(raise, SurfaceField(windowPosition), BlanketFadeAt(windowPosition), flatSnow);
+	float potential;
+	const float raise = BlanketRawAt(windowPosition, material, flatSnow, potential);
+	return SDSurfaceHeight(raise, SurfaceField(windowPosition, material), BlanketFadeAt(windowPosition), flatSnow);
 }
 
 float4 DisplaceClipPosition(float4 clipPosition, float displacement, uint eye)

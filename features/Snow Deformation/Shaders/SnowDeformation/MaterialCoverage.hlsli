@@ -1,6 +1,9 @@
 #ifndef __SNOW_DEFORMATION_MATERIAL_COVERAGE_HLSLI__
 #define __SNOW_DEFORMATION_MATERIAL_COVERAGE_HLSLI__
 
+#include "SnowDeformation/Noise.hlsli"
+#include "SnowDeformation/Surface.hlsli"
+
 #ifndef SD_MATERIAL_REGISTER0
 #	define SD_MATERIAL_REGISTER0 t7
 #	define SD_MATERIAL_REGISTER1 t8
@@ -33,12 +36,23 @@ SDMaterial SDMaterialAt(float2 relative, float enabled, SamplerState materialSam
 	float4 first, second;
 	if (diagonal == 1u || diagonal == 2u) {
 		float4 w;
-		if (diagonal == 1u)
-			w = f.x >= f.y ? float4(1.0 - f.x, f.x - f.y, 0.0, f.y) : float4(1.0 - f.y, 0.0, f.y - f.x, f.x);
-		else
-			w = f.x + f.y <= 1.0 ? float4(1.0 - f.x - f.y, f.x, f.y, 0.0) : float4(0.0, 1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
-		first = MaterialWeights0.Load(int3(origin, 0)) * w.x + MaterialWeights0.Load(int3(origin + int2(1, 0), 0)) * w.y + MaterialWeights0.Load(int3(origin + int2(0, 1), 0)) * w.z + MaterialWeights0.Load(int3(origin + 1, 0)) * w.w;
-		second = MaterialWeights1.Load(int3(origin, 0)) * w.x + MaterialWeights1.Load(int3(origin + int2(1, 0), 0)) * w.y + MaterialWeights1.Load(int3(origin + int2(0, 1), 0)) * w.z + MaterialWeights1.Load(int3(origin + 1, 0)) * w.w;
+		uint omitted;
+		if (diagonal == 1u) {
+			const bool lower = f.x >= f.y;
+			w = lower ? float4(1.0 - f.x, f.x - f.y, 0.0, f.y) : float4(1.0 - f.y, 0.0, f.y - f.x, f.x);
+			omitted = lower ? 2u : 1u;
+		} else {
+			const bool lower = f.x + f.y <= 1.0;
+			w = lower ? float4(1.0 - f.x - f.y, f.x, f.y, 0.0) : float4(0.0, 1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
+			omitted = lower ? 3u : 0u;
+		}
+		const uint3 v = uint3(omitted == 0u ? 1u : 0u, omitted <= 1u ? 2u : 1u, omitted <= 2u ? 3u : 2u);
+		const int3 p0 = int3(origin + int2(v.x & 1u, v.x >> 1u), 0);
+		const int3 p1 = int3(origin + int2(v.y & 1u, v.y >> 1u), 0);
+		const int3 p2 = int3(origin + int2(v.z & 1u, v.z >> 1u), 0);
+		const float3 weights = float3(w[v.x], w[v.y], w[v.z]);
+		first = MaterialWeights0.Load(p0) * weights.x + MaterialWeights0.Load(p1) * weights.y + MaterialWeights0.Load(p2) * weights.z;
+		second = MaterialWeights1.Load(p0) * weights.x + MaterialWeights1.Load(p1) * weights.y + MaterialWeights1.Load(p2) * weights.z;
 	} else {
 		// Healed quads deliberately use the same bilinear interpolation as LandscapeSeams.
 		first = MaterialWeights0.SampleLevel(materialSampler, uv, 0);
@@ -62,6 +76,30 @@ float SDMaterialWeight(SDMaterial material, uint kind)
 float SDBlanketHeight(float4 data, SDMaterial material)
 {
 	return material.valid * min(data.x * max(material.first.x, saturate(data.z)), data.y);
+}
+
+float SDInitialBlanketHeight(float coverage, float potential, float2 cellPosition)
+{
+	static const float octaveRatio = 0.5;
+	static const float coarseAmplitude = 0.5 / (1.0 + octaveRatio);
+	static const float fineAmplitude = coarseAmplitude * octaveRatio;
+	static const float minThreshold = fineAmplitude;
+	static const float maxThreshold = 1.0 - fineAmplitude;
+	[branch] if (potential <= 0.0 || coverage <= minThreshold) return 0.0;
+	[branch] if (coverage >= 1.0) return potential;
+
+	// cellPosition must be wrapped to the blanket grid, or the hole pattern jumps.
+	const float coarse = 2.0 * SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1) - 1.0;
+	const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
+	const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
+	const float high = clamp(coarseThreshold + fineAmplitude, minThreshold, maxThreshold);
+	[branch] if (coverage <= low) return 0.0;
+	[branch] if (coverage >= min(high + coarseAmplitude, 1.0)) return potential;
+
+	const float2 warped = cellPosition + octaveRatio * (1.0 + coarse * float2(1.0, -1.0));
+	const float fine = 2.0 * SDBlanketNoise(warped, BLANKET_TEXELS - 1) - 1.0;
+	const float threshold = clamp(coarseThreshold + fineAmplitude * fine, minThreshold, maxThreshold);
+	return potential * smoothstep(threshold, min(threshold + coarseAmplitude, 1.0), coverage);
 }
 
 #endif
