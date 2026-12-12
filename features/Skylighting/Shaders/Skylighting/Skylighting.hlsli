@@ -167,7 +167,7 @@ namespace Skylighting
 #endif
 
 #if defined(PSHADER) || defined(SKYLIGHTING_PROBE_REGISTER)
-	sh2 Sample(float3 positionMS, float3 normalWS
+	sh2 SampleWithOrigin(float3 positionMS, float3 normalWS, float3 positionOffset, uint3 arrayOrigin
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 		,
 		out float shadowVisibility,
@@ -189,7 +189,7 @@ namespace Skylighting
 		const float3 CELL_SIZE = ARRAY_SIZE / ARRAY_DIM;
 		positionMS.xyz += normalWS * CELL_SIZE * 0.5;  // Receiver normal bias
 
-		float3 positionMSAdjusted = positionMS - SharedData::skylightingSettings.PosOffset.xyz;
+		float3 positionMSAdjusted = positionMS - positionOffset;
 		float3 uvw = positionMSAdjusted / ARRAY_SIZE + .5;
 
 		if (any(uvw < 0) || any(uvw > 1))
@@ -197,13 +197,14 @@ namespace Skylighting
 
 #	if defined(SKYLIGHTING_COVERAGE)
 		float receiverDepth, receiverOccluderDepth;
-		const bool receiverCovered = SampleZenith(SkylightingZenithDepth, positionMS, receiverDepth, receiverOccluderDepth) && receiverDepth > receiverOccluderDepth;
+		// A roof must clear the receiver by a cell; closer zenith texels are the receiver's own surface (bulging rock faces)
+		const float roofMinDepth = CELL_SIZE.z * abs(SharedData::skylightingSettings.ZenithViewProj[2][2]);
+		const bool receiverCovered = SampleZenith(SkylightingZenithDepth, positionMS, receiverDepth, receiverOccluderDepth) && receiverDepth > receiverOccluderDepth + roofMinDepth;
 #	endif
 
 		float3 cellVxCoord = uvw * ARRAY_DIM;
 		int3 cell000 = floor(cellVxCoord - 0.5);
 		float3 trilinearPos = cellVxCoord - 0.5 - cell000;
-		const uint3 arrayOrigin = SharedData::skylightingSettings.ArrayOrigin.xyz;
 		const uint3 lowerProbe = WrapProbeIndexOnce(uint3(max(cell000, 0)) + arrayOrigin, ARRAY_DIM);
 		const uint3 upperProbe = WrapProbeIndexOnce(uint3(max(cell000 + 1, 0)) + arrayOrigin, ARRAY_DIM);
 
@@ -240,7 +241,7 @@ namespace Skylighting
 				[branch] if (SkylightingProbeCoverage[cellTexID] == COVERAGE_OPEN)
 				{
 					float3 cellCentreMS = (cellID + 0.5 - ARRAY_DIM / 2) * CELL_SIZE;
-					if (ZenithProject(cellCentreMS + SharedData::skylightingSettings.PosOffset.xyz).z < receiverOccluderDepth)
+					if (ZenithProject(cellCentreMS + positionOffset).z < receiverOccluderDepth)
 						tangentWeight = MIN_TANGENT_WEIGHT;
 				}
 			}
@@ -259,12 +260,30 @@ namespace Skylighting
 		}
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-		float fadeOut = GetFadeOutFactor(positionMS);
+		float3 fadeUVW = saturate(uvw);
+		float3 dists = min(fadeUVW, 1 - fadeUVW);
+		float edgeDist = min(dists.x, min(dists.y, dists.z));
+		float fadeOut = saturate(edgeDist / FADE_MARGIN);
 		if (SharedData::skylightingSettings.ShadowDataAvailable != 0)
 			shadowVisibility = lerp(1.0, shadowSum / max(shadowWsum, EPSILON_WEIGHT_SUM), fadeOut);
 #	endif
 
 		return SphericalHarmonics::Scale(shSum, rcp(shWsum + EPSILON_WEIGHT_SUM));
+	}
+
+	sh2 Sample(float3 positionMS, float3 normalWS
+#	if defined(SKYLIGHTING_SHADOW_VIS)
+		,
+		out float shadowVisibility, bool sampleShadowVisibility = true
+#	endif
+	)
+	{
+		return SampleWithOrigin(positionMS, normalWS, SharedData::skylightingSettings.PosOffset.xyz, SharedData::skylightingSettings.ArrayOrigin.xyz
+#	if defined(SKYLIGHTING_SHADOW_VIS)
+			,
+			shadowVisibility, sampleShadowVisibility
+#	endif
+		);
 	}
 
 	float GetSkylightingDiffuse(sh2 skylightingSH, float3 positionMS, float3 evalNormal, float vertexAO = 1.0)

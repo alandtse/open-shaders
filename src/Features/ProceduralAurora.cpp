@@ -178,7 +178,7 @@ void ProceduralAurora::DrawSettings()
 {
 	const auto* lockReason = Feature::FindSettingsLockReason(GetShortName());
 	const Util::LockedSection enbLock(lockReason != nullptr, lockReason);
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, lockReason != nullptr, &worldspaceListMutex);
 
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	{
@@ -456,6 +456,7 @@ void ProceduralAurora::LoadSettings(json& o_json)
 
 void ProceduralAurora::SaveSettings(json& o_json)
 {
+	const std::scoped_lock lock(worldspaceListMutex);
 	o_json = settings;
 }
 

@@ -1493,28 +1493,6 @@
             "type": "ImageSpace"
         },
         {
-            "descriptor": 150,
-            "key": "ISSnowSSS:Pixel:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
-            "kind": "engine",
-            "path": "ISSnowSSS/96.pso",
-            "runtime": "SE",
-            "shader": "ISSnowSSS",
-            "source": "ISSnowSSS.hlsl",
-            "stage": "Pixel",
-            "type": "ImageSpace"
-        },
-        {
-            "descriptor": 150,
-            "key": "ISSnowSSS:Vertex:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
-            "kind": "engine",
-            "path": "ISSnowSSS/96.vso",
-            "runtime": "SE",
-            "shader": "ISSnowSSS",
-            "source": "ISSnowSSS.hlsl",
-            "stage": "Vertex",
-            "type": "ImageSpace"
-        },
-        {
             "descriptor": 2,
             "key": "RunGrass:Pixel:CLOUD_SHADOWS DYNAMIC_CUBEMAPS EFFECTS11 EXP_HEIGHT_FOG GRASS_COLLISION GRASS_LIGHTING GRASS_OPTIMIZATIONS IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SNOW_COVER SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
             "kind": "engine",
