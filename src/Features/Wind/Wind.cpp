@@ -287,7 +287,7 @@ json Wind::GetDiagnostics()
 void Wind::RegisterUxActions()
 {
 	FEATURE_RENDER_COMMAND("setStormResponse",
-		"Set how weather storminess shapes wind. Optional args: strength (0-1, 0 disables storm gusts) and grassRipple (0-1, share of grass ripple left between gusts in a full storm).",
+		"Set how weather storminess shapes wind. Optional args: strength (0-1, 0 disables storm gusts) and grassRipple (0-1, share of grass ambient flutter left in a full storm).",
 		[](Feature* feature, const json& args) {
 			auto* wind = static_cast<Wind*>(feature);
 			if (args.contains("strength") && args["strength"].is_number())

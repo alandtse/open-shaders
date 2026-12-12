@@ -38,7 +38,7 @@ namespace WindStorm
 		};
 	}
 
-	/** @brief Share of the grass ripple left between gusts: 1 in calm weather, a_stormRipple in a full storm. */
+	/** @brief Share of the grass ambient flutter left: 1 in calm weather, a_stormRipple in a full storm. */
 	[[nodiscard]] inline float RippleScale(float a_storminess, float a_stormRipple) noexcept
 	{
 		return std::lerp(1.0f, std::clamp(a_stormRipple, 0.0f, 1.0f), std::clamp(a_storminess, 0.0f, 1.0f));

@@ -932,7 +932,7 @@ void Wind::DrawGrassWindSettings()
 		kGrassWindStormRippleMin, kGrassWindStormRippleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("grass_wind_storm_ripple_tooltip"),
-			"How much ambient flutter is left between gusts in a full storm. 1 leaves it unchanged; lower values make storm grass move mostly with the gusts."));
+			"How much ambient flutter is left in a full storm. 1 leaves it unchanged; lower values make storm grass lean with the gusts and ripple less."));
 	const char* flutterAmplitudeResponseLabels[]{
 		T(TKEY("grass_wind_flutter_amplitude_low"), "Low Wind Flutter (0.1)"),
 		T(TKEY("grass_wind_flutter_amplitude_medium"), "Medium Wind Flutter (0.5)"),

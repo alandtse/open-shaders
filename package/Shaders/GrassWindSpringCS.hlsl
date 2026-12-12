@@ -146,7 +146,7 @@ float CalculateAmbientFlutterWave(float2 worldPosition, WindField::Field windFie
 		float transitionWave = CalculateAmbientFlutterWave(
 			worldPosition, SharedData::WindFieldTransition, flutterFrequency);
 		flutter = lerp(transitionWave, currentWave, saturate(SharedData::WindFieldTransitionData.x)) *
-		          flutterEnvelope * lerp(GrassWindSpring::AmbientRippleScale, 1.0f, saturate(components.ambientGust));
+		          flutterEnvelope * GrassWindSpring::AmbientRippleScale;
 	}
 	flutter *= GrassWindSpring::EvaluateFlutterAmplitudeMultiplier(
 		horizontalSpeed * max(field.Sensitivity, 0.0f));
