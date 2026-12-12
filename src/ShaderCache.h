@@ -783,6 +783,7 @@ namespace SIE
 		 */
 		bool ShaderModifiedSince(const std::string& a_type, system_clock::time_point a_current);
 
+		/** @brief Drops every cached shader. Render thread only; other threads call RequestClear(). */
 		void Clear();
 		void Clear(RE::BSShader::Type a_type);
 		/**
