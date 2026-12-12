@@ -522,6 +522,7 @@ namespace ShadowCasterManager
 		int ancestryEpoch = -1;                    ///< epoch of the last parent-chain walk
 		int classEpoch = -1;                       ///< epoch its static / dynamic class last changed after its first sighting
 		const RE::TESObjectREFR* owner = nullptr;  ///< reference the geometry belongs to; its parts move as one
+		RE::FormID ownerId = 0;                    ///< owner's form ID, read when owner was; owner may be freed since
 	};
 	// Pruned periodically by ScheduleShadowCasters (ShadowScheduler.cpp).
 	extern ankerl::unordered_dense::map<RE::BSGeometry*, CasterMobility> s_casterMobility;

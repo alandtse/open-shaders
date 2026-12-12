@@ -324,6 +324,7 @@ namespace ShadowCasterManager
 		r.dynamic = r.framesSinceMove < promoteAt;
 		if (inserted || s_casterClassEpoch - r.ancestryEpoch >= kAncestryRecheckEpochs) {
 			r.owner = geom.GetUserData();
+			r.ownerId = r.owner ? r.owner->GetFormID() : 0;
 			r.actorAttached = r.owner && r.owner->IsActor();
 			r.ancestryEpoch = s_casterClassEpoch;
 		}
@@ -380,18 +381,18 @@ namespace ShadowCasterManager
 	bool s_visitMoverUnrooted{ false };
 	bool s_visitCollectMovers{ false };
 
-	static void NoteMover(const RE::TESObjectREFR* a_owner)
+	// Takes the form ID, never the reference: a cached owner may have been freed since it was read.
+	static void NoteMover(bool a_rooted, RE::FormID a_id)
 	{
 		if (!s_visitCollectMovers)
 			return;
 		// A movers-only redraw walks the movers' references: a mover with none keeps the light's full walk.
-		if (!a_owner) {
+		if (!a_rooted) {
 			s_visitMoverUnrooted = true;
 			return;
 		}
-		const auto id = a_owner->GetFormID();
-		if (s_visitMoverSeen.insert(id).second)
-			s_visitMoverRefs.push_back(id);
+		if (s_visitMoverSeen.insert(a_id).second)
+			s_visitMoverRefs.push_back(a_id);
 	}
 
 	// Hash of one static caster, folded during the same accumulate that appends
@@ -483,8 +484,14 @@ namespace ShadowCasterManager
 		                          nullptr :
 		                          &ClassifyCaster(geom);
 		const bool dynamic = !rec || rec->dynamic;
-		if (dynamic)
-			NoteMover(rec ? rec->owner : geom.GetUserData());
+		if (dynamic) {
+			if (rec) {
+				NoteMover(rec->owner != nullptr, rec->ownerId);
+			} else if (s_visitCollectMovers) {
+				const auto* owner = geom.GetUserData();
+				NoteMover(owner != nullptr, owner ? owner->GetFormID() : 0);
+			}
+		}
 		// A caster that settled since the bake is missing from it and is drawn live; one that started moving is still in
 		// it at its old pose and is left to it. Either way the light is queued for a rebake.
 		const bool bakeStale = rec && CasterChangedSinceBake(rec->classEpoch, s_visitBakeEpoch);
