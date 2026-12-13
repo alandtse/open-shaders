@@ -104,6 +104,9 @@ public:
 	/** @copydoc WindEffect::Reset */
 	void Reset() override;
 
+	/** @copydoc WindEffect::AppendDiagnostics */
+	void AppendDiagnostics(nlohmann::json& a_json) const override;
+
 	/** Queues a pre-classified impact from another reliable event producer. */
 	void QueueImpact(RE::Actor& a_actor, ImpactKind a_kind);
 

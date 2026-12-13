@@ -240,7 +240,11 @@ void Wind::SetTreeWindTestEnabled(bool a_enabled)
 json Wind::GetDiagnostics()
 {
 	const auto [universalOverrideEnabled, universalValues] = TreeWindPatcher::GetUniversalOverride();
+	json effectDiagnostics = json::object();
+	for (const auto& effect : windEffects)
+		effect->AppendDiagnostics(effectDiagnostics[std::string(effect->GetId())]);
 	return json{
+		{ "windEffects", std::move(effectDiagnostics) },
 		{ "windStorminess", windStorminess },
 		{ "windFieldStormStrength", settings.windFieldStormStrength },
 		{ "grassWindStormRipple", settings.grassWindStormRipple },
