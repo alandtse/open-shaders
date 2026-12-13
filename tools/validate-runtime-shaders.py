@@ -48,7 +48,7 @@ QUEUE_LIST_RE = re.compile(
 )
 QUEUE_ENTRY_RE = re.compile(
     r'(?:(Compute|Vertex|Pixel)ShaderCompileInfo\s*)?'
-    r'\{\s*&[^,{}]+,\s*"([^"]+\.hlsl)"\s*(?:,\s*(\{(?:\s*\{[^{}]*\}\s*,?)*\s*\}))?\s*(?:,\s*"(\w+)")?\s*\}'
+    r'\{\s*&[^,{}]+,\s*"([^"]+\.hlsl)"\s*(?:,\s*(\{(?:\s*\{[^{}]*\}(?:\s*,)?)*\s*\}))?\s*(?:,\s*"(\w+)")?\s*\}'
 )
 QUEUE_CALL_RE = re.compile(r'Compile(Compute|Raster)ShadersAsync\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,([^;]*)\);')
 QUEUE_PROFILES = {"Compute": "cs_5_0", "Vertex": "vs_5_0", "Pixel": "ps_5_0"}
