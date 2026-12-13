@@ -432,8 +432,8 @@ void PhysicalBlood::RegisterSharedRuntime()
 	sharedConfiguredGravity = settings.gravity;
 	sharedConfiguredDrag = settings.drag;
 	sharedConfiguredEnabled = settings.enabled;
-	(void)runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled);
-	(void)runtime.SetRendererEnabled(sharedAirborneRenderClass, settings.enabled);
+	static_cast<void>(runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled));
+	static_cast<void>(runtime.SetRendererEnabled(sharedAirborneRenderClass, settings.enabled));
 }
 
 bool PhysicalBlood::ConfigureSharedSimulation()
@@ -445,7 +445,7 @@ bool PhysicalBlood::ConfigureSharedSimulation()
 	}
 
 	auto& runtime = ParticleRuntime::GetSingleton();
-	(void)runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles);
+	static_cast<void>(runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles));
 	SimulationProfileGPU profile{};
 	profile.acceleration = float3{ 0.0F, 0.0F, -settings.gravity };
 	profile.drag = settings.drag;
@@ -494,7 +494,7 @@ bool PhysicalBlood::ConfigureSharedSimulation()
 		"PhysicalBlood.Flying", particleTemplate);
 	if (sharedFlyingTemplate == kInvalidRoute)
 		return false;
-	(void)ConfigureTrailRuntime();
+	static_cast<void>(ConfigureTrailRuntime());
 	return true;
 }
 
@@ -553,10 +553,10 @@ void PhysicalBlood::RefreshSharedRuntimeConfiguration()
 		RegisterSharedRuntime();
 		return;
 	}
-	(void)runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles);
+	static_cast<void>(runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles));
 	if (sharedConfiguredEnabled != settings.enabled) {
-		(void)runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled);
-		(void)runtime.SetRendererEnabled(sharedAirborneRenderClass, settings.enabled);
+		static_cast<void>(runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled));
+		static_cast<void>(runtime.SetRendererEnabled(sharedAirborneRenderClass, settings.enabled));
 		sharedConfiguredEnabled = settings.enabled;
 	}
 	if (sharedTrailNewbornInitializerID == kInvalidRoute ||

@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "Utils/D3D.h"
 #include "Utils/MathUtils.h"
+#include "Utils/PerfUtils.h"
 
 #include <algorithm>
 #include <bit>
@@ -86,7 +87,7 @@ bool PhysicalBlood::QueueWeaponTrailRequest(
 			static_cast<std::uint8_t>(a_handIndex),
 			a_activate,
 			a_source,
-			std::chrono::steady_clock::now()
+			Util::GetNowSecs()
 		};
 		slot.state.store(kActivationSlotReady, std::memory_order_release);
 		return true;
@@ -150,8 +151,8 @@ void PhysicalBlood::ApplyWeaponTrailRequest(
 			}
 			available->source = a_request.source;
 		}
-		const double wallSpan = std::chrono::duration<double>(trailSampleWall - trailPreviousWall).count();
-		const double fraction = wallSpan > 0 ? std::clamp(std::chrono::duration<double>(a_request.time - trailPreviousWall).count() / wallSpan, 0.0, 1.0) : 1.0;
+		const double wallSpan = trailSampleWallSeconds - trailPreviousWallSeconds;
+		const double fraction = wallSpan > 0 ? std::clamp((a_request.timeSeconds - trailPreviousWallSeconds) / wallSpan, 0.0, 1.0) : 1.0;
 		const double hit = trailTime - trailFrameDelta * (1 - fraction);
 		if (!available->emitting)
 			available->hitTime = hit;
@@ -254,8 +255,8 @@ void PhysicalBlood::FlushTrailEmission(ActiveWeaponTrail& trail)
 void PhysicalBlood::UpdateWeaponTrails(float delta)
 {
 	trailDiagnostics = {};
-	trailPreviousWall = trailSampleWall;
-	trailSampleWall = std::chrono::steady_clock::now();
+	trailPreviousWallSeconds = trailSampleWallSeconds;
+	trailSampleWallSeconds = Util::GetNowSecs();
 	trailFrameDelta = std::isfinite(delta) && delta > 0 ? delta : 0;
 	if (!settings.weaponTrailsEnabled || settings.weaponTrailDropletsPerUnit <= 0 || settings.weaponTrailLength <= 0 || trailShaderCompileFailed) {
 		if (weaponTrailsEnabledLastFrame)
@@ -365,10 +366,10 @@ void PhysicalBlood::ResetWeaponTrails()
 	for (auto& trail : activeWeaponTrails) ReleaseWeaponTrail(trail);
 	for (auto& slot : pendingTrailRequests) {
 		auto state = kActivationSlotReady;
-		(void)slot.state.compare_exchange_strong(state, kActivationSlotEmpty, std::memory_order_acq_rel, std::memory_order_relaxed);
+		static_cast<void>(slot.state.compare_exchange_strong(state, kActivationSlotEmpty, std::memory_order_acq_rel, std::memory_order_relaxed));
 	}
 	trailCurves = {};
-	trailSampleWall = std::chrono::steady_clock::now();
+	trailSampleWallSeconds = Util::GetNowSecs();
 	trailDiagnostics = {};
 }
 
@@ -389,8 +390,8 @@ void PhysicalBlood::ObserveActorUpdate(RE::Actor* a_actor) noexcept
 				weaponType == RE::WEAPON_TYPE::kTwoHandAxe)) {
 			continue;
 		}
-		(void)QueueWeaponTrailRequest(
-			*a_actor, weapon->GetFormID(), handIndex, false);
+		static_cast<void>(QueueWeaponTrailRequest(
+			*a_actor, weapon->GetFormID(), handIndex, false));
 	}
 }
 
