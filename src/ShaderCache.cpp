@@ -4752,10 +4752,11 @@ namespace SIE
 		ini.SetUnicode();
 		ini.LoadFile(L"Data\\ShaderCache\\Info.ini");
 		bool changed = false;
+		const bool nativeRequested = !globals::game::isVR && !globals::state->IsFeatureDisabled("DX12");
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto shortName = feature->GetShortName();
 			const bool cachedEnabled = ini.GetBoolValue(shortName.c_str(), "Enabled", false);
-			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName);
+			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName) && !(nativeRequested && shortName == "LightLimitFix");
 			if (nextEnabled != cachedEnabled) {
 				ini.SetBoolValue(shortName.c_str(), "ExpectedEnabled", nextEnabled);
 				changed = true;

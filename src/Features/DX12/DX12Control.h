@@ -19,6 +19,7 @@ struct DX12Control final : OverlayFeature
 	bool AllowsPresetBootPreference() const override { return false; }
 	bool HasCustomBootUI() const override { return true; }
 	bool HasAnyPendingRestart() const override;
+	const char* GetSettingsLockReason(std::string_view feature) const override;
 	bool SupportsVR() override { return false; }
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
@@ -52,7 +53,12 @@ struct DX12Control final : OverlayFeature
 	bool IsOverlayVisible() const override;
 
 private:
-	enum class SessionState : uint8_t { Inactive, Active, Stopped };
+	enum class SessionState : uint8_t
+	{
+		Inactive,
+		Active,
+		Stopped
+	};
 	std::atomic<SessionState> session{ SessionState::Inactive };
 	void DrawSimpleSettings();
 	Settings settings;

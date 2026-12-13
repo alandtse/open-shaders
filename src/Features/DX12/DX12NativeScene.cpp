@@ -366,12 +366,12 @@ void DX12NativeScene::LoadSettings(json& input)
 void DX12NativeScene::SaveSettings(json& output)
 {
 	output = { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-								  { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
-								  { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-								  { "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
-								  { "SoftShadows", softShadows.load(std::memory_order_relaxed) },
-								  { "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
-								  { "RTShadowsOverdrive", RTShadowsOverdrive() } };
+		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
+		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
+		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
+		{ "SoftShadows", softShadows.load(std::memory_order_relaxed) },
+		{ "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
+		{ "RTShadowsOverdrive", RTShadowsOverdrive() } };
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const

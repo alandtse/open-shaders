@@ -14,6 +14,11 @@ bool DX12Control::HasAnyPendingRestart() const
 	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
 }
 
+const char* DX12Control::GetSettingsLockReason(std::string_view feature) const
+{
+	return feature == "LightLimitFix" && UsesNativeLLF() ? T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session.") : nullptr;
+}
+
 void DX12Control::DrawUnloadedUI()
 {
 	DrawSimpleSettings();

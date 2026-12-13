@@ -1235,7 +1235,7 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	RenderRowContextMenu(feat);
 
 	// Drawn first, so a long name cannot push the lock past the edge of the list.
-	if (const auto lock = isLoaded ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
+	if (const auto lock = Feature::FindSettingsLock(featureName)) {
 		{
 			const float height = ImGui::GetTextLineHeight();
 			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
@@ -1646,6 +1646,12 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 	if (feat->HasCustomBootUI() && feat->installed && !isLoaded) {
 		feat->DrawUnloadedUI();
 		return;
+	}
+	if (!isLoaded) {
+		if (const auto lock = Feature::FindSettingsLock(feat->GetShortName())) {
+			ImGui::TextWrapped("%s", lock.reason);
+			return;
+		}
 	}
 	if (isDisabled && !feat->HasCustomBootUI()) {
 		BrowserUI::EmptyState(T("menu.features.settings_hidden_disabled", "Feature settings are hidden because this feature is disabled at boot."),

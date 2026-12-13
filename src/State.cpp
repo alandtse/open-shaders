@@ -16,6 +16,7 @@
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/DynamicCubemaps.h"
 #if defined(ENABLE_EFFECTS11)
 #	include "Features/Effects11.h"
@@ -836,6 +837,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				if (ec)
 					logger::warn("Could not determine install state for feature '{}': {}", featureName, ec.message());
 				feature->installed = ec || iniExists;
+				if (featureName == "LightLimitFix" && globals::features::dx12Control.UsesNativeLLF()) {
+					feature->loaded = false;
+					continue;
+				}
 				if ((restoring || restoringDefaults) && !feature->loaded)
 					continue;
 				bool isDisabled = !feature->IsAlwaysEnabled() && ((disabledFeatures.contains(featureName) && disabledFeatures[featureName]) || !feature->conflictMessage.empty());
@@ -1718,6 +1723,13 @@ void State::SaveToJson(nlohmann::json& settings)
 	// Save feature settings
 	for (auto* feature : Feature::GetFeatureList()) {
 		const std::string featureSettingsName = feature->GetName();
+		if (feature->GetShortName() == "LightLimitFix" && globals::features::dx12Control.UsesNativeLLF()) {
+			if (!settings.contains(featureSettingsName) || !settings[featureSettingsName].is_object()) {
+				const auto& base = SettingsOverrideManager::GetSingleton()->GetBaseSettings();
+				settings[featureSettingsName] = base.value(featureSettingsName, json::object());
+			}
+			continue;
+		}
 		if (feature->loaded || !settings.contains(featureSettingsName) || !settings[featureSettingsName].is_object()) {
 			feature->Save(settings);
 		}
