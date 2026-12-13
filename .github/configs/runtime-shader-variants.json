@@ -4,7 +4,11 @@
         "VR/VRPostProcessCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
         "VRStereoOptimizations/DepthScatterCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
         "VRStereoOptimizations/GBufferFillCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
-        "VRStereoOptimizations/StencilCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/StencilCS.hlsl": [
+            { "defines": ["VR", "FRAMEBUFFER"] },
+            { "defines": ["VR", "FRAMEBUFFER", "DEBUG_DEPTH_MAP"] },
+            { "defines": ["VR", "FRAMEBUFFER", "CLASSIFY_WITH_HISTORY"] }
+        ],
         "ReverseZ/OccluderBoxVS.hlsl": [{ "defines": ["VR"] }],
         "ScreenSpaceGI/reproject.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
         "ScreenSpaceGI/stereoSync.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
@@ -126,6 +130,73 @@
             { "defines": ["MASK", "CLOUD_SHADOWS"] },
             { "defines": ["BLUR"] },
             { "defines": ["COMPOSITE"] }
+        ],
+        "Skylighting/UpdateProbesCS.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["OCCLUSION_ONLY"] }
+        ],
+        "TerrainBlending/DepthBlend.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["MERGE"] }
+        ],
+        "LightLimitFix/ShadowDepthCopy.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "LightLimitFix/ShadowDepthWarp.hlsl": [
+            { "profile": "cs_5_0", "defines": ["CSHADER"] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "LODShadows/Caster.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["INSTANCED_TREE"] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "Menu/BackgroundBlurHorizontal.hlsl": [
+            { "profile": "vs_5_0", "entry": "VS_Main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Copy", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Downsample", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_HDRDownsample", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
+        ],
+        "Menu/BackgroundBlurVertical.hlsl": [
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
+        ],
+        "Menu/BackgroundBlurComposite.hlsl": [
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Layer", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Scene", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Clear", "defines": [] }
+        ],
+        "InteriorSun/WindowShadow.hlsl": [
+            { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
+            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
+        ],
+        "InteriorSun/OpeningShell.hlsl": [
+            { "profile": "vs_5_0", "entry": "ShellVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellDepth", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellCutoutDepth", "defines": [] }
+        ],
+        "InteriorSun/PhysicalOpenings.hlsl": [
+            { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "RefineRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "ClassifyOpenings", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindWideCenters", "defines": [] },
+            { "profile": "cs_5_0", "entry": "ExtendOpeningRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "SeedRegions", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "JoinRegions", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "MeasureRims", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "OpeningEntries", "defines": ["OPENING_CELLS=1"] },
+            { "profile": "ps_5_0", "entry": "MergeEntries", "defines": ["OPENING_COMPOSITE=1"] },
+            {
+                "profile": "ps_5_0",
+                "entry": "CloseShadowDepth",
+                "defines": ["OPENING_COMPOSITE=1"]
+            },
+            { "profile": "vs_5_0", "entry": "ProjectOpening", "defines": ["OPENING_COMPOSITE=1"] }
         ],
         "ViewAtmosphere/LightScattering.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },

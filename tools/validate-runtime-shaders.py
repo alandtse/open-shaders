@@ -162,6 +162,16 @@ def build_jobs(shader_dir, config):
     return {k: v for k, v in jobs.items() if k[0] not in skip}, skip
 
 
+def find_unswept(shader_dir, jobs, skip):
+    """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant."""
+    sources = "".join(
+        p.read_text(encoding="utf-8", errors="ignore") for p in (ROOT / "src").rglob("*") if p.suffix in (".cpp", ".h")
+    )
+    swept = {shader.lower() for shader, _, _ in jobs} | {shader.lower() for shader in skip}
+    found = (path.relative_to(shader_dir).as_posix() for path in shader_dir.rglob("*.hlsl"))
+    return sorted(r for r in found if "/" in r and r.lower() not in swept and r.rsplit("/", 1)[1] in sources)
+
+
 def compile_one(fxc, shader_dir, job):
     (shader, profile, entry), defines, variant = job
     source = shader_dir / shader
@@ -195,6 +205,7 @@ def main():
 
         jobs, skip = build_jobs(shader_dir, config)
         tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS]
+        unswept = find_unswept(shader_dir, jobs, skip)
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(lambda t: compile_one(fxc, shader_dir, t), tasks))
 
@@ -203,8 +214,10 @@ def main():
         print(f"FAIL {shader} [{profile} {entry}] defines={list(defines)} globals={variant}\n  {err}")
     for shader, reason in skip.items():
         print(f"SKIP {shader}: {reason}")
+    for shader in unswept:
+        print(f"UNSWEPT {shader}: add its entries to {VARIANTS_FILE.name}")
     print(f"{len(results)} compiles across {len(jobs)} shader entries, {len(failures)} failed")
-    return 1 if failures else 0
+    return 1 if failures or unswept else 0
 
 
 if __name__ == "__main__":
