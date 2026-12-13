@@ -4,10 +4,23 @@
 #include "../OverlayFeature.h"
 
 #include <atomic>
+#include <memory>
+
+struct DX12Resources;
+struct DX12NativeScene;
+namespace NativeLLF
+{
+	class LightingFeature;
+}
 
 // Session-wide native DX12 opt-in.
 struct DX12Control final : OverlayFeature
 {
+	DX12Control();
+	~DX12Control();
+	DX12Resources& Resources();
+	DX12NativeScene& Scene();
+	NativeLLF::LightingFeature& Lighting();
 	struct Settings
 	{
 		DX12::AdaptiveBudgetSettings Budget;
@@ -62,4 +75,6 @@ private:
 	std::atomic<SessionState> session{ SessionState::Inactive };
 	void DrawSimpleSettings();
 	Settings settings;
+	struct Services;
+	std::unique_ptr<Services> services;
 };

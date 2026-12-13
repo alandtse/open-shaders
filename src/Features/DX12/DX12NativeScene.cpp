@@ -363,15 +363,15 @@ void DX12NativeScene::LoadSettings(json& input)
 		runtime.emplace();
 }
 
-void DX12NativeScene::SaveSettings(json& output)
+void DX12NativeScene::SaveSettings(json& output, const DX12NativeScene* instance)
 {
-	output = { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
-		{ "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
-		{ "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
-		{ "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
-		{ "SoftShadows", softShadows.load(std::memory_order_relaxed) },
-		{ "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
-		{ "RTShadowsOverdrive", RTShadowsOverdrive() } };
+	output = { { "DebugNativeLights", instance ? instance->debugRTLights.load(std::memory_order_relaxed) : SettingsDefaults::debugRTLights },
+		{ "RuntimeUnificationRadius", instance ? instance->runtimeUnificationRadius.load(std::memory_order_relaxed) : SettingsDefaults::runtimeRadius },
+		{ "PreparedExclusionRadius", instance ? instance->preparedExclusionRadius.load(std::memory_order_relaxed) : SettingsDefaults::preparedRadius },
+		{ "StaticLightGuides", instance ? instance->staticLightGuides.load(std::memory_order_relaxed) : SettingsDefaults::staticLightGuides },
+		{ "SoftShadows", instance ? instance->softShadows.load(std::memory_order_relaxed) : SettingsDefaults::softShadows },
+		{ "ShadowSoftness", instance ? instance->shadowSoftness.load(std::memory_order_relaxed) : SettingsDefaults::shadowSoftness },
+		{ "RTShadowsOverdrive", instance ? instance->RTShadowsOverdrive() : SettingsDefaults::overdrive } };
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
@@ -390,7 +390,7 @@ bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
 bool DX12NativeScene::IsNativeFrameReady() const
 {
 	return runtime && loaded && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
-	       !globals::features::dx12Resources.IsLoading() && globals::game::graphicsState &&
+	       !globals::features::dx12Resources().IsLoading() && globals::game::graphicsState &&
 	       nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
 
@@ -403,7 +403,7 @@ void DX12NativeScene::PostPostLoad()
 bool DX12NativeScene::CanPrepareNativeFrame() const
 {
 	return loaded && globals::features::dx12Control.IsActive() && AllowsNativeSceneWork() &&
-	       IsWorldCameraContext() && !globals::game::quitGame && !globals::features::dx12Resources.IsLoading() &&
+	       IsWorldCameraContext() && !globals::game::quitGame && !globals::features::dx12Resources().IsLoading() &&
 	       globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) && CanTraceNativeShadowsInCurrentCell();
 }
 
@@ -456,10 +456,10 @@ void DX12NativeScene::OnWorldCameraPublished()
 	} guard;
 	// Advance only native producers; unrelated feature hooks retain their original boundary.
 	if (preparedNativeFrame != frame) {
-		if (globals::features::dx12Resources.loaded)
-			globals::features::dx12Resources.PreShadowMaps();
+		if (globals::features::dx12Resources().loaded)
+			globals::features::dx12Resources().PreShadowMaps();
 		PrepareNativeFrame();
-		if (!IsNativeFrameReady() || !globals::features::nativeLLF.loaded)
+		if (!IsNativeFrameReady() || !globals::features::nativeLLF().loaded)
 			return;
 		NativeLLF::Get().ObserveFrame(frame);
 		if (NativeLLF::Get().AcquireFrame(frame, false))
@@ -473,7 +473,7 @@ void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid
 	if (!runtime)
 		return;
 	ApplyPendingLoadingReset();
-	if (!grid || !globals::features::dx12Resources.IsLoading() || !globals::features::dx12Control.IsActive() || !AllowsNativeSceneWork() ||
+	if (!grid || !globals::features::dx12Resources().IsLoading() || !globals::features::dx12Control.IsActive() || !AllowsNativeSceneWork() ||
 		!globals::d3d::device || !globals::d3d::context ||
 		!std::ranges::any_of(grid->resident, [](const auto& tile) { return tile && !tile->shapes.empty(); }))
 		return;
@@ -568,7 +568,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		return;
 	}
 	ApplyPendingLoadingReset();
-	if (globals::features::dx12Resources.IsLoading() || !globals::state || !globals::game::graphicsState ||
+	if (globals::features::dx12Resources().IsLoading() || !globals::state || !globals::game::graphicsState ||
 		!globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) ||
 		(globals::game::ui && globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME))) {
 		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
@@ -581,7 +581,7 @@ void DX12NativeScene::PrepareNativeFrame()
 	}
 	nativeSessionStarted = true;
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	auto grid = globals::features::dx12Resources.GetGrid();
+	auto grid = globals::features::dx12Resources().GetGrid();
 	if (!grid || !grid->requested.front().scope) {
 		nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 		shadowLightScope.store(0, std::memory_order_release);
@@ -639,7 +639,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return;
-	if (!globals::features::nativeLLF.loaded || !IsNativeFrameReady())
+	if (!globals::features::nativeLLF().loaded || !IsNativeFrameReady())
 		return;
 
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
@@ -787,7 +787,7 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		{ reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
 			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(runtime.shaderProperty.get()) },
 		stride);
-	const auto grid = globals::features::dx12Resources.GetGrid();
+	const auto grid = globals::features::dx12Resources().GetGrid();
 	if (grid && runtime->geometryCapture.Holds(heldKey, *grid))
 		return;
 	if (characterCasters && characterCasters->SkipRepeatedMoverObservation(geometry, frame,
@@ -974,7 +974,7 @@ json DX12NativeScene::GetStatus() const
 									{ "coalesced", pool.engineRequests.coalesced }, { "rejected", pool.engineRequests.rejected },
 									{ "consumed", pool.engineRequests.consumed }, { "canceled", pool.engineRequests.canceled } } } };
 	}
-	if (const auto grid = globals::features::dx12Resources.GetGrid()) {
+	if (const auto grid = globals::features::dx12Resources().GetGrid()) {
 		json active = json::array();
 		json predictive = json::object();
 		for (const auto& tile : grid->resident) {

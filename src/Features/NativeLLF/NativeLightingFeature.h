@@ -12,7 +12,7 @@ namespace NativeLLF
 	public:
 		bool loaded = false;
 		void LoadSettings(json& input);
-		void SaveSettings(json& output);
+		static void SaveSettings(json& output, const LightingFeature* instance);
 
 		void PostPostLoad();
 		void DataLoaded();

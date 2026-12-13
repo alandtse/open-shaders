@@ -214,7 +214,7 @@ struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, 
 	// Developer-only preparation and acceleration structure diagnostics.
 	void DrawDevResourceStatus();
 	void LoadSettings(json& input);
-	void SaveSettings(json& output);
+	static void SaveSettings(json& output, const DX12Resources* instance);
 	void PreShadowMaps();
 	void Reset();
 	void DataLoaded();

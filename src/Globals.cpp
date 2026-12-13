@@ -102,7 +102,6 @@ namespace globals
 		GrassOptimizations grassOptimizations{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
-		NativeLLF::LightingFeature nativeLLF{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
@@ -154,8 +153,6 @@ namespace globals
 		SceneManager sceneManager{};
 		ProceduralAurora proceduralAurora{};
 		DX12Control dx12Control{};
-		DX12Resources dx12Resources{};
-		DX12NativeScene dx12NativeScene{};
 
 		namespace llf
 		{
@@ -333,7 +330,7 @@ namespace globals
 			shaderCache->StopCompilation();
 		// Native CPU work has its own lifecycle, independent of shader shutdown.
 		if (features::dx12Control.UsesNativeLLF())
-		DX12::ShutdownTaskScheduler();
+			DX12::ShutdownTaskScheduler();
 	}
 
 	namespace

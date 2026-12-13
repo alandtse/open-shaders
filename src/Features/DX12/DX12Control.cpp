@@ -9,6 +9,43 @@
 #include "Utils/DevBenchUx.h"
 #include "Utils/UI.h"
 
+#include <cassert>
+
+struct DX12Control::Services
+{
+	NativeLLF::LightingFeature lighting;
+	DX12Resources resources;
+	DX12NativeScene scene;
+};
+
+DX12Control::DX12Control() = default;
+DX12Control::~DX12Control() = default;
+
+DX12Resources& DX12Control::Resources()
+{
+	assert(services);
+	return services->resources;
+}
+
+DX12NativeScene& DX12Control::Scene()
+{
+	assert(services);
+	return services->scene;
+}
+
+NativeLLF::LightingFeature& DX12Control::Lighting()
+{
+	assert(services);
+	return services->lighting;
+}
+
+namespace globals::features
+{
+	DX12Resources& dx12Resources() { return dx12Control.Resources(); }
+	DX12NativeScene& dx12NativeScene() { return dx12Control.Scene(); }
+	NativeLLF::LightingFeature& nativeLLF() { return dx12Control.Lighting(); }
+}
+
 bool DX12Control::HasAnyPendingRestart() const
 {
 	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
@@ -44,7 +81,7 @@ void DX12Control::DrawSimpleSettings()
 	if (changed)
 		DX12::WorkloadBudget().Configure(settings.Budget);
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-	globals::features::dx12NativeScene.DrawSettings();
+	Scene().DrawSettings();
 }
 
 void DX12Control::DrawSettings()
@@ -57,7 +94,7 @@ void DX12Control::DrawSettings()
 	if (!Util::BeginPillTabBar("##DX12Tabs"))
 		return;
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.stats", "Stats"))) {
-		globals::features::dx12Resources.DrawResourceStatus();
+		Resources().DrawResourceStatus();
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.settings", "Settings"))) {
@@ -84,9 +121,9 @@ void DX12Control::DrawSettings()
 		if (budget.settings.enabled && budget.stage == DX12::kMaximumWorkloadStage && budget.fps < budget.settings.targetFps * 0.95)
 			ImGui::TextDisabled("%s", T("menu.dx12.budget.minimum_fps", "Maximum workload reduction; target not reached."));
 		ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
-		globals::features::dx12Resources.DrawSettings();
-		globals::features::dx12Resources.DrawDevResourceStatus();
-		globals::features::dx12NativeScene.DrawDevSettings();
+		Resources().DrawSettings();
+		Resources().DrawDevResourceStatus();
+		Scene().DrawDevSettings();
 		Util::EndPillTabItem();
 	}
 	Util::EndPillTabBar();
@@ -111,25 +148,27 @@ void DX12Control::LoadSettings(json& input)
 	auto native = input.value("NativeLLF", json::object());
 	auto resources = input.value("Resources", json::object());
 	auto scene = input.value("NativeScene", json::object());
-	if (session.load(std::memory_order_acquire) == SessionState::Inactive)
+	if (session.load(std::memory_order_acquire) == SessionState::Inactive) {
+		services = std::make_unique<Services>();
 		session.store(SessionState::Active, std::memory_order_release);
+	}
 	if (!IsActive())
 		return;
 	DX12::WorkloadBudget().Configure(settings.Budget);
-	globals::features::nativeLLF.LoadSettings(native);
-	globals::features::dx12Resources.loaded = true;
-	globals::features::dx12Resources.LoadSettings(resources);
-	globals::features::dx12NativeScene.loaded = true;
-	globals::features::dx12NativeScene.LoadSettings(scene);
+	Lighting().LoadSettings(native);
+	Resources().loaded = true;
+	Resources().LoadSettings(resources);
+	Scene().loaded = true;
+	Scene().LoadSettings(scene);
 }
 
 void DX12Control::SaveSettings(json& output)
 {
 	output = { { "DynamicBudget", settings.Budget.enabled },
 		{ "TargetPreFGFPS", settings.Budget.targetFps } };
-	globals::features::nativeLLF.SaveSettings(output["NativeLLF"]);
-	globals::features::dx12Resources.SaveSettings(output["Resources"]);
-	globals::features::dx12NativeScene.SaveSettings(output["NativeScene"]);
+	NativeLLF::LightingFeature::SaveSettings(output["NativeLLF"], services ? &services->lighting : nullptr);
+	DX12Resources::SaveSettings(output["Resources"], services ? &services->resources : nullptr);
+	DX12NativeScene::SaveSettings(output["NativeScene"], services ? &services->scene : nullptr);
 }
 
 void DX12Control::RestoreDefaultSettings()
@@ -144,8 +183,8 @@ void DX12Control::OnRuntimeDisabled()
 	if (!session.compare_exchange_strong(expected, SessionState::Stopped, std::memory_order_acq_rel))
 		return;
 	NativeLLF::Get().Reset();
-	globals::features::dx12NativeScene.OnRuntimeDisabled();
-	globals::features::dx12Resources.OnRuntimeDisabled();
+	Scene().OnRuntimeDisabled();
+	Resources().OnRuntimeDisabled();
 	DX12::ShutdownTaskScheduler();
 }
 
@@ -154,7 +193,7 @@ void DX12Control::RegisterUxActions()
 	if (!IsActive())
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
-		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene.GetStatus(); });
+		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {
 			const auto snapshot = NativeLLF::Get().GetLatest();
@@ -172,87 +211,87 @@ void DX12Control::PostPostLoad()
 {
 	if (!IsActive())
 		return;
-	globals::features::nativeLLF.PostPostLoad();
-	globals::features::dx12NativeScene.PostPostLoad();
+	Lighting().PostPostLoad();
+	Scene().PostPostLoad();
 }
 
 void DX12Control::DataLoaded()
 {
 	if (!IsActive())
 		return;
-	globals::features::nativeLLF.DataLoaded();
-	globals::features::dx12Resources.DataLoaded();
+	Lighting().DataLoaded();
+	Resources().DataLoaded();
 }
 
 void DX12Control::SetupResources()
 {
 	if (UsesNativeLLF())
-		globals::features::nativeLLF.SetupResources();
+		Lighting().SetupResources();
 }
 
 void DX12Control::Prepass()
 {
 	if (UsesNativeLLF())
-		globals::features::nativeLLF.Prepass();
+		Lighting().Prepass();
 }
 
 void DX12Control::Reset()
 {
 	if (!UsesNativeLLF())
 		return;
-	globals::features::nativeLLF.Reset();
+	Lighting().Reset();
 	if (IsActive())
-		globals::features::dx12Resources.Reset();
+		Resources().Reset();
 }
 
 void DX12Control::PreShadowMaps()
 {
 	if (!UsesNativeLLF())
 		return;
-	globals::features::nativeLLF.PreShadowMaps();
+	Lighting().PreShadowMaps();
 	if (IsActive()) {
-		globals::features::dx12Resources.PreShadowMaps();
-		globals::features::dx12NativeScene.PreShadowMaps();
+		Resources().PreShadowMaps();
+		Scene().PreShadowMaps();
 	}
 }
 
 std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
-	return IsActive() ? globals::features::dx12NativeScene.OnRenderPassBegin(pass) : nullptr;
+	return IsActive() ? Scene().OnRenderPassBegin(pass) : nullptr;
 }
 
 void DX12Control::OnOpaqueRasterReady()
 {
 	if (IsActive())
-		globals::features::dx12NativeScene.OnOpaqueRasterReady();
+		Scene().OnOpaqueRasterReady();
 }
 
 void DX12Control::OnLoadingMenuEvent(bool opening)
 {
 	if (!IsActive())
 		return;
-	globals::features::dx12Resources.OnLoadingMenuEvent(opening);
-	globals::features::dx12NativeScene.OnLoadingMenuEvent(opening);
+	Resources().OnLoadingMenuEvent(opening);
+	Scene().OnLoadingMenuEvent(opening);
 }
 
 void DX12Control::OnSceneTransitionReset(bool opening)
 {
 	if (!UsesNativeLLF())
 		return;
-	globals::features::nativeLLF.OnSceneTransitionReset(opening);
+	Lighting().OnSceneTransitionReset(opening);
 	if (IsActive()) {
-		globals::features::dx12Resources.OnSceneTransitionReset(opening);
-		globals::features::dx12NativeScene.OnSceneTransitionReset(opening);
+		Resources().OnSceneTransitionReset(opening);
+		Scene().OnSceneTransitionReset(opening);
 	}
 }
 
 void DX12Control::DrawOverlay()
 {
 	if (IsActive())
-		globals::features::dx12NativeScene.DrawOverlay();
+		Scene().DrawOverlay();
 }
 
 bool DX12Control::IsOverlayVisible() const
 {
-	return IsActive() && globals::features::dx12NativeScene.IsOverlayVisible();
+	return IsActive() && services->scene.IsOverlayVisible();
 }

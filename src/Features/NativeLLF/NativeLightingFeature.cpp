@@ -50,9 +50,10 @@ namespace NativeLLF
 			EnforceFixedSettings();
 	}
 
-	void LightingFeature::SaveSettings(json& output)
+	void LightingFeature::SaveSettings(json& output, const LightingFeature* instance)
 	{
-		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings } };
+		output = { { "ParticleLights", instance ? instance->particleSettings : ParticleLighting::Settings{} },
+			{ "PlacedLights", instance ? instance->placedSettings : Util::PlacedLightSettings{} } };
 	}
 
 	void LightingFeature::EnforceFixedSettings()

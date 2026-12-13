@@ -148,7 +148,7 @@ namespace DX12Native
 			const auto key = it->second.key;
 			if (pending.contains(key))
 				canceled.insert(key);
-			globals::features::dx12Resources.RemoveRuntimeShape(object, activeCenter.scope);
+			globals::features::dx12Resources().RemoveRuntimeShape(object, activeCenter.scope);
 			captured.erase(key);
 			stableObservations.erase(key);
 			trackedObjects.erase(it);
@@ -407,7 +407,7 @@ namespace DX12Native
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
 		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 
-		const auto grid = globals::features::dx12Resources.GetGrid();
+		const auto grid = globals::features::dx12Resources().GetGrid();
 		if (!grid || !grid->requested.front().scope ||
 			grid->requested.front().scope != packet.sourceCenter.scope) {
 			return {};
@@ -417,10 +417,10 @@ namespace DX12Native
 		std::scoped_lock lock(mutex);
 		if (closing || packet.generation != generation || canceled.contains(packet.objectKey))
 			return {};
-		if (prepared && globals::features::dx12Resources.RemoveRuntimeShape(packet.casterSource.geometry,
+		if (prepared && globals::features::dx12Resources().RemoveRuntimeShape(packet.casterSource.geometry,
 				packet.sourceCenter.scope, grid->preparedGeometryRevision))
 			return { true, grid->preparedGeometryRevision };
-		const bool published = globals::features::dx12Resources.PublishRuntimeShape(
+		const bool published = globals::features::dx12Resources().PublishRuntimeShape(
 			std::move(shape), packet.sourceCenter.scope);
 		if (published) {
 			if (const auto scheduler = DX12::PeekTaskScheduler())

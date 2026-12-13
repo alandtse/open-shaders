@@ -55,7 +55,7 @@ struct DX12NativeScene final
 		return true;
 	}
 	void LoadSettings(json& a_input);
-	void SaveSettings(json& a_output);
+	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	void OnOpaqueRasterReady();
 	void PostPostLoad();
 	void OnFrameJitterReady();

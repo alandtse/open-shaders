@@ -1123,7 +1123,7 @@ void DX12Resources::SuspendPreparation()
 		return;
 	preparationSuspended = true;
 	ResetPreparation();
-	globals::features::dx12NativeScene.OnRuntimeDisabled();
+	globals::features::dx12NativeScene().OnRuntimeDisabled();
 }
 
 void DX12Resources::DrawSettings()
@@ -1204,7 +1204,7 @@ void DX12Resources::DrawDevResourceStatus()
 			ImGui::Text(T("menu.dx12.resources.alpha_bake_triangles", "Triangles: %llu -> %llu (%.2fx) | CPU geometry: %.1f MiB"),
 				static_cast<unsigned long long>(a.originalTriangles), static_cast<unsigned long long>(a.generatedTriangles),
 				a.originalTriangles ? double(a.generatedTriangles) / double(a.originalTriangles) : 0.0, double(a.bytes) / (1024.0 * 1024.0));
-			if (const auto scene = globals::features::dx12NativeScene.GetPublishedScene(); scene && scene->scope == snapshot->requested.front().scope)
+			if (const auto scene = globals::features::dx12NativeScene().GetPublishedScene(); scene && scene->scope == snapshot->requested.front().scope)
 				ImGui::Text(T("menu.dx12.resources.alpha_bake_gpu", "Published alpha instances: %u | BLAS: %u | Shared BLAS allocations: %.2f MiB"),
 					scene->alphaInstances, scene->alphaUniqueBlas, double(scene->alphaBlasBytes) / (1024.0 * 1024.0));
 			if (a.memoryDeferred)
@@ -1227,7 +1227,7 @@ void DX12Resources::DrawDevResourceStatus()
 			}
 		}
 		ImGui::SeparatorText(T("menu.dx12.resources.geometry_sources", "Native scene geometry"));
-		const auto scene = globals::features::dx12NativeScene.GetPublishedScene();
+		const auto scene = globals::features::dx12NativeScene().GetPublishedScene();
 		ImGui::Text(T("menu.dx12.resources.runtime_residency", "Grid observed shapes: %zu | CPU bytes: %llu"),
 			snapshot->runtimeShapes.size(), static_cast<unsigned long long>(snapshot->runtimeBytes));
 		if (scene && scene->inputs && scene->scope == snapshot->requested.front().scope) {
@@ -1261,7 +1261,7 @@ void DX12Resources::DrawResourceStatus()
 	const auto timing = GetPreparationStats();
 	DrawGeometryMemoryBudget();
 	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
-																				 (!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
+																				 (!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
 		ImGui::TextWrapped("%s", status->c_str());
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
@@ -1376,9 +1376,11 @@ void DX12Resources::LoadSettings(json& input)
 	}
 }
 
-void DX12Resources::SaveSettings(json& output)
+void DX12Resources::SaveSettings(json& output, const DX12Resources* instance)
 {
-	output = { { "SubcellSize", settings.SubcellSize }, { "ConsolidateInterior", settings.ConsolidateInterior } };
+	const Settings defaults{};
+	const auto& values = instance ? instance->settings : defaults;
+	output = { { "SubcellSize", values.SubcellSize }, { "ConsolidateInterior", values.ConsolidateInterior } };
 }
 
 void DX12Resources::RecordPublication(PublicationState state, DX12::SubcellKey key, bool predictive, bool wholeCell, std::string detail)
@@ -1823,7 +1825,7 @@ void DX12Resources::Reset()
 {
 	if (!IsActive() || !IsLoading())
 		return;
-	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
+	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1836,7 +1838,7 @@ void DX12Resources::Reset()
 	}
 	if (!destination)
 		return;
-	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
+	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1863,7 +1865,7 @@ void DX12Resources::Reset()
 	PumpPreparation(*loadingGrid, location->cell, location->worldspace, loadingConsolidationAttemptScope, true);
 	PumpAlphaBake(*loadingGrid);
 	if (loadingSerial.load(std::memory_order_acquire) == serial && IsLoading())
-		globals::features::dx12NativeScene.PrepareLoadingScene(loadingGrid->Snapshot());
+		globals::features::dx12NativeScene().PrepareLoadingScene(loadingGrid->Snapshot());
 }
 
 void DX12Resources::PreShadowMaps()
@@ -1874,7 +1876,7 @@ void DX12Resources::PreShadowMaps()
 		OnRuntimeDisabled();
 		return;
 	}
-	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
+	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1887,7 +1889,7 @@ void DX12Resources::PreShadowMaps()
 	const auto location = Util::GetPlayerSpatialLocation();
 	if (!location)
 		return;
-	if (!globals::features::dx12NativeScene.AllowsNativeSceneWork()) {
+	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
@@ -1922,14 +1924,14 @@ void DX12Resources::PreShadowMaps()
 	if (consolidationAttemptScope && consolidationAttemptScope != scope)
 		consolidationAttemptScope = 0;
 	if (const auto current = grid->Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
-											  globals::features::dx12NativeScene.IsWholeCellBudgetDeferred(current->geometryRevision)) {
+											  globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(current->geometryRevision)) {
 		const auto now = Util::GetQpcTicks();
 		if (deferredWholeRevision != current->geometryRevision) {
 			deferredWholeRevision = current->geometryRevision;
 			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000);
 			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
 		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
-				   globals::features::dx12NativeScene.RetireBudgetDeferredWholeCell(current->geometryRevision)) {
+				   globals::features::dx12NativeScene().RetireBudgetDeferredWholeCell(current->geometryRevision)) {
 			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000),

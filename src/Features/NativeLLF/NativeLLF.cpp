@@ -1593,12 +1593,12 @@ namespace NativeLLF
 		selectedFrame = pinMissing ? frame : UINT32_MAX;
 		selected.reset();
 		if (frame == UINT32_MAX || !globals::features::dx12Control.IsActive() ||
-			globals::features::dx12Resources.IsLoading() || !globals::state || globals::state->isMapMenuOpen)
+			globals::features::dx12Resources().IsLoading() || !globals::state || globals::state->isMapMenuOpen)
 			return {};
 		const auto candidate = GetLatest();
 		const auto* cell = Util::GetPlayerCell();
 		const auto* node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-		const auto& scene = globals::features::dx12NativeScene;
+		const auto& scene = globals::features::dx12NativeScene();
 		if (candidate && cell && candidate->cell == cell->GetFormID() &&
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings()) {
@@ -1616,7 +1616,7 @@ namespace NativeLLF
 		const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 		const auto location = Util::GetPlayerSpatialLocation();
 		const auto* cell = location ? location->cell : nullptr;
-		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources.IsLoading() ||
+		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources().IsLoading() ||
 			!globals::state || globals::state->isMapMenuOpen || (cell->IsExteriorCell() && !location->worldspace)) {
 			DX12::WorkloadBudget().PauseTiming();
 			InvalidateInventory();
@@ -1630,7 +1630,7 @@ namespace NativeLLF
 		TracyPlot("DX12.Workload.AppliedPressure", workload.appliedPressure);
 		TracyPlot("DX12.Workload.FastFrameMs", workload.fastMs);
 		TracyPlot("DX12.Workload.SlowFrameMs", workload.slowMs);
-		auto grid = globals::features::dx12Resources.GetGrid();
+		auto grid = globals::features::dx12Resources().GetGrid();
 		const auto cellID = cell->GetFormID();
 		const uint32_t scope = location->worldspace ? location->worldspace->GetFormID() : cellID;
 		if (grid && grid->requested.front().scope != scope)
@@ -1689,7 +1689,7 @@ namespace NativeLLF
 		input->scope = scope;
 		input->residency = grid;
 		input->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
-		const auto& scene = globals::features::dx12NativeScene;
+		const auto& scene = globals::features::dx12NativeScene();
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
