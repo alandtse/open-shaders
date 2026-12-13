@@ -127,6 +127,51 @@
             { "defines": ["BLUR"] },
             { "defines": ["COMPOSITE"] }
         ],
+        "ViewAtmosphere/LightScattering.cs.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "VR"
+                ]
+            }
+        ],
+        "ViewAtmosphere/Reflection.cs.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "REFLECTION_SKY_SH"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "REFLECTION_SKY_SH",
+                    "VR"
+                ]
+            }
+        ],
         "ViewAtmosphere/Composite.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             { "defines": ["EXP_HEIGHT_FOG"] },
