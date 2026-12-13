@@ -8,7 +8,7 @@
 class SwingSuppression final
 {
 public:
-	/** @brief Tag bits for the sources that can announce one swing: two animation events, the VR swing callback and the VR power attack. */
+	/** @brief Tag bits for the sources that can announce one swing: two animation events and the VR swing callback. */
 	static constexpr std::uint8_t kCollisionAddBit = 1;
 	static constexpr std::uint8_t kHitFrameBit = 2;
 	static constexpr std::uint8_t kVrCallbackBit = 4;

@@ -39,7 +39,9 @@ namespace
 	constexpr float kMaximumTime = WindField::kTransientImpulseMaximumDecayTime;
 	constexpr float kMaximumContactOffset = 500.0f;
 	constexpr std::string_view kCollisionAddTag = "Collision_Add";
+	// Tag compares are case-sensitive; merging these two spellings would change which events match.
 	constexpr std::string_view kSwingHitFrameTag = "hitFrame";
+	constexpr std::string_view kHitFrameTag = "HitFrame";
 
 	enum class ActorClass
 	{
@@ -211,21 +213,35 @@ namespace
 		       a_actor.IsPowerAttacking();
 	}
 
-	[[nodiscard]] bool IsHeavyAttackHandled(
+	[[nodiscard]] std::optional<HeavyImpactWindRouter::ImpactKind> ClassifyHeavyAttack(
 		RE::Actor& a_actor, ActorClass a_actorClass, const RE::BGSAttackData* a_attackData)
 	{
+		using ImpactKind = HeavyImpactWindRouter::ImpactKind;
 		switch (a_actorClass) {
 		case ActorClass::Giant:
-			return IsGiantClubAttack(a_attackData, nullptr);
+			if (IsGiantClubAttack(a_attackData, nullptr))
+				return ImpactKind::GiantClubSmash;
+			break;
 		case ActorClass::Dragon:
-			return !a_actor.IsFlying() && IsDragonWingOrTailAttack(a_attackData, nullptr);
+			if (!a_actor.IsFlying() && IsDragonWingOrTailAttack(a_attackData, nullptr))
+				return ImpactKind::DragonGroundAttack;
+			break;
 		case ActorClass::Troll:
+			if (a_actor.IsPowerAttacking() || IsHeavyAttack(a_attackData))
+				return ImpactKind::TrollPowerAttack;
+			break;
 		case ActorClass::Mammoth:
+			if (IsHeavyAttack(a_attackData))
+				return ImpactKind::MammothHeavyAttack;
+			break;
 		case ActorClass::Centurion:
-			return IsHeavyAttack(a_attackData);
+			if (a_actor.IsPowerAttacking() || IsHeavyAttack(a_attackData))
+				return ImpactKind::CenturionHeavyAttack;
+			break;
 		default:
-			return false;
+			break;
 		}
+		return std::nullopt;
 	}
 
 	[[nodiscard]] float GetForwardContactOffset(HeavyImpactWindRouter::ImpactKind a_kind)
@@ -324,8 +340,7 @@ public:
 		eventSourceHolder->AddEventSink<RE::TESHitEvent>(this);
 		eventSourceHolder->AddEventSink<RE::TESSwitchRaceCompleteEvent>(this);
 		registered = true;
-		// Physical VR swings are detected by the engine, which reports them through this callback.
-		if (REL::Module::IsVR()) {
+		if (globals::game::isVR) {
 			vrSwingListener = this;
 			stl::write_vfunc<kVrWeaponSwingCallBackSlot, PlayerWeaponSwingCallBack>(RE::VTABLE_PlayerCharacter[0]);
 		}
@@ -516,36 +531,14 @@ private:
 		if (weaponSwingsActive.load(std::memory_order_acquire))
 			HandleSwingEvent(*actor, actorClass, a_event->tag);
 		const auto* attackData = GetCurrentAttackData(*actor);
-		if (tag != "HitFrame")
+		if (tag != kHitFrameTag)
 			return RE::BSEventNotifyControl::kContinue;
 
-		switch (actorClass) {
-		case ActorClass::Giant:
-			if (IsGiantClubAttack(attackData, nullptr))
-				Queue(*actor, ImpactKind::GiantClubSmash);
-			break;
-		case ActorClass::Dragon:
-			if (!actor->IsFlying() && IsDragonWingOrTailAttack(attackData, nullptr))
-				Queue(*actor, ImpactKind::DragonGroundAttack);
-			break;
-		case ActorClass::Troll:
-			if (actor->IsPowerAttacking() || IsHeavyAttack(attackData))
-				Queue(*actor, ImpactKind::TrollPowerAttack);
-			break;
-		case ActorClass::Mammoth:
-			if (IsHeavyAttack(attackData))
-				Queue(*actor, ImpactKind::MammothHeavyAttack);
-			break;
-		case ActorClass::Centurion:
-			if (actor->IsPowerAttacking() || IsHeavyAttack(attackData))
-				Queue(*actor, ImpactKind::CenturionHeavyAttack);
-			break;
-		default:
-			if (actor == globals::game::player &&
-				(actor->IsPowerAttacking() || IsPowerOrChargeAttack(attackData))) {
-				Queue(*actor, ImpactKind::PowerAttack);
-			}
-			break;
+		if (const auto kind = ClassifyHeavyAttack(*actor, actorClass, attackData)) {
+			Queue(*actor, *kind);
+		} else if (!IsTrackedAttackClass(actorClass) && actor == globals::game::player &&
+				   (actor->IsPowerAttacking() || IsPowerOrChargeAttack(attackData))) {
+			Queue(*actor, ImpactKind::PowerAttack);
 		}
 		return RE::BSEventNotifyControl::kContinue;
 	}
@@ -575,7 +568,7 @@ private:
 		}
 
 		const auto* attackData = GetCurrentAttackData(a_actor);
-		if (!accepted || IsHeavyAttackHandled(a_actor, a_actorClass, attackData))
+		if (!accepted || ClassifyHeavyAttack(a_actor, a_actorClass, attackData).has_value())
 			return;
 		if (!IsPowerAttackOrBash(a_actor, attackData)) {
 			Queue(a_actor, HeavyImpactWindRouter::ImpactKind::WeaponSwing);

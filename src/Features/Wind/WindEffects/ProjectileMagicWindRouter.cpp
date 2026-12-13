@@ -63,6 +63,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 ProjectileMagicWindRouter::ProjectileMagicWindRouter()
 {
+	PublishHookSettings();
 	ProjectileHookDispatcher::GetSingleton().AddImpactObserver(
 		this, ProjectileHookDispatcher::ImpactObserverTrampoline<ProjectileMagicWindRouter, &ProjectileMagicWindRouter::ObserveImpact>);
 }
@@ -124,12 +125,14 @@ void ProjectileMagicWindRouter::DrawSettings()
 		&settings.decayTime, 0.0f, WindField::kTransientImpulseMaximumDecayTime, "%.2f s",
 		ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
+	PublishHookSettings();
 }
 
 void ProjectileMagicWindRouter::LoadSettings(const nlohmann::json& a_json)
 {
 	settings = a_json;
 	SanitizeSettings();
+	PublishHookSettings();
 	if (recordsLoaded)
 		RegisterProjectileObservation();
 }
@@ -142,6 +145,7 @@ void ProjectileMagicWindRouter::SaveSettings(nlohmann::json& a_json) const
 void ProjectileMagicWindRouter::RestoreDefaultSettings()
 {
 	settings = {};
+	PublishHookSettings();
 }
 
 void ProjectileMagicWindRouter::DataLoaded()
@@ -309,7 +313,7 @@ void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 	if (!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
 		return;
 	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
-	if (!settings.physicalProjectiles && !runtimeData.spell && !runtimeData.avEffect)
+	if (!physicalProjectilesActive.load(std::memory_order_acquire) && !runtimeData.spell && !runtimeData.avEffect)
 		return;
 	const auto profile = FindRuntimeProfile(a_projectile);
 	if (!profile || profile->explosive)
@@ -331,7 +335,8 @@ void ProjectileMagicWindRouter::ObserveMotionCallback(void* a_owner, RE::Project
 void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 {
 	// A lodged projectile keeps its launch velocity, so it would trail a wake forever.
-	if (!settings.enabled || !settings.flightWakes || !a_projectile.GetProjectileRuntimeData().impacts.empty())
+	if (!enabledActive.load(std::memory_order_acquire) || !flightWakesActive.load(std::memory_order_acquire) ||
+		!a_projectile.GetProjectileRuntimeData().impacts.empty())
 		return;
 	const auto* base = a_projectile.GetProjectileBase();
 	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
@@ -562,6 +567,13 @@ bool ProjectileMagicWindRouter::AcceptImpactLocked(const RE::Projectile& a_proje
 	const auto projectileIdentity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	return WindImpactDedup::AcceptImpact(recentImpacts, projectileIdentity, a_position,
 		kDuplicateWindow, kCrossImpactWindow, kBurstWindow, kMaximumSourcesPerBurst, kMaximumRecentImpacts);
+}
+
+void ProjectileMagicWindRouter::PublishHookSettings()
+{
+	enabledActive.store(settings.enabled, std::memory_order_release);
+	physicalProjectilesActive.store(settings.physicalProjectiles, std::memory_order_release);
+	flightWakesActive.store(settings.flightWakes, std::memory_order_release);
 }
 
 void ProjectileMagicWindRouter::SanitizeSettings()
