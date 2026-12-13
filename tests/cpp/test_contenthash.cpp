@@ -128,3 +128,13 @@ TEST_CASE("Standalone shader keys survive install paths and macro ordering", "[C
 	CHECK_FALSE(MakeKey(first, "main", "vs_5_0", 34818, { { "FLAG", std::nullopt } }) ==
 				MakeKey(first, "main", "vs_5_0", 34818, { { "FLAG", "" } }));
 }
+
+TEST_CASE("FromHex inverts ToHex and rejects anything else", "[ContentHash]")
+{
+	const Hash128 hash{ 0x0123456789abcdefULL, 0xfedcba9876543210ULL };
+	CHECK(Hash128::FromHex(hash.ToHex()) == hash);
+	CHECK_FALSE(Hash128::FromHex(""));
+	CHECK_FALSE(Hash128::FromHex(hash.ToHex().substr(1)));
+	CHECK_FALSE(Hash128::FromHex(std::string(31, '0') + "g"));
+	CHECK_FALSE(Hash128::FromHex("-" + std::string(31, '0')));
+}

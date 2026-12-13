@@ -3,6 +3,7 @@
 #include <xxhash.h>
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -25,6 +26,20 @@ namespace Util::ContentHash
 		std::string ToHex() const
 		{
 			return std::format("{:016x}{:016x}", high, low);
+		}
+
+		/** @brief Inverse of ToHex; nullopt unless the text is 32 hex digits. */
+		static std::optional<Hash128> FromHex(std::string_view a_hex)
+		{
+			const auto parseWord = [](std::string_view a_word, uint64_t& a_value) {
+				const auto* end = a_word.data() + a_word.size();
+				const auto result = std::from_chars(a_word.data(), end, a_value, 16);
+				return result.ec == std::errc{} && result.ptr == end;
+			};
+			Hash128 hash;
+			if (a_hex.size() != 32 || !parseWord(a_hex.substr(0, 16), hash.high) || !parseWord(a_hex.substr(16), hash.low))
+				return std::nullopt;
+			return hash;
 		}
 	};
 

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,14 @@ namespace ShadowCasterManager
 	inline constexpr bool DeferNewShadowLight(int32_t lastDrawnFrame, bool allowNewLight, bool playerProtected) noexcept
 	{
 		return !playerProtected && !allowNewLight && lastDrawnFrame == kUndrawnShadowFrame;
+	}
+
+	/// True when a split light owing a moving body a fresh pose puts its rebake off: a fitting seed serves until a static change is
+	/// confirmed, or a body that never stops would keep a removed object's shadow. With no seed only the player's light waits,
+	/// rendering full meanwhile, since a bake frame keeps the tile's last pose.
+	inline constexpr bool DefersBakeForPose(bool a_owesPose, bool a_owesPlayerPose, bool a_seedFits, bool a_staticChangeConfirmed) noexcept
+	{
+		return a_seedFits ? a_owesPose && !a_staticChangeConfirmed : a_owesPlayerPose;
 	}
 
 	/// Shadow strength of a slot: the fade-in ramp from a_fadeStart (a_fadeIn seconds) capped by the fade-out ramp from
@@ -186,6 +195,26 @@ namespace ShadowCasterManager
 
 	/// Share of the live fade a light's score fade takes each frame: a flicker averages out over about twenty frames.
 	inline constexpr float kScoreFadeSmoothing = 0.05f;
+
+	/// True when a heading in radians has turned more than a_threshold from a_reference, the short way round the circle.
+	inline bool HeadingTurnedPast(float a_heading, float a_reference, float a_threshold) noexcept
+	{
+		constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+		const float apart = std::fmod(std::abs(a_heading - a_reference), kTwoPi);
+		return std::min(apart, kTwoPi - apart) > a_threshold;
+	}
+
+	/// True when any point moved more than a_units from its reference, or the two lists differ in length.
+	template <class Points>
+	inline bool AnyPointMovedPast(const Points& a_points, const Points& a_reference, float a_units) noexcept
+	{
+		if (std::size(a_points) != std::size(a_reference))
+			return true;
+		for (size_t i = 0; i < std::size(a_points); ++i)
+			if (a_points[i].GetSquaredDistance(a_reference[i]) > a_units * a_units)
+				return true;
+		return false;
+	}
 
 	/// Fade at or below which a light counts as out, so its score follows the live fade at once going out and coming back on.
 	inline constexpr float kScoreFadeOutFloor = 0.05f;
