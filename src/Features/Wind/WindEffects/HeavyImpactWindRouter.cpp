@@ -369,6 +369,12 @@ public:
 			[this](const auto& entry) { return elapsedTime - entry.second > kDeduplicationRetention; });
 	}
 
+	void AppendDiagnostics(nlohmann::json& a_json) const
+	{
+		a_json["impactGusts"] = impactGusts.load(std::memory_order_relaxed);
+		a_json["weaponSwingGusts"] = weaponSwingGusts.load(std::memory_order_relaxed);
+	}
+
 	void Reset()
 	{
 		ClearRuntimeState();
@@ -684,6 +690,7 @@ private:
 		globals::features::wind.QueueTransientWindSource(source, Wind::TransientWindSourceOwner::HeavyImpact,
 			Wind::TransientWindSourcePriority::Impact);
 		lastEmissionTimes[key] = elapsedTime;
+		(a_kind == ImpactKind::WeaponSwing ? weaponSwingGusts : impactGusts).fetch_add(1, std::memory_order_relaxed);
 	}
 
 	void ClearRuntimeState()
@@ -704,6 +711,8 @@ private:
 	std::unordered_set<RE::FormID> subscribedActorIDs;
 	std::mutex subscriptionMutex;
 	SwingSuppression swingSuppression;
+	std::atomic<std::uint64_t> impactGusts{};
+	std::atomic<std::uint64_t> weaponSwingGusts{};
 	std::atomic_bool weaponSwingsActive{};
 	std::atomic<float> swingTrackingDistance{ HeavyImpactWindRouter::Settings::kDefaultTrackingDistance };
 	RE::BGSPerk* shieldChargePerk{};
@@ -811,6 +820,11 @@ void HeavyImpactWindRouter::RestoreDefaultSettings()
 void HeavyImpactWindRouter::DataLoaded()
 {
 	implementation->Register();
+}
+
+void HeavyImpactWindRouter::AppendDiagnostics(nlohmann::json& a_json) const
+{
+	implementation->AppendDiagnostics(a_json);
 }
 
 void HeavyImpactWindRouter::Update(float a_frameTime)

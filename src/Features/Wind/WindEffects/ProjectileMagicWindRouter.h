@@ -3,6 +3,7 @@
 #include "ProjectileHookDispatcher.h"
 #include "WindEffect.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -64,6 +65,9 @@ public:
 	/** @copydoc WindEffect::Reset */
 	void Reset() override;
 
+	/** @copydoc WindEffect::AppendDiagnostics */
+	void AppendDiagnostics(nlohmann::json& a_json) const override;
+
 private:
 	struct ProjectileProfile
 	{
@@ -90,6 +94,7 @@ private:
 		RE::NiPoint3 position{};
 		RE::NiPoint3 velocity{};
 		ProjectileProfile profile{};
+		bool physical{};
 	};
 
 	struct PendingFlight
@@ -146,4 +151,9 @@ private:
 	std::unordered_map<std::uintptr_t, PendingFlight> pendingFlights;
 	std::mutex pendingMutex;
 	bool recordsLoaded = false;
+	std::atomic<std::uint64_t> physicalImpactGusts{};
+	std::atomic<std::uint64_t> spellImpactGusts{};
+	std::atomic<std::uint64_t> flightWakeSamples{};
+	std::atomic<std::uint32_t> activeFlightWakes{};
+	std::atomic<float> lastFlightSpeed{};
 };

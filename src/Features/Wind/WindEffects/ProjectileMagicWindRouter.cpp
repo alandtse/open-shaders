@@ -271,12 +271,16 @@ void ProjectileMagicWindRouter::Update(float)
 				{ flight.velocity.x, flight.velocity.y, flight.velocity.z },
 				kMinimumFlightWakeSpeed, kFullStrengthFlightWakeSpeed,
 				settings.flightWakeStrength * flight.profile.strength, shape);
-			if (wake)
+			if (wake) {
 				attachedSources.push_back(*wake);
+				lastFlightSpeed.store(flight.velocity.Length(), std::memory_order_relaxed);
+			}
 		}
 	}
 	globals::features::wind.SetAttachedTransientWindSources(
 		Wind::TransientWindSourceOwner::ProjectileFlight, attachedSources);
+	activeFlightWakes.store(static_cast<std::uint32_t>(attachedSources.size()), std::memory_order_relaxed);
+	flightWakeSamples.fetch_add(attachedSources.size(), std::memory_order_relaxed);
 
 	for (const auto& cast : casts)
 		EmitCast(cast);
@@ -314,7 +318,7 @@ void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 		return;
 	if (pendingImpacts.size() >= kMaximumRecentImpacts)
 		pendingImpacts.erase(pendingImpacts.begin());
-	pendingImpacts.push_back({ a_position, a_velocity, *profile });
+	pendingImpacts.push_back({ a_position, a_velocity, *profile, !runtimeData.spell && !runtimeData.avEffect });
 }
 
 void ProjectileMagicWindRouter::ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float)
@@ -537,6 +541,16 @@ void ProjectileMagicWindRouter::EmitImpact(const PendingImpact& a_impact)
 		Wind::TransientWindSourceOwner::ProjectileMagic,
 		Wind::TransientWindSourcePriority::Impact,
 		a_impact.profile.nativePhysics ? Wind::TransientWindPhysics::Native : Wind::TransientWindPhysics::Wind);
+	(a_impact.physical ? physicalImpactGusts : spellImpactGusts).fetch_add(1, std::memory_order_relaxed);
+}
+
+void ProjectileMagicWindRouter::AppendDiagnostics(nlohmann::json& a_json) const
+{
+	a_json["physicalImpactGusts"] = physicalImpactGusts.load(std::memory_order_relaxed);
+	a_json["spellImpactGusts"] = spellImpactGusts.load(std::memory_order_relaxed);
+	a_json["flightWakeSamples"] = flightWakeSamples.load(std::memory_order_relaxed);
+	a_json["activeFlightWakes"] = activeFlightWakes.load(std::memory_order_relaxed);
+	a_json["lastFlightSpeed"] = lastFlightSpeed.load(std::memory_order_relaxed);
 }
 
 bool ProjectileMagicWindRouter::AcceptImpactLocked(const RE::Projectile& a_projectile,

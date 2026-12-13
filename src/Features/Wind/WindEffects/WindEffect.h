@@ -37,4 +37,7 @@ public:
 
 	/** Clears runtime-owned sources across scene transitions or disabling. */
 	virtual void Reset() {}
+
+	/** Adds this effect's runtime counters to the Wind diagnostics. */
+	virtual void AppendDiagnostics(nlohmann::json&) const {}
 };
