@@ -156,7 +156,7 @@ namespace Permutation
 		float GrassCanopyHeight;
 		float3 canopyPadding;
 
-		float4 PerDrawFeatureData[2];
+		float4 PerDrawFeatureData[6];
 	};
 
 	bool IsReflectionRadianceCapture()

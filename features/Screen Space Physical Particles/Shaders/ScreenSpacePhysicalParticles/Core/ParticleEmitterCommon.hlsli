@@ -110,7 +110,7 @@ cbuffer SSPPEmitterFrameConstants : register(b2)
 	uint SSPPEmissionChunkSize;
 	uint SSPPEmissionProfileCount;
 	float SSPPEmitterDeltaTime;
-	uint SSPPInitializerMaskPad;
+	uint SSPPReadyInitializerMask;
 
 	uint SSPPPlanningFeature;
 

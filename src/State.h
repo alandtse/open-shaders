@@ -604,8 +604,8 @@ public:
 	 */
 	bool HasDirectionalShadows() const;
 
-	/** @brief Per-draw float4 slots features write into PermutationCB; Permutation.hlsli must declare the same count. */
-	static constexpr std::size_t kPerDrawFeatureDataCount = 2;
+	/** @brief Per-draw float4 slots features write into PermutationCB: Detail Maps uses 0-1, SSPP actor coatings 2-5. */
+	static constexpr std::size_t kPerDrawFeatureDataCount = 6;
 
 	struct PermutationCB
 	{
@@ -698,7 +698,7 @@ public:
 	static_assert(offsetof(PermutationCB, TreeWindProbeTop) == 128);
 	static_assert(offsetof(PermutationCB, GrassCanopyHeight) == 144);
 	static_assert(offsetof(PermutationCB, PerDrawFeatureData) == 160);
-	static_assert(sizeof(PermutationCB) == 192);
+	static_assert(sizeof(PermutationCB) == 256);
 	static_assert(sizeof(PermutationCB) % 16 == 0);
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);
 

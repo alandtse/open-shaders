@@ -14,6 +14,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <nlohmann/json.hpp>
 #include <utility>
 
@@ -73,6 +74,7 @@ namespace ScreenSpacePhysicalParticles
 			ConsumeLatestSnapshot(discarded);
 			if (samplingRequired.exchange(false, std::memory_order_acq_rel)) {
 				actors.fill({});
+				ActorCoatings::GetSingleton().Reset();
 				count = 0;
 			}
 			return;
@@ -108,13 +110,8 @@ namespace ScreenSpacePhysicalParticles
 		entry.bones.clear();
 		entry.nativeCapsules = entry.approximatedShapes = 0;
 		const float unit = RE::bhkWorld::GetWorldScaleInverse();
-		const auto lanes = [](const RE::hkVector4& v) {
-			alignas(16) std::array<float, 4> values;
-			_mm_store_ps(values.data(), v.quad);
-			return values;
-		};
-		const auto point = [&](const RE::hkVector4& v) {
-			const auto values = lanes(v);
+		const auto point = [](const RE::hkVector4& v) {
+			const auto values = Util::ToArray(v);
 			return RE::NiPoint3{ values[0], values[1], values[2] };
 		};
 		Util::TraverseCollision(entry.root.get(), [&](RE::bhkNiCollisionObject* collision) {
@@ -173,7 +170,7 @@ namespace ScreenSpacePhysicalParticles
 			                    std::abs(axis.y) <= std::abs(axis.z)                                         ? RE::NiPoint3{ 0, 1, 0 } :
 			                                                                                                   RE::NiPoint3{ 0, 0, 1 };
 			if (const auto* transformed = skyrim_cast<const RE::bhkRigidBodyT*>(wrapper)) {
-				const auto q = lanes(transformed->rotation.vec);
+				const auto q = Util::ToArray(transformed->rotation.vec);
 				const RE::NiQuaternion rotation{ q[3], q[0], q[1], q[2] };
 				const auto matrix = rotation.ToRotation();
 				const auto translation = point(transformed->translation) * unit;
@@ -279,8 +276,10 @@ namespace ScreenSpacePhysicalParticles
 			});
 		residentHandles = {};
 		for (int i = 0; i < residentLimit; ++i)
-			if (retained[i])
+			if (retained[i]) {
 				residentHandles[i] = retained[i]->GetHandle();
+				snapshot.residents.push_back({ residentHandles[i].native_handle(), RE::NiPointer<RE::NiAVObject>(retained[i]->Get3D(false)), Core::kInvalidRoute, retained[i]->GetFormID() });
+			}
 		std::array<RE::Actor*, kMaximumActors> selected{};
 		selected[0] = player;
 		const float collisionRadius = std::min(limits.collisionRadius, limits.residentRadius);
@@ -296,6 +295,10 @@ namespace ScreenSpacePhysicalParticles
 			if (eligible(actor.get(), collisionRadius) && std::ranges::find(selected, actor.get()) == selected.end())
 				*empty = actor.get();
 		}
+		for (auto& resident : snapshot.residents)
+			for (UINT i = 0; i < selected.size(); ++i)
+				if (selected[i] && selected[i]->GetHandle().native_handle() == resident.actor)
+					resident.collisionIndex = i;
 		std::array<History, kMaximumActors> nextHistory{};
 		for (std::uint32_t i = 0; i < kMaximumActors; ++i) {
 			auto* actor = selected[i];
@@ -320,6 +323,7 @@ namespace ScreenSpacePhysicalParticles
 			if (previous) {
 				next.bones = std::move(previous->bones);
 				next.skeleton = previous->skeleton;
+				next.referenceMeshes = std::move(previous->referenceMeshes);
 				next.nativeCapsules = previous->nativeCapsules;
 				next.approximatedShapes = previous->approximatedShapes;
 			} else {
@@ -337,13 +341,25 @@ namespace ScreenSpacePhysicalParticles
 					key = std::to_string(output.identity);
 				next.skeleton = std::make_shared<const std::string>(std::move(key));
 			}
-			const auto append = [&](unsigned index, RE::NiPoint3 a, RE::NiPoint3 b, float radius) {
+			if (ActorCoatings::GetSingleton().Needed()) {
+				const auto first = snapshot.surfaces.size();
+				ActorCoatings::Gather(actor, snapshot.surfaces);
+				PrepareReferencePoses(next, std::span(snapshot.surfaces).subspan(first));
+				for (auto j = first; j < snapshot.surfaces.size(); ++j) {
+					snapshot.surfaces[j].actorIndex = i;
+					snapshot.surfaces[j].skeleton = next.skeleton;
+				}
+			}
+			const auto append = [&](unsigned index, RE::NiPoint3 a, RE::NiPoint3 b, float radius, RE::NiPoint3 reference) {
 				if (!Util::IsFinite(a) || !Util::IsFinite(b) || !std::isfinite(radius) || radius <= 0 || radius > 8192)
 					return;
 				auto& capsule = output.capsules[index];
 				capsule.pointA = Util::ToFloat3(a);
 				capsule.pointB = Util::ToFloat3(b);
 				capsule.radius = radius;
+				capsule.forwardX = std::sin(actor->GetAngleZ());
+				capsule.forwardY = std::cos(actor->GetAngleZ());
+				capsule.frameReference = float4{ reference.x, reference.y, reference.z, 1 };
 				capsule.previousA = capsule.pointA;
 				capsule.previousB = capsule.pointB;
 				if (previous && index < previous->actor.capsuleCount && dt > 0 && dt <= 0.1F) {
@@ -377,7 +393,7 @@ namespace ScreenSpacePhysicalParticles
 				const auto& transform = source.bone->world;
 				const auto& endTransform = source.endBone ? source.endBone->world : transform;
 				append(capsule, transform * source.a, endTransform * source.b,
-					source.radius * std::abs(transform.scale));
+					source.radius * std::abs(transform.scale), transform.rotate * source.reference);
 			}
 			if (next.bones.empty()) {
 				const auto lo = actor->GetBoundMin(), hi = actor->GetBoundMax();
@@ -387,7 +403,8 @@ namespace ScreenSpacePhysicalParticles
 				const auto center = actor->GetPosition() + rotation * ((lo + hi) * (.5F * scale));
 				const float radius = .5F * std::max(std::abs(hi.x - lo.x), std::abs(hi.y - lo.y)) * scale;
 				const float segment = std::max(.5F * std::abs(hi.z - lo.z) * scale - radius, 0.0F);
-				append(0, center - RE::NiPoint3{ 0, 0, segment }, center + RE::NiPoint3{ 0, 0, segment }, radius);
+				append(0, center - RE::NiPoint3{ 0, 0, segment }, center + RE::NiPoint3{ 0, 0, segment }, radius,
+					rotation * RE::NiPoint3{ 1, 0, 0 });
 				output.capsuleCount = 1;
 			}
 			if (output.maximum.x < output.minimum.x)
@@ -439,6 +456,15 @@ namespace ScreenSpacePhysicalParticles
 					{ "skin", skin != nullptr }, { "boneTransforms", skin && skin->boneWorldTransforms },
 					{ "skinData", skin && skin->skinData }, { "matrices", skin ? skin->numMatrices : 0 },
 					{ "uv", data.vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_UV) }, { "partitions", partitions } });
+				if (const auto ref = std::ranges::find_if(old.referenceMeshes, [&](const auto& mesh) { return mesh.geometry.get() == geometry; }); ref != old.referenceMeshes.end()) {
+					auto caps = nlohmann::json::array();
+					for (UINT i = 0; i < ref->reference->actor.capsuleCount; ++i) {
+						const auto& c = ref->reference->actor.capsules[i];
+						if (c.radius > 0)
+							caps.push_back({ { "index", i }, { "a", { c.pointA.x, c.pointA.y, c.pointA.z } }, { "b", { c.pointB.x, c.pointB.y, c.pointB.z } }, { "radius", c.radius } });
+					}
+					meshes.back()["referenceCapsules"] = std::move(caps);
+				}
 				return RE::BSVisit::BSVisitControl::kContinue;
 			};
 			Utils::TraverseCaptureGeometries(old.root.get(), visit);
@@ -500,6 +526,7 @@ namespace ScreenSpacePhysicalParticles
 	{
 		actors = a_snapshot.actors;
 		count = std::min(a_snapshot.count, kMaximumActors);
+		ActorCoatings::GetSingleton().Submit(std::move(a_snapshot.surfaces), std::move(a_snapshot.residents));
 
 		UploadActors();
 	}
@@ -535,5 +562,10 @@ namespace ScreenSpacePhysicalParticles
 		}
 		actors.fill({});
 		count = 0;
+		try {
+			ActorCoatings::GetSingleton().Reset();
+		} catch (const std::exception& error) {
+			logger::error("[SSPP] Coating reset failed: {}", error.what());
+		}
 	}
 }

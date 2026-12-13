@@ -42,6 +42,7 @@
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalBlood/PhysicalBlood.h"
 #include "Features/ScreenSpacePhysicalParticles/PhysicalSnow/PhysicalSnow.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpaceShadows.h"
@@ -129,6 +130,7 @@ namespace globals
 		SceneSelector sceneSelector{};
 		PerformanceOverlay performanceOverlay{};
 		ScreenSpacePhysicalParticlesFeature screenSpacePhysicalParticles{};
+		PhysicalBlood physicalBlood{};
 		PhysicalSnow physicalSnow{};
 		WetnessEffects wetnessEffects{};
 		ExtendedTranslucency extendedTranslucency{};

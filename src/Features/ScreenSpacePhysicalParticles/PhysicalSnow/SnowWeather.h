@@ -20,9 +20,10 @@ namespace PhysicalSnowWeather
 		float minimumSize{ 0.5F }, maximumSize{ 1.5F }, lifetime{ 18.0F };
 		float solidFadeLifetime{ 1.25F };
 		float meltLifetime{ 0.45F }, waterFlowSpeed{ 180.0F }, meltExpansion{ 2.5F };
+		float actorSnowSize{ 3.0F }, actorMeltDuration{ 2.1F };
 		float opacity{ 1.0F }, roughness{ 0.55F }, transmission{ 0.3F };
 		float stretch{ 1.0F };
-		float brightness{ 1.0F }, coverage{ 2.0F };
+		float brightness{ 1.0F }, coverage{ 2.0F }, coatingBrightness{ .75F };
 		bool operator==(const Properties&) const = default;
 	};
 
@@ -61,10 +62,12 @@ namespace PhysicalSnowWeather
 			[] { return T("feature.physical_snow.brightness_tooltip", "Snow color multiplier; scene shadows still apply."); } },
 		Field{ "Coverage", &Properties::coverage, [] { return T("feature.physical_snow.coverage", "Flake density"); }, 1, 8, "%.2fx", 2,
 			[] { return T("feature.physical_snow.coverage_tooltip", "Fills the flake texture. Opacity controls the final transparency."); } },
+		Field{ "CoatingBrightness", &Properties::coatingBrightness, [] { return T("feature.physical_snow.coating_brightness", "Coating brightness"); }, 0, 1.5F, "%.2fx", 3,
+			[] { return T("feature.physical_snow.coating_brightness_tooltip", "Snow surface color; character lighting and shadows still apply."); } },
 		Field{ "Stretch", &Properties::stretch, [] { return T("feature.physical_snow.stretch", "Stretch"); }, 0, 6, "%.2fx", 2,
 			[] { return T("feature.physical_snow.stretch_tooltip", "Streak length from motion relative to the camera. Zero disables stretching."); } },
-		Field{ "Roughness", &Properties::roughness, [] { return T("feature.physical_snow.roughness", "Snow roughness"); }, .25F, 1, "%.2f", 2,
-			[] { return T("feature.physical_snow.roughness_tooltip", "Roughness of settled snow."); } },
+		Field{ "Roughness", &Properties::roughness, [] { return T("feature.physical_snow.roughness", "Coating roughness"); }, .25F, 1, "%.2f", 2,
+			[] { return T("feature.physical_snow.roughness_tooltip", "Roughness of snow deposited on characters."); } },
 		Field{ "Transmission", &Properties::transmission, [] { return T("feature.physical_snow.transmission", "Light wrap"); }, 0, 1, "%.2f", 2,
 			[] { return T("feature.physical_snow.transmission_tooltip", "Softens directional shading on flakes. Does not change opacity."); } },
 		Field{ "SolidFadeLifetime", &Properties::solidFadeLifetime, [] { return T("feature.physical_snow.solid_fade_lifetime", "Ground fade duration"); }, .1F, 120, "%.2f s", 3,
@@ -73,6 +76,10 @@ namespace PhysicalSnowWeather
 			[] { return T("feature.physical_snow.melt_lifetime_tooltip", "Time to drift, spread and disappear on water."); } },
 		Field{ "WaterFlowSpeed", &Properties::waterFlowSpeed, [] { return T("feature.physical_snow.water_flow_speed", "Water flow speed"); }, 0, 1000, "%.0f units/s", 3,
 			[] { return T("feature.physical_snow.water_flow_speed_tooltip", "Drift speed at full captured water-flow strength."); } },
+		Field{ "ActorSnowSize", &Properties::actorSnowSize, [] { return T("feature.physical_snow.actor_snow_size", "Character: snow / melting footprint"); }, .25F, 8, "%.2fx", 3,
+			[] { return T("feature.physical_snow.actor_snow_size_tooltip", "Size of deposited snow relative to the flake. UV boundaries can limit the footprint."); } },
+		Field{ "ActorMeltDuration", &Properties::actorMeltDuration, [] { return T("feature.physical_snow.actor_melt_duration", "Character: snow melt / fade duration"); }, 0, 120, "%.2f s", 3,
+			[] { return T("feature.physical_snow.actor_melt_duration_tooltip", "Snow fades exponentially to 1/256 of its initial coverage over this duration. Zero disables melting. This is a visual timer, not a temperature model."); } },
 		Field{ "MeltExpansion", &Properties::meltExpansion, [] { return T("feature.physical_snow.melt_expansion", "Water melting size"); }, 1, 8, "%.2fx", 3,
 			[] { return T("feature.physical_snow.melt_expansion_tooltip", "Final footprint relative to the flake size while melting."); } }
 	};

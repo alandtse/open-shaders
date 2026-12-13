@@ -1,3 +1,4 @@
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
@@ -90,6 +91,20 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 	FEATURE_QUERY("actorSurfaces",
 		"Actor collision state from the game thread: per-actor capsules, native colliders, skinned meshes and partitions, and capsule preparation timings.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().Inspect(); });
+	FEATURE_QUERY("actorCoatings",
+		"Actor coating allocations: mode, resident actors and surfaces, lookup and coating memory in MiB, rejected surfaces and draws.",
+		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Inspect(); });
+	FEATURE_COMMAND("captureActorSurfaces",
+		"Session-only actor coating capture control. Args: capture (bool) forces or releases the coating capture, dump (bool) writes coatings.dds and the actor collision inputs once to SSPP-actors under the SKSE log directory, clear (bool) wipes the paint of every resident actor surface on the next frame so a material swap starts from bare surfaces.",
+		[](Feature*, const json& args) {
+			auto& coatings = ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton();
+			if (args.value("clear", false))
+				coatings.clearRequested.store(true);
+			if (args.contains("capture") && args.at("capture").is_boolean())
+				coatings.requested.store(args.at("capture").get<bool>());
+			if (args.value("dump", false))
+				coatings.dumpRequested.store(true);
+		});
 	FEATURE_COMMAND("setReorderInterval",
 		"Session-only particle reordering cadence for profiling. Args: interval (integer 0-64, frames between reorders; 0 disables reordering).",
 		[](Feature*, const json& args) {

@@ -8,6 +8,11 @@ namespace SSPPColor
 {
 	static const float BRDFScale = ENABLE_LL ? Math::INV_PI : 1.0;
 
+	float3 LinearSRGBToWorking(float3 color)
+	{
+		return Color::GamutTransform(color);
+	}
+
 	float3 ToSceneTarget(float3 color, uint sceneGammaTarget)
 	{
 		return ENABLE_LL && sceneGammaTarget != 0 ? Color::SceneLinearToGamma(color) : color;

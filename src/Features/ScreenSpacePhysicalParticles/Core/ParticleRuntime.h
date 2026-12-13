@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
@@ -79,6 +80,58 @@ namespace ScreenSpacePhysicalParticles::Core
 		virtual void Consume(const GPUEventConsumerContext& a_context) = 0;
 	};
 
+	struct NewbornInitializerDesc
+	{
+		std::string name;
+		std::string profilerName;
+	};
+
+	struct NewbornInitializationContext
+	{
+		ID3D11DeviceContext* context{};
+		ID3D11ShaderResourceView* frameRequests{};       // t0
+		ID3D11ShaderResourceView* emissionChunks{};      // t1
+		ID3D11ShaderResourceView* freeIDs{};             // t2
+		ID3D11ShaderResourceView* particleTemplates{};   // t3
+		ID3D11ShaderResourceView* radialDepth{};         // t4
+		ID3D11ShaderResourceView* solidHeight{};         // t5
+		ID3D11ShaderResourceView* waterHeight{};         // t6
+		ID3D11ShaderResourceView* routeDescriptors{};    // t7
+		ID3D11ShaderResourceView* simulationProfiles{};  // t8
+		ID3D11UnorderedAccessView* positionAge{};        // u0
+		ID3D11UnorderedAccessView* velocityLifetime{};   // u1
+		ID3D11UnorderedAccessView* appearance{};         // u2
+		ID3D11UnorderedAccessView* metadata{};           // u3
+		ID3D11UnorderedAccessView* contactData{};        // u4
+		ID3D11UnorderedAccessView* routeArena{};         // u5
+		ID3D11UnorderedAccessView* auxiliaryState{};     // u6
+		ID3D11UnorderedAccessView* counters{};           // u7
+		ID3D11Buffer* frameConstants{};                  // b0
+		ID3D11Buffer* collisionConstants{};              // b1
+		ID3D11Buffer* emitterConstants{};                // b2
+		ID3D11Buffer* lifecycleConstants{};              // b3
+		ID3D11Buffer* gamePerFrameConstants{};           // b12
+		ID3D11Buffer* dispatchArguments{};
+		std::uint32_t dispatchArgumentOffset{};
+	};
+
+	/** @brief Initializes particles born this frame before simulation runs. */
+	class INewbornParticleInitializer
+	{
+	public:
+		virtual ~INewbornParticleInitializer() = default;
+		/** @brief Creates this initializer's GPU resources. */
+		virtual void SetupResources() {}
+		/** @brief Drops per-frame state after a runtime reset. */
+		virtual void Reset() {}
+		/** @brief Drops the cached shaders. */
+		virtual void ClearShaderCache() {}
+		/** @brief True when the initializer's resources and shaders are ready. */
+		[[nodiscard]] virtual bool IsReady() const noexcept = 0;
+		/** @brief Initializes this frame's newborn particles using the runtime's bound resources. */
+		virtual void Dispatch(const NewbornInitializationContext& a_context) = 0;
+	};
+
 	struct EventConsumerDesc
 	{
 		std::string name;
@@ -131,6 +184,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t preparationArgumentOffset{};
 		std::uint32_t drawArgumentOffset{};
 		ID3D11ShaderResourceView* auxiliaryState{};
+		ID3D11ShaderResourceView* ribbonData{};
+		ID3D11Buffer* ribbonConstants{};
+		ID3D11Buffer* ribbonDrawArguments{};
 		ID3D11Buffer* stereoConstants{};
 		// Target holds gamma-space color; pass to SSPPColor::ToSceneTarget.
 		bool sceneGammaTarget{};
@@ -158,13 +214,15 @@ namespace ScreenSpacePhysicalParticles::Core
 		virtual void Draw(const ParticleRenderContext& a_context) = 0;
 	};
 
-	/// Lets dependent features follow runtime resets.
+	/// Lets dependent features follow runtime resets and draw stages.
 	class IParticleRuntimeObserver
 	{
 	public:
 		virtual ~IParticleRuntimeObserver() = default;
 		/// Runs on the thread that calls Reset, which may not be the render thread.
 		virtual void OnRuntimeReset() {}
+		/// Runs on the render thread after a stage's particles are drawn.
+		virtual void OnStageDrawn(ParticleRenderStage) {}
 	};
 
 	struct RendererInfo
@@ -221,6 +279,13 @@ namespace ScreenSpacePhysicalParticles::Core
 		static constexpr std::uint32_t kMaximumCapacity = 524288;
 		static constexpr std::uint32_t kSimulationClassCount =
 			static_cast<std::uint32_t>(SimulationClass::kCount);
+		static constexpr std::uint32_t kRibbonCount = 256;
+		static constexpr std::uint32_t kRibbonParticles = kRibbonCount * 32;
+		static constexpr std::uint32_t kRibbonWords = kRibbonCount * 4 + kRibbonParticles * 4 + 2;
+		struct alignas(16) RibbonConstants
+		{
+			std::uint32_t particleBase, metadataBase, queueBase, queueCount;
+		};
 		static constexpr std::uint32_t kRenderClassCount = kMaxRenderClasses;
 		static constexpr std::uint32_t kPersistentListCount = kMaxPersistentLifecycleLists;
 		static constexpr std::uint32_t kEventRouteCount = kMaxEventRoutes;
@@ -288,6 +353,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] EventRouteHandle RegisterGPUEventConsumer(
 			const EventConsumerDesc& a_desc,
 			IGPUEventConsumer* a_consumer = nullptr);
+		// The callback must remain alive until runtime teardown.
+		[[nodiscard]] NewbornInitializerID RegisterNewbornInitializer(
+			std::string_view a_stableKey,
+			const NewbornInitializerDesc& a_desc,
+			INewbornParticleInitializer* a_initializer);
 		/// Registers a renderer whose callback must remain alive until runtime teardown.
 		[[nodiscard]] RenderClassID RegisterRenderer(
 			std::string_view a_stableKey,
@@ -297,6 +367,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] bool SetRendererEnabled(RenderClassID a_id, bool a_enabled) noexcept;
 		/// Adds an observer during feature setup; it must remain alive until runtime teardown.
 		void AddObserver(IParticleRuntimeObserver* a_observer);
+		/// Notifies observers that a render stage has been drawn.
+		void NotifyStageDrawn(ParticleRenderStage a_stage);
 		/** @brief Registered renderers with their readiness and visible counts. */
 		[[nodiscard]] std::vector<RendererInfo> RendererInfos() const;
 		/** @brief Registered persistent lists with their active counts. */
@@ -361,6 +433,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] std::uint64_t FrameCounter() const noexcept { return frameCounter; }
 		/// Most recent asynchronously read-back counter snapshot.
 		[[nodiscard]] const DiagnosticsSnapshot& Diagnostics() const noexcept { return diagnostics; }
+		/// Writes the actor-collision simulation buffers and counters to directory.
+		void DumpActorCollisionInputs(const std::filesystem::path& directory) const;
 		/** Override scheduling cadence for session-only DevBench comparisons; zero disables it. */
 		void SetReorderInterval(std::uint32_t interval) noexcept { reorderInterval.store((std::min)(interval, 64U), std::memory_order_relaxed); }
 
@@ -510,7 +584,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			std::uint32_t emissionChunkSize{ kEmissionChunkSize };
 			std::uint32_t emissionProfileCount{};
 			float deltaTime{};
-			std::uint32_t initializerMaskPad{};
+			std::uint32_t readyInitializerMask{};
 
 			std::uint32_t planningFeature{ kInvalidRoute };
 
@@ -608,6 +682,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		{
 			std::uint32_t commands{};
 			std::uint32_t activeEmitters{};
+			std::uint32_t initializerMask{};
 		};
 
 		struct PersistentListSlot
@@ -630,6 +705,22 @@ namespace ScreenSpacePhysicalParticles::Core
 			IGPUEventConsumer* consumer{};
 			std::uint32_t generation{};
 			bool registered{};
+		};
+
+		struct NewbornInitializerSlot
+		{
+			std::string stableKey;
+			NewbornInitializerDesc desc{};
+			INewbornParticleInitializer* initializer{};
+			bool registered{};
+			bool setupPending{ true };
+		};
+
+		struct InitializerExecutionSlot
+		{
+			NewbornInitializerID id{};
+			INewbornParticleInitializer* initializer{};
+			NewbornInitializerDesc desc{};
 		};
 
 		struct RendererSlot
@@ -683,9 +774,12 @@ namespace ScreenSpacePhysicalParticles::Core
 		void UploadDirtyConfiguration();
 		void UploadRouteDescriptors();
 		void SetupRegisteredRenderers();
+		void SetupRegisteredInitializers();
+		void RefreshInitializerExecutionPlan();
 		void RefreshRenderClassConfiguration();
 		[[nodiscard]] CollisionFrameConstants BuildCollisionFrameConstants() const noexcept;
-		std::uint32_t UploadBurstRequests();
+		[[nodiscard]] std::uint32_t InitializerMaskForTemplate(ParticleTemplateID a_template) const noexcept;
+		std::uint32_t UploadBurstRequests(std::uint32_t& a_initializerMask);
 		EmitterUploadCounts UploadEmitterCommands();
 		void CopyBurstRequestsToUnifiedArena(std::uint32_t a_requestCount);
 		void ResetTransientCounters(
@@ -703,12 +797,16 @@ namespace ScreenSpacePhysicalParticles::Core
 		void ReorderDynamicParticles(const FrameConstants& a_constants);
 		void UpdatePersistentEmitters(const EmitterFrameConstants& a_emitterConstants);
 		void PlanAndInitialize(const EmitterFrameConstants& a_emitterConstants);
+		void InitializeFeatureNewborns(
+			const EmitterFrameConstants& a_emitterConstants,
+			const CollisionFrameConstants& collisionConstants);
 		void BuildRouteArguments();
 		void TransitionRoutes(const LifecycleFrameConstants& a_lifecycleConstants);
 		void ConsumeEvents(const LifecycleFrameConstants& a_lifecycleConstants);
 		void MergeFreeReturns(const LifecycleFrameConstants& a_lifecycleConstants);
 		void BindVisibilityInputs();
 		void ClassifyUnmaintained(const FrameConstants& a_constants);
+		void PrepareRibbons();
 		void BuildRenderArguments(const FrameConstants& a_constants);
 		void PrepareAndDrawRenderers(ParticleRenderStage a_stage);
 		void DrawBuiltinDebug(const ParticleRenderContext& a_context);
@@ -787,6 +885,14 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::array<std::uint32_t, kPersistentListCount> pendingFeatureDrains{};
 		std::uint32_t pendingFeatureDrainCount{};
 
+		std::array<NewbornInitializerSlot, kMaxNewbornInitializers> newbornInitializers{};
+		std::array<InitializerExecutionSlot, kMaxNewbornInitializers> initializerExecutionPlan{};
+		std::uint32_t registeredNewbornInitializerCount{};
+		std::uint32_t initializerExecutionCount{};
+		std::atomic<std::uint64_t> initializerConfigurationGeneration{ 1 };
+		std::uint64_t publishedInitializerConfigurationGeneration{};
+		std::atomic_bool initializerSetupPending{};
+
 		std::array<RendererSlot, kRenderClassCount> renderers{};
 		std::vector<IParticleRuntimeObserver*> observers;
 		std::array<RendererExecutionSlot, kRenderClassCount> rendererExecutionPlan{};
@@ -849,6 +955,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::unique_ptr<ConstantBuffer> emitterFrameCB;
 		std::unique_ptr<ConstantBuffer> lifecycleFrameCB;
 		std::unique_ptr<ConstantBuffer> renderFrameCB;
+		std::unique_ptr<ConstantBuffer> ribbonCB;
+		winrt::com_ptr<ID3D11ShaderResourceView> ribbonDataSRV;
+		std::unique_ptr<Buffer> ribbonDrawArgs;
+		winrt::com_ptr<ID3D11ComputeShader> ribbonSimulationCS, ribbonPrepareCS;
 
 		std::unique_ptr<Buffer> simulationDispatchArgs;
 		std::unique_ptr<Buffer> emissionDispatchArgs;

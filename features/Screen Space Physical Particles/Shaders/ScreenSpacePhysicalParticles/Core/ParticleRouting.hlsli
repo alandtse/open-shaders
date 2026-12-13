@@ -8,6 +8,10 @@ RWStructuredBuffer<SSPPParticleReference> SSPPRouteArena : register(u5);
 RWStructuredBuffer<SSPPParticleExitEvent> SSPPEventArena : register(u6);
 RWStructuredBuffer<uint> Counters : register(u7);
 
+#if defined(SSPP_RIBBON_SIMULATION)
+static bool RibbonSurvived = false;
+#endif
+
 bool SSPPAppendRouteDirect(uint routeID, SSPPParticleReference reference)
 {
 	bool success = false;
@@ -25,6 +29,11 @@ bool SSPPAppendRouteDirect(uint routeID, SSPPParticleReference reference)
 
 bool SSPPAppendRoute(uint routeID, SSPPParticleReference reference)
 {
+#if defined(SSPP_RIBBON_SIMULATION)
+	RibbonSurvived = routeID >= SSPP_DYNAMIC_ROUTE_BASE &&
+	                 routeID < SSPP_DYNAMIC_ROUTE_BASE + SSPP_SIMULATION_CLASS_COUNT;
+	return true;
+#else
 	if (SSPPAppendRouteDirect(routeID, reference))
 		return true;
 
@@ -42,6 +51,7 @@ bool SSPPAppendRoute(uint routeID, SSPPParticleReference reference)
 				 SSPP_LIFECYCLE_DIAGNOSTIC_QUARANTINED],
 		1u);
 	return false;
+#endif
 }
 
 bool SSPPRouteDynamic(SSPPParticleReference reference, uint simulationClass)

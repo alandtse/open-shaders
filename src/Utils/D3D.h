@@ -8,6 +8,7 @@
 #include <d3dcompiler.h>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <winrt/base.h>
@@ -210,6 +211,17 @@ namespace Util
 	HRESULT SaveTextureToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Texture2D* tex);
 
 	/**
+	 * @brief Read a GPU buffer back through a staging copy and write its bytes to a file.
+	 * @param device The D3D11 device.
+	 * @param context The immediate device context used for staging.
+	 * @param path Destination file path.
+	 * @param buffer The buffer to dump.
+	 * @param name Debug name for the staging resource.
+	 * @return True when the copy and write both succeeded.
+	 */
+	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name);
+
+	/**
 	 * @brief Load a DDS texture from disk and create a texture with its SRV.
 	 * @param device The D3D11 device.
 	 * @param path Path to the DDS file.
@@ -237,6 +249,23 @@ namespace Util
 	 * @return The depth SRV, or nullptr if unavailable.
 	 */
 	ID3D11ShaderResourceView* GetCurrentSceneDepthSRV(bool prefer16bit = false);
+
+	/** @brief SRV format that reads a typeless depth resource as a colour, or empty when the format needs no remap. */
+	constexpr std::optional<DXGI_FORMAT> GetDepthViewFormat(DXGI_FORMAT a_format)
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_R24G8_TYPELESS:
+			return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+		case DXGI_FORMAT_R32G8X24_TYPELESS:
+			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+		case DXGI_FORMAT_R32_TYPELESS:
+			return DXGI_FORMAT_R32_FLOAT;
+		case DXGI_FORMAT_R16_TYPELESS:
+			return DXGI_FORMAT_R16_UNORM;
+		default:
+			return std::nullopt;
+		}
+	}
 
 	/**
 	 * @brief RAII guard that snapshots the D3D11 pipeline state a fullscreen

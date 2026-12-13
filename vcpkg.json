@@ -50,6 +50,7 @@
             "features": ["on-demand"]
         },
         "unordered-dense",
+        "xatlas",
         "xbyak"
     ],
     "overrides": [

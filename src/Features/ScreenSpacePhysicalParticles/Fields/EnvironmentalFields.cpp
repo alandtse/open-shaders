@@ -160,7 +160,7 @@ namespace ScreenSpacePhysicalParticles
 			ImGui::TableNextColumn();
 			if (UI::Checkbox(T("feature.screen_space_physical_particles.field.enable_particle_wind", "Enable vanilla particle wind"), &particleWind.settings.enabled) && !particleWind.settings.enabled)
 				particleWind.Clear();
-			Util::AddTooltip(T("feature.screen_space_physical_particles.field.applies_the_wind_field_to_supported_skyrim_particles_requires_enable_wind_field", "Applies the wind field to vanilla Skyrim particle effects (smoke, fire, mist). Requires Enable wind field. Physical Snow always reads the wind field directly."));
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.applies_the_wind_field_to_supported_skyrim_particles_requires_enable_wind_field", "Applies the wind field to vanilla Skyrim particle effects (smoke, fire, mist). Requires Enable wind field. Physical Snow and Blood always read the wind field directly."));
 			ImGui::TableNextColumn();
 			UI::Checkbox(T("feature.screen_space_physical_particles.field.show_force_arrows_in_world", "Show force arrows in world"), &forceDebug);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.arrows_point_along_the_local_wind_length_indicates_strength_color_encodes_signed_xyz_", "Arrow direction shows airflow; length shows speed."));

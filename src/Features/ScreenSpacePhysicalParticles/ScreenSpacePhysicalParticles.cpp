@@ -7,6 +7,7 @@
 #include "Utils/ParticleCapacity.h"
 #include "Utils/SceneKey.h"
 
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/EnvironmentalFields.h"
@@ -252,6 +253,7 @@ void ScreenSpacePhysicalParticlesFeature::PostPostLoad()
 {
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().InstallGameUpdateHook();
 	ScreenSpacePhysicalParticles::ParticleWind::InstallHooks();
+	ScreenSpacePhysicalParticles::ActorCoatings::InstallHooks();
 }
 
 void ScreenSpacePhysicalParticlesFeature::DataLoaded()
@@ -268,6 +270,7 @@ void ScreenSpacePhysicalParticlesFeature::SetupResources()
 		ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().SetupResources();
+		ScreenSpacePhysicalParticles::ActorCoatings::InstallDrawHooks();
 	} catch (const std::exception& error) {
 		runtimeFailed.store(true, std::memory_order_release);
 		logger::error("[SSPP] Resource setup failed: {}", error.what());
@@ -330,12 +333,16 @@ void ScreenSpacePhysicalParticlesFeature::Prepass()
 		return;
 	RunRenderHook("Prepass", [&] {
 		CS_GPU_PASS_SELECT(settings.detailedProfiling, "SSPP::PrepassPreparation", "SSPP::Simulation");
+		const auto deltaTime = globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
 		const auto providers = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().RequiredCollisionProviders();
 		const bool actors = (providers & static_cast<std::uint32_t>(ScreenSpacePhysicalParticles::Core::CollisionQueryPolicy::kActorCapsules)) != 0;
+		auto& capture = ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton();
 		auto& actorProvider = ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton();
-		actorProvider.PublishSelectionLimits({ settings.actorCollisionCount, settings.actorCollisionCount,
-			settings.actorCollisionRadius, settings.actorCollisionRadius });
-		actorProvider.PrepareRenderFrame(actors);
+		actorProvider.PublishSelectionLimits({ settings.actorCoatingCount, settings.actorCollisionCount,
+			settings.actorCoatingRadius, settings.actorCollisionRadius });
+		actorProvider.PrepareRenderFrame(actors || capture.Needed());
+		capture.BeginFrame(deltaTime, actors);
+		capture.Capture();
 	});
 }
 
@@ -370,10 +377,12 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 		heightField.RecaptureRequested() || ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().NeedsCollisionCaptures()) {
 		heightField.Capture(!capturePaused);
 	}
+	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().FinishCapture();
 
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Update(deltaTime);
 	ScreenSpacePhysicalParticles::StressTest::UpdateBeforeFrame(a_runtime, deltaTime);
 	const bool frameReady = a_runtime.RunFrame(deltaTime);
+	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Resolve();
 
 	if (updateCollisionDebug) {
 		heightField.UpdateDebug(true, true, true);
@@ -398,6 +407,7 @@ void ScreenSpacePhysicalParticlesFeature::OnBeforeBlendedDecals()
 			CS_GPU_PASS("SSPP::Rendering::PreDecal");
 			particleRuntime.DrawPreDecals();
 		}
+		particleRuntime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPreDecal);
 	});
 }
 
@@ -419,6 +429,7 @@ void ScreenSpacePhysicalParticlesFeature::BeforeDeferredComposite()
 			CS_GPU_PASS("SSPP::Rendering::Submission");
 			if (frameReady)
 				particleRuntime.DrawDeferred();
+			particleRuntime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kDeferred);
 		}
 	});
 }
@@ -435,6 +446,7 @@ void ScreenSpacePhysicalParticlesFeature::PostComposite()
 			CS_GPU_PASS("SSPP::Rendering::Submission");
 			runtime.DrawPostComposite();
 		}
+		runtime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite);
 	});
 }
 
@@ -464,12 +476,14 @@ void ScreenSpacePhysicalParticlesFeature::GameLoaded()
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().Reset();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().Reset();
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().Reset();
+	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().requested.store(false);
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Reset();
 	particleRuntime.Reset();
 }
 
 void ScreenSpacePhysicalParticlesFeature::ClearShaderCache()
 {
+	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ClearShaderCache();
@@ -511,9 +525,13 @@ void ScreenSpacePhysicalParticlesFeature::DrawSettings()
 	const Util::DisableGuard disabled(!IsEnabled());
 
 	static int page = 0;
-	const std::array pages{ T("feature.screen_space_physical_particles.ui.particle_budgets", "Particle budgets"), T("feature.screen_space_physical_particles.ui.collision_captures", "Collision captures"), T("feature.screen_space_physical_particles.ui.navier_stokes_wind", "Wind field"), UI::DeveloperPage(T("feature.screen_space_physical_particles.ui.diagnostics_testing", "Diagnostics & testing")) };
+	const std::array pages{ T("feature.screen_space_physical_particles.ui.particle_budgets", "Particle budgets"), T("feature.screen_space_physical_particles.ui.collision_captures", "Collision captures"), T("feature.screen_space_physical_particles.ui.navier_stokes_wind", "Wind field"), UI::DeveloperPage(T("feature.screen_space_physical_particles.ui.diagnostics_testing", "Diagnostics & testing")), T("feature.screen_space_physical_particles.actor_coating", "Actor Coating") };
 	UI::Pages("##SSPPSettings", page, pages);
 	collisionPreviewsRequested = page == 1;
+	if (page == 4) {
+		DrawActorCoatingPage();
+		return;
+	}
 	if (page == 2) {
 		DrawWindFieldPage();
 		return;
@@ -529,6 +547,23 @@ void ScreenSpacePhysicalParticlesFeature::DrawSettings()
 	if (page == 1) {
 		DrawCollisionCapturesPage();
 	}
+}
+
+void ScreenSpacePhysicalParticlesFeature::DrawActorCoatingPage()
+{
+	ImGui::SliderInt(T("feature.screen_space_physical_particles.maximum_actors", "Maximum actors"), &settings.actorCoatingCount, 1, SSPP_RESIDENT_ACTORS);
+	ImGui::SliderFloat(T("feature.screen_space_physical_particles.maximum_radius", "Maximum radius"), &settings.actorCoatingRadius, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax, "%.0f units");
+	ImGui::SliderInt(T("feature.screen_space_physical_particles.maximum_colliding_actors", "Maximum colliding actors"), &settings.actorCollisionCount, 1, std::min(settings.actorCoatingCount, SSPP_ACTOR_COLLISION_ACTORS));
+	ImGui::SliderFloat(T("feature.screen_space_physical_particles.maximum_colliding_radius", "Maximum colliding radius"), &settings.actorCollisionRadius, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, settings.actorCoatingRadius, "%.0f units");
+	settings.actorCollisionCount = std::min(settings.actorCollisionCount, settings.actorCoatingCount);
+	settings.actorCollisionRadius = std::min(settings.actorCollisionRadius, settings.actorCoatingRadius);
+	auto& coatings = ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton();
+	const auto fixed = coatings.EstimatedVRAMMiB(settings.actorCoatingCount, settings.actorCollisionCount);
+	const auto uv = coatings.SharedUVEstimateMiB(settings.actorCoatingCount);
+	ImGui::Text(T("feature.screen_space_physical_particles.vram_budget", "VRAM at the actor limit: %.1f MiB (%.1f buffers + %.1f estimated shared UVs)"), fixed + uv, fixed, uv);
+	Util::AddTooltip(T("feature.screen_space_physical_particles.vram_tooltip", "16 coated surfaces per resident actor, shared across the pool and allocated as actors get coated. UV estimate scales the current cache; before sampling, assumes 100k unique triangles per actor. Radius affects occupancy, not capacity. Reducing limits releases unused capacity once resident marks no longer occupy it."));
+	ImGui::Text(T("feature.screen_space_physical_particles.vram_allocated", "Currently allocated: %.1f MiB, including shared UVs"), coatings.AllocatedVRAMMiB());
+	return;
 }
 
 void ScreenSpacePhysicalParticlesFeature::DrawWindFieldPage()
@@ -1062,7 +1097,7 @@ void ScreenSpacePhysicalParticlesFeature::DrawPerformanceTimingsSection()
 			T("feature.screen_space_physical_particles.performance_timings", "Performance timings"),
 			T(
 				"feature.screen_space_physical_particles.gpu_frame_timings_tooltip",
-				"Exclusive GPU times for SSPP and the features that emit through it. Simulation includes fields, collision captures, emission, routing and synchronization. Drawing includes particle preparation and rendering. Both sum to the complete total; percentiles are computed from per-frame sums. Detailed profiling adds timestamp overhead. CPU columns measure work time across game and render threads."))) {
+				"Exclusive GPU times for SSPP and the features that emit through it. Simulation includes fields, collision captures, emission, routing and synchronization. Drawing includes particle preparation and rendering. Both sum to the complete total; percentiles are computed from per-frame sums. Detailed profiling adds timestamp overhead. CPU columns measure work time across game and render threads. Coating shading inside the game's material passes is shared with those passes."))) {
 		bool anyTiming = false;
 		static std::vector<Profiler::TimerResult> timingStatistics;
 		static Profiler::TimerResult totalTiming;
@@ -1212,9 +1247,6 @@ void ScreenSpacePhysicalParticlesFeature::DrawCollisionCaptureControls()
 	UI::SliderFloat(T("feature.screen_space_physical_particles.ui.radial_capture_radius", "Radial capture radius"), &settings.radialDepthRange, ScreenSpacePhysicalParticles::SettingsLimits::kRadialRangeMin, ScreenSpacePhysicalParticles::SettingsLimits::kRadialRangeMax,
 		"%.0f units", ImGuiSliderFlags_AlwaysClamp);
 	Util::AddTooltip(T("feature.screen_space_physical_particles.ui.world_space_radius_around_the_capture_camera_only_loaded_geometry_is_available", "Capture radius in world units."));
-
-	ImGui::SliderInt(T("feature.screen_space_physical_particles.maximum_colliding_actors", "Maximum colliding actors"), &settings.actorCollisionCount, 1, static_cast<int>(ScreenSpacePhysicalParticles::ActorCollisionProvider::kMaximumActors));
-	ImGui::SliderFloat(T("feature.screen_space_physical_particles.maximum_colliding_radius", "Maximum colliding radius"), &settings.actorCollisionRadius, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax, "%.0f units");
 
 	UI::SliderFloat(T("feature.screen_space_physical_particles.ui.pause_captures_above_speed", "Pause captures above speed"), &settings.capturePauseSpeed, 0.0F, ScreenSpacePhysicalParticles::SettingsLimits::kCapturePauseSpeedMax,
 		"%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
@@ -1368,8 +1400,10 @@ void ScreenSpacePhysicalParticlesFeature::DrawCollisionPreviews()
 void ScreenSpacePhysicalParticlesFeature::LoadSettings(json& a_json)
 {
 	SetEnabled(a_json.value("Enabled", settings.enabled));
-	settings.actorCollisionCount = std::clamp(a_json.value("ActorCollisionCount", settings.actorCollisionCount), 1, static_cast<int>(ScreenSpacePhysicalParticles::ActorCollisionProvider::kMaximumActors));
+	settings.actorCoatingCount = std::clamp(a_json.value("ActorCoatingCount", settings.actorCoatingCount), 1, SSPP_RESIDENT_ACTORS);
+	settings.actorCollisionCount = std::clamp(a_json.value("ActorCollisionCount", settings.actorCollisionCount), 1, std::min(settings.actorCoatingCount, SSPP_ACTOR_COLLISION_ACTORS));
 	settings.actorCollisionRadius = std::clamp(a_json.value("ActorCollisionRadius", settings.actorCollisionRadius), ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax);
+	settings.actorCoatingRadius = std::clamp(a_json.value("ActorCoatingRadius", settings.actorCoatingRadius), ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax);
 	settings.detailedProfiling = a_json.value("DetailedProfiling", settings.detailedProfiling);
 	settings.particleCapacity = std::clamp(
 		a_json.value("ParticleCapacity", settings.particleCapacity),
@@ -1398,8 +1432,10 @@ void ScreenSpacePhysicalParticlesFeature::SaveSettings(json& a_json)
 		{ "ParticleCapacity", settings.particleCapacity },
 		{ "MaximumEmitterDistanceMeters", settings.maximumEmitterDistanceMeters },
 		{ "DetailedProfiling", settings.detailedProfiling },
+		{ "ActorCoatingCount", settings.actorCoatingCount },
 		{ "ActorCollisionCount", settings.actorCollisionCount },
 		{ "ActorCollisionRadius", settings.actorCollisionRadius },
+		{ "ActorCoatingRadius", settings.actorCoatingRadius },
 		{ "CapturePauseSpeed", settings.capturePauseSpeed },
 		{ "OrthographicResolution", settings.orthographicResolution },
 		{ "RadialDepthResolution", settings.radialDepthResolution },

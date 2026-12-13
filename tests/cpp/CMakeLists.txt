@@ -133,10 +133,13 @@ add_executable(
     test_unifiedpresets.cpp
     test_weatherstorm.cpp
     test_windfield.cpp
+    test_sspp_coating_capacity.cpp
+    test_sspp_coating_unwrap.cpp
     test_sspp_height_scroll.cpp
     test_sspp_pressure_filter.cpp
     test_sspp_snow_rate.cpp
     test_sspp_snow_weather.cpp
+    test_sspp_weapon_trail_curve.cpp
     test_sspp_wind_readback.cpp
     test_windstorm.cpp
     test_swingsuppression.cpp
@@ -195,8 +198,12 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/FurShells/AssetScan.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/WindField.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
 )
+
+# CoatingUnwrap links xatlas, a test-only dependency kept off screenshot_tests_devbench.
+target_link_libraries(cpp_tests PRIVATE unofficial::xatlas::xatlas)
 
 target_include_directories(
     cpp_tests

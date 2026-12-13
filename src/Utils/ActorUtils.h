@@ -3,6 +3,7 @@
 #pragma once
 #include "RE/Skyrim.h"
 #include "Utils/BoundPoints.h"
+#include <array>
 #include <functional>
 #include <span>
 #include <string>
@@ -39,6 +40,14 @@ namespace Util
 	inline float3 ToFloat3(const RE::NiPoint3& a_point)
 	{
 		return { a_point.x, a_point.y, a_point.z };
+	}
+
+	/** @brief The four lanes of a Havok vector as floats. */
+	inline std::array<float, 4> ToArray(const RE::hkVector4& a_vector)
+	{
+		alignas(16) std::array<float, 4> values;
+		_mm_store_ps(values.data(), a_vector.quad);
+		return values;
 	}
 
 	/** @brief World-space capsule used to approximate an actor collision shape. */

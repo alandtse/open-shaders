@@ -2,6 +2,7 @@
 #include "Utils/ActorUtils.h"
 
 #include "Deferred.h"
+#include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/WindField.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
@@ -19,6 +20,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -26,6 +28,43 @@
 
 namespace ScreenSpacePhysicalParticles::Core
 {
+	void ParticleRuntime::DumpActorCollisionInputs(const std::filesystem::path& directory) const
+	{
+		if (!ready)
+			return;
+		const auto save = [&](const char* name, ID3D11Buffer* buffer) {
+			if (buffer)
+				Util::SaveBufferToFile(globals::d3d::device, globals::d3d::context, directory / name, buffer, "SSPP::ReadbackStaging");
+		};
+		save("positions.bin", positionAge->resource.get());
+		save("velocities.bin", velocityLifetime->resource.get());
+		save("metadata.bin", metadata->resource.get());
+		save("appearance.bin", appearance->resource.get());
+		save("contact.bin", contactData->resource.get());
+		save("dynamic.bin", dynamicArenas[currentArena]->resource.get());
+		save("profiles.bin", simulationProfileBuffer->resource.get());
+		save("rules.bin", collisionRuleBuffer->resource.get());
+		save("counters.bin", counters->resource.get());
+		save("events.bin", eventArena->resource.get());
+		save("camera-snapshot.bin", cameraFrameSnapshot.get());
+		save("camera-current.bin", *globals::game::perFrame.get());
+		const auto saveTexture = [&](const char* name, ID3D11ShaderResourceView* view) {
+			if (!view)
+				return;
+			winrt::com_ptr<ID3D11Resource> resource;
+			view->GetResource(resource.put());
+			auto texture = resource.try_as<ID3D11Texture2D>();
+			if (texture)
+				Util::SaveTextureToFile(globals::d3d::device, globals::d3d::context, directory / name, texture.get());
+		};
+		const auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
+		saveTexture("grass-masks.dds", Util::AsReal(targets[MASKS].SRV));
+		saveTexture("grass-motion.dds", Util::AsReal(targets[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV));
+		saveTexture("grass-depth.dds", Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV));
+		std::ofstream file(directory / "particles.json");
+		file << nlohmann::json{ { "capacity", capacity }, { "arena", currentArena }, { "frame", frameCounter }, { "profiles", simulationProfileKeys }, { "dynamicCounter", currentArena == 0 ? kDynamicA : kDynamicB }, { "collisionQueries", kCollisionQueries }, { "collisionHits", kCollisionHits }, { "collisionResponses", kCollisionResponses }, { "eventsProduced", kEventsProducedByRoute }, { "eventsConsumed", kEventsConsumedByRoute }, { "eventCount", kEventCount } }.dump(2);
+	}
+
 	namespace
 	{
 		constexpr std::uint32_t kReorderMinimumActiveParticles = 4096;
@@ -474,6 +513,56 @@ namespace ScreenSpacePhysicalParticles::Core
 		return { index, slot.generation };
 	}
 
+	NewbornInitializerID ParticleRuntime::RegisterNewbornInitializer(
+		std::string_view a_stableKey,
+		const NewbornInitializerDesc& a_desc,
+		INewbornParticleInitializer* a_initializer)
+	{
+		if (a_stableKey.empty() || !a_initializer)
+			return kInvalidRoute;
+		for (NewbornInitializerID index = 0;
+			index < registeredNewbornInitializerCount;
+			++index) {
+			auto& slot = newbornInitializers[index];
+			if (!slot.registered || slot.stableKey != a_stableKey)
+				continue;
+			const bool changed = slot.initializer != a_initializer;
+			slot.desc = a_desc;
+			if (slot.desc.name.empty())
+				slot.desc.name = slot.stableKey;
+			if (slot.desc.profilerName.empty())
+				slot.desc.profilerName = "SSPP::NewbornInitialize::" + slot.desc.name;
+			slot.initializer = a_initializer;
+			slot.setupPending = slot.setupPending || changed;
+			initializerConfigurationGeneration.fetch_add(1, std::memory_order_release);
+			if (slot.setupPending)
+				initializerSetupPending.store(true, std::memory_order_release);
+			return index;
+		}
+		if (registeredNewbornInitializerCount >= newbornInitializers.size()) {
+			logger::error(
+				"[SSPP 2.0] Newborn initializer '{}' rejected: the {}-initializer registry is full",
+				a_stableKey,
+				newbornInitializers.size());
+			return kInvalidRoute;
+		}
+		const auto index = registeredNewbornInitializerCount++;
+		auto& slot = newbornInitializers[index];
+		slot = {};
+		slot.stableKey = a_stableKey;
+		slot.desc = a_desc;
+		if (slot.desc.name.empty())
+			slot.desc.name = slot.stableKey;
+		if (slot.desc.profilerName.empty())
+			slot.desc.profilerName = "SSPP::NewbornInitialize::" + slot.desc.name;
+		slot.initializer = a_initializer;
+		slot.registered = true;
+		slot.setupPending = true;
+		initializerConfigurationGeneration.fetch_add(1, std::memory_order_release);
+		initializerSetupPending.store(true, std::memory_order_release);
+		return index;
+	}
+
 	RenderClassID ParticleRuntime::RegisterRenderer(
 		std::string_view a_stableKey,
 		const RenderClassDesc& a_desc,
@@ -650,6 +739,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (capacity == a_capacity && CoreResourcesReady()) {
 			EnsureShaders();
 			UploadRouteDescriptors();
+			SetupRegisteredInitializers();
+			RefreshInitializerExecutionPlan();
 			SetupRegisteredRenderers();
 			RefreshRenderClassConfiguration();
 			ready = ShadersReady();
@@ -685,6 +776,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		renderFrameCB = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<RenderFrameConstants>(), "SSPP::RenderFrameCB");
 		EnsureShaders();
+		SetupRegisteredInitializers();
+		RefreshInitializerExecutionPlan();
 		SetupRegisteredRenderers();
 		RefreshRenderClassConfiguration();
 		InitializePool();
@@ -701,18 +794,18 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::CreateCoreBuffers()
 	{
-		positionAge = CreateStructuredBuffer<float4>(capacity, "SSPP::PositionAge");
-		velocityLifetime = CreateStructuredBuffer<float4>(capacity, "SSPP::VelocityLifetime");
-		appearance = CreateStructuredBuffer<float4>(capacity, "SSPP::Appearance");
-		metadata = CreateStructuredBuffer<std::array<std::uint32_t, 4>>(capacity, "SSPP::Metadata");
-		contactData = CreateStructuredBuffer<float4>(capacity, "SSPP::ContactData");
+		positionAge = CreateStructuredBuffer<float4>(capacity + kRibbonParticles, "SSPP::PositionAge");
+		velocityLifetime = CreateStructuredBuffer<float4>(capacity + kRibbonParticles, "SSPP::VelocityLifetime");
+		appearance = CreateStructuredBuffer<float4>(capacity + kRibbonParticles, "SSPP::Appearance");
+		metadata = CreateStructuredBuffer<std::array<std::uint32_t, 4>>(capacity + kRibbonParticles, "SSPP::Metadata");
+		contactData = CreateStructuredBuffer<float4>(capacity + kRibbonParticles, "SSPP::ContactData");
 		particleAuxiliaryState = CreateStructuredBuffer<ParticleAuxStateGPU>(
-			capacity, "SSPP::ParticleAuxiliaryState");
+			capacity + kRibbonParticles, "SSPP::ParticleAuxiliaryState");
 
 		freeIDs = CreateStructuredBuffer<std::uint32_t>(capacity, "SSPP::FreeIDs");
 		// Visibility indices share u7 storage so simulation stays within D3D11's eight UAVs.
 		counters = CreateStructuredBuffer<std::uint32_t>(
-			kCounterCount + capacity * kRenderClassCount, "SSPP::CountersAndVisibility");
+			kCounterCount + capacity * kRenderClassCount + kRibbonWords, "SSPP::CountersAndVisibility");
 		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = kCounterCount;
@@ -724,6 +817,17 @@ namespace ScreenSpacePhysicalParticles::Core
 		DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(
 			counters->resource.get(), &view, renderIndexSRV.put()));
 		Util::SetResourceName(renderIndexSRV.get(), "SSPP::RenderIndices");
+		const auto ribbonBase = kCounterCount + capacity * kRenderClassCount;
+		view.Buffer.FirstElement = 0;
+		view.Buffer.NumElements = ribbonBase + kRibbonWords;
+		ribbonDataSRV = nullptr;
+		DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(counters->resource.get(), &view, ribbonDataSRV.put()));
+		Util::SetResourceName(ribbonDataSRV.get(), "SSPP::RibbonData SRV");
+		ribbonCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<RibbonConstants>(), "SSPP::RibbonConstants");
+		ribbonCB->Update(RibbonConstants{ capacity, ribbonBase, ribbonBase + kRibbonCount * 4, ribbonBase + kRibbonWords - 2 });
+		ribbonDrawArgs = nullptr;
+		ribbonDrawArgs = Util::CreateRawBuffer(28,
+			D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "SSPP::RibbonDrawArgs");
 
 		for (std::uint32_t arena = 0; arena < 2; ++arena) {
 			dynamicArenas[arena] = CreateStructuredBuffer<ParticleReferenceGPU>(
@@ -775,7 +879,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		D3D11_BUFFER_DESC staging{};
 		staging.Usage = D3D11_USAGE_STAGING;
-		staging.ByteWidth = sizeof(std::uint32_t) * kCounterCount;
+		staging.ByteWidth = sizeof(std::uint32_t) * (kCounterCount + kRibbonCount * 4);
 		staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		diagnosticsReadback.Create(globals::d3d::device, staging, "SSPP::CounterReadback%zu");
 	}
@@ -843,7 +947,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		return resetCountersCS && resetDynamicCountersCS && buildSimulationArgsCS &&
 		       emissionPlanCS && emissionCS && reclassifySimulationProfilesCS &&
 		       applyEmitterCommandsCS && updateEmittersCS &&
-		       simulationCS && indexParticlesCS && reorderParticlesCS && classifyPersistentCS &&
+		       simulationCS && indexParticlesCS && reorderParticlesCS && ribbonSimulationCS && ribbonPrepareCS && classifyPersistentCS &&
 		       buildRenderArgsCS && buildRouteArgsCS &&
 		       transitionCS && freeClaimCS && freeMergeCS && builtinMaintenanceCS &&
 		       countEventConsumerCS &&
@@ -895,6 +999,10 @@ namespace ScreenSpacePhysicalParticles::Core
 			indexParticlesCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleReorderCS.hlsl", {}, "cs_5_0", "IndexMain")));
 		if (!reorderParticlesCS)
 			reorderParticlesCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleReorderCS.hlsl", {}, "cs_5_0", "ReorderMain")));
+		if (!ribbonSimulationCS)
+			ribbonSimulationCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleSimulationCS.hlsl", { { "SSPP_RIBBON_SIMULATION", "1" } }, "cs_5_0", "RibbonMain")));
+		if (!ribbonPrepareCS)
+			ribbonPrepareCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleRibbonPrepareCS.hlsl", {}, "cs_5_0", "PrepareMain")));
 		if (!reclassifySimulationProfilesCS)
 			reclassifySimulationProfilesCS.attach(static_cast<ID3D11ComputeShader*>(
 				compile(L"ParticleProfileReclassifyCS.hlsl", {}, "cs_5_0", "ReclassifyMain")));
@@ -939,12 +1047,17 @@ namespace ScreenSpacePhysicalParticles::Core
 		globals::d3d::context->UpdateSubresource(
 			counters->resource.get(), 0, &counterBytes, initialCounters.data(), 0, 0);
 		const std::uint32_t clear[4]{};
+		std::vector<std::uint32_t> emptyRibbons(kRibbonWords);
+		const auto ribbonByteBase = (kCounterCount + capacity * kRenderClassCount) * 4u;
+		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + kRibbonWords * 4u, 1, 1 };
+		globals::d3d::context->UpdateSubresource(counters->resource.get(), 0, &ribbonBytes, emptyRibbons.data(), 0, 0);
+		globals::d3d::context->ClearUnorderedAccessViewUint(ribbonDrawArgs->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(positionAge->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(velocityLifetime->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(appearance->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(metadata->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(contactData->uav.get(), clear);
-		std::vector<ParticleAuxStateGPU> auxiliaryData(capacity);
+		std::vector<ParticleAuxStateGPU> auxiliaryData(capacity + kRibbonParticles);
 		globals::d3d::context->UpdateSubresource(
 			particleAuxiliaryState->resource.get(), 0, nullptr, auxiliaryData.data(), 0, 0);
 		for (auto& arena : dynamicArenas)
@@ -996,6 +1109,15 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 		for (std::uint32_t index = 0; index < rendererCallbackCount; ++index)
 			rendererCallbacks[index]->Reset();
+		std::array<INewbornParticleInitializer*, kMaxNewbornInitializers> initializerCallbacks{};
+		std::uint32_t initializerCallbackCount{};
+		for (std::uint32_t index = 0; index < registeredNewbornInitializerCount; ++index) {
+			if (newbornInitializers[index].registered && newbornInitializers[index].initializer)
+				initializerCallbacks[initializerCallbackCount++] =
+					newbornInitializers[index].initializer;
+		}
+		for (std::uint32_t index = 0; index < initializerCallbackCount; ++index)
+			initializerCallbacks[index]->Reset();
 	}
 
 	void ParticleRuntime::ResetEmitterRegistry()
@@ -1090,6 +1212,12 @@ namespace ScreenSpacePhysicalParticles::Core
 			observers.push_back(a_observer);
 	}
 
+	void ParticleRuntime::NotifyStageDrawn(ParticleRenderStage a_stage)
+	{
+		for (auto* observer : observers)
+			observer->OnStageDrawn(a_stage);
+	}
+
 	void ParticleRuntime::ClearShaderCache()
 	{
 		std::array<IParticleRenderer*, kRenderClassCount> rendererCallbacks{};
@@ -1103,6 +1231,18 @@ namespace ScreenSpacePhysicalParticles::Core
 		rendererSetupPending.store(true, std::memory_order_release);
 		for (std::uint32_t index = 0; index < rendererCallbackCount; ++index)
 			rendererCallbacks[index]->ClearShaderCache();
+		std::array<INewbornParticleInitializer*, kMaxNewbornInitializers> initializerCallbacks{};
+		std::uint32_t initializerCallbackCount{};
+		for (std::uint32_t index = 0; index < registeredNewbornInitializerCount; ++index) {
+			auto& slot = newbornInitializers[index];
+			if (!slot.registered || !slot.initializer)
+				continue;
+			initializerCallbacks[initializerCallbackCount++] = slot.initializer;
+			slot.setupPending = true;
+		}
+		initializerSetupPending.store(true, std::memory_order_release);
+		for (std::uint32_t index = 0; index < initializerCallbackCount; ++index)
+			initializerCallbacks[index]->ClearShaderCache();
 		resetCountersCS = nullptr;
 		resetDynamicCountersCS = nullptr;
 		buildSimulationArgsCS = nullptr;
@@ -1115,6 +1255,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		simulationCS = nullptr;
 		indexParticlesCS = nullptr;
 		reorderParticlesCS = nullptr;
+		ribbonSimulationCS = nullptr;
+		ribbonPrepareCS = nullptr;
 		reclassifySimulationProfilesCS = nullptr;
 		classifyPersistentCS = nullptr;
 		transitionCS = nullptr;
@@ -1562,6 +1704,66 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 	}
 
+	void ParticleRuntime::SetupRegisteredInitializers()
+	{
+		if (!initializerSetupPending.exchange(false, std::memory_order_acq_rel))
+			return;
+		struct PendingSetup
+		{
+			NewbornInitializerID id{};
+			INewbornParticleInitializer* initializer{};
+		};
+		std::array<PendingSetup, kMaxNewbornInitializers> pending{};
+		std::uint32_t pendingCount{};
+		for (NewbornInitializerID id = 0; id < registeredNewbornInitializerCount; ++id) {
+			auto& slot = newbornInitializers[id];
+			if (!slot.registered || !slot.setupPending || !slot.initializer)
+				continue;
+			pending[pendingCount++] = { id, slot.initializer };
+			slot.setupPending = false;
+		}
+
+		for (std::uint32_t index = 0; index < pendingCount; ++index) {
+			auto* initializer = pending[index].initializer;
+			try {
+				initializer->SetupResources();
+			} catch (...) {
+				for (std::uint32_t retry = index; retry < pendingCount; ++retry) {
+					const auto& failed = pending[retry];
+					if (failed.id < registeredNewbornInitializerCount &&
+						newbornInitializers[failed.id].initializer == failed.initializer) {
+						newbornInitializers[failed.id].setupPending = true;
+					}
+				}
+				initializerSetupPending.store(true, std::memory_order_release);
+				throw;
+			}
+		}
+	}
+
+	void ParticleRuntime::RefreshInitializerExecutionPlan()
+	{
+		const auto pendingGeneration =
+			initializerConfigurationGeneration.load(std::memory_order_acquire);
+		if (publishedInitializerConfigurationGeneration == pendingGeneration)
+			return;
+
+		std::array<InitializerExecutionSlot, kMaxNewbornInitializers> plan{};
+		const auto planCount = registeredNewbornInitializerCount;
+		const auto snapshotGeneration =
+			initializerConfigurationGeneration.load(std::memory_order_relaxed);
+		for (NewbornInitializerID id = 0; id < planCount; ++id) {
+			const auto& source = newbornInitializers[id];
+			auto& destination = plan[id];
+			destination.id = id;
+			destination.initializer = source.initializer;
+			destination.desc = source.desc;
+		}
+		initializerExecutionPlan = std::move(plan);
+		initializerExecutionCount = planCount;
+		publishedInitializerConfigurationGeneration = snapshotGeneration;
+	}
+
 	void ParticleRuntime::RefreshRenderClassConfiguration()
 	{
 		if (!renderClassBuffer)
@@ -1879,8 +2081,17 @@ namespace ScreenSpacePhysicalParticles::Core
 		return true;
 	}
 
-	std::uint32_t ParticleRuntime::UploadBurstRequests()
+	std::uint32_t ParticleRuntime::InitializerMaskForTemplate(ParticleTemplateID a_template) const noexcept
 	{
+		if (a_template >= particleTemplates.size())
+			return 0;
+		const auto initializer = particleTemplates[a_template].customInitialization;
+		return initializer < kMaxNewbornInitializers ? 1U << initializer : 0U;
+	}
+
+	std::uint32_t ParticleRuntime::UploadBurstRequests(std::uint32_t& a_initializerMask)
+	{
+		a_initializerMask = 0;
 		auto& requests = burstUploadScratch;
 		std::uint32_t count{};
 		std::uint32_t consumedProviderMask{};
@@ -1896,6 +2107,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			}
 			if (slot.generation == generation && count < requests.size()) {
 				requests[count++] = slot.request;
+				a_initializerMask |= InitializerMaskForTemplate(slot.request.particleTemplate);
 				consumedProviderMask |=
 					CollisionProvidersForTemplate(slot.request.particleTemplate);
 			}
@@ -1965,6 +2177,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		for (std::uint32_t emitterIndex = 0; emitterIndex < emitterSlots.size(); ++emitterIndex) {
 			if (emitterSlots[emitterIndex].state == CPUSlotState::kLive) {
+				result.initializerMask |= InitializerMaskForTemplate(emitterSlots[emitterIndex].desired.particleTemplate);
 				activeEmitterHandles[result.activeEmitters++] = {
 					emitterIndex, emitterSlots[emitterIndex].generation
 				};
@@ -2035,6 +2248,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* emitterCB = emitterFrameCB->CB();
 		ID3D11Buffer* lifecycleCB = lifecycleFrameCB->CB();
 		ID3D11Buffer* renderCB = renderFrameCB->CB();
+		ID3D11Buffer* ribbon = ribbonCB->CB();
 		ID3D11UnorderedAccessView* uavs[8]{};
 		uavs[0] = simulationDispatchArgs->uav.get();
 		uavs[1] = persistentDispatchArgs->uav.get();
@@ -2043,6 +2257,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		globals::d3d::context->CSSetConstantBuffers(2, 1, &emitterCB);
 		globals::d3d::context->CSSetConstantBuffers(3, 1, &lifecycleCB);
 		globals::d3d::context->CSSetConstantBuffers(5, 1, &renderCB);
+		globals::d3d::context->CSSetConstantBuffers(7, 1, &ribbon);
 		globals::d3d::context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
 		globals::d3d::context->CSSetShader(resetCountersCS.get(), nullptr, 0);
 		globals::d3d::context->Dispatch(1, 1, 1);
@@ -2185,7 +2400,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		                           0U;
 		if (auto* player = globals::game::player) {
 			const auto p = player->GetPosition();
-			constants.actorCollisionSphere = float4{ p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCollisionRadius };
+			constants.actorCollisionSphere = float4{ p.x, p.y, p.z, globals::features::screenSpacePhysicalParticles.settings.actorCoatingRadius };
 		}
 		constants.solidCenter = heightField.Center();
 		constants.solidHalfExtent = heightField.HalfExtent();
@@ -2269,6 +2484,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			Util::AsReal(targets[NORMALROUGHNESS].SRV)
 		};
 		context->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
+		ID3D11ShaderResourceView* paintLookup[]{ ActorCoatings::GetSingleton().LookupSRV(), nullptr,
+			ActorCoatings::GetSingleton().LookupBindingsSRV(), ActorCoatings::GetSingleton().MeshBindingsSRV() };
+		context->CSSetShaderResources(16, 4, paintLookup);
 		ID3D11UnorderedAccessView* uavs[8]{
 			positionAge->uav.get(),
 			velocityLifetime->uav.get(),
@@ -2299,10 +2517,20 @@ namespace ScreenSpacePhysicalParticles::Core
 					simulationDispatchArgs->resource.get(), simulationClass * 3U * sizeof(std::uint32_t));
 			}
 		}
+		frameCB->Update(a_constants);
+		ID3D11Buffer* ribbonConstants = ribbonCB->CB();
+		context->CSSetConstantBuffers(7, 1, &ribbonConstants);
+		context->CSSetShader(ribbonSimulationCS.get(), nullptr, 0);
+		{
+			CS_GPU_PASS("SSPP::Ribbons::Simulation");
+			context->DispatchIndirect(ribbonDrawArgs->resource.get(), 16);
+		}
 		ID3D11UnorderedAccessView* nullUAVs[8]{};
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
 		ID3D11ShaderResourceView* nullSRVs[std::size(srvs)]{};
 		context->CSSetShaderResources(0, static_cast<UINT>(std::size(nullSRVs)), nullSRVs);
+		ID3D11ShaderResourceView* nullLookup[4]{};
+		context->CSSetShaderResources(16, 4, nullLookup);
 		ID3D11ShaderResourceView* nullForceSRVs[WindField::kCascadeCount]{};
 		context->CSSetShaderResources(25, WindField::kCascadeCount, nullForceSRVs);
 	}
@@ -2408,6 +2636,64 @@ namespace ScreenSpacePhysicalParticles::Core
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
 		ID3D11ShaderResourceView* nullSRVs[8]{};
 		context->CSSetShaderResources(0, 8, nullSRVs);
+	}
+
+	void ParticleRuntime::InitializeFeatureNewborns(
+		const EmitterFrameConstants& a_emitterConstants,
+		const CollisionFrameConstants& collisionConstants)
+	{
+		if (a_emitterConstants.readyInitializerMask == 0 ||
+			(a_emitterConstants.cpuRequestCount == 0 && a_emitterConstants.activeEmitterCount == 0))
+			return;
+
+		auto& radialDepth = RadialDepthCubemap::GetSingleton();
+		auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+		auto* context = globals::d3d::context;
+		ID3D11Buffer* perFrame = cameraFrameSnapshot.get();
+
+		for (std::uint32_t index = 0; index < initializerExecutionCount; ++index) {
+			const auto& slot = initializerExecutionPlan[index];
+			const auto id = slot.id;
+			if ((a_emitterConstants.readyInitializerMask & (1U << id)) == 0 ||
+				!slot.initializer)
+				continue;
+			UnbindComputeResources();
+			NewbornInitializationContext initializerContext{};
+			initializerContext.context = context;
+			initializerContext.frameRequests = frameRequests->srv.get();
+			initializerContext.emissionChunks = emissionChunks->srv.get();
+			initializerContext.freeIDs = freeIDs->srv.get();
+			initializerContext.particleTemplates = particleTemplateBuffer->srv.get();
+			initializerContext.radialDepth =
+				collisionConstants.radialDepthAvailable ? radialDepth.SRV() : nullptr;
+			initializerContext.solidHeight =
+				collisionConstants.solidHeightAvailable ? heightField.SRV() : nullptr;
+			initializerContext.waterHeight =
+				collisionConstants.waterHeightAvailable ? heightField.WaterSRV() : nullptr;
+			initializerContext.routeDescriptors = routeDescriptors->srv.get();
+			initializerContext.simulationProfiles = simulationProfileBuffer->srv.get();
+			initializerContext.positionAge = positionAge->uav.get();
+			initializerContext.velocityLifetime = velocityLifetime->uav.get();
+			initializerContext.appearance = appearance->uav.get();
+			initializerContext.metadata = metadata->uav.get();
+			initializerContext.contactData = contactData->uav.get();
+			initializerContext.routeArena = routeArena->uav.get();
+			initializerContext.auxiliaryState = particleAuxiliaryState->uav.get();
+			initializerContext.counters = counters->uav.get();
+			initializerContext.frameConstants = frameCB->CB();
+			initializerContext.collisionConstants = collisionFrameCB->CB();
+			initializerContext.emitterConstants = emitterFrameCB->CB();
+			initializerContext.lifecycleConstants = lifecycleFrameCB->CB();
+			initializerContext.gamePerFrameConstants = perFrame;
+			initializerContext.dispatchArguments = emissionDispatchArgs->resource.get();
+			{
+				CS_GPU_PASS_DYNAMIC(slot.desc.profilerName);
+				ID3D11Buffer* ribbonConstants = ribbonCB->CB();
+				context->CSSetConstantBuffers(7, 1, &ribbonConstants);
+				slot.initializer->Dispatch(initializerContext);
+			}
+			UnbindComputeResources();
+		}
 	}
 
 	void ParticleRuntime::MaintainPersistentLists(
@@ -2734,6 +3020,24 @@ namespace ScreenSpacePhysicalParticles::Core
 		context->CSSetShaderResources(0, 5, nullSRVs);
 	}
 
+	void ParticleRuntime::PrepareRibbons()
+	{
+		CS_GPU_PASS("SSPP::Ribbons::Prepare");
+		auto* context = globals::d3d::context;
+		UnbindComputeResources();
+		ID3D11Buffer* cb = ribbonCB->CB();
+		context->CSSetConstantBuffers(7, 1, &cb);
+		BindVisibilityInputs();
+		ID3D11ShaderResourceView* srvs[]{ positionAge->srv.get(), appearance->srv.get(), metadata->srv.get(), contactData->srv.get() };
+		context->CSSetShaderResources(0, 4, srvs);
+		ID3D11UnorderedAccessView* uavs[8]{};
+		uavs[7] = counters->uav.get();
+		context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
+		context->CSSetShader(ribbonPrepareCS.get(), nullptr, 0);
+		context->Dispatch(kRibbonCount, 1, 1);
+		UnbindComputeResources();
+	}
+
 	void ParticleRuntime::BuildRenderArguments(const FrameConstants& a_constants)
 	{
 		CS_GPU_PASS("SSPP::FrameArguments");
@@ -2747,14 +3051,17 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* cb = frameCB->CB();
 		ID3D11Buffer* renderCB = renderFrameCB->CB();
 		ID3D11Buffer* lifecycle = lifecycleFrameCB->CB();
+		ID3D11Buffer* ribbon = ribbonCB->CB();
 		ID3D11UnorderedAccessView* uavs[8]{};
 		uavs[0] = renderDrawArgs->uav.get();
 		uavs[1] = renderPreparationArgs->uav.get();
 		uavs[2] = routeDispatchArgs->uav.get();
+		uavs[3] = ribbonDrawArgs->uav.get();
 		uavs[7] = counters->uav.get();
 		globals::d3d::context->CSSetConstantBuffers(0, 1, &cb);
 		globals::d3d::context->CSSetConstantBuffers(3, 1, &lifecycle);
 		globals::d3d::context->CSSetConstantBuffers(5, 1, &renderCB);
+		globals::d3d::context->CSSetConstantBuffers(7, 1, &ribbon);
 		ID3D11ShaderResourceView* renderClassSRV = renderClassBuffer->srv.get();
 		globals::d3d::context->CSSetShaderResources(0, 1, &renderClassSRV);
 		globals::d3d::context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
@@ -2800,13 +3107,17 @@ namespace ScreenSpacePhysicalParticles::Core
 			globals::d3d::context->CopyResource(cameraFrameSnapshot.get(), cameraSource);
 			std::memcpy(classifiedViewProjection.data(),
 				&globals::game::frameBufferCached.GetCameraViewProj(), sizeof(classifiedViewProjection));
+			SetupRegisteredInitializers();
+			RefreshInitializerExecutionPlan();
 			SetupRegisteredRenderers();
 			RefreshRenderClassConfiguration();
 			UploadDirtyConfiguration();
 			UploadRouteDescriptors();
 			submittedActivityEpoch = CollisionProviderActivityEpoch();
-			const auto requestCount = UploadBurstRequests();
+			std::uint32_t requestedInitializers{};
+			const auto requestCount = UploadBurstRequests(requestedInitializers);
 			const auto emitterUploads = UploadEmitterCommands();
+			requestedInitializers |= emitterUploads.initializerMask;
 			CopyBurstRequestsToUnifiedArena(requestCount);
 			constants.capacity = capacity;
 			constants.listSegmentCapacity = capacity;
@@ -2835,6 +3146,13 @@ namespace ScreenSpacePhysicalParticles::Core
 			                                       0U :
 			                                       static_cast<std::uint32_t>(
 													   frameCounter % constants.registeredFeatureCount);
+			for (std::uint32_t index = 0; index < initializerExecutionCount; ++index) {
+				const auto& initializer = initializerExecutionPlan[index];
+				// Run initializers even with zero GPU grants because native imports release resource leases there.
+				if ((requestedInitializers & (1U << initializer.id)) != 0 &&
+					initializer.initializer && initializer.initializer->IsReady())
+					emitterConstants.readyInitializerMask |= 1U << initializer.id;
+			}
 			routeEpoch += 1U;
 			if (routeEpoch == 0)
 				routeEpoch = 1U;
@@ -2889,9 +3207,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		Simulate(constants, collisionConstants);
 		UpdatePersistentEmitters(emitterConstants);
 		PlanAndInitialize(emitterConstants);
+		InitializeFeatureNewborns(emitterConstants, collisionConstants);
 		BuildRouteArguments();
 		TransitionRoutes(lifecycleConstants);
 		ConsumeEvents(lifecycleConstants);
+		PrepareRibbons();
 		BuildRenderArguments(constants);
 		MergeFreeReturns(lifecycleConstants);
 		UnbindComputeResources();
@@ -2958,6 +3278,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			0
 		};
 		renderContext.auxiliaryState = particleAuxiliaryState->srv.get();
+		renderContext.ribbonData = ribbonDataSRV.get();
+		renderContext.ribbonConstants = ribbonCB->CB();
+		renderContext.ribbonDrawArguments = ribbonDrawArgs->resource.get();
 		renderContext.sceneGammaTarget = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
 															   static_cast<std::uint32_t>(State::ExtraShaderDescriptors::GammaRenderTarget)) != 0;
 
@@ -3080,6 +3403,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		const D3D11_BOX counterBytes{ 0, 0, 0, sizeof(std::uint32_t) * kCounterCount, 1, 1 };
 		globals::d3d::context->CopySubresourceRegion(
 			slot->resources[0].get(), 0, 0, 0, 0, counters->resource.get(), 0, &counterBytes);
+		const auto ribbonByteBase = (kCounterCount + capacity * kRenderClassCount) * 4u;
+		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + kRibbonCount * 16u, 1, 1 };
+		globals::d3d::context->CopySubresourceRegion(slot->resources[0].get(), 0,
+			kCounterCount * 4u, 0, 0, counters->resource.get(), 0, &ribbonBytes);
 		slot->meta.arena = currentArena;
 		slot->meta.persistentParity = persistentParityMask;
 		slot->meta.renderClassCount = rendererExecutionCount;
@@ -3110,6 +3437,14 @@ namespace ScreenSpacePhysicalParticles::Core
 		snapshot.capacity = capacity;
 		snapshot.freeCount = values[kFreeTop];
 		snapshot.allocatedCount = values[kAllocated];
+		for (std::uint32_t i = 0; i < kRibbonCount; ++i) {
+			const auto alive = values[kCounterCount + i * 4];
+			const auto links = alive & (alive >> 1u) & ~values[kCounterCount + i * 4 + 1];
+			snapshot.ribbonParticles += std::popcount(alive);
+			snapshot.ribbonBlocks += alive != 0;
+			snapshot.ribbonLinks += std::popcount(links);
+			snapshot.ribbonSingletons += std::popcount(alive & ~(links | (links << 1u)));
+		}
 		snapshot.highWaterMark = values[kHighWater];
 		const auto dynamicBase = a_meta.arena == 0 ? kDynamicA : kDynamicB;
 		for (std::uint32_t index = 0; index < kSimulationClassCount; ++index) {

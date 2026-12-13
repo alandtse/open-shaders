@@ -19,10 +19,17 @@ RWStructuredBuffer<float4> ContactData : register(u4);
 
 StructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(t8);
 
+#if defined(SSPP_RIBBON_SIMULATION)
+#	include "ScreenSpacePhysicalParticles/Core/ParticleRibbon.hlsli"
+static uint RibbonSimulationClass;
+#	define SSPPDispatchClass RibbonSimulationClass
+#endif
+
 #include "ScreenSpacePhysicalParticles/Core/Collision/ParticleCollision.hlsli"
 
 #include "ScreenSpacePhysicalParticles/Core/Collision/VegetationCollision.hlsli"
 
+#include "ScreenSpacePhysicalParticles/Actors/ActorPaintContact.hlsli"
 // Vegetation keeps a particle this fraction of its radius away, clamped to this range, in game units.
 static const float SSPP_GRASS_SEPARATION_SCALE = 0.15f;
 static const float SSPP_GRASS_SEPARATION_MINIMUM = 0.15f;
@@ -38,6 +45,10 @@ void KeepVisibleDynamic(SSPPParticleReference reference, uint simulationClass,
 	uint4 metadata, float4 position, float4 appearance, out uint visibleClass)
 {
 	visibleClass = SSPP_INVALID_ID;
+#if defined(SSPP_RIBBON_SIMULATION)
+	RibbonSurvived = true;
+	return;
+#endif
 	if (simulationClass == SSPPDispatchClass) {
 		InterlockedAdd(SSPPSurvivorCount, 1u, SSPPSurvivorIndex);
 		SSPPSurvivorReference = reference;
@@ -146,6 +157,17 @@ void SSPPRouteCurrentDynamic(SSPPParticleReference reference, uint4 metadata,
 bool SSPPLoadSimulationReference(uint3 dispatchID, out SSPPParticleReference reference)
 {
 	reference = (SSPPParticleReference)0;
+#if defined(SSPP_RIBBON_SIMULATION)
+	uint block = dispatchID.x / 32u, lane = dispatchID.x % 32u;
+	if ((Counters[RibbonMeta(block)] & (1u << lane)) == 0u)
+		return false;
+	reference.ParticleID = RibbonParticleBase + dispatchID.x;
+	reference.SlotGeneration = Counters[RibbonMeta(block) + 2u];
+	uint profileID = Metadata[reference.ParticleID].x;
+	RibbonSimulationClass = profileID < SSPPSimulationProfileCount ?
+	                            SimulationProfiles[profileID].SimulationClass :
+	                            SSPP_INVALID_ID;
+#else
 	if (SSPPDispatchClass >= SSPP_SIMULATION_CLASS_COUNT)
 		return false;
 	uint inputCount = min(
@@ -264,6 +286,10 @@ uint SSPPResolveCollisionResponse(SSPPCollisionRule rule, SSPPSimulationProfile 
 {
 	float3 surfaceVelocity = hit.SurfaceVelocity;
 	uint resolvedResponse = rule.Response;
+	if (hit.Channel == SSPP_COLLISION_PLAYER && resolvedResponse == SSPP_RESPONSE_EMIT_EVENT_AND_KILL &&
+		(rule.Flags & SSPP_COLLISION_RULE_BOUNCE_UNPAINTABLE) != 0u &&
+		!SSPPActorCanPaint(hit, contactCenter))
+		resolvedResponse = SSPP_RESPONSE_BOUNCE;
 	if (resolvedResponse == SSPP_RESPONSE_SETTLE) {
 		float settleSpeed = max(profile.SettleSpeed, 0.0f);
 		float3 settledRelativeVelocity = bouncedVelocity - surfaceVelocity;
@@ -278,12 +304,26 @@ SSPPParticleExitEvent SSPPBuildExitEvent(uint particleID, SSPPCollisionCandidate
 	SSPPParticleAuxState auxiliary, float4 appearance, float3 contactCenter, float3 impactVelocity, float3 normal)
 {
 	SSPPParticleExitEvent eventRecord = (SSPPParticleExitEvent)0;
+	eventRecord.SurfaceSlot = hit.Channel == SSPP_COLLISION_PLAYER ? hit.ActorIdentity : hit.Surface.x;
+	eventRecord.SurfaceGeneration = hit.Surface.y;
+	eventRecord.SurfaceUV = hit.SurfaceUV;
+	eventRecord.SurfaceFootprint = hit.SurfaceFootprint;
 	eventRecord.Position = contactCenter;
 	eventRecord.Radius = max(appearance.x, 0.0f);
 	eventRecord.Velocity = impactVelocity;
 	eventRecord.Amount = max(appearance.y, 0.0f);
 	eventRecord.SurfaceNormal = normal;
 	eventRecord.FeatureScalar = appearance.w;
+#if defined(SSPP_RIBBON_SIMULATION)
+	// Ribbon appearance.w stores rest distance, so preserve splat scale separately.
+	uint ribbonMeta = RibbonMeta((particleID - RibbonParticleBase) / 32u);
+	eventRecord.FeatureScalar = asfloat(Counters[ribbonMeta + 3u]);
+	uint lane = (particleID - RibbonParticleBase) % 32u;
+	uint breaks = RibbonBrokenLinks(Counters[ribbonMeta], Counters[ribbonMeta + 1u], 0u);
+	bool detached = (breaks & (1u << lane)) != 0u &&
+	                (lane == 0u || (breaks & (1u << (lane - 1u))) != 0u);
+	eventRecord.SurfacePad.x = detached ? SSPP_EXIT_RIBBON_POINT : 0u;
+#endif
 	eventRecord.EventRoute = rule.EventRoute;
 	eventRecord.EventPayloadID = rule.EventPayloadID != SSPP_INVALID_ID ?
 	                                 rule.EventPayloadID :
@@ -503,6 +543,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		SSPPRouteCurrentDynamic(reference, metadata, positionAge, appearance, visibleClass);
 }
 
+#if !defined(SSPP_RIBBON_SIMULATION)
 [numthreads(64, 1, 1)] void SimulateMain(uint3 dispatchID : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	if (lane < SSPPCollisionDiagnosticCount)
 		SSPPCollisionDiagnostics[lane] = 0u;
@@ -534,3 +575,36 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	if (lane < SSPPCollisionDiagnosticCount && SSPPCollisionDiagnostics[lane] != 0u)
 		InterlockedAdd(Counters[SSPPDiagnosticsBase + SSPP_DIAGNOSTIC_COLLISION_QUERIES + lane], SSPPCollisionDiagnostics[lane]);
 }
+
+#else
+groupshared uint RibbonAlive, RibbonOldMask;
+[numthreads(32, 1, 1)] void RibbonMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+	if (lane == 0u)
+		RibbonOldMask = Counters[RibbonMeta(group.x)];
+	GroupMemoryBarrierWithGroupSync();
+	uint oldMask = RibbonOldMask;
+	if (oldMask == 0u)
+		return;  // uniform for the entire group
+	for (uint d = lane; d < SSPPCollisionDiagnosticCount; d += 32u)
+		SSPPCollisionDiagnostics[d] = 0u;
+	if (lane == 0u)
+		RibbonAlive = 0u;
+	GroupMemoryBarrierWithGroupSync();
+	uint id, visibleClass;
+	SimulateParticle(uint3(group.x * 32u + lane, 0, 0), id, visibleClass);
+	if (RibbonSurvived)
+		InterlockedOr(RibbonAlive, 1u << lane);
+	else if ((oldMask & (1u << lane)) != 0u) {
+		uint owner = ParticleAuxiliaryState[RibbonParticleBase + group.x * 32u + lane].OwnerFeature;
+		if (owner < SSPPRegisteredFeatureCount)
+			InterlockedAdd(Counters[SSPPFeatureLiveCounterBase + owner], 0xffffffffu);
+		InterlockedAdd(Counters[SSPPAllocatedCounter], 0xffffffffu);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (lane == 0u)
+		Counters[RibbonMeta(group.x)] = RibbonAlive;
+	for (uint diagnostic = lane; diagnostic < SSPPCollisionDiagnosticCount; diagnostic += 32u)
+		if (SSPPCollisionDiagnostics[diagnostic] != 0u)
+			InterlockedAdd(Counters[SSPPDiagnosticsBase + SSPP_DIAGNOSTIC_COLLISION_QUERIES + diagnostic], SSPPCollisionDiagnostics[diagnostic]);
+}
+#endif

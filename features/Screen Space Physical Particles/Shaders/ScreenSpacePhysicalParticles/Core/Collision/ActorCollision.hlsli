@@ -9,9 +9,9 @@ struct SSPPActorCapsule
 	float3 PointB;
 	float InverseDelta;
 	float3 PreviousA;
-	float PadA;
+	float ForwardX;
 	float3 PreviousB;
-	float PadB;
+	float ForwardY;
 	float4 FrameReference;
 };
 struct SSPPActor
@@ -57,9 +57,9 @@ SSPPActorCapsule SSPPLoadCapsule(uint actor, uint capsule)
 	result.PointB = b.xyz;
 	result.InverseDelta = b.w;
 	result.PreviousA = previousA.xyz;
-	result.PadA = previousA.w;
+	result.ForwardX = previousA.w;
 	result.PreviousB = previousB.xyz;
-	result.PadB = previousB.w;
+	result.ForwardY = previousB.w;
 	result.FrameReference = ActorVolumeData[offset + 4];
 	return result;
 }
@@ -106,7 +106,7 @@ bool SSPPWithinActorCollisionRange(float3 start, float3 end, float separation, f
 	float radius = sphere.w + separation;
 	return sphere.w > 0 && dot(offset, offset) <= radius * radius;
 }
-SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, uint count)
+SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, uint count, bool freezePose)
 {
 	SSPPActorHit best = (SSPPActorHit)0;
 	best.Time = 1;
@@ -126,6 +126,11 @@ SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, u
 		[loop] for (uint j = 0; j < min(actor.CapsuleCount, (uint)SSPP_ACTOR_CAPSULES); ++j)
 		{
 			SSPPActorCapsule c = SSPPLoadCapsule(i, j);
+			if (freezePose) {
+				c.PreviousA = c.PointA;
+				c.PreviousB = c.PointB;
+				c.InverseDelta = 0;
+			}
 			float3 capLo = min(min(c.PointA, c.PointB), min(c.PreviousA, c.PreviousB)) - c.Radius;
 			float3 capHi = max(max(c.PointA, c.PointB), max(c.PreviousA, c.PreviousB)) + c.Radius;
 			if (c.Radius <= 0 || any(hi < capLo) || any(lo > capHi))
@@ -139,5 +144,9 @@ SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, u
 		}
 	}
 	return best;
+}
+SSPPActorHit SSPPQueryActorVolumes(float3 start, float3 end, float separation, uint count)
+{
+	return SSPPQueryActorVolumes(start, end, separation, count, false);
 }
 #endif
