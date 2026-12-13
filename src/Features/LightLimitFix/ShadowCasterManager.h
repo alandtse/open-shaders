@@ -331,7 +331,8 @@ namespace ShadowCasterManager
 		bool SpotLitRegion = true;
 
 		/// Ranks lights that reach the player first and lets one with no usable atlas tile (any, with the atlas off) past the redraw
-		/// budget, so shadows on the player do not flicker.
+		/// budget, and redraws seated lights still showing a moving body's last pose (the player's, or an on-screen character's) past
+		/// it too, so shadows on bodies do not flicker.
 		bool ProtectPlayerShadows = true;
 
 		/// A light that falls outside the shadow count fades its shadow out before giving up its slot, and one given a slot again fades in.
@@ -446,6 +447,9 @@ namespace ShadowCasterManager
 		/// The light reaches the player: ranked first and exempt from the redraw budget.
 		bool playerProtected{ false };
 
+		/// Last frame another actor within reach changed shape: a tile sampled before it shows that body's old pose.
+		int32_t actorMotionFrame{ -1 };
+
 		/// Consecutive frames read dirty without redraw admission (stop-motion
 		/// metric). FROZEN while skippedThisFrame, so occlusion isn't read as starvation.
 		uint16_t dirtyStallFrames{ 0 };
@@ -520,6 +524,7 @@ namespace ShadowCasterManager
 			lastRenderedPos = { 0.0f, 0.0f, 0.0f };
 			lastImportance = 0.0f;
 			playerProtected = false;
+			actorMotionFrame = -1;
 			lastGeomHash = 0;
 			pendingGeomHash = 0;
 			cachedPendingGeomHash = 0;
@@ -687,6 +692,17 @@ namespace ShadowCasterManager
 	/// LLF overlay's visibility gate open even without visualisation modes or ShowShadowOverlay.
 	bool HasAnyOverrides();
 
+	/// How a pose refresh walked: the movers alone, or the full walk because of the reason named.
+	enum class MoverWalk : uint8_t
+	{
+		kMovers,
+		kStaleList,
+		kUnrooted,
+		kSceneChanged,
+		kNoRoots,
+		kCount
+	};
+
 	// -------------------------------------------------------------------------
 	// Scheduling diagnostics snapshot (headless inspection via devbench
 	// `inspect kind=llfshadows`); filled only while settings are open or requested, to skip the hot path otherwise.
@@ -824,6 +840,9 @@ namespace ShadowCasterManager
 		uint64_t passRegRingsPromotedTotal = 0;
 		/// Cumulative accumulates by CasterPass (All, StaticOnly, DynamicOnly); DynamicOnly over the sum is the split-cache hit ratio.
 		uint64_t splitAccumByMode[3] = {};
+		/// Cumulative pose refreshes that walked only the movers, then those that fell back to the full walk because the
+		/// mover list was stale, a mover had no reference, the scene's casters changed, or no mover reached the light.
+		uint64_t moverWalkByOutcome[static_cast<size_t>(MoverWalk::kCount)] = {};
 		/// Cumulative permanent split exclusions by trigger, and bakes retired before any cache reuse.
 		uint64_t splitLatchMismatchTotal = 0;
 		uint64_t splitLatchWindowTotal = 0;

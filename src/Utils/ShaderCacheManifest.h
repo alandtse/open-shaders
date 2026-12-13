@@ -121,12 +121,13 @@ namespace Util::ShaderCacheManifest
 			return it->second;
 		}
 
-		/// Record/overwrite a digest. Does not itself write to disk; call Save()
-		/// (directly, or via a debounced caller) to persist.
+		/// Record/overwrite a digest and drop the replaced blob's content key. Does not itself
+		/// write to disk; call Save() (directly, or via a debounced caller) to persist.
 		void Set(const std::string& relativePath, const std::string& digestHex, std::string bytecodeHash = {})
 		{
 			std::lock_guard lock(mutex);
 			entries[relativePath] = digestHex;
+			contentKeys.erase(relativePath);
 			if (bytecodeHash.empty())
 				bytecodeHashes.erase(relativePath);
 			else

@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 using Catch::Approx;
+using ShadowCasterManager::AnyPointMovedPast;
 using ShadowCasterManager::CasterChangedSinceBake;
 using ShadowCasterManager::CompositeSkipsCaster;
 using ShadowCasterManager::CountsTowardPoseLatch;
@@ -20,6 +21,7 @@ using ShadowCasterManager::FlickerRadiusTolerance;
 using ShadowCasterManager::FrameTimePercentile;
 using ShadowCasterManager::HashCombine;
 using ShadowCasterManager::HashCombineFloat;
+using ShadowCasterManager::HeadingTurnedPast;
 using ShadowCasterManager::HeldFlickerRadius;
 using ShadowCasterManager::HeldLightYields;
 using ShadowCasterManager::HemisphereSeamMargin;
@@ -351,6 +353,26 @@ TEST_CASE("FlickerRadiusTolerance covers a bake and a live radius anywhere in th
 	REQUIRE(FlickerRadiusTolerance(FlickerRadiusBand(0.9f), 0.1f) == kMaxFlickerRadiusTolerance);
 }
 
+TEST_CASE("AnyPointMovedPast notes a bone that left its reference spot", "[scm]")
+{
+	struct BonePoint
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+		float GetSquaredDistance(const BonePoint& o) const { return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z); }
+	};
+	constexpr float units = 2.0f;
+	const std::vector<BonePoint> reference{ { 0.0f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } };
+	// Breathing-sized drift on every bone: the pose holds.
+	REQUIRE_FALSE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.5f, 0.0f, 101.0f }, { 20.0f, 1.0f, 60.0f } }, reference, units));
+	// Crouching drops the head: one bone past the limit is enough.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 70.0f }, { 20.0f, 0.0f, 60.0f } }, reference, units));
+	// A bone list of another length cannot be compared.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.0f, 0.0f, 100.0f } }, reference, units));
+	// At the quarter-unit cutoff a 0.375 move counts: its square (0.14) passes 0.0625 but not 0.25.
+	REQUIRE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.375f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
+	REQUIRE_FALSE(AnyPointMovedPast(std::vector<BonePoint>{ { 0.2f, 0.0f, 100.0f }, { 20.0f, 0.0f, 60.0f } }, reference, 0.25f));
+}
+
 TEST_CASE("FrameTimePercentile returns the 60fps fallback with no samples", "[scm]")
 {
 	float ring[8]{};
@@ -602,6 +624,16 @@ TEST_CASE("CountsTowardPoseLatch leaves out a rebake queued only by a class chan
 	REQUIRE(CountsTowardPoseLatch(false, true, 0, true));
 }
 
+TEST_CASE("HeadingTurnedPast measures a turn the short way round", "[scm]")
+{
+	constexpr float threshold = 0.035f;
+	REQUIRE_FALSE(HeadingTurnedPast(1.00f, 1.02f, threshold));
+	REQUIRE(HeadingTurnedPast(1.00f, 1.05f, threshold));
+	// Across the wrap: 6.27 and 0.01 stand about 0.023 apart, not 6.26.
+	REQUIRE_FALSE(HeadingTurnedPast(6.27f, 0.01f, threshold));
+	REQUIRE(HeadingTurnedPast(6.20f, 0.01f, threshold));
+}
+
 TEST_CASE("HoldsFlame takes only a small part round or under the flame", "[scm]")
 {
 	SECTION("a part round the flame within its bound and margin")
@@ -667,4 +699,18 @@ TEST_CASE("A caster refresh preserves redraw admission while its shadow content 
 	REQUIRE(DeferNewShadowLight(undrawn, false, false));
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, true, false));
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
+}
+
+TEST_CASE("DefersBakeForPose keeps a moving body's pose fresh without hiding a static change", "[scm][split]")
+{
+	using ShadowCasterManager::DefersBakeForPose;
+	// A fitting seed serves any body until a static change is confirmed.
+	REQUIRE(DefersBakeForPose(true, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(true, true, true, true));
+	// With no seed only the player's pose holds the bake back.
+	REQUIRE(DefersBakeForPose(true, true, false, false));
+	REQUIRE(DefersBakeForPose(true, true, false, true));
+	REQUIRE_FALSE(DefersBakeForPose(true, false, false, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, true, false));
+	REQUIRE_FALSE(DefersBakeForPose(false, false, false, false));
 }
