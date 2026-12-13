@@ -5,6 +5,7 @@
 #include <Tracy/TracyD3D11.hpp>
 
 #include <Buffer.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <d3d11_1.h>
@@ -603,6 +604,9 @@ public:
 	 */
 	bool HasDirectionalShadows() const;
 
+	/** @brief Per-draw float4 slots features write into PermutationCB; Permutation.hlsli must declare the same count. */
+	static constexpr std::size_t kPerDrawFeatureDataCount = 2;
+
 	struct PermutationCB
 	{
 		uint VertexShaderDescriptor;
@@ -645,7 +649,7 @@ public:
 		float GrassCanopyHeight;
 		float3 canopyPadding;
 
-		float4 PerDrawFeatureData[2];
+		float4 PerDrawFeatureData[kPerDrawFeatureDataCount];
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -682,14 +686,7 @@ public:
 			       TreeWindProbeTop.y == other.TreeWindProbeTop.y &&
 			       TreeWindProbeTop.z == other.TreeWindProbeTop.z &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       PerDrawFeatureData[0].x == other.PerDrawFeatureData[0].x &&
-			       PerDrawFeatureData[0].y == other.PerDrawFeatureData[0].y &&
-			       PerDrawFeatureData[0].z == other.PerDrawFeatureData[0].z &&
-			       PerDrawFeatureData[0].w == other.PerDrawFeatureData[0].w &&
-			       PerDrawFeatureData[1].x == other.PerDrawFeatureData[1].x &&
-			       PerDrawFeatureData[1].y == other.PerDrawFeatureData[1].y &&
-			       PerDrawFeatureData[1].z == other.PerDrawFeatureData[1].z &&
-			       PerDrawFeatureData[1].w == other.PerDrawFeatureData[1].w;
+			       std::ranges::equal(PerDrawFeatureData, other.PerDrawFeatureData);
 		}
 	};
 	static_assert(offsetof(PermutationCB, EnableAmbientGrassWind) == 60);
