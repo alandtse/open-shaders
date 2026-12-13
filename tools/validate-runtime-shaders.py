@@ -104,13 +104,17 @@ def collect_queued(text, calls):
                     calls.setdefault((f"{directory}/{filename}", QUEUE_PROFILES[kind], entry or "main"), set()).add(tuple(d))
 
 
+def source_texts():
+    """Yields the text of every C++ source and header under src/."""
+    for path in (ROOT / "src").rglob("*"):
+        if path.suffix in (".cpp", ".h"):
+            yield path.read_text(encoding="utf-8", errors="ignore")
+
+
 def collect_calls():
     """Returns (direct, queued): Util::CompileShader jobs and PostProcessFeature queue jobs."""
     calls, queued = {}, {}
-    for path in (ROOT / "src").rglob("*"):
-        if path.suffix not in (".cpp", ".h"):
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
+    for text in source_texts():
         for m in CALL_RE.finditer(text):
             shader, defines, profile, entry = m.group(1).replace("\\\\", "/"), m.group(2), m.group(3), m.group(4) or "main"
             literal = parse_literal_defines(defines) if defines.startswith("{") else [[]]
@@ -164,9 +168,7 @@ def build_jobs(shader_dir, config):
 
 def find_unswept(shader_dir, jobs, skip):
     """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant."""
-    sources = "".join(
-        p.read_text(encoding="utf-8", errors="ignore") for p in (ROOT / "src").rglob("*") if p.suffix in (".cpp", ".h")
-    )
+    sources = "".join(source_texts())
     swept = {shader.lower() for shader, _, _ in jobs} | {shader.lower() for shader in skip}
     found = (path.relative_to(shader_dir).as_posix() for path in shader_dir.rglob("*.hlsl"))
     return sorted(r for r in found if "/" in r and r.lower() not in swept and r.rsplit("/", 1)[1] in sources)
