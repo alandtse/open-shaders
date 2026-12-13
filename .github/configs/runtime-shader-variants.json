@@ -1,5 +1,15 @@
 {
     "variants": {
+        "VR/StereoBlendCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VR/VRPostProcessCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/DepthScatterCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/GBufferFillCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/StencilCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ReverseZ/OccluderBoxVS.hlsl": [{ "defines": ["VR"] }],
+        "ScreenSpaceGI/reproject.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceGI/stereoSync.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceShadows/StereoSyncCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceGI/prefilterDepths.cs.hlsl": [{ "defines": ["LINEAR_FILTER"] }],
         "ScreenSpaceShadows/RaymarchCS.hlsl": [
             { "defines": ["SAMPLE_COUNT=64"] },
             { "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"] },
@@ -42,6 +52,11 @@
             }
         ],
         "PostProcessing/ColorGrading/colorgrading.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "PSColorGradingMirror",
+                "defines": ["TONEMAP_FUNC=Reinhard"]
+            },
             { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=Reinhard"] },
             { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=ReinhardExt"] },
             {
@@ -132,5 +147,7 @@
             { "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=5"] }
         ]
     },
-    "skip": {}
+    "skip": {
+        "SnowDeformation/SnowDeformationDecalDS.hlsl": "C++ generates the SD_* layout defines at runtime"
+    }
 }

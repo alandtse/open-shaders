@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -23,6 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS_FILE = ROOT / ".github/configs/runtime-shader-variants.json"
+SPEC = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
+builder = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(builder)
 
 STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
 GLOBAL_VARIANTS = {
@@ -69,13 +73,6 @@ def find_fxc(explicit):
         if candidate.exists():
             return str(candidate)
     sys.exit("fxc.exe not found: pass --fxc")
-
-
-def assemble_from_source(target):
-    shutil.copytree(ROOT / "package/Shaders", target, dirs_exist_ok=True)
-    for feature in sorted((ROOT / "features").iterdir()):
-        if (feature / "Shaders").is_dir():
-            shutil.copytree(feature / "Shaders", target, dirs_exist_ok=True)
 
 
 def parse_literal_defines(text):
@@ -196,8 +193,8 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         shader_dir = args.shader_dir
         if args.from_source:
-            shader_dir = Path(temp)
-            assemble_from_source(shader_dir)
+            shader_dir = Path(temp) / "Shaders"
+            builder.stage_merged_shaders(shader_dir)
         elif not shader_dir.is_dir():
             sys.exit(f"{shader_dir} does not exist: run the prepare_shaders target or pass --from-source")
 
