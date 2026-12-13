@@ -527,8 +527,8 @@ namespace ShadowCasterManager
 	};
 	// Pruned periodically by ScheduleShadowCasters (ShadowScheduler.cpp).
 	extern ankerl::unordered_dense::map<RE::BSGeometry*, CasterMobility> s_casterMobility;
-	/// Motion of each reference's casters; a key only, never dereferenced.
-	extern ankerl::unordered_dense::map<const RE::TESObjectREFR*, ObjectMotion> s_ownerMotion;
+	/// Motion of each reference's casters; the address is a key only, never dereferenced.
+	extern ankerl::unordered_dense::map<OwnerMotionKey, ObjectMotion> s_ownerMotion;
 	extern int s_casterClassEpoch;
 
 	// Camera position captured at accumulate start (EnableLight, writer); the
