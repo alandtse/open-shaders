@@ -1,4 +1,5 @@
 #pragma once
+#include "NativeResourceUpload.h"
 
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AdaptiveWorkloadBudget.h"

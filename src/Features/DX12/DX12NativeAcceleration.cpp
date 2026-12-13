@@ -1,4 +1,5 @@
 #include "DX12NativeAcceleration.h"
+#include "NativeResourceUpload.h"
 #include "GraphicsInterop.h"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
