@@ -6,12 +6,10 @@
 
 // Mirrors ParticleTypes.h and ParticleRuntime frame records; preserve field order and layout.
 static const uint SSPP_INVALID_ID = 0xFFFFFFFFu;
-static const uint SSPP_EXIT_RIBBON_POINT = 1u;
 
 static const uint SSPP_SIMULATION_NO_COLLISION = 0u;
 static const uint SSPP_SIMULATION_WORLD_WATER = 2u;
 static const uint SSPP_SIMULATION_CLASS_COUNT = 4u;
-static const uint SSPP_MAX_NEWBORN_INITIALIZERS = 8u;
 static const uint SSPP_MAX_FEATURES = 32u;
 
 static const uint SSPP_RENDER_CULL_FRUSTUM = 1u << 0u;
@@ -44,7 +42,6 @@ static const uint SSPP_ROUTE_DESTINATION_QUARANTINE = 3u;
 static const uint SSPP_DISTRIBUTION_CONSTANT = 0u;
 static const uint SSPP_DISTRIBUTION_UNIFORM = 1u;
 static const uint SSPP_DISTRIBUTION_NORMAL = 2u;
-static const uint SSPP_DISTRIBUTION_BIAS_LOW = 3u;
 static const uint SSPP_DISTRIBUTION_BIAS_HIGH = 4u;
 
 static const uint SSPP_TRAJECTORY_PERCENTILE_HEAVY_TAIL_COUPLED = 1u;
@@ -161,7 +158,7 @@ struct SSPPParticleTemplate
 	uint LifecyclePhase;
 
 	uint PersistentListID;
-	uint CustomInitialization;
+	uint InitializationPad;
 	uint SpawnPlacement;
 	uint Flags;
 };
@@ -220,7 +217,7 @@ struct SSPPEmissionChunk
 
 	uint SimulationClass;
 	uint PersistentListID;
-	uint CustomInitialization;
+	uint InitializationPad;
 	uint Flags;
 };
 
@@ -269,12 +266,6 @@ struct SSPPParticleExitEvent
 	uint EventPayloadID;
 	uint CollisionChannel;
 	float Variation;
-
-	float2 SurfaceUV;
-	float2 SurfaceFootprint;
-	uint SurfaceSlot;
-	uint SurfaceGeneration;
-	uint2 SurfacePad;  // x: SSPP_EXIT_* flags.
 };
 
 struct SSPPRenderClass
@@ -400,8 +391,6 @@ float SSPPSampleDistribution(
 					 SSPPRandom01(seed, particleOrdinal, generation, stream * 4u + 2u) +
 					 SSPPRandom01(seed, particleOrdinal, generation, stream * 4u + 3u)) *
 		         0.25f;
-	} else if (distribution.Type == SSPP_DISTRIBUTION_BIAS_LOW) {
-		sample = pow(sample, 1.0f + max(distribution.Shape, 0.0f));
 	} else if (distribution.Type == SSPP_DISTRIBUTION_BIAS_HIGH) {
 		sample = 1.0f - pow(1.0f - sample, 1.0f + max(distribution.Shape, 0.0f));
 	}

@@ -13,13 +13,11 @@ namespace ScreenSpacePhysicalParticles::Core
 	using SimulationProfileID = std::uint32_t;
 	using ParticleTemplateID = std::uint32_t;
 	using EmissionProfileID = std::uint32_t;
-	using NewbornInitializerID = std::uint32_t;
 	using RenderClassID = std::uint32_t;
 	using PersistentListID = std::uint32_t;
 	using EventRouteID = std::uint32_t;
 
 	inline constexpr std::uint32_t kMaxRenderClasses = 16;
-	inline constexpr std::uint32_t kMaxNewbornInitializers = 8;
 	inline constexpr std::uint32_t kMaxParticleFeatures = 32;
 
 	inline constexpr ParticleID kInvalidParticleID = 0xFFFFFFFFU;
@@ -124,11 +122,10 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	enum class DistributionType : std::uint32_t
 	{
-		kConstant,
-		kUniform,
-		kNormal,
-		kBiasLow,
-		kBiasHigh
+		kConstant = 0,
+		kUniform = 1,
+		kNormal = 2,
+		kBiasHigh = 4
 	};
 
 	enum class EmissionTrajectoryPolicy : std::uint32_t
@@ -264,7 +261,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t lifecyclePhase{ static_cast<std::uint32_t>(LifecyclePhase::kDynamic) };
 
 		std::uint32_t persistentListID{ kInvalidRoute };
-		std::uint32_t customInitialization{ kInvalidRoute };
+		std::uint32_t initializationPad{};
 		std::uint32_t spawnPlacement{ static_cast<std::uint32_t>(SpawnPlacement::kDirect) };
 		std::uint32_t flags{};
 	};
@@ -421,7 +418,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		std::uint32_t simulationClass{};
 		std::uint32_t persistentListID{ kInvalidRoute };
-		std::uint32_t customInitialization{ kInvalidRoute };
+		std::uint32_t initializationPad{};
 		std::uint32_t flags{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(EmissionChunkGPU);
@@ -476,14 +473,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t eventPayloadID{};
 		std::uint32_t collisionChannel{};
 		float variation{};
-
-		float2 surfaceUV{};
-		float2 surfaceFootprint{};
-		std::uint32_t surfaceSlot{ kInvalidRoute }, surfaceGeneration{};
-		std::uint32_t surfacePad[2]{};  // [0]: shader exit-event flags; [1]: reserved.
 	};
 	STATIC_ASSERT_ALIGNAS_16(ParticleExitEventGPU);
-	static_assert(sizeof(ParticleExitEventGPU) == 96);
+	static_assert(sizeof(ParticleExitEventGPU) == 64);
 
 	struct alignas(16) RenderClassGPU
 	{
@@ -528,7 +520,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t capacity{};
 		std::uint32_t freeCount{};
 		std::uint32_t allocatedCount{};
-		std::uint32_t ribbonParticles{}, ribbonBlocks{}, ribbonLinks{}, ribbonSingletons{};
 		std::uint32_t dynamicCount{};
 		std::uint32_t persistentCount{};
 		std::uint32_t highWaterMark{};

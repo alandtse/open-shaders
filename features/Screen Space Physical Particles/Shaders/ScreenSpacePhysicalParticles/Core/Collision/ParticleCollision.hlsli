@@ -31,8 +31,6 @@ struct SSPPCollisionCandidate
 	float3 Normal;
 	uint Channel;
 	float3 SurfaceVelocity;
-	uint2 Surface;
-	float2 SurfaceUV, SurfaceFootprint;
 };
 
 SSPPCollisionCandidate SSPPInvalidCollisionCandidate()

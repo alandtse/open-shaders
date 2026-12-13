@@ -411,7 +411,6 @@ void ScreenSpacePhysicalParticlesFeature::OnBeforeBlendedDecals()
 		CS_GPU_PASS("SSPP::Rendering::PreDecal");
 		particleRuntime.DrawPreDecals();
 	}
-	particleRuntime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPreDecal);
 }
 
 void ScreenSpacePhysicalParticlesFeature::BeforeDeferredComposite()
@@ -431,7 +430,6 @@ void ScreenSpacePhysicalParticlesFeature::BeforeDeferredComposite()
 		CS_GPU_PASS("SSPP::Rendering::Submission");
 		if (frameReady)
 			particleRuntime.DrawDeferred();
-		particleRuntime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kDeferred);
 	}
 }
 
@@ -446,7 +444,6 @@ void ScreenSpacePhysicalParticlesFeature::PostComposite()
 		CS_GPU_PASS("SSPP::Rendering::Submission");
 		runtime.DrawPostComposite();
 	}
-	runtime.NotifyStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite);
 }
 
 void ScreenSpacePhysicalParticlesFeature::PostWorld()

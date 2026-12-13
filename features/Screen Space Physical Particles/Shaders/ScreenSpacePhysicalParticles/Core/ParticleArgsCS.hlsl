@@ -1,11 +1,9 @@
 #include "ScreenSpacePhysicalParticles/Core/ParticleEmitterCommon.hlsli"
-#include "ScreenSpacePhysicalParticles/Core/ParticleRibbon.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 
 RWByteAddressBuffer IndirectArguments : register(u0);
 RWByteAddressBuffer PreparationArguments : register(u1);
 RWByteAddressBuffer FreeArguments : register(u2);
-RWByteAddressBuffer RibbonArguments : register(u3);
 RWStructuredBuffer<uint> Counters : register(u7);
 StructuredBuffer<SSPPRenderClass> RenderClasses : register(t0);
 
@@ -25,8 +23,6 @@ void ResetCounters(uint index)
 		InterlockedAdd(Counters[SSPPLifecycleDiagnosticsBase + SSPP_LIFECYCLE_DIAGNOSTIC_MAINTENANCE_RUNS], 1u);
 	}
 	if (index == 0u) {
-		Counters[RibbonQueueCount] = 0u;
-		Counters[RibbonQueueCount + 1u] = 0u;
 		Counters[SSPPEventCountCounter] = 0u;
 		Counters[SSPPFrameCulledCounter] = 0u;
 		Counters[SSPPFrameRequestCounter] = min(SSPPCPURequestCount, SSPPMaxFrameRequests);
@@ -176,8 +172,5 @@ void BuildRenderArguments(uint renderClass)
 	if (dispatchID.x == 0u) {
 		uint count = min(Counters[SSPPRouteCounterBase + SSPP_FREE_RETURN_ROUTE], SSPPListSegmentCapacity);
 		FreeArguments.Store3(SSPP_FREE_RETURN_ROUTE * 12u, uint3((count + 63u) / 64u, 1, 1));
-		RibbonArguments.Store4(0, uint4(6u * SSPP_RIBBON_SUBDIVISIONS,
-									  min(Counters[RibbonQueueCount], SSPP_RIBBON_COUNT * 32u) * SSPPEyeCount, 0, 0));
-		RibbonArguments.Store3(16, uint3(Counters[RibbonQueueCount + 1u] != 0u ? SSPP_RIBBON_COUNT : 0u, 1, 1));
 	}
 }

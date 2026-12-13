@@ -8,11 +8,6 @@ namespace SSPPColor
 {
 	static const float BRDFScale = ENABLE_LL ? Math::INV_PI : 1.0;
 
-	float3 LinearSRGBToWorking(float3 color)
-	{
-		return Color::GamutTransform(color);
-	}
-
 	float ParticleEffectMult()
 	{
 #	if defined(EFFECTS11)

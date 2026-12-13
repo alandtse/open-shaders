@@ -17,12 +17,10 @@ bool TryGetDestination(
 	SSPPBurstRequest request,
 	out uint simulationClass,
 	out uint persistentListID,
-	out uint customInitialization,
 	out bool persistent)
 {
 	simulationClass = SSPP_INVALID_ID;
 	persistentListID = SSPP_INVALID_ID;
-	customInitialization = SSPP_INVALID_ID;
 	persistent = false;
 	if (request.ParticleTemplate >= SSPPParticleTemplateCount)
 		return false;
@@ -39,19 +37,12 @@ bool TryGetDestination(
 		return false;
 	if (particleTemplate.SpawnPlacement != request.SpawnPlacement)
 		return false;
-	if (particleTemplate.CustomInitialization == SSPP_INVALID_ID) {
-		if (request.SpawnPlacement != SSPP_PLACEMENT_DIRECT)
-			return false;
-	} else if (particleTemplate.CustomInitialization >= SSPP_MAX_NEWBORN_INITIALIZERS ||
-			   (SSPPReadyInitializerMask &
-				   (1u << particleTemplate.CustomInitialization)) == 0u) {
+	if (request.SpawnPlacement != SSPP_PLACEMENT_DIRECT)
 		return false;
-	}
 
 	SSPPSimulationProfile profile = SimulationProfiles[particleTemplate.SimulationProfile];
 	simulationClass = profile.SimulationClass;
 	persistentListID = particleTemplate.PersistentListID;
-	customInitialization = particleTemplate.CustomInitialization;
 	return simulationClass < SSPP_SIMULATION_CLASS_COUNT;
 }
 
@@ -127,10 +118,9 @@ void PlanRequest(
 
 	uint simulationClass;
 	uint persistentListID;
-	uint customInitialization;
 	bool persistent;
 	if (!TryGetDestination(
-			request, simulationClass, persistentListID, customInitialization, persistent)) {
+			request, simulationClass, persistentListID, persistent)) {
 		InterlockedAdd(
 			Counters[SSPPDiagnosticsBase + SSPP_DIAGNOSTIC_DROPPED_PARTICLES],
 			request.Count);
@@ -189,7 +179,6 @@ void PlanRequest(
 		chunk.Count = min(SSPPEmissionChunkSize, granted - firstOrdinal);
 		chunk.SimulationClass = simulationClass;
 		chunk.PersistentListID = persistentListID;
-		chunk.CustomInitialization = customInitialization;
 		chunk.Flags = planFlags;
 		EmissionChunks[chunkBase + chunkOrdinal] = chunk;
 	}

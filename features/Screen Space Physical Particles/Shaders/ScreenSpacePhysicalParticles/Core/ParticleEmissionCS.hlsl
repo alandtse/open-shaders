@@ -69,12 +69,11 @@ float SSPPSampleHeavyTailShape(
 			seed, particleOrdinal, generation, streamBase);
 		if (distribution.Type == SSPP_DISTRIBUTION_NORMAL) {
 			shape = gaussian.x;
-		} else if (distribution.Type == SSPP_DISTRIBUTION_BIAS_LOW ||
-				   distribution.Type == SSPP_DISTRIBUTION_BIAS_HIGH) {
+		} else if (distribution.Type == SSPP_DISTRIBUTION_BIAS_HIGH) {
 			static const float skew = 0.70f;
 			float skewed = skew * abs(gaussian.x) +
 			               sqrt(1.0f - skew * skew) * gaussian.y;
-			shape = distribution.Type == SSPP_DISTRIBUTION_BIAS_LOW ? -skewed : skewed;
+			shape = skewed;
 		} else {
 			shape = (SSPPRandom01(
 						 seed, particleOrdinal, generation, streamBase) -
@@ -286,7 +285,7 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 		                   SSPP_DYNAMIC_ROUTE_BASE + chunk.SimulationClass;
 		if (rejectBirth) {
 			AppendEmissionRoute(SSPP_FREE_RETURN_ROUTE, reference);
-		} else if (chunk.CustomInitialization == SSPP_INVALID_ID) {
+		} else {
 			// Keep side-effecting appends out of short-circuit expressions for FXC.
 			if (!AppendEmissionRoute(routeID, reference))
 				AppendEmissionRoute(SSPP_FREE_RETURN_ROUTE, reference);
