@@ -251,6 +251,7 @@ void ProjectileMagicWindRouter::Update(float)
 		flights.swap(pendingFlights);
 	}
 	if (!settings.enabled) {
+		activeFlightWakes.store(0, std::memory_order_relaxed);
 		globals::features::wind.SetAttachedTransientWindSources(
 			Wind::TransientWindSourceOwner::ProjectileFlight, {});
 		return;
@@ -297,6 +298,7 @@ void ProjectileMagicWindRouter::Reset()
 		pendingCasts.clear();
 		pendingFlights.clear();
 	}
+	activeFlightWakes.store(0, std::memory_order_relaxed);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileMagic);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileFlight);
 }
@@ -328,7 +330,8 @@ void ProjectileMagicWindRouter::ObserveMotionCallback(void* a_owner, RE::Project
 
 void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 {
-	if (!settings.enabled || !settings.flightWakes)
+	// A lodged projectile keeps its launch velocity, so it would trail a wake forever.
+	if (!settings.enabled || !settings.flightWakes || !a_projectile.GetProjectileRuntimeData().impacts.empty())
 		return;
 	const auto* base = a_projectile.GetProjectileBase();
 	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))

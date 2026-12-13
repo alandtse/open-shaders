@@ -324,6 +324,12 @@ public:
 		eventSourceHolder->AddEventSink<RE::TESHitEvent>(this);
 		eventSourceHolder->AddEventSink<RE::TESSwitchRaceCompleteEvent>(this);
 		registered = true;
+		// Physical VR swings are detected by the engine, which reports them through this callback.
+		if (REL::Module::IsVR()) {
+			vrSwingListener = this;
+			stl::write_vfunc<kVrWeaponSwingCallBackSlot, PlayerWeaponSwingCallBack>(RE::VTABLE_PlayerCharacter[0]);
+			stl::write_vfunc<kVrStartPowerAttackCoolDownSlot, PlayerStartPowerAttackCoolDown>(RE::VTABLE_PlayerCharacter[0]);
+		}
 		if (auto* player = globals::game::player)
 			SubscribeToActor(*player);
 		DiscoverTrackedActors(HeavyImpactWindRouter::Settings::kDefaultTrackingDistance, weaponSwingsActive.load(std::memory_order_acquire));
@@ -553,16 +559,20 @@ private:
 		if (!trigger && !reset)
 			return;
 
-		const std::uint32_t actorFormID = a_actor.GetFormID();
+		if (reset) {
+			std::lock_guard lock(eventMutex);
+			static_cast<void>(swingSuppression.Begin(a_actor.GetFormID(), 0, Util::GetNowSecs()));
+			return;
+		}
+		HandleSwing(a_actor, a_actorClass, trigger);
+	}
+
+	void HandleSwing(RE::Actor& a_actor, ActorClass a_actorClass, std::uint8_t a_trigger)
+	{
 		bool accepted = false;
 		{
 			std::lock_guard lock(eventMutex);
-			const double now = Util::GetNowSecs();
-			if (reset) {
-				static_cast<void>(swingSuppression.Begin(actorFormID, 0, now));
-				return;
-			}
-			accepted = swingSuppression.Begin(actorFormID, trigger, now);
+			accepted = swingSuppression.Begin(a_actor.GetFormID(), a_trigger, Util::GetNowSecs());
 		}
 
 		const auto* attackData = GetCurrentAttackData(a_actor);
@@ -571,6 +581,18 @@ private:
 			return;
 		}
 		Queue(a_actor, HeavyImpactWindRouter::ImpactKind::WeaponSwing);
+	}
+
+	void HandleVrPowerAttack(RE::Actor& a_actor)
+	{
+		{
+			// Claim the swing so the callback that follows does not add a weapon swing gust.
+			std::lock_guard lock(eventMutex);
+			const double now = Util::GetNowSecs();
+			static_cast<void>(swingSuppression.Begin(a_actor.GetFormID(), 0, now));
+			static_cast<void>(swingSuppression.Begin(a_actor.GetFormID(), SwingSuppression::kVrPowerAttackBit, now));
+		}
+		Queue(a_actor, HeavyImpactWindRouter::ImpactKind::PowerAttack);
 	}
 
 	void DiscoverTrackedActors(float a_trackingDistance, bool a_includeWeaponSwings)
@@ -702,6 +724,32 @@ private:
 		activeNpcPowerAttackExpirations.clear();
 		swingSuppression.Reset();
 	}
+
+	struct PlayerWeaponSwingCallBack
+	{
+		static void thunk(RE::PlayerCharacter* a_player)
+		{
+			func(a_player);
+			if (vrSwingListener)
+				vrSwingListener->HandleSwing(*a_player, ActorClass::None, SwingSuppression::kVrCallbackBit);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	static constexpr std::size_t kVrWeaponSwingCallBackSlot = 0xF1;
+
+	// The engine calls this only when a physical VR swing is a power attack.
+	struct PlayerStartPowerAttackCoolDown
+	{
+		static void thunk(RE::PlayerCharacter* a_player)
+		{
+			func(a_player);
+			if (vrSwingListener)
+				vrSwingListener->HandleVrPowerAttack(*a_player);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	static constexpr std::size_t kVrStartPowerAttackCoolDownSlot = 0x104;
+	static inline Impl* vrSwingListener{};
 
 	std::vector<QueuedImpact> queuedEvents;
 	std::unordered_set<std::uint64_t> pendingEventKeys;
