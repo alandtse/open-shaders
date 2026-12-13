@@ -89,20 +89,21 @@ void ProjectileMagicWindRouter::DrawSettings()
 			"Automatically adds launch and impact wind to loaded projectile spells, including mod-added magic."));
 
 	ImGui::BeginDisabled(!settings.enabled);
-	ImGui::Checkbox(T("feature.wind.wind_effect.projectile_magic.physical_projectiles", "Physical Projectiles"),
+	bool observationChanged = ImGui::Checkbox(
+		T("feature.wind.wind_effect.projectile_magic.physical_projectiles", "Physical Projectiles"),
 		&settings.physicalProjectiles);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.wind.wind_effect.projectile_magic.physical_projectiles_tooltip",
 			"Adds weak impact wind to arrows, bolts, and other projectiles without a spell or magic effect."));
 	if (ImGui::Checkbox(T("feature.wind.wind_effect.projectile_magic.flight_wakes", "Flight Wakes"),
 			&settings.flightWakes)) {
-		if (settings.flightWakes) {
-			RegisterFlightObservation();
-		} else {
+		observationChanged = true;
+		if (!settings.flightWakes)
 			globals::features::wind.SetAttachedTransientWindSources(
 				Wind::TransientWindSourceOwner::ProjectileFlight, {});
-		}
 	}
+	if (observationChanged && recordsLoaded)
+		RegisterProjectileObservation();
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.wind.wind_effect.projectile_magic.flight_wakes_tooltip",
 			"Adds air disturbance around projectiles while they fly."));
@@ -129,6 +130,8 @@ void ProjectileMagicWindRouter::LoadSettings(const nlohmann::json& a_json)
 {
 	settings = a_json;
 	SanitizeSettings();
+	if (recordsLoaded)
+		RegisterProjectileObservation();
 }
 
 void ProjectileMagicWindRouter::SaveSettings(nlohmann::json& a_json) const
@@ -195,9 +198,6 @@ void ProjectileMagicWindRouter::DataLoaded()
 		}
 	}
 
-	if (settings.physicalProjectiles)
-		ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Impact);
-
 	const auto indexMagicItems = [&](const auto& a_items) {
 		for (const auto* item : a_items) {
 			if (const auto profile = ClassifyMagicItem(item))
@@ -208,8 +208,7 @@ void ProjectileMagicWindRouter::DataLoaded()
 	indexMagicItems(dataHandler->GetFormArray<RE::ScrollItem>());
 	indexMagicItems(dataHandler->GetFormArray<RE::EnchantmentItem>());
 
-	if (settings.flightWakes)
-		RegisterFlightObservation();
+	RegisterProjectileObservation();
 
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	recordsLoaded = true;
@@ -303,6 +302,9 @@ void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 {
 	if (!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
 		return;
+	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
+	if (!settings.physicalProjectiles && !runtimeData.spell && !runtimeData.avEffect)
+		return;
 	const auto profile = FindRuntimeProfile(a_projectile);
 	if (!profile || profile->explosive)
 		return;
@@ -328,7 +330,7 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
 		return;
 	const auto profile = FindRuntimeProfile(a_projectile);
-	if (!profile || profile->explosive)
+	if (!profile)
 		return;
 	const auto position = a_projectile.GetPosition();
 	const auto velocity = WindEffects::GetProjectileVelocity(a_projectile);
@@ -343,6 +345,16 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 		pendingFlights.insert_or_assign(identity, PendingFlight{ position, velocity, *profile });
 }
 
+void ProjectileMagicWindRouter::RegisterProjectileObservation()
+{
+	if (settings.physicalProjectiles) {
+		if (auto* dataHandler = RE::TESDataHandler::GetSingleton())
+			ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Impact);
+	}
+	if (settings.flightWakes)
+		RegisterFlightObservation();
+}
+
 void ProjectileMagicWindRouter::RegisterFlightObservation()
 {
 	auto& dispatcher = ProjectileHookDispatcher::GetSingleton();
@@ -352,8 +364,6 @@ void ProjectileMagicWindRouter::RegisterFlightObservation()
 		if (projectile)
 			dispatcher.ObserveProjectileType(*projectile, ProjectileHookDispatcher::Event::Motion);
 	}
-	if (!settings.physicalProjectiles)
-		return;
 	if (auto* dataHandler = RE::TESDataHandler::GetSingleton())
 		ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Motion);
 }
@@ -363,7 +373,7 @@ void ProjectileMagicWindRouter::ObservePhysicalProjectiles(
 {
 	for (const auto* projectile : a_dataHandler.GetFormArray<RE::BGSProjectile>()) {
 		const auto profile = ClassifyProjectile(projectile);
-		if (profile && !profile->explosive)
+		if (profile && (a_event == ProjectileHookDispatcher::Event::Motion || !profile->explosive))
 			ProjectileHookDispatcher::GetSingleton().ObserveProjectileType(*projectile, a_event);
 	}
 }
@@ -478,16 +488,13 @@ std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindR
 std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindRouter::FindPhysicalProfile(
 	const RE::Projectile& a_projectile) const
 {
-	if (!settings.physicalProjectiles)
-		return std::nullopt;
 	const auto* base = a_projectile.GetProjectileBase();
-	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base) ||
-		a_projectile.GetProjectileRuntimeData().explosion) {
+	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
 		return std::nullopt;
-	}
 	auto profile = ClassifyProjectile(base);
-	if (!profile || profile->explosive)
+	if (!profile)
 		return std::nullopt;
+	profile->explosive = profile->explosive || a_projectile.GetProjectileRuntimeData().explosion;
 	profile->strength *= kPhysicalProjectileStrength;
 	return profile;
 }

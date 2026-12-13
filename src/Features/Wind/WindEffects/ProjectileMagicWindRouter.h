@@ -113,6 +113,7 @@ private:
 		const RE::NiPoint3& a_velocity);
 	static void ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float a_deltaTime);
 	void ObserveMotion(RE::Projectile& a_projectile);
+	void RegisterProjectileObservation();
 	void RegisterFlightObservation();
 	static void ObservePhysicalProjectiles(
 		RE::TESDataHandler& a_dataHandler, ProjectileHookDispatcher::Event a_event);

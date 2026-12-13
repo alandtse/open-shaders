@@ -623,8 +623,10 @@ private:
 		const double deduplicationTime = std::isfinite(a_settings.deduplicationTime) ?
 		                                     std::max(a_settings.deduplicationTime, 0.0f) :
 		                                     0.35f;
+		// SwingSuppression already merges one swing's events, so a time window here would drop fast follow-ups.
 		if (const auto iterator = lastEmissionTimes.find(key);
-			iterator != lastEmissionTimes.end() && elapsedTime - iterator->second < deduplicationTime) {
+			a_kind != ImpactKind::WeaponSwing && iterator != lastEmissionTimes.end() &&
+			elapsedTime - iterator->second < deduplicationTime) {
 			return;
 		}
 
