@@ -367,10 +367,8 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 		try {
 			native.Update(deltaTime > 0);
 		} catch (const std::exception& error) {
-			native.StopAccepting();
-			runtimeFailed.store(true, std::memory_order_release);
-			logger::error("[SSPP] Native particle collection failed: {}", error.what());
-			return false;
+			native.Fail();
+			logger::error("[SSPP] Native particle import disabled after a failure: {}", error.what());
 		}
 	}
 	const auto requiredProviders = a_runtime.RequiredCollisionProviders();

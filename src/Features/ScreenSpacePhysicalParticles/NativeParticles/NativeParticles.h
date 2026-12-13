@@ -28,10 +28,17 @@ namespace ScreenSpacePhysicalParticles
 		void SetEnabled(bool value)
 		{
 			enabled.store(value);
+			failed.store(false);
 			if (!value)
 				StopAccepting();
 		}
 		void StopAccepting() noexcept { accepting.store(false, std::memory_order_release); }
+		/** @brief Stops the import after an error until it is toggled again. */
+		void Fail() noexcept
+		{
+			failed.store(true);
+			StopAccepting();
+		}
 		bool Enabled() const { return enabled.load(); }
 		float LifetimeMultiplier() const { return lifetimeMultiplier.load(std::memory_order_relaxed); }
 		void SetLifetimeMultiplier(float value) { lifetimeMultiplier.store(Native::ClampLifetimeMultiplier(value), std::memory_order_relaxed); }
@@ -135,7 +142,7 @@ namespace ScreenSpacePhysicalParticles
 		json ExperimentStatus(ExperimentState& state, const json& request);
 #endif
 
-		std::atomic_bool enabled{ false }, accepting{}, verbose{};
+		std::atomic_bool enabled{ false }, accepting{}, failed{}, verbose{};
 		std::atomic<float> lifetimeMultiplier{ 1.0F };
 		std::atomic_bool measureHook{};
 		std::atomic<std::uint64_t> measuredUpdates{}, updateNanoseconds{};

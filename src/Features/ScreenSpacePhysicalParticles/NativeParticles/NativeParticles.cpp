@@ -219,7 +219,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void NativeParticles::Update(bool running)
 	{
-		if (!HooksInstalled() || !Enabled()) {
+		if (!HooksInstalled() || !Enabled() || failed.load()) {
 			accepting.store(false, std::memory_order_release);
 			return;
 		}
