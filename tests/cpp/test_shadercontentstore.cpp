@@ -3,6 +3,7 @@
 // never as a usable blob.
 
 #include "Utils/CompileDedupe.h"
+#include "Utils/ShaderCacheManifest.h"
 #include "Utils/ShaderContentStore.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -209,6 +210,45 @@ TEST_CASE("Get refreshes recency so a read entry survives Trim", "[ShaderContent
 	CHECK(store.Trim(150) == 1);
 	CHECK_FALSE(store.Get(k1).empty());
 	CHECK(store.Get(k2).empty());
+}
+
+TEST_CASE("A blob used through the disk cache survives a Trim that evicts an unused one", "[ShaderContentStore]")
+{
+	TempDir dir;
+	Store store(dir.path / "ContentStore");
+	const auto used = MakeKey(WithFlags(1));
+	const auto unused = MakeKey(WithFlags(2));
+	const std::string blob(100, 'x');
+	REQUIRE(store.Put(StoreKey(used), blob.data(), blob.size()));
+	REQUIRE(store.Put(StoreKey(unused), blob.data(), blob.size()));
+	const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+	fs::last_write_time(store.PathFor(StoreKey(used)), old - std::chrono::hours(1));
+	fs::last_write_time(store.PathFor(StoreKey(unused)), old);
+
+	Util::ShaderCacheManifest::Manifest saved;
+	saved.Load(dir.path / "Manifest.json");
+	saved.SetContentKey("Lighting/1.pso", used.ToHex());
+	REQUIRE(saved.Save());
+
+	Util::ShaderCacheManifest::Manifest loaded;
+	loaded.Load(dir.path / "Manifest.json");
+	const auto recorded = loaded.GetContentKey("Lighting/1.pso");
+	REQUIRE(recorded);
+	store.TouchCompileKey(*recorded);
+
+	CHECK(store.Trim(150) == 1);
+	CHECK(fs::exists(store.PathFor(StoreKey(used))));
+	CHECK_FALSE(fs::exists(store.PathFor(StoreKey(unused))));
+}
+
+TEST_CASE("TouchCompileKey ignores a malformed key", "[ShaderContentStore]")
+{
+	TempDir dir;
+	Store store(dir.path);
+	store.TouchCompileKey("");
+	store.TouchCompileKey("not-a-key");
+	store.TouchCompileKey(std::string(32, 'g'));
+	CHECK(fs::is_empty(dir.path));
 }
 
 TEST_CASE("Trim neither counts nor deletes files that are not blobs", "[ShaderContentStore]")

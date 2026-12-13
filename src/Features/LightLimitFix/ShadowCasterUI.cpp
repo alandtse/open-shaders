@@ -1545,7 +1545,9 @@ namespace ShadowCasterManager
 						"Acts as a safety valve regardless of budget -- the budget controls time spent,\n"
 						"this controls count. The sun directional light always counts as one redraw.\n"
 						"Minimum is %d (lower values cause shadow flicker as redraw rotation outpaces TAA).\n"
-						"Upper bound matches the Shadow Light Count setting (%d)."),
+						"Upper bound matches the Shadow Light Count setting (%d).\n"
+						"With Protect Shadows on the Player and the shadow atlas on, a light still showing a\n"
+						"moving body's last pose redraws past this cap."),
 					Settings::kMinMaxRedrawPerFrame, maxRedraws);
 		}
 
@@ -1776,9 +1778,11 @@ namespace ShadowCasterManager
 			if (ImGui::IsItemHovered())
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
 											"Ranks every light that reaches the player first and lets one with no\n"
-											"usable atlas tile (any, with the atlas off) redraw past the redraw budget,\n"
-											"so shadows on the player do not flicker. Costs GPU time when many lights\n"
-											"surround the player."));
+											"usable atlas tile (any, with the atlas off) redraw past the redraw budget.\n"
+											"While the player or a character on screen moves, a seated light still\n"
+											"showing their last pose redraws past the budget too, so shadows on\n"
+											"bodies do not flicker. Those redraws need the shadow atlas. Costs GPU\n"
+											"time when many lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
 			if (ImGui::IsItemHovered())

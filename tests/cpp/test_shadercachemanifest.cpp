@@ -303,3 +303,12 @@ TEST_CASE("PruneIf removes a pruned entry's content key too", "[ShaderCacheManif
 	CHECK_FALSE(m.GetContentKey("a.pso").has_value());
 	CHECK(m.GetContentKey("b.pso") == "k2");
 }
+
+TEST_CASE("Set drops the content key of the blob it replaces", "[ShaderCacheManifest]")
+{
+	Manifest manifest;
+	manifest.Set("Lighting/1.pso", "old");
+	manifest.SetContentKey("Lighting/1.pso", "old-key");
+	manifest.Set("Lighting/1.pso", "new");
+	CHECK_FALSE(manifest.GetContentKey("Lighting/1.pso"));
+}
