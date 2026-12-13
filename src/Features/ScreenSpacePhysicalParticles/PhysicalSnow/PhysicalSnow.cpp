@@ -419,11 +419,8 @@ void PhysicalSnow::DrawParticles(
 	context->PSSetShaderResources(0, 1, &flake);
 	ID3D11SamplerState* samplers[]{ lightingSampler.get(), flakeSampler.get() };
 	context->PSSetSamplers(0, 2, samplers);
-	if (globals::features::ibl.loaded && globals::features::ibl.envIBLTexture && globals::features::ibl.skyIBLTexture) {
-		auto& ibl = globals::features::ibl;
-		ID3D11ShaderResourceView* textures[]{ ibl.envIBLTexture->srv.get(), ibl.skyIBLTexture->srv.get() };
-		context->PSSetShaderResources(76, 2, textures);
-	}
+	if (globals::features::ibl.loaded)
+		globals::features::ibl.BindDynamicTextures(context);
 	if (globals::features::skylighting.loaded)
 		globals::features::skylighting.BindProbeResources(context);
 	ScreenSpacePhysicalParticles::BindSceneShadowResources(context);
