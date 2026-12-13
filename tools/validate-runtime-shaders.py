@@ -2,7 +2,7 @@
 """Compile every shader the plugin builds at runtime through Util::CompileShader or the standalone queue.
 
 A runtime compile failure only disables its feature and logs an error, so this runs the same compiles offline:
-each shader with and without REVERSE_Z, which Util::CompileShader adds while that feature is active.
+each shader flat and VR, with and without REVERSE_Z, the defines Util::CompileShader adds at runtime.
 Variants whose defines C++ builds dynamically come from .github/configs/runtime-shader-variants.json.
 
 Usage:
@@ -28,7 +28,7 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
-GLOBAL_VARIANTS = {"base": [], "reverse-z": ["REVERSE_Z"]}
+GLOBAL_VARIANTS = {"base": [], "reverse-z": ["REVERSE_Z"], "vr": ["VR"], "vr+reverse-z": ["VR", "REVERSE_Z"]}
 SUFFIX_PROFILES = [
     (".cs.hlsl", "cs_5_0"), ("CS.hlsl", "cs_5_0"),
     (".ps.hlsl", "ps_5_0"), ("PS.hlsl", "ps_5_0"),
@@ -204,7 +204,8 @@ def main():
             sys.exit(f"{shader_dir} does not exist: run the prepare_shaders target or pass --from-source")
 
         jobs, skip = build_jobs(shader_dir, config)
-        tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS]
+        tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS
+                 if not ("VR" in d and "VR" in GLOBAL_VARIANTS[v])]
         unswept = find_unswept(shader_dir, jobs, skip)
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(lambda t: compile_one(fxc, shader_dir, t), tasks))
