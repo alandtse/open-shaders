@@ -401,7 +401,7 @@ void PhysicalLeaves::SetupSharedRuntime()
 			ScreenSpacePhysicalParticles::Core::BuiltinMaintenancePolicy::kResting,
 			static_cast<std::uint32_t>(ScreenSpacePhysicalParticles::Core::CollisionQueryPolicy::kWaterHeightField),
 		},
-		nullptr, restingInput.get());
+		restingInput.get());
 
 	ScreenSpacePhysicalParticles::Core::RenderClassDesc rendererDesc{};
 	rendererDesc.name = "Physical leaves";

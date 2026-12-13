@@ -74,6 +74,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	enum class CollisionRuleFlags : std::uint32_t
 	{
 		kResetAge = 1U << 0U,
+		kSettleNormalSpeed = 1U << 2U,
 		kBounceUnpaintable = 1U << 5U
 	};
 
