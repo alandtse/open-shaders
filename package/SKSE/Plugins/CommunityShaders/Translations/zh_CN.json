@@ -4763,7 +4763,6 @@
     "feature.screen_space_physical_particles.field.grid_gpu_memory_tooltip": "障碍占用：%.3f MiB\n速度 + 压力 + 散度 + 稀疏调度：%.3f MiB\n显存在下次捕获/求解时更新。\n仅含数据，不含驱动开销与共享缓冲区。",
     "feature.screen_space_physical_particles.field.homogeneous_air_density_used_by_particle_drag_and_buoyancy_velocity_impulses_already_": "粒子阻力与浮力使用的均匀空气密度。速度冲量已指定速度变化，密度不改变其大小。",
     "feature.screen_space_physical_particles.field.horizontal_cells": "水平单元数（X/Y）",
-    "feature.screen_space_physical_particles.field.impulses_merged_u_dropped_u": "合并冲量：%u | 丢弃：%u",
     "feature.screen_space_physical_particles.field.kinematic_viscosity": "运动黏度",
     "feature.screen_space_physical_particles.field.last_update_u_cells_processed": "上次更新：处理 %u 个单元",
     "feature.screen_space_physical_particles.field.lower_frequencies_trade_temporal_accuracy_for_fewer_solves_viscosity_and_transport_st": "降低频率可减少求解次数，但降低时间精度。黏性与输运稳定性可能需要额外子步。不改变冲量强度。",
@@ -7952,17 +7951,5 @@
     "ui.vr.secondary_controller": "（副手柄）",
     "ui.worldspace_list.add_current": "添加当前世界空间（{name}）",
     "ui.worldspace_list.editor_id": "世界空间编辑器 ID",
-    "ui.worldspace_list.remove_tooltip": "从列表中移除",
-    "feature.screen_space_physical_particles.field.arrow": "箭矢",
-    "feature.screen_space_physical_particles.field.barrier": "屏障",
-    "feature.screen_space_physical_particles.field.beam": "射线",
-    "feature.screen_space_physical_particles.field.cone": "锥形",
-    "feature.screen_space_physical_particles.field.flame": "火焰",
-    "feature.screen_space_physical_particles.field.gameplay_forces": "游戏事件力",
-    "feature.screen_space_physical_particles.field.grenade": "抛射物",
-    "feature.screen_space_physical_particles.field.missile": "飞弹",
-    "feature.screen_space_physical_particles.field.projectiles": "投射物",
-    "feature.screen_space_physical_particles.field.swing_impulse": "挥击冲量",
-    "feature.screen_space_physical_particles.field.swing_radius": "挥击半径",
-    "feature.screen_space_physical_particles.field.weapon_impulses": "武器冲量"
+    "ui.worldspace_list.remove_tooltip": "从列表中移除"
 }

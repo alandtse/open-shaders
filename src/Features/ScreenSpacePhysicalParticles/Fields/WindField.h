@@ -5,7 +5,6 @@
 #include "Utils/Game.h"
 
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -21,10 +20,9 @@ namespace ScreenSpacePhysicalParticles
 	{
 	public:
 		static constexpr std::uint32_t kCascadeCount = VoxelClipmap::kCascadeCount;
-		static constexpr std::uint32_t kMaximumImpulses = 64;
 		static constexpr std::uint32_t kMaximumEmitters = 32;
-		static constexpr std::uint32_t kMaximumSources = kMaximumImpulses + kMaximumEmitters;
-		static_assert(kMaximumSources == 96, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
+		static constexpr std::uint32_t kMaximumSources = kMaximumEmitters;
+		static_assert(kMaximumSources == 32, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
 		static constexpr float kUnitsPerMeter = 1.0F / Util::Units::GAME_UNIT_TO_M;
 		/** @brief Default air kinematic viscosity in m^2/s. */
 		static constexpr float kDefaultKinematicViscosity = 1.5e-5F;
@@ -63,7 +61,7 @@ namespace ScreenSpacePhysicalParticles
 		static WindField& GetSingleton() noexcept;
 		/** @brief Creates the solver's constant buffers, source buffer and sampler. */
 		void SetupResources();
-		/** @brief Advances the solver toward the boundary clipmap; substeps, then injects queued impulses. */
+		/** @brief Advances the solver toward the boundary clipmap in substeps. */
 		void Update(float a_deltaTime, std::uint32_t a_frame, const VoxelClipmap& a_voxels);
 		/** @brief Clears the volumes, sources and accumulators. */
 		void Reset();
@@ -75,8 +73,6 @@ namespace ScreenSpacePhysicalParticles
 		void SetCoreWindScales(float a_ambientScale, float a_transientScale) noexcept;
 		/** @brief True when the solver samples core Wind instead of its own ambient model. */
 		[[nodiscard]] static bool UsesCoreWind() noexcept;
-		/** @brief Queues a directional impulse at the next update; false when rejected or merged away. */
-		[[nodiscard]] bool AddForce(float3 a_position, float3 a_velocityImpulse, float a_radius);
 		/** @brief Adds a continuous force emitter; the handle is invalid when no slot is free. */
 		[[nodiscard]] EmitterHandle AddForceEmitter(const Emitter& a_emitter);
 		/** @brief Replaces a live emitter's parameters; false for a stale handle. */
@@ -109,10 +105,6 @@ namespace ScreenSpacePhysicalParticles
 			const auto h = allocatedHeights[a_index];
 			return kBytesPerCell * n * n * h;
 		}
-		/** @brief Impulses dropped because the pending queue was full or contended. */
-		[[nodiscard]] std::uint32_t RejectedImpulses() const noexcept { return rejectedImpulses.load(std::memory_order_relaxed); }
-		/** @brief Impulses merged into an existing pending source. */
-		[[nodiscard]] std::uint32_t MergedImpulses() const noexcept { return mergedImpulses.load(std::memory_order_relaxed); }
 		Settings settings{};
 
 	private:
@@ -127,7 +119,7 @@ namespace ScreenSpacePhysicalParticles
 			float3 position{};
 			float radius{};
 			float3 force{};
-			float impulse{};  // 0: continuous direction, 1: directional impulse.
+			float padding{};
 		};
 		struct SourceSlot
 		{
@@ -166,17 +158,15 @@ namespace ScreenSpacePhysicalParticles
 		void PublishMapping();
 		void ProjectVelocity(std::uint32_t a_input, const VoxelClipmap& a_voxels, SolverConstants& a_constants);
 		void DispatchCascade(std::uint32_t a_index) const;
-		bool QueueImpulse(const Source& a_source);
 		[[nodiscard]] float SolverStepSeconds(const VoxelClipmap& a_voxels) const noexcept;
 		void AllocateVolumes(const VoxelClipmap& a_voxels);
 		[[nodiscard]] bool EnsureShaders();
 		[[nodiscard]] bool GatherSources(std::array<Source, kMaximumSources>& a_sources,
-			std::uint32_t& a_sourceCount, std::uint32_t& a_impulseCount);
+			std::uint32_t& a_sourceCount);
 		[[nodiscard]] SolverConstants BuildSolverConstants(float a_delta, std::uint32_t a_sourceCount,
 			const VoxelClipmap& a_voxels) const noexcept;
 		void SolveSubsteps(std::uint32_t a_steps, float a_delta, std::array<Source, kMaximumSources>& a_sources,
 			std::uint32_t a_sourceCount, const VoxelClipmap& a_voxels, SolverConstants& a_constants);
-		void InjectImpulses(std::uint32_t a_impulseCount, SolverConstants& a_constants, const VoxelClipmap& a_voxels);
 
 		std::array<std::array<Volume, 2>, kCascadeCount> volumes;
 		std::array<Volume, kCascadeCount> pressures;
@@ -190,14 +180,9 @@ namespace ScreenSpacePhysicalParticles
 		std::unique_ptr<StructuredBuffer> sourceBuffer;
 		winrt::com_ptr<ID3D11SamplerState> sampler;
 		winrt::com_ptr<ID3D11ComputeShader> solver;
-		winrt::com_ptr<ID3D11ComputeShader> injectionShader;
 		winrt::com_ptr<ID3D11ComputeShader> localProjectionShader;
 		std::mutex sourceMutex;
-		std::array<Source, kMaximumImpulses> pendingImpulses{};
 		std::array<SourceSlot, kMaximumEmitters> emitters{};
-		std::uint32_t pendingCount{};
-		std::atomic_uint32_t rejectedImpulses{};
-		std::atomic_uint32_t mergedImpulses{};
 		std::uint32_t current{};
 		std::uint32_t pressureFilterIterations{};
 		std::uint32_t lastUpdateFrame{};

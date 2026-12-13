@@ -339,7 +339,6 @@ namespace ScreenSpacePhysicalParticles
 		auto& field = WindField::GetSingleton();
 		if (forceDebug)
 			UI::SliderFloat(T("feature.screen_space_physical_particles.field.arrow_opacity", "Arrow opacity"), &forceDebugOpacity, 0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.impulses_merged_u_dropped_u", "Impulses merged: %u | dropped: %u"), field.MergedImpulses(), field.RejectedImpulses());
 		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.pending_simulation_time_3f_s", "Pending simulation time: %.3f s"), field.PendingSeconds());
 
 		if (ImGui::TreeNode(T("feature.screen_space_physical_particles.field.debug_directional_emitter", "Directional emitter"))) {

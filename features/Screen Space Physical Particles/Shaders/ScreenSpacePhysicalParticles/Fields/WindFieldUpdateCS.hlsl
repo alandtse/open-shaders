@@ -10,7 +10,7 @@ struct ForceSource
 	float3 Position;
 	float Radius;
 	float3 Force;
-	float Impulse;  // 0: directional acceleration, 1: directional impulse.
+	float Padding;
 };
 StructuredBuffer<ForceSource> Sources : register(t8);
 SamplerState LinearClamp : register(s0);
@@ -19,8 +19,8 @@ RWTexture3D<float4> OutputVelocity : register(u0);
 static uint3 Dimensions;
 static uint3 PreviousDimensions[4];
 groupshared uint LocalSourceCount;
-// Matches WindField::kMaximumSources: 64 impulses and 32 emitters.
-groupshared ForceSource LocalSources[96];
+// Matches WindField::kMaximumSources: 32 emitters.
+groupshared ForceSource LocalSources[32];
 
 void ReadDimensions()
 {
@@ -150,7 +150,7 @@ bool ResolveSurfaceSource(inout ForceSource source)
 	return true;
 }
 
-void GatherSources(uint3 groupID, uint groupIndex, bool impulses)
+void GatherSources(uint3 groupID, uint groupIndex)
 {
 	float4 mapping = CurrentOrigins[ActiveCascade];
 	float3 tileMinimum = mapping.xyz + (float3)(groupID * 4) * mapping.w;
@@ -161,8 +161,6 @@ void GatherSources(uint3 groupID, uint groupIndex, bool impulses)
 	[loop] for (uint sourceIndex = groupIndex; sourceIndex < SourceCount; sourceIndex += 64)
 	{
 		ForceSource source = Sources[sourceIndex];
-		if ((source.Impulse > 0.5f) != impulses)
-			continue;
 		float radius = max(source.Radius, mapping.w);
 		float3 offset = source.Position - clamp(source.Position, tileMinimum, tileMaximum);
 		float candidateRadius = radius + mapping.w;
@@ -193,8 +191,7 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 		if (SegmentBlocked(cellCenter, sourceCell))
 			continue;
 		float falloff = 1.0f - distanceSquared / (radius * radius);
-		float sourceTime = source.Impulse > 0.5f ? 1.0f : DeltaTime;
-		velocity += source.Force * (falloff * falloff * sourceTime);
+		velocity += source.Force * (falloff * falloff * DeltaTime);
 	}
 	velocity = ClampSpeed(velocity);
 	int3 cell = (int3)floor(cellCenter);
@@ -212,7 +209,7 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 	uint3 tile = groupID;
 	uint3 dispatchID = tile * 4 + groupThreadID;
 	float4 mapping = CurrentOrigins[ActiveCascade];
-	GatherSources(tile, groupIndex, false);
+	GatherSources(tile, groupIndex);
 	if (any(dispatchID >= Dimensions))
 		return;
 	int3 cell = (int3)dispatchID;
@@ -250,22 +247,4 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 		velocity = ambient + (velocity - ambient) * Damping;
 	}
 	OutputVelocity[dispatchID] = float4(ApplySources(cellCenter, position, velocity), 0.0f);
-}
-
-	[numthreads(4, 4, 4)] void InjectMain(uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
-{
-	ReadDimensions();
-	uint3 tile = groupID;
-	uint3 dispatchID = tile * 4 + groupThreadID;
-	GatherSources(tile, groupIndex, true);
-	if (any(dispatchID >= Dimensions))
-		return;
-	if (Solid((int3)dispatchID)) {
-		OutputVelocity[dispatchID] = float4(0, 0, 0, 1);
-		return;
-	}
-	float3 velocity = LoadCascadeVelocity(ActiveCascade, dispatchID);
-	float3 cellCenter = (float3)dispatchID + 0.5f;
-	float4 mapping = CurrentOrigins[ActiveCascade];
-	OutputVelocity[dispatchID] = float4(ApplySources(cellCenter, mapping.xyz + cellCenter * mapping.w, velocity), 0.0f);
 }

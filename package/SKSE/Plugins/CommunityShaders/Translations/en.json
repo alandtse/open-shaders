@@ -4885,7 +4885,6 @@
     "feature.screen_space_physical_particles.field.grid_width_in_cells_more_cells_increase_coverage_and_simulation_cost": "Grid width in cells. More cells increase coverage and simulation cost.",
     "feature.screen_space_physical_particles.field.homogeneous_air_density_used_by_particle_drag_and_buoyancy_velocity_impulses_already_": "Air density used for particle drag and buoyancy.",
     "feature.screen_space_physical_particles.field.horizontal_cells": "Horizontal cells (X/Y)",
-    "feature.screen_space_physical_particles.field.impulses_merged_u_dropped_u": "Impulses merged: %u | dropped: %u",
     "feature.screen_space_physical_particles.field.kinematic_viscosity": "Kinematic viscosity",
     "feature.screen_space_physical_particles.field.last_update_u_cells_processed": "Last update: %u cells processed",
     "feature.screen_space_physical_particles.field.lower_frequencies_trade_temporal_accuracy_for_fewer_solves_viscosity_and_transport_st": "Simulation steps per second. Lower values reduce cost and temporal accuracy.",

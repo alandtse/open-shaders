@@ -61,42 +61,6 @@ namespace ScreenSpacePhysicalParticles
 		PublishMapping();
 	}
 
-	bool WindField::AddForce(float3 a_position, float3 a_velocityImpulse, float a_radius)
-	{
-		return QueueImpulse({ a_position, a_radius, a_velocityImpulse, 1.0F });
-	}
-
-	bool WindField::QueueImpulse(const Source& a_source)
-	{
-		if (!ValidSource(a_source.position, a_source.force, a_source.radius))
-			return false;
-		std::unique_lock lock(sourceMutex, std::try_to_lock);
-		if (!lock.owns_lock()) {
-			rejectedImpulses.fetch_add(1, std::memory_order_relaxed);
-			return false;
-		}
-		for (std::uint32_t index = 0; index < pendingCount; ++index) {
-			auto& pending = pendingImpulses[index];
-			const float mergeRadius = 0.25F * std::min(a_source.radius, pending.radius);
-			if (pending.impulse == a_source.impulse &&
-				std::abs(pending.radius - a_source.radius) <= 0.1F * a_source.radius &&
-				(pending.position - a_source.position).LengthSquared() <= mergeRadius * mergeRadius) {
-				pending.force += a_source.force;
-				const float magnitude = pending.force.Length();
-				if (magnitude > kMaximumSourceVector)
-					pending.force *= kMaximumSourceVector / magnitude;
-				mergedImpulses.fetch_add(1, std::memory_order_relaxed);
-				return true;
-			}
-		}
-		if (pendingCount == kMaximumImpulses) {
-			rejectedImpulses.fetch_add(1, std::memory_order_relaxed);
-			return false;
-		}
-		pendingImpulses[pendingCount++] = a_source;
-		return true;
-	}
-
 	WindField::EmitterHandle WindField::AddForceEmitter(const Emitter& a_emitter)
 	{
 		if (!ValidSource(a_emitter.position, a_emitter.acceleration, a_emitter.radius))
@@ -142,7 +106,6 @@ namespace ScreenSpacePhysicalParticles
 	{
 		{
 			std::scoped_lock lock(sourceMutex);
-			pendingCount = 0;
 			for (auto& slot : emitters) {
 				slot.active = false;
 				++slot.generation;
@@ -150,8 +113,6 @@ namespace ScreenSpacePhysicalParticles
 		}
 		ready = false;
 		elapsed = 0.0F;
-		rejectedImpulses.store(0, std::memory_order_relaxed);
-		mergedImpulses.store(0, std::memory_order_relaxed);
 		if (samplingCB) {
 			const float clear[4]{};
 			for (auto& cascade : volumes)
@@ -165,7 +126,6 @@ namespace ScreenSpacePhysicalParticles
 	void WindField::ClearShaderCache()
 	{
 		solver = nullptr;
-		injectionShader = nullptr;
 		localProjectionShader = nullptr;
 	}
 
@@ -312,19 +272,16 @@ namespace ScreenSpacePhysicalParticles
 		if (!localProjectionShader)
 			localProjectionShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
 				L"Data/Shaders/ScreenSpacePhysicalParticles/Fields/WindFieldLocalPressureCS.hlsl", {}, "cs_5_0", "PolynomialMain")));
-		return localProjectionShader && compileUpdate(solver, "Main") && compileUpdate(injectionShader, "InjectMain");
+		return localProjectionShader && compileUpdate(solver, "Main");
 	}
 
 	bool WindField::GatherSources(std::array<Source, kMaximumSources>& a_sources,
-		std::uint32_t& a_sourceCount, std::uint32_t& a_impulseCount)
+		std::uint32_t& a_sourceCount)
 	{
 		std::unique_lock lock(sourceMutex, std::try_to_lock);
 		if (!lock.owns_lock())
 			return false;
-		std::copy_n(pendingImpulses.begin(), pendingCount, a_sources.begin());
-		a_sourceCount = pendingCount;
-		a_impulseCount = pendingCount;
-		pendingCount = 0;
+		a_sourceCount = 0;
 		for (const auto& slot : emitters) {
 			if (slot.active)
 				a_sources[a_sourceCount++] = { slot.emitter.position, slot.emitter.radius, slot.emitter.acceleration, 0.0F };
@@ -387,35 +344,6 @@ namespace ScreenSpacePhysicalParticles
 		}
 	}
 
-	void WindField::InjectImpulses(std::uint32_t a_impulseCount, SolverConstants& a_constants,
-		const VoxelClipmap& a_voxels)
-	{
-		if (a_impulseCount == 0)
-			return;
-		auto* context = globals::d3d::context;
-		ID3D11ShaderResourceView* nullViews[11]{};
-		ID3D11UnorderedAccessView* nullUAV{};
-		a_constants.sourceCount = a_impulseCount;
-		context->CSSetShader(injectionShader.get(), nullptr, 0);
-		std::array<ID3D11ShaderResourceView*, 2 * kCascadeCount + 1> views{};
-		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
-			views[index] = SRV(index);
-			views[index + kCascadeCount] = a_voxels.SRV(index);
-		}
-		views.back() = sourceBuffer->SRV();
-		context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
-			a_constants.cascade = index;
-			solverCB->Update(a_constants);
-			auto* output = volumes[index][1U - current].uav.get();
-			context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			DispatchCascade(index);
-			context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
-		}
-		context->CSSetShaderResources(0, 11, nullViews);
-		current = 1U - current;
-	}
-
 	void WindField::Update(float a_deltaTime, std::uint32_t a_frame, const VoxelClipmap& a_voxels)
 	{
 		SetupResources();
@@ -446,8 +374,7 @@ namespace ScreenSpacePhysicalParticles
 
 		std::array<Source, kMaximumSources> sources{};
 		std::uint32_t sourceCount{};
-		std::uint32_t impulseCount{};
-		if (!GatherSources(sources, sourceCount, impulseCount))
+		if (!GatherSources(sources, sourceCount))
 			return;
 		auto constants = BuildSolverConstants(delta, sourceCount, a_voxels);
 		auto* context = globals::d3d::context;
@@ -466,7 +393,6 @@ namespace ScreenSpacePhysicalParticles
 			globals::state->BindSharedDataCS(context, false);
 		}
 		SolveSubsteps(steps, delta, sources, sourceCount, a_voxels, constants);
-		InjectImpulses(impulseCount, constants, a_voxels);
 		context->CSSetShaderResources(9, 2, nullViews);
 		context->CSSetShader(nullptr, nullptr, 0);
 		if (bindCoreWind) {
