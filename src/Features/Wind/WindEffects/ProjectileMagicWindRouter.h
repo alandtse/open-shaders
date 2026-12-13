@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ProjectileHookDispatcher.h"
 #include "WindEffect.h"
 
 #include <chrono>
@@ -20,8 +21,11 @@ public:
 	struct Settings
 	{
 		bool enabled = true;
+		bool physicalProjectiles = true;
+		bool flightWakes = true;
 		float launchStrength = 0.7f;
 		float impactStrength = 0.8f;
+		float flightWakeStrength = 0.6f;
 		float dragonStrength = 1.35f;
 		float radiusMultiplier = 1.0f;
 		float decayTime = 0.65f;
@@ -88,6 +92,13 @@ private:
 		ProjectileProfile profile{};
 	};
 
+	struct PendingFlight
+	{
+		RE::NiPoint3 position{};
+		RE::NiPoint3 velocity{};
+		ProjectileProfile profile{};
+	};
+
 	struct PendingCast
 	{
 		RE::ActorHandle actor;
@@ -100,6 +111,11 @@ private:
 
 	void ObserveImpact(RE::Projectile& a_projectile, const RE::NiPoint3& a_position,
 		const RE::NiPoint3& a_velocity);
+	static void ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float a_deltaTime);
+	void ObserveMotion(RE::Projectile& a_projectile);
+	void RegisterFlightObservation();
+	static void ObservePhysicalProjectiles(
+		RE::TESDataHandler& a_dataHandler, ProjectileHookDispatcher::Event a_event);
 	[[nodiscard]] bool AcceptImpactLocked(const RE::Projectile& a_projectile,
 		const RE::NiPoint3& a_position);
 	[[nodiscard]] static std::optional<ProjectileProfile> ClassifyProjectile(
@@ -109,6 +125,8 @@ private:
 	[[nodiscard]] static std::optional<ProjectileProfile> ClassifyMagicItem(
 		const RE::MagicItem* a_magicItem);
 	[[nodiscard]] std::optional<ProjectileProfile> FindRuntimeProfile(
+		const RE::Projectile& a_projectile) const;
+	[[nodiscard]] std::optional<ProjectileProfile> FindPhysicalProfile(
 		const RE::Projectile& a_projectile) const;
 	void EmitCast(const PendingCast& a_cast) const;
 	void EmitImpact(const PendingImpact& a_impact);
@@ -124,6 +142,7 @@ private:
 	std::vector<RecentImpact> recentImpacts;
 	std::vector<PendingImpact> pendingImpacts;
 	std::vector<PendingCast> pendingCasts;
+	std::unordered_map<std::uintptr_t, PendingFlight> pendingFlights;
 	std::mutex pendingMutex;
 	bool recordsLoaded = false;
 };

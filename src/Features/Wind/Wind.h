@@ -105,7 +105,8 @@ struct Wind : Feature
 		ProjectileMagic,
 		WeaponThrowVR,
 		Explosion,
-		HeavyImpact
+		HeavyImpact,
+		ProjectileFlight
 	};
 
 	/** @brief Marks whether a transient's triggering event already applies native Havok force. */

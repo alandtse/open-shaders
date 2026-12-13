@@ -8,13 +8,12 @@ cbuffer SolverConstants : register(b0)
 	uint ActiveCascade;
 	uint SourceCount;
 	float DeltaTime;
-	float ImpulseScale;
 	float Damping;
 	float Diffusion;
 	float MaximumSpeed;
 	uint PreviousValid;
 	float4 AmbientVelocity;
-	float4 AmbientGusts;
+	float4 CoreWindScales;
 };
 
 #endif

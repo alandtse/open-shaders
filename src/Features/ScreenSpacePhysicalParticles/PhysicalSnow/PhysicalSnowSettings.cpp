@@ -67,7 +67,7 @@ void PhysicalSnow::LoadSettings(json& object)
 	const auto previousCapacity = settings.maximumParticles;
 	Settings next = settings;
 	try {
-		static_cast<PhysicalSnowWeather::Properties&>(next) = PhysicalSnowWeather::Parse(object, false).Resolve(settings);
+		PhysicalSnowWeather::LoadProperties(next, object);
 		next.enabled = object.value("Enabled", settings.enabled);
 		next.maximumParticles = std::bit_ceil(std::clamp(object.value("MaximumParticles", settings.maximumParticles),
 			ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMinimumCapacity, ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMaximumCapacity));

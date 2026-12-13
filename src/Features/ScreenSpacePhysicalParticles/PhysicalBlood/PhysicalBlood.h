@@ -5,9 +5,9 @@
 #include "Buffer.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "I18n/I18n.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
 #include "WeaponTrailCurve.h"
-#include <chrono>
 
 #include <array>
 #include <atomic>
@@ -312,7 +312,7 @@ private:
 		std::uint8_t handIndex{};
 		bool activate{};
 		ScreenSpacePhysicalParticles::AttackTrailSource source{};
-		std::chrono::steady_clock::time_point time{};
+		double timeSeconds{};
 	};
 
 	struct PendingTrailRequestSlot
@@ -415,7 +415,7 @@ private:
 	std::atomic<std::uint32_t> trailActivationEpoch{ 1U };
 	std::atomic<std::uint32_t> droppedTrailActivations{};
 	double trailTime{};
-	std::chrono::steady_clock::time_point trailSampleWall{}, trailPreviousWall{};
+	double trailSampleWallSeconds{}, trailPreviousWallSeconds{};
 	float trailFrameDelta{};
 	static constexpr std::size_t kTrailCurveCapacity = kMaxActiveWeaponTrails * 4;
 	static_assert(kTrailCurveCapacity == 256);  // Matches the newborn shader lookup.

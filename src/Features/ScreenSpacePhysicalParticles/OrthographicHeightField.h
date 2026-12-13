@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Feature.h"
 #include "OrthographicHeightUpdate.h"
 #include "Utils/Game.h"
 #include "Utils/GeometryCapture.h"
@@ -27,7 +28,7 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr float kExteriorHalfExtent = kExteriorExtent * 0.5F;
 		static constexpr float kSolidWorldUnitsPerTexel = 4.0F;
 		static constexpr float kVerticalRange = 8192.0F;
-		static constexpr float kMissingHeight = -100000.0F;
+		static constexpr float kMissingHeight = Feature::HeightFieldOverlayContext{}.missingHeight;
 
 		/** @brief Process-wide height field instance. */
 		static OrthographicHeightField& GetSingleton() noexcept;
@@ -96,8 +97,6 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] float CapturedWaterMaximumHeight() const noexcept { return capturedWaterMaximumHeight; }
 		/** @brief True while a manual recapture is pending. */
 		[[nodiscard]] bool RecaptureRequested() const noexcept { return recaptureRequested; }
-		/** @brief Texels updated by the last scroll or full capture. */
-		[[nodiscard]] std::uint32_t UpdatedTexels() const noexcept { return updatedTexels; }
 		/** @brief Full solid captures since the last reset. */
 		[[nodiscard]] std::uint64_t FullCaptureCount() const noexcept { return fullCaptureCount; }
 		/** @brief Scroll captures since the last reset. */
@@ -286,7 +285,6 @@ namespace ScreenSpacePhysicalParticles
 		float bottomZ{};
 		float occlusionTopZ{};
 		float occlusionBottomZ{};
-		std::uint32_t capturedGeometryCount{};
 		std::uint32_t capturedTerrainCount{};
 		std::uint32_t capturedStaticCount{};
 		std::uint32_t capturedWaterSurfaceCount{};
@@ -294,7 +292,7 @@ namespace ScreenSpacePhysicalParticles
 		float capturedWaterMaximumHeight{};
 		std::uint32_t lastWorldspaceKey{};
 		std::uint32_t lastCellKey{};
-		std::uint32_t solidSceneKey{}, updatedTexels{};
+		std::uint32_t solidSceneKey{};
 		std::uint32_t lastBandCaptureFrame{};
 		std::uint64_t fullCaptureCount{}, scrollCaptureCount{};
 		Util::FrameChecker captureFrame;

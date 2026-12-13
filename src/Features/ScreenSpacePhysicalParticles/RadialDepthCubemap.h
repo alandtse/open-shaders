@@ -5,6 +5,7 @@
 #include "Utils/GeometryCapture.h"
 
 #include <ankerl/unordered_dense.h>
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -59,11 +60,6 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] float Range() const noexcept { return range; }
 		/** @brief World-space origin the current capture was rendered from. */
 		[[nodiscard]] float3 Origin() const noexcept { return origin; }
-		/** @brief World-space actor position the current capture was anchored to. */
-		[[nodiscard]] float3 CaptureActorPosition() const noexcept
-		{
-			return captureActorPosition;
-		}
 		/** @brief True while a manual recapture is pending. */
 		[[nodiscard]] bool RecaptureRequested() const noexcept
 		{
@@ -114,11 +110,12 @@ namespace ScreenSpacePhysicalParticles
 		static_assert(sizeof(DebugCB) == 16);
 
 		void EnsureShaders();
+		void ApplyPendingReset() noexcept;
 		bool DrawGeometry(RE::BSGeometry* a_geometry);
 		/**
 		 * @brief Gathers scene geometries within radial range into the capture scratch lists; returns false when the world root is unavailable.
 		 */
-		bool CollectCaptureCandidates(bool a_interior, RE::TESWorldSpace* a_worldspace, bool& a_captureTruncated);
+		bool CollectCaptureCandidates(bool a_interior, bool& a_captureTruncated);
 		/**
 		 * @brief Binds the radial cube capture pipeline and draws every collected candidate into the hardware depth array.
 		 */
@@ -132,7 +129,6 @@ namespace ScreenSpacePhysicalParticles
 		winrt::com_ptr<ID3D11ShaderResourceView> hardwareDepthArraySRV;
 
 		winrt::com_ptr<ID3D11Texture2D> radialTexture;
-		winrt::com_ptr<ID3D11ShaderResourceView> radialCubeSRV;
 		winrt::com_ptr<ID3D11ShaderResourceView> radialArraySRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> radialArrayUAV;
 
@@ -167,5 +163,6 @@ namespace ScreenSpacePhysicalParticles
 		bool hasCaptureContext{};
 		bool recaptureRequested{};
 		bool ready{};
+		std::atomic_bool resetPending{};
 	};
 }

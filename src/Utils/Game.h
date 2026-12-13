@@ -472,6 +472,9 @@ namespace Util
 	RE::NiBound MergeBounds(const RE::NiBound& a_lhs, const RE::NiBound& a_rhs);
 	/** @brief Returns the calendar's zero-based month including the elapsed fraction of that month. */
 	float GetFractionalGameMonth(const RE::Calendar& calendar);
+	/** @brief One precipitation setting of a weather, or nullopt when the weather has no value at that index. */
+	[[nodiscard]] std::optional<RE::BGSShaderParticleGeometryData::SETTING_VALUE> GetPrecipitationSetting(
+		const RE::TESWeather* weather, RE::BGSShaderParticleGeometryData::DataID id);
 	/** @brief Returns finite particle density times gravity velocity, or zero without precipitation data. */
 	float GetPrecipitationIntensity(const RE::TESWeather* weather);
 	/** @brief Identifies models under the architecture or dungeons asset directories. */

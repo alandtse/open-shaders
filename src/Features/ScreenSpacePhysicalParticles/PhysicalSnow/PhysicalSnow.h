@@ -5,7 +5,6 @@
 #include "Feature.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "SnowWeather.h"
-#include <unordered_map>
 
 #include <atomic>
 #include <memory>
@@ -40,8 +39,6 @@ public:
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override;
 	/** @brief Registers the snow renderer, terminal storage and runtime profiles. */
 	void SetupResources() override;
-	/** @brief Loads the per-weather snow profiles. */
-	void DataLoaded() override;
 	/** @brief Installs the native snow technique suppression hook. */
 	void PostPostLoad() override;
 	/** @brief True while vanilla snowfall is replaced this frame. */
@@ -143,14 +140,8 @@ private:
 	void ResetClientState() noexcept;
 	void StopSnowfall(bool a_drainParticles) noexcept;
 	void UpdateEmitter();
-	void LoadWeatherProfiles();
 	void UpdateWeather();
 	void DrawWeatherSettings();
-	struct WeatherProfile
-	{
-		PhysicalSnowWeather::Overrides overrides;
-	};
-	std::unordered_map<RE::FormID, WeatherProfile> weatherProfiles;
 	PhysicalSnowWeather::Properties activeSettings;
 	RE::TESWeather* currentWeather{};
 	RE::TESWeather* previousWeather{};

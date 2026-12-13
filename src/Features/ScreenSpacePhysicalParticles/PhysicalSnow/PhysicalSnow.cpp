@@ -7,7 +7,6 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
-#include "Features/ScreenSpacePhysicalParticles/Fields/WindField.h"
 #include "Features/ScreenSpacePhysicalParticles/PhysicalSnow/SnowfallRate.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/DevBenchArgs.h"
@@ -18,6 +17,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/WorldCamera.h"
 
@@ -26,15 +26,32 @@
 
 namespace
 {
+	constexpr float kUnitsPerMeter = 1.0F / Util::Units::GAME_UNIT_TO_M;
 	constexpr float kLaunchAngleDegrees = 7.0F;
 	constexpr float kSectorMarginRadians = 0.52F;
 	constexpr float kSectorBackground = 0.25F;
 	constexpr float kPlayerMarginMeters = 3.0F;
 	constexpr float kMinimumInnerMeters = 4.0F;
 	constexpr float kSectorUpdateRadians = 0.035F;
+	constexpr float kSectorFractionUpdateThreshold = 0.02F;
+	constexpr float kSteepAngleThreshold = 0.5F;
+	constexpr float kSteepAngleSpan = 0.4F;
+	constexpr float kFallbackHalfFovRadians = 0.8F;
+	constexpr float kMaximumCameraDeltaSeconds = 0.1F;
 	constexpr float kCullRadiusScale = 8.0F;
+	constexpr std::uint32_t kFlakeVerticesPerInstance = 6U;
 	constexpr float kCollisionSurfaceOffsetUnits = 0.10F;
+	constexpr float kCollisionSeparationOffsetUnits = 0.05F;
 	constexpr float kMinimumHorizontalComponent = 1.0e-3F;
+	constexpr std::uint32_t kEmitterSeed = 0x5A0F411U;
+	constexpr std::uint32_t kEmitterPriority = 50U;
+	constexpr std::uint32_t kDiagnosticBurstCount = 256U;
+	constexpr std::uint32_t kDiagnosticBurstPriority = 100U;
+	constexpr float kDiagnosticBurstHeightUnits = 50.0F;
+	constexpr float kDiagnosticBurstHalfExtentUnits = 30.0F;
+	constexpr float kDiagnosticBurstSpeed = 35.0F;
+	constexpr float kDiagnosticBurstLifetimeSeconds = 8.0F;
+	constexpr float kDiagnosticBurstRadius = 3.0F;
 }
 
 class PhysicalSnow::Renderer final : public ScreenSpacePhysicalParticles::Core::IParticleRenderer
@@ -66,7 +83,7 @@ PhysicalSnow::~PhysicalSnow() = default;
 std::pair<std::string, std::vector<std::string>> PhysicalSnow::GetFeatureSummary()
 {
 	return {
-		T("feature.physical_snow.description", "Replaces weather snowfall with colliding GPU flakes and per-weather profiles."),
+		T("feature.physical_snow.description", "Replaces weather snowfall with colliding GPU flakes that follow the weather."),
 		{ T("feature.physical_snow.key_feature_1", "View-weighted emission around the camera and player"),
 			T("feature.physical_snow.key_feature_2", "Normal-aware solid bounce and fade"),
 			T("feature.physical_snow.key_feature_3", "Water-surface melting without CPU readback") }
@@ -127,7 +144,7 @@ void PhysicalSnow::SetupRuntime()
 	renderDesc.drawOrder = 320U;
 	renderDesc.stage = ParticleRenderStage::kPostWorld;
 	renderDesc.enabled = settings.enabled;
-	renderDesc.vertexCountPerInstance = 6U;
+	renderDesc.vertexCountPerInstance = kFlakeVerticesPerInstance;
 	renderDesc.flatDraw = true;
 	renderDesc.cullRadiusScale = kCullRadiusScale;
 	renderDesc.cullingFlags = static_cast<std::uint32_t>(RenderCullFlags::kFrustum);
@@ -157,12 +174,12 @@ void PhysicalSnow::ConfigureRuntime()
 	auto& runtime = ParticleRuntime::GetSingleton();
 
 	SimulationProfileGPU simulation{};
-	simulation.fallSpeed = activeSettings.fallSpeedMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter;
+	simulation.fallSpeed = activeSettings.fallSpeedMeters * kUnitsPerMeter;
 	simulation.windInfluence = activeSettings.windInfluence;
 	simulation.flutterStrength = activeSettings.flutterStrength;
 	simulation.flutterFrequency = activeSettings.flutterFrequency;
 	simulation.aerodynamicVariation = activeSettings.aerodynamicVariation;
-	(void)runtime.SetFeatureLiveParticleBudget(ownerFeature, settings.maximumParticles);
+	static_cast<void>(runtime.SetFeatureLiveParticleBudget(ownerFeature, settings.maximumParticles));
 	simulation.surfaceOffset = kCollisionSurfaceOffsetUnits;
 	simulation.collisionMask = static_cast<std::uint32_t>(CollisionChannel::kWorldSolid) |
 	                           static_cast<std::uint32_t>(CollisionChannel::kWater) | static_cast<std::uint32_t>(CollisionChannel::kPlayer) |
@@ -182,7 +199,7 @@ void PhysicalSnow::ConfigureRuntime()
 	solidRule.response = static_cast<std::uint32_t>(CollisionResponse::kEmitEventAndKill);
 	solidRule.eventRoute = terminalRoute.index;
 	solidRule.collisionRadiusScale = 0.0F;
-	solidRule.separationOffset = 0.05F;
+	solidRule.separationOffset = kCollisionSeparationOffsetUnits;
 	runtime.SetCollisionRule(flightProfile, CollisionChannel::kWorldSolid, solidRule);
 
 	CollisionRuleGPU waterRule{};
@@ -191,7 +208,7 @@ void PhysicalSnow::ConfigureRuntime()
 	waterRule.restitutionOverride = 0.0F;
 	waterRule.frictionOverride = 1.0F;
 	waterRule.collisionRadiusScale = 0.0F;
-	waterRule.separationOffset = 0.05F;
+	waterRule.separationOffset = kCollisionSeparationOffsetUnits;
 	runtime.SetCollisionRule(flightProfile, CollisionChannel::kWater, waterRule);
 	CollisionRuleGPU actorRule{};
 	actorRule.response = static_cast<std::uint32_t>(CollisionResponse::kEmitEventAndKill);
@@ -211,7 +228,7 @@ void PhysicalSnow::ConfigureRuntime()
 	if (particleTemplate == kInvalidRoute)
 		return;
 
-	const auto fallSpeed = activeSettings.fallSpeedMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter;
+	const auto fallSpeed = activeSettings.fallSpeedMeters * kUnitsPerMeter;
 	const auto minimumSize = std::min(activeSettings.minimumSize, activeSettings.maximumSize);
 	const auto maximumSize = std::max(activeSettings.minimumSize, activeSettings.maximumSize);
 	EmissionProfileGPU emission{};
@@ -309,7 +326,7 @@ void PhysicalSnow::SetupGraphicsResources()
 	}
 	EnsureShaders();
 	if (terminalStorage)
-		(void)terminalStorage->EnsureResources();
+		static_cast<void>(terminalStorage->EnsureResources());
 }
 
 void PhysicalSnow::EnsureShaders()
@@ -404,7 +421,7 @@ void PhysicalSnow::DrawParticles(
 	constants.transmission = activeSettings.transmission;
 	constants.brightness = activeSettings.brightness;
 	constants.density = activeSettings.coverage;
-	constants.cameraDelta = globals::game::ui->GameIsPaused() ? 0.0F : std::clamp(*globals::game::deltaTime, 0.0F, 0.1F);
+	constants.cameraDelta = globals::game::ui->GameIsPaused() ? 0.0F : std::clamp(*globals::game::deltaTime, 0.0F, kMaximumCameraDeltaSeconds);
 	constants.sceneGammaTarget = a_context.sceneGammaTarget;
 	constants.viewportHeight = resolution.y;
 	renderCB->Update(constants);
@@ -461,12 +478,12 @@ void PhysicalSnow::StopSnowfall(bool a_drainParticles) noexcept
 {
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	if (emitter.Valid())
-		(void)runtime.DestroyEmitter(emitter);
+		static_cast<void>(runtime.DestroyEmitter(emitter));
 	emitter = {};
 	emitterCenterInitialized = false;
 	emitterDirty = true;
 	if (a_drainParticles && ownerFeature != ScreenSpacePhysicalParticles::Core::kInvalidRoute)
-		(void)runtime.RequestFeatureDrain(ownerFeature);
+		static_cast<void>(runtime.RequestFeatureDrain(ownerFeature));
 	if (a_drainParticles && terminalStorage)
 		terminalStorage->Reset();
 }
@@ -501,11 +518,11 @@ void PhysicalSnow::UpdateEmitter()
 	const auto& cameraPosition = worldCamera.eyes[0].posAdjust;
 	const bool cameraValid = hasWorldCamera && std::isfinite(cameraPosition.x) && std::isfinite(cameraPosition.y);
 	const float2 camera = cameraValid ? float2{ cameraPosition.x, cameraPosition.y } : float2{ position.x, position.y };
-	const auto radius = settings.spawnRadiusMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter;
+	const auto radius = settings.spawnRadiusMeters * kUnitsPerMeter;
 	const float3 targetCenter{
 		camera.x,
 		camera.y,
-		position.z + settings.spawnHeightMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter
+		position.z + settings.spawnHeightMeters * kUnitsPerMeter
 	};
 
 	const auto& viewProjection = worldCamera.eyes[0].viewProj;
@@ -515,20 +532,20 @@ void PhysicalSnow::UpdateEmitter()
 	const float3 forward = perspective ? depthAxis / depthScale : float3{};
 	const float horizontal = std::hypot(forward.x, forward.y);
 	const float xScale = perspective ? float3{ viewProjection._11, viewProjection._12, viewProjection._13 }.Length() / depthScale : 0.0F;
-	const float halfFov = xScale > 0.0F && std::isfinite(xScale) ? std::atan(1.0F / xScale) : 0.8F;
-	const float steep = std::clamp((std::abs(forward.z) - 0.5F) / 0.4F, 0.0F, 1.0F);
+	const float halfFov = xScale > 0.0F && std::isfinite(xScale) ? std::atan(1.0F / xScale) : kFallbackHalfFovRadians;
+	const float steep = std::clamp((std::abs(forward.z) - kSteepAngleThreshold) / kSteepAngleSpan, 0.0F, 1.0F);
 	const float playerDistance = std::hypot(position.x - camera.x, position.y - camera.y);
 	float4 sector{
 		std::isfinite(horizontal) && horizontal > kMinimumHorizontalComponent ? std::atan2(forward.y, forward.x) : viewSector.x,
 		std::lerp(std::min(halfFov + kSectorMarginRadians, RE::NI_PI), RE::NI_PI, steep),
-		std::min(std::max(playerDistance + kPlayerMarginMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter, kMinimumInnerMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter) / radius, 1.0F),
+		std::min(std::max(playerDistance + kPlayerMarginMeters * kUnitsPerMeter, kMinimumInnerMeters * kUnitsPerMeter) / radius, 1.0F),
 		kSectorBackground
 	};
 	if (!std::isfinite(sector.y) || !std::isfinite(sector.z))
 		sector = float4{ 0.0F, RE::NI_PI, 1.0F, 1.0F };
 	const float yawChange = std::abs(std::remainder(sector.x - viewSector.x, 2.0F * RE::NI_PI));
 	const bool turned = yawChange > kSectorUpdateRadians || std::abs(sector.y - viewSector.y) > kSectorUpdateRadians ||
-	                    std::abs(sector.z - viewSector.z) > 0.02F;
+	                    std::abs(sector.z - viewSector.z) > kSectorFractionUpdateThreshold;
 	const bool moved = !emitterCenterInitialized ||
 	                   targetCenter.x != emitterCenter.x || targetCenter.y != emitterCenter.y ||
 	                   targetCenter.z != emitterCenter.z;
@@ -542,7 +559,7 @@ void PhysicalSnow::UpdateEmitter()
 	desc.forward = float3{ 0.0F, 0.0F, -1.0F };
 	desc.right = float3{ 1.0F, 0.0F, 0.0F };
 	desc.vertical = float3{ 0.0F, 1.0F, 0.0F };
-	desc.seed = 0x5A0F411U;
+	desc.seed = kEmitterSeed;
 	desc.particleTemplate = particleTemplate;
 	desc.emissionProfile = emissionProfile;
 	desc.boundsMin = float3{
@@ -557,7 +574,7 @@ void PhysicalSnow::UpdateEmitter()
 	};
 	desc.shapeParameters = viewSector;
 	desc.particlesPerSecond = SnowfallRate();
-	desc.priority = 50U;
+	desc.priority = kEmitterPriority;
 	desc.ownerFeature = ownerFeature;
 	desc.flags = static_cast<std::uint32_t>(EmitterFlags::kEnabled);
 
@@ -592,7 +609,7 @@ void PhysicalSnow::EarlyPrepass()
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	if (!runtime.Ready())
 		return;
-	(void)runtime.SetRendererEnabled(renderClass, settings.enabled);
+	static_cast<void>(runtime.SetRendererEnabled(renderClass, settings.enabled));
 	try {
 		if (!RendererReady())
 			SetupGraphicsResources();
@@ -623,24 +640,24 @@ void PhysicalSnow::EarlyPrepass()
 	if (burstRequested && configured) {
 		using namespace ScreenSpacePhysicalParticles::Core;
 		BurstRequestGPU request{};
-		const auto position = burstOrigin.value_or(player->GetPosition() + RE::NiPoint3{ 0, 0, player->GetHeight() + 50 });
+		const auto position = burstOrigin.value_or(player->GetPosition() + RE::NiPoint3{ 0, 0, player->GetHeight() + kDiagnosticBurstHeightUnits });
 		request.origin = float3{ position.x, position.y, position.z };
 		request.forward = float3{ 0, 0, -1 };
 		request.right = float3{ 1, 0, 0 };
 		request.vertical = float3{ 0, 1, 0 };
-		request.count = 256;
+		request.count = kDiagnosticBurstCount;
 		request.particleTemplate = particleTemplate;
 		request.ownerFeature = ownerFeature;
-		request.priority = 100;
+		request.priority = kDiagnosticBurstPriority;
 		request.seed = globals::state->frameCountAtomic.load();
-		request.initialSpeed = { { 35, 35 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
-		request.lifetime = { { 8, 8 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
-		request.radius = { { 3, 3 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
-		request.opacity = { { 1, 1 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1 };
+		request.initialSpeed = { { kDiagnosticBurstSpeed, kDiagnosticBurstSpeed }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
+		request.lifetime = { { kDiagnosticBurstLifetimeSeconds, kDiagnosticBurstLifetimeSeconds }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
+		request.radius = { { kDiagnosticBurstRadius, kDiagnosticBurstRadius }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
+		request.opacity = { { 1.0F, 1.0F }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
 		request.spawnShape = static_cast<std::uint32_t>(EmitterShape::kBox);
-		request.spawnBoundsMin = float3{ position.x - 30, position.y - 30, request.origin.z };
-		request.spawnBoundsMax = float3{ position.x + 30, position.y + 30, request.origin.z };
-		(void)runtime.QueueBurst(request);
+		request.spawnBoundsMin = float3{ position.x - kDiagnosticBurstHalfExtentUnits, position.y - kDiagnosticBurstHalfExtentUnits, request.origin.z };
+		request.spawnBoundsMax = float3{ position.x + kDiagnosticBurstHalfExtentUnits, position.y + kDiagnosticBurstHalfExtentUnits, request.origin.z };
+		static_cast<void>(runtime.QueueBurst(request));
 	}
 	const auto* worldspace = cell ? cell->GetRuntimeData().worldSpace : nullptr;
 	const auto worldspaceKey = worldspace ?

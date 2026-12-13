@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/GeometryCapture.h"
+#include "Utils/MathUtils.h"
 
 #include <algorithm>
 #include <array>
@@ -45,13 +46,12 @@ namespace ScreenSpacePhysicalParticles
 			hardwareDepthDSV = nullptr;
 			hardwareDepthArraySRV = nullptr;
 			radialTexture = nullptr;
-			radialCubeSRV = nullptr;
 			radialArraySRV = nullptr;
 			radialArrayUAV = nullptr;
 			ready = false;
 			lastCaptureFrame = std::numeric_limits<std::uint32_t>::max();
 		}
-		if (std::abs(range - requestedRange) > 0.01F) {
+		if (std::abs(range - requestedRange) > Util::kRangeChangeEpsilon) {
 			range = requestedRange;
 			ready = false;
 			recaptureRequested = true;
@@ -109,15 +109,6 @@ namespace ScreenSpacePhysicalParticles
 			desc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
 			DX::ThrowIfFailed(device->CreateTexture2D(&desc, nullptr, radialTexture.put()));
 			Util::SetResourceName(radialTexture.get(), "SSPP::RadialDepthCubemap");
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC cubeSRVDesc{};
-			cubeSRVDesc.Format = DXGI_FORMAT_R32_FLOAT;
-			cubeSRVDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
-			cubeSRVDesc.TextureCube.MostDetailedMip = 0;
-			cubeSRVDesc.TextureCube.MipLevels = 1;
-			DX::ThrowIfFailed(device->CreateShaderResourceView(
-				radialTexture.get(), &cubeSRVDesc, radialCubeSRV.put()));
-			Util::SetResourceName(radialCubeSRV.get(), "SSPP::RadialDepthCubemap Cube SRV");
 
 			D3D11_SHADER_RESOURCE_VIEW_DESC arraySRVDesc{};
 			arraySRVDesc.Format = DXGI_FORMAT_R32_FLOAT;
@@ -234,7 +225,6 @@ namespace ScreenSpacePhysicalParticles
 
 	bool RadialDepthCubemap::CollectCaptureCandidates(
 		bool a_interior,
-		RE::TESWorldSpace* a_worldspace,
 		bool& a_captureTruncated)
 	{
 		auto& candidates = candidateScratch;
@@ -283,18 +273,16 @@ namespace ScreenSpacePhysicalParticles
 		{
 			CS_GPU_PASS("SSPP::RadialDepthPreparation");
 			Utils::TraverseCaptureGeometries(worldRoot, collectCandidate);
-			if (!a_interior && globals::game::tes->gridCells) {
-				auto* grid = globals::game::tes->gridCells;
-				for (std::uint32_t x = 0; x < grid->length; ++x) {
-					for (std::uint32_t y = 0; y < grid->length; ++y) {
-						auto* loadedCell = grid->GetCell(x, y);
-						if (!loadedCell || !loadedCell->IsAttached())
-							continue;
-						auto& data = loadedCell->GetRuntimeData();
-						if (data.worldSpace != a_worldspace || !data.cellLand || !data.cellLand->loadedData)
-							continue;
-						for (auto* mesh : data.cellLand->loadedData->mesh)
-							Utils::TraverseCaptureGeometries(mesh, collectCandidate);
+			if (!a_interior) {
+				if (const auto exterior = Util::GetExteriorGrid()) {
+					for (std::uint32_t x = 0; x < exterior->width; ++x) {
+						for (std::uint32_t y = 0; y < exterior->width; ++y) {
+							const auto* land = Util::GetLoadedLand(*exterior, x, y);
+							if (!land)
+								continue;
+							for (auto* mesh : land->loadedData->mesh)
+								Utils::TraverseCaptureGeometries(mesh, collectCandidate);
+						}
 					}
 				}
 			}
@@ -351,8 +339,9 @@ namespace ScreenSpacePhysicalParticles
 	void RadialDepthCubemap::Capture(bool a_captureAllowed)
 	{
 		CS_GPU_PASS("SSPP::RadialCapturePreparation");
+		ApplyPendingReset();
 		SetupResources();
-		if (!hardwareDepthDSV || !hardwareDepthArraySRV || !radialCubeSRV ||
+		if (!hardwareDepthDSV || !hardwareDepthArraySRV ||
 			!radialArrayUAV || !captureVS || !captureGS || !depthToRadialCS ||
 			!captureCB || !captureDepthState || !captureRasterizerState ||
 			!globals::game::tes || !globals::state) {
@@ -404,7 +393,7 @@ namespace ScreenSpacePhysicalParticles
 		};
 
 		bool captureTruncated = false;
-		if (!CollectCaptureCandidates(interior, worldspace, captureTruncated))
+		if (!CollectCaptureCandidates(interior, captureTruncated))
 			return;
 
 		auto* context = globals::d3d::context;
@@ -504,6 +493,13 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::Reset() noexcept
 	{
+		resetPending.store(true, std::memory_order_release);
+	}
+
+	void RadialDepthCubemap::ApplyPendingReset() noexcept
+	{
+		if (!resetPending.exchange(false, std::memory_order_acq_rel))
+			return;
 		origin = float3{};
 		captureActorPosition = float3{};
 		capturedGeometryCount = 0;

@@ -212,8 +212,8 @@ namespace ScreenSpacePhysicalParticles
 		static bool installed = false;
 		if (std::exchange(installed, true))
 			return;
-		(void)ModifierName();
-		(void)GetSingleton();
+		static_cast<void>(ModifierName());
+		static_cast<void>(GetSingleton());
 		stl::write_vfunc<RE::BSWindModifier, ModifierUpdate>();
 		stl::write_vfunc<RE::NiParticleSystem, SystemUpdate<RE::NiParticleSystem>>();
 		stl::write_vfunc<RE::NiMeshParticleSystem, SystemUpdate<RE::NiMeshParticleSystem>>();

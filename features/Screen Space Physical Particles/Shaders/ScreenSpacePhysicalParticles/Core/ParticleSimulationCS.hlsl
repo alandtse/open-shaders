@@ -93,8 +93,6 @@ void SSPPApplyTransitionOverrides(
 {
 	if (rule.NextSimulationProfileID != SSPP_INVALID_ID)
 		metadata.x = rule.NextSimulationProfileID;
-	if (rule.NextRenderClassID != SSPP_INVALID_ID)
-		metadata.y = rule.NextRenderClassID;
 	if (forceAgeReset || (rule.Flags & SSPP_COLLISION_RULE_RESET_AGE) != 0u)
 		positionAge.w = 0.0f;
 	if (rule.NextLifetimeOverride >= 0.0f)
@@ -113,9 +111,6 @@ bool SSPPValidateTransitionTargets(SSPPCollisionRule rule)
 		if (nextProfile.SimulationClass >= SSPP_SIMULATION_CLASS_COUNT)
 			return false;
 	}
-	if (rule.NextRenderClassID != SSPP_INVALID_ID &&
-		rule.NextRenderClassID >= SSPPRenderClassCount)
-		return false;
 	return true;
 }
 
@@ -291,16 +286,7 @@ uint SSPPResolveCollisionResponse(SSPPCollisionRule rule, SSPPSimulationProfile 
 		(rule.Flags & SSPP_COLLISION_RULE_BOUNCE_UNPAINTABLE) != 0u &&
 		!SSPPActorCanPaint(hit, contactCenter))
 		resolvedResponse = SSPP_RESPONSE_BOUNCE;
-	if ((rule.Flags & SSPP_COLLISION_RULE_INCOMING_SETTLE) != 0) {
-		float3 incoming = impactVelocity - surfaceVelocity;
-		float normalSpeed = dot(incoming, normal);
-		float3 tangent = incoming - normal * normalSpeed;
-		if (normal.z < rule.MinimumSettleNormalZ || normalSpeed > 0 || -normalSpeed > rule.MaximumNormalSpeed || dot(tangent, tangent) > rule.MaximumTangentSpeed * rule.MaximumTangentSpeed)
-			resolvedResponse = SSPP_RESPONSE_BOUNCE;
-	}
-	if (resolvedResponse == SSPP_RESPONSE_SETTLE ||
-		(resolvedResponse == SSPP_RESPONSE_EMIT_EVENT_AND_KILL &&
-			(rule.Flags & SSPP_COLLISION_RULE_REQUIRE_SETTLE) != 0u)) {
+	if (resolvedResponse == SSPP_RESPONSE_SETTLE) {
 		float settleSpeed = max(profile.SettleSpeed, 0.0f);
 		float3 settledRelativeVelocity = bouncedVelocity - surfaceVelocity;
 		if ((rule.Flags & SSPP_COLLISION_RULE_SETTLE_NORMAL_SPEED) != 0u)

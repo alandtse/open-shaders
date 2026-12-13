@@ -16,7 +16,7 @@ uint Bucket(uint id)
 	float3 relative = Positions[id].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
 	float squared = dot(relative, relative);
 	uint region = squared < 2048.0 * 2048.0 ? 0 : (squared < 4096.0 * 4096.0 ? 1 : 2);
-	return region * 2 + (Contacts[id].w == -4.0 ? 1 : 0);
+	return region * 2 + (Contacts[id].w == SSPP_CONTACT_ATTACHED ? 1 : 0);
 }
 
 [numthreads(64, 1, 1)] void IndexMain(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {

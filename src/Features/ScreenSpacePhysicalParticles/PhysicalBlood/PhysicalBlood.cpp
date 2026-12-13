@@ -478,8 +478,8 @@ void PhysicalBlood::ResetRuntimeState()
 {
 	sharedEmissionReady.store(false, std::memory_order_release);
 	if (sharedRegistrationReady) {
-		(void)ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().RequestFeatureDrain(
-			sharedOwnerFeature);
+		static_cast<void>(ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().RequestFeatureDrain(
+			sharedOwnerFeature));
 	}
 
 	const std::uint32_t clearUint[4]{};
@@ -536,9 +536,9 @@ void PhysicalBlood::PrepareFrame()
 		if (sharedConfiguredEnabled) {
 			auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 			if (sharedSplatRenderClass != ScreenSpacePhysicalParticles::Core::kInvalidRoute)
-				(void)runtime.SetRendererEnabled(sharedSplatRenderClass, false);
+				static_cast<void>(runtime.SetRendererEnabled(sharedSplatRenderClass, false));
 			if (sharedAirborneRenderClass != ScreenSpacePhysicalParticles::Core::kInvalidRoute)
-				(void)runtime.SetRendererEnabled(sharedAirborneRenderClass, false);
+				static_cast<void>(runtime.SetRendererEnabled(sharedAirborneRenderClass, false));
 			sharedConfiguredEnabled = false;
 		}
 		runtimeEnabledLastFrame = false;

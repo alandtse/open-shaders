@@ -20,7 +20,6 @@ RWStructuredBuffer<SSPPParticleReference> OutputRouteArena : register(u5);
 RWStructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(u6);
 RWStructuredBuffer<uint> Counters : register(u7);
 
-static const float SSPP_DEGREES_TO_RADIANS = 0.017453292519943295f;
 static const float SSPP_TRAJECTORY_NORMAL_PERCENTILE = 1.90f;
 static const float SSPP_TRAJECTORY_UNIFORM_PERCENTILE = 2.05f;
 
@@ -111,10 +110,8 @@ float3 BuildEmissionDirection(
 	float verticalDegrees)
 {
 	if (trajectoryPolicy == SSPP_TRAJECTORY_PERCENTILE_HEAVY_TAIL_COUPLED) {
-		float horizontalAngle =
-			clamp(horizontalDegrees, -80.0f, 80.0f) * SSPP_DEGREES_TO_RADIANS;
-		float verticalAngle =
-			clamp(verticalDegrees, -80.0f, 80.0f) * SSPP_DEGREES_TO_RADIANS;
+		float horizontalAngle = radians(clamp(horizontalDegrees, -80.0f, 80.0f));
+		float verticalAngle = radians(clamp(verticalDegrees, -80.0f, 80.0f));
 		return SSPPSafeNormalize(
 			forward + right * tan(horizontalAngle) + vertical * tan(verticalAngle),
 			forward);
@@ -124,8 +121,8 @@ float3 BuildEmissionDirection(
 	float horizontalCosine;
 	float verticalSine;
 	float verticalCosine;
-	sincos(horizontalDegrees * SSPP_DEGREES_TO_RADIANS, horizontalSine, horizontalCosine);
-	sincos(verticalDegrees * SSPP_DEGREES_TO_RADIANS, verticalSine, verticalCosine);
+	sincos(radians(horizontalDegrees), horizontalSine, horizontalCosine);
+	sincos(radians(verticalDegrees), verticalSine, verticalCosine);
 	float3 horizontalDirection =
 		forward * horizontalCosine + right * horizontalSine;
 	return SSPPSafeNormalize(

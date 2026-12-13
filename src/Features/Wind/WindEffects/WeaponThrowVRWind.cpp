@@ -3,6 +3,7 @@
 #include "Features/Wind/TransientWindImpulse.h"
 #include "Features/Wind/Wind.h"
 #include "Features/Wind/WindMath.h"
+#include "FlightWake.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "ProjectileHookDispatcher.h"
@@ -175,32 +176,26 @@ void WeaponThrowVRWind::Update(float a_frameTime)
 		return;
 	}
 
+	const WindEffects::FlightWakeShape wakeShape{ settings.radius, settings.bowLength, settings.wakeLength };
 	std::vector<Wind::TransientWindSourceSubmission> attachedSources;
 	attachedSources.reserve(motion.size());
 	for (const auto& [identity, observation] : motion) {
-		const float speed = observation.velocity.Length();
-		if (!std::isfinite(speed) || speed < settings.minimumSpeed)
-			continue;
-		const float3 direction = Util::SafeNormalize(
-			{ observation.velocity.x, observation.velocity.y, observation.velocity.z });
-		if (direction.x == 0.0f && direction.y == 0.0f && direction.z == 0.0f)
+		const float3 position{ observation.position.x, observation.position.y, observation.position.z };
+		const float3 velocity{ observation.velocity.x, observation.velocity.y, observation.velocity.z };
+		const auto wake = WindEffects::MakeFlightWake(position, velocity, settings.minimumSpeed,
+			settings.fullStrengthSpeed, settings.strength, wakeShape);
+		if (!wake)
 			continue;
 
 		const bool firstObservation = !projectileAges.contains(identity);
 		projectileAges.insert_or_assign(identity, 0.0f);
-		const float speedRange = std::max(settings.fullStrengthSpeed - settings.minimumSpeed, 1.0f);
-		const float speedScale = std::clamp((speed - settings.minimumSpeed) / speedRange, 0.0f, 1.0f);
-		const float strength = settings.strength * speedScale;
-		const float3 position{ observation.position.x, observation.position.y, observation.position.z };
-		attachedSources.push_back({ WindField::MakeOrientedFlow(position, direction, strength,
-										settings.radius, settings.bowLength, settings.wakeLength),
-			Wind::TransientWindSourcePriority::Flight });
+		attachedSources.push_back(*wake);
 
 		if (firstObservation && settings.launchStrength > 0.0f) {
-			const auto launch = WindField::MakeDirectionalWave(position, direction,
-				strength * settings.launchStrength, settings.wakeLength,
+			const auto launch = WindField::MakeDirectionalWave(position, wake->source.direction,
+				wake->source.strength * settings.launchStrength, settings.wakeLength,
 				std::clamp(settings.radius * 0.6f, 48.0f, 500.0f),
-				std::clamp(speed, 800.0f, 5000.0f), 0.8f, settings.decayTime);
+				std::clamp(velocity.Length(), 800.0f, 5000.0f), 0.8f, settings.decayTime);
 			globals::features::wind.QueueTransientWindSource(launch,
 				Wind::TransientWindSourceOwner::WeaponThrowVR,
 				Wind::TransientWindSourcePriority::Flight);
@@ -252,10 +247,7 @@ void WeaponThrowVRWind::ObserveMotion(RE::Projectile& a_projectile)
 	if (!IsWeaponThrowProjectile(a_projectile))
 		return;
 	const auto position = a_projectile.GetPosition();
-	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
-	const auto velocity = runtimeData.linearVelocity.Length() > 1e-4f ?
-	                          runtimeData.linearVelocity :
-	                          runtimeData.velocity;
+	const auto velocity = WindEffects::GetProjectileVelocity(a_projectile);
 	if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
 		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
 		return;
@@ -278,10 +270,15 @@ void WeaponThrowVRWind::ObserveImpact(RE::Projectile& a_projectile,
 		pendingImpacts.insert_or_assign(identity, ImpactObservation{ a_position, a_velocity });
 }
 
+bool WeaponThrowVRWind::IsOwnedProjectile(const RE::BGSProjectile& a_projectile)
+{
+	return projectileForms.contains(a_projectile.GetFormID());
+}
+
 bool WeaponThrowVRWind::IsWeaponThrowProjectile(const RE::Projectile& a_projectile) const
 {
 	const auto* projectile = a_projectile.GetProjectileBase();
-	return projectile && projectileForms.contains(projectile->GetFormID());
+	return projectile && IsOwnedProjectile(*projectile);
 }
 
 void WeaponThrowVRWind::SanitizeSettings()

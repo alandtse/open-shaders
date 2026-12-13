@@ -134,8 +134,8 @@ void PhysicalBlood::ObservePrecisionHit(RE::Actor* a_attacker, RE::TESObjectREFR
 		return;
 	ScreenSpacePhysicalParticles::AttackTrailSource source{};
 	if (ScreenSpacePhysicalParticles::ResolveAttackCapsule(*a_attacker, *a_attackBody, source))
-		(void)QueueWeaponTrailActivation(*a_attacker, 0,
-			a_hit.flags.any(RE::HitData::Flag::kLeftHand) ? 1U : 0U, source);
+		static_cast<void>(QueueWeaponTrailActivation(*a_attacker, 0,
+			a_hit.flags.any(RE::HitData::Flag::kLeftHand) ? 1U : 0U, source));
 }
 
 RE::BSTempEffectParticle* PhysicalBlood::HitBloodSpawnHook::thunk(
@@ -177,8 +177,8 @@ void PhysicalBlood::ActorProcessHitHook::thunk(RE::Actor* a_target, RE::HitData&
 	try {
 		if (feature.IsEnabled()) {
 			auto aggressor = a_hitData.aggressor.get();
-			(void)feature.HandleResolvedHit(
-				a_hitData, aggressor.get(), a_target);
+			static_cast<void>(feature.HandleResolvedHit(
+				a_hitData, aggressor.get(), a_target));
 		}
 	} catch (const std::exception& e) {
 		logger::error("[Physical Blood] Hit capture failed: {}", e.what());
@@ -262,15 +262,15 @@ bool PhysicalBlood::HandleResolvedHit(
 		std::size_t handIndex{};
 		if (!twoHanded && a_hitData.flags.any(RE::HitData::Flag::kLeftHand))
 			handIndex = 1U;
-		(void)QueueWeaponTrailActivation(
-			*a_aggressor, a_hitData.weapon->GetFormID(), handIndex);
+		static_cast<void>(QueueWeaponTrailActivation(
+			*a_aggressor, a_hitData.weapon->GetFormID(), handIndex));
 	} else if (!hasPhysicalMeleeWeapon && !isBash &&
 			   hookWeaponTrailsEnabled.load(std::memory_order_acquire) && TargetBleeds(a_target)) {
 		const bool leftHand = a_hitData.flags.any(RE::HitData::Flag::kLeftHand);
 		ScreenSpacePhysicalParticles::AttackTrailSource source{};
 		if (ScreenSpacePhysicalParticles::ResolveUnarmedTrailSource(
 				*a_aggressor, a_hitData.hitPosition, leftHand, source))
-			(void)QueueWeaponTrailActivation(*a_aggressor, 0, leftHand ? 1U : 0U, source);
+			static_cast<void>(QueueWeaponTrailActivation(*a_aggressor, 0, leftHand ? 1U : 0U, source));
 	}
 
 	return true;

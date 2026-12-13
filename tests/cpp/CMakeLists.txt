@@ -88,6 +88,7 @@ add_executable(
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
     test_mathutils.cpp
+    test_capsule_fit.cpp
     test_preset_helpers.cpp
     test_snowcover_math.cpp
     test_snowdeformation_math.cpp
@@ -132,10 +133,8 @@ add_executable(
     test_unifiedpresets.cpp
     test_weatherstorm.cpp
     test_windfield.cpp
-    test_sspp_ambient_gusts.cpp
     test_sspp_coating_capacity.cpp
     test_sspp_coating_unwrap.cpp
-    test_sspp_gameplay_force_limits.cpp
     test_sspp_height_scroll.cpp
     test_sspp_native_particles.cpp
     test_sspp_pressure_filter.cpp
@@ -144,6 +143,7 @@ add_executable(
     test_sspp_weapon_trail_curve.cpp
     test_sspp_wind_readback.cpp
     test_windstorm.cpp
+    test_swingsuppression.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp
