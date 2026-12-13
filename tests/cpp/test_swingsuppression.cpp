@@ -1,4 +1,3 @@
-#include <chrono>
 #include <cstdint>
 
 #include "Features/Wind/WindEffects/SwingSuppression.h"
@@ -14,30 +13,30 @@ namespace
 TEST_CASE("Swing suppression merges events inside one swing window", "[wind][swing]")
 {
 	SwingSuppression suppression;
-	const SwingSuppression::Clock::time_point start{};
+	constexpr double start = 100.0;
 	CHECK(suppression.Begin(1, kCollisionAdd, start));
-	CHECK_FALSE(suppression.Begin(1, kHitFrame, start + std::chrono::milliseconds(50)));
-	CHECK(suppression.Begin(1, kCollisionAdd, start + std::chrono::milliseconds(200)));
-	CHECK_FALSE(suppression.Begin(1, kHitFrame, start + std::chrono::milliseconds(300)));
-	CHECK(suppression.Begin(1, kCollisionAdd, start + std::chrono::milliseconds(1600)));
+	CHECK_FALSE(suppression.Begin(1, kHitFrame, start + 0.05));
+	CHECK(suppression.Begin(1, kCollisionAdd, start + 0.2));
+	CHECK_FALSE(suppression.Begin(1, kHitFrame, start + 0.3));
+	CHECK(suppression.Begin(1, kCollisionAdd, start + 1.6));
 }
 
 TEST_CASE("Swing suppression tracks actors independently", "[wind][swing]")
 {
 	SwingSuppression suppression;
-	const SwingSuppression::Clock::time_point start{};
+	constexpr double start = 100.0;
 	CHECK(suppression.Begin(1, kCollisionAdd, start));
 	CHECK(suppression.Begin(2, kCollisionAdd, start));
-	CHECK_FALSE(suppression.Begin(2, kCollisionAdd, start + std::chrono::milliseconds(100)));
+	CHECK_FALSE(suppression.Begin(2, kCollisionAdd, start + 0.1));
 }
 
 TEST_CASE("Swing suppression reset tag re-arms the actor", "[wind][swing]")
 {
 	SwingSuppression suppression;
-	const SwingSuppression::Clock::time_point start{};
+	constexpr double start = 100.0;
 	CHECK(suppression.Begin(1, kCollisionAdd, start));
-	CHECK_FALSE(suppression.Begin(1, 0, start + std::chrono::milliseconds(50)));
-	CHECK(suppression.Begin(1, kCollisionAdd, start + std::chrono::milliseconds(100)));
+	CHECK_FALSE(suppression.Begin(1, 0, start + 0.05));
+	CHECK(suppression.Begin(1, kCollisionAdd, start + 0.1));
 	suppression.Reset();
-	CHECK(suppression.Begin(1, kCollisionAdd, start + std::chrono::milliseconds(150)));
+	CHECK(suppression.Begin(1, kCollisionAdd, start + 0.15));
 }

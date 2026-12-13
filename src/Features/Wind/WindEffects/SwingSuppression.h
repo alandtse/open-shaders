@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -9,14 +8,12 @@
 class SwingSuppression final
 {
 public:
-	using Clock = std::chrono::steady_clock;
-
 	/** @brief Tag bits for the two animation events that can announce one swing. */
 	static constexpr std::uint8_t kCollisionAddBit = 1;
 	static constexpr std::uint8_t kHitFrameBit = 2;
 
-	/** @brief True when a swing carrying a_tag at a_now should emit an impulse for a_actor; a zero tag only resets the actor. */
-	[[nodiscard]] bool Begin(std::uint32_t a_actor, std::uint8_t a_tag, Clock::time_point a_now) noexcept
+	/** @brief True when a swing carrying a_tag at a_nowSeconds should emit an impulse for a_actor; a zero tag only resets the actor. */
+	[[nodiscard]] bool Begin(std::uint32_t a_actor, std::uint8_t a_tag, double a_nowSeconds) noexcept
 	{
 		auto* slot = &entries.front();
 		for (auto& entry : entries) {
@@ -33,12 +30,12 @@ public:
 			slot->tags = 0;
 			return false;
 		}
-		const auto elapsed = a_now - slot->emittedAt;
-		if (slot->tags && elapsed < kRetriggerWindow && (!(slot->tags & a_tag) || elapsed < kSameSwingWindow)) {
+		const double elapsed = a_nowSeconds - slot->emittedAt;
+		if (slot->tags && elapsed < kRetriggerWindowSeconds && (!(slot->tags & a_tag) || elapsed < kSameSwingWindowSeconds)) {
 			slot->tags |= a_tag;
 			return false;
 		}
-		*slot = { a_actor, a_now, a_tag };
+		*slot = { a_actor, a_nowSeconds, a_tag };
 		return true;
 	}
 
@@ -49,11 +46,11 @@ private:
 	struct Entry
 	{
 		std::uint32_t actor{};
-		Clock::time_point emittedAt{};
+		double emittedAt{};
 		std::uint8_t tags{};
 	};
 	static constexpr std::size_t kCapacity = 64;
-	static constexpr auto kRetriggerWindow = std::chrono::milliseconds(1500);
-	static constexpr auto kSameSwingWindow = std::chrono::milliseconds(150);
+	static constexpr double kRetriggerWindowSeconds = 1.5;
+	static constexpr double kSameSwingWindowSeconds = 0.15;
 	std::array<Entry, kCapacity> entries{};
 };

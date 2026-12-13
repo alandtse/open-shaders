@@ -7,6 +7,7 @@
 #include "I18n/I18n.h"
 #include "Utils/ActorUtils.h"
 #include "Utils/MathUtils.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/UI.h"
 
 #include <algorithm>
@@ -550,9 +551,9 @@ private:
 		bool accepted = false;
 		{
 			std::lock_guard lock(eventMutex);
-			const auto now = SwingSuppression::Clock::now();
+			const double now = Util::GetNowSecs();
 			if (reset) {
-				(void)swingSuppression.Begin(actorFormID, 0, now);
+				static_cast<void>(swingSuppression.Begin(actorFormID, 0, now));
 				return;
 			}
 			accepted = swingSuppression.Begin(actorFormID, trigger, now);
