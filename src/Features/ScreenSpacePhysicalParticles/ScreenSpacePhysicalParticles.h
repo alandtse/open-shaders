@@ -75,6 +75,8 @@ private:
 	void DrawActorCoatingPage();
 	/** @brief Draws the wind field settings owned by EnvironmentalFields. */
 	void DrawWindFieldPage();
+	/** @brief Draws the native particle settings owned by NativeParticles. */
+	void DrawNativeParticlesPage();
 	/** @brief Draws the global particle capacity and per-feature occupancy. */
 	void DrawBudgetsPage();
 	/** @brief Draws profiling, stress-test and particle diagnostics controls. */

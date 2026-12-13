@@ -12,6 +12,7 @@
 #include "I18n/I18n.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -131,6 +132,8 @@ struct Wind : Feature
 		TransientWindPhysics physics = TransientWindPhysics::Wind;
 	};
 
+	using TransientWindSourceObserver = void (*)(const WindField::TransientWindSource&, TransientWindSourceOwner);
+
 	Settings settings;
 	WindUIState uiState;
 	WindRuntimeState runtimeState;
@@ -209,6 +212,8 @@ struct Wind : Feature
 	 */
 	[[nodiscard]] bool GetPublishedAmbientWind(float2& o_direction, float& o_speed) const noexcept;
 	void QueueTransientWindImpulse(const WindField::TransientWindSource& a_impulse);
+	/** @brief Sets the observer notified after a transient source is queued; nullptr clears it. */
+	void SetTransientWindSourceObserver(TransientWindSourceObserver a_observer) noexcept;
 	void QueueTransientWindSource(const WindField::TransientWindSource& a_source,
 		TransientWindSourceOwner a_owner, TransientWindSourcePriority a_priority,
 		TransientWindPhysics a_physics = TransientWindPhysics::Wind);
@@ -259,6 +264,7 @@ private:
 	std::vector<ManagedTransientWindSource> attachedTransientWindSources;
 	uint64_t transientWindSourceSequence = 0;
 	std::mutex transientWindImpulseMutex;
+	std::atomic<TransientWindSourceObserver> transientWindSourceObserver{ nullptr };
 	struct PublishedWindState
 	{
 		WindField::WindTuning tuning{};

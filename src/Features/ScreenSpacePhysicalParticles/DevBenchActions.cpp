@@ -3,6 +3,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/GameForceSources.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
+#include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Profiler.h"
@@ -125,5 +126,13 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 	FEATURE_QUERY("windSamples",
 		"Native particle wind samples: per system world positions, sampled grid velocity, time steps and velocity before and after each wind modifier, plus whether sampling and the directional debug force are on.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().Experiment(json::object()); });
+	FEATURE_COMMAND("nativeExperiment",
+		"Session-only native particle import experiments. Args follow the action schema: action (controls, spawn, play, stopEmission, duration, move, clear, impacts, impact) and its parameters; spawn is capped at 16 per request and 64 active test effects. Read results with nativeStatus. Never saves settings.",
+		[](Feature*, const json& args) { ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment(args); });
+	FEATURE_QUERY("nativeStatus",
+		"Native particle import admission, hook timings and asynchronous GPU counts. Args: details (bool) adds materials, native particle samples and lifetime ranges.",
+		[](const Feature*, const json& args) -> json {
+			return ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment({ { "action", "status" }, { "details", args.value("details", false) } });
+		});
 #endif
 }
