@@ -407,8 +407,9 @@ namespace ScreenSpacePhysicalParticles
 		context->GSSetConstantBuffers(0, 1, &cb);
 		context->PSSetConstantBuffers(0, 1, &cb);
 		context->PSSetShaderResources(0, 6, textures);
-		const UINT firstRecord = pose.actorIndex * sizeof(ActorCollisionProvider::ActorGPU);
-		const D3D11_BOX referenceRange{ firstRecord, 0, 0, firstRecord + sizeof(ActorCollisionProvider::ActorGPU), 1, 1 };
+		constexpr UINT kRecordBytes = sizeof(ActorCollisionProvider::ActorGPU);
+		const UINT firstRecord = pose.actorIndex * kRecordBytes;
+		const D3D11_BOX referenceRange{ firstRecord, 0, 0, firstRecord + kRecordBytes, 1, 1 };
 		context->UpdateSubresource(referenceCapsules->resource.get(), 0, &referenceRange, &pose.reference->actor, 0, 0);
 		auto* volumes = referenceCapsules->srv.get();
 		context->GSSetShaderResources(6, 1, &volumes);
