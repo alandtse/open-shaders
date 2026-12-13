@@ -2,6 +2,7 @@
 
 #include "Features/Wind/TransientWindImpulse.h"
 #include "Features/Wind/Wind.h"
+#include "Features/Wind/WindEffects/SwingSuppression.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Utils/ActorUtils.h"
@@ -9,6 +10,7 @@
 #include "Utils/UI.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -35,6 +37,8 @@ namespace
 	constexpr float kMaximumSpeed = 10000.0f;
 	constexpr float kMaximumTime = WindField::kTransientImpulseMaximumDecayTime;
 	constexpr float kMaximumContactOffset = 500.0f;
+	constexpr std::string_view kCollisionAddTag = "Collision_Add";
+	constexpr std::string_view kSwingHitFrameTag = "hitFrame";
 
 	enum class ActorClass
 	{
@@ -185,6 +189,44 @@ namespace
 		return std::isfinite(a_value) && a_value > 0.0f;
 	}
 
+	[[nodiscard]] bool IsSwingResetTag(const RE::BSFixedString& a_tag)
+	{
+		return a_tag == "Collision_AttackStart" || a_tag == "Collision_Start" ||
+		       a_tag == "Collision_AttackEnd" || a_tag == "Collision_Cancel" ||
+		       a_tag == "attackStop" || a_tag == "staggerStart";
+	}
+
+	[[nodiscard]] std::uint8_t GetSwingTag(const RE::BSFixedString& a_tag)
+	{
+		if (a_tag == kCollisionAddTag)
+			return 1;
+		return a_tag == kSwingHitFrameTag ? 2 : 0;
+	}
+
+	[[nodiscard]] bool IsPowerAttackOrBash(RE::Actor& a_actor, const RE::BGSAttackData* a_attackData)
+	{
+		return IsPowerOrChargeAttack(a_attackData) ||
+		       HasAttackFlag(a_attackData, RE::AttackData::AttackFlag::kBashAttack) ||
+		       a_actor.IsPowerAttacking();
+	}
+
+	[[nodiscard]] bool IsHeavyAttackHandled(
+		RE::Actor& a_actor, ActorClass a_actorClass, const RE::BGSAttackData* a_attackData)
+	{
+		switch (a_actorClass) {
+		case ActorClass::Giant:
+			return IsGiantClubAttack(a_attackData, nullptr);
+		case ActorClass::Dragon:
+			return !a_actor.IsFlying() && IsDragonWingOrTailAttack(a_attackData, nullptr);
+		case ActorClass::Troll:
+		case ActorClass::Mammoth:
+		case ActorClass::Centurion:
+			return IsHeavyAttack(a_attackData);
+		default:
+			return false;
+		}
+	}
+
 	[[nodiscard]] float GetForwardContactOffset(HeavyImpactWindRouter::ImpactKind a_kind)
 	{
 		switch (a_kind) {
@@ -283,21 +325,26 @@ public:
 		registered = true;
 		if (auto* player = globals::game::player)
 			SubscribeToActor(*player);
-		DiscoverTrackedActors(12000.0f);
+		DiscoverTrackedActors(12000.0f, weaponSwingsActive.load(std::memory_order_acquire));
 		logger::info("Registered heavy-impact wind routing");
 	}
 
 	void Update(float a_frameTime, const HeavyImpactWindRouter::Settings& a_settings)
 	{
 		if (!a_settings.enabled || !IsFinitePositive(a_settings.strength)) {
+			weaponSwingsActive.store(false, std::memory_order_release);
 			ClearRuntimeState();
 			return;
 		}
+		weaponSwingsActive.store(a_settings.weaponSwings, std::memory_order_release);
+		swingTrackingDistance.store(
+			std::isfinite(a_settings.trackingDistance) ? std::max(a_settings.trackingDistance, 0.0f) : 0.0f,
+			std::memory_order_relaxed);
 		const float frameTime = std::isfinite(a_frameTime) ? std::max(a_frameTime, 0.0f) : 0.0f;
 		elapsedTime += frameTime;
 		discoveryElapsed += frameTime;
 		if (discoveryElapsed >= kActorDiscoveryInterval) {
-			DiscoverTrackedActors(a_settings.trackingDistance);
+			DiscoverTrackedActors(a_settings.trackingDistance, a_settings.weaponSwings);
 			discoveryElapsed = 0.0f;
 		}
 
@@ -373,8 +420,11 @@ private:
 			return RE::BSEventNotifyControl::kContinue;
 		}
 		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_event->formID)) {
-			if (actor == globals::game::player || IsTrackedAttackClass(ClassifyActor(*actor)))
+			if (actor == globals::game::player || IsTrackedAttackClass(ClassifyActor(*actor)) ||
+				(weaponSwingsActive.load(std::memory_order_acquire) &&
+					IsNearPlayer(*actor, swingTrackingDistance.load(std::memory_order_relaxed)))) {
 				SubscribeToActor(*actor);
+			}
 		}
 		return RE::BSEventNotifyControl::kContinue;
 	}
@@ -451,6 +501,8 @@ private:
 			return RE::BSEventNotifyControl::kContinue;
 		const auto actorClass = ClassifyActor(*actor);
 		const std::string_view tag = a_event->tag.c_str();
+		if (weaponSwingsActive.load(std::memory_order_acquire))
+			HandleSwingEvent(*actor, actorClass, a_event->tag);
 		const auto* attackData = GetCurrentAttackData(*actor);
 		if (tag != "HitFrame")
 			return RE::BSEventNotifyControl::kContinue;
@@ -486,7 +538,35 @@ private:
 		return RE::BSEventNotifyControl::kContinue;
 	}
 
-	void DiscoverTrackedActors(float a_trackingDistance)
+	void HandleSwingEvent(RE::Actor& a_actor, ActorClass a_actorClass,
+		const RE::BSFixedString& a_tag)
+	{
+		const std::uint8_t trigger = GetSwingTag(a_tag);
+		const bool reset = IsSwingResetTag(a_tag);
+		if (!trigger && !reset)
+			return;
+
+		const std::uint32_t actorFormID = a_actor.GetFormID();
+		bool accepted = false;
+		{
+			std::lock_guard lock(eventMutex);
+			const auto now = SwingSuppression::Clock::now();
+			if (reset) {
+				(void)swingSuppression.Begin(actorFormID, 0, now);
+				return;
+			}
+			accepted = swingSuppression.Begin(actorFormID, trigger, now);
+		}
+
+		const auto* attackData = GetCurrentAttackData(a_actor);
+		if (!accepted || IsPowerAttackOrBash(a_actor, attackData) ||
+			IsHeavyAttackHandled(a_actor, a_actorClass, attackData)) {
+			return;
+		}
+		Queue(a_actor, HeavyImpactWindRouter::ImpactKind::WeaponSwing);
+	}
+
+	void DiscoverTrackedActors(float a_trackingDistance, bool a_includeWeaponSwings)
 	{
 		auto* player = globals::game::player;
 		if (!player)
@@ -504,7 +584,7 @@ private:
 			auto actor = handle.get();
 			if (!actor || !actor->Is3DLoaded() || actor->IsDead() ||
 				actor->GetPosition().GetSquaredDistance(playerPosition) > squaredTrackingDistance ||
-				!IsTrackedAttackClass(ClassifyActor(*actor))) {
+				(!a_includeWeaponSwings && !IsTrackedAttackClass(ClassifyActor(*actor)))) {
 				continue;
 			}
 			SubscribeToActor(*actor);
@@ -535,6 +615,8 @@ private:
 		const Settings& a_settings)
 	{
 		if (a_kind == ImpactKind::PowerAttack && !a_settings.powerAttacks)
+			return;
+		if (a_kind == ImpactKind::WeaponSwing && !a_settings.weaponSwings)
 			return;
 		const auto key = MakeImpactKey(a_actor.GetFormID(), a_kind);
 		const double deduplicationTime = std::isfinite(a_settings.deduplicationTime) ?
@@ -577,6 +659,9 @@ private:
 		case ImpactKind::ShieldCharge:
 			source = MakeDirectionalSource(a_actor, a_settings.shieldCharge, a_settings.strength, true);
 			break;
+		case ImpactKind::WeaponSwing:
+			source = MakeDirectionalSource(a_actor, a_settings.weaponSwing, a_settings.strength, true);
+			break;
 		}
 		if (!IsFinitePositive(source.strength))
 			return;
@@ -605,6 +690,7 @@ private:
 		pendingEventKeys.clear();
 		lastEmissionTimes.clear();
 		activeNpcPowerAttackExpirations.clear();
+		swingSuppression.Reset();
 	}
 
 	std::vector<QueuedImpact> queuedEvents;
@@ -614,6 +700,9 @@ private:
 	std::mutex eventMutex;
 	std::unordered_set<RE::FormID> subscribedActorIDs;
 	std::mutex subscriptionMutex;
+	SwingSuppression swingSuppression;
+	std::atomic_bool weaponSwingsActive{};
+	std::atomic<float> swingTrackingDistance{ 12000.0f };
 	RE::BGSPerk* shieldChargePerk{};
 	double elapsedTime{};
 	float discoveryElapsed = kActorDiscoveryInterval;
@@ -645,6 +734,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	deduplicationTime,
 	powerAttacks,
 	powerAttack,
+	weaponSwings,
+	weaponSwing,
 	giantClub,
 	dragonGroundAttack,
 	trollPowerAttack,
@@ -681,6 +772,12 @@ void HeavyImpactWindRouter::DrawSettings()
 	ImGui::BeginDisabled(!settings.powerAttacks);
 	ImGui::SliderFloat(T("feature.wind.wind_effect.heavy_impacts.power_attack_strength", "Power Attack Strength"),
 		&settings.powerAttack.strength, 0.0f, kMaximumStrength, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+	ImGui::Checkbox(T("feature.wind.wind_effect.heavy_impacts.weapon_swings", "Weapon Swing Impacts"),
+		&settings.weaponSwings);
+	ImGui::BeginDisabled(!settings.weaponSwings);
+	ImGui::SliderFloat(T("feature.wind.wind_effect.heavy_impacts.weapon_swing_strength", "Weapon Swing Strength"),
+		&settings.weaponSwing.strength, 0.0f, kMaximumStrength, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
 	ImGui::SliderFloat(T("feature.wind.wind_effect.heavy_impacts.strength", "Master Strength##HeavyImpacts"), &settings.strength, 0.0f, kMaximumStrength, "%.2fx",
 		ImGuiSliderFlags_AlwaysClamp);
@@ -758,6 +855,7 @@ void HeavyImpactWindRouter::SanitizeSettings()
 	};
 	const Settings defaults;
 	sanitizeDirectional(settings.powerAttack, defaults.powerAttack);
+	sanitizeDirectional(settings.weaponSwing, defaults.weaponSwing);
 	sanitizeRadial(settings.giantClub, defaults.giantClub);
 	sanitizeRadial(settings.dragonGroundAttack, defaults.dragonGroundAttack);
 	sanitizeRadial(settings.trollPowerAttack, defaults.trollPowerAttack);

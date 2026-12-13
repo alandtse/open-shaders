@@ -56,6 +56,9 @@ public:
 	/** @copydoc WindEffect::Reset */
 	void Reset() override;
 
+	/** @brief True when a projectile base record is owned by the Weapon Throw VR plugin. */
+	[[nodiscard]] static bool IsOwnedProjectile(const RE::BGSProjectile& a_projectile);
+
 private:
 	struct MotionObservation
 	{
@@ -77,7 +80,7 @@ private:
 	void SanitizeSettings();
 
 	Settings settings;
-	std::unordered_set<RE::FormID> projectileForms;
+	inline static std::unordered_set<RE::FormID> projectileForms;
 	std::unordered_map<std::uintptr_t, MotionObservation> pendingMotion;
 	std::unordered_map<std::uintptr_t, ImpactObservation> pendingImpacts;
 	std::unordered_map<std::uintptr_t, float> projectileAges;
