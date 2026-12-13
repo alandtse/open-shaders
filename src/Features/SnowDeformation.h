@@ -94,6 +94,8 @@ struct SnowDeformation : Feature
 	virtual void DataLoaded() override;
 	virtual void EarlyPrepass() override;
 	virtual void Prepass() override;
+	virtual bool HasHeightFieldOverlay() const noexcept override;
+	virtual void ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a_context) override;
 	virtual void GameLoaded() override;
 	virtual void Reset() override;
 	virtual void DrawSettings() override;
@@ -509,6 +511,8 @@ private:
 		float snowfall = 0.0f;
 	};
 
+	struct DrawParams;
+	void PopulateFieldDrawParams(DrawParams& o_params, float a_spacingScale, bool a_clamped) const;
 	bool EnsureShaders();
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
@@ -568,6 +572,7 @@ private:
 	Texture2D* beforeTexture = nullptr;
 	eastl::unique_ptr<ConstantBuffer> updateConstants;
 	eastl::unique_ptr<ConstantBuffer> drawConstants;
+	eastl::unique_ptr<ConstantBuffer> heightOverlayConstants;
 	eastl::unique_ptr<StructuredBuffer> tileList;
 	winrt::com_ptr<ID3D11SamplerState> fieldSampler;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
@@ -575,6 +580,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> copyCS;
 	winrt::com_ptr<ID3D11ComputeShader> probeCS;
 	winrt::com_ptr<ID3D11ComputeShader> blanketCS;
+	winrt::com_ptr<ID3D11ComputeShader> heightOverlayCS;
 	static constexpr int32_t kCoverageQuads = 8;
 	static constexpr int32_t kCoverageSize = kCoverageQuads * 17;
 	struct CoverageSnapshot

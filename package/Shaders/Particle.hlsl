@@ -30,9 +30,9 @@ float2 GetRainProjectionJitter(uint eyeIndex)
 #	if defined(VSHADER)
 #		include "Common/RainCurtain.hlsli"
 #		include "Common/WindField.hlsli"
+#		include "Common/WindUnits.hlsli"
 namespace RainWind
 {
-	static const float UnitsPerSecondPerFieldSpeed = 400.0;
 	static const uint ResponseTaps = 4;
 
 	// Gust velocity averaged over the response time: the gust pattern advects with the field's
@@ -190,7 +190,7 @@ VS_OUTPUT main(VS_INPUT input)
 		                        RainWind::SampleLaggedGust(worldPosition, responseSeconds) :
 		                        WindField::SampleCurrentComponents(worldPosition).gustVelocity;
 		WindField::TransientImpulseSample impulse = WindField::SampleCurrentTransientImpulses(worldPosition);
-		float3 gust = float3((laggedGust + impulse.velocity).xy, 0.0f) * (RainWind::UnitsPerSecondPerFieldSpeed * SharedData::rainRefractionSettings.WindInfluence);
+		float3 gust = float3((laggedGust + impulse.velocity).xy, 0.0f) * (WindField::UnitsPerSecondPerFieldSpeed * SharedData::rainRefractionSettings.WindInfluence);
 		float secondsFallen = (1.0 - normalizedPosition.z) * fVars2.x / max(abs(Velocity.z), EPSILON_DIVISION);
 		msPosition.xyz += gust * min(secondsFallen, responseSeconds);
 		rainVelocity += gust * (abs(Velocity.z) / max(SharedData::rainRefractionSettings.FallSpeed, EPSILON_DIVISION));

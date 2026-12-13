@@ -257,6 +257,8 @@ namespace Util
 		constexpr float GAME_UNIT_TO_KM = GAME_UNIT_TO_M / 1000.0f;
 		constexpr float GAME_UNIT_TO_FEET = GAME_UNIT_TO_CM / 30.48f;
 		constexpr float GAME_UNIT_TO_INCHES = GAME_UNIT_TO_CM / 2.54f;
+		/** @brief Game units in one metre, for physical constants converted into the engine's scale. */
+		constexpr float METERS_TO_GAME_UNIT = 1.0f / GAME_UNIT_TO_M;
 
 		// Wind speed conversions
 		constexpr float WIND_RAW_TO_NORMALIZED = 1.0f / 255.0f;  // Raw to 0-1 scale
@@ -472,6 +474,9 @@ namespace Util
 	RE::NiBound MergeBounds(const RE::NiBound& a_lhs, const RE::NiBound& a_rhs);
 	/** @brief Returns the calendar's zero-based month including the elapsed fraction of that month. */
 	float GetFractionalGameMonth(const RE::Calendar& calendar);
+	/** @brief One precipitation setting of a weather, or nullopt when the weather has no value at that index. */
+	[[nodiscard]] std::optional<RE::BGSShaderParticleGeometryData::SETTING_VALUE> GetPrecipitationSetting(
+		const RE::TESWeather* weather, RE::BGSShaderParticleGeometryData::DataID id);
 	/** @brief Returns finite particle density times gravity velocity, or zero without precipitation data. */
 	float GetPrecipitationIntensity(const RE::TESWeather* weather);
 	/** @brief Identifies models under the architecture or dungeons asset directories. */

@@ -48,6 +48,8 @@ class ViewAtmosphere;
 struct WaterEffects;
 struct SceneSelector;
 struct PerformanceOverlay;
+struct ScreenSpacePhysicalParticlesFeature;
+struct PhysicalSnow;
 struct WetnessEffects;
 struct ExtendedTranslucency;
 struct Upscaling;
@@ -163,6 +165,8 @@ namespace globals
 		extern WaterEffects waterEffects;
 		extern SceneSelector sceneSelector;
 		extern PerformanceOverlay performanceOverlay;
+		extern ScreenSpacePhysicalParticlesFeature screenSpacePhysicalParticles;
+		extern PhysicalSnow physicalSnow;
 		extern WetnessEffects wetnessEffects;
 		extern ExtendedTranslucency extendedTranslucency;
 		extern Upscaling upscaling;

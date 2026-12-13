@@ -286,26 +286,28 @@ bool IBL::IsDisabledForCurrentScene() const
 	return settings.DisableInInteriors && Util::IsInterior();
 }
 
+void IBL::BindDynamicTextures(ID3D11DeviceContext* a_context)
+{
+	// dynamicIBLValid is false when the diffuse IBL compute shader failed to compile.
+	const bool bind = !IsDisabledForCurrentScene() && dynamicIBLValid;
+	ID3D11ShaderResourceView* textures[]{
+		bind ? envIBLTexture->srv.get() : nullptr,
+		bind ? skyIBLTexture->srv.get() : nullptr
+	};
+	a_context->PSSetShaderResources(76, 2, textures);
+}
+
 void IBL::ReflectionsPrepass()
 {
 	if (loaded) {
 		auto context = globals::d3d::context;
 
-		bool sceneDisabled = IsDisabledForCurrentScene();
-		// dynamicIBLValid is false when the diffuse IBL compute shader failed to
-		// compile -- envIBLTexture/skyIBLTexture were never written this frame.
-		bool bindDynamic = !sceneDisabled && dynamicIBLValid;
-
-		// Set PS shader resource
-		{
-			std::array<ID3D11ShaderResourceView*, 4> srvs = {
-				bindDynamic ? envIBLTexture->srv.get() : nullptr,
-				bindDynamic ? skyIBLTexture->srv.get() : nullptr,
-				staticDiffuseIBLTexture ? staticDiffuseIBLTexture->srv.get() : nullptr,
-				staticSpecularIBLTexture ? staticSpecularIBLTexture->srv.get() : nullptr
-			};
-			context->PSSetShaderResources(76, 4, srvs.data());
-		}
+		BindDynamicTextures(context);
+		std::array<ID3D11ShaderResourceView*, 2> srvs = {
+			staticDiffuseIBLTexture ? staticDiffuseIBLTexture->srv.get() : nullptr,
+			staticSpecularIBLTexture ? staticSpecularIBLTexture->srv.get() : nullptr
+		};
+		context->PSSetShaderResources(78, 2, srvs.data());
 	}
 }
 

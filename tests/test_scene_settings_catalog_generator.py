@@ -144,6 +144,21 @@ void Example::DrawExtra() {
         self.assertEqual(len(controls), 1)
         self.assertFalse(controls[0]["uiOnly"])
 
+    def test_physical_snow_uses_native_scene_controls(self):
+        entries = [e for e in self.entries if e["feature"] == "PhysicalSnow"]
+        self.assertEqual(len(entries), 19)
+        for entry in entries:
+            self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+            self.assertIn("Transitionable", entry["flags"])
+            self.assertEqual(entry["serializedKey"], entry["key"])
+            self.assertEqual(entry["sourceWidget"], "SliderFloat")
+            self.assertTrue(entry["clampNumericInput"])
+            self.assertLess(entry["minimum"], entry["maximum"])
+            self.assertTrue(entry["access"].startswith("settings."))
+        keys = {e["key"] for e in entries}
+        self.assertTrue({"EmissionDensity", "Opacity", "Lifetime", "MeltExpansion"} <= keys)
+        self.assertTrue(keys.isdisjoint({"Enabled", "MaximumParticles", "SpawnRadiusMeters", "SpawnHeightMeters"}))
+
     def test_inline_comment_does_not_hide_following_field(self):
         fields = GENERATOR.parse_struct_fields(
             "uint mode = 0; // explanation; (with parentheses)\n"

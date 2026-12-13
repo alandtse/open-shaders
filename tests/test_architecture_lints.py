@@ -12,6 +12,7 @@ class ArchitectureLintTests(unittest.TestCase):
             "src/Features/Effects11.cpp": 2,
             "src/Features/Effects11/EffectManager.cpp": 1,
             "src/Features/Effects11/Effects/Effect.cpp": 1,
+            "src/Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.cpp": 3,
         }
         found = {}
         for path in sorted((ROOT / "src").rglob("*")):

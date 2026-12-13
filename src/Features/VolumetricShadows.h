@@ -73,6 +73,18 @@ public:
 	/** @brief Binds the current shared shadow map for pixel shaders. */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
 
+	/**
+	 * @brief Binds the shared VSM shadow map for a draw that runs with isolated context state.
+	 *
+	 * Unlike SetShaderResources() this never consults the per-frame bind cache, whose recorded slot belongs to
+	 * the caller's own context state.
+	 */
+	void BindShadowMap(ID3D11DeviceContext* a_context) const
+	{
+		ID3D11ShaderResourceView* shadowMap = shadowCopySRV;
+		a_context->PSSetShaderResources(kSharedShadowMapShaderSlot, 1, &shadowMap);
+	}
+
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

@@ -317,6 +317,16 @@ class SceneSettingsPolicyTests(unittest.TestCase):
             with self.subTest(setting=catalog_address(entry)):
                 self.assertNotIn("Transitionable", entry["flags"])
 
+    def test_snow_properties_are_available_to_weather_and_time_of_day(self):
+        self.assertIn(("PhysicalSnow",), self.time_paths)
+        snow = [entry for entry in self.entries if entry["feature"] == "PhysicalSnow"]
+        self.assertEqual(len(snow), 19)
+        blacklist = [normalize_path(path) for path in self.blacklist]
+        for entry in snow:
+            address = normalize_path(catalog_address(entry))
+            self.assertFalse(any(is_prefix(prefix, address) for prefix in blacklist))
+        self.assertNotIn("MaximumParticles", {entry["key"] for entry in snow})
+
     def test_named_feature_policy_does_not_leak_into_scene_manager_code(self):
         named_features = {
             *(path[0] for path in self.blacklist),
