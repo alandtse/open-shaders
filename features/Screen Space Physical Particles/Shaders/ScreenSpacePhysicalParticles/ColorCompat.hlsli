@@ -13,6 +13,30 @@ namespace SSPPColor
 		return Color::GamutTransform(color);
 	}
 
+	float ParticleEffectMult()
+	{
+#	if defined(EFFECTS11)
+		return SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticleIntensity : 1.0;
+#	else
+		return 1.0;
+#	endif
+	}
+
+	float3 EffectMult(float3 color)
+	{
+		return color;
+	}
+
+	float3 AdditiveEffect(float3 color, bool isFire)
+	{
+#	if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			color = isFire ? pow(abs(color), SharedData::enbSettings.FireCurve) * SharedData::enbSettings.FireIntensity :
+			                 color * SharedData::enbSettings.LightSpriteIntensity;
+#	endif
+		return color;
+	}
+
 	float3 ToSceneTarget(float3 color, uint sceneGammaTarget)
 	{
 		return ENABLE_LL && sceneGammaTarget != 0 ? Color::SceneLinearToGamma(color) : color;
