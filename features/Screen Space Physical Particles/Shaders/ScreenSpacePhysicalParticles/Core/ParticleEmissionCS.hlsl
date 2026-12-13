@@ -147,7 +147,7 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 	SSPPParticleTemplate particleTemplate = ParticleTemplates[request.ParticleTemplate];
 	if (groupThreadID.x == 0u) {
 		GroupForward = SSPPSafeNormalize(request.Forward, float3(0.0f, 1.0f, 0.0f));
-		float3 referenceUp = abs(GroupForward.z) < 0.999f ?
+		float3 referenceUp = abs(GroupForward.z) < SSPP_VERTICAL_REFERENCE ?
 		                         float3(0.0f, 0.0f, 1.0f) :
 		                         float3(0.0f, 1.0f, 0.0f);
 		float3 fallbackRight = SSPPSafeNormalize(

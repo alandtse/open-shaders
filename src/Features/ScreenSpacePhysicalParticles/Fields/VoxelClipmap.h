@@ -16,6 +16,12 @@ namespace ScreenSpacePhysicalParticles
 		// SM5's 32 KiB shared-memory limit (2 * 4096 floats) caps dense pressure grids at 20x20x10 (4000 cells).
 		static constexpr std::uint32_t kMaximumDimension = 20;
 		static constexpr std::uint32_t kMaximumHeight = 10;
+		static constexpr std::uint32_t kMinimumDimension = 8;
+		static constexpr std::uint32_t kMinimumHeight = 1;
+		static constexpr float kMinimumCellSize = 8.0F;
+		static constexpr float kMaximumCellSize = 4096.0F;
+		static constexpr float kMinimumDebugOpacity = 0.02F;
+		static constexpr float kMaximumDebugOpacity = 0.8F;
 
 		struct CascadeInfo
 		{
@@ -55,12 +61,12 @@ namespace ScreenSpacePhysicalParticles
 		/** @brief Drops the cached boundary and debug shaders. */
 		void ClearShaderCache();
 		/** @brief Draws the boundary occupancy for the selected cascade. */
-		void DrawDebug(ID3D11Buffer* a_camera);
+		void DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 		/** @brief Draws the solved wind field as world-space arrows. */
 		void DrawForceDebug(
 			const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_velocities,
 			const std::array<CascadeInfo, kCascadeCount>& a_cascades,
-			float a_opacity, float a_maxSpeed, ID3D11Buffer* a_camera);
+			float a_opacity, float a_maxSpeed, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 
 		/** @brief True once the boundary volumes exist. */
 		[[nodiscard]] bool Ready() const noexcept { return ready; }
@@ -114,7 +120,7 @@ namespace ScreenSpacePhysicalParticles
 		void DrawDebugInternal(
 			const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_sources,
 			const std::array<CascadeInfo, kCascadeCount>& a_cascades,
-			float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera);
+			float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 
 		std::array<CascadeInfo, kCascadeCount> cascades{};
 		std::array<std::uint32_t, kCascadeCount> allocatedDimensions{};

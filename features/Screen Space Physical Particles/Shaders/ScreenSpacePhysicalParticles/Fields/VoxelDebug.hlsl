@@ -1,5 +1,6 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 
 cbuffer VoxelDebug : register(b0)
 {
@@ -19,12 +20,15 @@ cbuffer VoxelDebug : register(b0)
 struct VoxelPoint
 {
 	uint Index: TEXCOORD0;
+	nointerpolation uint EyeIndex: TEXCOORD1;
 };
 
 #if defined(VSHADER)
-VoxelPoint VSMain(uint vertexID : SV_VertexID)
+VoxelPoint VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
 	VoxelPoint output;
+	uint localIndex;
+	SSPPUnpackInstance(instanceID, localIndex, output.EyeIndex);
 	output.Index = vertexID;
 	return output;
 }
@@ -34,21 +38,30 @@ struct CubeVertex
 {
 	float4 Position: SV_POSITION;
 	float4 Color: COLOR0;
+#if defined(VR)
+	float ClipDistance: SV_ClipDistance0;
+	float CullDistance: SV_CullDistance0;
+#endif
 };
 
 #if defined(GSHADER)
 Texture3D<uint> Occupancy : register(t0);
 Texture3D<float4> Velocity : register(t1);
 
-void AppendArrowVertex(float3 position, float4 color, inout TriangleStream<CubeVertex> stream)
+void AppendVertex(float3 position, float4 color, uint eye, inout TriangleStream<CubeVertex> stream)
 {
+	Stereo::VR_OUTPUT stereo = SSPPStereoVSOutput(mul(FrameBuffer::CameraViewProj[eye], float4(position, 1.0f)), eye);
 	CubeVertex output;
-	output.Position = mul(FrameBuffer::CameraViewProj[0], float4(position, 1.0f));
+	output.Position = stereo.VRPosition;
 	output.Color = color;
+#	if defined(VR)
+	output.ClipDistance = stereo.ClipDistance;
+	output.CullDistance = stereo.CullDistance;
+#	endif
 	stream.Append(output);
 }
 
-void EmitArrow(float3 center, float3 direction, float strength, inout TriangleStream<CubeVertex> stream)
+void EmitArrow(float3 worldCenter, float3 direction, float strength, uint eye, inout TriangleStream<CubeVertex> stream)
 {
 	float3 reference = abs(direction.z) < 0.95f ? float3(0, 0, 1) : float3(0, 1, 0);
 	float3 tangent = normalize(cross(reference, direction));
@@ -58,10 +71,12 @@ void EmitArrow(float3 center, float3 direction, float strength, inout TriangleSt
 		-0.5f * tangent + 0.8660254f * bitangent,
 		-0.5f * tangent - 0.8660254f * bitangent
 	};
-	float clipW = abs(mul(FrameBuffer::CameraViewProj[0], float4(center, 1.0f)).w);
+	// Both eyes size the arrow from eye 0, so they draw the same world geometry.
+	float clipW = abs(mul(FrameBuffer::CameraViewProj[0], float4(worldCenter - FrameBuffer::CameraPosAdjust[0].xyz, 1.0f)).w);
 	float worldPerPixel = 2.0f * clipW /
 	                      max(ViewportSize.y * length(FrameBuffer::CameraViewProj[0][1].xyz), EPSILON_PROJECTION_DIVISION);
 	float extent = max(CellSize * lerp(0.35f, 0.9f, strength), 8.0f * worldPerPixel);
+	float3 center = worldCenter - FrameBuffer::CameraPosAdjust[eye].xyz;
 	float3 tail = center - direction * (0.5f * extent);
 	float3 tip = center + direction * (0.5f * extent);
 	float3 neck = tip - direction * (0.34f * extent);
@@ -73,29 +88,30 @@ void EmitArrow(float3 center, float3 direction, float strength, inout TriangleSt
 	[unroll] for (uint side = 0; side < 4; ++side)
 	{
 		float3 radial = ring[side % 3] * shaftRadius;
-		AppendArrowVertex(neck + radial, color, stream);
-		AppendArrowVertex(tail + radial, color, stream);
+		AppendVertex(neck + radial, color, eye, stream);
+		AppendVertex(tail + radial, color, eye, stream);
 	}
 	stream.RestartStrip();
-	AppendArrowVertex(tail + ring[0] * shaftRadius, color, stream);
-	AppendArrowVertex(tail + ring[2] * shaftRadius, color, stream);
-	AppendArrowVertex(tail + ring[1] * shaftRadius, color, stream);
+	AppendVertex(tail + ring[0] * shaftRadius, color, eye, stream);
+	AppendVertex(tail + ring[2] * shaftRadius, color, eye, stream);
+	AppendVertex(tail + ring[1] * shaftRadius, color, eye, stream);
 	stream.RestartStrip();
 	[unroll] for (uint face = 0; face < 3; ++face)
 	{
-		AppendArrowVertex(neck + ring[face] * headRadius, color, stream);
-		AppendArrowVertex(neck + ring[(face + 1) % 3] * headRadius, color, stream);
-		AppendArrowVertex(tip, color, stream);
+		AppendVertex(neck + ring[face] * headRadius, color, eye, stream);
+		AppendVertex(neck + ring[(face + 1) % 3] * headRadius, color, eye, stream);
+		AppendVertex(tip, color, eye, stream);
 		stream.RestartStrip();
 	}
-	AppendArrowVertex(neck + ring[0] * headRadius, color, stream);
-	AppendArrowVertex(neck + ring[2] * headRadius, color, stream);
-	AppendArrowVertex(neck + ring[1] * headRadius, color, stream);
+	AppendVertex(neck + ring[0] * headRadius, color, eye, stream);
+	AppendVertex(neck + ring[2] * headRadius, color, eye, stream);
+	AppendVertex(neck + ring[1] * headRadius, color, eye, stream);
 	stream.RestartStrip();
 }
 
 [maxvertexcount(24)] void GSMain(point VoxelPoint input[1], inout TriangleStream<CubeVertex> stream) {
 	uint index = input[0].Index;
+	uint eye = input[0].EyeIndex;
 	uint width, height, depth;
 	if (Mode == 0)
 		Occupancy.GetDimensions(width, height, depth);
@@ -118,11 +134,16 @@ void EmitArrow(float3 center, float3 direction, float strength, inout TriangleSt
 		float magnitude = length(velocity);
 		if (magnitude < 0.01f)
 			return;
-		EmitArrow(center - FrameBuffer::CameraPosAdjust[0].xyz, velocity / magnitude,
-			sqrt(saturate(magnitude * InverseMaxSpeed)), stream);
+		// A runtime eye index passed into EmitArrow draws no arrows, so each eye gets a literal.
+#	if defined(VR)
+		[branch] if (eye != 0)
+			EmitArrow(center, velocity / magnitude, sqrt(saturate(magnitude * InverseMaxSpeed)), 1, stream);
+		else
+#	endif
+			EmitArrow(center, velocity / magnitude, sqrt(saturate(magnitude * InverseMaxSpeed)), 0, stream);
 		return;
 	}
-	float3 relativeCenter = center - FrameBuffer::CameraPosAdjust[0].xyz;
+	float3 relativeCenter = center - FrameBuffer::CameraPosAdjust[eye].xyz;
 	float halfSize = CellSize * 0.46f;
 	float3 corners[8];
 	[unroll] for (uint corner = 0; corner < 8; ++corner)
@@ -131,14 +152,11 @@ void EmitArrow(float3 center, float3 direction, float strength, inout TriangleSt
 		uint4(0, 2, 1, 3), uint4(4, 5, 6, 7), uint4(0, 4, 2, 6),
 		uint4(1, 3, 5, 7), uint4(0, 1, 4, 5), uint4(2, 6, 3, 7)
 	};
-	CubeVertex output;
-	output.Color = color;
 	[unroll] for (uint face = 0; face < 6; ++face)
 	{
 		[unroll] for (uint vertex = 0; vertex < 4; ++vertex)
 		{
-			output.Position = mul(FrameBuffer::CameraViewProj[0], float4(corners[faces[face][vertex]], 1.0f));
-			stream.Append(output);
+			AppendVertex(corners[faces[face][vertex]], color, eye, stream);
 		}
 		stream.RestartStrip();
 	}

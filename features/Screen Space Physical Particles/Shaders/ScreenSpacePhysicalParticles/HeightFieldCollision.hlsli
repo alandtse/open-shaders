@@ -5,7 +5,33 @@
 
 // Height textures store world Z, missing texels are < -90000, and texture +Y points along world -Y.
 static const float SSPP_MISSING_HEIGHT = -90000.0f;
+// Missing texels written by the orthographic capture, far enough below the sentinel above to stay "missing" after filtering.
+static const float SSPP_ORTHOGRAPHIC_MISSING_HEIGHT = -100000.0f;
 static const float SSPP_HEIGHT_FIELD_CONTACT_EPSILON = EPSILON_CONTACT_PLANE;
+
+int2 SSPP_HeightFieldPixel(float2 worldXY, float2 center, float halfExtent, float texelSize)
+{
+	return int2(floor(float2(worldXY.x - (center.x - halfExtent),
+						  (center.y + halfExtent) - worldXY.y) /
+					  texelSize));
+}
+
+bool SSPP_LoadHeightFieldTexel(Texture2D<float> heightField, float2 worldXY, float2 center,
+	float halfExtent, float texelSize, out float height)
+{
+	height = SSPP_MISSING_HEIGHT;
+	if (halfExtent <= 0.0f || texelSize <= 0.0f)
+		return false;
+	uint2 dimensions;
+	heightField.GetDimensions(dimensions.x, dimensions.y);
+	if (any(dimensions == 0u))
+		return false;
+	int2 pixel = SSPP_HeightFieldPixel(worldXY, center, halfExtent, texelSize);
+	if (any(pixel < 0) || any(pixel >= int2(dimensions)))
+		return false;
+	height = heightField.Load(int3(pixel, 0));
+	return isfinite(height) && height > SSPP_MISSING_HEIGHT;
+}
 
 float SSPP_LimitedHeightFieldSlope(float negativeHeight, float height, float positiveHeight)
 {
@@ -172,40 +198,6 @@ bool SSPP_SampleHeightFieldValue(
 	float2 slope;
 	return SSPP_SampleHeightFieldPlane(heightField, available, center, halfExtent,
 		texelSize, worldXY, surfaceHeight, texelPosition, dimensions, slope);
-}
-
-bool SSPP_SampleHeightField(
-	Texture2D<float> heightField,
-	uint available,
-	float2 center,
-	float halfExtent,
-	float texelSize,
-	float minimumNormalZ,
-	float2 worldXY,
-	out float3 surfacePosition,
-	out float3 surfaceNormal)
-{
-	surfacePosition = float3(worldXY, 0.0f);
-	surfaceNormal = float3(0.0f, 0.0f, 1.0f);
-	float surfaceHeight;
-	float2 texelPosition;
-	uint2 dimensions;
-	float2 slope;
-	if (!SSPP_SampleHeightFieldPlane(
-			heightField,
-			available,
-			center,
-			halfExtent,
-			texelSize,
-			worldXY,
-			surfaceHeight,
-			texelPosition,
-			dimensions,
-			slope))
-		return false;
-	surfacePosition.z = surfaceHeight;
-	surfaceNormal = normalize(float3(-slope.x, slope.y, texelSize));
-	return surfaceNormal.z >= minimumNormalZ;
 }
 
 bool SSPP_SweepHeightField(

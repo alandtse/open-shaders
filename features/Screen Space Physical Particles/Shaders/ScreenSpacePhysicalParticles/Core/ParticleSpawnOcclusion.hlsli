@@ -15,17 +15,11 @@ bool SSPPSpawnIsExposed(float3 position, float radius)
 		SolidHeightTexelSize <= 0.0f)
 		return false;
 	if (WaterHeightAvailable != 0u && WaterHeightHalfExtent > 0.0f) {
-		float2 waterUV = (position.xy - WaterHeightCenter) / (2.0f * WaterHeightHalfExtent) * float2(1, -1) + 0.5f;
-		if (all(waterUV >= 0) && all(waterUV < 1)) {
-			uint2 waterDimensions;
-			SpawnWaterHeight.GetDimensions(waterDimensions.x, waterDimensions.y);
-			if (all(waterDimensions > 0u)) {
-				float waterHeight = SpawnWaterHeight.Load(int3(uint2(waterUV * waterDimensions), 0));
-				if (isfinite(waterHeight) && waterHeight > SSPP_MISSING_HEIGHT &&
-					position.z - radius <= waterHeight + SSPP_HEIGHT_FIELD_CONTACT_EPSILON)
-					return false;
-			}
-		}
+		float waterHeight;
+		if (SSPP_LoadHeightFieldTexel(SpawnWaterHeight, position.xy, WaterHeightCenter, WaterHeightHalfExtent,
+				WaterHeightTexelSize, waterHeight) &&
+			position.z - radius <= waterHeight + SSPP_HEIGHT_FIELD_CONTACT_EPSILON)
+			return false;
 	}
 	uint2 dimensions;
 	uint2 overheadDimensions;

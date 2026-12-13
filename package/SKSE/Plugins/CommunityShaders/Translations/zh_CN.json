@@ -5009,7 +5009,7 @@
     "feature.screen_space_physical_particles.terrain_static": "地形/静态物体",
     "feature.screen_space_physical_particles.test_particles": "测试粒子",
     "feature.screen_space_physical_particles.timings_warming_up": "计时历史预热中",
-    "feature.screen_space_physical_particles.toggle_stress_test_tooltip": "启动或停止 60 秒 SSPP 压力测试。按容量生成受限的调试粒子负载，每个异步性能帧仅采样一次，将详细结果写入 CommunityShaders.log 和 SSPPStressTest.log。游戏暂停时计时与注入也暂停。",
+    "feature.screen_space_physical_particles.toggle_stress_test_tooltip": "启动或停止 60 秒 SSPP 压力测试。按容量生成受限的调试粒子负载，每个异步性能帧仅采样一次，将详细结果写入 {log}.log 和 SSPPStressTest.log。游戏暂停时计时与注入也暂停。",
     "feature.screen_space_physical_particles.ui.active": "运行中",
     "feature.screen_space_physical_particles.ui.allocated_active_capacity_1f": "已分配 {} | 活跃 {} | 容量 {}（{:.1f}%）",
     "feature.screen_space_physical_particles.ui.capture": "捕获",

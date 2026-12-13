@@ -17,6 +17,52 @@
 #include <vector>
 #include <winrt/base.h>
 
+/** @brief Bounds shared by the Physical Blood settings loader, saver and sliders. */
+namespace PhysicalBloodLimits
+{
+	struct Range
+	{
+		float minimum;
+		float maximum;
+	};
+
+	struct IntegerRange
+	{
+		int minimum;
+		int maximum;
+	};
+
+	inline constexpr Range kUnitFraction{ 0.0F, 1.0F };
+	inline constexpr Range kOpacity{ 0.1F, 1.0F };
+	inline constexpr Range kParticleLifetime{ 0.1F, 6.0F };
+	inline constexpr Range kParticleSize{ 0.0F, 20.0F };
+	inline constexpr Range kInitialSpeed{ 0.0F, 2500.0F };
+	inline constexpr Range kAngleDegrees{ -45.0F, 45.0F };
+	inline constexpr Range kRibbonBreakTime{ 0.02F, 3.0F };
+	inline constexpr Range kWeaponTrailRibbonsPerUnit{ 0.0F, 0.25F };
+	inline constexpr Range kGravity{ 200.0F, 1800.0F };
+	inline constexpr Range kDrag{ 0.0F, 2.5F };
+	inline constexpr Range kVelocityStretch{ 1.0F, 12.0F };
+	inline constexpr Range kActorCoatingLifetime{ 0.0F, 3600.0F };
+	inline constexpr Range kSplatLifetime{ 1.0F, 60.0F };
+	inline constexpr Range kRainWashMultiplier{ 1.0F, 20.0F };
+	inline constexpr Range kWaterUpdateRate{ 20.0F, 120.0F };
+	inline constexpr Range kWaterFlowSpeed{ 0.0F, 600.0F };
+	inline constexpr Range kWaterImpactSizeMultiplier{ 0.5F, 5.0F };
+	inline constexpr Range kWaterImpactStrength{ 0.1F, 3.0F };
+	inline constexpr Range kWaterMixingTime{ 0.05F, 2.0F };
+	inline constexpr Range kWaterDeathDuration{ 0.5F, 60.0F };
+	inline constexpr Range kWaterDeathRate{ 0.0F, 100.0F };
+	inline constexpr Range kWaterDeathSpread{ 0.1F, 100.0F };
+	inline constexpr Range kWeaponTrailDropletsPerUnit{ 0.0F, 5.0F };
+	inline constexpr Range kWeaponTrailLength{ 0.0F, 180.0F };
+	inline constexpr Range kWeaponTrailDuration{ 0.1F, 1.5F };
+	inline constexpr Range kWeaponTrailVelocityInheritance{ 0.0F, 0.3F };
+	inline constexpr Range kWeaponTrailBladeBias{ -1.0F, 1.0F };
+	inline constexpr IntegerRange kParticlesPerHit{ 0, 256 };
+	inline constexpr IntegerRange kRibbonsPerHit{ 0, 32 };
+}
+
 // Gameplay hooks read immutable profiles and enqueue bursts while the render thread owns GPU work;
 // resources rebuild behind closed burst publication so callback addresses stay valid.
 struct PhysicalBlood final :
@@ -39,6 +85,8 @@ public:
 	static constexpr std::size_t kTrailHandCount = 2;
 	static constexpr std::size_t kMaxActiveWeaponTrails = 64;
 	static constexpr std::size_t kPendingTrailRequestCapacity = 128;
+	static constexpr std::uint32_t kMaximumDiagnosticBurst = 4096;
+	static constexpr float kMaximumSimulationStepSeconds = 1.0F / 20.0F;
 
 	virtual std::string GetName() override { return "Physical Blood"; }
 	virtual std::string GetDisplayName() override { return T("feature.physical_blood.name", "Physical Blood"); }
@@ -459,8 +507,7 @@ private:
 	std::unique_ptr<Buffer> ownedSplats;
 	std::unique_ptr<Buffer> ownedSplatState;
 	winrt::com_ptr<ID3D11UnorderedAccessView> ownedSplatFrameCounterUAV;
-	winrt::com_ptr<ID3D11Buffer> ownedSplatDrawArguments;
-	winrt::com_ptr<ID3D11UnorderedAccessView> ownedSplatDrawArgumentsUAV;
+	std::unique_ptr<Buffer> ownedSplatDrawArguments;
 	std::uint32_t allocatedOwnedSplatCapacity{};
 	std::unique_ptr<SharedRenderer> sharedSplatRenderer;
 	std::unique_ptr<SharedRenderer> sharedAirborneRenderer;
@@ -533,8 +580,7 @@ private:
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, 2> waterTileSRV;
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 2> waterTileUAV;
 	std::unique_ptr<StructuredBuffer> waterActiveTileList;
-	winrt::com_ptr<ID3D11Buffer> waterDispatchArguments;
-	winrt::com_ptr<ID3D11UnorderedAccessView> waterDispatchArgumentsUAV;
+	std::unique_ptr<Buffer> waterDispatchArguments;
 	winrt::com_ptr<ID3D11Texture2D> waterMixedSourceTexture;
 	winrt::com_ptr<ID3D11ShaderResourceView> waterMixedSourceSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> waterMixedSourceUAV;

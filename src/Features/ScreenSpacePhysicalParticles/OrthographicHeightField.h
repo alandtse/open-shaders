@@ -22,7 +22,7 @@ namespace ScreenSpacePhysicalParticles
 	public:
 		static constexpr std::uint32_t kDefaultSolidDimension = 1024;
 		static constexpr std::uint32_t kWaterDimension = 1024;
-		static constexpr float kExteriorCellWidth = 4096.0F;
+		static constexpr float kExteriorCellWidth = Util::ExteriorCellSize;
 		static constexpr std::uint32_t kExteriorGridWidth = 3;
 		static constexpr float kExteriorExtent = kExteriorCellWidth * kExteriorGridWidth;
 		static constexpr float kExteriorHalfExtent = kExteriorExtent * 0.5F;

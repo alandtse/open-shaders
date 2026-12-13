@@ -4,6 +4,7 @@
 #include "GpuPass.h"
 #include "Profiler.h"
 #include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include <BS_thread_pool.hpp>
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -37,14 +38,8 @@ namespace ScreenSpacePhysicalParticles
 			const UINT indexBytes = format == DXGI_FORMAT_R16_UINT ? 2 : 4;
 			const uint64_t first = uint64_t(offset) + uint64_t(start) * indexBytes, bytes = uint64_t(count) * indexBytes;
 			auto desc = drawGeometry->GetGeometryRuntimeData().vertexDesc;
-			UINT positionBytes = stride;
-			for (UINT attribute = 1; attribute < RE::BSGraphics::Vertex::VA_COUNT; ++attribute)
-				if (desc.HasFlag(static_cast<RE::BSGraphics::Vertex::Flags>(1U << attribute))) {
-					const auto attributeOffset = desc.GetAttributeOffset(static_cast<RE::BSGraphics::Vertex::Attribute>(attribute));
-					if (attributeOffset)
-						positionBytes = std::min(positionBytes, attributeOffset);
-				}
-			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && (positionBytes == 8 || positionBytes == 16) &&
+			const UINT positionBytes = Util::VertexPositionBytes(desc, stride);
+			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && positionBytes &&
 				first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024) {
 				DrawRange draw;
 				draw.indices = indices;
@@ -225,6 +220,9 @@ namespace ScreenSpacePhysicalParticles
 										return std::pair{ std::move(result), units };
 									} catch (const std::exception& error) {
 										logger::warn("SSPP: coating unwrap failed: {}", error.what());
+										return std::pair{ CoatingUnwrap::Result{}, std::array<float, 2>{} };
+									} catch (...) {
+										logger::warn("SSPP: coating unwrap failed: unknown error");
 										return std::pair{ CoatingUnwrap::Result{}, std::array<float, 2>{} };
 									}
 								})

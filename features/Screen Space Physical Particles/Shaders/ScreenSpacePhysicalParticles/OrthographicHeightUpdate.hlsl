@@ -1,3 +1,5 @@
+#include "ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
+
 // Mirrors OrthographicHeightUpdate; rectangles store min XY, max XY.
 cbuffer HeightUpdateConstants : register(b1)
 {
@@ -55,7 +57,7 @@ RWTexture2D<float> Terrain : register(u2);
 		return;
 	int2 source = int2(id.xy) + ScrollDelta.xy;
 	bool reuse = all(source >= 0) && all(source < (int)UpdateDimension);
-	float ground = -100000.0f, overhead = -100000.0f, terrain = -100000.0f;
+	float ground = SSPP_ORTHOGRAPHIC_MISSING_HEIGHT, overhead = SSPP_ORTHOGRAPHIC_MISSING_HEIGHT, terrain = SSPP_ORTHOGRAPHIC_MISSING_HEIGHT;
 	if (reuse) {
 		ground = OldGround.Load(int3(source, 0));
 		overhead = OldOverhead.Load(int3(source, 0));

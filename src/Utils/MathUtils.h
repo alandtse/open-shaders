@@ -60,6 +60,12 @@ namespace Util
 	/** @brief Minimum 2D solve determinant before its inversion; double because the guarded determinant is double. */
 	inline constexpr double kDegenerateDeterminantEpsilon = 1e-20;
 
+	/** @brief Minimum horizontal length of a view direction before its yaw is treated as undefined. */
+	inline constexpr float kMinimumHorizontalComponent = 1e-3f;
+
+	/** @brief Half-length of the stand-in capsule axis that keeps a sphere's reference frame bone-relative. */
+	inline constexpr float kSphereAxisHalfLength = 0.001f;
+
 	/**
      * @brief Mixes a 32-bit value into a running 64-bit hash. boost::hash_combine
      * constants (0x9e3779b9, golden-ratio reciprocal) chosen for bit distribution.

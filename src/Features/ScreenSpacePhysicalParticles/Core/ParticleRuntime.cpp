@@ -33,25 +33,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!ready)
 			return;
 		const auto save = [&](const char* name, ID3D11Buffer* buffer) {
-			if (!buffer)
-				return;
-			D3D11_BUFFER_DESC desc{};
-			buffer->GetDesc(&desc);
-			desc.Usage = D3D11_USAGE_STAGING;
-			desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
-			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			winrt::com_ptr<ID3D11Buffer> staging;
-			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, staging.put())))
-				return;
-			Util::SetResourceName(staging.get(), "SSPP::ReadbackStaging");
-			auto* context = globals::d3d::context;
-			context->CopyResource(staging.get(), buffer);
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-				std::ofstream file(directory / name, std::ios::binary);
-				file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
-				context->Unmap(staging.get(), 0);
-			}
+			if (buffer)
+				Util::SaveBufferToFile(globals::d3d::device, globals::d3d::context, directory / name, buffer, "SSPP::ReadbackStaging");
 		};
 		save("positions.bin", positionAge->resource.get());
 		save("velocities.bin", velocityLifetime->resource.get());
@@ -2774,7 +2757,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			const auto ripples = restingPolicy ? GetWaterRipples() : WaterRippleInputs{};
 			if (restingPolicy) {
 				srvs[4] = OrthographicHeightField::GetSingleton().WaterSRV();
-				srvs[5] = globals::features::unifiedWater.GetFlowmapSRV();
+				if (globals::features::unifiedWater.loaded)
+					srvs[5] = globals::features::unifiedWater.GetFlowmapSRV();
 				srvs[6] = ripples.view;
 			}
 			srvs[7] = routeDescriptors->srv.get();
@@ -2803,7 +2787,8 @@ namespace ScreenSpacePhysicalParticles::Core
 				const auto collision = BuildCollisionFrameConstants();
 				resting.waterAvailable = collision.waterHeightAvailable;
 				resting.waterMapping = float4{ collision.waterCenter.x, collision.waterCenter.y, collision.waterHalfExtent, collision.waterTexelSize };
-				globals::features::unifiedWater.GetFlowmapMapping(resting.flowMapping.x, resting.flowMapping.y, resting.flowMapping.z, resting.flowMapping.w);
+				if (globals::features::unifiedWater.loaded)
+					globals::features::unifiedWater.GetFlowmapMapping(resting.flowMapping.x, resting.flowMapping.y, resting.flowMapping.z, resting.flowMapping.w);
 				restingCB->Update(resting);
 				ID3D11Buffer* restingConstants = restingCB->CB();
 				context->CSSetConstantBuffers(4, 1, &restingConstants);
@@ -3158,7 +3143,7 @@ namespace ScreenSpacePhysicalParticles::Core
 				const auto position = player->GetPosition();
 				if (Util::IsFinite(position)) {
 					emitterConstants.playerPosition = Util::ToFloat3(position);
-					const auto distance = globals::features::screenSpacePhysicalParticles.settings.maximumEmitterDistanceMeters * WindField::kUnitsPerMeter;
+					const auto distance = globals::features::screenSpacePhysicalParticles.settings.maximumEmitterDistanceMeters * Util::Units::METERS_TO_GAME_UNIT;
 					emitterConstants.maximumEmitterDistanceSquared = distance * distance;
 				}
 			}

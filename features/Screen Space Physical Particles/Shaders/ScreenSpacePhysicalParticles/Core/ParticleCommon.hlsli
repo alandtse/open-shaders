@@ -3,6 +3,7 @@
 
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/ParticleMarkers.hlsli"
 
 // Mirrors ParticleTypes.h and ParticleRuntime frame records; preserve field order and layout.
 static const uint SSPP_INVALID_ID = 0xFFFFFFFFu;
@@ -24,8 +25,6 @@ static const uint SSPP_LIFECYCLE_PERSISTENT = 3u;
 static const uint SSPP_LIFECYCLE_PENDING_FREE = 4u;
 static const uint SSPP_LIFECYCLE_RECYCLING = 5u;
 static const uint SSPP_LIFECYCLE_QUARANTINED = 6u;
-
-static const float SSPP_CONTACT_ATTACHED = -4.0;
 
 static const uint SSPP_MAX_PERSISTENT_LISTS = 8u;
 static const uint SSPP_MAX_EVENT_ROUTES = 8u;

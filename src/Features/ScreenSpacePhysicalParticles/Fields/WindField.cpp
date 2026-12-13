@@ -178,7 +178,7 @@ namespace ScreenSpacePhysicalParticles
 	void WindField::ProjectVelocity(std::uint32_t a_input, const VoxelClipmap& a_voxels, SolverConstants& a_constants)
 	{
 		auto* context = globals::d3d::context;
-		const auto iterations = std::clamp(settings.pressureIterations, 20U, 100U);
+		const auto iterations = std::clamp(settings.pressureIterations, Limits::kPressureIterationsMin, Limits::kPressureIterationsMax);
 		if (pressureFilterIterations != iterations) {
 			pressureFilterCB->Update(PressureFilter::Build(iterations));
 			pressureFilterIterations = iterations;
@@ -210,8 +210,8 @@ namespace ScreenSpacePhysicalParticles
 	float WindField::SolverStepSeconds(const VoxelClipmap& a_voxels) const noexcept
 	{
 		const float smallestCell = std::max(a_voxels.Cascade(0).cellSize, 1.0F);
-		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, 1.0F) * kUnitsPerMeter * kUnitsPerMeter;
-		return std::min(1.0F / std::clamp(settings.solverFrequency, 15U, 60U),
+		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, Limits::kKinematicViscosityMax) * Util::Units::METERS_TO_GAME_UNIT * Util::Units::METERS_TO_GAME_UNIT;
+		return std::min(1.0F / std::clamp(settings.solverFrequency, Limits::kSolverFrequencyMin, Limits::kSolverFrequencyMax),
 			smallestCell * smallestCell / std::max(6.0F * viscosity, Util::kDivisionEpsilon));
 	}
 
@@ -290,7 +290,7 @@ namespace ScreenSpacePhysicalParticles
 		constants.sourceCount = a_sourceCount;
 		constants.deltaTime = a_delta;
 		constants.damping = settings.velocityHalfLife > 0.0F ? std::exp2(-a_delta / settings.velocityHalfLife) : 1.0F;
-		constants.maximumSpeed = std::clamp(settings.maximumSpeed, 1.0F, 14000.0F);
+		constants.maximumSpeed = std::clamp(settings.maximumSpeed, 1.0F, Limits::kMaximumSpeedMax);
 		constants.ambientWindEnabled = ambientWindEnabled ? 1U : 0U;
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			const auto& previous = cascades[index];
@@ -307,7 +307,7 @@ namespace ScreenSpacePhysicalParticles
 		auto* context = globals::d3d::context;
 		ID3D11ShaderResourceView* nullViews[11]{};
 		ID3D11UnorderedAccessView* nullUAV{};
-		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, 1.0F) * kUnitsPerMeter * kUnitsPerMeter;
+		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, Limits::kKinematicViscosityMax) * Util::Units::METERS_TO_GAME_UNIT * Util::Units::METERS_TO_GAME_UNIT;
 		for (std::uint32_t step = 0; step < a_steps; ++step) {
 			a_constants.sourceCount = a_sourceCount;
 			sourceBuffer->Update(a_sources.data(), sizeof(a_sources));
@@ -352,7 +352,7 @@ namespace ScreenSpacePhysicalParticles
 		if (!(a_deltaTime > 0.0F) || !std::isfinite(a_deltaTime))
 			return;
 		elapsed += a_deltaTime;
-		if (!a_voxels.Ready() || (ready && a_frame - lastUpdateFrame < std::clamp(settings.refreshFrames, 1U, 30U)))
+		if (!a_voxels.Ready() || (ready && a_frame - lastUpdateFrame < std::clamp(settings.refreshFrames, Limits::kRefreshFramesMin, Limits::kRefreshFramesMax)))
 			return;
 		if (!samplingCB)
 			return;

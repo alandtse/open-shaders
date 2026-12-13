@@ -23,9 +23,10 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr std::uint32_t kMaximumEmitters = 32;
 		static constexpr std::uint32_t kMaximumSources = kMaximumEmitters;
 		static_assert(kMaximumSources == 32, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
-		static constexpr float kUnitsPerMeter = 1.0F / Util::Units::GAME_UNIT_TO_M;
 		/** @brief Default air kinematic viscosity in m^2/s. */
 		static constexpr float kDefaultKinematicViscosity = 1.5e-5F;
+		/** @brief Default air density in kg/m^3 at sea level. */
+		static constexpr float kDefaultAirDensity = 1.225F;
 		static constexpr std::uint64_t kBytesPerCell = 36;
 		/** @brief Compute slot where core Wind's SharedData is bound for the solver; SSPP's other passes use it for frame constants. */
 		static constexpr UINT kSharedDataSlot = 5;
@@ -37,9 +38,21 @@ namespace ScreenSpacePhysicalParticles
 			std::uint32_t solverFrequency{ 30 };
 			float velocityHalfLife{ 0.7F };                          ///< Half-life of relaxation toward ambient; zero stops the grid tracking it.
 			float kinematicViscosity{ kDefaultKinematicViscosity };  // m^2/s.
-			float airDensity{ 1.225F };                              // kg/m^3; homogeneous, constant temperature.
+			float airDensity{ kDefaultAirDensity };                  // kg/m^3; homogeneous, constant temperature.
 			std::uint32_t pressureIterations{ 20 };
 			float maximumSpeed{ 3500.0F };
+		};
+
+		/** @brief Bounds shared by the wind settings sliders and the loader that clamps persisted values. */
+		struct Limits
+		{
+			static constexpr std::uint32_t kRefreshFramesMin = 1, kRefreshFramesMax = 30;
+			static constexpr std::uint32_t kSolverFrequencyMin = 15, kSolverFrequencyMax = 60;
+			static constexpr float kVelocityHalfLifeMax = 30.0F;
+			static constexpr float kKinematicViscosityMax = 1.0F;
+			static constexpr float kAirDensityMin = 0.1F, kAirDensityMax = 5.0F;
+			static constexpr std::uint32_t kPressureIterationsMin = 20, kPressureIterationsMax = 100;
+			static constexpr float kMaximumSpeedMin = 50.0F, kMaximumSpeedMax = 14000.0F;
 		};
 
 		struct Emitter
@@ -129,8 +142,8 @@ namespace ScreenSpacePhysicalParticles
 		{
 			std::array<float4, kCascadeCount> originsCellSizes{};
 			std::uint32_t enabled{};
-			float airDensity{ 1.225F };
-			float unitsPerMeter{ kUnitsPerMeter };
+			float airDensity{ kDefaultAirDensity };
+			float unitsPerMeter{ Util::Units::METERS_TO_GAME_UNIT };
 			float padding{};
 		};
 		struct alignas(16) SolverConstants

@@ -1,4 +1,5 @@
 // Color stores world Z; solid capture uses MAX blending while water capture clips against LAND depth.
+#include "ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
 
 cbuffer Capture : register(b0)
 {
@@ -95,7 +96,7 @@ CaptureOutput main(VS_OUTPUT input)
 	CaptureOutput output;
 	if (input.WorldZ > OcclusionTopZ || input.WorldZ < OcclusionBottomZ)
 		discard;
-	output.height = (input.WorldZ <= CaptureTopZ && input.WorldZ >= CaptureBottomZ) ? input.WorldZ : -100000.0f;
+	output.height = (input.WorldZ <= CaptureTopZ && input.WorldZ >= CaptureBottomZ) ? input.WorldZ : SSPP_ORTHOGRAPHIC_MISSING_HEIGHT;
 	output.occlusion = input.WorldZ;
 	output.terrain = output.height;
 	return output;

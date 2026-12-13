@@ -9,6 +9,7 @@
 namespace
 {
 	namespace NifPath = ScreenSpacePhysicalParticles::NifPath;
+	namespace Limits = PhysicalBloodLimits;
 
 	constexpr auto kDefaultBloodMeshProfiles = std::to_array<std::string_view>({ "bloodsprayimpact01.nif",
 		"bloodspraylargearrow01.nif", "bloodspraylargeimpact01.nif",
@@ -71,8 +72,7 @@ namespace
 		const json& a_object,
 		std::string_view a_name,
 		int a_fallback,
-		int a_minimum,
-		int a_maximum)
+		Limits::IntegerRange a_bounds)
 	{
 		const auto value = a_object.find(a_name);
 		if (value == a_object.end() || !value->is_number())
@@ -81,17 +81,21 @@ namespace
 		return std::isfinite(raw) ?
 		           static_cast<int>(std::lround(std::clamp(
 					   raw,
-					   static_cast<double>(a_minimum),
-					   static_cast<double>(a_maximum)))) :
+					   static_cast<double>(a_bounds.minimum),
+					   static_cast<double>(a_bounds.maximum)))) :
 		           a_fallback;
+	}
+
+	float ClampToRange(float a_value, Limits::Range a_bounds)
+	{
+		return std::clamp(a_value, a_bounds.minimum, a_bounds.maximum);
 	}
 
 	PhysicalBlood::DistributionRange ReadDistributionRange(
 		const json& a_object,
 		std::string_view a_name,
 		const PhysicalBlood::DistributionRange& a_fallback,
-		float a_lowerBound,
-		float a_upperBound)
+		Limits::Range a_bounds)
 	{
 		auto result = a_fallback;
 		const auto value = a_object.find(a_name);
@@ -107,8 +111,8 @@ namespace
 				result = parsed;
 			}
 		}
-		result.minimum = std::clamp(result.minimum, a_lowerBound, a_upperBound);
-		result.maximum = std::clamp(result.maximum, a_lowerBound, a_upperBound);
+		result.minimum = std::clamp(result.minimum, a_bounds.minimum, a_bounds.maximum);
+		result.maximum = std::clamp(result.maximum, a_bounds.minimum, a_bounds.maximum);
 		if (result.minimum > result.maximum)
 			std::swap(result.minimum, result.maximum);
 		return result;
@@ -118,14 +122,13 @@ namespace
 		json& a_object,
 		std::string_view a_name,
 		PhysicalBlood::DistributionRange a_range,
-		float a_lowerBound,
-		float a_upperBound)
+		Limits::Range a_bounds)
 	{
 		a_range.minimum = std::isfinite(a_range.minimum) ?
-		                      std::clamp(a_range.minimum, a_lowerBound, a_upperBound) :
-		                      a_lowerBound;
+		                      std::clamp(a_range.minimum, a_bounds.minimum, a_bounds.maximum) :
+		                      a_bounds.minimum;
 		a_range.maximum = std::isfinite(a_range.maximum) ?
-		                      std::clamp(a_range.maximum, a_lowerBound, a_upperBound) :
+		                      std::clamp(a_range.maximum, a_bounds.minimum, a_bounds.maximum) :
 		                      a_range.minimum;
 		if (a_range.minimum > a_range.maximum)
 			std::swap(a_range.minimum, a_range.maximum);
@@ -201,26 +204,25 @@ PhysicalBlood::EmissionSettings PhysicalBlood::LoadEmissionSettings(
 {
 	EmissionSettings emission = a_defaults;
 	emission.particlesPerHit = ReadInteger(
-		a_json, "ParticlesPerHit", emission.particlesPerHit, 0, 256);
-	emission.ribbonsPerHit = ReadInteger(a_json, "RibbonsPerHit", emission.ribbonsPerHit, 0, 32);
+		a_json, "ParticlesPerHit", emission.particlesPerHit, Limits::kParticlesPerHit);
+	emission.ribbonsPerHit = ReadInteger(
+		a_json, "RibbonsPerHit", emission.ribbonsPerHit, Limits::kRibbonsPerHit);
 	emission.initialSpeed = ReadDistributionRange(
-		a_json, "InitialSpeed", emission.initialSpeed, 0.0F, 2500.0F);
+		a_json, "InitialSpeed", emission.initialSpeed, Limits::kInitialSpeed);
 	emission.horizontalAngleDegrees = ReadDistributionRange(
 		a_json,
 		"HorizontalAngleDegrees",
 		emission.horizontalAngleDegrees,
-		-45.0F,
-		45.0F);
+		Limits::kAngleDegrees);
 	emission.verticalAngleDegrees = ReadDistributionRange(
 		a_json,
 		"VerticalAngleDegrees",
 		emission.verticalAngleDegrees,
-		-45.0F,
-		45.0F);
+		Limits::kAngleDegrees);
 	emission.particleLifetime = ReadDistributionRange(
-		a_json, "ParticleLifetime", emission.particleLifetime, 0.10F, 6.0F);
+		a_json, "ParticleLifetime", emission.particleLifetime, Limits::kParticleLifetime);
 	emission.particleSize = ReadDistributionRange(
-		a_json, "ParticleSize", emission.particleSize, 0.0F, 20.0F);
+		a_json, "ParticleSize", emission.particleSize, Limits::kParticleSize);
 	return emission;
 }
 
@@ -228,14 +230,16 @@ void PhysicalBlood::SaveEmissionSettings(json& a_json, const EmissionSettings& a
 {
 	a_json["ParticlesPerHit"] = a_emission.particlesPerHit;
 	a_json["RibbonsPerHit"] = a_emission.ribbonsPerHit;
-	WriteDistributionRange(a_json, "InitialSpeed", a_emission.initialSpeed, 0.0F, 2500.0F);
 	WriteDistributionRange(
-		a_json, "HorizontalAngleDegrees", a_emission.horizontalAngleDegrees, -45.0F, 45.0F);
+		a_json, "InitialSpeed", a_emission.initialSpeed, Limits::kInitialSpeed);
 	WriteDistributionRange(
-		a_json, "VerticalAngleDegrees", a_emission.verticalAngleDegrees, -45.0F, 45.0F);
+		a_json, "HorizontalAngleDegrees", a_emission.horizontalAngleDegrees, Limits::kAngleDegrees);
 	WriteDistributionRange(
-		a_json, "ParticleLifetime", a_emission.particleLifetime, 0.10F, 6.0F);
-	WriteDistributionRange(a_json, "ParticleSize", a_emission.particleSize, 0.0F, 20.0F);
+		a_json, "VerticalAngleDegrees", a_emission.verticalAngleDegrees, Limits::kAngleDegrees);
+	WriteDistributionRange(
+		a_json, "ParticleLifetime", a_emission.particleLifetime, Limits::kParticleLifetime);
+	WriteDistributionRange(
+		a_json, "ParticleSize", a_emission.particleSize, Limits::kParticleSize);
 }
 
 void PhysicalBlood::LoadSettings(json& a_json)
@@ -244,37 +248,37 @@ void PhysicalBlood::LoadSettings(json& a_json)
 	settings.enabled = a_json.value("Enabled", settings.enabled);
 	settings.suppressBodyDecals = a_json.value("SuppressBodyDecals", a_json.value("SuppressBloodDecals", settings.suppressBodyDecals));
 	settings.suppressMeshDecals = a_json.value("SuppressMeshDecals", a_json.value("SuppressBloodDecals", settings.suppressMeshDecals));
-	settings.reverseSprayFraction = std::clamp(ReadNumber(a_json, "ReverseSprayFraction", settings.reverseSprayFraction), 0.0F, 1.0F);
+	settings.reverseSprayFraction = ClampToRange(ReadNumber(a_json, "ReverseSprayFraction", settings.reverseSprayFraction), Limits::kUnitFraction);
 	settings.maximumParticles = std::min(a_json.value("MaximumParticles", settings.maximumParticles),
 		ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMaximumCapacity);
 	settings.defaultEmission = LoadEmissionSettings(a_json, settings.defaultEmission);
-	settings.ribbonLifetime = ReadDistributionRange(a_json, "RibbonLifetime", settings.ribbonLifetime, .1F, 6.0F);
-	settings.ribbonBreakTime = std::clamp(ReadNumber(a_json, "RibbonBreakTime", settings.ribbonBreakTime), .02F, 3.0F);
-	settings.weaponTrailRibbonsPerUnit = std::clamp(ReadNumber(a_json, "WeaponTrailRibbonsPerUnit", settings.weaponTrailRibbonsPerUnit), 0.0F, .25F);
-	settings.gravity = std::clamp(a_json.value("Gravity", settings.gravity), 200.0F, 1800.0F);
-	settings.drag = std::clamp(a_json.value("Drag", settings.drag), 0.0F, 2.5F);
-	settings.velocityStretch = std::clamp(a_json.value("VelocityStretch", settings.velocityStretch), 1.0F, 12.0F);
-	settings.actorCoatingLifetime = std::clamp(a_json.value("ActorCoatingLifetime", settings.actorCoatingLifetime), 0.0F, 3600.0F);
-	settings.splatLifetime = std::clamp(a_json.value("SplatLifetime", settings.splatLifetime), 1.0F, 60.0F);
-	settings.rainWashMultiplier = std::clamp(ReadNumber(a_json, "RainWashMultiplier", settings.rainWashMultiplier), 1.0F, 20.0F);
-	settings.opacity = std::clamp(a_json.value("Opacity", settings.opacity), 0.1F, 1.0F);
+	settings.ribbonLifetime = ReadDistributionRange(a_json, "RibbonLifetime", settings.ribbonLifetime, Limits::kParticleLifetime);
+	settings.ribbonBreakTime = ClampToRange(ReadNumber(a_json, "RibbonBreakTime", settings.ribbonBreakTime), Limits::kRibbonBreakTime);
+	settings.weaponTrailRibbonsPerUnit = ClampToRange(ReadNumber(a_json, "WeaponTrailRibbonsPerUnit", settings.weaponTrailRibbonsPerUnit), Limits::kWeaponTrailRibbonsPerUnit);
+	settings.gravity = ClampToRange(a_json.value("Gravity", settings.gravity), Limits::kGravity);
+	settings.drag = ClampToRange(a_json.value("Drag", settings.drag), Limits::kDrag);
+	settings.velocityStretch = ClampToRange(a_json.value("VelocityStretch", settings.velocityStretch), Limits::kVelocityStretch);
+	settings.actorCoatingLifetime = ClampToRange(a_json.value("ActorCoatingLifetime", settings.actorCoatingLifetime), Limits::kActorCoatingLifetime);
+	settings.splatLifetime = ClampToRange(a_json.value("SplatLifetime", settings.splatLifetime), Limits::kSplatLifetime);
+	settings.rainWashMultiplier = ClampToRange(ReadNumber(a_json, "RainWashMultiplier", settings.rainWashMultiplier), Limits::kRainWashMultiplier);
+	settings.opacity = ClampToRange(a_json.value("Opacity", settings.opacity), Limits::kOpacity);
 	settings.maximumSplats = std::clamp(
 		a_json.value("MaximumSplats", settings.maximumSplats),
 		kMinimumOwnedSplatCapacity,
 		kMaximumOwnedSplatCapacity);
 	maximumSplatsDraft = settings.maximumSplats;
-	settings.waterUpdateRate = std::clamp(a_json.value("WaterUpdateRate", settings.waterUpdateRate), 20.0F, 120.0F);
-	settings.waterFlowSpeed = std::clamp(a_json.value("WaterFlowSpeed", settings.waterFlowSpeed), 0.0F, 600.0F);
-	settings.waterDiffusion = std::clamp(a_json.value("WaterDiffusion", settings.waterDiffusion), 0.0F, 1.0F);
-	settings.waterDissipation = std::clamp(a_json.value("WaterDissipation", settings.waterDissipation), 0.0F, 1.0F);
+	settings.waterUpdateRate = ClampToRange(a_json.value("WaterUpdateRate", settings.waterUpdateRate), Limits::kWaterUpdateRate);
+	settings.waterFlowSpeed = ClampToRange(a_json.value("WaterFlowSpeed", settings.waterFlowSpeed), Limits::kWaterFlowSpeed);
+	settings.waterDiffusion = ClampToRange(a_json.value("WaterDiffusion", settings.waterDiffusion), Limits::kUnitFraction);
+	settings.waterDissipation = ClampToRange(a_json.value("WaterDissipation", settings.waterDissipation), Limits::kUnitFraction);
 	settings.waterImpactSizeMultiplier =
-		std::clamp(a_json.value("WaterImpactSizeMultiplier", settings.waterImpactSizeMultiplier), 0.5F, 5.0F);
+		ClampToRange(a_json.value("WaterImpactSizeMultiplier", settings.waterImpactSizeMultiplier), Limits::kWaterImpactSizeMultiplier);
 	settings.waterImpactStrength =
-		std::clamp(a_json.value("WaterImpactStrength", settings.waterImpactStrength), 0.10F, 3.00F);
+		ClampToRange(a_json.value("WaterImpactStrength", settings.waterImpactStrength), Limits::kWaterImpactStrength);
 	settings.waterOpacity =
-		std::clamp(a_json.value("WaterOpacity", settings.waterOpacity), 0.0F, 1.0F);
+		ClampToRange(a_json.value("WaterOpacity", settings.waterOpacity), Limits::kUnitFraction);
 	settings.waterMixingTime =
-		std::clamp(a_json.value("WaterMixingTime", settings.waterMixingTime), 0.05F, 2.0F);
+		ClampToRange(a_json.value("WaterMixingTime", settings.waterMixingTime), Limits::kWaterMixingTime);
 
 	auto profilesSnapshot = LoadBloodMeshProfiles();
 	BloodMeshProfileList profiles = profilesSnapshot ? *profilesSnapshot : BloodMeshProfileList{};
@@ -284,9 +288,9 @@ void PhysicalBlood::LoadSettings(json& a_json)
 	};
 	if (const auto death = a_json.find("WaterDeathBlood"); death != a_json.end() && death->is_object()) {
 		settings.waterDeathEnabled = readBool(*death, "Enabled", settings.waterDeathEnabled);
-		settings.waterDeathDuration = std::clamp(ReadNumber(*death, "Duration", settings.waterDeathDuration), 0.5F, 60.0F);
-		settings.waterDeathRate = std::clamp(ReadNumber(*death, "PigmentPerSecond", settings.waterDeathRate), 0.0F, 100.0F);
-		settings.waterDeathSpread = std::clamp(ReadNumber(*death, "StainRadius", settings.waterDeathSpread), 0.1F, 100.0F);
+		settings.waterDeathDuration = ClampToRange(ReadNumber(*death, "Duration", settings.waterDeathDuration), Limits::kWaterDeathDuration);
+		settings.waterDeathRate = ClampToRange(ReadNumber(*death, "PigmentPerSecond", settings.waterDeathRate), Limits::kWaterDeathRate);
+		settings.waterDeathSpread = ClampToRange(ReadNumber(*death, "StainRadius", settings.waterDeathSpread), Limits::kWaterDeathSpread);
 	}
 	if (auto trail = a_json.find("WeaponTrail");
 		trail != a_json.end() && trail->is_object()) {
@@ -294,33 +298,37 @@ void PhysicalBlood::LoadSettings(json& a_json)
 			*trail, "Enabled", settings.weaponTrailsEnabled);
 		settings.weaponTrailDropletsPerUnit = std::clamp(
 			ReadNumber(*trail, "DropletsPerUnit", settings.weaponTrailDropletsPerUnit),
-			0.0F,
-			5.0F);
+			Limits::kWeaponTrailDropletsPerUnit.minimum,
+			Limits::kWeaponTrailDropletsPerUnit.maximum);
 		settings.weaponTrailParticleLifetime = ReadDistributionRange(
 			*trail,
 			"ParticleLifetime",
 			settings.weaponTrailParticleLifetime,
-			0.10F,
-			6.0F);
+			Limits::kParticleLifetime);
 		settings.weaponTrailParticleSize = ReadDistributionRange(
 			*trail,
 			"ParticleSize",
 			settings.weaponTrailParticleSize,
-			0.0F,
-			20.0F);
+			Limits::kParticleSize);
 		settings.weaponTrailLength = std::clamp(
-			ReadNumber(*trail, "Length", settings.weaponTrailLength), 0.0F, 180.0F);
+			ReadNumber(*trail, "Length", settings.weaponTrailLength),
+			Limits::kWeaponTrailLength.minimum,
+			Limits::kWeaponTrailLength.maximum);
 		settings.weaponTrailDuration = std::clamp(
-			ReadNumber(*trail, "Duration", settings.weaponTrailDuration), 0.10F, 1.50F);
+			ReadNumber(*trail, "Duration", settings.weaponTrailDuration),
+			Limits::kWeaponTrailDuration.minimum,
+			Limits::kWeaponTrailDuration.maximum);
 		settings.weaponTrailVelocityInheritance = std::clamp(
 			ReadNumber(
 				*trail,
 				"VelocityInheritance",
 				settings.weaponTrailVelocityInheritance),
-			0.0F,
-			0.3F);
+			Limits::kWeaponTrailVelocityInheritance.minimum,
+			Limits::kWeaponTrailVelocityInheritance.maximum);
 		settings.weaponTrailBladeBias = std::clamp(
-			ReadNumber(*trail, "BladeBias", settings.weaponTrailBladeBias), -1.0F, 1.0F);
+			ReadNumber(*trail, "BladeBias", settings.weaponTrailBladeBias),
+			Limits::kWeaponTrailBladeBias.minimum,
+			Limits::kWeaponTrailBladeBias.maximum);
 	}
 	if (wasEnabled && !settings.enabled)
 		runtimeResetPending.store(true, std::memory_order_release);
@@ -406,7 +414,7 @@ void PhysicalBlood::SaveSettings(json& a_json)
 		{ "WaterMixingTime", settings.waterMixingTime }
 	};
 	SaveEmissionSettings(a_json, settings.defaultEmission);
-	WriteDistributionRange(a_json, "RibbonLifetime", settings.ribbonLifetime, .1F, 6.0F);
+	WriteDistributionRange(a_json, "RibbonLifetime", settings.ribbonLifetime, Limits::kParticleLifetime);
 	a_json["WaterDeathBlood"] = {
 		{ "Enabled", settings.waterDeathEnabled },
 		{ "Duration", settings.waterDeathDuration },
@@ -442,13 +450,11 @@ void PhysicalBlood::SaveSettings(json& a_json)
 		weaponTrail,
 		"ParticleLifetime",
 		settings.weaponTrailParticleLifetime,
-		0.10F,
-		6.0F);
+		Limits::kParticleLifetime);
 	WriteDistributionRange(
 		weaponTrail,
 		"ParticleSize",
 		settings.weaponTrailParticleSize,
-		0.0F,
-		20.0F);
+		Limits::kParticleSize);
 	a_json["WeaponTrail"] = std::move(weaponTrail);
 }

@@ -142,6 +142,16 @@ public:
 	 */
 	void CopyShadowLightData();
 
+	/** @brief Pixel shader slot of the directional shadow structured buffer written by CopyShadowLightData. */
+	static constexpr uint32_t kDirectionalShadowLightsSlot = 98;
+
+	/** @brief Binds the directional shadow structured buffer for a draw that runs with isolated context state. */
+	void BindDirectionalShadowLights(ID3D11DeviceContext* a_context) const
+	{
+		ID3D11ShaderResourceView* lights = directionalShadowLights ? directionalShadowLights->srv.get() : nullptr;
+		a_context->PSSetShaderResources(kDirectionalShadowLightsSlot, 1, &lights);
+	}
+
 	/** @brief Retains the engine's directional shadow array for later medium passes. */
 	void CaptureDirectionalShadowMap();
 

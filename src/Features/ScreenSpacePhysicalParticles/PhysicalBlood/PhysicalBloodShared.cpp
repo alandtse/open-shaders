@@ -44,22 +44,6 @@ namespace
 	{
 		return (static_cast<std::uint64_t>(a_ownerFeature) << 32U) | a_particleTemplate;
 	}
-
-	DXGI_FORMAT GetDepthViewFormat(DXGI_FORMAT a_format) noexcept
-	{
-		switch (a_format) {
-		case DXGI_FORMAT_R24G8_TYPELESS:
-			return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-		case DXGI_FORMAT_R32G8X24_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-		case DXGI_FORMAT_R32_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT;
-		case DXGI_FORMAT_R16_TYPELESS:
-			return DXGI_FORMAT_R16_UNORM;
-		default:
-			return a_format;
-		}
-	}
 }
 
 bool PhysicalBlood::EnsureSceneTextureCopy(
@@ -79,7 +63,7 @@ bool PhysicalBlood::EnsureSceneTextureCopy(
 		a_target.sourceFormat == srcDesc.Format) {
 		return true;
 	}
-	const DXGI_FORMAT viewFormat = a_depthCopy ? GetDepthViewFormat(srcDesc.Format) : srcDesc.Format;
+	const DXGI_FORMAT viewFormat = a_depthCopy ? Util::GetDepthViewFormat(srcDesc.Format).value_or(srcDesc.Format) : srcDesc.Format;
 	if (viewFormat == DXGI_FORMAT_UNKNOWN)
 		return false;
 
@@ -105,11 +89,6 @@ bool PhysicalBlood::EnsureSceneTextureCopy(
 	a_target.width = srcDesc.Width;
 	a_target.height = srcDesc.Height;
 	return true;
-}
-
-namespace
-{
-
 }
 
 class PhysicalBlood::SharedRenderer final :
@@ -284,37 +263,18 @@ void PhysicalBlood::RecreateOwnedSplatResources(std::uint32_t a_capacity)
 		replacementFrameCounterUAV.get(), "PhysicalBlood::OwnedSplatFrameCounter UAV");
 
 	const OwnedSplatArguments emptyArguments{};
-	D3D11_SUBRESOURCE_DATA drawArgsData{};
-	drawArgsData.pSysMem = &emptyArguments;
-	D3D11_BUFFER_DESC drawArgsDesc{};
-	drawArgsDesc.ByteWidth = sizeof(emptyArguments);
-	drawArgsDesc.Usage = D3D11_USAGE_DEFAULT;
-	drawArgsDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-	drawArgsDesc.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS |
-	                         D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-	winrt::com_ptr<ID3D11Buffer> replacementDrawArguments;
-	DX::ThrowIfFailed(device->CreateBuffer(
-		&drawArgsDesc, &drawArgsData, replacementDrawArguments.put()));
-	Util::SetResourceName(
-		replacementDrawArguments.get(), "PhysicalBlood::OwnedSplatDrawArguments");
-	D3D11_UNORDERED_ACCESS_VIEW_DESC drawArgsUAV{};
-	drawArgsUAV.Format = DXGI_FORMAT_R32_TYPELESS;
-	drawArgsUAV.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	drawArgsUAV.Buffer.NumElements = drawArgsDesc.ByteWidth / sizeof(std::uint32_t);
-	drawArgsUAV.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-	winrt::com_ptr<ID3D11UnorderedAccessView> replacementDrawArgumentsUAV;
-	DX::ThrowIfFailed(device->CreateUnorderedAccessView(
-		replacementDrawArguments.get(),
-		&drawArgsUAV,
-		replacementDrawArgumentsUAV.put()));
-	Util::SetResourceName(
-		replacementDrawArgumentsUAV.get(), "PhysicalBlood::OwnedSplatDrawArguments UAV");
+	auto replacementDrawArguments = Util::CreateRawBuffer(
+		sizeof(emptyArguments),
+		D3D11_BIND_UNORDERED_ACCESS,
+		D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS,
+		"PhysicalBlood::OwnedSplatDrawArguments");
+	globals::d3d::context->UpdateSubresource(
+		replacementDrawArguments->resource.get(), 0, nullptr, &emptyArguments, 0, 0);
 
 	ownedSplats = std::move(replacementSplats);
 	ownedSplatState = std::move(replacementState);
 	ownedSplatFrameCounterUAV = std::move(replacementFrameCounterUAV);
 	ownedSplatDrawArguments = std::move(replacementDrawArguments);
-	ownedSplatDrawArgumentsUAV = std::move(replacementDrawArgumentsUAV);
 	allocatedOwnedSplatCapacity = a_capacity;
 }
 
@@ -329,6 +289,7 @@ void PhysicalBlood::UpdateSplatWeather(float a_deltaTime)
 	if (!sky->IsRaining() || !std::isfinite(sky->currentWeatherPct))
 		return;
 	const float transition = std::clamp(sky->currentWeatherPct, 0.0F, 1.0F);
+	// Not Util::Rain's weight helpers: they start an unset fade-in at 0.1, which would delay washing when rain begins.
 	float intensity = 0.0F;
 	if (auto* weather = sky->currentWeather;
 		weather && weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
@@ -769,7 +730,7 @@ bool PhysicalBlood::QueueSharedBurst(
 bool PhysicalBlood::EmitDiagnosticBurst(std::uint32_t a_count, bool a_towardPlayer, const RE::NiPoint3* a_origin, const RE::NiPoint3* a_direction)
 {
 	auto* player = globals::game::player;
-	if (!player || !player->Is3DLoaded() || !IsEnabled() || a_count == 0 || a_count > 4096)
+	if (!player || !player->Is3DLoaded() || !IsEnabled() || a_count == 0 || a_count > kMaximumDiagnosticBurst)
 		return false;
 	const float heading = player->GetAngleZ();
 	const RE::NiPoint3 forward{ std::sin(heading), std::cos(heading), 0.0F };
@@ -794,7 +755,7 @@ bool PhysicalBlood::SharedRendererReady(bool a_splat) const noexcept
 		       splatBlendState && splatDepthState && splatRasterizerState &&
 		       ownedSplats && ownedSplatState && ownedSplatState->srv &&
 		       ownedSplatFrameCounterUAV && ownedSplatDrawArguments &&
-		       ownedSplatDrawArgumentsUAV && sharedRenderCB;
+		       ownedSplatDrawArguments->uav && sharedRenderCB;
 	return sharedAirborneVS && sharedAirbornePS && sharedRenderCB;
 }
 
@@ -822,7 +783,7 @@ void PhysicalBlood::PrepareSharedRenderer(
 	a_context.context->CSSetConstantBuffers(7, 1, &a_context.ribbonConstants);
 	ID3D11ShaderResourceView* splats = ownedSplats->srv.get();
 	ID3D11UnorderedAccessView* outputs[]{
-		ownedSplatState->uav.get(), ownedSplatDrawArgumentsUAV.get()
+		ownedSplatState->uav.get(), ownedSplatDrawArguments->uav.get()
 	};
 	a_context.context->CSSetShaderResources(0, 1, &splats);
 	a_context.context->CSSetShaderResources(6, 1, &a_context.ribbonData);
@@ -898,7 +859,7 @@ void PhysicalBlood::DrawSharedRenderer(
 	constants.splatLifetime = std::max(settings.splatLifetime, Util::kSplatLifetimeEpsilon);
 	constants.rainAge = static_cast<float>(splatRainAge);
 	constants.deltaTime = globals::game::ui->GameIsPaused() ? 0.0F :
-	                                                          std::clamp(*globals::game::deltaTime, 0.0F, 1.0F / 20.0F);
+	                                                          std::clamp(*globals::game::deltaTime, 0.0F, kMaximumSimulationStepSeconds);
 	constants.velocityStretch = settings.velocityStretch;
 	constants.sceneGammaTarget = a_context.sceneGammaTarget ? 1U : 0U;
 	sharedRenderCB->Update(constants);
@@ -949,13 +910,13 @@ void PhysicalBlood::DrawSharedRenderer(
 		context->PSSetShaderResources(5, 1, &sceneNormalSRV);
 		context->VSSetShader(sharedSplatVS.get(), nullptr, 0);
 		context->PSSetShader(sharedSplatPS.get(), nullptr, 0);
-		context->DrawInstancedIndirect(ownedSplatDrawArguments.get(), 0);
+		context->DrawInstancedIndirect(ownedSplatDrawArguments->resource.get(), 0);
 		constants.ownedSplatSegment = 1U;
 		sharedRenderCB->Update(constants);
 		context->VSSetConstantBuffers(1, 1, &renderCB);
 		context->PSSetConstantBuffers(1, 1, &renderCB);
 		context->DrawInstancedIndirect(
-			ownedSplatDrawArguments.get(), sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS));
+			ownedSplatDrawArguments->resource.get(), sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS));
 	} else {
 		context->VSSetShader(sharedAirborneVS.get(), nullptr, 0);
 		context->PSSetShader(sharedAirbornePS.get(), nullptr, 0);
@@ -1079,7 +1040,7 @@ void PhysicalBlood::SyncDeferredDepth()
 			context->CSSetShader(deferredDepthSyncCS.get(), nullptr, 0);
 			const auto& desc = terrain.blendedDepthTexture->desc;
 			if (argumentsReady)
-				context->DispatchIndirect(ownedSplatDrawArguments.get(), offsetof(OwnedSplatArguments, depthSync));
+				context->DispatchIndirect(ownedSplatDrawArguments->resource.get(), offsetof(OwnedSplatArguments, depthSync));
 			else
 				context->Dispatch((desc.Width + 15U) / 16U, (desc.Height + 7U) / 8U, 1);
 			ID3D11ShaderResourceView* nullSRV{};

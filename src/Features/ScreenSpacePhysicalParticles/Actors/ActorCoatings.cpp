@@ -108,18 +108,18 @@ namespace ScreenSpacePhysicalParticles
 		coatingCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CoatingParameters>(), "SSPP::CoatingUpdate");
 		coordinateCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<std::array<UINT, 4>>(), "SSPP::CoatingCoordinates");
 		surfaceBuffer = std::make_unique<Buffer>(StructuredBufferDesc<SurfaceGPU>(kSurfaces, false, true), nullptr, "SSPP::Surfaces");
-		activity = std::make_unique<Buffer>(StructuredBufferDesc<std::uint32_t>(kSurfaces * 16, true, false), nullptr, "SSPP::CoatingActivity");
+		activity = std::make_unique<Buffer>(StructuredBufferDesc<std::uint32_t>(kSurfaces * kActivityTilesPerSurface, true, false), nullptr, "SSPP::CoatingActivity");
 		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = DXGI_FORMAT_UNKNOWN;
 		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srv.Buffer.NumElements = kSurfaces;
 		surfaceBuffer->CreateSRV(srv);
-		srv.Buffer.NumElements = kSurfaces * 16;
+		srv.Buffer.NumElements = kSurfaces * kActivityTilesPerSurface;
 		activity->CreateSRV(srv);
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
 		uav.Format = DXGI_FORMAT_UNKNOWN;
 		uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uav.Buffer.NumElements = kSurfaces * 16;
+		uav.Buffer.NumElements = kSurfaces * kActivityTilesPerSurface;
 		activity->CreateUAV(uav);
 		const UINT zero[4]{};
 		globals::d3d::context->ClearUnorderedAccessViewUint(activity->uav.get(), zero);
@@ -224,8 +224,8 @@ namespace ScreenSpacePhysicalParticles
 	std::uint32_t ActorCoatings::RequiredSurfaces(std::uint32_t demand) const
 	{
 		const auto actors = std::clamp(globals::features::screenSpacePhysicalParticles.settings.actorCoatingCount, 1, SSPP_RESIDENT_ACTORS);
-		const std::uint32_t occupiedEnd = (surfaceSpan + 15) / 16 * 16;
-		const auto maximum = std::max(static_cast<std::uint32_t>(actors) * 16, occupiedEnd);
+		const std::uint32_t occupiedEnd = (surfaceSpan + kSurfacesPerActor - 1) / kSurfacesPerActor * kSurfacesPerActor;
+		const auto maximum = std::max(static_cast<std::uint32_t>(actors) * kSurfacesPerActor, occupiedEnd);
 		return CoatingSurfaceCapacity(surfaceCapacity.load(), std::max(demand, occupiedEnd), maximum);
 	}
 
@@ -561,9 +561,9 @@ namespace ScreenSpacePhysicalParticles
 		coatingParameters.bloodLifetime = bloodState.lifetime;
 		coatingParameters.snowLifetime = snowState.lifetime;
 		if (coatingParameters.bloodLifetime > 0)
-			decayTime[0] += coatingParameters.delta * 5.54517744448 / coatingParameters.bloodLifetime;
+			decayTime[0] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.bloodLifetime;
 		if (coatingParameters.snowLifetime > 0)
-			decayTime[1] += coatingParameters.delta * 5.54517744448 / coatingParameters.snowLifetime;
+			decayTime[1] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.snowLifetime;
 		frameConstants.brushSettings = float4{ snowState.depositScale, 32, 0, 0 };
 		coatingParameters.padding = (coatingParameters.blood != 0) != blood || (coatingParameters.snow != 0) != snow ? 1.0F : 0.0F;
 		coatingParameters.blood = blood;
@@ -705,10 +705,10 @@ namespace ScreenSpacePhysicalParticles
 		std::uint32_t capacity = colliding ? 1 : 0;
 		while (capacity < std::min(colliding, std::uint32_t(SSPP_ACTOR_COLLISION_ACTORS))) capacity *= 2;
 		constexpr double auxiliary = sizeof(ActorCollisionProvider::ActorGPU) * SSPP_ACTOR_COLLISION_ACTORS +
-		                             sizeof(SurfaceGPU) * kSurfaces + 4 * (kSurfaces * 16 + kLookups + SSPP_ACTOR_COLLISION_ACTORS * kSurfaces + kBrushes) +
+		                             sizeof(SurfaceGPU) * kSurfaces + 4 * (kSurfaces * kActivityTilesPerSurface + kLookups + SSPP_ACTOR_COLLISION_ACTORS * kSurfaces + kBrushes) +
 		                             174762 + 20 + sizeof(Constants) + sizeof(CoatingParameters) + sizeof(MaterialParameters) + 16 +
 		                             SSPP_LOOKUP_WIDTH * SSPP_LOOKUP_HEIGHT * 2;
-		return (std::min(actors * 16, kSurfaces) * kResolution * kResolution * 20.0 + auxiliary) / (1024 * 1024) +
+		return (std::min(actors * kSurfacesPerActor, kSurfaces) * kResolution * kResolution * 20.0 + auxiliary) / (1024 * 1024) +
 		       capacity * SSPP_ACTOR_CAPSULES * SSPP_LOOKUP_WIDTH * SSPP_LOOKUP_HEIGHT * 4.0 / (1024 * 1024);
 	}
 
@@ -721,7 +721,7 @@ namespace ScreenSpacePhysicalParticles
 
 	double ActorCoatings::AllocatedVRAMMiB() const noexcept
 	{
-		return surfaceCapacity ? EstimatedVRAMMiB(surfaceCapacity.load() / 16, 0) + lookupCapacity.load() * .03125 + generatedUVBytes.load() / (1024.0 * 1024.0) : 0;
+		return surfaceCapacity ? EstimatedVRAMMiB(surfaceCapacity.load() / kSurfacesPerActor, 0) + lookupCapacity.load() * .03125 + generatedUVBytes.load() / (1024.0 * 1024.0) : 0;
 	}
 
 	nlohmann::json ActorCoatings::Inspect() const

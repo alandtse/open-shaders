@@ -9,8 +9,8 @@ namespace ScreenSpacePhysicalParticles
 	/** @brief Polynomial coefficients of the finite-difference pressure solve, evaluated as a Chebyshev series. */
 	struct alignas(16) PressureFilter
 	{
-		std::uint32_t iterations{}, degree{};
-		std::uint32_t padding[2]{};
+		std::uint32_t degree{};
+		std::uint32_t padding[3]{};
 		std::array<float, 100> coefficients{};
 
 		static constexpr double kNegligibleTail = 1.0e-6;
@@ -19,22 +19,22 @@ namespace ScreenSpacePhysicalParticles
 		static PressureFilter Build(std::uint32_t a_iterations)
 		{
 			PressureFilter result;
-			result.iterations = std::clamp(a_iterations, 1U, 100U);
+			const std::uint32_t iterations = std::clamp(a_iterations, 1U, 100U);
 			std::array<double, 100> power{}, sum{};
 			power[0] = 1;
-			for (std::uint32_t j = 0; j < result.iterations; ++j) {
+			for (std::uint32_t j = 0; j < iterations; ++j) {
 				std::array<double, 100> next{};
-				for (std::uint32_t k = 0; k < result.iterations; ++k) {
+				for (std::uint32_t k = 0; k < iterations; ++k) {
 					sum[k] += (2.0 / 3.0) * power[k];
 					next[k] += power[k] / 3.0;
 					if (k > 0)
 						next[k - 1] += power[k] / 3.0;
-					if (k + 1 < result.iterations)
+					if (k + 1 < iterations)
 						next[k + 1] += (k == 0 ? 2.0 : 1.0) * power[k] / 3.0;
 				}
 				power = next;
 			}
-			result.degree = result.iterations - 1;
+			result.degree = iterations - 1;
 			double tail = 0;
 			while (result.degree > 0 && tail + sum[result.degree] < kNegligibleTail)
 				tail += sum[result.degree--];

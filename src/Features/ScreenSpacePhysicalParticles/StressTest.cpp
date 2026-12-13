@@ -124,7 +124,7 @@ namespace
 	struct StressLog
 	{
 		std::shared_ptr<spdlog::logger> dedicated;
-		std::string path{ "CommunityShaders.log" };
+		std::string path{ std::format("{}.log", Plugin::LOG_NAME) };
 	};
 
 	StressTestState stressTest;
@@ -888,7 +888,7 @@ namespace ScreenSpacePhysicalParticles::StressTest
 		auto* api = DevBenchAPI::GetDevBenchInterface001();
 		if (!api)
 			return;
-		api->RegisterTool("communityshaders.sspp", R"({"description":"Bounded SSPP profiling sampled on the render thread. start observes existing particles; inject=true adds the UI stress workload. Paused gameplay suspends sampling. status returns the last completed per-pass CPU/GPU distributions; missing passes contribute zero. Timings include timestamp overhead. No settings or saves are written.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","status","stop"]},"seconds":{"type":"number","minimum":1,"maximum":120},"inject":{"type":"boolean"}}}})", [](void*, const char* args, void* sink, DevBenchAPI::WriteFn write) {
+		api->RegisterTool("openshaders.sspp", R"({"description":"Bounded SSPP profiling sampled on the render thread. start observes existing particles; inject=true adds the UI stress workload. Paused gameplay suspends sampling. status returns the last completed per-pass CPU/GPU distributions; missing passes contribute zero. Timings include timestamp overhead. No settings or saves are written.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","status","stop"]},"seconds":{"type":"number","minimum":1,"maximum":120},"inject":{"type":"boolean"}}}})", [](void*, const char* args, void* sink, DevBenchAPI::WriteFn write) {
 				std::string response;
 				try {
 					const auto request = json::parse(args ? args : "{}");

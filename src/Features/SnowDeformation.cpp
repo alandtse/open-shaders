@@ -1357,10 +1357,8 @@ bool SnowDeformation::EnsureShaders()
 		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {}, "cs_5_0")));
 	if (!blanketCS)
 		blanketCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines, "cs_5_0")));
-	if (!heightOverlayCS)
-		heightOverlayCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0")));
 
-	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS && heightOverlayCS);
+	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS);
 	if (shaderCompileFailed)
 		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
 	return !shaderCompileFailed;
@@ -4082,7 +4080,12 @@ void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a
 {
 	if (!HasHeightFieldOverlay() || !a_context.context || !a_context.baseHeightSRV ||
 		!a_context.terrainHeightSRV || !a_context.heightUAV || a_context.dimension == 0 ||
-		!EnsureShaders() || !heightOverlayCS || !heightOverlayConstants || !drawConstants || !fieldSampler)
+		!EnsureShaders() || !heightOverlayConstants || !drawConstants || !fieldSampler)
+		return;
+	// Compiled here so a missing overlay shader only skips the lift, never the prints.
+	if (!heightOverlayCS)
+		heightOverlayCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0")));
+	if (!heightOverlayCS)
 		return;
 
 	CS_GPU_PASS("SnowDeformation::HeightFieldOverlay");

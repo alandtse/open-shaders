@@ -182,19 +182,11 @@ void PhysicalBlood::CreateWaterFieldResources(ID3D11Device* device)
 		tileCount, "PhysicalBlood::WaterActiveTiles");
 	waterActiveTileList->CreateSRV();
 	waterActiveTileList->CreateUAV();
-	D3D11_BUFFER_DESC argsDesc{};
-	argsDesc.ByteWidth = 3 * sizeof(std::uint32_t);
-	argsDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-	argsDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
-	DX::ThrowIfFailed(device->CreateBuffer(&argsDesc, nullptr, waterDispatchArguments.put()));
-	D3D11_UNORDERED_ACCESS_VIEW_DESC argsView{};
-	argsView.Format = DXGI_FORMAT_R32_TYPELESS;
-	argsView.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	argsView.Buffer.NumElements = 3;
-	argsView.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-	DX::ThrowIfFailed(device->CreateUnorderedAccessView(waterDispatchArguments.get(), &argsView, waterDispatchArgumentsUAV.put()));
-	Util::SetResourceName(waterDispatchArgumentsUAV.get(), "PhysicalBlood::WaterDispatchArguments UAV");
-	Util::SetResourceName(waterDispatchArguments.get(), "PhysicalBlood::WaterDispatchArguments");
+	waterDispatchArguments = Util::CreateRawBuffer(
+		3 * sizeof(std::uint32_t),
+		D3D11_BIND_UNORDERED_ACCESS,
+		D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS,
+		"PhysicalBlood::WaterDispatchArguments");
 	fieldDesc.Format = DXGI_FORMAT_R32_UINT;
 	DX::ThrowIfFailed(device->CreateTexture2D(&fieldDesc, nullptr, waterMixedSourceTexture.put()));
 	Util::SetResourceName(waterMixedSourceTexture.get(), "PhysicalBlood::WaterMixedSource");
@@ -247,7 +239,7 @@ void PhysicalBlood::CreateWaterFieldResources(ID3D11Device* device)
 void PhysicalBlood::UpdateWaterField(float a_deltaTime)
 {
 	if (!waterAdvectCS || !waterDensitySRV[currentWaterDensity] || !waterMixedSourceSRV ||
-		!waterCoherentSourceSRV || !waterActivityUAV)
+		!waterCoherentSourceSRV || !waterActivityUAV || !waterDispatchArguments)
 		return;
 	const auto activityEpoch = waterActivityEpoch.load(std::memory_order_acquire);
 
@@ -260,7 +252,7 @@ void PhysicalBlood::UpdateWaterField(float a_deltaTime)
 	};
 	constants.previousCenter = waterFieldCenter;
 	constants.extent = kWaterFieldExtent;
-	const auto deltaTime = std::clamp(a_deltaTime, 0.0F, 1.0F / 20.0F);
+	const auto deltaTime = std::clamp(a_deltaTime, 0.0F, kMaximumSimulationStepSeconds);
 	const auto ripples = ScreenSpacePhysicalParticles::GetWaterRipples();
 	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	if (ripples.view && height.WaterReady()) {
@@ -343,8 +335,8 @@ void PhysicalBlood::UpdateWaterField(float a_deltaTime)
 			const float zero[4]{};
 			context->ClearUnorderedAccessViewFloat(waterDensityUAV[next].get(), zero);
 			context->ClearUnorderedAccessViewUint(waterTileUAV[next].get(), clearActivity);
-			context->ClearUnorderedAccessViewUint(waterDispatchArgumentsUAV.get(), clearActivity);
-			ID3D11UnorderedAccessView* planOutputs[]{ waterActiveTileList->UAV(), waterDispatchArgumentsUAV.get(), nullptr };
+			context->ClearUnorderedAccessViewUint(waterDispatchArguments->uav.get(), clearActivity);
+			ID3D11UnorderedAccessView* planOutputs[]{ waterActiveTileList->UAV(), waterDispatchArguments->uav.get(), nullptr };
 			context->CSSetUnorderedAccessViews(0, 3, planOutputs, nullptr);
 			context->CSSetShader(waterPlanCS.get(), nullptr, 0);
 			context->Dispatch(kWaterFieldSize / 64, kWaterFieldSize / 64, 1);
@@ -352,7 +344,7 @@ void PhysicalBlood::UpdateWaterField(float a_deltaTime)
 			ID3D11ShaderResourceView* activeTiles = waterActiveTileList->SRV();
 			context->CSSetShaderResources(5, 1, &activeTiles);
 			context->CSSetShader(waterCompactAdvectCS.get(), nullptr, 0);
-			context->DispatchIndirect(waterDispatchArguments.get(), 0);
+			context->DispatchIndirect(waterDispatchArguments->resource.get(), 0);
 		} else {
 			context->CSSetShader(waterAdvectCS.get(), nullptr, 0);
 			context->Dispatch(kWaterFieldSize / 8, kWaterFieldSize / 8, 1);
@@ -506,7 +498,7 @@ void PhysicalBlood::ResetRuntimeState()
 		if (ownedSplatDrawArguments) {
 			const OwnedSplatArguments emptyArguments{};
 			context->UpdateSubresource(
-				ownedSplatDrawArguments.get(), 0, nullptr, &emptyArguments, 0, 0);
+				ownedSplatDrawArguments->resource.get(), 0, nullptr, &emptyArguments, 0, 0);
 		}
 	}
 
@@ -624,7 +616,7 @@ void PhysicalBlood::UpdateWaterPostComposite()
 	if (idleRecenter)
 		logger::debug("[Physical Blood] Recenter idle water field: ({:.0f}, {:.0f}) -> ({:.0f}, {:.0f})",
 			waterFieldCenter.x, waterFieldCenter.y, camera.x, camera.y);
-	const auto updateDelta = std::min(waterUpdateAccumulator, 1.0F / 20.0F);
+	const auto updateDelta = std::min(waterUpdateAccumulator, kMaximumSimulationStepSeconds);
 	waterUpdateAccumulator = std::fmod(waterUpdateAccumulator, updateInterval);
 	PaintWaterDeaths();
 	UpdateWaterField(updateDelta);
@@ -685,11 +677,6 @@ void PhysicalBlood::ClearShaderCache()
 	shaderFailureLogged = false;
 }
 
-namespace
-{
-	constexpr std::uint32_t kMaxDiagnosticBloodBurst = 4096;
-}
-
 void PhysicalBlood::RegisterUxActions()
 {
 	FEATURE_COMMAND("emitDiagnosticBurst",
@@ -698,8 +685,8 @@ void PhysicalBlood::RegisterUxActions()
 			const auto count = args.value("count", 256);
 			std::optional<RE::NiPoint3> origin;
 			std::optional<RE::NiPoint3> actorDirection;
-			if (count < 1 || count > static_cast<int>(kMaxDiagnosticBloodBurst) || !ScreenSpacePhysicalParticles::ReadOrigin(args, "origin", origin)) {
-				logger::warn("[PhysicalBlood] emitDiagnosticBurst needs count 1-{} and a finite [x, y, z] origin", kMaxDiagnosticBloodBurst);
+			if (count < 1 || count > static_cast<int>(kMaximumDiagnosticBurst) || !ScreenSpacePhysicalParticles::ReadOrigin(args, "origin", origin)) {
+				logger::warn("[PhysicalBlood] emitDiagnosticBurst needs count 1-{} and a finite [x, y, z] origin", kMaximumDiagnosticBurst);
 				return;
 			}
 			if (args.contains("actor")) {
