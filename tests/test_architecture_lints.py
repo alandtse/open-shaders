@@ -95,6 +95,12 @@ class ArchitectureLintTests(unittest.TestCase):
             text = (ROOT / f"src/Features/PostProcessing/{source}.cpp").read_text(encoding="utf-8")
             self.assertIn("eyeCount", text, f"{source} eye-local shaders need the per-eye dispatch loop")
 
+    def test_workflows_pin_one_hlslkit_commit(self):
+        # A copy left behind on a bump tests or ships against a different compiler wrapper.
+        pins = {pin for path in (ROOT / ".github").rglob("*.y*ml")
+                for pin in re.findall(r"hlslkit\.git@(\w+)", path.read_text(encoding="utf-8"))}
+        self.assertEqual(len(pins), 1, pins)
+
 
 if __name__ == "__main__":
     unittest.main()
