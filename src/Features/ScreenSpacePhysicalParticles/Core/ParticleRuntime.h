@@ -429,8 +429,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] std::uint32_t Capacity() const noexcept { return capacity; }
 		/** @brief Frames submitted since the last resource setup. */
 		[[nodiscard]] std::uint64_t FrameCounter() const noexcept { return frameCounter; }
-		/// Render-thread simulation time, excluding pauses and discarded time above the step limit.
-		[[nodiscard]] double SimulatedSeconds() const noexcept { return simulatedSeconds; }
 		/// Most recent asynchronously read-back counter snapshot.
 		[[nodiscard]] const DiagnosticsSnapshot& Diagnostics() const noexcept { return diagnostics; }
 		/// Writes the actor-collision simulation buffers and counters to directory.

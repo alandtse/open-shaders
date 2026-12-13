@@ -289,8 +289,6 @@ uint SSPPResolveCollisionResponse(SSPPCollisionRule rule, SSPPSimulationProfile 
 	if (resolvedResponse == SSPP_RESPONSE_SETTLE) {
 		float settleSpeed = max(profile.SettleSpeed, 0.0f);
 		float3 settledRelativeVelocity = bouncedVelocity - surfaceVelocity;
-		if ((rule.Flags & SSPP_COLLISION_RULE_SETTLE_NORMAL_SPEED) != 0u)
-			settledRelativeVelocity = normal * dot(settledRelativeVelocity, normal);
 		if (normal.z < rule.MinimumSettleNormalZ ||
 			dot(settledRelativeVelocity, settledRelativeVelocity) > settleSpeed * settleSpeed)
 			resolvedResponse = SSPP_RESPONSE_BOUNCE;
