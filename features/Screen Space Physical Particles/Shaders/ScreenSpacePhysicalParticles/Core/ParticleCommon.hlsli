@@ -6,7 +6,7 @@
 #include "ScreenSpacePhysicalParticles/Core/ParticleMarkers.hlsli"
 
 // Mirrors ParticleTypes.h and ParticleRuntime frame records; preserve field order and layout.
-static const uint SSPP_INVALID_ID = 0xFFFFFFFFu;
+static const uint SSPP_INVALID_ID = 4294967295u;  // 0xFFFFFFFF
 static const uint SSPP_EXIT_RIBBON_POINT = 1u;
 
 static const uint SSPP_SIMULATION_NO_COLLISION = 0u;
@@ -377,9 +377,9 @@ static const uint SSPP_RENDER_DIAGNOSTIC_COUNT = 7u;
 float SSPPRandom01(uint seed, uint particleOrdinal, uint generation, uint stream)
 {
 	uint value = seed;
-	value ^= particleOrdinal * 0x9E3779B9u;
-	value ^= generation * 0x85EBCA6Bu;
-	value ^= stream * 0xC2B2AE35u;
+	value ^= particleOrdinal * 2654435769u;  // 0x9E3779B9
+	value ^= generation * 2246822507u;       // 0x85EBCA6B
+	value ^= stream * 3266489909u;           // 0xC2B2AE35
 	return (float)(Random::lowbias32(value) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
