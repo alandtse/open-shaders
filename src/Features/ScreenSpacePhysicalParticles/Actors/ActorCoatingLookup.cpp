@@ -519,23 +519,7 @@ namespace ScreenSpacePhysicalParticles
 				}
 				std::ofstream(*directory / "slices.json") << names.dump(1);
 				const auto saveBuffer = [&](const char* name, const Buffer& buffer) {
-					D3D11_BUFFER_DESC desc{};
-					buffer.resource->GetDesc(&desc);
-					desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
-					desc.Usage = D3D11_USAGE_STAGING;
-					desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-					winrt::com_ptr<ID3D11Buffer> staging;
-					if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, staging.put())))
-						return;
-					Util::SetResourceName(staging.get(), "SSPP::CoatingDumpStaging %s", name);
-					auto* context = globals::d3d::context;
-					context->CopyResource(staging.get(), buffer.resource.get());
-					D3D11_MAPPED_SUBRESOURCE mapped{};
-					if (SUCCEEDED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-						std::ofstream output(*directory / name, std::ios::binary);
-						output.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
-						context->Unmap(staging.get(), 0);
-					}
+					Util::SaveBufferToFile(globals::d3d::device, globals::d3d::context, *directory / name, buffer.resource.get(), "SSPP::CoatingDumpStaging");
 				};
 				saveBuffer("brush-counts.bin", *counts);
 				saveBuffer("coating-activity.bin", *activity);

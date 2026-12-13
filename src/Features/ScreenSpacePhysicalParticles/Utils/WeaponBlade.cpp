@@ -17,7 +17,6 @@ namespace ScreenSpacePhysicalParticles
 
 	namespace
 	{
-		constexpr float kMinimumBladeLength = 4.0F;
 		struct ProjectedBladeBounds
 		{
 			float minimum{ (std::numeric_limits<float>::max)() };

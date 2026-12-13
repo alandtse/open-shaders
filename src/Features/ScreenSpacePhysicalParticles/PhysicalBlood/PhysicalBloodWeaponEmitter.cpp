@@ -16,8 +16,6 @@ namespace
 	constexpr std::uint32_t kActivationSlotWriting = 1;
 	constexpr std::uint32_t kActivationSlotReady = 2;
 	constexpr float kMaximumEndpointStep = 512.0F;
-	constexpr float kMinimumBladeLength = 4.0F;
-
 }
 
 void PhysicalBlood::SetupTrailResources()
@@ -338,7 +336,7 @@ void PhysicalBlood::UpdateWeaponTrails(float delta)
 			continue;
 		}
 		const auto& h = trail.history;
-		const bool discontinuity = blade.modelChanged || delta > .25F || !Util::IsFinite(blade.base) || !Util::IsFinite(blade.tip) || blade.base.GetDistance(blade.tip) < kMinimumBladeLength ||
+		const bool discontinuity = blade.modelChanged || delta > .25F || !Util::IsFinite(blade.base) || !Util::IsFinite(blade.tip) || blade.base.GetDistance(blade.tip) < ScreenSpacePhysicalParticles::kMinimumBladeLength ||
 		                           (h.count && (h.samples[h.count - 1].base.GetSquaredDistance(blade.base) > kMaximumEndpointStep * kMaximumEndpointStep ||
 												   h.samples[h.count - 1].tip.GetSquaredDistance(blade.tip) > kMaximumEndpointStep * kMaximumEndpointStep));
 		if (discontinuity) {
@@ -347,7 +345,7 @@ void PhysicalBlood::UpdateWeaponTrails(float delta)
 			trail.pendingDuration = 0;
 			trail.emissionPhase = 0;
 		}
-		if (!Util::IsFinite(blade.base) || !Util::IsFinite(blade.tip) || blade.base.GetDistance(blade.tip) < kMinimumBladeLength)
+		if (!Util::IsFinite(blade.base) || !Util::IsFinite(blade.tip) || blade.base.GetDistance(blade.tip) < ScreenSpacePhysicalParticles::kMinimumBladeLength)
 			continue;
 		trail.history.Push({ blade.base, blade.tip, trailTime });
 		trail.history.Drain(false, [&](std::size_t i) { EmitTrailSegment(trail, i); });

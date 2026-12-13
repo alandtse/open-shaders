@@ -45,25 +45,8 @@ namespace ScreenSpacePhysicalParticles::Utils
 			return found->second.get();
 
 		const auto stride = Util::VertexStrideFromDesc(key);
-		std::uint32_t positionBytes = stride;
-		static constexpr std::pair<RE::BSGraphics::Vertex::Flags, RE::BSGraphics::Vertex::Attribute> attributes[]{
-			{ RE::BSGraphics::Vertex::VF_UV, RE::BSGraphics::Vertex::VA_TEXCOORD0 },
-			{ RE::BSGraphics::Vertex::VF_UV_2, RE::BSGraphics::Vertex::VA_TEXCOORD1 },
-			{ RE::BSGraphics::Vertex::VF_NORMAL, RE::BSGraphics::Vertex::VA_NORMAL },
-			{ RE::BSGraphics::Vertex::VF_TANGENT, RE::BSGraphics::Vertex::VA_BINORMAL },
-			{ RE::BSGraphics::Vertex::VF_COLORS, RE::BSGraphics::Vertex::VA_COLOR },
-			{ RE::BSGraphics::Vertex::VF_SKINNED, RE::BSGraphics::Vertex::VA_SKINNING },
-			{ RE::BSGraphics::Vertex::VF_LANDDATA, RE::BSGraphics::Vertex::VA_LANDDATA },
-			{ RE::BSGraphics::Vertex::VF_EYEDATA, RE::BSGraphics::Vertex::VA_EYEDATA }
-		};
-		for (const auto& [flag, attribute] : attributes) {
-			if (a_desc.HasFlag(flag)) {
-				const auto offset = a_desc.GetAttributeOffset(attribute);
-				if (offset > 0 && offset < positionBytes)
-					positionBytes = offset;
-			}
-		}
-		if (stride == 0 || (positionBytes != 8 && positionBytes != 16)) {
+		const std::uint32_t positionBytes = Util::VertexPositionBytes(a_desc, stride);
+		if (positionBytes == 0) {
 			layouts.try_emplace(key);
 			return nullptr;
 		}

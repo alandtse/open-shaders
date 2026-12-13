@@ -11,6 +11,7 @@
 
 namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
 namespace NifPath = ScreenSpacePhysicalParticles::NifPath;
+namespace Limits = PhysicalBloodLimits;
 
 namespace
 {
@@ -22,8 +23,7 @@ namespace
 		const char* maximumLabel;
 		const char* minimumTooltip;
 		const char* maximumTooltip;
-		float lowerBound;
-		float upperBound;
+		Limits::Range bounds;
 		float step;
 		const char* format;
 	};
@@ -101,8 +101,8 @@ namespace
 			DrawSteppedSlider(
 				"##Minimum",
 				spec.range->minimum,
-				spec.lowerBound,
-				spec.upperBound,
+				spec.bounds.minimum,
+				spec.bounds.maximum,
 				spec.step,
 				spec.format);
 			Util::AddTooltip(spec.minimumTooltip);
@@ -110,8 +110,8 @@ namespace
 			DrawSteppedSlider(
 				"##Maximum",
 				spec.range->maximum,
-				spec.lowerBound,
-				spec.upperBound,
+				spec.bounds.minimum,
+				spec.bounds.maximum,
 				spec.step,
 				spec.format);
 			Util::AddTooltip(spec.maximumTooltip);
@@ -365,7 +365,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				1,
 				ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
 			BeginSettingRow(T(TKEY("particles_per_hit"), "Particles per hit"));
-			ImGui::SliderInt("##ParticlesPerHit", &emission.particlesPerHit, 0, 256);
+			ImGui::SliderInt("##ParticlesPerHit", &emission.particlesPerHit, Limits::kParticlesPerHit.minimum, Limits::kParticlesPerHit.maximum);
 			Util::AddTooltip(T(TKEY("particles_per_hit_tooltip"), "Number of droplets emitted when this NIF is intercepted."));
 			ImGui::EndTable();
 		}
@@ -379,8 +379,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				T(TKEY("initial_speed_max"), "Initial speed high (95%)"),
 				T(TKEY("initial_speed_min_tooltip"), "5th percentile of launch speed."),
 				T(TKEY("initial_speed_max_tooltip"), "95th percentile of launch speed."),
-				0.0F,
-				2500.0F,
+				Limits::kInitialSpeed,
 				10.0F,
 				"%.0f" },
 			DistributionUiSpec{
@@ -390,8 +389,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				T(TKEY("horizontal_angle_max"), "Horizontal angle high (95%)"),
 				T(TKEY("horizontal_angle_min_tooltip"), "5th percentile of the horizontal angle relative to the hit vector."),
 				T(TKEY("horizontal_angle_max_tooltip"), "95th percentile of the horizontal angle relative to the hit vector."),
-				-45.0F,
-				45.0F,
+				Limits::kAngleDegrees,
 				0.5F,
 				T(TKEY("signed_degrees_format"), "%+.1f deg") },
 			DistributionUiSpec{
@@ -401,8 +399,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				T(TKEY("vertical_angle_max"), "Vertical angle high (95%)"),
 				T(TKEY("vertical_angle_min_tooltip"), "5th percentile of the vertical angle relative to the hit vector."),
 				T(TKEY("vertical_angle_max_tooltip"), "95th percentile of the vertical angle relative to the hit vector."),
-				-45.0F,
-				45.0F,
+				Limits::kAngleDegrees,
 				0.5F,
 				T(TKEY("signed_degrees_format"), "%+.1f deg") },
 			DistributionUiSpec{
@@ -412,8 +409,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				T(TKEY("droplet_lifetime_max"), "Droplet lifetime max"),
 				T(TKEY("droplet_lifetime_min_tooltip"), "Minimum airborne lifetime. Settled splats use Splat lifetime."),
 				T(TKEY("droplet_lifetime_max_tooltip"), "Maximum airborne lifetime. Settled splats use Splat lifetime."),
-				0.10F,
-				6.0F,
+				Limits::kParticleLifetime,
 				0.05F,
 				T(TKEY("seconds_2_format"), "%.2f s") },
 			DistributionUiSpec{
@@ -423,8 +419,7 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 				T(TKEY("droplet_size_max"), "Droplet size max"),
 				T(TKEY("droplet_size_min_tooltip"), "Minimum radius of a new droplet."),
 				T(TKEY("droplet_size_max_tooltip"), "Maximum radius of a new droplet."),
-				0.0F,
-				20.0F,
+				Limits::kParticleSize,
 				0.1F,
 				"%.1f" }
 		};
@@ -475,8 +470,8 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		activationGateChanged |= DrawSteppedSlider(
 			"##WeaponTrailDropletsPerUnit",
 			settings.weaponTrailDropletsPerUnit,
-			0.0F,
-			5.0F,
+			Limits::kWeaponTrailDropletsPerUnit.minimum,
+			Limits::kWeaponTrailDropletsPerUnit.maximum,
 			0.01F,
 			"%.2f");
 		Util::AddTooltip(T(
@@ -486,8 +481,8 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		DrawSteppedSlider(
 			"##WeaponTrailDuration",
 			settings.weaponTrailDuration,
-			0.10F,
-			1.50F,
+			Limits::kWeaponTrailDuration.minimum,
+			Limits::kWeaponTrailDuration.maximum,
 			0.01F,
 			T(TKEY("seconds_2_format"), "%.2f s"));
 		Util::AddTooltip(T(
@@ -498,13 +493,13 @@ void PhysicalBlood::DrawBloodTrailsPage()
 
 	if (settings.weaponTrailsEnabled && settings.weaponTrailDropletsPerUnit <= 0.0F) {
 		ImGui::TextColored(
-			{ 1.0F, 0.72F, 0.30F, 1.0F },
+			globals::menu->GetTheme().StatusPalette.Warning,
 			"%s",
 			T(TKEY("weapon_trail_zero_density_warning"), "No droplets will spawn until droplets per unit distance is above zero."));
 	}
 	if (settings.weaponTrailsEnabled && settings.weaponTrailLength <= 0.0F) {
 		ImGui::TextColored(
-			{ 1.0F, 0.72F, 0.30F, 1.0F },
+			globals::menu->GetTheme().StatusPalette.Warning,
 			"%s",
 			T(TKEY("weapon_trail_zero_length_warning"), "No droplets will spawn until emitting segment length is above zero."));
 	}
@@ -518,8 +513,8 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		activationGateChanged |= DrawSteppedSlider(
 			"##WeaponTrailLength",
 			settings.weaponTrailLength,
-			0.0F,
-			180.0F,
+			Limits::kWeaponTrailLength.minimum,
+			Limits::kWeaponTrailLength.maximum,
 			1.0F,
 			"%.0f");
 		Util::AddTooltip(T(
@@ -529,8 +524,8 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		DrawSteppedSlider(
 			"##WeaponTrailInheritance",
 			settings.weaponTrailVelocityInheritance,
-			0.0F,
-			0.3F,
+			Limits::kWeaponTrailVelocityInheritance.minimum,
+			Limits::kWeaponTrailVelocityInheritance.maximum,
 			0.01F,
 			"%.2f");
 		Util::AddTooltip(T(
@@ -540,8 +535,8 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		DrawSteppedSlider(
 			"##WeaponTrailBladeBias",
 			settings.weaponTrailBladeBias,
-			-1.0F,
-			1.0F,
+			Limits::kWeaponTrailBladeBias.minimum,
+			Limits::kWeaponTrailBladeBias.maximum,
 			0.05F,
 			"%+.2f");
 		Util::AddTooltip(T(
@@ -559,8 +554,7 @@ void PhysicalBlood::DrawBloodTrailsPage()
 			T(TKEY("droplet_lifetime_max"), "Droplet lifetime max"),
 			T(TKEY("droplet_lifetime_min_tooltip"), "Minimum airborne lifetime. Settled splats use Splat lifetime."),
 			T(TKEY("droplet_lifetime_max_tooltip"), "Maximum airborne lifetime. Settled splats use Splat lifetime."),
-			0.10F,
-			6.0F,
+			Limits::kParticleLifetime,
 			0.05F,
 			T(TKEY("seconds_2_format"), "%.2f s") },
 		DistributionUiSpec{
@@ -570,8 +564,7 @@ void PhysicalBlood::DrawBloodTrailsPage()
 			T(TKEY("droplet_size_max"), "Droplet size max"),
 			T(TKEY("droplet_size_min_tooltip"), "Minimum radius of a new droplet."),
 			T(TKEY("droplet_size_max_tooltip"), "Maximum radius of a new droplet."),
-			0.0F,
-			20.0F,
+			Limits::kParticleSize,
 			0.1F,
 			"%.1f" }
 	};
@@ -616,7 +609,7 @@ void PhysicalBlood::DrawAppearancePhysicsPage()
 	if (UI::Checkbox(T(TKEY("block_mesh_decals"), "Block mesh decals"), &settings.suppressMeshDecals))
 		hookSuppressMeshDecals.store(settings.suppressMeshDecals);
 	Util::AddTooltip(T(TKEY("block_mesh_decals_tooltip"), "Block new vanilla blood decals on ground, walls, and objects."));
-	if (UI::SliderFloat(T(TKEY("reverse_spray_fraction"), "Reverse spray fraction"), &settings.reverseSprayFraction, 0.0F, 1.0F, "%.2f"))
+	if (UI::SliderFloat(T(TKEY("reverse_spray_fraction"), "Reverse spray fraction"), &settings.reverseSprayFraction, Limits::kUnitFraction.minimum, Limits::kUnitFraction.maximum, "%.2f"))
 		hookReverseSprayFraction.store(settings.reverseSprayFraction);
 	Util::AddTooltip(T(TKEY("reverse_spray_fraction_tooltip"), "Fraction of NIF blood emitted backwards. Keeps the total particle count."));
 	if (ImGui::BeginTable(
@@ -625,25 +618,25 @@ void PhysicalBlood::DrawAppearancePhysicsPage()
 			ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH |
 				ImGuiTableFlags_RowBg)) {
 		BeginSettingRow(T(TKEY("gravity"), "Gravity"));
-		ImGui::SliderFloat("##Gravity", &settings.gravity, 200.0F, 1800.0F, "%.0f");
+		ImGui::SliderFloat("##Gravity", &settings.gravity, Limits::kGravity.minimum, Limits::kGravity.maximum, "%.0f");
 		Util::AddTooltip(T(TKEY("gravity_tooltip"), "Downward acceleration in world units per second squared."));
 		BeginSettingRow(T(TKEY("drag"), "Drag"));
-		ImGui::SliderFloat("##Drag", &settings.drag, 0.0F, 2.5F, "%.2f");
+		ImGui::SliderFloat("##Drag", &settings.drag, Limits::kDrag.minimum, Limits::kDrag.maximum, "%.2f");
 		Util::AddTooltip(T(TKEY("drag_tooltip"), "Air resistance. Higher values shorten the spray trajectory."));
 		BeginSettingRow(T(TKEY("velocity_stretch"), "Velocity stretch"));
-		ImGui::SliderFloat("##VelocityStretch", &settings.velocityStretch, 1.0F, 12.0F, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat("##VelocityStretch", &settings.velocityStretch, Limits::kVelocityStretch.minimum, Limits::kVelocityStretch.maximum, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T(TKEY("velocity_stretch_tooltip"), "Maximum droplet length at high speed. 1x = no stretch."));
 		BeginSettingRow(T(TKEY("actor_coating_lifetime"), "Character blood fade time"));
-		ImGui::SliderFloat("##ActorCoatingLifetime", &settings.actorCoatingLifetime, 0.0F, 3600.0F, "%.0f s");
+		ImGui::SliderFloat("##ActorCoatingLifetime", &settings.actorCoatingLifetime, Limits::kActorCoatingLifetime.minimum, Limits::kActorCoatingLifetime.maximum, "%.0f s");
 		Util::AddTooltip(T(TKEY("actor_coating_lifetime_tooltip"), "Time to fade into a persistent dry stain. Washing removes it. Zero disables fading."));
 		BeginSettingRow(T(TKEY("splat_lifetime"), "Splat lifetime"));
-		ImGui::SliderFloat("##SplatLifetime", &settings.splatLifetime, 1.0F, 60.0F, T(TKEY("seconds_1_format"), "%.1f s"));
+		ImGui::SliderFloat("##SplatLifetime", &settings.splatLifetime, Limits::kSplatLifetime.minimum, Limits::kSplatLifetime.maximum, T(TKEY("seconds_1_format"), "%.1f s"));
 		Util::AddTooltip(T(TKEY("splat_lifetime_tooltip"), "Surface splat lifetime. Splats darken as they dry and fade faster in rain."));
 		BeginSettingRow(T(TKEY("rain_wash_multiplier"), "Rain wash speed"));
-		ImGui::SliderFloat("##RainWashMultiplier", &settings.rainWashMultiplier, 1.0F, 20.0F, "%.1fx");
+		ImGui::SliderFloat("##RainWashMultiplier", &settings.rainWashMultiplier, Limits::kRainWashMultiplier.minimum, Limits::kRainWashMultiplier.maximum, "%.1fx");
 		Util::AddTooltip(T(TKEY("rain_wash_multiplier_tooltip"), "Splat aging speed in full rain. 1x disables accelerated washing."));
 		BeginSettingRow(T(TKEY("opacity"), "Opacity"));
-		if (ImGui::SliderFloat("##Opacity", &settings.opacity, 0.1F, 1.0F, "%.2f"))
+		if (ImGui::SliderFloat("##Opacity", &settings.opacity, Limits::kOpacity.minimum, Limits::kOpacity.maximum, "%.2f"))
 			hookOpacity.store(settings.opacity, std::memory_order_release);
 		Util::AddTooltip(T(TKEY("opacity_tooltip"), "Opacity of droplets and splats; also scales pigment deposited in water."));
 		BeginSettingRow(T(TKEY("maximum_splats"), "Maximum blood splats"));
@@ -686,28 +679,28 @@ void PhysicalBlood::DrawWaterDispersionPage()
 			ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH |
 				ImGuiTableFlags_RowBg)) {
 		BeginSettingRow(T(TKEY("water_update_rate"), "Simulation update rate"));
-		DrawSteppedSlider("##WaterUpdateRate", settings.waterUpdateRate, 20.0F, 120.0F, 5.0F, T(TKEY("hz_format"), "%.0f Hz"));
+		DrawSteppedSlider("##WaterUpdateRate", settings.waterUpdateRate, Limits::kWaterUpdateRate.minimum, Limits::kWaterUpdateRate.maximum, 5.0F, T(TKEY("hz_format"), "%.0f Hz"));
 		Util::AddTooltip(T(TKEY("water_update_rate_tooltip"), "Water-blood simulation updates per second."));
 		BeginSettingRow(T(TKEY("flow_speed"), "Flow speed"));
-		ImGui::SliderFloat("##WaterFlowSpeed", &settings.waterFlowSpeed, 0.0F, 600.0F, "%.0f");
+		ImGui::SliderFloat("##WaterFlowSpeed", &settings.waterFlowSpeed, Limits::kWaterFlowSpeed.minimum, Limits::kWaterFlowSpeed.maximum, "%.0f");
 		Util::AddTooltip(T(TKEY("flow_speed_tooltip"), "Water-blood drift speed at full flowmap strength."));
 		BeginSettingRow(T(TKEY("diffusion"), "Diffusion"));
-		ImGui::SliderFloat("##WaterDiffusion", &settings.waterDiffusion, 0.0F, 1.0F, "%.2f");
+		ImGui::SliderFloat("##WaterDiffusion", &settings.waterDiffusion, Limits::kUnitFraction.minimum, Limits::kUnitFraction.maximum, "%.2f");
 		Util::AddTooltip(T(TKEY("diffusion_tooltip"), "Rate of blood spreading through water."));
 		BeginSettingRow(T(TKEY("water_mixing_time"), "Mixing time"));
-		DrawSteppedSlider("##WaterMixingTime", settings.waterMixingTime, 0.05F, 2.0F, 0.05F, T(TKEY("seconds_2_format"), "%.2f s"));
+		DrawSteppedSlider("##WaterMixingTime", settings.waterMixingTime, Limits::kWaterMixingTime.minimum, Limits::kWaterMixingTime.maximum, 0.05F, T(TKEY("seconds_2_format"), "%.2f s"));
 		Util::AddTooltip(T(TKEY("water_mixing_time_tooltip"), "Time fresh pigment stays concentrated before diffusing."));
 		BeginSettingRow(T(TKEY("dissipation"), "Dissipation"));
-		ImGui::SliderFloat("##WaterDissipation", &settings.waterDissipation, 0.0F, 1.0F, "%.2f");
+		ImGui::SliderFloat("##WaterDissipation", &settings.waterDissipation, Limits::kUnitFraction.minimum, Limits::kUnitFraction.maximum, "%.2f");
 		Util::AddTooltip(T(TKEY("dissipation_tooltip"), "Rate at which blood density fades from water."));
 		BeginSettingRow(T(TKEY("initial_water_size_multiplier"), "Initial size multiplier"));
-		DrawSteppedSlider("##WaterImpactSize", settings.waterImpactSizeMultiplier, 0.5F, 5.0F, 0.1F, T(TKEY("multiplier_format"), "%.1fx"));
+		DrawSteppedSlider("##WaterImpactSize", settings.waterImpactSizeMultiplier, Limits::kWaterImpactSizeMultiplier.minimum, Limits::kWaterImpactSizeMultiplier.maximum, 0.1F, T(TKEY("multiplier_format"), "%.1fx"));
 		Util::AddTooltip(T(TKEY("initial_water_size_multiplier_tooltip"), "Initial water stain size relative to the impacting droplet."));
 		BeginSettingRow(T(TKEY("initial_cloud_strength"), "Initial cloud strength"));
-		DrawSteppedSlider("##WaterImpactStrength", settings.waterImpactStrength, 0.10F, 3.00F, 0.05F, "%.2f");
+		DrawSteppedSlider("##WaterImpactStrength", settings.waterImpactStrength, Limits::kWaterImpactStrength.minimum, Limits::kWaterImpactStrength.maximum, 0.05F, "%.2f");
 		Util::AddTooltip(T(TKEY("initial_cloud_strength_tooltip"), "Pigment per impact. Higher values create darker clouds."));
 		BeginSettingRow(T(TKEY("water_opacity"), "Water-blood opacity"));
-		DrawSteppedSlider("##WaterOpacity", settings.waterOpacity, 0.0F, 1.0F, 0.01F, "%.2f");
+		DrawSteppedSlider("##WaterOpacity", settings.waterOpacity, Limits::kUnitFraction.minimum, Limits::kUnitFraction.maximum, 0.01F, "%.2f");
 		Util::AddTooltip(T(TKEY("water_opacity_tooltip"), "Maximum opacity of blood in water."));
 		ImGui::EndTable();
 	}
@@ -719,11 +712,11 @@ void PhysicalBlood::DrawWaterDeathPage()
 		hookWaterDeathEnabled.store(settings.waterDeathEnabled, std::memory_order_release);
 	Util::AddTooltip(T(TKEY("water_death_enabled_tooltip"), "Recent corpses release blood while submerged. Tracks up to 32 bodies."));
 	ImGui::BeginDisabled(!settings.waterDeathEnabled);
-	UI::SliderFloat(T(TKEY("water_death_duration"), "Tracking window"), &settings.waterDeathDuration, 0.5F, 60.0F, "%.1f s");
+	UI::SliderFloat(T(TKEY("water_death_duration"), "Tracking window"), &settings.waterDeathDuration, Limits::kWaterDeathDuration.minimum, Limits::kWaterDeathDuration.maximum, "%.1f s");
 	Util::AddTooltip(T(TKEY("water_death_duration_tooltip"), "Tracking duration from death, in unpaused game seconds."));
-	UI::SliderFloat(T(TKEY("water_death_rate"), "Pigment per second"), &settings.waterDeathRate, 0.0F, 100.0F, "%.0f /s");
+	UI::SliderFloat(T(TKEY("water_death_rate"), "Pigment per second"), &settings.waterDeathRate, Limits::kWaterDeathRate.minimum, Limits::kWaterDeathRate.maximum, "%.0f /s");
 	Util::AddTooltip(T(TKEY("water_death_rate_tooltip"), "Pigment released per second underwater. One unit equals one opaque droplet."));
-	UI::SliderFloat(T(TKEY("water_death_spread"), "Stain radius"), &settings.waterDeathSpread, 0.1F, 100.0F, "%.1f");
+	UI::SliderFloat(T(TKEY("water_death_spread"), "Stain radius"), &settings.waterDeathSpread, Limits::kWaterDeathSpread.minimum, Limits::kWaterDeathSpread.maximum, "%.1f");
 	Util::AddTooltip(T(TKEY("water_death_spread_tooltip"), "Water stain radius around the body, in world units."));
 	ImGui::EndDisabled();
 	const auto tracked = std::ranges::count_if(recentDeaths, [](const auto& entry) { return bool(entry.actor); });
@@ -733,7 +726,7 @@ void PhysicalBlood::DrawWaterDeathPage()
 void PhysicalBlood::DrawDiagnosticsPage()
 {
 	static int burstCount = 256;
-	UI::SliderInt(T(TKEY("diagnostic_burst_count"), "Burst particles"), &burstCount, 1, 4096);
+	UI::SliderInt(T(TKEY("diagnostic_burst_count"), "Burst particles"), &burstCount, 1, static_cast<int>(PhysicalBlood::kMaximumDiagnosticBurst));
 	ImGui::BeginDisabled(!sharedEmissionReady.load(std::memory_order_acquire));
 	if (ImGui::Button(T(TKEY("diagnostic_burst"), "Emit blood forward")))
 		EmitDiagnosticBurst(static_cast<std::uint32_t>(burstCount));

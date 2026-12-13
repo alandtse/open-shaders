@@ -6,6 +6,9 @@
 
 namespace ScreenSpacePhysicalParticles
 {
+	/// Shortest resolved blade worth emitting along; anything shorter is weapon-node noise.
+	inline constexpr float kMinimumBladeLength = 4.0F;
+
 	struct WeaponBladeSegment
 	{
 		RE::NiPoint3 base{}, tip{};

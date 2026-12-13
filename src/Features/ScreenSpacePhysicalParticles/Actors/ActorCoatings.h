@@ -19,7 +19,12 @@ namespace ScreenSpacePhysicalParticles
 	{
 	public:
 		static constexpr std::uint32_t kSurfaces = SSPP_COATING_SURFACES, kResolution = 128, kBrushes = 128;
+		// Matches the 4x4 dispatch groups per surface in ActorCoatings.hlsl.
+		static constexpr std::uint32_t kActivityTilesPerSurface = 16;
+		static constexpr std::uint32_t kSurfacesPerActor = 16;
 		static constexpr std::uint32_t kLookups = SSPP_ACTOR_COLLISION_ACTORS * SSPP_ACTOR_CAPSULES;
+		// ln 256: one lifetime drives the exp() decay scale to 1/256.
+		static constexpr float kDecayPerLifetime = 5.54517744448F;
 		struct Pose
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;

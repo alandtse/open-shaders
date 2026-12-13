@@ -33,25 +33,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!ready)
 			return;
 		const auto save = [&](const char* name, ID3D11Buffer* buffer) {
-			if (!buffer)
-				return;
-			D3D11_BUFFER_DESC desc{};
-			buffer->GetDesc(&desc);
-			desc.Usage = D3D11_USAGE_STAGING;
-			desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
-			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			winrt::com_ptr<ID3D11Buffer> staging;
-			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, staging.put())))
-				return;
-			Util::SetResourceName(staging.get(), "SSPP::ReadbackStaging");
-			auto* context = globals::d3d::context;
-			context->CopyResource(staging.get(), buffer);
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-				std::ofstream file(directory / name, std::ios::binary);
-				file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
-				context->Unmap(staging.get(), 0);
-			}
+			if (buffer)
+				Util::SaveBufferToFile(globals::d3d::device, globals::d3d::context, directory / name, buffer, "SSPP::ReadbackStaging");
 		};
 		save("positions.bin", positionAge->resource.get());
 		save("velocities.bin", velocityLifetime->resource.get());

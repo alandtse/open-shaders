@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Globals.h"
@@ -145,6 +146,30 @@ namespace Util
 
 	/// Byte stride of one vertex, decoded from a packed BSGraphics vertex descriptor.
 	constexpr uint32_t VertexStrideFromDesc(uint64_t vertexDesc) { return static_cast<uint32_t>((4 * vertexDesc) & 0x3C); }
+
+	/// Byte width of the position attribute, which ends where the first other attribute starts; 0 when it is not 8 or 16.
+	inline uint32_t VertexPositionBytes(const RE::BSGraphics::VertexDesc& a_desc, uint32_t a_stride)
+	{
+		static constexpr std::pair<RE::BSGraphics::Vertex::Flags, RE::BSGraphics::Vertex::Attribute> attributes[]{
+			{ RE::BSGraphics::Vertex::VF_UV, RE::BSGraphics::Vertex::VA_TEXCOORD0 },
+			{ RE::BSGraphics::Vertex::VF_UV_2, RE::BSGraphics::Vertex::VA_TEXCOORD1 },
+			{ RE::BSGraphics::Vertex::VF_NORMAL, RE::BSGraphics::Vertex::VA_NORMAL },
+			{ RE::BSGraphics::Vertex::VF_TANGENT, RE::BSGraphics::Vertex::VA_BINORMAL },
+			{ RE::BSGraphics::Vertex::VF_COLORS, RE::BSGraphics::Vertex::VA_COLOR },
+			{ RE::BSGraphics::Vertex::VF_SKINNED, RE::BSGraphics::Vertex::VA_SKINNING },
+			{ RE::BSGraphics::Vertex::VF_LANDDATA, RE::BSGraphics::Vertex::VA_LANDDATA },
+			{ RE::BSGraphics::Vertex::VF_EYEDATA, RE::BSGraphics::Vertex::VA_EYEDATA }
+		};
+		uint32_t bytes = a_stride;
+		for (const auto& [flag, attribute] : attributes) {
+			if (a_desc.HasFlag(flag)) {
+				const auto offset = a_desc.GetAttributeOffset(attribute);
+				if (offset > 0 && offset < bytes)
+					bytes = offset;
+			}
+		}
+		return a_stride != 0 && (bytes == 8 || bytes == 16) ? bytes : 0;
+	}
 
 	/// BSX flags marking geometry that moves or changes, so it cannot be captured as static.
 	inline constexpr int32_t kDynamicGeometryBSXFlags =
