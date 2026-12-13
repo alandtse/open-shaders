@@ -7,7 +7,7 @@ static const uint SSPPEyeCount = 2u;
 static const uint SSPPEyeCount = 1u;
 #endif
 
-#if defined(VSHADER)
+#if defined(VSHADER) || defined(GSHADER)
 #	include "Common/VR.hlsli"
 
 void SSPPUnpackInstance(uint instanceID, out uint localIndex, out uint eyeIndex)

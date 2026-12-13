@@ -450,7 +450,7 @@ void ScreenSpacePhysicalParticlesFeature::PostWorld()
 			auto* camera = runtime.PendingWorldCamera();
 			runtime.DrawPostWorld();
 			if (camera)
-				ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().DrawDebug(camera);
+				ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().DrawDebug(camera, runtime.StereoConstants());
 		}
 		ScreenSpacePhysicalParticles::StressTest::UpdateAfterFrame(runtime);
 	});

@@ -61,12 +61,12 @@ namespace ScreenSpacePhysicalParticles
 		/** @brief Drops the cached boundary and debug shaders. */
 		void ClearShaderCache();
 		/** @brief Draws the boundary occupancy for the selected cascade. */
-		void DrawDebug(ID3D11Buffer* a_camera);
+		void DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 		/** @brief Draws the solved wind field as world-space arrows. */
 		void DrawForceDebug(
 			const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_velocities,
 			const std::array<CascadeInfo, kCascadeCount>& a_cascades,
-			float a_opacity, float a_maxSpeed, ID3D11Buffer* a_camera);
+			float a_opacity, float a_maxSpeed, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 
 		/** @brief True once the boundary volumes exist. */
 		[[nodiscard]] bool Ready() const noexcept { return ready; }
@@ -120,7 +120,7 @@ namespace ScreenSpacePhysicalParticles
 		void DrawDebugInternal(
 			const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_sources,
 			const std::array<CascadeInfo, kCascadeCount>& a_cascades,
-			float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera);
+			float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 
 		std::array<CascadeInfo, kCascadeCount> cascades{};
 		std::array<std::uint32_t, kCascadeCount> allocatedDimensions{};

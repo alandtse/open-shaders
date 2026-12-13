@@ -18,7 +18,7 @@ namespace ScreenSpacePhysicalParticles
 		/** @brief True when collision captures must run for the wind field or a debug view. */
 		bool NeedsCollisionCaptures() const noexcept { return WindField::GetSingleton().settings.enabled || voxels.settings.debug || forceDebug; }
 		/** @brief Draws the boundary cells and force arrows into the world camera's view. */
-		void DrawDebug(ID3D11Buffer* a_camera);
+		void DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 		/** @brief Requests a reset of the fields on the render thread. */
 		void Reset() noexcept;
 		/** @brief Drops the cached field shaders so they recompile on the next update. */

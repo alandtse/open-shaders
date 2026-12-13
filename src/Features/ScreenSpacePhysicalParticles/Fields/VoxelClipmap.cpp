@@ -195,27 +195,28 @@ namespace ScreenSpacePhysicalParticles
 		Reset();
 	}
 
-	void VoxelClipmap::DrawDebug(ID3D11Buffer* a_camera)
+	void VoxelClipmap::DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo)
 	{
 		if (!settings.debug || !ready)
 			return;
 		std::array<ID3D11ShaderResourceView*, kCascadeCount> sources{};
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index)
 			sources[index] = srvs[index].get();
-		DrawDebugInternal(sources, cascades, settings.debugOpacity, 1.0F, false, a_camera);
+		DrawDebugInternal(sources, cascades, settings.debugOpacity, 1.0F, false, a_camera, a_stereo);
 	}
 
 	void VoxelClipmap::DrawForceDebug(
 		const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_velocities,
-		const std::array<CascadeInfo, kCascadeCount>& a_cascades, float a_opacity, float a_maxSpeed, ID3D11Buffer* a_camera)
+		const std::array<CascadeInfo, kCascadeCount>& a_cascades, float a_opacity, float a_maxSpeed,
+		ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo)
 	{
-		DrawDebugInternal(a_velocities, a_cascades, a_opacity, a_maxSpeed, true, a_camera);
+		DrawDebugInternal(a_velocities, a_cascades, a_opacity, a_maxSpeed, true, a_camera, a_stereo);
 	}
 
 	void VoxelClipmap::DrawDebugInternal(
 		const std::array<ID3D11ShaderResourceView*, kCascadeCount>& a_sources,
 		const std::array<CascadeInfo, kCascadeCount>& a_cascades,
-		float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera)
+		float a_opacity, float a_maxSpeed, bool a_force, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo)
 	{
 		EnsureShaders();
 		if (!debugVS || !debugGS || !debugPS || !globals::game::renderer || !globals::deferred || !globals::game::graphicsState)
@@ -245,6 +246,8 @@ namespace ScreenSpacePhysicalParticles
 		ID3D11Buffer* constants = debugCB->CB();
 		context->GSSetConstantBuffers(0, 1, &constants);
 		context->GSSetConstantBuffers(12, 1, &a_camera);
+		context->GSSetConstantBuffers(13, 1, &a_stereo);
+		const std::uint32_t eyeCount = globals::game::isVR ? 2U : 1U;
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			if (!a_sources[index] || a_cascades[index].cellSize <= 0)
 				continue;
@@ -265,7 +268,7 @@ namespace ScreenSpacePhysicalParticles
 			ID3D11ShaderResourceView* sources[]{ a_force ? nullptr : a_sources[index], a_force ? a_sources[index] : nullptr };
 			context->GSSetShaderResources(0, 2, sources);
 			const auto dimension = a_cascades[index].dimension;
-			context->Draw(dimension * dimension * a_cascades[index].height, 0);
+			context->DrawInstanced(dimension * dimension * a_cascades[index].height, eyeCount, 0, 0);
 		}
 		ID3D11ShaderResourceView* nullSRVs[2]{};
 		context->GSSetShaderResources(0, 2, nullSRVs);

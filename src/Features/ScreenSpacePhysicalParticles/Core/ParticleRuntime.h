@@ -326,6 +326,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void DrawPostWorld();
 		/// Returns a borrowed camera buffer, or nullptr when no late frame is pending.
 		ID3D11Buffer* PendingWorldCamera() const noexcept { return postWorldPending ? cameraFrameSnapshot.get() : nullptr; }
+		/// Returns the borrowed b13 eye-remap buffer, or nullptr outside VR.
+		ID3D11Buffer* StereoConstants() const noexcept { return stereoConstants ? stereoConstants->CB() : nullptr; }
 
 		/** @brief Overwrites a registered simulation profile; invalid ids are counted and ignored. */
 		void SetSimulationProfile(SimulationProfileID a_id, const SimulationProfileGPU& a_profile);

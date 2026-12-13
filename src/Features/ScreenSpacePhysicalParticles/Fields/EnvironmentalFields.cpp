@@ -126,11 +126,11 @@ namespace ScreenSpacePhysicalParticles
 		}
 	}
 
-	void EnvironmentalFields::DrawDebug(ID3D11Buffer* a_camera)
+	void EnvironmentalFields::DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo)
 	{
 		CS_GPU_PASS("SSPP::Rendering::FieldDebug");
 		if (voxels.settings.debug)
-			voxels.DrawDebug(a_camera);
+			voxels.DrawDebug(a_camera, a_stereo);
 		const auto& field = WindField::GetSingleton();
 		if (forceDebug && field.Ready()) {
 			std::array<ID3D11ShaderResourceView*, VoxelClipmap::kCascadeCount> views{};
@@ -139,7 +139,7 @@ namespace ScreenSpacePhysicalParticles
 				views[i] = field.SRV(i);
 				cascades[i] = field.Cascade(i);
 			}
-			voxels.DrawForceDebug(views, cascades, forceDebugOpacity, field.settings.maximumSpeed, a_camera);
+			voxels.DrawForceDebug(views, cascades, forceDebugOpacity, field.settings.maximumSpeed, a_camera, a_stereo);
 		}
 	}
 
