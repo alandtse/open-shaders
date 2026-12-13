@@ -680,11 +680,12 @@ jobs:
 
             # Tests that need hlslkit, pyfomod, cmake or Windows skip themselves when absent, so
             # discovery runs every test_*.py without a list.
-            - name: Install PyYAML
+            - name: Install Python test dependencies
               if: steps.check-python.outputs.skip != 'true'
               run: |
                   python3 -m venv "$RUNNER_TEMP/venv"
-                  "$RUNNER_TEMP/venv/bin/pip" install pyyaml
+                  hlslkit=$(grep -o 'git+https://github.com/alandtse/hlslkit.git@[0-9a-f]*' .github/actions/prepare-shaders/action.yml)
+                  "$RUNNER_TEMP/venv/bin/pip" install pyyaml "$hlslkit"
 
             - name: Run Python unit tests
               if: steps.check-python.outputs.skip != 'true'
