@@ -62,16 +62,6 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler)
 	return RawRaiseAt(worldPosition, raiseSampler, known);
 }
 
-float FlatSnowAt(float2 worldPosition, SamplerState raiseSampler)
-{
-	if (BlanketShape.x > 0.0 || Options.x <= 0.5)
-		return 0.0;
-	bool known;
-	float procedural;
-	RawRaiseAt(worldPosition, raiseSampler, known, procedural);
-	return procedural;
-}
-
 float RaiseAt(float2 worldPosition, SamplerState raiseSampler)
 {
 	return RawRaiseAt(worldPosition, raiseSampler) * RaiseFadeAt(worldPosition);

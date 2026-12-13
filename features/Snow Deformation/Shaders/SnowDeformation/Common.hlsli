@@ -251,15 +251,6 @@ float BlanketAt(float2 windowPosition)
 	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
 }
 
-// The hull shader needs potential height, or procedural holes lose tessellation.
-float BlanketPotentialAt(float2 windowPosition)
-{
-	float flatSnow;
-	float coverage;
-	float2 cellPosition;
-	return BlanketSampleAt(windowPosition, flatSnow, coverage, cellPosition) * BlanketFadeAt(windowPosition);
-}
-
 float2 SurfaceField(float2 windowPosition, SDMaterial material)
 {
 	float2 field = SampleField(windowPosition);
