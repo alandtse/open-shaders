@@ -20,7 +20,6 @@ struct DX12Control final : OverlayFeature
 	~DX12Control();
 	DX12Resources& Resources();
 	DX12NativeScene& Scene();
-	NativeLLF::LightingFeature& Lighting();
 	struct Settings
 	{
 		DX12::AdaptiveBudgetSettings Budget;
@@ -73,6 +72,7 @@ private:
 		Stopped
 	};
 	std::atomic<SessionState> session{ SessionState::Inactive };
+	NativeLLF::LightingFeature& Lighting();
 	void DrawSimpleSettings();
 	Settings settings;
 	struct Services;

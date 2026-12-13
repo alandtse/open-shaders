@@ -207,7 +207,6 @@ struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, 
 		bool ConsolidateInterior = true;
 	};
 
-	bool loaded = false;
 	void DrawSettings();
 	// Read-only preparation publication and residency display.
 	void DrawResourceStatus();

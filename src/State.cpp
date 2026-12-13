@@ -854,6 +854,8 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 					logger::info("Feature '{}' is disabled at boot.", featureName);
 				}
 			} catch (const std::exception& e) {
+				if (feature == &globals::features::dx12Control && !globals::features::dx12Control.UsesNativeLLF())
+					feature->loaded = false;
 				feature->failedLoadedMessage = feature->failedLoadedMessage.empty() ?
 				                                   (feature->GetDisplayName() + " failed to load. Check OpenShaders.log") :
 				                                   (feature->failedLoadedMessage + "\n" + feature->GetDisplayName() + " failed to load. Check OpenShaders.log");

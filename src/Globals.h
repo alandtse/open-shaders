@@ -142,7 +142,6 @@ namespace globals
 		extern HorizonFix horizonFix;
 		extern IBL ibl;
 		extern LightLimitFix lightLimitFix;
-		NativeLLF::LightingFeature& nativeLLF();
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;

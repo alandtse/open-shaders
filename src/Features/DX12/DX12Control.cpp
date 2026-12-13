@@ -43,7 +43,6 @@ namespace globals::features
 {
 	DX12Resources& dx12Resources() { return dx12Control.Resources(); }
 	DX12NativeScene& dx12NativeScene() { return dx12Control.Scene(); }
-	NativeLLF::LightingFeature& nativeLLF() { return dx12Control.Lighting(); }
 }
 
 bool DX12Control::HasAnyPendingRestart() const
@@ -148,18 +147,23 @@ void DX12Control::LoadSettings(json& input)
 	auto native = input.value("NativeLLF", json::object());
 	auto resources = input.value("Resources", json::object());
 	auto scene = input.value("NativeScene", json::object());
-	if (session.load(std::memory_order_acquire) == SessionState::Inactive) {
-		services = std::make_unique<Services>();
-		session.store(SessionState::Active, std::memory_order_release);
-	}
-	if (!IsActive())
+	const auto current = session.load(std::memory_order_acquire);
+	if (current == SessionState::Stopped)
 		return;
-	DX12::WorkloadBudget().Configure(settings.Budget);
-	Lighting().LoadSettings(native);
-	Resources().loaded = true;
-	Resources().LoadSettings(resources);
-	Scene().loaded = true;
-	Scene().LoadSettings(scene);
+	if (current == SessionState::Inactive) {
+		auto candidate = std::make_unique<Services>();
+		candidate->resources.LoadSettings(resources);
+		candidate->scene.LoadSettings(scene);
+		candidate->lighting.LoadSettings(native);
+		DX12::WorkloadBudget().Configure(settings.Budget);
+		services = std::move(candidate);
+		session.store(SessionState::Active, std::memory_order_release);
+	} else {
+		DX12::WorkloadBudget().Configure(settings.Budget);
+		Lighting().LoadSettings(native);
+		Resources().LoadSettings(resources);
+		Scene().LoadSettings(scene);
+	}
 }
 
 void DX12Control::SaveSettings(json& output)

@@ -901,7 +901,7 @@ namespace
 
 bool DX12Resources::IsActive() const
 {
-	return loaded && globals::features::dx12Control.IsActive() && !globals::game::isVR;
+	return globals::features::dx12Control.IsActive() && !globals::game::isVR;
 }
 
 DX12Resources::DX12Resources() = default;
@@ -1355,10 +1355,6 @@ void DX12Resources::DrawResourceStatus()
 
 void DX12Resources::LoadSettings(json& input)
 {
-	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR) {
-		loaded = false;
-		return;
-	}
 	const uint32_t requested = input.value("SubcellSize", DX12::kSubcellSizes.front());
 	const uint32_t selected = std::ranges::contains(DX12::kSubcellSizes, requested) ?
 	                              requested :

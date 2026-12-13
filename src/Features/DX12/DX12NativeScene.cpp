@@ -393,10 +393,6 @@ void DX12NativeScene::DrawShadowDiagnostic()
 
 void DX12NativeScene::LoadSettings(json& input)
 {
-	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR) {
-		loaded = false;
-		return;
-	}
 	const auto& profile = input;
 	rtShadowsOverdrive.store(profile.value("RTShadowsOverdrive", SettingsDefaults::overdrive), std::memory_order_relaxed);
 	staticLightGuides.store(profile.value("StaticLightGuides", SettingsDefaults::staticLightGuides), std::memory_order_relaxed);
@@ -438,7 +434,7 @@ bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
 
 bool DX12NativeScene::IsNativeFrameReady() const
 {
-	return runtime && loaded && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
+	return runtime && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
 	       !globals::features::dx12Resources().IsLoading() && globals::game::graphicsState &&
 	       nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
@@ -451,7 +447,7 @@ void DX12NativeScene::PostPostLoad()
 
 bool DX12NativeScene::CanPrepareNativeFrame() const
 {
-	return loaded && globals::features::dx12Control.IsActive() && AllowsNativeSceneWork() &&
+	return globals::features::dx12Control.IsActive() && AllowsNativeSceneWork() &&
 	       IsWorldCameraContext() && !globals::game::quitGame && !globals::features::dx12Resources().IsLoading() &&
 	       globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) && CanTraceNativeShadowsInCurrentCell();
 }
@@ -505,10 +501,10 @@ void DX12NativeScene::OnWorldCameraPublished()
 	} guard;
 	// Advance only native producers; unrelated feature hooks retain their original boundary.
 	if (preparedNativeFrame != frame) {
-		if (globals::features::dx12Resources().loaded)
+		if (globals::features::dx12Resources().IsActive())
 			globals::features::dx12Resources().PreShadowMaps();
 		PrepareNativeFrame();
-		if (!IsNativeFrameReady() || !globals::features::nativeLLF().loaded)
+		if (!IsNativeFrameReady())
 			return;
 		NativeLLF::Get().ObserveFrame(frame);
 		if (NativeLLF::Get().AcquireFrame(frame, false))
@@ -571,7 +567,7 @@ void DX12NativeScene::PreShadowMaps()
 	if (!runtime)
 		return;
 	ZoneScopedN("NativeLLF::PreShadowMapsBoundary");
-	if (loaded && !globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
+	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
 		renderOwnerThread.store(GetCurrentThreadId(), std::memory_order_release);
 	PrepareNativeFrame();
 }
@@ -612,7 +608,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		Guard(bool& value) : active(value) { active = true; }
 		~Guard() { active = false; }
 	} guard{ preparingNativeFrame };
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive()) {
+	if (globals::game::isVR || !globals::features::dx12Control.IsActive()) {
 		OnRuntimeDisabled();
 		return;
 	}
@@ -682,13 +678,13 @@ void DX12NativeScene::OnOpaqueRasterReady()
 
 void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 {
-	if (!runtime || !loaded || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF())
+	if (!runtime || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF())
 		return;
 	if (!globals::game::graphicsState || !globals::state || globals::state->isMapMenuOpen ||
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return;
-	if (!globals::features::nativeLLF().loaded || !IsNativeFrameReady())
+	if (!IsNativeFrameReady())
 		return;
 
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
@@ -775,7 +771,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
 	// Observe visible static geometry already drawn by the existing opaque render path. This does not change render-pass state or DX11 draw behavior.
-	if (!loaded || !globals::features::dx12Control.IsActive() || globals::game::isVR ||
+	if (!globals::features::dx12Control.IsActive() || globals::game::isVR ||
 		!pass || !pass->geometry ||
 		!IsNativeFrameReady() ||
 		!globals::state || globals::state->isMapMenuOpen ||
@@ -794,7 +790,7 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
 {
 	// Opaque render passes feed this bounded CPU-only capture path. No scene traversal, readback or GPU wait.
-	if (!loaded || globals::game::isVR || !globals::features::dx12Control.IsActive() ||
+	if (globals::game::isVR || !globals::features::dx12Control.IsActive() ||
 		!IsNativeFrameReady())
 		return;
 	ObserveRigidCasterReady(geometry, globals::game::graphicsState->GetFrameCount(), nullptr);

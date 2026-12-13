@@ -37,8 +37,6 @@ namespace DX12Native
 // Native primary DXR receiver and per-light surface visibility.
 struct DX12NativeScene final
 {
-	bool loaded = false;
-
 	void DrawSettings();
 	void DrawDevSettings();
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }

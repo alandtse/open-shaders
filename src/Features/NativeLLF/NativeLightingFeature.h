@@ -10,7 +10,6 @@ namespace NativeLLF
 	class LightingFeature final
 	{
 	public:
-		bool loaded = false;
 		void LoadSettings(json& input);
 		static void SaveSettings(json& output, const LightingFeature* instance);
 

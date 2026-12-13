@@ -43,11 +43,7 @@ namespace NativeLLF
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
 		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
-		loaded = globals::features::dx12Control.UsesNativeLLF();
-		if (loaded)
-			ApplySettings();
-		else
-			EnforceFixedSettings();
+		ApplySettings();
 	}
 
 	void LightingFeature::SaveSettings(json& output, const LightingFeature* instance)
