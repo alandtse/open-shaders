@@ -136,6 +136,7 @@ private:
 		const RE::Projectile& a_projectile) const;
 	void EmitCast(const PendingCast& a_cast) const;
 	void EmitImpact(const PendingImpact& a_impact);
+	void PublishHookSettings();
 	void SanitizeSettings();
 
 	Settings settings;
@@ -156,4 +157,7 @@ private:
 	std::atomic<std::uint64_t> flightWakeSamples{};
 	std::atomic<std::uint32_t> activeFlightWakes{};
 	std::atomic<float> lastFlightSpeed{};
+	std::atomic_bool enabledActive{};
+	std::atomic_bool physicalProjectilesActive{};
+	std::atomic_bool flightWakesActive{};
 };
