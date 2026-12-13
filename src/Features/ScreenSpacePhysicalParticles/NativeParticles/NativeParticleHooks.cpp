@@ -1,6 +1,7 @@
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Globals.h"
 #include "NativeParticles.h"
+#include "Utils/PerfUtils.h"
 
 #include <RE/N/NiPSysData.h>
 
@@ -8,6 +9,8 @@ namespace ScreenSpacePhysicalParticles
 {
 	struct NativeParticles::Hooks
 	{
+		static constexpr double kNanosecondsPerSecond = 1'000'000'000.0;
+
 		static void thunk(RE::NiParticleSystem* system, float time)
 		{
 			if (!globals::features::screenSpacePhysicalParticles.IsEnabled()) {
@@ -16,14 +19,12 @@ namespace ScreenSpacePhysicalParticles
 			}
 			auto& owner = GetSingleton();
 			const bool measuring = owner.measureHook.load(std::memory_order_relaxed);
-			const auto started = measuring ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+			const double startSeconds = measuring ? Util::GetNowSecs() : 0.0;
 			const SKSE::stl::scope_exit timing{ [&] {
 				if (!measuring)
 					return;
 				owner.measuredUpdates.fetch_add(1, std::memory_order_relaxed);
-				owner.updateNanoseconds.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
-													  std::chrono::steady_clock::now() - started)
-													  .count(),
+				owner.updateNanoseconds.fetch_add(static_cast<std::uint64_t>((Util::GetNowSecs() - startSeconds) * kNanosecondsPerSecond),
 					std::memory_order_relaxed);
 			} };
 			bool pendingBatch = false;
@@ -50,7 +51,7 @@ namespace ScreenSpacePhysicalParticles
 	{
 		if (Hooks::installed)
 			return;
-		(void)GetSingleton();
+		static_cast<void>(GetSingleton());
 		stl::write_vfunc<RE::NiParticleSystem, Hooks>();
 		Hooks::installed = true;
 		logger::info("[SSPP Native] System-update takeover hook installed");

@@ -9,11 +9,11 @@
 #include "RE/M/Main.h"
 #include "RE/T/TES.h"
 #include "Utils/MathUtils.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/StringUtils.h"
 
 #include <algorithm>
 #include <cfloat>
-#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <unordered_set>
@@ -112,7 +112,7 @@ void PhysicalLeaves::AddShedDisturbance(const float3& a_origin, float a_strength
 	if (pendingSheds.size() >= kMaxPendingSheds)
 		pendingSheds.erase(pendingSheds.begin());
 	pendingSheds.push_back({ a_origin, a_strength, a_maxDistance,
-		std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() });
+		Util::GetNowSecs() });
 }
 
 void PhysicalLeaves::StopAspenEmitters()
@@ -120,7 +120,7 @@ void PhysicalLeaves::StopAspenEmitters()
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	for (const auto& emitter : aspenEmitters)
 		if (emitter.handle.Valid())
-			(void)runtime.DestroyEmitter(emitter.handle);
+			static_cast<void>(runtime.DestroyEmitter(emitter.handle));
 	aspenEmitters.clear();
 	aspenCells.clear();
 	aspenCell = 0;
@@ -160,7 +160,7 @@ void PhysicalLeaves::UpdateAspenEmitters()
 	}
 	const bool reselect = RefreshAspenEmitters(active, activeCount);
 	const auto position = player->GetPosition();
-	const auto nowSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	const auto nowSeconds = Util::GetNowSecs();
 	const auto selected = UpdateAspenEmitterSet(position, reselect, nowSeconds);
 	UpdateAspenShedding(position, selected, cell, nowSeconds);
 	aspenDirty = false;
@@ -193,7 +193,7 @@ bool PhysicalLeaves::RefreshAspenEmitters(const std::array<RE::TESObjectCELL*, 9
 		const auto reference = emitter.reference.get();
 		if (!inGrid(emitter.cellID) || !reference) {
 			if (emitter.handle.Valid())
-				(void)runtime.DestroyEmitter(emitter.handle);
+				static_cast<void>(runtime.DestroyEmitter(emitter.handle));
 			reselect = true;
 			return true;
 		}
@@ -498,7 +498,7 @@ bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree)
 	const auto& a_emitter = a_tree.desc;
 	if (canopyHistoryTemplate == kInvalidRoute)
 		return true;
-	const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	const auto now = Util::GetNowSecs();
 	const auto groundCover = groundCoverTimes.find(a_emitter.seed);
 	if (groundCover != groundCoverTimes.end() && now - groundCover->second.seconds < kGroundCoverLifetimeSeconds)
 		return true;

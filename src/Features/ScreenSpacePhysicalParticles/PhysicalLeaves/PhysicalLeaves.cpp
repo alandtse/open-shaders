@@ -480,7 +480,7 @@ void PhysicalLeaves::ConfigureSharedRuntime()
 	CollisionRuleGPU actorRule{};
 	actorRule.response = static_cast<std::uint32_t>(CollisionResponse::kBounce);
 	runtime.SetCollisionRule(sharedSimulationProfile, CollisionChannel::kPlayer, actorRule);
-	(void)runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumLeaves);
+	static_cast<void>(runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumLeaves));
 
 	ParticleTemplateGPU particleTemplate{};
 	particleTemplate.simulationProfile = sharedSimulationProfile;
@@ -599,7 +599,7 @@ void PhysicalLeaves::ResetSharedRuntimeState()
 	StopAspenEmitters();
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	if (sharedOwnerFeature != ScreenSpacePhysicalParticles::Core::kInvalidRoute)
-		(void)runtime.RequestFeatureDrain(sharedOwnerFeature);
+		static_cast<void>(runtime.RequestFeatureDrain(sharedOwnerFeature));
 	ResetSharedClientState();
 }
 
@@ -755,7 +755,7 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 void PhysicalLeaves::EarlyPrepass()
 {
 	if (debugLeafFieldRequested.exchange(false))
-		(void)QueueDebugLeafField();
+		static_cast<void>(QueueDebugLeafField());
 	if (!globals::features::screenSpacePhysicalParticles.IsEnabled() || !settings.aspenEnabled) {
 		if (leavesActive || !aspenEmitters.empty())
 			ResetSharedRuntimeState();

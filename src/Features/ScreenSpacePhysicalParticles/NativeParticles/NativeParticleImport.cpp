@@ -1,10 +1,10 @@
 #include "NativeParticles.h"
 #include "Utils/MathUtils.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/StringUtils.h"
 
 #include <RE/N/NiPSysData.h>
 #include <RE/N/NiPSysGravityModifier.h>
-#include <chrono>
 #include <random>
 
 // Engine particle update multiplies drag strength by 30 and planar gravity by 1.6.
@@ -15,6 +15,9 @@ namespace ScreenSpacePhysicalParticles
 		constexpr float kUnboundedDragRange = 1e20F;
 		constexpr float kDragTensorTolerance = 0.001F;
 		constexpr float kAtlasBoundsTolerance = 1.001F;
+		constexpr double kNanosecondsPerSecond = 1'000'000'000.0;
+		constexpr double kTraceWindowSeconds = 1.0;
+		constexpr double kTraceRepeatSeconds = 5.0;
 
 		template <class T>
 		T Read(const void* object, std::size_t offset)
@@ -32,14 +35,14 @@ namespace ScreenSpacePhysicalParticles
 			{
 				const void* system{};
 				const char* reason{};
-				std::chrono::steady_clock::time_point next{};
+				double nextSeconds{};
 			};
 			static thread_local std::array<Entry, 128> recent{};
-			static thread_local std::chrono::steady_clock::time_point window{};
+			static thread_local double windowSeconds{};
 			static thread_local unsigned samples{};
-			const auto now = std::chrono::steady_clock::now();
-			if (now >= window) {
-				window = now + std::chrono::seconds(1);
+			const double now = Util::GetNowSecs();
+			if (now >= windowSeconds) {
+				windowSeconds = now + kTraceWindowSeconds;
 				samples = 0;
 			}
 			if (samples == 16)
@@ -47,9 +50,9 @@ namespace ScreenSpacePhysicalParticles
 			const auto hash = (reinterpret_cast<std::uintptr_t>(&system) >> 4) ^
 			                  (reinterpret_cast<std::uintptr_t>(reason) >> 3);
 			auto& entry = recent[hash % recent.size()];
-			if (entry.system == &system && entry.reason == reason && now < entry.next)
+			if (entry.system == &system && entry.reason == reason && now < entry.nextSeconds)
 				return false;
-			entry = { &system, reason, now + std::chrono::seconds(5) };
+			entry = { &system, reason, now + kTraceRepeatSeconds };
 			++samples;
 			auto* property = netimmerse_cast<RE::BSEffectShaderProperty*>(system.GetGeometryRuntimeData().shaderProperty.get());
 			auto* material = property ? property->GetMaterial() : nullptr;
@@ -398,11 +401,11 @@ namespace ScreenSpacePhysicalParticles
 	void NativeParticles::Capture(RE::NiParticleSystem* system)
 	{
 		const bool measuring = measureHook.load(std::memory_order_relaxed);
-		const auto started = measuring ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-		const SKSE::stl::scope_exit timing{ [&, started] {
+		const double startSeconds = measuring ? Util::GetNowSecs() : 0.0;
+		const SKSE::stl::scope_exit timing{ [&, startSeconds] {
 			if (!measuring)
 				return;
-			const auto elapsed = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+			const auto elapsed = static_cast<std::uint64_t>((Util::GetNowSecs() - startSeconds) * kNanosecondsPerSecond);
 			hookCalls.fetch_add(1, std::memory_order_relaxed);
 			hookNanoseconds.fetch_add(elapsed, std::memory_order_relaxed);
 			auto maximum = hookMaximum.load(std::memory_order_relaxed);
@@ -450,10 +453,10 @@ namespace ScreenSpacePhysicalParticles
 			TraceCapture(system, "no importable particle lifetime");
 			return false;
 		}
-		const auto describeStart = measuring ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+		const double describeStartSeconds = measuring ? Util::GetNowSecs() : 0.0;
 		const bool described = Describe(system, material, physics, texture, palette);
 		if (measuring)
-			describedNanoseconds.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - describeStart).count(), std::memory_order_relaxed);
+			describedNanoseconds.fetch_add(static_cast<std::uint64_t>((Util::GetNowSecs() - describeStartSeconds) * kNanosecondsPerSecond), std::memory_order_relaxed);
 		if (!described) {
 			++rejected;
 			return false;
