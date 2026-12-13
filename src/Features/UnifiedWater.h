@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "OverlayFeature.h"
 #include "UnifiedWater/Flowmap.h"
 #include "UnifiedWater/WaterCache.h"
@@ -107,8 +107,9 @@ struct UnifiedWater : OverlayFeature
 		static bool Register();
 	};
 
-	/** @brief Draws the flowmap and water cache regeneration buttons. */
-	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	/** @brief Draws flowmap and water-cache regeneration controls. */
+	virtual void DrawDebugSection() override;
 
 	/** @brief Draws the debug overlay showing water cache build progress. */
 	virtual void DrawOverlay() override;
@@ -120,14 +121,20 @@ struct UnifiedWater : OverlayFeature
 
 	virtual bool IsCore() const override { return true; }
 	virtual bool SupportsVR() override { return true; }
+	bool UsesMainSettings() const override { return false; }
 
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
+	/** @brief Reports whether generated water can be used. */
+	json GetDiagnostics() override;
+
 private:
 	RE::NiPointer<RE::BSTriShape> waterMesh;
-	Flowmap* flowmap = nullptr;
-	WaterCache* waterCache = nullptr;
+	uint64_t loadOrderHash = 0;
+	Flowmap flowmap;
+	WaterCache waterCache;
+	std::atomic_bool waterDataReady{ false };
 
 	RE::NiPointer<RE::NiNode>* gWaterLOD = nullptr;
 	RE::NiPointer<RE::NiSourceTexture>* gFlowMapSourceTex = nullptr;
@@ -139,10 +146,10 @@ private:
 	std::atomic_bool exteriorWorldspaceActive{ false };
 	std::atomic_bool mapMenuOpen{ false };
 
-	void SetFlowmapTex() const;
-	/** @brief Returns whether the water mesh and cache built in DataLoaded are available; hooks installed in PostPostLoad run before it and survive its failure paths. */
+	void SetFlowmapTex(const RE::NiPointer<RE::NiSourceTexture>& tex) const;
+	/** @brief Returns whether DataLoaded published validated water resources for hooks and shaders. */
 	bool IsWaterDataReady() const;
 	bool IsExteriorWorldspaceActive() const;
 	void UpdateWaterLODCull() const;
-	static bool LoadOrderChanged();
+	static bool LoadOrderChanged(uint64_t& hash);
 };

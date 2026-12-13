@@ -44,10 +44,11 @@ static const int binaryIterations = ceil(log2(iterations));
 
 static const float rayLength = 1.0;
 static const float skyDepth = 1.0 - 1e-6;
+static const float nativeReflectionDepth = 0.9999;
 #	ifdef UNIFIED_WATER
 static const float maxValidDepth = skyDepth;
 #	else
-static const float maxValidDepth = 0.9999;
+static const float maxValidDepth = nativeReflectionDepth;
 #	endif
 
 #	if defined(VR)
@@ -104,20 +105,14 @@ static const float maxOriginDepth = HorizonFix::SkyDepthThreshold;
 static const float maxOriginDepth = maxValidDepth;
 #	endif
 
-/**
- * @brief Whether a ray sample can never be a hit, so the march passes over it
- *
- * Depths between maxValidDepth and the sky are skipped. With Unified Water and HorizonFix, water pixels are
- * skipped too: a ray leaving the water surface upward cannot hit water, and the colour this pass samples at a
- * water pixel is whatever was behind the water. Behind the game's water that is seabed, but behind HorizonFix's
- * far water it is the sky, which a hit would reflect as bright patches the game's own water never shows.
- */
+/** Skip the sky behind HorizonFix water only in the extended reflection range. */
 bool IsSkippedSample(float depth, float2 sampleUV, uint eyeIndex, uint2 textureDimensions)
 {
 	if (depth > maxValidDepth && depth <= skyDepth)
 		return true;
 #	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
-	// The water mask the origin test below reads: z is set on water pixels only
+	if (depth <= nativeReflectionDepth || depth > HorizonFix::SkyDepthThreshold)
+		return false;
 	return NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
 #	else
 	return false;
