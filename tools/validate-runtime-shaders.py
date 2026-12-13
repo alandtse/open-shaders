@@ -2,8 +2,7 @@
 """Compile every shader the plugin builds at runtime through Util::CompileShader or the standalone queue.
 
 A runtime compile failure only disables its feature and logs an error, so this runs the same compiles offline:
-each shader with no global defines, with Linear Lighting, and with Linear Lighting plus ACEScg, the
-global defines Util::CompileShader can add (LinearLighting::GetCommonShaderDefines).
+each shader with and without REVERSE_Z, which Util::CompileShader adds while that feature is active.
 Variants whose defines C++ builds dynamically come from .github/configs/runtime-shader-variants.json.
 
 Usage:
@@ -29,11 +28,7 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
-GLOBAL_VARIANTS = {
-    "base": [],
-    "ll": ["ENABLE_LL", "CS_GAME_GAMMA=1.6"],
-    "ll+acescg": ["ENABLE_LL", "CS_GAME_GAMMA=1.6", "ENABLE_ACESCG"],
-}
+GLOBAL_VARIANTS = {"base": [], "reverse-z": ["REVERSE_Z"]}
 SUFFIX_PROFILES = [
     (".cs.hlsl", "cs_5_0"), ("CS.hlsl", "cs_5_0"),
     (".ps.hlsl", "ps_5_0"), ("PS.hlsl", "ps_5_0"),
