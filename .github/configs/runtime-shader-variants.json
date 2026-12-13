@@ -261,6 +261,34 @@
             { "entry": "CS_FarGather", "defines": ["GATHER_RING_COUNT=5"] },
             { "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=4"] },
             { "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=5"] }
+        ],
+        "ScreenSpacePhysicalParticles/Actors/ActorCoatings.hlsl": [
+            { "profile": "cs_5_0", "entry": "Age", "defines": ["AGE=1"] }
+        ],
+        "ScreenSpacePhysicalParticles/Actors/ActorLookup.hlsl": [
+            { "profile": "cs_5_0", "entry": "Paint", "defines": ["PAINTLOOKUP=1"] },
+            { "profile": "gs_5_0", "entry": "CaptureGS", "defines": ["LOOKUPGS=1"] },
+            { "profile": "ps_5_0", "entry": "CapturePS", "defines": ["LOOKUPPS=1"] }
+        ],
+        "ScreenSpacePhysicalParticles/Core/ParticleDebug.hlsl": [
+            { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
+            { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] }
+        ],
+        "ScreenSpacePhysicalParticles/OrthographicHeightCapture.hlsl": [
+            { "profile": "vs_5_0", "entry": "main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "main", "defines": [] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["WATER_TERRAIN_VSHADER"] },
+            { "profile": "vs_5_0", "entry": "main", "defines": ["WATER_VSHADER"] },
+            { "profile": "ps_5_0", "entry": "main", "defines": ["WATER_PSHADER"] }
+        ],
+        "ScreenSpacePhysicalParticles/OrthographicHeightUpdate.hlsl": [
+            { "profile": "cs_5_0", "entry": "ScrollMain", "defines": [] },
+            { "profile": "gs_5_0", "entry": "Main", "defines": ["GSHADER=1"] }
+        ],
+        "ScreenSpacePhysicalParticles/RadialDepthCapture.hlsl": [
+            { "profile": "vs_5_0", "entry": "main", "defines": [] },
+            { "profile": "gs_5_0", "entry": "main", "defines": ["GSHADER"] },
+            { "profile": "cs_5_0", "entry": "main", "defines": ["CONVERTCS"] }
         ]
     },
     "skip": {

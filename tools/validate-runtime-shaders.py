@@ -27,7 +27,7 @@ SPEC = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tool
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
-STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
+STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "gs": "GEOMETRYSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
 GLOBAL_VARIANTS = {"base": [], "reverse-z": ["REVERSE_Z"], "vr": ["VR"], "vr+reverse-z": ["VR", "REVERSE_Z"]}
 SUFFIX_PROFILES = [
     (".cs.hlsl", "cs_5_0"), ("CS.hlsl", "cs_5_0"),
