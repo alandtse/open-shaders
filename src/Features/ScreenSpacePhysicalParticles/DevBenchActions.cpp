@@ -17,6 +17,8 @@ namespace
 	using ScreenSpacePhysicalParticles::Core::ParticleRuntime;
 
 	constexpr std::uint32_t kMaxReorderInterval = 64;
+	// The nativeExperiment command and nativeStatus query both run on the render thread.
+	json lastNativeExperiment;
 
 	json ParticleStats()
 	{
@@ -127,12 +129,14 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 		"Native particle wind samples: per system world positions, sampled grid velocity, time steps and velocity before and after each wind modifier, plus whether sampling and the directional debug force are on.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().Experiment(json::object()); });
 	FEATURE_COMMAND("nativeExperiment",
-		"Session-only native particle import experiments. Args follow the action schema: action (controls, spawn, play, stopEmission, duration, move, clear, impacts, impact) and its parameters; spawn is capped at 16 per request and 64 active test effects. Read results with nativeStatus. Never saves settings.",
-		[](Feature*, const json& args) { ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment(args); });
+		"Session-only native particle import experiments. Args follow the action schema: action (controls, spawn, play, stopEmission, duration, move, clear, impacts, impact) and its parameters; spawn is capped at 16 per request and 64 active test effects. nativeStatus returns the last result as lastAction. Never saves settings.",
+		[](Feature*, const json& args) { lastNativeExperiment = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment(args); });
 	FEATURE_QUERY("nativeStatus",
 		"Native particle import admission, hook timings and asynchronous GPU counts. Args: details (bool) adds materials, native particle samples and lifetime ranges.",
 		[](const Feature*, const json& args) -> json {
-			return ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment({ { "action", "status" }, { "details", args.value("details", false) } });
+			auto status = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment({ { "action", "status" }, { "details", args.value("details", false) } });
+			status["lastAction"] = lastNativeExperiment;
+			return status;
 		});
 #endif
 }

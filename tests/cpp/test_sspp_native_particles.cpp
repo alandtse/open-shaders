@@ -6,6 +6,7 @@
 #include <random>
 #include <vector>
 
+#include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleAtlas.h"
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleCurves.h"
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleLease.h"
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleLifetime.h"
@@ -143,4 +144,39 @@ TEST_CASE("Native leases protect queued and live imports", "[sspp][native]")
 TEST_CASE("Native PackRGB round-trips opaque white", "[sspp][native]")
 {
 	CHECK(unsigned(float(Native::PackRGB({ 1, 1, 1, 1 }))) == 0xFFFFFFU);
+}
+
+TEST_CASE("Native atlas transforms rectangles and rejects non-finite input", "[sspp][native]")
+{
+	std::array<float, 4> rect{ .25F, .5F, .125F, .25F };
+	CHECK(Native::TransformAtlasRect(rect, { .5F, 0, 2, 4 }));
+	CHECK(rect == std::array<float, 4>{ 1, 1, .5F, 1 });
+	CHECK_FALSE(Native::TransformAtlasRect(rect, { std::numeric_limits<float>::quiet_NaN(), 0, 1, 1 }));
+}
+
+TEST_CASE("Native atlas frames play once and then loop", "[sspp][native]")
+{
+	const Native::AtlasAnimation animation{ 1, 7, 4, 0 };
+	std::uint32_t atlasAlpha = 2, atlasState = 0;
+	REQUIRE(Native::SnapshotAtlasAnimation(animation, 20U << 16, 0, atlasAlpha, atlasState));
+	CHECK((atlasAlpha & 65535U) == 2U);
+	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, 0) == 2U);
+	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, .25F) == 7U);
+	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, .3F) == 4U);
+	CHECK(Native::EvaluateAtlasFrame({}, atlasAlpha, atlasState, 1) == 2U);
+	CHECK_FALSE(Native::SnapshotAtlasAnimation(animation, 65535U, 0, atlasAlpha, atlasState));
+}
+
+TEST_CASE("Native atlas descriptors outside the atlas are rejected", "[sspp][native]")
+{
+	std::array<std::byte, 0x30 + 7 * sizeof(float)> modifier{};
+	const auto read = [&](std::array<float, 7> fields) {
+		std::memcpy(modifier.data() + 0x30, fields.data(), sizeof(fields));
+		Native::AtlasAnimation result;
+		return Native::ReadAtlasAnimation(modifier.data(), 16, result);
+	};
+	CHECK(read({ 0, 0, 15, 0, 0, 30, 0 }));
+	CHECK_FALSE(read({ 0, 0, 16, 0, 0, 30, 0 }));
+	CHECK_FALSE(read({ 8, 0, 4, 0, 0, 30, 0 }));
+	CHECK_FALSE(read({ 0, 0, 15, 0, 0, -1, 0 }));
 }

@@ -204,9 +204,22 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 {
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	auto* device = globals::d3d::device;
-	if (!device || !globals::d3d::context || !runtime.Ready())
+	if (rendererFailed || !device || !globals::d3d::context || !runtime.Ready())
 		return;
 
+	try {
+		CreateSharedGraphicsResources(device);
+		rendererFailed = !HasSharedResources();
+		if (rendererFailed)
+			logger::error("[PhysicalLeaves] Renderer resources are incomplete; leaves stay off until shaders are reloaded");
+	} catch (const std::exception& error) {
+		rendererFailed = true;
+		logger::error("[PhysicalLeaves] Renderer setup failed: {}", error.what());
+	}
+}
+
+void PhysicalLeaves::CreateSharedGraphicsResources(ID3D11Device* a_device)
+{
 	if (!renderCB) {
 		renderCB = std::make_unique<ConstantBuffer>(
 			ConstantBufferDesc<RenderCB>(), "PhysicalLeaves::SharedRenderCB");
@@ -215,7 +228,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 	if (!leafTextureSRV) {
 		winrt::com_ptr<ID3D11Texture2D> texture;
 		const auto textureResult = Util::LoadTextureFromFile(
-			device, "Data\\Shaders\\PhysicalLeaves\\fxaspenleafanim.dds",
+			a_device, "Data\\Shaders\\PhysicalLeaves\\fxaspenleafanim.dds",
 			texture.put(), leafTextureSRV.put());
 		if (FAILED(textureResult)) {
 			logger::error(
@@ -233,7 +246,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 			winrt::com_ptr<ID3D11Texture2D> texture;
 			winrt::com_ptr<ID3D11ShaderResourceView> loaded;
 			if (std::filesystem::exists(path) &&
-				SUCCEEDED(Util::LoadTextureFromFile(device, path, texture.put(), loaded.put()))) {
+				SUCCEEDED(Util::LoadTextureFromFile(a_device, path, texture.put(), loaded.put()))) {
 				Util::SetResourceName(texture.get(), "%s", a_resourceName);
 				Util::SetResourceName(loaded.get(), "%s SRV", a_resourceName);
 				a_srv = std::move(loaded);
@@ -242,7 +255,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 				loadedCompanions += a_fileName;
 				return true;
 			}
-			a_srv = CreateLeafConstantTexture(device, a_default, a_resourceName);
+			a_srv = CreateLeafConstantTexture(a_device, a_default, a_resourceName);
 			return false;
 		};
 		bool normalFromFile = false;
@@ -264,7 +277,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, leafSampler.put()));
+		DX::ThrowIfFailed(a_device->CreateSamplerState(&samplerDesc, leafSampler.put()));
 		Util::SetResourceName(leafSampler.get(), "PhysicalLeaves::SharedLeafSampler");
 	}
 	if (!blendState) {
@@ -277,13 +290,13 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
 		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
+		DX::ThrowIfFailed(a_device->CreateBlendState(&blendDesc, blendState.put()));
 		Util::SetResourceName(blendState.get(), "PhysicalLeaves::SharedBlendState");
 	}
 	if (!restingBlendState) {
 		D3D11_BLEND_DESC blendDesc{};
 		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, restingBlendState.put()));
+		DX::ThrowIfFailed(a_device->CreateBlendState(&blendDesc, restingBlendState.put()));
 		Util::SetResourceName(restingBlendState.get(), "PhysicalLeaves::RestingBlendState");
 	}
 	if (!depthState) {
@@ -291,7 +304,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 		depthDesc.DepthEnable = true;
 		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 		depthDesc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthDesc, depthState.put()));
+		DX::ThrowIfFailed(a_device->CreateDepthStencilState(&depthDesc, depthState.put()));
 		Util::SetResourceName(depthState.get(), "PhysicalLeaves::SharedDepthState");
 	}
 	if (!rasterizerState) {
@@ -299,7 +312,7 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 		rasterDesc.FillMode = D3D11_FILL_SOLID;
 		rasterDesc.CullMode = D3D11_CULL_NONE;
 		rasterDesc.DepthClipEnable = true;
-		DX::ThrowIfFailed(device->CreateRasterizerState(
+		DX::ThrowIfFailed(a_device->CreateRasterizerState(
 			&rasterDesc, rasterizerState.put()));
 		Util::SetResourceName(
 			rasterizerState.get(), "PhysicalLeaves::SharedRasterizerState");
@@ -356,6 +369,11 @@ bool PhysicalLeaves::SharedRendererReady() const noexcept
 {
 	if (!globals::features::screenSpacePhysicalParticles.IsEnabled() || !settings.aspenEnabled)
 		return false;
+	return HasSharedResources();
+}
+
+bool PhysicalLeaves::HasSharedResources() const noexcept
+{
 	return renderCB && leafTextureSRV && leafSampler && sharedVertexShader &&
 	       sharedPixelShader && sharedRestingPixelShader &&
 	       blendState && restingBlendState && depthState && rasterizerState;
@@ -595,6 +613,7 @@ void PhysicalLeaves::ResetSharedClientState()
 	lastPlayerSampleSeconds = -1.0;
 	aspenDirty = true;
 	sharedConfigured = false;
+	leavesActive = false;
 	lastWorldspaceKey = 0U;
 	debugLeafFieldSpawnCount = 0U;
 	debugLeafFieldSequence = 0U;
@@ -715,11 +734,8 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 		leafTextureSRV.get(), leafNormalSRV.get(), leafRoughnessSRV.get()
 	};
 	context->PSSetShaderResources(2, 3, leafTextures);
-	if (globals::features::ibl.loaded && globals::features::ibl.envIBLTexture && globals::features::ibl.skyIBLTexture) {
-		auto& ibl = globals::features::ibl;
-		ID3D11ShaderResourceView* textures[]{ ibl.envIBLTexture->srv.get(), ibl.skyIBLTexture->srv.get() };
-		context->PSSetShaderResources(76, 2, textures);
-	}
+	if (globals::features::ibl.loaded)
+		globals::features::ibl.BindDynamicTextures(context);
 	if (globals::features::skylighting.loaded)
 		globals::features::skylighting.BindProbeResources(context);
 	ID3D11SamplerState* sampler = leafSampler.get();
@@ -741,7 +757,7 @@ void PhysicalLeaves::EarlyPrepass()
 	if (debugLeafFieldRequested.exchange(false))
 		(void)QueueDebugLeafField();
 	if (!globals::features::screenSpacePhysicalParticles.IsEnabled() || !settings.aspenEnabled) {
-		if (sharedConfigured || !aspenEmitters.empty())
+		if (leavesActive || !aspenEmitters.empty())
 			ResetSharedRuntimeState();
 		return;
 	}
@@ -767,13 +783,20 @@ void PhysicalLeaves::EarlyPrepass()
 
 	if (!SharedRendererReady())
 		SetupSharedGraphicsResources();
+	if (rendererFailed) {
+		if (leavesActive)
+			ResetSharedRuntimeState();
+		return;
+	}
 	if (!sharedConfigured)
 		ConfigureSharedRuntime();
+	leavesActive = true;
 	UpdateAspenEmitters();
 }
 
 void PhysicalLeaves::ClearShaderCache()
 {
+	rendererFailed = false;
 	sharedVertexShader = nullptr;
 	sharedPixelShader = nullptr;
 	sharedRestingPixelShader = nullptr;
@@ -805,7 +828,7 @@ void PhysicalLeaves::DrawSettings()
 		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.total_leaf_lifetime", "Total leaf lifetime"), &settings.particleLifetime, 1.0F, 120.0F, "%.1f s");
 		Util::AddTooltip(T(
 			"feature.physical_leaves.lifetime_tooltip",
-			"Seconds from birth through flight, ground rest and water drift."));
+			"Seconds from birth through flight, ground rest and water drift. Ground cover laid under trees lasts ten minutes."));
 		UI::Checkbox(T("feature.physical_leaves.procedural_leaf_detail", "Procedural leaf detail"), &settings.proceduralLeafDetail);
 		Util::AddTooltip(T("feature.physical_leaves.procedural_leaf_detail_tooltip", "Adds crinkle, cupping and colour mottling to leaves when the leaf atlas has no normal or roughness maps."));
 		if (UI::Checkbox(T("feature.physical_leaves.continuous_fall_debug", "Continuous fall (debug)"), &settings.continuousFall))
@@ -840,8 +863,12 @@ void PhysicalLeaves::DrawSettings()
 		int groundLeaves = static_cast<int>(settings.groundLeavesPerTree);
 		ImGui::TextWrapped("%s", T("feature.physical_leaves.ground_leaves_per_tree", "Ground leaves per tree"));
 		ImGui::SetNextItemWidth(-1);
-		if (UI::SliderInt("##GroundLeaves", &groundLeaves, 0, 1500, "%d", ImGuiSliderFlags_AlwaysClamp))
+		if (UI::SliderInt("##GroundLeaves", &groundLeaves, 0, 1500, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+			if (settings.groundLeavesPerTree == 0U)
+				for (auto& emitter : aspenEmitters)
+					emitter.historyPending = true;
 			settings.groundLeavesPerTree = static_cast<std::uint32_t>(groundLeaves);
+		}
 		Util::AddTooltip(T("feature.physical_leaves.ground_leaves_per_tree_tooltip", "Leaves each tree lays on the ground once per visit, scaled by tree height."));
 		int maxLeaves = static_cast<int>(settings.maximumLeaves);
 		ImGui::TextWrapped("%s", T("feature.physical_leaves.maximum_live_leaves", "Maximum live leaves"));

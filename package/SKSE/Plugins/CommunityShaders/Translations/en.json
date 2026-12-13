@@ -2936,7 +2936,7 @@
     "feature.physical_leaves.history_diagnostics": "Grounded-history samples requested: %llu (missing heightfield samples are skipped)",
     "feature.physical_leaves.leaf_range": "Leaf range (m)",
     "feature.physical_leaves.leaf_range_tooltip": "Trees farther than this horizontal distance from the player drop no leaves and release their emitters.",
-    "feature.physical_leaves.lifetime_tooltip": "Seconds from birth through flight, ground rest and water drift.",
+    "feature.physical_leaves.lifetime_tooltip": "Seconds from birth through flight, ground rest and water drift. Ground cover laid under trees lasts ten minutes.",
     "feature.physical_leaves.mass_per_area": "Mass per area",
     "feature.physical_leaves.maximum_live_leaves": "Maximum live leaves",
     "feature.physical_leaves.maximum_tree_emitters": "Maximum tree emitters",

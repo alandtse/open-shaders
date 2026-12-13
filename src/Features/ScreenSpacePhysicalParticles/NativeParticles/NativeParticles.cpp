@@ -73,12 +73,13 @@ namespace ScreenSpacePhysicalParticles
 		if (!constants)
 			constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc(64), "SSPP.NativeFrame");
 		if (!importBuffer) {
-			importBuffer = std::make_unique<Buffer>(StructuredBufferDesc<Particle>(Native::kPendingLimit, false, true), nullptr, "SSPP.NativeImports");
+			auto buffer = std::make_unique<Buffer>(StructuredBufferDesc<Particle>(Native::kPendingLimit, false, true), nullptr, "SSPP.NativeImports");
 			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_UNKNOWN;
 			view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 			view.Buffer.NumElements = Native::kPendingLimit;
-			importBuffer->CreateSRV(view);
+			buffer->CreateSRV(view);
+			importBuffer = std::move(buffer);
 		}
 		for (unsigned i = 0; i < 4; ++i)
 			if (!blend[i]) {

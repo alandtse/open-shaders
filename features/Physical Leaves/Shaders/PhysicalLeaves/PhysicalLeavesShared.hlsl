@@ -329,8 +329,6 @@ float4 PSMain(VertexOutput input) :
 	float3 leafTint = lerp(LEAF_TINT_WARM, LEAF_TINT_COOL, input.Variation.z);
 	leafAlbedo = Color::Albedo(Color::DiffuseToWorking(saturate(leaf.rgb * leafTint)));
 	float2 tangentNormalXY = LeafNormal.SampleLevel(LeafSampler, atlasUV, mip).xy * 2.0f - 1.0f;
-	if (input.Variation.y > 0.5f)
-		tangentNormalXY.x = -tangentNormalXY.x;
 	leafNormalTangent = float3(tangentNormalXY,
 		sqrt(saturate(1.0f - dot(tangentNormalXY, tangentNormalXY))));
 	leafRoughness = saturate(LeafRoughness.SampleLevel(LeafSampler, atlasUV, mip).r);
@@ -344,6 +342,8 @@ float4 PSMain(VertexOutput input) :
 		float mottle = LeafDetailNoise(input.TexCoord * LEAF_PROC_MOTTLE_FREQ + input.Variation.zw * 21.0f, layer + 9.1f);
 		leafAlbedo *= 1.0f + (mottle - 0.5f) * LEAF_PROC_MOTTLE;
 	}
+	if (input.Variation.y > 0.5f)
+		leafNormalTangent.x = -leafNormalTangent.x;
 	float3 view = normalize(-input.WorldPosition);
 #	if defined(DEFERRED_RESTING)
 	float coverageNoise = Random::InterleavedGradientNoise(

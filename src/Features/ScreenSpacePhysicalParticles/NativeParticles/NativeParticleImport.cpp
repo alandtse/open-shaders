@@ -221,7 +221,9 @@ namespace ScreenSpacePhysicalParticles
 			const auto function = (alpha->alphaFlags >> 10) & 7;
 			if (function != 4 && function != 6)
 				return TraceCapture(system, "unsupported alpha-test function");
-			out.alphaThreshold = (alpha->alphaThreshold + (function == 4 ? 0.5F : 0.0F)) / 255.0F;
+			const float threshold = alpha->alphaThreshold / 255.0F;
+			// The shader keeps alpha >= threshold, so a strict test needs the next value up.
+			out.alphaThreshold = function == 4 ? std::nextafter(threshold, 2.0F) : threshold;
 		}
 		out.atlas[0] = float4{ 0, 1, 0, 1 };
 		if (data.subTextureOffsetsCount) {
@@ -548,14 +550,32 @@ namespace ScreenSpacePhysicalParticles
 		for (; slot < slots.size(); ++slot)
 			if (slots[slot].occupied && slots[slot].texture.get() == texture && slots[slot].palette.get() == palette && std::memcmp(&slots[slot].material, &material, sizeof(material)) == 0)
 				break;
-		if (slot == slots.size()) {
+		const bool newMaterial = slot == slots.size();
+		if (newMaterial)
 			for (slot = 0; slot < slots.size() && slots[slot].occupied; ++slot) {}
-			if (slot == slots.size()) {
-				++materialFull;
-				lock.unlock();
-				TraceCapture(system, "material cache full");
-				return;
+		unsigned profile = static_cast<unsigned>(physicsSlots.size());
+		const auto [profileBegin, profileEnd] = physicsLookup.equal_range(physicsHash);
+		for (auto it = profileBegin; it != profileEnd; ++it)
+			if (std::memcmp(&physicsSlots[it->second].profile, &physics, sizeof(physics)) == 0) {
+				profile = it->second;
+				break;
 			}
+		const bool newProfile = profile == physicsSlots.size();
+		if (newProfile)
+			for (profile = 0; profile < physicsSlots.size() && physicsSlots[profile].occupied; ++profile) {}
+		if (slot == slots.size()) {
+			++materialFull;
+			lock.unlock();
+			TraceCapture(system, "material cache full");
+			return;
+		}
+		if (profile == physicsSlots.size()) {
+			++physicsFull;
+			lock.unlock();
+			TraceCapture(system, "physics cache full; native ownership retained");
+			return;
+		}
+		if (newMaterial) {
 			slots[slot].material = material;
 			slots[slot].texture = std::move(textureOwner);
 			slots[slot].palette = std::move(paletteOwner);
@@ -565,21 +585,7 @@ namespace ScreenSpacePhysicalParticles
 			slots[slot].imports = 0;
 			slots[slot].lease.retireAfter = simulationClock + 1;
 		}
-		unsigned profile = static_cast<unsigned>(physicsSlots.size());
-		const auto [profileBegin, profileEnd] = physicsLookup.equal_range(physicsHash);
-		for (auto it = profileBegin; it != profileEnd; ++it)
-			if (std::memcmp(&physicsSlots[it->second].profile, &physics, sizeof(physics)) == 0) {
-				profile = it->second;
-				break;
-			}
-		if (profile == physicsSlots.size()) {
-			for (profile = 0; profile < physicsSlots.size() && physicsSlots[profile].occupied; ++profile) {}
-			if (profile == physicsSlots.size()) {
-				++physicsFull;
-				lock.unlock();
-				TraceCapture(system, "physics cache full; native ownership retained");
-				return;
-			}
+		if (newProfile) {
 			physicsSlots[profile].profile = physics;
 			physicsSlots[profile].hash = physicsHash;
 			physicsLookup.emplace(physicsHash, profile);

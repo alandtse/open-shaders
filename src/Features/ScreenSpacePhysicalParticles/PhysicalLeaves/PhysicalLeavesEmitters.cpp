@@ -106,7 +106,7 @@ void PhysicalLeaves::RemoveWindObserver() noexcept
 
 void PhysicalLeaves::AddShedDisturbance(const float3& a_origin, float a_strength, float a_maxDistance) noexcept
 {
-	if (!Util::IsFinite(a_origin) || !Util::AreFinite(a_strength, a_maxDistance))
+	if (!Util::IsFinite(a_origin) || !Util::AreFinite(a_strength, a_maxDistance) || a_strength <= 0.0F)
 		return;
 	std::lock_guard lock(shedMutex);
 	if (pendingSheds.size() >= kMaxPendingSheds)
@@ -329,10 +329,10 @@ std::size_t PhysicalLeaves::UpdateAspenEmitterSet(const RE::NiPoint3& a_position
 		const float dy = record.origin.y - position.y;
 		return dx * dx + dy * dy > retireRadiusSquared;
 	});
-	std::size_t selected = 0;
-	const auto capped = std::min(aspenEmitters.size(), std::size_t(settings.maximumAspens));
-	while (selected < capped && horizontalDistanceSquared(aspenEmitters[selected]) <= rangeSquared)
-		++selected;
+	// The sort is refreshed only after the player moves, so range is tested against the current position.
+	const auto inRangeEnd = std::stable_partition(aspenEmitters.begin(), aspenEmitters.end(),
+		[&](const AspenEmitter& emitter) { return horizontalDistanceSquared(emitter) <= rangeSquared; });
+	const auto selected = std::min(static_cast<std::size_t>(inRangeEnd - aspenEmitters.begin()), std::size_t(settings.maximumAspens));
 	for (std::size_t i = selected; i < aspenEmitters.size(); ++i) {
 		auto& emitter = aspenEmitters[i];
 		if (emitter.handle.Valid() && runtime.DestroyEmitter(emitter.handle))
@@ -358,8 +358,14 @@ std::size_t PhysicalLeaves::UpdateAspenEmitterSet(const RE::NiPoint3& a_position
 void PhysicalLeaves::UpdateAspenShedding(const RE::NiPoint3& a_position, std::size_t a_selected, const RE::TESObjectCELL* a_cell, double a_nowSeconds)
 {
 	using namespace ScreenSpacePhysicalParticles::Core;
-	if (!settings.eventShedding)
+	if (!settings.eventShedding) {
+		for (auto& emitter : aspenEmitters)
+			emitter.shedRemainingCount = 0U;
+		lastPlayerSampleSeconds = -1.0;
+		std::lock_guard lock(shedMutex);
+		pendingSheds.clear();
 		return;
+	}
 	const auto& position = a_position;
 	const auto selected = a_selected;
 	const auto* cell = a_cell;
@@ -367,7 +373,7 @@ void PhysicalLeaves::UpdateAspenShedding(const RE::NiPoint3& a_position, std::si
 	const auto shedTree = [&](AspenEmitter& a_emitter, const float3& a_awayDirection, float a_intensity) {
 		const bool inCooldown = nowSeconds - a_emitter.lastShedSeconds < kShedCooldownSeconds;
 		const bool strongOverride = a_intensity > a_emitter.lastShedIntensity * kShedOverrideRatio;
-		if (inCooldown && !strongOverride)
+		if (settings.shedLeavesPerTree == 0U || (inCooldown && !strongOverride))
 			return;
 		if (a_emitter.shedRemainingCount > 0U && !strongOverride)
 			return;

@@ -362,7 +362,15 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 
 	{
 		CS_GPU_PASS("SSPP::NativeParticleCollection");
-		ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Update(deltaTime > 0);
+		auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton();
+		try {
+			native.Update(deltaTime > 0);
+		} catch (const std::exception& error) {
+			native.StopAccepting();
+			runtimeFailed.store(true, std::memory_order_release);
+			logger::error("[SSPP] Native particle collection failed: {}", error.what());
+			return false;
+		}
 	}
 	const auto requiredProviders = a_runtime.RequiredCollisionProviders();
 

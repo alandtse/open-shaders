@@ -125,7 +125,7 @@ public:
 	Settings GetCommonBufferData() const;
 	/** @brief Reports whether height fog contributes in the current scene. */
 	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed() && !IsHiddenInWorldMap(); }
-	/** @brief Binds the integrated light scattering textures at t19/t22, or null when they are not built. */
+	/** @brief Binds the integrated light scattering textures at t19/t22, or null unless this frame's prepass completed them. */
 	void BindIntegratedLightScattering();
 
 private:
@@ -216,4 +216,5 @@ private:
 	bool hasLightScatteringFarHistory = false;
 	bool hasConservativeDepthFarHistory = false;
 	uint32_t lastPrepassFrame = UINT32_MAX;
+	uint32_t scatteringReadyFrame = UINT32_MAX;
 };

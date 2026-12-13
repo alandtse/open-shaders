@@ -153,6 +153,8 @@ private:
 	[[nodiscard]] std::uint32_t EffectiveMaximumLeaves() const noexcept;
 	void SetupSharedRuntime();
 	void SetupSharedGraphicsResources();
+	void CreateSharedGraphicsResources(ID3D11Device* a_device);
+	[[nodiscard]] bool HasSharedResources() const noexcept;
 	void ConfigureSharedRuntime();
 	void ResetSharedClientState();
 	void ResetSharedRuntimeState();
@@ -171,6 +173,8 @@ private:
 	std::atomic_bool debugLeafFieldRequested{};
 	std::uint32_t lastWorldspaceKey{};
 	bool sharedConfigured{};
+	bool leavesActive{};
+	bool rendererFailed{};
 
 	ScreenSpacePhysicalParticles::Core::FeatureID sharedOwnerFeature{
 		ScreenSpacePhysicalParticles::Core::kInvalidRoute
