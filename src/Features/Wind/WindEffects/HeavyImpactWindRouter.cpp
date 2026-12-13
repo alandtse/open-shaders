@@ -199,8 +199,8 @@ namespace
 	[[nodiscard]] std::uint8_t GetSwingTag(const RE::BSFixedString& a_tag)
 	{
 		if (a_tag == kCollisionAddTag)
-			return 1;
-		return a_tag == kSwingHitFrameTag ? 2 : 0;
+			return SwingSuppression::kCollisionAddBit;
+		return a_tag == kSwingHitFrameTag ? SwingSuppression::kHitFrameBit : std::uint8_t{ 0 };
 	}
 
 	[[nodiscard]] bool IsPowerAttackOrBash(RE::Actor& a_actor, const RE::BGSAttackData* a_attackData)
@@ -325,7 +325,7 @@ public:
 		registered = true;
 		if (auto* player = globals::game::player)
 			SubscribeToActor(*player);
-		DiscoverTrackedActors(12000.0f, weaponSwingsActive.load(std::memory_order_acquire));
+		DiscoverTrackedActors(HeavyImpactWindRouter::Settings::kDefaultTrackingDistance, weaponSwingsActive.load(std::memory_order_acquire));
 		logger::info("Registered heavy-impact wind routing");
 	}
 
@@ -702,7 +702,7 @@ private:
 	std::mutex subscriptionMutex;
 	SwingSuppression swingSuppression;
 	std::atomic_bool weaponSwingsActive{};
-	std::atomic<float> swingTrackingDistance{ 12000.0f };
+	std::atomic<float> swingTrackingDistance{ HeavyImpactWindRouter::Settings::kDefaultTrackingDistance };
 	RE::BGSPerk* shieldChargePerk{};
 	double elapsedTime{};
 	float discoveryElapsed = kActorDiscoveryInterval;
@@ -829,7 +829,7 @@ void HeavyImpactWindRouter::QueueImpact(RE::Actor& a_actor, ImpactKind a_kind)
 void HeavyImpactWindRouter::SanitizeSettings()
 {
 	settings.strength = Util::ClampFinite(settings.strength, 0.0f, kMaximumStrength, 1.0f);
-	settings.trackingDistance = Util::ClampFinite(settings.trackingDistance, kMinimumDistance, kMaximumDistance, 12000.0f);
+	settings.trackingDistance = Util::ClampFinite(settings.trackingDistance, kMinimumDistance, kMaximumDistance, Settings::kDefaultTrackingDistance);
 	settings.deduplicationTime = Util::ClampFinite(settings.deduplicationTime, 0.0f, kMaximumTime, 0.35f);
 
 	const auto sanitizeRadial = [](RadialProfile& a_profile, const RadialProfile& a_defaults) {

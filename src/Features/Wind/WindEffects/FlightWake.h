@@ -18,6 +18,15 @@ namespace WindEffects
 		float wakeLength{};
 	};
 
+	/** @brief Havok velocity of a projectile, or its authored velocity while Havok reports none. */
+	[[nodiscard]] inline RE::NiPoint3 GetProjectileVelocity(const RE::Projectile& a_projectile)
+	{
+		const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
+		return runtimeData.linearVelocity.Length() > Util::kStationarySpeedEpsilon ?
+		           runtimeData.linearVelocity :
+		           runtimeData.velocity;
+	}
+
 	/**
 	 * @brief Builds one attached oriented-flow wake from a projectile motion sample.
 	 * @param a_minimumSpeed Speed below which no wake is produced.

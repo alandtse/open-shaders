@@ -56,7 +56,8 @@ public:
 	{
 		bool enabled = true;
 		float strength = 1.0f;
-		float trackingDistance = 12000.0f;
+		static constexpr float kDefaultTrackingDistance = 12000.0f;
+		float trackingDistance = kDefaultTrackingDistance;
 		float deduplicationTime = 0.35f;
 		bool powerAttacks = true;
 		DirectionalProfile powerAttack{ 0.9f, 1000.0f, 200.0f, 2800.0f, 40.0f, 0.65f };

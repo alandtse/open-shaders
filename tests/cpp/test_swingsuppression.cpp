@@ -7,8 +7,8 @@
 
 namespace
 {
-	constexpr std::uint8_t kCollisionAdd = 1;
-	constexpr std::uint8_t kHitFrame = 2;
+	constexpr auto kCollisionAdd = SwingSuppression::kCollisionAddBit;
+	constexpr auto kHitFrame = SwingSuppression::kHitFrameBit;
 }
 
 TEST_CASE("Swing suppression merges events inside one swing window", "[wind][swing]")

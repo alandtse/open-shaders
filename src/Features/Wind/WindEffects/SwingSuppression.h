@@ -11,6 +11,10 @@ class SwingSuppression final
 public:
 	using Clock = std::chrono::steady_clock;
 
+	/** @brief Tag bits for the two animation events that can announce one swing. */
+	static constexpr std::uint8_t kCollisionAddBit = 1;
+	static constexpr std::uint8_t kHitFrameBit = 2;
+
 	/** @brief True when a swing carrying a_tag at a_now should emit an impulse for a_actor; a zero tag only resets the actor. */
 	[[nodiscard]] bool Begin(std::uint32_t a_actor, std::uint8_t a_tag, Clock::time_point a_now) noexcept
 	{

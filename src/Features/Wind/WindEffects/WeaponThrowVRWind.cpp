@@ -247,10 +247,7 @@ void WeaponThrowVRWind::ObserveMotion(RE::Projectile& a_projectile)
 	if (!IsWeaponThrowProjectile(a_projectile))
 		return;
 	const auto position = a_projectile.GetPosition();
-	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
-	const auto velocity = runtimeData.linearVelocity.Length() > 1e-4f ?
-	                          runtimeData.linearVelocity :
-	                          runtimeData.velocity;
+	const auto velocity = WindEffects::GetProjectileVelocity(a_projectile);
 	if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
 		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
 		return;

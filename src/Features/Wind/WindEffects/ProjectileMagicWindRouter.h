@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ProjectileHookDispatcher.h"
 #include "WindEffect.h"
 
 #include <chrono>
@@ -113,6 +114,8 @@ private:
 	static void ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float a_deltaTime);
 	void ObserveMotion(RE::Projectile& a_projectile);
 	void RegisterFlightObservation();
+	static void ObservePhysicalProjectiles(
+		RE::TESDataHandler& a_dataHandler, ProjectileHookDispatcher::Event a_event);
 	[[nodiscard]] bool AcceptImpactLocked(const RE::Projectile& a_projectile,
 		const RE::NiPoint3& a_position);
 	[[nodiscard]] static std::optional<ProjectileProfile> ClassifyProjectile(

@@ -195,15 +195,8 @@ void ProjectileMagicWindRouter::DataLoaded()
 		}
 	}
 
-	if (settings.physicalProjectiles) {
-		for (const auto* projectile : dataHandler->GetFormArray<RE::BGSProjectile>()) {
-			const auto profile = ClassifyProjectile(projectile);
-			if (!profile || profile->explosive)
-				continue;
-			ProjectileHookDispatcher::GetSingleton().ObserveProjectileType(
-				*projectile, ProjectileHookDispatcher::Event::Impact);
-		}
-	}
+	if (settings.physicalProjectiles)
+		ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Impact);
 
 	const auto indexMagicItems = [&](const auto& a_items) {
 		for (const auto* item : a_items) {
@@ -338,10 +331,7 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 	if (!profile || profile->explosive)
 		return;
 	const auto position = a_projectile.GetPosition();
-	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
-	const auto velocity = runtimeData.linearVelocity.Length() > 1e-4f ?
-	                          runtimeData.linearVelocity :
-	                          runtimeData.velocity;
+	const auto velocity = WindEffects::GetProjectileVelocity(a_projectile);
 	if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
 		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z)) {
 		return;
@@ -364,14 +354,17 @@ void ProjectileMagicWindRouter::RegisterFlightObservation()
 	}
 	if (!settings.physicalProjectiles)
 		return;
-	auto* dataHandler = RE::TESDataHandler::GetSingleton();
-	if (!dataHandler)
-		return;
-	for (const auto* projectile : dataHandler->GetFormArray<RE::BGSProjectile>()) {
+	if (auto* dataHandler = RE::TESDataHandler::GetSingleton())
+		ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Motion);
+}
+
+void ProjectileMagicWindRouter::ObservePhysicalProjectiles(
+	RE::TESDataHandler& a_dataHandler, ProjectileHookDispatcher::Event a_event)
+{
+	for (const auto* projectile : a_dataHandler.GetFormArray<RE::BGSProjectile>()) {
 		const auto profile = ClassifyProjectile(projectile);
-		if (!profile || profile->explosive)
-			continue;
-		dispatcher.ObserveProjectileType(*projectile, ProjectileHookDispatcher::Event::Motion);
+		if (profile && !profile->explosive)
+			ProjectileHookDispatcher::GetSingleton().ObserveProjectileType(*projectile, a_event);
 	}
 }
 
