@@ -95,7 +95,7 @@ void ProjectileMagicWindRouter::DrawSettings()
 		&settings.physicalProjectiles);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.wind.wind_effect.projectile_magic.physical_projectiles_tooltip",
-			"Adds weak impact wind to arrows, bolts, and other projectiles without a spell or magic effect."));
+			"Adds weak impact and flight wind to arrows, bolts, and other projectiles without a spell or magic effect."));
 	if (ImGui::Checkbox(T("feature.wind.wind_effect.projectile_magic.flight_wakes", "Flight Wakes"),
 			&settings.flightWakes)) {
 		observationChanged = true;
@@ -313,7 +313,7 @@ void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 	if (!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
 		return;
 	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
-	if (!physicalProjectilesActive.load(std::memory_order_acquire) && !runtimeData.spell && !runtimeData.avEffect)
+	if (!IsAffectedProjectile(a_projectile))
 		return;
 	const auto profile = FindRuntimeProfile(a_projectile);
 	if (!profile || profile->explosive)
@@ -336,7 +336,7 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 {
 	// A lodged projectile keeps its launch velocity, so it would trail a wake forever.
 	if (!enabledActive.load(std::memory_order_acquire) || !flightWakesActive.load(std::memory_order_acquire) ||
-		!a_projectile.GetProjectileRuntimeData().impacts.empty())
+		!a_projectile.GetProjectileRuntimeData().impacts.empty() || !IsAffectedProjectile(a_projectile))
 		return;
 	const auto* base = a_projectile.GetProjectileBase();
 	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
@@ -355,6 +355,12 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 	std::lock_guard lock(pendingMutex);
 	if (pendingFlights.size() < kMaximumTrackedFlights || pendingFlights.contains(identity))
 		pendingFlights.insert_or_assign(identity, PendingFlight{ position, velocity, *profile });
+}
+
+bool ProjectileMagicWindRouter::IsAffectedProjectile(RE::Projectile& a_projectile) const
+{
+	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
+	return physicalProjectilesActive.load(std::memory_order_acquire) || runtimeData.spell || runtimeData.avEffect;
 }
 
 void ProjectileMagicWindRouter::RegisterProjectileObservation()

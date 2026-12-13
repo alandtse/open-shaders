@@ -7130,7 +7130,7 @@
     "feature.wind.wind_effect.projectile_magic.launch": "Launch Strength",
     "feature.wind.wind_effect.projectile_magic.name": "Projectile Magic",
     "feature.wind.wind_effect.projectile_magic.physical_projectiles": "Physical Projectiles",
-    "feature.wind.wind_effect.projectile_magic.physical_projectiles_tooltip": "Adds weak impact wind to arrows, bolts, and other projectiles without a spell or magic effect.",
+    "feature.wind.wind_effect.projectile_magic.physical_projectiles_tooltip": "Adds weak impact and flight wind to arrows, bolts, and other projectiles without a spell or magic effect.",
     "feature.wind.wind_effect.projectile_magic.radius": "Impact Radius",
     "feature.wind.wind_effect.spell_shout.cyclone": "Cyclone",
     "feature.wind.wind_effect.spell_shout.elemental_breath": "Fire and Frost Breath",
