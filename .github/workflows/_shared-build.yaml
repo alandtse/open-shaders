@@ -426,7 +426,7 @@ jobs:
                     cp "$PROFILE_CONFIG" build/ShaderCache/CompileConfig.yaml
                     # PR runs pair this workflow with the head's script, which may predate the flag.
                     EXTRA_SCOPE_ARGS=""
-                    if [[ "$GITHUB_EVENT_NAME" == pull_request* ]] && [ "$KEEPS_BINARIES" != "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--changed-list-file* ]]; then
+                    if [[ "$GITHUB_EVENT_NAME" == pull_request* || "$GITHUB_REF" == refs/heads/ci_test/* ]] && [ "$KEEPS_BINARIES" != "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--changed-list-file* ]]; then
                       EXTRA_SCOPE_ARGS="--changed-list-file changed_files.txt"
                     fi
                     python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
