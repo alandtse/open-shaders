@@ -21,6 +21,9 @@
 #define EPSILON_FLUID_WEIGHT 1e-5f          // Minimum fluid cell weight before its velocity is divided out
 #define EPSILON_PROJECTION_DIVISION 1e-5f   // For projection-scale denominators in debug geometry
 #define EPSILON_LOG_INPUT 1e-7f             // Minimum uniform sample before log
+#define EPSILON_DEPTH_FAR_PLANE 1e-7f       // Captured depth this close to 1 hit nothing
+#define EPSILON_CONTACT_THICKNESS 0.01f     // Minimum particle contact radius and footprint, in game units
+#define EPSILON_CONTACT_PLANE 0.05f         // Distance from a surface plane still counted as touching, in game units
 
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 

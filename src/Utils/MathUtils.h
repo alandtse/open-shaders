@@ -28,6 +28,9 @@ namespace Util
 	/** @brief Minimum fluid cell weight before its velocity is divided out. */
 	inline constexpr float kFluidWeightEpsilon = 1e-5f;
 
+	/** @brief Smallest change of a capture range, in game units, that counts as a new range. */
+	inline constexpr float kRangeChangeEpsilon = 0.01f;
+
 	/** @brief Minimum absolute plane-normal component before the plane is solved for height. */
 	inline constexpr float kMinimumPlaneNormalComponent = 1e-3f;
 

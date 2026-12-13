@@ -82,7 +82,7 @@ SSPPActorHit SSPPSweepActorCapsule(float3 start, float3 end, float separation, S
 		float along = saturate(dot(particleCenter - a, axis) / max(dot(axis, axis), EPSILON_DIVISION_FINE));
 		float3 center = a + axis * along, delta = particleCenter - center;
 		float distance = length(delta);
-		if (distance <= radius + 0.01f) {
+		if (distance <= radius + EPSILON_CONTACT_THICKNESS) {
 			hit.Valid = 1;
 			hit.Time = t;
 			hit.Normal = distance > EPSILON_SWEEP_DISTANCE ? delta / distance : float3(0, 0, 1);

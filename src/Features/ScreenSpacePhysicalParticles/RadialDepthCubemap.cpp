@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/GeometryCapture.h"
+#include "Utils/MathUtils.h"
 
 #include <algorithm>
 #include <array>
@@ -50,7 +51,7 @@ namespace ScreenSpacePhysicalParticles
 			ready = false;
 			lastCaptureFrame = std::numeric_limits<std::uint32_t>::max();
 		}
-		if (std::abs(range - requestedRange) > 0.01F) {
+		if (std::abs(range - requestedRange) > Util::kRangeChangeEpsilon) {
 			range = requestedRange;
 			ready = false;
 			recaptureRequested = true;

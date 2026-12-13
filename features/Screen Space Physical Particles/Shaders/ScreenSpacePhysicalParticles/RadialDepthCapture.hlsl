@@ -97,7 +97,7 @@ RWTexture2DArray<float> RadialDepth : register(u0);
 		return;
 
 	float depth = HardwareDepth.Load(int4(dispatchID, 0));
-	if (!isfinite(depth) || depth >= 0.9999999f) {
+	if (!isfinite(depth) || depth >= 1.0f - EPSILON_DEPTH_FAR_PLANE) {
 		RadialDepth[dispatchID] = 0.0f;
 		return;
 	}
