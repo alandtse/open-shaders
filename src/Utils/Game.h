@@ -257,6 +257,8 @@ namespace Util
 		constexpr float GAME_UNIT_TO_KM = GAME_UNIT_TO_M / 1000.0f;
 		constexpr float GAME_UNIT_TO_FEET = GAME_UNIT_TO_CM / 30.48f;
 		constexpr float GAME_UNIT_TO_INCHES = GAME_UNIT_TO_CM / 2.54f;
+		/** @brief Game units in one metre, for physical constants converted into the engine's scale. */
+		constexpr float METERS_TO_GAME_UNIT = 1.0f / GAME_UNIT_TO_M;
 
 		// Wind speed conversions
 		constexpr float WIND_RAW_TO_NORMALIZED = 1.0f / 255.0f;  // Raw to 0-1 scale

@@ -25,12 +25,13 @@ float2 ReadHeights(float2 worldXY)
 {
 	if (HeightAvailable == 0 || HeightHalfExtent <= 0 || HeightTexelSize <= 0)
 		return SSPP_MISSING_HEIGHT;
-	float2 uv = (worldXY - HeightCenter) / (2.0f * HeightHalfExtent) * float2(1, -1) + 0.5f;
-	if (any(uv < 0) || any(uv >= 1))
-		return SSPP_MISSING_HEIGHT;
 	uint width, height;
 	GroundHeight.GetDimensions(width, height);
-	uint2 pixel = min(uint2(uv * uint2(width, height)), uint2(width, height) - 1);
+	if (width == 0 || height == 0)
+		return SSPP_MISSING_HEIGHT;
+	int2 pixel = SSPP_HeightFieldPixel(worldXY, HeightCenter, HeightHalfExtent, HeightTexelSize);
+	if (any(pixel < 0) || any(pixel >= int2(width, height)))
+		return SSPP_MISSING_HEIGHT;
 	return float2(GroundHeight.Load(int3(pixel, 0)), OverheadHeight.Load(int3(pixel, 0)));
 }
 

@@ -32,11 +32,7 @@ cbuffer SnowTerminalFrame : register(b7)
 
 static const uint SnowUpdateThreads = 64u;
 static const uint SnowTerminalVertexCount = 4u;
-static const uint SnowMaxWaterSteps = 16u;
-static const float SnowMaxWaterHeightChange = 4.0f;
 static const float SnowWaterSurfaceOffset = 0.15f;
-static const float SnowWaterStepMidpoint = 0.5f;
-static const float SnowMinimumWaterTexel = 1.0f;
 static const uint SnowArgInstanceCountOffset = 4u;
 static const uint SnowArgRecordCountOffset = 16u;
 static const uint SnowArgDroppedCountOffset = 28u;
@@ -67,20 +63,10 @@ groupshared uint KeepBase;
 				keep = RestWaterHeight(xy, height);
 				if (keep) {
 					float2 ripple = SSPPWaterRippleVelocity(float3(xy, height), RippleMapping);
-					float2 flow = RestFlow(xy) + ripple;
-					[branch] if (Delta > 0 && any(flow != 0))
+					[branch] if (Delta > 0)
 					{
-						float2 displacement = (RestFlow(xy + flow * (Delta * SnowWaterStepMidpoint)) + ripple) * Delta;
-						uint steps = clamp((uint)ceil(length(displacement) / max(RestWaterMapping.w, SnowMinimumWaterTexel)), 1u, SnowMaxWaterSteps);
-						[loop] for (uint step = 0; step < steps; ++step)
-						{
-							float2 next = xy + displacement / steps;
-							float nextHeight;
-							if (!RestWaterHeight(next, nextHeight) || abs(nextHeight - height) > SnowMaxWaterHeightChange)
-								break;
-							xy = next;
-							height = nextHeight;
-						}
+						const float2 start = xy;
+						SSPPAdvectOnWater(start, Delta, ripple, xy, height);
 					}
 					snow.PositionBirth.xyz = float3(xy, height + SnowWaterSurfaceOffset);
 				}

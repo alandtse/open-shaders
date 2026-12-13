@@ -12,9 +12,8 @@ RWTexture3D<float4> VelocityOutput2 : register(u6);
 RWTexture3D<float4> VelocityOutput3 : register(u7);
 cbuffer LocalPressureConstants : register(b1)
 {
-	uint Iterations;
 	uint Degree;
-	uint2 LocalPadding;
+	uint3 LocalPadding;
 	float4 Coefficients[25];
 };
 groupshared float LocalPressure[8192];
@@ -103,11 +102,10 @@ CellData InitializeCell(uint id)
 	return data;
 }
 
-void UpdateCell(uint bank, CellData data, float coefficient, bool polynomial, bool finish)
+void UpdateCell(uint bank, CellData data, float coefficient, bool finish)
 {
 	float average = NeighborSum(bank, data.id, data.mask) * data.inverseDegree;
-	float next = polynomial ? (finish ? 1.0f : 2.0f) * average - LocalPressure[(1 - bank) * 4096 + data.id] + coefficient * data.rhs :
-	                          lerp(LocalPressure[bank * 4096 + data.id], average + data.rhs, 2.0f / 3.0f);
+	float next = (finish ? 1.0f : 2.0f) * average - LocalPressure[(1 - bank) * 4096 + data.id] + coefficient * data.rhs;
 	LocalPressure[(1 - bank) * 4096 + data.id] = next;
 }
 
@@ -137,7 +135,7 @@ void WriteCell(uint bank, CellData data)
 	StoreCell(cell, pressure, float4(velocity, 0));
 }
 
-void SolveLocal(uint lane, bool polynomial)
+void SolveLocal(uint lane)
 {
 	Dimensions = CascadeVelocityDimensions(Cascade);
 	if (Dimensions.x * Dimensions.y * Dimensions.z > 4096)
@@ -146,25 +144,22 @@ void SolveLocal(uint lane, bool polynomial)
 	CellData c = InitializeCell(lane + 2048), d = InitializeCell(lane + 3072);
 	GroupMemoryBarrierWithGroupSync();
 	uint bank = 0;
-	uint steps = polynomial ? Degree : Iterations;
-	for (uint step = 0; step < steps; ++step) {
-		uint k = polynomial ? Degree - step : 0;
+	for (uint step = 0; step < Degree; ++step) {
+		uint k = Degree - step;
 		float coefficient = Coefficients[k / 4][k % 4];
-		UpdateCell(bank, a, coefficient, polynomial, false);
-		UpdateCell(bank, b, coefficient, polynomial, false);
-		UpdateCell(bank, c, coefficient, polynomial, false);
-		UpdateCell(bank, d, coefficient, polynomial, false);
+		UpdateCell(bank, a, coefficient, false);
+		UpdateCell(bank, b, coefficient, false);
+		UpdateCell(bank, c, coefficient, false);
+		UpdateCell(bank, d, coefficient, false);
 		GroupMemoryBarrierWithGroupSync();
 		bank = 1 - bank;
 	}
-	if (polynomial) {
-		UpdateCell(bank, a, Coefficients[0].x, true, true);
-		UpdateCell(bank, b, Coefficients[0].x, true, true);
-		UpdateCell(bank, c, Coefficients[0].x, true, true);
-		UpdateCell(bank, d, Coefficients[0].x, true, true);
-		GroupMemoryBarrierWithGroupSync();
-		bank = 1 - bank;
-	}
+	UpdateCell(bank, a, Coefficients[0].x, true);
+	UpdateCell(bank, b, Coefficients[0].x, true);
+	UpdateCell(bank, c, Coefficients[0].x, true);
+	UpdateCell(bank, d, Coefficients[0].x, true);
+	GroupMemoryBarrierWithGroupSync();
+	bank = 1 - bank;
 	WriteCell(bank, a);
 	WriteCell(bank, b);
 	WriteCell(bank, c);
@@ -173,5 +168,5 @@ void SolveLocal(uint lane, bool polynomial)
 
 [numthreads(1024, 1, 1)] void PolynomialMain(uint lane : SV_GroupIndex, uint3 groupID : SV_GroupID) {
 	Cascade = groupID.x;
-	SolveLocal(lane, true);
+	SolveLocal(lane);
 }

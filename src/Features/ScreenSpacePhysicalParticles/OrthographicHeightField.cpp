@@ -229,7 +229,7 @@ namespace ScreenSpacePhysicalParticles
 	void OrthographicHeightField::SetupResources()
 	{
 		const auto requestedDimension = static_cast<std::uint32_t>(std::clamp(
-			globals::features::screenSpacePhysicalParticles.settings.orthographicResolution, 256, 1024));
+			globals::features::screenSpacePhysicalParticles.settings.orthographicResolution, SettingsLimits::kHeightResolutionMin, SettingsLimits::kHeightResolutionMax));
 		if (dimension != requestedDimension) {
 			dimension = requestedDimension;
 			heightTexture = nullptr;

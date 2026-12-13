@@ -16,6 +16,8 @@
 #define EPSILON_LENGTH_SQ_INVERSE 1e-12f    // Minimum squared length before it is inverted or normalized
 #define EPSILON_LIFETIME 1e-4f              // Minimum positive particle lifetime
 #define EPSILON_SWEEP_DISTANCE 1e-5f        // Minimum sweep travel, approach or distance change for a contact
+#define EPSILON_COLLISION_TIE 1e-4f         // Minimum difference between two contact times before the earlier one wins
+#define EPSILON_AGE_WEIGHT_LIFETIME 1e-3f   // Minimum particle lifetime before the age weight scales by its inverse
 #define EPSILON_DEPTH_RANGE_DIVISION 1e-5f  // For radial-depth range normalization denominators
 #define EPSILON_SPEED 1e-5f                 // Minimum speed before a velocity is normalized to a direction
 #define EPSILON_FLUID_WEIGHT 1e-5f          // Minimum fluid cell weight before its velocity is divided out

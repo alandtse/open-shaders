@@ -238,8 +238,8 @@ namespace ScreenSpacePhysicalParticles
 			readbackEpoch = currentEpoch;
 		}
 		const std::array values{
-			Util::ClampFinite(settings.multiplier, 0.0F, 20.0F, 0.0F),
-			Util::ClampFinite(settings.directionOffset, -180.0F, 180.0F, 0.0F) * (std::numbers::pi_v<float> / 180.0F)
+			Util::ClampFinite(settings.multiplier, ParticleWind::SettingsLimits::kMultiplierMin, ParticleWind::SettingsLimits::kMultiplierMax, 0.0F),
+			RE::deg_to_rad(Util::ClampFinite(settings.directionOffset, ParticleWind::SettingsLimits::kDirectionOffsetMin, ParticleWind::SettingsLimits::kDirectionOffsetMax, 0.0F))
 		};
 		controls.store(std::bit_cast<std::uint64_t>(values), std::memory_order_relaxed);
 		if (auto completed = readback.Poll(globals::d3d::context)) {

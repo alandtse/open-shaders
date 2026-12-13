@@ -76,7 +76,7 @@ namespace ScreenSpacePhysicalParticles
 	{
 		float innerHalfWidth = 0.0F;
 		float innerHalfHeight = 0.0F;
-		float minimumSize = 8.0F;
+		float minimumSize = kMinimumCellSize;
 		for (std::uint32_t i = 0; i < kCascadeCount; ++i) {
 			auto& size = settings.cellSizes[i];
 			settings.dimensions[i] = RequestedDimension(i);
@@ -84,7 +84,7 @@ namespace ScreenSpacePhysicalParticles
 			const float enclosingSize = std::max(2.0F * innerHalfWidth / settings.dimensions[i],
 				2.0F * innerHalfHeight / settings.heights[i]);
 			minimumSize = std::ceil(std::max(minimumSize, enclosingSize));
-			size = std::clamp(std::isfinite(size) ? std::round(size) : minimumSize, minimumSize, std::max(minimumSize, 4096.0F));
+			size = std::clamp(std::isfinite(size) ? std::round(size) : minimumSize, minimumSize, std::max(minimumSize, kMaximumCellSize));
 			innerHalfWidth = settings.dimensions[i] * size * 0.5F;
 			innerHalfHeight = settings.heights[i] * size * 0.5F;
 			minimumSize = size;

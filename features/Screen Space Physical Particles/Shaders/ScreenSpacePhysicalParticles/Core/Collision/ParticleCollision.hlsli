@@ -18,8 +18,6 @@ Texture2D<float> OverheadHeightField : register(t10);
 
 #include "ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
 
-static const float SSPP_COLLISION_TIE_EPSILON = 1.0e-4f;
-
 static const uint SSPPCollisionDiagnosticCount = SSPP_DIAGNOSTIC_INVALID_COLLISION_RULES - SSPP_DIAGNOSTIC_COLLISION_QUERIES + 1u;
 groupshared uint SSPPCollisionDiagnostics[SSPPCollisionDiagnosticCount];
 
@@ -75,8 +73,8 @@ void SSPPSelectEarlierCandidate(
 	if (candidate.Valid == 0u)
 		return;
 	if (selected.Valid == 0u ||
-		candidate.TimeOfImpact < selected.TimeOfImpact - SSPP_COLLISION_TIE_EPSILON ||
-		(abs(candidate.TimeOfImpact - selected.TimeOfImpact) <= SSPP_COLLISION_TIE_EPSILON &&
+		candidate.TimeOfImpact < selected.TimeOfImpact - EPSILON_COLLISION_TIE ||
+		(abs(candidate.TimeOfImpact - selected.TimeOfImpact) <= EPSILON_COLLISION_TIE &&
 			SSPPCollisionPriority(candidate.Channel) < SSPPCollisionPriority(selected.Channel)))
 		selected = candidate;
 }
@@ -167,11 +165,8 @@ bool SSPPSampleWaterHeight(float2 worldXY, uint2 dimensions, out float waterHeig
 		return false;
 	if (any(dimensions == 0u))
 		return false;
-	float2 pixelPosition = float2(
-		(worldXY.x - (WaterHeightCenter.x - WaterHeightHalfExtent)) / WaterHeightTexelSize,
-		((WaterHeightCenter.y + WaterHeightHalfExtent) - worldXY.y) / WaterHeightTexelSize);
-	int2 pixel = int2(floor(pixelPosition));
-	if (any(pixel < 0) || pixel.x >= (int)dimensions.x || pixel.y >= (int)dimensions.y)
+	int2 pixel = SSPP_HeightFieldPixel(worldXY, WaterHeightCenter, WaterHeightHalfExtent, WaterHeightTexelSize);
+	if (any(pixel < 0) || any(pixel >= int2(dimensions)))
 		return false;
 	waterHeight = WaterHeightField.Load(int3(pixel, 0));
 	return isfinite(waterHeight) && waterHeight > SSPP_MISSING_HEIGHT;

@@ -26,7 +26,6 @@
 
 namespace
 {
-	constexpr float kUnitsPerMeter = 1.0F / Util::Units::GAME_UNIT_TO_M;
 	constexpr float kLaunchAngleDegrees = 7.0F;
 	constexpr float kSectorMarginRadians = 0.52F;
 	constexpr float kSectorBackground = 0.25F;
@@ -42,7 +41,6 @@ namespace
 	constexpr std::uint32_t kFlakeVerticesPerInstance = 6U;
 	constexpr float kCollisionSurfaceOffsetUnits = 0.10F;
 	constexpr float kCollisionSeparationOffsetUnits = 0.05F;
-	constexpr float kMinimumHorizontalComponent = 1.0e-3F;
 	constexpr std::uint32_t kEmitterSeed = 0x5A0F411U;
 	constexpr std::uint32_t kEmitterPriority = 50U;
 	constexpr std::uint32_t kDiagnosticBurstCount = 256U;
@@ -174,7 +172,7 @@ void PhysicalSnow::ConfigureRuntime()
 	auto& runtime = ParticleRuntime::GetSingleton();
 
 	SimulationProfileGPU simulation{};
-	simulation.fallSpeed = activeSettings.fallSpeedMeters * kUnitsPerMeter;
+	simulation.fallSpeed = activeSettings.fallSpeedMeters * Util::Units::METERS_TO_GAME_UNIT;
 	simulation.windInfluence = activeSettings.windInfluence;
 	simulation.flutterStrength = activeSettings.flutterStrength;
 	simulation.flutterFrequency = activeSettings.flutterFrequency;
@@ -228,7 +226,7 @@ void PhysicalSnow::ConfigureRuntime()
 	if (particleTemplate == kInvalidRoute)
 		return;
 
-	const auto fallSpeed = activeSettings.fallSpeedMeters * kUnitsPerMeter;
+	const auto fallSpeed = activeSettings.fallSpeedMeters * Util::Units::METERS_TO_GAME_UNIT;
 	const auto minimumSize = std::min(activeSettings.minimumSize, activeSettings.maximumSize);
 	const auto maximumSize = std::max(activeSettings.minimumSize, activeSettings.maximumSize);
 	EmissionProfileGPU emission{};
@@ -515,11 +513,11 @@ void PhysicalSnow::UpdateEmitter()
 	const auto& cameraPosition = worldCamera.eyes[0].posAdjust;
 	const bool cameraValid = hasWorldCamera && std::isfinite(cameraPosition.x) && std::isfinite(cameraPosition.y);
 	const float2 camera = cameraValid ? float2{ cameraPosition.x, cameraPosition.y } : float2{ position.x, position.y };
-	const auto radius = settings.spawnRadiusMeters * kUnitsPerMeter;
+	const auto radius = settings.spawnRadiusMeters * Util::Units::METERS_TO_GAME_UNIT;
 	const float3 targetCenter{
 		camera.x,
 		camera.y,
-		position.z + settings.spawnHeightMeters * kUnitsPerMeter
+		position.z + settings.spawnHeightMeters * Util::Units::METERS_TO_GAME_UNIT
 	};
 
 	const auto& viewProjection = worldCamera.eyes[0].viewProj;
@@ -533,9 +531,9 @@ void PhysicalSnow::UpdateEmitter()
 	const float steep = std::clamp((std::abs(forward.z) - kSteepAngleThreshold) / kSteepAngleSpan, 0.0F, 1.0F);
 	const float playerDistance = std::hypot(position.x - camera.x, position.y - camera.y);
 	float4 sector{
-		std::isfinite(horizontal) && horizontal > kMinimumHorizontalComponent ? std::atan2(forward.y, forward.x) : viewSector.x,
+		std::isfinite(horizontal) && horizontal > Util::kMinimumHorizontalComponent ? std::atan2(forward.y, forward.x) : viewSector.x,
 		std::lerp(std::min(halfFov + kSectorMarginRadians, RE::NI_PI), RE::NI_PI, steep),
-		std::min(std::max(playerDistance + kPlayerMarginMeters * kUnitsPerMeter, kMinimumInnerMeters * kUnitsPerMeter) / radius, 1.0F),
+		std::min(std::max(playerDistance + kPlayerMarginMeters * Util::Units::METERS_TO_GAME_UNIT, kMinimumInnerMeters * Util::Units::METERS_TO_GAME_UNIT) / radius, 1.0F),
 		kSectorBackground
 	};
 	if (!std::isfinite(sector.y) || !std::isfinite(sector.z))
@@ -679,6 +677,7 @@ void PhysicalSnow::ClearShaderCache()
 	vertexShader = nullptr;
 	terminalVertexShader = nullptr;
 	pixelShader = nullptr;
+	setupFailed = false;
 	if (terminalStorage)
 		terminalStorage->ClearShaders();
 }

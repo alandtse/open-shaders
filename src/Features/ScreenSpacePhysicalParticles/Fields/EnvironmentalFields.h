@@ -37,6 +37,12 @@ namespace ScreenSpacePhysicalParticles
 		void RestoreDefaults();
 
 	private:
+		/** @brief Bounds shared by the debug force sliders and the loader that clamps the persisted values. */
+		static constexpr float kForceDebugOpacityMin = 0.0F, kForceDebugOpacityMax = 1.0F;
+		static constexpr float kDebugStrengthMin = 0.0F, kDebugStrengthMax = 2000.0F;
+		static constexpr float kDebugRadiusMin = 16.0F, kDebugRadiusMax = 2048.0F;
+		static constexpr float kDebugPitchMin = -90.0F, kDebugPitchMax = 90.0F;
+
 		void DrawSimulationPage();
 		void DrawGridPage();
 		void DrawParticleWindPage();

@@ -2,10 +2,14 @@
 #define SSPP_PARTICLE_RESTING
 #include "ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/WaterRipples.hlsli"
+#include "ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
 
 static const float SSPP_RESTING_FLOW_SPACE_EXTENT = 4096.0f;
 static const float SSPP_RESTING_MAXIMUM_STEP_TIME = 0.25f;
-static const float SSPP_RESTING_MAXIMUM_HEIGHT_JUMP = 4.0f;
+static const uint SSPP_WATER_MAXIMUM_STEPS = 16u;
+static const float SSPP_WATER_MAXIMUM_HEIGHT_JUMP = 4.0f;
+static const float SSPP_WATER_STEP_MIDPOINT = 0.5f;
+static const float SSPP_WATER_MINIMUM_TEXEL = 1.0f;
 
 Texture2D<float> RestingWaterHeight : register(t4);
 Texture2D<float4> RestingFlowmap : register(t5);
@@ -29,15 +33,8 @@ bool RestWaterHeight(float2 xy, out float height)
 	height = 0;
 	if (RestWaterAvailable == 0 || RestWaterMapping.z <= 0)
 		return false;
-	float2 uv = (xy - RestWaterMapping.xy) / (2 * RestWaterMapping.z) * float2(1, -1) + 0.5f;
-	if (any(uv < 0) || any(uv >= 1))
-		return false;
-	uint width, depth;
-	RestingWaterHeight.GetDimensions(width, depth);
-	if (width == 0 || depth == 0)
-		return false;
-	height = RestingWaterHeight.Load(int3(uint2(uv * float2(width, depth)), 0));
-	return isfinite(height) && height > -90000.0f;
+	return SSPP_LoadHeightFieldTexel(RestingWaterHeight, xy, RestWaterMapping.xy, RestWaterMapping.z,
+		RestWaterMapping.w, height);
 }
 
 float2 RestFlow(float2 xy)
@@ -66,6 +63,27 @@ float2 RestFlow(float2 xy)
 	return speed > 0.05f ? direction / speed * max(flow.w, 0.0f) * RestFlowSpeed : 0;
 }
 
+// Walks a point resting on the water surface along the flow field for one update, stopping where the
+// surface ends or jumps too far. Shared by the resting keepers and the terminal landing pass.
+void SSPPAdvectOnWater(float2 a_start, float a_elapsed, float2 a_ripple, inout float2 a_xy, inout float a_height)
+{
+	float2 flow = RestFlow(a_xy) + a_ripple;
+	float2 displacement = (RestFlow(a_xy + flow * (a_elapsed * SSPP_WATER_STEP_MIDPOINT)) + a_ripple) * a_elapsed;
+	if (!any(displacement != 0))
+		return;
+	uint steps = clamp((uint)ceil(length(displacement) / max(RestWaterMapping.w, SSPP_WATER_MINIMUM_TEXEL)),
+		1u, SSPP_WATER_MAXIMUM_STEPS);
+	[loop] for (uint step = 1; step <= steps; ++step)
+	{
+		float2 next = a_start + displacement * (float(step) / (float)steps);
+		float nextHeight = a_height;
+		if (!RestWaterHeight(next, nextHeight) || abs(nextHeight - a_height) > SSPP_WATER_MAXIMUM_HEIGHT_JUMP)
+			return;
+		a_xy = next;
+		a_height = nextHeight;
+	}
+}
+
 bool MaintainResting(inout float4 position, inout float4 velocity, inout float4 contact,
 	SSPPSimulationProfile profile, float seed, float radius, float elapsed, out bool wake)
 {
@@ -81,23 +99,9 @@ bool MaintainResting(inout float4 position, inout float4 velocity, inout float4 
 			if (!lostWater) {
 				float dt = min(max(elapsed, 0), SSPP_RESTING_MAXIMUM_STEP_TIME);
 				float2 ripple = SSPPWaterRippleVelocity(float3(position.xy, height), RestRippleMapping);
-				float2 flow = RestFlow(position.xy) + ripple;
-				float2 displacement = (RestFlow(position.xy + flow * (dt * 0.5f)) + ripple) * dt;
-				uint steps = clamp((uint)ceil(length(displacement) / max(RestWaterMapping.w, 1.0f)), 1u, 16u);
-				float2 start = position.xy;
+				const float2 start = position.xy;
 				float2 advected = start;
-				bool advancing = true;
-				[loop] for (uint step = 1; step <= steps && advancing; ++step)
-				{
-					float2 next = start + displacement * (float(step) / steps);
-					float nextHeight = height;
-					bool supported = RestWaterHeight(next, nextHeight);
-					advancing = supported && abs(nextHeight - height) <= SSPP_RESTING_MAXIMUM_HEIGHT_JUMP;
-					if (advancing) {
-						advected = next;
-						height = nextHeight;
-					}
-				}
+				SSPPAdvectOnWater(start, dt, ripple, advected, height);
 				position = float4(advected, height + max(profile.SurfaceOffset, 0.05f), position.w);
 			}
 		}

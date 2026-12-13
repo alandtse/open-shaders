@@ -2769,7 +2769,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			const auto ripples = restingPolicy ? GetWaterRipples() : WaterRippleInputs{};
 			if (restingPolicy) {
 				srvs[4] = OrthographicHeightField::GetSingleton().WaterSRV();
-				srvs[5] = globals::features::unifiedWater.GetFlowmapSRV();
+				if (globals::features::unifiedWater.loaded)
+					srvs[5] = globals::features::unifiedWater.GetFlowmapSRV();
 				srvs[6] = ripples.view;
 			}
 			srvs[7] = routeDescriptors->srv.get();
@@ -2798,7 +2799,8 @@ namespace ScreenSpacePhysicalParticles::Core
 				const auto collision = BuildCollisionFrameConstants();
 				resting.waterAvailable = collision.waterHeightAvailable;
 				resting.waterMapping = float4{ collision.waterCenter.x, collision.waterCenter.y, collision.waterHalfExtent, collision.waterTexelSize };
-				globals::features::unifiedWater.GetFlowmapMapping(resting.flowMapping.x, resting.flowMapping.y, resting.flowMapping.z, resting.flowMapping.w);
+				if (globals::features::unifiedWater.loaded)
+					globals::features::unifiedWater.GetFlowmapMapping(resting.flowMapping.x, resting.flowMapping.y, resting.flowMapping.z, resting.flowMapping.w);
 				restingCB->Update(resting);
 				ID3D11Buffer* restingConstants = restingCB->CB();
 				context->CSSetConstantBuffers(4, 1, &restingConstants);
@@ -3153,7 +3155,7 @@ namespace ScreenSpacePhysicalParticles::Core
 				const auto position = player->GetPosition();
 				if (Util::IsFinite(position)) {
 					emitterConstants.playerPosition = Util::ToFloat3(position);
-					const auto distance = globals::features::screenSpacePhysicalParticles.settings.maximumEmitterDistanceMeters * WindField::kUnitsPerMeter;
+					const auto distance = globals::features::screenSpacePhysicalParticles.settings.maximumEmitterDistanceMeters * Util::Units::METERS_TO_GAME_UNIT;
 					emitterConstants.maximumEmitterDistanceSquared = distance * distance;
 				}
 			}
