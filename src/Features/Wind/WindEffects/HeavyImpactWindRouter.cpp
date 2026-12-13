@@ -328,7 +328,6 @@ public:
 		if (REL::Module::IsVR()) {
 			vrSwingListener = this;
 			stl::write_vfunc<kVrWeaponSwingCallBackSlot, PlayerWeaponSwingCallBack>(RE::VTABLE_PlayerCharacter[0]);
-			stl::write_vfunc<kVrStartPowerAttackCoolDownSlot, PlayerStartPowerAttackCoolDown>(RE::VTABLE_PlayerCharacter[0]);
 		}
 		if (auto* player = globals::game::player)
 			SubscribeToActor(*player);
@@ -576,23 +575,15 @@ private:
 		}
 
 		const auto* attackData = GetCurrentAttackData(a_actor);
-		if (!accepted || IsPowerAttackOrBash(a_actor, attackData) ||
-			IsHeavyAttackHandled(a_actor, a_actorClass, attackData)) {
+		if (!accepted || IsHeavyAttackHandled(a_actor, a_actorClass, attackData))
 			return;
+		if (!IsPowerAttackOrBash(a_actor, attackData)) {
+			Queue(a_actor, HeavyImpactWindRouter::ImpactKind::WeaponSwing);
+		} else if (a_trigger == SwingSuppression::kVrCallbackBit &&
+				   !HasAttackFlag(attackData, RE::AttackData::AttackFlag::kBashAttack)) {
+			// VR plays no attack animation, so no HitFrame event follows to emit the power attack gust.
+			Queue(a_actor, HeavyImpactWindRouter::ImpactKind::PowerAttack);
 		}
-		Queue(a_actor, HeavyImpactWindRouter::ImpactKind::WeaponSwing);
-	}
-
-	void HandleVrPowerAttack(RE::Actor& a_actor)
-	{
-		{
-			// Claim the swing so the callback that follows does not add a weapon swing gust.
-			std::lock_guard lock(eventMutex);
-			const double now = Util::GetNowSecs();
-			static_cast<void>(swingSuppression.Begin(a_actor.GetFormID(), 0, now));
-			static_cast<void>(swingSuppression.Begin(a_actor.GetFormID(), SwingSuppression::kVrPowerAttackBit, now));
-		}
-		Queue(a_actor, HeavyImpactWindRouter::ImpactKind::PowerAttack);
 	}
 
 	void DiscoverTrackedActors(float a_trackingDistance, bool a_includeWeaponSwings)
@@ -737,18 +728,6 @@ private:
 	};
 	static constexpr std::size_t kVrWeaponSwingCallBackSlot = 0xF1;
 
-	// The engine calls this only when a physical VR swing is a power attack.
-	struct PlayerStartPowerAttackCoolDown
-	{
-		static void thunk(RE::PlayerCharacter* a_player)
-		{
-			func(a_player);
-			if (vrSwingListener)
-				vrSwingListener->HandleVrPowerAttack(*a_player);
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-	static constexpr std::size_t kVrStartPowerAttackCoolDownSlot = 0x104;
 	static inline Impl* vrSwingListener{};
 
 	std::vector<QueuedImpact> queuedEvents;

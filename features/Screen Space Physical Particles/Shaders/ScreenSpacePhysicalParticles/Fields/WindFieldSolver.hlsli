@@ -12,8 +12,7 @@ cbuffer SolverConstants : register(b0)
 	float Diffusion;
 	float MaximumSpeed;
 	uint PreviousValid;
-	float4 AmbientVelocity;
-	float4 CoreWindScales;
+	uint AmbientWindEnabled;
 };
 
 #endif
