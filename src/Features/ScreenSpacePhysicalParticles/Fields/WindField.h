@@ -154,6 +154,7 @@ namespace ScreenSpacePhysicalParticles
 			float diffusion{};
 			float maximumSpeed{};
 			std::uint32_t previousValid{};
+			std::uint32_t padding{};
 			float4 ambientVelocity{};
 			float4 coreWindScales{};
 		};

@@ -133,7 +133,6 @@ add_executable(
     test_unifiedpresets.cpp
     test_weatherstorm.cpp
     test_windfield.cpp
-    test_sspp_gameplay_force_limits.cpp
     test_sspp_height_scroll.cpp
     test_sspp_pressure_filter.cpp
     test_sspp_snow_rate.cpp

@@ -9,7 +9,6 @@
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/EnvironmentalFields.h"
-#include "Features/ScreenSpacePhysicalParticles/Fields/GameForceSources.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
@@ -249,13 +248,11 @@ void ScreenSpacePhysicalParticlesFeature::SetEnabled(bool a_enabled)
 void ScreenSpacePhysicalParticlesFeature::PostPostLoad()
 {
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().InstallGameUpdateHook();
-	ScreenSpacePhysicalParticles::WeaponForceSource::InstallHooks();
 	ScreenSpacePhysicalParticles::ParticleWind::InstallHooks();
 }
 
 void ScreenSpacePhysicalParticlesFeature::DataLoaded()
 {
-	ScreenSpacePhysicalParticles::GameForceSources::GetSingleton().DataLoaded();
 	ScreenSpacePhysicalParticles::StressTest::InstallDevBench();
 }
 

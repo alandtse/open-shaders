@@ -1,5 +1,4 @@
 #include "EnvironmentalFields.h"
-#include "GameForceSources.h"
 #include "ParticleWind.h"
 
 #include "Globals.h"
@@ -41,8 +40,6 @@ namespace ScreenSpacePhysicalParticles
 	void EnvironmentalFields::ResetWorld()
 	{
 		ParticleWind::GetSingleton().Clear();
-		weapons.Reset();
-		GameForceSources::GetSingleton().Reset();
 		voxels.Reset();
 		WindField::GetSingleton().Reset();
 		WindField::GetSingleton().SetAmbientWind({});
@@ -112,8 +109,6 @@ namespace ScreenSpacePhysicalParticles
 		const auto* cell = player ? player->GetParentCell() : nullptr;
 		if (!cell || !globals::state) {
 			ParticleWind::GetSingleton().Clear();
-			weapons.Update(0.0F, WindField::GetSingleton());
-			GameForceSources::GetSingleton().Update(false);
 			if (worldKey != 0) {
 				ResetWorld();
 				worldKey = 0;
@@ -137,8 +132,6 @@ namespace ScreenSpacePhysicalParticles
 		}
 
 		const bool active = a_deltaTime > 0.0F && field.settings.enabled && voxels.Ready();
-		weapons.Update(active ? a_deltaTime : 0.0F, field);
-		GameForceSources::GetSingleton().Update(active && field.Ready());
 		if (active || !field.settings.enabled)
 			UpdateDebugEmitter(*player);
 		{
@@ -218,7 +211,6 @@ namespace ScreenSpacePhysicalParticles
 
 	void EnvironmentalFields::DrawWindSourcesPage()
 	{
-		auto& field = WindField::GetSingleton();
 		if (ImGui::TreeNodeEx(T("feature.screen_space_physical_particles.field.world_wind", "World wind"), ImGuiTreeNodeFlags_DefaultOpen)) {
 			const bool coreWind = WindField::UsesCoreWind();
 			if (coreWind)
@@ -230,32 +222,6 @@ namespace ScreenSpacePhysicalParticles
 			}
 			UI::SliderFloat(T("feature.screen_space_physical_particles.field.ambient_wind_multiplier", "Ambient wind multiplier"), &ambientWindMultiplier, 0.0F, 5.0F, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.scales_outdoor_weather_wind", "Scales outdoor weather wind."));
-			ImGui::TreePop();
-		}
-		if (ImGui::TreeNodeEx(T("feature.screen_space_physical_particles.field.gameplay_forces", "Gameplay Forces"), ImGuiTreeNodeFlags_DefaultOpen)) {
-			ImGui::SeparatorText(T("feature.screen_space_physical_particles.field.weapon_impulses", "Weapon impulses"));
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.swing_impulse", "Swing impulse"), &weapons.strength, 0.0F, 2000.0F, "%.0f units/s");
-			Util::AddTooltip(T("feature.screen_space_physical_particles.field.air_velocity_added_ahead_of_a_melee_swing_before_distance_falloff", "Air velocity added ahead of a melee swing, before distance falloff."));
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.swing_radius", "Swing radius"), &weapons.radius, 16.0F, 512.0F, "%.0f units");
-			Util::AddTooltip(T("feature.screen_space_physical_particles.field.radius_of_the_gust_ahead_of_the_attacking_actor", "Radius of the gust ahead of the attacking actor."));
-			ImGui::SeparatorText(T("feature.screen_space_physical_particles.field.projectiles", "Projectiles"));
-			auto& settings = GameForceSources::GetSingleton().settings;
-			const std::array projectileControls{
-				std::pair{ T("feature.screen_space_physical_particles.field.missile", "Missile"), &settings.missileForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.arrow", "Arrow"), &settings.arrowForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.grenade", "Grenade"), &settings.grenadeForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.beam", "Beam"), &settings.beamForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.flame", "Flame"), &settings.flameForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.cone", "Cone"), &settings.coneForce },
-				std::pair{ T("feature.screen_space_physical_particles.field.barrier", "Barrier"), &settings.barrierForce }
-			};
-			{
-				auto _ = Util::DisableGuard(!WindField::UsesCoreWind());
-				for (const auto& [label, value] : projectileControls) {
-					UI::SliderFloat(label, value, 0.0F, 2.0F, "%.2fx");
-					Util::AddTooltip(T("feature.screen_space_physical_particles.field.wake_strength_for_this_projectile_type_zero_disables_its_wake", "Wake strength for this projectile type. Zero disables its wake. Needs the Wind feature."));
-				}
-			}
 			ImGui::TreePop();
 		}
 	}
@@ -429,16 +395,6 @@ namespace ScreenSpacePhysicalParticles
 			for (std::size_t i = 0; i < heights->size(); ++i)
 				voxels.settings.heights[i] = (*heights)[i].get<std::uint32_t>();
 		voxels.NormalizeSettings();
-		weapons.strength = std::clamp(a_json.value("WeaponImpulse", weapons.strength), 0.0F, 2000.0F);
-		weapons.radius = std::clamp(a_json.value("WeaponRadius", weapons.radius), 16.0F, 512.0F);
-		auto& sources = GameForceSources::GetSingleton().settings;
-		sources.missileForce = std::clamp(a_json.value("MissileForce", sources.missileForce), 0.0F, 2.0F);
-		sources.arrowForce = std::clamp(a_json.value("ArrowForce", sources.arrowForce), 0.0F, 2.0F);
-		sources.grenadeForce = std::clamp(a_json.value("GrenadeForce", sources.grenadeForce), 0.0F, 2.0F);
-		sources.beamForce = std::clamp(a_json.value("BeamForce", sources.beamForce), 0.0F, 2.0F);
-		sources.flameForce = std::clamp(a_json.value("FlameForce", sources.flameForce), 0.0F, 2.0F);
-		sources.coneForce = std::clamp(a_json.value("ConeForce", sources.coneForce), 0.0F, 2.0F);
-		sources.barrierForce = std::clamp(a_json.value("BarrierForce", sources.barrierForce), 0.0F, 2.0F);
 		debugStrength = std::clamp(a_json.value("DebugStrength", debugStrength), 0.0F, 2000.0F);
 		debugRadius = std::clamp(a_json.value("DebugRadius", debugRadius), 16.0F, 2048.0F);
 		debugPitch = std::clamp(a_json.value("DebugPitch", debugPitch), -90.0F, 90.0F);
@@ -450,7 +406,6 @@ namespace ScreenSpacePhysicalParticles
 	{
 		const auto& particleWind = ParticleWind::GetSingleton().settings;
 		const auto& config = WindField::GetSingleton().settings;
-		const auto& sources = GameForceSources::GetSingleton().settings;
 		return {
 			{ "ParticleWind", { { "Enabled", particleWind.enabled }, { "Multiplier", particleWind.multiplier }, { "DirectionOffset", particleWind.directionOffset } } },
 			{ "Enabled", config.enabled },
@@ -468,15 +423,6 @@ namespace ScreenSpacePhysicalParticles
 			{ "VoxelSizes", voxels.settings.cellSizes },
 			{ "GridDimensions", voxels.settings.dimensions },
 			{ "GridHeights", voxels.settings.heights },
-			{ "WeaponImpulse", weapons.strength },
-			{ "MissileForce", sources.missileForce },
-			{ "ArrowForce", sources.arrowForce },
-			{ "GrenadeForce", sources.grenadeForce },
-			{ "BeamForce", sources.beamForce },
-			{ "FlameForce", sources.flameForce },
-			{ "ConeForce", sources.coneForce },
-			{ "BarrierForce", sources.barrierForce },
-			{ "WeaponRadius", weapons.radius },
 			{ "DebugStrength", debugStrength },
 			{ "DebugRadius", debugRadius },
 			{ "DebugPitch", debugPitch },
@@ -490,9 +436,6 @@ namespace ScreenSpacePhysicalParticles
 		ParticleWind::GetSingleton().settings = {};
 		WindField::GetSingleton().settings = {};
 		voxels.settings = {};
-		weapons.strength = 120.0F;
-		weapons.radius = 90.0F;
-		GameForceSources::GetSingleton().settings = {};
 		forceDebug = false;
 		debugEmitterEnabled.store(false, std::memory_order_release);
 		forceDebugOpacity = 0.18F;

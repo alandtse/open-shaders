@@ -1,6 +1,5 @@
 #pragma once
 
-#include "WeaponForceSource.h"
 #include "WindField.h"
 
 #include <atomic>
@@ -48,7 +47,6 @@ namespace ScreenSpacePhysicalParticles
 		void UpdateAmbientWind(const RE::TESObjectCELL& a_cell);
 
 		VoxelClipmap voxels;
-		WeaponForceSource weapons;
 		WindField::EmitterHandle debugEmitter{};
 		std::atomic_bool resetPending{};
 		std::uint32_t worldKey{};
