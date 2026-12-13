@@ -9,7 +9,6 @@
 #include "Globals.h"
 #include "Utils/D3D.h"
 #include "Utils/VersionedRelocation.h"
-#include <chrono>
 
 #include <algorithm>
 #include <cfloat>
@@ -242,7 +241,7 @@ namespace ScreenSpacePhysicalParticles
 			residentHandles = {};
 			return;
 		}
-		const auto started = std::chrono::steady_clock::now();
+		const double started = Util::GetNowSecs();
 		Snapshot snapshot;
 		snapshot.generation = samplingGeneration.load(std::memory_order_acquire);
 		snapshot.sequence = ++nextSequence;
@@ -400,7 +399,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 
 		history = std::move(nextHistory);
-		preparationMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		preparationMs = (Util::GetNowSecs() - started) * 1000.0;
 		preparationSamples[preparationSampleIndex++ % preparationSamples.size()] = preparationMs;
 		preparationSampleCount = std::min(preparationSampleCount + 1, static_cast<std::uint32_t>(preparationSamples.size()));
 		if (!samplingRequired.load(std::memory_order_acquire) || snapshot.generation != samplingGeneration.load(std::memory_order_acquire))

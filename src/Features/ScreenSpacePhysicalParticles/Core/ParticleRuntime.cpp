@@ -1102,11 +1102,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		burstReservationCursor.store(0, std::memory_order_relaxed);
 		for (auto& slot : burstQueue) {
 			auto expected = BurstSlotState::kReady;
-			(void)slot.state.compare_exchange_strong(
+			static_cast<void>(slot.state.compare_exchange_strong(
 				expected,
 				BurstSlotState::kEmpty,
 				std::memory_order_acq_rel,
-				std::memory_order_relaxed);
+				std::memory_order_relaxed));
 		}
 		burstQueueGeneration.fetch_add(1U, std::memory_order_acq_rel);
 	}

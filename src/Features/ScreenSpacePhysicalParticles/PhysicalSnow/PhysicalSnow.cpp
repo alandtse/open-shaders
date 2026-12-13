@@ -165,7 +165,7 @@ void PhysicalSnow::ConfigureRuntime()
 	simulation.flutterStrength = activeSettings.flutterStrength;
 	simulation.flutterFrequency = activeSettings.flutterFrequency;
 	simulation.aerodynamicVariation = activeSettings.aerodynamicVariation;
-	(void)runtime.SetFeatureLiveParticleBudget(ownerFeature, settings.maximumParticles);
+	static_cast<void>(runtime.SetFeatureLiveParticleBudget(ownerFeature, settings.maximumParticles));
 	simulation.surfaceOffset = kCollisionSurfaceOffsetUnits;
 	simulation.collisionMask = static_cast<std::uint32_t>(CollisionChannel::kWorldSolid) |
 	                           static_cast<std::uint32_t>(CollisionChannel::kWater) | static_cast<std::uint32_t>(CollisionChannel::kPlayer) |
@@ -307,7 +307,7 @@ void PhysicalSnow::SetupGraphicsResources()
 	}
 	EnsureShaders();
 	if (terminalStorage)
-		(void)terminalStorage->EnsureResources();
+		static_cast<void>(terminalStorage->EnsureResources());
 }
 
 void PhysicalSnow::EnsureShaders()
@@ -459,12 +459,12 @@ void PhysicalSnow::StopSnowfall(bool a_drainParticles) noexcept
 {
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	if (emitter.Valid())
-		(void)runtime.DestroyEmitter(emitter);
+		static_cast<void>(runtime.DestroyEmitter(emitter));
 	emitter = {};
 	emitterCenterInitialized = false;
 	emitterDirty = true;
 	if (a_drainParticles && ownerFeature != ScreenSpacePhysicalParticles::Core::kInvalidRoute)
-		(void)runtime.RequestFeatureDrain(ownerFeature);
+		static_cast<void>(runtime.RequestFeatureDrain(ownerFeature));
 	if (a_drainParticles && terminalStorage)
 		terminalStorage->Reset();
 }
@@ -590,7 +590,7 @@ void PhysicalSnow::EarlyPrepass()
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	if (!runtime.Ready())
 		return;
-	(void)runtime.SetRendererEnabled(renderClass, settings.enabled);
+	static_cast<void>(runtime.SetRendererEnabled(renderClass, settings.enabled));
 	try {
 		if (!RendererReady())
 			SetupGraphicsResources();
@@ -638,7 +638,7 @@ void PhysicalSnow::EarlyPrepass()
 		request.spawnShape = static_cast<std::uint32_t>(EmitterShape::kBox);
 		request.spawnBoundsMin = float3{ position.x - kDiagnosticBurstHalfExtentUnits, position.y - kDiagnosticBurstHalfExtentUnits, request.origin.z };
 		request.spawnBoundsMax = float3{ position.x + kDiagnosticBurstHalfExtentUnits, position.y + kDiagnosticBurstHalfExtentUnits, request.origin.z };
-		(void)runtime.QueueBurst(request);
+		static_cast<void>(runtime.QueueBurst(request));
 	}
 	const auto* worldspace = cell ? cell->GetRuntimeData().worldSpace : nullptr;
 	const auto worldspaceKey = worldspace ?

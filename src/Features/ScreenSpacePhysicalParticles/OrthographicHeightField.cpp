@@ -93,8 +93,8 @@ namespace ScreenSpacePhysicalParticles
 			});
 		} else {
 			std::uint64_t expectedToken = taskToken;
-			(void)waterSnapshotTaskToken.compare_exchange_strong(
-				expectedToken, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+			static_cast<void>(waterSnapshotTaskToken.compare_exchange_strong(
+				expectedToken, 0, std::memory_order_acq_rel, std::memory_order_relaxed));
 		}
 	}
 
@@ -222,8 +222,8 @@ namespace ScreenSpacePhysicalParticles
 		snapshot->revision = waterSnapshotSequence.fetch_add(1, std::memory_order_relaxed) + 1;
 		waterSystemSnapshot.store(std::move(snapshot), std::memory_order_release);
 		std::uint64_t expectedToken = a_generation + 1;
-		(void)waterSnapshotTaskToken.compare_exchange_strong(
-			expectedToken, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+		static_cast<void>(waterSnapshotTaskToken.compare_exchange_strong(
+			expectedToken, 0, std::memory_order_acq_rel, std::memory_order_relaxed));
 	}
 
 	void OrthographicHeightField::SetupResources()
