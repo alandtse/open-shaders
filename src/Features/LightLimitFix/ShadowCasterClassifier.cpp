@@ -293,6 +293,12 @@ namespace ShadowCasterManager
 	{
 		auto [it, inserted] = s_casterMobility.try_emplace(&geom);
 		auto& r = it->second;
+		// A freed caster's address reused under another node would inherit its owner and movement history.
+		if (!inserted && r.parent != geom.parent) {
+			r = {};
+			inserted = true;
+		}
+		r.parent = geom.parent;
 		if (r.lastEpoch == s_casterClassEpoch)
 			return r;  // already classified this frame
 		const bool wasDynamic = r.dynamic;
