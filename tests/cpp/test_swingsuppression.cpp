@@ -40,3 +40,23 @@ TEST_CASE("Swing suppression reset tag re-arms the actor", "[wind][swing]")
 	suppression.Reset();
 	CHECK(suppression.Begin(1, kCollisionAdd, start + 0.15));
 }
+
+TEST_CASE("Swing suppression merges the VR callback with animation events", "[wind][swing]")
+{
+	SwingSuppression suppression;
+	constexpr double start = 100.0;
+	CHECK(suppression.Begin(1, SwingSuppression::kVrCallbackBit, start));
+	CHECK_FALSE(suppression.Begin(1, kHitFrame, start + 0.3));
+	CHECK(suppression.Begin(1, SwingSuppression::kVrCallbackBit, start + 0.6));
+}
+
+TEST_CASE("Swing suppression lets a VR power attack claim its swing", "[wind][swing]")
+{
+	SwingSuppression suppression;
+	constexpr double start = 100.0;
+	CHECK(suppression.Begin(1, SwingSuppression::kVrCallbackBit, start));
+	CHECK_FALSE(suppression.Begin(1, 0, start + 0.5));
+	CHECK(suppression.Begin(1, SwingSuppression::kVrPowerAttackBit, start + 0.5));
+	CHECK_FALSE(suppression.Begin(1, SwingSuppression::kVrCallbackBit, start + 0.5));
+	CHECK(suppression.Begin(1, SwingSuppression::kVrCallbackBit, start + 1.0));
+}
