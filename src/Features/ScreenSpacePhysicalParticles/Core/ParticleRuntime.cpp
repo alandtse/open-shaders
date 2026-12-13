@@ -1553,9 +1553,6 @@ namespace ScreenSpacePhysicalParticles::Core
 					static_cast<std::uint32_t>(SpawnPlacement::kProjectToWorldSolid)) {
 					mask |= static_cast<std::uint32_t>(CollisionQueryPolicy::kRadialDepth) |
 					        static_cast<std::uint32_t>(CollisionQueryPolicy::kSolidHeightField);
-				} else if (particleTemplate.spawnPlacement ==
-						   static_cast<std::uint32_t>(SpawnPlacement::kProjectToWater)) {
-					mask |= static_cast<std::uint32_t>(CollisionQueryPolicy::kWaterHeightField);
 				}
 				if (particleTemplate.lifecyclePhase ==
 						static_cast<std::uint32_t>(LifecyclePhase::kPersistent) &&

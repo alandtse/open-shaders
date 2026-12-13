@@ -73,7 +73,6 @@ static const uint SSPP_RESPONSE_STICK = 4u;
 static const uint SSPP_RESPONSE_KILL = 5u;
 static const uint SSPP_RESPONSE_EMIT_EVENT_AND_KILL = 6u;
 static const uint SSPP_COLLISION_RULE_RESET_AGE = 1u << 0u;
-static const uint SSPP_COLLISION_RULE_REQUIRE_SETTLE = 1u << 1u;
 static const uint SSPP_COLLISION_RULE_SETTLE_NORMAL_SPEED = 1u << 2u;
 
 static const uint SSPP_DIAGNOSTIC_BURST_REQUESTS = 0u;
@@ -130,14 +129,13 @@ struct SSPPSimulationProfile
 };
 
 static const uint SSPP_QUERY_ACTOR_CAPSULES = 1u << 5u;
-static const uint SSPP_COLLISION_RULE_INCOMING_SETTLE = 1u << 4u;
 
 struct SSPPCollisionRule
 {
 	uint Response;
 	uint DestinationListID;
 	uint NextSimulationProfileID;
-	uint NextRenderClassID;
+	uint RenderClassIDPad;
 
 	uint EventRoute;
 	uint EventPayloadID;
