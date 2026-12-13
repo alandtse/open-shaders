@@ -7,6 +7,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/SphericalHarmonics.h"
 
@@ -764,14 +765,7 @@ RE::BSShaderProperty::RenderPassArray* Skylighting::BSLightingShaderProperty_Get
 					auto bsxFlags = (RE::BSXFlags*)extraData;
 					auto value = static_cast<int32_t>(bsxFlags->value);
 
-					if (value & (static_cast<int32_t>(RE::BSXFlags::Flag::kRagdoll) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kDynamic) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kAddon) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kNeedsTransformUpdate) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kMagicShaderParticles) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kLights) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kBreakable) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kSearchedBreakable))) {
+					if (value & Util::kDynamicGeometryBSXFlags) {
 						return precipitationOcclusionMapRenderPassList;
 					}
 				}

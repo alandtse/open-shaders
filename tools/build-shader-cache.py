@@ -56,6 +56,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+PHYSICAL_SKY_PROGRAMS = "src/Features/PhysicalSky/ShaderPrograms.def"
 
 CONFIGS = {
     "SE": REPO / ".github/configs/shader-validation.yaml",
@@ -91,7 +92,7 @@ SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
 
 # Features whose required companion DLL is not bundled with the AIO.
-DEFAULT_DISABLED_COMPANION_FEATURES = {"HorizonFix"}
+DEFAULT_DISABLED_COMPANION_FEATURES = {"HorizonFix", "LightBleedFix"}
 
 
 def feature_declarations(source_root: Path):
@@ -761,7 +762,7 @@ def standalone_compile_key(source: str, entry: str, profile: str, flags: int, de
 
 def physical_sky_shader_requests(source_root: Path, runtime: str) -> list:
     """Read the same shader declarations Physical Sky queues at boot."""
-    programs = source_root / "src/Features/PhysicalSky/ShaderPrograms.def"
+    programs = source_root / PHYSICAL_SKY_PROGRAMS
     if not programs.is_file():
         return []
     stages = {"Compute": ("cs_5_0", "COMPUTESHADER"), "Vertex": ("vs_5_0", "VSHADER"), "Pixel": ("ps_5_0", "PSHADER")}
@@ -1085,9 +1086,40 @@ STANDALONE_WARNINGS = {
 }
 
 
-def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int) -> None:
+def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -> dict:
+    """Keep the requests whose source or transitive include changed, or all of them when that is unprovable."""
+    from hlslkit.include_graph import build_include_graph, compute_affected_files, normalize_rel
+    sys.path.insert(0, str(Path(__file__).parent))
+    from validate_changed_shaders import classify_changes, read_changed_list_file
+
+    try:
+        changed = read_changed_list_file(changed_list)
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"Cannot read the changed-file list ({error}); compiling every supplementary shader")
+        return requests
+    if not changed or PHYSICAL_SKY_PROGRAMS in changed:
+        return requests
+    files, reason = classify_changes(changed)
+    print(f"Supplementary selection: {reason}")
+    if files is None:
+        return requests
+    graph = build_include_graph(str(shaders))
+    if any(normalize_rel(file) not in graph for file in files):
+        print("A changed shader is not in the staged tree; compiling every supplementary shader")
+        return requests
+    affected = compute_affected_files(graph, files)
+    return {relative: request for relative, request in requests.items()
+            if normalize_rel(request["source"]) in affected}
+
+
+def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
+        changed_list: Path = None) -> None:
     """Compile the missing engine permutations and standalone feature shaders with release flags."""
     requests = extra_shader_requests(REPO, runtime)
+    if changed_list:
+        total = len(requests)
+        requests = affected_extra_requests(requests, shaders, changed_list)
+        print(f"{runtime}: {len(requests)}/{total} supplementary shaders selected")
     def compile_one(item):
         relative, request = item
         destination = cache / relative
@@ -1365,6 +1397,8 @@ def main() -> int:
         help="capture supplementary engine and standalone cache requests from a live debug log")
     ap.add_argument("--compile-extra", metavar="CACHE",
         help="compile captured supplementary cache requests into an existing release cache")
+    ap.add_argument("--changed-list-file",
+        help="with --compile-extra, compile only requests affected by these repo-relative paths; empty => all")
     ap.add_argument("--print-skip-optimization", action="store_true",
                     help="print the hlslkit-compile arguments that build the /Od stages with /Od, then exit")
     ap.add_argument("--emit-skipped-stage-config", nargs=2, metavar=("IN", "OUT"),
@@ -1408,7 +1442,8 @@ def main() -> int:
     if args.compile_extra:
         if not args.shader_dir or not args.fxc or args.runtime == "both":
             raise SystemExit("--compile-extra requires --shader-dir, --fxc and a single --runtime")
-        compile_extra_shaders(Path(args.compile_extra), Path(args.shader_dir), args.runtime, args.fxc, args.jobs)
+        compile_extra_shaders(Path(args.compile_extra), Path(args.shader_dir), args.runtime, args.fxc, args.jobs,
+                              args.changed_list_file and Path(args.changed_list_file))
         return 0
     if args.print_skip_optimization:
         print(" ".join(skip_optimization_arguments()))

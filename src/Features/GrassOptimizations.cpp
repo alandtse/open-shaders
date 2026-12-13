@@ -3,6 +3,7 @@
 #include "GpuPass.h"
 #include "GrassCollision.h"
 #include "Hooks.h"
+#include "Menu.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -366,7 +367,7 @@ void GrassOptimizations::DrawBucket(GrassBucket& b)
 	const uint64_t descVal = b.drawResources.key.vertexDesc;
 	auto* meshVB = b.drawResources.vertexBuffer.get();
 	auto* indexB = b.drawResources.indexBuffer.get();
-	const UINT vertexStride = VertexStrideFromDesc(descVal);
+	const UINT vertexStride = Util::VertexStrideFromDesc(descVal);
 	if (!meshVB || !indexB || !vertexStride)
 		return;
 
@@ -830,9 +831,9 @@ void GrassOptimizations::QueueEnabledSync()
 {
 	if (!loaded || settings.Enabled == active || transitionQueued)
 		return;
-	if (auto* task = SKSE::GetTaskInterface()) {
+	if (auto* menu = globals::menu) {
 		transitionQueued = true;
-		task->AddTask([this]() {
+		menu->RequestRenderTask([this]() {
 			transitionQueued = false;
 			if (loaded)
 				ApplyActive(settings.Enabled);

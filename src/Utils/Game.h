@@ -143,6 +143,20 @@ namespace Util
 	/// Eyes packed side by side in per-frame render targets: 2 in VR, 1 flat.
 	inline uint32_t EyeCount() { return globals::game::isVR ? 2u : 1u; }
 
+	/// Byte stride of one vertex, decoded from a packed BSGraphics vertex descriptor.
+	constexpr uint32_t VertexStrideFromDesc(uint64_t vertexDesc) { return static_cast<uint32_t>((4 * vertexDesc) & 0x3C); }
+
+	/// BSX flags marking geometry that moves or changes, so it cannot be captured as static.
+	inline constexpr int32_t kDynamicGeometryBSXFlags =
+		static_cast<int32_t>(RE::BSXFlags::Flag::kRagdoll) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kDynamic) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kAddon) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kNeedsTransformUpdate) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kMagicShaderParticles) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kLights) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kBreakable) |
+		static_cast<int32_t>(RE::BSXFlags::Flag::kSearchedBreakable);
+
 	/// Width of one eye in a packed target that is `fullWidth` wide.
 	template <class T>
 	inline T EyeWidth(T fullWidth)

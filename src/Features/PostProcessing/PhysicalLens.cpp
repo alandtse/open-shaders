@@ -298,10 +298,7 @@ void PhysicalLens::SetupResources()
 	outputReady = cameraReady = waveReady = false;
 	splatIndices = nullptr;
 	indirect = nullptr;
-	indirectUAV = nullptr;
-	indirectSRV = nullptr;
 	planArguments = nullptr;
-	planArgumentsUAV = nullptr;
 	additive = nullptr;
 	twoSided = nullptr;
 	sampler = nullptr;
@@ -424,29 +421,14 @@ void PhysicalLens::SetupResources()
 	waveWorkTiles = std::make_unique<StructuredBuffer>(StructuredBufferDesc<unsigned>(uint64_t(waveTileCount), true, false), waveTileCount, "PhysicalLens::ActiveDiffractionTiles");
 	waveWorkTiles->CreateSRV();
 	waveWorkTiles->CreateUAV();
-	D3D11_BUFFER_DESC dispatchDesc{};
-	dispatchDesc.ByteWidth = 16;
-	dispatchDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-	dispatchDesc.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-	waveDispatch = nullptr;
-	waveDispatchUAV = nullptr;
-	waveDispatchSRV = nullptr;
-	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&dispatchDesc, nullptr, waveDispatch.put()));
-	Util::SetResourceName(waveDispatch.get(), "PhysicalLens::DiffractionDispatch");
-	D3D11_UNORDERED_ACCESS_VIEW_DESC dispatchWrite{};
-	dispatchWrite.Format = DXGI_FORMAT_R32_TYPELESS;
-	dispatchWrite.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	dispatchWrite.Buffer.NumElements = 4;
-	dispatchWrite.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-	DX::ThrowIfFailed(globals::d3d::device->CreateUnorderedAccessView(waveDispatch.get(), &dispatchWrite, waveDispatchUAV.put()));
-	Util::SetResourceName(waveDispatchUAV.get(), "PhysicalLens::DiffractionDispatch UAV");
+	waveDispatch = Util::CreateRawBuffer(16, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+		D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "PhysicalLens::DiffractionDispatch");
 	D3D11_SHADER_RESOURCE_VIEW_DESC dispatchRead{};
 	dispatchRead.Format = DXGI_FORMAT_R32_TYPELESS;
 	dispatchRead.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
 	dispatchRead.BufferEx.NumElements = 4;
 	dispatchRead.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-	DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(waveDispatch.get(), &dispatchRead, waveDispatchSRV.put()));
-	Util::SetResourceName(waveDispatchSRV.get(), "PhysicalLens::DiffractionDispatch SRV");
+	waveDispatch->CreateSRV(dispatchRead);
 	waveRadiance.reset();
 
 	parameters = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Parameters>(), "PhysicalLens::Parameters");
@@ -482,26 +464,14 @@ void PhysicalLens::SetupResources()
 	D3D11_SUBRESOURCE_DATA indexData{ indices.data(), 0, 0 };
 	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&indexDesc, &indexData, splatIndices.put()));
 	Util::SetResourceName(splatIndices.get(), "PhysicalLens::BeamTriangles");
-	D3D11_BUFFER_DESC args{};
-	args.ByteWidth = 128;
-	args.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-	args.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&args, nullptr, indirect.put()));
-	Util::SetResourceName(indirect.get(), "PhysicalLens::IndirectArguments");
-	D3D11_UNORDERED_ACCESS_VIEW_DESC argView{};
-	argView.Format = DXGI_FORMAT_R32_TYPELESS;
-	argView.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	argView.Buffer.NumElements = 32;
-	argView.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-	DX::ThrowIfFailed(globals::d3d::device->CreateUnorderedAccessView(indirect.get(), &argView, indirectUAV.put()));
-	Util::SetResourceName(indirectUAV.get(), "PhysicalLens::IndirectArguments UAV");
+	indirect = Util::CreateRawBuffer(128, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+		D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "PhysicalLens::IndirectArguments");
 	D3D11_SHADER_RESOURCE_VIEW_DESC argRead{};
 	argRead.Format = DXGI_FORMAT_R32_TYPELESS;
 	argRead.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
 	argRead.BufferEx.NumElements = 32;
 	argRead.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-	DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(indirect.get(), &argRead, indirectSRV.put()));
-	Util::SetResourceName(indirectSRV.get(), "PhysicalLens::IndirectArguments SRV");
+	indirect->CreateSRV(argRead);
 	bundles = std::make_unique<StructuredBuffer>(StructuredBufferDesc<std::array<float, 8>>(uint64_t(SourceCount * PhysicalLensOptics::PathsPerSource * 3), true, false), SourceCount * PhysicalLensOptics::PathsPerSource * 3, "PhysicalLens::Bundles");
 	bundles->CreateSRV();
 	bundles->CreateUAV();
@@ -523,12 +493,8 @@ void PhysicalLens::SetupResources()
 	planRequests = std::make_unique<StructuredBuffer>(StructuredBufferDesc<unsigned>(uint64_t(requests), true, false), requests, "PhysicalLens::PlanningRequests");
 	planRequests->CreateSRV();
 	planRequests->CreateUAV();
-	args.ByteWidth = 16;
-	argView.Buffer.NumElements = 4;
-	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&args, nullptr, planArguments.put()));
-	Util::SetResourceName(planArguments.get(), "PhysicalLens::PlanningDispatch");
-	DX::ThrowIfFailed(globals::d3d::device->CreateUnorderedAccessView(planArguments.get(), &argView, planArgumentsUAV.put()));
-	Util::SetResourceName(planArgumentsUAV.get(), "PhysicalLens::PlanningDispatch UAV");
+	planArguments = Util::CreateRawBuffer(16, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+		D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "PhysicalLens::PlanningDispatch");
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = std::max(1u, (setupWidth / eyeCount + 1) / 2);
 	desc.Height = std::max(1u, (setupHeight + 1) / 2);
@@ -1169,8 +1135,8 @@ void PhysicalLens::Draw(TextureInfo& input)
 			srvs[3] = regionSRVs[eye].get();
 			ctx->CSSetShaderResources(0, 6, srvs);
 			const unsigned dispatch[4]{ 0, 12, 0, 0 };
-			ctx->UpdateSubresource(waveDispatch.get(), 0, nullptr, dispatch, 0, 0);
-			uavs[2] = waveDispatchUAV.get();
+			ctx->UpdateSubresource(waveDispatch->resource.get(), 0, nullptr, dispatch, 0, 0);
+			uavs[2] = waveDispatch->uav.get();
 			uavs[3] = waveWorkTiles->UAV();
 			ctx->CSSetUnorderedAccessViews(2, 2, uavs + 2, nullptr);
 			ctx->CSSetShader(buildWaveTiles.get(), nullptr, 0);
@@ -1181,14 +1147,14 @@ void PhysicalLens::Draw(TextureInfo& input)
 			srvs[1] = tileSRVs[eye].get();
 			srvs[2] = waveTextures[1]->srv.get();
 			srvs[3] = waveWorkTiles->SRV();
-			srvs[4] = waveDispatchSRV.get();
+			srvs[4] = waveDispatch->srv.get();
 			ctx->CSSetShaderResources(0, 6, srvs);
 			uavs[0] = tailUAVs[eye].get();
 			ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			auto* linear = sampler.get();
 			ctx->CSSetSamplers(0, 1, &linear);
 			ctx->CSSetShader(buildWaveTail.get(), nullptr, 0);
-			ctx->DispatchIndirect(waveDispatch.get(), 0);
+			ctx->DispatchIndirect(waveDispatch->resource.get(), 0);
 			uavs[0] = nullptr;
 			ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			srvs[0] = nullptr;
@@ -1204,9 +1170,9 @@ void PhysicalLens::Draw(TextureInfo& input)
 			ctx->CSSetShaderResources(0, 6, srvs);
 			const unsigned args[32]{ (PhysicalLensOptics::Vertices + 63) / 64, 0, 3, PhysicalLensOptics::BeamDrawVertices, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 3, 0,
 				PhysicalLensOptics::BeamDrawVertices, 0, 0, 0, 0, PhysicalLensOptics::BeamDrawVertices, 0, 0, 0, 0, PhysicalLensOptics::BeamDrawVertices, 0, 0, 0, 0, 0 };
-			ctx->UpdateSubresource(indirect.get(), 0, nullptr, args, 0, 0);
+			ctx->UpdateSubresource(indirect->resource.get(), 0, nullptr, args, 0, 0);
 			uavs[2] = jobs->UAV();
-			uavs[3] = indirectUAV.get();
+			uavs[3] = indirect->uav.get();
 			ctx->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			ctx->CSSetShader(buildJobs.get(), nullptr, 0);
 			ctx->Dispatch(data.maxSources, 1, 1);
@@ -1222,16 +1188,16 @@ void PhysicalLens::Draw(TextureInfo& input)
 				plannedSensorHeight = data.sensorHeight;
 			}
 			const unsigned bakeArgs[4]{ 0, 1, 1, 0 };
-			ctx->UpdateSubresource(planArguments.get(), 0, nullptr, bakeArgs, 0, 0);
+			ctx->UpdateSubresource(planArguments->resource.get(), 0, nullptr, bakeArgs, 0, 0);
 			uavs[2] = nullptr;
 			uavs[0] = planStatus->UAV();
-			uavs[3] = planArgumentsUAV.get();
+			uavs[3] = planArguments->uav.get();
 			uavs[4] = planRequests->UAV();
 			ctx->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			srvs[3] = jobs->SRV();
 			ctx->CSSetShaderResources(3, 1, &srvs[3]);
 			ctx->CSSetShader(requestPlans.get(), nullptr, 0);
-			ctx->DispatchIndirect(indirect.get(), 32);
+			ctx->DispatchIndirect(indirect->resource.get(), 32);
 			uavs[0] = uavs[3] = uavs[4] = nullptr;
 			ctx->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			ID3D11ShaderResourceView* planView = nullptr;
@@ -1242,7 +1208,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 			auto* planDestination = planTable->UAV();
 			ctx->CSSetUnorderedAccessViews(5, 1, &planDestination, nullptr);
 			ctx->CSSetShader(bakePlans.get(), nullptr, 0);
-			ctx->DispatchIndirect(planArguments.get(), 0);
+			ctx->DispatchIndirect(planArguments->resource.get(), 0);
 			planDestination = nullptr;
 			ctx->CSSetUnorderedAccessViews(5, 1, &planDestination, nullptr);
 			srvs[0] = nullptr;
@@ -1253,7 +1219,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 			planView = planTable->SRV();
 			ctx->CSSetShaderResources(6, 1, &planView);
 			ctx->CSSetShader(expandJobs.get(), nullptr, 0);
-			ctx->DispatchIndirect(indirect.get(), 32);
+			ctx->DispatchIndirect(indirect->resource.get(), 32);
 			planView = nullptr;
 			ctx->CSSetShaderResources(6, 1, &planView);
 			uavs[4] = nullptr;
@@ -1266,9 +1232,9 @@ void PhysicalLens::Draw(TextureInfo& input)
 			uavs[1] = rays->UAV();
 			ctx->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 			ctx->CSSetShader(trace.get(), nullptr, 0);
-			ctx->DispatchIndirect(indirect.get(), 0);
+			ctx->DispatchIndirect(indirect->resource.get(), 0);
 			ctx->CSSetShader(shade.get(), nullptr, 0);
-			ctx->DispatchIndirect(indirect.get(), 0);
+			ctx->DispatchIndirect(indirect->resource.get(), 0);
 			lastGhostFrame = globals::state->frameCount;
 			uavs[1] = nullptr;
 			uavs[4] = bundles->UAV();
@@ -1276,7 +1242,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 			srvs[0] = rays->SRV();
 			ctx->CSSetShaderResources(0, 1, srvs);
 			ctx->CSSetShader(reduce.get(), nullptr, 0);
-			ctx->DispatchIndirect(indirect.get(), 48);
+			ctx->DispatchIndirect(indirect->resource.get(), 48);
 			uavs[4] = nullptr;
 			uavs[1] = nullptr;
 			srvs[1] = nullptr;
@@ -1310,7 +1276,7 @@ void PhysicalLens::Draw(TextureInfo& input)
 				ID3D11Buffer* band = channelParameters[channel]->CB();
 				ctx->VSSetConstantBuffers(5, 1, &band);
 				ctx->PSSetConstantBuffers(5, 1, &band);
-				ctx->DrawIndexedInstancedIndirect(indirect.get(), 12);
+				ctx->DrawIndexedInstancedIndirect(indirect->resource.get(), 12);
 			}
 			ctx->PSSetShader(areaPS.get(), nullptr, 0);
 			for (unsigned level = 0; level < areaLayers.size(); ++level) {
@@ -1323,11 +1289,11 @@ void PhysicalLens::Draw(TextureInfo& input)
 					ID3D11Buffer* band = areaParameters[level * 3 + channel]->CB();
 					ctx->VSSetConstantBuffers(5, 1, &band);
 					ctx->PSSetConstantBuffers(5, 1, &band);
-					ctx->DrawIndexedInstancedIndirect(indirect.get(), 64 + 20 * level);
+					ctx->DrawIndexedInstancedIndirect(indirect->resource.get(), 64 + 20 * level);
 				}
 			}
 			ctx->OMSetRenderTargets(0, nullptr, nullptr);
-			srvs[0] = indirectSRV.get();
+			srvs[0] = indirect->srv.get();
 			srvs[1] = blueViolet->srv.get();
 			for (unsigned level = 0; level < areaLayers.size(); ++level) srvs[2 + level] = areaLayers[level]->srv.get();
 			uavs[0] = outputUAVs[eye].get();

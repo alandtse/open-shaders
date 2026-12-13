@@ -404,7 +404,7 @@ namespace
 		auto context = globals::d3d::context;
 		const auto count = geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount * 3u;
 		const auto uvOffset = data.vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
-		const UINT stride = UINT(std::bit_cast<uint64_t>(data.vertexDesc) & 0xfu) * sizeof(float);
+		const UINT stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(data.vertexDesc));
 		if (!count || uvOffset < 8 || uvOffset + sizeof(uint32_t) > stride)
 			return false;
 		auto transform = geometry->world;

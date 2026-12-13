@@ -609,7 +609,7 @@ void LODShadows::AddCaster(RE::BSGeometry* a_geometry)
 	caster.indices.copy_from(Util::AsReal(mesh->indexBuffer));
 	caster.vertexDescriptor = std::bit_cast<uint64_t>(data.vertexDesc);
 	constexpr uint64_t kStrideMask = 0xf;
-	caster.stride = uint32_t(caster.vertexDescriptor & kStrideMask) * sizeof(float);
+	caster.stride = Util::VertexStrideFromDesc(caster.vertexDescriptor);
 	caster.indexCount = shape->GetTrishapeRuntimeData().triangleCount * kIndicesPerTriangle;
 	if (type == RE::BSGeometry::Type::kMeshLODTriShape) {
 		constexpr uint8_t kSingleLevel = 0x80;

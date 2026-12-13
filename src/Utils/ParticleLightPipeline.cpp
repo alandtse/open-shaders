@@ -7,6 +7,7 @@
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "Util.h"
+#include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/StringUtils.h"
 
@@ -29,7 +30,7 @@ namespace
 			return 0.0f;
 
 		const auto& desc = a_mesh.vertexDesc;
-		const auto stride = static_cast<uint32_t>(std::bit_cast<uint64_t>(desc) & 0xF) * sizeof(float);
+		const auto stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
 		const bool full = desc.HasFlag(Vertex::VF_FULLPREC) ||
 		                  (desc.HasFlag(Vertex::VF_UV) && desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) >= 16);
 		if (!a_mesh.rawVertexData || !a_mesh.rawIndexData || !desc.HasFlag(Vertex::VF_VERTEX) ||
