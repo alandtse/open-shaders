@@ -14,6 +14,7 @@ Community Shaders is GPL-3.0 (see COPYING.txt) WITH the Modding Exception and GP
 | `Shaders/Common/Color.hlsli` (Luma Framework adaptation)                                                                              | Filippo Tarpini | MIT        | Comment in file                                                                    |
 | xatlas (vcpkg, compiled into the plugin)                                                                                              | Jonathan Young  | MIT        | [LICENSE-xatlas-MIT.txt](LICENSE-xatlas-MIT.txt)                                   |
 | `src/Features/ScreenSpacePhysicalParticles/PhysicalBlood/PrecisionTrailAPI.h`                                                         | Ersh            | MIT        | Header in file                                                                     |
+| `features/Physical Leaves/Shaders/PhysicalLeaves/fxaspenleafanim*.dds`                                                                | ambientCG       | CC0 1.0    | LeafSet007 and LeafSet008, https://ambientcg.com                                   |
 
 ## Inspired by
 

@@ -7,7 +7,6 @@
 #include <RE/N/NiPSysGravityModifier.h>
 #include <random>
 
-// Engine particle update multiplies drag strength by 30 and planar gravity by 1.6.
 namespace ScreenSpacePhysicalParticles
 {
 	namespace
@@ -18,6 +17,27 @@ namespace ScreenSpacePhysicalParticles
 		constexpr double kNanosecondsPerSecond = 1'000'000'000.0;
 		constexpr double kTraceWindowSeconds = 1.0;
 		constexpr double kTraceRepeatSeconds = 5.0;
+		constexpr float kEngineGravityScale = 1.6F;
+		constexpr float kEngineDragScale = 30.0F;
+		constexpr float kMaximumImportedLifetime = 10.0F;
+		constexpr float kMaximumImportedRadius = 8.0F;
+
+		namespace ModifierOffset
+		{
+			constexpr std::size_t kColorCurve = 0x30;
+			constexpr std::size_t kScaleCurve = 0x30;
+			constexpr std::size_t kCurveValues = 0x10;
+			constexpr std::size_t kCurveCount = 0x18;
+			constexpr std::size_t kBombObject = 0x30;
+			constexpr std::size_t kBombStrength = 0x48;
+			constexpr std::size_t kBombForceType = 0x4C;
+			constexpr std::size_t kBombDecay = 0x50;
+			constexpr std::size_t kDragObject = 0x30;
+			constexpr std::size_t kDragAxis = 0x38;
+			constexpr std::size_t kDragStrength = 0x44;
+			constexpr std::size_t kDragRange = 0x48;
+			constexpr std::size_t kSpawnOnDeath = 0x30;
+		}
 
 		template <class T>
 		T Read(const void* object, std::size_t offset)
@@ -71,14 +91,14 @@ namespace ScreenSpacePhysicalParticles
 							gravity.turbulence, gravity.scale, gravity.worldAligned,
 							gravity.gravityAxis.x, gravity.gravityAxis.y, gravity.gravityAxis.z);
 					} else if (std::string_view(modifier->GetRTTI()->GetName()) == "BSPSysScaleModifier") {
-						const auto* curve = Read<const void*>(modifier.get(), 0x30);
+						const auto* curve = Read<const void*>(modifier.get(), ModifierOffset::kScaleCurve);
 						modifiers += std::format("(samples={}, storage={})",
-							curve ? Read<std::uint32_t>(curve, 0x18) : 0,
-							curve && Read<const float*>(curve, 0x10) != nullptr);
+							curve ? Read<std::uint32_t>(curve, ModifierOffset::kCurveCount) : 0,
+							curve && Read<const float*>(curve, ModifierOffset::kCurveValues) != nullptr);
 					} else if (std::string_view(modifier->GetRTTI()->GetName()) == "NiPSysDragModifier") {
-						const auto axis = Read<RE::NiPoint3>(modifier.get(), 0x38);
+						const auto axis = Read<RE::NiPoint3>(modifier.get(), ModifierOffset::kDragAxis);
 						modifiers += std::format("(strength={}, range={}, axis=({},{},{}))",
-							Read<float>(modifier.get(), 0x44), Read<float>(modifier.get(), 0x48), axis.x, axis.y, axis.z);
+							Read<float>(modifier.get(), ModifierOffset::kDragStrength), Read<float>(modifier.get(), ModifierOffset::kDragRange), axis.x, axis.y, axis.z);
 					}
 				}
 			}
@@ -152,8 +172,8 @@ namespace ScreenSpacePhysicalParticles
 					return TraceCapture(system, "invalid speed-to-aspect parameters");
 			}
 		}
-		if (data.subTextureOffsetsCount > 256)
-			return TraceCapture(system, "atlas exceeds 256 frames");
+		if (data.subTextureOffsetsCount > Native::kAtlasFrameLimit)
+			return TraceCapture(system, "atlas exceeds the frame limit");
 		return true;
 	}
 
@@ -212,7 +232,6 @@ namespace ScreenSpacePhysicalParticles
 		}
 		out.softDepth = (out.effectFlags & 4U) ? material->softFalloffDepth : 0;
 		out.colorScale = material->baseColorScale;
-		// AE 107525 normalizes this byte into Effect.hlsl's LightingInfluence.x.
 		out.lightingInfluence = material->unk81 / 255.0F;
 		if (!std::isfinite(out.colorScale) || ((out.effectFlags & 4U) && (!std::isfinite(out.softDepth) || out.softDepth <= 0)))
 			return TraceCapture(system, "invalid color scale or soft falloff depth");
@@ -265,16 +284,16 @@ namespace ScreenSpacePhysicalParticles
 			if (type == "BSPSysSimpleColorModifier") {
 				if (out.hasColor)
 					return TraceCapture(system, "multiple color modifiers");
-				out.color = Read<Native::ColorCurve>(mod, 0x30);
+				out.color = Read<Native::ColorCurve>(mod, ModifierOffset::kColorCurve);
 				out.hasColor = 1;
 			} else if (type == "BSPSysScaleModifier") {
 				if (out.scaleCount)
 					return TraceCapture(system, "multiple scale modifiers");
-				auto* curve = Read<const void*>(mod, 0x30);
+				auto* curve = Read<const void*>(mod, ModifierOffset::kScaleCurve);
 				if (!curve)
 					return TraceCapture(system, "missing scale curve");
-				const auto count = Read<std::uint32_t>(curve, 0x18);
-				auto* values = Read<const float*>(curve, 0x10);
+				const auto count = Read<std::uint32_t>(curve, ModifierOffset::kCurveCount);
+				auto* values = Read<const float*>(curve, ModifierOffset::kCurveValues);
 				if (!values || !count)
 					return TraceCapture(system, "empty scale curve or missing storage");
 				out.scaleCount = Native::CopyScaleCurve({ values, count }, out.scale, out.maximumScale);
@@ -293,7 +312,7 @@ namespace ScreenSpacePhysicalParticles
 					!std::isfinite(gravity->scale) || gravity->scale < 0 || system.world.scale < Util::kZeroVectorEpsilon)
 					return TraceCapture(system, "invalid gravity parameters or unsupported planar decay");
 				const float transferScale = system.world.scale;
-				const float strength = gravity->strength * 1.6F * transferScale;
+				const float strength = gravity->strength * kEngineGravityScale * transferScale;
 				if (!std::isfinite(strength))
 					return TraceCapture(system, "invalid gravity transform or scaled strength");
 				if (forceType == 0) {
@@ -311,23 +330,22 @@ namespace ScreenSpacePhysicalParticles
 				physics.turbulenceAcceleration += std::abs(strength) * gravity->turbulence;
 				physics.flutterFrequency = std::max(physics.flutterFrequency, gravity->scale);
 			} else if (type == "NiPSysBombModifier") {
-				// AE74837: spherical/no-decay bombs add outward deltaV * dt, without gravity's 1.6 factor.
-				auto* object = Read<RE::NiAVObject*>(mod, 0x30);
-				const float strength = Read<float>(mod, 0x48);
+				auto* object = Read<RE::NiAVObject*>(mod, ModifierOffset::kBombObject);
+				const float strength = Read<float>(mod, ModifierOffset::kBombStrength);
 				if (!object || !std::isfinite(strength))
 					return TraceCapture(system, "invalid bomb object or strength");
 				if (strength == 0)
 					continue;
-				if (Read<std::uint32_t>(mod, 0x4C) != 0 || Read<std::uint32_t>(mod, 0x50) != 0)
+				if (Read<std::uint32_t>(mod, ModifierOffset::kBombForceType) != 0 || Read<std::uint32_t>(mod, ModifierOffset::kBombDecay) != 0)
 					return TraceCapture(system, "bomb requires cylindrical/planar force or finite-range decay");
 				if (!addPointForce(object->world.translate, -strength * system.world.scale, 0))
 					return false;
 			} else if (type == "NiPSysDragModifier") {
-				auto* object = Read<RE::NiAVObject*>(mod, 0x30);
-				const auto strength = Read<float>(mod, 0x44);
-				if (!object || !std::isfinite(strength) || strength < 0 || Read<float>(mod, 0x48) < kUnboundedDragRange)
+				auto* object = Read<RE::NiAVObject*>(mod, ModifierOffset::kDragObject);
+				const auto strength = Read<float>(mod, ModifierOffset::kDragStrength);
+				if (!object || !std::isfinite(strength) || strength < 0 || Read<float>(mod, ModifierOffset::kDragRange) < kUnboundedDragRange)
 					return TraceCapture(system, "unsupported finite-range drag or invalid drag strength/object");
-				auto direction = object->world.rotate * Read<RE::NiPoint3>(mod, 0x38);
+				auto direction = object->world.rotate * Read<RE::NiPoint3>(mod, ModifierOffset::kDragAxis);
 				const float length = direction.Length();
 				if (!Util::IsFinite(direction) || length < Util::kZeroVectorEpsilon)
 					return TraceCapture(system, "invalid drag direction");
@@ -336,7 +354,7 @@ namespace ScreenSpacePhysicalParticles
 				for (unsigned row = 0; row < 3; ++row)
 					for (unsigned col = 0; col < 3; ++col) dragTensor[row][col] += strength * v[row] * v[col];
 			} else if (type == "NiPSysAgeDeathModifier") {
-				if (Read<bool>(mod, 0x30))
+				if (Read<bool>(mod, ModifierOffset::kSpawnOnDeath))
 					return TraceCapture(system, "spawn-on-death enabled");
 			} else if (type == "NiPSysRotationModifier") {
 				hasRotation = true;
@@ -359,10 +377,10 @@ namespace ScreenSpacePhysicalParticles
 				if (std::abs(dragTensor[row][col] - (row == col ? drag : 0)) > kDragTensorTolerance)
 					directionalDrag = true;
 		if (directionalDrag) {
-			physics.linearDragDiagonal = float3{ dragTensor[0][0] * 30, dragTensor[1][1] * 30, dragTensor[2][2] * 30 };
-			physics.linearDragOffDiagonal = float4{ dragTensor[0][1] * 30, dragTensor[0][2] * 30, dragTensor[1][2] * 30, 0 };
+			physics.linearDragDiagonal = float3{ dragTensor[0][0] * kEngineDragScale, dragTensor[1][1] * kEngineDragScale, dragTensor[2][2] * kEngineDragScale };
+			physics.linearDragOffDiagonal = float4{ dragTensor[0][1] * kEngineDragScale, dragTensor[0][2] * kEngineDragScale, dragTensor[1][2] * kEngineDragScale, 0 };
 		} else {
-			physics.drag = drag * 30.0F;
+			physics.drag = drag * kEngineDragScale;
 		}
 		if (!std::isfinite(physics.drag) || !std::isfinite(physics.acceleration.x) ||
 			!std::isfinite(physics.acceleration.y) || !std::isfinite(physics.acceleration.z) || !std::isfinite(physics.turbulenceAcceleration) ||
@@ -444,7 +462,7 @@ namespace ScreenSpacePhysicalParticles
 		unsigned candidate = particles.numVertices;
 		for (; candidate; --candidate) {
 			const auto& info = simulation.particleInfo[candidate - 1];
-			if (std::isfinite(info.lifespan) && info.lifespan > 0 && info.lifespan <= 10 &&
+			if (std::isfinite(info.lifespan) && info.lifespan > 0 && info.lifespan <= kMaximumImportedLifetime &&
 				std::isfinite(info.age) && info.age >= 0 && info.age < info.lifespan)
 				break;
 		}
@@ -465,8 +483,8 @@ namespace ScreenSpacePhysicalParticles
 		const auto eligible = [&](unsigned i) {
 			const auto radius = radiusScale * particles.radii[i] * (material.scaleCount ? material.maximumScale : (particles.sizes ? particles.sizes[i] : 1));
 			const auto& info = simulation.particleInfo[i];
-			return std::isfinite(radius) && radius > 0 && radius <= 8 && std::isfinite(info.lifespan) &&
-			       info.lifespan > 0 && info.lifespan <= 10 && std::isfinite(info.age) && info.age >= 0 &&
+			return std::isfinite(radius) && radius > 0 && radius <= kMaximumImportedRadius && std::isfinite(info.lifespan) &&
+			       info.lifespan > 0 && info.lifespan <= kMaximumImportedLifetime && std::isfinite(info.age) && info.age >= 0 &&
 			       info.age < info.lifespan && Util::IsFinite(particles.positions[i]) && Util::IsFinite(info.velocity);
 		};
 		unsigned first = candidate;
@@ -485,7 +503,6 @@ namespace ScreenSpacePhysicalParticles
 			if (!eligible(i))
 				continue;
 			const auto& info = simulation.particleInfo[i];
-			// AE 77463 transforms stored positions for both local and world-space emission.
 			const auto position = system.world * particles.positions[i];
 			const auto velocity = system.world.rotate * info.velocity * system.world.scale;
 			if (!Util::IsFinite(position) || !Util::IsFinite(velocity))

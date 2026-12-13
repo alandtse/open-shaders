@@ -108,6 +108,13 @@ namespace Util
 		float maximum;
 	};
 
+	/** @brief Inclusive integer bounds of a setting, shared by its slider and its clamp. */
+	struct IntegerRange
+	{
+		int minimum;
+		int maximum;
+	};
+
 	/**
 	 * @brief Clamps a floating-point value to [min, max] if finite, otherwise returns fallback default.
 	 */

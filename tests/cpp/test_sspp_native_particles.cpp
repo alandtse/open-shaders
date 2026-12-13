@@ -21,15 +21,10 @@ TEST_CASE("Native lifetime multiplier clamps and preserves visual rotation", "[s
 	CHECK(Native::ClampLifetimeMultiplier(100) == 10);
 	CHECK(Native::ClampLifetimeMultiplier(std::numeric_limits<float>::quiet_NaN()) == 1);
 	CHECK(Native::ClampLifetimeMultiplier(std::numeric_limits<float>::infinity()) == 1);
-	Native::ColorCurve curve{ { { 1, 1, 1, 0 }, { 1, 1, 1, 1 }, { 1, 1, 1, 0 } }, .1F, .7F };
 	for (float multiplier : { .1F, .5F, 1.0F, 2.0F, 10.0F }) {
 		const auto timing = Native::ScaleLifetime(2, 10, .7F, -.3F, multiplier);
 		CHECK(std::abs(timing.age / timing.lifespan - .2F) < 1e-6F);
 		CHECK(std::abs(timing.angleAtBirth + timing.age * -.3F - .7F) < 1e-6F);
-		for (float elapsed : { 0.0F, 1.0F, 6.0F, 7.0F, 8.0F }) {
-			const auto color = Native::EvaluateColor(curve, (timing.age + elapsed * multiplier) / timing.lifespan);
-			CHECK(std::abs(color.a - Native::EvaluateColor(curve, (2 + elapsed) / 10).a) < 1e-5F);
-		}
 		Native::Lease lease;
 		lease.Pin();
 		lease.Submit(100, timing.lifespan - timing.age);
@@ -154,16 +149,12 @@ TEST_CASE("Native atlas transforms rectangles and rejects non-finite input", "[s
 	CHECK_FALSE(Native::TransformAtlasRect(rect, { std::numeric_limits<float>::quiet_NaN(), 0, 1, 1 }));
 }
 
-TEST_CASE("Native atlas frames play once and then loop", "[sspp][native]")
+TEST_CASE("Native atlas snapshot stores the frame and loop state", "[sspp][native]")
 {
 	const Native::AtlasAnimation animation{ 1, 7, 4, 0 };
 	std::uint32_t atlasAlpha = 2, atlasState = 0;
 	REQUIRE(Native::SnapshotAtlasAnimation(animation, 20U << 16, 0, atlasAlpha, atlasState));
 	CHECK((atlasAlpha & 65535U) == 2U);
-	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, 0) == 2U);
-	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, .25F) == 7U);
-	CHECK(Native::EvaluateAtlasFrame(animation, atlasAlpha, atlasState, .3F) == 4U);
-	CHECK(Native::EvaluateAtlasFrame({}, atlasAlpha, atlasState, 1) == 2U);
 	CHECK_FALSE(Native::SnapshotAtlasAnimation(animation, 65535U, 0, atlasAlpha, atlasState));
 }
 

@@ -1,5 +1,6 @@
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
+#include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleLimits.hlsli"
 
 cbuffer NativeBins : register(b4)
 {
@@ -11,10 +12,10 @@ StructuredBuffer<uint> Counters : register(t2);
 RWStructuredBuffer<uint> Bins : register(u0);
 RWByteAddressBuffer Arguments : register(u1);
 RWStructuredBuffer<uint> SortedIDs : register(u2);
-groupshared uint LocalCounts[256];
-groupshared uint LocalOffsets[256];
+groupshared uint LocalCounts[SSPP_NATIVE_MATERIAL_LIMIT];
+groupshared uint LocalOffsets[SSPP_NATIVE_MATERIAL_LIMIT];
 
-[numthreads(256, 1, 1)] void CountMain(uint index : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+[numthreads(SSPP_NATIVE_MATERIAL_LIMIT, 1, 1)] void CountMain(uint index : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	LocalCounts[lane] = 0;
 	GroupMemoryBarrierWithGroupSync();
 	if (index < min(Counters[SSPPRenderCounterBase + RenderClass], Capacity)) {
@@ -30,12 +31,12 @@ groupshared uint LocalOffsets[256];
 		InterlockedAdd(Bins[lane], LocalCounts[lane]);
 }
 
-	[numthreads(256, 1, 1)] void PrefixMain(uint lane : SV_GroupIndex)
+	[numthreads(SSPP_NATIVE_MATERIAL_LIMIT, 1, 1)] void PrefixMain(uint lane : SV_GroupIndex)
 {
 	uint count = lane < MaterialCount ? Bins[lane] : 0;
 	LocalCounts[lane] = count;
 	GroupMemoryBarrierWithGroupSync();
-	[unroll] for (uint stride = 1; stride < 256; stride *= 2)
+	[unroll] for (uint stride = 1; stride < SSPP_NATIVE_MATERIAL_LIMIT; stride *= 2)
 	{
 		uint sum = LocalCounts[lane] + (lane >= stride ? LocalCounts[lane - stride] : 0);
 		GroupMemoryBarrierWithGroupSync();
@@ -49,7 +50,7 @@ groupshared uint LocalOffsets[256];
 	}
 }
 
-[numthreads(256, 1, 1)] void ScatterMain(uint index : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+[numthreads(SSPP_NATIVE_MATERIAL_LIMIT, 1, 1)] void ScatterMain(uint index : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	LocalCounts[lane] = 0;
 	GroupMemoryBarrierWithGroupSync();
 	uint id = Capacity, material = MaterialCount, local = 0;

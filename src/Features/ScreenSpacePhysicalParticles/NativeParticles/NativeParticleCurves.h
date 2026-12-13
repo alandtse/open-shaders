@@ -58,26 +58,6 @@ namespace ScreenSpacePhysicalParticles::Native
 		return count;
 	}
 
-	inline Color EvaluateColor(const ColorCurve& curve, float age)
-	{
-		age = std::clamp(age, 0.0F, 1.0F);
-		auto result = curve.colors[1];
-		auto mixRGB = [&](const Color& a, const Color& b, float t) {
-			result.r = std::lerp(a.r, b.r, t);
-			result.g = std::lerp(a.g, b.g, t);
-			result.b = std::lerp(a.b, b.b, t);
-		};
-		if (curve.color2Start > curve.color1End && age < curve.color2Start)
-			mixRGB(curve.colors[0], curve.colors[1], std::clamp((age - curve.color1End) / (curve.color2Start - curve.color1End), 0.0F, 1.0F));
-		else if (curve.color3Start > curve.color2End && age > curve.color2End)
-			mixRGB(curve.colors[1], curve.colors[2], std::clamp((age - curve.color2End) / (curve.color3Start - curve.color2End), 0.0F, 1.0F));
-		if (curve.fadeOut > 0 && curve.fadeOut < 1 && age > curve.fadeOut)
-			result.a = std::lerp(curve.colors[1].a, curve.colors[2].a, (age - curve.fadeOut) / (1 - curve.fadeOut));
-		else if (curve.fadeIn > 0 && age < curve.fadeIn)
-			result.a = std::lerp(curve.colors[0].a, curve.colors[1].a, age / curve.fadeIn);
-		return result;
-	}
-
 	// Packs RGB into an exactly representable numeric float, never a NaN bit pattern.
 	inline std::uint32_t PackRGB(Color color)
 	{

@@ -93,7 +93,7 @@ void PhysicalSnow::SetupResources()
 	setupFailed = false;
 	if (!globals::features::screenSpacePhysicalParticles.loaded) {
 		loaded = false;
-		failedLoadedMessage = "Physical Snow requires Physical Particles";
+		failedLoadedMessage = T("feature.physical_snow.physical_particles_required", "Physical Snow requires Physical Particles");
 		logger::error("[PhysicalSnow] Physical Particles is not loaded");
 		return;
 	}

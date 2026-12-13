@@ -66,13 +66,14 @@ public:
 	PhysicalLeaves();
 	~PhysicalLeaves();
 
-	void RequestDebugLeafField() noexcept { debugLeafFieldRequested.store(true); }
 	/** @brief Queues a wind disturbance for event-driven shedding; callable from any thread. */
 	void AddShedDisturbance(const float3& a_origin, float a_strength, float a_maxDistance) noexcept;
 	Settings settings{};
 
 private:
 	static constexpr float kRetireRangeScale = 1.35F;
+	static constexpr float kRadiusVariationMinimum = 0.8F;
+	static constexpr float kRadiusVariationMaximum = 1.2F;
 
 	struct alignas(16) RenderCB
 	{
@@ -170,7 +171,6 @@ private:
 	std::atomic_bool resetPending{};
 	std::uint64_t debugLeafFieldSpawnCount{};
 	std::uint32_t debugLeafFieldSequence{};
-	std::atomic_bool debugLeafFieldRequested{};
 	std::uint32_t lastWorldspaceKey{};
 	bool sharedConfigured{};
 	bool leavesActive{};

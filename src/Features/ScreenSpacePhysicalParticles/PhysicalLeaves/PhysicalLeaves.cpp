@@ -16,23 +16,53 @@
 #include "Utils/D3D.h"
 
 #include "../OrthographicHeightField.h"
+#include "../Utils/DeferredTargets.h"
 #include "../Utils/SettingsUI.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/MathUtils.h"
 #include <algorithm>
 
 namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
 
 namespace
 {
-	constexpr float kSkyrimUnitsPerMeter = ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter;
+	constexpr float kSkyrimUnitsPerMeter = Util::Units::METERS_TO_GAME_UNIT;
 	constexpr float kDebugLeafFieldHalfExtent = 10.0F * kSkyrimUnitsPerMeter;
 	constexpr float kLeafFadeStartFraction = 0.8F;
 	constexpr std::uint32_t kDebugLeafFieldCount = 1024;
 	constexpr float kLeafDefaultRoughness = 0.65F;
+	constexpr float kRestitutionScale = 0.62F;
+	constexpr float kGroundFriction = 0.38F;
 	constexpr std::uint8_t kLeafDefaultNormalPixel[4]{ 128, 128, 255, 255 };
 	constexpr std::uint8_t kLeafDefaultRoughnessPixel[4]{
 		static_cast<std::uint8_t>(kLeafDefaultRoughness * 255.0F + 0.5F), 0, 0, 255
 	};
+
+	namespace Limits
+	{
+		using Util::IntegerRange;
+		using Util::Range;
+
+		constexpr Range kParticleSize{ 2.0F, 32.0F };
+		constexpr Range kParticleLifetime{ 1.0F, 120.0F };
+		constexpr Range kMassPerArea{ 0.01F, 0.5F };
+		constexpr Range kGravity{ 0.0F, 980.0F };
+		constexpr Range kDragCoefficient{ 0.0F, 4.0F };
+		constexpr Range kPlateResponse{ 0.0F, 3.0F };
+		constexpr Range kBounce{ 0.0F, 1.0F };
+		constexpr Range kSettleSpeed{ 0.0F, 100.0F };
+		constexpr Range kWakeSpeed{ 0.0F, 200.0F };
+		constexpr Range kWaterFlowSpeed{ 0.0F, 1000.0F };
+		constexpr Range kWindLift{ 0.0F, 5.0F };
+		constexpr Range kSurfaceOffset{ 0.0F, 4.0F };
+		constexpr Range kMinimumGroundNormalZ{ 0.0F, 1.0F };
+		constexpr Range kLeafRangeMeters{ 10.0F, 150.0F };
+		constexpr Range kLeavesPerSecond{ 0.0F, 50.0F };
+		constexpr Range kShedWindowSeconds{ 0.05F, 5.0F };
+		constexpr Range kShedLifetimeSeconds{ 1.0F, 60.0F };
+		constexpr IntegerRange kShedLeavesPerTree{ 0, 600 };
+		constexpr IntegerRange kGroundLeavesPerTree{ 0, 1500 };
+	}
 
 	winrt::com_ptr<ID3D11ShaderResourceView> CreateLeafConstantTexture(
 		ID3D11Device* a_device, const std::uint8_t (&a_rgba)[4], const char* a_name)
@@ -129,25 +159,10 @@ public:
 			return;
 		constants->Update(Constants{ owner.canopyInitializerID, owner.settings.minimumGroundNormalZ, owner.settings.particleLifetime, 0 });
 		auto* context = a_context.context;
-		ID3D11Buffer* buffers[]{ a_context.frameConstants, a_context.collisionConstants,
-			a_context.emitterConstants, a_context.lifecycleConstants, constants->CB() };
-		context->CSSetConstantBuffers(0, 5, buffers);
-		context->CSSetConstantBuffers(12, 1, &a_context.gamePerFrameConstants);
-		ID3D11ShaderResourceView* srvs[]{ a_context.frameRequests, a_context.emissionChunks,
-			a_context.freeIDs, a_context.particleTemplates, a_context.radialDepth, a_context.solidHeight,
-			a_context.waterHeight, a_context.routeDescriptors, a_context.simulationProfiles };
-		ID3D11UnorderedAccessView* uavs[]{ a_context.positionAge, a_context.velocityLifetime,
-			a_context.appearance, a_context.metadata, a_context.contactData, a_context.routeArena,
-			a_context.auxiliaryState, a_context.counters };
-		context->CSSetShaderResources(0, 9, srvs);
-		context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
+		const auto boundSRVs = a_context.Bind(constants->CB());
 		context->CSSetShader(shader.get(), nullptr, 0);
 		context->DispatchIndirect(a_context.dispatchArguments, a_context.dispatchArgumentOffset);
-		std::fill(std::begin(srvs), std::end(srvs), nullptr);
-		std::fill(std::begin(uavs), std::end(uavs), nullptr);
-		context->CSSetShaderResources(0, 9, srvs);
-		context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
-		context->CSSetShader(nullptr, nullptr, 0);
+		a_context.Unbind(boundSRVs);
 	}
 
 private:
@@ -192,7 +207,7 @@ void PhysicalLeaves::SetupResources()
 {
 	if (!globals::features::screenSpacePhysicalParticles.loaded) {
 		loaded = false;
-		failedLoadedMessage = "Physical Leaves requires Physical Particles";
+		failedLoadedMessage = T("feature.physical_leaves.physical_particles_required", "Physical Leaves requires Physical Particles");
 		logger::error("[Physical Leaves] Physical Particles is not loaded");
 		return;
 	}
@@ -234,6 +249,9 @@ void PhysicalLeaves::CreateSharedGraphicsResources(ID3D11Device* a_device)
 			logger::error(
 				"[PhysicalLeaves] Failed to load fxaspenleafanim.dds ({:#010x})",
 				static_cast<std::uint32_t>(textureResult));
+		} else {
+			Util::SetResourceName(texture.get(), "PhysicalLeaves::SharedLeafAtlas");
+			Util::SetResourceName(leafTextureSRV.get(), "PhysicalLeaves::SharedLeafAtlas SRV");
 		}
 	}
 	if (!leafNormalSRV || !leafRoughnessSRV) {
@@ -444,8 +462,8 @@ void PhysicalLeaves::ConfigureSharedRuntime()
 	simulation.massPerArea = settings.massPerArea;
 	simulation.plateResponse = settings.plateResponse;
 	simulation.materialDensity = 500.0F;
-	simulation.restitution = settings.bounce * 0.62F;
-	simulation.friction = 0.38F;
+	simulation.restitution = settings.bounce * kRestitutionScale;
+	simulation.friction = kGroundFriction;
 	simulation.settleSpeed = settings.settleSpeed;
 	simulation.surfaceOffset = settings.surfaceOffset;
 	simulation.collisionMask = static_cast<std::uint32_t>(CollisionChannel::kWorldSolid) |
@@ -463,8 +481,8 @@ void PhysicalLeaves::ConfigureSharedRuntime()
 	CollisionRuleGPU worldRule{};
 	worldRule.response = static_cast<std::uint32_t>(CollisionResponse::kSettle);
 	worldRule.destinationListID = sharedGroundedList.index;
-	worldRule.restitutionOverride = settings.bounce * 0.62F;
-	worldRule.frictionOverride = 0.38F;
+	worldRule.restitutionOverride = settings.bounce * kRestitutionScale;
+	worldRule.frictionOverride = kGroundFriction;
 	worldRule.collisionRadiusScale = 0.0F;
 	worldRule.minimumSettleNormalZ = settings.minimumGroundNormalZ;
 	worldRule.flags = static_cast<std::uint32_t>(CollisionRuleFlags::kSettleNormalSpeed);
@@ -503,7 +521,7 @@ void PhysicalLeaves::ConfigureSharedRuntime()
 	EmissionProfileGPU emission{};
 	emission.initialSpeed = { { 8.0F, 24.0F }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
 	emission.horizontalAngleDegrees = emission.verticalAngleDegrees = { { -35.0F, 35.0F }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
-	emission.radius = { { settings.particleSize * 0.8F, settings.particleSize * 1.2F }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
+	emission.radius = { { settings.particleSize * kRadiusVariationMinimum, settings.particleSize * kRadiusVariationMaximum }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
 	emission.lifetime = { { settings.particleLifetime, settings.particleLifetime }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
 	emission.opacity = { { 1, 1 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
 	emission.generalScalar = 0.0F;
@@ -550,7 +568,7 @@ bool PhysicalLeaves::QueueDebugLeafField() noexcept
 		1.0F
 	};
 	request.radius = {
-		{ settings.particleSize * 0.80F, settings.particleSize * 1.20F },
+		{ settings.particleSize * kRadiusVariationMinimum, settings.particleSize * kRadiusVariationMaximum },
 		static_cast<std::uint32_t>(DistributionType::kUniform),
 		1.0F
 	};
@@ -672,17 +690,9 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 
 	auto* context = a_context.context;
 	if (a_deferredResting) {
-		ID3D11RenderTargetView* rtvs[]{
-			Util::AsReal(targets[mainTarget].RTV),
-			Util::AsReal(targets[RE::RENDER_TARGETS::kMOTION_VECTOR].RTV),
-			Util::AsReal(targets[NORMALROUGHNESS].RTV),
-			Util::AsReal(targets[ALBEDO].RTV),
-			Util::AsReal(targets[SPECULAR].RTV),
-			Util::AsReal(targets[REFLECTANCE].RTV),
-			Util::AsReal(targets[MASKS].RTV),
-			Util::AsReal(targets[MASKS2].RTV)
-		};
-		if (!dsv || std::ranges::any_of(rtvs, [](auto* target) { return target == nullptr; }))
+		ID3D11RenderTargetView* rtvs[ScreenSpacePhysicalParticles::kDeferredTargetCount];
+		if (!dsv ||
+			!ScreenSpacePhysicalParticles::GetDeferredTargetViews(targets, mainTarget, rtvs))
 			return;
 		context->OMSetRenderTargets(static_cast<UINT>(std::size(rtvs)), rtvs, dsv);
 	} else {
@@ -754,8 +764,6 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 
 void PhysicalLeaves::EarlyPrepass()
 {
-	if (debugLeafFieldRequested.exchange(false))
-		static_cast<void>(QueueDebugLeafField());
 	if (!globals::features::screenSpacePhysicalParticles.IsEnabled() || !settings.aspenEnabled) {
 		if (leavesActive || !aspenEmitters.empty())
 			ResetSharedRuntimeState();
@@ -821,11 +829,11 @@ void PhysicalLeaves::DrawSettings()
 		if (UI::Checkbox(T("feature.physical_leaves.enable_active_grid_aspen", "Enable physical leaves"), &settings.aspenEnabled))
 			StopAspenEmitters();
 		Util::AddTooltip(T("feature.physical_leaves.active_grid_tooltip", "Enables leaf fall from TreeAspen01 through TreeAspen06 in nearby loaded cells."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.particle_size", "Leaf half-size"), &settings.particleSize, 2.0F, 32.0F, "%.1f");
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.particle_size", "Leaf half-size"), &settings.particleSize, Limits::kParticleSize.minimum, Limits::kParticleSize.maximum, "%.1f");
 		Util::AddTooltip(T(
 			"feature.physical_leaves.particle_size_tooltip",
 			"Leaf half-width in world units, varied by 20%."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.total_leaf_lifetime", "Total leaf lifetime"), &settings.particleLifetime, 1.0F, 120.0F, "%.1f s");
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.total_leaf_lifetime", "Total leaf lifetime"), &settings.particleLifetime, Limits::kParticleLifetime.minimum, Limits::kParticleLifetime.maximum, "%.1f s");
 		Util::AddTooltip(T(
 			"feature.physical_leaves.lifetime_tooltip",
 			"Seconds from birth through flight, ground rest and water drift. Ground cover laid under trees lasts ten minutes."));
@@ -840,30 +848,30 @@ void PhysicalLeaves::DrawSettings()
 			int shedLeaves = static_cast<int>(settings.shedLeavesPerTree);
 			ImGui::TextWrapped("%s", T("feature.physical_leaves.shed_leaves_per_tree", "Leaves per shed"));
 			ImGui::SetNextItemWidth(-1);
-			if (UI::SliderInt("##ShedLeaves", &shedLeaves, 0, 600, "%d", ImGuiSliderFlags_AlwaysClamp))
+			if (UI::SliderInt("##ShedLeaves", &shedLeaves, Limits::kShedLeavesPerTree.minimum, Limits::kShedLeavesPerTree.maximum, "%d", ImGuiSliderFlags_AlwaysClamp))
 				settings.shedLeavesPerTree = static_cast<std::uint32_t>(shedLeaves);
 			Util::AddTooltip(T("feature.physical_leaves.shed_leaves_per_tree_tooltip", "Leaves released by one tree per disturbance, scaled by tree height and disturbance strength."));
 			ImGui::TextWrapped("%s", T("feature.physical_leaves.shed_window", "Shed burst window (s)"));
 			ImGui::SetNextItemWidth(-1);
-			UI::SliderFloat("##ShedWindow", &settings.shedWindowSeconds, 0.05F, 5.0F, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+			UI::SliderFloat("##ShedWindow", &settings.shedWindowSeconds, Limits::kShedWindowSeconds.minimum, Limits::kShedWindowSeconds.maximum, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.physical_leaves.shed_window_tooltip", "How long the whole burst takes to leave the canopy. Shorter reads as one impact, longer as a gentle release."));
 			ImGui::TextWrapped("%s", T("feature.physical_leaves.shed_lifetime", "Shed leaf lifetime (s)"));
 			ImGui::SetNextItemWidth(-1);
-			UI::SliderFloat("##ShedLifetime", &settings.shedLifetimeSeconds, 1.0F, 60.0F, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+			UI::SliderFloat("##ShedLifetime", &settings.shedLifetimeSeconds, Limits::kShedLifetimeSeconds.minimum, Limits::kShedLifetimeSeconds.maximum, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.physical_leaves.shed_lifetime_tooltip", "Lifetime of leaves released by a disturbance, so a shed clears instead of lingering."));
 		}
 		if (settings.continuousFall) {
 			ImGui::TextWrapped("%s", T("feature.physical_leaves.emission_rate_per_1024_unit_tree_height", "Emission rate (per 1024-unit tree height)"));
 			ImGui::SetNextItemWidth(-1);
-			aspenDirty |= UI::SliderFloat("##AspenRate", &settings.leavesPerSecond, 0, 50, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-			Util::AddTooltip(T("feature.physical_leaves.emission_scales_linearly_with_the_tree_s_world_space_height_a_512_unit_tree_sheds_hal", "Leaves per second for a 1024-unit-tall tree, scaled by tree height."));
+			aspenDirty |= UI::SliderFloat("##AspenRate", &settings.leavesPerSecond, Limits::kLeavesPerSecond.minimum, Limits::kLeavesPerSecond.maximum, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T("feature.physical_leaves.emission_rate_tooltip", "Leaves per second for a 1024-unit-tall tree, scaled by tree height."));
 		}
-		aspenDirty |= UI::SliderFloat(T("feature.physical_leaves.leaf_range", "Leaf range (m)"), &settings.leafRangeMeters, 10.0F, 150.0F, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+		aspenDirty |= UI::SliderFloat(T("feature.physical_leaves.leaf_range", "Leaf range (m)"), &settings.leafRangeMeters, Limits::kLeafRangeMeters.minimum, Limits::kLeafRangeMeters.maximum, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.physical_leaves.leaf_range_tooltip", "Trees farther than this horizontal distance from the player drop no leaves and release their emitters."));
 		int groundLeaves = static_cast<int>(settings.groundLeavesPerTree);
 		ImGui::TextWrapped("%s", T("feature.physical_leaves.ground_leaves_per_tree", "Ground leaves per tree"));
 		ImGui::SetNextItemWidth(-1);
-		if (UI::SliderInt("##GroundLeaves", &groundLeaves, 0, 1500, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+		if (UI::SliderInt("##GroundLeaves", &groundLeaves, Limits::kGroundLeavesPerTree.minimum, Limits::kGroundLeavesPerTree.maximum, "%d", ImGuiSliderFlags_AlwaysClamp)) {
 			if (settings.groundLeavesPerTree == 0U)
 				for (auto& emitter : aspenEmitters)
 					emitter.historyPending = true;
@@ -878,7 +886,7 @@ void PhysicalLeaves::DrawSettings()
 			settings.maximumLeaves = maxLeaves;
 			reconfigure = true;
 		}
-		Util::AddTooltip(T("feature.physical_leaves.shared_cap_for_all_physical_leaves_including_grounded_leaves_and_debug_fields_emissio", "Maximum live leaves, including grounded leaves. Zero uses the shared Physical Particles capacity."));
+		Util::AddTooltip(T("feature.physical_leaves.maximum_leaves_tooltip", "Maximum live leaves, including grounded leaves. Zero uses the shared Physical Particles capacity."));
 
 		int maxTrees = static_cast<int>(settings.maximumAspens);
 		ImGui::TextWrapped("%s", T("feature.physical_leaves.maximum_tree_emitters", "Maximum tree emitters"));
@@ -891,44 +899,44 @@ void PhysicalLeaves::DrawSettings()
 	}
 	if (page == 1) {
 		ImGui::SeparatorText(T("feature.physical_leaves.ground_cover", "Ground cover"));
-		const bool surfaceOffsetChanged = UI::SliderFloat(T("feature.physical_leaves.surface_offset", "Surface offset"), &settings.surfaceOffset, 0.0F, 4.0F, "%.2f");
+		const bool surfaceOffsetChanged = UI::SliderFloat(T("feature.physical_leaves.surface_offset", "Surface offset"), &settings.surfaceOffset, Limits::kSurfaceOffset.minimum, Limits::kSurfaceOffset.maximum, "%.2f");
 		reseed |= surfaceOffsetChanged;
 		reconfigure |= surfaceOffsetChanged;
 		Util::AddTooltip(T(
 			"feature.physical_leaves.surface_offset_tooltip",
 			"Lifts resting leaves above the surface to prevent depth fighting. Changing it reseeds leaves."));
-		const bool minimumNormalChanged = UI::SliderFloat(T("feature.physical_leaves.minimum_ground_normal", "Minimum upward slope"), &settings.minimumGroundNormalZ, 0.0F, 1.0F, "%.2f");
+		const bool minimumNormalChanged = UI::SliderFloat(T("feature.physical_leaves.minimum_ground_normal", "Minimum upward slope"), &settings.minimumGroundNormalZ, Limits::kMinimumGroundNormalZ.minimum, Limits::kMinimumGroundNormalZ.maximum, "%.2f");
 		reseed |= minimumNormalChanged;
 		reconfigure |= minimumNormalChanged;
 		Util::AddTooltip(T(
 			"feature.physical_leaves.minimum_ground_normal_tooltip",
 			"Minimum upward surface-normal component. Higher values reject steeper slopes."));
 		ImGui::SeparatorText(T("feature.physical_leaves.flight_physics", "Flight physics"));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.gravity", "Gravity"), &settings.gravity, 0.0F, 980.0F, "%.0f");
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.gravity", "Gravity"), &settings.gravity, Limits::kGravity.minimum, Limits::kGravity.maximum, "%.0f");
 		Util::AddTooltip(T(
 			"feature.physical_leaves.gravity_tooltip",
 			"Downward acceleration in world units per second squared."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.aerodynamic_drag_coefficient", "Aerodynamic drag coefficient"), &settings.dragCoefficient, 0.0F, 4.0F, "%.2f");
-		Util::AddTooltip(T("feature.physical_leaves.dimensionless_drag_coefficient_higher_values_make_airborne_and_resting_leaves_respond", "Higher values increase airflow response."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.airflow_tumbling", "Airflow tumbling"), &settings.plateResponse, 0.0F, 3.0F, "%.2f");
-		Util::AddTooltip(T("feature.physical_leaves.enables_plate_lift_drag_and_airflow_driven_rocking_higher_values_strengthen_alignment", "Strength of aerodynamic lift, alignment and tumbling. Zero uses isotropic drag."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.mass_per_area", "Mass per area"), &settings.massPerArea, 0.01F, 0.5F, "%.3f kg/m2");
-		Util::AddTooltip(T("feature.physical_leaves.effective_leaf_mass_divided_by_projected_area_lower_values_make_leaves_easier_for_win", "Mass per projected area. Lower values increase wind response."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.bounce", "Ground bounce"), &settings.bounce, 0.0F, 1.0F, "%.2f");
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.aerodynamic_drag_coefficient", "Aerodynamic drag coefficient"), &settings.dragCoefficient, Limits::kDragCoefficient.minimum, Limits::kDragCoefficient.maximum, "%.2f");
+		Util::AddTooltip(T("feature.physical_leaves.drag_response_tooltip", "Higher values increase airflow response."));
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.airflow_tumbling", "Airflow tumbling"), &settings.plateResponse, Limits::kPlateResponse.minimum, Limits::kPlateResponse.maximum, "%.2f");
+		Util::AddTooltip(T("feature.physical_leaves.airflow_tumbling_tooltip", "Strength of aerodynamic lift, alignment and tumbling. Zero uses isotropic drag."));
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.mass_per_area", "Mass per area"), &settings.massPerArea, Limits::kMassPerArea.minimum, Limits::kMassPerArea.maximum, "%.3f kg/m2");
+		Util::AddTooltip(T("feature.physical_leaves.mass_per_area_tooltip", "Mass per projected area. Lower values increase wind response."));
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.bounce", "Ground bounce"), &settings.bounce, Limits::kBounce.minimum, Limits::kBounce.maximum, "%.2f");
 		Util::AddTooltip(T(
 			"feature.physical_leaves.bounce_tooltip",
 			"Fraction of normal velocity retained on impact."));
-		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.settle_speed", "Settle speed"), &settings.settleSpeed, 0.0F, 100.0F, "%.1f");
+		reconfigure |= UI::SliderFloat(T("feature.physical_leaves.settle_speed", "Settle speed"), &settings.settleSpeed, Limits::kSettleSpeed.minimum, Limits::kSettleSpeed.maximum, "%.1f");
 		Util::AddTooltip(T("feature.physical_leaves.normal_settle_speed_tooltip", "Leaves rest when their rebound speed falls below this value."));
 		ImGui::SeparatorText(T("feature.physical_leaves.water_drift", "Water drift"));
 		ImGui::TextWrapped("%s", T("feature.physical_leaves.water_flow_speed", "Water flow speed"));
 		ImGui::SetNextItemWidth(-1);
-		UI::SliderFloat("##LeafWaterFlowSpeed", &settings.waterFlowSpeed, 0.0F, 1000.0F, "%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
-		Util::AddTooltip(T("feature.physical_leaves.speed_at_full_flowmap_strength_scaled_by_the_local_water_flow_applies_immediately_to_", "Drift speed at full water-flow strength."));
+		UI::SliderFloat("##LeafWaterFlowSpeed", &settings.waterFlowSpeed, Limits::kWaterFlowSpeed.minimum, Limits::kWaterFlowSpeed.maximum, "%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.physical_leaves.water_flow_speed_tooltip", "Drift speed at full water-flow strength."));
 		ImGui::SeparatorText(T("feature.physical_leaves.airflow_wake_up", "Airflow wake-up"));
-		UI::SliderFloat(T("feature.physical_leaves.minimum_wake_speed", "Minimum wake speed"), &settings.wakeSpeed, 0.0F, 200.0F, "%.1f");
-		Util::AddTooltip(T("feature.physical_leaves.minimum_airflow_induced_launch_speed_in_skyrim_units_second_wind_must_also_provide_en", "Minimum launch speed required for wind to lift a resting leaf."));
-		UI::SliderFloat(T("feature.physical_leaves.surface_lift", "Surface lift"), &settings.windLift, 0.0F, 5.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.physical_leaves.minimum_wake_speed", "Minimum wake speed"), &settings.wakeSpeed, Limits::kWakeSpeed.minimum, Limits::kWakeSpeed.maximum, "%.1f");
+		Util::AddTooltip(T("feature.physical_leaves.wake_speed_tooltip", "Minimum launch speed required for wind to lift a resting leaf."));
+		UI::SliderFloat(T("feature.physical_leaves.surface_lift", "Surface lift"), &settings.windLift, Limits::kWindLift.minimum, Limits::kWindLift.maximum, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.physical_leaves.supported_lift_tooltip", "Takeoff strength when airflow can overcome the leaf's weight."));
 	}
 	if (page == 2) {
@@ -971,30 +979,32 @@ void PhysicalLeaves::LoadSettings(json& a_json)
 {
 	const auto previousOffset = settings.surfaceOffset;
 	const auto previousNormal = settings.minimumGroundNormalZ;
-	settings.particleSize = std::clamp(a_json.value("ParticleSize", settings.particleSize), 2.0F, 32.0F);
-	settings.particleLifetime = std::clamp(a_json.value("TotalLifetime", settings.particleLifetime), 1.0F, 120.0F);
+	settings.particleSize = std::clamp(a_json.value("ParticleSize", settings.particleSize), Limits::kParticleSize.minimum, Limits::kParticleSize.maximum);
+	settings.particleLifetime = std::clamp(a_json.value("TotalLifetime", settings.particleLifetime), Limits::kParticleLifetime.minimum, Limits::kParticleLifetime.maximum);
 	settings.aspenEnabled = a_json.value("AspenEnabled", settings.aspenEnabled);
 	settings.continuousFall = a_json.value("ContinuousFall", settings.continuousFall);
 	settings.eventShedding = a_json.value("EventShedding", settings.eventShedding);
-	settings.shedLeavesPerTree = std::clamp(a_json.value("ShedLeavesPerTree", settings.shedLeavesPerTree), 0U, 600U);
-	settings.shedWindowSeconds = std::clamp(a_json.value("ShedWindowSeconds", settings.shedWindowSeconds), 0.05F, 5.0F);
-	settings.shedLifetimeSeconds = std::clamp(a_json.value("ShedLifetimeSeconds", settings.shedLifetimeSeconds), 1.0F, 60.0F);
-	settings.leafRangeMeters = std::clamp(a_json.value("LeafRangeMeters", settings.leafRangeMeters), 10.0F, 150.0F);
-	settings.groundLeavesPerTree = std::clamp(a_json.value("GroundLeavesPerTree", settings.groundLeavesPerTree), 0U, 1500U);
-	settings.leavesPerSecond = std::clamp(a_json.value("LeavesPerSecond", settings.leavesPerSecond), 0.0F, 50.0F);
+	settings.shedLeavesPerTree = std::clamp(a_json.value("ShedLeavesPerTree", settings.shedLeavesPerTree),
+		static_cast<std::uint32_t>(Limits::kShedLeavesPerTree.minimum), static_cast<std::uint32_t>(Limits::kShedLeavesPerTree.maximum));
+	settings.shedWindowSeconds = std::clamp(a_json.value("ShedWindowSeconds", settings.shedWindowSeconds), Limits::kShedWindowSeconds.minimum, Limits::kShedWindowSeconds.maximum);
+	settings.shedLifetimeSeconds = std::clamp(a_json.value("ShedLifetimeSeconds", settings.shedLifetimeSeconds), Limits::kShedLifetimeSeconds.minimum, Limits::kShedLifetimeSeconds.maximum);
+	settings.leafRangeMeters = std::clamp(a_json.value("LeafRangeMeters", settings.leafRangeMeters), Limits::kLeafRangeMeters.minimum, Limits::kLeafRangeMeters.maximum);
+	settings.groundLeavesPerTree = std::clamp(a_json.value("GroundLeavesPerTree", settings.groundLeavesPerTree),
+		static_cast<std::uint32_t>(Limits::kGroundLeavesPerTree.minimum), static_cast<std::uint32_t>(Limits::kGroundLeavesPerTree.maximum));
+	settings.leavesPerSecond = std::clamp(a_json.value("LeavesPerSecond", settings.leavesPerSecond), Limits::kLeavesPerSecond.minimum, Limits::kLeavesPerSecond.maximum);
 	settings.maximumLeaves = std::clamp(a_json.value("MaximumLeaves", settings.maximumLeaves), 0U, ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMaximumCapacity);
 	settings.maximumAspens = std::clamp(a_json.value("MaximumAspens", settings.maximumAspens), 1U, ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMaxPersistentEmitters);
-	settings.gravity = std::clamp(a_json.value("Gravity", settings.gravity), 0.0F, 980.0F);
-	settings.dragCoefficient = std::clamp(a_json.value("DragCoefficient", settings.dragCoefficient), 0.0F, 4.0F);
-	settings.massPerArea = std::clamp(a_json.value("MassPerArea", settings.massPerArea), 0.01F, 0.5F);
-	settings.plateResponse = std::clamp(a_json.value("PlateResponse", settings.plateResponse), 0.0F, 3.0F);
-	settings.wakeSpeed = std::clamp(a_json.value("WakeSpeed", settings.wakeSpeed), 0.0F, 200.0F);
-	settings.waterFlowSpeed = std::clamp(a_json.value("WaterFlowSpeed", settings.waterFlowSpeed), 0.0F, 1000.0F);
-	settings.windLift = std::clamp(a_json.value("WindLift", settings.windLift), 0.0F, 5.0F);
-	settings.bounce = std::clamp(a_json.value("Bounce", settings.bounce), 0.0F, 1.0F);
-	settings.settleSpeed = std::clamp(a_json.value("SettleSpeed", settings.settleSpeed), 0.0F, 100.0F);
-	settings.surfaceOffset = std::clamp(a_json.value("SurfaceOffset", settings.surfaceOffset), 0.0F, 4.0F);
-	settings.minimumGroundNormalZ = std::clamp(a_json.value("MinimumGroundNormalZ", settings.minimumGroundNormalZ), 0.0F, 1.0F);
+	settings.gravity = std::clamp(a_json.value("Gravity", settings.gravity), Limits::kGravity.minimum, Limits::kGravity.maximum);
+	settings.dragCoefficient = std::clamp(a_json.value("DragCoefficient", settings.dragCoefficient), Limits::kDragCoefficient.minimum, Limits::kDragCoefficient.maximum);
+	settings.massPerArea = std::clamp(a_json.value("MassPerArea", settings.massPerArea), Limits::kMassPerArea.minimum, Limits::kMassPerArea.maximum);
+	settings.plateResponse = std::clamp(a_json.value("PlateResponse", settings.plateResponse), Limits::kPlateResponse.minimum, Limits::kPlateResponse.maximum);
+	settings.wakeSpeed = std::clamp(a_json.value("WakeSpeed", settings.wakeSpeed), Limits::kWakeSpeed.minimum, Limits::kWakeSpeed.maximum);
+	settings.waterFlowSpeed = std::clamp(a_json.value("WaterFlowSpeed", settings.waterFlowSpeed), Limits::kWaterFlowSpeed.minimum, Limits::kWaterFlowSpeed.maximum);
+	settings.windLift = std::clamp(a_json.value("WindLift", settings.windLift), Limits::kWindLift.minimum, Limits::kWindLift.maximum);
+	settings.bounce = std::clamp(a_json.value("Bounce", settings.bounce), Limits::kBounce.minimum, Limits::kBounce.maximum);
+	settings.settleSpeed = std::clamp(a_json.value("SettleSpeed", settings.settleSpeed), Limits::kSettleSpeed.minimum, Limits::kSettleSpeed.maximum);
+	settings.surfaceOffset = std::clamp(a_json.value("SurfaceOffset", settings.surfaceOffset), Limits::kSurfaceOffset.minimum, Limits::kSurfaceOffset.maximum);
+	settings.minimumGroundNormalZ = std::clamp(a_json.value("MinimumGroundNormalZ", settings.minimumGroundNormalZ), Limits::kMinimumGroundNormalZ.minimum, Limits::kMinimumGroundNormalZ.maximum);
 	settings.proceduralLeafDetail = a_json.value("ProceduralLeafDetail", settings.proceduralLeafDetail);
 	settings.debugWhiteQuads = a_json.value("DebugWhiteQuads", settings.debugWhiteQuads);
 	sharedConfigured = false;

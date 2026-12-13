@@ -12,29 +12,6 @@
 
 namespace ScreenSpacePhysicalParticles
 {
-	const char* NativeParticles::ExperimentSchema()
-	{
-		return R"({"description":"Session-only native-particle diagnostics and test effects. status reports admission, optional hook timings and asynchronous GPU counts; details includes materials, native particle samples and lifetime ranges. controls changes admission, lifetime multiplier or diagnostics; inboxLimit reduces the CPU queue for pressure tests (normal capacity 16384). spawn creates meshes-relative NIFs, capped at 16 per request and 64 active effects. duration extends loaded effects up to 180 seconds. move translates selected effects; stopEmission stops their NiPSysEmitterCtlr controllers. play starts controllers of the latest spawn or its named sequence. clear detaches test effects and reports unfinished cleanup. impacts lists matching impact sets; impact invokes the player's impact ray. Never writes settings or saves.",
-		"inputSchema":{"type":"object","properties":{
-			"action":{"type":"string","enum":["status","controls","spawn","play","stopEmission","duration","move","clear","impacts","impact"]},
-			"delta":{"type":"array","items":{"type":"number","minimum":-512,"maximum":512},"minItems":3,"maxItems":3},
-			"allTestEffects":{"type":"boolean","description":"Report or extend every active test effect instead of the latest spawn."},
-			"remainingSeconds":{"type":"number","minimum":0.1,"maximum":180},
-			"lifetimeMultiplier":{"type":"number","minimum":0.1,"maximum":10},
-			"details":{"type":"boolean"},"enabled":{"type":"boolean"},"verbose":{"type":"boolean"},
-			"debugQuads":{"type":"boolean"},"measureHook":{"type":"boolean"},
-			"inboxLimit":{"type":"integer","minimum":1,"maximum":16384},
-			"resetMeasurements":{"type":"boolean"},"model":{"type":"string"},"sequence":{"type":"string"},
-			"count":{"type":"integer","minimum":1,"maximum":16},"flags":{"type":"integer","minimum":0,"maximum":7},
-			"lifetime":{"type":"number","minimum":0.1,"maximum":30},"scale":{"type":"number","minimum":0.01,"maximum":10},
-			"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
-			"rotationDegrees":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Spawn Euler XYZ rotation in degrees; default identity. Local +Z is the blood spray axis."},
-			"filter":{"type":"string"},"formID":{"type":"integer"},"node":{"type":"string"},
-			"length":{"type":"number","minimum":1,"maximum":4096},
-			"direction":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}
-		}}})";
-	}
-
 	namespace
 	{
 		json CollectImpactDataSets(const json& request)
@@ -82,7 +59,6 @@ namespace ScreenSpacePhysicalParticles
 	struct NativeParticles::ExperimentState
 	{
 		std::vector<RE::NiPointer<RE::BSTempEffectParticle>> effects;
-		// AE10700 constructs 512 alpha groups without bounds checks in AE107670; cap total active test effects.
 		std::vector<RE::NiPointer<RE::BSTempEffectParticle>> activeEffects;
 		std::vector<RE::NiPointer<RE::BSTempEffectParticle>> retiringEffects;
 	};

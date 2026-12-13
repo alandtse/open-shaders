@@ -9,6 +9,8 @@
 
 namespace ScreenSpacePhysicalParticles::Native
 {
+	inline constexpr std::uint32_t kAtlasFrameLimit = 256;
+
 	// rect is U offset/extent, V offset/extent; transform is U/V offset, U/V scale.
 	inline bool TransformAtlasRect(std::array<float, 4>& rect, const std::array<float, 4>& transform)
 	{
@@ -35,7 +37,7 @@ namespace ScreenSpacePhysicalParticles::Native
 			if (!std::isfinite(value) || value < 0)
 				return false;
 		const auto [start, startFudge, end, loop, loopFudge, count, countFudge] = fields;
-		if (atlasCount == 0 || atlasCount > 256 || end >= atlasCount || start > end ||
+		if (atlasCount == 0 || atlasCount > kAtlasFrameLimit || end >= atlasCount || start > end ||
 			start + startFudge > atlasCount || loop > end || loop + loopFudge > std::floor(end) + 1 ||
 			count + countFudge > 65536)
 			return false;
@@ -58,21 +60,5 @@ namespace ScreenSpacePhysicalParticles::Native
 		atlasAlpha = (atlasAlpha & 65535u) | (nativeState & 0xFFFF0000u);
 		atlasState = lastStep | (loop << 16);
 		return true;
-	}
-
-	inline std::uint32_t EvaluateAtlasFrame(const AtlasAnimation& animation, std::uint32_t atlasAlpha,
-		std::uint32_t atlasState, float normalizedAge)
-	{
-		std::uint32_t frame = atlasAlpha & 255u;
-		if (!animation.enabled)
-			return frame;
-		const auto step = static_cast<std::uint32_t>(std::clamp(normalizedAge, 0.0F, 1.0F) * (atlasAlpha >> 16));
-		const auto lastStep = atlasState & 65535u;
-		const auto advanced = std::max(step, lastStep) - lastStep;
-		const auto firstWrap = frame <= animation.endFrame ? animation.endFrame - frame + 1 : 1;
-		if (advanced < firstWrap)
-			return frame + advanced;
-		const auto loop = std::min((atlasState >> 16) & 255u, animation.endFrame);
-		return loop + (advanced - firstWrap) % (animation.endFrame - loop + 1);
 	}
 }

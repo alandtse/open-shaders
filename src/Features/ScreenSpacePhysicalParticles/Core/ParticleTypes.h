@@ -147,11 +147,11 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	enum class EmitterShape : std::uint32_t
 	{
-		kPoint,
-		kBox,
-		kCanopy,
+		kPoint = 0,
+		kBox = 1,
+		kCanopy = 2,
 		// Exposed ground/overhead cylinder; shapeParameters: x=yaw (rad), y=half-angle (rad), z=inner fraction, w=outside density.
-		kViewSector
+		kViewSector = 3
 	};
 
 	enum class EmitterCommandType : std::uint32_t

@@ -22,7 +22,7 @@ void PhysicalBlood::PostPostLoad()
 	if (!globals::features::screenSpacePhysicalParticles.loaded) {
 		loaded = false;
 		hookFeatureEnabled.store(false, std::memory_order_release);
-		failedLoadedMessage = "Physical Blood requires Physical Particles";
+		failedLoadedMessage = T("feature.physical_blood.physical_particles_required", "Physical Blood requires Physical Particles");
 		logger::error("[Physical Blood] Physical Particles is not loaded");
 		return;
 	}

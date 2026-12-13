@@ -15,16 +15,31 @@ float SSPPRestingTilt(float seed)
 	       SSPP_RESTING_MAXIMUM_TILT;
 }
 
-float3 SSPPRestingNormal(float3 normal, float seed, bool water)
+// Tangent frame of the rotation about a surface normal: the normal it settled on and the rotated right/up axes.
+void SSPPRestingBasis(float3 normal, float seed, out float3 basisNormal, out float3 basisRight, out float3 basisUp)
 {
-	float3 n = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(normal) : float3(0, 0, 1);
-	float3 axis = abs(n.z) < SSPP_VERTICAL_REFERENCE ? float3(0, 0, 1) : float3(0, 1, 0);
-	float3 right = normalize(cross(axis, n));
+	basisNormal = all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(normal) : float3(0, 0, 1);
+	float3 axis = abs(basisNormal.z) < SSPP_VERTICAL_REFERENCE ? float3(0, 0, 1) : float3(0, 1, 0);
+	float3 right = normalize(cross(axis, basisNormal));
 	float sine, cosine;
 	sincos(seed * Math::TAU, sine, cosine);
-	float3 up = -right * sine + cross(n, right) * cosine;
-	float tiltSine, tiltCosine;
-	sincos(water ? 0 : SSPPRestingTilt(seed), tiltSine, tiltCosine);
-	return normalize(n * tiltCosine - up * tiltSine);
+	basisRight = right * cosine + cross(basisNormal, right) * sine;
+	basisUp = -right * sine + cross(basisNormal, right) * cosine;
+}
+
+// Sine and cosine of the tilt off the surface normal.
+float2 SSPPRestingTiltSinCos(float seed, bool water)
+{
+	float sine, cosine;
+	sincos(water ? 0 : SSPPRestingTilt(seed), sine, cosine);
+	return float2(sine, cosine);
+}
+
+float3 SSPPRestingNormal(float3 normal, float seed, bool water)
+{
+	float3 basisNormal, basisRight, basisUp;
+	SSPPRestingBasis(normal, seed, basisNormal, basisRight, basisUp);
+	float2 tilt = SSPPRestingTiltSinCos(seed, water);
+	return normalize(basisNormal * tilt.y - basisUp * tilt.x);
 }
 #endif

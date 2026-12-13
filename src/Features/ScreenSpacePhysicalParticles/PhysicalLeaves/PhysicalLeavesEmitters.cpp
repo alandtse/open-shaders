@@ -168,7 +168,7 @@ void PhysicalLeaves::UpdateAspenEmitters()
 
 float PhysicalLeaves::LeafRangeUnits() const
 {
-	return settings.leafRangeMeters * ScreenSpacePhysicalParticles::WindField::kUnitsPerMeter;
+	return settings.leafRangeMeters * Util::Units::METERS_TO_GAME_UNIT;
 }
 
 bool PhysicalLeaves::RefreshAspenEmitters(const std::array<RE::TESObjectCELL*, 9>& a_active, std::size_t a_activeCount)
@@ -275,7 +275,6 @@ bool PhysicalLeaves::RefreshAspenEmitters(const std::array<RE::TESObjectCELL*, 9
 			desc.ownerFeature = sharedOwnerFeature;
 			desc.seed = reference->GetFormID();
 			const float heightScale = treeHeight / 1024.0F;
-			// Spawn from the crown, not the trunk-wrapping NIF box, or leaves appear in open air and above the tree top.
 			desc.boundsMin = desc.crownMin;
 			desc.boundsMax = desc.crownMax;
 			desc.particlesPerSecond = settings.leavesPerSecond * heightScale;
@@ -534,7 +533,7 @@ bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree)
 	request.spawnShape = static_cast<std::uint32_t>(EmitterShape::kCanopy);
 	request.spawnPlacement = static_cast<std::uint32_t>(SpawnPlacement::kProjectToWorldSolid);
 	request.lifetime = { { kGroundCoverLifetimeSeconds, kGroundCoverLifetimeSeconds }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
-	request.radius = { { settings.particleSize * 0.8F, settings.particleSize * 1.2F }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
+	request.radius = { { settings.particleSize * kRadiusVariationMinimum, settings.particleSize * kRadiusVariationMaximum }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
 	request.opacity = { { 1, 1 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
 	if (!ParticleRuntime::GetSingleton().QueueBurst(request))
 		return false;
@@ -565,7 +564,7 @@ bool PhysicalLeaves::QueueCanopyShower(const AspenEmitter& a_emitter, const floa
 	request.spawnPlacement = static_cast<std::uint32_t>(SpawnPlacement::kDirect);
 	const float shedLifetime = std::min(settings.shedLifetimeSeconds, settings.particleLifetime);
 	request.lifetime = { { shedLifetime, shedLifetime }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
-	request.radius = { { settings.particleSize * 0.8F, settings.particleSize * 1.2F }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
+	request.radius = { { settings.particleSize * kRadiusVariationMinimum, settings.particleSize * kRadiusVariationMaximum }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };
 	request.opacity = { { 1, 1 }, static_cast<std::uint32_t>(DistributionType::kConstant), 1.0F };
 	const float speedScale = 1.0F + a_intensity * kShedSpeedIntensityGain;
 	request.initialSpeed = { { kShedSpeedMin * speedScale, kShedSpeedMax * speedScale }, static_cast<std::uint32_t>(DistributionType::kUniform), 1.0F };

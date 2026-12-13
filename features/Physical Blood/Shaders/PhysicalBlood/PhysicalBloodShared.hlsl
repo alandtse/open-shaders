@@ -8,6 +8,7 @@
 
 #include "ScreenSpacePhysicalParticles/ParticleCulling.hlsli"
 
+#include "ScreenSpacePhysicalParticles/Core/DeferredPixelOutput.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 
 #if defined(VSHADER)
@@ -329,18 +330,6 @@ float3 GetPhysicalBloodNormal(
 #endif
 
 #if defined(PSHADER)
-struct PixelOutput
-{
-	float4 Diffuse: SV_Target0;
-	float4 MotionVectors: SV_Target1;
-	float4 NormalGlossiness: SV_Target2;
-	float4 Albedo: SV_Target3;
-	float4 Specular: SV_Target4;
-	float4 Reflectance: SV_Target5;
-	float4 Masks: SV_Target6;
-	float4 Masks2: SV_Target7;
-};
-
 PixelOutput PSMain(VertexOutput input)
 {
 	uint eye = 0u;

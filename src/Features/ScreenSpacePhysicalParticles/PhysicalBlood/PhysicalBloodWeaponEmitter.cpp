@@ -437,44 +437,13 @@ void PhysicalBlood::DispatchTrailNewborn(
 	globals::d3d::context->UpdateSubresource(trailCurveBuffer->resource.get(), 0, nullptr, trailCurves.data(), 0, 0);
 	trailNewbornCB->Update(constants);
 	auto* context = a_context.context;
-	ID3D11Buffer* featureConstants = trailNewbornCB->CB();
-	context->CSSetConstantBuffers(0, 1, &a_context.frameConstants);
-	context->CSSetConstantBuffers(1, 1, &a_context.collisionConstants);
-	context->CSSetConstantBuffers(2, 1, &a_context.emitterConstants);
-	context->CSSetConstantBuffers(3, 1, &a_context.lifecycleConstants);
-	context->CSSetConstantBuffers(4, 1, &featureConstants);
-	context->CSSetConstantBuffers(12, 1, &a_context.gamePerFrameConstants);
-	ID3D11ShaderResourceView* srvs[11]{
-		a_context.frameRequests,
-		a_context.emissionChunks,
-		a_context.freeIDs,
-		a_context.particleTemplates,
-		a_context.radialDepth,
-		a_context.solidHeight,
-		a_context.waterHeight,
-		a_context.routeDescriptors,
-		a_context.simulationProfiles,
+	ID3D11ShaderResourceView* trailResources[]{
 		trailCurveBuffer->srv.get(),
 		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().SRV()
 	};
-	context->CSSetShaderResources(0, 11, srvs);
-	ID3D11UnorderedAccessView* uavs[8]{
-		a_context.positionAge,
-		a_context.velocityLifetime,
-		a_context.appearance,
-		a_context.metadata,
-		a_context.contactData,
-		a_context.routeArena,
-		a_context.auxiliaryState,
-		a_context.counters
-	};
-	context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
+	const auto boundSRVs = a_context.Bind(trailNewbornCB->CB(), trailResources);
 	context->CSSetShader(trailNewbornCS.get(), nullptr, 0);
 	context->DispatchIndirect(
 		a_context.dispatchArguments, a_context.dispatchArgumentOffset);
-	ID3D11ShaderResourceView* nullSRVs[11]{};
-	ID3D11UnorderedAccessView* nullUAVs[8]{};
-	context->CSSetShaderResources(0, 11, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-	context->CSSetShader(nullptr, nullptr, 0);
+	a_context.Unbind(boundSRVs);
 }

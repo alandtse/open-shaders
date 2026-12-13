@@ -324,21 +324,11 @@ namespace ScreenSpacePhysicalParticles
 			return;
 		const std::array<unsigned, 4> header{ 0, 0, initializer, uploadCount };
 		constants->Update(header);
-		ID3D11Buffer* buffers[]{ context.frameConstants, context.collisionConstants,
-			context.emitterConstants, context.lifecycleConstants, constants->CB() };
-		ID3D11ShaderResourceView* inputs[]{ context.frameRequests, context.emissionChunks, context.freeIDs,
-			context.particleTemplates, context.radialDepth, context.solidHeight, context.waterHeight,
-			context.routeDescriptors, context.simulationProfiles, importBuffer->srv.get() };
-		ID3D11UnorderedAccessView* outputs[]{ context.positionAge, context.velocityLifetime, context.appearance,
-			context.metadata, context.contactData, context.routeArena, context.auxiliaryState, context.counters };
-		context.context->CSSetShaderResources(0, 10, inputs);
-		context.context->CSSetUnorderedAccessViews(0, 8, outputs, nullptr);
-		context.context->CSSetConstantBuffers(0, 5, buffers);
-		context.context->CSSetConstantBuffers(12, 1, &context.gamePerFrameConstants);
+		ID3D11ShaderResourceView* importResources[]{ importBuffer->srv.get() };
+		const auto boundSRVs = context.Bind(constants->CB(), importResources);
 		context.context->CSSetShader(initializeShader.get(), nullptr, 0);
 		context.context->DispatchIndirect(context.dispatchArguments, context.dispatchArgumentOffset);
-		ID3D11ShaderResourceView* nullView{};
-		context.context->CSSetShaderResources(9, 1, &nullView);
+		context.Unbind(boundSRVs);
 		std::scoped_lock lock(inboxMutex);
 		const double now = Core::ParticleRuntime::GetSingleton().SimulatedSeconds();
 		for (unsigned i = 0; i < uploadCount; ++i) {

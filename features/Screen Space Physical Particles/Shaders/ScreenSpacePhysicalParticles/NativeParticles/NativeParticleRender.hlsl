@@ -5,6 +5,7 @@
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 #include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleAtlas.hlsli"
 #include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
+#include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleLimits.hlsli"
 #include "ScreenSpacePhysicalParticles/ProceduralQuad.hlsli"
 
 cbuffer NativeMaterial : register(b4)
@@ -18,7 +19,7 @@ cbuffer NativeMaterial : register(b4)
 	float AlphaThreshold, MaximumScale;
 	uint AtlasCount, SourceOne;
 	float4 Scale[32];
-	float4 Atlas[256];
+	float4 Atlas[SSPP_NATIVE_ATLAS_FRAME_LIMIT];
 	uint EffectFlags;
 	float SoftDepth, ColorScale, MaterialPadding;
 	uint AnimateAtlas, AtlasEndFrame;
@@ -84,7 +85,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	uint localIndex, eye;
 	SSPPUnpackInstance(instanceID, localIndex, eye);
 	// StartInstanceLocation offsets instance vertex streams, not this structured-buffer lookup.
-	uint id = VisibleIDs[MaterialBins[256 + MaterialIndex] + localIndex];
+	uint id = VisibleIDs[MaterialBins[SSPP_NATIVE_MATERIAL_LIMIT + MaterialIndex] + localIndex];
 	if (id >= ParticleCapacity)
 		return output;
 	float4 position = PositionAge[id];

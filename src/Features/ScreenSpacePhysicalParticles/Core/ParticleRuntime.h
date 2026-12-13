@@ -4,6 +4,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleTypes.h"
 #include "Utils/StagingReadbackRing.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -113,6 +114,42 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* gamePerFrameConstants{};           // b12
 		ID3D11Buffer* dispatchArguments{};
 		std::uint32_t dispatchArgumentOffset{};
+
+		/**
+		 * @brief Binds the shared newborn SRVs, UAVs and constant buffers for an initializer dispatch.
+		 * @param a_featureConstants Initializer constant buffer, bound at b4.
+		 * @param a_extraResources Extra SRVs bound after simulationProfiles.
+		 * @return SRV count to release with Unbind.
+		 */
+		std::uint32_t Bind(ID3D11Buffer* a_featureConstants,
+			std::span<ID3D11ShaderResourceView* const> a_extraResources = {}) const
+		{
+			ID3D11ShaderResourceView* srvs[11]{ frameRequests, emissionChunks, freeIDs, particleTemplates,
+				radialDepth, solidHeight, waterHeight, routeDescriptors, simulationProfiles };
+			const auto extra = static_cast<std::uint32_t>(
+				std::min(a_extraResources.size(), std::size(srvs) - 9U));
+			for (std::uint32_t i = 0; i < extra; ++i)
+				srvs[9U + i] = a_extraResources[i];
+			ID3D11UnorderedAccessView* uavs[]{ positionAge, velocityLifetime, appearance, metadata,
+				contactData, routeArena, auxiliaryState, counters };
+			ID3D11Buffer* buffers[]{ frameConstants, collisionConstants, emitterConstants,
+				lifecycleConstants, a_featureConstants };
+			context->CSSetConstantBuffers(0, 5, buffers);
+			context->CSSetConstantBuffers(12, 1, &gamePerFrameConstants);
+			context->CSSetShaderResources(0, 9U + extra, srvs);
+			context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
+			return 9U + extra;
+		}
+
+		/** @brief Releases the newborn bindings and the compute shader. */
+		void Unbind(std::uint32_t a_srvCount) const
+		{
+			ID3D11ShaderResourceView* srvs[11]{};
+			ID3D11UnorderedAccessView* uavs[8]{};
+			context->CSSetShaderResources(0, a_srvCount, srvs);
+			context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
+			context->CSSetShader(nullptr, nullptr, 0);
+		}
 	};
 
 	/** @brief Initializes particles born this frame before simulation runs. */

@@ -22,7 +22,6 @@ namespace ScreenSpacePhysicalParticles
 		void Update(bool running);
 		void DrawSettings();
 		json Experiment(const json& request);
-		static const char* ExperimentSchema();
 #ifdef DEVBENCH_BRIDGE_ENABLED
 		void ResetExperiments() { experimentsReset.store(true, std::memory_order_release); }
 #endif
@@ -53,7 +52,7 @@ namespace ScreenSpacePhysicalParticles
 			float alphaThreshold{}, maximumScale{ 1 };
 			std::uint32_t atlasCount{ 1 }, sourceOne{};
 			std::array<float, Native::kScaleSamples> scale{};
-			std::array<float4, 256> atlas{};  // U offset/extent, V offset/extent
+			std::array<float4, Native::kAtlasFrameLimit> atlas{};  // U offset/extent, V offset/extent
 			std::uint32_t effectFlags{};
 			float softDepth{}, colorScale{ 1 };
 			std::uint32_t alphaBlend{};

@@ -1,5 +1,6 @@
 #include "Common/FrameBuffer.hlsli"
 #include "ScreenSpacePhysicalParticles/ColorCompat.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/DeferredPixelOutput.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
@@ -96,22 +97,11 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	float3 supportNormal = 0.0f;
 	float supportLiftScale = 0.0f;
 	if (resting) {
-		supportNormal = normalize(
-			all(isfinite(ContactData[particleID].xyz)) &&
-					dot(ContactData[particleID].xyz, ContactData[particleID].xyz) > EPSILON_LENGTH_SQ_DEGENERATE ?
-				ContactData[particleID].xyz :
-				float3(0.0f, 0.0f, 1.0f));
-		float3 referenceAxis = abs(supportNormal.z) < 0.999f ?
-		                           float3(0.0f, 0.0f, 1.0f) :
-		                           float3(0.0f, 1.0f, 0.0f);
-		float3 surfaceRight = normalize(cross(referenceAxis, supportNormal));
-		float3 surfaceUp = cross(supportNormal, surfaceRight);
-		quadRight = surfaceRight * cosineValue + surfaceUp * sineValue;
-		float3 planarUp = -surfaceRight * sineValue + surfaceUp * cosineValue;
-		float tiltSine, tiltCosine;
-		sincos(ContactData[particleID].w == 1.0f ? 0 : SSPPRestingTilt(appearance.z), tiltSine, tiltCosine);
-		quadUp = planarUp * tiltCosine + supportNormal * tiltSine;
-		supportLiftScale = abs(tiltSine);
+		float3 planarUp;
+		SSPPRestingBasis(ContactData[particleID].xyz, appearance.z, supportNormal, quadRight, planarUp);
+		float2 tilt = SSPPRestingTiltSinCos(appearance.z, ContactData[particleID].w == 1.0f);
+		quadUp = planarUp * tilt.y + supportNormal * tilt.x;
+		supportLiftScale = abs(tilt.x);
 	} else {
 		float3 normal = ContactData[particleID].xyz;
 		normal = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(normal) :
@@ -231,18 +221,6 @@ float LeafDamageMask(float2 uv, float3 variation)
 }
 
 #	if defined(DEFERRED_RESTING)
-struct PixelOutput
-{
-	float4 Diffuse: SV_Target0;
-	float4 MotionVectors: SV_Target1;
-	float4 NormalGlossiness: SV_Target2;
-	float4 Albedo: SV_Target3;
-	float4 Specular: SV_Target4;
-	float4 Reflectance: SV_Target5;
-	float4 Masks: SV_Target6;
-	float4 Masks2: SV_Target7;
-};
-
 PixelOutput BuildDeferredLeafOutput(
 	float3 worldPosition,
 	float3 previousWorldPosition,
