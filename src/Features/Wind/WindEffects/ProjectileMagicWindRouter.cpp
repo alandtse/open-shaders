@@ -251,6 +251,7 @@ void ProjectileMagicWindRouter::Update(float)
 		flights.swap(pendingFlights);
 	}
 	if (!settings.enabled) {
+		activeFlightWakes.store(0, std::memory_order_relaxed);
 		globals::features::wind.SetAttachedTransientWindSources(
 			Wind::TransientWindSourceOwner::ProjectileFlight, {});
 		return;
@@ -297,6 +298,7 @@ void ProjectileMagicWindRouter::Reset()
 		pendingCasts.clear();
 		pendingFlights.clear();
 	}
+	activeFlightWakes.store(0, std::memory_order_relaxed);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileMagic);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileFlight);
 }
