@@ -1381,12 +1381,6 @@ void DX12Resources::SaveSettings(json& output)
 	output = { { "SubcellSize", settings.SubcellSize }, { "ConsolidateInterior", settings.ConsolidateInterior } };
 }
 
-void DX12Resources::RestoreDefaultSettings()
-{
-	json defaults = json::object();
-	LoadSettings(defaults);
-}
-
 void DX12Resources::RecordPublication(PublicationState state, DX12::SubcellKey key, bool predictive, bool wholeCell, std::string detail)
 {
 	latestPublication.store(std::make_shared<const PublicationStatus>(PublicationStatus{ state, key, predictive, wholeCell, std::move(detail) }),
@@ -1871,8 +1865,6 @@ void DX12Resources::Reset()
 	if (loadingSerial.load(std::memory_order_acquire) == serial && IsLoading())
 		globals::features::dx12NativeScene.PrepareLoadingScene(loadingGrid->Snapshot());
 }
-
-bool DX12Resources::WantsPreShadowMapsHook() const { return IsActive(); }
 
 void DX12Resources::PreShadowMaps()
 {

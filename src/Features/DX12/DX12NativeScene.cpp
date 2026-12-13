@@ -20,7 +20,6 @@
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
-#include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
 #include "Utils/TracyZones.h"
 #include <Windows.h>
@@ -349,16 +348,8 @@ void DX12NativeScene::LoadSettings(json& input)
 		loaded = false;
 		return;
 	}
-	const auto overdrive = input.value("NativeLLF", json::object());
-	rtShadowsOverdrive.store(overdrive.value("RTShadowsOverdrive", SettingsDefaults::overdrive));
-	auto profile = input.value("FullRT", json::object());
-	if (!profile.contains("AdditivePreparedEmission") && !profile.contains("PeakPreparedEmission")) {
-		if (profile.value("RuntimeUnificationRadius", SettingsDefaults::runtimeRadius) == DX12Native::kLegacyRuntimeUnificationRadius)
-			profile["RuntimeUnificationRadius"] = SettingsDefaults::runtimeRadius;
-	}
-	profile.update(overdrive);
-	if (profile.value("PreparedExclusionRadius", SettingsDefaults::preparedRadius) == DX12Native::kLegacyPreparedExclusionRadius)
-		profile["PreparedExclusionRadius"] = SettingsDefaults::preparedRadius;
+	const auto& profile = input;
+	rtShadowsOverdrive.store(profile.value("RTShadowsOverdrive", SettingsDefaults::overdrive), std::memory_order_relaxed);
 	staticLightGuides.store(profile.value("StaticLightGuides", SettingsDefaults::staticLightGuides), std::memory_order_relaxed);
 	softShadows.store(profile.value("SoftShadows", SettingsDefaults::softShadows), std::memory_order_relaxed);
 	const float softness = profile.value("ShadowSoftness", SettingsDefaults::shadowSoftness);
@@ -374,19 +365,13 @@ void DX12NativeScene::LoadSettings(json& input)
 
 void DX12NativeScene::SaveSettings(json& output)
 {
-	output = { { "NativeLLF", { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
+	output = { { "DebugNativeLights", debugRTLights.load(std::memory_order_relaxed) },
 								  { "RuntimeUnificationRadius", runtimeUnificationRadius.load(std::memory_order_relaxed) },
 								  { "PreparedExclusionRadius", preparedExclusionRadius.load(std::memory_order_relaxed) },
 								  { "StaticLightGuides", staticLightGuides.load(std::memory_order_relaxed) },
 								  { "SoftShadows", softShadows.load(std::memory_order_relaxed) },
 								  { "ShadowSoftness", shadowSoftness.load(std::memory_order_relaxed) },
-								  { "RTShadowsOverdrive", RTShadowsOverdrive() } } } };
-}
-
-void DX12NativeScene::RestoreDefaultSettings()
-{
-	json defaults = json::object();
-	LoadSettings(defaults);
+								  { "RTShadowsOverdrive", RTShadowsOverdrive() } };
 }
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
@@ -409,13 +394,6 @@ bool DX12NativeScene::IsNativeFrameReady() const
 	       nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
 
-bool DX12NativeScene::WantsRenderPassHook() const
-{
-	return globals::features::dx12Control.IsActive() && !globals::game::isVR;
-}
-
-bool DX12NativeScene::WantsPreShadowMapsHook() const { return WantsRenderPassHook(); }
-bool DX12NativeScene::WantsOpaqueRasterReadyHook() const { return WantsRenderPassHook(); }
 void DX12NativeScene::PostPostLoad()
 {
 	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
@@ -1065,14 +1043,6 @@ json DX12NativeScene::GetStatus() const
 		}
 	}
 	return status;
-}
-
-void DX12NativeScene::RegisterUxActions()
-{
-	if (!loaded)
-		return;
-	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
-		[](const Feature* self, const json&) -> json { return static_cast<const DX12NativeScene*>(self)->GetStatus(); });
 }
 
 void DX12NativeScene::RetireNativeVisibility()

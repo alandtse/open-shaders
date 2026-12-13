@@ -6,7 +6,6 @@
 #include "NativeLLF.h"
 #include "NativeLightRenderer.h"
 #include "Utils/ClusteredLightGeometry.h"
-#include "Utils/DevBenchUx.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -40,11 +39,6 @@ namespace Util
 
 namespace NativeLLF
 {
-	std::vector<std::pair<std::string_view, std::string_view>> LightingFeature::GetShaderDefineOptions()
-	{
-		return { { "NATIVE_LLF", "1" } };
-	}
-
 	void LightingFeature::LoadSettings(json& input)
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
@@ -59,12 +53,6 @@ namespace NativeLLF
 	void LightingFeature::SaveSettings(json& output)
 	{
 		output = { { "ParticleLights", particleSettings }, { "PlacedLights", placedSettings } };
-	}
-
-	void LightingFeature::RestoreDefaultSettings()
-	{
-		json defaults = json::object();
-		LoadSettings(defaults);
 	}
 
 	void LightingFeature::EnforceFixedSettings()
@@ -99,11 +87,6 @@ namespace NativeLLF
 		GetRenderer().SetupResources();
 	}
 
-	bool LightingFeature::WantsPreShadowMapsHook() const
-	{
-		return globals::features::dx12Control.UsesNativeLLF();
-	}
-
 	void LightingFeature::PreShadowMaps()
 	{
 		// The engine-owned observation hook feeds the native executor even before DX11 requests the light buffer or a shadow consumer runs.
@@ -130,21 +113,4 @@ namespace NativeLLF
 			Get().Reset();
 	}
 
-	void LightingFeature::RegisterUxActions()
-	{
-		if (!loaded)
-			return;
-		FEATURE_QUERY("inventory",
-			"Returns the current native light inventory counts and frame. Params: none.",
-			([](const Feature*, const json&) {
-				const auto snapshot = Get().GetLatest();
-				if (!snapshot)
-					return json::object();
-				auto status = InventoryStatus(*snapshot);
-				status["lights"] = snapshot->sources.size();
-				status["particles"] = snapshot->particleCount;
-				status["backgroundGroupingPublications"] = snapshot->backgroundGroupingPublications;
-				return status;
-			}));
-	}
 }

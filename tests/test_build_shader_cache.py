@@ -685,6 +685,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
 
 
 class NativeLLFCachePolicyTests(unittest.TestCase):
+    def test_native_suite_is_default_disabled_without_stripping_baseline_llf(self):
+        for runtime in ("SE", "VR"):
+            with self.subTest(runtime=runtime):
+                strip, included, disabled = builder.profile_strip_defines(ROOT, "aio", runtime)
+                self.assertIn("DX12", included)
+                self.assertIn("DX12", disabled)
+                self.assertNotIn("LIGHT_LIMIT_FIX", strip)
+                self.assertNotIn("NativeLLF", included)
+                self.assertNotIn("DX12Resources", included)
+                self.assertNotIn("DX12NativeScene", included)
+
     def test_native_cache_identity(self):
         self.assertEqual(builder.native_llf_cache_path("Lighting/ABC.pso"), "Lighting/ABC-NativeLLF-Od.pso")
         self.assertEqual(builder.native_llf_key("Lighting:Pixel:DEFERRED TRUE_PBR "),

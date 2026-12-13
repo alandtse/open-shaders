@@ -21,7 +21,7 @@
 #	include "Features/Effects11/EffectManager.h"
 #	include "Features/Effects11/Editor/Effects11Editor.h"
 #endif
-#include "Features/DX12/DX12NativeScene.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/HDRDisplay.h"
 #include "Features/RenderDoc.h"
 #include "Features/SceneSelector.h"
@@ -334,7 +334,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 effectFailed ||
 			 globals::features::performanceOverlay.IsOverlayVisible() ||
 			 globals::features::sceneSelector.IsOverlayVisible() ||
-			 (globals::features::dx12NativeScene.loaded && globals::features::dx12NativeScene.IsOverlayVisible()) ||
+			 (globals::features::dx12Control.loaded && globals::features::dx12Control.IsOverlayVisible()) ||
 			 renderDoc->ShouldShowOverlay() ||
 			 globals::features::vr.HelperRequestsRender());
 }

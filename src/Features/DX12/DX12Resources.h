@@ -196,7 +196,7 @@ namespace DX12
 }
 
 // Memory-resident geometry and lights prepared in-process.
-struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlayerEvent>, private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>
+struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>
 {
 	// Keep construction and destruction out of this header: the unique_ptr pointee is forward-declared until ScenePrepWorker.h is included in the TU.
 	DX12Resources();
@@ -207,31 +207,20 @@ struct DX12Resources final : Feature, private RE::BSTEventSink<RE::PositionPlaye
 		bool ConsolidateInterior = true;
 	};
 
-	std::string GetName() override { return "DX12 Resources"; }
-	std::string GetShortName() override { return "DX12Resources"; }
-	std::string_view GetCategory() const override { return FeatureCategories::kDX12; }
-	bool IsCore() const override { return true; }
-	// Resources follows the DX12 master and must not be separately disabled.
-	bool IsAlwaysEnabled() const override { return true; }
-	bool IsInMenu() const override { return false; }
-	bool IsInFeatureList() const override { return false; }
-	bool SupportsVR() override { return false; }
-	void DrawSettings() override;
+	bool loaded = false;
+	void DrawSettings();
 	// Read-only preparation publication and residency display.
 	void DrawResourceStatus();
 	// Developer-only preparation and acceleration structure diagnostics.
 	void DrawDevResourceStatus();
-	void LoadSettings(json& input) override;
-	void SaveSettings(json& output) override;
-	void RestoreDefaultSettings() override;
-	bool WantsPreShadowMapsHook() const override;
-	void PreShadowMaps() override;
-	void Reset() override;
-	void DataLoaded() override;
-	void OnLoadingMenuEvent(bool opening) override;
-	bool WantsLoadingMenuEvent() const override { return true; }
-	void OnSceneTransitionReset(bool opening) override;
-	void OnRuntimeDisabled() override;
+	void LoadSettings(json& input);
+	void SaveSettings(json& output);
+	void PreShadowMaps();
+	void Reset();
+	void DataLoaded();
+	void OnLoadingMenuEvent(bool opening);
+	void OnSceneTransitionReset(bool opening);
+	void OnRuntimeDisabled();
 	// Returns current geometry residency without traversing engine objects.
 	std::shared_ptr<const DX12::Grid> GetGrid() const { return grid ? grid->Snapshot() : nullptr; }
 	// Accepts a bounded, static renderer observation for native geometry (never for raster suppression).

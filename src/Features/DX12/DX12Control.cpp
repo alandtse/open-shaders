@@ -1,10 +1,12 @@
 #include "DX12Control.h"
 #include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightingFeature.h"
 #include "DX12NativeScene.h"
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "State.h"
+#include "Utils/DevBenchUx.h"
 #include "Utils/UI.h"
 
 bool DX12Control::HasAnyPendingRestart() const
@@ -85,24 +87,44 @@ void DX12Control::DrawSettings()
 	Util::EndPillTabBar();
 }
 
+std::vector<std::pair<std::string_view, std::string_view>> DX12Control::GetShaderDefineOptions()
+{
+	return { { "NATIVE_LLF", "1" } };
+}
+
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
 	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
-	if (!bootCaptured && loaded && !globals::game::isVR) {
-		nativeLLFOwnership.store(true, std::memory_order_release);
-		bootActive.store(true, std::memory_order_release);
-		bootCaptured = true;
+	if (globals::game::isVR) {
+		loaded = false;
+		return;
 	}
-	if (IsActive() && !globals::game::isVR)
-		DX12::WorkloadBudget().Configure(settings.Budget);
+	if (!loaded)
+		return;
+	auto native = input.value("NativeLLF", json::object());
+	auto resources = input.value("Resources", json::object());
+	auto scene = input.value("NativeScene", json::object());
+	if (session.load(std::memory_order_acquire) == SessionState::Inactive)
+		session.store(SessionState::Active, std::memory_order_release);
+	if (!IsActive())
+		return;
+	DX12::WorkloadBudget().Configure(settings.Budget);
+	globals::features::nativeLLF.LoadSettings(native);
+	globals::features::dx12Resources.loaded = true;
+	globals::features::dx12Resources.LoadSettings(resources);
+	globals::features::dx12NativeScene.loaded = true;
+	globals::features::dx12NativeScene.LoadSettings(scene);
 }
 
 void DX12Control::SaveSettings(json& output)
 {
 	output = { { "DynamicBudget", settings.Budget.enabled },
 		{ "TargetPreFGFPS", settings.Budget.targetFps } };
+	globals::features::nativeLLF.SaveSettings(output["NativeLLF"]);
+	globals::features::dx12Resources.SaveSettings(output["Resources"]);
+	globals::features::dx12NativeScene.SaveSettings(output["NativeScene"]);
 }
 
 void DX12Control::RestoreDefaultSettings()
@@ -113,10 +135,119 @@ void DX12Control::RestoreDefaultSettings()
 
 void DX12Control::OnRuntimeDisabled()
 {
-	if (!bootActive.exchange(false, std::memory_order_acq_rel))
+	auto expected = SessionState::Active;
+	if (!session.compare_exchange_strong(expected, SessionState::Stopped, std::memory_order_acq_rel))
 		return;
 	NativeLLF::Get().Reset();
 	globals::features::dx12NativeScene.OnRuntimeDisabled();
 	globals::features::dx12Resources.OnRuntimeDisabled();
 	DX12::ShutdownTaskScheduler();
+}
+
+void DX12Control::RegisterUxActions()
+{
+	if (!IsActive())
+		return;
+	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
+		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene.GetStatus(); });
+	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
+		([](const Feature*, const json&) {
+			const auto snapshot = NativeLLF::Get().GetLatest();
+			if (!snapshot)
+				return json::object();
+			auto status = NativeLLF::InventoryStatus(*snapshot);
+			status["lights"] = snapshot->sources.size();
+			status["particles"] = snapshot->particleCount;
+			status["backgroundGroupingPublications"] = snapshot->backgroundGroupingPublications;
+			return status;
+		}));
+}
+
+void DX12Control::PostPostLoad()
+{
+	if (!IsActive())
+		return;
+	globals::features::nativeLLF.PostPostLoad();
+	globals::features::dx12NativeScene.PostPostLoad();
+}
+
+void DX12Control::DataLoaded()
+{
+	if (!IsActive())
+		return;
+	globals::features::nativeLLF.DataLoaded();
+	globals::features::dx12Resources.DataLoaded();
+}
+
+void DX12Control::SetupResources()
+{
+	if (UsesNativeLLF())
+		globals::features::nativeLLF.SetupResources();
+}
+
+void DX12Control::Prepass()
+{
+	if (UsesNativeLLF())
+		globals::features::nativeLLF.Prepass();
+}
+
+void DX12Control::Reset()
+{
+	if (!UsesNativeLLF())
+		return;
+	globals::features::nativeLLF.Reset();
+	if (IsActive())
+		globals::features::dx12Resources.Reset();
+}
+
+void DX12Control::PreShadowMaps()
+{
+	if (!UsesNativeLLF())
+		return;
+	globals::features::nativeLLF.PreShadowMaps();
+	if (IsActive()) {
+		globals::features::dx12Resources.PreShadowMaps();
+		globals::features::dx12NativeScene.PreShadowMaps();
+	}
+}
+
+std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)
+{
+	return IsActive() ? globals::features::dx12NativeScene.OnRenderPassBegin(pass) : nullptr;
+}
+
+void DX12Control::OnOpaqueRasterReady()
+{
+	if (IsActive())
+		globals::features::dx12NativeScene.OnOpaqueRasterReady();
+}
+
+void DX12Control::OnLoadingMenuEvent(bool opening)
+{
+	if (!IsActive())
+		return;
+	globals::features::dx12Resources.OnLoadingMenuEvent(opening);
+	globals::features::dx12NativeScene.OnLoadingMenuEvent(opening);
+}
+
+void DX12Control::OnSceneTransitionReset(bool opening)
+{
+	if (!UsesNativeLLF())
+		return;
+	globals::features::nativeLLF.OnSceneTransitionReset(opening);
+	if (IsActive()) {
+		globals::features::dx12Resources.OnSceneTransitionReset(opening);
+		globals::features::dx12NativeScene.OnSceneTransitionReset(opening);
+	}
+}
+
+void DX12Control::DrawOverlay()
+{
+	if (IsActive())
+		globals::features::dx12NativeScene.DrawOverlay();
+}
+
+bool DX12Control::IsOverlayVisible() const
+{
+	return IsActive() && globals::features::dx12NativeScene.IsOverlayVisible();
 }
