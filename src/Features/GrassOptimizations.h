@@ -329,7 +329,7 @@ private:
 	/** @brief Uploads admitted data and culls grass once per frame using the validated main camera. */
 	void UpdateGrass(const RE::NiCamera* cam, const CullView& view);
 
-	/** @brief Applies the enabled setting at a main-thread boundary. */
+	/** @brief Applies the enabled setting at a render-thread frame boundary. */
 	void ApplyActive(bool a_active);
 	void QueueEnabledSync();
 

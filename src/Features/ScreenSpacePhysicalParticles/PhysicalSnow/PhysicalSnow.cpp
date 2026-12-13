@@ -686,7 +686,7 @@ void PhysicalSnow::RegisterUxActions()
 		state["camera"] = std::array{ camera.x, camera.y, camera.z };
 		return state;
 	};
-	FEATURE_RENDER_QUERY("emitterState",
+	FEATURE_QUERY("emitterState",
 		"Snowfall emitter placement: centre and view sector (yaw, half angle, inner radius fraction, background weight), requested flakes/s, player and world-camera positions.",
 		emitterState);
 }

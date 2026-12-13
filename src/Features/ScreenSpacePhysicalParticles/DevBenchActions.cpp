@@ -78,16 +78,16 @@ bool ScreenSpacePhysicalParticlesFeature::EmitDebugBurst()
 
 void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 {
-	FEATURE_RENDER_COMMAND("emitDebugBurst",
+	FEATURE_COMMAND("emitDebugBurst",
 		"Queue the white debug burst in front of the player, as the settings button does.",
 		[](Feature* feature, const json&) {
 			auto* self = static_cast<ScreenSpacePhysicalParticlesFeature*>(feature);
 			self->debugBurstRejected = !self->EmitDebugBurst();
 		});
-	FEATURE_RENDER_COMMAND("resetParticlePool",
+	FEATURE_COMMAND("resetParticlePool",
 		"Clear every live particle in the shared pool.",
 		[](Feature*, const json&) { ParticleRuntime::GetSingleton().Reset(); });
-	FEATURE_RENDER_QUERY("particleStats",
+	FEATURE_QUERY("particleStats",
 		"Shared particle runtime counters from the latest GPU readback: pool occupancy, visible and culled counts, per-client and per-renderer totals, whether the radial depth capture and actor capsule hooks produced data, native particle wind and gameplay force-source counters, and how many profiler passes were refused for slot capacity.",
 		[](const Feature*, const json&) -> json { return ParticleStats(); });
 	FEATURE_QUERY("actorSurfaces",

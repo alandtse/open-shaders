@@ -130,6 +130,7 @@ add_executable(
     test_versiongate.cpp
     test_presetinclude.cpp
     test_unifiedpresets.cpp
+    test_weatherstorm.cpp
     test_windfield.cpp
     test_sspp_ambient_gusts.cpp
     test_sspp_gameplay_force_limits.cpp
@@ -138,6 +139,7 @@ add_executable(
     test_sspp_snow_rate.cpp
     test_sspp_snow_weather.cpp
     test_sspp_wind_readback.cpp
+    test_windstorm.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp

@@ -3,6 +3,7 @@
 #include "GpuPass.h"
 #include "GrassCollision.h"
 #include "Hooks.h"
+#include "Menu.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -830,9 +831,9 @@ void GrassOptimizations::QueueEnabledSync()
 {
 	if (!loaded || settings.Enabled == active || transitionQueued)
 		return;
-	if (auto* task = SKSE::GetTaskInterface()) {
+	if (auto* menu = globals::menu) {
 		transitionQueued = true;
-		task->AddTask([this]() {
+		menu->RequestRenderTask([this]() {
 			transitionQueued = false;
 			if (loaded)
 				ApplyActive(settings.Enabled);
