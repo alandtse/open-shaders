@@ -1,6 +1,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "ScreenSpacePhysicalParticles/ColorCompat.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/ParticleMarkers.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 #include "ScreenSpacePhysicalParticles/ProceduralQuad.hlsli"
 
@@ -49,10 +50,8 @@ static const float SnowFadeSharpness = 10.0f;
 static const float SnowStretchReferenceSpeed = 120.0f;
 static const float SnowStretchMaximumScale = 4.0f;
 static const float SnowAttachedSurfaceOffset = 0.1f;
-static const float SnowVerticalReferenceThreshold = 0.999f;
 static const float SnowAlphaClipThreshold = 1.0f / 255.0f;
 static const uint SnowFlakeVerticesPerInstance = 6u;
-static const float SnowAttachedContactMarker = -4.0f;
 
 struct VertexOutput
 {
@@ -84,7 +83,7 @@ StructuredBuffer<uint> VisibleParticleIDs : register(t5);
 
 void BuildSurfaceFrame(float3 normal, out float3 right, out float3 up)
 {
-	float3 reference = abs(normal.z) < SnowVerticalReferenceThreshold ?
+	float3 reference = abs(normal.z) < SSPP_VERTICAL_REFERENCE ?
 	                       float3(0.0f, 0.0f, 1.0f) :
 	                       float3(0.0f, 1.0f, 0.0f);
 	right = normalize(cross(reference, normal));
@@ -124,7 +123,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	const bool waterMelt = false;
 	const bool terminal = false;
 	float4 contact = ContactData[particleID];
-	bool attached = contact.w == SnowAttachedContactMarker;
+	bool attached = contact.w == SSPP_CONTACT_ATTACHED;
 #	endif
 	float life = saturate(positionAge.w / max(velocityLifetime.w, EPSILON_LIFETIME));
 	float radius = max(appearance.x, 0.0f);

@@ -4,12 +4,12 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/VegetationMotion.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/ParticleMarkers.hlsli"
 
 Texture2D<float> VegetationDepth : register(t11);
 Texture2D<float3> VegetationMasks : register(t12);
 Texture2D<float2> VegetationMotionVectors : register(t13);
 Texture2D<float4> VegetationNormals : register(t14);
-static const float SSPP_GRASS_ATTACHED = -4.0;
 
 // Collision uses the first eye's camera; in VR its view is the left half of the stereo G-buffer.
 float2 SSPPVegetationEyeSize()

@@ -1032,6 +1032,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Specular = float4(totalLighting.specular + wetnessDirectSpecularColor * Color::PBRLightingScale, 1);
 	psout.Reflectance = float4(indirectLobes.specular + wetnessReflectance, 1);
 	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, 0);
+#				if defined(SCREEN_SPACE_PHYSICAL_PARTICLES)
+	if (VegetationMotion::InMarkerRange(input.WorldPosition))
+		psout.Masks.y = VegetationMotion::Marker;
+#				endif
 	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 1);
 	if (ENABLE_LL && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GammaRenderTarget))
 		psout.Diffuse.xyz = Color::SceneLinearToGamma(psout.Diffuse.xyz);

@@ -141,8 +141,8 @@ namespace ScreenSpacePhysicalParticles
 			} else if (shape->type == RE::hkpShapeType::kSphere) {
 				capsule.radius = static_cast<const RE::hkpSphereShape*>(shape)->radius * unit;
 				// A sub-millimetre axis keeps the sphere's reference frame bone-relative.
-				capsule.a.z = -0.001F;
-				capsule.b.z = 0.001F;
+				capsule.a.z = -Util::kSphereAxisHalfLength;
+				capsule.b.z = Util::kSphereAxisHalfLength;
 			} else {
 				RE::hkTransform identity{};
 				identity.rotation.col0 = RE::hkVector4{ 1, 0, 0, 0 };

@@ -24,6 +24,13 @@ namespace ScreenSpacePhysicalParticles
 			float directionOffset{};  // Degrees counterclockwise in world XY.
 		};
 
+		/** @brief Bounds shared by the particle wind sliders and the code that clamps the persisted values. */
+		struct SettingsLimits
+		{
+			static constexpr float kMultiplierMin = 0.0F, kMultiplierMax = 20.0F;
+			static constexpr float kDirectionOffsetMin = -180.0F, kDirectionOffsetMax = 180.0F;
+		};
+
 		/** @brief Process-wide adapter instance. */
 		static ParticleWind& GetSingleton() noexcept;
 		/** @brief Installs the particle-system and wind-modifier hooks. */

@@ -23,6 +23,11 @@ StructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(t8);
 
 #include "ScreenSpacePhysicalParticles/Core/Collision/VegetationCollision.hlsli"
 
+// Vegetation keeps a particle this fraction of its radius away, clamped to this range, in game units.
+static const float SSPP_GRASS_SEPARATION_SCALE = 0.15f;
+static const float SSPP_GRASS_SEPARATION_MINIMUM = 0.15f;
+static const float SSPP_GRASS_SEPARATION_MAXIMUM = 1.0f;
+
 groupshared uint SSPPSurvivorCount;
 groupshared uint SSPPSurvivorBase;
 groupshared uint SSPPSurvivorGranted;
@@ -183,7 +188,7 @@ bool SSPPFollowAttachedVegetation(SSPPParticleReference reference, uint4 metadat
 	bool attached = SSPPFollowVegetation(previousPosition, previousVelocity, stepTime, grassSeparation, moved, velocity, surfaceNormal);
 	if (attached) {
 		float4 positionAge = float4(moved, previousAge + stepTime);
-		ContactData[particleID] = float4(surfaceNormal, SSPP_GRASS_ATTACHED);
+		ContactData[particleID] = float4(surfaceNormal, SSPP_CONTACT_ATTACHED);
 		velocityLifetime.xyz = velocity;
 		SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);
 	} else
@@ -234,7 +239,7 @@ bool SSPPAttachToSweptVegetation(SSPPParticleReference reference, uint4 metadata
 											  VegetationMotionVectors.Load(int3(surface.Pixel, 0))) /
 	                                          max(stepTime, EPSILON_DIVISION_COARSE) :
 	                                      0;
-	ContactData[reference.ParticleID] = float4(SSPPVegetationNormal(surface), SSPP_GRASS_ATTACHED);
+	ContactData[reference.ParticleID] = float4(SSPPVegetationNormal(surface), SSPP_CONTACT_ATTACHED);
 	SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);
 	return true;
 }
@@ -388,8 +393,8 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	float previousAge = positionAge.w;
 	bool vegetationEnabled = SSPPDispatchClass == SSPP_SIMULATION_WORLD_WATER &&
 	                         (profile.CollisionMask & SSPP_COLLISION_VEGETATION) != 0u;
-	float grassSeparation = clamp(appearance.x * 0.15, 0.15, 1.0);
-	[branch] if (vegetationEnabled && ContactData[particleID].w == SSPP_GRASS_ATTACHED)
+	float grassSeparation = clamp(appearance.x * SSPP_GRASS_SEPARATION_SCALE, SSPP_GRASS_SEPARATION_MINIMUM, SSPP_GRASS_SEPARATION_MAXIMUM);
+	[branch] if (vegetationEnabled && ContactData[particleID].w == SSPP_CONTACT_ATTACHED)
 	{
 		if (SSPPFollowAttachedVegetation(reference, metadata, previousPosition, previousVelocity, previousAge,
 				stepTime, grassSeparation, velocityLifetime, appearance, visibleClass))

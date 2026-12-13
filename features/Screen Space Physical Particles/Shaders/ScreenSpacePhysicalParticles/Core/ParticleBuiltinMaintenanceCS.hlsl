@@ -8,7 +8,13 @@ static const uint SSPP_MAINTENANCE_DEBUG_WAKE = 2u;
 static const uint SSPP_MAINTENANCE_DRAIN = 3u;
 static const uint SSPP_MAINTENANCE_RESTING = 4u;
 
-static const float SSPP_AGE_WEIGHT_MINIMUM_LIFETIME = 1.0e-3f;
+// Speed a woken particle leaves the surface at, in game units per second.
+static const float SSPP_MAINTENANCE_WAKE_SPEED = 96.0f;
+// Retirement pressure starts at this fraction of capacity and saturates this much above it; full pressure
+// ages particles up to SSPP_MAINTENANCE_PRESSURE_RETIREMENT times faster.
+static const float SSPP_MAINTENANCE_PRESSURE_ONSET = 0.65f;
+static const float SSPP_MAINTENANCE_PRESSURE_SPAN = 0.30f;
+static const float SSPP_MAINTENANCE_PRESSURE_RETIREMENT = 63.0f;
 
 StructuredBuffer<SSPPParticleReference> PersistentInputArena : register(t0);
 StructuredBuffer<uint4> ParticleMetadata : register(t1);
@@ -182,7 +188,7 @@ void RouteDebugWake(
 	float3 wakeDirection = SSPPSafeNormalize(normal + lateral * 0.35f,
 		float3(0.0f, 0.0f, 1.0f));
 	float4 velocityLifetime = VelocityLifetime[particleID];
-	velocityLifetime.xyz = wakeDirection * 96.0f;
+	velocityLifetime.xyz = wakeDirection * SSPP_MAINTENANCE_WAKE_SPEED;
 	VelocityLifetime[particleID] = velocityLifetime;
 	PositionAge[particleID].w = 0.0f;
 	route = MaintenanceDynamicRoute(profile.SimulationClass);
@@ -253,15 +259,15 @@ void AdvanceMaintenanceAge(inout SSPPMaintenanceDecision decision, float4 veloci
 		                        float(Counters[SSPPFeatureLiveCounterBase + MaintenanceKeepOwnerFeature]) /
 		                            max(float(featureLimit), 1.0f) :
 		                        0.0f;
-		float pressure = saturate((max(globalLoad, featureLoad) - 0.65f) / 0.30f);
+		float pressure = saturate((max(globalLoad, featureLoad) - SSPP_MAINTENANCE_PRESSURE_ONSET) / SSPP_MAINTENANCE_PRESSURE_SPAN);
 		if (pressure > 0.0f) {
 			float distanceWeight = 0.5f;
 			if (RestRetireCenterRadius.w > 0.0f) {
 				float2 offset = decision.PositionAge.xy - RestRetireCenterRadius.xy;
 				distanceWeight = 0.25f + 0.75f * saturate(length(offset) / RestRetireCenterRadius.w);
 			}
-			float ageWeight = 0.25f + 0.75f * saturate(decision.PositionAge.w / max(velocityLifetime.w, SSPP_AGE_WEIGHT_MINIMUM_LIFETIME));
-			effectiveElapsed = elapsed * (1.0f + 63.0f * pressure * pressure * distanceWeight * ageWeight);
+			float ageWeight = 0.25f + 0.75f * saturate(decision.PositionAge.w / max(velocityLifetime.w, EPSILON_AGE_WEIGHT_LIFETIME));
+			effectiveElapsed = elapsed * (1.0f + SSPP_MAINTENANCE_PRESSURE_RETIREMENT * pressure * pressure * distanceWeight * ageWeight);
 		}
 	}
 	decision.PositionAge.w = max(decision.PositionAge.w, 0.0f) + effectiveElapsed;

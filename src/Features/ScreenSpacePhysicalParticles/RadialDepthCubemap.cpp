@@ -37,9 +37,9 @@ namespace ScreenSpacePhysicalParticles
 	{
 		const auto& settings = globals::features::screenSpacePhysicalParticles.settings;
 		const auto requestedDimension = static_cast<std::uint32_t>(
-			std::clamp(settings.radialDepthResolution, 128, 512));
+			std::clamp(settings.radialDepthResolution, SettingsLimits::kRadialResolutionMin, SettingsLimits::kRadialResolutionMax));
 		const auto requestedRange =
-			std::clamp(settings.radialDepthRange, 512.0F, 8192.0F);
+			std::clamp(settings.radialDepthRange, SettingsLimits::kRadialRangeMin, SettingsLimits::kRadialRangeMax);
 		if (dimension != requestedDimension) {
 			dimension = requestedDimension;
 			hardwareDepthTexture = nullptr;
@@ -365,7 +365,7 @@ namespace ScreenSpacePhysicalParticles
 		const bool contextChanged = !hasCaptureContext || worldspaceKey != lastWorldspaceKey ||
 		                            cellKey != lastCellKey || interior != lastInterior;
 		const auto refreshFrames = static_cast<std::uint32_t>(
-			std::clamp(settings.radialDepthRefreshFrames, 1, 300));
+			std::clamp(settings.radialDepthRefreshFrames, SettingsLimits::kRadialRefreshMin, SettingsLimits::kRadialRefreshMax));
 		if (contextChanged)
 			ready = false;
 		if (!a_captureAllowed)

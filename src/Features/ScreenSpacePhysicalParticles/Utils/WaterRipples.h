@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace ScreenSpacePhysicalParticles
 {
@@ -30,7 +31,7 @@ namespace ScreenSpacePhysicalParticles
 			if (!surface || !surface->displacementGeometry)
 				continue;
 			const auto& geometry = *surface->displacementGeometry;
-			const float width = geometry.worldBound.radius * 1.41421356237F;
+			const float width = geometry.worldBound.radius * std::numbers::sqrt2_v<float>;
 			const float distance = std::abs(position.z - surface->waterHeight);
 			if (!std::isfinite(width) || width <= 0 || !std::isfinite(distance) || distance >= nearest)
 				continue;

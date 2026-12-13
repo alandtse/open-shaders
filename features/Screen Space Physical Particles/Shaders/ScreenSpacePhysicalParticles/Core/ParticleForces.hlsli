@@ -12,14 +12,39 @@ float SSPPAerodynamicBeta(SSPPSimulationProfile profile)
 	           0.0f;
 }
 
+static const float3 SSPP_HASH_SCALE = float3(13.13f, 37.71f, 71.93f);
+static const float3 SSPP_HASH_OFFSET = float3(0.17f, 0.53f, 0.89f);
+
+// Drag integration substeps: at most this many per update, scaled by elapsed time at this rate.
+static const uint SSPP_MAXIMUM_SUBSTEPS = 16u;
+static const float SSPP_SUBSTEPS_PER_SECOND = 120.0f;
+// Per-axis turbulence frequencies; the x axis follows one full period per second.
+static const float3 SSPP_TURBULENCE_FREQUENCY = float3(Math::TAU, 7.9168135f, 9.2362824f);
+static const float SSPP_MINIMUM_FLUTTER_FREQUENCY = 0.01f;
+static const float SSPP_SETTLE_RATE = 6.0f;
+static const float SSPP_INVERSE_SQRT3 = 0.57735027f;
+
+// Plate integration tuning: spin is capped so a light flake stays readable, and the per-particle
+// flutter frequency, amplitude and aerodynamic damping set how it tumbles and settles.
+static const float SSPP_PLATE_MAXIMUM_SPIN = 12.0f;
+static const float SSPP_PLATE_FREQUENCY_MIN = 2.5f;
+static const float SSPP_PLATE_FREQUENCY_MAX = 4.5f;
+static const float SSPP_PLATE_FREQUENCY_SEED = 7.13f;
+static const float SSPP_PLATE_FLUTTER_AMPLITUDE = 0.8f;
+static const float SSPP_PLATE_MAXIMUM_TORQUE = 150.0f;
+static const float SSPP_PLATE_ANGULAR_DAMPING = 2.0f;
+static const float SSPP_PLATE_SPEED_DAMPING = 0.15f;
+static const float SSPP_PLATE_TANGENT_DAMPING = 0.05f;
+static const float SSPP_PLATE_NORMAL_DAMPING = 1.5f;
+
 float3 SSPPVariation(float seed)
 {
-	return frac(seed * float3(13.13f, 37.71f, 71.93f) + float3(0.17f, 0.53f, 0.89f));
+	return frac(seed * SSPP_HASH_SCALE + SSPP_HASH_OFFSET);
 }
 
 uint SSPPSubstepCount(float elapsed)
 {
-	return min(16u, max(1u, (uint)ceil(elapsed * 120.0f)));
+	return min(SSPP_MAXIMUM_SUBSTEPS, max(1u, (uint)ceil(elapsed * SSPP_SUBSTEPS_PER_SECOND)));
 }
 
 float3 SSPPSphericalAcceleration(float3 position, SSPPSimulationProfile profile)
@@ -61,9 +86,9 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 	if (profile.FallSpeed <= 0 && (profile.MaterialDensity <= 0.0f || profile.MassPerArea <= 0.0f)) {
 		[branch] if (profile.TurbulenceAcceleration > 0.0f)
 		{
-			float3 phase = frac(seed * float3(13.13f, 37.71f, 71.93f)) * Math::TAU;
-			float3 frequency = max(profile.FlutterFrequency, 0.01f) * float3(Math::TAU, 7.9168135f, 9.2362824f);
-			velocity += profile.TurbulenceAcceleration * 0.57735027f *
+			float3 phase = frac(seed * SSPP_HASH_SCALE) * Math::TAU;
+			float3 frequency = max(profile.FlutterFrequency, SSPP_MINIMUM_FLUTTER_FREQUENCY) * SSPP_TURBULENCE_FREQUENCY;
+			velocity += profile.TurbulenceAcceleration * SSPP_INVERSE_SQRT3 *
 			            (cos(age * frequency + phase) - cos((age + elapsed) * frequency + phase)) / frequency;
 		}
 		velocity = (velocity + externalAcceleration * elapsed) * exp(-max(profile.Drag, 0.0f) * elapsed);
@@ -84,7 +109,7 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 			target += sin(phase) * float3(1, 1, .6f) * profile.FlutterStrength *
 			          (.15f * SSPPUnitsPerMeter + .2f * length(wind));
 		}
-		return lerp(target, velocity, exp(-6 * elapsed));
+		return lerp(target, velocity, exp(-SSPP_SETTLE_RATE * elapsed));
 	}
 
 	float3 acceleration = externalAcceleration * (1.0f - max(SSPPAirDensity, 0.0f) / profile.MaterialDensity);
@@ -117,7 +142,7 @@ float3 SSPPIntegratePlate(float3 wind, float3 velocity, float elapsed, float rad
 {
 	float beta = SSPPAerodynamicBeta(profile);
 	float3 normal = SSPPSafeNormalize(orientation.xyz, float3(0, 0, 1));
-	float omega = clamp(orientation.w, -12.0f, 12.0f);
+	float omega = clamp(orientation.w, -SSPP_PLATE_MAXIMUM_SPIN, SSPP_PLATE_MAXIMUM_SPIN);
 	uint steps = SSPPSubstepCount(elapsed);
 	float dt = elapsed / steps;
 	float3 relative = velocity - wind;
@@ -125,7 +150,7 @@ float3 SSPPIntegratePlate(float3 wind, float3 velocity, float elapsed, float rad
 	float axisSine, axisCosine;
 	sincos(phase, axisSine, axisCosine);
 	float3 axis = float3(axisCosine, axisSine, 0);
-	float frequency = lerp(2.5f, 4.5f, frac(seed * 7.13f));
+	float frequency = lerp(SSPP_PLATE_FREQUENCY_MIN, SSPP_PLATE_FREQUENCY_MAX, frac(seed * SSPP_PLATE_FREQUENCY_SEED));
 	float3 acceleration = profile.Acceleration * (1.0f - max(SSPPAirDensity, 0.0f) / max(profile.MaterialDensity, 1.0f));
 	[loop] for (uint step = 0; step < steps; ++step)
 	{
@@ -134,17 +159,17 @@ float3 SSPPIntegratePlate(float3 wind, float3 velocity, float elapsed, float rad
 		float3 air = -relative / max(speed, EPSILON_SPEED);
 		float incidence = dot(normal, air);
 		float alignment = incidence * dot(cross(normal, air), axis);
-		float flutter = 0.8f * sin((age + (step + 0.5f) * dt) * frequency + phase);
-		float torque = min(beta * speed * speed / max(radius, 1.0f), 150.0f) *
+		float flutter = SSPP_PLATE_FLUTTER_AMPLITUDE * sin((age + (step + 0.5f) * dt) * frequency + phase);
+		float torque = min(beta * speed * speed / max(radius, 1.0f), SSPP_PLATE_MAXIMUM_TORQUE) *
 		               (alignment + flutter) * max(profile.PlateResponse, 0.0f);
-		omega = clamp((omega + torque * dt) / (1.0f + (2.0f + 0.15f * beta * speed) * dt), -12.0f, 12.0f);
+		omega = clamp((omega + torque * dt) / (1.0f + (SSPP_PLATE_ANGULAR_DAMPING + SSPP_PLATE_SPEED_DAMPING * beta * speed) * dt), -SSPP_PLATE_MAXIMUM_SPIN, SSPP_PLATE_MAXIMUM_SPIN);
 		float sine, cosine;
 		sincos(omega * dt, sine, cosine);
 		normal = normalize(normal * cosine + cross(axis, normal) * sine + axis * dot(axis, normal) * (1.0f - cosine));
 		float vn = dot(relative, normal);
 		float3 tangent = relative - normal * vn;
-		relative = tangent / (1.0f + 0.05f * beta * speed * dt) +
-		           normal * (vn / (1.0f + 1.5f * beta * abs(vn) * dt));
+		relative = tangent / (1.0f + SSPP_PLATE_TANGENT_DAMPING * beta * speed * dt) +
+		           normal * (vn / (1.0f + SSPP_PLATE_NORMAL_DAMPING * beta * abs(vn) * dt));
 		relative += acceleration * (0.5f * dt);
 	}
 	orientation = float4(normal, omega);

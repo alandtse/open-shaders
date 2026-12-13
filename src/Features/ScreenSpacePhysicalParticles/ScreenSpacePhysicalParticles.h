@@ -2,11 +2,27 @@
 
 #include "Feature.h"
 #include <atomic>
+#include <exception>
 
 namespace ScreenSpacePhysicalParticles::Core
 {
 	class ParticleRuntime;
 	struct DiagnosticsSnapshot;
+}
+
+namespace ScreenSpacePhysicalParticles
+{
+	/** @brief Bounds shared by the SSPP settings sliders and the code that clamps the persisted values. */
+	namespace SettingsLimits
+	{
+		inline constexpr int kRadialResolutionMin = 128, kRadialResolutionMax = 512;
+		inline constexpr float kRadialRangeMin = 512.0F, kRadialRangeMax = 8192.0F;
+		inline constexpr int kRadialRefreshMin = 1, kRadialRefreshMax = 300;
+		inline constexpr int kHeightResolutionMin = 256, kHeightResolutionMax = 1024;
+		inline constexpr float kActorRadiusMin = 128.0F, kActorRadiusMax = 8192.0F;
+		inline constexpr float kCapturePauseSpeedMax = 10000.0F;
+		inline constexpr float kEmitterDistanceMax = 500.0F;
+	}
 }
 
 /** @brief Owns the shared particle runtime, the collision captures and the wind field that features emit through. */
@@ -69,6 +85,20 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	bool debugBurstRejected{};
 
 private:
+	/** @brief Logs one render-hook failure and latches runtimeFailed so later frames skip the feature. */
+	void FailRenderHook(const char* a_hook, const char* a_reason) noexcept;
+	/** @brief Runs a render hook body, converting any exception into a latched failure instead of a crash. */
+	template <class Body>
+	void RunRenderHook(const char* a_hook, Body&& a_body) noexcept
+	{
+		try {
+			a_body();
+		} catch (const std::exception& error) {
+			FailRenderHook(a_hook, error.what());
+		} catch (...) {
+			FailRenderHook(a_hook, "unknown error");
+		}
+	}
 	/** @brief Draws the wind field settings owned by EnvironmentalFields. */
 	void DrawWindFieldPage();
 	/** @brief Draws the global particle capacity and per-feature occupancy. */

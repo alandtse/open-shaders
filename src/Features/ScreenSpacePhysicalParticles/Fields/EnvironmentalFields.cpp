@@ -10,10 +10,10 @@
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
+#include "../Utils/SceneKey.h"
 #include "../Utils/SettingsUI.h"
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 
 namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
 
@@ -63,7 +63,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 		const auto position = a_player.GetPosition();
 		const float yaw = a_player.GetAngleZ();
-		const float pitch = debugPitch * (std::numbers::pi_v<float> / 180.0F);
+		const float pitch = RE::deg_to_rad(debugPitch);
 		const float horizontal = std::cos(pitch) * debugStrength;
 		WindField::Emitter emitter{};
 		emitter.position = float3{ position.x, position.y, position.z + kDebugEmitterChestHeightUnits };
@@ -98,8 +98,7 @@ namespace ScreenSpacePhysicalParticles
 			}
 			return;
 		}
-		const auto* world = cell->GetRuntimeData().worldSpace;
-		const auto nextKey = cell->IsInteriorCell() || !world ? cell->GetFormID() : world->GetFormID();
+		const auto nextKey = GetSceneKey(*cell);
 		if (worldKey != 0 && nextKey != worldKey)
 			ResetWorld();
 		worldKey = nextKey;
@@ -110,7 +109,7 @@ namespace ScreenSpacePhysicalParticles
 		{
 			CS_GPU_PASS("SSPP::FieldBoundaries");
 			if (NeedsCollisionCaptures() && (!voxels.Ready() ||
-												frame - voxels.LastBoundaryFrame() >= std::clamp(field.settings.refreshFrames, 1U, 30U)))
+												frame - voxels.LastBoundaryFrame() >= std::clamp(field.settings.refreshFrames, WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax)))
 				voxels.UpdateFromDepth({ position.x, position.y, position.z }, frame);
 		}
 
@@ -194,24 +193,24 @@ namespace ScreenSpacePhysicalParticles
 		int refresh = static_cast<int>(field.settings.refreshFrames);
 		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.field.update_every_frames", "Update every (frames)"));
 		ImGui::SetNextItemWidth(-1.0F);
-		if (UI::SliderInt("##ForceRefresh", &refresh, 1, 30, "%d", ImGuiSliderFlags_AlwaysClamp))
+		if (UI::SliderInt("##ForceRefresh", &refresh, WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax, "%d", ImGuiSliderFlags_AlwaysClamp))
 			field.settings.refreshFrames = static_cast<std::uint32_t>(refresh);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.batches_simulation_work_without_rescaling_wind_speed_larger_intervals_delay_response_", "Frames between wind updates. Higher values delay response."));
 		int frequency = static_cast<int>(field.settings.solverFrequency);
-		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.solver_frequency", "Solver frequency"), &frequency, 15, 60, "%d Hz", ImGuiSliderFlags_AlwaysClamp))
+		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.solver_frequency", "Solver frequency"), &frequency, WindField::Limits::kSolverFrequencyMin, WindField::Limits::kSolverFrequencyMax, "%d Hz", ImGuiSliderFlags_AlwaysClamp))
 			field.settings.solverFrequency = static_cast<std::uint32_t>(frequency);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.lower_frequencies_trade_temporal_accuracy_for_fewer_solves_viscosity_and_transport_st", "Simulation steps per second. Lower values reduce cost and temporal accuracy."));
-		UI::SliderFloat(T("feature.screen_space_physical_particles.field.air_density", "Air density"), &field.settings.airDensity, 0.1F, 5.0F, "%.3f kg/m3", ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.air_density", "Air density"), &field.settings.airDensity, WindField::Limits::kAirDensityMin, WindField::Limits::kAirDensityMax, "%.3f kg/m3", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.homogeneous_air_density_used_by_particle_drag_and_buoyancy_velocity_impulses_already_", "Air density used for particle drag and buoyancy."));
-		UI::SliderFloat(T("feature.screen_space_physical_particles.field.kinematic_viscosity", "Kinematic viscosity"), &field.settings.kinematicViscosity, kMinimumKinematicViscosity, 1.0F, "%.6f m2/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.kinematic_viscosity", "Kinematic viscosity"), &field.settings.kinematicViscosity, kMinimumKinematicViscosity, WindField::Limits::kKinematicViscosityMax, "%.6f m2/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.momentum_diffusivity_nu_air_default_is_0_000015_m2_s_much_higher_values_model_enhance", "Momentum diffusion. Higher values smooth wind and may require extra solver steps."));
 		int iterations = static_cast<int>(field.settings.pressureIterations);
-		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.pressure_iterations", "Pressure iterations"), &iterations, 20, 100, "%d", ImGuiSliderFlags_AlwaysClamp))
+		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.pressure_iterations", "Pressure iterations"), &iterations, WindField::Limits::kPressureIterationsMin, WindField::Limits::kPressureIterationsMax, "%d", ImGuiSliderFlags_AlwaysClamp))
 			field.settings.pressureIterations = static_cast<std::uint32_t>(iterations);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.numerical_accuracy_cost_not_a_force_strength_more_iterations_reduce_pressure_residual", "Pressure-solver iterations. Higher values improve accuracy and increase cost."));
-		UI::SliderFloat(T("feature.screen_space_physical_particles.field.disturbance_damping_half_life", "Disturbance damping half-life"), &field.settings.velocityHalfLife, 0.0F, 30.0F, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.disturbance_damping_half_life", "Disturbance damping half-life"), &field.settings.velocityHalfLife, 0.0F, WindField::Limits::kVelocityHalfLifeMax, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.disturbance_damping_half_life_tooltip", "Time for particle wind to close half its gap to the weather wind, including weapon and spell pushes. Lower values follow weather wind more closely; zero stops following it."));
-		UI::SliderFloat(T("feature.screen_space_physical_particles.field.maximum_wind_speed", "Maximum wind speed"), &field.settings.maximumSpeed, 50.0F, 14000.0F, "%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.maximum_wind_speed", "Maximum wind speed"), &field.settings.maximumSpeed, WindField::Limits::kMaximumSpeedMin, WindField::Limits::kMaximumSpeedMax, "%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.field.explicit_pre_projection_safety_cap_independent_of_refresh_cadence_not_a_material_prop", "Wind speed cap. 70 world units = 1 meter."));
 	}
 
@@ -219,7 +218,7 @@ namespace ScreenSpacePhysicalParticles
 	{
 		auto& field = WindField::GetSingleton();
 		if (voxels.settings.debug)
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.boundary_opacity", "Boundary opacity"), &voxels.settings.debugOpacity, 0.02F, 0.8F, "%.2f");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.boundary_opacity", "Boundary opacity"), &voxels.settings.debugOpacity, VoxelClipmap::kMinimumDebugOpacity, VoxelClipmap::kMaximumDebugOpacity, "%.2f");
 		voxels.NormalizeSettings();
 		constexpr double bytesPerMiB = 1024.0 * 1024.0;
 		std::uint64_t totalTextureBytes = 0;
@@ -237,12 +236,12 @@ namespace ScreenSpacePhysicalParticles
 			int size = static_cast<int>(voxels.settings.cellSizes[i]);
 			int cells = static_cast<int>(voxels.RequestedDimension(i));
 			int height = static_cast<int>(voxels.RequestedHeight(i));
-			bool changed = UI::SliderInt(T("feature.screen_space_physical_particles.field.cell_width", "Cell width"), &size, 8, 4096,
+			bool changed = UI::SliderInt(T("feature.screen_space_physical_particles.field.cell_width", "Cell width"), &size, static_cast<int>(VoxelClipmap::kMinimumCellSize), static_cast<int>(VoxelClipmap::kMaximumCellSize),
 				"%d units", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.world_space_size_of_one_grid_cell_coverage_cell_width_x_cells_per_axis_outer_cascades", "World width of one grid cell. Outer cascades expand to contain inner cascades."));
-			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.horizontal_cells", "Horizontal cells (X/Y)"), &cells, 8, VoxelClipmap::kMaximumDimension, "%d", ImGuiSliderFlags_AlwaysClamp);
+			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.horizontal_cells", "Horizontal cells (X/Y)"), &cells, VoxelClipmap::kMinimumDimension, VoxelClipmap::kMaximumDimension, "%d", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.grid_width_in_cells_more_cells_increase_coverage_and_simulation_cost", "Grid width in cells. More cells increase coverage and simulation cost."));
-			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.vertical_cells", "Vertical cells (Z)"), &height, 1, VoxelClipmap::kMaximumHeight, "%d", ImGuiSliderFlags_AlwaysClamp);
+			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.vertical_cells", "Vertical cells (Z)"), &height, VoxelClipmap::kMinimumHeight, VoxelClipmap::kMaximumHeight, "%d", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.vertical_cells_tooltip", "Grid height in cells. More cells increase vertical coverage, memory and simulation cost."));
 			if (changed) {
 				voxels.settings.cellSizes[i] = static_cast<float>(size);
@@ -300,16 +299,16 @@ namespace ScreenSpacePhysicalParticles
 			return;
 		auto& field = WindField::GetSingleton();
 		if (forceDebug)
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.arrow_opacity", "Arrow opacity"), &forceDebugOpacity, 0.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.arrow_opacity", "Arrow opacity"), &forceDebugOpacity, kForceDebugOpacityMin, kForceDebugOpacityMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.pending_simulation_time_3f_s", "Pending simulation time: %.3f s"), field.PendingSeconds());
 
 		if (ImGui::TreeNode(T("feature.screen_space_physical_particles.field.debug_directional_emitter", "Directional emitter"))) {
 			if (ImGui::Button(debugEmitterEnabled.load(std::memory_order_acquire) ? T("feature.screen_space_physical_particles.field.stop_directional_force", "Stop directional force") : T("feature.screen_space_physical_particles.field.start_directional_force", "Start directional force")))
 				debugEmitterEnabled.store(!debugEmitterEnabled.load(std::memory_order_relaxed), std::memory_order_release);
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.continuously_adds_force_at_player_chest_height_following_the_player_s_facing_directio", "Continuously adds force at player chest height, following the player's facing direction."));
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_strength", "Force strength"), &debugStrength, 0.0F, 2000.0F, "%.0f units/s2");
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_radius", "Force radius"), &debugRadius, 16.0F, 2048.0F, "%.0f units");
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_pitch", "Force pitch"), &debugPitch, -90.0F, 90.0F, "%.0f degrees");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_strength", "Force strength"), &debugStrength, kDebugStrengthMin, kDebugStrengthMax, "%.0f units/s2");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_radius", "Force radius"), &debugRadius, kDebugRadiusMin, kDebugRadiusMax, "%.0f units");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_pitch", "Force pitch"), &debugPitch, kDebugPitchMin, kDebugPitchMax, "%.0f degrees");
 			Util::AddTooltip(T("feature.screen_space_physical_particles.field.zero_follows_the_horizontal_heading_positive_angles_push_upward", "Zero follows the horizontal heading; positive angles push upward."));
 			ImGui::TreePop();
 		}
@@ -326,22 +325,22 @@ namespace ScreenSpacePhysicalParticles
 			settings.enabled = it->value("Enabled", settings.enabled);
 			const float multiplier = it->value("Multiplier", settings.multiplier);
 			const float direction = it->value("DirectionOffset", settings.directionOffset);
-			settings.multiplier = Util::ClampFinite(multiplier, 0.0F, 20.0F, 1.0F);
-			settings.directionOffset = Util::ClampFinite(direction, -180.0F, 180.0F, 0.0F);
+			settings.multiplier = Util::ClampFinite(multiplier, ParticleWind::SettingsLimits::kMultiplierMin, ParticleWind::SettingsLimits::kMultiplierMax, 1.0F);
+			settings.directionOffset = Util::ClampFinite(direction, ParticleWind::SettingsLimits::kDirectionOffsetMin, ParticleWind::SettingsLimits::kDirectionOffsetMax, 0.0F);
 		}
 		auto& config = WindField::GetSingleton().settings;
 		config.enabled = a_json.value("Enabled", config.enabled);
-		config.refreshFrames = std::clamp(a_json.value("RefreshFrames", config.refreshFrames), 1U, 30U);
-		config.solverFrequency = std::clamp(a_json.value("SolverFrequency", config.solverFrequency), 15U, 60U);
-		config.velocityHalfLife = std::clamp(a_json.value("FollowHalfLife", config.velocityHalfLife), 0.0F, 30.0F);
-		config.kinematicViscosity = std::clamp(a_json.value("KinematicViscosity", config.kinematicViscosity), kMinimumKinematicViscosity, 1.0F);
-		config.airDensity = std::clamp(a_json.value("AirDensity", config.airDensity), 0.1F, 5.0F);
-		config.pressureIterations = std::clamp(a_json.value("PressureIterations", config.pressureIterations), 20U, 100U);
-		config.maximumSpeed = std::clamp(a_json.value("MaximumSpeed", config.maximumSpeed), 50.0F, 14000.0F);
+		config.refreshFrames = std::clamp(a_json.value("RefreshFrames", config.refreshFrames), WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax);
+		config.solverFrequency = std::clamp(a_json.value("SolverFrequency", config.solverFrequency), WindField::Limits::kSolverFrequencyMin, WindField::Limits::kSolverFrequencyMax);
+		config.velocityHalfLife = std::clamp(a_json.value("FollowHalfLife", config.velocityHalfLife), 0.0F, WindField::Limits::kVelocityHalfLifeMax);
+		config.kinematicViscosity = std::clamp(a_json.value("KinematicViscosity", config.kinematicViscosity), kMinimumKinematicViscosity, WindField::Limits::kKinematicViscosityMax);
+		config.airDensity = std::clamp(a_json.value("AirDensity", config.airDensity), WindField::Limits::kAirDensityMin, WindField::Limits::kAirDensityMax);
+		config.pressureIterations = std::clamp(a_json.value("PressureIterations", config.pressureIterations), WindField::Limits::kPressureIterationsMin, WindField::Limits::kPressureIterationsMax);
+		config.maximumSpeed = std::clamp(a_json.value("MaximumSpeed", config.maximumSpeed), WindField::Limits::kMaximumSpeedMin, WindField::Limits::kMaximumSpeedMax);
 		forceDebug = a_json.value("DebugForces", forceDebug);
-		forceDebugOpacity = std::clamp(a_json.value("ForceDebugOpacity", forceDebugOpacity), 0.0F, 1.0F);
+		forceDebugOpacity = std::clamp(a_json.value("ForceDebugOpacity", forceDebugOpacity), kForceDebugOpacityMin, kForceDebugOpacityMax);
 		voxels.settings.debug = a_json.value("DebugVoxels", voxels.settings.debug);
-		voxels.settings.debugOpacity = std::clamp(a_json.value("VoxelDebugOpacity", voxels.settings.debugOpacity), 0.02F, 0.8F);
+		voxels.settings.debugOpacity = std::clamp(a_json.value("VoxelDebugOpacity", voxels.settings.debugOpacity), VoxelClipmap::kMinimumDebugOpacity, VoxelClipmap::kMaximumDebugOpacity);
 		const auto cascadeArray = [&](const char* key) -> const nlohmann::json* {
 			const auto it = a_json.find(key);
 			return it != a_json.end() && it->is_array() && it->size() == VoxelClipmap::kCascadeCount ? &*it : nullptr;
@@ -356,9 +355,9 @@ namespace ScreenSpacePhysicalParticles
 			for (std::size_t i = 0; i < heights->size(); ++i)
 				voxels.settings.heights[i] = (*heights)[i].get<std::uint32_t>();
 		voxels.NormalizeSettings();
-		debugStrength = std::clamp(a_json.value("DebugStrength", debugStrength), 0.0F, 2000.0F);
-		debugRadius = std::clamp(a_json.value("DebugRadius", debugRadius), 16.0F, 2048.0F);
-		debugPitch = std::clamp(a_json.value("DebugPitch", debugPitch), -90.0F, 90.0F);
+		debugStrength = std::clamp(a_json.value("DebugStrength", debugStrength), kDebugStrengthMin, kDebugStrengthMax);
+		debugRadius = std::clamp(a_json.value("DebugRadius", debugRadius), kDebugRadiusMin, kDebugRadiusMax);
+		debugPitch = std::clamp(a_json.value("DebugPitch", debugPitch), kDebugPitchMin, kDebugPitchMax);
 	}
 
 	json EnvironmentalFields::SaveSettings() const
