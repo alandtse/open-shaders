@@ -1,9 +1,8 @@
 #ifndef SSPP_PARTICLE_RIBBON_INCLUDED
 #define SSPP_PARTICLE_RIBBON_INCLUDED
 
-// Fixed tail of the ordinary SoA buffers; must match ParticleRuntime::kRibbonCount/kRibbonParticles.
+// Fixed tail of the ordinary SoA buffers; must match ParticleRuntime::kRibbonCount.
 static const uint SSPP_RIBBON_COUNT = 256u;
-static const uint SSPP_RIBBON_PARTICLES = 32u;
 static const uint SSPP_RIBBON_SUBDIVISIONS = 4u;
 cbuffer SSPPRibbonConstants : register(b7)
 {

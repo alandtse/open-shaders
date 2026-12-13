@@ -31,12 +31,21 @@ cbuffer SnowTerminalFrame : register(b7)
 };
 
 static const uint SnowUpdateThreads = 64u;
+static const uint SnowTerminalVertexCount = 4u;
+static const uint SnowMaxWaterSteps = 16u;
+static const float SnowMaxWaterHeightChange = 4.0f;
+static const float SnowWaterSurfaceOffset = 0.15f;
+static const float SnowWaterStepMidpoint = 0.5f;
+static const float SnowMinimumWaterTexel = 1.0f;
+static const uint SnowArgInstanceCountOffset = 4u;
+static const uint SnowArgRecordCountOffset = 16u;
+static const uint SnowArgDroppedCountOffset = 28u;
 
 [numthreads(1, 1, 1)] void PrepareMain() {
-	WorkArgs.Store3(0, uint3((min(InputArgs.Load(16), Capacity) + SnowUpdateThreads - 1u) / SnowUpdateThreads, 1, 1));
-	OutputArgs.Store4(0, uint4(4, 0, 0, 0));
-	OutputArgs.Store(16, 0);
-	OutputArgs.Store(28, InputArgs.Load(28));
+	WorkArgs.Store3(0, uint3((min(InputArgs.Load(SnowArgRecordCountOffset), Capacity) + SnowUpdateThreads - 1u) / SnowUpdateThreads, 1, 1));
+	OutputArgs.Store4(0, uint4(SnowTerminalVertexCount, 0, 0, 0));
+	OutputArgs.Store(SnowArgRecordCountOffset, 0);
+	OutputArgs.Store(SnowArgDroppedCountOffset, InputArgs.Load(SnowArgDroppedCountOffset));
 }
 
 groupshared uint KeepCount;
@@ -47,7 +56,7 @@ groupshared uint KeepBase;
 		KeepCount = 0;
 	GroupMemoryBarrierWithGroupSync();
 	SnowTerminal snow = (SnowTerminal)0;
-	bool keep = id.x < min(InputArgs.Load(16), Capacity);
+	bool keep = id.x < min(InputArgs.Load(SnowArgRecordCountOffset), Capacity);
 	if (keep) {
 		snow = InputSnow[id.x];
 		keep = Now < snow.PositionBirth.w + snow.NormalLifetime.w;
@@ -61,19 +70,19 @@ groupshared uint KeepBase;
 					float2 flow = RestFlow(xy) + ripple;
 					[branch] if (Delta > 0 && any(flow != 0))
 					{
-						float2 displacement = (RestFlow(xy + flow * (Delta * 0.5f)) + ripple) * Delta;
-						uint steps = clamp((uint)ceil(length(displacement) / max(RestWaterMapping.w, 1.0f)), 1u, 16u);
+						float2 displacement = (RestFlow(xy + flow * (Delta * SnowWaterStepMidpoint)) + ripple) * Delta;
+						uint steps = clamp((uint)ceil(length(displacement) / max(RestWaterMapping.w, SnowMinimumWaterTexel)), 1u, SnowMaxWaterSteps);
 						[loop] for (uint step = 0; step < steps; ++step)
 						{
 							float2 next = xy + displacement / steps;
 							float nextHeight;
-							if (!RestWaterHeight(next, nextHeight) || abs(nextHeight - height) > 4.0f)
+							if (!RestWaterHeight(next, nextHeight) || abs(nextHeight - height) > SnowMaxWaterHeightChange)
 								break;
 							xy = next;
 							height = nextHeight;
 						}
 					}
-					snow.PositionBirth.xyz = float3(xy, height + 0.15f);
+					snow.PositionBirth.xyz = float3(xy, height + SnowWaterSurfaceOffset);
 				}
 			}
 		}
@@ -83,9 +92,9 @@ groupshared uint KeepBase;
 		InterlockedAdd(KeepCount, 1, local);
 	GroupMemoryBarrierWithGroupSync();
 	if (lane == 0) {
-		OutputArgs.InterlockedAdd(16, KeepCount, KeepBase);
+		OutputArgs.InterlockedAdd(SnowArgRecordCountOffset, KeepCount, KeepBase);
 		uint scaledOriginal;
-		OutputArgs.InterlockedMax(4, (KeepBase + KeepCount) * SSPPEyeCount, scaledOriginal);
+		OutputArgs.InterlockedMax(SnowArgInstanceCountOffset, (KeepBase + KeepCount) * SSPPEyeCount, scaledOriginal);
 	}
 	GroupMemoryBarrierWithGroupSync();
 	if (keep && KeepBase + local < Capacity)
@@ -94,22 +103,22 @@ groupshared uint KeepBase;
 
 uint ReserveSnow(RWByteAddressBuffer args, uint capacity, uint count, out uint index)
 {
-	index = args.Load(16);
+	index = args.Load(SnowArgRecordCountOffset);
 	if (count == 0u)
 		return 0u;
 	[allow_uav_condition] while (index < capacity)
 	{
 		uint granted = min(count, capacity - index);
 		uint observed;
-		args.InterlockedCompareExchange(16, index, index + granted, observed);
+		args.InterlockedCompareExchange(SnowArgRecordCountOffset, index, index + granted, observed);
 		if (observed == index) {
 			if (granted < count)
-				args.InterlockedAdd(28, count - granted);
+				args.InterlockedAdd(SnowArgDroppedCountOffset, count - granted);
 			return granted;
 		}
 		index = observed;
 	}
-	args.InterlockedAdd(28, count);
+	args.InterlockedAdd(SnowArgDroppedCountOffset, count);
 	return 0u;
 }
 
@@ -135,11 +144,11 @@ groupshared uint LandGranted[2];
 	if (lane == 0u) {
 		LandGranted[0] = ReserveSnow(OutputArgs, SolidCapacity, LandCount[0], LandBase[0]);
 		LandGranted[1] = ReserveSnow(WaterArgs, WaterCapacity, LandCount[1], LandBase[1]);
-		OutputArgs.Store(0, 4);
-		WaterArgs.Store(0, 4);
+		OutputArgs.Store(0, SnowTerminalVertexCount);
+		WaterArgs.Store(0, SnowTerminalVertexCount);
 		uint scaledSolidOriginal, scaledWaterOriginal;
-		OutputArgs.InterlockedMax(4, (LandBase[0] + LandGranted[0]) * SSPPEyeCount, scaledSolidOriginal);
-		WaterArgs.InterlockedMax(4, (LandBase[1] + LandGranted[1]) * SSPPEyeCount, scaledWaterOriginal);
+		OutputArgs.InterlockedMax(SnowArgInstanceCountOffset, (LandBase[0] + LandGranted[0]) * SSPPEyeCount, scaledSolidOriginal);
+		WaterArgs.InterlockedMax(SnowArgInstanceCountOffset, (LandBase[1] + LandGranted[1]) * SSPPEyeCount, scaledWaterOriginal);
 		InterlockedAdd(Counters[SSPPEventsConsumedCounterBase + SSPPDispatchRoute], LandGranted[0] + LandGranted[1]);
 	}
 	GroupMemoryBarrierWithGroupSync();

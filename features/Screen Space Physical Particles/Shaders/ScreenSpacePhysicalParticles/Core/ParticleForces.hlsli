@@ -12,6 +12,16 @@ float SSPPAerodynamicBeta(SSPPSimulationProfile profile)
 	           0.0f;
 }
 
+float3 SSPPVariation(float seed)
+{
+	return frac(seed * float3(13.13f, 37.71f, 71.93f) + float3(0.17f, 0.53f, 0.89f));
+}
+
+uint SSPPSubstepCount(float elapsed)
+{
+	return min(16u, max(1u, (uint)ceil(elapsed * 120.0f)));
+}
+
 float3 SSPPSphericalAcceleration(float3 position, SSPPSimulationProfile profile)
 {
 	float3 acceleration = 0;
@@ -65,7 +75,7 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 	[branch] if (profile.FallSpeed > 0)
 	{
 		wind *= profile.WindInfluence;
-		float3 variation = frac(seed * float3(13.13f, 37.71f, 71.93f) + float3(.17f, .53f, .89f));
+		float3 variation = SSPPVariation(seed);
 		float3 target = wind;
 		target.z -= profile.FallSpeed * (1 + profile.AerodynamicVariation * (2 * variation.x - 1));
 		if (profile.FlutterStrength > 0) {
@@ -79,7 +89,7 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 
 	float3 acceleration = externalAcceleration * (1.0f - max(SSPPAirDensity, 0.0f) / profile.MaterialDensity);
 	float beta = SSPPAerodynamicBeta(profile);
-	float3 variation = frac(seed * float3(13.13f, 37.71f, 71.93f) + float3(0.17f, 0.53f, 0.89f));
+	float3 variation = SSPPVariation(seed);
 	beta *= 1.0f + profile.AerodynamicVariation * (2.0f * variation.x - 1.0f);
 	[branch] if (profile.FlutterStrength > 0.0f && beta > 0.0f)
 	{
@@ -89,7 +99,7 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 														0.15f * sqrt(length(acceleration) / beta));
 		wind += sin(phase) * float3(1.0f, 1.0f, 0.6f) * amplitude;
 	}
-	uint steps = min(16u, max(1u, (uint)ceil(elapsed * 120.0f)));
+	uint steps = SSPPSubstepCount(elapsed);
 	float delta = elapsed / (float)steps;
 	float3 relative = velocity - wind;
 	[loop] for (uint step = 0; step < steps; ++step)
@@ -108,7 +118,7 @@ float3 SSPPIntegratePlate(float3 wind, float3 velocity, float elapsed, float rad
 	float beta = SSPPAerodynamicBeta(profile);
 	float3 normal = SSPPSafeNormalize(orientation.xyz, float3(0, 0, 1));
 	float omega = clamp(orientation.w, -12.0f, 12.0f);
-	uint steps = min(16u, max(1u, (uint)ceil(elapsed * 120.0f)));
+	uint steps = SSPPSubstepCount(elapsed);
 	float dt = elapsed / steps;
 	float3 relative = velocity - wind;
 	float phase = frac(seed) * Math::TAU;
@@ -225,7 +235,7 @@ bool SSPPTryWakeFromAir(float3 position, float3 normal, float elapsed, SSPPSimul
 	}
 	if (dot(velocity, velocity) == 0.0f && beta * length(target) * dot(target, normal) <= gravity)
 		return false;
-	uint steps = min(16u, max(1u, (uint)ceil(elapsed * 120.0f)));
+	uint steps = SSPPSubstepCount(elapsed);
 	float delta = elapsed / steps;
 	[loop] for (uint step = 0; step < steps; ++step)
 	{

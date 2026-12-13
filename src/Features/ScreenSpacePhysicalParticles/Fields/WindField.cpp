@@ -66,11 +66,6 @@ namespace ScreenSpacePhysicalParticles
 		return QueueImpulse({ a_position, a_radius, a_velocityImpulse, 1.0F });
 	}
 
-	bool WindField::AddRadialForce(float3 a_position, float a_speed, float a_radius)
-	{
-		return QueueImpulse({ a_position, a_radius, { a_speed, 0.0F, 0.0F }, 2.0F });
-	}
-
 	bool WindField::QueueImpulse(const Source& a_source)
 	{
 		if (!ValidSource(a_source.position, a_source.force, a_source.radius))
@@ -82,7 +77,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 		for (std::uint32_t index = 0; index < pendingCount; ++index) {
 			auto& pending = pendingImpulses[index];
-			const float mergeRadius = (a_source.impulse > 1.5F ? 0.01F : 0.25F) * std::min(a_source.radius, pending.radius);
+			const float mergeRadius = 0.25F * std::min(a_source.radius, pending.radius);
 			if (pending.impulse == a_source.impulse &&
 				std::abs(pending.radius - a_source.radius) <= 0.1F * a_source.radius &&
 				(pending.position - a_source.position).LengthSquared() <= mergeRadius * mergeRadius) {
@@ -155,10 +150,6 @@ namespace ScreenSpacePhysicalParticles
 		}
 		ready = false;
 		elapsed = 0.0F;
-		windTime = 0.0;
-		travelingGusts.Reset();
-		lastSourceCount = 0;
-		lastSubsteps = 0;
 		rejectedImpulses.store(0, std::memory_order_relaxed);
 		mergedImpulses.store(0, std::memory_order_relaxed);
 		if (samplingCB) {
@@ -350,8 +341,7 @@ namespace ScreenSpacePhysicalParticles
 		constants.damping = settings.velocityHalfLife > 0.0F ? std::exp2(-a_delta / settings.velocityHalfLife) : 1.0F;
 		constants.maximumSpeed = std::clamp(settings.maximumSpeed, 1.0F, 14000.0F);
 		constants.ambientVelocity = float4{ ambientVelocity.x, ambientVelocity.y, ambientVelocity.z, 0.0F };
-		constants.ambientGusts = float4{ std::clamp(settings.ambientGustStrength, 0.0F, 1.0F),
-			1.0F / std::clamp(settings.ambientGustScale, 700.0F, 14000.0F), coreAmbientScale, coreTransientScale };
+		constants.coreWindScales = float4{ coreAmbientScale, coreTransientScale, 0.0F, 0.0F };
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			const auto& previous = cascades[index];
 			constants.previousOrigins[index] = float4{ previous.origin.x, previous.origin.y, previous.origin.z, previous.cellSize };
@@ -362,31 +352,15 @@ namespace ScreenSpacePhysicalParticles
 	}
 
 	void WindField::SolveSubsteps(std::uint32_t a_steps, float a_delta, std::array<Source, kMaximumSources>& a_sources,
-		std::uint32_t a_sourceCount, bool a_coreWind, const VoxelClipmap& a_voxels, SolverConstants& a_constants)
+		std::uint32_t a_sourceCount, const VoxelClipmap& a_voxels, SolverConstants& a_constants)
 	{
 		auto* context = globals::d3d::context;
 		ID3D11ShaderResourceView* nullViews[11]{};
 		ID3D11UnorderedAccessView* nullUAV{};
 		const float viscosity = std::clamp(settings.kinematicViscosity, 0.0F, 1.0F) * kUnitsPerMeter * kUnitsPerMeter;
 		for (std::uint32_t step = 0; step < a_steps; ++step) {
-			const auto& capture = a_voxels.Cascade(1);
-			const std::array halfExtent{ capture.dimension * capture.cellSize * 0.5F,
-				capture.dimension * capture.cellSize * 0.5F, capture.height * capture.cellSize * 0.5F };
-			const std::array center{ capture.origin.x + capture.dimension * capture.cellSize * 0.5F,
-				capture.origin.y + capture.dimension * capture.cellSize * 0.5F,
-				capture.origin.z + capture.height * capture.cellSize * 0.5F };
 			a_constants.sourceCount = a_sourceCount;
-			if (!a_coreWind) {
-				for (const auto& gust : travelingGusts.Update(a_delta, center, halfExtent,
-						 { ambientVelocity.x, ambientVelocity.y, ambientVelocity.z }, settings.travelingGusts, settings.velocityHalfLife)) {
-					a_sources[a_constants.sourceCount++] = { { gust.position[0], gust.position[1], gust.position[2] }, gust.radius,
-						{ gust.acceleration[0], gust.acceleration[1], gust.acceleration[2] }, 0.0F };
-				}
-			}
 			sourceBuffer->Update(a_sources.data(), sizeof(a_sources));
-			lastSourceCount = a_constants.sourceCount;
-			windTime = std::fmod(windTime + a_delta, 4096.0);
-			a_constants.ambientVelocity.w = static_cast<float>(windTime / 4096.0);
 			context->CSSetShader(solver.get(), nullptr, 0);
 			const auto destination = 1U - current;
 			a_constants.previousValid = (ready || step > 0) ? 1U : 0U;
@@ -404,7 +378,6 @@ namespace ScreenSpacePhysicalParticles
 				solverCB->Update(a_constants);
 				auto* output = volumes[index][destination].uav.get();
 				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-				context->CSSetShader(solver.get(), nullptr, 0);
 				DispatchCascade(index);
 				context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
 			}
@@ -423,7 +396,6 @@ namespace ScreenSpacePhysicalParticles
 		ID3D11ShaderResourceView* nullViews[11]{};
 		ID3D11UnorderedAccessView* nullUAV{};
 		a_constants.sourceCount = a_impulseCount;
-		a_constants.impulseScale = 1.0F;
 		context->CSSetShader(injectionShader.get(), nullptr, 0);
 		std::array<ID3D11ShaderResourceView*, 2 * kCascadeCount + 1> views{};
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
@@ -493,7 +465,7 @@ namespace ScreenSpacePhysicalParticles
 			context->CSGetConstantBuffers(kSharedDataSlot, 1, callerSharedSlot.put());
 			globals::state->BindSharedDataCS(context, false);
 		}
-		SolveSubsteps(steps, delta, sources, sourceCount, coreWind, a_voxels, constants);
+		SolveSubsteps(steps, delta, sources, sourceCount, a_voxels, constants);
 		InjectImpulses(impulseCount, constants, a_voxels);
 		context->CSSetShaderResources(9, 2, nullViews);
 		context->CSSetShader(nullptr, nullptr, 0);
@@ -504,7 +476,6 @@ namespace ScreenSpacePhysicalParticles
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index)
 			cascades[index] = a_voxels.Cascade(index);
 		ready = true;
-		lastSubsteps = steps;
 		lastUpdateFrame = a_frame;
 		++revision;
 		elapsed = std::max(0.0F, elapsed - steps * delta);

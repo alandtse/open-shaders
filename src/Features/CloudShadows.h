@@ -77,10 +77,9 @@ private:
 	Util::FrameChecker frameChecker;
 	Util::FrameChecker frame_checker[6];
 
+public:
 	/** @brief Binds the occlusion copy at t25 for pixel and compute shaders, or null when it is not current. */
 	void BindOcclusion();
-
-public:
 	/** @brief Creates cubemap textures, SRVs, RTVs, and blend state for cloud shadow rendering. */
 	virtual void SetupResources() override;
 	/** @brief Discard cloud occlusion from the previous scene on loading transitions. */

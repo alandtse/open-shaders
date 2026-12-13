@@ -50,16 +50,13 @@ void QuarantineParticle(uint particleID)
 	if (routeIndex < routeCount) {
 		SSPPParticleReference reference =
 			InputRouteArena[descriptor.BaseOffset + routeIndex];
-		if (reference.ParticleID >= SSPPCapacity || reference.SlotGeneration == 0u) {
+		if (!SSPPReferenceInRange(reference)) {
 			InterlockedAdd(GroupStaleReferences, 1u);
 		} else {
 			uint particleID = reference.ParticleID;
 			uint4 metadata = ParticleMetadata[particleID];
 			SSPPParticleAuxState auxiliary = ParticleAuxiliaryState[particleID];
-			if (metadata.w != reference.SlotGeneration ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_FREE ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_RECYCLING ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_QUARANTINED) {
+			if (SSPPParticleIsStale(reference, metadata, auxiliary)) {
 				InterlockedAdd(GroupStaleReferences, 1u);
 			} else if (!SSPPClaimRouteEpoch(
 						   ParticleAuxiliaryState, particleID, SSPPRouteEpoch)) {
@@ -125,16 +122,13 @@ void QuarantineParticle(uint particleID)
 	uint routeIndex = dispatchID.x;
 	if (dispatchRoute < SSPP_ROUTE_COUNT && routeIndex < routeCount) {
 		reference = InputRouteArena[descriptor.BaseOffset + routeIndex];
-		if (reference.ParticleID >= SSPPCapacity || reference.SlotGeneration == 0u) {
+		if (!SSPPReferenceInRange(reference)) {
 			InterlockedAdd(GroupStaleReferences, 1u);
 		} else {
 			particleID = reference.ParticleID;
 			uint4 metadata = ParticleMetadata[particleID];
 			SSPPParticleAuxState auxiliary = ParticleAuxiliaryState[particleID];
-			if (metadata.w != reference.SlotGeneration ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_FREE ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_RECYCLING ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_QUARANTINED) {
+			if (SSPPParticleIsStale(reference, metadata, auxiliary)) {
 				InterlockedAdd(GroupStaleReferences, 1u);
 			} else if (!SSPPClaimRouteEpoch(
 						   ParticleAuxiliaryState, particleID, SSPPRouteEpoch)) {

@@ -36,8 +36,6 @@ namespace ScreenSpacePhysicalParticles
 		json SaveSettings() const;
 		/** @brief Restores every field setting to its default. */
 		void RestoreDefaults();
-		/** @brief Read-only access to the boundary clipmap. */
-		const VoxelClipmap& Voxels() const noexcept { return voxels; }
 
 	private:
 		void DrawWindSourcesPage();

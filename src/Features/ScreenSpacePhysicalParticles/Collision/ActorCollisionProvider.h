@@ -4,8 +4,8 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <nlohmann/json_fwd.hpp>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -66,8 +66,6 @@ namespace ScreenSpacePhysicalParticles
 		ID3D11ShaderResourceView* SRV() const noexcept { return actorBuffer ? actorBuffer->srv.get() : nullptr; }
 		/** @brief Number of actors in the current published frame. */
 		std::uint32_t Count() const noexcept { return count; }
-		/** @brief The current published actor capsules. */
-		std::span<const ActorGPU> Actors() const noexcept { return { actors.data(), count }; }
 
 	private:
 		enum class SlotState : std::uint8_t
@@ -82,7 +80,6 @@ namespace ScreenSpacePhysicalParticles
 			std::array<ActorGPU, kMaximumActors> actors{};
 			std::uint32_t count{}, generation{};
 			std::uint64_t sequence{};
-			double time{};
 		};
 		struct SnapshotSlot
 		{
@@ -105,6 +102,14 @@ namespace ScreenSpacePhysicalParticles
 			std::shared_ptr<const std::string> skeleton;
 			std::uint32_t nativeCapsules{};
 			std::uint32_t approximatedShapes{};
+		};
+		/** @brief A copy of the sampler state an inspection reads without racing the game thread. */
+		struct InspectionData
+		{
+			std::array<History, kMaximumActors> history{};
+			std::array<double, 512> preparationSamples{};
+			double preparationMs{};
+			std::uint32_t preparationSampleCount{};
 		};
 		struct MainUpdateCaptureHook
 		{
@@ -130,9 +135,10 @@ namespace ScreenSpacePhysicalParticles
 		std::uint32_t historyGeneration{};
 		std::array<RE::ActorHandle, kResidentActors> residentHandles{};
 		std::array<History, kMaximumActors> history{};  // Game thread only; retains roots until the next sample.
-		double preparationMs{}, simulationTime{};
+		double preparationMs{};
 		std::array<double, 512> preparationSamples{};
 		std::uint32_t preparationSampleCount{}, preparationSampleIndex{};
+		mutable std::mutex inspectionMutex;
 		bool hookInstalled{};
 	};
 }

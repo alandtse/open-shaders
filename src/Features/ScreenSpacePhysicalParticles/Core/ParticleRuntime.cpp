@@ -61,13 +61,21 @@ namespace ScreenSpacePhysicalParticles::Core
 			return buffer;
 		}
 
-		float3 Normalize(const float3& a_value) noexcept
+		float3 NormalizeAxis(const float3& a_value) noexcept
 		{
-			if (a_value.LengthSquared() <= Util::kZeroVectorEpsilon)
-				return { 0.0F, 1.0F, 0.0F };
-			auto normalized = a_value;
-			normalized.Normalize();
-			return normalized;
+			const auto normalized = Util::SafeNormalize(a_value);
+			return normalized.LengthSquared() > 0.0F ? normalized : float3{ 0.0F, 1.0F, 0.0F };
+		}
+
+		void UploadDynamicBuffer(Buffer& a_buffer, const void* a_data, std::size_t a_bytes, bool a_clear)
+		{
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			DX::ThrowIfFailed(globals::d3d::context->Map(
+				a_buffer.resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+			if (a_clear)
+				std::memset(mapped.pData, 0, a_buffer.desc.ByteWidth);
+			std::memcpy(mapped.pData, a_data, a_bytes);
+			globals::d3d::context->Unmap(a_buffer.resource.get(), 0);
 		}
 
 		using Util::AreFinite;
@@ -398,7 +406,6 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	PersistentListHandle ParticleRuntime::RegisterPersistentList(
 		const PersistentListDesc& a_desc,
-		IPersistentParticleMaintenance* a_maintenance,
 		IRestingParticleInputs* a_inputs)
 	{
 		if (a_desc.name.empty() ||
@@ -409,7 +416,6 @@ namespace ScreenSpacePhysicalParticles::Core
 			if (slot.registered && slot.desc.name == a_desc.name) {
 				slot.desc = a_desc;
 				slot.profilerName = "SSPP::PersistentMaintenance::" + slot.desc.name;
-				slot.maintenance = a_maintenance;
 				slot.restingInputs = a_inputs;
 				persistentListCollisionProviderMasks[index].store(
 					a_desc.requiredCollisionProviders & kAllCollisionProviders,
@@ -426,7 +432,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		slot = {};
 		slot.desc = a_desc;
 		slot.profilerName = "SSPP::PersistentMaintenance::" + slot.desc.name;
-		slot.maintenance = a_maintenance;
 		slot.restingInputs = a_inputs;
 		slot.generation += 1U;
 		if (slot.generation == 0)
@@ -1232,6 +1237,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (a_id >= kMaxSimulationProfiles)
 			throw std::out_of_range("SSPP simulation profile ID exceeds GPU capacity");
 		if (!IsFinite(a_profile.acceleration) ||
+			!IsFinite(a_profile.sphericalCenterStrength[0]) ||
+			!IsFinite(a_profile.sphericalCenterStrength[1]) ||
+			!IsFinite(a_profile.linearDragDiagonal) ||
+			!IsFinite(a_profile.linearDragOffDiagonal) ||
 			!AreFinite(
 				a_profile.drag,
 				a_profile.restitution,
@@ -1239,13 +1248,16 @@ namespace ScreenSpacePhysicalParticles::Core
 				a_profile.settleSpeed,
 				a_profile.surfaceOffset,
 				a_profile.fallSpeed, a_profile.windInfluence, a_profile.aerodynamicDragCoefficient, a_profile.massPerArea, a_profile.materialDensity, a_profile.plateResponse,
-				a_profile.flutterStrength, a_profile.flutterFrequency, a_profile.aerodynamicVariation) ||
-			a_profile.flutterStrength < 0.0F || a_profile.flutterFrequency < 0.0F ||
+				a_profile.flutterStrength, a_profile.flutterFrequency, a_profile.aerodynamicVariation,
+				a_profile.turbulenceAcceleration, a_profile.sphericalDecay.x, a_profile.sphericalDecay.y)) {
+			throw std::invalid_argument("SSPP simulation profile contains a non-finite value");
+		}
+		if (a_profile.flutterStrength < 0.0F || a_profile.flutterFrequency < 0.0F ||
 			a_profile.aerodynamicVariation < 0.0F || a_profile.aerodynamicVariation > 0.9F ||
 			a_profile.plateResponse < 0.0F || (a_profile.plateResponse > 0.0F && a_profile.massPerArea <= 0.0F) ||
 			a_profile.fallSpeed < 0.0F || a_profile.windInfluence < 0.0F || a_profile.aerodynamicDragCoefficient < 0.0F || a_profile.massPerArea < 0.0F || a_profile.materialDensity < 0.0F ||
 			((a_profile.massPerArea > 0.0F) != (a_profile.materialDensity > 0.0F))) {
-			throw std::invalid_argument("SSPP simulation profile contains a non-finite value");
+			throw std::invalid_argument("SSPP simulation profile contains an out-of-range value");
 		}
 		const bool simulationClassChanged =
 			a_id < simulationProfiles.size() &&
@@ -1429,38 +1441,35 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!configurationDirty &&
 			uploadedFeatureConfigurationGeneration == pendingFeatureGeneration)
 			return;
-		auto upload = [](Buffer& a_buffer, const void* a_data, std::size_t a_bytes) {
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			DX::ThrowIfFailed(globals::d3d::context->Map(
-				a_buffer.resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-			std::memset(mapped.pData, 0, a_buffer.desc.ByteWidth);
-			std::memcpy(mapped.pData, a_data, a_bytes);
-			globals::d3d::context->Unmap(a_buffer.resource.get(), 0);
-		};
 		if (configurationDirty) {
-			upload(
+			UploadDynamicBuffer(
 				*simulationProfileBuffer,
 				simulationProfiles.data(),
-				simulationProfiles.size() * sizeof(SimulationProfileGPU));
-			upload(
+				simulationProfiles.size() * sizeof(SimulationProfileGPU),
+				true);
+			UploadDynamicBuffer(
 				*collisionRuleBuffer,
 				collisionRules.data(),
-				collisionRules.size() * sizeof(CollisionRuleGPU));
-			upload(
+				collisionRules.size() * sizeof(CollisionRuleGPU),
+				true);
+			UploadDynamicBuffer(
 				*particleTemplateBuffer,
 				particleTemplates.data(),
-				particleTemplates.size() * sizeof(ParticleTemplateGPU));
-			upload(
+				particleTemplates.size() * sizeof(ParticleTemplateGPU),
+				true);
+			UploadDynamicBuffer(
 				*emissionProfileBuffer,
 				emissionProfiles.data(),
-				emissionProfiles.size() * sizeof(EmissionProfileGPU));
+				emissionProfiles.size() * sizeof(EmissionProfileGPU),
+				true);
 			configurationDirty = false;
 		}
 		if (uploadedFeatureConfigurationGeneration != pendingFeatureGeneration) {
-			upload(
+			UploadDynamicBuffer(
 				*featureBuffer,
 				features.data(),
-				features.size() * sizeof(ParticleFeatureGPU));
+				features.size() * sizeof(ParticleFeatureGPU),
+				true);
 			uploadedFeatureConfigurationGeneration = pendingFeatureGeneration;
 		}
 	}
@@ -1504,11 +1513,11 @@ namespace ScreenSpacePhysicalParticles::Core
 			}
 		}
 		try {
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			DX::ThrowIfFailed(globals::d3d::context->Map(
-				routeDescriptors->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-			std::memcpy(mapped.pData, descriptors.data(), sizeof(descriptors));
-			globals::d3d::context->Unmap(routeDescriptors->resource.get(), 0);
+			UploadDynamicBuffer(
+				*routeDescriptors,
+				descriptors.data(),
+				sizeof(descriptors),
+				false);
 			publishedPersistentListCount = persistentListCount;
 		} catch (...) {
 			routeDescriptorConfigurationDirty.store(true, std::memory_order_release);
@@ -1567,6 +1576,14 @@ namespace ScreenSpacePhysicalParticles::Core
 			return 0;
 		return particleTemplateCollisionProviderMasks[a_template].load(
 			std::memory_order_acquire);
+	}
+
+	std::uint32_t ParticleRuntime::EmitterCollisionProviderMask(
+		const EmitterDesc& a_desc) const noexcept
+	{
+		return (a_desc.flags & static_cast<std::uint32_t>(EmitterFlags::kEnabled)) != 0 ?
+		           CollisionProvidersForTemplate(a_desc.particleTemplate) :
+		           0U;
 	}
 
 	void ParticleRuntime::RecordCollisionProviderActivity(std::uint32_t a_mask) noexcept
@@ -1786,11 +1803,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!changed)
 			return;
 
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		DX::ThrowIfFailed(globals::d3d::context->Map(
-			renderClassBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		std::memcpy(mapped.pData, gpuDescriptors.data(), sizeof(gpuDescriptors));
-		globals::d3d::context->Unmap(renderClassBuffer->resource.get(), 0);
+		UploadDynamicBuffer(
+			*renderClassBuffer,
+			gpuDescriptors.data(),
+			sizeof(gpuDescriptors),
+			false);
 		std::memcpy(
 			renderClassGPUDescriptorBytes.data(),
 			gpuDescriptors.data(),
@@ -1804,11 +1821,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		PersistentEmitterGPU emitter{};
 		emitter.origin = a_desc.origin;
 		emitter.strength = std::max(a_desc.strength, 0.0F);
-		emitter.forward = Normalize(a_desc.forward);
+		emitter.forward = NormalizeAxis(a_desc.forward);
 		emitter.seed = a_desc.seed;
-		emitter.right = Normalize(a_desc.right);
+		emitter.right = NormalizeAxis(a_desc.right);
 		emitter.particleTemplate = a_desc.particleTemplate;
-		emitter.vertical = Normalize(a_desc.vertical);
+		emitter.vertical = NormalizeAxis(a_desc.vertical);
 		emitter.emissionProfile = a_desc.emissionProfile;
 		emitter.boundsMin = a_desc.boundsMin;
 		emitter.particlesPerSecond = std::max(a_desc.particlesPerSecond, 0.0F);
@@ -1857,10 +1874,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			slot.queued = true;
 			dirtyEmitterSlots[dirtyEmitterCount++] = index;
 		}
-		const auto providerMask =
-			(a_desc.flags & static_cast<std::uint32_t>(EmitterFlags::kEnabled)) != 0 ?
-				CollisionProvidersForTemplate(a_desc.particleTemplate) :
-				0U;
+		const auto providerMask = EmitterCollisionProviderMask(a_desc);
 		liveEmitterCollisionProviderMasks[index].store(providerMask, std::memory_order_release);
 		RecordCollisionProviderActivity(providerMask);
 		return { index, slot.generation };
@@ -1899,10 +1913,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			slot.pending = PendingEmitterOperation::kUpdate;
 		}
 		slot.desired = a_desc;
-		const auto providerMask =
-			(a_desc.flags & static_cast<std::uint32_t>(EmitterFlags::kEnabled)) != 0 ?
-				CollisionProvidersForTemplate(a_desc.particleTemplate) :
-				0U;
+		const auto providerMask = EmitterCollisionProviderMask(a_desc);
 		liveEmitterCollisionProviderMasks[a_handle.index].store(
 			providerMask, std::memory_order_release);
 		RecordCollisionProviderActivity(providerMask);
@@ -1984,12 +1995,12 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		BurstRequestGPU base{};
 		base.origin = a_origin;
-		base.forward = Normalize(a_forward);
+		base.forward = NormalizeAxis(a_forward);
 		const auto referenceUp = std::abs(base.forward.z) > 0.98F ?
 		                             float3{ 0.0F, 1.0F, 0.0F } :
 		                             float3{ 0.0F, 0.0F, 1.0F };
-		base.right = Normalize(base.forward.Cross(referenceUp));
-		base.vertical = Normalize(base.right.Cross(base.forward));
+		base.right = NormalizeAxis(base.forward.Cross(referenceUp));
+		base.vertical = NormalizeAxis(base.right.Cross(base.forward));
 		base.count = 24;
 		base.ownerFeature = kDebugFeature;
 		base.initialSpeed = { { 120.0F, 480.0F }, static_cast<std::uint32_t>(DistributionType::kNormal), 1.0F };
@@ -2076,11 +2087,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (count == 0)
 			return 0;
 
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		DX::ThrowIfFailed(globals::d3d::context->Map(
-			burstUpload->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		std::memcpy(mapped.pData, requests.data(), count * sizeof(BurstRequestGPU));
-		globals::d3d::context->Unmap(burstUpload->resource.get(), 0);
+		UploadDynamicBuffer(
+			*burstUpload,
+			requests.data(),
+			count * sizeof(BurstRequestGPU),
+			false);
 		return count;
 	}
 
@@ -2142,24 +2153,19 @@ namespace ScreenSpacePhysicalParticles::Core
 			}
 		}
 
-		auto upload = [](Buffer& a_buffer, const void* a_data, std::size_t a_bytes) {
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			DX::ThrowIfFailed(globals::d3d::context->Map(
-				a_buffer.resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-			std::memcpy(mapped.pData, a_data, a_bytes);
-			globals::d3d::context->Unmap(a_buffer.resource.get(), 0);
-		};
 		if (result.commands != 0) {
-			upload(
+			UploadDynamicBuffer(
 				*emitterCommandUpload,
 				commands.data(),
-				result.commands * sizeof(EmitterCommandGPU));
+				result.commands * sizeof(EmitterCommandGPU),
+				false);
 		}
 		if (result.activeEmitters != 0) {
-			upload(
+			UploadDynamicBuffer(
 				*activeEmitterUpload,
 				activeEmitterHandles.data(),
-				result.activeEmitters * sizeof(EmitterHandle));
+				result.activeEmitters * sizeof(EmitterHandle),
+				false);
 		}
 		return result;
 	}
@@ -2665,7 +2671,6 @@ namespace ScreenSpacePhysicalParticles::Core
 			std::min(registeredPersistentListCount, publishedPersistentListCount);
 		struct ExecutionSlot
 		{
-			IPersistentParticleMaintenance* maintenance{};
 			IRestingParticleInputs* restingInputs{};
 			std::uint32_t currentArena{};
 			std::uint32_t builtinPolicy{};
@@ -2678,7 +2683,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		for (std::uint32_t listID = 0; listID < listCount; ++listID) {
 			const auto& source = persistentLists[listID];
 			lists[listID] = {
-				source.maintenance,
 				source.restingInputs,
 				source.currentArena,
 				static_cast<std::uint32_t>(source.desc.builtinPolicy),
@@ -2701,38 +2705,6 @@ namespace ScreenSpacePhysicalParticles::Core
 			lifecycleFrameCB->Update(listConstants);
 			ID3D11Buffer* lifecycle = lifecycleFrameCB->CB();
 			context->CSSetConstantBuffers(3, 1, &lifecycle);
-
-			if (!slot.drainThisFrame && slot.maintenance && slot.maintenance->IsReady()) {
-				UnbindComputeResources();
-				frameCB->Update(a_constants);
-				ParticleMaintenanceContext maintenanceContext{};
-				maintenanceContext.inputReferences =
-					persistentArenas[slot.currentArena]->srv.get();
-				maintenanceContext.simulationProfiles = simulationProfileBuffer->srv.get();
-				maintenanceContext.inputBase = listID * capacity;
-				maintenanceContext.inputCounterOffset =
-					(slot.currentArena != 0 ? kPersistentB : kPersistentA) + listID;
-				maintenanceContext.particleCapacity = capacity;
-				maintenanceContext.dispatchArguments = persistentDispatchArgs->resource.get();
-				maintenanceContext.dispatchArgumentOffset = listID * 3U * sizeof(std::uint32_t);
-				maintenanceContext.positionAge = positionAge->uav.get();
-				maintenanceContext.velocityLifetime = velocityLifetime->uav.get();
-				maintenanceContext.appearance = appearance->uav.get();
-				maintenanceContext.metadata = metadata->uav.get();
-				maintenanceContext.contactData = contactData->uav.get();
-				maintenanceContext.auxiliaryState = particleAuxiliaryState->srv.get();
-				maintenanceContext.routeDescriptors = routeDescriptors->srv.get();
-				maintenanceContext.routeArena = routeArena->uav.get();
-				maintenanceContext.counters = counters->uav.get();
-				maintenanceContext.frameConstants = frameCB->CB();
-				maintenanceContext.lifecycleConstants = lifecycle;
-				maintenanceContext.keepRoute = kPersistentRouteBase + listID;
-				maintenanceContext.elapsedSeconds = slot.elapsedSeconds;
-				ScreenSpacePhysicalParticles::WindField::GetSingleton().BindSimulation(context);
-				slot.maintenance->Dispatch(maintenanceContext);
-				UnbindComputeResources();
-				continue;
-			}
 
 			ID3D11ShaderResourceView* srvs[10]{};
 			srvs[0] = persistentArenas[slot.currentArena]->srv.get();

@@ -86,7 +86,7 @@ namespace ScreenSpacePhysicalParticles
 			staging.Usage = D3D11_USAGE_STAGING;
 			staging.BindFlags = staging.MiscFlags = 0;
 			staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			const auto name = std::format("SSPP::WindReadback Cascade {} Slot %zu", i);
+			const auto name = std::format("SSPP::WindReadback Cascade[{}][%zu]", i);
 			try {
 				ring.Create(a_device, staging, name.c_str(), i);
 			} catch (const winrt::hresult_error&) {

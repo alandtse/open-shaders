@@ -1,4 +1,5 @@
 #include "Common/Math.hlsli"
+#include "ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 
 cbuffer Capture : register(b0)
 {
@@ -45,37 +46,12 @@ struct GS_OUTPUT
 	uint Face: SV_RenderTargetArrayIndex;
 };
 
-static const float3 FaceForward[6] = {
-	float3(1.0f, 0.0f, 0.0f),
-	float3(-1.0f, 0.0f, 0.0f),
-	float3(0.0f, 1.0f, 0.0f),
-	float3(0.0f, -1.0f, 0.0f),
-	float3(0.0f, 0.0f, 1.0f),
-	float3(0.0f, 0.0f, -1.0f)
-};
-static const float3 FaceRight[6] = {
-	float3(0.0f, 0.0f, -1.0f),
-	float3(0.0f, 0.0f, 1.0f),
-	float3(1.0f, 0.0f, 0.0f),
-	float3(1.0f, 0.0f, 0.0f),
-	float3(1.0f, 0.0f, 0.0f),
-	float3(-1.0f, 0.0f, 0.0f)
-};
-static const float3 FaceUp[6] = {
-	float3(0.0f, 1.0f, 0.0f),
-	float3(0.0f, 1.0f, 0.0f),
-	float3(0.0f, 0.0f, -1.0f),
-	float3(0.0f, 0.0f, 1.0f),
-	float3(0.0f, 1.0f, 0.0f),
-	float3(0.0f, 1.0f, 0.0f)
-};
-
 float4 ProjectToFace(float3 relative, uint face, float projectionQ)
 {
-	float forwardDistance = dot(relative, FaceForward[face]);
+	float forwardDistance = dot(relative, RadialForward[face]);
 	return float4(
-		dot(relative, FaceRight[face]),
-		dot(relative, FaceUp[face]),
+		dot(relative, RadialRight[face]),
+		dot(relative, RadialUp[face]),
 		forwardDistance * projectionQ - NearPlane * projectionQ,
 		forwardDistance);
 }

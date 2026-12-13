@@ -1,7 +1,8 @@
 #pragma once
 
-#include "AmbientGusts.h"
 #include "VoxelClipmap.h"
+
+#include "Utils/Game.h"
 
 #include <array>
 #include <atomic>
@@ -22,14 +23,12 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr std::uint32_t kCascadeCount = VoxelClipmap::kCascadeCount;
 		static constexpr std::uint32_t kMaximumImpulses = 64;
 		static constexpr std::uint32_t kMaximumEmitters = 32;
-		static constexpr std::uint32_t kMaximumSources = kMaximumImpulses + kMaximumEmitters + AmbientGusts::kCapacity;
-		static_assert(kMaximumSources == 100, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
-		static constexpr float kUnitsPerMeter = 70.0F;
+		static constexpr std::uint32_t kMaximumSources = kMaximumImpulses + kMaximumEmitters;
+		static_assert(kMaximumSources == 96, "Keep WindFieldUpdateCS.hlsl source capacity in sync");
+		static constexpr float kUnitsPerMeter = 1.0F / Util::Units::GAME_UNIT_TO_M;
 		/** @brief Default air kinematic viscosity in m^2/s. */
 		static constexpr float kDefaultKinematicViscosity = 1.5e-5F;
 		static constexpr std::uint64_t kBytesPerCell = 36;
-		/** @brief Game units per second per core Wind field speed; mirrors Common/WindUnits.hlsli. */
-		static constexpr float kUnitsPerSecondPerFieldSpeed = 400.0F;
 		/** @brief Compute slot where core Wind's SharedData is bound for the solver; SSPP's other passes use it for frame constants. */
 		static constexpr UINT kSharedDataSlot = 5;
 
@@ -43,9 +42,6 @@ namespace ScreenSpacePhysicalParticles
 			float airDensity{ 1.225F };                              // kg/m^3; homogeneous, constant temperature.
 			std::uint32_t pressureIterations{ 20 };
 			float maximumSpeed{ 3500.0F };
-			float ambientGustStrength{ 0.55F };
-			float ambientGustScale{ 2800.0F };  // World units; 40 meters.
-			AmbientGusts::Settings travelingGusts;
 		};
 
 		struct Emitter
@@ -81,8 +77,6 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] static bool UsesCoreWind() noexcept;
 		/** @brief Queues a directional impulse at the next update; false when rejected or merged away. */
 		[[nodiscard]] bool AddForce(float3 a_position, float3 a_velocityImpulse, float a_radius);
-		/** @brief Queues a radial impulse at the next update; false when rejected or merged away. */
-		[[nodiscard]] bool AddRadialForce(float3 a_position, float a_speed, float a_radius);
 		/** @brief Adds a continuous force emitter; the handle is invalid when no slot is free. */
 		[[nodiscard]] EmitterHandle AddForceEmitter(const Emitter& a_emitter);
 		/** @brief Replaces a live emitter's parameters; false for a stale handle. */
@@ -104,10 +98,6 @@ namespace ScreenSpacePhysicalParticles
 		{
 			return cascades[a_cascade];
 		}
-		/** @brief Source count used by the last substep. */
-		[[nodiscard]] std::uint32_t LastSourceCount() const noexcept { return lastSourceCount; }
-		/** @brief Substeps run by the last update. */
-		[[nodiscard]] std::uint32_t LastSubsteps() const noexcept { return lastSubsteps; }
 		/** @brief Increments once per completed solve. */
 		[[nodiscard]] std::uint64_t Revision() const noexcept { return revision; }
 		/** @brief Accumulated simulation time that has not been solved yet, in seconds. */
@@ -137,7 +127,7 @@ namespace ScreenSpacePhysicalParticles
 			float3 position{};
 			float radius{};
 			float3 force{};
-			float impulse{};  // 0: continuous direction, 1: directional impulse, 2: radial impulse.
+			float impulse{};  // 0: continuous direction, 1: directional impulse.
 		};
 		struct SourceSlot
 		{
@@ -160,13 +150,12 @@ namespace ScreenSpacePhysicalParticles
 			std::uint32_t cascade{};
 			std::uint32_t sourceCount{};
 			float deltaTime{};
-			float impulseScale{};
 			float damping{};
 			float diffusion{};
 			float maximumSpeed{};
 			std::uint32_t previousValid{};
 			float4 ambientVelocity{};
-			float4 ambientGusts{};
+			float4 coreWindScales{};
 		};
 		static_assert(sizeof(Source) == 32);
 		static_assert(sizeof(SamplingConstants) == 80);
@@ -185,7 +174,7 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] SolverConstants BuildSolverConstants(float a_delta, std::uint32_t a_sourceCount,
 			const VoxelClipmap& a_voxels) const noexcept;
 		void SolveSubsteps(std::uint32_t a_steps, float a_delta, std::array<Source, kMaximumSources>& a_sources,
-			std::uint32_t a_sourceCount, bool a_coreWind, const VoxelClipmap& a_voxels, SolverConstants& a_constants);
+			std::uint32_t a_sourceCount, const VoxelClipmap& a_voxels, SolverConstants& a_constants);
 		void InjectImpulses(std::uint32_t a_impulseCount, SolverConstants& a_constants, const VoxelClipmap& a_voxels);
 
 		std::array<std::array<Volume, 2>, kCascadeCount> volumes;
@@ -212,14 +201,10 @@ namespace ScreenSpacePhysicalParticles
 		std::uint32_t pressureFilterIterations{};
 		std::uint32_t lastUpdateFrame{};
 		std::uint64_t revision{};
-		std::uint32_t lastSourceCount{};
-		std::uint32_t lastSubsteps{};
 		float elapsed{};
-		double windTime{};
 		float publishedAirDensity{};
 		float3 ambientVelocity{};
 		float coreAmbientScale{}, coreTransientScale{};
-		AmbientGusts travelingGusts;
 		bool ready{};
 		bool enabledLastFrame{ true };
 	};

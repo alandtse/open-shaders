@@ -112,8 +112,8 @@ namespace ScreenSpacePhysicalParticles::Utils
 
 		return CaptureDraw{
 			layout,
-			reinterpret_cast<ID3D11Buffer*>(data.rendererData->vertexBuffer),
-			reinterpret_cast<ID3D11Buffer*>(data.rendererData->indexBuffer),
+			Util::AsReal(data.rendererData->vertexBuffer),
+			Util::AsReal(data.rendererData->indexBuffer),
 			stride,
 			indexCount
 		};

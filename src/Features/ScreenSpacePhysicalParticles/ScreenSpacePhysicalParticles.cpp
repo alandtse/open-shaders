@@ -329,7 +329,12 @@ void ScreenSpacePhysicalParticlesFeature::Prepass()
 	auto& actorProvider = ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton();
 	actorProvider.PublishSelectionLimits({ settings.actorCollisionCount, settings.actorCollisionCount,
 		settings.actorCollisionRadius, settings.actorCollisionRadius });
-	actorProvider.PrepareRenderFrame(actors);
+	try {
+		actorProvider.PrepareRenderFrame(actors);
+	} catch (const std::exception& error) {
+		runtimeFailed.store(true, std::memory_order_release);
+		logger::error("[SSPP] Actor collision preparation failed: {}", error.what());
+	}
 }
 
 bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
@@ -367,7 +372,13 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 
 	if ((requiredProviders & heightFieldProviders) != 0U || updateCollisionDebug ||
 		heightField.RecaptureRequested() || ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().NeedsCollisionCaptures()) {
-		heightField.Capture(!capturePaused);
+		try {
+			heightField.Capture(!capturePaused);
+		} catch (const std::exception& error) {
+			runtimeFailed.store(true, std::memory_order_release);
+			logger::error("[SSPP] Height field capture failed: {}", error.what());
+			return false;
+		}
 	}
 
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Update(deltaTime);
@@ -1172,14 +1183,14 @@ void ScreenSpacePhysicalParticlesFeature::DrawCollisionCaptureControls()
 	auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	if (ImGui::BeginTable("CaptureControls", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.capture", "Capture"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.capture", "Capture"));
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.resolution", "Resolution"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.resolution", "Resolution"));
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.update_trigger", "Update trigger"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.update_trigger", "Update trigger"));
 
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.radial", "Radial"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.radial", "Radial"));
 		ImGui::TableNextColumn();
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		ImGui::SliderInt("##RadialResolution", &settings.radialDepthResolution, 128, 512, "%d px", ImGuiSliderFlags_AlwaysClamp);
@@ -1190,21 +1201,21 @@ void ScreenSpacePhysicalParticlesFeature::DrawCollisionCaptureControls()
 		Util::AddTooltip(T("feature.screen_space_physical_particles.ui.frames_between_cubemap_captures_stored_surfaces_retain_their_capture_origin", "Frames between radial captures."));
 
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.ground_roof", "Ground / roof"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.ground_roof", "Ground / roof"));
 		ImGui::TableNextColumn();
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		ImGui::SliderInt("##HeightResolution", &settings.orthographicResolution, 256, 1024, "%d px", ImGuiSliderFlags_AlwaysClamp);
 		Util::AddTooltip(T("feature.screen_space_physical_particles.ui.four_world_units_per_texel_resolution_also_sets_coverage_water_keeps_its_separate_3x3", "Four world units per texel. Higher resolution increases coverage."));
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.player_movement", "Player movement"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.player_movement", "Player movement"));
 		Util::AddTooltip(T("feature.screen_space_physical_particles.ui.height_movement_capture", "Horizontal movement updates exposed strips. Height or scene changes trigger a full capture."));
 
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.water", "Water"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.water", "Water"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u px", heightField.WaterDimension());
 		ImGui::TableNextColumn();
-		ImGui::TextWrapped(T("feature.screen_space_physical_particles.ui.cell_change", "Cell change"));
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.ui.cell_change", "Cell change"));
 		ImGui::EndTable();
 	}
 	UI::SliderFloat(T("feature.screen_space_physical_particles.ui.radial_capture_radius", "Radial capture radius"), &settings.radialDepthRange, 512.0F, 8192.0F,

@@ -1,24 +1,16 @@
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSolver.hlsli"
 
+#include "ScreenSpacePhysicalParticles/Fields/WindFieldCascade.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldLattice.hlsli"
 
 #include "Common/Math.hlsli"
-
-Texture3D<float4> PreviousVelocity0 : register(t0);
-Texture3D<float4> PreviousVelocity1 : register(t1);
-Texture3D<float4> PreviousVelocity2 : register(t2);
-Texture3D<float4> PreviousVelocity3 : register(t3);
-Texture3D<uint> Occupancy0 : register(t4);
-Texture3D<uint> Occupancy1 : register(t5);
-Texture3D<uint> Occupancy2 : register(t6);
-Texture3D<uint> Occupancy3 : register(t7);
 
 struct ForceSource
 {
 	float3 Position;
 	float Radius;
 	float3 Force;
-	float Impulse;  // 0: directional acceleration, 1: directional impulse, 2: radial impulse.
+	float Impulse;  // 0: directional acceleration, 1: directional impulse.
 };
 StructuredBuffer<ForceSource> Sources : register(t8);
 SamplerState LinearClamp : register(s0);
@@ -27,68 +19,41 @@ RWTexture3D<float4> OutputVelocity : register(u0);
 static uint3 Dimensions;
 static uint3 PreviousDimensions[4];
 groupshared uint LocalSourceCount;
-// Matches WindField::kMaximumSources: 64 impulses, 32 emitters, four weather gusts.
-groupshared ForceSource LocalSources[100];
+// Matches WindField::kMaximumSources: 64 impulses and 32 emitters.
+groupshared ForceSource LocalSources[96];
 
 void ReadDimensions()
 {
-	if (ActiveCascade == 0)
-		Occupancy0.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else if (ActiveCascade == 1)
-		Occupancy1.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else if (ActiveCascade == 2)
-		Occupancy2.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else
-		Occupancy3.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	PreviousVelocity0.GetDimensions(PreviousDimensions[0].x, PreviousDimensions[0].y, PreviousDimensions[0].z);
-	PreviousVelocity1.GetDimensions(PreviousDimensions[1].x, PreviousDimensions[1].y, PreviousDimensions[1].z);
-	PreviousVelocity2.GetDimensions(PreviousDimensions[2].x, PreviousDimensions[2].y, PreviousDimensions[2].z);
-	PreviousVelocity3.GetDimensions(PreviousDimensions[3].x, PreviousDimensions[3].y, PreviousDimensions[3].z);
+	Dimensions = CascadeOccupancyDimensions(ActiveCascade);
+	PreviousDimensions[0] = CascadeVelocityDimensions(0);
+	PreviousDimensions[1] = CascadeVelocityDimensions(1);
+	PreviousDimensions[2] = CascadeVelocityDimensions(2);
+	PreviousDimensions[3] = CascadeVelocityDimensions(3);
 }
 
 bool Solid(int3 cell)
 {
 	if (any(cell < 0) || any(cell >= (int3)Dimensions))
 		return false;
-	if (ActiveCascade == 0)
-		return Occupancy0.Load(int4(cell, 0)) != 0;
-	if (ActiveCascade == 1)
-		return Occupancy1.Load(int4(cell, 0)) != 0;
-	if (ActiveCascade == 2)
-		return Occupancy2.Load(int4(cell, 0)) != 0;
-	return Occupancy3.Load(int4(cell, 0)) != 0;
+	return LoadCascadeSolid(ActiveCascade, cell);
 }
 
 #if defined(SSPP_CORE_WIND)
 #	include "Common/WindField.hlsli"
 #	include "Common/WindUnits.hlsli"
 
-// AmbientGusts.z and .w scale core Wind's ambient and transient components.
+// CoreWindScales.x and .y scale core Wind's ambient and transient components.
 float3 SampleAmbientWind(float3 position)
 {
 	WindField::Components components = WindField::SampleCurrentComponents(position);
 	float3 transient = WindField::SampleCurrentTransientImpulses(position).velocity;
-	return ((components.baseAmbientVelocity + components.gustVelocity) * AmbientGusts.z + transient * AmbientGusts.w) *
+	return ((components.baseAmbientVelocity + components.gustVelocity) * CoreWindScales.x + transient * CoreWindScales.y) *
 	       WindField::UnitsPerSecondPerFieldSpeed;
 }
 #else
-// position is absolute world space; AmbientVelocity.w is a periodic simulation clock.
-float3 SampleAmbientWind(float3 position)
+float3 SampleAmbientWind(float3)
 {
-	float3 mean = AmbientVelocity.xyz;
-	if (AmbientGusts.x == 0.0f || dot(mean, mean) < EPSILON_DIVISION_FINE)
-		return mean;
-	float2 forward = mean.xy * rsqrt(max(dot(mean.xy, mean.xy), EPSILON_DIVISION_FINE));
-	float2 sideways = float2(-forward.y, forward.x);
-	float2 q = float2(dot(position.xy, forward), dot(position.xy, sideways)) * AmbientGusts.y;
-	float t = AmbientVelocity.w;
-	float3 waves = sin(Math::TAU * float3(
-									   q.y + 137.0f * t,
-									   0.43f * q.y + 0.11f * position.z * AmbientGusts.y + 223.0f * t + 0.37f,
-									   0.71f * q.x - 397.0f * t + 0.61f));
-	float3 crosswind = float3(-mean.y, mean.x, 0.0f);
-	return mean * (1.0f + AmbientGusts.x * (0.55f * waves.x + 0.25f * waves.y)) +
-	       crosswind * (AmbientGusts.x * 0.35f * waves.z);
+	return AmbientVelocity.xyz;
 }
 #endif
 
@@ -105,15 +70,7 @@ float3 SamplePrevious(float3 position, float3 ambient)
 		float weight = WindFieldBlendWeight(cells, PreviousDimensions[cascade]);
 		if (weight > 0.0f) {
 			float3 uvw = cells / (float3)PreviousDimensions[cascade];
-			float4 sample;
-			if (cascade == 0)
-				sample = PreviousVelocity0.SampleLevel(LinearClamp, uvw, 0);
-			else if (cascade == 1)
-				sample = PreviousVelocity1.SampleLevel(LinearClamp, uvw, 0);
-			else if (cascade == 2)
-				sample = PreviousVelocity2.SampleLevel(LinearClamp, uvw, 0);
-			else
-				sample = PreviousVelocity3.SampleLevel(LinearClamp, uvw, 0);
+			float4 sample = SampleCascadeVelocity(cascade, LinearClamp, uvw);
 			float fluidWeight = 1.0f - saturate(sample.w);
 			float3 localVelocity = fluidWeight > EPSILON_FLUID_WEIGHT ? sample.xyz / max(fluidWeight, EPSILON_FLUID_WEIGHT) : 0.0f;
 			velocity += localVelocity * (remaining * weight);
@@ -236,11 +193,8 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 		if (SegmentBlocked(cellCenter, sourceCell))
 			continue;
 		float falloff = 1.0f - distanceSquared / (radius * radius);
-		float sourceTime = source.Impulse > 0.5f ? ImpulseScale : DeltaTime;
-		float3 force = source.Impulse > 1.5f ?
-		                   offset * (source.Force.x * rsqrt(max(distanceSquared, EPSILON_DIVISION_FINE))) :
-		                   source.Force;
-		velocity += force * (falloff * falloff * sourceTime);
+		float sourceTime = source.Impulse > 0.5f ? 1.0f : DeltaTime;
+		velocity += source.Force * (falloff * falloff * sourceTime);
 	}
 	velocity = ClampSpeed(velocity);
 	int3 cell = (int3)floor(cellCenter);
@@ -310,15 +264,7 @@ float3 ApplySources(float3 cellCenter, float3 position, float3 velocity)
 		OutputVelocity[dispatchID] = float4(0, 0, 0, 1);
 		return;
 	}
-	float3 velocity;
-	if (ActiveCascade == 0)
-		velocity = PreviousVelocity0.Load(int4(dispatchID, 0)).xyz;
-	else if (ActiveCascade == 1)
-		velocity = PreviousVelocity1.Load(int4(dispatchID, 0)).xyz;
-	else if (ActiveCascade == 2)
-		velocity = PreviousVelocity2.Load(int4(dispatchID, 0)).xyz;
-	else
-		velocity = PreviousVelocity3.Load(int4(dispatchID, 0)).xyz;
+	float3 velocity = LoadCascadeVelocity(ActiveCascade, dispatchID);
 	float3 cellCenter = (float3)dispatchID + 0.5f;
 	float4 mapping = CurrentOrigins[ActiveCascade];
 	OutputVelocity[dispatchID] = float4(ApplySources(cellCenter, mapping.xyz + cellCenter * mapping.w, velocity), 0.0f);

@@ -814,14 +814,27 @@ namespace Util
 		return static_cast<float>(month) + (calendar.GetDay() - 1.0f + calendar.GetHour() / EnvironmentControls::kHoursPerDay) / RE::Calendar::DAYS_IN_MONTH[month];
 	}
 
+	std::optional<RE::BGSShaderParticleGeometryData::SETTING_VALUE> GetPrecipitationSetting(
+		const RE::TESWeather* weather, RE::BGSShaderParticleGeometryData::DataID id)
+	{
+		auto* precipitation = weather ? weather->precipitationData : nullptr;
+		if (!precipitation)
+			return std::nullopt;
+		const auto count = globals::game::isVR ? precipitation->GetVRRuntimeData().data.size() : precipitation->GetRuntimeData().data.size();
+		if (count <= static_cast<unsigned>(id))
+			return std::nullopt;
+		return precipitation->GetSettingValue(id);
+	}
+
 	float GetPrecipitationIntensity(const RE::TESWeather* weather)
 	{
-		if (auto* precipitation = weather ? weather->precipitationData : nullptr) {
-			using DataID = RE::BGSShaderParticleGeometryData::DataID;
-			const float intensity = precipitation->GetSettingValue(DataID::kParticleDensity).f * precipitation->GetSettingValue(DataID::kGravityVelocity).f;
-			return std::isfinite(intensity) ? intensity : 0.0f;
-		}
-		return 0.0f;
+		using DataID = RE::BGSShaderParticleGeometryData::DataID;
+		const auto density = GetPrecipitationSetting(weather, DataID::kParticleDensity);
+		const auto gravity = GetPrecipitationSetting(weather, DataID::kGravityVelocity);
+		if (!density || !gravity)
+			return 0.0f;
+		const float intensity = density->f * gravity->f;
+		return std::isfinite(intensity) ? intensity : 0.0f;
 	}
 
 	bool IsArchitecturalModel(const RE::TESModel* model)

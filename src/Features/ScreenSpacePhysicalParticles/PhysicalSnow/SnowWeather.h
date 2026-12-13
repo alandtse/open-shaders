@@ -1,15 +1,11 @@
 #pragma once
 
 #include "I18n/I18n.h"
-#include "Utils/MathUtils.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <nlohmann/json.hpp>
-#include <optional>
-#include <stdexcept>
-#include <string>
 
 namespace PhysicalSnowWeather
 {
@@ -81,47 +77,21 @@ namespace PhysicalSnowWeather
 			[] { return T("feature.physical_snow.melt_expansion_tooltip", "Final footprint relative to the flake size while melting."); } }
 	};
 
-	/** @brief Sparse per-weather overrides for the fields above. */
-	struct Overrides
+	/** @brief Reads the known numeric fields from an object into properties, clamping each to its range. */
+	inline void LoadProperties(Properties& a_properties, const nlohmann::json& a_object)
 	{
-		std::array<std::optional<float>, fields.size()> values;
-		/** @brief Applies every present override to defaults and orders the size limits. */
-		Properties Resolve(Properties defaults) const noexcept
-		{
-			for (std::size_t i = 0; i < fields.size(); ++i)
-				if (values[i])
-					defaults.*fields[i].member = *values[i];
-			if (defaults.minimumSize > defaults.maximumSize)
-				std::swap(defaults.minimumSize, defaults.maximumSize);
-			return defaults;
-		}
-	};
-
-	/** @brief Parses and clamps an overrides object; unknown keys throw when strict, and are ignored otherwise. */
-	inline Overrides Parse(const nlohmann::json& object, bool strict = true)
-	{
-		if (!object.is_object())
-			throw std::invalid_argument("Settings must be an object");
-		Overrides result;
-		for (const auto& [key, value] : object.items()) {
-			if (key == "GravityMeters" || key == "MinimumLandingNormalZ" || key == "SolidBounce" || key == "ActorMinimumLandingNormalZ" ||
-				key == "ActorMaximumNormalSpeedMeters" || key == "ActorMaximumTangentSpeedMeters" || key == "CoatingBrightness" ||
-				key == "ActorSnowSize" || key == "ActorMeltDuration")
+		if (!a_object.is_object())
+			return;
+		for (const auto& field : fields) {
+			const auto found = a_object.find(field.key);
+			if (found == a_object.end() || !found->is_number())
 				continue;
-			const auto field = std::find_if(fields.begin(), fields.end(), [&](const Field& f) { return key == f.key; });
-			if (field == fields.end()) {
-				if (strict)
-					throw std::invalid_argument("Unknown snow setting: " + key);
-				continue;
-			}
-			if (!value.is_number())
-				throw std::invalid_argument("Expected number: " + key);
-			const float number = value.get<float>();
-			if (!std::isfinite(number))
-				throw std::invalid_argument("Nonfinite setting: " + key);
-			result.values[field - fields.begin()] = std::clamp(number, field->minimum, field->maximum);
+			const float value = found->get<float>();
+			if (std::isfinite(value))
+				a_properties.*field.member = std::clamp(value, field.minimum, field.maximum);
 		}
-		return result;
+		if (a_properties.minimumSize > a_properties.maximumSize)
+			std::swap(a_properties.minimumSize, a_properties.maximumSize);
 	}
 
 	inline constexpr float kBlizzardParticleDensity = 6.0F;
@@ -141,25 +111,6 @@ namespace PhysicalSnowWeather
 			base.fallSpeedMeters = std::clamp(base.fallSpeedMeters * scale, field.minimum, field.maximum);
 		}
 		return base;
-	}
-
-	/** @brief Blends outgoing and incoming weather profiles at t, then applies the scene's overrides. */
-	inline Properties Blend(const Properties& from, bool fromSnow, const Properties& to, bool toSnow, float t, const Overrides& sceneOverrides = {}) noexcept
-	{
-		t = Util::ClampFinite(t, 0.0F, 1.0F, 1.0F);
-		Properties result = toSnow ? to : fromSnow ? from :
-		                                             to;
-		if (fromSnow && toSnow)
-			for (const auto& f : fields) result.*f.member = std::lerp(from.*f.member, to.*f.member, t);
-		result.emissionDensity = std::lerp(fromSnow ? from.emissionDensity : 0.0F, toSnow ? to.emissionDensity : 0.0F, t);
-		for (std::size_t i = 0; i < fields.size(); ++i) {
-			if (!sceneOverrides.values[i])
-				continue;
-			result.*fields[i].member = *sceneOverrides.values[i];
-			if (fields[i].member == &Properties::emissionDensity)
-				result.emissionDensity *= std::lerp(fromSnow ? 1.0F : 0.0F, toSnow ? 1.0F : 0.0F, t);
-		}
-		return result;
 	}
 
 }

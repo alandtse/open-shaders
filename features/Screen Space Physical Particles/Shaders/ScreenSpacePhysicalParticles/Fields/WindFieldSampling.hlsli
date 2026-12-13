@@ -1,6 +1,9 @@
 #ifndef SSPP_FORCE_FIELD_SAMPLING
 #define SSPP_FORCE_FIELD_SAMPLING
 #include "Common/Math.hlsli"
+#define SSPP_FORCE_FIELD_EXTERNAL_CASCADES
+#include "ScreenSpacePhysicalParticles/Fields/WindFieldCascade.hlsli"
+#undef SSPP_FORCE_FIELD_EXTERNAL_CASCADES
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldLattice.hlsli"
 
 Texture3D<float4> SSPPForceVelocity0 : register(t25);
@@ -20,16 +23,7 @@ cbuffer SSPPForceMapping : register(b6)
 
 uint3 SSPPForceDimensions(uint cascade)
 {
-	uint3 dimensions;
-	if (cascade == 0)
-		SSPPForceVelocity0.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-	else if (cascade == 1)
-		SSPPForceVelocity1.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-	else if (cascade == 2)
-		SSPPForceVelocity2.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-	else
-		SSPPForceVelocity3.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-	return dimensions;
+	return CascadeVelocityDimensions(SSPPForceVelocity0, SSPPForceVelocity1, SSPPForceVelocity2, SSPPForceVelocity3, cascade);
 }
 
 // Velocity alpha marks solid cells so trilinear weights can be renormalized without extra reads.
@@ -47,15 +41,8 @@ float3 SSPPSampleWindField(float3 worldPosition)
 		float weight = WindFieldBlendWeight(cellPosition, dimensions);
 		if (weight > 0.0f) {
 			float3 uvw = cellPosition / dimensions;
-			float4 sample;
-			if (cascade == 0)
-				sample = SSPPForceVelocity0.SampleLevel(SSPPForceSampler, uvw, 0);
-			else if (cascade == 1)
-				sample = SSPPForceVelocity1.SampleLevel(SSPPForceSampler, uvw, 0);
-			else if (cascade == 2)
-				sample = SSPPForceVelocity2.SampleLevel(SSPPForceSampler, uvw, 0);
-			else
-				sample = SSPPForceVelocity3.SampleLevel(SSPPForceSampler, uvw, 0);
+			float4 sample = SampleCascadeVelocity(SSPPForceVelocity0, SSPPForceVelocity1, SSPPForceVelocity2, SSPPForceVelocity3,
+				cascade, SSPPForceSampler, uvw);
 			float fluidWeight = 1.0f - saturate(sample.w);
 			float3 localVelocity = fluidWeight > EPSILON_FLUID_WEIGHT ? sample.xyz / max(fluidWeight, EPSILON_FLUID_WEIGHT) : 0.0f;
 			velocity += localVelocity * (remaining * weight);

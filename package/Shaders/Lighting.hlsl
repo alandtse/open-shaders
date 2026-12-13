@@ -4467,7 +4467,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 
 #		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
-	if (dot(input.WorldPosition.xyz, input.WorldPosition.xyz) < VegetationMotion::Range * VegetationMotion::Range)
+	if (VegetationMotion::InMarkerRange(input.WorldPosition.xyz))
 		psout.Masks.xy = float2(0, VegetationMotion::Marker);
 #		endif
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion

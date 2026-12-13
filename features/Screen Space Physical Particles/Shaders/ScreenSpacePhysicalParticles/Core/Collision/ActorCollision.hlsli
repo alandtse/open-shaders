@@ -26,7 +26,6 @@ struct SSPPActorHit
 	uint Valid;
 	float Time;
 	float3 Position;
-	float3 CurrentPosition;
 	float3 Normal;
 	float3 Velocity;
 	uint Identity;
@@ -88,7 +87,6 @@ SSPPActorHit SSPPSweepActorCapsule(float3 start, float3 end, float separation, S
 			hit.Time = t;
 			hit.Normal = distance > EPSILON_SWEEP_DISTANCE ? delta / distance : float3(0, 0, 1);
 			hit.Position = center + hit.Normal * capsule.Radius;
-			hit.CurrentPosition = lerp(capsule.PointA, capsule.PointB, along) + hit.Normal * capsule.Radius;
 			hit.Velocity = lerp(da, db, along) * capsule.InverseDelta;
 			return hit;
 		}

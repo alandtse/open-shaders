@@ -2,20 +2,9 @@
 #define SSPP_RADIAL_COLLISION_INCLUDED
 
 #include "Common/Math.hlsli"
+#include "ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 
 // Consumers supply RadialDepth (world-unit first-hit distance), RadialDepthAvailable, RadialOrigin, and RadialRange.
-static const float3 RadialForward[6] = {
-	float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0),
-	float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)
-};
-static const float3 RadialRight[6] = {
-	float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0),
-	float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0)
-};
-static const float3 RadialUp[6] = {
-	float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1),
-	float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0)
-};
 
 float3 RadialPosition(uint3 pixel, uint dimension, float depth)
 {

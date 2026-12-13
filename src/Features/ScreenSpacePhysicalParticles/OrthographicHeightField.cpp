@@ -968,7 +968,6 @@ namespace ScreenSpacePhysicalParticles
 			context->OMSetRenderTargets(3, targets, nullptr);
 			context->VSSetShader(captureVS.get(), nullptr, 0);
 			context->PSSetShader(capturePS.get(), nullptr, 0);
-			capturedGeometryCount = 0;
 			capturedTerrainCount = 0;
 			capturedStaticCount = 0;
 			for (const auto& candidate : solidCandidateScratch) {
@@ -979,10 +978,8 @@ namespace ScreenSpacePhysicalParticles
 					context->OMSetRenderTargets(3, targets, nullptr);
 					terrainTargetBound = isTerrain;
 				}
-				if (DrawGeometry(candidate.get(), center, halfExtent, topZ, bottomZ)) {
-					++capturedGeometryCount;
+				if (DrawGeometry(candidate.get(), center, halfExtent, topZ, bottomZ))
 					isTerrain ? ++capturedTerrainCount : ++capturedStaticCount;
-				}
 			}
 		}
 		context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -990,7 +987,6 @@ namespace ScreenSpacePhysicalParticles
 		context->CopyResource(baseHeightTexture.get(), heightTexture.get());
 		heightOverlayApplied = false;
 		ready = true;
-		updatedTexels = a_context.update.DirtyCount();
 		solidSceneKey = a_context.sceneKey;
 		++(a_context.update.preserve ? scrollCaptureCount : fullCaptureCount);
 		if (!a_context.update.preserve)
@@ -1100,12 +1096,9 @@ namespace ScreenSpacePhysicalParticles
 			return;
 
 		bool anyOverlay = false;
-		for (auto* feature : Feature::GetFeatureList()) {
-			if (feature && feature->HasHeightFieldOverlay()) {
-				anyOverlay = true;
-				break;
-			}
-		}
+		Feature::ForEachLoadedFeature("HasHeightFieldOverlay", [&](Feature* feature) {
+			anyOverlay |= feature->HasHeightFieldOverlay();
+		});
 		if (!anyOverlay) {
 			if (heightOverlayApplied && !a_capturedSolid)
 				context->CopyResource(heightTexture.get(), baseHeightTexture.get());
@@ -1127,10 +1120,13 @@ namespace ScreenSpacePhysicalParticles
 		overlayContext.halfExtent = halfExtent;
 		overlayContext.texelSize = kSolidWorldUnitsPerTexel;
 		overlayContext.missingHeight = kMissingHeight;
-		for (auto* feature : Feature::GetFeatureList()) {
-			if (feature && feature->HasHeightFieldOverlay())
-				feature->ApplyHeightFieldOverlay(overlayContext);
-		}
+		Feature::ForEachLoadedFeature(
+			"ApplyHeightFieldOverlay",
+			[&](Feature* feature) {
+				if (feature->HasHeightFieldOverlay())
+					feature->ApplyHeightFieldOverlay(overlayContext);
+			},
+			true);
 		heightOverlayApplied = true;
 	}
 
@@ -1287,7 +1283,6 @@ namespace ScreenSpacePhysicalParticles
 		halfExtent = static_cast<float>(dimension) * kSolidWorldUnitsPerTexel * 0.5F;
 		topZ = 0.0F;
 		bottomZ = 0.0F;
-		capturedGeometryCount = 0;
 		capturedTerrainCount = 0;
 		capturedStaticCount = 0;
 		capturedWaterSurfaceCount = 0;
@@ -1295,7 +1290,7 @@ namespace ScreenSpacePhysicalParticles
 		capturedWaterMaximumHeight = 0.0F;
 		lastWorldspaceKey = 0;
 		lastCellKey = 0;
-		solidSceneKey = updatedTexels = 0;
+		solidSceneKey = 0;
 		lastBandCaptureFrame = 0;
 		captureFrame = {};
 		recaptureRequested = false;

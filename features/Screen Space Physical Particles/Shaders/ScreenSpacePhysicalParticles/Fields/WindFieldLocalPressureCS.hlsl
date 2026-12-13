@@ -1,14 +1,7 @@
+#include "ScreenSpacePhysicalParticles/Fields/WindFieldCascade.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSolver.hlsli"
 #pragma warning(disable: 4714)
 
-Texture3D<float4> Velocity0 : register(t0);
-Texture3D<float4> Velocity1 : register(t1);
-Texture3D<float4> Velocity2 : register(t2);
-Texture3D<float4> Velocity3 : register(t3);
-Texture3D<uint> Occupancy0 : register(t4);
-Texture3D<uint> Occupancy1 : register(t5);
-Texture3D<uint> Occupancy2 : register(t6);
-Texture3D<uint> Occupancy3 : register(t7);
 RWTexture3D<float> PressureOutput0 : register(u0);
 RWTexture3D<float> PressureOutput1 : register(u1);
 RWTexture3D<float> PressureOutput2 : register(u2);
@@ -31,30 +24,12 @@ static const int3 Axis[3] = { int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 1) };
 
 float3 LoadVelocity(int3 cell)
 {
-	float3 value = 0;
-	if (Cascade == 0)
-		value = Velocity0.Load(int4(cell, 0)).xyz;
-	else if (Cascade == 1)
-		value = Velocity1.Load(int4(cell, 0)).xyz;
-	else if (Cascade == 2)
-		value = Velocity2.Load(int4(cell, 0)).xyz;
-	else
-		value = Velocity3.Load(int4(cell, 0)).xyz;
-	return value;
+	return LoadCascadeVelocity(Cascade, cell);
 }
 
 bool LoadSolid(int3 cell)
 {
-	bool value = false;
-	if (Cascade == 0)
-		value = Occupancy0.Load(int4(cell, 0)) != 0;
-	else if (Cascade == 1)
-		value = Occupancy1.Load(int4(cell, 0)) != 0;
-	else if (Cascade == 2)
-		value = Occupancy2.Load(int4(cell, 0)) != 0;
-	else
-		value = Occupancy3.Load(int4(cell, 0)) != 0;
-	return value;
+	return LoadCascadeSolid(Cascade, cell);
 }
 
 void StoreCell(uint3 cell, float pressure, float4 velocity)
@@ -164,14 +139,7 @@ void WriteCell(uint bank, CellData data)
 
 void SolveLocal(uint lane, bool polynomial)
 {
-	if (Cascade == 0)
-		Velocity0.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else if (Cascade == 1)
-		Velocity1.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else if (Cascade == 2)
-		Velocity2.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
-	else
-		Velocity3.GetDimensions(Dimensions.x, Dimensions.y, Dimensions.z);
+	Dimensions = CascadeVelocityDimensions(Cascade);
 	if (Dimensions.x * Dimensions.y * Dimensions.z > 4096)
 		return;
 	CellData a = InitializeCell(lane), b = InitializeCell(lane + 1024);

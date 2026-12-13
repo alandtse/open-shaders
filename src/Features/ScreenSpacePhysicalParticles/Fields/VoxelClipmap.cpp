@@ -108,9 +108,9 @@ namespace ScreenSpacePhysicalParticles
 		DX::ThrowIfFailed(globals::d3d::device->CreateTexture3D(&desc, nullptr, texture.put()));
 		DX::ThrowIfFailed(globals::d3d::device->CreateShaderResourceView(texture.get(), nullptr, srv.put()));
 		DX::ThrowIfFailed(globals::d3d::device->CreateUnorderedAccessView(texture.get(), nullptr, uav.put()));
-		Util::SetResourceName(texture.get(), "SSPP::VoxelOccupancy%u", a_index);
-		Util::SetResourceName(srv.get(), "SSPP::VoxelOccupancySRV%u", a_index);
-		Util::SetResourceName(uav.get(), "SSPP::VoxelOccupancyUAV%u", a_index);
+		Util::SetResourceName(texture.get(), "SSPP::VoxelOccupancy[%u]", a_index);
+		Util::SetResourceName(srv.get(), "SSPP::VoxelOccupancy[%u] SRV", a_index);
+		Util::SetResourceName(uav.get(), "SSPP::VoxelOccupancy[%u] UAV", a_index);
 		textures[a_index] = std::move(texture);
 		srvs[a_index] = std::move(srv);
 		uavs[a_index] = std::move(uav);
@@ -137,7 +137,6 @@ namespace ScreenSpacePhysicalParticles
 		constants.heightCenter = height.Center();
 		constants.heightHalfExtent = height.HalfExtent();
 		constants.heightTexelSize = height.TexelSize();
-		boundarySources = constants.sceneAvailable | (constants.heightAvailable << 1U);
 		NormalizeSettings();
 		auto* context = globals::d3d::context;
 		ID3D11ShaderResourceView* nullSRVs[8]{};
@@ -182,7 +181,6 @@ namespace ScreenSpacePhysicalParticles
 
 	void VoxelClipmap::Reset() noexcept
 	{
-		boundarySources = 0;
 		ready = false;
 		cascadeStats = {};
 		++revision;

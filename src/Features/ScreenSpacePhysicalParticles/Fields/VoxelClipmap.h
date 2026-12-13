@@ -72,8 +72,6 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] std::uint64_t Revision() const noexcept { return revision; }
 		/** @brief Frame of the most recent boundary recapture. */
 		[[nodiscard]] std::uint32_t LastBoundaryFrame() const noexcept { return lastCaptureFrames[0]; }
-		/** @brief Number of geometry sources written by the last recapture. */
-		[[nodiscard]] std::uint32_t BoundarySources() const noexcept { return boundarySources; }
 		/** @brief Per-cascade capture counters for the diagnostics page. */
 		[[nodiscard]] const CaptureStats& CascadeDiagnostics(std::uint32_t a_index) const noexcept { return cascadeStats[a_index]; }
 		/** @brief Bytes one cascade's occupancy volume occupies. */
@@ -135,7 +133,6 @@ namespace ScreenSpacePhysicalParticles
 		winrt::com_ptr<ID3D11DepthStencilState> debugDepthState;
 		winrt::com_ptr<ID3D11BlendState> debugBlendState;
 		std::uint64_t revision{};
-		std::uint32_t boundarySources{};
 		std::array<CaptureStats, kCascadeCount> cascadeStats{};
 		bool ready{};
 	};
