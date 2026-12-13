@@ -5,7 +5,7 @@
 
 // Height textures store world Z, missing texels are < -90000, and texture +Y points along world -Y.
 static const float SSPP_MISSING_HEIGHT = -90000.0f;
-static const float SSPP_HEIGHT_FIELD_CONTACT_EPSILON = 0.05f;
+static const float SSPP_HEIGHT_FIELD_CONTACT_EPSILON = EPSILON_CONTACT_PLANE;
 
 float SSPP_LimitedHeightFieldSlope(float negativeHeight, float height, float positiveHeight)
 {

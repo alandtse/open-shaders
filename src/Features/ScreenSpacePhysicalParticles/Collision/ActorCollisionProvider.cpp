@@ -1,6 +1,7 @@
 #include "ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Utils/ActorUtils.h"
+#include "Utils/CapsuleFit.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 
@@ -8,7 +9,6 @@
 #include "Globals.h"
 #include "Utils/D3D.h"
 #include "Utils/VersionedRelocation.h"
-#include <chrono>
 
 #include <algorithm>
 #include <cfloat>
@@ -23,6 +23,7 @@ namespace ScreenSpacePhysicalParticles
 	namespace
 	{
 		constexpr float kMaximumCapsuleTeleportUnits = 128.0F;
+		constexpr float kMaximumCapsuleRadiusChangeUnits = 1.0F;
 	}
 
 	ActorCollisionProvider& ActorCollisionProvider::GetSingleton() noexcept
@@ -113,13 +114,13 @@ namespace ScreenSpacePhysicalParticles
 			const auto values = Util::ToArray(v);
 			return RE::NiPoint3{ values[0], values[1], values[2] };
 		};
-		RE::BSVisit::TraverseScenegraphObjects(entry.root.get(), [&](RE::NiAVObject* bone) {
+		Util::TraverseCollision(entry.root.get(), [&](RE::bhkNiCollisionObject* collision) {
 			using Control = RE::BSVisit::BSVisitControl;
-			auto* collision = bone->collisionObject ? bone->collisionObject->AsBhkNiCollisionObject() : nullptr;
+			auto* bone = collision->sceneObject;
 			// Exclude attachment collision objects so replaceable equipped weapons are not cached as skeleton bones.
-			if (!collision || !collision->AsBhkBlendCollisionObject() || collision->AsBhkAttachmentCollisionObject())
+			if (!bone || !collision->AsBhkBlendCollisionObject() || collision->AsBhkAttachmentCollisionObject())
 				return Control::kContinue;
-			auto* wrapper = collision && collision->body ? collision->body->AsBhkRigidBody() : nullptr;
+			auto* wrapper = collision->body ? collision->body->AsBhkRigidBody() : nullptr;
 			auto* body = wrapper ? wrapper->GetRigidBody() : nullptr;
 			const auto* shape = body ? body->GetShape() : nullptr;
 			if (!shape || bone->AsGeometry())
@@ -149,16 +150,16 @@ namespace ScreenSpacePhysicalParticles
 				const auto lo = point(bounds.min) * unit, hi = point(bounds.max) * unit;
 				const auto half = (hi - lo) * .5F;
 				capsule.a = capsule.b = (hi + lo) * .5F;
-				const unsigned axis = half.x > half.y ? (half.x > half.z ? 0 : 2) : (half.y > half.z ? 1 : 2);
 				const float dimensions[]{ half.x, half.y, half.z };
-				capsule.radius = std::hypot(dimensions[(axis + 1) % 3], dimensions[(axis + 2) % 3]);
+				const auto fit = Util::FitBoxCapsule(dimensions, Util::BoxCapsuleRadius::kHypotenuseOfOtherHalves);
+				capsule.radius = fit.radius;
 				RE::NiPoint3 extent{};
-				if (axis == 0)
-					extent.x = dimensions[axis];
-				if (axis == 1)
-					extent.y = dimensions[axis];
-				if (axis == 2)
-					extent.z = dimensions[axis];
+				if (fit.axis == 0)
+					extent.x = fit.reach;
+				if (fit.axis == 1)
+					extent.y = fit.reach;
+				if (fit.axis == 2)
+					extent.z = fit.reach;
 				capsule.a -= extent;
 				capsule.b += extent;
 				++entry.approximatedShapes;
@@ -231,12 +232,13 @@ namespace ScreenSpacePhysicalParticles
 
 	void ActorCollisionProvider::CaptureGameThreadSnapshot()
 	{
+		std::lock_guard<std::mutex> lock(inspectionMutex);
 		if (!samplingRequired.load(std::memory_order_acquire) || !globals::features::screenSpacePhysicalParticles.IsEnabled()) {
 			history = {};
 			residentHandles = {};
 			return;
 		}
-		const auto started = std::chrono::steady_clock::now();
+		const double started = Util::GetNowSecs();
 		Snapshot snapshot;
 		snapshot.generation = samplingGeneration.load(std::memory_order_acquire);
 		snapshot.sequence = ++nextSequence;
@@ -250,8 +252,6 @@ namespace ScreenSpacePhysicalParticles
 			return;
 		auto* player = globals::game::player;
 		const float dt = ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
-		simulationTime += std::clamp(dt, 0.0F, 0.1F);
-		snapshot.time = simulationTime;
 		const auto limits = selectionLimits.load(std::memory_order_acquire);
 		const auto residentLimit = std::clamp(limits.residentActors, 1, static_cast<int>(kResidentActors));
 		const auto limit = std::clamp(limits.collidingActors, 1, std::min(residentLimit, static_cast<int>(kMaximumActors)));
@@ -269,12 +269,11 @@ namespace ScreenSpacePhysicalParticles
 		}
 		const auto emptyResident = [&]() { return std::find_if(retained.begin() + 1, retained.begin() + residentLimit, [](const auto& actor) { return !actor; }); };
 		if (emptyResident() != retained.begin() + residentLimit)
-			if (auto* lists = RE::ProcessLists::GetSingleton())
-				lists->ForEachHighActor([&](RE::Actor* actor) {
-					if (eligible(actor, limits.residentRadius) && std::ranges::none_of(retained, [&](const auto& p) { return p.get() == actor; }))
-						emptyResident()->reset(actor);
-					return emptyResident() == retained.begin() + residentLimit ? RE::BSContainer::ForEachResult::kStop : RE::BSContainer::ForEachResult::kContinue;
-				});
+			Util::ForEachLoadedActorWhile([&](RE::Actor* actor) {
+				if (eligible(actor, limits.residentRadius) && std::ranges::none_of(retained, [&](const auto& p) { return p.get() == actor; }))
+					emptyResident()->reset(actor);
+				return emptyResident() != retained.begin() + residentLimit;
+			});
 		residentHandles = {};
 		for (int i = 0; i < residentLimit; ++i)
 			if (retained[i]) {
@@ -367,7 +366,7 @@ namespace ScreenSpacePhysicalParticles
 					const auto& old = previous->actor.capsules[index];
 					const RE::NiPoint3 pa{ old.pointA.x, old.pointA.y, old.pointA.z }, pb{ old.pointB.x, old.pointB.y, old.pointB.z };
 					if ((a - pa).SqrLength() < kMaximumCapsuleTeleportUnits * kMaximumCapsuleTeleportUnits &&
-						(b - pb).SqrLength() < kMaximumCapsuleTeleportUnits * kMaximumCapsuleTeleportUnits && std::abs(old.radius - radius) < 1) {
+						(b - pb).SqrLength() < kMaximumCapsuleTeleportUnits * kMaximumCapsuleTeleportUnits && std::abs(old.radius - radius) < kMaximumCapsuleRadiusChangeUnits) {
 						capsule.previousA = old.pointA;
 						capsule.previousB = old.pointB;
 						capsule.inverseDelta = 1.0F / dt;
@@ -417,7 +416,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 
 		history = std::move(nextHistory);
-		preparationMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		preparationMs = (Util::GetNowSecs() - started) * 1000.0;
 		preparationSamples[preparationSampleIndex++ % preparationSamples.size()] = preparationMs;
 		preparationSampleCount = std::min(preparationSampleCount + 1, static_cast<std::uint32_t>(preparationSamples.size()));
 		if (!samplingRequired.load(std::memory_order_acquire) || snapshot.generation != samplingGeneration.load(std::memory_order_acquire))
@@ -427,8 +426,16 @@ namespace ScreenSpacePhysicalParticles
 
 	nlohmann::json ActorCollisionProvider::Inspect() const
 	{
+		InspectionData data;
+		{
+			std::lock_guard<std::mutex> lock(inspectionMutex);
+			data.history = history;
+			data.preparationMs = preparationMs;
+			data.preparationSamples = preparationSamples;
+			data.preparationSampleCount = preparationSampleCount;
+		}
 		auto actorRows = nlohmann::json::array();
-		for (const auto& old : history) {
+		for (const auto& old : data.history) {
 			auto actor = old.handle.get();
 			if (!actor || !old.root || actor->Get3D(false) != old.root.get())
 				continue;
@@ -468,15 +475,15 @@ namespace ScreenSpacePhysicalParticles
 				capsuleRows.push_back({ { "a", { capsule.pointA.x, capsule.pointA.y, capsule.pointA.z } }, { "b", { capsule.pointB.x, capsule.pointB.y, capsule.pointB.z } }, { "radius", capsule.radius }, { "inverseDelta", capsule.inverseDelta },
 					{ "bone", bone ? bone->name.c_str() : "" }, { "collisionType", bone && bone->collisionObject ? bone->collisionObject->GetRTTI()->GetName() : "" } });
 			}
-			actorRows.push_back({ { "handle", old.actor.identity }, { "formID", actor->GetFormID() }, { "slot", &old - history.data() }, { "name", actor->GetName() }, { "nativeColliders", old.nativeCapsules }, { "approximatedShapes", old.approximatedShapes }, { "droppedColliders", old.nativeCapsules > kVolumesPerActor ? old.nativeCapsules - kVolumesPerActor : 0 }, { "capsuleCount", old.actor.capsuleCount }, { "capsuleSource", old.nativeCapsules ? "skeleton" : old.bones.empty() ? "bounds-fallback" :
-																																																																																																																									"humanoid-fallback" },
+			actorRows.push_back({ { "handle", old.actor.identity }, { "formID", actor->GetFormID() }, { "slot", &old - data.history.data() }, { "name", actor->GetName() }, { "nativeColliders", old.nativeCapsules }, { "approximatedShapes", old.approximatedShapes }, { "droppedColliders", old.nativeCapsules > kVolumesPerActor ? old.nativeCapsules - kVolumesPerActor : 0 }, { "capsuleCount", old.actor.capsuleCount }, { "capsuleSource", old.nativeCapsules ? "skeleton" : old.bones.empty() ? "bounds-fallback" :
+																																																																																																																										 "humanoid-fallback" },
 				{ "capsules", capsuleRows }, { "meshes", meshes } });
 		}
-		std::vector<double> timings(preparationSamples.begin(), preparationSamples.begin() + preparationSampleCount);
+		std::vector<double> timings(data.preparationSamples.begin(), data.preparationSamples.begin() + data.preparationSampleCount);
 		std::ranges::sort(timings);
 		double total = 0;
 		for (double value : timings) total += value;
-		return { { "preparationMs", preparationMs }, { "preparation", { { "samples", timings.size() }, { "avgMs", timings.empty() ? 0 : total / timings.size() }, { "p95Ms", Util::Percentile<double>(timings, .95) }, { "p99Ms", Util::Percentile<double>(timings, .99) } } }, { "actors", actorRows } };
+		return { { "preparationMs", data.preparationMs }, { "preparation", { { "samples", timings.size() }, { "avgMs", timings.empty() ? 0 : total / timings.size() }, { "p95Ms", Util::Percentile<double>(timings, .95) }, { "p99Ms", Util::Percentile<double>(timings, .99) } } }, { "actors", actorRows } };
 	}
 
 	void ActorCollisionProvider::PublishGameThreadSnapshot(Snapshot&& a_snapshot) noexcept

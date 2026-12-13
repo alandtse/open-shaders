@@ -5,7 +5,6 @@
 #include <deque>
 #include <efsw/efsw.hpp>
 #include <functional>
-#include <future>
 #include <map>
 #include <optional>
 #include <span>

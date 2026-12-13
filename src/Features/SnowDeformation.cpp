@@ -243,7 +243,7 @@ namespace
 		float OverlayTexelSize = 0.0f;
 		float2 FineOrigin{};
 		uint32_t OverlayDimension = 0;
-		float MissingHeight = -100000.0f;
+		float MissingHeight = Feature::HeightFieldOverlayContext{}.missingHeight;
 	};
 	STATIC_ASSERT_ALIGNAS_16(HeightOverlayParams);
 
@@ -4093,6 +4093,7 @@ void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a
 	DrawParams params{};
 	PopulateFieldDrawParams(params, 1.0f, false);
 	drawConstants->Update(params);
+	boundCamera.valid = false;
 
 	HeightOverlayParams overlayParams{};
 	overlayParams.OverlayCenter = float2{ a_context.centerX, a_context.centerY };

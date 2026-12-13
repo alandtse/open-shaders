@@ -1,6 +1,5 @@
 #pragma once
 
-#include "WeaponForceSource.h"
 #include "WindField.h"
 
 #include <atomic>
@@ -36,8 +35,6 @@ namespace ScreenSpacePhysicalParticles
 		json SaveSettings() const;
 		/** @brief Restores every field setting to its default. */
 		void RestoreDefaults();
-		/** @brief Read-only access to the boundary clipmap. */
-		const VoxelClipmap& Voxels() const noexcept { return voxels; }
 
 	private:
 		void DrawWindSourcesPage();
@@ -50,7 +47,6 @@ namespace ScreenSpacePhysicalParticles
 		void UpdateAmbientWind(const RE::TESObjectCELL& a_cell);
 
 		VoxelClipmap voxels;
-		WeaponForceSource weapons;
 		WindField::EmitterHandle debugEmitter{};
 		std::atomic_bool resetPending{};
 		std::uint32_t worldKey{};

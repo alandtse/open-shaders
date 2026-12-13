@@ -14,6 +14,11 @@ namespace VegetationMotion
 		return masks.x == 0.0 && masks.y == Marker;
 	}
 
+	bool InMarkerRange(float3 position)
+	{
+		return dot(position, position) < Range * Range;
+	}
+
 	float3 PredictDelta(float3 position, float clipW, float2 motion)
 	{
 		float4 current = float4(position - FrameBuffer::CameraPosAdjust[0].xyz, 1);

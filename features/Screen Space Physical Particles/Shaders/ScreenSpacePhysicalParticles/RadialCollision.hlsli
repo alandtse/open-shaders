@@ -2,20 +2,9 @@
 #define SSPP_RADIAL_COLLISION_INCLUDED
 
 #include "Common/Math.hlsli"
+#include "ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 
 // Consumers supply RadialDepth (world-unit first-hit distance), RadialDepthAvailable, RadialOrigin, and RadialRange.
-static const float3 RadialForward[6] = {
-	float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0),
-	float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)
-};
-static const float3 RadialRight[6] = {
-	float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0),
-	float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0)
-};
-static const float3 RadialUp[6] = {
-	float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1),
-	float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0)
-};
 
 float3 RadialPosition(uint3 pixel, uint dimension, float depth)
 {
@@ -56,7 +45,7 @@ bool RadialNormal(uint3 pixel, float3 surface, uint dimension, out float3 normal
 {
 	normal = 0;
 	tangentSides = 0;
-	footprint = max(2.0f * length(surface - RadialOrigin) / dimension, 0.01f);
+	footprint = max(2.0f * length(surface - RadialOrigin) / dimension, EPSILON_CONTACT_THICKNESS);
 	float3 tangents[2];
 	[unroll] for (uint axis = 0; axis < 2; ++axis)
 	{
@@ -96,7 +85,7 @@ bool RadialNormal(uint3 pixel, float3 surface, uint dimension, out float3 normal
 bool RadialPlaneSupported(uint3 pixel, float3 surface, float3 normal, uint dimension,
 	float footprint, int2 tangentSides)
 {
-	float tolerance = max(0.05f, footprint * 0.25f);
+	float tolerance = max(EPSILON_CONTACT_PLANE, footprint * 0.25f);
 	[unroll] for (uint axis = 0; axis < 2; ++axis)
 	{
 		bool supported = false;
@@ -165,7 +154,7 @@ bool SweepRadial(float3 startPosition, float3 endPosition, float contactOffset,
 			normal = -normal;
 		float approach = -dot(movement, normal);
 		float startDistance = dot(startPosition - surface, normal) - max(contactOffset, 0);
-		if (approach < EPSILON_SWEEP_DISTANCE || startDistance < -0.05f || startDistance > approach)
+		if (approach < EPSILON_SWEEP_DISTANCE || startDistance < -EPSILON_CONTACT_PLANE || startDistance > approach)
 			continue;
 		float t = max(startDistance, 0) / approach;
 		float3 contact = lerp(startPosition, endPosition, t) - normal * max(contactOffset, 0);

@@ -10,7 +10,6 @@ static const uint SSPP_EXIT_RIBBON_POINT = 1u;
 
 static const uint SSPP_SIMULATION_NO_COLLISION = 0u;
 static const uint SSPP_SIMULATION_WORLD_WATER = 2u;
-static const uint SSPP_SIMULATION_WORLD_PLAYER = 3u;
 static const uint SSPP_SIMULATION_CLASS_COUNT = 4u;
 static const uint SSPP_MAX_NEWBORN_INITIALIZERS = 8u;
 static const uint SSPP_MAX_FEATURES = 32u;
@@ -25,6 +24,8 @@ static const uint SSPP_LIFECYCLE_PERSISTENT = 3u;
 static const uint SSPP_LIFECYCLE_PENDING_FREE = 4u;
 static const uint SSPP_LIFECYCLE_RECYCLING = 5u;
 static const uint SSPP_LIFECYCLE_QUARANTINED = 6u;
+
+static const float SSPP_CONTACT_ATTACHED = -4.0;
 
 static const uint SSPP_MAX_PERSISTENT_LISTS = 8u;
 static const uint SSPP_MAX_EVENT_ROUTES = 8u;
@@ -72,7 +73,6 @@ static const uint SSPP_RESPONSE_STICK = 4u;
 static const uint SSPP_RESPONSE_KILL = 5u;
 static const uint SSPP_RESPONSE_EMIT_EVENT_AND_KILL = 6u;
 static const uint SSPP_COLLISION_RULE_RESET_AGE = 1u << 0u;
-static const uint SSPP_COLLISION_RULE_REQUIRE_SETTLE = 1u << 1u;
 static const uint SSPP_COLLISION_RULE_SETTLE_NORMAL_SPEED = 1u << 2u;
 
 static const uint SSPP_DIAGNOSTIC_BURST_REQUESTS = 0u;
@@ -129,7 +129,6 @@ struct SSPPSimulationProfile
 };
 
 static const uint SSPP_QUERY_ACTOR_CAPSULES = 1u << 5u;
-static const uint SSPP_COLLISION_RULE_INCOMING_SETTLE = 1u << 4u;
 static const uint SSPP_COLLISION_RULE_BOUNCE_UNPAINTABLE = 1u << 5u;
 
 struct SSPPCollisionRule
@@ -137,7 +136,7 @@ struct SSPPCollisionRule
 	uint Response;
 	uint DestinationListID;
 	uint NextSimulationProfileID;
-	uint NextRenderClassID;
+	uint RenderClassIDPad;
 
 	uint EventRoute;
 	uint EventPayloadID;
@@ -415,6 +414,19 @@ float3 SSPPSafeNormalize(float3 value, float3 fallback)
 {
 	float lengthSquared = dot(value, value);
 	return lengthSquared > EPSILON_DIVISION_FINE ? value * rsqrt(lengthSquared) : fallback;
+}
+
+bool SSPPReferenceInRange(SSPPParticleReference reference)
+{
+	return reference.ParticleID < SSPPCapacity && reference.SlotGeneration != 0u;
+}
+
+bool SSPPParticleIsStale(SSPPParticleReference reference, uint4 metadata, SSPPParticleAuxState auxiliary)
+{
+	return metadata.w != reference.SlotGeneration ||
+	       auxiliary.LifecyclePhase == SSPP_LIFECYCLE_FREE ||
+	       auxiliary.LifecyclePhase == SSPP_LIFECYCLE_RECYCLING ||
+	       auxiliary.LifecyclePhase == SSPP_LIFECYCLE_QUARANTINED;
 }
 
 uint SSPPListAddress(uint listID, uint listIndex)

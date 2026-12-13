@@ -74,9 +74,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	enum class CollisionRuleFlags : std::uint32_t
 	{
 		kResetAge = 1U << 0U,
-		kRequireSettle = 1U << 1U,
 		kSettleNormalSpeed = 1U << 2U,
-		kIncomingSettle = 1U << 4U,
 		kBounceUnpaintable = 1U << 5U
 	};
 
@@ -142,10 +140,9 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	enum class SpawnPlacement : std::uint32_t
 	{
-		kDirect,
-		kProjectToWorldSolid,
-		kProjectToWater,
-		kFeatureCustom
+		kDirect = 0,
+		kProjectToWorldSolid = 1,
+		kFeatureCustom = 3
 	};
 
 	enum class EmitterShape : std::uint32_t
@@ -240,7 +237,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t response{ static_cast<std::uint32_t>(CollisionResponse::kIgnore) };
 		std::uint32_t destinationListID{ kInvalidRoute };
 		std::uint32_t nextSimulationProfileID{ kInvalidRoute };
-		std::uint32_t nextRenderClassID{ kInvalidRoute };
+		std::uint32_t renderClassIDPad{};
 
 		std::uint32_t eventRoute{ kInvalidRoute };
 		std::uint32_t eventPayloadID{ kInvalidRoute };

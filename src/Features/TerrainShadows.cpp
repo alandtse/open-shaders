@@ -508,15 +508,16 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 	return true;
 }
 
+void TerrainShadows::BindShadowHeight(ID3D11DeviceContext* a_context)
+{
+	ID3D11ShaderResourceView* srv = texShadowHeight && shadowHeightValid ? texShadowHeight->srv.get() : nullptr;
+	a_context->PSSetShaderResources(60, 1, &srv);
+	a_context->CSSetShaderResources(60, 1, &srv);
+}
+
 void TerrainShadows::ReflectionsPrepass()
 {
-	if (texShadowHeight && shadowHeightValid) {
-		auto context = globals::d3d::context;
-
-		std::array<ID3D11ShaderResourceView*, 1> srvs = { texShadowHeight->srv.get() };
-		context->PSSetShaderResources(60, (uint)srvs.size(), srvs.data());
-		context->CSSetShaderResources(60, (uint)srvs.size(), srvs.data());
-	}
+	BindShadowHeight(globals::d3d::context);
 }
 
 void TerrainShadows::EarlyPrepass()
@@ -561,11 +562,6 @@ void TerrainShadows::EarlyPrepass()
 		return;
 	}
 
-	if (texShadowHeight && shadowHeightValid) {
-		auto context = globals::d3d::context;
-
-		std::array<ID3D11ShaderResourceView*, 1> srvs = { texShadowHeight->srv.get() };
-		context->PSSetShaderResources(60, (uint)srvs.size(), srvs.data());
-		context->CSSetShaderResources(60, (uint)srvs.size(), srvs.data());
-	}
+	if (texShadowHeight && shadowHeightValid)
+		BindShadowHeight(globals::d3d::context);
 }

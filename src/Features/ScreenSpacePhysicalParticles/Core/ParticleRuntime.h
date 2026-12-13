@@ -21,8 +21,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	enum class BuiltinMaintenancePolicy : std::uint32_t
 	{
 		kNone,
-		kKeepUntilLifetime,
-		kDebugWakeCycle,
+		kDebugWakeCycle = 2,
 		kResting = 4
 	};
 
@@ -59,44 +58,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t capacity{};  // zero uses the global particle capacity
 		BuiltinMaintenancePolicy builtinPolicy{ BuiltinMaintenancePolicy::kNone };
 		std::uint32_t requiredCollisionProviders{};
-	};
-
-	struct ParticleMaintenanceContext
-	{
-		ID3D11ShaderResourceView* inputReferences{};     // t0
-		ID3D11ShaderResourceView* simulationProfiles{};  // t2
-		std::uint32_t inputBase{};
-		std::uint32_t inputCounterOffset{};
-		std::uint32_t particleCapacity{};
-		ID3D11Buffer* dispatchArguments{};
-		std::uint32_t dispatchArgumentOffset{};
-		// Bind positionAge..contactData only as u0..u4; never bind matching SRVs.
-		ID3D11UnorderedAccessView* positionAge{};       // u0
-		ID3D11UnorderedAccessView* velocityLifetime{};  // u1
-		ID3D11UnorderedAccessView* appearance{};        // u2
-		ID3D11UnorderedAccessView* metadata{};          // u3
-		ID3D11UnorderedAccessView* contactData{};       // u4
-		ID3D11ShaderResourceView* auxiliaryState{};     // t8
-		ID3D11ShaderResourceView* routeDescriptors{};   // common t7
-		ID3D11UnorderedAccessView* routeArena{};        // fixed common slot u5
-		ID3D11UnorderedAccessView* counters{};          // fixed common slot u7
-		ID3D11Buffer* frameConstants{};
-		ID3D11Buffer* lifecycleConstants{};
-		std::uint32_t keepRoute{};
-		std::uint32_t freeRoute{ kFreeReturnRoute };
-		std::uint32_t dynamicRouteBase{ kDynamicRouteBase };
-		float elapsedSeconds{};
-	};
-
-	/** @brief Custom per-list maintenance that replaces the builtin policy for a persistent list. */
-	class IPersistentParticleMaintenance
-	{
-	public:
-		virtual ~IPersistentParticleMaintenance() = default;
-		/** @brief True when the owner's resources are bound and a dispatch is safe. */
-		[[nodiscard]] virtual bool IsReady() const noexcept = 0;
-		/** @brief Dispatches maintenance for one list using the runtime's bound resources. */
-		virtual void Dispatch(const ParticleMaintenanceContext& a_context) = 0;
 	};
 
 	struct GPUEventConsumerContext
@@ -387,7 +348,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		/// Registers a persistent list; returns an invalid handle on rejection.
 		[[nodiscard]] PersistentListHandle RegisterPersistentList(
 			const PersistentListDesc& a_desc,
-			IPersistentParticleMaintenance* a_maintenance = nullptr,
 			IRestingParticleInputs* a_inputs = nullptr);
 		/// Registers an event route; returns an invalid handle on rejection.
 		[[nodiscard]] EventRouteHandle RegisterGPUEventConsumer(
@@ -467,11 +427,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] bool Ready() const noexcept { return ready; }
 		/** @brief Slot count of the current pool. */
 		[[nodiscard]] std::uint32_t Capacity() const noexcept { return capacity; }
-		/** @brief Number of registered feature budget owners. */
-		[[nodiscard]] std::uint32_t RegisteredFeatureCount() const noexcept
-		{
-			return registeredFeatureCount.load(std::memory_order_acquire);
-		}
 		/** @brief Frames submitted since the last resource setup. */
 		[[nodiscard]] std::uint64_t FrameCounter() const noexcept { return frameCounter; }
 		/// Render-thread simulation time, excluding pauses and discarded time above the step limit.
@@ -734,7 +689,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		{
 			PersistentListDesc desc{};
 			std::string profilerName;
-			IPersistentParticleMaintenance* maintenance{};
 			IRestingParticleInputs* restingInputs{};
 			std::uint32_t generation{};
 			std::uint32_t currentArena{};
@@ -868,6 +822,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void RefreshCollisionProviderConfiguration() noexcept;
 		[[nodiscard]] std::uint32_t CollisionProvidersForTemplate(
 			ParticleTemplateID a_template) const noexcept;
+		[[nodiscard]] std::uint32_t EmitterCollisionProviderMask(
+			const EmitterDesc& a_desc) const noexcept;
 		void RecordCollisionProviderActivity(std::uint32_t a_mask) noexcept;
 		[[nodiscard]] std::uint32_t CollisionProviderActivityEpoch() const noexcept;
 		void ReconcileCollisionProviders(

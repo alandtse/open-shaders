@@ -46,16 +46,13 @@ groupshared uint GroupFeatureCounts[SSPP_MAX_FEATURES];
 
 	if (returnIndex < returnCount) {
 		reference = InputRouteArena[descriptor.BaseOffset + returnIndex];
-		if (reference.ParticleID >= SSPPCapacity || reference.SlotGeneration == 0u) {
+		if (!SSPPReferenceInRange(reference)) {
 			InterlockedAdd(GroupStaleReferences, 1u);
 		} else {
 			particleID = reference.ParticleID;
 			uint4 metadata = ParticleMetadata[particleID];
 			auxiliary = ParticleAuxiliaryState[particleID];
-			if (metadata.w != reference.SlotGeneration ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_FREE ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_RECYCLING ||
-				auxiliary.LifecyclePhase == SSPP_LIFECYCLE_QUARANTINED) {
+			if (SSPPParticleIsStale(reference, metadata, auxiliary)) {
 				InterlockedAdd(GroupStaleReferences, 1u);
 			} else {
 				bool claimed;

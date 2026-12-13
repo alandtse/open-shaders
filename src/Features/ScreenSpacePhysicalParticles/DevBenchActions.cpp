@@ -1,7 +1,6 @@
 #include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
-#include "Features/ScreenSpacePhysicalParticles/Fields/GameForceSources.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
@@ -42,9 +41,7 @@ namespace
 		json collision{ { "radialDepth", { { "ready", radial.Ready() }, { "geometry", radial.CapturedGeometryCount() }, { "terrain", radial.CapturedTerrainCount() }, { "static", radial.CapturedStaticCount() }, { "lastCaptureFrame", radial.LastCaptureFrame() } } },
 			{ "actorCapsules", { { "ready", player.Ready() }, { "count", player.Count() } } } };
 		const auto& wind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton();
-		const auto forces = ScreenSpacePhysicalParticles::GameForceSources::GetSingleton().Counters();
-		json hooks{ { "nativeWind", { { "available", wind.Available() }, { "attachedSystems", wind.attachedSystems.load(std::memory_order_relaxed) } } },
-			{ "forceSources", { { "wakes", forces.wakes }, { "dropped", forces.dropped } } } };
+		json hooks{ { "nativeWind", { { "available", wind.Available() }, { "attachedSystems", wind.attachedSystems.load(std::memory_order_relaxed) } } } };
 		return json{ { "ready", runtime.Ready() },
 			{ "profilerSlotRefusals", globals::profiler ? globals::profiler->GetSlotRefusals() : 0U },
 			{ "sampledFrame", d.sampledFrame },

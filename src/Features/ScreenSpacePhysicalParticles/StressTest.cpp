@@ -12,7 +12,6 @@
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -870,10 +869,10 @@ namespace
 	{
 		if (!stressTest.running)
 			return;
-		const auto started = std::chrono::steady_clock::now();
+		const double started = Util::GetNowSecs();
 		ObserveStressDiagnostics(a_runtime);
 		ObserveStressTimings();
-		const auto elapsed = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+		const auto elapsed = static_cast<float>((Util::GetNowSecs() - started) * 1000.0);
 		stressTest.collectionCpuMs.push_back(elapsed);
 		if (stressTest.finishAfterFrame)
 			EndStressTest(a_runtime, "completed");

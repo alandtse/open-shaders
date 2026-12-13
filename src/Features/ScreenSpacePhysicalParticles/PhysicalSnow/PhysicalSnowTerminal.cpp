@@ -9,27 +9,34 @@
 
 namespace
 {
+	constexpr std::uint32_t kIndirectArgumentCount = 8U;
+	constexpr std::uint32_t kInitialIndirectArgs[kIndirectArgumentCount]{ 4U, 0U, 0U, 0U, 0U, 1U, 1U, 0U };
+	constexpr std::uint32_t kStoragePageRecords = 4096U;
+	constexpr double kSettledRecordHeadroomSeconds = 0.5;
+	constexpr double kMinimumSettledRecords = 256.0;
+	constexpr float kSolidUpdateIntervalSeconds = 0.25F;
+	constexpr float kMaximumUpdateDeltaSeconds = 0.25F;
+
 	struct SnowRecord
 	{
 		float4 positionBirth, normalLifetime, appearance;
 	};
 	static_assert(sizeof(SnowRecord) == 48);
 
-	std::unique_ptr<Buffer> MakeSnowBuffer(std::uint32_t a_count, bool a_arguments = false)
+	std::unique_ptr<Buffer> MakeSnowBuffer(std::uint32_t a_count, bool a_arguments, const char* a_name)
 	{
 		auto desc = StructuredBufferDesc<SnowRecord>(a_count, true, false);
-		const std::uint32_t initial[]{ 4, 0, 0, 0, 0, 1, 1, 0 };
-		D3D11_SUBRESOURCE_DATA data{ initial, 0, 0 };
+		D3D11_SUBRESOURCE_DATA data{ kInitialIndirectArgs, 0, 0 };
 		if (a_arguments) {
-			desc.ByteWidth = sizeof(initial);
+			desc.ByteWidth = sizeof(kInitialIndirectArgs);
 			desc.StructureByteStride = 0;
 			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
 		}
-		auto result = std::make_unique<Buffer>(desc, a_arguments ? &data : nullptr, "PhysicalSnow::Terminal");
+		auto result = std::make_unique<Buffer>(desc, a_arguments ? &data : nullptr, a_name);
 		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = a_arguments ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
 		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-		srv.BufferEx.NumElements = a_arguments ? 8 : a_count;
+		srv.BufferEx.NumElements = a_arguments ? kIndirectArgumentCount : a_count;
 		srv.BufferEx.Flags = a_arguments ? D3D11_BUFFEREX_SRV_FLAG_RAW : 0;
 		result->CreateSRV(srv);
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
@@ -55,9 +62,9 @@ bool PhysicalSnow::TerminalStorage::EnsureResources()
 	std::array<std::uint32_t, 2> requested{};
 	const float lifetimes[]{ owner.activeSettings.solidFadeLifetime, owner.activeSettings.meltLifetime };
 	for (unsigned kind = 0; kind < requested.size(); ++kind) {
-		const double demand = owner.settings.maximumParticles + std::ceil(double(owner.SnowfallRate()) * (lifetimes[kind] + .5)) + 256;
+		const double demand = owner.settings.maximumParticles + std::ceil(double(owner.SnowfallRate()) * (lifetimes[kind] + kSettledRecordHeadroomSeconds)) + kMinimumSettledRecords;
 		const auto required = static_cast<std::uint32_t>(std::min(demand, double(owner.settings.maximumSettledParticles)));
-		requested[kind] = (required + 4095U) & ~4095U;
+		requested[kind] = (required + kStoragePageRecords - 1U) & ~(kStoragePageRecords - 1U);
 	}
 	if (allocationFailed && requested == failedRequest)
 		return false;
@@ -67,7 +74,7 @@ bool PhysicalSnow::TerminalStorage::EnsureResources()
 		if (!waterInputs)
 			waterInputs = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ScreenSpacePhysicalParticles::Core::RestingInputs>(), "PhysicalSnow::WaterCB");
 		if (!workArgs)
-			workArgs = MakeSnowBuffer(8, true);
+			workArgs = MakeSnowBuffer(kIndirectArgumentCount, true, "PhysicalSnow::WorkArgs");
 		if (!rippleSampler) {
 			D3D11_SAMPLER_DESC sampler{};
 			sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -91,8 +98,8 @@ bool PhysicalSnow::TerminalStorage::EnsureResources()
 			const auto capacity = requested[kind];
 			Pool replacement;
 			for (auto i = 0; i < 2; ++i) {
-				replacement.data[i] = MakeSnowBuffer(capacity);
-				replacement.args[i] = MakeSnowBuffer(8, true);
+				replacement.data[i] = MakeSnowBuffer(capacity, false, kind ? "PhysicalSnow::WaterData" : "PhysicalSnow::SolidData");
+				replacement.args[i] = MakeSnowBuffer(kIndirectArgumentCount, true, kind ? "PhysicalSnow::WaterArgs" : "PhysicalSnow::SolidArgs");
 			}
 			if (pool.capacity && capacity > pool.capacity) {
 				D3D11_BOX box{ 0, 0, 0, pool.data[pool.front]->desc.ByteWidth, 1, 1 };
@@ -151,7 +158,7 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 		return;
 	auto* context = globals::d3d::context;
 	const float now = globals::state->timer;
-	Constants cb{ now, std::clamp(now - lastUpdate, 0.0F, 0.25F), 0, 0,
+	Constants cb{ now, std::clamp(now - lastUpdate, 0.0F, kMaximumUpdateDeltaSeconds), 0, 0,
 		owner.activeSettings.solidFadeLifetime, owner.activeSettings.meltLifetime, pools[0].capacity, pools[1].capacity };
 	lastUpdate = now;
 	const auto ripples = ScreenSpacePhysicalParticles::GetWaterRipples();
@@ -161,14 +168,15 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 	water.waterAvailable = height.WaterReady();
 	water.waterMapping = float4{ height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
 	water.flowSpeed = owner.activeSettings.waterFlowSpeed;
-	globals::features::unifiedWater.GetFlowmapMapping(water.flowMapping.x, water.flowMapping.y, water.flowMapping.z, water.flowMapping.w);
+	if (globals::features::unifiedWater.loaded)
+		globals::features::unifiedWater.GetFlowmapMapping(water.flowMapping.x, water.flowMapping.y, water.flowMapping.z, water.flowMapping.w);
 	waterInputs->Update(water);
 	ID3D11Buffer* waterCB = waterInputs->CB();
 	context->CSSetConstantBuffers(4, 1, &waterCB);
 	for (std::uint32_t kind = 0; kind < 2; ++kind) {
 		{
 			CS_GPU_PASS_SELECT(kind, "PhysicalSnow::WaterMelt", "PhysicalSnow::SolidReclaim");
-			if (kind || now - lastSolidUpdate >= 0.25F) {
+			if (kind || now - lastSolidUpdate >= kSolidUpdateIntervalSeconds) {
 				auto& pool = pools[kind];
 				const auto back = 1U - pool.front;
 				cb.water = kind;
@@ -184,7 +192,8 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 				context->Dispatch(1, 1, 1);
 				ID3D11UnorderedAccessView* nullView{};
 				context->CSSetUnorderedAccessViews(2, 1, &nullView, nullptr);
-				ID3D11ShaderResourceView* waterViews[]{ height.WaterSRV(), globals::features::unifiedWater.GetFlowmapSRV(), ripples.view };
+				ID3D11ShaderResourceView* flowmap = globals::features::unifiedWater.loaded ? globals::features::unifiedWater.GetFlowmapSRV() : nullptr;
+				ID3D11ShaderResourceView* waterViews[]{ height.WaterSRV(), flowmap, ripples.view };
 				context->CSSetShaderResources(4, 3, waterViews);
 				auto* sampler = rippleSampler.get();
 				context->CSSetSamplers(1, 1, &sampler);
