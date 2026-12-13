@@ -129,15 +129,9 @@ namespace ScreenSpacePhysicalParticles
 		localProjectionShader = nullptr;
 	}
 
-	void WindField::SetAmbientWind(float3 a_velocity) noexcept
+	void WindField::SetAmbientWindEnabled(bool a_enabled) noexcept
 	{
-		ambientVelocity = ValidSource({}, a_velocity, 1.0F) ? a_velocity : float3{};
-	}
-
-	void WindField::SetCoreWindScales(float a_ambientScale, float a_transientScale) noexcept
-	{
-		coreAmbientScale = std::isfinite(a_ambientScale) ? std::max(a_ambientScale, 0.0F) : 0.0F;
-		coreTransientScale = std::isfinite(a_transientScale) ? std::max(a_transientScale, 0.0F) : 0.0F;
+		ambientWindEnabled = a_enabled;
 	}
 
 	bool WindField::UsesCoreWind() noexcept
@@ -297,8 +291,7 @@ namespace ScreenSpacePhysicalParticles
 		constants.deltaTime = a_delta;
 		constants.damping = settings.velocityHalfLife > 0.0F ? std::exp2(-a_delta / settings.velocityHalfLife) : 1.0F;
 		constants.maximumSpeed = std::clamp(settings.maximumSpeed, 1.0F, 14000.0F);
-		constants.ambientVelocity = float4{ ambientVelocity.x, ambientVelocity.y, ambientVelocity.z, 0.0F };
-		constants.coreWindScales = float4{ coreAmbientScale, coreTransientScale, 0.0F, 0.0F };
+		constants.ambientWindEnabled = ambientWindEnabled ? 1U : 0U;
 		for (std::uint32_t index = 0; index < kCascadeCount; ++index) {
 			const auto& previous = cascades[index];
 			constants.previousOrigins[index] = float4{ previous.origin.x, previous.origin.y, previous.origin.z, previous.cellSize };

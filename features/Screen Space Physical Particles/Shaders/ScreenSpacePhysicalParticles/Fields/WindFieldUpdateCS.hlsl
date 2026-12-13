@@ -42,18 +42,17 @@ bool Solid(int3 cell)
 #	include "Common/WindField.hlsli"
 #	include "Common/WindUnits.hlsli"
 
-// CoreWindScales.x and .y scale core Wind's ambient and transient components.
 float3 SampleAmbientWind(float3 position)
 {
 	WindField::Components components = WindField::SampleCurrentComponents(position);
 	float3 transient = WindField::SampleCurrentTransientImpulses(position).velocity;
-	return ((components.baseAmbientVelocity + components.gustVelocity) * CoreWindScales.x + transient * CoreWindScales.y) *
+	return ((components.baseAmbientVelocity + components.gustVelocity) * AmbientWindEnabled + transient) *
 	       WindField::UnitsPerSecondPerFieldSpeed;
 }
 #else
 float3 SampleAmbientWind(float3)
 {
-	return AmbientVelocity.xyz;
+	return 0.0f;
 }
 #endif
 

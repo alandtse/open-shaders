@@ -42,7 +42,7 @@ namespace ScreenSpacePhysicalParticles
 		ParticleWind::GetSingleton().Clear();
 		voxels.Reset();
 		WindField::GetSingleton().Reset();
-		WindField::GetSingleton().SetAmbientWind({});
+		WindField::GetSingleton().SetAmbientWindEnabled(false);
 		debugEmitter = {};
 	}
 
@@ -79,24 +79,7 @@ namespace ScreenSpacePhysicalParticles
 	void EnvironmentalFields::UpdateAmbientWind(const RE::TESObjectCELL& a_cell)
 	{
 		auto& field = WindField::GetSingleton();
-		if (WindField::UsesCoreWind()) {
-			const bool outdoors = field.settings.enabled && !a_cell.IsInteriorCell();
-			const float multiplier = Util::ClampFinite(ambientWindMultiplier, 0.0F, 5.0F, 0.0F);
-			field.SetCoreWindScales(outdoors ? multiplier : 0.0F, field.settings.enabled ? multiplier : 0.0F);
-			return;
-		}
-		float3 ambientVelocity{};
-		const auto* sky = globals::game::sky;
-		if (field.settings.enabled && !a_cell.IsInteriorCell() &&
-			sky && std::isfinite(sky->windSpeed) && std::isfinite(sky->windAngle) &&
-			std::isfinite(ambientWindMaximum)) {
-			const float ambientIntensity = std::clamp(sky->windSpeed, 0.0F, 1.0F);
-			const float speed = ambientIntensity * std::clamp(ambientWindMaximum, 0.0F, 20.0F) *
-			                    std::clamp(ambientWindMultiplier, 0.0F, 5.0F) / Util::Units::GAME_UNIT_TO_M;
-			// Sky windAngle is CCW from +X, the same direction the engine moves rain and snow.
-			ambientVelocity = float3{ std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed, 0.0F };
-		}
-		field.SetAmbientWind(ambientVelocity);
+		field.SetAmbientWindEnabled(field.settings.enabled && !a_cell.IsInteriorCell());
 	}
 
 	void EnvironmentalFields::Update(float a_deltaTime)
@@ -188,42 +171,21 @@ namespace ScreenSpacePhysicalParticles
 			ImGui::EndTable();
 		}
 		static int page = 0;
-		const std::array pages{ T("feature.screen_space_physical_particles.field.wind_sources", "Wind sources"), T("feature.screen_space_physical_particles.field.simulation", "Simulation"), T("feature.screen_space_physical_particles.field.grid_boundaries", "Grid & boundaries"), T("feature.screen_space_physical_particles.field.particle_wind", "Vanilla particle wind"), UI::DeveloperPage(T("feature.screen_space_physical_particles.field.debug", "Debug")) };
+		const std::array pages{ T("feature.screen_space_physical_particles.field.simulation", "Simulation"), T("feature.screen_space_physical_particles.field.grid_boundaries", "Grid & boundaries"), T("feature.screen_space_physical_particles.field.particle_wind", "Vanilla particle wind"), UI::DeveloperPage(T("feature.screen_space_physical_particles.field.debug", "Debug")) };
 		UI::Pages("##WindSettings", page, pages);
 		if (page == 0) {
-			DrawWindSourcesPage();
-			return;
-		}
-		if (page == 1) {
 			DrawSimulationPage();
 			return;
 		}
-		if (page == 2) {
+		if (page == 1) {
 			DrawGridPage();
 			return;
 		}
-		if (page == 3) {
+		if (page == 2) {
 			DrawParticleWindPage();
 			return;
 		}
 		DrawDebugPage();
-	}
-
-	void EnvironmentalFields::DrawWindSourcesPage()
-	{
-		if (ImGui::TreeNodeEx(T("feature.screen_space_physical_particles.field.world_wind", "World wind"), ImGuiTreeNodeFlags_DefaultOpen)) {
-			const bool coreWind = WindField::UsesCoreWind();
-			if (coreWind)
-				ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.field.core_wind_sets_ambient", "The Wind feature supplies ambient speed, gusts and gameplay wind; the multiplier still scales them."));
-			{
-				auto _ = Util::DisableGuard(coreWind);
-				UI::SliderFloat(T("feature.screen_space_physical_particles.field.wind_at_full_intensity", "Wind at full intensity"), &ambientWindMaximum, 0.0F, 20.0F, "%.1f m/s", ImGuiSliderFlags_AlwaysClamp);
-				Util::AddTooltip(T("feature.screen_space_physical_particles.field.wind_speed_at_skyrim_weather_intensity_1", "Wind speed at Skyrim weather intensity 1."));
-			}
-			UI::SliderFloat(T("feature.screen_space_physical_particles.field.ambient_wind_multiplier", "Ambient wind multiplier"), &ambientWindMultiplier, 0.0F, 5.0F, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-			Util::AddTooltip(T("feature.screen_space_physical_particles.field.scales_outdoor_weather_wind", "Scales outdoor weather wind."));
-			ImGui::TreePop();
-		}
 	}
 
 	void EnvironmentalFields::DrawSimulationPage()
@@ -397,8 +359,6 @@ namespace ScreenSpacePhysicalParticles
 		debugStrength = std::clamp(a_json.value("DebugStrength", debugStrength), 0.0F, 2000.0F);
 		debugRadius = std::clamp(a_json.value("DebugRadius", debugRadius), 16.0F, 2048.0F);
 		debugPitch = std::clamp(a_json.value("DebugPitch", debugPitch), -90.0F, 90.0F);
-		ambientWindMaximum = std::clamp(a_json.value("AmbientWindMaximum", ambientWindMaximum), 0.0F, 20.0F);
-		ambientWindMultiplier = std::clamp(a_json.value("AmbientWindMultiplier", ambientWindMultiplier), 0.0F, 5.0F);
 	}
 
 	json EnvironmentalFields::SaveSettings() const
@@ -425,8 +385,6 @@ namespace ScreenSpacePhysicalParticles
 			{ "DebugStrength", debugStrength },
 			{ "DebugRadius", debugRadius },
 			{ "DebugPitch", debugPitch },
-			{ "AmbientWindMaximum", ambientWindMaximum },
-			{ "AmbientWindMultiplier", ambientWindMultiplier },
 		};
 	}
 
@@ -441,8 +399,6 @@ namespace ScreenSpacePhysicalParticles
 		debugStrength = 300.0F;
 		debugRadius = 200.0F;
 		debugPitch = 0.0F;
-		ambientWindMaximum = 8.0F;
-		ambientWindMultiplier = 1.0F;
 		Reset();
 	}
 }

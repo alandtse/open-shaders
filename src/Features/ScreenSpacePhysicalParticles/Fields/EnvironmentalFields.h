@@ -37,7 +37,6 @@ namespace ScreenSpacePhysicalParticles
 		void RestoreDefaults();
 
 	private:
-		void DrawWindSourcesPage();
 		void DrawSimulationPage();
 		void DrawGridPage();
 		void DrawParticleWindPage();
@@ -56,7 +55,5 @@ namespace ScreenSpacePhysicalParticles
 		float debugStrength{ 300.0F };
 		float debugRadius{ 200.0F };
 		float debugPitch{};
-		float ambientWindMaximum{ 8.0F };
-		float ambientWindMultiplier{ 1.0F };
 	};
 }

@@ -67,11 +67,9 @@ namespace ScreenSpacePhysicalParticles
 		void Reset();
 		/** @brief Drops the cached solver shaders so they recompile on the next update. */
 		void ClearShaderCache();
-		/** @brief Sets the wind velocity the solver relaxes toward, in game units per second. */
-		void SetAmbientWind(float3 a_velocity) noexcept;
-		/** @brief Scales core Wind's ambient and transient speeds sampled by the solver. */
-		void SetCoreWindScales(float a_ambientScale, float a_transientScale) noexcept;
-		/** @brief True when the solver samples core Wind instead of its own ambient model. */
+		/** @brief Includes core Wind's ambient and gust speeds in the solve; gameplay gusts are always sampled. */
+		void SetAmbientWindEnabled(bool a_enabled) noexcept;
+		/** @brief True when core Wind is loaded to supply the solver's wind. */
 		[[nodiscard]] static bool UsesCoreWind() noexcept;
 		/** @brief Adds a continuous force emitter; the handle is invalid when no slot is free. */
 		[[nodiscard]] EmitterHandle AddForceEmitter(const Emitter& a_emitter);
@@ -146,13 +144,11 @@ namespace ScreenSpacePhysicalParticles
 			float diffusion{};
 			float maximumSpeed{};
 			std::uint32_t previousValid{};
-			std::uint32_t padding{};
-			float4 ambientVelocity{};
-			float4 coreWindScales{};
+			std::uint32_t ambientWindEnabled{};
 		};
 		static_assert(sizeof(Source) == 32);
 		static_assert(sizeof(SamplingConstants) == 80);
-		static_assert(sizeof(SolverConstants) == 192);
+		static_assert(sizeof(SolverConstants) == 160);
 		WindField() = default;
 		~WindField();
 		void PublishMapping();
@@ -189,8 +185,7 @@ namespace ScreenSpacePhysicalParticles
 		std::uint64_t revision{};
 		float elapsed{};
 		float publishedAirDensity{};
-		float3 ambientVelocity{};
-		float coreAmbientScale{}, coreTransientScale{};
+		bool ambientWindEnabled{};
 		bool ready{};
 		bool enabledLastFrame{ true };
 	};
