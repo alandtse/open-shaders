@@ -8,9 +8,11 @@
 class SwingSuppression final
 {
 public:
-	/** @brief Tag bits for the two animation events that can announce one swing. */
+	/** @brief Tag bits for the sources that can announce one swing: two animation events, the VR swing callback and the VR power attack. */
 	static constexpr std::uint8_t kCollisionAddBit = 1;
 	static constexpr std::uint8_t kHitFrameBit = 2;
+	static constexpr std::uint8_t kVrCallbackBit = 4;
+	static constexpr std::uint8_t kVrPowerAttackBit = 8;
 
 	/** @brief True when a swing carrying a_tag at a_nowSeconds should emit an impulse for a_actor; a zero tag only resets the actor. */
 	[[nodiscard]] bool Begin(std::uint32_t a_actor, std::uint8_t a_tag, double a_nowSeconds) noexcept
