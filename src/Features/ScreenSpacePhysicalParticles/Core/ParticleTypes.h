@@ -74,6 +74,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	enum class CollisionRuleFlags : std::uint32_t
 	{
 		kResetAge = 1U << 0U,
+		kSettleNormalSpeed = 1U << 2U,
 		kBounceUnpaintable = 1U << 5U
 	};
 
@@ -140,6 +141,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	enum class SpawnPlacement : std::uint32_t
 	{
 		kDirect = 0,
+		kProjectToWorldSolid = 1,
 		kFeatureCustom = 3
 	};
 
@@ -147,6 +149,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		kPoint = 0,
 		kBox = 1,
+		kCanopy = 2,
 		// Exposed ground/overhead cylinder; shapeParameters: x=yaw (rad), y=half-angle (rad), z=inner fraction, w=outside density.
 		kViewSector = 3
 	};
@@ -312,6 +315,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		float3 boundsMin{};
 		float particlesPerSecond{};
 		float3 boundsMax{};
+		float3 crownMin{};  // Foliage extent from the drawn geometry; falls back to boundsMin/Max when no crown is found.
+		float3 crownMax{};
 		std::uint32_t priority{};
 		std::uint32_t ownerFeature{};
 		std::uint32_t payloadID{};

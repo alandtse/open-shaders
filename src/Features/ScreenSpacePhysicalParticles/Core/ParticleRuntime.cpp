@@ -1588,6 +1588,11 @@ namespace ScreenSpacePhysicalParticles::Core
 					mask |= simulationProfiles[particleTemplate.simulationProfile].queryPolicy &
 					        kAllCollisionProviders;
 				}
+				if (particleTemplate.spawnPlacement ==
+					static_cast<std::uint32_t>(SpawnPlacement::kProjectToWorldSolid)) {
+					mask |= static_cast<std::uint32_t>(CollisionQueryPolicy::kRadialDepth) |
+					        static_cast<std::uint32_t>(CollisionQueryPolicy::kSolidHeightField);
+				}
 				if (particleTemplate.lifecyclePhase ==
 						static_cast<std::uint32_t>(LifecyclePhase::kPersistent) &&
 					particleTemplate.persistentListID < kPersistentListCount) {

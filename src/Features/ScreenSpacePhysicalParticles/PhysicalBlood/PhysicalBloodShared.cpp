@@ -1,4 +1,5 @@
 #include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
+#include "Features/ScreenSpacePhysicalParticles/Utils/DeferredTargets.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SceneShadowBindings.h"
 #include "GpuPass.h"
 #include "PhysicalBlood.h"
@@ -809,15 +810,9 @@ void PhysicalBlood::DrawSharedRenderer(
 	auto* renderer = globals::game::renderer;
 	auto& targets = renderer->GetRuntimeData().renderTargets;
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	ID3D11RenderTargetView* rtvs[]{
-		Util::AsReal(targets[RE::RENDER_TARGETS::kMAIN].RTV),
-		Util::AsReal(targets[RE::RENDER_TARGETS::kMOTION_VECTOR].RTV),
-		Util::AsReal(targets[NORMALROUGHNESS].RTV), Util::AsReal(targets[ALBEDO].RTV),
-		Util::AsReal(targets[SPECULAR].RTV), Util::AsReal(targets[REFLECTANCE].RTV),
-		Util::AsReal(targets[MASKS].RTV), Util::AsReal(targets[MASKS2].RTV)
-	};
+	ID3D11RenderTargetView* rtvs[ScreenSpacePhysicalParticles::kDeferredTargetCount];
 	if (!depth.views[0] || !depth.texture || !targets[NORMALROUGHNESS].texture ||
-		std::ranges::any_of(rtvs, [](auto* target) { return target == nullptr; }))
+		!ScreenSpacePhysicalParticles::GetDeferredTargetViews(targets, RE::RENDER_TARGETS::kMAIN, rtvs))
 		return;
 	if (a_splat) {
 		auto* device = globals::d3d::device;

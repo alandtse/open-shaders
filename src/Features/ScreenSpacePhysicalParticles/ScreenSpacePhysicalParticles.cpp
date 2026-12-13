@@ -12,6 +12,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/EnvironmentalFields.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
+#include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/StressTest.h"
@@ -252,6 +253,7 @@ void ScreenSpacePhysicalParticlesFeature::SetEnabled(bool a_enabled)
 void ScreenSpacePhysicalParticlesFeature::PostPostLoad()
 {
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().InstallGameUpdateHook();
+	ScreenSpacePhysicalParticles::NativeParticles::InstallHooks();
 	ScreenSpacePhysicalParticles::ParticleWind::InstallHooks();
 	ScreenSpacePhysicalParticles::ActorCoatings::InstallHooks();
 }
@@ -359,6 +361,16 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 		a_runtime.SetupResources(requestedCapacity);
 	}
 
+	{
+		CS_GPU_PASS("SSPP::NativeParticleCollection");
+		auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton();
+		try {
+			native.Update(deltaTime > 0);
+		} catch (const std::exception& error) {
+			native.Fail();
+			logger::error("[SSPP] Native particle import disabled after a failure: {}", error.what());
+		}
+	}
 	const auto requiredProviders = a_runtime.RequiredCollisionProviders();
 
 	if ((requiredProviders & static_cast<std::uint32_t>(ScreenSpacePhysicalParticles::Core::CollisionQueryPolicy::kRadialDepth)) != 0U ||
@@ -473,6 +485,10 @@ void ScreenSpacePhysicalParticlesFeature::GameLoaded()
 	auto& particleRuntime =
 		ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	ScreenSpacePhysicalParticles::StressTest::RequestStopForGameReset();
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().StopAccepting();
+#ifdef DEVBENCH_BRIDGE_ENABLED
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().ResetExperiments();
+#endif
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().Reset();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().Reset();
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().Reset();
@@ -525,11 +541,15 @@ void ScreenSpacePhysicalParticlesFeature::DrawSettings()
 	const Util::DisableGuard disabled(!IsEnabled());
 
 	static int page = 0;
-	const std::array pages{ T("feature.screen_space_physical_particles.ui.particle_budgets", "Particle budgets"), T("feature.screen_space_physical_particles.ui.collision_captures", "Collision captures"), T("feature.screen_space_physical_particles.ui.navier_stokes_wind", "Wind field"), UI::DeveloperPage(T("feature.screen_space_physical_particles.ui.diagnostics_testing", "Diagnostics & testing")), T("feature.screen_space_physical_particles.actor_coating", "Actor Coating") };
+	const std::array pages{ T("feature.screen_space_physical_particles.ui.particle_budgets", "Particle budgets"), T("feature.screen_space_physical_particles.ui.collision_captures", "Collision captures"), T("feature.screen_space_physical_particles.ui.navier_stokes_wind", "Wind field"), UI::DeveloperPage(T("feature.screen_space_physical_particles.ui.diagnostics_testing", "Diagnostics & testing")), T("feature.screen_space_physical_particles.native_particles", "Native particles"), T("feature.screen_space_physical_particles.actor_coating", "Actor Coating") };
 	UI::Pages("##SSPPSettings", page, pages);
 	collisionPreviewsRequested = page == 1;
-	if (page == 4) {
+	if (page == 5) {
 		DrawActorCoatingPage();
+		return;
+	}
+	if (page == 4) {
+		DrawNativeParticlesPage();
 		return;
 	}
 	if (page == 2) {
@@ -547,6 +567,11 @@ void ScreenSpacePhysicalParticlesFeature::DrawSettings()
 	if (page == 1) {
 		DrawCollisionCapturesPage();
 	}
+}
+
+void ScreenSpacePhysicalParticlesFeature::DrawNativeParticlesPage()
+{
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().DrawSettings();
 }
 
 void ScreenSpacePhysicalParticlesFeature::DrawActorCoatingPage()
@@ -1400,6 +1425,9 @@ void ScreenSpacePhysicalParticlesFeature::DrawCollisionPreviews()
 void ScreenSpacePhysicalParticlesFeature::LoadSettings(json& a_json)
 {
 	SetEnabled(a_json.value("Enabled", settings.enabled));
+	auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton();
+	native.SetEnabled(a_json.value("ImportNativeParticles", false));
+	native.SetLifetimeMultiplier(a_json.value("NativeParticleLifetimeMultiplier", 1.0F));
 	settings.actorCoatingCount = std::clamp(a_json.value("ActorCoatingCount", settings.actorCoatingCount), 1, SSPP_RESIDENT_ACTORS);
 	settings.actorCollisionCount = std::clamp(a_json.value("ActorCollisionCount", settings.actorCollisionCount), 1, std::min(settings.actorCoatingCount, SSPP_ACTOR_COLLISION_ACTORS));
 	settings.actorCollisionRadius = std::clamp(a_json.value("ActorCollisionRadius", settings.actorCollisionRadius), ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax);
@@ -1429,6 +1457,8 @@ void ScreenSpacePhysicalParticlesFeature::SaveSettings(json& a_json)
 {
 	a_json = {
 		{ "Enabled", settings.enabled },
+		{ "ImportNativeParticles", ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Enabled() },
+		{ "NativeParticleLifetimeMultiplier", ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().LifetimeMultiplier() },
 		{ "ParticleCapacity", settings.particleCapacity },
 		{ "MaximumEmitterDistanceMeters", settings.maximumEmitterDistanceMeters },
 		{ "DetailedProfiling", settings.detailedProfiling },
@@ -1447,6 +1477,8 @@ void ScreenSpacePhysicalParticlesFeature::SaveSettings(json& a_json)
 
 void ScreenSpacePhysicalParticlesFeature::RestoreDefaultSettings()
 {
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetEnabled(false);
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetLifetimeMultiplier(1.0F);
 	SetEnabled(true);
 	settings = {};
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().RestoreDefaults();

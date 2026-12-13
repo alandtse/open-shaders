@@ -2,6 +2,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
+#include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Profiler.h"
@@ -15,6 +16,8 @@ namespace
 	using ScreenSpacePhysicalParticles::Core::ParticleRuntime;
 
 	constexpr std::uint32_t kMaxReorderInterval = 64;
+	// The nativeExperiment command and nativeStatus query both run on the render thread.
+	json lastNativeExperiment;
 
 	json ParticleStats()
 	{
@@ -122,5 +125,15 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 	FEATURE_QUERY("windSamples",
 		"Native particle wind samples: per system world positions, sampled grid velocity, time steps and velocity before and after each wind modifier, plus whether sampling and the directional debug force are on.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().Experiment(json::object()); });
+	FEATURE_COMMAND("nativeExperiment",
+		"Session-only native particle import experiments. Args: action (status, controls, spawn, play, stopEmission, duration, move, clear, impacts, impact). status takes details; controls takes enabled, verbose, debugQuads, measureHook, lifetimeMultiplier (0.1-10), inboxLimit (1-16384) and resetMeasurements; spawn takes a meshes-relative model (.nif), count (1-16), lifetime (0.1-30 s), scale (0.01-10), flags (0-7), position and rotationDegrees (Euler XYZ; local +Z is the spray axis); duration takes remainingSeconds (0.1-180); duration, move and stopEmission take allTestEffects to act on every active test effect; move takes delta (-512..512 per axis); play takes an optional sequence name; impacts takes a filter; impact takes formID, direction, length (1-4096) and node. spawn is capped at 16 per request and 64 active test effects. nativeStatus returns the last result as lastAction. Never saves settings.",
+		[](Feature*, const json& args) { lastNativeExperiment = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment(args); });
+	FEATURE_QUERY("nativeStatus",
+		"Native particle import admission, hook timings and asynchronous GPU counts. Args: details (bool) adds materials, native particle samples and lifetime ranges.",
+		[](const Feature*, const json& args) -> json {
+			auto status = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Experiment({ { "action", "status" }, { "details", args.value("details", false) } });
+			status["lastAction"] = lastNativeExperiment;
+			return status;
+		});
 #endif
 }

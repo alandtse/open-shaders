@@ -51,6 +51,7 @@ static const uint SSPP_TRAJECTORY_PERCENTILE_HEAVY_TAIL_COUPLED = 1u;
 static const uint SSPP_PLACEMENT_DIRECT = 0u;
 
 static const uint SSPP_EMITTER_SHAPE_BOX = 1u;
+static const uint SSPP_EMITTER_SHAPE_CANOPY = 2u;
 static const uint SSPP_EMITTER_SHAPE_VIEW_SECTOR = 3u;
 
 static const uint SSPP_COLLISION_WORLD_SOLID = 1u << 0u;
@@ -71,6 +72,7 @@ static const uint SSPP_RESPONSE_STICK = 4u;
 static const uint SSPP_RESPONSE_KILL = 5u;
 static const uint SSPP_RESPONSE_EMIT_EVENT_AND_KILL = 6u;
 static const uint SSPP_COLLISION_RULE_RESET_AGE = 1u << 0u;
+static const uint SSPP_COLLISION_RULE_SETTLE_NORMAL_SPEED = 1u << 2u;
 
 static const uint SSPP_DIAGNOSTIC_BURST_REQUESTS = 0u;
 static const uint SSPP_DIAGNOSTIC_REQUESTED_PARTICLES = 1u;

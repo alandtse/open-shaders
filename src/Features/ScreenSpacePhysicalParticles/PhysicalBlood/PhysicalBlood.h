@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "I18n/I18n.h"
+#include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
 #include "WeaponTrailCurve.h"
@@ -20,17 +21,8 @@
 /** @brief Bounds shared by the Physical Blood settings loader, saver and sliders. */
 namespace PhysicalBloodLimits
 {
-	struct Range
-	{
-		float minimum;
-		float maximum;
-	};
-
-	struct IntegerRange
-	{
-		int minimum;
-		int maximum;
-	};
+	using Range = Util::Range;
+	using IntegerRange = Util::IntegerRange;
 
 	inline constexpr Range kUnitFraction{ 0.0F, 1.0F };
 	inline constexpr Range kOpacity{ 0.1F, 1.0F };

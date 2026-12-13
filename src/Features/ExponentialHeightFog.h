@@ -125,6 +125,8 @@ public:
 	Settings GetCommonBufferData() const;
 	/** @brief Reports whether height fog contributes in the current scene. */
 	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed() && !IsHiddenInWorldMap(); }
+	/** @brief Binds the integrated light scattering textures at t19/t22, or null unless this frame's prepass completed them. */
+	void BindIntegratedLightScattering();
 
 private:
 	void DrawGeneralSettings();
@@ -172,7 +174,6 @@ private:
 	bool IsHiddenInWorldMap() const;
 	void EnsureVolumetricResources();
 	void ReleaseVolumetricResources();
-	void BindIntegratedLightScattering();
 	ID3D11ComputeShader* GetMaterialSetupCS();
 	ID3D11ComputeShader* GetFarMaterialSetupCS();
 	ID3D11ComputeShader* GetConservativeDepthCS(bool a_groupReduce);
@@ -215,4 +216,5 @@ private:
 	bool hasLightScatteringFarHistory = false;
 	bool hasConservativeDepthFarHistory = false;
 	uint32_t lastPrepassFrame = UINT32_MAX;
+	uint32_t scatteringReadyFrame = UINT32_MAX;
 };

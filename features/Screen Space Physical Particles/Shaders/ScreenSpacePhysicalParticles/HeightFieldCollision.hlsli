@@ -200,6 +200,40 @@ bool SSPP_SampleHeightFieldValue(
 		texelSize, worldXY, surfaceHeight, texelPosition, dimensions, slope);
 }
 
+bool SSPP_SampleHeightField(
+	Texture2D<float> heightField,
+	uint available,
+	float2 center,
+	float halfExtent,
+	float texelSize,
+	float minimumNormalZ,
+	float2 worldXY,
+	out float3 surfacePosition,
+	out float3 surfaceNormal)
+{
+	surfacePosition = float3(worldXY, 0.0f);
+	surfaceNormal = float3(0.0f, 0.0f, 1.0f);
+	float surfaceHeight;
+	float2 texelPosition;
+	uint2 dimensions;
+	float2 slope;
+	if (!SSPP_SampleHeightFieldPlane(
+			heightField,
+			available,
+			center,
+			halfExtent,
+			texelSize,
+			worldXY,
+			surfaceHeight,
+			texelPosition,
+			dimensions,
+			slope))
+		return false;
+	surfacePosition.z = surfaceHeight;
+	surfaceNormal = normalize(float3(-slope.x, slope.y, texelSize));
+	return surfaceNormal.z >= minimumNormalZ;
+}
+
 bool SSPP_SweepHeightField(
 	Texture2D<float> heightField,
 	uint available,
