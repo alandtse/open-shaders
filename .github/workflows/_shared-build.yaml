@@ -430,6 +430,10 @@ jobs:
                       EXTRA_SCOPE_ARGS="--changed-list-file changed_files.txt"
                     fi
                     python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
+                    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. Report-only
+                    # until the sweep has passed on dev; then drop the fallback so a failure fails the job.
+                    python tools/validate-runtime-shaders.py --fxc "$FXC" --shader-dir build/ALL/aio/Shaders ||
+                      echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
                     if [ "${{ inputs.cache-artifacts }}" = "true" ] || [ "${{ inputs.upload-compiled-shaders }}" = "true" ]; then
                       python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
                       python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}

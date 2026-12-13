@@ -1,0 +1,269 @@
+{
+    "variants": {
+        "VR/StereoBlendCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VR/VRPostProcessCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/DepthScatterCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/GBufferFillCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "VRStereoOptimizations/StencilCS.hlsl": [
+            { "defines": ["VR", "FRAMEBUFFER"] },
+            { "defines": ["VR", "FRAMEBUFFER", "DEBUG_DEPTH_MAP"] },
+            { "defines": ["VR", "FRAMEBUFFER", "CLASSIFY_WITH_HISTORY"] }
+        ],
+        "ReverseZ/OccluderBoxVS.hlsl": [{ "defines": ["VR"] }],
+        "ScreenSpaceGI/reproject.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceGI/stereoSync.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceShadows/StereoSyncCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ScreenSpaceGI/prefilterDepths.cs.hlsl": [{ "defines": ["LINEAR_FILTER"] }],
+        "ScreenSpaceShadows/RaymarchCS.hlsl": [
+            { "defines": ["SAMPLE_COUNT=64"] },
+            { "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"] },
+            { "defines": ["SAMPLE_COUNT=184"] },
+            { "defines": ["SAMPLE_COUNT=184", "TERRAIN_BLENDING"] }
+        ],
+        "DeferredCompositeCS.hlsl": [
+            { "defines": [] },
+            {
+                "defines": [
+                    "DYNAMIC_CUBEMAPS",
+                    "SKYLIGHTING",
+                    "SSGI",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "DYNAMIC_CUBEMAPS",
+                    "SKYLIGHTING",
+                    "SSGI",
+                    "SSGI_SPECULAR",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            { "defines": ["INTERIOR"] },
+            {
+                "defines": [
+                    "INTERIOR",
+                    "DYNAMIC_CUBEMAPS",
+                    "SSGI",
+                    "SSGI_SPECULAR",
+                    "IBL",
+                    "TERRAIN_BLENDING"
+                ]
+            }
+        ],
+        "PostProcessing/ColorGrading/colorgrading.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "PSColorGradingMirror",
+                "defines": ["TONEMAP_FUNC=Reinhard"]
+            },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=Reinhard"] },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=ReinhardExt"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=HejlBurgessDawsonFilmic"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=AldridgeFilmic"]
+            },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=LottesFilmic"] },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=DayFilmic"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=UchimuraFilmic"]
+            },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=AgxMinimal"] },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=MelonTonemap"] },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=KajiyaTonemap"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=GT7ToneMapping"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=PsychoVTonemap"]
+            },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=NeutwoTonemap"] },
+            { "profile": "cs_5_0", "entry": "CSLUTGen", "defines": ["TONEMAP_FUNC=ACESTonemap"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=FrostbiteTonemap"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=HermiteSplineTonemap"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": ["TONEMAP_FUNC=OpenDRTTransform"]
+            },
+            {
+                "profile": "vs_5_0",
+                "entry": "VSColorGrading",
+                "defines": ["TONEMAP_FUNC=Reinhard"]
+            },
+            { "profile": "ps_5_0", "entry": "PSColorGrading", "defines": ["TONEMAP_FUNC=Reinhard"] }
+        ],
+        "VolumetricShadows/DownsampleShadowCS.hlsl": [
+            { "defines": ["DOWNSAMPLE_SHADOW_MIP0"] },
+            { "defines": ["DOWNSAMPLE_SHADOW_MIP1"] }
+        ],
+        "VolumetricShadows/BlurShadowCS.hlsl": [
+            { "defines": ["BLUR_HORIZONTAL"] },
+            { "defines": ["BLUR_VERTICAL"] }
+        ],
+        "Effects11/SunRaysPS.hlsl": [
+            { "defines": ["MASK"] },
+            { "defines": ["MASK", "CLOUD_SHADOWS"] },
+            { "defines": ["BLUR"] },
+            { "defines": ["COMPOSITE"] }
+        ],
+        "Skylighting/UpdateProbesCS.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["OCCLUSION_ONLY"] }
+        ],
+        "TerrainBlending/DepthBlend.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["MERGE"] }
+        ],
+        "LightLimitFix/ShadowDepthCopy.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "LightLimitFix/ShadowDepthWarp.hlsl": [
+            { "profile": "cs_5_0", "defines": ["CSHADER"] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "LODShadows/Caster.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["INSTANCED_TREE"] },
+            { "profile": "ps_5_0", "defines": [] }
+        ],
+        "Menu/BackgroundBlurHorizontal.hlsl": [
+            { "profile": "vs_5_0", "entry": "VS_Main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Copy", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Downsample", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_HDRDownsample", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
+        ],
+        "Menu/BackgroundBlurVertical.hlsl": [
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] }
+        ],
+        "Menu/BackgroundBlurComposite.hlsl": [
+            { "profile": "ps_5_0", "entry": "PS_Main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Layer", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Scene", "defines": [] },
+            { "profile": "ps_5_0", "entry": "PS_Clear", "defines": [] }
+        ],
+        "InteriorSun/WindowShadow.hlsl": [
+            { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
+            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
+        ],
+        "InteriorSun/OpeningShell.hlsl": [
+            { "profile": "vs_5_0", "entry": "ShellVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellDepth", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellCutoutDepth", "defines": [] }
+        ],
+        "InteriorSun/PhysicalOpenings.hlsl": [
+            { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "RefineRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "ClassifyOpenings", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindWideCenters", "defines": [] },
+            { "profile": "cs_5_0", "entry": "ExtendOpeningRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "SeedRegions", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "JoinRegions", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "MeasureRims", "defines": ["OPENING_REGIONS=1"] },
+            { "profile": "cs_5_0", "entry": "OpeningEntries", "defines": ["OPENING_CELLS=1"] },
+            { "profile": "ps_5_0", "entry": "MergeEntries", "defines": ["OPENING_COMPOSITE=1"] },
+            {
+                "profile": "ps_5_0",
+                "entry": "CloseShadowDepth",
+                "defines": ["OPENING_COMPOSITE=1"]
+            },
+            { "profile": "vs_5_0", "entry": "ProjectOpening", "defines": ["OPENING_COMPOSITE=1"] }
+        ],
+        "ViewAtmosphere/LightScattering.cs.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "VR"
+                ]
+            }
+        ],
+        "ViewAtmosphere/Reflection.cs.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "REFLECTION_SKY_SH"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS",
+                    "REFLECTION_SKY_SH",
+                    "VR"
+                ]
+            }
+        ],
+        "ViewAtmosphere/Composite.cs.hlsl": [
+            { "defines": ["PHYSICAL_SKY"] },
+            { "defines": ["EXP_HEIGHT_FOG"] },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "IBL",
+                    "DYNAMIC_CUBEMAPS",
+                    "HORIZON_FIX"
+                ]
+            }
+        ],
+        "PostProcessing/DoF/dof.cs.hlsl": [
+            { "entry": "CS_FarGather", "defines": ["GATHER_RING_COUNT=4"] },
+            { "entry": "CS_FarGather", "defines": ["GATHER_RING_COUNT=5"] },
+            { "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=4"] },
+            { "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=5"] }
+        ]
+    },
+    "skip": {
+        "SnowDeformation/SnowDeformationDecalDS.hlsl": "C++ generates the SD_* layout defines at runtime"
+    }
+}
