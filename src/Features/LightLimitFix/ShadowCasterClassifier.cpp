@@ -295,7 +295,10 @@ namespace ShadowCasterManager
 		auto& r = it->second;
 		// A freed caster's address reused under another node would inherit its owner and movement history.
 		if (!inserted && r.parent != geom.parent) {
+			// A static caster leaving its bake changed class: the bake still holds it, so its live copy must wait for the rebake.
+			const int classEpoch = r.dynamic ? r.classEpoch : s_casterClassEpoch;
 			r = {};
+			r.classEpoch = classEpoch;
 			inserted = true;
 		}
 		r.parent = geom.parent;
