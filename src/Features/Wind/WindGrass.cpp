@@ -1,4 +1,5 @@
 #include "Wind.h"
+#include "WindStorm.h"
 
 #include "Globals.h"
 #include "GpuPass.h"
@@ -139,6 +140,8 @@ void Wind::UpdateGrassWindSpring(bool a_compute)
 		data.transientFlutterHalfLife = sanitizedSettings.grassTransientFlutterHalfLife;
 		data.flutterGustInfluence = sanitizedSettings.grassWindFlutterGustInfluence;
 		data.flutterWaveScale = sanitizedSettings.grassWindFlutterWaveScale;
+		data.ambientRippleScale = WindStorm::RippleScale(
+			windStorminess * sanitizedSettings.windFieldStormStrength, sanitizedSettings.grassWindStormRipple);
 		data.flutterAmplitudeResponse = float3(
 			sanitizedSettings.grassWindFlutterAmplitudeResponse[0],
 			sanitizedSettings.grassWindFlutterAmplitudeResponse[1],

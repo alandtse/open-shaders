@@ -159,6 +159,9 @@ struct Wind : Feature
 	float previousWindFieldTransitionBlend = 1.0f;
 	bool windFieldTransitionActive = false;
 	float windFieldSelectedSpeed = 0.0f;
+	/** Blended weather storminess, 0-1, before the storm strength setting. */
+	float windStorminess = 0.0f;
+	bool snapWindStorminess = true;
 	bool windFieldHasPreviousSample = false;
 	WindField::WindTuning windFieldTuning{};
 
@@ -232,6 +235,7 @@ private:
 	void UpdateWind();
 	void AdvanceWindHistory(float a_frameTime);
 	void UpdateWeatherWind();
+	void UpdateStorminess(float a_frameTime);
 	void UpdateWindField(const float3& a_direction, float a_speed, float a_frameTime);
 	void UpdateTransientWindImpulses(float a_frameTime);
 	struct ManagedTransientWindSource

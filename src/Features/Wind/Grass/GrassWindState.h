@@ -42,15 +42,18 @@ struct alignas(16) GrassWindSpringData
 	float flutterWaveScale;
 	float transientResponseRadians;
 	float transientFlutterHalfLife;
+	float ambientRippleScale;
+	float3 padding;
 };
 
 STATIC_ASSERT_ALIGNAS_16(GrassWindSpringData);
-static_assert(sizeof(GrassWindSpringData) == 240);
+static_assert(sizeof(GrassWindSpringData) == 256);
 static_assert(offsetof(GrassWindSpringData, transientFieldMask) == 196);
 static_assert(offsetof(GrassWindSpringData, flutterAmplitudeResponse) == 208);
 static_assert(offsetof(GrassWindSpringData, flutterGustInfluence) == 224);
 static_assert(offsetof(GrassWindSpringData, transientResponseRadians) == 232);
 static_assert(offsetof(GrassWindSpringData, transientFlutterHalfLife) == 236);
+static_assert(offsetof(GrassWindSpringData, ambientRippleScale) == 240);
 
 struct GrassWindState
 {
