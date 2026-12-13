@@ -20,6 +20,7 @@
 #include "RE/T/TESWorldSpace.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/PointLightFlags.h"
@@ -43,6 +44,26 @@ namespace NativeLLF
 	{
 		using F = PointLightFlags::Flags;
 		using Policy::AuthoredLight;
+
+		template <typename T>
+		static bool ReadLightTransform(T& lightData, float* projOut, float* invOut)
+		{
+			if (lightData.shadowmapDescriptors.empty())
+				return false;
+			const DirectX::XMMATRIX proj = DirectX::XMLoadFloat4x4(Util::AsReal(&lightData.shadowmapDescriptors[0].lightTransform));
+			DirectX::XMFLOAT4X4 out;
+			DirectX::XMStoreFloat4x4(&out, proj);
+			std::memcpy(projOut, &out, sizeof(out));
+			DirectX::XMStoreFloat4x4(&out, DirectX::XMMatrixInverse(nullptr, proj));
+			std::memcpy(invOut, &out, sizeof(out));
+			return true;
+		}
+
+		bool GetEngineLightProjection(RE::BSShadowLight* light, float* projOut, float* invOut)
+		{
+			return globals::game::isVR ? ReadLightTransform(light->GetVRRuntimeData(), projOut, invOut) :
+			                             ReadLightTransform(light->GetRuntimeData(), projOut, invOut);
+		}
 
 		struct CreatePointLight
 		{
@@ -150,7 +171,7 @@ namespace NativeLLF
 			input.fallbackFov = authored && authored->spot ? authored->coneFov : 90.0f;
 			if (frustum) {
 				std::array<float, 16> inverse{};
-				input.hasProjection = Util::GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
+				input.hasProjection = GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
 				                      std::ranges::all_of(input.projection, [](float x) { return std::isfinite(x); });
 				if (!input.hasProjection)
 					input.projection = {};

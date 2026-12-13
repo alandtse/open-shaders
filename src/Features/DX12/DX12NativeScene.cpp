@@ -35,13 +35,62 @@
 #include <tuple>
 #include <unordered_map>
 
+namespace DX12Native
+{
+	std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered)
+	{
+		if (globals::game::isVR)
+			return std::nullopt;
+		const auto* view = entry.GetViewData();
+		const auto* runtime = entry.GetFlatRuntimeData();
+		if (!view || !runtime)
+			return std::nullopt;
+		return CameraStateEntry{ *view, runtime->posAdjust, runtime->previousPosAdjust, jittered };
+	}
+
+	std::optional<CameraStateEntry> GetWorldCameraStateEntry()
+	{
+		if (globals::game::isVR)
+			return std::nullopt;
+		auto* entry = Util::FindWorldCameraEntry();
+		if (!entry)
+			return std::nullopt;
+		const bool jittered = globals::game::graphicsState->FindCameraDataCache(RE::Main::WorldRootCamera(), true) == entry;
+		return ReadCameraStateEntry(*entry, jittered);
+	}
+
+	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
+	{
+		// The table holds row-vector matrices; the per-frame buffer holds their transposes.
+		const auto& view = entry.viewData;
+		const auto viewInverse = view.viewMat.Invert();
+		const auto projection = viewInverse * view.viewProjMat;
+		const auto projectionUnjittered = viewInverse * view.viewProjMatrixUnjittered;
+		auto frameBuffer = globals::game::frameBufferCached.nonVR;
+		frameBuffer.CameraView = view.viewMat.Transpose();
+		frameBuffer.CameraProj = projection.Transpose();
+		frameBuffer.CameraViewProj = view.viewProjMat.Transpose();
+		frameBuffer.CameraViewProjUnjittered = view.viewProjMatrixUnjittered.Transpose();
+		frameBuffer.CameraPreviousViewProjUnjittered = view.previousViewProjMatrixUnjittered.Transpose();
+		frameBuffer.CameraProjUnjittered = projectionUnjittered.Transpose();
+		frameBuffer.CameraProjUnjitteredInverse = projectionUnjittered.Invert().Transpose();
+		frameBuffer.CameraViewInverse = viewInverse.Transpose();
+		frameBuffer.CameraViewProjInverse = view.viewProjMat.Invert().Transpose();
+		frameBuffer.CameraProjInverse = projection.Invert().Transpose();
+		frameBuffer.CameraPosAdjust = float4(entry.posAdjust.x, entry.posAdjust.y, entry.posAdjust.z, frameBuffer.CameraPosAdjust.w);
+		frameBuffer.CameraPreviousPosAdjust = float4(entry.previousPosAdjust.x, entry.previousPosAdjust.y, entry.previousPosAdjust.z,
+			frameBuffer.CameraPreviousPosAdjust.w);
+		return frameBuffer;
+	}
+}
+
 namespace
 {
 	struct WorldCameraObservation
 	{
 		uint32_t frame = UINT32_MAX;
 		const RE::NiCamera* camera = nullptr;
-		Util::CameraStateEntry entry{};
+		DX12Native::CameraStateEntry entry{};
 		float jitterX = 0.0f, jitterY = 0.0f;
 		bool jittered = false;
 	};
@@ -87,7 +136,7 @@ namespace
 		       !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 	}
 
-	void RecordWorldCamera(const Util::CameraStateEntry& entry, bool jittered)
+	void RecordWorldCamera(const DX12Native::CameraStateEntry& entry, bool jittered)
 	{
 		auto* graphics = globals::game::graphicsState;
 		worldCameraObservation = { graphics->GetFrameCount(), RE::Main::WorldRootCamera(), entry,
@@ -98,7 +147,7 @@ namespace
 	{
 		if (!IsWorldCameraContext() || !globals::game::shadowState)
 			return false;
-		const auto entry = Util::GetWorldCameraStateEntry();
+		const auto entry = DX12Native::GetWorldCameraStateEntry();
 		if (!entry || !SamePublishedView(entry->viewData, Util::GetCameraData(0)) || !SamePosition(entry->posAdjust, Util::GetEyePosition(0)))
 			return false;
 		RecordWorldCamera(*entry, entry->useJitter);
@@ -111,7 +160,7 @@ namespace
 			return nullptr;
 		auto* graphics = globals::game::graphicsState;
 		const auto& observed = worldCameraObservation;
-		const auto entry = Util::GetWorldCameraStateEntry();
+		const auto entry = DX12Native::GetWorldCameraStateEntry();
 		if (observed.frame != frame || observed.camera != RE::Main::WorldRootCamera() || !entry ||
 			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
 			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||
@@ -421,7 +470,7 @@ void DX12NativeScene::OnFrameJitterReady()
 		PrewarmShadowResources(frame, shadowLightScope.load(std::memory_order_acquire));
 }
 
-void DX12NativeScene::OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered)
+void DX12NativeScene::OnWorldCameraBuilt(const DX12Native::CameraStateEntry& entry, bool jittered)
 {
 	if (!runtime)
 		return;
@@ -658,7 +707,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
 	runtime->shadows.BeginFrame(frame);
-	const auto camera = observation ? std::optional{ Util::BuildWorldCameraFrameBuffer(observation->entry) } : std::nullopt;
+	const auto camera = observation ? std::optional{ DX12Native::BuildWorldCameraFrameBuffer(observation->entry) } : std::nullopt;
 	if (camera && runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		return;
 	}

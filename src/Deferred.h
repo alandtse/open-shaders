@@ -193,7 +193,6 @@ public:
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 		static void InstallPostWaterHook();
-		static void InstallDepthPrepassHook();
 		struct Main_RenderShadowMaps
 		{
 			static void thunk();
@@ -205,6 +204,8 @@ public:
 			static void thunk(bool a1);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
+
+		static void InstallDepthPrepassHook();
 
 		struct Main_RenderWorld
 		{

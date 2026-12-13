@@ -136,16 +136,8 @@ namespace Util::SceneTravel
 	bool Go(RE::TESForm* destination, std::string_view cellEditorId = {});
 }
 
-namespace RE
-{
-	class BSShadowLight;
-}
-
 namespace Util
 {
-	/** @brief Read the first engine shadow descriptor's projection and inverse. */
-	bool GetEngineLightProjection(RE::BSShadowLight* light, float* projection, float* inverse);
-
 	inline constexpr float kFallbackCameraAspect = 16.0f / 9.0f;
 
 	/// Eyes packed side by side in per-frame render targets: 2 in VR, 1 flat.
@@ -234,25 +226,6 @@ namespace Util
 	RE::BSGraphics::ViewData GetCameraData(int eyeIndex);
 	/** @brief The world camera's camera-table entry: the jittered one the scene draws with, else the unjittered one; null if neither exists. */
 	RE::BSGraphics::CameraStateData* FindWorldCameraEntry();
-
-	// Flat world-camera snapshot copied from CommonLib's typed camera table for native scene publication.
-	struct CameraStateEntry
-	{
-		RE::BSGraphics::ViewData viewData;
-		RE::NiPoint3 posAdjust;
-		RE::NiPoint3 previousPosAdjust;
-		bool useJitter;
-	};
-
-	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
-	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
-
-	/**
-	 * @brief The world camera's per-frame constants rebuilt from its camera-table entry, for work that runs while
-	 * another camera's constants are uploaded (the first-person view); nullopt when GetWorldCameraStateEntry() has none.
-	 */
-	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry);
-	[[nodiscard]] std::optional<globals::FrameBuffer> GetWorldCameraFrameBuffer();
 
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();

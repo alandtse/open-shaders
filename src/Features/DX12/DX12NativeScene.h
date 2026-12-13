@@ -16,9 +16,22 @@
 #include <unordered_map>
 #include <vector>
 
-namespace Util
+namespace DX12Native
 {
-	struct CameraStateEntry;
+	// Flat world-camera snapshot copied from CommonLib's typed camera table for native scene publication.
+	struct CameraStateEntry
+	{
+		RE::BSGraphics::ViewData viewData;
+		RE::NiPoint3 posAdjust;
+		RE::NiPoint3 previousPosAdjust;
+		bool useJitter;
+	};
+
+	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
+	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
+
+	// Rebuild the world camera constants independently of the current render view.
+	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry);
 }
 
 // Native primary DXR receiver and per-light surface visibility.
@@ -59,7 +72,7 @@ struct DX12NativeScene final
 	void OnOpaqueRasterReady();
 	void PostPostLoad();
 	void OnFrameJitterReady();
-	void OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered);
+	void OnWorldCameraBuilt(const DX12Native::CameraStateEntry& entry, bool jittered);
 	void OnWorldCameraPublished();
 	// Observe CPU-backed opaque rigid geometry from SCM or normal render passes.
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
