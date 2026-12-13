@@ -118,6 +118,8 @@ private:
 		const RE::NiPoint3& a_velocity);
 	static void ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float a_deltaTime);
 	void ObserveMotion(RE::Projectile& a_projectile);
+	/** Magic projectiles always qualify; others only while Physical Projectiles is on. */
+	[[nodiscard]] bool IsAffectedProjectile(RE::Projectile& a_projectile) const;
 	void RegisterProjectileObservation();
 	void RegisterFlightObservation();
 	static void ObservePhysicalProjectiles(
