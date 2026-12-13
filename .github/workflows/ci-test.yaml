@@ -11,6 +11,10 @@
 #   git push origin <local-branch>:ci_test/<name>
 # then watch the "CI self-test" run. Delete the ci_test/* branch when done.
 #
+# A push validates every shader. To run the shader checks as a PR would:
+#   gh workflow run ci-test.yaml --ref ci_test/<name> \
+#     -f changed-files-json='["package/Shaders/RunGrass.hlsl"]'
+#
 # SECURITY: triggered only by `push` (to ci_test/**) and manual
 # `workflow_dispatch`. Both are write-access-gated -- forks cannot push to this
 # repository's refs and cannot dispatch its workflows -- so this only ever runs
@@ -24,6 +28,11 @@ on:
     push:
         branches: [ci_test/**]
     workflow_dispatch:
+        inputs:
+            changed-files-json:
+                description: "JSON array of changed paths to narrow the shader checks as a PR would; empty => full run"
+                type: string
+                default: ""
 
 permissions:
     contents: read
@@ -44,6 +53,8 @@ jobs:
             run-shader-validation: true
             run-shader-tests: true
             run-cpp-tests: true
+            changed-files-json: ${{ inputs.changed-files-json }}
+            release-parity-validation: ${{ inputs.changed-files-json != '' }}
             # Isolate this harness's build caches from production keys so a
             # ci_test branch cannot poison dev / main / PR build caches.
             cache-key-suffix: "-ci-test"

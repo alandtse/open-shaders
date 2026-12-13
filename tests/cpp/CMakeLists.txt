@@ -140,6 +140,7 @@ add_executable(
     test_sspp_snow_weather.cpp
     test_sspp_wind_readback.cpp
     test_windstorm.cpp
+    test_swingsuppression.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_nr_decisions.cpp
