@@ -684,5 +684,47 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(manifest.read_text(), "original")
 
 
+class AffectedExtraRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.shaders = Path(self.temp.name) / "Shaders"
+        for name, text in {"Common/Math.hlsli": "", "Common/Color.hlsli": '#include "Common/Math.hlsli"\n',
+                           "Grass.hlsl": '#include "Common/Color.hlsli"\n', "Sky.hlsl": ""}.items():
+            path = self.shaders / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.changed = Path(self.temp.name) / "changed.txt"
+        self.requests = {"grass": {"source": "Grass.hlsl"}, "sky": {"source": "Sky.hlsl"}}
+
+    def select(self, *paths):
+        self.changed.write_text("\n".join(paths), encoding="utf-8")
+        return set(builder.affected_extra_requests(self.requests, self.shaders, self.changed))
+
+    def test_narrows_to_changed_sources_and_transitive_includes(self):
+        for path, expected in (("package/Shaders/Sky.hlsl", {"sky"}),
+                               ("features/Some Feature/Shaders/Common/Math.hlsli", {"grass"}),
+                               ("docs/readme.md", set())):
+            with self.subTest(path=path):
+                self.assertEqual(self.select(path), expected)
+
+    def test_compiles_everything_when_the_narrowing_is_unprovable(self):
+        for paths in ((), (".github/configs/shader-cache-inputs.json",), ("tools/build-shader-cache.py",),
+                      ("src/Features/PhysicalSky/ShaderPrograms.def",), ("tests/shaders/Test.hlsl",),
+                      ("package/Shaders/Deleted.hlsli",)):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.select(*paths), {"grass", "sky"})
+        self.changed.unlink()
+        self.assertEqual(set(builder.affected_extra_requests(self.requests, self.shaders, self.changed)),
+                         {"grass", "sky"})
+
+    def test_compile_extra_forwards_the_changed_list(self):
+        argv = ["build-shader-cache.py", "--compile-extra", "cache", "--shader-dir", "shaders", "--fxc",
+                "fxc.exe", "--runtime", "VR", "--changed-list-file", str(self.changed)]
+        with patch.object(builder, "compile_extra_shaders") as compile_extra, patch.object(sys, "argv", argv):
+            builder.main()
+        self.assertEqual(compile_extra.call_args.args[5], self.changed)
+
+
 if __name__ == "__main__":
     unittest.main()
