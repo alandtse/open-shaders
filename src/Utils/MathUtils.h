@@ -10,6 +10,9 @@
 
 namespace Util
 {
+	/** @brief Speed, in units per second, at or below which a velocity reads as not moving. */
+	inline constexpr float kStationarySpeedEpsilon = 1e-4f;
+
 	/** @brief Tolerance for near-zero/near-equal comparisons on normalized [0,1] values (e.g. a degenerate slider range). Not a universal epsilon -- other precision needs (near-zero vector length, perceptual UI thresholds) use their own tolerance. */
 	inline constexpr float kNormalizedRangeEpsilon = 1e-5f;
 
