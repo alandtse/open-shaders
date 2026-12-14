@@ -167,7 +167,7 @@ namespace NativeLLF
 		{
 			SpotObservation input;
 			const auto& r = light.world.rotate.entry;
-			input.fallbackAxis = { r[0][1], r[1][1], r[2][1] };
+			input.fallbackAxis = float3{ r[0][1], r[1][1], r[2][1] };
 			input.fallbackFov = authored && authored->spot ? authored->coneFov : 90.0f;
 			if (frustum) {
 				std::array<float, 16> inverse{};
@@ -413,7 +413,7 @@ namespace NativeLLF
 		result.lightFlags = snapshot.flags;
 		result.lightFlags.reset(F::Shadow);
 		result.lightFlags.set(!source->affectWater, F::NoWater);
-		result.color = { snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
+		result.color = float3{ snapshot.diffuse.red, snapshot.diffuse.green, snapshot.diffuse.blue };
 		result.radius = snapshot.radius;
 		result.fade = snapshot.fade;
 		auto* shadowLight = skyrim_cast<RE::BSShadowLight*>(source);
@@ -1371,11 +1371,13 @@ namespace NativeLLF
 		{
 			ZoneScopedN("NativeLLF::AssignVisibilitySlots");
 			const auto& previous = owner->previous;
+#ifdef TRACY_ENABLE
 			const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
 				return source.proximityShadowCaster;
 			});
-			uint32_t residentStaticCount = 0;
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
+#endif
+			uint32_t residentStaticCount = 0;
 			frame->shadowLights.reserve(frame->sources.size());
 			frame->shadowEmitters.reserve(frame->sources.size());
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
@@ -1865,7 +1867,7 @@ namespace NativeLLF
 				ClusteredLighting::LightData scale{};
 				placedIntensity.Apply(scale, placedSettings, source, ni, strict, interior);
 				observed.input.placedScale = scale.fade;
-				observed.position = { p.x, p.y, p.z };
+				observed.position = float3{ p.x, p.y, p.z };
 				observed.rest = observed.position;
 				observed.flickers = authored && authored->flickers;
 				if (observed.flickers && ni->parent) {
@@ -1873,7 +1875,7 @@ namespace NativeLLF
 					if (ShadowCasterManager::WithinFlickerReach(local.x, local.y, local.z, authored->movementAmplitude)) {
 						const auto& rest = ni->parent->world.translate;
 						if (std::isfinite(rest.x) && std::isfinite(rest.y) && std::isfinite(rest.z))
-							observed.rest = { rest.x, rest.y, rest.z };
+							observed.rest = float3{ rest.x, rest.y, rest.z };
 					}
 				}
 			}

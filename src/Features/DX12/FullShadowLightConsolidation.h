@@ -125,7 +125,7 @@ namespace DX12Native
 			{
 				if (weight <= 0)
 					return false;
-				position = { float(x / weight), float(y / weight), float(z / weight) };
+				position = Position{ float(x / weight), float(y / weight), float(z / weight) };
 				return true;
 			}
 		};

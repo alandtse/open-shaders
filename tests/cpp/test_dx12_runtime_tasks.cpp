@@ -329,9 +329,13 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(kNativeNearExclusionRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
+	CHECK(kSurfaceVisibilityBits == 2u);
+	CHECK(kSurfaceLightsPerWord == 16u);
+	CHECK(ShadowVisibilityCapacity(16u) == 2u);
+	CHECK(ShadowVisibilityCapacity(17u) == 2u);
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
-	CHECK(ShadowVisibilityCapacity(33u) == 2u);
-	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
+	CHECK(ShadowVisibilityCapacity(33u) == 3u);
+	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / kSurfaceLightsPerWord);
 }
 
 namespace
