@@ -518,20 +518,27 @@ public:
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
 
-	// Opt in before hook installation; subscriber lists remain fixed for this boot.
+	/** @brief Boot-time opt-in to OnDepthPrepassReady(); subscriber lists stay fixed for this boot. */
 	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	/** @brief Called once per frame after the main depth prepass, before forward light evaluation. */
 	virtual void OnDepthPrepassReady() {}
+	/** @brief Boot-time opt-in to OnOpaqueRasterReady(). */
 	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	/** @brief Called once opaque raster rendering is complete. */
 	virtual void OnOpaqueRasterReady() {}
-	/** @brief Called once per frame after every PreShadowMaps() hook has run. */
+	/** @brief Boot-time opt-in to OnPreShadowMapsComplete(). */
 	virtual bool WantsPreShadowMapsCompleteHook() const { return false; }
+	/** @brief Called once per frame after every PreShadowMaps() hook has run. */
 	virtual void OnPreShadowMapsComplete() {}
-	/** @brief Called when the world camera's state entry is built and when its projection is published. */
+	/** @brief Boot-time opt-in to the world camera build and publication events. */
 	virtual bool WantsWorldCameraHooks() const { return false; }
+	/** @brief Called when the world camera's state entry is built. */
 	virtual void OnWorldCameraBuilt([[maybe_unused]] RE::BSGraphics::CameraStateData& a_entry, [[maybe_unused]] bool a_jitter) {}
+	/** @brief Called when the world camera's projection is published. */
 	virtual void OnWorldCameraPublished() {}
-	/** @brief Called once the frame's upscaler jitter is configured. */
+	/** @brief Boot-time opt-in to OnFrameJitterReady(). */
 	virtual bool WantsFrameJitterReadyHook() const { return false; }
+	/** @brief Called once the frame's upscaler jitter is configured. */
 	virtual void OnFrameJitterReady() {}
 
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
