@@ -1119,7 +1119,7 @@ void ReverseZ::InstallCameraHooks()
 	std::call_once(installed, [] {
 		stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(REL::RelocationID(75711, 77520));
 		stl::detour_thunk<BSGraphics_State_SetCameraData>(REL::RelocationID(75694, 77503));
-		logger::info("Installed shared world camera build and publication hooks");
+		logger::info("ReverseZ: installed camera state build and publish hooks");
 	});
 }
 
