@@ -496,14 +496,6 @@ namespace SIE
 		return std::filesystem::path(L"Data/ShaderCache") / Util::CacheInvalidation::kContentStoreDirName;
 	}
 
-	/// Stored blobs outlive plugin builds, so a change to how a blob is produced (strip flags, post-processing) must bump this to orphan the old ones.
-	static constexpr std::string_view kContentStoreSchema = "store-v1";
-
-	static Util::ContentHash::Hash128 StoreKey(const Util::ContentHash::Hash128& a_key)
-	{
-		return Util::ContentHash::CombineHashes(a_key, Util::ContentHash::HashString(kContentStoreSchema));
-	}
-
 	/// Absolute store path as UTF-8, for logs and the menu; `path::string()` throws on characters outside the ANSI code page.
 	static std::string ContentStoreDisplayPath()
 	{
@@ -543,11 +535,23 @@ namespace SIE
 	/// An intact stored blob for this key, or null on a miss. A corrupt entry is deleted.
 	static winrt::com_ptr<ID3DBlob> ReadStoredBlob(const Util::ShaderContentStore::Store& a_store, const Util::ContentHash::Hash128& a_key)
 	{
-		const auto storeKey = StoreKey(a_key);
+		const auto storeKey = Util::ShaderContentStore::StoreKey(a_key);
 		auto blob = ReadIntactBlob(a_store.PathFor(storeKey).wstring());
 		if (blob)
 			a_store.Touch(storeKey);
 		return blob;
+	}
+
+	/// A disk-cache load counts as a use of its stored blob, so Trim keeps it for the recompile after an invalidation.
+	static void TouchStoredBlob(const std::string& a_manifestKey)
+	{
+		if (!globals::state->enableContentStore.load(std::memory_order_relaxed))
+			return;
+		if (const auto compileKey = GetShaderCacheManifest().GetContentKey(a_manifestKey)) {
+			// Not GetContentStore(): opening the store trims it, which would run ahead of this session's touches.
+			static const Util::ShaderContentStore::Store store(ContentStorePath());
+			store.TouchCompileKey(*compileKey);
+		}
 	}
 
 	// Custom include handler to track all includes during shader compilation
@@ -2334,6 +2338,7 @@ namespace SIE
 				} else {
 					shaderBlob = std::move(intactBlob);
 					logger::debug("Loaded shader from {}", Util::WStringToString(diskPath));
+					TouchStoredBlob(GetManifestKey(diskPath));
 					if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, /*fromDisk=*/true, a_taskGeneration)) {
 						// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
 						return nullptr;
@@ -2544,7 +2549,7 @@ namespace SIE
 			                      shared.origin == SharedCompileSource::PreviousCache;
 			if (storable && contentKey)
 				if (const auto* contentStore = GetContentStore())
-					contentStore->Put(StoreKey(*contentKey), shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize());
+					contentStore->Put(Util::ShaderContentStore::StoreKey(*contentKey), shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize());
 
 			// Relinquish this task's Pending claim before skipping a stale disk-cache write.
 			if (cache.IsGenerationStale(a_taskGeneration, shader.shaderType.get())) {
@@ -3725,8 +3730,10 @@ namespace SIE
 					if (*recorded == digest) {
 						cache.IncDigestHitTasks();
 						auto blob = ReadIntactBlob(diskPath);
-						if (blob && GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize()))
+						if (blob && GetShaderCacheManifest().IsBytecodeAsRecorded(manifestKey, blob->GetBufferPointer(), blob->GetBufferSize())) {
+							TouchStoredBlob(manifestKey);
 							return blob;
+						}
 					} else {
 						cache.IncDigestMissTasks();
 					}
@@ -3774,19 +3781,19 @@ namespace SIE
 			uint32_t flags,
 			ShaderCache& cache,
 			winrt::com_ptr<ID3DBlob>& blob,
-			winrt::com_ptr<ID3DBlob>& errors)
+			winrt::com_ptr<ID3DBlob>& errors,
+			std::optional<Util::ContentHash::Hash128>& compileKey)
 		{
 			Util::CustomInclude include(srcPath);
 			const auto macros = ToMacros(defines);
 
 			auto* store = GetContentStore();
-			std::optional<Util::ContentHash::Hash128> storeKey;
 			if (store) {
 				const auto text = PreprocessStandalone(srcPath, macros.data());
 				if (!text.empty()) {
 					const auto keyText = (flags & D3DCOMPILE_DEBUG) ? text : Util::CompileDedupe::StripLineDirectives(text);
-					storeKey = Util::CompileDedupe::MakeKey({ keyText, entryPoint, profile, flags, GetCompilerIdentity() });
-					if (auto stored = ReadStoredBlob(*store, *storeKey)) {
+					compileKey = Util::CompileDedupe::MakeKey({ keyText, entryPoint, profile, flags, GetCompilerIdentity() });
+					if (auto stored = ReadStoredBlob(*store, *compileKey)) {
 						blob = std::move(stored);
 						cache.IncContentStoreHitTasks();
 						return S_OK;
@@ -3796,8 +3803,8 @@ namespace SIE
 
 			logger::debug("Compiling {} with {}", Util::WStringToString(srcPath.wstring()), Util::DefinesToString(macros));
 			const HRESULT result = D3DCompileFromFile(srcPath.c_str(), macros.data(), &include, entryPoint, profile, flags, 0, blob.put(), errors.put());
-			if (SUCCEEDED(result) && storeKey)
-				store->Put(StoreKey(*storeKey), blob->GetBufferPointer(), blob->GetBufferSize());
+			if (SUCCEEDED(result) && compileKey)
+				store->Put(Util::ShaderContentStore::StoreKey(*compileKey), blob->GetBufferPointer(), blob->GetBufferSize());
 			return result;
 		}
 
@@ -3921,7 +3928,8 @@ namespace SIE
 						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
-						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob);
+						std::optional<Util::ContentHash::Hash128> compileKey;
+						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob, compileKey);
 						LARGE_INTEGER end{};
 						QueryPerformanceCounter(&end);
 						const double elapsedMs = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / compilationSet.frequency.QuadPart;
@@ -3940,8 +3948,11 @@ namespace SIE
 							if (shader && useDiskCache && IsDiskCacheActive()) {
 								std::scoped_lock lock(compilationSet.compilationMutex);
 								if (!IsGenerationStale(diskGeneration) && taskGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
-									if (WriteStandaloneBlob(diskPath, shaderBlob.get()) && digest)
+									if (WriteStandaloneBlob(diskPath, shaderBlob.get()) && digest) {
 										RecordDigestAndMaybeFlush(GetShaderCacheManifest(), manifestKey, *digest, shaderBlob.get());
+										if (compileKey)
+											GetShaderCacheManifest().SetContentKey(manifestKey, compileKey->ToHex());
+									}
 								}
 							}
 						}
@@ -4007,7 +4018,8 @@ namespace SIE
 
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
-		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors))) {
+		std::optional<Util::ContentHash::Hash128> compileKey;
+		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey))) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
 			return nullptr;
 		}
@@ -4018,6 +4030,8 @@ namespace SIE
 			if (!IsGenerationStale(diskGeneration) && WriteStandaloneBlob(key->diskPath, shaderBlob.get())) {
 				auto& manifest = GetShaderCacheManifest();
 				RecordBlobDigest(manifest, key->manifestKey, *digest, shaderBlob.get());
+				if (compileKey)
+					manifest.SetContentKey(key->manifestKey, compileKey->ToHex());
 				manifest.Save();
 			}
 		}

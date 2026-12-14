@@ -1,6 +1,7 @@
 #include "ActorUtils.h"
 
 #include "Globals.h"
+#include "Utils/CapsuleFit.h"
 #include "Utils/StringUtils.h"
 
 #include <algorithm>
@@ -307,18 +308,16 @@ namespace Util
 		/** @brief A world-space capsule along the longest side of an axis-aligned box in the body's own frame, with the mean of the other two half sides as its radius. */
 		bool BoxCapsule(const float a_centre[3], const float a_half[3], const RE::hkTransform& a_transform, ShapeCollisionCapsule& a_capsule)
 		{
-			const int longest = a_half[0] >= a_half[1] && a_half[0] >= a_half[2] ? 0 : (a_half[1] >= a_half[2] ? 1 : 2);
-			const float radius = 0.5f * (a_half[(longest + 1) % 3] + a_half[(longest + 2) % 3]);
-			const float reach = std::max(a_half[longest] - radius, 0.0f);
+			const auto fit = Util::FitBoxCapsule(a_half, Util::BoxCapsuleRadius::kMeanOfOtherHalves);
 
 			const auto endpoint = [&](float a_sign) {
 				float local[4] = { a_centre[0], a_centre[1], a_centre[2], 0.0f };
-				local[longest] += a_sign * reach;
+				local[fit.axis] += a_sign * fit.reach;
 				return TransformHavokPoint(a_transform, RE::hkVector4{ local[0], local[1], local[2], 0.0f });
 			};
 			a_capsule.pointA = endpoint(-1.0f);
 			a_capsule.pointB = endpoint(1.0f);
-			a_capsule.radius = radius * RE::bhkWorld::GetWorldScaleInverse();
+			a_capsule.radius = fit.radius * RE::bhkWorld::GetWorldScaleInverse();
 			return IsCapsuleFinite(a_capsule);
 		}
 

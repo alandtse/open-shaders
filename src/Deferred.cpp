@@ -411,6 +411,7 @@ void Deferred::StartDeferred()
 void Deferred::DeferredPasses()
 {
 	CS_GPU_PASS("Deferred::DeferredPasses");
+	Feature::ForEachLoadedFeature("BeforeDeferredComposite", [](Feature* feature) { feature->BeforeDeferredComposite(); }, true);
 
 	auto renderer = globals::game::renderer;
 	auto context = globals::d3d::context;
@@ -576,6 +577,8 @@ void Deferred::DeferredPasses()
 	if (globals::features::effects11.loaded)
 		globals::features::effects11.DrawVolumetricRays();
 #endif
+
+	Feature::ForEachLoadedFeature("PostComposite", [](Feature* feature) { feature->PostComposite(); }, true);
 }
 
 void Deferred::EndDeferred()
@@ -802,7 +805,7 @@ void Deferred::CopyShadowLightData()
 	directionalShadowDataFrame = globals::state->frameCount;
 
 	ID3D11ShaderResourceView* srv = directionalShadowLights->srv.get();
-	context->PSSetShaderResources(98, 1, &srv);
+	context->PSSetShaderResources(kDirectionalShadowLightsSlot, 1, &srv);
 
 	// t99: cascade depth array used by LightLimitFix::GetDirectionalShadow for PCF sampling.
 	ID3D11ShaderResourceView* cascadeSRV = GetSunCascadeDepth();
@@ -1011,6 +1014,8 @@ void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 	func(a1);
 	if (globals::game::isVR)
 		Feature::ForEachLoadedFeature("OnWorldRenderEnd", [](Feature* feature) { feature->OnWorldRenderEnd(RE::RENDER_TARGET::kMAIN); });
+	if (globals::shaderCache->IsEnabled())
+		Feature::ForEachLoadedFeature("PostWorld", [](Feature* feature) { feature->PostWorld(); }, true);
 
 	state->inWorld = false;
 	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);

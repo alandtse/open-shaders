@@ -3,6 +3,12 @@
 #if defined(SKINNED) || defined(SKIN) || defined(FACEGEN) || defined(FACEGEN_RGB_TINT) || defined(EYE) || defined(HAIR)
 #	undef SNOW_COVER
 #endif
+// Snow Deformation mirrors the landscape outputs by register and coatings borrow the landscape seams texture slots;
+// SKINNED cannot gate the interpolator because TruePBR clears it for pixels.
+#if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && !defined(LANDSCAPE)
+#	define SSPP_ACTOR_COATINGS
+#endif
+#define SSPP_COATING_LIGHTING_BINDINGS
 
 #define LIGHTING
 
@@ -22,6 +28,7 @@
 #include "Common/Skinned.hlsli"
 #include "Common/Triplanar.hlsli"
 #include "Common/VR.hlsli"
+#include "Common/VegetationMotion.hlsli"
 
 #if defined(VSHADER)
 #	include "Common/TreeWind.hlsli"
@@ -99,12 +106,19 @@ struct VS_INPUT
 #	if defined(VR) || defined(FUR_SHELLS)
 	uint InstanceID: SV_INSTANCEID;
 #	endif  // VR || FUR_SHELLS
+#	if defined(SSPP_ACTOR_COATINGS) && defined(SKINNED)
+	// Keep the engine's existing input-layout registers unchanged; tree-wind shaders (never skinned) take SV_VertexID in main.
+	uint VertexID: SV_VertexID;
+#	endif
 };
 #endif
 
 struct VS_OUTPUT
 {
 	float4 Position: SV_POSITION0;
+#ifdef SSPP_ACTOR_COATINGS
+	float3 CoatingPosition: TEXCOORD8;
+#endif
 #if (defined(PROJECTED_UV) && !defined(SKINNED)) || defined(LANDSCAPE)
 	float4
 #else
@@ -152,6 +166,9 @@ struct VS_OUTPUT
 #endif
 };
 #ifdef VSHADER
+#	if defined(SSPP_ACTOR_COATINGS) && defined(SKINNED)
+#		include "ScreenSpacePhysicalParticles/Actors/ActorGeneratedUV.hlsli"
+#	endif
 
 cbuffer PerTechnique : register(b0)
 {
@@ -439,6 +456,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.TexCoord0.w = mul(TextureProj[eyeIndex][1], inputPosition);
 #	endif
 	vsout.TexCoord0.xy = uv;
+#	if defined(SSPP_ACTOR_COATINGS) && defined(SKINNED)
+	vsout.CoatingPosition = CoatingBindPosition(input.VertexID, input.Position.xyz);
+#	elif defined(SSPP_ACTOR_COATINGS)
+	vsout.CoatingPosition = input.Position.xyz;
+#	endif
 
 #	if defined(WORLD_MAP)
 	vsout.InputPosition.xyz = WorldMapOverlayParameters.xyz + worldPosition.xyz;
@@ -1061,6 +1083,9 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #	endif
 
 #	include "Common/LightingCommon.hlsli"
+#	ifdef SSPP_ACTOR_COATINGS
+#		include "ScreenSpacePhysicalParticles/Actors/ActorCoatingMaterial.hlsli"
+#	endif
 
 #	if defined(WATER_EFFECTS)
 #		include "WaterEffects/WaterCaustics.hlsli"
@@ -1092,6 +1117,7 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 #		include "SnowDeformation/PackedSnow.hlsli"
+#		include "SnowDeformation/Surface.hlsli"
 #	endif
 
 #	if defined(EMAT)
@@ -1238,6 +1264,9 @@ bool UseSkylightingShadowVisibility()
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
 #		include "Common/NativeLightShadows.hlsli"
+#		if defined(LIGHT_BLEED_FIX)
+#			include "LightBleedFix/LightBleedFix.hlsli"
+#		endif
 #	endif
 
 #	if defined(IBL)
@@ -1293,13 +1322,17 @@ float3 CompositeLightingAerialPerspective(float3 color, float3 worldPosition, fl
 #		define FUR_EARLY_DEPTH_STENCIL
 #	endif
 
-FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
+#	ifdef SSPP_ACTOR_COATINGS
+	uint primitive : SV_PrimitiveID,
+#	endif
+	bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	const float groundCompaction = input.WorldPosition.w;
 	const float authoredSnowCompaction = input.PreviousWorldPosition.w;
-	const float snowBlanketBlend = clamp(input.ModelPosition.w, -1.0, 1.0);
+	const float snowBlanketBlend = SDDecodeBurialInterpolants(input.ModelPosition.zw);
 	const float snowBurial = saturate(snowBlanketBlend);
 	input.WorldPosition.w = 1.0;
 	input.PreviousWorldPosition.w = 1.0;
@@ -3003,6 +3036,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #		endif
 	if (attachWetnessToModel)
 		wetnessRipplePosition = input.ModelPosition.xyz;
+#		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
+	// The tagged payload replaces model-space z only on raised terrain.
+	if (SDHasBurialInterpolants(input.ModelPosition.w))
+		wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#		endif
 #		if !(defined(SKIN) && defined(CS_SKIN))
 	bool enableWetnessPuddleEffects = !wetnessSkinned && !actorRainSurface;
 #		else
@@ -3096,6 +3134,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 		material.Glossiness = saturate(material.Glossiness + treeWetGlossinessIncrease * treeWetness);
 		material.Shininess *= lerp(1.0, treeWetShininessScale, treeWetness);
 	}
+#		endif
+#	endif
+
+#	ifdef SSPP_ACTOR_COATINGS
+	float2 coatingUV = -1;
+	[branch] if (CoatingEnabled != 0) coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
+	float4 actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
+#		if defined(WETNESS_EFFECTS)
+	waterRoughnessSpecular = lerp(waterRoughnessSpecular, 1, actorCoating.x);
 #		endif
 #	endif
 
@@ -3709,6 +3756,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
+#			if defined(LIGHT_BLEED_FIX)
+		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
+			lightShadow *= LightBleedFix::GetVisibility(light.positionWS[eyeIndex].xyz, input.WorldPosition.xyz, worldPositionOffset, SampColorSampler);
+#			endif
 		float pointLightShadow = lightShadow * parallaxShadow * contactShadow;
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
@@ -4493,6 +4544,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFro
 #			endif
 #		endif
 
+#		if defined(SSPP_ACTOR_COATINGS) && defined(SSS) && defined(SKIN)
+	psout.Masks.xy *= 1 - actorCoating.x;
+#		endif
+#		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
+	if (VegetationMotion::InMarkerRange(input.WorldPosition.xyz))
+		psout.Masks.xy = float2(0, VegetationMotion::Marker);
+#		endif
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).
 	// A blended class ID decodes to None, so hair snaps to fully replace or leave the category.

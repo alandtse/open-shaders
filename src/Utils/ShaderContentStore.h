@@ -24,6 +24,15 @@ namespace Util::ShaderContentStore
 	/// Subdirectory of Data/ShaderCache holding the store; cache invalidation leaves it in place.
 	inline constexpr std::wstring_view kDirName = L"ContentStore";
 
+	/// Stored blobs outlive plugin builds, so a change to how a blob is produced (strip flags, post-processing) must bump this to orphan the old ones.
+	inline constexpr std::string_view kSchema = "store-v1";
+
+	/// Address of the blob compiled under a CompileDedupe key.
+	inline ContentHash::Hash128 StoreKey(const ContentHash::Hash128& a_compileKey)
+	{
+		return ContentHash::CombineHashes(a_compileKey, ContentHash::HashString(kSchema));
+	}
+
 	/// How many blobs a store holds and how much disk they use.
 	struct Usage
 	{
@@ -88,6 +97,13 @@ namespace Util::ShaderContentStore
 		{
 			std::error_code ec;
 			std::filesystem::last_write_time(PathFor(a_key), std::filesystem::file_time_type::clock::now(), ec);
+		}
+
+		/// Touch by the compile key hex a cache manifest records; malformed text is ignored.
+		void TouchCompileKey(std::string_view a_compileKeyHex) const
+		{
+			if (const auto key = ContentHash::Hash128::FromHex(a_compileKeyHex))
+				Touch(StoreKey(*key));
 		}
 
 		/// Writes via a temp file and rename so a reader never sees a partial blob.

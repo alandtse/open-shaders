@@ -16,6 +16,7 @@
 #include <DirectXTex.h>
 #include <cassert>
 #include <d3dcompiler.h>
+#include <fstream>
 
 namespace Util
 {
@@ -213,7 +214,7 @@ namespace Util
 		return blob;
 	}
 
-	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
+	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** bytecode)
 	{
 		auto device = globals::d3d::device;
 		auto shaderBlob = CompileShaderBlob(FilePath, Defines, ProgramType, Program);
@@ -230,6 +231,10 @@ namespace Util
 		} else if (!_stricmp(ProgramType, "vs_5_0") || !_stricmp(ProgramType, "vs_4_0")) {
 			ID3D11VertexShader* shader = nullptr;
 			hr = device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
+			regShader = shader;
+		} else if (!_stricmp(ProgramType, "gs_5_0")) {
+			ID3D11GeometryShader* shader = nullptr;
+			hr = device->CreateGeometryShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
 			regShader = shader;
 		} else if (!_stricmp(ProgramType, "hs_5_0")) {
 			ID3D11HullShader* shader = nullptr;
@@ -252,6 +257,8 @@ namespace Util
 			return nullptr;
 		}
 		SetResourceName(regShader, "%s:%s", str.c_str(), Program);
+		if (bytecode)
+			*bytecode = shaderBlob.detach();
 		return regShader;
 	}
 
@@ -526,6 +533,31 @@ namespace Util
 		}
 
 		return S_OK;
+	}
+
+	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name)
+	{
+		if (!device || !context || !buffer || path.empty())
+			return false;
+
+		D3D11_BUFFER_DESC desc{};
+		buffer->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		winrt::com_ptr<ID3D11Buffer> staging;
+		if (FAILED(device->CreateBuffer(&desc, nullptr, staging.put())))
+			return false;
+		Util::SetResourceName(staging.get(), "%s", name);
+		context->CopyResource(staging.get(), buffer);
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+			return false;
+		std::ofstream file(path, std::ios::binary);
+		file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
+		context->Unmap(staging.get(), 0);
+		return file.good();
 	}
 
 	HRESULT LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSRV)

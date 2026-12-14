@@ -274,7 +274,7 @@ namespace ShadowCasterManager
 	// Accumulate-thread only (see CurrentCullLight) -- a concurrent insert
 	// would rehash under another thread's probe.
 	ankerl::unordered_dense::map<RE::BSGeometry*, CasterMobility> s_casterMobility;
-	ankerl::unordered_dense::map<const RE::TESObjectREFR*, ObjectMotion> s_ownerMotion;
+	ankerl::unordered_dense::map<OwnerMotionKey, ObjectMotion> s_ownerMotion;
 	int s_casterClassEpoch{ 0 };
 
 	bool GetActorAttachedDynamic() { return s_actorAttachedDynamic.load(std::memory_order_relaxed); }
@@ -283,8 +283,7 @@ namespace ShadowCasterManager
 	/// Epoch until which some part of the caster's object is still moving, or kNotMoving.
 	static int OwnerMovingUntil(const CasterMobility& r)
 	{
-		const auto it = r.owner ? s_ownerMotion.find(r.owner) : s_ownerMotion.end();
-		return it != s_ownerMotion.end() ? MovingUntil(it->second, s_casterClassEpoch) : kNotMoving;
+		return OwnerMotionUntil(s_ownerMotion, r.owner, r.ownerId, s_casterClassEpoch);
 	}
 
 	/// Classifies a caster static vs dynamic from quantized worldBound
@@ -293,6 +292,15 @@ namespace ShadowCasterManager
 	{
 		auto [it, inserted] = s_casterMobility.try_emplace(&geom);
 		auto& r = it->second;
+		// A freed caster's address reused under another node would inherit its owner and movement history.
+		if (!inserted && r.parent != geom.parent) {
+			// A static caster leaving its bake changed class: the bake still holds it, so its live copy must wait for the rebake.
+			const int classEpoch = r.dynamic ? r.classEpoch : s_casterClassEpoch;
+			r = {};
+			r.classEpoch = classEpoch;
+			inserted = true;
+		}
+		r.parent = geom.parent;
 		if (r.lastEpoch == s_casterClassEpoch)
 			return r;  // already classified this frame
 		const bool wasDynamic = r.dynamic;
@@ -324,6 +332,7 @@ namespace ShadowCasterManager
 		r.dynamic = r.framesSinceMove < promoteAt;
 		if (inserted || s_casterClassEpoch - r.ancestryEpoch >= kAncestryRecheckEpochs) {
 			r.owner = geom.GetUserData();
+			r.ownerId = r.owner ? r.owner->GetFormID() : 0;
 			r.actorAttached = r.owner && r.owner->IsActor();
 			r.ancestryEpoch = s_casterClassEpoch;
 		}
@@ -331,7 +340,7 @@ namespace ShadowCasterManager
 		// promote it into the static set and force a rebake when it moves again.
 		const bool actorHeld = r.actorAttached && s_actorAttachedDynamic.load(std::memory_order_relaxed);
 		if (moved && !inserted && r.owner && !actorHeld) {
-			NoteObjectMove(s_ownerMotion.try_emplace(r.owner).first->second, s_casterClassEpoch, promoteAt);
+			NoteOwnerMove(s_ownerMotion, r.owner, r.ownerId, s_casterClassEpoch, promoteAt);
 		}
 		if (actorHeld)
 			r.dynamic = true;
@@ -375,6 +384,24 @@ namespace ShadowCasterManager
 	std::atomic<uint32_t> s_visitStaticCount{ 0 };
 	int s_visitBakeEpoch{ -1 };
 	bool s_visitBakeStale{ false };
+	std::vector<RE::FormID> s_visitMoverRefs;
+	std::unordered_set<RE::FormID> s_visitMoverSeen;
+	bool s_visitMoverUnrooted{ false };
+	bool s_visitCollectMovers{ false };
+
+	// Takes the form ID, never the reference: a cached owner may have been freed since it was read.
+	static void NoteMover(bool a_rooted, RE::FormID a_id)
+	{
+		if (!s_visitCollectMovers)
+			return;
+		// A movers-only redraw walks the movers' references: a mover with none keeps the light's full walk.
+		if (!a_rooted) {
+			s_visitMoverUnrooted = true;
+			return;
+		}
+		if (s_visitMoverSeen.insert(a_id).second)
+			s_visitMoverRefs.push_back(a_id);
+	}
 
 	// Hash of one static caster, folded during the same accumulate that appends
 	// the movers -- no second caster walk needed.
@@ -442,6 +469,11 @@ namespace ShadowCasterManager
 		return PasslessReason::kNone;
 	}
 
+	bool CastsNoShadowPass(RE::BSGeometry& geom)
+	{
+		return ShadowMapPassless(geom) != PasslessReason::kNone;
+	}
+
 	/// Classifies `geom` for the active split-cache pass, folding it into the
 	/// running static hash; returns true when the caller should skip it.
 	/// Shared by both cull-append hooks for identical StaticOnly/DynamicOnly semantics.
@@ -460,6 +492,14 @@ namespace ShadowCasterManager
 		                          nullptr :
 		                          &ClassifyCaster(geom);
 		const bool dynamic = !rec || rec->dynamic;
+		if (dynamic) {
+			if (rec) {
+				NoteMover(rec->owner != nullptr, rec->ownerId);
+			} else if (s_visitCollectMovers) {
+				const auto* owner = geom.GetUserData();
+				NoteMover(owner != nullptr, owner ? owner->GetFormID() : 0);
+			}
+		}
 		// A caster that settled since the bake is missing from it and is drawn live; one that started moving is still in
 		// it at its old pose and is left to it. Either way the light is queued for a rebake.
 		const bool bakeStale = rec && CasterChangedSinceBake(rec->classEpoch, s_visitBakeEpoch);

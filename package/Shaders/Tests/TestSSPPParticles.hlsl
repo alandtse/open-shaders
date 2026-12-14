@@ -1,0 +1,131 @@
+// HLSL Unit Tests for Screen Space Physical Particles spawn, resting, drag and height field math
+#include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
+#include "/Test/STF/ShaderTestFramework.hlsli"
+
+static const float kTolerance = 1e-4;
+static const float kDensityTolerance = 0.15;
+static const uint kSamples = 4096;
+static const float3 kBoundsMin = float3(-100.0, -100.0, 10.0);
+static const float3 kBoundsMax = float3(100.0, 100.0, 50.0);
+
+SSPPBurstRequest MakeSpawnRequest(uint shape)
+{
+	SSPPBurstRequest request = (SSPPBurstRequest)0;
+	request.Seed = 1234u;
+	request.SpawnShape = shape;
+	return request;
+}
+
+/// @tags particles, spawn
+[numthreads(1, 1, 1)] void TestSSPPViewSectorDensityDropsOnlyBehindTheView() {
+	const float halfAngle = Math::PI / 4.0;
+	const float innerFraction = 0.2;
+	const float background = 0.25;
+	SSPPBurstRequest request = MakeSpawnRequest(SSPP_EMITTER_SHAPE_VIEW_SECTOR);
+	request.ShapeParameters = float4(0.0, halfAngle, innerFraction, background);
+
+	uint inner = 0;
+	uint ahead = 0;
+	uint outsideBounds = 0;
+	for (uint index = 0; index < kSamples; ++index) {
+		const float3 position = SSPPBuildSpawnPosition(request, index, 0u, kBoundsMin, kBoundsMax);
+		const float radius = length(position.xy) / kBoundsMax.x;
+		outsideBounds += radius > 1.0 + kTolerance || position.z < kBoundsMin.z || position.z > kBoundsMax.z;
+		if (radius < innerFraction)
+			++inner;
+		else if (abs(atan2(position.y, position.x)) <= halfAngle)
+			++ahead;
+	}
+
+	const uint behind = kSamples - inner - ahead;
+	const float innerArea = innerFraction * innerFraction;
+	const float aheadArea = (1.0 - innerArea) * halfAngle / Math::PI;
+	const float behindArea = 1.0 - innerArea - aheadArea;
+	const float aheadDensity = ahead / aheadArea;
+	ASSERT(AreEqual, outsideBounds, 0u);
+	ASSERT(IsTrue, abs((inner / innerArea) / aheadDensity - 1.0) < kDensityTolerance);
+	ASSERT(IsTrue, abs((behind / behindArea) / aheadDensity - background) < kDensityTolerance * background);
+}
+
+	/// @tags particles, spawn
+	[numthreads(1, 1, 1)] void TestSSPPBoxAndCanopySpawnsStayInsideTheirBounds()
+{
+	uint outside = 0;
+	for (uint index = 0; index < kSamples; ++index) {
+		const uint shape = index % 2u == 0u ? SSPP_EMITTER_SHAPE_BOX : SSPP_EMITTER_SHAPE_CANOPY;
+		const float3 position = SSPPBuildSpawnPosition(MakeSpawnRequest(shape), index, 0u, kBoundsMin, kBoundsMax);
+		outside += any(position < kBoundsMin - kTolerance) || any(position > kBoundsMax + kTolerance);
+	}
+	ASSERT(AreEqual, outside, 0u);
+}
+
+/// @tags particles, spawn
+[numthreads(1, 1, 1)] void TestSSPPPointSpawnsUseTheOrigin() {
+	SSPPBurstRequest request = MakeSpawnRequest(0u);
+	request.Origin = float3(1.0, 2.0, 3.0);
+	const float3 position = SSPPBuildSpawnPosition(request, 7u, 1u, kBoundsMin, kBoundsMax);
+	ASSERT(IsTrue, all(position == request.Origin));
+}
+
+	/// @tags particles, resting
+	[numthreads(1, 1, 1)] void TestSSPPRestingBasisIsOrthonormalAndBarelyTilted()
+{
+	const float3 surface = normalize(float3(0.3, -0.2, 0.9));
+	for (uint index = 0; index < 32; ++index) {
+		const float seed = index / 32.0;
+		float3 normal, right, up;
+		SSPPRestingBasis(surface, seed, normal, right, up);
+		ASSERT(IsTrue, abs(dot(normal, right)) < kTolerance && abs(dot(normal, up)) < kTolerance && abs(dot(right, up)) < kTolerance);
+		ASSERT(IsTrue, abs(length(right) - 1.0) < kTolerance && abs(length(up) - 1.0) < kTolerance);
+		ASSERT(IsTrue, abs(SSPPRestingTilt(seed)) <= SSPP_RESTING_MAXIMUM_TILT);
+		ASSERT(IsTrue, dot(SSPPRestingNormal(surface, seed, false), surface) >= cos(SSPP_RESTING_MAXIMUM_TILT) - kTolerance);
+		ASSERT(IsTrue, dot(SSPPRestingNormal(surface, seed, true), surface) > 1.0 - kTolerance);
+	}
+}
+
+/// @tags particles, forces
+[numthreads(1, 1, 1)] void TestSSPPDirectionalDragSolvesTheImplicitStep() {
+	const float3 velocity = float3(10.0, -4.0, 7.0);
+	const float3 diagonal = float3(2.0, 3.0, 4.0);
+	const float3 offDiagonal = float3(0.5, -0.25, 0.75);
+	const float elapsed = 0.1;
+	const float3 result = SSPPApplyDirectionalDrag(velocity, diagonal, offDiagonal, elapsed);
+	const float3x3 drag = float3x3(
+		diagonal.x, offDiagonal.x, offDiagonal.y,
+		offDiagonal.x, diagonal.y, offDiagonal.z,
+		offDiagonal.y, offDiagonal.z, diagonal.z);
+	const float3 restored = result + mul(drag, result) * elapsed;
+	ASSERT(IsTrue, all(abs(restored - velocity) < kTolerance));
+	ASSERT(IsTrue, length(result) < length(velocity));
+}
+
+	/// @tags particles, forces
+	[numthreads(1, 1, 1)] void TestSSPPSubstepsFollowElapsedTimeWithinTheirLimits()
+{
+	ASSERT(AreEqual, SSPPSubstepCount(0.0), 1u);
+	ASSERT(AreEqual, SSPPSubstepCount(0.02), 3u);
+	ASSERT(AreEqual, SSPPSubstepCount(1.0), SSPP_MAXIMUM_SUBSTEPS);
+}
+
+/// @tags particles, heightfield
+[numthreads(1, 1, 1)] void TestSSPPHeightFieldSlopeTakesTheGentlerMatchingSide() {
+	ASSERT(AreEqual, SSPP_LimitedHeightFieldSlope(0.0, 2.0, 7.0), 2.0);
+	ASSERT(AreEqual, SSPP_LimitedHeightFieldSlope(7.0, 2.0, 0.0), -2.0);
+	ASSERT(AreEqual, SSPP_LimitedHeightFieldSlope(0.0, 5.0, 1.0), 0.0);
+	ASSERT(AreEqual, SSPP_LimitedHeightFieldSlope(SSPP_MISSING_HEIGHT, 2.0, 7.0), 0.0);
+	ASSERT(IsTrue, SSPP_HeightFieldSlopeSupports(2.0, 3.0));
+	ASSERT(IsFalse, SSPP_HeightFieldSlopeSupports(2.0, 1.0));
+	ASSERT(IsFalse, SSPP_HeightFieldSlopeSupports(0.0, 1.0));
+}
+
+	/// @tags particles, heightfield
+	[numthreads(1, 1, 1)] void TestSSPPHeightFieldPixelsGrowEastAndSouth()
+{
+	const float2 center = float2(1000.0, 2000.0);
+	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(901.0, 2099.0), center, 100.0, 10.0) == int2(0, 0)));
+	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(1099.0, 1901.0), center, 100.0, 10.0) == int2(19, 19)));
+	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(899.0, 2101.0), center, 100.0, 10.0) == int2(-1, -1)));
+}
