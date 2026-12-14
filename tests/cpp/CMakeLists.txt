@@ -97,6 +97,7 @@ add_executable(
     test_llf_sanitize.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
+    test_shadow_cascade_bias.cpp
     test_litcap.cpp
     test_passchainguard.cpp
     test_hdr_png_metadata.cpp

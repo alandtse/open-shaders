@@ -33,11 +33,10 @@ struct ShadowmapRasterizerFix : EngineFix
 	}
 
 	/**
-	 * @brief Clones the global rasterizer state array and applies cascade-specific depth bias settings.
-	 * @param inputArray Pointer to the game's global rasterizer state array.
-	 * @param cascade Zero-based cascade index whose descriptor values are applied to the cloned states.
+	 * @brief Replaces every cascade's constant depth bias with a distance in game units, and caps the
+	 * slope-scaled total at twice that. Zero keeps the per-cascade presets.
 	 */
-	static void CloneRasterStates(RasterStatePtr* inputArray, int cascade);
+	static inline std::atomic<float> worldDepthOffset = 0.0f;
 
 	static constexpr uint maxCascades = 3;
 
@@ -62,7 +61,19 @@ struct ShadowmapRasterizerFix : EngineFix
 		int rasterDepthBias;
 		float rasterDepthBiasClamp;
 		float rasterSlopeScaleBias;
+
+		bool operator==(const ShadowMapRasterizerDescriptor&) const = default;
 	};
+
+	/**
+	 * @brief Clones the global rasterizer state array and applies a cascade's depth bias settings,
+	 * releasing that cascade's previous clones.
+	 */
+	static void CloneRasterStates(RasterStatePtr* inputArray, int cascade, const ShadowMapRasterizerDescriptor& bias);
+
+	/** @brief Returns the preset with worldDepthOffset converted to this cascade's depth range. */
+	static ShadowMapRasterizerDescriptor GetCascadeBias(uint cascade, const RE::NiCamera* lightCamera);
+
 	/**
 	 * @brief Applies shadow-map-specific depth bias values to a rasterizer descriptor.
 	 * @param outputDesc Rasterizer descriptor whose depth bias fields will be overwritten.

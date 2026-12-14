@@ -1,5 +1,6 @@
 #include "ShadowmapCascadeRasterizerFix.h"
 
+#include "ShadowmapCascadeBias.h"
 #include "Utils/D3D.h"
 
 void ShadowmapRasterizerFix::Install()
@@ -34,11 +35,16 @@ void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCas
 		backedUp = true;
 	}
 
-	static bool cloned[maxCascades] = {};
-	if (!cloned[cascade]) {
+	const auto* lightCamera = globals::game::isVR ?
+	                              static_cast<RE::BSShadowLight::ShadowmapDescriptorVR*>(a_descriptor)->camera[0].get() :
+	                              static_cast<RE::BSShadowLight::ShadowmapDescriptor*>(a_descriptor)->camera.get();
+	const auto bias = GetCascadeBias(cascade, lightCamera);
+
+	static std::optional<ShadowMapRasterizerDescriptor> cloned[maxCascades];
+	if (cloned[cascade] != bias) {
 		// Clone from the pristine engine table (we overwrite gRasterStates below)
-		CloneRasterStates(backupGameRasterStates, cascade);
-		cloned[cascade] = true;
+		CloneRasterStates(backupGameRasterStates, cascade, bias);
+		cloned[cascade] = bias;
 	}
 
 	// Emplace, and force a rebind: the engine issues RSSetState only when a raster dirty flag
@@ -61,8 +67,26 @@ void ShadowmapRasterizerFix::GetUpdatedRasterDesc(D3D11_RASTERIZER_DESC& outputD
 	outputDesc.SlopeScaledDepthBias = shadowmapDesc.rasterSlopeScaleBias;
 }
 
+ShadowmapRasterizerFix::ShadowMapRasterizerDescriptor ShadowmapRasterizerFix::GetCascadeBias(uint cascade, const RE::NiCamera* lightCamera)
+{
+	auto bias = cascadeDescriptors[cascade];
+	const float offset = worldDepthOffset.load(std::memory_order_relaxed);
+	if (!(offset > 0.0f) || !lightCamera)
+		return bias;
+
+	const auto& frustum = const_cast<RE::NiCamera*>(lightCamera)->GetRuntimeData2().viewFrustum;
+	const float depthRange = frustum.fFar - frustum.fNear;
+	if (!(depthRange > 0.0f))
+		return bias;
+
+	constexpr float kSlopeHeadroom = 2.0f;
+	bias.rasterDepthBias = ShadowmapCascadeBias::DepthBiasSteps(offset, depthRange);
+	bias.rasterDepthBiasClamp = kSlopeHeadroom * bias.rasterDepthBias / ShadowmapCascadeBias::kDepthSteps;
+	return bias;
+}
+
 // Since state objects are shared globally across the pipeline we make duplicate arrays that cover the same range of states the game does
-void ShadowmapRasterizerFix::CloneRasterStates(RasterStatePtr* inputArray, int cascade)
+void ShadowmapRasterizerFix::CloneRasterStates(RasterStatePtr* inputArray, int cascade, const ShadowMapRasterizerDescriptor& bias)
 {
 	for (int fill = 0; fill < kFill; fill++) {
 		for (int cull = 0; cull < kCull; cull++) {
@@ -73,14 +97,17 @@ void ShadowmapRasterizerFix::CloneRasterStates(RasterStatePtr* inputArray, int c
 						D3D11_RASTERIZER_DESC desc{};
 						gRasterizer->GetDesc(&desc);
 
-						GetUpdatedRasterDesc(desc, cascadeDescriptors[cascade]);
+						GetUpdatedRasterDesc(desc, bias);
 
 						// Degrade instead of crashing: on failure keep the engine's own state for this slot
 						// (loses only our added bias, not its cull/fill/scissor) rather than D3D defaults.
 						auto*& clonedRaster = shadowmapRasterStates[cascade][i];
+						if (clonedRaster)
+							clonedRaster->Release();
 						if (const auto hr = globals::d3d::device->CreateRasterizerState(&desc, &clonedRaster); FAILED(hr)) {
 							logger::warn("ShadowmapRasterizerFix: failed to clone cascade {} rasterizer state (hr=0x{:08X}); keeping engine state", cascade, static_cast<std::uint32_t>(hr));
 							clonedRaster = gRasterizer;  // engine's own state; leave its name as-is
+							clonedRaster->AddRef();
 						} else {
 							Util::SetResourceName(clonedRaster, "ShadowmapCascadeRasterizerFix::CascadeBias[%d][%d]", cascade, i);
 						}

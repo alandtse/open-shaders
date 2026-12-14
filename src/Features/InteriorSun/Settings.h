@@ -4,6 +4,7 @@ struct InteriorSunSettings
 {
 	bool ForceDoubleSidedRendering = true;
 	float InteriorShadowDistance = 5000;
+	float ShadowDepthOffset = 0.0f;
 	float WindowGlowMultiplier = 1.0f;
 	bool DetectOpenings = false;
 	bool TraceOpeningRims = false;

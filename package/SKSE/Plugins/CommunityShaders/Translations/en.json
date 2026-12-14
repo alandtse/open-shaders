@@ -1985,6 +1985,8 @@
     "feature.interior_sun.minimum_rim_coverage_tooltip": "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim.",
     "feature.interior_sun.name": "Interior Sun",
     "feature.interior_sun.shadow_cascade": "Shadow Cascade %u",
+    "feature.interior_sun.shadow_depth_offset": "Sun Shadow Depth Offset",
+    "feature.interior_sun.shadow_depth_offset_tooltip": "Game units that interior sun shadows are pushed away from the sun; steep surfaces get up to twice as much. Thinner surfaces leak light, too little causes speckling. Zero keeps the normal values.",
     "feature.interior_sun.shadow_map_legend": "Gray shows shadow depth. Orange marks detected openings and open parts of mapped windows.",
     "feature.interior_sun.shadow_map_unavailable": "Waiting for an interior sun shadow map.",
     "feature.interior_sun.trace_opening_rims": "Trace Opening Rims",

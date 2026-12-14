@@ -1,4 +1,5 @@
 ﻿#include "InteriorSun.h"
+#include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "I18n/I18n.h"
 #include "InteriorSunOpenings.h"
 #include "State.h"
@@ -13,12 +14,14 @@ namespace
 	constexpr float kWindowGlowMin = 0.0f;
 	constexpr float kWindowGlowMax = 5.0f;
 	constexpr float kMaxIntensity = 5.0f;
+	constexpr float kMaxShadowDepthOffset = 32.0f;
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorSun::Settings,
 	ForceDoubleSidedRendering,
 	InteriorShadowDistance,
+	ShadowDepthOffset,
 	WindowGlowMultiplier,
 	DetectOpenings,
 	TraceOpeningRims,
@@ -38,6 +41,10 @@ void InteriorSun::DrawSettings()
 		ImGui::Text("%s", T(TKEY("force_double_sided_tooltip"),
 							  "Disables backface culling during sun shadowmap rendering in interiors. "
 							  "Will prevent most light leaking through unmasked/unprepared interiors at a small performance cost. "));
+	}
+	if (globals::state->IsDeveloperMode()) {
+		ImGui::SliderFloat(T(TKEY("shadow_depth_offset"), "Sun Shadow Depth Offset"), &settings.ShadowDepthOffset, 0.0f, kMaxShadowDepthOffset, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T(TKEY("shadow_depth_offset_tooltip"), "Game units that interior sun shadows are pushed away from the sun; steep surfaces get up to twice as much. Thinner surfaces leak light, too little causes speckling. Zero keeps the normal values."));
 	}
 	if (ImGui::SliderFloat(T(TKEY("interior_shadow_distance"), "Interior Shadow Distance"), &settings.InteriorShadowDistance, 1000.0f, 8000.0f)) {
 		ApplyInteriorShadowDistance();
@@ -82,6 +89,7 @@ void InteriorSun::LoadSettings(json& o_json)
 	settings.MinimumOpeningWidth = Util::ClampFiniteOrDefault(settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MinimumOpeningWidth);
 	settings.MaximumOpeningWidth = Util::ClampFiniteOrDefault(settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MaximumOpeningWidth);
 	settings.WindowGlowMultiplier = Util::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
+	settings.ShadowDepthOffset = Util::ClampFiniteOrDefault(settings.ShadowDepthOffset, 0.0f, kMaxShadowDepthOffset, Settings{}.ShadowDepthOffset);
 	for (auto* intensity : { &settings.GlobalDirectionalIntensity, &settings.InteriorDirectionalIntensity, &settings.GlobalVolumetricIntensity, &settings.InteriorVolumetricIntensity })
 		*intensity = Util::ClampFiniteOrDefault(*intensity, 0.0f, kMaxIntensity, 1.0f);
 	if (gInteriorShadowDistance)
@@ -151,6 +159,7 @@ void InteriorSun::PostPostLoad()
 void InteriorSun::EarlyPrepass()
 {
 	isInteriorWithSun = IsInteriorWithSun(RE::TES::GetSingleton()->interiorCell);
+	ShadowmapRasterizerFix::worldDepthOffset.store(isInteriorWithSun ? settings.ShadowDepthOffset : 0.0f, std::memory_order_relaxed);
 	if (!isInteriorWithSun && !arraysCleared) {
 		ClearArrays();
 		currentCell = nullptr;
