@@ -5,6 +5,7 @@
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
+#include "GraphicsBackend.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/FileSystem.h"
@@ -36,6 +37,7 @@ namespace
 			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
 				throw std::runtime_error(std::format("missing native shader {}", name));
 		}
+		GraphicsBackend::AdoptSharedDevice(std::move(device));
 		return desc.AdapterLuid;
 	}
 }
