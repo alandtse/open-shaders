@@ -18,6 +18,9 @@ namespace DX12Native
 	{
 		constexpr uint64_t kFnvPrime = 1099511628211ull;
 		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
+		constexpr uint32_t kObservationPruneIntervalFrames = 120;
+		constexpr uint32_t kStableObservationMaxGapFrames = 4;
+		constexpr uint32_t kStableObservationCount = 3;
 
 		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
@@ -218,10 +221,10 @@ namespace DX12Native
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid), held->second.preparedRevision);
 				return;
 			}
-			if (frame - lastObservationPrune > 120u) {
+			if (frame - lastObservationPrune > kObservationPruneIntervalFrames) {
 				lastObservationPrune = frame;
 				std::erase_if(stableObservations, [frame](const auto& entry) {
-					return frame - entry.second.frame > 120u;
+					return frame - entry.second.frame > kObservationPruneIntervalFrames;
 				});
 			}
 			if (!stableObservations.contains(objectKey)) {
@@ -238,12 +241,12 @@ namespace DX12Native
 			if (seen.identity != id) {
 				seen = { id, frame, 1u };
 			} else if (seen.frame != frame) {
-				if (frame - seen.frame > 4u)
+				if (frame - seen.frame > kStableObservationMaxGapFrames)
 					seen.count = 0;
 				seen.frame = frame;
-				seen.count = std::min(seen.count + 1u, 3u);
+				seen.count = std::min(seen.count + 1u, kStableObservationCount);
 			}
-			if (seen.count < 3u)
+			if (seen.count < kStableObservationCount)
 				return;
 			const auto scheduler = DX12::PeekTaskScheduler();
 			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())

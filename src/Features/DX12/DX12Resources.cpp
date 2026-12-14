@@ -36,6 +36,9 @@ namespace DX12
 	constexpr unsigned kPreparationAttemptLimit = 3;
 	constexpr uint32_t kFirstRetryDelayMs = 500;
 	constexpr uint32_t kSecondRetryDelayMs = 2000;
+	constexpr uint32_t kConsolidationRetryDelayMs = 2000;
+	constexpr uint32_t kAlphaBakeRetryDelayMs = 2000;
+	constexpr size_t kPreparationFailureMessageLimit = 320;
 	constexpr uint32_t kRetiredCacheFlushTransitions = 2;
 	constexpr double kMinimumMovementSquared = 1.0;
 	std::atomic<uint64_t> geometrySerial{ 0 };
@@ -765,10 +768,7 @@ namespace
 			if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) &&
 				SUCCEEDED(dxgiDevice->GetAdapter(adapter.put()))) {
 				const auto adapter3 = adapter.try_as<IDXGIAdapter3>();
-				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-				if (adapter3 && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget) {
-					return DX12Native::VideoMemoryBudget::Evaluate(info.Budget, info.CurrentUsage, 0);
-				}
+				return DX12Native::VideoMemoryBudget::QueryAdapter(adapter3.get(), 0);
 			}
 		}
 		return {};
@@ -1408,7 +1408,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		retry.gpuBlocked = gpuBlocked;
 		retry.cpuHeadroom = DX12::AvailablePreparationMemory();
 		retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
-		retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+		retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 		reportConsolidation(std::move(reason));
 	};
 	const auto reportUnavailable = [&] {
@@ -1553,7 +1553,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		}
 		const bool valid = result->publication.validated;
 		const bool wholeCell = result->publication.wholeCell;
-		result->publication.failureReason = result->failure.substr(0, 320);
+		result->publication.failureReason = result->failure.substr(0, DX12::kPreparationFailureMessageLimit);
 		const auto publishStarted = Util::GetQpcTicks();
 		if (target.Publish(std::move(result->publication))) {
 			if (wholeCell) {
@@ -1626,7 +1626,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
 				               (!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
 				if (!requestWhole)
-					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+					retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 			}
 		}
 		if (sceneCapture)
@@ -1924,13 +1924,13 @@ void DX12Resources::PreShadowMaps()
 		const auto now = Util::GetQpcTicks();
 		if (deferredWholeRevision != current->geometryRevision) {
 			deferredWholeRevision = current->geometryRevision;
-			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000);
+			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
 		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
 				   globals::features::dx12NativeScene().RetireBudgetDeferredWholeCell(current->geometryRevision)) {
 			grid->Clear();
 			consolidationAttemptScope = scope;
-			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), 2000),
+			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs),
 				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
 			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; subdivided residency"), std::memory_order_release);
 			deferredWholeRevision = UINT64_MAX;
@@ -2011,7 +2011,7 @@ void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
 			if (const auto scheduler = DX12::PeekTaskScheduler())
 				scheduler->RecordPublication(DX12::TaskLane::AlphaBake);
 			if (retained->stats.memoryDeferred)
-				alphaRetryAfter = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), 2000);
+				alphaRetryAfter = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kAlphaBakeRetryDelayMs);
 		}
 		alphaJob.reset();
 		current = target.Snapshot();

@@ -32,6 +32,18 @@
 #include <unordered_set>
 #include <vector>
 
+namespace
+{
+	constexpr int64_t kTestClockFrequency = 1'000'000'000;
+
+	int64_t TestClock()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch())
+		    .count();
+	}
+}
+
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
@@ -101,7 +113,7 @@ TEST_CASE("Both execution modes reserve critical worker headroom and obey pressu
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(2);
+	TaskScheduler scheduler(2, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	unsigned entered = 0;
@@ -132,7 +144,7 @@ TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-t
 TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(2);
+	TaskScheduler scheduler(2, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool entered = false, release = false, independent = false;
@@ -178,7 +190,7 @@ TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][r
 TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool release = false, entered = false;
@@ -216,7 +228,7 @@ TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12]
 TEST_CASE("A native continuation does not require an additional waiting worker", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool submitted = false, finished = false;
@@ -243,7 +255,7 @@ TEST_CASE("A native continuation does not require an additional waiting worker",
 TEST_CASE("Native task exceptions do not lose worker capacity", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::atomic<bool> completed{ false };
 	const bool failedTask = scheduler.TrySubmit(TaskLane::Grouping, [] { throw std::runtime_error("test failure"); });
 	const bool nextTask = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] { completed = true; });
@@ -724,7 +736,7 @@ TEST_CASE("World cluster dispatch batches adapt to inventory throughput", "[dx12
 
 TEST_CASE("Native workload control adapts capture admission without reducing worker capacity", "[dx12][runtime-task]")
 {
-	DX12::TaskScheduler scheduler(5);
+	DX12::TaskScheduler scheduler(5, TestClock, kTestClockFrequency);
 	scheduler.RecordEngineCapture(1000);
 	CHECK(scheduler.CaptureAllowance(true, 4000) == 4);
 	scheduler.SetPressure(0.95, false);

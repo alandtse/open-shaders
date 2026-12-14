@@ -21,6 +21,7 @@
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 #include <Windows.h>
 
@@ -758,10 +759,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	}
 #ifdef TRACY_ENABLE
 	if (offered && dispatchOfferFrame != frame) {
-		LARGE_INTEGER tick{};
-		if (QueryPerformanceCounter(&tick)) {
+		if (const auto tick = Util::GetQpcTicks(); tick > 0) {
 			dispatchOfferFrame = frame;
-			dispatchOfferQpc = tick.QuadPart;
+			dispatchOfferQpc = tick;
 		}
 		TracyPlot("NativeLLF.cameraDispatchFrame", int64_t(frame));
 	}
@@ -1121,9 +1121,12 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 #ifdef TRACY_ENABLE
 	if (worldConsumer && consumerTimingFrame != frame) {
 		consumerTimingFrame = frame;
-		LARGE_INTEGER now{}, frequency{};
-		if (dispatchOfferFrame == frame && QueryPerformanceCounter(&now) && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
-			TracyPlot("NativeLLF.dispatchOfferLeadMs", double(now.QuadPart - dispatchOfferQpc) * 1000.0 / double(frequency.QuadPart));
+		if (dispatchOfferFrame == frame) {
+			const auto now = Util::GetQpcTicks();
+			const auto frequency = Util::GetQpcFrequency();
+			if (now > 0 && frequency > 0)
+				TracyPlot("NativeLLF.dispatchOfferLeadMs", Util::QpcElapsedUs(dispatchOfferQpc, now, frequency) / 1000.0);
+		}
 	}
 #endif
 	// Wait for CPU submission only if the early recording is not ready yet. The existing DX11 queue fence remains the sole GPU synchronization.

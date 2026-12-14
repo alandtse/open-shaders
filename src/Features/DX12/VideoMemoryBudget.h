@@ -39,6 +39,15 @@ namespace DX12Native
 			return result;
 		}
 
+		static Snapshot QueryAdapter(IDXGIAdapter3* adapter, uint64_t trackedBytes)
+		{
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (!adapter || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) ||
+				info.Budget == 0)
+				return {};
+			return Evaluate(info.Budget, info.CurrentUsage, trackedBytes);
+		}
+
 		Snapshot Query(ID3D12Device* device, uint64_t trackedBytes)
 		{
 			if (!device)
@@ -51,11 +60,7 @@ namespace DX12Native
 					SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.put()))))
 					adapterLuid = luid;
 			}
-			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-			if (!adapter || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) ||
-				info.Budget == 0)
-				return {};
-			return Evaluate(info.Budget, info.CurrentUsage, trackedBytes);
+			return QueryAdapter(adapter.get(), trackedBytes);
 		}
 	};
 }
