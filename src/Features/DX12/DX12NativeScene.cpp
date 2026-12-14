@@ -205,7 +205,7 @@ void DX12NativeScene::DrawDevSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-		ImGui::TextDisabled("Character updates: NPC every %u frame(s) | Player every %u frame(s)",
+		ImGui::TextDisabled(T("menu.dx12.scene.character_update_stats", "Character updates: NPC every %u frame(s) | Player every %u frame(s)"),
 			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
@@ -220,7 +220,7 @@ void DX12NativeScene::DrawDevSettings()
 			runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(unify)), std::memory_order_relaxed);
 		if (ImGui::SliderInt(T("menu.dx12.scene.prepared_exclusion_radius", "Prepared light exclusion radius (units)"), &exclude, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
 			preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(exclude)), std::memory_order_relaxed);
-		ImGui::TextDisabled("Applied observation interval: %u frames", NativeLLFObservationInterval());
+		ImGui::TextDisabled(T("menu.dx12.scene.observation_interval_stats", "Applied observation interval: %u frames"), NativeLLFObservationInterval());
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
@@ -709,8 +709,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		return;
 	}
 	// Reject an obsolete camera or changed pre-consumer mover inventory.
-	if (runtime->shadows.Get(frame) && !moversChanged)
+	if (runtime->shadows.Get(frame) && !moversChanged) {
 		TracyPlot("NativeLLF.visibilityCameraMismatch", int64_t(1));
+	}
 	if (boundCurrent)
 		RetireNativeVisibility();
 	runtime->shadows.Discard(frame);

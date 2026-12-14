@@ -615,8 +615,18 @@ class ShaderCacheManifestTests(unittest.TestCase):
         destinations = sorted(str(arg) for call in compile_one.call_args_list
                               for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
         self.assertEqual([Path(path).name for path in destinations],
-                         ["1.pso", "40000001.pso"])
-        self.assertEqual(len(compile_one.call_args_list), 2)
+                         ["1-NativeLLF-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001.pso"])
+        self.assertEqual(len(compile_one.call_args_list), 4)
+        for call in compile_one.call_args_list:
+            command = call.args[0]
+            destination = Path(command[command.index("/Fo") + 1])
+            self.assertIn("/Od", command)
+            if destination.stem.endswith("-NativeLLF-Od"):
+                self.assertIn("/DNATIVE_LLF=1", command)
+                self.assertIn("/DLIGHT_LIMIT_FIX", command)
+            else:
+                self.assertNotIn("/DNATIVE_LLF=1", command)
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [

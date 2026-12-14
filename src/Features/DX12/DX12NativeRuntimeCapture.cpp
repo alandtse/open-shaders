@@ -23,12 +23,9 @@ namespace DX12Native
 
 		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
-			uint64_t hash = Util::kFnv1a64Offset;
-			for (unsigned char c : source.referenceKey)
-				Util::AppendFnv1a64Byte(hash, c);
+			uint64_t hash = Util::Fnv1a64(source.referenceKey);
 			Util::AppendFnv1a64Byte(hash, 0);
-			for (unsigned char c : source.shapeName)
-				Util::AppendFnv1a64Byte(hash, c);
+			hash = Util::Fnv1a64(source.shapeName, hash);
 			Util::AppendFnv1a64Byte(hash, 0);
 			Util::AppendFnv1a64LittleEndian(hash, source.objectIdentity);
 			return hash;

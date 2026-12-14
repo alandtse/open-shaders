@@ -105,8 +105,8 @@ void DX12Control::DrawSettings()
 		ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
 		ImGui::Text(T("menu.dx12.budget.fps_stats", "Pre-FG FPS %.1f / %d"), budget.fps, budget.settings.targetFps);
 		ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
-		ImGui::Text("Requested: %u | Applied pressure: %.2f", budget.requestedStage, budget.appliedPressure);
-		ImGui::Text("Fast / slow frame time: %.2f / %.2f ms", budget.fastMs, budget.slowMs);
+		ImGui::Text(T("menu.dx12.budget.pressure_stats", "Requested: %u | Applied pressure: %.2f"), budget.requestedStage, budget.appliedPressure);
+		ImGui::Text(T("menu.dx12.budget.frame_time_stats", "Fast / slow frame time: %.2f / %.2f ms"), budget.fastMs, budget.slowMs);
 		ImGui::Text(T("menu.dx12.budget.skip_stats", "Skipped light updates %llu / rigid updates %llu"),
 			static_cast<unsigned long long>(budget.skippedLights), static_cast<unsigned long long>(budget.skippedMovers));
 		if (const auto inventory = NativeLLF::Get().GetLatest())

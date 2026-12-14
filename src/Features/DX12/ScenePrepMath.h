@@ -309,7 +309,7 @@ namespace DX12
 
 	[[nodiscard]] constexpr uint64_t MakeShapeIdentity(uint32_t a_ownerFormID, uint32_t a_shapeOrdinal) noexcept
 	{
-		uint64_t hash = Util::kFnv1a64Offset;
+		uint64_t hash = Util::kFnv1a64Basis;
 		Util::AppendFnv1a64LittleEndian(hash, a_ownerFormID);
 		Util::AppendFnv1a64Byte(hash, 0xFFu);
 		Util::AppendFnv1a64LittleEndian(hash, a_shapeOrdinal);

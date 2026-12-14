@@ -200,13 +200,15 @@ TEST_CASE("Subcell overlap, cell windows, and shape identities handle negative t
 
 TEST_CASE("FNV identity hashing preserves byte order", "[dx12][scene-prep]")
 {
-	uint64_t hash = Util::kFnv1a64Offset;
+	uint64_t hash = Util::kFnv1a64Basis;
 	Util::AppendFnv1a64LittleEndian(hash, uint32_t{ 0x12345678 });
 	CHECK(hash == 0xcccfd053e47c3365ull);
-	uint64_t bytes = Util::kFnv1a64Offset;
+	uint64_t bytes = Util::kFnv1a64Basis;
 	for (const uint8_t byte : { 0x78, 0x56, 0x34, 0x12 })
 		Util::AppendFnv1a64Byte(bytes, byte);
 	CHECK(hash == bytes);
+	CHECK(Util::Fnv1a64("hello") == 0xa430d84680aabd0bull);
+	CHECK(Util::Fnv1a64("llo", Util::Fnv1a64("he")) == Util::Fnv1a64("hello"));
 }
 
 TEST_CASE("Native caster source requires matching mesh and transform", "[dx12][shadow]")

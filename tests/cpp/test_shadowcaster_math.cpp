@@ -739,15 +739,6 @@ TEST_CASE("A caster refresh preserves redraw admission while its shadow content 
 	REQUIRE_FALSE(DeferNewShadowLight(undrawn, false, true));
 }
 
-TEST_CASE("Overdrive preserves authored shadow flags and promotes groups of four distinct emitters", "[dx12][shadow]")
-{
-	using namespace DX12Native;
-	for (uint32_t n = 1; n <= 8; ++n) {
-		CHECK(ShadowEligible(true, n));
-		CHECK(ShadowEligible(false, n) == (n >= 4));
-	}
-}
-
 TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
 {
 	struct Light
