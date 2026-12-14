@@ -2160,7 +2160,6 @@ namespace SIE
 				}
 			}
 			result.key = Util::CompileDedupe::MakeKey({ keyText, "main", GetShaderProfile(a_class), a_flags, GetCompilerIdentity() });
-			logger::info("[FXC trace] preprocessed {} ({} bytes); acquiring shared compile {}", a_pathString, result.source.size(), result.key->ToHex());
 			auto acquired = GetCompileDedupe().Acquire(*result.key);
 			result.compileFailed = acquired.compileFailed;
 			if (acquired.compileFailed)
@@ -2416,9 +2415,6 @@ namespace SIE
 			// Track includes
 			TrackingIncludeHandler includeHandler(path);
 
-			const auto traceName = fmt::format("{}:{}:{:X}", pathString, magic_enum::enum_name(shaderClass), descriptor);
-			const bool nativeLLF = HasNativeLLFDefine(defines);
-			logger::info("[FXC trace] prepare {} flags=0x{:X} nativeLLF={}", traceName, flags, nativeLLF);
 			TrackingIncludeHandler preprocessHandler(path);
 			std::optional<decltype(defines)> previousDefines;
 			if (equivalentCandidate) {
@@ -2463,7 +2459,6 @@ namespace SIE
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
 			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
-
 			const auto& capturedIncludes = fromSnapshot ? preprocessHandler.includes : includeHandler.includes;
 			// If the include handler captured any includes, register them so the watcher
 			// can invalidate dependents even if this compilation fails. Do NOT clear
@@ -2522,7 +2517,6 @@ namespace SIE
 			}
 #endif
 
-			logger::info("[FXC trace] publication begin {}", traceName);
 			// strip debug info
 			if (!debugCompile && !dedupeHit) {
 				winrt::com_ptr<ID3DBlob> strippedShaderBlob;
@@ -2583,10 +2577,8 @@ namespace SIE
 			}
 			if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, shared.origin == SharedCompileSource::ActiveCache, a_taskGeneration)) {
 				// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
-				logger::info("[FXC trace] publication rejected {}", traceName);
 				return nullptr;
 			}
-			logger::info("[FXC trace] publication complete {}", traceName);
 			return shaderBlob;
 		}
 
@@ -3687,9 +3679,9 @@ namespace SIE
 			ownedDefines.emplace_back(stageDefine, "");
 			ownedDefines.emplace_back("WINPC", "");
 			ownedDefines.emplace_back("DX11", "");
-			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			key.flags = flags;
 
+			ownedDefines = Util::StandaloneShaderCacheKey::CanonicalDefines(ownedDefines);
 			const auto source = Util::StandaloneShaderCacheKey::SourceName(srcPath);
 			key.compileDigest = Util::StandaloneShaderCacheKey::MakeKey(source, entryPoint, profile, flags, ownedDefines);
 			if (spdlog::should_log(spdlog::level::debug)) {
