@@ -740,7 +740,9 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		Util::AddTooltip(GetDevelopmentConditionsTooltip());
 
 		if (globals::game::isVR) {
-			ImGui::Checkbox(T("menu.advanced.disable_vr_shadow_fit_fix", "Disable VR Shadow Fit Fix"), &ShadowmapCascadeFrustumFix::disabledForTesting);
+			bool disabled = ShadowmapCascadeFrustumFix::disabledForTesting;
+			if (ImGui::Checkbox(T("menu.advanced.disable_vr_shadow_fit_fix", "Disable VR Shadow Fit Fix"), &disabled))
+				ShadowmapCascadeFrustumFix::disabledForTesting = disabled;
 			Util::AddTooltip(T("menu.advanced.disable_vr_shadow_fit_fix_tooltip", "For testing only. Restores the game's own sun shadow fit, which leaves out the bottom of the headset view."));
 		}
 	}

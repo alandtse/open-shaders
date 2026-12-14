@@ -16,7 +16,7 @@ struct ShadowmapCascadeFrustumFix : EngineFix
 	void Install() override;
 
 	/** @brief Developer-mode A/B switch, never saved. */
-	static inline bool disabledForTesting = false;
+	static inline std::atomic<bool> disabledForTesting = false;
 
 private:
 	struct BSShadowDirectionalLight_UpdateCamera

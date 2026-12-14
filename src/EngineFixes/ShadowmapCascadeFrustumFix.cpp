@@ -1,5 +1,7 @@
 #include "ShadowmapCascadeFrustumFix.h"
 
+#include "ShadowmapCascadeFrustum.h"
+
 void ShadowmapCascadeFrustumFix::Install()
 {
 	if (globals::game::isVR)
@@ -14,10 +16,7 @@ bool ShadowmapCascadeFrustumFix::BSShadowDirectionalLight_UpdateCamera::thunk(RE
 	auto& frustum = const_cast<RE::NiCamera*>(viewCamera)->GetRuntimeData2().viewFrustum;
 	const auto original = frustum;
 
-	frustum.fRight = std::max(original.fRight, -original.fLeft);
-	frustum.fLeft = -frustum.fRight;
-	frustum.fTop = std::max(original.fTop, -original.fBottom);
-	frustum.fBottom = -frustum.fTop;
+	frustum = ShadowmapCascadeFrustum::Symmetrize(original);
 
 	const bool result = func(dirLight, viewCamera);
 	frustum = original;
