@@ -1,4 +1,5 @@
 #include "ExponentialHeightFog.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 #include "Deferred.h"
 #include "Features/CSUtility.h"
@@ -17,7 +18,6 @@
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
