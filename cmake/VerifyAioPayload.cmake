@@ -2,10 +2,7 @@
 if(NOT DEFINED AIO_STAGE_DIR OR NOT IS_DIRECTORY "${AIO_STAGE_DIR}")
     message(FATAL_ERROR "AIO verification requires an existing AIO_STAGE_DIR")
 endif()
-set(_required
-    "SKSE/Plugins/CommunityShaders.dll"
-    "Shaders/Features/DX12.ini"
-)
+set(_required "SKSE/Plugins/CommunityShaders.dll" "Shaders/Features/DX12.ini")
 include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
 foreach(_native_path IN LISTS NATIVE_DXIL_RELATIVE_PATHS)
     list(APPEND _required "Shaders/${_native_path}")
