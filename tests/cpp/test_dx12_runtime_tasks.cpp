@@ -8,6 +8,7 @@
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
+#include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
@@ -15,6 +16,7 @@
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
+#include "Features/NativeLLF/NativeLightMetadataPolicy.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 
 #include <array>
@@ -1382,4 +1384,47 @@ TEST_CASE("Native scheduling metadata preserves critical lane policy", "[dx12][r
 	CHECK(TaskLaneLimit(TaskLane::CharacterPrepare, 8) == 1);
 	CHECK(IsBackgroundTask(TaskLane::RuntimeGeometry));
 	CHECK(TaskLaneLimit(TaskLane::RuntimeGeometry, 8) == 8);
+}
+
+TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[dx12]")
+{
+	const auto shadow = [] { return true; };
+	const auto plain = [] { return false; };
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(1.0f, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, shadow) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, plain) == 0.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, plain) == 0.25f);
+
+	int asked = 0;
+	const auto counted = [&asked] { return ++asked > 0; };
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, counted) == 0.25f);
+	REQUIRE(asked == 0);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, counted) == 1.0f);
+	REQUIRE(asked == 1);
+}
+
+TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
+{
+	struct Light
+	{
+		struct Vec
+		{
+			float x, y, z;
+		};
+		Vec color, position;
+		float fade, radius, emitterRadius;
+		bool eligible;
+	};
+	const Light held{ { 1, 0.5f, 0.25f }, { 1, 2, 3 }, 0.8f, 100, 4, true };
+	Light live{ { 0.5f, 0.25f, 0.1f }, { 5, 6, 7 }, 0.4f, 50, 2, false };
+	DX12Native::FullShadowDetail::HoldFlickerEmission(live, held);
+	CHECK(live.color.x == held.color.x);
+	CHECK(live.color.y == held.color.y);
+	CHECK(live.color.z == held.color.z);
+	CHECK(live.fade == held.fade);
+	CHECK(live.radius == held.radius);
+	CHECK(live.emitterRadius == held.emitterRadius);
+	CHECK(live.position.x == 5);
+	CHECK_FALSE(live.eligible);
 }
