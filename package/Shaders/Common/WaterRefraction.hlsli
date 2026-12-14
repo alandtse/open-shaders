@@ -54,12 +54,6 @@ namespace WaterRefraction
 		return fraction >= 0.0 && all(FloatBits::IsFinite(position)) && all(FloatBits::IsFinite(distances));
 	}
 
-	/** Keep the surface visible through clear water without extending it past either shoreline. */
-	float ReflectionFade(float opacity, float surfaceDepth, float sampledDepth)
-	{
-		return max(opacity, min(surfaceDepth, sampledDepth));
-	}
-
 	/** Uses the undistorted position when projection fails, then bounds the sample footprint. */
 	float2 ClampUV(float2 uv, float2 fallbackUV, float2 minUV, float2 maxUV)
 	{

@@ -576,6 +576,9 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 #		endif
 
 #		include "Common/ShadowSampling.hlsli"
+#		if defined(PHYSICAL_BLOOD)
+#			include "PhysicalBlood/WaterBlood.hlsli"
+#		endif
 
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 float GetWaterFogFade(uint eyeIndex)
@@ -1384,7 +1387,6 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, 1.0);
 #				endif
 
-	float surfaceDepth = distanceMul.w;
 	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, eyeIndex, depth);
 
 	float surfaceShadow;
@@ -1513,6 +1515,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(Color::Water(ShallowColor.xyz), specularColor, 0.5);
+#					if defined(PHYSICAL_BLOOD)
+	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+#					endif
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
 	// Add ripple and splash color effects for underwater
 #					if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
@@ -1539,14 +1544,15 @@ PS_OUTPUT main(PS_INPUT input)
 		surfaceMul = saturate(distanceMul.w * FogParam.z / max(min(ShoreFadeDepth, FogParam.z), 1e-4));
 		sunMul = max(sunMul, surfaceMul);
 		shoreFadedSurface = true;
-	} else {
-		surfaceMul = WaterRefraction::ReflectionFade(surfaceMul, surfaceDepth, distanceMul.w);
 #					endif
 	}
 
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+#						if defined(PHYSICAL_BLOOD)
+	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+#						endif
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
@@ -1614,13 +1620,11 @@ PS_OUTPUT main(PS_INPUT input)
 		finalColorPreFog = (diffuseOutput.refractionDiffuseColor * (diffuseOutput.refractionMul * (1.0 - reflectionWeight)) + specularColor * reflectionWeight + sunColor * (sunMul * surfaceMul)) / waterOpacity;
 	} else {
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
-#						if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && defined(REFRACTIONS)
-		// Only the additional reflected light displaces the clear background in the final lerp.
-		float extraReflection = (surfaceMul - waterOpacity) * saturate(specularFraction);
-		waterOpacity += extraReflection;
-		finalColorPreFog = lerp(finalColorPreFog, specularColor, extraReflection / max(waterOpacity, 1e-6));
-#						endif
 	}
+#						if defined(PHYSICAL_BLOOD)
+	float3 unfoggedSurfaceColor = finalColorPreFog;
+	float surfaceTransmission = 1.0f;
+#						endif
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
@@ -1628,6 +1632,9 @@ PS_OUTPUT main(PS_INPUT input)
 		const float waterDist = length(input.WPosition.xyz);
 		const float4 apSample = PhysSky::SampleAp(waterViewDir, input.HPosition.xy, waterDist, ApSampler);
 		finalColorPreFog = finalColorPreFog * apSample.w + apSample.xyz;
+#							if defined(PHYSICAL_BLOOD)
+		surfaceTransmission *= apSample.w;
+#							endif
 		if (!SharedData::PostWaterComposite)
 			finalColorPreFog = PhysSky::CompositeVolumetricClouds(finalColorPreFog, input.HPosition.xy);
 	}
@@ -1640,6 +1647,10 @@ PS_OUTPUT main(PS_INPUT input)
 			fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
 			preFogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogDistanceFactor));
 		}
+#						if defined(PHYSICAL_BLOOD)
+		const float transmissionBeforeFog = surfaceTransmission;
+		surfaceTransmission *= 1.0f - fogDistanceFactor;
+#						endif
 
 #						if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
@@ -1649,6 +1660,9 @@ PS_OUTPUT main(PS_INPUT input)
 #						if defined(EXP_HEIGHT_FOG)
 		if (SharedData::exponentialHeightFogSettings.enabled && !SharedData::PostWaterComposite) {
 			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, preFogColor, float4(input.HPosition.xy * FrameBuffer::DynamicResolutionParams2.xy, input.HPosition.z, 1));
+#							if defined(PHYSICAL_BLOOD)
+			surfaceTransmission = (ExponentialHeightFog::ShouldDisableVanillaFog() ? transmissionBeforeFog : surfaceTransmission) * (1.0f - exponentialHeightFog.w);
+#							endif
 			float linearFogFade = ExponentialHeightFog::GetLinearVanillaFogFade(PosAdjust[eyeIndex].w);
 			if (ExponentialHeightFog::ShouldDisableVanillaFog()) {
 				preFogColor = exponentialHeightFog.xyz;
@@ -1686,6 +1700,13 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
+#						if defined(PHYSICAL_BLOOD)
+	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	// Fog is affine, so tint the whole result; shallow refraction would otherwise erase small deposits:
+	// F(blood) = F(surface) + transmission * (blood - surface).
+	float3 foggedBloodColor = finalColorPreFog + surfaceTransmission * (bloodTint.rgb - unfoggedSurfaceColor);
+	finalColor = lerp(finalColor, foggedBloodColor, bloodTint.a);
+#						endif
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);

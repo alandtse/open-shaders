@@ -121,6 +121,7 @@ namespace SceneSettingsPolicy
 		{ "GrassLighting" },
 		{ "ImageBasedLighting" },
 		{ "PhysicalSky" },
+		{ "PhysicalSnow" },
 		{ "PostProcessing" },
 		{ "ProceduralAurora" },
 		{ "ScreenSpaceGI" },

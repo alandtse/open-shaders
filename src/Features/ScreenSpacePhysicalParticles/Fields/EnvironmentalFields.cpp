@@ -1,0 +1,403 @@
+#include "EnvironmentalFields.h"
+#include "ParticleWind.h"
+
+#include "Globals.h"
+#include "GpuPass.h"
+#include "Profiler.h"
+#include "State.h"
+#include "Utils/DebugSection.h"
+#include "Utils/Game.h"
+#include "Utils/MathUtils.h"
+#include "Utils/UI.h"
+
+#include "../Utils/SceneKey.h"
+#include "../Utils/SettingsUI.h"
+#include <algorithm>
+#include <cmath>
+
+namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
+
+namespace
+{
+	constexpr float kDebugEmitterChestHeightUnits = 90.0F;
+	constexpr float kMinimumKinematicViscosity = 0.000001F;
+}
+
+namespace ScreenSpacePhysicalParticles
+{
+	EnvironmentalFields& EnvironmentalFields::GetSingleton() noexcept
+	{
+		static EnvironmentalFields instance;
+		return instance;
+	}
+
+	void EnvironmentalFields::SetupResources()
+	{
+		voxels.SetupResources();
+		WindField::GetSingleton().SetupResources();
+	}
+
+	void EnvironmentalFields::ResetWorld()
+	{
+		ParticleWind::GetSingleton().Clear();
+		voxels.Reset();
+		WindField::GetSingleton().Reset();
+		WindField::GetSingleton().SetAmbientWindEnabled(false);
+		debugEmitter = {};
+	}
+
+	void EnvironmentalFields::Reset() noexcept
+	{
+		ParticleWind::GetSingleton().Clear();
+		resetPending.store(true, std::memory_order_release);
+	}
+
+	void EnvironmentalFields::UpdateDebugEmitter(RE::PlayerCharacter& a_player)
+	{
+		auto& field = WindField::GetSingleton();
+		if (!debugEmitterEnabled.load(std::memory_order_acquire) || !field.settings.enabled) {
+			if (debugEmitter.Valid())
+				field.RemoveForceEmitter(debugEmitter);
+			debugEmitter = {};
+			return;
+		}
+		const auto position = a_player.GetPosition();
+		const float yaw = a_player.GetAngleZ();
+		const float pitch = RE::deg_to_rad(debugPitch);
+		const float horizontal = std::cos(pitch) * debugStrength;
+		WindField::Emitter emitter{};
+		emitter.position = float3{ position.x, position.y, position.z + kDebugEmitterChestHeightUnits };
+		emitter.radius = debugRadius;
+		emitter.acceleration = float3{
+			std::sin(yaw) * horizontal, std::cos(yaw) * horizontal,
+			std::sin(pitch) * debugStrength
+		};
+		if (!debugEmitter.Valid() || !field.UpdateForceEmitter(debugEmitter, emitter))
+			debugEmitter = field.AddForceEmitter(emitter);
+	}
+
+	void EnvironmentalFields::UpdateAmbientWind(const RE::TESObjectCELL& a_cell)
+	{
+		auto& field = WindField::GetSingleton();
+		field.SetAmbientWindEnabled(field.settings.enabled && !a_cell.IsInteriorCell());
+	}
+
+	void EnvironmentalFields::Update(float a_deltaTime)
+	{
+		if (resetPending.exchange(false, std::memory_order_acq_rel)) {
+			ResetWorld();
+			worldKey = 0;
+		}
+		auto* player = globals::game::player;
+		const auto* cell = player ? player->GetParentCell() : nullptr;
+		if (!cell || !globals::state) {
+			ParticleWind::GetSingleton().Clear();
+			if (worldKey != 0) {
+				ResetWorld();
+				worldKey = 0;
+			}
+			return;
+		}
+		const auto nextKey = GetSceneKey(*cell);
+		if (worldKey != 0 && nextKey != worldKey)
+			ResetWorld();
+		worldKey = nextKey;
+		UpdateAmbientWind(*cell);
+		const auto position = player->GetPosition();
+		auto& field = WindField::GetSingleton();
+		const auto frame = globals::state->frameCount;
+		{
+			CS_GPU_PASS("SSPP::FieldBoundaries");
+			if (NeedsCollisionCaptures() && (!voxels.Ready() ||
+												frame - voxels.LastBoundaryFrame() >= std::clamp(field.settings.refreshFrames, WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax)))
+				voxels.UpdateFromDepth({ position.x, position.y, position.z }, frame);
+		}
+
+		const bool active = a_deltaTime > 0.0F && field.settings.enabled && voxels.Ready();
+		if (active || !field.settings.enabled)
+			UpdateDebugEmitter(*player);
+		{
+			CS_GPU_PASS("SSPP::WindField");
+			field.Update(a_deltaTime, frame, voxels);
+		}
+		{
+			CS_GPU_PASS("SSPP::ParticleWindReadback");
+			ParticleWind::GetSingleton().Update(a_deltaTime > 0.0F, field, frame);
+		}
+	}
+
+	void EnvironmentalFields::DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo)
+	{
+		CS_GPU_PASS("SSPP::Rendering::FieldDebug");
+		if (voxels.settings.debug)
+			voxels.DrawDebug(a_camera, a_stereo);
+		const auto& field = WindField::GetSingleton();
+		if (forceDebug && field.Ready()) {
+			std::array<ID3D11ShaderResourceView*, VoxelClipmap::kCascadeCount> views{};
+			std::array<VoxelClipmap::CascadeInfo, VoxelClipmap::kCascadeCount> cascades{};
+			for (std::uint32_t i = 0; i < VoxelClipmap::kCascadeCount; ++i) {
+				views[i] = field.SRV(i);
+				cascades[i] = field.Cascade(i);
+			}
+			voxels.DrawForceDebug(views, cascades, forceDebugOpacity, field.settings.maximumSpeed, a_camera, a_stereo);
+		}
+	}
+
+	void EnvironmentalFields::ClearShaderCache()
+	{
+		voxels.ClearShaderCache();
+		WindField::GetSingleton().ClearShaderCache();
+	}
+
+	void EnvironmentalFields::DrawSettings()
+	{
+		auto& field = WindField::GetSingleton();
+		auto& particleWind = ParticleWind::GetSingleton();
+		if (ImGui::BeginTable("FieldToggles", 2, ImGuiTableFlags_SizingStretchSame)) {
+			ImGui::TableNextColumn();
+			UI::Checkbox(T("feature.screen_space_physical_particles.field.enable_wind_field", "Enable wind field"), &field.settings.enabled);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.shared_airflow_for_snow_and_leaves_driven_by_weather_melee_magic_and_debug_emitters", "Simulates airflow from weather and gameplay forces."));
+			ImGui::TableNextColumn();
+			if (UI::Checkbox(T("feature.screen_space_physical_particles.field.enable_particle_wind", "Enable vanilla particle wind"), &particleWind.settings.enabled) && !particleWind.settings.enabled)
+				particleWind.Clear();
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.applies_the_wind_field_to_supported_skyrim_particles_requires_enable_wind_field", "Applies the wind field to vanilla Skyrim particle effects (smoke, fire, mist). Requires Enable wind field. Physical Snow and Blood always read the wind field directly."));
+			ImGui::TableNextColumn();
+			UI::Checkbox(T("feature.screen_space_physical_particles.field.show_force_arrows_in_world", "Show force arrows in world"), &forceDebug);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.arrows_point_along_the_local_wind_length_indicates_strength_color_encodes_signed_xyz_", "Arrow direction shows airflow; length shows speed."));
+			ImGui::TableNextColumn();
+			UI::Checkbox(T("feature.screen_space_physical_particles.field.show_boundary_cells", "Show boundary cells"), &voxels.settings.debug);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.shows_the_actual_obstacle_mask_used_by_force_transport_and_pressure_solving_no_world_", "Displays the wind field's obstacle cells."));
+			ImGui::EndTable();
+		}
+		static int page = 0;
+		const std::array pages{ T("feature.screen_space_physical_particles.field.simulation", "Simulation"), T("feature.screen_space_physical_particles.field.grid_boundaries", "Grid & boundaries"), T("feature.screen_space_physical_particles.field.particle_wind", "Vanilla particle wind"), UI::DeveloperPage(T("feature.screen_space_physical_particles.field.debug", "Debug")) };
+		UI::Pages("##WindSettings", page, pages);
+		if (page == 0) {
+			DrawSimulationPage();
+			return;
+		}
+		if (page == 1) {
+			DrawGridPage();
+			return;
+		}
+		if (page == 2) {
+			DrawParticleWindPage();
+			return;
+		}
+		DrawDebugPage();
+	}
+
+	void EnvironmentalFields::DrawSimulationPage()
+	{
+		auto& field = WindField::GetSingleton();
+		int refresh = static_cast<int>(field.settings.refreshFrames);
+		ImGui::TextWrapped("%s", T("feature.screen_space_physical_particles.field.update_every_frames", "Update every (frames)"));
+		ImGui::SetNextItemWidth(-1.0F);
+		if (UI::SliderInt("##ForceRefresh", &refresh, WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax, "%d", ImGuiSliderFlags_AlwaysClamp))
+			field.settings.refreshFrames = static_cast<std::uint32_t>(refresh);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.batches_simulation_work_without_rescaling_wind_speed_larger_intervals_delay_response_", "Frames between wind updates. Higher values delay response."));
+		int frequency = static_cast<int>(field.settings.solverFrequency);
+		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.solver_frequency", "Solver frequency"), &frequency, WindField::Limits::kSolverFrequencyMin, WindField::Limits::kSolverFrequencyMax, "%d Hz", ImGuiSliderFlags_AlwaysClamp))
+			field.settings.solverFrequency = static_cast<std::uint32_t>(frequency);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.lower_frequencies_trade_temporal_accuracy_for_fewer_solves_viscosity_and_transport_st", "Simulation steps per second. Lower values reduce cost and temporal accuracy."));
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.air_density", "Air density"), &field.settings.airDensity, WindField::Limits::kAirDensityMin, WindField::Limits::kAirDensityMax, "%.3f kg/m3", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.homogeneous_air_density_used_by_particle_drag_and_buoyancy_velocity_impulses_already_", "Air density used for particle drag and buoyancy."));
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.kinematic_viscosity", "Kinematic viscosity"), &field.settings.kinematicViscosity, kMinimumKinematicViscosity, WindField::Limits::kKinematicViscosityMax, "%.6f m2/s", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.momentum_diffusivity_nu_air_default_is_0_000015_m2_s_much_higher_values_model_enhance", "Momentum diffusion. Higher values smooth wind and may require extra solver steps."));
+		int iterations = static_cast<int>(field.settings.pressureIterations);
+		if (UI::SliderInt(T("feature.screen_space_physical_particles.field.pressure_iterations", "Pressure iterations"), &iterations, WindField::Limits::kPressureIterationsMin, WindField::Limits::kPressureIterationsMax, "%d", ImGuiSliderFlags_AlwaysClamp))
+			field.settings.pressureIterations = static_cast<std::uint32_t>(iterations);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.numerical_accuracy_cost_not_a_force_strength_more_iterations_reduce_pressure_residual", "Pressure-solver iterations. Higher values improve accuracy and increase cost."));
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.disturbance_damping_half_life", "Disturbance damping half-life"), &field.settings.velocityHalfLife, 0.0F, WindField::Limits::kVelocityHalfLifeMax, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.disturbance_damping_half_life_tooltip", "Time for particle wind to close half its gap to the weather wind, including weapon and spell pushes. Lower values follow weather wind more closely; zero stops following it."));
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.maximum_wind_speed", "Maximum wind speed"), &field.settings.maximumSpeed, WindField::Limits::kMaximumSpeedMin, WindField::Limits::kMaximumSpeedMax, "%.0f units/s", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.explicit_pre_projection_safety_cap_independent_of_refresh_cadence_not_a_material_prop", "Wind speed cap. 70 world units = 1 meter."));
+	}
+
+	void EnvironmentalFields::DrawGridPage()
+	{
+		auto& field = WindField::GetSingleton();
+		if (voxels.settings.debug)
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.boundary_opacity", "Boundary opacity"), &voxels.settings.debugOpacity, VoxelClipmap::kMinimumDebugOpacity, VoxelClipmap::kMaximumDebugOpacity, "%.2f");
+		voxels.NormalizeSettings();
+		constexpr double bytesPerMiB = 1024.0 * 1024.0;
+		std::uint64_t totalTextureBytes = 0;
+		static int selectedCascade = 0;
+		const std::array cascadeNames{ T("feature.screen_space_physical_particles.field.near_cascade", "Near cascade"), T("feature.screen_space_physical_particles.field.middle_cascade", "Middle cascade"), T("feature.screen_space_physical_particles.field.far_cascade", "Far cascade"), T("feature.screen_space_physical_particles.field.very_far_cascade", "Very far cascade") };
+		UI::Pages("##SelectedCascade", selectedCascade, cascadeNames);
+		for (std::uint32_t i = 0; i < VoxelClipmap::kCascadeCount; ++i) {
+			if (i != static_cast<std::uint32_t>(selectedCascade)) {
+				totalTextureBytes += voxels.AllocatedBytesPerCascade(i) + field.AllocatedBytesPerCascade(i);
+				continue;
+			}
+			ImGui::PushID(static_cast<int>(i));
+			ImGui::Separator();
+			ImGui::Text(T("feature.screen_space_physical_particles.field.cascade_u", "Cascade %u"), i + 1);
+			int size = static_cast<int>(voxels.settings.cellSizes[i]);
+			int cells = static_cast<int>(voxels.RequestedDimension(i));
+			int height = static_cast<int>(voxels.RequestedHeight(i));
+			bool changed = UI::SliderInt(T("feature.screen_space_physical_particles.field.cell_width", "Cell width"), &size, static_cast<int>(VoxelClipmap::kMinimumCellSize), static_cast<int>(VoxelClipmap::kMaximumCellSize),
+				"%d units", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.world_space_size_of_one_grid_cell_coverage_cell_width_x_cells_per_axis_outer_cascades", "World width of one grid cell. Outer cascades expand to contain inner cascades."));
+			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.horizontal_cells", "Horizontal cells (X/Y)"), &cells, VoxelClipmap::kMinimumDimension, VoxelClipmap::kMaximumDimension, "%d", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.grid_width_in_cells_more_cells_increase_coverage_and_simulation_cost", "Grid width in cells. More cells increase coverage and simulation cost."));
+			changed |= UI::SliderInt(T("feature.screen_space_physical_particles.field.vertical_cells", "Vertical cells (Z)"), &height, VoxelClipmap::kMinimumHeight, VoxelClipmap::kMaximumHeight, "%d", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.vertical_cells_tooltip", "Grid height in cells. More cells increase vertical coverage, memory and simulation cost."));
+			if (changed) {
+				voxels.settings.cellSizes[i] = static_cast<float>(size);
+				voxels.settings.dimensions[i] = static_cast<std::uint32_t>(cells);
+				voxels.settings.heights[i] = static_cast<std::uint32_t>(height);
+				voxels.NormalizeSettings();
+				voxels.Reset();
+			}
+			const auto n = voxels.RequestedDimension(i);
+			const auto h = voxels.RequestedHeight(i);
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.rectangular_grid_coverage", "Grid: %u x %u x %u\nCoverage: %.1f x %.1f x %.1f units"),
+				n, n, h, voxels.settings.cellSizes[i] * n, voxels.settings.cellSizes[i] * n, voxels.settings.cellSizes[i] * h);
+			const auto& last = voxels.CascadeDiagnostics(i);
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.last_update_u_cells_processed", "Last update: %u cells processed"), last.dirtyVoxels);
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.required_gpu_memory", "Required GPU memory: %.3f MiB"), static_cast<double>((VoxelClipmap::kBytesPerCell + WindField::kBytesPerCell) * n * n * h) / bytesPerMiB);
+			const auto occupancyBytes = voxels.AllocatedBytesPerCascade(i);
+			const auto velocityBytes = field.AllocatedBytesPerCascade(i);
+			totalTextureBytes += occupancyBytes + velocityBytes;
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.allocated_gpu_memory", "Allocated GPU memory: %.3f MiB"), static_cast<double>(occupancyBytes + velocityBytes) / bytesPerMiB);
+			if (ImGui::IsItemHovered())
+				ImGui::SetTooltip(T("feature.screen_space_physical_particles.field.grid_gpu_memory_tooltip", "Occupancy: %.3f MiB\nVelocity + pressure: %.3f MiB\nAllocated memory catches up on the next capture/solve.\nPayload only; excludes driver overhead and shared buffers."),
+					static_cast<double>(occupancyBytes) / bytesPerMiB, static_cast<double>(velocityBytes) / bytesPerMiB);
+			ImGui::PopID();
+		}
+		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.all_cascades_3f_mib", "All cascades: %.3f MiB"), static_cast<double>(totalTextureBytes) / bytesPerMiB);
+	}
+
+	void EnvironmentalFields::DrawParticleWindPage()
+	{
+		auto& field = WindField::GetSingleton();
+		auto& particleWind = ParticleWind::GetSingleton();
+		if (!particleWind.settings.enabled)
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.particle_wind_is_off_enable_particle_wind_above_to_apply_airflow_to_native_effects", "Vanilla particle wind is off. Enable it above to apply airflow to vanilla Skyrim effects."));
+		else if (!field.settings.enabled)
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.enable_wind_field_to_supply_simulated_airflow", "Enable wind field to supply simulated airflow."));
+		ImGui::BeginDisabled(!particleWind.settings.enabled || !field.settings.enabled);
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.particle_wind_multiplier", "Vanilla particle wind multiplier"), &particleWind.settings.multiplier, 0.0F, 20.0F, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.scales_wind_speed_sampled_by_native_particles_zero_disables_response", "Scales wind speed sampled by native particles. Zero disables response."));
+		UI::SliderFloat(T("feature.screen_space_physical_particles.field.particle_wind_direction_offset", "Vanilla particle wind direction offset"), &particleWind.settings.directionOffset, -180.0F, 180.0F, "%.0f degrees", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.screen_space_physical_particles.field.rotates_sampled_horizontal_wind_counterclockwise_zero_follows_the_wind_field", "Rotates sampled horizontal wind counterclockwise. Zero follows the wind field."));
+		if (ImGui::Button(T("feature.screen_space_physical_particles.field.reset_direction", "Reset direction")))
+			particleWind.settings.directionOffset = 0.0F;
+		if (const auto snapshot = particleWind.Snapshot())
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.gpu_wind_snapshot_u_frames_old", "GPU wind snapshot: %u frames old"), globals::state->frameCount - snapshot->frame);
+		else if (particleWind.settings.enabled && field.settings.enabled)
+			ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.waiting_for_a_completed_gpu_wind_snapshot", "Waiting for a completed GPU wind snapshot."));
+		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.systems_attached_this_session_u_cumulative", "Systems attached this session: %u (cumulative)"), particleWind.attachedSystems.load(std::memory_order_relaxed));
+		ImGui::EndDisabled();
+	}
+
+	void EnvironmentalFields::DrawDebugPage()
+	{
+		Util::DebugSection section;
+		if (!section)
+			return;
+		auto& field = WindField::GetSingleton();
+		if (forceDebug)
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.arrow_opacity", "Arrow opacity"), &forceDebugOpacity, kForceDebugOpacityMin, kForceDebugOpacityMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::TextWrapped(T("feature.screen_space_physical_particles.field.pending_simulation_time_3f_s", "Pending simulation time: %.3f s"), field.PendingSeconds());
+
+		if (ImGui::TreeNode(T("feature.screen_space_physical_particles.field.debug_directional_emitter", "Directional emitter"))) {
+			if (ImGui::Button(debugEmitterEnabled.load(std::memory_order_acquire) ? T("feature.screen_space_physical_particles.field.stop_directional_force", "Stop directional force") : T("feature.screen_space_physical_particles.field.start_directional_force", "Start directional force")))
+				debugEmitterEnabled.store(!debugEmitterEnabled.load(std::memory_order_relaxed), std::memory_order_release);
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.continuously_adds_force_at_player_chest_height_following_the_player_s_facing_directio", "Continuously adds force at player chest height, following the player's facing direction."));
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_strength", "Force strength"), &debugStrength, kDebugStrengthMin, kDebugStrengthMax, "%.0f units/s2");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_radius", "Force radius"), &debugRadius, kDebugRadiusMin, kDebugRadiusMax, "%.0f units");
+			UI::SliderFloat(T("feature.screen_space_physical_particles.field.force_pitch", "Force pitch"), &debugPitch, kDebugPitchMin, kDebugPitchMax, "%.0f degrees");
+			Util::AddTooltip(T("feature.screen_space_physical_particles.field.zero_follows_the_horizontal_heading_positive_angles_push_upward", "Zero follows the horizontal heading; positive angles push upward."));
+			ImGui::TreePop();
+		}
+		if (ImGui::Button(T("feature.screen_space_physical_particles.field.clear_force_and_rebuild_boundaries", "Clear force and rebuild boundaries")))
+			Reset();
+	}
+
+	void EnvironmentalFields::LoadSettings(const json& a_json)
+	{
+		auto& particleWind = ParticleWind::GetSingleton();
+		particleWind.Clear();
+		if (const auto it = a_json.find("ParticleWind"); it != a_json.end() && it->is_object()) {
+			auto& settings = particleWind.settings;
+			settings.enabled = it->value("Enabled", settings.enabled);
+			const float multiplier = it->value("Multiplier", settings.multiplier);
+			const float direction = it->value("DirectionOffset", settings.directionOffset);
+			settings.multiplier = Util::ClampFinite(multiplier, ParticleWind::SettingsLimits::kMultiplierMin, ParticleWind::SettingsLimits::kMultiplierMax, 1.0F);
+			settings.directionOffset = Util::ClampFinite(direction, ParticleWind::SettingsLimits::kDirectionOffsetMin, ParticleWind::SettingsLimits::kDirectionOffsetMax, 0.0F);
+		}
+		auto& config = WindField::GetSingleton().settings;
+		config.enabled = a_json.value("Enabled", config.enabled);
+		config.refreshFrames = std::clamp(a_json.value("RefreshFrames", config.refreshFrames), WindField::Limits::kRefreshFramesMin, WindField::Limits::kRefreshFramesMax);
+		config.solverFrequency = std::clamp(a_json.value("SolverFrequency", config.solverFrequency), WindField::Limits::kSolverFrequencyMin, WindField::Limits::kSolverFrequencyMax);
+		config.velocityHalfLife = std::clamp(a_json.value("FollowHalfLife", config.velocityHalfLife), 0.0F, WindField::Limits::kVelocityHalfLifeMax);
+		config.kinematicViscosity = std::clamp(a_json.value("KinematicViscosity", config.kinematicViscosity), kMinimumKinematicViscosity, WindField::Limits::kKinematicViscosityMax);
+		config.airDensity = std::clamp(a_json.value("AirDensity", config.airDensity), WindField::Limits::kAirDensityMin, WindField::Limits::kAirDensityMax);
+		config.pressureIterations = std::clamp(a_json.value("PressureIterations", config.pressureIterations), WindField::Limits::kPressureIterationsMin, WindField::Limits::kPressureIterationsMax);
+		config.maximumSpeed = std::clamp(a_json.value("MaximumSpeed", config.maximumSpeed), WindField::Limits::kMaximumSpeedMin, WindField::Limits::kMaximumSpeedMax);
+		forceDebug = a_json.value("DebugForces", forceDebug);
+		forceDebugOpacity = std::clamp(a_json.value("ForceDebugOpacity", forceDebugOpacity), kForceDebugOpacityMin, kForceDebugOpacityMax);
+		voxels.settings.debug = a_json.value("DebugVoxels", voxels.settings.debug);
+		voxels.settings.debugOpacity = std::clamp(a_json.value("VoxelDebugOpacity", voxels.settings.debugOpacity), VoxelClipmap::kMinimumDebugOpacity, VoxelClipmap::kMaximumDebugOpacity);
+		const auto cascadeArray = [&](const char* key) -> const nlohmann::json* {
+			const auto it = a_json.find(key);
+			return it != a_json.end() && it->is_array() && it->size() == VoxelClipmap::kCascadeCount ? &*it : nullptr;
+		};
+		if (const auto* sizes = cascadeArray("VoxelSizes"))
+			for (std::size_t i = 0; i < sizes->size(); ++i)
+				voxels.settings.cellSizes[i] = (*sizes)[i].get<float>();
+		if (const auto* counts = cascadeArray("GridDimensions"))
+			for (std::size_t i = 0; i < counts->size(); ++i)
+				voxels.settings.dimensions[i] = (*counts)[i].get<std::uint32_t>();
+		if (const auto* heights = cascadeArray("GridHeights"))
+			for (std::size_t i = 0; i < heights->size(); ++i)
+				voxels.settings.heights[i] = (*heights)[i].get<std::uint32_t>();
+		voxels.NormalizeSettings();
+		debugStrength = std::clamp(a_json.value("DebugStrength", debugStrength), kDebugStrengthMin, kDebugStrengthMax);
+		debugRadius = std::clamp(a_json.value("DebugRadius", debugRadius), kDebugRadiusMin, kDebugRadiusMax);
+		debugPitch = std::clamp(a_json.value("DebugPitch", debugPitch), kDebugPitchMin, kDebugPitchMax);
+	}
+
+	json EnvironmentalFields::SaveSettings() const
+	{
+		const auto& particleWind = ParticleWind::GetSingleton().settings;
+		const auto& config = WindField::GetSingleton().settings;
+		return {
+			{ "ParticleWind", { { "Enabled", particleWind.enabled }, { "Multiplier", particleWind.multiplier }, { "DirectionOffset", particleWind.directionOffset } } },
+			{ "Enabled", config.enabled },
+			{ "RefreshFrames", config.refreshFrames },
+			{ "SolverFrequency", config.solverFrequency },
+			{ "FollowHalfLife", config.velocityHalfLife },
+			{ "KinematicViscosity", config.kinematicViscosity },
+			{ "AirDensity", config.airDensity },
+			{ "PressureIterations", config.pressureIterations },
+			{ "MaximumSpeed", config.maximumSpeed },
+			{ "DebugForces", forceDebug },
+			{ "ForceDebugOpacity", forceDebugOpacity },
+			{ "DebugVoxels", voxels.settings.debug },
+			{ "VoxelDebugOpacity", voxels.settings.debugOpacity },
+			{ "VoxelSizes", voxels.settings.cellSizes },
+			{ "GridDimensions", voxels.settings.dimensions },
+			{ "GridHeights", voxels.settings.heights },
+			{ "DebugStrength", debugStrength },
+			{ "DebugRadius", debugRadius },
+			{ "DebugPitch", debugPitch },
+		};
+	}
+
+	void EnvironmentalFields::RestoreDefaults()
+	{
+		ParticleWind::GetSingleton().settings = {};
+		WindField::GetSingleton().settings = {};
+		voxels.settings = {};
+		forceDebug = false;
+		debugEmitterEnabled.store(false, std::memory_order_release);
+		forceDebugOpacity = 0.18F;
+		debugStrength = 300.0F;
+		debugRadius = 200.0F;
+		debugPitch = 0.0F;
+		Reset();
+	}
+}

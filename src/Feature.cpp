@@ -43,6 +43,10 @@
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalBlood/PhysicalBlood.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalLeaves/PhysicalLeaves.h"
+#include "Features/ScreenSpacePhysicalParticles/PhysicalSnow/PhysicalSnow.h"
+#include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -287,6 +291,10 @@ namespace
 			&globals::features::proceduralSun,
 			&globals::features::proceduralAurora,
 			&globals::features::waterEffects,
+			&globals::features::screenSpacePhysicalParticles,
+			&globals::features::physicalBlood,
+			&globals::features::physicalLeaves,
+			&globals::features::physicalSnow,
 			&globals::features::performanceOverlay,
 			&globals::features::subsurfaceScattering,
 			&globals::features::lodShadows,

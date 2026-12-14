@@ -92,6 +92,8 @@ struct PhysicalSky final : public Feature
 	void Reset() override;
 	void EarlyPrepass() override;
 	void ReflectionsPrepass() override;
+	/** @brief Binds the transmittance and cloud shadow maps to the pixel stage for forward passes. */
+	void BindShadowResources(ID3D11DeviceContext* a_context) const;
 	void Prepass() override;
 	void GenerateLuts();
 	void AccumShadow();

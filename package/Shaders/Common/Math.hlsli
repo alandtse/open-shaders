@@ -10,6 +10,29 @@
 #define EPSILON_WEIGHT_SUM 1e-10f   // For weight normalization
 #define EPSILON_LENGTH_SQ 1e-20f    // Minimum dot(v,v) before rsqrt to avoid inf on degenerate vectors
 
+#define EPSILON_DIVISION_COARSE 1e-4f       // For division by positive physical magnitudes (depth, radius, time, gravity)
+#define EPSILON_DIVISION_FINE 1e-8f         // For inversion or normalization by squared lengths, depth deltas or clip w that can be near zero
+#define EPSILON_LENGTH_SQ_DEGENERATE 1e-6f  // Minimum squared length of a direction, normal or motion vector before normalizing
+#define EPSILON_LENGTH_SQ_INVERSE 1e-12f    // Minimum squared length before it is inverted or normalized
+#define EPSILON_LIFETIME 1e-4f              // Minimum positive particle lifetime
+#define EPSILON_SWEEP_DISTANCE 1e-5f        // Minimum sweep travel, approach or distance change for a contact
+#define EPSILON_COLLISION_TIE 1e-4f         // Minimum difference between two contact times before the earlier one wins
+#define EPSILON_AGE_WEIGHT_LIFETIME 1e-3f   // Minimum particle lifetime before the age weight scales by its inverse
+#define EPSILON_DEPTH_RANGE_DIVISION 1e-5f  // For radial-depth range normalization denominators
+#define EPSILON_SPEED 1e-5f                 // Minimum speed before a velocity is normalized to a direction
+#define EPSILON_FLUID_WEIGHT 1e-5f          // Minimum fluid cell weight before its velocity is divided out
+#define EPSILON_PROJECTION_DIVISION 1e-5f   // For projection-scale denominators in debug geometry
+#define EPSILON_LOG_INPUT 1e-7f             // Minimum uniform sample before log
+#define EPSILON_DEPTH_FAR_PLANE 1e-7f       // Captured depth this close to 1 hit nothing
+#define EPSILON_CONTACT_THICKNESS 0.01f     // Minimum particle contact radius and footprint, in game units
+#define EPSILON_CONTACT_PLANE 0.05f         // Distance from a surface plane still counted as touching, in game units
+
+#define EPSILON_LIFETIME_COARSE 0.001f             // Minimum particle or splat lifetime before age/lifetime division
+#define EPSILON_DIVISION_COARSEST 0.001f           // For division by positive physical magnitudes that need a larger floor than EPSILON_DIVISION_COARSE
+#define EPSILON_LENGTH_SQ_DEGENERATE_COARSE 1e-5f  // Coarser minimum squared length before normalizing a low-precision direction
+#define EPSILON_MAPPING_SCALE 1e-9f                // Minimum ripple mapping scale before division
+#define EPSILON_SCALE_RECIPROCAL 1e-20f            // Minimum coating scale before its reciprocal
+
 #define DEPTH_SKY_SENTINEL 999999.0f  // Linearized depth sentinel for sky/unmapped pixels (beyond any real geometry)
 
 // GetWaterData returns .w = INT_MIN (~-2.147e9) when the tile is out of the 5x5 grid.

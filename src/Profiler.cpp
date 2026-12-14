@@ -1,5 +1,7 @@
 #include "Profiler.h"
 
+#include "Utils/PerfUtils.h"
+
 #include <algorithm>
 #include <cmath>
 #include <span>
@@ -38,11 +40,7 @@ float Profiler::RollingHistory::GetPercentile(float p) const
 		sortedDirty = false;
 	}
 
-	float idx = (p / 100.0f) * static_cast<float>(count - 1);
-	uint32_t lo = static_cast<uint32_t>(idx);
-	uint32_t hi = std::min(lo + 1, count - 1);
-	float frac = idx - static_cast<float>(lo);
-	return sorted[lo] * (1.0f - frac) + sorted[hi] * frac;
+	return Util::Percentile<float>(std::span<const float>(sorted.data(), count), p / 100.0);
 }
 
 void Profiler::Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context)

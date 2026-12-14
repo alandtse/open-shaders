@@ -393,11 +393,16 @@ void Wind::QueueTransientWindImpulse(const WindField::TransientWindSource& a_imp
 		TransientWindSourcePriority::Wingbeat);
 }
 
+void Wind::SetTransientWindSourceObserver(TransientWindSourceObserver a_observer) noexcept
+{
+	transientWindSourceObserver.store(a_observer, std::memory_order_release);
+}
+
 void Wind::QueueTransientWindSource(const WindField::TransientWindSource& a_source,
 	TransientWindSourceOwner a_owner, TransientWindSourcePriority a_priority,
 	TransientWindPhysics a_physics)
 {
-	std::lock_guard lock(transientWindImpulseMutex);
+	std::unique_lock lock(transientWindImpulseMutex);
 	pendingTransientWindSources.push_back({ a_source, a_owner, a_priority, ++transientWindSourceSequence, a_physics });
 	if (pendingTransientWindSources.size() > WindField::kTransientImpulseCapacity) {
 		const auto leastImportant = std::ranges::min_element(
@@ -408,6 +413,9 @@ void Wind::QueueTransientWindSource(const WindField::TransientWindSource& a_sour
 			});
 		pendingTransientWindSources.erase(leastImportant);
 	}
+	lock.unlock();
+	if (const auto observer = transientWindSourceObserver.load(std::memory_order_acquire))
+		observer(a_source, a_owner);
 }
 
 void Wind::SetAttachedTransientWindSources(TransientWindSourceOwner a_owner,
