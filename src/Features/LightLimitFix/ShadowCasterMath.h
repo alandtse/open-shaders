@@ -274,6 +274,17 @@ namespace ShadowCasterManager
 		return a_motion.stagedEpoch < a_epoch ? std::max(a_motion.until, a_motion.staged) : a_motion.until;
 	}
 
+	/// An object's motion key: its address with its form ID, since a freed reference's address or created form ID can be reused.
+	using OwnerMotionKey = std::pair<const void*, std::uint32_t>;
+
+	/// Epoch until which some part of an owner's object is still moving, or kNotMoving; a null owner never is.
+	template <class MotionMap>
+	int OwnerMotionUntil(const MotionMap& a_motions, const void* a_owner, std::uint32_t a_ownerId, int a_epoch)
+	{
+		const auto it = a_owner ? a_motions.find(OwnerMotionKey{ a_owner, a_ownerId }) : a_motions.end();
+		return it != a_motions.end() ? MovingUntil(it->second, a_epoch) : kNotMoving;
+	}
+
 	inline void NoteObjectMove(ObjectMotion& a_motion, int a_epoch, int a_partWindow) noexcept
 	{
 		if (a_motion.stagedEpoch < a_epoch) {
@@ -282,6 +293,13 @@ namespace ShadowCasterManager
 		}
 		a_motion.staged = ObjectMovingUntil(a_motion.staged, a_epoch, a_partWindow);
 		a_motion.stagedEpoch = a_epoch;
+	}
+
+	/// Notes a move of an owner's object for every part of it to read through OwnerMotionUntil.
+	template <class MotionMap>
+	void NoteOwnerMove(MotionMap& a_motions, const void* a_owner, std::uint32_t a_ownerId, int a_epoch, int a_partWindow)
+	{
+		NoteObjectMove(a_motions.try_emplace(OwnerMotionKey{ a_owner, a_ownerId }).first->second, a_epoch, a_partWindow);
 	}
 
 	/// Farthest a flicker or pulse movement puts a light from its parent node, per unit of the Light record's movement amplitude.

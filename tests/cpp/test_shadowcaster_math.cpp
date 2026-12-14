@@ -4,6 +4,7 @@
 
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 
+#include <ankerl/unordered_dense.h>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -36,8 +37,11 @@ using ShadowCasterManager::kTileScaleFloor;
 using ShadowCasterManager::kVanillaShadowSliceCount;
 using ShadowCasterManager::MovingUntil;
 using ShadowCasterManager::NoteObjectMove;
+using ShadowCasterManager::NoteOwnerMove;
 using ShadowCasterManager::ObjectMotion;
 using ShadowCasterManager::ObjectMovingUntil;
+using ShadowCasterManager::OwnerMotionKey;
+using ShadowCasterManager::OwnerMotionUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
 using ShadowCasterManager::ResumedFadeStart;
@@ -198,6 +202,19 @@ TEST_CASE("An object's motion reads the same to every part in an epoch", "[scm]"
 	// With no further move the hold ends at the last window.
 	REQUIRE_FALSE(172 < MovingUntil(motion, 109));
 	REQUIRE(171 < MovingUntil(motion, 109));
+}
+
+TEST_CASE("OwnerMotionKey keeps a reused address or form ID apart", "[scm]")
+{
+	ankerl::unordered_dense::map<OwnerMotionKey, ObjectMotion> motions;
+	int first = 0, second = 0;
+	NoteOwnerMove(motions, &first, 0xFF000801u, 100, 64);
+
+	REQUIRE(OwnerMotionUntil(motions, &first, 0xFF000801u, 101) == 164);
+	REQUIRE(OwnerMotionUntil(motions, &first, 0xFF000802u, 101) == kNotMoving);
+	REQUIRE(OwnerMotionUntil(motions, &second, 0xFF000801u, 101) == kNotMoving);
+	REQUIRE(OwnerMotionUntil(motions, nullptr, 0u, 101) == kNotMoving);
+	REQUIRE(motions.size() == 1);
 }
 
 TEST_CASE("WithinFlickerReach covers every flicker and pulse offset", "[scm]")
