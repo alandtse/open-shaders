@@ -804,14 +804,14 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	const auto& geometryData = geometry.GetGeometryRuntimeData();
-	if (geometryData.skinInstance || !geometryData.rendererData ||
-		!geometryData.rendererData->rawVertexData || !geometryData.rendererData->rawIndexData) {
+	const auto& geometryRuntime = geometry.GetGeometryRuntimeData();
+	if (geometryRuntime.skinInstance || !geometryRuntime.rendererData ||
+		!geometryRuntime.rendererData->rawVertexData || !geometryRuntime.rendererData->rawIndexData) {
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	const auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, geometryData, false, false, frame,
-		verifiedProperty && geometryData.shaderProperty.get() == verifiedProperty);
+	const auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, geometryRuntime, false, false, frame,
+		verifiedProperty && geometryRuntime.shaderProperty.get() == verifiedProperty);
 	if (!participation) {
 		if (globals::state && globals::state->IsDeveloperMode())
 			geometryRejectionCounts[size_t(participation.rejection)].fetch_add(1, std::memory_order_relaxed);
@@ -825,13 +825,13 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			pose[4 + 3 * row + col] = world.rotate.entry[row][col];
-	auto desc = geometryData.vertexDesc;
+	auto desc = geometryRuntime.vertexDesc;
 	const uint32_t stride = desc.GetSize();
 	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
 		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount,
 		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1),
-		{ reinterpret_cast<uintptr_t>(geometryData.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(geometryData.rendererData->rawIndexData),
-			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(geometryData.shaderProperty.get()) },
+		{ reinterpret_cast<uintptr_t>(geometryRuntime.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(geometryRuntime.rendererData->rawIndexData),
+			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(geometryRuntime.shaderProperty.get()) },
 		stride);
 	const auto grid = globals::features::dx12Resources().GetGrid();
 	if (grid && runtime->geometryCapture.Holds(heldKey, *grid))
@@ -877,15 +877,15 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
-	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(geometryData.shaderProperty.get());
+	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(geometryRuntime.shaderProperty.get());
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
 	candidate.triangleCount = counts.triangleCount;
-	candidate.vertices = geometryData.rendererData->rawVertexData;
-	candidate.indices = geometryData.rendererData->rawIndexData;
+	candidate.vertices = geometryRuntime.rendererData->rawVertexData;
+	candidate.indices = geometryRuntime.rendererData->rawIndexData;
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			candidate.transform[4 * row + col] = pose[4 + 3 * row + col] * pose[0];
