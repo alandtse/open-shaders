@@ -1,7 +1,5 @@
 #include "ReverseZ.h"
 
-#include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -760,11 +758,8 @@ namespace
 			func(a_state, a_entry, a_camera, a_jitter);
 			if (globals::features::reverseZ.IsActive())
 				globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
-			if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF() &&
-				a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry) {
-				if (auto entry = DX12Native::ReadCameraStateEntry(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0))
-					globals::features::dx12NativeScene().OnWorldCameraBuilt(*entry, a_jitter != 0);
-			}
+			if (a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry)
+				Feature::ApplyWorldCameraBuiltHooks(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -784,9 +779,8 @@ namespace
 				globals::features::reverseZ.TracePublishedCamera(a_camera);
 				SetProjectionReversed(g_reversalActive.load(std::memory_order_relaxed) && PublishedProjectionIsReversed());
 			}
-			if (!globals::game::isVR && !renderingCubemap && globals::features::dx12Control.UsesNativeLLF() &&
-				a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera())
-				globals::features::dx12NativeScene().OnWorldCameraPublished();
+			if (!renderingCubemap && a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera())
+				Feature::ApplyWorldCameraPublishedHooks();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

@@ -12,8 +12,6 @@
 #include "WaterReflectionSchedule.h"
 
 #include "Features/CSEditor.h"
-#include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -973,9 +971,7 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	static const bool hasPreShadowHooks = !Feature::GetPreShadowMapsHookFeatures().empty();
 	if (hasPreShadowHooks) {
 		Feature::ApplyPreShadowMapsHooks();
-		// All native producer hooks have run. Primary DXR no longer needs the depth prepass.
-		if (globals::features::dx12Control.UsesNativeLLF())
-			globals::features::dx12NativeScene().DispatchNativeVisibility();
+		Feature::ApplyPreShadowMapsCompleteHooks();
 	}
 	func();
 	Feature::ApplyPostShadowMapsHooks();

@@ -271,6 +271,33 @@ void DX12Control::SetupResources()
 		Lighting().SetupResources();
 }
 
+void DX12Control::OnPreShadowMapsComplete()
+{
+	// Every native producer hook has run; primary DXR no longer needs the depth prepass.
+	if (UsesNativeLLF())
+		Scene().DispatchNativeVisibility();
+}
+
+void DX12Control::OnWorldCameraBuilt(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter)
+{
+	if (globals::game::isVR || !UsesNativeLLF())
+		return;
+	if (auto entry = DX12Native::ReadCameraStateEntry(a_entry, a_jitter))
+		Scene().OnWorldCameraBuilt(*entry, a_jitter);
+}
+
+void DX12Control::OnWorldCameraPublished()
+{
+	if (!globals::game::isVR && UsesNativeLLF())
+		Scene().OnWorldCameraPublished();
+}
+
+void DX12Control::OnFrameJitterReady()
+{
+	if (!globals::game::isVR && UsesNativeLLF())
+		Scene().OnFrameJitterReady();
+}
+
 void DX12Control::Prepass()
 {
 	if (UsesNativeLLF())

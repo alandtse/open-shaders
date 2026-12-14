@@ -502,6 +502,16 @@ public:
 	virtual void OnDepthPrepassReady() {}
 	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
 	virtual void OnOpaqueRasterReady() {}
+	/** @brief Called once per frame after every PreShadowMaps() hook has run. */
+	virtual bool WantsPreShadowMapsCompleteHook() const { return false; }
+	virtual void OnPreShadowMapsComplete() {}
+	/** @brief Called when the world camera's state entry is built and when its projection is published. */
+	virtual bool WantsWorldCameraHooks() const { return false; }
+	virtual void OnWorldCameraBuilt([[maybe_unused]] RE::BSGraphics::CameraStateData& a_entry, [[maybe_unused]] bool a_jitter) {}
+	virtual void OnWorldCameraPublished() {}
+	/** @brief Called once the frame's upscaler jitter is configured. */
+	virtual bool WantsFrameJitterReadyHook() const { return false; }
+	virtual void OnFrameJitterReady() {}
 
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
@@ -754,6 +764,10 @@ public:
 	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
 	static void ApplyDepthPrepassReadyHooks();
 	static void ApplyOpaqueRasterReadyHooks();
+	static void ApplyPreShadowMapsCompleteHooks();
+	static void ApplyWorldCameraBuiltHooks(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter);
+	static void ApplyWorldCameraPublishedHooks();
+	static void ApplyFrameJitterReadyHooks();
 	/** @brief Runs registered post-shadow-map work before the early prepasses. */
 	static void ApplyPostShadowMapsHooks();
 

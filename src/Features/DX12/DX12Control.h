@@ -58,6 +58,13 @@ struct DX12Control final : OverlayFeature
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
 	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }
 	void OnOpaqueRasterReady() override;
+	bool WantsPreShadowMapsCompleteHook() const override { return UsesNativeLLF(); }
+	void OnPreShadowMapsComplete() override;
+	bool WantsWorldCameraHooks() const override { return UsesNativeLLF(); }
+	void OnWorldCameraBuilt(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter) override;
+	void OnWorldCameraPublished() override;
+	bool WantsFrameJitterReadyHook() const override { return UsesNativeLLF(); }
+	void OnFrameJitterReady() override;
 	bool WantsLoadingMenuEvent() const override { return IsActive(); }
 	void OnLoadingMenuEvent(bool opening) override;
 	void OnSceneTransitionReset(bool opening) override;
