@@ -881,7 +881,7 @@ namespace ParticleLighting
 						const auto p = raw.positions[i] + origin;
 						NativeSample sample{ { p.x, p.y, p.z }, {}, raw.radii[i] * raw.sizes[i] };
 						if (captured.hasColor) {
-							sample.emission = { raw.color[i].red, raw.color[i].green, raw.color[i].blue };
+							sample.emission = float3{ raw.color[i].red, raw.color[i].green, raw.color[i].blue };
 							sample.alpha = raw.color[i].alpha;
 						}
 						captured.samples.push_back(sample);
@@ -957,7 +957,7 @@ namespace ParticleLighting
 			members.clear();
 			cluster = {};
 			peak = {};
-			positionSum = {};
+			positionSum = float3{};
 			count = 0;
 		};
 		for (const auto& emitter : input.emitters) {
