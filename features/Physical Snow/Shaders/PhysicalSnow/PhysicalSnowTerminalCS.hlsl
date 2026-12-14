@@ -3,7 +3,7 @@
 #include "ScreenSpacePhysicalParticles/Core/ParticleResting.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleStereo.hlsli"
 
-#include "PhysicalSnow/PhysicalSnowTerminal.hlsli"
+#include "ScreenSpacePhysicalParticles/SnowTerminal.hlsli"
 
 #include "ScreenSpacePhysicalParticles/Core/WaterRipples.hlsli"
 

@@ -100,6 +100,7 @@ private:
 	public:
 		explicit TerminalStorage(PhysicalSnow& a_owner) :
 			owner(a_owner) {}
+		/** @brief One settled pool's current record and argument SRVs, borrowed from this storage. */
 		struct PoolBinding
 		{
 			ID3D11ShaderResourceView* records{};
@@ -112,6 +113,10 @@ private:
 		[[nodiscard]] bool IsReady() const noexcept override;
 		void Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override;
 		void Draw(ID3D11DeviceContext* a_context, std::uint32_t a_kind);
+		/**
+		 * @brief A pool's current bindings, empty for an invalid or unallocated pool.
+		 * A pool update or resource reset invalidates them.
+		 */
 		[[nodiscard]] PoolBinding CurrentPool(std::uint32_t a_kind) const noexcept;
 		[[nodiscard]] float MemoryMiB() const noexcept;
 

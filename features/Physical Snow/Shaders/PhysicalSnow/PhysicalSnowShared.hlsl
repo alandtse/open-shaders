@@ -73,7 +73,7 @@ struct VertexOutput
 
 #if defined(VSHADER)
 #	if defined(TERMINAL_SNOW)
-#		include "PhysicalSnow/PhysicalSnowTerminal.hlsli"
+#		include "ScreenSpacePhysicalParticles/SnowTerminal.hlsli"
 StructuredBuffer<SnowTerminal> TerminalSnow : register(t0);
 #	else
 StructuredBuffer<float4> PositionAge : register(t0);

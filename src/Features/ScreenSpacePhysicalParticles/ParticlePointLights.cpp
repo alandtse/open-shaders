@@ -47,6 +47,8 @@ namespace ScreenSpacePhysicalParticles
 		settledCS = nullptr;
 		settledArgumentsCS = nullptr;
 		compileFailed = false;
+		visibleValid = false;
+		settledValid = {};
 	}
 
 	void ParticlePointLights::Reset()
@@ -103,6 +105,10 @@ namespace ScreenSpacePhysicalParticles
 			a_context->CSSetConstantBuffers(0, 1, &a_frameConstants);
 		if (a_gamePerFrameConstants)
 			a_context->CSSetConstantBuffers(12, 1, &a_gamePerFrameConstants);
+		const auto clusters = ClusteredLighting::GetActiveClusterViews();
+		a_context->CSSetShaderResources(35, static_cast<UINT>(clusters.size()), clusters.data());
+		ID3D11SamplerState* sampler = globals::deferred->linearSampler;
+		a_context->CSSetSamplers(0, 1, &sampler);
 		if (!globals::state)
 			return;
 		ID3D11Buffer* shared = globals::state->sharedDataCB ? globals::state->sharedDataCB->CB() : nullptr;
@@ -127,6 +133,7 @@ namespace ScreenSpacePhysicalParticles
 
 	ID3D11ShaderResourceView* ParticlePointLights::DispatchVisible(const Core::ParticleRenderContext& a_context, bool a_nativeEffect)
 	{
+		visibleValid = false;
 		if (!Active() || !a_context.context || !a_context.visibleParticleIDs || !a_context.counters || !a_context.positionAge)
 			return nullptr;
 		if (!EnsureShaders() || !EnsureLight(visibleLight, a_context.particleCapacity, "SSPP::VisiblePointLights"))
@@ -140,10 +147,6 @@ namespace ScreenSpacePhysicalParticles
 
 		ID3D11ShaderResourceView* inputs[]{ a_context.visibleParticleIDs, a_context.counters, a_context.positionAge };
 		context->CSSetShaderResources(0, 3, inputs);
-		const auto clusters = ClusteredLighting::GetActiveClusterViews();
-		context->CSSetShaderResources(35, static_cast<UINT>(clusters.size()), clusters.data());
-		ID3D11SamplerState* sampler = globals::deferred->linearSampler;
-		context->CSSetSamplers(0, 1, &sampler);
 		ID3D11UnorderedAccessView* output = visibleLight->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		context->CSSetShader(visibleCS.get(), nullptr, 0);
@@ -152,16 +155,20 @@ namespace ScreenSpacePhysicalParticles
 			a_context.DispatchPreparation();
 		}
 		Unbind(context, shadowsBound);
-		return visibleLight->srv.get();
+		visibleValid = true;
+		return VisibleSRV();
 	}
 
 	ID3D11ShaderResourceView* ParticlePointLights::DispatchSettled(const Core::ParticleRenderContext& a_context,
 		ID3D11ShaderResourceView* a_records, ID3D11ShaderResourceView* a_arguments,
 		std::uint32_t a_capacity, std::uint32_t a_kind)
 	{
+		if (a_kind >= kSettledPoolCount)
+			return nullptr;
+		settledValid[a_kind] = false;
 		if (!Active() || !a_context.context || !a_records || !a_arguments)
 			return nullptr;
-		if (a_kind >= kSettledPoolCount || !EnsureShaders() ||
+		if (!EnsureShaders() ||
 			!EnsureLight(settledLights[a_kind], a_capacity, a_kind ? "SSPP::WaterSettledPointLights" : "SSPP::SolidSettledPointLights"))
 			return nullptr;
 
@@ -189,6 +196,7 @@ namespace ScreenSpacePhysicalParticles
 			context->DispatchIndirect(settledArguments->resource.get(), 0);
 		}
 		Unbind(context, shadowsBound);
-		return settledLights[a_kind]->srv.get();
+		settledValid[a_kind] = true;
+		return SettledSRV(a_kind);
 	}
 }

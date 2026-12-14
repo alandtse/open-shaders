@@ -179,8 +179,9 @@ float4 PSMain(VertexOutput input) :
 		color.rgb = ColorScale * Color::TextureToWorking(PaletteTexture.Sample(PaletteSampler, float2(texel.g, tint.r)).rgb);
 	bool isFire = AlphaBlend == 0 && ((EffectFlags & 4) != 0 ? (EffectFlags & 3) == 3 : (EffectFlags & 32) != 0);
 	if (!isFire) {
+		const float3 unscaledColor = color.rgb;
 		color.rgb *= lerp(1.0, SSPPColor::ParticleEffectMult(), LightingInfluence);
-		color.rgb += color.rgb * input.PointLights * LightingInfluence;
+		color.rgb += unscaledColor * input.PointLights * LightingInfluence;
 	}
 	if (AlphaBlend != 0)
 		color.rgb = SSPPColor::EffectMult(color.rgb);

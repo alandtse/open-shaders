@@ -52,16 +52,16 @@ namespace ScreenSpacePhysicalParticles
 			ID3D11ShaderResourceView* a_records, ID3D11ShaderResourceView* a_arguments,
 			std::uint32_t a_capacity, std::uint32_t a_kind);
 
-		/** @brief The shared per-particle light buffer SRV, or null before the first dispatch. */
+		/** @brief The shared per-particle light buffer SRV, or null unless the last dispatch wrote it. */
 		[[nodiscard]] ID3D11ShaderResourceView* VisibleSRV() const noexcept
 		{
-			return visibleLight ? visibleLight->srv.get() : nullptr;
+			return visibleValid && visibleLight ? visibleLight->srv.get() : nullptr;
 		}
 
-		/** @brief A settled pool's light buffer SRV, or null before the first dispatch. */
+		/** @brief A settled pool's light buffer SRV, or null unless its last dispatch wrote it. */
 		[[nodiscard]] ID3D11ShaderResourceView* SettledSRV(std::uint32_t a_kind) const noexcept
 		{
-			return a_kind < settledLights.size() && settledLights[a_kind] ? settledLights[a_kind]->srv.get() : nullptr;
+			return a_kind < settledLights.size() && settledValid[a_kind] && settledLights[a_kind] ? settledLights[a_kind]->srv.get() : nullptr;
 		}
 
 	private:
@@ -80,6 +80,8 @@ namespace ScreenSpacePhysicalParticles
 
 		[[nodiscard]] bool EnsureShaders();
 		bool compileFailed{};
+		bool visibleValid{};
+		std::array<bool, 2> settledValid{};
 		static bool EnsureLight(std::unique_ptr<Buffer>& a_light, std::uint32_t a_capacity, const char* a_name);
 		void BindSharedState(ID3D11DeviceContext* a_context, ID3D11Buffer* a_frameConstants, ID3D11Buffer* a_gamePerFrameConstants);
 		void Unbind(ID3D11DeviceContext* a_context, bool a_shadowsBound) const;

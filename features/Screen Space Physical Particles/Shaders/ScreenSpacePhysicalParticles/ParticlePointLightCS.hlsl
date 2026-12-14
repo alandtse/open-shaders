@@ -2,9 +2,9 @@
 SamplerState LinearSampler : register(s0);
 
 #include "Common/FrameBuffer.hlsli"
-#include "PhysicalSnow/PhysicalSnowTerminal.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 #include "ScreenSpacePhysicalParticles/ParticlePointLights.hlsli"
+#include "ScreenSpacePhysicalParticles/SnowTerminal.hlsli"
 
 #define SSPP_POINT_LIGHT_THREADS 256
 
