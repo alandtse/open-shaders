@@ -49,7 +49,6 @@ namespace
 		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
 	}
 
-
 	void SetPointLightTypeFlags(LightLimitFix::LightData& a_light, RE::BSLight* a_bsLight)
 	{
 		PointLightFlags::SetPointLightTypeFlags(a_light.lightFlags, a_bsLight);
@@ -558,7 +557,9 @@ void LightLimitFix::SetupResources()
 		lightCullingCB = new ConstantBuffer(ConstantBufferDesc<LightCullingCB>(), "LLF::LightCullingCB");
 		shadowDemandCB = new ConstantBuffer(ConstantBufferDesc<ShadowDemandCB>(), "LLF::ShadowDemandCB");
 		shadowDepthPyramidCB = new ConstantBuffer(ConstantBufferDesc<ShadowDepthPyramidCB>(), "LLF::ShadowDepthPyramidCB");
+	}
 
+	{
 		D3D11_BUFFER_DESC sbDesc{};
 		sbDesc.Usage = D3D11_USAGE_DEFAULT;
 		sbDesc.CPUAccessFlags = 0;
@@ -839,7 +840,6 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
-
 #if defined(_MSC_VER)
 	__try
 #endif
@@ -978,7 +978,6 @@ void LightLimitFix::Prepass()
 	demandSample.tileCount = clusterSize[0] * clusterSize[1];
 	ShadowCasterManager::SetShadowDemand(demandSample);
 	ShadowCasterManager::Update(settings.ShadowSettings, globals::game::smState->shadowSceneNode[0], nullptr);
-
 	const uint32_t previousLightCount = lightCount;
 	UpdateLights();
 	if (lightCount != previousLightCount)
@@ -986,14 +985,6 @@ void LightLimitFix::Prepass()
 
 	auto views = GetClusterViews();
 	context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
-}
-
-std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
-{
-	if (!loaded || !lights || !lightIndexList || !lightGrid)
-		return {};
-
-	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)
@@ -1020,6 +1011,7 @@ void LightLimitFix::PostPostLoad()
 	LightAttach::Install();
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
+
 	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
 	stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
 }
@@ -1102,20 +1094,6 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 	return luminance;
 }
 
-float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
-	RE::ShadowSceneNode* shadowSceneNode,
-	RE::NiPoint3& targetPosition,
-	int& numHits,
-	float& sunLightLevel,
-	float& lightLevel,
-	RE::NiLight& refLight,
-	int32_t shadowBitMask)
-{
-	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
-	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
-	return ret;
-}
-
 void LightLimitFix::DataLoaded()
 {
 	ShadowMeshExclusions::Reload();
@@ -1187,7 +1165,9 @@ void LightLimitFix::UpdateLights()
 		// Drop last frame's particle lights too: AddParticleLightLuminance reads
 		// cachedParticleLights on the gameplay thread, so a bare early-return here
 		// would leave stale lights contributing to NPC light-level detection.
-		particleLighting.ClearBaselineLuminance();
+		{
+			particleLighting.ClearBaselineLuminance();
+		}
 		UpdateStructure();
 	};
 
@@ -1733,4 +1713,26 @@ void LightLimitFix::UpdateShadowDemand()
 			shadowDemandDrainCount = 0;
 		}
 	}
+}
+
+float LightLimitFix::Hooks::AIProcess_CalculateLightValue_GetLuminance::thunk(
+	RE::ShadowSceneNode* shadowSceneNode,
+	RE::NiPoint3& targetPosition,
+	int& numHits,
+	float& sunLightLevel,
+	float& lightLevel,
+	RE::NiLight& refLight,
+	int32_t shadowBitMask)
+{
+	auto ret = func(shadowSceneNode, targetPosition, numHits, sunLightLevel, lightLevel, refLight, shadowBitMask);
+	globals::features::lightLimitFix.particleLighting.AddBaselineLuminance(targetPosition, numHits, ret);
+	return ret;
+}
+
+std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
+{
+	if (!loaded || !lights || !lightIndexList || !lightGrid)
+		return {};
+
+	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }
