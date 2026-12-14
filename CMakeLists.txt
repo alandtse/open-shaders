@@ -650,10 +650,7 @@ find_program(CLANG_FORMAT_PATH clang-format)
 if(CLANG_FORMAT_PATH)
     add_custom_target(
         FORMAT_CODE
-        COMMAND
-            ${CLANG_FORMAT_PATH} -i -style=file ${CPP_SOURCES} ${HLSL_FILES}
-            ${NATIVE_HLSL_FILES}
-        VERBATIM
+        COMMAND ${CLANG_FORMAT_PATH} -i -style=file ${CPP_SOURCES};${HLSL_FILES};${NATIVE_HLSL_FILES}
         COMMENT "Running clang format for cpp and hlsl files"
     )
 endif()

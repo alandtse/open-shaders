@@ -5,23 +5,6 @@ endif()
 set(_required
     "SKSE/Plugins/CommunityShaders.dll"
     "Shaders/Features/DX12.ini"
-    "Shaders/Upscaling/FidelityFX/amd_fidelityfx_framegeneration_dx12.dll"
-    "Shaders/Upscaling/FidelityFX/amd_fidelityfx_loader_dx12.dll"
-    "Shaders/Upscaling/FidelityFX/amd_fidelityfx_upscaler_dx12.dll"
-    "Shaders/Upscaling/Streamline/nvngx_dlss.dll"
-    "Shaders/Upscaling/Streamline/sl.common.dll"
-    "Shaders/Upscaling/Streamline/sl.dlss.dll"
-    "Shaders/Upscaling/Streamline/sl.interposer.dll"
-    "Shaders/Upscaling/Streamline/sl.pcl.dll"
-    "Shaders/Upscaling/Streamline/sl.reflex.dll"
-    "Shaders/Upscaling/StreamlineDX12/nvngx_dlss.dll"
-    "Shaders/Upscaling/StreamlineDX12/nvngx_dlssg.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.common.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.dlss.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.dlss_g.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.interposer.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.pcl.dll"
-    "Shaders/Upscaling/StreamlineDX12/sl.reflex.dll"
 )
 include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
 foreach(_native_path IN LISTS NATIVE_DXIL_RELATIVE_PATHS)
