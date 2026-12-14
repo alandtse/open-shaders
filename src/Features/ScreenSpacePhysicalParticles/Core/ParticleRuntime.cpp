@@ -10,6 +10,7 @@
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/WaterRipples.h"
+#include "Features/TerrainBlending.h"
 #include "Features/UnifiedWater.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -343,6 +344,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		RenderClassDesc debugDesc{};
 		debugDesc.name = "Built-in debug particles";
 		debugDesc.drawOrder = 0;
+		debugDesc.stage = ParticleRenderStage::kPostComposite;
 		debugDesc.vertexCountPerInstance = 4;
 		debugDesc.cullRadiusScale = 1.0F;
 		debugDesc.cullingFlags = static_cast<std::uint32_t>(RenderCullFlags::kFrustum);
@@ -1199,6 +1201,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::ClearShaderCache()
 	{
+		sceneDepthSyncCS = nullptr;
 		std::array<IParticleRenderer*, kRenderClassCount> rendererCallbacks{};
 		std::uint32_t rendererCallbackCount{};
 		for (std::uint32_t index = 0; index < registeredRenderClassCount; ++index) {
@@ -3222,6 +3225,35 @@ namespace ScreenSpacePhysicalParticles::Core
 	void ParticleRuntime::DrawDeferred()
 	{
 		PrepareAndDrawRenderers(ParticleRenderStage::kDeferred);
+		SyncSceneDepth();
+	}
+
+	void ParticleRuntime::SyncSceneDepth()
+	{
+		const auto& terrain = globals::features::terrainBlending;
+		// Without Terrain Blending, Deferred copies the written depth itself.
+		if (!std::exchange(sceneDepthWritten, false) || !terrain.loaded || !terrain.settings.Enabled ||
+			!terrain.blendedDepthTexture || !terrain.blendedDepthTexture16 || !terrain.depthSRVBackup)
+			return;
+		if (!sceneDepthSyncCS) {
+			sceneDepthSyncCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
+				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\SceneDepthSyncCS.hlsl", {}, "cs_5_0", "Main")));
+			if (!sceneDepthSyncCS)
+				return;
+		}
+		CS_GPU_PASS("SSPP::Rendering::SceneDepthSync");
+		auto* context = globals::d3d::context;
+		context->OMSetRenderTargets(0, nullptr, nullptr);
+		ID3D11ShaderResourceView* source = terrain.depthSRVBackup;
+		ID3D11UnorderedAccessView* destinations[]{
+			terrain.blendedDepthTexture->uav.get(), terrain.blendedDepthTexture16->uav.get()
+		};
+		context->CSSetShaderResources(0, 1, &source);
+		context->CSSetUnorderedAccessViews(0, 2, destinations, nullptr);
+		context->CSSetShader(sceneDepthSyncCS.get(), nullptr, 0);
+		const auto& desc = terrain.blendedDepthTexture->desc;
+		context->Dispatch((desc.Width + 15U) / 16U, (desc.Height + 7U) / 8U, 1);
+		UnbindComputeResources();
 	}
 
 	void ParticleRuntime::DrawPostComposite()
@@ -3303,9 +3335,11 @@ namespace ScreenSpacePhysicalParticles::Core
 			UnbindComputeResources();
 		}
 
+		renderContext.stage = a_stage;
+		const bool writesSceneDepth = a_stage == ParticleRenderStage::kPreDecal || a_stage == ParticleRenderStage::kDeferred;
 		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
 			const auto& invocation = rendererExecutionPlan[index];
-			if (invocation.desc.stage != a_stage)
+			if (invocation.desc.stage != a_stage && invocation.desc.additionalStage != a_stage)
 				continue;
 			{
 				CS_GPU_PASS_DYNAMIC(invocation.desc.drawProfilerName);
@@ -3333,6 +3367,7 @@ namespace ScreenSpacePhysicalParticles::Core
 						context->PSSetConstantBuffers(13, 1, &stereo);
 					}
 					invocation.renderer->Draw(renderContext);
+					sceneDepthWritten |= writesSceneDepth;
 				}
 			}
 			ID3D11ShaderResourceView* nullSRVs[6]{};

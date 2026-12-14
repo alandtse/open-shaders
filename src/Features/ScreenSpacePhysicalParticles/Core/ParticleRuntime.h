@@ -176,6 +176,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		bool countOnly{};
 	};
 
+	/// Where a render class draws. Solid particles belong in kPreDecal or kDeferred: they write the G-buffer
+	/// and depth, so lighting, atmosphere and upscaling see them. kPostComposite draws have no depth and are
+	/// composited as whatever lies behind them; kPostWorld is for translucent particles.
 	enum class ParticleRenderStage
 	{
 		kPreDecal,
@@ -198,7 +201,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t cullingFlags{ static_cast<std::uint32_t>(RenderCullFlags::kFrustum) };
 		std::string preparationProfilerName;
 		std::string drawProfilerName;
-		ParticleRenderStage stage{ ParticleRenderStage::kPostComposite };
+		ParticleRenderStage stage{ ParticleRenderStage::kDeferred };
+		/// A second draw of the same visible particles; preparation runs only for `stage`.
+		std::optional<ParticleRenderStage> additionalStage;
 	};
 
 	struct ParticleRenderContext
@@ -227,6 +232,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* stereoConstants{};
 		// Target holds gamma-space color; pass to SSPPColor::ToSceneTarget.
 		bool sceneGammaTarget{};
+		ParticleRenderStage stage{};  // The stage being drawn.
 
 		void DispatchPreparation() const noexcept;
 		void DrawInstancedIndirect() const noexcept;
@@ -848,6 +854,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void PrepareRibbons();
 		void BuildRenderArguments(const FrameConstants& a_constants);
 		void PrepareAndDrawRenderers(ParticleRenderStage a_stage);
+		/// Folds depth written by this frame's G-buffer particles into Terrain Blending's scene depth.
+		void SyncSceneDepth();
 		void DrawBuiltinDebug(const ParticleRenderContext& a_context);
 		void QueueDiagnosticsReadback();
 		void ReadDiagnostics(const D3D11_MAPPED_SUBRESOURCE& a_mapped, const DiagnosticsReadbackMeta& a_meta);
@@ -877,6 +885,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint64_t frameCounter{};
 		double simulatedSeconds{};
 		bool postCompositePending{};
+		bool sceneDepthWritten{};
+		winrt::com_ptr<ID3D11ComputeShader> sceneDepthSyncCS;
 		bool postWorldPending{};
 		bool ready{};
 		bool configurationDirty{ true };

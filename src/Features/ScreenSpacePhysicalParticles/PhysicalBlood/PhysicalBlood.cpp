@@ -445,9 +445,7 @@ void PhysicalBlood::OnRuntimeReset()
 void PhysicalBlood::OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage)
 {
 	using ScreenSpacePhysicalParticles::Core::ParticleRenderStage;
-	if (a_stage == ParticleRenderStage::kDeferred) {
-		SyncDeferredDepth();
-	} else if (a_stage == ParticleRenderStage::kPostComposite) {
+	if (a_stage == ParticleRenderStage::kPostComposite) {
 		CS_GPU_PASS("SSPP::WaterSimulation");
 		UpdateWaterPostComposite();
 	}
@@ -517,8 +515,6 @@ void PhysicalBlood::ResetRuntimeState()
 
 void PhysicalBlood::PrepareFrame()
 {
-	deferredDepthWritten = false;
-	deferredDepthArgumentsReady = false;
 	if (!IsEnabled() && runtimeEnabledLastFrame)
 		runtimeResetPending.store(true, std::memory_order_release);
 	if (runtimeResetPending.exchange(false, std::memory_order_acq_rel))
@@ -627,7 +623,7 @@ void PhysicalBlood::EnsureShaders()
 	const bool trailShaderSettled = !settings.weaponTrailsEnabled || trailNewbornCS ||
 	                                trailShaderCompileFailed;
 	if (ownedSplatDrawArgsCS && sharedTerminalEventCS && sharedAirborneVS &&
-		sharedAirbornePS && ribbonVS && ribbonPS && sharedSplatVS && sharedSplatPS && deferredDepthSyncCS && waterAdvectCS && waterCompactAdvectCS && waterPlanCS && waterDeathPaintCS &&
+		sharedAirbornePS && ribbonVS && ribbonPS && sharedSplatVS && sharedSplatPS && waterAdvectCS && waterCompactAdvectCS && waterPlanCS && waterDeathPaintCS &&
 		trailShaderSettled)
 		return;
 	EnsureSharedShaders();
@@ -663,7 +659,6 @@ void PhysicalBlood::ClearShaderCache()
 	waterPlanCS = nullptr;
 	waterDeathPaintCS = nullptr;
 	ownedSplatDrawArgsCS = nullptr;
-	deferredDepthSyncCS = nullptr;
 	sharedTerminalEventCS = nullptr;
 	sharedAirborneVS = nullptr;
 	ribbonVS = nullptr;
