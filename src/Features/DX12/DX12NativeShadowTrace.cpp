@@ -1,4 +1,5 @@
 #include "DX12NativeShadowTrace.h"
+#include "NativeResourceUpload.h"
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../NativeLLF/NativeLLF.h"

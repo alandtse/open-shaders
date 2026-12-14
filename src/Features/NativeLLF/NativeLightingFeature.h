@@ -7,37 +7,19 @@
 namespace NativeLLF
 {
 	// Exclusive native replacement for baseline Light Limit Fix.
-	class LightingFeature final : public Feature
+	class LightingFeature final
 	{
 	public:
-		std::string GetName() override { return "Native LLF"; }
-		std::string GetDisplayName() override { return T("feature.native_llf.name", "Native LLF"); }
-		std::string GetShortName() override { return "NativeLLF"; }
-		std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
-		std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
-		std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-		bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Lighting; }
-		bool IsCore() const override { return true; }
-		bool IsAlwaysEnabled() const override { return true; }
-		bool IsInMenu() const override { return false; }
-		bool IsInFeatureList() const override { return false; }
-		bool SupportsVR() override { return false; }
-		void RegisterUxActions() override;
-		void LoadSettings(json& input) override;
-		void SaveSettings(json& output) override;
-		void RestoreDefaultSettings() override;
+		void LoadSettings(json& input);
+		static void SaveSettings(json& output, const LightingFeature* instance);
 
-		void PostPostLoad() override;
-		void DataLoaded() override;
-		void SetupResources() override;
-		bool WantsPreShadowMapsHook() const override;
-		void PreShadowMaps() override;
-		void Prepass() override;
-		void Reset() override;
-		void OnSceneTransitionReset(bool opening) override;
-
-		// Carry existing controls forward when the native settings section is absent.
-		void ImportLegacySettings(const ParticleLighting::Settings& particles, const Util::PlacedLightSettings& placed);
+		void PostPostLoad();
+		void DataLoaded();
+		void SetupResources();
+		void PreShadowMaps();
+		void Prepass();
+		void Reset();
+		void OnSceneTransitionReset(bool opening);
 
 	private:
 		void ApplySettings();
@@ -45,6 +27,5 @@ namespace NativeLLF
 
 		ParticleLighting::Settings particleSettings;
 		Util::PlacedLightSettings placedSettings;
-		bool hasNativeSettings = false;
 	};
 }

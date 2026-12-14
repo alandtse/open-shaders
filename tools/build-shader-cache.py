@@ -155,7 +155,7 @@ def default_feature_option_defines(source_root: Path) -> tuple:
         if "::GetShaderDefineOptions()" not in text:
             continue
         # NativeLLF is an exclusive boot owner, not a default feature option.
-        if source.name == "NativeLightingFeature.cpp" and 'return { { "NATIVE_LLF", "1" } };' in text:
+        if source.name == "DX12Control.cpp" and 'return { { "NATIVE_LLF", "1" } };' in text:
             continue
         header = source.with_suffix(".h").read_text(encoding="utf-8", errors="replace")
         owner = re.search(r'GetShaderDefineName\(\)[^{]*\{\s*return\s+"(\w+)"', header)
@@ -205,9 +205,12 @@ def default_disabled_features(source_root: Path) -> set:
     out = set()
     for ini_path in sorted((source_root / "features").glob("*/Shaders/Features/*.ini")):
         content = ini_path.read_text(encoding="utf-8-sig", errors="replace")
-        if stage_from_content(content) != STAGE_RELEASE and not re.search(
+        boot_disabled = re.search(
+            r"^[ \t]*EnableAtBoot[ \t]*=[ \t]*(?:false|0|no|off)(?=[ \t\r\n;#]|$)", content, re.I | re.M
+        )
+        if boot_disabled or (stage_from_content(content) != STAGE_RELEASE and not re.search(
             r"^[ \t]*EnableAtBoot[ \t]*=[ \t]*(?:true|1|yes|on)(?=[ \t\r\n;#]|$)", content, re.I | re.M
-        ):
+        )):
             out.add(ini_path.stem)
     return out
 
@@ -587,7 +590,7 @@ def filter_profile_defines(config: Path, out: Path, drop: set, source_root: Path
     if reverse_z and reverse_z not in global_defines:
         drop = drop | {reverse_z}
     drop = drop | {feature_names[name] for name in unsupported_runtime_features(source_root, runtime)
-                   if feature_names.get(name) and name != "NativeLLF"}
+                   if feature_names.get(name) and name != "DX12"}
 
     def scrub(node):
         if isinstance(node, dict):
@@ -1342,7 +1345,7 @@ def profile_strip_defines(source_root: Path, profile: str, runtime: str = "SE") 
     all_stems = {p.stem for p in (source_root / "features").glob("*/Shaders/Features/*.ini")}
     include = aio_feature_stems(source_root) if profile == "aio" else all_stems
     excluded = (all_stems - include) | disabled
-    strip = {defines[stem] for stem in excluded if defines.get(stem) and stem != "NativeLLF"}
+    strip = {defines[stem] for stem in excluded if defines.get(stem) and stem != "DX12"}
     return strip, include, disabled
 
 

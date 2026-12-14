@@ -76,7 +76,7 @@ namespace DX12
 				const auto logical = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 				service.scheduler = std::make_shared<TaskScheduler>(TaskWorkerCount(logical),
 					Util::GetQpcTicks, Util::GetQpcFrequency(), ConfigureWorker, ReportError, ReportSample);
-				service.scheduler->SetPressure(0.0, false, globals::features::dx12NativeScene.RTShadowsOverdrive());
+				service.scheduler->SetPressure(0.0, false, globals::features::dx12NativeScene().RTShadowsOverdrive());
 				logger::info("[DX12] Independent task pool initialized with {} workers", service.scheduler->Capacity());
 			} catch (const std::exception& error) {
 				logger::error("[DX12] Task pool initialization failed: {}", error.what());
@@ -87,6 +87,8 @@ namespace DX12
 
 	std::shared_ptr<TaskScheduler> PeekTaskScheduler()
 	{
+		if (!globals::features::dx12Control.UsesNativeLLF())
+			return {};
 		auto& service = Service();
 		std::scoped_lock lock(service.mutex);
 		return service.scheduler;
@@ -112,7 +114,7 @@ namespace DX12
 		const bool compiling = globals::shaderCache && globals::shaderCache->GetDispatchedCompilationCount() != 0;
 		const auto unified = WorkloadBudget().ObserveEnginePressure(pressure, compiling, elapsed / 1000.0);
 		[[maybe_unused]] const auto backgroundLimit = scheduler.SetPressure(unified.cpuFraction, unified.compiling,
-			globals::features::dx12NativeScene.RTShadowsOverdrive(), unified.requestedStage);
+			globals::features::dx12NativeScene().RTShadowsOverdrive(), unified.requestedStage);
 		TracyPlot("DX12.BackgroundWorkerLimit", int64_t(backgroundLimit));
 		TracyPlot("DX12.EngineThreadCPUFraction", pressure);
 		TracyPlot("DX12.EngineThreadCPUFractionSmoothed", unified.cpuFraction);
@@ -126,6 +128,8 @@ namespace DX12
 
 	void ShutdownTaskScheduler()
 	{
+		if (!globals::features::dx12Control.UsesNativeLLF())
+			return;
 		std::shared_ptr<TaskScheduler> scheduler;
 		{
 			auto& service = Service();

@@ -3616,7 +3616,7 @@ void Upscaling::Main_UpdateJitter::thunk(RE::BSGraphics::State* a_state)
 	func(a_state);
 	globals::features::upscaling.ConfigureUpscaling(a_state);
 	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF() && a_state == globals::game::graphicsState)
-		globals::features::dx12NativeScene.OnFrameJitterReady();
+		globals::features::dx12NativeScene().OnFrameJitterReady();
 }
 
 void Upscaling::MenuManagerDrawInterfaceStartHook::thunk(int64_t a1)

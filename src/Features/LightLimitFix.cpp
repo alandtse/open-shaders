@@ -1,13 +1,11 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
-#include "Features/DX12/DX12Control.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LightLimitFix/LightAttach.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
-#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PhysicalSky.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -198,11 +196,6 @@ bool LightLimitFix::MatchesPerformanceProfile(PerfProfile profile) const
 	constexpr float kEpsilon = 1e-4f;
 	return std::abs(settings.ShadowSettings.ShadowImpactFloor - preset.floor) <= kEpsilon &&
 	       std::abs(settings.ShadowSettings.CasterCullAngularMin - preset.cull) <= kEpsilon;
-}
-
-std::string LightLimitFix::GetDisplayName()
-{
-	return T("feature.light_limit_fix.name", "Light Limit Fix");
 }
 
 void LightLimitFix::DrawSettings()
@@ -539,7 +532,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
-	perFrame.EnableParticleContactShadows = perFrame.EnableContactShadows && settings.EnableParticleContactShadows;
+	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
@@ -719,11 +712,6 @@ void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	SanitizeSettings(settings);
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
-		loaded = false;
-		return;
-	}
 	particleLighting.Configure(settings);
 	// iShadowMapResolution:Display is owned by Skyrim's INI, not our JSON.
 	ShadowCasterManager::LoadINISettings();
@@ -745,19 +733,13 @@ void LightLimitFix::SaveSettings(json& o_json)
 {
 	SanitizeSettings(settings);
 	o_json = settings;
-	if (!globals::features::dx12Control.UsesNativeLLF())
-		ShadowCasterManager::SaveINISettings();
+	ShadowCasterManager::SaveINISettings();
 }
 
 void LightLimitFix::RestoreDefaultSettings()
 {
 	settings = {};
 	SanitizeSettings(settings);
-	if (globals::features::dx12Control.UsesNativeLLF()) {
-		globals::features::nativeLLF.ImportLegacySettings(settings, settings);
-		loaded = false;
-		return;
-	}
 	particleLighting.Configure(settings);
 }
 
@@ -1007,10 +989,10 @@ void LightLimitFix::Prepass()
 
 std::array<ID3D11ShaderResourceView*, 3> LightLimitFix::GetClusterViews() const
 {
-	if (!loaded || !lights)
+	if (!loaded || !lights || !lightIndexList || !lightGrid)
 		return {};
 
-	return { lights->srv.get(), lightIndexList ? lightIndexList->srv.get() : nullptr, lightGrid ? lightGrid->srv.get() : nullptr };
+	return { lights->srv.get(), lightIndexList->srv.get(), lightGrid->srv.get() };
 }
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)

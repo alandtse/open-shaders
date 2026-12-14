@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../OverlayFeature.h"
+#include "Feature.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeRuntimeCapture.h"
@@ -16,71 +16,69 @@
 #include <unordered_map>
 #include <vector>
 
-namespace Util
+namespace DX12Native
 {
-	struct CameraStateEntry;
+	// Flat world-camera snapshot copied from CommonLib's typed camera table for native scene publication.
+	struct CameraStateEntry
+	{
+		RE::BSGraphics::ViewData viewData;
+		RE::NiPoint3 posAdjust;
+		RE::NiPoint3 previousPosAdjust;
+		bool useJitter;
+	};
+
+	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
+	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
+
+	// Rebuild the world camera constants independently of the current render view.
+	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry);
 }
 
 // Native primary DXR receiver and per-light surface visibility.
-struct DX12NativeScene final : OverlayFeature
+struct DX12NativeScene final
 {
-	std::string GetName() override { return "DX12 Native Scene"; }
-	std::string GetShortName() override { return "DX12NativeScene"; }
-	std::string_view GetCategory() const override { return FeatureCategories::kDX12; }
-	bool IsCore() const override { return true; }
-	bool IsAlwaysEnabled() const override { return true; }
-	bool IsInMenu() const override { return false; }
-	bool IsInFeatureList() const override { return false; }
-	bool SupportsVR() override { return false; }
-
-	void DrawSettings() override;
+	void DrawSettings();
 	void DrawDevSettings();
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
 	uint32_t NativeLLFObservationInterval() const;
-	void RegisterUxActions() override;
 	json GetStatus() const;
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
-	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return acceleration.GetScene(); }
+	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return runtime ? runtime->acceleration.GetScene() : nullptr; }
 	// Native scene work follows boot-latched NativeLLF ownership.
 	bool AllowsNativeSceneWork() const;
-	void DrawOverlay() override;
-	bool IsOverlayVisible() const override;
-	bool WantsRenderPassHook() const override;
-	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
-	bool WantsPreShadowMapsHook() const override;
-	void PreShadowMaps() override;
+	void DrawOverlay();
+	bool IsOverlayVisible() const;
+	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass);
+	void PreShadowMaps();
 	// Prepares a loading destination through the same acceleration worker without scene ownership.
 	void PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid);
 	// Retires a whole-cell build when it cannot fit the current DXGI budget.
-	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return acceleration.WholeCellBudgetDeferred(revision); }
+	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return runtime && runtime->acceleration.WholeCellBudgetDeferred(revision); }
 	bool RetireBudgetDeferredWholeCell(uint64_t revision)
 	{
-		if (!acceleration.WholeCellBudgetDeferred(revision))
+		if (!IsWholeCellBudgetDeferred(revision))
 			return false;
-		acceleration.Reset();
-		geometryCapture.Reset();
+		runtime->acceleration.Reset();
+		runtime->geometryCapture.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
-	void LoadSettings(json& a_input) override;
-	void SaveSettings(json& a_output) override;
-	void RestoreDefaultSettings() override;
-	bool WantsOpaqueRasterReadyHook() const override;
-	void OnOpaqueRasterReady() override;
-	void PostPostLoad() override;
+	void LoadSettings(json& a_input);
+	static void SaveSettings(json& output, const DX12NativeScene* instance);
+	void OnOpaqueRasterReady();
+	void PostPostLoad();
 	void OnFrameJitterReady();
-	void OnWorldCameraBuilt(const Util::CameraStateEntry& entry, bool jittered);
+	void OnWorldCameraBuilt(const DX12Native::CameraStateEntry& entry, bool jittered);
 	void OnWorldCameraPublished();
 	// Observe CPU-backed opaque rigid geometry from SCM or normal render passes.
 	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	// Frame-wide policy established before SCM scheduling.
 	bool IsNativeFrameReady() const;
-	void OnLoadingMenuEvent(bool opening) override;
-	bool WantsLoadingMenuEvent() const override { return true; }
-	void OnSceneTransitionReset(bool a_opening) override;
-	void OnRuntimeDisabled() override;
+	void OnLoadingMenuEvent(bool opening);
+	void OnSceneTransitionReset(bool a_opening);
+	void OnRuntimeDisabled();
 	// Submit once the world camera and ordered light inventory are available.
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
@@ -106,9 +104,13 @@ private:
 	bool preparingNativeFrame = false;
 	uint32_t dispatchOfferFrame = UINT32_MAX, consumerTimingFrame = UINT32_MAX;
 	int64_t dispatchOfferQpc = 0;
-	DX12Native::RuntimeGeometryCapture geometryCapture;
-	DX12Native::AccelerationWorker acceleration;
-	DX12Native::ShadowMaskTrace shadows;
+	struct Runtime
+	{
+		DX12Native::RuntimeGeometryCapture geometryCapture;
+		DX12Native::AccelerationWorker acceleration;
+		DX12Native::ShadowMaskTrace shadows;
+	};
+	std::optional<Runtime> runtime;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;

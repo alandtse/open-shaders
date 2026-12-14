@@ -1,4 +1,5 @@
 #include "DX12NativeClusters.h"
+#include "NativeResourceUpload.h"
 
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../NativeLLF/NativeLLF.h"

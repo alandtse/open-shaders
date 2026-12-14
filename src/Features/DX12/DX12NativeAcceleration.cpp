@@ -3,6 +3,7 @@
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "GraphicsInterop.h"
+#include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"

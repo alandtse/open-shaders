@@ -35,7 +35,7 @@ namespace NativeLLF
 
 	void LightingRenderer::InstallHooks()
 	{
-		ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::nativeLLF.loaded; },
+		ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::dx12Control.UsesNativeLLF(); },
 			[](RE::BSRenderPass* pass) { GetRenderer().BeginGeometry(pass); },
 			[](RE::BSRenderPass* pass) { GetRenderer().PopulateGeometry(pass); },
 			[](RE::BSRenderPass* pass) { GetRenderer().EndGeometry(pass); }, false, true });
@@ -81,7 +81,7 @@ namespace NativeLLF
 	{
 		auto* graphics = globals::game::graphicsState;
 		const auto* cell = Util::GetPlayerCell();
-		if (!graphics || !cell || globals::features::dx12Resources.IsLoading() ||
+		if (!graphics || !cell || globals::features::dx12Resources().IsLoading() ||
 			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
 			return;
 		// The producer hook already submitted observations. Acquisition only pins a complete immutable publication for this render frame.
@@ -192,7 +192,7 @@ namespace NativeLLF
 				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
 				if (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
 					visibilityAttemptFrame = frame;
-					globals::features::dx12NativeScene.BindNativeVisibility(frame, true);
+					globals::features::dx12NativeScene().BindNativeVisibility(frame, true);
 				}
 			}
 		}
@@ -241,7 +241,7 @@ namespace NativeLLF
 							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
 						}
 						value.nativeShadow = shadowInventoryMatches ?
-						                         globals::features::dx12NativeScene.NativeShadowSlot(frame, index, geometryInventory.get()) :
+						                         globals::features::dx12NativeScene().NativeShadowSlot(frame, index, geometryInventory.get()) :
 						                         DX12Native::kNoLightShadow;
 						geometry.StrictLights[geometry.NumStrictLights++] = value;
 						continue;

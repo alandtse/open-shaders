@@ -5,9 +5,6 @@ endif()
 set(_required
     "SKSE/Plugins/CommunityShaders.dll"
     "Shaders/Features/DX12.ini"
-    "Shaders/Features/DX12Resources.ini"
-    "Shaders/Features/DX12NativeScene.ini"
-    "Shaders/Features/NativeLLF.ini"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_framegeneration_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_loader_dx12.dll"
     "Shaders/Upscaling/FidelityFX/amd_fidelityfx_upscaler_dx12.dll"

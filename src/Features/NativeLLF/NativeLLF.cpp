@@ -20,6 +20,7 @@
 #include "RE/T/TESWorldSpace.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/PointLightFlags.h"
@@ -43,6 +44,26 @@ namespace NativeLLF
 	{
 		using F = PointLightFlags::Flags;
 		using Policy::AuthoredLight;
+
+		template <typename T>
+		static bool ReadLightTransform(T& lightData, float* projOut, float* invOut)
+		{
+			if (lightData.shadowmapDescriptors.empty())
+				return false;
+			const DirectX::XMMATRIX proj = DirectX::XMLoadFloat4x4(Util::AsReal(&lightData.shadowmapDescriptors[0].lightTransform));
+			DirectX::XMFLOAT4X4 out;
+			DirectX::XMStoreFloat4x4(&out, proj);
+			std::memcpy(projOut, &out, sizeof(out));
+			DirectX::XMStoreFloat4x4(&out, DirectX::XMMatrixInverse(nullptr, proj));
+			std::memcpy(invOut, &out, sizeof(out));
+			return true;
+		}
+
+		bool GetEngineLightProjection(RE::BSShadowLight* light, float* projOut, float* invOut)
+		{
+			return globals::game::isVR ? ReadLightTransform(light->GetVRRuntimeData(), projOut, invOut) :
+			                             ReadLightTransform(light->GetRuntimeData(), projOut, invOut);
+		}
 
 		struct CreatePointLight
 		{
@@ -150,7 +171,7 @@ namespace NativeLLF
 			input.fallbackFov = authored && authored->spot ? authored->coneFov : 90.0f;
 			if (frustum) {
 				std::array<float, 16> inverse{};
-				input.hasProjection = Util::GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
+				input.hasProjection = GetEngineLightProjection(spot, input.projection.data(), inverse.data()) &&
 				                      std::ranges::all_of(input.projection, [](float x) { return std::isfinite(x); });
 				if (!input.hasProjection)
 					input.projection = {};
@@ -1593,12 +1614,12 @@ namespace NativeLLF
 		selectedFrame = pinMissing ? frame : UINT32_MAX;
 		selected.reset();
 		if (frame == UINT32_MAX || !globals::features::dx12Control.IsActive() ||
-			globals::features::dx12Resources.IsLoading() || !globals::state || globals::state->isMapMenuOpen)
+			globals::features::dx12Resources().IsLoading() || !globals::state || globals::state->isMapMenuOpen)
 			return {};
 		const auto candidate = GetLatest();
 		const auto* cell = Util::GetPlayerCell();
 		const auto* node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-		const auto& scene = globals::features::dx12NativeScene;
+		const auto& scene = globals::features::dx12NativeScene();
 		if (candidate && cell && candidate->cell == cell->GetFormID() &&
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings()) {
@@ -1616,7 +1637,7 @@ namespace NativeLLF
 		const auto node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 		const auto location = Util::GetPlayerSpatialLocation();
 		const auto* cell = location ? location->cell : nullptr;
-		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources.IsLoading() ||
+		if (!scheduler || !node || !cell || frame == UINT32_MAX || globals::features::dx12Resources().IsLoading() ||
 			!globals::state || globals::state->isMapMenuOpen || (cell->IsExteriorCell() && !location->worldspace)) {
 			DX12::WorkloadBudget().PauseTiming();
 			InvalidateInventory();
@@ -1630,7 +1651,7 @@ namespace NativeLLF
 		TracyPlot("DX12.Workload.AppliedPressure", workload.appliedPressure);
 		TracyPlot("DX12.Workload.FastFrameMs", workload.fastMs);
 		TracyPlot("DX12.Workload.SlowFrameMs", workload.slowMs);
-		auto grid = globals::features::dx12Resources.GetGrid();
+		auto grid = globals::features::dx12Resources().GetGrid();
 		const auto cellID = cell->GetFormID();
 		const uint32_t scope = location->worldspace ? location->worldspace->GetFormID() : cellID;
 		if (grid && grid->requested.front().scope != scope)
@@ -1689,7 +1710,7 @@ namespace NativeLLF
 		input->scope = scope;
 		input->residency = grid;
 		input->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
-		const auto& scene = globals::features::dx12NativeScene;
+		const auto& scene = globals::features::dx12NativeScene();
 		input->settingsRevision = inputSettingsRevision.load(std::memory_order_acquire);
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();

@@ -9,8 +9,6 @@
 #include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
 #include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
-#include "Features/DX12/DX12Resources.h"
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
@@ -33,7 +31,6 @@
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -102,7 +99,6 @@ namespace globals
 		GrassOptimizations grassOptimizations{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
-		NativeLLF::LightingFeature nativeLLF{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
@@ -154,8 +150,6 @@ namespace globals
 		SceneManager sceneManager{};
 		ProceduralAurora proceduralAurora{};
 		DX12Control dx12Control{};
-		DX12Resources dx12Resources{};
-		DX12NativeScene dx12NativeScene{};
 
 		namespace llf
 		{
@@ -332,7 +326,8 @@ namespace globals
 		if (shaderCache)
 			shaderCache->StopCompilation();
 		// Native CPU work has its own lifecycle, independent of shader shutdown.
-		DX12::ShutdownTaskScheduler();
+		if (features::dx12Control.UsesNativeLLF())
+			DX12::ShutdownTaskScheduler();
 	}
 
 	namespace

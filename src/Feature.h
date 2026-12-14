@@ -207,6 +207,10 @@ public:
 	 */
 	virtual bool IsDisabledByDefault() const { return FeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName()); }
 	virtual bool IsAlwaysEnabled() const { return false; }
+	/** @brief Whether preset packs may supply this feature's boot preference. */
+	virtual bool AllowsPresetBootPreference() const { return true; }
+	/** @brief The feature presents its own restart-gated boot control. */
+	virtual bool HasCustomBootUI() const { return false; }
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
 	virtual bool HasPersonalSettings() const { return UsesMainSettings(); }

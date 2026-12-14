@@ -21,7 +21,7 @@ if(NATIVE_SHADOW_DXC)
     )
     include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
     set(_native_source_dir
-        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12 Native Scene/Shaders/DX12NativeScene"
+        "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12/Shaders/DX12NativeScene"
     )
     set(_native_common_dir
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common"

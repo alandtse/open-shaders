@@ -10,8 +10,6 @@
 #include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
 #include "Features/DX12/DX12Control.h"
-#include "Features/DX12/DX12NativeScene.h"
-#include "Features/DX12/DX12Resources.h"
 #include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
@@ -36,7 +34,6 @@
 #include "Features/LODShadows.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NativeLLF/NativeLightingFeature.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -284,7 +281,6 @@ namespace
 			&globals::features::extendedMaterials,
 			&globals::features::wetnessEffects,
 			&globals::features::dx12Control,
-			&globals::features::nativeLLF,
 			&globals::features::lightLimitFix,
 			&globals::features::dynamicCubemaps,
 			&globals::features::cloudShadows,
@@ -313,8 +309,6 @@ namespace
 			&globals::features::ibl,
 			&globals::features::extendedTranslucency,
 			&globals::features::upscaling,
-			&globals::features::dx12Resources,
-			&globals::features::dx12NativeScene,
 			&globals::features::developerTools,
 			&globals::features::csEditor,
 			&globals::features::sceneSelector,

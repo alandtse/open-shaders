@@ -1,40 +1,80 @@
 #pragma once
 
 #include "AdaptiveWorkloadBudget.h"
-#include "Feature.h"
+#include "../OverlayFeature.h"
 
 #include <atomic>
+#include <memory>
+
+struct DX12Resources;
+struct DX12NativeScene;
+namespace NativeLLF
+{
+	class LightingFeature;
+}
 
 // Session-wide native DX12 opt-in.
-struct DX12Control final : Feature
+struct DX12Control final : OverlayFeature
 {
+	DX12Control();
+	~DX12Control();
+	DX12Resources& Resources();
+	DX12NativeScene& Scene();
 	struct Settings
 	{
-		bool Enabled = true;  // Native activation is selected at boot; changing this requires a restart.
 		DX12::AdaptiveBudgetSettings Budget;
 	};
 
 	std::string GetName() override { return "DX12"; }
 	std::string GetShortName() override { return "DX12"; }
 	std::string_view GetCategory() const override { return FeatureCategories::kDX12; }
-	bool IsCore() const override { return true; }
-	// The boot-latched master is the sole activation control.
-	bool IsAlwaysEnabled() const override { return true; }
+	bool AllowsPresetBootPreference() const override { return false; }
+	bool HasCustomBootUI() const override { return true; }
+	bool HasAnyPendingRestart() const override;
+	const char* GetSettingsLockReason(std::string_view feature) const override;
 	bool SupportsVR() override { return false; }
+	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
+	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
+	bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Lighting; }
 	// Whether native work may be submitted this frame.
-	bool IsActive() const { return loaded && bootActive.load(std::memory_order_acquire); }
+	bool IsActive() const { return loaded && session.load(std::memory_order_acquire) == SessionState::Active; }
 	// Light producer ownership is latched at boot, including after a DX12 device failure.
-	bool UsesNativeLLF() const { return nativeLLFOwnership.load(std::memory_order_acquire); }
+	bool UsesNativeLLF() const { return session.load(std::memory_order_acquire) != SessionState::Inactive; }
 	void DrawSettings() override;
+	void DrawUnloadedUI() override;
 	void LoadSettings(json& input) override;
 	void SaveSettings(json& output) override;
 	void RestoreDefaultSettings() override;
 	void OnRuntimeDisabled() override;
+	void RegisterUxActions() override;
+	void PostPostLoad() override;
+	void DataLoaded() override;
+	void SetupResources() override;
+	void Prepass() override;
+	void Reset() override;
+	bool WantsPreShadowMapsHook() const override { return UsesNativeLLF(); }
+	void PreShadowMaps() override;
+	bool WantsRenderPassHook() const override { return IsActive(); }
+	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
+	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }
+	void OnOpaqueRasterReady() override;
+	bool WantsLoadingMenuEvent() const override { return IsActive(); }
+	void OnLoadingMenuEvent(bool opening) override;
+	void OnSceneTransitionReset(bool opening) override;
+	void DrawOverlay() override;
+	bool IsOverlayVisible() const override;
 
 private:
-	std::atomic<bool> bootActive{ false };
-	bool bootCaptured = false;
-	std::atomic<bool> nativeLLFOwnership{ false };
+	enum class SessionState : uint8_t
+	{
+		Inactive,
+		Active,
+		Stopped
+	};
+	std::atomic<SessionState> session{ SessionState::Inactive };
+	NativeLLF::LightingFeature& Lighting();
 	void DrawSimpleSettings();
 	Settings settings;
+	struct Services;
+	std::unique_ptr<Services> services;
 };
