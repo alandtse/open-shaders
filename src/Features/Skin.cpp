@@ -111,6 +111,14 @@ void Skin::DrawSettings()
 				value = enabled ? 1.0f : 0.0f;
 			} else {
 				changed |= ImGui::SliderFloat(ParameterLabel(i), &value, fields[i].minimum, fields[i].maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+				if (ImGui::BeginPopupContextItem()) {
+					const auto reset = std::format("{} ({:.4g})", T("menu.settings.reset_to_default", "Reset to default"), fields[i].initial);
+					if (Util::RoundedMenuItem(reset.c_str(), nullptr, false, value != fields[i].initial)) {
+						value = fields[i].initial;
+						changed = true;
+					}
+					ImGui::EndPopup();
+				}
 			}
 		}
 	}
