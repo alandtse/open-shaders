@@ -216,7 +216,7 @@ namespace DX12Native
 			if (pending.contains(objectKey))
 				return;
 			if (const auto held = captured.find(objectKey); held != captured.end() && held->second.identity == id &&
-																	(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
+															(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
 				if (candidate.heldKey)
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid), held->second.preparedRevision);
 				return;

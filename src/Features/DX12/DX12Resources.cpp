@@ -1920,7 +1920,7 @@ void DX12Resources::PreShadowMaps()
 	if (consolidationAttemptScope && consolidationAttemptScope != scope)
 		consolidationAttemptScope = 0;
 	if (const auto current = grid->Snapshot(); current->wholeCell && current->requested.front().scope == scope &&
-											  globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(current->geometryRevision)) {
+											   globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(current->geometryRevision)) {
 		const auto now = Util::GetQpcTicks();
 		if (deferredWholeRevision != current->geometryRevision) {
 			deferredWholeRevision = current->geometryRevision;
