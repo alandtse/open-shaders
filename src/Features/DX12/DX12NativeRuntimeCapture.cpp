@@ -4,6 +4,7 @@
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
+#include "Utils/Hash.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -16,22 +17,20 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint64_t kFnvPrime = 1099511628211ull;
-		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
 		constexpr uint32_t kObservationPruneIntervalFrames = 120;
 		constexpr uint32_t kStableObservationMaxGapFrames = 4;
 		constexpr uint32_t kStableObservationCount = 3;
 
 		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
-			uint64_t hash = kFnvOffset;
-			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
-			for (unsigned char c : source.referenceKey) add(c);
-			add(0);
-			for (unsigned char c : source.shapeName) add(c);
-			add(0);
-			for (unsigned n = 0; n < 8; ++n)
-				add(static_cast<unsigned char>(source.objectIdentity >> (n * 8)));
+			uint64_t hash = Util::kFnv1a64Offset;
+			for (unsigned char c : source.referenceKey)
+				Util::AppendFnv1a64Byte(hash, c);
+			Util::AppendFnv1a64Byte(hash, 0);
+			for (unsigned char c : source.shapeName)
+				Util::AppendFnv1a64Byte(hash, c);
+			Util::AppendFnv1a64Byte(hash, 0);
+			Util::AppendFnv1a64LittleEndian(hash, source.objectIdentity);
 			return hash;
 		}
 
@@ -46,20 +45,14 @@ namespace DX12Native
 		uint64_t Identity(const RuntimeGeometryCandidate& source)
 		{
 			uint64_t hash = ObjectHash(source);
-			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
-			for (float value : source.transform) {
-				const uint32_t bits = std::bit_cast<uint32_t>(value);
-				for (unsigned n = 0; n < 4; ++n)
-					add(static_cast<unsigned char>(bits >> (n * 8)));
-			}
-			add(source.primaryReceiver ? 1 : 0);
-			add(source.shadowCaster ? 1 : 0);
+			for (float value : source.transform)
+				Util::AppendFnv1a64LittleEndian(hash, std::bit_cast<uint32_t>(value));
+			Util::AppendFnv1a64Byte(hash, source.primaryReceiver ? 1 : 0);
+			Util::AppendFnv1a64Byte(hash, source.shadowCaster ? 1 : 0);
 			for (uintptr_t value : { reinterpret_cast<uintptr_t>(source.vertices), reinterpret_cast<uintptr_t>(source.indices), source.parentIdentity, source.propertyIdentity })
-				for (unsigned n = 0; n < sizeof(uintptr_t); ++n)
-					add(static_cast<unsigned char>(value >> (n * 8)));
+				Util::AppendFnv1a64LittleEndian(hash, value);
 			for (uint32_t value : { source.vertexCount, source.triangleCount, source.stride })
-				for (unsigned n = 0; n < 4; ++n)
-					add(static_cast<unsigned char>(value >> (n * 8)));
+				Util::AppendFnv1a64LittleEndian(hash, value);
 			return hash ? hash : 1;
 		}
 

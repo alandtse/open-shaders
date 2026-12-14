@@ -72,8 +72,6 @@ struct DX12NativeScene final
 	void OnFrameJitterReady();
 	void OnWorldCameraBuilt(const DX12Native::CameraStateEntry& entry, bool jittered);
 	void OnWorldCameraPublished();
-	// Observe CPU-backed opaque rigid geometry from SCM or normal render passes.
-	void ObserveRigidCaster(RE::BSGeometry& geometry);
 	// Frame-wide policy established before SCM scheduling.
 	bool IsNativeFrameReady() const;
 	void OnLoadingMenuEvent(bool opening);

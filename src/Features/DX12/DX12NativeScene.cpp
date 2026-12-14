@@ -787,15 +787,6 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	return nullptr;
 }
 
-void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
-{
-	// Opaque render passes feed this bounded CPU-only capture path. No scene traversal, readback or GPU wait.
-	if (globals::game::isVR || !globals::features::dx12Control.IsActive() ||
-		!IsNativeFrameReady())
-		return;
-	ObserveRigidCasterReady(geometry, globals::game::graphicsState->GetFrameCount(), nullptr);
-}
-
 void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t frame, const RE::BSShaderProperty* verifiedProperty)
 {
 	auto* tri = geometry.AsTriShape();
