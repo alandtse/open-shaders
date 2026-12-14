@@ -1371,7 +1371,7 @@ namespace NativeLLF
 		{
 			ZoneScopedN("NativeLLF::AssignVisibilitySlots");
 			const auto& previous = owner->previous;
-			const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
+			[[maybe_unused]] const auto proximityCount = std::ranges::count_if(frame->sources, [](const Source& source) {
 				return source.proximityShadowCaster;
 			});
 			uint32_t residentStaticCount = 0;

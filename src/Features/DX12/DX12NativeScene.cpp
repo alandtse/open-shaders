@@ -708,8 +708,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		return;
 	}
 	// Reject an obsolete camera or changed pre-consumer mover inventory.
-	if (runtime->shadows.Get(frame) && !moversChanged)
+	if (runtime->shadows.Get(frame) && !moversChanged) {
 		TracyPlot("NativeLLF.visibilityCameraMismatch", int64_t(1));
+	}
 	if (boundCurrent)
 		RetireNativeVisibility();
 	runtime->shadows.Discard(frame);
@@ -803,14 +804,14 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	const auto& runtime = geometry.GetGeometryRuntimeData();
-	if (runtime.skinInstance || !runtime.rendererData ||
-		!runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData) {
+	const auto& geometryData = geometry.GetGeometryRuntimeData();
+	if (geometryData.skinInstance || !geometryData.rendererData ||
+		!geometryData.rendererData->rawVertexData || !geometryData.rendererData->rawIndexData) {
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	const auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, runtime, false, false, frame,
-		verifiedProperty && runtime.shaderProperty.get() == verifiedProperty);
+	const auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, geometryData, false, false, frame,
+		verifiedProperty && geometryData.shaderProperty.get() == verifiedProperty);
 	if (!participation) {
 		if (globals::state && globals::state->IsDeveloperMode())
 			geometryRejectionCounts[size_t(participation.rejection)].fetch_add(1, std::memory_order_relaxed);
@@ -824,13 +825,13 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			pose[4 + 3 * row + col] = world.rotate.entry[row][col];
-	auto desc = runtime.vertexDesc;
+	auto desc = geometryData.vertexDesc;
 	const uint32_t stride = desc.GetSize();
 	const auto heldKey = DX12Native::MakeHeldGeometryKey(reinterpret_cast<std::uintptr_t>(&geometry),
 		reinterpret_cast<std::uintptr_t>(geometry.name.c_str()), pose, counts.vertexCount, counts.triangleCount,
 		uint8_t(participation.receiver) | (uint8_t(participation.caster) << 1),
-		{ reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
-			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(runtime.shaderProperty.get()) },
+		{ reinterpret_cast<uintptr_t>(geometryData.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(geometryData.rendererData->rawIndexData),
+			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(geometryData.shaderProperty.get()) },
 		stride);
 	const auto grid = globals::features::dx12Resources().GetGrid();
 	if (grid && runtime->geometryCapture.Holds(heldKey, *grid))
@@ -876,15 +877,15 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	candidate.shapeName = geometry.name.empty() ? "<unnamed>" : geometry.name.c_str();
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
-	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(runtime.shaderProperty.get());
+	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(geometryData.shaderProperty.get());
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;
 	candidate.stride = stride;
 	candidate.vertexCount = counts.vertexCount;
 	candidate.triangleCount = counts.triangleCount;
-	candidate.vertices = runtime.rendererData->rawVertexData;
-	candidate.indices = runtime.rendererData->rawIndexData;
+	candidate.vertices = geometryData.rendererData->rawVertexData;
+	candidate.indices = geometryData.rendererData->rawIndexData;
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)
 			candidate.transform[4 * row + col] = pose[4 + 3 * row + col] * pose[0];
