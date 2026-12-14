@@ -74,6 +74,11 @@ void InteriorSun::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("global_volumetric_intensity"), "Global Volumetric Light"), &settings.GlobalVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("interior_volumetric_intensity"), "Volumetric Light"), &settings.InteriorVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	Util::AddTooltip(T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
+
+	if (globals::game::isVR && globals::state->IsDeveloperMode()) {
+		ImGui::Checkbox(T(TKEY("legacy_vr_shadow_view"), "Legacy VR Window Shadow View"), &useLegacyVRShadowView);
+		Util::AddTooltip(T(TKEY("legacy_vr_shadow_view_tooltip"), "For testing only. Restores the old behaviour, where window shadows drawn with moving objects use the wrong view."));
+	}
 }
 
 void InteriorSun::LoadSettings(json& o_json)

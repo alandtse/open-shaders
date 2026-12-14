@@ -549,14 +549,19 @@ namespace
 			return;
 		if (globals::game::isVR) {
 			auto& descriptors = sun->GetVRRuntimeData().shadowmapDescriptors;
-			auto& state = globals::game::shadowState->GetVRRuntimeData();
 			for (UINT i = 0; i < std::min({ sun->shadowMapCount, descriptors.size(), UINT(kCascadeCount) }); ++i) {
 				auto& descriptor = descriptors[i];
-				for (UINT eye = 0; eye < std::size(descriptor.camera); ++eye)
-					if (descriptor.camera[eye].get() == camera &&
-						(DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye)) ||
-							DrawCascade(i, descriptor.vrRenderTarget[eye], descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye))))
+				for (UINT pass = 0; pass < std::size(descriptor.camera); ++pass) {
+					if (descriptor.camera[pass].get() != camera)
+						continue;
+					// Shadow cameras are single-view: both caster passes fill view slot 0, not one slot per eye.
+					const UINT view = globals::features::interiorSun.useLegacyVRShadowView ? pass : 0;
+					const auto viewData = Util::GetCameraData(view);
+					const auto posAdjust = Util::GetEyePosition(view);
+					if (DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, viewData, posAdjust) ||
+						DrawCascade(i, descriptor.vrRenderTarget[pass], descriptor.shadowmapIndex, viewData, posAdjust))
 						return;
+				}
 			}
 		} else {
 			auto& descriptors = sun->GetRuntimeData().shadowmapDescriptors;
