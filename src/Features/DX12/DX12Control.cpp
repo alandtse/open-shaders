@@ -7,9 +7,38 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/FileSystem.h"
 #include "Utils/UI.h"
 
 #include <cassert>
+#include <d3d12.h>
+#include <dxgi1_2.h>
+
+namespace
+{
+	// Skyrim makes its device on the DXGI factory's adapter 0 (index cleared at start, no INI override), so the probe uses the same.
+	LUID ProbeEngineAdapter()
+	{
+		winrt::com_ptr<IDXGIFactory1> factory;
+		DX::ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+		winrt::com_ptr<IDXGIAdapter1> adapter;
+		DX::ThrowIfFailed(factory->EnumAdapters1(0, adapter.put()));
+		DXGI_ADAPTER_DESC1 desc{};
+		DX::ThrowIfFailed(adapter->GetDesc1(&desc));
+		winrt::com_ptr<ID3D12Device> device;
+		DX::ThrowIfFailed(D3D12CreateDevice(adapter.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device.put())));
+		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
+		DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options)));
+		if (options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+			throw std::runtime_error("the game's adapter has no DXR tier 1.1");
+		for (const auto* name : { "BuildLightClusters.dxil", "BuildStaticLightGuide.dxil", "CharacterSkinning.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" }) {
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
+				throw std::runtime_error(std::format("missing native shader {}", name));
+		}
+		return desc.AdapterLuid;
+	}
+}
 
 struct DX12Control::Services
 {
@@ -151,6 +180,7 @@ void DX12Control::LoadSettings(json& input)
 	if (current == SessionState::Stopped)
 		return;
 	if (current == SessionState::Inactive) {
+		probedAdapter = ProbeEngineAdapter();
 		auto candidate = std::make_unique<Services>();
 		candidate->resources.LoadSettings(resources);
 		candidate->scene.LoadSettings(scene);
@@ -229,6 +259,14 @@ void DX12Control::DataLoaded()
 
 void DX12Control::SetupResources()
 {
+	if (UsesNativeLLF() && globals::d3d::device) {
+		winrt::com_ptr<IDXGIDevice> dxgiDevice;
+		winrt::com_ptr<IDXGIAdapter> adapter;
+		DXGI_ADAPTER_DESC desc{};
+		if (SUCCEEDED(globals::d3d::device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) && SUCCEEDED(dxgiDevice->GetAdapter(adapter.put())) &&
+			SUCCEEDED(adapter->GetDesc(&desc)) && (desc.AdapterLuid.LowPart != probedAdapter.LowPart || desc.AdapterLuid.HighPart != probedAdapter.HighPart))
+			logger::warn("[DX12] The game's device is on another adapter than the one checked at start; native DX12 may fail on it");
+	}
 	if (UsesNativeLLF())
 		Lighting().SetupResources();
 }

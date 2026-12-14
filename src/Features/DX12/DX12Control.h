@@ -72,6 +72,7 @@ private:
 		Stopped
 	};
 	std::atomic<SessionState> session{ SessionState::Inactive };
+	LUID probedAdapter{};
 	NativeLLF::LightingFeature& Lighting();
 	void DrawSimpleSettings();
 	Settings settings;
