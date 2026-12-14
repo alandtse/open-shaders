@@ -14,6 +14,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
+#include "Features/ScreenSpacePhysicalParticles/ParticlePointLights.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/StressTest.h"
 #include "Globals.h"
@@ -266,6 +267,7 @@ void ScreenSpacePhysicalParticlesFeature::DataLoaded()
 void ScreenSpacePhysicalParticlesFeature::SetupResources()
 {
 	try {
+		ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton().Reset();
 		ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().SetupResources(
 			static_cast<std::uint32_t>(settings.particleCapacity));
 		ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().SetupResources();
@@ -503,6 +505,7 @@ void ScreenSpacePhysicalParticlesFeature::ClearShaderCache()
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ClearShaderCache();
+	ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().ClearShaderCache();
 }
 

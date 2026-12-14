@@ -34,7 +34,6 @@ static const uint SnowUpdateThreads = 64u;
 static const uint SnowTerminalVertexCount = 4u;
 static const float SnowWaterSurfaceOffset = 0.15f;
 static const uint SnowArgInstanceCountOffset = 4u;
-static const uint SnowArgRecordCountOffset = 16u;
 static const uint SnowArgDroppedCountOffset = 28u;
 
 [numthreads(1, 1, 1)] void PrepareMain() {

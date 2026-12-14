@@ -100,12 +100,19 @@ private:
 	public:
 		explicit TerminalStorage(PhysicalSnow& a_owner) :
 			owner(a_owner) {}
+		struct PoolBinding
+		{
+			ID3D11ShaderResourceView* records{};
+			ID3D11ShaderResourceView* arguments{};
+			std::uint32_t capacity{};
+		};
 		bool EnsureResources();
 		void Reset();
 		void ClearShaders();
 		[[nodiscard]] bool IsReady() const noexcept override;
 		void Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override;
 		void Draw(ID3D11DeviceContext* a_context, std::uint32_t a_kind);
+		[[nodiscard]] PoolBinding CurrentPool(std::uint32_t a_kind) const noexcept;
 		[[nodiscard]] float MemoryMiB() const noexcept;
 
 	private:
@@ -150,6 +157,8 @@ private:
 	std::atomic_bool suppressNativeSnow{};
 	[[nodiscard]] float SnowfallRate() const noexcept;
 	void DrawParticles(
+		const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context);
+	void PreparePointLights(
 		const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context);
 	[[nodiscard]] bool RendererReady() const noexcept;
 

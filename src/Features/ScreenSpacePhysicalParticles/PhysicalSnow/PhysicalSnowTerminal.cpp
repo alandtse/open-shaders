@@ -152,6 +152,16 @@ float PhysicalSnow::TerminalStorage::MemoryMiB() const noexcept
 	return (pools[0].capacity + pools[1].capacity) * (2.0F * sizeof(SnowRecord) / 1048576.0F);
 }
 
+PhysicalSnow::TerminalStorage::PoolBinding PhysicalSnow::TerminalStorage::CurrentPool(std::uint32_t a_kind) const noexcept
+{
+	if (a_kind >= std::size(pools))
+		return {};
+	const auto& pool = pools[a_kind];
+	if (!pool.capacity)
+		return {};
+	return { pool.data[pool.front]->srv.get(), pool.args[pool.front]->srv.get(), pool.capacity };
+}
+
 void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context)
 {
 	if (!IsReady())
