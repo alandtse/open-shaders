@@ -182,7 +182,7 @@ namespace NativeLLF
 			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
 			worldEye = { eye.x, eye.y, eye.z };
 			geometry.FirstPerson = 1;
-			geometry.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z, 0.0f };
+			geometry.WorldEyePosition = float4{ worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		}
 		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
 			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry && !geometry.FirstPerson) {
@@ -250,7 +250,7 @@ namespace NativeLLF
 
 				auto value = Get().BuildGeometryLight(source, light, inWorld, interior);
 				const auto position = light->world.translate - eye;
-				value.positionWS[0].data = { position.x, position.y, position.z };
+				value.positionWS[0].data = float3{ position.x, position.y, position.z };
 				geometry.StrictLights[geometry.NumStrictLights++] = value;
 			}
 		}

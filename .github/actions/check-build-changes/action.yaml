@@ -80,6 +80,9 @@ runs:
                     - 'package/Shaders/**'
                     - 'features/**/Shaders/**'
                     - '!features/**/Shaders/Features/*.ini'
+                    - 'tools/validate-runtime-shaders.py'
+                    - 'tools/validate_changed_shaders.py'
+                    - '.github/configs/runtime-shader-variants.json'
                   feature_ini:
                     - 'features/**/Shaders/Features/*.ini'
                   shader_tests:

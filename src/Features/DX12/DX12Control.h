@@ -1,7 +1,7 @@
 #pragma once
 
-#include "AdaptiveWorkloadBudget.h"
 #include "../OverlayFeature.h"
+#include "AdaptiveWorkloadBudget.h"
 
 #include <atomic>
 #include <memory>

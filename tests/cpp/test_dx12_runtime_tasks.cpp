@@ -34,6 +34,18 @@
 #include <unordered_set>
 #include <vector>
 
+namespace
+{
+	constexpr int64_t kTestClockFrequency = 1'000'000'000;
+
+	int64_t TestClock()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now().time_since_epoch())
+		    .count();
+	}
+}
+
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")
 {
 	using DX12::TaskWorkerCount;
@@ -103,7 +115,7 @@ TEST_CASE("Both execution modes reserve critical worker headroom and obey pressu
 TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(2);
+	TaskScheduler scheduler(2, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	unsigned entered = 0;
@@ -134,7 +146,7 @@ TEST_CASE("Independent native producers execute concurrently", "[dx12][runtime-t
 TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(2);
+	TaskScheduler scheduler(2, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool entered = false, release = false, independent = false;
@@ -180,7 +192,7 @@ TEST_CASE("Serial model acquisition cannot occupy other native slots", "[dx12][r
 TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool release = false, entered = false;
@@ -218,7 +230,7 @@ TEST_CASE("Native scheduler bounds admission and drains accepted tasks", "[dx12]
 TEST_CASE("A native continuation does not require an additional waiting worker", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool submitted = false, finished = false;
@@ -245,7 +257,7 @@ TEST_CASE("A native continuation does not require an additional waiting worker",
 TEST_CASE("Native task exceptions do not lose worker capacity", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	TaskScheduler scheduler(1);
+	TaskScheduler scheduler(1, TestClock, kTestClockFrequency);
 	std::atomic<bool> completed{ false };
 	const bool failedTask = scheduler.TrySubmit(TaskLane::Grouping, [] { throw std::runtime_error("test failure"); });
 	const bool nextTask = scheduler.TrySubmit(TaskLane::ScenePrepare, [&] { completed = true; });
@@ -319,9 +331,13 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(kNativeNearExclusionRadius == 16.0f);
 	CHECK(ShadowVisibilityCapacity(0u) == 0u);
 	CHECK(ShadowVisibilityCapacity(1u) == 2u);
+	CHECK(kSurfaceVisibilityBits == 2u);
+	CHECK(kSurfaceLightsPerWord == 16u);
+	CHECK(ShadowVisibilityCapacity(16u) == 2u);
+	CHECK(ShadowVisibilityCapacity(17u) == 2u);
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
-	CHECK(ShadowVisibilityCapacity(33u) == 2u);
-	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / 32u);
+	CHECK(ShadowVisibilityCapacity(33u) == 3u);
+	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / kSurfaceLightsPerWord);
 }
 
 namespace
@@ -726,7 +742,7 @@ TEST_CASE("World cluster dispatch batches adapt to inventory throughput", "[dx12
 
 TEST_CASE("Native workload control adapts capture admission without reducing worker capacity", "[dx12][runtime-task]")
 {
-	DX12::TaskScheduler scheduler(5);
+	DX12::TaskScheduler scheduler(5, TestClock, kTestClockFrequency);
 	scheduler.RecordEngineCapture(1000);
 	CHECK(scheduler.CaptureAllowance(true, 4000) == 4);
 	scheduler.SetPressure(0.95, false);
@@ -1151,19 +1167,15 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(controller.stage == kMaximumWorkloadStage);
 	CHECK(controller.applied == double(kMaximumWorkloadStage));
 	CHECK(AppliedLightExclusionCount(1.5, 100) == 13);
-	CHECK(AppliedLightExclusionCount(2.0, 100) == 25);
-	CHECK(AppliedLightExclusionCount(5.0, 100) == 100);
-	CHECK(LightUpdateInterval(1, 4096.0f * 4096.0f) == 2);
-	CHECK(LightUpdateInterval(4, 2048.0f * 2048.0f) == 1);
-	CHECK(LightExclusionCount(0, 100) == 0);
-	CHECK(LightExclusionCount(1, 100) == 0);
-	CHECK(LightExclusionCount(2, 100) == 25);
-	CHECK(LightExclusionCount(3, 100) == 50);
-	CHECK(LightExclusionCount(4, 100) == 75);
-	CHECK(LightExclusionCount(5, 100) == 100);
-	CHECK(LightExclusionCount(8, 100) == 100);
-	CHECK(LightExclusionCount(2, 1) == 1);
-	CHECK(LightExclusionCount(5, 0) == 0);
+	CHECK(AppliedLightExclusionCount(0, 100) == 0);
+	CHECK(AppliedLightExclusionCount(1, 100) == 0);
+	CHECK(AppliedLightExclusionCount(2, 100) == 25);
+	CHECK(AppliedLightExclusionCount(3, 100) == 50);
+	CHECK(AppliedLightExclusionCount(4, 100) == 75);
+	CHECK(AppliedLightExclusionCount(5, 100) == 100);
+	CHECK(AppliedLightExclusionCount(8, 100) == 100);
+	CHECK(AppliedLightExclusionCount(2, 1) == 1);
+	CHECK(AppliedLightExclusionCount(5, 0) == 0);
 	CHECK(kCharacterUpdateInterval == 1u);
 	CHECK(kMaximumCharacterPoseAge == 1);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);

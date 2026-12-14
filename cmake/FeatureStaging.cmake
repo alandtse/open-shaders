@@ -50,7 +50,11 @@ endfunction()
 
 function(feature_ini_default_disabled content is_alpha is_beta out_var)
     string(TOLOWER "${content}" _content)
-    if(_content MATCHES "(^|[\r\n])[ \t]*enableatboot[ \t]*=[ \t]*(false|0|no|off)([ \t\r\n;#]|$)")
+    if(
+        _content
+            MATCHES
+            "(^|[\r\n])[ \t]*enableatboot[ \t]*=[ \t]*(false|0|no|off)([ \t\r\n;#]|$)"
+    )
         set(${out_var} TRUE PARENT_SCOPE)
     elseif(
         (is_alpha OR is_beta)

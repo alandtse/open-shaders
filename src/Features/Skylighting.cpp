@@ -7,6 +7,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/SphericalHarmonics.h"
 
@@ -475,6 +476,24 @@ bool Skylighting::HasShadowData() const
 	return desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && desc.Texture2DArray.ArraySize >= 2;
 }
 
+void Skylighting::BindProbeResources(ID3D11DeviceContext* a_context)
+{
+	if (!a_context)
+		return;
+	const bool interior = Util::IsInterior();
+	ID3D11ShaderResourceView* srv = probeDataReady && texProbeArray ? texProbeArray->srv.get() : nullptr;
+	a_context->PSSetShaderResources(50, 1, &srv);
+
+	srv = !probeDataReady || interior || !texShadowVisibility ? nullptr : texShadowVisibility->srv.get();
+	a_context->PSSetShaderResources(53, 1, &srv);
+
+	std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = {
+		texProbeCoverage ? texProbeCoverage->srv.get() : nullptr,
+		texZenithOcclusion ? texZenithOcclusion->srv.get() : nullptr
+	};
+	a_context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
+}
+
 void Skylighting::Prepass()
 {
 	if (!settings.EnableSkylighting) {
@@ -591,16 +610,7 @@ void Skylighting::Prepass()
 	}
 
 	// Set PS shader resources
-	{
-		ID3D11ShaderResourceView* srv = probeDataReady ? texProbeArray->srv.get() : nullptr;
-		context->PSSetShaderResources(50, 1, &srv);
-
-		srv = !probeDataReady || interior ? nullptr : texShadowVisibility->srv.get();
-		context->PSSetShaderResources(53, 1, &srv);
-
-		std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = { texProbeCoverage->srv.get(), texZenithOcclusion->srv.get() };
-		context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
-	}
+	BindProbeResources(context);
 }
 
 void Skylighting::PostPostLoad()
@@ -764,14 +774,7 @@ RE::BSShaderProperty::RenderPassArray* Skylighting::BSLightingShaderProperty_Get
 					auto bsxFlags = (RE::BSXFlags*)extraData;
 					auto value = static_cast<int32_t>(bsxFlags->value);
 
-					if (value & (static_cast<int32_t>(RE::BSXFlags::Flag::kRagdoll) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kDynamic) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kAddon) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kNeedsTransformUpdate) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kMagicShaderParticles) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kLights) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kBreakable) |
-									static_cast<int32_t>(RE::BSXFlags::Flag::kSearchedBreakable))) {
+					if (value & Util::kDynamicGeometryBSXFlags) {
 						return precipitationOcclusionMapRenderPassList;
 					}
 				}

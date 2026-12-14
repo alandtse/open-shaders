@@ -615,8 +615,18 @@ class ShaderCacheManifestTests(unittest.TestCase):
         destinations = sorted(str(arg) for call in compile_one.call_args_list
                               for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
         self.assertEqual([Path(path).name for path in destinations],
-                         ["1.pso", "40000001.pso"])
-        self.assertEqual(len(compile_one.call_args_list), 2)
+                         ["1-NativeLLF-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001.pso"])
+        self.assertEqual(len(compile_one.call_args_list), 4)
+        for call in compile_one.call_args_list:
+            command = call.args[0]
+            destination = Path(command[command.index("/Fo") + 1])
+            self.assertIn("/Od", command)
+            if destination.stem.endswith("-NativeLLF-Od"):
+                self.assertIn("/DNATIVE_LLF=1", command)
+                self.assertIn("/DLIGHT_LIMIT_FIX", command)
+            else:
+                self.assertNotIn("/DNATIVE_LLF=1", command)
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [
@@ -704,6 +714,48 @@ class NativeLLFCachePolicyTests(unittest.TestCase):
         self.assertTrue(builder.native_llf_candidate("Lighting/ABC.pso", "Lighting.hlsl"))
         self.assertFalse(builder.native_llf_candidate("Lighting/ABC.vso", "Lighting.hlsl"))
         self.assertFalse(builder.native_llf_available(ROOT, "VR"))
+
+
+class AffectedExtraRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.shaders = Path(self.temp.name) / "Shaders"
+        for name, text in {"Common/Math.hlsli": "", "Common/Color.hlsli": '#include "Common/Math.hlsli"\n',
+                           "Grass.hlsl": '#include "Common/Color.hlsli"\n', "Sky.hlsl": ""}.items():
+            path = self.shaders / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.changed = Path(self.temp.name) / "changed.txt"
+        self.requests = {"grass": {"source": "Grass.hlsl"}, "sky": {"source": "Sky.hlsl"}}
+
+    def select(self, *paths):
+        self.changed.write_text("\n".join(paths), encoding="utf-8")
+        return set(builder.affected_extra_requests(self.requests, self.shaders, self.changed))
+
+    def test_narrows_to_changed_sources_and_transitive_includes(self):
+        for path, expected in (("package/Shaders/Sky.hlsl", {"sky"}),
+                               ("features/Some Feature/Shaders/Common/Math.hlsli", {"grass"}),
+                               ("docs/readme.md", set())):
+            with self.subTest(path=path):
+                self.assertEqual(self.select(path), expected)
+
+    def test_compiles_everything_when_the_narrowing_is_unprovable(self):
+        for paths in ((), (".github/configs/shader-cache-inputs.json",), ("tools/build-shader-cache.py",),
+                      ("src/Features/PhysicalSky/ShaderPrograms.def",), ("tests/shaders/Test.hlsl",),
+                      ("package/Shaders/Deleted.hlsli",)):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.select(*paths), {"grass", "sky"})
+        self.changed.unlink()
+        self.assertEqual(set(builder.affected_extra_requests(self.requests, self.shaders, self.changed)),
+                         {"grass", "sky"})
+
+    def test_compile_extra_forwards_the_changed_list(self):
+        argv = ["build-shader-cache.py", "--compile-extra", "cache", "--shader-dir", "shaders", "--fxc",
+                "fxc.exe", "--runtime", "VR", "--changed-list-file", str(self.changed)]
+        with patch.object(builder, "compile_extra_shaders") as compile_extra, patch.object(sys, "argv", argv):
+            builder.main()
+        self.assertEqual(compile_extra.call_args.args[5], self.changed)
 
 
 if __name__ == "__main__":

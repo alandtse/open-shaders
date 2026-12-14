@@ -21,11 +21,6 @@ namespace DX12
 	inline constexpr float kFurthestLightUnits = 4096.0f;
 	inline constexpr float kSignificantMoverUnits = 16.0f;
 
-	inline unsigned LightUpdateInterval(unsigned stage, float distanceSquared)
-	{
-		return stage && distanceSquared >= kFurthestLightUnits * kFurthestLightUnits ? 2u : 1u;
-	}
-
 	// Animated characters are deadline-critical at every workload stage.
 	inline constexpr unsigned kCharacterUpdateInterval = 1u;
 
@@ -43,14 +38,6 @@ namespace DX12
 			return 0.0;
 		const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
 		return std::isfinite(distance) ? std::max(0.0, distance - radius) : 0.0;
-	}
-
-	inline size_t LightExclusionCount(unsigned stage, size_t eligible)
-	{
-		if (stage < 2)
-			return 0;
-		const size_t quarters = std::min(stage - 1, 4u);
-		return (eligible / 4) * quarters + ((eligible % 4) * quarters + 3) / 4;
 	}
 
 	// Preserve integer-stage endpoints while applying fractional light admission between them.

@@ -110,6 +110,8 @@ public:
 	 */
 	bool UpdateShadow(bool a_refreshImmediately);
 
+	/** @brief Binds the shadow height texture at t60 for pixel and compute shaders, or null when no valid capture exists. */
+	void BindShadowHeight(ID3D11DeviceContext* a_context);
 	/** @brief Binds the shadow height texture to shader resource slots for reflection rendering. */
 	virtual void ReflectionsPrepass() override;
 

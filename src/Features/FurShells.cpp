@@ -269,22 +269,6 @@ namespace
 		return std::isfinite(pixels) ? pixels : static_cast<float>(MaxShells) * PixelsPerShell;
 	}
 
-	DXGI_FORMAT GetDepthViewFormat(DXGI_FORMAT a_format)
-	{
-		switch (a_format) {
-		case DXGI_FORMAT_R24G8_TYPELESS:
-			return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-		case DXGI_FORMAT_R32G8X24_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-		case DXGI_FORMAT_R32_TYPELESS:
-			return DXGI_FORMAT_R32_FLOAT;
-		case DXGI_FORMAT_R16_TYPELESS:
-			return DXGI_FORMAT_R16_UNORM;
-		default:
-			return DXGI_FORMAT_UNKNOWN;
-		}
-	}
-
 	std::string GetOverridePath(const std::string& a_shellPath)
 	{
 		return a_shellPath.substr(0, a_shellPath.size() - 4) + ".json";
@@ -1267,7 +1251,7 @@ bool FurShells::CopySceneDepth()
 		depthCopyView = nullptr;
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
-		viewDesc.Format = GetDepthViewFormat(desc.Format);
+		viewDesc.Format = Util::GetDepthViewFormat(desc.Format).value_or(DXGI_FORMAT_UNKNOWN);
 		viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		viewDesc.Texture2D.MipLevels = 1;
 

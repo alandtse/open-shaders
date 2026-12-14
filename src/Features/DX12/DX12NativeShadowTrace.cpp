@@ -1,5 +1,4 @@
 #include "DX12NativeShadowTrace.h"
-#include "NativeResourceUpload.h"
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../NativeLLF/NativeLLF.h"
@@ -9,6 +8,7 @@
 #include "DX12NativeCharacterCasters.h"
 #include "DX12TaskScheduler.h"
 #include "NativeLightPublication.h"
+#include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"

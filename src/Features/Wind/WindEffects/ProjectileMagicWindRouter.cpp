@@ -4,6 +4,7 @@
 #include "Features/Wind/Wind.h"
 #include "Features/Wind/WindEffects/ImpactDeduplication.h"
 #include "Features/Wind/WindMath.h"
+#include "FlightWake.h"
 #include "FusRoDahWind.h"
 #include "I18n/I18n.h"
 #include "ProjectileHookDispatcher.h"
@@ -11,6 +12,7 @@
 #include "StormCallRecords.h"
 #include "Utils/ActorUtils.h"
 #include "Utils/UI.h"
+#include "WeaponThrowVRWind.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +35,15 @@ namespace
 	constexpr std::size_t kMaximumSourcesPerBurst = 16;
 	constexpr std::size_t kMaximumRecentImpacts = 96;
 	constexpr std::size_t kMaximumPendingCasts = 96;
+	constexpr std::size_t kMaximumTrackedFlights = WindField::kTransientImpulseCapacity;
+	constexpr float kPhysicalProjectileStrength = 0.35f;
+	constexpr float kMinimumFlightWakeSpeed = 400.0f;
+	constexpr float kFullStrengthFlightWakeSpeed = 2500.0f;
+	constexpr float kFlightWakeRadiusScale = 0.5f;
+	constexpr float kFlightWakeMinimumRadius = 48.0f;
+	constexpr float kFlightWakeMaximumRadius = 400.0f;
+	constexpr float kFlightWakeBowLengthScale = 1.5f;
+	constexpr float kFlightWakeLengthScale = 4.0f;
 
 }
 
@@ -41,14 +52,18 @@ using WindMath::GetHorizontalVelocityDirection;
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ProjectileMagicWindRouter::Settings,
 	enabled,
+	physicalProjectiles,
+	flightWakes,
 	launchStrength,
 	impactStrength,
+	flightWakeStrength,
 	dragonStrength,
 	radiusMultiplier,
 	decayTime)
 
 ProjectileMagicWindRouter::ProjectileMagicWindRouter()
 {
+	PublishHookSettings();
 	ProjectileHookDispatcher::GetSingleton().AddImpactObserver(
 		this, ProjectileHookDispatcher::ImpactObserverTrampoline<ProjectileMagicWindRouter, &ProjectileMagicWindRouter::ObserveImpact>);
 }
@@ -75,6 +90,28 @@ void ProjectileMagicWindRouter::DrawSettings()
 			"Automatically adds launch and impact wind to loaded projectile spells, including mod-added magic."));
 
 	ImGui::BeginDisabled(!settings.enabled);
+	bool observationChanged = ImGui::Checkbox(
+		T("feature.wind.wind_effect.projectile_magic.physical_projectiles", "Physical Projectiles"),
+		&settings.physicalProjectiles);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.wind.wind_effect.projectile_magic.physical_projectiles_tooltip",
+			"Adds weak impact and flight wind to arrows, bolts, and other projectiles without a spell or magic effect."));
+	if (ImGui::Checkbox(T("feature.wind.wind_effect.projectile_magic.flight_wakes", "Flight Wakes"),
+			&settings.flightWakes)) {
+		observationChanged = true;
+		if (!settings.flightWakes)
+			globals::features::wind.SetAttachedTransientWindSources(
+				Wind::TransientWindSourceOwner::ProjectileFlight, {});
+	}
+	if (observationChanged && recordsLoaded)
+		RegisterProjectileObservation();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.wind.wind_effect.projectile_magic.flight_wakes_tooltip",
+			"Adds air disturbance around projectiles while they fly."));
+	ImGui::BeginDisabled(!settings.flightWakes);
+	ImGui::SliderFloat(T("feature.wind.wind_effect.projectile_magic.flight_wake_strength", "Flight Wake Strength"),
+		&settings.flightWakeStrength, kMinimumStrength, kMaximumStrength, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
 	ImGui::SliderFloat(T("feature.wind.wind_effect.projectile_magic.launch", "Launch Strength"),
 		&settings.launchStrength, kMinimumStrength, kMaximumStrength, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T("feature.wind.wind_effect.projectile_magic.impact", "Impact Strength"),
@@ -88,12 +125,16 @@ void ProjectileMagicWindRouter::DrawSettings()
 		&settings.decayTime, 0.0f, WindField::kTransientImpulseMaximumDecayTime, "%.2f s",
 		ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
+	PublishHookSettings();
 }
 
 void ProjectileMagicWindRouter::LoadSettings(const nlohmann::json& a_json)
 {
 	settings = a_json;
 	SanitizeSettings();
+	PublishHookSettings();
+	if (recordsLoaded)
+		RegisterProjectileObservation();
 }
 
 void ProjectileMagicWindRouter::SaveSettings(nlohmann::json& a_json) const
@@ -104,6 +145,7 @@ void ProjectileMagicWindRouter::SaveSettings(nlohmann::json& a_json) const
 void ProjectileMagicWindRouter::RestoreDefaultSettings()
 {
 	settings = {};
+	PublishHookSettings();
 }
 
 void ProjectileMagicWindRouter::DataLoaded()
@@ -170,6 +212,8 @@ void ProjectileMagicWindRouter::DataLoaded()
 	indexMagicItems(dataHandler->GetFormArray<RE::ScrollItem>());
 	indexMagicItems(dataHandler->GetFormArray<RE::EnchantmentItem>());
 
+	RegisterProjectileObservation();
+
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	recordsLoaded = true;
 	logger::info("Registered projectile magic wind: {} magic items, {} effects, and {} projectiles",
@@ -203,13 +247,45 @@ void ProjectileMagicWindRouter::Update(float)
 {
 	std::vector<PendingImpact> impacts;
 	std::vector<PendingCast> casts;
+	std::unordered_map<std::uintptr_t, PendingFlight> flights;
 	{
 		std::lock_guard lock(pendingMutex);
 		impacts.swap(pendingImpacts);
 		casts.swap(pendingCasts);
+		flights.swap(pendingFlights);
 	}
-	if (!settings.enabled)
+	if (!settings.enabled) {
+		activeFlightWakes.store(0, std::memory_order_relaxed);
+		globals::features::wind.SetAttachedTransientWindSources(
+			Wind::TransientWindSourceOwner::ProjectileFlight, {});
 		return;
+	}
+
+	std::vector<Wind::TransientWindSourceSubmission> attachedSources;
+	if (settings.flightWakes && settings.flightWakeStrength > 0.0f) {
+		attachedSources.reserve(flights.size());
+		for (const auto& entry : flights) {
+			const auto& flight = entry.second;
+			const float radius = std::clamp(flight.profile.radius * kFlightWakeRadiusScale,
+				kFlightWakeMinimumRadius, kFlightWakeMaximumRadius);
+			const WindEffects::FlightWakeShape shape{
+				radius, radius * kFlightWakeBowLengthScale, radius * kFlightWakeLengthScale
+			};
+			const auto wake = WindEffects::MakeFlightWake(
+				{ flight.position.x, flight.position.y, flight.position.z },
+				{ flight.velocity.x, flight.velocity.y, flight.velocity.z },
+				kMinimumFlightWakeSpeed, kFullStrengthFlightWakeSpeed,
+				settings.flightWakeStrength * flight.profile.strength, shape);
+			if (wake) {
+				attachedSources.push_back(*wake);
+				lastFlightSpeed.store(flight.velocity.Length(), std::memory_order_relaxed);
+			}
+		}
+	}
+	globals::features::wind.SetAttachedTransientWindSources(
+		Wind::TransientWindSourceOwner::ProjectileFlight, attachedSources);
+	activeFlightWakes.store(static_cast<std::uint32_t>(attachedSources.size()), std::memory_order_relaxed);
+	flightWakeSamples.fetch_add(attachedSources.size(), std::memory_order_relaxed);
 
 	for (const auto& cast : casts)
 		EmitCast(cast);
@@ -224,14 +300,20 @@ void ProjectileMagicWindRouter::Reset()
 		recentImpacts.clear();
 		pendingImpacts.clear();
 		pendingCasts.clear();
+		pendingFlights.clear();
 	}
+	activeFlightWakes.store(0, std::memory_order_relaxed);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileMagic);
+	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileFlight);
 }
 
 void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 	const RE::NiPoint3& a_position, const RE::NiPoint3& a_velocity)
 {
 	if (!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
+		return;
+	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
+	if (!IsAffectedProjectile(a_projectile))
 		return;
 	const auto profile = FindRuntimeProfile(a_projectile);
 	if (!profile || profile->explosive)
@@ -242,7 +324,76 @@ void ProjectileMagicWindRouter::ObserveImpact(RE::Projectile& a_projectile,
 		return;
 	if (pendingImpacts.size() >= kMaximumRecentImpacts)
 		pendingImpacts.erase(pendingImpacts.begin());
-	pendingImpacts.push_back({ a_position, a_velocity, *profile });
+	pendingImpacts.push_back({ a_position, a_velocity, *profile, !runtimeData.spell && !runtimeData.avEffect });
+}
+
+void ProjectileMagicWindRouter::ObserveMotionCallback(void* a_owner, RE::Projectile& a_projectile, float)
+{
+	static_cast<ProjectileMagicWindRouter*>(a_owner)->ObserveMotion(a_projectile);
+}
+
+void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
+{
+	// A lodged projectile keeps its launch velocity, so it would trail a wake forever.
+	if (!enabledActive.load(std::memory_order_acquire) || !flightWakesActive.load(std::memory_order_acquire) ||
+		!a_projectile.GetProjectileRuntimeData().impacts.empty() || !IsAffectedProjectile(a_projectile))
+		return;
+	const auto* base = a_projectile.GetProjectileBase();
+	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
+		return;
+	const auto profile = FindRuntimeProfile(a_projectile);
+	if (!profile)
+		return;
+	const auto position = a_projectile.GetPosition();
+	const auto velocity = WindEffects::GetProjectileVelocity(a_projectile);
+	if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z)) {
+		return;
+	}
+
+	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
+	std::lock_guard lock(pendingMutex);
+	if (pendingFlights.size() < kMaximumTrackedFlights || pendingFlights.contains(identity))
+		pendingFlights.insert_or_assign(identity, PendingFlight{ position, velocity, *profile });
+}
+
+bool ProjectileMagicWindRouter::IsAffectedProjectile(RE::Projectile& a_projectile) const
+{
+	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
+	return physicalProjectilesActive.load(std::memory_order_acquire) || runtimeData.spell || runtimeData.avEffect;
+}
+
+void ProjectileMagicWindRouter::RegisterProjectileObservation()
+{
+	if (settings.physicalProjectiles) {
+		if (auto* dataHandler = RE::TESDataHandler::GetSingleton())
+			ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Impact);
+	}
+	if (settings.flightWakes)
+		RegisterFlightObservation();
+}
+
+void ProjectileMagicWindRouter::RegisterFlightObservation()
+{
+	auto& dispatcher = ProjectileHookDispatcher::GetSingleton();
+	dispatcher.AddMotionObserver(this, ObserveMotionCallback);
+	for (const auto& entry : projectileProfiles) {
+		const auto* projectile = RE::TESForm::LookupByID<RE::BGSProjectile>(entry.first);
+		if (projectile)
+			dispatcher.ObserveProjectileType(*projectile, ProjectileHookDispatcher::Event::Motion);
+	}
+	if (auto* dataHandler = RE::TESDataHandler::GetSingleton())
+		ObservePhysicalProjectiles(*dataHandler, ProjectileHookDispatcher::Event::Motion);
+}
+
+void ProjectileMagicWindRouter::ObservePhysicalProjectiles(
+	RE::TESDataHandler& a_dataHandler, ProjectileHookDispatcher::Event a_event)
+{
+	for (const auto* projectile : a_dataHandler.GetFormArray<RE::BGSProjectile>()) {
+		const auto profile = ClassifyProjectile(projectile);
+		if (profile && (a_event == ProjectileHookDispatcher::Event::Motion || !profile->explosive))
+			ProjectileHookDispatcher::GetSingleton().ObserveProjectileType(*projectile, a_event);
+	}
 }
 
 std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindRouter::ClassifyProjectile(
@@ -315,7 +466,7 @@ std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindR
 {
 	const auto& runtimeData = a_projectile.GetProjectileRuntimeData();
 	if (!runtimeData.spell && !runtimeData.avEffect)
-		return std::nullopt;
+		return FindPhysicalProfile(a_projectile);
 	if (runtimeData.spell && excludedMagicItems.contains(runtimeData.spell->GetFormID()))
 		return std::nullopt;
 	if (runtimeData.avEffect && excludedMagicEffects.contains(runtimeData.avEffect->GetFormID()))
@@ -350,6 +501,20 @@ std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindR
 		                        (explosion && std::isfinite(explosion->data.force) && explosion->data.force > 0.0f);
 	}
 	return result;
+}
+
+std::optional<ProjectileMagicWindRouter::ProjectileProfile> ProjectileMagicWindRouter::FindPhysicalProfile(
+	const RE::Projectile& a_projectile) const
+{
+	const auto* base = a_projectile.GetProjectileBase();
+	if (!base || WeaponThrowVRWind::IsOwnedProjectile(*base))
+		return std::nullopt;
+	auto profile = ClassifyProjectile(base);
+	if (!profile)
+		return std::nullopt;
+	profile->explosive = profile->explosive || a_projectile.GetProjectileRuntimeData().explosion;
+	profile->strength *= kPhysicalProjectileStrength;
+	return profile;
 }
 
 void ProjectileMagicWindRouter::EmitCast(const PendingCast& a_cast) const
@@ -390,6 +555,16 @@ void ProjectileMagicWindRouter::EmitImpact(const PendingImpact& a_impact)
 		Wind::TransientWindSourceOwner::ProjectileMagic,
 		Wind::TransientWindSourcePriority::Impact,
 		a_impact.profile.nativePhysics ? Wind::TransientWindPhysics::Native : Wind::TransientWindPhysics::Wind);
+	(a_impact.physical ? physicalImpactGusts : spellImpactGusts).fetch_add(1, std::memory_order_relaxed);
+}
+
+void ProjectileMagicWindRouter::AppendDiagnostics(nlohmann::json& a_json) const
+{
+	a_json["physicalImpactGusts"] = physicalImpactGusts.load(std::memory_order_relaxed);
+	a_json["spellImpactGusts"] = spellImpactGusts.load(std::memory_order_relaxed);
+	a_json["flightWakeSamples"] = flightWakeSamples.load(std::memory_order_relaxed);
+	a_json["activeFlightWakes"] = activeFlightWakes.load(std::memory_order_relaxed);
+	a_json["lastFlightSpeed"] = lastFlightSpeed.load(std::memory_order_relaxed);
 }
 
 bool ProjectileMagicWindRouter::AcceptImpactLocked(const RE::Projectile& a_projectile,
@@ -400,6 +575,13 @@ bool ProjectileMagicWindRouter::AcceptImpactLocked(const RE::Projectile& a_proje
 		kDuplicateWindow, kCrossImpactWindow, kBurstWindow, kMaximumSourcesPerBurst, kMaximumRecentImpacts);
 }
 
+void ProjectileMagicWindRouter::PublishHookSettings()
+{
+	enabledActive.store(settings.enabled, std::memory_order_release);
+	physicalProjectilesActive.store(settings.physicalProjectiles, std::memory_order_release);
+	flightWakesActive.store(settings.flightWakes, std::memory_order_release);
+}
+
 void ProjectileMagicWindRouter::SanitizeSettings()
 {
 	const Settings defaults{};
@@ -407,6 +589,8 @@ void ProjectileMagicWindRouter::SanitizeSettings()
 		settings.launchStrength, kMinimumStrength, kMaximumStrength, defaults.launchStrength);
 	settings.impactStrength = Util::ClampFinite(
 		settings.impactStrength, kMinimumStrength, kMaximumStrength, defaults.impactStrength);
+	settings.flightWakeStrength = Util::ClampFinite(
+		settings.flightWakeStrength, kMinimumStrength, kMaximumStrength, defaults.flightWakeStrength);
 	settings.dragonStrength = Util::ClampFinite(
 		settings.dragonStrength, kMinimumStrength, kMaximumStrength, defaults.dragonStrength);
 	settings.radiusMultiplier = Util::ClampFinite(settings.radiusMultiplier,

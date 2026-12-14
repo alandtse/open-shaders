@@ -20,6 +20,8 @@
 
 namespace
 {
+	UnifiedWater::PostSetupGeometryObserver postSetupGeometryObserver{};
+
 	bool IsInteriorCellActive()
 	{
 		const auto tes = globals::game::tes;
@@ -588,7 +590,7 @@ void UnifiedWater::PostPostLoad()
 
 	stl::detour_thunk<TESWaterSystem_UpdateDisplacementMeshPosition>(REL::RelocationID(31384, 32175));
 
-	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
+	InstallSetupGeometryHook();
 
 	gWaterLOD = &RE::BGSTerrainManager::GetWaterNode();
 	// Water SetupGeometry reads the grids-to-load copy as ObjectUV.x, so writing the flow-map size here feeds the shader.
@@ -959,6 +961,22 @@ void UnifiedWater::BSWaterShader_SetupGeometry::thunk(RE::BSShader* waterShader,
 	}
 
 	func(waterShader, pass, renderFlags);
+	if (postSetupGeometryObserver)
+		postSetupGeometryObserver();
+}
+
+void UnifiedWater::InstallSetupGeometryHook()
+{
+	static bool installed = false;
+	if (installed)
+		return;
+	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
+	installed = true;
+}
+
+void UnifiedWater::SetPostSetupGeometryObserver(PostSetupGeometryObserver a_observer) noexcept
+{
+	postSetupGeometryObserver = a_observer;
 }
 
 void UnifiedWater::TESWaterSystem_UpdateDisplacementMeshPosition::thunk(RE::TESWaterSystem* waterSystem)

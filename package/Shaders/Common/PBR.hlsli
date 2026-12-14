@@ -359,6 +359,12 @@ namespace PBR
 #if defined(GLINT)
 			float3 Fr = SpecularMicrofacetWithGlint(material.Noise, material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, tbnTr, specularH,
 				material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness, material.GlintDensityRandomization, material.GlintCache, F);
+#	ifdef SSPP_ACTOR_COATINGS
+			float3 coatingF;
+			float3 smoothSpecular = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, coatingF);
+			Fr = lerp(Fr, smoothSpecular, material.ActorCoatingCoverage);
+			F = lerp(F, coatingF, material.ActorCoatingCoverage);
+#	endif
 #else
 			float3 Fr = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, F);
 #endif

@@ -21,6 +21,7 @@
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 #include <Windows.h>
 
@@ -204,7 +205,7 @@ void DX12NativeScene::DrawDevSettings()
 	const auto& control = globals::features::dx12Control;
 	if (control.UsesNativeLLF()) {
 		ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
-		ImGui::TextDisabled("Character updates: NPC every %u frame(s) | Player every %u frame(s)",
+		ImGui::TextDisabled(T("menu.dx12.scene.character_update_stats", "Character updates: NPC every %u frame(s) | Player every %u frame(s)"),
 			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	}
 	bool audit = coverageAudit.load(std::memory_order_relaxed);
@@ -219,7 +220,7 @@ void DX12NativeScene::DrawDevSettings()
 			runtimeUnificationRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(unify)), std::memory_order_relaxed);
 		if (ImGui::SliderInt(T("menu.dx12.scene.prepared_exclusion_radius", "Prepared light exclusion radius (units)"), &exclude, 0, int(DX12Native::kFullShadowRadiusMax), "%d", ImGuiSliderFlags_AlwaysClamp))
 			preparedExclusionRadius.store(DX12Native::SanitizeFullShadowRadius(uint32_t(exclude)), std::memory_order_relaxed);
-		ImGui::TextDisabled("Applied observation interval: %u frames", NativeLLFObservationInterval());
+		ImGui::TextDisabled(T("menu.dx12.scene.observation_interval_stats", "Applied observation interval: %u frames"), NativeLLFObservationInterval());
 		if (control.UsesNativeLLF()) {
 			if (const auto frame = NativeLLF::Get().GetLatest()) {
 				ImGui::Text("%s", std::format("NativeLLF: {} input | {} published | {} prepared",
@@ -759,10 +760,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	}
 #ifdef TRACY_ENABLE
 	if (offered && dispatchOfferFrame != frame) {
-		LARGE_INTEGER tick{};
-		if (QueryPerformanceCounter(&tick)) {
+		if (const auto tick = Util::GetQpcTicks(); tick > 0) {
 			dispatchOfferFrame = frame;
-			dispatchOfferQpc = tick.QuadPart;
+			dispatchOfferQpc = tick;
 		}
 		TracyPlot("NativeLLF.cameraDispatchFrame", int64_t(frame));
 	}
@@ -786,15 +786,6 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	ObserveRigidCasterReady(*pass->geometry, globals::game::graphicsState->GetFrameCount(), pass->shaderProperty);
 	AuditCasterCoverage(*pass->geometry);
 	return nullptr;
-}
-
-void DX12NativeScene::ObserveRigidCaster(RE::BSGeometry& geometry)
-{
-	// Opaque render passes feed this bounded CPU-only capture path. No scene traversal, readback or GPU wait.
-	if (globals::game::isVR || !globals::features::dx12Control.IsActive() ||
-		!IsNativeFrameReady())
-		return;
-	ObserveRigidCasterReady(geometry, globals::game::graphicsState->GetFrameCount(), nullptr);
 }
 
 void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t frame, const RE::BSShaderProperty* verifiedProperty)
@@ -1122,9 +1113,12 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 #ifdef TRACY_ENABLE
 	if (worldConsumer && consumerTimingFrame != frame) {
 		consumerTimingFrame = frame;
-		LARGE_INTEGER now{}, frequency{};
-		if (dispatchOfferFrame == frame && QueryPerformanceCounter(&now) && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
-			TracyPlot("NativeLLF.dispatchOfferLeadMs", double(now.QuadPart - dispatchOfferQpc) * 1000.0 / double(frequency.QuadPart));
+		if (dispatchOfferFrame == frame) {
+			const auto now = Util::GetQpcTicks();
+			const auto frequency = Util::GetQpcFrequency();
+			if (now > 0 && frequency > 0)
+				TracyPlot("NativeLLF.dispatchOfferLeadMs", Util::QpcElapsedUs(dispatchOfferQpc, now, frequency) / 1000.0);
+		}
 	}
 #endif
 	// Wait for CPU submission only if the early recording is not ready yet. The existing DX11 queue fence remains the sole GPU synchronization.

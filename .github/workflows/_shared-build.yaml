@@ -376,6 +376,7 @@ jobs:
               shell: bash
               env:
                   CHANGED_FILES_JSON: ${{ inputs.changed-files-json }}
+                  KEEPS_BINARIES: ${{ inputs.cache-artifacts || inputs.upload-compiled-shaders }}
               run: |
                   if [ -z "${{ steps.find_fxc.outputs.fxc_path }}" ]; then
                     echo "fxc.exe not found - shader validation requires fxc.exe. Set --fxc to a valid path or ensure fxc.exe is in PATH." >&2
@@ -423,7 +424,16 @@ jobs:
                     python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
                       hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config "$PROFILE_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519 --strip-debug-defines --optimization-level 3 --dedupe --timing-report "build/shader-compile-timing-${{ matrix.config.runtime }}.json"
                     cp "$PROFILE_CONFIG" build/ShaderCache/CompileConfig.yaml
-                    python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
+                    # PR runs pair this workflow with the head's script, which may predate the flag.
+                    EXTRA_SCOPE_ARGS=""
+                    if [[ "$GITHUB_EVENT_NAME" == pull_request* || "$GITHUB_REF" == refs/heads/ci_test/* ]] && [ "$KEEPS_BINARIES" != "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--changed-list-file* ]]; then
+                      EXTRA_SCOPE_ARGS="--changed-list-file changed_files.txt"
+                    fi
+                    python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
+                    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. Report-only
+                    # until the sweep has passed on dev; then drop the fallback so a failure fails the job.
+                    python tools/validate-runtime-shaders.py --fxc "$FXC" --shader-dir build/ALL/aio/Shaders ||
+                      echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
                     if [ "${{ inputs.cache-artifacts }}" = "true" ] || [ "${{ inputs.upload-compiled-shaders }}" = "true" ]; then
                       python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
                       python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}
@@ -674,11 +684,11 @@ jobs:
 
             # Tests that need hlslkit, pyfomod, cmake or Windows skip themselves when absent, so
             # discovery runs every test_*.py without a list.
-            - name: Install PyYAML
+            - name: Install Python test dependencies
               if: steps.check-python.outputs.skip != 'true'
               run: |
                   python3 -m venv "$RUNNER_TEMP/venv"
-                  "$RUNNER_TEMP/venv/bin/pip" install pyyaml
+                  "$RUNNER_TEMP/venv/bin/pip" install pyyaml git+https://github.com/alandtse/hlslkit.git@de42eafb9b840bab0394a8318817c745025e0689
 
             - name: Run Python unit tests
               if: steps.check-python.outputs.skip != 'true'

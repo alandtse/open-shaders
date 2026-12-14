@@ -94,13 +94,14 @@ def git_changed_files(base: str, repo_root: str) -> list[str]:
             ["git", *args],
             cwd=repo_root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
         )
-        return [line for line in out.stdout.splitlines() if line.strip()]
+        # NUL-delimited (-z) output is unquoted, so non-ASCII paths reach the suffix check as-is.
+        return [path for path in out.stdout.split("\0") if path.strip()]
 
-    tracked = _run(["diff", "--name-only", base])
-    untracked = _run(["ls-files", "--others", "--exclude-standard"])
+    tracked = _run(["diff", "--name-only", "-z", base])
+    untracked = _run(["ls-files", "--others", "--exclude-standard", "-z"])
     return sorted(set(tracked) | set(untracked))
 
 

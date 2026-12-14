@@ -10,7 +10,7 @@ namespace RE
 }
 
 /**
- * Routes large physical actor events into bounded one-shot transient wind sources.
+ * Routes large physical actor events and melee swings into bounded one-shot transient wind sources.
  * Grounded dragon hits require wing or tail identity in current attack or weapon metadata.
  */
 class HeavyImpactWindRouter final : public WindEffect
@@ -26,7 +26,8 @@ public:
 		MammothHeavyAttack,
 		CenturionHeavyAttack,
 		BeastTransformation,
-		ShieldCharge
+		ShieldCharge,
+		WeaponSwing
 	};
 
 	/** Parameters for a traveling radial shockwave. */
@@ -55,10 +56,13 @@ public:
 	{
 		bool enabled = true;
 		float strength = 1.0f;
-		float trackingDistance = 12000.0f;
+		static constexpr float kDefaultTrackingDistance = 12000.0f;
+		float trackingDistance = kDefaultTrackingDistance;
 		float deduplicationTime = 0.35f;
 		bool powerAttacks = true;
 		DirectionalProfile powerAttack{ 0.9f, 1000.0f, 200.0f, 2800.0f, 40.0f, 0.65f };
+		bool weaponSwings = true;
+		DirectionalProfile weaponSwing{ 0.35f, 450.0f, 150.0f, 2400.0f, 35.0f, 0.35f };
 		RadialProfile giantClub{ 2.5f, 2200.0f, 360.0f, 2200.0f, 1.4f };
 		RadialProfile dragonGroundAttack{ 2.2f, 2000.0f, 340.0f, 2200.0f, 1.2f };
 		RadialProfile trollPowerAttack{ 1.4f, 1300.0f, 260.0f, 1800.0f, 1.0f };
@@ -99,6 +103,9 @@ public:
 
 	/** @copydoc WindEffect::Reset */
 	void Reset() override;
+
+	/** @copydoc WindEffect::AppendDiagnostics */
+	void AppendDiagnostics(nlohmann::json& a_json) const override;
 
 	/** Queues a pre-classified impact from another reliable event producer. */
 	void QueueImpact(RE::Actor& a_actor, ImpactKind a_kind);

@@ -1,8 +1,10 @@
 #pragma once
 
+#include "Utils/Hash.h"
+#include "Utils/StringUtils.h"
+
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -237,17 +239,6 @@ namespace DX12
 			return minX < (double(x) + 1) * s && maxX >= double(x) * s &&
 			       minY < (double(y) + 1) * s && maxY >= double(y) * s;
 		}
-
-		[[nodiscard]] bool FitsNeighborhood(uint32_t size, int radius) const noexcept
-		{
-			if (!Valid() || !size || radius < 0)
-				return false;
-			const double s = size;
-			const auto cx = std::floor((minX + maxX) / (2.0 * s));
-			const auto cy = std::floor((minY + maxY) / (2.0 * s));
-			return minX >= (cx - radius) * s && minY >= (cy - radius) * s &&
-			       maxX < (cx + radius + 1) * s && maxY < (cy + radius + 1) * s;
-		}
 	};
 
 	struct ExteriorCellWindow
@@ -295,38 +286,21 @@ namespace DX12
 			const std::string_view segment = sep == std::string::npos ?
 			                                     std::string_view(normalized).substr(start) :
 			                                     std::string_view(normalized).substr(start, sep - start);
-			if (segment.empty() || segment == "." || segment == "..")
+			if (!Util::IsSinglePathComponent(segment))
 				return std::nullopt;
 			if (sep == std::string::npos)
 				break;
 			start = sep + 1;
 		}
 
-		if (normalized.size() < 5)
-			return std::nullopt;
-		const std::string_view ext = std::string_view(normalized).substr(normalized.size() - 4);
-		if (std::tolower(static_cast<unsigned char>(ext[0])) != '.' ||
-			std::tolower(static_cast<unsigned char>(ext[1])) != 'n' ||
-			std::tolower(static_cast<unsigned char>(ext[2])) != 'i' ||
-			std::tolower(static_cast<unsigned char>(ext[3])) != 'f')
+		if (normalized.size() < 5 || !Util::IEndsWith(normalized, Util::kMeshExtension))
 			return std::nullopt;
 
 		constexpr std::string_view kMeshesPrefix = "meshes\\";
-		if (normalized.size() >= kMeshesPrefix.size()) {
-			bool hasPrefix = true;
-			for (size_t i = 0; i < kMeshesPrefix.size(); ++i) {
-				if (std::tolower(static_cast<unsigned char>(normalized[i])) != kMeshesPrefix[i]) {
-					hasPrefix = false;
-					break;
-				}
-			}
-			if (hasPrefix)
-				normalized.replace(0, kMeshesPrefix.size(), kMeshesPrefix);
-			else
-				normalized.insert(0, kMeshesPrefix);
-		} else {
+		if (Util::IStartsWith(normalized, kMeshesPrefix))
+			normalized.replace(0, kMeshesPrefix.size(), kMeshesPrefix);
+		else
 			normalized.insert(0, kMeshesPrefix);
-		}
 
 		if (normalized.size() > 260)
 			return std::nullopt;
@@ -335,18 +309,10 @@ namespace DX12
 
 	[[nodiscard]] constexpr uint64_t MakeShapeIdentity(uint32_t a_ownerFormID, uint32_t a_shapeOrdinal) noexcept
 	{
-		uint64_t hash = 14695981039346656037ull;
-		constexpr uint64_t kPrime = 1099511628211ull;
-		for (unsigned i = 0; i < 4; ++i) {
-			hash ^= static_cast<uint8_t>((a_ownerFormID >> (i * 8)) & 0xFFu);
-			hash *= kPrime;
-		}
-		hash ^= 0xFFu;
-		hash *= kPrime;
-		for (unsigned i = 0; i < 4; ++i) {
-			hash ^= static_cast<uint8_t>((a_shapeOrdinal >> (i * 8)) & 0xFFu);
-			hash *= kPrime;
-		}
+		uint64_t hash = Util::kFnv1a64Basis;
+		Util::AppendFnv1a64LittleEndian(hash, a_ownerFormID);
+		Util::AppendFnv1a64Byte(hash, 0xFFu);
+		Util::AppendFnv1a64LittleEndian(hash, a_shapeOrdinal);
 		return hash ? hash : 1;
 	}
 }

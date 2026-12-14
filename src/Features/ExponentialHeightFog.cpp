@@ -775,9 +775,10 @@ void ExponentialHeightFog::ReleaseVolumetricResources()
 
 void ExponentialHeightFog::BindIntegratedLightScattering()
 {
-	ID3D11ShaderResourceView* srv = integratedLightScattering ? integratedLightScattering->srv.get() : nullptr;
+	const bool ready = scatteringReadyFrame == globals::state->frameCount;
+	ID3D11ShaderResourceView* srv = ready && integratedLightScattering ? integratedLightScattering->srv.get() : nullptr;
 	globals::d3d::context->PSSetShaderResources(19, 1, &srv);
-	ID3D11ShaderResourceView* farSrv = integratedLightScatteringFar ? integratedLightScatteringFar->srv.get() : nullptr;
+	ID3D11ShaderResourceView* farSrv = ready && integratedLightScatteringFar ? integratedLightScatteringFar->srv.get() : nullptr;
 	globals::d3d::context->PSSetShaderResources(22, 1, &farSrv);
 }
 
@@ -1279,6 +1280,7 @@ void ExponentialHeightFog::Prepass()
 
 	lastPrepassFrame = globals::state->frameCount;
 	if (allStagesOk) {
+		scatteringReadyFrame = lastPrepassFrame;
 		BindIntegratedLightScattering();
 	} else {
 		ID3D11ShaderResourceView* nullSrv = nullptr;

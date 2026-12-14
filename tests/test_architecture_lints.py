@@ -12,6 +12,7 @@ class ArchitectureLintTests(unittest.TestCase):
             "src/Features/Effects11.cpp": 2,
             "src/Features/Effects11/EffectManager.cpp": 1,
             "src/Features/Effects11/Effects/Effect.cpp": 1,
+            "src/Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.cpp": 4,
         }
         found = {}
         for path in sorted((ROOT / "src").rglob("*")):
@@ -94,6 +95,12 @@ class ArchitectureLintTests(unittest.TestCase):
         for source in ("PhysicalLens", "PhysicalGlare"):
             text = (ROOT / f"src/Features/PostProcessing/{source}.cpp").read_text(encoding="utf-8")
             self.assertIn("eyeCount", text, f"{source} eye-local shaders need the per-eye dispatch loop")
+
+    def test_workflows_pin_one_hlslkit_commit(self):
+        # A copy left behind on a bump tests or ships against a different compiler wrapper.
+        pins = {pin for path in (ROOT / ".github").rglob("*.y*ml")
+                for pin in re.findall(r"hlslkit\.git@(\w+)", path.read_text(encoding="utf-8"))}
+        self.assertEqual(len(pins), 1, pins)
 
 
 if __name__ == "__main__":

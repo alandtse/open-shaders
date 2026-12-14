@@ -46,6 +46,8 @@ public:
 	virtual void ClearShaderCache() override;
 	/** @brief Compiles the probe update compute shader from HLSL source. */
 	void CompileComputeShaders();
+	/** @brief Binds the probe, coverage, zenith and shadow-visibility SRVs at t50-t53 for pixel shaders; binds nulls for any texture not yet created. */
+	void BindProbeResources(ID3D11DeviceContext* a_context);
 
 	/** @brief Dispatches the probe update compute shader during the prepass stage. */
 	virtual void Prepass() override;

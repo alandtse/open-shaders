@@ -1,4 +1,5 @@
 #pragma once
+#include "Hash.h"
 #include <SimpleMath.h>
 
 #include <algorithm>
@@ -10,8 +11,61 @@
 
 namespace Util
 {
+	/** @brief Speed, in units per second, at or below which a velocity reads as not moving. */
+	inline constexpr float kStationarySpeedEpsilon = 1e-4f;
+
 	/** @brief Tolerance for near-zero/near-equal comparisons on normalized [0,1] values (e.g. a degenerate slider range). Not a universal epsilon -- other precision needs (near-zero vector length, perceptual UI thresholds) use their own tolerance. */
 	inline constexpr float kNormalizedRangeEpsilon = 1e-5f;
+
+	/** @brief Minimum denominator for a division that must not divide by zero. */
+	inline constexpr float kDivisionEpsilon = 1e-6f;
+
+	/** @brief Near-zero vector length or squared length, below which a vector is treated as degenerate before normalizing. */
+	inline constexpr float kZeroVectorEpsilon = 1e-6f;
+
+	/** @brief Minimum non-degenerate transform scale magnitude. */
+	inline constexpr float kNearZeroScaleEpsilon = 1e-5f;
+
+	/** @brief Rounding headroom added to elapsed time before flooring it to a step count. */
+	inline constexpr float kStepRoundingEpsilon = 1e-6f;
+
+	/** @brief Minimum fluid cell weight before its velocity is divided out. */
+	inline constexpr float kFluidWeightEpsilon = 1e-5f;
+
+	/** @brief Smallest change of a capture range, in game units, that counts as a new range. */
+	inline constexpr float kRangeChangeEpsilon = 0.01f;
+
+	/** @brief Minimum absolute plane-normal component before the plane is solved for height. */
+	inline constexpr float kMinimumPlaneNormalComponent = 1e-3f;
+
+	/** @brief Minimum denominator for divisions by small positive fractions or physical magnitudes, coarser than kDivisionEpsilon. */
+	inline constexpr float kCoarsestDivisionEpsilon = 1e-3f;
+
+	/** @brief Minimum blood splat lifetime before age divisions. */
+	inline constexpr float kSplatLifetimeEpsilon = 1e-3f;
+
+	/** @brief Minimum length of an axis before its direction is usable. */
+	inline constexpr float kMinimumAxisLength = 1e-5f;
+	/** @brief Minimum non-degenerate geometry bound radius. */
+	inline constexpr float kMinimumBoundRadius = 1e-3f;
+
+	/** @brief Near-zero transform scale magnitude treated as degenerate. */
+	inline constexpr float kZeroScaleEpsilon = 1e-6f;
+
+	/** @brief Transform scale magnitude below which a coating decay scale has collapsed. */
+	inline constexpr float kDegenerateScaleEpsilon = 1e-12f;
+
+	/** @brief Maximum difference allowed between uniform scale components. */
+	inline constexpr float kUniformScaleEpsilon = 1e-4f;
+
+	/** @brief Minimum 2D solve determinant before its inversion; double because the guarded determinant is double. */
+	inline constexpr double kDegenerateDeterminantEpsilon = 1e-20;
+
+	/** @brief Minimum horizontal length of a view direction before its yaw is treated as undefined. */
+	inline constexpr float kMinimumHorizontalComponent = 1e-3f;
+
+	/** @brief Half-length of the stand-in capsule axis that keeps a sphere's reference frame bone-relative. */
+	inline constexpr float kSphereAxisHalfLength = 0.001f;
 
 	/**
      * @brief Mixes a 32-bit value into a running 64-bit hash. boost::hash_combine
@@ -53,6 +107,13 @@ namespace Util
 	{
 		float minimum;
 		float maximum;
+	};
+
+	/** @brief Inclusive integer bounds of a setting, shared by its slider and its clamp. */
+	struct IntegerRange
+	{
+		int minimum;
+		int maximum;
 	};
 
 	/**
@@ -141,9 +202,6 @@ namespace Util
 	/** @brief FNV-1a 32-bit offset basis and prime. */
 	inline constexpr std::uint32_t kFnv1a32Basis = 2166136261u;
 	inline constexpr std::uint32_t kFnv1a32Prime = 16777619u;
-	/** @brief FNV-1a 64-bit offset basis and prime. */
-	inline constexpr std::uint64_t kFnv1a64Basis = 14695981039346656037ull;
-	inline constexpr std::uint64_t kFnv1a64Prime = 1099511628211ull;
 
 	/** @brief 32-bit FNV-1a of the bytes of @p a_text; pass a previous result as @p a_seed to hash several strings in sequence. */
 	[[nodiscard]] constexpr std::uint32_t Fnv1a32(std::string_view a_text, std::uint32_t a_seed = kFnv1a32Basis) noexcept
@@ -152,17 +210,6 @@ namespace Util
 		for (const char c : a_text) {
 			hash ^= static_cast<unsigned char>(c);
 			hash *= kFnv1a32Prime;
-		}
-		return hash;
-	}
-
-	/** @brief 64-bit FNV-1a of the bytes of @p a_text; pass a previous result as @p a_seed to hash several strings in sequence. */
-	[[nodiscard]] constexpr std::uint64_t Fnv1a64(std::string_view a_text, std::uint64_t a_seed = kFnv1a64Basis) noexcept
-	{
-		std::uint64_t hash = a_seed;
-		for (const char c : a_text) {
-			hash ^= static_cast<unsigned char>(c);
-			hash *= kFnv1a64Prime;
 		}
 		return hash;
 	}

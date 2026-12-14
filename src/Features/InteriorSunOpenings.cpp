@@ -344,7 +344,7 @@ namespace InteriorSunOpenings
 			if (!mesh || !mesh->vertexBuffer || !mesh->indexBuffer || !count)
 				continue;
 			using Vertex = RE::BSGraphics::Vertex;
-			const UINT stride = UINT(std::bit_cast<uint64_t>(data.vertexDesc) & 0xfu) * sizeof(float);
+			const UINT stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(data.vertexDesc));
 			const UINT uv = data.vertexDesc.HasFlag(Vertex::VF_UV) ? data.vertexDesc.GetAttributeOffset(Vertex::VA_TEXCOORD0) : 0;
 			const bool full = uv ? uv >= 16 : data.vertexDesc.HasFlag(Vertex::VF_FULLPREC) || stride >= 16;
 			if (stride < (full ? 12u : 8u) || uv + sizeof(uint32_t) > stride)

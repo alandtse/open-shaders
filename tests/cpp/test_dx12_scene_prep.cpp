@@ -21,15 +21,13 @@ TEST_CASE("Preparation bounds retain unknown coverage and honor tile edges", "[d
 {
 	DX12::PreparationBounds bounds;
 	CHECK(bounds.MayOverlap(50, 50, 4096));
-	CHECK_FALSE(bounds.FitsNeighborhood(4096, 2));
 	CHECK_FALSE(bounds.IncludeSphere(0, 0, 0));
 	REQUIRE(bounds.IncludeSphere(-4096, -4096, 128));
 	CHECK(bounds.MayOverlap(-2, -2, 4096));
 	CHECK(bounds.MayOverlap(-1, -1, 4096));
 	CHECK_FALSE(bounds.MayOverlap(0, 0, 4096));
-	CHECK(bounds.FitsNeighborhood(4096, 2));
 	bounds.Include(65536, 65536);
-	CHECK_FALSE(bounds.FitsNeighborhood(4096, 2));
+	CHECK(bounds.MayOverlap(16, 16, 4096));
 }
 
 TEST_CASE("ResolveMeshLODSlice handles progressive and single-level LOD counts", "[dx12][scene-prep]")
@@ -195,9 +193,22 @@ TEST_CASE("Subcell overlap, cell windows, and shape identities handle negative t
 	const uint64_t id0 = MakeShapeIdentity(0x00012345u, 0u);
 	const uint64_t id1 = MakeShapeIdentity(0x00012345u, 1u);
 	const uint64_t id2 = MakeShapeIdentity(0x00012346u, 0u);
-	CHECK(id0 != 0u);
+	CHECK(id0 == 0xd2e016da316f1915ull);
 	CHECK(id0 != id1);
 	CHECK(id0 != id2);
+}
+
+TEST_CASE("FNV identity hashing preserves byte order", "[dx12][scene-prep]")
+{
+	uint64_t hash = Util::kFnv1a64Basis;
+	Util::AppendFnv1a64LittleEndian(hash, uint32_t{ 0x12345678 });
+	CHECK(hash == 0xcccfd053e47c3365ull);
+	uint64_t bytes = Util::kFnv1a64Basis;
+	for (const uint8_t byte : { 0x78, 0x56, 0x34, 0x12 })
+		Util::AppendFnv1a64Byte(bytes, byte);
+	CHECK(hash == bytes);
+	CHECK(Util::Fnv1a64("hello") == 0xa430d84680aabd0bull);
+	CHECK(Util::Fnv1a64("llo", Util::Fnv1a64("he")) == Util::Fnv1a64("hello"));
 }
 
 TEST_CASE("Native caster source requires matching mesh and transform", "[dx12][shadow]")

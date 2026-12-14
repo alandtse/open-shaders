@@ -59,6 +59,9 @@ public:
 	json GetDiagnostics() override;
 	/** @brief Projects environment and sky cubemaps into spherical harmonics and binds the resulting IBL textures. */
 	virtual void Prepass() override;
+
+	/** @brief Binds the environment and sky IBL textures to the pixel shader, or nulls them when this frame has none. */
+	void BindDynamicTextures(ID3D11DeviceContext* a_context);
 	/** @brief Creates IBL textures, compiles the diffuse IBL compute shader, and loads static fallback cubemaps. */
 	virtual void SetupResources() override;
 	/** @brief Releases the cached diffuse IBL compute shader so it can be recompiled. */

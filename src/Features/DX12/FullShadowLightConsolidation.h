@@ -12,8 +12,6 @@
 
 namespace DX12Native
 {
-	inline constexpr uint32_t kLegacyRuntimeUnificationRadius = 64;
-	inline constexpr uint32_t kLegacyPreparedExclusionRadius = 256;
 	inline constexpr uint32_t kDefaultRuntimeUnificationRadius = 128;
 	inline constexpr uint32_t kDefaultPreparedExclusionRadius = 128;
 	inline constexpr uint32_t kFullShadowRadiusMax = 512;
@@ -127,7 +125,7 @@ namespace DX12Native
 			{
 				if (weight <= 0)
 					return false;
-				position = { float(x / weight), float(y / weight), float(z / weight) };
+				position = Position{ float(x / weight), float(y / weight), float(z / weight) };
 				return true;
 			}
 		};

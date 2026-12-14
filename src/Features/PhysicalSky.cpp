@@ -2289,6 +2289,16 @@ void PhysicalSky::EarlyPrepass()
 	}
 }
 
+void PhysicalSky::BindShadowResources(ID3D11DeviceContext* a_context) const
+{
+	ID3D11ShaderResourceView* transmittance = texTrLut ? texTrLut->srv.get() : nullptr;
+	ID3D11ShaderResourceView* cloudShadowMean = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
+	ID3D11ShaderResourceView* cloudShadowVolume = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
+	a_context->PSSetShaderResources(61, 1, &transmittance);
+	a_context->PSSetShaderResources(69, 1, &cloudShadowMean);
+	a_context->PSSetShaderResources(112, 1, &cloudShadowVolume);
+}
+
 void PhysicalSky::ReflectionsPrepass()
 {
 	if (cbData.enabled) {
@@ -2298,10 +2308,7 @@ void PhysicalSky::ReflectionsPrepass()
 		globals::d3d::context->PSSetShaderResources(109, 1, &lightningReflection);
 		std::array srvs = { texTrLut->srv.get(), texSvLut->srv.get(), texApLut->srv.get() };
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
-		ID3D11ShaderResourceView* shadowSrv = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
-		globals::d3d::context->PSSetShaderResources(112, 1, &shadowSrv);
-		auto* shadowMeanSrv = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
-		globals::d3d::context->PSSetShaderResources(69, 1, &shadowMeanSrv);
+		BindShadowResources(globals::d3d::context);
 		if (texVolCubeTr && texVolCubeLum) {
 			std::array<ID3D11ShaderResourceView*, 2> volCubeSrvs = { texVolCubeTr->srv.get(), texVolCubeLum->srv.get() };
 			globals::d3d::context->PSSetShaderResources(114, (uint)volCubeSrvs.size(), volCubeSrvs.data());
@@ -2459,8 +2466,7 @@ void PhysicalSky::Prepass()
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
 		auto* skyTailSrv = texSkyTail ? texSkyTail->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(66, 1, &skyTailSrv);
-		auto* shadowMeanSrv = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
-		globals::d3d::context->PSSetShaderResources(69, 1, &shadowMeanSrv);
+		BindShadowResources(globals::d3d::context);
 
 		// Bind volumetric cloud results and shadow volume for pixel shaders. Use t110-t112 to avoid feature texture conflicts.
 		// RenderVolumetricClouds already bound the reconstructed/composited result.

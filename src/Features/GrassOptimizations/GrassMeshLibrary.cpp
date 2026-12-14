@@ -3,6 +3,7 @@
 #include "GpuPass.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
+#include "Utils/Game.h"
 
 GrassMeshLibrary::~GrassMeshLibrary()
 {
@@ -290,7 +291,7 @@ void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODT
 				entry.indexBuffer = Util::AsReal(rd->indexBuffer);
 				// Match the source grass instancing flags while retaining the LOD vertex format.
 				entry.vertexDesc = *reinterpret_cast<const uint64_t*>(&grd.vertexDesc) | 0x8000000000000080ull;
-				entry.vertexStride = VertexStrideFromDesc(entry.vertexDesc);
+				entry.vertexStride = Util::VertexStrideFromDesc(entry.vertexDesc);
 				entry.indexCount = 3u * ts->GetTrishapeRuntimeData().triangleCount;
 				const auto& bound = ts->GetModelData().modelBound;
 				entry.boundExtent = bound.center.Length() + bound.radius;

@@ -4,6 +4,7 @@
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
+#include "Utils/Hash.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -16,19 +17,17 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint64_t kFnvPrime = 1099511628211ull;
-		constexpr uint64_t kFnvOffset = 14695981039346656037ull;
+		constexpr uint32_t kObservationPruneIntervalFrames = 120;
+		constexpr uint32_t kStableObservationMaxGapFrames = 4;
+		constexpr uint32_t kStableObservationCount = 3;
 
 		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
-			uint64_t hash = kFnvOffset;
-			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
-			for (unsigned char c : source.referenceKey) add(c);
-			add(0);
-			for (unsigned char c : source.shapeName) add(c);
-			add(0);
-			for (unsigned n = 0; n < 8; ++n)
-				add(static_cast<unsigned char>(source.objectIdentity >> (n * 8)));
+			uint64_t hash = Util::Fnv1a64(source.referenceKey);
+			Util::AppendFnv1a64Byte(hash, 0);
+			hash = Util::Fnv1a64(source.shapeName, hash);
+			Util::AppendFnv1a64Byte(hash, 0);
+			Util::AppendFnv1a64LittleEndian(hash, source.objectIdentity);
 			return hash;
 		}
 
@@ -43,20 +42,14 @@ namespace DX12Native
 		uint64_t Identity(const RuntimeGeometryCandidate& source)
 		{
 			uint64_t hash = ObjectHash(source);
-			const auto add = [&](unsigned char value) { hash = (hash ^ value) * kFnvPrime; };
-			for (float value : source.transform) {
-				const uint32_t bits = std::bit_cast<uint32_t>(value);
-				for (unsigned n = 0; n < 4; ++n)
-					add(static_cast<unsigned char>(bits >> (n * 8)));
-			}
-			add(source.primaryReceiver ? 1 : 0);
-			add(source.shadowCaster ? 1 : 0);
+			for (float value : source.transform)
+				Util::AppendFnv1a64LittleEndian(hash, std::bit_cast<uint32_t>(value));
+			Util::AppendFnv1a64Byte(hash, source.primaryReceiver ? 1 : 0);
+			Util::AppendFnv1a64Byte(hash, source.shadowCaster ? 1 : 0);
 			for (uintptr_t value : { reinterpret_cast<uintptr_t>(source.vertices), reinterpret_cast<uintptr_t>(source.indices), source.parentIdentity, source.propertyIdentity })
-				for (unsigned n = 0; n < sizeof(uintptr_t); ++n)
-					add(static_cast<unsigned char>(value >> (n * 8)));
+				Util::AppendFnv1a64LittleEndian(hash, value);
 			for (uint32_t value : { source.vertexCount, source.triangleCount, source.stride })
-				for (unsigned n = 0; n < 4; ++n)
-					add(static_cast<unsigned char>(value >> (n * 8)));
+				Util::AppendFnv1a64LittleEndian(hash, value);
 			return hash ? hash : 1;
 		}
 
@@ -213,15 +206,15 @@ namespace DX12Native
 			if (pending.contains(objectKey))
 				return;
 			if (const auto held = captured.find(objectKey); held != captured.end() && held->second.identity == id &&
-																	(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
+															(!held->second.preparedRevision || held->second.preparedRevision == grid->preparedGeometryRevision)) {
 				if (candidate.heldKey)
 					ThreadHeldCache().Remember(*candidate.heldKey, HoldScope(holdEpoch.load(std::memory_order_relaxed), *grid), held->second.preparedRevision);
 				return;
 			}
-			if (frame - lastObservationPrune > 120u) {
+			if (frame - lastObservationPrune > kObservationPruneIntervalFrames) {
 				lastObservationPrune = frame;
 				std::erase_if(stableObservations, [frame](const auto& entry) {
-					return frame - entry.second.frame > 120u;
+					return frame - entry.second.frame > kObservationPruneIntervalFrames;
 				});
 			}
 			if (!stableObservations.contains(objectKey)) {
@@ -238,12 +231,12 @@ namespace DX12Native
 			if (seen.identity != id) {
 				seen = { id, frame, 1u };
 			} else if (seen.frame != frame) {
-				if (frame - seen.frame > 4u)
+				if (frame - seen.frame > kStableObservationMaxGapFrames)
 					seen.count = 0;
 				seen.frame = frame;
-				seen.count = std::min(seen.count + 1u, 3u);
+				seen.count = std::min(seen.count + 1u, kStableObservationCount);
 			}
-			if (seen.count < 3u)
+			if (seen.count < kStableObservationCount)
 				return;
 			const auto scheduler = DX12::PeekTaskScheduler();
 			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())
