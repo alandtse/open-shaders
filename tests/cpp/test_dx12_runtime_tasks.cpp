@@ -1,4 +1,3 @@
-#include "Utils/ParticleLightMath.h"
 #include "../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Features/DX12/AccelerationBatchPolicy.h"
@@ -8,14 +7,15 @@
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
 #include "Features/DX12/DX12TaskScheduler.h"
-#include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/GeometryEquivalencePolicy.h"
+#include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
+#include "Utils/ParticleLightMath.h"
 
 #include <array>
 #include <atomic>

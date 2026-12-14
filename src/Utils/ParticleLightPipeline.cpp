@@ -1,6 +1,6 @@
 #include "ParticleLightPipeline.h"
-#include "ParticleLightMath.h"
 #include "LightingOwnership.h"
+#include "ParticleLightMath.h"
 #include "Utils/TracyZones.h"
 
 #include "Feature.h"
@@ -306,7 +306,8 @@ namespace
 		if (system.GetParticleSystemRuntimeData().isWorldspace)
 			return {};
 		return node.GetModelData().modelBound.radius * node.world.scale != node.worldBound.radius ?
-		           node.worldBound.center : node.world.translate;
+		           node.worldBound.center :
+		           node.world.translate;
 	}
 
 	float3 ParticleColor(float3 color, float saturation)
