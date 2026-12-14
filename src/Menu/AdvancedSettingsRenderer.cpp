@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "CSEditor/EditorWindow.h"
+#include "EngineFixes/ShadowmapCascadeFrustumFix.h"
 #include "FeatureIssues.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Fonts.h"
@@ -737,6 +738,11 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		if (Util::LabeledButton("##DevelopmentConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.development_conditions", "Development Conditions")))
 			RunDevelopmentConditions();
 		Util::AddTooltip(GetDevelopmentConditionsTooltip());
+
+		if (globals::game::isVR) {
+			ImGui::Checkbox(T("menu.advanced.disable_vr_shadow_fit_fix", "Disable VR Shadow Fit Fix"), &ShadowmapCascadeFrustumFix::disabledForTesting);
+			Util::AddTooltip(T("menu.advanced.disable_vr_shadow_fit_fix_tooltip", "For testing only. Restores the game's own sun shadow fit, which leaves out the bottom of the headset view."));
+		}
 	}
 }
 

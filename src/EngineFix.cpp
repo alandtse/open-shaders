@@ -11,6 +11,7 @@
 #include "EngineFixes/ShadowCasterFlagFix.h"
 #include "EngineFixes/ShadowParabolicNullAccumulatorFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
+#include "EngineFixes/ShadowmapCascadeFrustumFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "EngineFixes/SunOcclusionPollFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
@@ -26,6 +27,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static EmptyOverlayCullFix emptyOverlayCullFix;
 	static ShadowCasterFlagFix shadowCasterFlagFix;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
+	static ShadowmapCascadeFrustumFix shadowmapCascadeFrustumFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 	static ShadowParabolicNullAccumulatorFix shadowParabolicNullAccumulatorFix;
 	static SunShadowMaskFix sunShadowMaskFix;
@@ -43,6 +45,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&regionLightEmittanceFix,
 		&shadowCasterFlagFix,
 		&shadowmapCascadeCullingFix,
+		&shadowmapCascadeFrustumFix,
 		&shadowmapRasterizerFix,
 		&shadowParabolicNullAccumulatorFix,
 		&sunShadowMaskFix,
