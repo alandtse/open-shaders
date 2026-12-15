@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "LightLimitFix/ShadowCasterManager.h"
+#include "LightLimitFix/SunShadowSettings.h"
 #include "OverlayFeature.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/LazyShader.h"
@@ -375,8 +376,7 @@ public:
 		/// Widens a point light's shadow edge with the distance between caster and receiver, sized by the light's own size; 0 keeps every edge hard.
 		float SoftShadowScale = 0.0f;
 
-		/// Experimental: sizes sun shadow softening and bias by shadow-map texels.
-		bool TexelSizedSunShadows = false;
+		LightLimitFixSunShadows::Settings SunShadows;
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;

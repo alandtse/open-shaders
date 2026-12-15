@@ -99,6 +99,8 @@ namespace LightLimitFix
 	Texture2D<float> ShadowAtlasTex : register(t104);
 	Texture2DArray<float> DirectionalShadowCascades : register(t99);
 
+#include "LightLimitFix/LocalRasterShadows.hlsli"
+
 	static const float TexelPCFRadius = 2.0;
 	static const float TexelNormalOffset = 1.5;
 	static const float TexelDepthBias = 0.25;
@@ -108,9 +110,9 @@ namespace LightLimitFix
 		const float4x4 shadowProj = DirectionalShadowLights[0].ShadowProj[cascade];
 		float radius = PCFRadius2D;
 		float bias = DirectionalBias;
+		float width, height, slices;
+		DirectionalShadowCascades.GetDimensions(width, height, slices);
 		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows) {
-			float width, height, slices;
-			DirectionalShadowCascades.GetDimensions(width, height, slices);
 			const float texelWorld = 1.0 / max(length(shadowProj[0].xyz) * width, EPSILON_DIVISION);
 			const float3 towardSun = -normalize(shadowProj[2].xyz);
 			const float facing = dot(surfaceNormal, towardSun);
@@ -128,25 +130,34 @@ namespace LightLimitFix
 		{
 			float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
 			float2 sampleUV = positionLS.xy + sampleOffset * radius;
-			shadow += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), cascade)) > positionLS.z), 0.25);
+			if (SharedData::lightLimitFixSettings.SmoothSunShadowEdges) {
+				float2 weight;
+				float2 gatherUV = BilinearGatherUV(saturate(sampleUV), float2(width, height), weight);
+				shadow += BilinearCompare(DirectionalShadowCascades.GatherRed(LinearSampler, float3(gatherUV, cascade)), positionLS.z, weight);
+			} else {
+				shadow += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), cascade)) > positionLS.z), 0.25);
+			}
 		}
 		return shadow / 8.0;
 	}
 
+	// Geometric normal for the texel-sized normal offset. Uses derivatives, so call it from uniform control flow.
+	float3 GetSunShadowNormal(float3 worldPosition)
+	{
+#if defined(PSHADER)
+		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows)
+			return PBR::GetThinSurfaceFaceNormal(worldPosition, -worldPosition, 0.0);
+#endif
+		return 0.0;
+	}
+
 	// LLF has directional data only for cascades 0/1. The engine mask can be
 	// stale or zeroed under LLF, so pixels past cascade 1 must fade to lit.
-	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
+	float GetDirectionalShadowWithNormal(float3 worldPosition, float3 worldPositionWS, float3 surfaceNormal, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
 	{
 		llfCoverage = 0.0;
 		nativeContactWeight = 1.0;
 		const float2 endSplitDistances = DirectionalShadowLights[0].EndSplitDistances;
-
-		float3 surfaceNormal = 0.0;
-#if defined(PSHADER)
-		// Before the depth early-out, so derivatives see the whole quad.
-		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows)
-			surfaceNormal = PBR::GetThinSurfaceFaceNormal(worldPosition, -worldPosition, 0.0);
-#endif
 
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(worldPosition, eyeIndex));
 		// Blend from LLF PCF deep in cascade 1 toward lit as we approach
@@ -193,6 +204,11 @@ namespace LightLimitFix
 		return lerp(shadow, 1.0, fadeFactor);
 	}
 
+	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
+	{
+		return GetDirectionalShadowWithNormal(worldPosition, worldPositionWS, GetSunShadowNormal(worldPosition), rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
+	}
+
 	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage)
 	{
 		float nativeContactWeight;
@@ -208,6 +224,4 @@ namespace LightLimitFix
 		float nativeContactWeight;
 		return GetDirectionalShadow(worldPosition, worldPositionWS, rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
 	}
-
-#include "LightLimitFix/LocalRasterShadows.hlsli"
 }
