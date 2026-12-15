@@ -970,7 +970,8 @@ TEST_CASE("A held shape is answered only under the scope it was remembered in", 
 
 	cache.Remember(key, scope);
 	for (auto changed : { HeldGeometryScope{ 5, 8, 3, -4, 4096 }, HeldGeometryScope{ 5, 7, 4, -4, 4096 },
-			 HeldGeometryScope{ 5, 7, 3, -5, 4096 }, HeldGeometryScope{ 5, 7, 3, -4, 8192 } }) {
+			 HeldGeometryScope{ 5, 7, 3, -5, 4096 }, HeldGeometryScope{ 5, 7, 3, -4, 8192 },
+			 HeldGeometryScope{ 5, 7, 3, -4, 4096, true } }) {
 		CHECK_FALSE(cache.Holds(key, changed));
 		cache.Remember(key, scope);
 	}

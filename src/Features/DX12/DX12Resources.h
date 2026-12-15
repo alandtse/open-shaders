@@ -144,6 +144,16 @@ namespace DX12
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
 	};
 
+	// False only when a drawn shape's world bound proves that no requested tile can take it.
+	[[nodiscard]] bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound);
+
+	enum class RuntimeShapePublication : uint8_t
+	{
+		Refused,
+		OutsideTiles,  // Valid, but under no requested tile: the same answer until the tiles change.
+		Published
+	};
+
 	struct PreparationTiming
 	{
 		uint64_t completed = 0;  // Accepted, completed preparation publications.
@@ -171,7 +181,7 @@ namespace DX12
 		// Merges only compatible immutable prepared tiles, never runtime observations.
 		void MergePrepared(const Grid& source);
 		// Accept an observed static shape within the active 3x3 without caching it on disk.
-		bool PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope = 0);
+		RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope = 0);
 		// Releases every in-memory tile at scene transition.
 		void Clear();
 		void FlushRetiredCache();  // DRAM only; caller decides transition policy.
@@ -223,10 +233,11 @@ struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, 
 	// Returns current geometry residency without traversing engine objects.
 	std::shared_ptr<const DX12::Grid> GetGrid() const { return grid ? grid->Snapshot() : nullptr; }
 	// Accepts a bounded, static renderer observation for native geometry (never for raster suppression).
-	bool PublishRuntimeShape(std::shared_ptr<const DX12::Shape> shape, uint32_t expectedScope = 0)
+	DX12::RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const DX12::Shape> shape, uint32_t expectedScope = 0)
 	{
-		return runtimePublicationEnabled.load(std::memory_order_acquire) &&
-		       grid && grid->PublishRuntimeShape(std::move(shape), expectedScope);
+		return runtimePublicationEnabled.load(std::memory_order_acquire) && grid ?
+		           grid->PublishRuntimeShape(std::move(shape), expectedScope) :
+		           DX12::RuntimeShapePublication::Refused;
 	}
 	bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0)
 	{

@@ -859,6 +859,11 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
 		return;
 
+	if (grid && !DX12::MayTakeRuntimeShape(*grid, geometry.worldBound)) {
+		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
+		return;
+	}
+
 	const auto* file = reference ? reference->GetFile(0) : nullptr;
 	const std::string_view filename = file ? file->GetFilename() : std::string_view{};
 	DX12Native::RuntimeGeometryCandidate candidate;

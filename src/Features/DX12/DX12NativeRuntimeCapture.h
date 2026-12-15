@@ -104,6 +104,7 @@ namespace DX12Native
 		uint32_t lastObservationPrune = 0;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
+		bool activeWholeCell = false;
 		uint64_t generation = 0;
 	};
 }

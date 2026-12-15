@@ -60,6 +60,13 @@ namespace DX12
 		return std::nullopt;
 	}
 
+	bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound)
+	{
+		PreparationBounds bounds;
+		return !bounds.IncludeSphere(worldBound.center.x, worldBound.center.y, worldBound.radius) ||
+		       FindRuntimeTile(grid, bounds).has_value();
+	}
+
 	void ResourceGrid::PublishSnapshot(std::shared_ptr<Grid> next)
 	{
 		const auto previous = snapshot.load(std::memory_order_acquire);
@@ -424,35 +431,35 @@ namespace DX12
 		return false;
 	}
 
-	bool ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope)
+	RuntimeShapePublication ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope)
 	{
 		if (!shape || !shape->identity || shape->positions.empty() || shape->indices.empty() ||
 			shape->indices.size() % 3)
-			return false;
+			return RuntimeShapePublication::Refused;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
 		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
 		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
-			return false;
+			return RuntimeShapePublication::Refused;
 		PreparationBounds bounds;
 		const auto& t = shape->transform;
 		for (const auto& p : shape->positions) {
 			const double x = double(t[0]) * p.x + double(t[1]) * p.y + double(t[2]) * p.z + t[3];
 			const double y = double(t[4]) * p.x + double(t[5]) * p.y + double(t[6]) * p.z + t[7];
 			if (!std::isfinite(x) || !std::isfinite(y))
-				return false;
+				return RuntimeShapePublication::Refused;
 			bounds.Include(x, y);
 		}
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		if (!current->requested.front().scope || (expectedScope && current->requested.front().scope != expectedScope))
-			return false;
+			return RuntimeShapePublication::Refused;
 		const auto key = FindRuntimeTile(*current, bounds);
 		if (!key)
-			return false;
+			return RuntimeShapePublication::OutsideTiles;
 		if (std::ranges::any_of(current->runtimeShapes, [&](const RuntimeShape& item) {
 				return item.shape && item.shape->identity == shape->identity;
 			}))
-			return true;
+			return RuntimeShapePublication::Published;
 		auto next = std::make_shared<Grid>(*current);
 		if (shape->runtimeObjectKey) {
 			// Replace observed transforms without invalidating GPU snapshots still in flight.
@@ -464,12 +471,12 @@ namespace DX12
 			});
 		}
 		if (shapeBytes > UINT64_MAX - next->runtimeBytes)
-			return false;
+			return RuntimeShapePublication::Refused;
 		next->runtimeShapes.push_back({ *key, std::move(shape), shapeBytes, bounds });
 		next->runtimeBytes += shapeBytes;
 		next->geometryRevision = NextGeometryRevision();
 		PublishSnapshot(std::move(next));
-		return true;
+		return RuntimeShapePublication::Published;
 	}
 
 	void ResourceGrid::RefreshUnattachedTiles()

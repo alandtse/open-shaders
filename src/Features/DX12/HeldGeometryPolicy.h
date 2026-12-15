@@ -64,6 +64,7 @@ namespace DX12Native
 		int64_t x = 0;
 		int64_t y = 0;
 		uint32_t size = 0;
+		bool wholeCell = false;
 
 		bool operator==(const HeldGeometryScope&) const noexcept = default;
 	};

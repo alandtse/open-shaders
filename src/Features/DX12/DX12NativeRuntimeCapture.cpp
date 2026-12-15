@@ -68,7 +68,7 @@ namespace DX12Native
 		HeldGeometryScope HoldScope(uint64_t epoch, const DX12::Grid& grid) noexcept
 		{
 			const auto& center = grid.requested.front();
-			return { epoch, center.scope, center.x, center.y, grid.size };
+			return { epoch, center.scope, center.x, center.y, grid.size, grid.wholeCell };
 		}
 
 	}
@@ -95,6 +95,7 @@ namespace DX12Native
 		ResetCaptureLocked();
 		activeCenter = {};
 		activeSize = 0;
+		activeWholeCell = false;
 	}
 
 	void RuntimeGeometryCapture::ResetCaptureLocked()
@@ -185,10 +186,11 @@ namespace DX12Native
 			std::scoped_lock lock(mutex);
 			if (closing)
 				return;
-			if (activeCenter != center || activeSize != grid->size) {
+			if (activeCenter != center || activeSize != grid->size || activeWholeCell != grid->wholeCell) {
 				ResetCaptureLocked();
 				activeCenter = center;
 				activeSize = grid->size;
+				activeWholeCell = grid->wholeCell;
 				for (const auto& item : grid->runtimeShapes) {
 					if (!item.shape || !item.shape->casterSource.geometry)
 						continue;
@@ -413,12 +415,16 @@ namespace DX12Native
 		if (prepared && globals::features::dx12Resources().RemoveRuntimeShape(packet.casterSource.geometry,
 							packet.sourceCenter.scope, grid->preparedGeometryRevision))
 			return { true, grid->preparedGeometryRevision };
-		const bool published = globals::features::dx12Resources().PublishRuntimeShape(
+		const auto publication = globals::features::dx12Resources().PublishRuntimeShape(
 			std::move(shape), packet.sourceCenter.scope);
+		const bool published = publication == DX12::RuntimeShapePublication::Published;
 		if (published) {
 			if (const auto scheduler = DX12::PeekTaskScheduler())
 				scheduler->RecordPublication(DX12::TaskLane::RuntimeGeometry);
 		}
+		// A shape under no requested tile is kept too, so it is not copied again before the tiles change; the one seen under a tile before goes.
+		if (publication == DX12::RuntimeShapePublication::OutsideTiles)
+			return { globals::features::dx12Resources().RemoveRuntimeShape(packet.casterSource.geometry, packet.sourceCenter.scope), 0 };
 		return { published, 0 };
 	}
 }
