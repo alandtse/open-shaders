@@ -77,6 +77,7 @@ struct CSUtility : Feature
 		float fresnelMin = 0.0f;
 		float fresnelMax = 1.0f;
 		float muddiness = 1.0f;
+		float shallowWaterStrength = 0.0f;
 		float causticsStrength = 1.0f;
 		float causticsTiling = 1.0f;
 		float causticsSpeed = 1.0f;
@@ -221,7 +222,7 @@ struct CSUtility : Feature
 		ColorAdjustment skyStaticColor;
 		ColorAdjustment sunGlareColor;
 		float waterSaturation;
-		float padding;
+		float waterShallowStrength;
 		ColorAdjustment sceneColor;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrameData);

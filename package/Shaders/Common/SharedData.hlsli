@@ -408,7 +408,7 @@ namespace SharedData
 		float2 skyStaticColor;
 		float2 sunGlareColor;
 		float waterSaturation;
-		float padding;
+		float waterShallowStrength;
 		float2 sceneColor;
 	};
 

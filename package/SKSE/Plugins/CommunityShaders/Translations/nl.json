@@ -976,6 +976,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "",
     "feature.cs_utility.water_refraction_amount": "",
     "feature.cs_utility.water_refraction_amount_tooltip": "",
+    "feature.cs_utility.water_shallow_strength": "Sterkte in ondiep water",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Maakt het wateroppervlak beter zichtbaar in ondiep water. Het effect neemt af aan de oever en in dieper water. Bij nul blijft de oorspronkelijke weergave behouden.",
     "feature.cs_utility.water_sun_specular_multiplier": "",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "",
     "feature.cs_utility.water_wave_amplitude": "",

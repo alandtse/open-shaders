@@ -1062,6 +1062,8 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 }
 
 static const float ShoreFadeDepth = 12.0;
+static const float ShallowSurfaceDepth = 256.0;
+static const float MaxShallowSurfaceBlend = 0.5;
 
 float GetScreenDepthWater(float nativeDepth)
 {
@@ -1206,6 +1208,14 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = saturate(refractionMul * SharedData::csUtilitySettings.waterMuddiness);
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(UNDERWATER)
+	[branch] if (SharedData::csUtilitySettings.waterShallowStrength > 0.0)
+	{
+		float columnDepth = distanceMul.w * FogParam.z;
+		float shallowWeight = smoothstep(0.0, ShoreFadeDepth, columnDepth) * saturate(1.0 - columnDepth / ShallowSurfaceDepth);
+		output.refractionMul = lerp(output.refractionMul, 1.0, shallowWeight * MaxShallowSurfaceBlend * SharedData::csUtilitySettings.waterShallowStrength);
+	}
+#				endif
 	output.refractedViewDirection = refractedViewDirection;
 	return output;
 #			endif

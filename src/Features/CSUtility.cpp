@@ -53,6 +53,7 @@ namespace
 	constexpr float kWaterSunSpecularMax = 5.0f;
 	constexpr float kWaterFresnelMin = 0.0f;
 	constexpr float kWaterFresnelMax = 1.0f;
+	constexpr float kShallowWaterStrengthMax = 1.0f;
 	constexpr float kWaterCausticsTilingMin = 0.25f;
 	constexpr float kWaterCausticsTilingMax = 4.0f;
 	constexpr float kWaterCausticsSpeedMax = 3.0f;
@@ -224,6 +225,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	fresnelMin,
 	fresnelMax,
 	muddiness,
+	shallowWaterStrength,
 	causticsStrength,
 	causticsTiling,
 	causticsSpeed,
@@ -425,6 +427,7 @@ void CSUtility::SanitizeWaterSettings(WaterSettings& a_settings)
 	a_settings.fresnelMax = Util::ClampFiniteOrDefault(a_settings.fresnelMax, kWaterFresnelMin, kWaterFresnelMax, defaults.fresnelMax);
 	a_settings.fresnelMin = std::min(a_settings.fresnelMin, a_settings.fresnelMax);
 	a_settings.muddiness = Util::ClampFiniteOrDefault(a_settings.muddiness, kWaterAmountMin, kWaterAmountMax, defaults.muddiness);
+	a_settings.shallowWaterStrength = Util::ClampFiniteOrDefault(a_settings.shallowWaterStrength, kWaterAmountMin, kShallowWaterStrengthMax, defaults.shallowWaterStrength);
 	a_settings.causticsStrength = Util::ClampFiniteOrDefault(a_settings.causticsStrength, kWaterAmountMin, kWaterAmountMax, defaults.causticsStrength);
 	a_settings.causticsTiling = Util::ClampFiniteOrDefault(a_settings.causticsTiling, kWaterCausticsTilingMin, kWaterCausticsTilingMax, defaults.causticsTiling);
 	a_settings.causticsSpeed = Util::ClampFiniteOrDefault(a_settings.causticsSpeed, kWaterAmountMin, kWaterCausticsSpeedMax, defaults.causticsSpeed);
@@ -458,6 +461,8 @@ void CSUtility::DrawWaterSettings()
 		T(TKEY("water_fresnel_max_tooltip"), "Maximum reflection response at grazing view angles."));
 	DrawWaterSlider(T(TKEY("water_muddiness"), "Muddiness"), water.muddiness, kWaterAmountMin, kWaterAmountMax,
 		T(TKEY("water_muddiness_tooltip"), "Scales the water tint mixed over the refracted scene. Lower values make water clearer."));
+	DrawWaterSlider(T(TKEY("water_shallow_strength"), "Shallow Water Strength"), water.shallowWaterStrength, kWaterAmountMin, kShallowWaterStrengthMax,
+		T(TKEY("water_shallow_strength_tooltip"), "Makes the surface more visible in shallow water. The effect fades at the shoreline and in deeper water. Set to zero to keep the original appearance."));
 
 	DrawWaterSlider(T(TKEY("water_caustics_strength"), "Caustics Strength"), water.causticsStrength, kWaterAmountMin, kWaterAmountMax,
 		T(TKEY("water_caustics_strength_tooltip"), "Scales the underwater light pattern contrast. One preserves the current appearance; zero disables caustics."));
@@ -691,6 +696,7 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.fogSaturation = std::clamp(sanitizedSettings.fogSaturation * sanitizedSettings.sceneColor.saturation, kSaturationMin, kSaturationMax);
 	data.vlSaturation = std::clamp(sanitizedSettings.vlSaturation * sanitizedSettings.sceneColor.saturation, kSaturationMin, kSaturationMax);
 	data.waterSaturation = sanitizedSettings.sceneColor.saturation;
+	data.waterShallowStrength = sanitizedSettings.water.shallowWaterStrength;
 	data.sceneColor = sanitizedSettings.sceneColor;
 	return data;
 }

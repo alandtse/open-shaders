@@ -980,6 +980,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "调整水面的环境、立方体贴图和屏幕空间反射。",
     "feature.cs_utility.water_refraction_amount": "折射量",
     "feature.cs_utility.water_refraction_amount_tooltip": "缩放透过水面观察场景时所应用的扭曲程度。",
+    "feature.cs_utility.water_shallow_strength": "浅水水面强度",
+    "feature.cs_utility.water_shallow_strength_tooltip": "使浅水区的水面更加明显。效果在岸边和深水区逐渐减弱。设为零可保留原本的外观。",
     "feature.cs_utility.water_sun_specular_multiplier": "太阳高光倍率",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "调整水面反射的直接太阳高光。",
     "feature.cs_utility.water_wave_amplitude": "波浪振幅",

@@ -976,6 +976,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "",
     "feature.cs_utility.water_refraction_amount": "",
     "feature.cs_utility.water_refraction_amount_tooltip": "",
+    "feature.cs_utility.water_shallow_strength": "浅瀬の水面の強さ",
+    "feature.cs_utility.water_shallow_strength_tooltip": "浅瀬の水面を見えやすくします。水際や水深の深い場所では効果が弱まります。0 にすると元の見た目を維持します。",
     "feature.cs_utility.water_sun_specular_multiplier": "",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "",
     "feature.cs_utility.water_wave_amplitude": "",

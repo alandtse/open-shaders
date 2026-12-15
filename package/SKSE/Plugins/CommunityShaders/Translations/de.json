@@ -976,6 +976,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "",
     "feature.cs_utility.water_refraction_amount": "",
     "feature.cs_utility.water_refraction_amount_tooltip": "",
+    "feature.cs_utility.water_shallow_strength": "Wasseroberfläche in flachem Wasser",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Macht die Oberfläche in flachem Wasser besser sichtbar. Am Ufer und in tieferem Wasser klingt der Effekt ab. Bei null bleibt das ursprüngliche Aussehen erhalten.",
     "feature.cs_utility.water_sun_specular_multiplier": "",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "",
     "feature.cs_utility.water_wave_amplitude": "",

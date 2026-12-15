@@ -982,6 +982,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "Scales environment, cubemap, and screen-space reflections on water.",
     "feature.cs_utility.water_refraction_amount": "Refraction Amount",
     "feature.cs_utility.water_refraction_amount_tooltip": "Scales the distortion applied to the scene viewed through water.",
+    "feature.cs_utility.water_shallow_strength": "Shallow Water Strength",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Makes the surface more visible in shallow water. The effect fades at the shoreline and in deeper water. Set to zero to keep the original appearance.",
     "feature.cs_utility.water_sun_specular_multiplier": "Sun Specular Multiplier",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "Scales the direct sun highlight reflected by the water surface.",
     "feature.cs_utility.water_wave_amplitude": "Wave Amplitude",

@@ -978,6 +978,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "Skalar reflektioner från miljön, kubkartan och skärmrymden på vatten.",
     "feature.cs_utility.water_refraction_amount": "Mängd ljusbrytning",
     "feature.cs_utility.water_refraction_amount_tooltip": "Skalar förvrängningen av scenen som ses genom vatten.",
+    "feature.cs_utility.water_shallow_strength": "Styrka i grunt vatten",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Gör vattenytan synligare i grunt vatten. Effekten avtar vid stranden och på djupare vatten. Värdet noll bevarar det ursprungliga utseendet.",
     "feature.cs_utility.water_sun_specular_multiplier": "Multiplikator för solens spegelreflektion",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "Skalar solens direkta blänk som reflekteras av vattenytan.",
     "feature.cs_utility.water_wave_amplitude": "Vågamplitud",
