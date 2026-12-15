@@ -35,6 +35,7 @@ public:
 	virtual void EarlyPrepass() override;
 	bool WantsPreShadowMapsHook() const override { return true; }
 	void PreShadowMaps() override;
+	void OnRuntimeDisabled() override;
 	bool WantsPostShadowMapsHook() const override { return true; }
 	void PostShadowMaps() override;
 	bool WantsDrawHook() const override { return true; }

@@ -1,4 +1,5 @@
 ﻿#include "InteriorSun.h"
+#include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "I18n/I18n.h"
 #include "InteriorSunOpenings.h"
 #include "State.h"
@@ -163,6 +164,11 @@ void InteriorSun::EarlyPrepass()
 		currentCell = nullptr;
 		currentPortalGraph = nullptr;
 	}
+}
+
+void InteriorSun::OnRuntimeDisabled()
+{
+	ShadowmapRasterizerFix::worldDepthOffset.store(0.0f, std::memory_order_relaxed);
 }
 
 bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
