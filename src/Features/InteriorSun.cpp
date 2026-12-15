@@ -42,10 +42,8 @@ void InteriorSun::DrawSettings()
 							  "Disables backface culling during sun shadowmap rendering in interiors. "
 							  "Will prevent most light leaking through unmasked/unprepared interiors at a small performance cost. "));
 	}
-	if (globals::state->IsDeveloperMode()) {
-		ImGui::SliderFloat(T(TKEY("shadow_depth_offset"), "Sun Shadow Depth Offset"), &settings.ShadowDepthOffset, 0.0f, kMaxShadowDepthOffset, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-		Util::AddTooltip(T(TKEY("shadow_depth_offset_tooltip"), "Game units that interior sun shadows are pushed away from the sun; steep surfaces get up to twice as much. Thinner surfaces leak light, too little causes speckling. Zero keeps the normal values."));
-	}
+	ImGui::SliderFloat(T(TKEY("shadow_depth_offset"), "Sun Shadow Depth Offset"), &settings.ShadowDepthOffset, 0.0f, kMaxShadowDepthOffset, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("shadow_depth_offset_tooltip"), "Game units that interior sun shadows are pushed away from the sun; steep surfaces get up to twice as much. Thinner surfaces leak light, too little causes speckling. Zero keeps the normal values."));
 	if (ImGui::SliderFloat(T(TKEY("interior_shadow_distance"), "Interior Shadow Distance"), &settings.InteriorShadowDistance, 1000.0f, 8000.0f)) {
 		ApplyInteriorShadowDistance();
 	}
