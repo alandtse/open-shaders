@@ -1054,7 +1054,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 	float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 
-#	if defined(EFFECTS11)
+#	if defined(EFFECTS11) || defined(PHYSICAL_SKY)
 	bool isFire = false;
 	bool isLightSprite = false;
 #		if defined(ADDBLEND) && !defined(LIGHTING) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
@@ -1079,7 +1079,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #				endif
 #			endif
 #		endif
+#	endif
 
+#	if defined(EFFECTS11)
 #		if !defined(IS_VOLUMETRIC_FOG) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 	const bool particleIntensityApplies = SharedData::enbSettings.EnableParticle && !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject) && !isFire;
 	if (particleIntensityApplies)
@@ -1291,13 +1293,16 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			lightColor *= SharedData::enbSettings.ParticleIntensity;
 #		endif
 	}
-#		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED)
-	else if (!isSkyObject && SharedData::physSkyData.enabled && !SharedData::InInterior && !SharedData::InMapMenu &&
+#		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	else if ((isFire || grayscaleToColor) && !isSkyObject && SharedData::physSkyData.enabled &&
+			 ENABLE_LL && SharedData::linearLightingSettings.isDirLightLinear && !SharedData::InInterior && !SharedData::InMapMenu &&
 			 (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) &&
-			 !(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InReflection | Permutation::ExtraFlags::MenuItem)) &&
-			 (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor))
+			 !(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InReflection | Permutation::ExtraFlags::MenuItem)))
 	{
-		lightColor *= SharedData::postProcessingSettings.AdditiveEffectScale;
+		// Authored white sunlight receives the Lambert factor and image-space scale that the physical override bypasses.
+		const float authoredSunlight = Math::PI * max(1.0, SharedData::linearLightingSettings.dirLightMult);
+		const float physicalSunlight = Color::RGBToLuminance(SharedData::DirLightColor.rgb);
+		lightColor *= Color::LinearToSkyrimGamma(max(1.0, physicalSunlight / authoredSunlight));
 	}
 #		endif
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)

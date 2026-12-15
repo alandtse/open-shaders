@@ -23,7 +23,7 @@ bool HistogramAutoExposure::IsActive() const
 	return enabled || (owner && owner->GetActivePhysicalCameraState());
 }
 
-float HistogramAutoExposure::GetAdaptedLuminance()
+float HistogramAutoExposure::GetPreExposure()
 {
 	preExposureReadback.Poll(globals::d3d::context, [this](const auto& slot, auto mapped) {
 		const float luminance = *static_cast<const float*>(mapped[0].pData);
@@ -32,17 +32,11 @@ float HistogramAutoExposure::GetAdaptedLuminance()
 			preExposureCompletedFrame = slot.frame;
 		}
 	});
-	return preExposureLuminance;
-}
-
-float HistogramAutoExposure::GetPreExposure()
-{
-	const float luminance = GetAdaptedLuminance();
 	if (!IsActive())
 		return 1.0f;
 	const auto parameters = GetExposureParameters();
 	return parameters.ExposureTarget * exp2(parameters.CompensationEV) /
-	       std::clamp(luminance, parameters.LuminanceRange.x, parameters.LuminanceRange.y);
+	       std::clamp(preExposureLuminance, parameters.LuminanceRange.x, parameters.LuminanceRange.y);
 }
 
 HistogramAutoExposure::ExposureParameters HistogramAutoExposure::GetExposureParameters() const

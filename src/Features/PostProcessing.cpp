@@ -1041,8 +1041,7 @@ bool PostProcessing::IsPipelineRunning() const
 PostProcessing::PerFrame PostProcessing::GetCommonBufferData() const
 {
 	// Only Post Processing may advertise its linear, already-tonemapped output to consumers.
-	const bool active = !globals::state->IsPostProcessingFallback() && globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing;
-	return { .DisableVanillaTonemapping = active, .AdditiveEffectScale = active ? additiveEffectScale : 1.0f };
+	return { .DisableVanillaTonemapping = !globals::state->IsPostProcessingFallback() && globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing };
 }
 
 void PostProcessing::UpdateVanillaEffects(bool active)
@@ -1134,13 +1133,6 @@ void PostProcessing::Prepass()
 	const float aspect = Util::GetCameraAspectRatio();
 	const bool runnable = IsPipelineRunning() && !globals::state->IsMainOrLoadingMenuOpen();
 	cinematicCamera.Update(runnable, aspect);
-	additiveEffectScale = 1.0f;
-	auto* exposure = GetPipelineFeature<HistogramAutoExposure>(FeaturePipelineIndex::AutoExposure);
-	if (runnable && globals::features::linearLighting.IsLinearLightingActive() && !GetActivePhysicalCameraState() && exposure && exposure->HasActiveAdaptation()) {
-		// Camera limits can saturate while the scene behind an additive effect keeps getting brighter.
-		const float relativeLuminance = exposure->GetAdaptedLuminance() / SceneExposure::kMiddleGrey;
-		additiveEffectScale = std::pow(std::max(1.0f, relativeLuminance), 1.0f / kLegacySceneGamma);
-	}
 
 	// Update gameISData. GetRuntimeData() and GetVRRuntimeData() return
 	// differently-laid-out structs (VR_RUNTIME_DATA has two extra leading

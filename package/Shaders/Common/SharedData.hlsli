@@ -725,8 +725,7 @@ namespace SharedData
 	struct PostProcessingSettings
 	{
 		uint DisableVanillaTonemapping;
-		float AdditiveEffectScale;
-		uint2 pad0;
+		uint3 pad0;
 	};
 
 	struct GrassCollisionData
