@@ -147,7 +147,7 @@ namespace NR::Context
 	 * @brief The tuning one frame evaluates with: the base tuning plus the situation's overrides.
 	 *        With the default profiles the result equals the base field for field. A scope override
 	 *        in any situation keeps the by-material lane on in every situation, because Feature 18
-	 *        latches the UIAlpha binding at creation and a lane that followed the situation would
+	 *        latches the ControlMask binding at creation and a lane that followed the situation would
 	 *        rebuild the eye features on every change.
 	 */
 	inline Tuning EffectiveTuning(const Tuning& base, const Profiles& profiles, Kind kind)
