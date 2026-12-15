@@ -1596,6 +1596,7 @@
     "feature.extended_horizon.allowed_worldspaces": "Allowed Worldspaces",
     "feature.extended_horizon.allowed_worldspaces_hint": "Only listed worldspaces can show distant water. An empty list allows none.",
     "feature.extended_horizon.automatic_height": "Water Height: %.2f (automatic)",
+    "feature.extended_horizon.companion_loaded": "HorizonFix.dll is loaded and draws its own distant water. Remove it to use Extended Horizon.",
     "feature.extended_horizon.enabled": "Enabled",
     "feature.extended_horizon.enabled_tooltip": "Only works in worldspaces listed under Extended Horizon > Allowed Worldspaces, even when enabled by a scene.",
     "feature.extended_horizon.name": "Extended Horizon",

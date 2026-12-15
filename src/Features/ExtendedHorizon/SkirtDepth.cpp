@@ -109,6 +109,12 @@ namespace
 
 void ExtendedHorizon::PostPostLoad()
 {
+	if (GetModuleHandleW(L"HorizonFix.dll")) {
+		companionPluginLoaded = true;
+		loaded = false;
+		logger::warn("[Extended Horizon] HorizonFix.dll is loaded, Extended Horizon disabled");
+		return;
+	}
 	tileName = kTileName;
 	stl::write_vfunc<0x6, SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x7, RestoreGeometry>(RE::VTABLE_BSWaterShader[0]);

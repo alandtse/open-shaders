@@ -52,8 +52,9 @@ struct ExtendedHorizon : Feature
 	/** @brief Carries the skirt radius and rim quality over from the retired Horizon Fix section. */
 	void MigrateLegacySettings(json& config) const override;
 
-	/** @brief Installs the skirt-only depth state around water geometry. */
+	/** @brief Installs the skirt-only depth state around water geometry; stays off while the HorizonFix plugin is loaded. */
 	void PostPostLoad() override;
+	const char* GetUnavailableMessage() const override;
 	/** @brief Listens for map menu changes even while the world is paused. */
 	void DataLoaded() override;
 	/** @brief Releases geometry belonging to the previous game. */
@@ -69,6 +70,8 @@ struct ExtendedHorizon : Feature
 	static constexpr auto kTileName = "CS_ExtendedHorizon_Water";
 
 private:
+	// The HorizonFix plugin draws its own skirt, so both would draw the water twice.
+	bool companionPluginLoaded = false;
 	std::mutex worldspaceListMutex;
 	std::atomic_bool worldspaceListChanged{ true };
 	// Reset caches membership on the render thread; only the resolved request crosses threads.

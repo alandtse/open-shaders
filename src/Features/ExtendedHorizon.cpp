@@ -88,8 +88,17 @@ void ExtendedHorizon::SaveSettings(json& o_json)
 	o_json = userSettings;
 }
 
+const char* ExtendedHorizon::GetUnavailableMessage() const
+{
+	return companionPluginLoaded ?
+	           T(TKEY("companion_loaded"), "HorizonFix.dll is loaded and draws its own distant water. Remove it to use Extended Horizon.") :
+	           nullptr;
+}
+
 void ExtendedHorizon::LoadSettings(json& o_json)
 {
+	if (companionPluginLoaded)
+		loaded = false;
 	const std::scoped_lock lock(worldspaceListMutex);
 	userSettings = o_json;
 	worldspaceListChanged = true;
@@ -104,6 +113,8 @@ void ExtendedHorizon::LoadSettings(json& o_json)
 
 void ExtendedHorizon::RestoreDefaultSettings()
 {
+	if (companionPluginLoaded)
+		loaded = false;
 	const std::scoped_lock lock(worldspaceListMutex);
 	userSettings = {};
 	worldspaceListChanged = true;
