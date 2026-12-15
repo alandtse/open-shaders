@@ -261,10 +261,10 @@ namespace Util
 
 	float GetCameraAspectRatio()
 	{
-		const auto* graphicsState = globals::game::graphicsState;
-		if (!graphicsState || graphicsState->screenWidth <= 0 || graphicsState->screenHeight <= 0)
+		const auto* state = globals::state;
+		if (!state || state->screenSize.x <= 0.0f || state->screenSize.y <= 0.0f)
 			return kFallbackCameraAspect;
-		return EyeWidth(static_cast<float>(graphicsState->screenWidth)) / static_cast<float>(graphicsState->screenHeight);
+		return EyeWidth(state->screenSize.x) / state->screenSize.y;
 	}
 
 	float* GetWorldFOV()
