@@ -15,6 +15,7 @@ groupshared uint RelevantSourceIndices[WindField::TransientImpulseCapacity];
 
 static const float TransientFlutterSpeedScale = 0.35f;
 static const float TransientFlutterMaximum = 1.0f;
+static const float StormFlutterSmoothingSeconds = 0.08f;
 
 float3 SampleRelevantTransientVelocity(float3 worldPosition, uint sourceCount)
 {
@@ -160,6 +161,13 @@ float CalculateAmbientFlutterWave(float2 worldPosition, WindField::Field windFie
 		float transientPhase = SharedData::Timer * (Math::TAU * max(GrassWindSpring::TransientFlutterFrequency, 0.0f)) +
 		                       dot(worldPosition, float2(0.031f, 0.047f));
 		flutter += sin(transientPhase) * transientFlutter * GrassWindSpring::TransientFlutterStrength;
+	}
+
+	[branch] if (historyValid && GrassWindSpring::StormWave > 0.001f)
+	{
+		float previousFlutter = GrassWindSpring::PreviousResponse.Load(int3(previousCell, 0)).w;
+		flutter = lerp(previousFlutter, flutter,
+			1.0f - exp(-field.FrameTime / (StormFlutterSmoothingSeconds * GrassWindSpring::StormWave)));
 	}
 
 	Response[dispatchThreadId.xy] = float4(response, flutter);

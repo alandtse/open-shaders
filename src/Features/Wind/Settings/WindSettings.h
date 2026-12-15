@@ -61,8 +61,8 @@ struct WindSettings
 	float grassWindFlutterGustInfluence = 2.0f;
 	float grassWindFlutterWaveScale = 2.0f;
 	float grassWindStormRipple = 0.30f;
-	float grassWindStormWaveSpeed = 1.0f;
-	float grassWindStormWaveVariation = 0.5f;
+	float grassWindStormWaveSpeed = 0.25f;
+	float grassWindStormWaveVariation = 0.25f;
 	std::array<float, 3> grassWindFlutterAmplitudeResponse{ 1.0f, 1.5f, 2.0f };
 	bool enableStormWindShifts = true;
 	float stormWindShiftTurbulence = 1.0f;
