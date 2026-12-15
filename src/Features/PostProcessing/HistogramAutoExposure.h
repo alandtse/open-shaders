@@ -109,7 +109,9 @@ struct HistogramAutoExposure : public PostProcessFeature
 	};
 	/** @brief Returns effective camera or saved histogram exposure limits. */
 	ExposureParameters GetExposureParameters() const;
-	/// Last completed GPU metering result; never waits for the GPU.
+	/// Latest completed luminance reading before camera exposure limits.
+	float GetAdaptedLuminance();
+	/// Camera exposure from the last completed GPU metering result.
 	float GetPreExposure();
 	Util::StagingReadbackRing<ID3D11Buffer, 3> preExposureReadback;
 	uint64_t preExposureCompletedFrame = 0;

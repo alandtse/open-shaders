@@ -1137,9 +1137,9 @@ void PostProcessing::Prepass()
 	additiveEffectScale = 1.0f;
 	auto* exposure = GetPipelineFeature<HistogramAutoExposure>(FeaturePipelineIndex::AutoExposure);
 	if (runnable && globals::features::linearLighting.IsLinearLightingActive() && !GetActivePhysicalCameraState() && exposure && exposure->HasActiveAdaptation()) {
-		// Undo metering attenuation in the gamma-encoded world target while preserving user compensation.
-		const float inverseMetering = exposure->GetExposureParameters().CompensationScale() / exposure->GetPreExposure();
-		additiveEffectScale = std::pow(std::max(1.0f, inverseMetering), 1.0f / kLegacySceneGamma);
+		// Camera limits can saturate while the scene behind an additive effect keeps getting brighter.
+		const float relativeLuminance = exposure->GetAdaptedLuminance() / SceneExposure::kMiddleGrey;
+		additiveEffectScale = std::pow(std::max(1.0f, relativeLuminance), 1.0f / kLegacySceneGamma);
 	}
 
 	// Update gameISData. GetRuntimeData() and GetVRRuntimeData() return
