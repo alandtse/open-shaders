@@ -1094,7 +1094,7 @@ namespace
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;
 				if (d3d11HdrCapture || fgCapture) {
 					auto* patched = hdr.GetPatchedAlphaBlendState(pBlendState);
-					if (patched != pBlendState && hdr.IsUICoverageTargetBound(fgCapture))
+					if (patched != pBlendState && hdr.IsUICoverageTargetBound(d3d11HdrCapture, fgCapture))
 						pBlendState = patched;
 				}
 			}
@@ -1110,18 +1110,19 @@ void HDRDisplay::InstallSwapChainPresentHooks(IDXGISwapChain* swapChain, std::ui
 	stl::detour_vfunc<35, ID3D11DeviceContext_OMSetBlendState>(globals::d3d::context);
 }
 
-bool HDRDisplay::IsUICoverageTargetBound(bool framebufferIsUI) const
+bool HDRDisplay::IsUICoverageTargetBound(bool hdrCapture, bool framebufferIsUI) const
 {
 	winrt::com_ptr<ID3D11RenderTargetView> bound;
 	globals::d3d::context->OMGetRenderTargets(1, bound.put(), nullptr);
 	if (!bound)
 		return false;
 
-	if (framebufferIsUI) {
-		auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
-		return bound.get() == Util::AsReal(framebuffer.RTV);
-	}
-	return uiTexture && bound.get() == uiTexture->rtv.get();
+	if (hdrCapture && uiTexture && bound.get() == uiTexture->rtv.get())
+		return true;
+	if (!framebufferIsUI)
+		return false;
+	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
+	return bound.get() == Util::AsReal(framebuffer.RTV);
 }
 
 ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* original)
