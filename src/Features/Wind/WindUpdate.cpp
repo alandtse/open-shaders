@@ -23,10 +23,15 @@ namespace
 		       std::isfinite(a_source.verticalScale) && std::isfinite(a_source.falloffWidth);
 	}
 
+	// Interiors keep the last exterior weather, so only a full sky counts.
+	bool IsFullSky(const RE::Sky* a_sky)
+	{
+		return a_sky && a_sky->mode.get() == RE::Sky::Mode::kFull;
+	}
+
 	float GetSkyStorminess(const RE::Sky* a_sky)
 	{
-		// Interiors keep the last exterior weather, so only a full sky counts.
-		if (!a_sky || a_sky->mode.get() != RE::Sky::Mode::kFull)
+		if (!IsFullSky(a_sky))
 			return 0.0f;
 		return Util::WeatherStorm::Of(*a_sky);
 	}
@@ -137,6 +142,8 @@ void Wind::UpdateWeatherWind()
 {
 	ambientWindVelocity = float3{};
 	const auto* sky = globals::game::sky;
+	if (!IsFullSky(sky))
+		return;
 	const float activeWindIntensity = sky && std::isfinite(sky->windSpeed) ?
 	                                      std::clamp(sky->windSpeed, 0.0f, 1.0f) :
 	                                      0.0f;
