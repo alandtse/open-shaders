@@ -3,13 +3,26 @@
 #include <dxgi1_2.h>
 #include <mutex>
 
+namespace
+{
+	std::mutex sharedMutex;
+	winrt::com_ptr<ID3D12Device> shared;
+}
+
+void GraphicsBackend::AdoptSharedDevice(winrt::com_ptr<ID3D12Device> a_device)
+{
+	if (!a_device)
+		return;
+	std::scoped_lock lock(sharedMutex);
+	if (!shared)
+		shared = std::move(a_device);
+}
+
 HRESULT GraphicsBackend::GetSharedDevice(IDXGIAdapter* a_adapter, ID3D12Device** a_device)
 {
 	if (!a_adapter || !a_device)
 		return E_INVALIDARG;
-	static std::mutex mutex;
-	static winrt::com_ptr<ID3D12Device> shared;
-	std::scoped_lock lock(mutex);
+	std::scoped_lock lock(sharedMutex);
 	DXGI_ADAPTER_DESC adapterDesc{};
 	const auto result = a_adapter->GetDesc(&adapterDesc);
 	if (FAILED(result))

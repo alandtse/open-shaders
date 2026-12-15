@@ -1,6 +1,6 @@
 #include "Feature.h"
-
 #include <mutex>
+
 #include <unordered_map>
 
 #include "FeatureIssues.h"
@@ -440,6 +440,37 @@ void Feature::ApplyDepthPrepassReadyHooks()
 void Feature::ApplyOpaqueRasterReadyHooks()
 {
 	ForEachLoadedFeature(GetOpaqueRasterReadyHookFeatures(), "OnOpaqueRasterReady", [](Feature* feature) { feature->OnOpaqueRasterReady(); }, true);
+}
+
+void Feature::ApplyPreShadowMapsCompleteHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsCompleteHook(); });
+	ForEachLoadedFeature(features, "OnPreShadowMapsComplete", [](Feature* feature) { feature->OnPreShadowMapsComplete(); });
+}
+
+namespace
+{
+	const std::vector<Feature*>& WorldCameraHookFeatures()
+	{
+		static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsWorldCameraHooks(); });
+		return features;
+	}
+}
+
+void Feature::ApplyWorldCameraBuiltHooks(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter)
+{
+	ForEachLoadedFeature(WorldCameraHookFeatures(), "OnWorldCameraBuilt", [&](Feature* feature) { feature->OnWorldCameraBuilt(a_entry, a_jitter); });
+}
+
+void Feature::ApplyWorldCameraPublishedHooks()
+{
+	ForEachLoadedFeature(WorldCameraHookFeatures(), "OnWorldCameraPublished", [](Feature* feature) { feature->OnWorldCameraPublished(); });
+}
+
+void Feature::ApplyFrameJitterReadyHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsFrameJitterReadyHook(); });
+	ForEachLoadedFeature(features, "OnFrameJitterReady", [](Feature* feature) { feature->OnFrameJitterReady(); });
 }
 
 void Feature::ApplyPreShadowMapsHooks()

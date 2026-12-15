@@ -31,7 +31,7 @@ namespace ClusteredLighting
 		uint32_t nativeSourceIndex = UINT32_MAX;
 		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
-	static_assert(alignof(LightData) == 16 && sizeof(LightData) == 112);
+	static_assert(alignof(LightData) == 16 && sizeof(LightData) % 16 == 0);
 
 	struct alignas(16) PerFrame
 	{
@@ -57,8 +57,16 @@ namespace ClusteredLighting
 		float NativeShadowFade;
 		uint pad0;
 	};
-	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) == 80,
-		"ClusteredLighting::PerFrame must match SharedData::LightLimitFixSettings.");
+	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);
+	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
+	// only enforces the 16-byte alignment / multiple-of-16 contract that HLSL constant
+	// buffers require; it doesn't notice if a field is added, removed, or resized in a
+	// way that still happens to land on a 16-byte boundary. The shader-side mirror is
+	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
+	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
+	// field-for-field. Update both sides when the layout changes, then bump this constant.
+	static_assert(sizeof(PerFrame) == 80,
+		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
 
 	struct alignas(16) StrictLightDataCB
 	{
@@ -69,5 +77,8 @@ namespace ClusteredLighting
 		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
 		LightData StrictLights[kStrictLightCapacity];
 	};
-	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
+	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) % 16 == 0);
+
+	static_assert(sizeof(LightData) == 112);
+	static_assert(sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
 }

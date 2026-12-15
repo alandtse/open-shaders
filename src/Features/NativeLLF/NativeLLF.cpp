@@ -282,7 +282,7 @@ namespace NativeLLF
 
 		float LitLodDimmer(RE::BSLight* source)
 		{
-			return ShadowCasterManager::LitLodDimmer(source->lodDimmer, [source] { return ShadowCasterManager::IsShadowLightType(source); });
+			return Policy::LitLodDimmer(source->lodDimmer, [source] { return ShadowCasterManager::IsShadowLightType(source); });
 		}
 	}
 

@@ -81,7 +81,7 @@ namespace SIE
 		const std::filesystem::path& shadersRoot,
 		ShaderIncludeParseCache& parseCache,
 		std::unordered_map<std::string, std::chrono::system_clock::time_point>& callResults,
-		Util::ContentHash::Hash128* fingerprint = nullptr, bool* complete = nullptr)
+		Util::ContentHash::Hash128* fingerprint = nullptr)
 	{
 		const std::string key = NormalizedPathKey(path);
 		if (auto it = callResults.find(key); it != callResults.end())
@@ -91,16 +91,15 @@ namespace SIE
 
 		std::error_code ec;
 		const auto selfMTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(path, ec));
-		const auto incomplete = [&] {
-			if (complete)
-				*complete = false;
+		if (ec) {
+			// Unreadable source: report "just changed" so the cache recompiles rather than serving stale.
 			const auto now = std::chrono::system_clock::now();
-			FoldClosureFingerprint(fingerprint, key, now);
 			callResults[key] = now;
+			// now() never repeats, so a closure containing this node never re-hits
+			// the digest memo below -- conservatively forces a recompile.
+			FoldClosureFingerprint(fingerprint, key, now);
 			return now;
-		};
-		if (ec)
-			return incomplete();
+		}
 		FoldClosureFingerprint(fingerprint, key, selfMTime);
 
 		// Hold the cache mutex only around the shared-map lookup/insert; the stat above and the
@@ -119,8 +118,14 @@ namespace SIE
 
 		if (!cached) {
 			std::ifstream ifs(path);
-			if (!ifs.is_open())
-				return incomplete();
+			if (!ifs.is_open()) {
+				// Metadata readable but contents not (transient lock/AV): force a recompile
+				// rather than caching an empty include list and serving stale. Already
+				// folded into the fingerprint above; no second fold needed here.
+				const auto now = std::chrono::system_clock::now();
+				callResults[key] = now;
+				return now;
+			}
 			std::string line;
 			while (std::getline(ifs, line)) {
 				// Accept whitespace between '#' and "include" ("#	include" is the norm in
@@ -155,15 +160,13 @@ namespace SIE
 				}
 				includes.push_back(std::move(includePath));
 			}
-			if (ifs.bad() || !ifs.eof())
-				return incomplete();
 			std::lock_guard lock(parseCache.mutex);
 			parseCache.entries[key] = IncludeParseEntry{ selfMTime, includes, std::nullopt };
 		}
 
 		auto maxTime = selfMTime;
 		for (const auto& includePath : includes)
-			maxTime = std::max(maxTime, GetMaxShaderMTimeInternal(includePath, shadersRoot, parseCache, callResults, fingerprint, complete));
+			maxTime = std::max(maxTime, GetMaxShaderMTimeInternal(includePath, shadersRoot, parseCache, callResults, fingerprint));
 
 		callResults[key] = maxTime;
 		return maxTime;

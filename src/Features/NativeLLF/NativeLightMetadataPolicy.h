@@ -33,4 +33,11 @@ namespace NativeLLF::Policy
 	{
 		return current - lastSeen > kMetadataRetentionFrames;
 	}
+
+	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
+	template <class IsShadowLight>
+	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)
+	{
+		return a_lodDimmer == 0.0f && a_isShadowLight() ? 1.0f : a_lodDimmer;
+	}
 }

@@ -1,14 +1,14 @@
 #include "ClusteredLightGeometry.h"
 #include "LightingOwnership.h"
 
-#include <mutex>
-
 #include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+
+#include <mutex>
 
 namespace
 {
@@ -199,10 +199,10 @@ void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* P
 	}
 
 	func(This, Pass, RenderFlags);
-	if (!callbacks.lightingOnly && callbacks.enabled())
+	if (!callbacks.lightingOnly && callbacks.enabled()) {
 		callbacks.before(Pass);
-	if (!callbacks.lightingOnly && callbacks.enabled())
 		callbacks.after(Pass);
+	}
 }
 
 void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -214,10 +214,10 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 		auto* srv = Util::GetCurrentSceneDepthSRV(true);
 		globals::d3d::context->PSSetShaderResources(17, 1, &srv);
 	}
-	if (!callbacks.lightingOnly && callbacks.enabled())
+	if (!callbacks.lightingOnly && callbacks.enabled()) {
 		callbacks.before(Pass);
-	if (!callbacks.lightingOnly && callbacks.enabled())
 		callbacks.after(Pass);
+	}
 }
 
 void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)

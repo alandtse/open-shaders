@@ -290,7 +290,7 @@ public:
 	 * @param opening true when the LoadingMenu is opening (old cell teardown), false when closing.
 	 */
 	virtual void OnSceneTransitionReset(bool /*opening*/) {}
-	/** @brief Main-thread loading notification; publish immutable data only, never mutate render-owned state. */
+	// Main-thread loading notification; publish immutable data only.
 	virtual void OnLoadingMenuEvent(bool /*opening*/) {}
 	virtual bool WantsLoadingMenuEvent() const { return false; }
 	virtual void DrawSettings() {}
@@ -398,14 +398,6 @@ public:
 
 	/** @brief Called after the world scene is complete, including first-person rendering on SE/AE. */
 	virtual void OnWorldRenderEnd(RE::RENDER_TARGET /*a_renderTarget*/) {}
-
-	/** @brief Notifies features that opaque raster rendering is complete. */
-	virtual void OnOpaqueRasterReady() {}
-	/** @brief Boot-time opt-in to the opaque raster hook. */
-	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
-	/** @brief Main depth prepass completed, before forward light evaluation. */
-	virtual void OnDepthPrepassReady() {}
-	virtual bool WantsDepthPrepassReadyHook() const { return false; }
 
 	/** @brief Called before a post-processing implementation consumes the scene target. */
 	virtual void OnBeforePostProcessing(RE::RENDER_TARGET /*a_renderTarget*/) {}
@@ -526,7 +518,30 @@ public:
 	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
 	virtual void PreShadowMaps() {}
 
-	/** @brief Finalize native shadow maps before lighting samples or copies them. */
+	/** @brief Boot-time opt-in to OnDepthPrepassReady(); subscriber lists stay fixed for this boot. */
+	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	/** @brief Called once per frame after the main depth prepass, before forward light evaluation. */
+	virtual void OnDepthPrepassReady() {}
+	/** @brief Boot-time opt-in to OnOpaqueRasterReady(). */
+	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	/** @brief Called once opaque raster rendering is complete. */
+	virtual void OnOpaqueRasterReady() {}
+	/** @brief Boot-time opt-in to OnPreShadowMapsComplete(). */
+	virtual bool WantsPreShadowMapsCompleteHook() const { return false; }
+	/** @brief Called once per frame after every PreShadowMaps() hook has run. */
+	virtual void OnPreShadowMapsComplete() {}
+	/** @brief Boot-time opt-in to the world camera build and publication events. */
+	virtual bool WantsWorldCameraHooks() const { return false; }
+	/** @brief Called when the world camera's state entry is built. */
+	virtual void OnWorldCameraBuilt([[maybe_unused]] RE::BSGraphics::CameraStateData& a_entry, [[maybe_unused]] bool a_jitter) {}
+	/** @brief Called when the world camera's projection is published. */
+	virtual void OnWorldCameraPublished() {}
+	/** @brief Boot-time opt-in to OnFrameJitterReady(). */
+	virtual bool WantsFrameJitterReadyHook() const { return false; }
+	/** @brief Called once the frame's upscaler jitter is configured. */
+	virtual void OnFrameJitterReady() {}
+
+	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
 	virtual void PostShadowMaps() {}
 
@@ -781,14 +796,17 @@ public:
 
 	/** @brief Visits PreShadowMaps() on every loaded feature that opted in via WantsPreShadowMapsHook(); the list is cached once. */
 	static void ApplyPreShadowMapsHooks();
-	static void ApplyPostShadowMapsHooks();
-	/** @brief Dispatches the opaque raster completion event to registered features. */
-	static void ApplyOpaqueRasterReadyHooks();
-	static void ApplyDepthPrepassReadyHooks();
-	/** @brief Boot-time hook subscribers, cached once; empty lists need no frame dispatch. */
+	static const std::vector<Feature*>& GetPreShadowMapsHookFeatures();
 	static const std::vector<Feature*>& GetDepthPrepassReadyHookFeatures();
 	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
-	static const std::vector<Feature*>& GetPreShadowMapsHookFeatures();
+	static void ApplyDepthPrepassReadyHooks();
+	static void ApplyOpaqueRasterReadyHooks();
+	static void ApplyPreShadowMapsCompleteHooks();
+	static void ApplyWorldCameraBuiltHooks(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter);
+	static void ApplyWorldCameraPublishedHooks();
+	static void ApplyFrameJitterReadyHooks();
+	/** @brief Runs registered post-shadow-map work before the early prepasses. */
+	static void ApplyPostShadowMapsHooks();
 
 	/** @brief The features that opted into ShouldSkipRenderPass() via WantsRenderPassSkipHook(), cached once; ForEachLoadedFeature skips unloaded ones. */
 	static const std::vector<Feature*>& GetRenderPassSkipFeatures();
@@ -834,9 +852,8 @@ public:
 	 * latches a flag; this drain runs the resets on the calling thread. Call once per frame from
 	 * the render path so feature resets serialize with render-thread menu/Prepass iteration.
 	 */
-	static void DrainSceneTransitions();
-	/** @brief Registers the shared loading event sink before the first gameplay frame. */
 	static void RegisterSceneTransitionEvents();
+	static void DrainSceneTransitions();
 
 	/**
 	 * @brief Finds a loaded feature by its short name.
