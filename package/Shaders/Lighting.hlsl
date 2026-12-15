@@ -1263,9 +1263,6 @@ bool UseSkylightingShadowVisibility()
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
-#		if defined(LIGHT_BLEED_FIX)
-#			include "LightBleedFix/LightBleedFix.hlsli"
-#		endif
 #	endif
 
 #	if defined(IBL)
@@ -3739,10 +3736,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
-#			if defined(LIGHT_BLEED_FIX)
-		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
-			lightShadow *= LightBleedFix::GetVisibility(light.positionWS[eyeIndex].xyz, input.WorldPosition.xyz, worldPositionOffset, SampColorSampler);
-#			endif
 		float pointLightShadow = lightShadow * parallaxShadow * contactShadow;
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
