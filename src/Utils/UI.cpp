@@ -542,6 +542,15 @@ namespace Util
 		return DrawRoundedMenuEntry(selected, enabled, false, [&] { return ImGui::MenuItem(label, shortcut, selected, enabled); });
 	}
 
+	bool MenuItemResetFloat(const char* a_caption, float& a_value, float a_default, std::string_view a_defaultText, bool a_enabled)
+	{
+		const std::string label = std::format("{} ({})", a_caption, a_defaultText);
+		if (!RoundedMenuItem(label.c_str(), nullptr, false, a_enabled))
+			return false;
+		a_value = a_default;
+		return true;
+	}
+
 	bool BeginRoundedMenu(const char* label, bool enabled)
 	{
 		const auto& style = ImGui::GetStyle();

@@ -92,7 +92,7 @@ SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
 
 # Features whose required companion DLL is not bundled with the AIO.
-DEFAULT_DISABLED_COMPANION_FEATURES = {"HorizonFix", "LightBleedFix"}
+DEFAULT_DISABLED_COMPANION_FEATURES = {"HorizonFix"}
 
 
 def feature_declarations(source_root: Path):

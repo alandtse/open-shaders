@@ -41,7 +41,7 @@ namespace UserSettingsUpdates
 		auto custom = context.customizations;
 		bool overridesPreset = false;
 		for (const auto& [name, disabled] : context.bootDefaults.items()) {
-			if (name == "HorizonFix" || name == "LightBleedFix")
+			if (name == "HorizonFix")
 				continue;
 			const auto path = json::json_pointer{} / boot / name;
 			if (disabled == true || settings.contains(path))
