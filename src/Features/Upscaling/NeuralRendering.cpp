@@ -2871,6 +2871,7 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 		if (retry) {
 			work.peripheralResourcesFailed = false;
 			work.materialStrengthDegraded = work.materialCompositeDegraded = false;
+			work.materialMaskShader.Reset();
 			materialStrengthRejected.store(false, std::memory_order_relaxed);
 		}
 		const auto selected = diagnostics.Selected();
