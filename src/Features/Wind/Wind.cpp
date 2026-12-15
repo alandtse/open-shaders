@@ -243,7 +243,29 @@ json Wind::GetDiagnostics()
 	json effectDiagnostics = json::object();
 	for (const auto& effect : windEffects)
 		effect->AppendDiagnostics(effectDiagnostics[std::string(effect->GetId())]);
+	const auto* sky = globals::game::sky;
+	const auto directionDegrees = [](const float3& a_direction) {
+		return DirectX::XMConvertToDegrees(std::atan2(a_direction.y, a_direction.x));
+	};
+	json weatherWind = {
+		{ "skyAvailable", sky != nullptr },
+		{ "ambientVelocity", json::array({ ambientWindVelocity.x, ambientWindVelocity.y, ambientWindVelocity.z }) },
+		{ "ambientDirectionDegrees", directionDegrees(ambientWindVelocity) },
+		{ "fieldInitialized", windFieldHasPreviousSample },
+		{ "fieldCurrentDirectionDegrees", directionDegrees(windFieldCurrent.direction) },
+		{ "fieldTransitionDirectionDegrees", directionDegrees(windFieldTransition.direction) },
+		{ "fieldTransitionActive", windFieldTransitionActive },
+		{ "fieldTransitionBlend", windFieldTransitionBlend },
+		{ "fieldTransitionElapsed", windFieldTransitionElapsed },
+		{ "fieldTransitionDurationSetting", settings.windFieldDirectionTransitionDuration },
+	};
+	if (sky) {
+		weatherWind["skyWindSpeed"] = sky->windSpeed;
+		weatherWind["skyWindAngleRadians"] = sky->windAngle;
+		weatherWind["skyWindAngleDegrees"] = DirectX::XMConvertToDegrees(sky->windAngle);
+	}
 	return json{
+		{ "weatherWind", std::move(weatherWind) },
 		{ "windEffects", std::move(effectDiagnostics) },
 		{ "windStorminess", windStorminess },
 		{ "windFieldStormStrength", settings.windFieldStormStrength },
