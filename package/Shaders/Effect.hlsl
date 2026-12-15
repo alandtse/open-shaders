@@ -1291,6 +1291,15 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			lightColor *= SharedData::enbSettings.ParticleIntensity;
 #		endif
 	}
+#		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED)
+	else if (!isSkyObject && SharedData::physSkyData.enabled && !SharedData::InInterior && !SharedData::InMapMenu &&
+			 (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) &&
+			 !(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InReflection | Permutation::ExtraFlags::MenuItem)) &&
+			 (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor))
+	{
+		lightColor *= SharedData::postProcessingSettings.AdditiveEffectScale;
+	}
+#		endif
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 	else if (!isSkyObject && lightingInfluence > 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 	{

@@ -1041,7 +1041,8 @@ bool PostProcessing::IsPipelineRunning() const
 PostProcessing::PerFrame PostProcessing::GetCommonBufferData() const
 {
 	// Only Post Processing may advertise its linear, already-tonemapped output to consumers.
-	return { .DisableVanillaTonemapping = !globals::state->IsPostProcessingFallback() && globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing };
+	const bool active = !globals::state->IsPostProcessingFallback() && globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing;
+	return { .DisableVanillaTonemapping = active, .AdditiveEffectScale = active ? additiveEffectScale : 1.0f };
 }
 
 void PostProcessing::UpdateVanillaEffects(bool active)
@@ -1133,6 +1134,13 @@ void PostProcessing::Prepass()
 	const float aspect = Util::GetCameraAspectRatio();
 	const bool runnable = IsPipelineRunning() && !globals::state->IsMainOrLoadingMenuOpen();
 	cinematicCamera.Update(runnable, aspect);
+	additiveEffectScale = 1.0f;
+	auto* exposure = GetPipelineFeature<HistogramAutoExposure>(FeaturePipelineIndex::AutoExposure);
+	if (runnable && globals::features::linearLighting.IsLinearLightingActive() && !GetActivePhysicalCameraState() && exposure && exposure->HasActiveAdaptation()) {
+		// Undo metering attenuation in the gamma-encoded world target while preserving user compensation.
+		const float inverseMetering = exposure->GetExposureParameters().CompensationScale() / exposure->GetPreExposure();
+		additiveEffectScale = std::pow(std::max(1.0f, inverseMetering), 1.0f / kLegacySceneGamma);
+	}
 
 	// Update gameISData. GetRuntimeData() and GetVRRuntimeData() return
 	// differently-laid-out structs (VR_RUNTIME_DATA has two extra leading

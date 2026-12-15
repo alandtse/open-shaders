@@ -35,7 +35,8 @@ struct PostProcessing : Feature
 	struct alignas(16) PerFrame
 	{
 		uint DisableVanillaTonemapping = 0;
-		uint pad[3]{};
+		float AdditiveEffectScale = 1.0f;
+		uint pad[2]{};
 	};
 	static_assert(sizeof(PerFrame) == 16);
 
@@ -171,6 +172,7 @@ struct PostProcessing : Feature
 
 	BokehResources bokehResources;
 	CinematicCamera::Controller cinematicCamera;
+	float additiveEffectScale = 1.0f;
 
 	/// Current physical camera overrides, or null while inactive.
 	const CinematicCamera::PhysicalCameraState* GetActivePhysicalCameraState() const { return cinematicCamera.GetState(); }
