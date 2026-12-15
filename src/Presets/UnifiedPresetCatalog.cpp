@@ -753,7 +753,7 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		}
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
-		footprint["pipeline"] = pack.IsE11() ? "E11" : "CS";
+		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);
 		if (pack.source == SourceKind::UnifiedPack) {
 			const auto manifest = ReadPackManifest(pack.rootPath);
 			for (const auto& spec : SceneSettingsManager::kTransitionControlSpecs)
@@ -798,6 +798,7 @@ void UnifiedPresetCatalog::UpdatePackPipeline()
 			continue;
 		const bool scene = IsScenePackEnabled(pack.id);
 		if (scene && pack.hasEffects11 && pack.IsE11()) {
+			activePackId = pack.id;
 			mode = Mode::Effects11;
 			break;
 		}

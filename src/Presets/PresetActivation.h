@@ -48,6 +48,13 @@ namespace PresetActivation
 		return false;
 	}
 
+	/** @brief Claims a pipeline only for packs that supply it. */
+	inline void MarkPipeline(Footprint& footprint, bool usesEffects11, bool hasPostProcessing)
+	{
+		if (usesEffects11 || hasPostProcessing)
+			footprint["pipeline"] = usesEffects11 ? "E11" : "CS";
+	}
+
 	/** @brief Marks a shipped default pack as an alternative to the others, so only one of them is composed. */
 	inline void MarkDefaultAlternative(Footprint& footprint, const std::string& id)
 	{

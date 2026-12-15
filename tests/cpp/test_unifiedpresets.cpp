@@ -599,6 +599,24 @@ TEST_CASE("Only feature settings in baseline and scene payloads select a pipelin
 	REQUIRE_FALSE(HasFeatureSettings({ "Baseline/Example.json", {}, std::nullopt }, "Example"));
 }
 
+TEST_CASE("Scene packs without post processing can stay enabled alongside Effects 11", "[presets]")
+{
+	using namespace PresetActivation;
+	Candidate effects{ "legacy:effects11", {} };
+	MarkPipeline(effects.settings, true, false);
+	Candidate scene{ "Lighting", PresetContent::Describe("InteriorOnly/Pack_Example.json", { { "Amount", 1 } }) };
+	MarkPipeline(scene.settings, false, false);
+	REQUIRE_FALSE(Conflicts(scene.settings, effects.settings));
+
+	const std::vector<std::string> enabled{ scene.id, effects.id };
+	REQUIRE(Select({ scene, effects }, enabled, {}, false).enabled == enabled);
+	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).enabled == enabled);
+
+	MarkPipeline(scene.settings, false, true);
+	REQUIRE(Conflicts(scene.settings, effects.settings));
+	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).blocked.at(effects.id) == std::vector{ scene.id });
+}
+
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")
 {
 	using PresetContent::Describe;
