@@ -107,6 +107,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableParticleContactShadows,
 	SunLitHair,
 	SoftShadowScale,
+	TexelSizedSunShadows,
 	EnableParticleLights,
 	EnableParticleLightsCulling,
 	EnableParticleLightsDetection,
@@ -223,6 +224,12 @@ void LightLimitFix::DrawSettings()
 	if (Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
 			selectShadows ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		ShadowCasterManager::DrawSettings(settings.ShadowSettings, settings.SoftShadowScale);
+		if (globals::state->IsDeveloperMode()) {
+			ImGui::Checkbox(T("feature.light_limit_fix.texel_sized_sun_shadows", "Texel-Sized Sun Shadows"), &settings.TexelSizedSunShadows);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T("feature.light_limit_fix.texel_sized_sun_shadows_tooltip", "Experimental. Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface."));
+			}
+		}
 		Util::EndPillTabItem();
 	}
 
@@ -542,6 +549,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ContactShadowMinIntensity = sanitizeFloat(settings.ContactShadowMinIntensity, 0.0f, 1.0f);
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
+	perFrame.TexelSizedSunShadows = settings.TexelSizedSunShadows ? 1u : 0u;
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
 	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);

@@ -137,7 +137,8 @@ namespace SharedData
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		uint3 pad0;
+		uint TexelSizedSunShadows;
+		uint2 pad0;
 	};
 
 	struct WetnessEffectsSettings

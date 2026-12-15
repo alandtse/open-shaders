@@ -2472,6 +2472,8 @@
     "feature.light_limit_fix.sun_lit_hair": "Sun-Lit Hair",
     "feature.light_limit_fix.sun_lit_hair_tooltip": "Hair takes the directional shadow the deferred pass computed instead of the engine's forward lookup, so it is lit by the sun like the rest of the scene. Off keeps the engine's original hair shadowing, which can leave hair much darker.",
     "feature.light_limit_fix.suppressed_count": "  %zu suppressed",
+    "feature.light_limit_fix.texel_sized_sun_shadows": "Texel-Sized Sun Shadows",
+    "feature.light_limit_fix.texel_sized_sun_shadows_tooltip": "Experimental. Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface.",
     "feature.light_limit_fix.tile_class_counts": "Shadow resolution : %d full / %d half / %d quarter / %d eighth / %d sixteenth",
     "feature.light_limit_fix.tolerant_split_cache": "Keep Cached Shadows Across Flicker",
     "feature.light_limit_fix.tolerant_split_cache_tooltip": "Keeps a light's baked static shadow while the light only drifts a few\nunits or a few percent in radius (flame flicker), instead of rebaking\nit every time. Removes the static redraw work of flickering lights.",
