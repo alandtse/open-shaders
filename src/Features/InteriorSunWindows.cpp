@@ -509,7 +509,7 @@ namespace
 	bool DrawCascade(UINT index, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
 	{
 		auto& targets = globals::game::renderer->GetDepthStencilData().depthStencils;
-		if (target >= RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL || slice >= std::size(targets[target].views) || !targets[target].texture)
+		if (target >= UINT(Util::GetDepthStencilCount()) || slice >= std::size(targets[target].views) || !targets[target].texture)
 			return false;
 		winrt::com_ptr<ID3D11DepthStencilView> dsv;
 		globals::d3d::context->OMGetRenderTargets(0, nullptr, dsv.put());
