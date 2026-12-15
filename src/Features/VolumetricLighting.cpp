@@ -261,6 +261,9 @@ void VolumetricLighting::RenderAfterOpaqueVR() const
 
 	RE::RenderVolumetricLighting(&RE::GetVolumetricLightingDescriptor(), RE::Main::WorldRootCamera(), false);
 
+	// The engine pass leaves the main targets bound, which nulls their SRVs for the compute passes that follow
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+
 	std::ranges::copy(savedTargets, std::begin(renderTargets));
 	std::ranges::copy(savedTargetModes, std::begin(setRenderTargetMode));
 	depthStencil = savedDepthStencil;
