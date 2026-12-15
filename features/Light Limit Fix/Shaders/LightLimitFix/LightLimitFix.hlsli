@@ -144,11 +144,12 @@ namespace LightLimitFix
 	// Geometric normal for the texel-sized normal offset. Uses derivatives, so call it from uniform control flow.
 	float3 GetSunShadowNormal(float3 worldPosition)
 	{
+		float3 normal = 0.0;
 #if defined(PSHADER)
 		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows)
-			return PBR::GetThinSurfaceFaceNormal(worldPosition, -worldPosition, 0.0);
+			normal = PBR::GetThinSurfaceFaceNormal(worldPosition, -worldPosition, 0.0);
 #endif
-		return 0.0;
+		return normal;
 	}
 
 	// LLF has directional data only for cascades 0/1. The engine mask can be
