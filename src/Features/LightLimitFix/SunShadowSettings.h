@@ -4,11 +4,11 @@
 
 namespace LightLimitFixSunShadows
 {
-	/** @brief Experimental sun shadow lookup options. */
+	/** @brief Sun shadow lookup options. */
 	struct Settings
 	{
-		bool TexelSized = false;
-		bool SmoothEdges = false;
+		bool TexelSized = true;
+		bool SmoothEdges = true;
 	};
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, TexelSized, SmoothEdges)
 

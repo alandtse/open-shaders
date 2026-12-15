@@ -224,15 +224,14 @@ void LightLimitFix::DrawSettings()
 	if (Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
 			selectShadows ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		ShadowCasterManager::DrawSettings(settings.ShadowSettings, settings.SoftShadowScale);
-		if (globals::state->IsDeveloperMode()) {
-			ImGui::Checkbox(T("feature.light_limit_fix.texel_sized_sun_shadows", "Texel-Sized Sun Shadows"), &settings.SunShadows.TexelSized);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T("feature.light_limit_fix.texel_sized_sun_shadows_tooltip", "Experimental. Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface."));
-			}
-			ImGui::Checkbox(T("feature.light_limit_fix.smooth_sun_shadow_edges", "Smooth Sun Shadow Edges"), &settings.SunShadows.SmoothEdges);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T("feature.light_limit_fix.smooth_sun_shadow_edges_tooltip", "Experimental. Blends neighbouring shadow map pixels so sun shadow edges are smooth instead of stepped."));
-			}
+		ImGui::SeparatorText(T("feature.light_limit_fix.sun_shadows_header", "Sun Shadows"));
+		ImGui::Checkbox(T("feature.light_limit_fix.texel_sized_sun_shadows", "Texel-Sized Sun Shadows"), &settings.SunShadows.TexelSized);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.texel_sized_sun_shadows_tooltip", "Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface."));
+		}
+		ImGui::Checkbox(T("feature.light_limit_fix.smooth_sun_shadow_edges", "Smooth Sun Shadow Edges"), &settings.SunShadows.SmoothEdges);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.smooth_sun_shadow_edges_tooltip", "Blends neighbouring shadow map pixels so sun shadow edges are smooth instead of stepped."));
 		}
 		Util::EndPillTabItem();
 	}

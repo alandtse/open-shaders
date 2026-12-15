@@ -1,4 +1,4 @@
-// Unit tests for the experimental sun shadow options
+// Unit tests for the sun shadow options
 // (src/Features/LightLimitFix/SunShadowSettings.h).
 
 #include "Features/LightLimitFix/SunShadowSettings.h"
@@ -18,14 +18,14 @@ namespace
 	};
 }
 
-TEST_CASE("Sun shadow options are off by default", "[llf][sun-shadows]")
+TEST_CASE("Sun shadow options are on by default", "[llf][sun-shadows]")
 {
 	Flags flags;
 	LightLimitFixSunShadows::Apply(Settings{}, flags);
-	REQUIRE(flags.TexelSizedSunShadows == 0u);
-	REQUIRE(flags.SmoothSunShadowEdges == 0u);
-	REQUIRE_FALSE(nlohmann::json::object().get<Settings>().TexelSized);
-	REQUIRE_FALSE(nlohmann::json::object().get<Settings>().SmoothEdges);
+	REQUIRE(flags.TexelSizedSunShadows == 1u);
+	REQUIRE(flags.SmoothSunShadowEdges == 1u);
+	REQUIRE(nlohmann::json::object().get<Settings>().TexelSized);
+	REQUIRE(nlohmann::json::object().get<Settings>().SmoothEdges);
 }
 
 TEST_CASE("Sun shadow options persist and reach their own flags", "[llf][sun-shadows]")
