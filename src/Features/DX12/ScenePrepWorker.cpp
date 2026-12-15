@@ -13,6 +13,7 @@
 #include "RE/B/BSTriShape.h"
 #include "RE/G/GridCellArray.h"
 #include "RE/N/NiNode.h"
+#include "RE/N/NiSwitchNode.h"
 #include "RE/N/NiTimeController.h"
 #include "RE/T/TES.h"
 #include "RE/T/TESDataHandler.h"
@@ -207,6 +208,20 @@ namespace DX12
 
 		using CaptureCache = SceneCaptureMeshCache;
 
+		template <class Visit>
+		void ForEachDrawnChild(RE::NiNode& a_node, Visit&& a_visit)
+		{
+			const auto& children = a_node.GetChildren();
+			if (auto* switchNode = a_node.AsSwitchNode()) {
+				const auto active = switchNode->GetSwitchRuntimeData().index;
+				if (active >= 0 && static_cast<size_t>(active) < children.free_idx())
+					a_visit(children[static_cast<uint16_t>(active)].get());
+				return;
+			}
+			for (const auto& child : children)
+				a_visit(child.get());
+		}
+
 		void CaptureAttachedSubtree(
 			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
 		{
@@ -223,8 +238,9 @@ namespace DX12
 				return;
 			}
 			if (auto* node = a_obj->AsNode()) {
-				for (const auto& child : node->GetChildren())
-					CaptureAttachedSubtree(child.get(), a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache);
+				ForEachDrawnChild(*node, [&](RE::NiAVObject* a_child) {
+					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache);
+				});
 				return;
 			}
 			auto* geom = a_obj->AsGeometry();
@@ -354,8 +370,9 @@ namespace DX12
 			}
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
-				for (const auto& child : node->GetChildren())
-					WalkDemandModelSubtree(child.get(), currentTransform, a_shapeOrdinal, a_depth + 1, a_out);
+				ForEachDrawnChild(*node, [&](RE::NiAVObject* a_child) {
+					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out);
+				});
 				return;
 			}
 			auto* geom = a_obj->AsGeometry();
