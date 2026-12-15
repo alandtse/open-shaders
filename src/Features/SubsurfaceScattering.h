@@ -61,7 +61,7 @@ public:
 		float4 MeanFreePathBase;
 		float4 MeanFreePathHuman;
 		uint DispatchOrigin[2]{};
-		uint padOrigin[2]{};
+		uint DispatchExtent[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(BlurCB);
 
