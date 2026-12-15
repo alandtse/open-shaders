@@ -416,7 +416,12 @@ std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(std::string_vi
 	std::error_code ec;
 	if (path.empty() || path.is_absolute() || std::filesystem::exists(path, ec))
 		return path;
-	if (const auto packPath = PresetState::FindFirstExistingPayload(GetActivePackRoots(), path); !packPath.empty())
+	// The active pack wins, so a stacked pack cannot redirect a path the pipeline owner ships.
+	auto packRoots = GetPackRoots(activePackId);
+	for (auto& root : GetActivePackRoots())
+		if (std::ranges::find(packRoots, root) == packRoots.end())
+			packRoots.push_back(std::move(root));
+	if (const auto packPath = PresetState::FindFirstExistingPayload(packRoots, path); !packPath.empty())
 		return packPath;
 	return path;
 }
@@ -748,7 +753,7 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				else
 					pack.hasScenePipelineSettings = true;
 			}
-			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document))
+			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document, PresetContent::CanonicalFormKey))
 				footprint.try_emplace(key, value);
 		}
 		if (pack.hasEffects11)
@@ -1313,7 +1318,7 @@ try {
 		if (document->original == document->replacement)
 			continue;
 		const auto& [id, relative] = source;
-		const auto footprint = PresetContent::Describe(relative, document->replacement);
+		const auto footprint = PresetContent::Describe(relative, document->replacement, PresetContent::CanonicalFormKey);
 		for (const auto& other : enabledScenePackIds) {
 			const auto found = sceneFootprints.find(other);
 			if (other == id || found == sceneFootprints.end() || !PresetActivation::Conflicts(footprint, found->second))

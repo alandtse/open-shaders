@@ -74,8 +74,9 @@ namespace WindField
 		{
 			float gustScale = max(abs(tuning.gustScale), MinimumDivisor);
 			float frontAspectRatio = max(abs(tuning.frontAspectRatio), MinimumDivisor);
+			// The pattern axis is the crosswind turned back a quarter turn: a storm shift can turn the flow direction away from it.
 			float2 frontCoordinate = float2(
-				(dot(worldPosition.xy, field.direction.xy) - max(field.travelDistance, 0.0f)) / gustScale,
+				(dot(worldPosition.xy, float2(field.crosswind.y, -field.crosswind.x)) - max(field.travelDistance, 0.0f)) / gustScale,
 				dot(worldPosition.xy, field.crosswind.xy) / (gustScale * frontAspectRatio));
 			float distortionStrength = max(tuning.distortionStrength, 0.0f);
 			if (distortionStrength > 0.0f) {

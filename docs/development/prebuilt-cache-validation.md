@@ -94,9 +94,7 @@ Live profile mismatches are checked for every feature, without a feature-name
 allowlist. A future companion requirement absent from the build metadata must
 fail the live check until that metadata is updated.
 
-Horizon Fix adds `HORIZON_FIX` to Water permutations when its companion DLL is
-present. Enabling it changes the profile and appropriately fails the default
-cache reuse test. Terrain Helper's internal `enabled` flag instead gates texture
+Terrain Helper's internal `enabled` flag gates texture
 setup after looking up `LandscapeDefault`; it does not override `HasShaderDefine`
 or add `TERRAIN_HELPER` to cache keys. The suite checks that declaring a macro
 name alone does not inject that macro into compiled permutations.

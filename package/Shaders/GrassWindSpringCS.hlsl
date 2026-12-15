@@ -34,7 +34,13 @@ float CalculateAmbientFlutterWave(float2 worldPosition, WindField::Field windFie
 	float phase = (dot(worldPosition, windField.direction.xy) * GrassWindSpring::FlutterWaveScale -
 					  windField.travelDistance) *
 	              GrassWindSpring::FlutterWorldPhaseScale * frequency;
-	return GrassWind::CalculateFlutterWave(phase);
+	float wave = GrassWind::CalculateFlutterWave(phase);
+	[branch] if (GrassWindSpring::StormWave > 0.001f)
+	{
+		float stormWave = GrassWind::CalculateStormFlutterWave(phase + GrassWindSpring::StormPhase, GrassWindSpring::StormVariation);
+		wave = lerp(wave, stormWave, GrassWindSpring::StormWave);
+	}
+	return wave;
 }
 
 [numthreads(8, 8, 1)] void main(

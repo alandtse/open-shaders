@@ -33,8 +33,8 @@ int2 GetUnifiedWaterDepthRenderDimensions()
 
 bool IsUnifiedWaterRawDepthValid(float rawDepth)
 {
-#	if defined(HORIZON_FIX)
-	return WaterShallowSurface::IsSceneDepthValid(rawDepth, HorizonFix::EmptyDepthThreshold);
+#	if defined(EXTENDED_HORIZON)
+	return WaterShallowSurface::IsSceneDepthValid(rawDepth, ExtendedHorizon::Enabled() ? ExtendedHorizon::EmptyDepthThreshold : FrameBuffer::FarPlaneDepth());
 #	else
 	return WaterShallowSurface::IsSceneDepthValid(rawDepth, FrameBuffer::FarPlaneDepth());
 #	endif

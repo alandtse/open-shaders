@@ -322,10 +322,6 @@ void Deferred::PrepassPasses()
 	auto context = globals::d3d::context;
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
 
-	// Run any pending LoadingMenu scene-transition resets on this (render) thread before features
-	// iterate their caches, so the clear can't race the menu/Prepass iteration.
-	Feature::DrainSceneTransitions();
-
 	globals::features::viewAtmosphere.Prepare();
 	Feature::ForEachLoadedFeature("Prepass", [](Feature* feature) { feature->Prepass(); }, true);
 	Feature::ForEachLoadedFeature("PostPrepass", [](Feature* feature) { feature->PostPrepass(); }, true);
@@ -971,11 +967,14 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
-	static const bool hasPreShadowHooks = !Feature::GetPreShadowMapsHookFeatures().empty();
-	if (hasPreShadowHooks)
+	globals::state->DispatchSceneTransitions();
+	// Pair setup and cleanup even if the toggle changes during rendering.
+	const bool enabled = globals::shaderCache->IsEnabled();
+	if (enabled)
 		Feature::ApplyPreShadowMapsHooks();
 	func();
-	Feature::ApplyPostShadowMapsHooks();
+	if (enabled)
+		Feature::ApplyPostShadowMapsHooks();
 	globals::deferred->EarlyPrepasses();
 };
 
@@ -983,6 +982,7 @@ void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 {
 	CS_GPU_PASS("Deferred::World");
 	auto* const state = globals::state;
+	state->DispatchSceneTransitions();
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->inWorld = true;
 	state->worldRenderedThisFrame = true;

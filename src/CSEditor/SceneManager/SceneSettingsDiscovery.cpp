@@ -505,11 +505,15 @@ try {
 
 	// The files have landed, so a reload that throws past here must not report the export as failed.
 	try {
-		std::error_code activeEc;
-		const bool exportedIntoActivePack = std::filesystem::equivalent(targetRoot, GetActiveScenePackRoot(), activeEc);
-		if (exportScene && exportedIntoActivePack)
+		// Every enabled scene pack feeds the overwrite layer, not only the one that owns the pipeline.
+		const bool exportedIntoEnabledPack = std::ranges::any_of(UnifiedPresetCatalog::GetSingleton().GetActivePackRoots(),
+			[&](const std::filesystem::path& root) {
+				std::error_code enabledEc;
+				return std::filesystem::equivalent(targetRoot, root, enabledEc);
+			});
+		if (exportScene && exportedIntoEnabledPack)
 			ReloadOverwrites();
-		if (exportForms && exportedIntoActivePack) {
+		if (exportForms && exportedIntoEnabledPack) {
 			// The pack now supplies these values; loose copies would shadow it.
 			for (const auto& edit : formEdits) {
 				std::error_code removeEc;

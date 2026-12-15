@@ -6,6 +6,7 @@
 #include "Features/Wind/Trees/TreeWindPatcher.h"
 #include "Features/Wind/WindStorm.h"
 #include "Globals.h"
+#include "Utils/Game.h"
 #include "Utils/WeatherStorm.h"
 
 namespace
@@ -115,10 +116,17 @@ void Wind::Reset()
 	UpdateWindEffects(frameTime);
 	AdvanceWindHistory(frameTime);
 	UpdateWeatherWind();
+	UpdateStormShift();
 	const float3 fallbackDirection =
-		windFieldHasPreviousSample ? windFieldCurrent.direction : float3{ 1.0f, 0.0f, 0.0f };
+		windFieldHasPreviousSample ? WindField::GetPatternAxis(windFieldCurrent) : float3{ 1.0f, 0.0f, 0.0f };
 	const auto selectedWind = SelectWind(*this, ambientWindVelocity, fallbackDirection);
 	UpdateWindField(selectedWind.direction, selectedWind.speed, frameTime);
+	windCameraGust = 0.0f;
+	if (settings.precipitationGust > 0.0f && globals::game::shadowState) {
+		const auto eye = Util::GetAverageEyePosition();
+		windCameraGust = std::clamp(SampleWind(float3{ eye.x, eye.y, eye.z }).ambientGust, 0.0f, 1.0f);
+	}
+	AdvanceGrassStormPhase();
 	PublishWindState();
 }
 
@@ -169,8 +177,8 @@ void Wind::UpdateWindField(const float3& a_direction, float a_speed, float a_fra
 		windFieldHasPreviousSample = true;
 	} else {
 		constexpr float kOneDegreeDirectionChangeCosine = 0.9998477f;
-		const float directionDot = windFieldCurrent.direction.x * a_direction.x +
-		                           windFieldCurrent.direction.y * a_direction.y;
+		const float3 patternAxis = WindField::GetPatternAxis(windFieldCurrent);
+		const float directionDot = patternAxis.x * a_direction.x + patternAxis.y * a_direction.y;
 		if (!windFieldTransitionActive && directionDot < kOneDegreeDirectionChangeCosine) {
 			windFieldTransition = windFieldCurrent;
 			previousWindFieldTransition = previousWindFieldCurrent;
@@ -181,9 +189,11 @@ void Wind::UpdateWindField(const float3& a_direction, float a_speed, float a_fra
 		}
 	}
 	WindField::SetFieldSpeed(windFieldCurrent, a_speed);
+	ApplyStormShift(windFieldCurrent);
 	WindField::AdvanceField(windFieldCurrent, windFieldTravelDelta);
 	if (windFieldTransitionActive) {
 		WindField::SetFieldSpeed(windFieldTransition, a_speed);
+		ApplyStormShift(windFieldTransition);
 		WindField::AdvanceField(windFieldTransition, windFieldTravelDelta);
 		windFieldTransitionElapsed += a_frameTime;
 		const float configuredTransitionDuration = settings.windFieldDirectionTransitionDuration;
@@ -307,6 +317,20 @@ void Wind::PublishWindState() noexcept
 	publishedWindState.current = windFieldCurrent;
 	publishedWindState.transition = windFieldTransition;
 	publishedWindState.transitionBlend = windFieldTransitionBlend;
+	{
+		auto& precipitation = publishedWindState.precipitation;
+		const float3 axis = WindField::GetPatternAxis(windFieldCurrent);
+		const float cosine = std::cos(windShiftRaw.angle);
+		const float sine = std::sin(windShiftRaw.angle);
+		precipitation.shifts = windShiftActive;
+		precipitation.gustPush = settings.precipitationGust > 0.0f;
+		precipitation.precipitationGust = settings.precipitationGust;
+		precipitation.shiftAngle = windShiftRaw.angle;
+		precipitation.shiftSpeedScale = windShiftRaw.speedScale;
+		precipitation.shiftDirection = float2{ axis.x * cosine - axis.y * sine, axis.x * sine + axis.y * cosine };
+		precipitation.weatherSpeed = windWeatherSpeed;
+		precipitation.cameraGust = windCameraGust;
+	}
 	publishedWindState.transientCount = activeTransientWindImpulseCount;
 	std::copy_n(transientWindImpulses.begin(), activeTransientWindImpulseCount,
 		publishedWindState.transients.begin());

@@ -18,6 +18,7 @@ cbuffer LUTCB : register(b1)
 	uint InputGamut : packoffset(c0.w);
 	float3 InputMax : packoffset(c1.x);
 	int LutType : packoffset(c1.w);
+	float Strength : packoffset(c2.x);
 };
 
 // x -> y -> z
@@ -43,6 +44,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 	else TexLut.GetDimensions(dims.x, dims.y);
 
 	float3 color = TexColor[tid].rgb;
+	const float3 original = color;
 	[branch] if (LutType == 0)
 	{
 		float3 luminanceWeights = InputGamut == GamutACEScg ? AP1_RGB2Y : InputGamut == GamutRec2020 ? Rec2020_2_XYZ_MAT[1] :
@@ -101,6 +103,8 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 
 		color = biLerp(lutSamples, lerpFactors);
 	}
+
+	color = lerp(original, color, saturate(Strength));
 
 	return float4(color, 1);
 }

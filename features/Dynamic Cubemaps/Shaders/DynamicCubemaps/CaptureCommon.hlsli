@@ -2,8 +2,8 @@
 #define DYNAMIC_CUBEMAPS_CAPTURE_COMMON_HLSLI
 
 #include "Common/Color.hlsli"
+#include "Common/ExtendedHorizon.hlsli"
 #include "Common/FrameBuffer.hlsli"
-#include "Common/HorizonFix.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
 #include "Common/SharedData.hlsli"
@@ -76,7 +76,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 #endif
 	float depth = DepthTexture.Load(sampleTexel);
 	// The moon mask writes just inside the far plane and must still count as sky.
-	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > HorizonFix::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
+	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
 		return false;
 
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));
