@@ -2,6 +2,14 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace DX12
 {
@@ -59,4 +67,73 @@ namespace DX12
 		}
 		return false;
 	}
+
+	// Immutable residency lookup; topology is exact, equivalence keeps its tolerance. TopologyKey maps a shape to its key and names
+	// that key's Hash.
+	template <class Tiles, class TopologyKey, class Equivalent>
+	class PreparedShapeIndex
+	{
+		using Pointer = typename std::remove_cvref_t<decltype(std::declval<const Tiles&>()[0]->shapes)>::value_type;
+		using Shape = typename Pointer::element_type;
+		using Key = std::remove_cvref_t<std::invoke_result_t<TopologyKey, const Shape&>>;
+		// Each entry points at a shape pointer inside the tiles held here.
+		using Entries = std::unordered_multimap<Key, const Pointer*, typename TopologyKey::Hash>;
+		Tiles tiles;
+		mutable std::once_flag initialized;
+		mutable Entries entries;
+		mutable std::unordered_set<const Shape*> canonical;
+
+		void Build() const
+		{
+			std::call_once(initialized, [this] {
+				Entries built;
+				std::unordered_set<const Shape*> shapes;
+				std::unordered_set<uint64_t> seen;
+				for (const auto& tile : tiles) {
+					if (!tile)
+						continue;
+					for (const auto& prepared : tile->shapes) {
+						if (!prepared)
+							continue;
+						if (!prepared->identity || seen.insert(prepared->identity).second) {
+							built.emplace(TopologyKey{}(*prepared), &prepared);
+							shapes.insert(prepared.get());
+						}
+					}
+				}
+				entries = std::move(built);
+				canonical = std::move(shapes);
+			});
+		}
+
+	public:
+		explicit PreparedShapeIndex(const Tiles& resident) : tiles(resident) {}
+
+		// The prepared shape that covers this one, null when none does; nullopt permits the original scan on allocation failure,
+		// without changing coverage.
+		std::optional<Pointer> Find(const Shape& shape) const noexcept
+		{
+			try {
+				Build();
+				const auto [first, last] = entries.equal_range(TopologyKey{}(shape));
+				for (auto it = first; it != last; ++it)
+					if (Equivalent{}(**it->second, shape))
+						return *it->second;
+				return Pointer{};
+			} catch (...) {
+				return std::nullopt;
+			}
+		}
+
+		// Whether a shape Find returned for an earlier grid still stands in this one.
+		bool Holds(const Shape* prepared) const noexcept
+		{
+			try {
+				Build();
+				return canonical.contains(prepared);
+			} catch (...) {
+				return false;
+			}
+		}
+	};
 }

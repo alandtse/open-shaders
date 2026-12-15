@@ -24,9 +24,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -1339,6 +1341,59 @@ TEST_CASE("Prepared ownership ignores noncanonical duplicate identities", "[dx12
 	CHECK(DX12::SamePreparedShapes(tiles, metadataOnly));
 	metadataOnly[0]->shapes = { duplicate };
 	CHECK_FALSE(DX12::SamePreparedShapes(tiles, metadataOnly));
+}
+
+TEST_CASE("The prepared index finds the covering shape and tells when it is gone", "[dx12][geometry]")
+{
+	struct Shape
+	{
+		uint64_t identity;
+		int topology;
+		float value;
+	};
+	struct Tile
+	{
+		std::vector<std::shared_ptr<const Shape>> shapes;
+	};
+	struct TopologyKey
+	{
+		using Hash = std::hash<int>;
+		int operator()(const Shape& shape) const { return shape.topology; }
+	};
+	struct Equivalent
+	{
+		bool operator()(const Shape& a, const Shape& b) const { return DX12::EquivalentGeometryComponent(a.value, b.value); }
+	};
+	using Tiles = std::array<std::shared_ptr<const Tile>, 3>;
+	using Index = DX12::PreparedShapeIndex<Tiles, TopologyKey, Equivalent>;
+	const auto kept = std::make_shared<const Shape>(Shape{ 1, 7, 10.0f });
+	const auto duplicate = std::make_shared<const Shape>(Shape{ 1, 7, 20.0f });
+	const auto anonymous = std::make_shared<const Shape>(Shape{ 0, 7, 30.0f });
+	const auto otherTopology = std::make_shared<const Shape>(Shape{ 2, 8, 40.0f });
+	const Tiles tiles{ std::make_shared<const Tile>(Tile{ { kept, nullptr } }), nullptr,
+		std::make_shared<const Tile>(Tile{ { duplicate, anonymous, otherTopology } }) };
+	const Index index(tiles);
+
+	// Same topology and values within the tolerance: the prepared shape itself comes back.
+	CHECK(index.Find({ 9, 7, 10.005f }) == std::optional(kept));
+	CHECK(index.Find({ 9, 7, 30.0f }) == std::optional(anonymous));
+	// Another value, another topology, or a later copy of an identity already indexed covers nothing.
+	CHECK(index.Find({ 9, 7, 11.0f }) == std::optional(std::shared_ptr<const Shape>{}));
+	CHECK(index.Find({ 9, 8, 10.0f }) == std::optional(std::shared_ptr<const Shape>{}));
+	CHECK(index.Find(*duplicate) == std::optional(std::shared_ptr<const Shape>{}));
+
+	// The next revision: a cover still resident holds, one whose tile went does not, and neither does a null or a fresh equal copy.
+	const Tiles next{ tiles[0], nullptr, nullptr };
+	const Index later(next);
+	CHECK(later.Holds(kept.get()));
+	CHECK_FALSE(later.Holds(anonymous.get()));
+	CHECK_FALSE(later.Holds(nullptr));
+	const Shape copy = *kept;
+	CHECK_FALSE(later.Holds(&copy));
+	// No tiles: nothing is found and nothing holds.
+	const Index empty(Tiles{});
+	CHECK(empty.Find(*kept) == std::optional(std::shared_ptr<const Shape>{}));
+	CHECK_FALSE(empty.Holds(kept.get()));
 }
 
 TEST_CASE("Geometry equivalence rejects nonfinite components", "[dx12][geometry]")
