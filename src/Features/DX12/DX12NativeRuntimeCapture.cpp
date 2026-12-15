@@ -182,6 +182,7 @@ namespace DX12Native
 		const uint64_t stableKey = StableObjectKey(candidate);
 		const uint64_t objectKey = stableKey ? stableKey : id;
 		uint64_t admittedGeneration = 0;
+		std::weak_ptr<const DX12::Shape> covering;
 		{
 			std::scoped_lock lock(mutex);
 			if (closing)
@@ -247,7 +248,8 @@ namespace DX12Native
 			if (!metadata)
 				return;
 			try {
-				captured.try_emplace(objectKey);
+				if (const auto& record = captured.try_emplace(objectKey).first->second; record.identity == id && record.preparedRevision)
+					covering = record.covering;
 				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation };
 				MarkTracked(uintptr_t(candidate.objectIdentity));
 				pending.insert(objectKey);
@@ -267,7 +269,8 @@ namespace DX12Native
 			const auto scheduler = DX12::GetTaskScheduler();
 			if (!scheduler)
 				return;
-			DX12::PreparationMemoryReservation allocation(bytes + sizeof(Packet));
+			const bool recheck = !covering.expired();
+			DX12::PreparationMemoryReservation allocation((recheck ? 0 : bytes) + sizeof(Packet));
 			if (!allocation)
 				return;
 			Packet packet;
@@ -281,9 +284,14 @@ namespace DX12Native
 			packet.transform = candidate.transform;
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
-			packet.vertices.resize(static_cast<size_t>(vertexBytes));
-			std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
-			packet.indices.assign(candidate.indices, candidate.indices + indexCount);
+			packet.recheck = recheck;
+			if (recheck) {
+				packet.covering = std::move(covering);
+			} else {
+				packet.vertices.resize(static_cast<size_t>(vertexBytes));
+				std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
+				packet.indices.assign(candidate.indices, candidate.indices + indexCount);
+			}
 			packet.generation = admittedGeneration;
 			packet.objectKey = objectKey;
 			bool flush = false;
@@ -354,9 +362,11 @@ namespace DX12Native
 				if (result.keep) {
 					if (it->second.identity && (it->second.identity != identity || (!it->second.preparedRevision && result.preparedRevision)))
 						Invalidate();
-					it->second = { identity, result.preparedRevision };
+					it->second = { identity, result.preparedRevision, std::move(result.covering) };
 				} else if (!it->second.identity) {
 					captured.erase(it);
+				} else {
+					it->second.covering.reset();  // The next observation copies the shape.
 				}
 			}
 		}
@@ -370,6 +380,14 @@ namespace DX12Native
 			std::scoped_lock lock(mutex);
 			if (closing || packet.generation != generation)
 				return {};
+		}
+		if (packet.recheck) {
+			const auto covering = packet.covering.lock();
+			const auto grid = globals::features::dx12Resources().GetGrid();
+			if (!covering || !grid || !grid->preparedGeometry || grid->requested.front().scope != packet.sourceCenter.scope ||
+				!grid->preparedGeometry->Holds(covering.get()))
+				return {};
+			return { true, grid->preparedGeometryRevision, covering };
 		}
 		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
 													  uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
@@ -407,14 +425,15 @@ namespace DX12Native
 			grid->requested.front().scope != packet.sourceCenter.scope) {
 			return {};
 		}
-		const bool prepared = grid->preparedGeometryRevision && DX12::ContainsPreparedGeometry(*grid, *shape);
+		std::weak_ptr<const DX12::Shape> covering;
+		const bool prepared = grid->preparedGeometryRevision && DX12::ContainsPreparedGeometry(*grid, *shape, &covering);
 		// Serialize the final revision check with reset. The resource grid owns the immutable residency/geometry revision and its own publication lock.
 		std::scoped_lock lock(mutex);
 		if (closing || packet.generation != generation || canceled.contains(packet.objectKey))
 			return {};
 		if (prepared && globals::features::dx12Resources().RemoveRuntimeShape(packet.casterSource.geometry,
 							packet.sourceCenter.scope, grid->preparedGeometryRevision))
-			return { true, grid->preparedGeometryRevision };
+			return { true, grid->preparedGeometryRevision, std::move(covering) };
 		const auto publication = globals::features::dx12Resources().PublishRuntimeShape(
 			std::move(shape), packet.sourceCenter.scope);
 		const bool published = publication == DX12::RuntimeShapePublication::Published;

@@ -61,11 +61,14 @@ namespace DX12Native
 			uint32_t stride = 0, vertexCount = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
+			std::weak_ptr<const DX12::Shape> covering;  // Set: no points are copied, only asked whether this prepared shape still stands.
+			bool recheck = false;
 		};
 		struct CaptureResult
 		{
 			bool keep = false;
 			uint64_t preparedRevision = 0;
+			std::weak_ptr<const DX12::Shape> covering{};
 		};
 		CaptureResult Process(const Packet& packet);
 		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result) noexcept;
@@ -81,6 +84,7 @@ namespace DX12Native
 		struct CaptureRecord
 		{
 			uint64_t identity = 0, preparedRevision = 0;
+			std::weak_ptr<const DX12::Shape> covering{};  // The prepared shape that covers it.
 		};
 		std::unordered_map<uint64_t, CaptureRecord> captured;
 		std::unordered_set<uint64_t> pending, canceled;
