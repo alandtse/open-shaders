@@ -486,20 +486,6 @@ namespace Util
 		return { dispatchX, dispatchY };
 	}
 
-	void ScreenRect::Include(const ScreenRect& a_other)
-	{
-		if (a_other.Empty())
-			return;
-		if (Empty()) {
-			*this = a_other;
-			return;
-		}
-		left = std::min(left, a_other.left);
-		top = std::min(top, a_other.top);
-		right = std::max(right, a_other.right);
-		bottom = std::max(bottom, a_other.bottom);
-	}
-
 	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size, uint32_t a_eyeIndex)
 	{
 		const auto& frameBuffer = globals::game::frameBufferCached;

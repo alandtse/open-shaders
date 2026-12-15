@@ -229,10 +229,9 @@ float SubsurfaceScattering::GetDispatchPadding(float2 a_eyeSize) const
 	if (settings.SSMode != 0)
 		return 0.0f;
 
-	// SSSS_FOVY is horizontal and the blur steps in packed-target UV: x reach scales by the eye count, y by height/width
-	const float reachScale = std::max(static_cast<float>(Util::EyeCount()), a_eyeSize.y / a_eyeSize.x);
+	// SSSS_FOVY is horizontal and the blur steps in packed-target UV
 	const float blur = std::max(settings.BaseProfile.BlurRadius, settings.HumanProfile.BlurRadius);
-	return 2.0f * kKernelRange * blur * reachScale;
+	return Util::BlurReachPadding(kKernelRange, blur, Util::EyeCount(), a_eyeSize.x, a_eyeSize.y);
 }
 
 std::array<Util::ScreenRect, 2> SubsurfaceScattering::GetDispatchRects() const
@@ -251,10 +250,7 @@ std::array<Util::ScreenRect, 2> SubsurfaceScattering::GetDispatchRects() const
 			auto rect = Util::ProjectBoxToScreenRect({ sphere.center.x, sphere.center.y, sphere.center.z }, { radius, radius, radius }, eyeSize, eye);
 			if (rect.Empty())
 				continue;
-			const uint eyeStart = (uint)std::floor(eyeSize.x) * eye;
-			const uint eyeEnd = eye + 1 == eyeCount ? (uint)std::ceil(size.x) : (uint)std::floor(eyeSize.x) * (eye + 1);
-			rect.left += eyeStart;
-			rect.right = std::min(rect.right + eyeStart, eyeEnd);
+			rect = Util::PlaceRectInEye(rect, eyeSize.x, size.x, eye, eyeCount);
 			if (rect.Empty())
 				continue;
 			rects[eye].Include(rect);

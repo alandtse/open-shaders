@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Globals.h"
+#include "Utils/ScreenRect.h"
 
 /**
  @def GET_INSTANCE_MEMBER
@@ -361,21 +362,6 @@ namespace Util
 		uint y;
 	};
 	DispatchCount GetScreenDispatchCount(bool a_dynamic = true);
-
-	/** @brief Pixel rectangle with an inclusive minimum and an exclusive maximum. */
-	struct ScreenRect
-	{
-		uint left = 0;
-		uint top = 0;
-		uint right = 0;
-		uint bottom = 0;
-
-		[[nodiscard]] bool Empty() const { return right <= left || bottom <= top; }
-		[[nodiscard]] uint Width() const { return right - left; }
-		[[nodiscard]] uint Height() const { return bottom - top; }
-		/** @brief Grows to also cover a rectangle; empty rectangles are ignored. */
-		void Include(const ScreenRect& a_other);
-	};
 
 	/**
 	 * @brief Projects a world-space box to the pixel rectangle it covers, widened by one pixel.
