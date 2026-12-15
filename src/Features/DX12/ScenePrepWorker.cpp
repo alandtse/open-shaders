@@ -214,7 +214,7 @@ namespace DX12
 			const auto& children = a_node.GetChildren();
 			if (auto* switchNode = a_node.AsSwitchNode()) {
 				const auto active = switchNode->GetSwitchRuntimeData().index;
-				if (active >= 0 && static_cast<size_t>(active) < children.capacity())
+				if (active >= 0 && static_cast<size_t>(active) < children.free_idx())
 					a_visit(children[static_cast<uint16_t>(active)].get());
 				return;
 			}
