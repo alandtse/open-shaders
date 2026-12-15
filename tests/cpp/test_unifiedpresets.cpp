@@ -617,6 +617,27 @@ TEST_CASE("Scene packs without post processing can stay enabled alongside Effect
 	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).blocked.at(effects.id) == std::vector{ scene.id });
 }
 
+TEST_CASE("Enabled scene handoffs respect the active Effects 11 pack's choices", "[presets]")
+{
+	using nlohmann::json;
+	const json defaults{
+		{ "Lighting", { { "Aurora", true }, { "Fog", true } } },
+		{ "Effects", { { "Clouds", true } } },
+		{ "legacy:effects11", json::object() }
+	};
+	const json overrides{
+		{ "Effects", { { "Fog", false } } },
+		{ "Lighting", { { "Aurora", false } } }
+	};
+	const auto readDefaults = [&](const std::string& id) { return defaults.at(id); };
+	const std::vector<std::string> enabled{ "Effects", "Lighting" };
+	CHECK(PresetActivation::ResolveSceneControl(enabled, "Effects", overrides, readDefaults) ==
+		  json{ { "Aurora", true }, { "Fog", false }, { "Clouds", true } });
+	const std::vector<std::string> legacy{ "Lighting", "legacy:effects11" };
+	CHECK(PresetActivation::ResolveSceneControl(legacy, "legacy:effects11", overrides, readDefaults) == defaults.at("Lighting"));
+	CHECK(PresetActivation::ResolveSceneControl(std::span(legacy).last(1), "legacy:effects11", overrides, readDefaults).empty());
+}
+
 TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[presets]")
 {
 	using PresetContent::Describe;

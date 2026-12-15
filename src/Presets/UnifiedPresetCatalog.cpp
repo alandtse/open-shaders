@@ -1560,14 +1560,10 @@ void UnifiedPresetCatalog::EnableBaseline(const PackInfo& pack)
 
 void UnifiedPresetCatalog::LoadSceneControl() const
 {
-	const auto packRoot = GetActivePackRoot();
-	const auto manifest = packRoot.empty() ? json::object() : ReadPackManifest(packRoot);
-	auto sceneControl = manifest.value(kSceneControlKey, json::object());
-	if (!sceneControl.is_object())
-		sceneControl = json::object();
-	// The pack's choices are its defaults; the user's own win.
-	if (const auto overrides = sceneControlOverrides.find(activePackId); overrides != sceneControlOverrides.end())
-		sceneControl.update(*overrides);
+	const auto sceneControl = PresetActivation::ResolveSceneControl(enabledScenePackIds, activePackId, sceneControlOverrides, [&](const auto& id) {
+		const auto roots = GetPackRoots(id);
+		return roots.empty() ? json::object() : ReadPackManifest(roots.front()).value(kSceneControlKey, json::object());
+	});
 	for (auto* provider : GetProviders())
 		provider->ApplySceneControl(sceneControl);
 }
