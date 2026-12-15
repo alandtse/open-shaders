@@ -147,6 +147,11 @@ float4 SSSSBlurCS(
 
 		// Clamp to the DR-rendered region to avoid sampling outside it.
 		sampleCoord = FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR);
+#if defined(VR)
+		// The shared clamp ends the left eye on the seam, where point sampling reads the right eye's first texel.
+		if (texcoordNonDR.x < 0.5)
+			sampleCoord.x = min(sampleCoord.x, 0.5 * FrameBuffer::DynamicResolutionParams2.z - 0.5 * SharedData::BufferDim.z);
+#endif
 
 		float3 color = ColorTexture.SampleLevel(PointSampler, sampleCoord, 0).rgb;
 
