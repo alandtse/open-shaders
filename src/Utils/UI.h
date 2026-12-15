@@ -236,6 +236,8 @@ namespace Util
 	bool RoundedSelectable(const char* label, bool selected, ImGuiSelectableFlags flags = 0, const ImVec2& size = ImVec2(0, 0));
 	/** @brief Preserves native menu item shortcuts, checkmarks and navigation with a themed rounded highlight. */
 	bool RoundedMenuItem(const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true);
+	/** @brief Shows the formatted default and restores the exact float when selected. */
+	bool MenuItemResetFloat(const char* a_caption, float& a_value, float a_default, std::string_view a_defaultText, bool a_enabled = true);
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
