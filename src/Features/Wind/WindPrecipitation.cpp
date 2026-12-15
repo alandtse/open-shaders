@@ -68,8 +68,7 @@ Wind::PrecipitationWind Wind::GetPrecipitationWind() const noexcept
 
 std::function<void()> Wind::BeginPrecipitationPass(const RE::BSRenderPass* a_pass)
 {
-	// The cube emitters' layout is verified for flat Skyrim only.
-	if (REL::Module::IsVR() || !loaded || !a_pass || !a_pass->shader || !a_pass->shaderProperty ||
+	if (!loaded || !a_pass || !a_pass->shader || !a_pass->shaderProperty ||
 		a_pass->shader->shaderType.get() != RE::BSShader::Type::Particle)
 		return nullptr;
 	auto* state = globals::state;

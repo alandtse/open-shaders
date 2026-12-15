@@ -308,7 +308,7 @@ void Wind::DrawWindFieldSettings()
 			kPrecipitationGustMin, kPrecipitationGustMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("wind_precipitation_gust_tooltip"),
-				"How strongly gusts push snow and rain along the wind. 0 = off. Not in VR yet."));
+				"How strongly gusts push snow and rain along the wind. 0 = off."));
 		const auto& tuning = windFieldTuning;
 		ImGui::Text("Base advection %.2f units/s at wind speed 1.0, front aspect %.2f",
 			tuning.gustAdvectionBaseSpeed, tuning.frontAspectRatio);

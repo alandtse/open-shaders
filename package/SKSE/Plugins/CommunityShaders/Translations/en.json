@@ -7227,7 +7227,7 @@
     "feature.wind.wind_field_weather_wind": "Weather Wind",
     "feature.wind.wind_precipitation": "Snow and Rain",
     "feature.wind.wind_precipitation_gust": "Precipitation Gust",
-    "feature.wind.wind_precipitation_gust_tooltip": "How strongly gusts push snow and rain along the wind. 0 = off. Not in VR yet.",
+    "feature.wind.wind_precipitation_gust_tooltip": "How strongly gusts push snow and rain along the wind. 0 = off.",
     "feature.wind.wind_shifts": "Storm Wind Shifts",
     "feature.wind.wind_shifts_enable": "Enable Storm Wind Shifts",
     "feature.wind.wind_shifts_enable_tooltip": "In rain and windy snow the wind wanders, gusts sometimes turn it, and it briefly drops now and then. Grass, trees, snow and rain follow. Clear weather is unchanged.",
