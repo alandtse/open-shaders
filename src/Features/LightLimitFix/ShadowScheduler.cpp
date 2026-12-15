@@ -590,7 +590,9 @@ namespace ShadowCasterManager
 		bool bakePinned = false;  ///< baked from the rest origin of the Pinned flicker mode
 		RE::NiMatrix3 bakeRot{};  ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
-		float bakeInvProj[16]{};  ///< light-to-world matrix the static tile was baked with
+		float bakeInvProj[16]{};         ///< light-to-world matrix the static tile was baked with
+		DirectX::XMFLOAT4X4 bakeProj{};  ///< its inverse, world to light
+		RE::NiPoint3 bakeCameraPos{};    ///< where the shadow camera stood for both
 		bool bakeInvProjValid = false;
 		bool bakePoseValid = false;
 		uint8_t poseRebakes = 0;       ///< pose-drift rebakes inside the current window
@@ -2232,10 +2234,15 @@ namespace ShadowCasterManager
 		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
 			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
 			const auto* ni = light->light.get();
-			float liveProj[16], liveInv[16];
-			if (ni && GetLightProjection(light, liveProj, liveInv) &&
-				WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
-				return;
+			RE::NiPoint3 livePos;
+			if (ni && GetShadowCameraPos(light, livePos)) {
+				// The engine writes the light's own matrix only as it draws the map: here that one still has the last redraw's pose.
+				const auto back = st.bakeCameraPos - livePos;
+				DirectX::XMFLOAT4X4 liveProj;
+				DirectX::XMStoreFloat4x4(&liveProj, DirectX::XMMatrixTranslation(back.x, back.y, back.z) * DirectX::XMLoadFloat4x4(&st.bakeProj));
+				if (WarpStaticTileToLive(slot, st.bakeInvProj, &liveProj.m[0][0], st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
+					return;
+			}
 		}
 		CopyStaticTileToLive(slot, StaticDepthScale(light, st));
 	}
@@ -4845,8 +4852,8 @@ namespace ShadowCasterManager
 							// A skipped bake leaves the static tile blank: drop the slot's static cache and re-arm.
 							if (rendered) {
 								MarkSlotStaticRendered(i, st.pendingHash, st.bakeSawStatic);  // atlas slot = source of truth
-								float bakeProj[16];
-								st.bakeInvProjValid = GetLightProjection(e.Light, bakeProj, st.bakeInvProj);
+								st.bakeInvProjValid = GetLightProjection(e.Light, &st.bakeProj.m[0][0], st.bakeInvProj) &&
+								                      GetShadowCameraPos(e.Light, st.bakeCameraPos);
 								st.bakeEpoch = s_casterClassEpoch;
 								st.bakeStale = false;
 							} else
@@ -4903,8 +4910,12 @@ namespace ShadowCasterManager
 							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
-							if (!rendered && !compositeValid && !compositeKeepPrior)
-								InvalidateSlotTileContent(i);
+							if (!rendered && !compositeKeepPrior) {
+								if (compositeValid)
+									RefreshSlotBakeSnapshot(i);  // the seed moved the tile to this redraw's pose
+								else
+									InvalidateSlotTileContent(i);
+							}
 							// A movers-only frame (invalid seed) must not swap a staged promotion
 							// in: keep sampling the old complete tile until a seeded composite lands.
 							if (rendered && !compositeKeepPrior && composedContent) {
