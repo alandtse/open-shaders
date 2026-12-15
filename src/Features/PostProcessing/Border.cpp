@@ -93,8 +93,7 @@ void Border::ClearMotionVectorsForFrameGen()
 
 	auto context = globals::d3d::context;
 
-	float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
-	auto dynResDim = Util::ConvertToDynamic(screenSize, true);
+	auto dynResDim = Util::ConvertToDynamic(globals::state->screenSize, true);
 
 	BorderCB data = {
 		.BorderColor = float4(settings.BorderColor.x, settings.BorderColor.y, settings.BorderColor.z, settings.DepthThreshold),
