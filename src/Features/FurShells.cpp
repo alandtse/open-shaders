@@ -264,7 +264,7 @@ namespace
 	float GetFurPixels(float a_length, float a_distance)
 	{
 		const float projection = std::abs(Util::GetCameraData(0).projMat.m[1][1]);
-		const float height = Util::ConvertToDynamic({ 0.0f, globals::state->screenSize.y }).y;
+		const float height = Util::ConvertToDynamic({ 0.0f, globals::state->screenSize.y }, true).y;
 		const float pixels = a_length * 0.5f * height * projection / std::max(a_distance, 1.0f);
 		return std::isfinite(pixels) ? pixels : static_cast<float>(MaxShells) * PixelsPerShell;
 	}
