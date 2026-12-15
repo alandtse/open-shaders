@@ -1,5 +1,4 @@
 ﻿#include "InteriorSun.h"
-#include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "I18n/I18n.h"
 #include "InteriorSunOpenings.h"
 #include "State.h"
@@ -159,7 +158,6 @@ void InteriorSun::PostPostLoad()
 void InteriorSun::EarlyPrepass()
 {
 	isInteriorWithSun = IsInteriorWithSun(RE::TES::GetSingleton()->interiorCell);
-	ShadowmapRasterizerFix::worldDepthOffset.store(isInteriorWithSun ? settings.ShadowDepthOffset : 0.0f, std::memory_order_relaxed);
 	if (!isInteriorWithSun && !arraysCleared) {
 		ClearArrays();
 		currentCell = nullptr;

@@ -2,6 +2,7 @@
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
+#include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -688,6 +689,7 @@ void InteriorSun::PreShadowMaps()
 		windows.receiverBound = false;
 	}
 	auto cell = globals::game::tes->interiorCell;
+	ShadowmapRasterizerFix::worldDepthOffset.store(IsInteriorWithSun(cell) ? settings.ShadowDepthOffset : 0.0f, std::memory_order_relaxed);
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
 	if (windows.masks.empty() || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
