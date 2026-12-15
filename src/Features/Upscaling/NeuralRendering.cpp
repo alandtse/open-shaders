@@ -2350,8 +2350,8 @@ namespace
 			ImGui::PopID();
 			ImGui::TreePop();
 		}
-		if (tuning.materialStrength && !materialStrengthAvailable)
-			Util::Text::WrappedWarning("%s", T(TKEY("material_unavailable"), "Neural Rendering by material is unavailable this session, so the whole frame is processed. Check the log; restarting the game retries."));
+		if ((tuning.materialStrength || NR::MaterialStrength::HasStructureEdits(tuning.MaterialStrengths())) && !materialStrengthAvailable)
+			Util::Text::WrappedWarning("%s", T(TKEY("material_unavailable"), "Neural Rendering by material is unavailable this session, so the whole frame is processed. Check the log; Retry NR or restarting the game retries."));
 		if (ImGui::Checkbox(T(TKEY("material_map"), "Show Material Map"), &tuning.showMaterialMap))
 			changed = true;
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -2868,8 +2868,11 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			resetHistory = true;
 		}
 		auto& work = *impl;
-		if (retry)
+		if (retry) {
 			work.peripheralResourcesFailed = false;
+			work.materialStrengthDegraded = work.materialCompositeDegraded = false;
+			materialStrengthRejected.store(false, std::memory_order_relaxed);
+		}
 		const auto selected = diagnostics.Selected();
 		diagnostic.options = selected.options;
 		if (diagnostic.options != work.lastDiagnosticOptions) {
