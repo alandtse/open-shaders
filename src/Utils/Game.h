@@ -381,10 +381,11 @@ namespace Util
 	 * @brief Projects a world-space box to the pixel rectangle it covers, widened by one pixel.
 	 * @param a_center Box center in world space.
 	 * @param a_halfExtent Box half extents in world space.
-	 * @param a_size Target size in pixels; a fractional size is clamped to its ceiling.
+	 * @param a_size Target size in pixels; a fractional size is clamped to its ceiling. On VR, the size of one eye.
+	 * @param a_eyeIndex Eye whose camera projects the box; the rectangle is relative to that eye's own view.
 	 * @return The clamped rectangle, empty when the box is outside the view, or the whole target when it crosses the eye plane.
 	 */
-	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size);
+	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size, uint32_t a_eyeIndex = 0);
 
 	/**
 	 * @brief Checks if dynamic resolution is currently enabled.
