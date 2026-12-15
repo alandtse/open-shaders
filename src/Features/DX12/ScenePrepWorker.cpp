@@ -210,8 +210,13 @@ namespace DX12
 		void CaptureAttachedSubtree(
 			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache)
 		{
-			if (a_request.captureBudgetExceeded || !a_obj || a_depth > kMaxSceneGraphDepth || a_obj->GetAppCulled())
+			if (a_request.captureBudgetExceeded || !a_obj || a_obj->GetAppCulled())
 				return;
+			if (a_depth > kMaxSceneGraphDepth) {
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "scene graph depth limit exceeded");
+				AddMissingShape(a_request.missingShapes, a_nifPath);
+				return;
+			}
 			if (a_obj->GetControllers() != nullptr) {
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, "controlled scene subtree");
 				AddMissingShape(a_request.missingShapes, a_nifPath);
@@ -333,8 +338,14 @@ namespace DX12
 			RE::NiAVObject* a_obj, const AffineTransform& a_parentTransform, uint32_t& a_shapeOrdinal,
 			uint32_t a_depth, CachedModelExtraction& a_out)
 		{
-			if (!a_obj || a_depth > kMaxSceneGraphDepth || a_obj->GetAppCulled())
+			if (!a_obj || a_obj->GetAppCulled())
 				return;
+			if (a_depth > kMaxSceneGraphDepth) {
+				uint32_t ignored = 0;
+				RecordRejection(a_out.rejections, ignored, "scene graph depth limit exceeded");
+				++a_out.missing;
+				return;
+			}
 			if (a_obj->GetControllers() != nullptr) {
 				uint32_t ignored = 0;
 				RecordRejection(a_out.rejections, ignored, "controlled scene subtree");
