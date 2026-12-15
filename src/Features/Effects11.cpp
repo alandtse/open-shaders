@@ -16,6 +16,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "IBL.h"
+#include "InteriorSun.h"
 #include "LODShadows.h"
 #include "Menu.h"
 #include "Menu/HomePageRenderer.h"
@@ -1009,7 +1010,8 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 
 	float rawSunMean = 0.0f;
 	float sunGradingRatio = 1.0f;
-	{
+	const auto* tes = globals::game::tes;
+	if (!globals::features::interiorSun.loaded || !tes || !InteriorSun::IsInteriorWithSun(tes->interiorCell)) {
 		auto& dirLightColor = a_colors[(uint)RE::TESWeather::ColorTypes::kSunlight];
 
 		auto dirLightColorF3 = NiToF3(dirLightColor);
