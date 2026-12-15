@@ -241,8 +241,8 @@ std::array<Util::ScreenRect, 2> SubsurfaceScattering::GetDispatchRects() const
 	if (skinBounds.fullScreen)
 		return { Util::ScreenRect{ 0, 0, (uint)std::ceil(size.x), (uint)std::ceil(size.y) }, Util::ScreenRect{} };
 
-	const uint eyeCount = globals::game::isVR ? 2 : 1;
-	const float2 eyeSize{ size.x / (float)eyeCount, size.y };
+	const uint eyeCount = Util::EyeCount();
+	const float2 eyeSize{ Util::EyeWidth(size.x), size.y };
 	const float pad = GetDispatchPadding(eyeSize);
 	std::array<Util::ScreenRect, 2> rects{};
 	for (uint eye = 0; eye < eyeCount; ++eye) {
