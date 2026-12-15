@@ -57,9 +57,6 @@ public:
 
 	Settings settings;
 
-	/** Developer A/B switch, never saved: VR window shadows read the old per-pass view slot. */
-	bool useLegacyVRShadowView = false;
-
 	std::atomic<bool> isInteriorWithSun = false;
 
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */

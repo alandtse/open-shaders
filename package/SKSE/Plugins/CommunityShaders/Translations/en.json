@@ -1976,8 +1976,6 @@
     "feature.interior_sun.key_feature_2": "Utilizes existing sun, moon, and weather systems",
     "feature.interior_sun.key_feature_3": "Includes an option to force double-sided rendering for unprepared interiors",
     "feature.interior_sun.key_feature_4": "Fixes geometry culling issues that cause light leakage",
-    "feature.interior_sun.legacy_vr_shadow_view": "Legacy VR Window Shadow View",
-    "feature.interior_sun.legacy_vr_shadow_view_tooltip": "For testing only. Restores the old behaviour, where window shadows drawn with moving objects use the wrong view.",
     "feature.interior_sun.light_intensity": "Light Intensity",
     "feature.interior_sun.maximum_opening_width": "Max Opening Width",
     "feature.interior_sun.maximum_opening_width_tooltip": "Set a width in game units to admit gaps between opposing edges, such as roof boards. Zero uses the entire enclosed opening.",

@@ -555,7 +555,7 @@ namespace
 					if (descriptor.camera[pass].get() != camera)
 						continue;
 					// Shadow cameras are single-view: both caster passes fill view slot 0, not one slot per eye.
-					const UINT view = globals::features::interiorSun.useLegacyVRShadowView ? pass : 0;
+					constexpr UINT view = 0;
 					const auto viewData = Util::GetCameraData(view);
 					const auto posAdjust = Util::GetEyePosition(view);
 					if (DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, viewData, posAdjust) ||
