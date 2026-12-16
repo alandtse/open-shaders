@@ -1,6 +1,6 @@
 #ifndef NATIVE_SHADOW_RT_HLSLI
 #define NATIVE_SHADOW_RT_HLSLI
-#include "NativeShadowVisibilityABI.hlsli"
+#include "Common/NativeShadowVisibilityABI.hlsli"
 #ifdef __cplusplus
 namespace DX12Native
 {

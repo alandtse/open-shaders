@@ -919,7 +919,6 @@ void DX12Resources::DataLoaded()
 {
 	if (!IsActive())
 		return;
-	Feature::RegisterSceneTransitionEvents();
 	if (globals::game::player)
 		globals::game::player->AsPositionPlayerEventSource()->AddEventSink(this);
 	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
