@@ -753,7 +753,7 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		}
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
-		footprint["pipeline"] = pack.IsE11() ? "E11" : "CS";
+		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);
 		if (pack.source == SourceKind::UnifiedPack) {
 			const auto manifest = ReadPackManifest(pack.rootPath);
 			for (const auto& spec : SceneSettingsManager::kTransitionControlSpecs)
@@ -798,6 +798,7 @@ void UnifiedPresetCatalog::UpdatePackPipeline()
 			continue;
 		const bool scene = IsScenePackEnabled(pack.id);
 		if (scene && pack.hasEffects11 && pack.IsE11()) {
+			activePackId = pack.id;
 			mode = Mode::Effects11;
 			break;
 		}
@@ -1559,14 +1560,10 @@ void UnifiedPresetCatalog::EnableBaseline(const PackInfo& pack)
 
 void UnifiedPresetCatalog::LoadSceneControl() const
 {
-	const auto packRoot = GetActivePackRoot();
-	const auto manifest = packRoot.empty() ? json::object() : ReadPackManifest(packRoot);
-	auto sceneControl = manifest.value(kSceneControlKey, json::object());
-	if (!sceneControl.is_object())
-		sceneControl = json::object();
-	// The pack's choices are its defaults; the user's own win.
-	if (const auto overrides = sceneControlOverrides.find(activePackId); overrides != sceneControlOverrides.end())
-		sceneControl.update(*overrides);
+	const auto sceneControl = PresetActivation::ResolveSceneControl(enabledScenePackIds, activePackId, sceneControlOverrides, [&](const auto& id) {
+		const auto roots = GetPackRoots(id);
+		return roots.empty() ? json::object() : ReadPackManifest(roots.front()).value(kSceneControlKey, json::object());
+	});
 	for (auto* provider : GetProviders())
 		provider->ApplySceneControl(sceneControl);
 }

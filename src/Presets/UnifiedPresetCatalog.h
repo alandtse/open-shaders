@@ -238,8 +238,7 @@ public:
 	 *  @return False when the pack is absent, is already at that end, or the new order could not be saved. */
 	bool MoveBaseline(const std::string& id, bool raise);
 
-	/** @brief Sets provider handoff flags from the active pack's manifest sceneControl, overlaid with the
-	 *  user's choices for that pack; no active pack hands nothing off. */
+	/** @brief Applies enabled packs' handoff defaults with the user's active pack choices on top. */
 	void LoadSceneControl() const;
 	/** @brief Updates a provider handoff choice, restoring it if persistence fails. */
 	bool SetSceneControl(const std::string& featureShortName, bool handedOff);
