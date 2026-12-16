@@ -24,6 +24,7 @@
 #include "Features/TerrainBlending.h"
 #include "Features/Upscaling.h"
 #include "Features/VR.h"
+#include "Features/VolumetricLighting.h"
 #include "Features/Wind/Wind.h"
 #include "Utils/ActiveClusteredLighting.h"
 
@@ -449,6 +450,8 @@ void Deferred::DeferredPasses()
 	// dynamic-resolution-sized copy here left it stale and caused hard water intersections.
 	context->CopyResource(Util::AsReal(finalDepthCopy.texture), Util::AsReal(depth.texture));
 	sceneDepthFinal = true;
+	if (auto& volumetricLighting = globals::features::volumetricLighting; volumetricLighting.loaded)
+		volumetricLighting.RenderAfterOpaqueVR();
 	auto reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];

@@ -1,5 +1,6 @@
 #include "VolumetricLighting.h"
 
+#include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "InteriorSun.h"
 #include "PhysicalSky.h"
@@ -141,10 +142,8 @@ void VolumetricLighting::PostPostLoad()
 		REL::safe_fill(address, REL::NOP, 7);
 		stl::write_thunk_call<CopyResource>(address);
 
-		// Skip volumetric lighting rendering
+		// Skip the engine's volumetric lighting call; RenderAfterOpaqueVR replaces it so the camera matches the scene
 		REL::safe_write(REL::RelocationID(35560, 0).address() + REL::Relocate(0x254, 0), &REL::JMP8, 1);
-		// Move it to render after depth to ensure camera matches rest of scene
-		stl::write_thunk_call<RenderDepth>(REL::RelocationID(35560, 0).address() + REL::Relocate(0x2EE, 0));
 	}
 
 	static_assert(sizeof(TextureSize) == 12);
@@ -236,11 +235,41 @@ void VolumetricLighting::SetVLQuality(const uint32_t quality)
 	RE::SetVolumetricLightingQuality(RE::GetVolumetricLightingDescriptor(), std::clamp<uint32_t>(quality, 0, 2));
 }
 
-void VolumetricLighting::RenderDepth::thunk()
+void VolumetricLighting::RenderAfterOpaqueVR() const
 {
-	func();
-	if (globals::game::bEnableVolumetricLighting && *globals::game::bEnableVolumetricLighting)
-		RE::RenderVolumetricLighting(&RE::GetVolumetricLightingDescriptor(), RE::Main::WorldRootCamera(), false);
+	if (!globals::game::isVR || !globals::game::bEnableVolumetricLighting || !*globals::game::bEnableVolumetricLighting)
+		return;
+
+	CS_GPU_PASS("VolumetricLighting::RenderAfterOpaqueVR");
+
+	auto shadowState = globals::game::shadowState;
+	GET_INSTANCE_MEMBER(renderTargets, shadowState)
+	GET_INSTANCE_MEMBER(setRenderTargetMode, shadowState)
+	GET_INSTANCE_MEMBER(depthStencil, shadowState)
+	GET_INSTANCE_MEMBER(depthStencilSlice, shadowState)
+	GET_INSTANCE_MEMBER(setDepthStencilMode, shadowState)
+	GET_INSTANCE_MEMBER(stateUpdateFlags, shadowState)
+
+	// The engine pass leaves no depth target selected, so without this restore the next depth clear crashes
+	std::array<RE::RENDER_TARGET, 8> savedTargets{};
+	std::array<RE::BSGraphics::SetRenderTargetMode, 8> savedTargetModes{};
+	std::ranges::copy(renderTargets, savedTargets.begin());
+	std::ranges::copy(setRenderTargetMode, savedTargetModes.begin());
+	const auto savedDepthStencil = depthStencil;
+	const auto savedDepthStencilSlice = depthStencilSlice;
+	const auto savedDepthStencilMode = setDepthStencilMode;
+
+	RE::RenderVolumetricLighting(&RE::GetVolumetricLightingDescriptor(), RE::Main::WorldRootCamera(), false);
+
+	// The engine pass leaves the main targets bound, which nulls their SRVs for the compute passes that follow
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+
+	std::ranges::copy(savedTargets, std::begin(renderTargets));
+	std::ranges::copy(savedTargetModes, std::begin(setRenderTargetMode));
+	depthStencil = savedDepthStencil;
+	depthStencilSlice = savedDepthStencilSlice;
+	setDepthStencilMode = savedDepthStencilMode;
+	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 }
 
 RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view& name, const std::string_view& fileName, RE::BSComputeShader* computeShader)
