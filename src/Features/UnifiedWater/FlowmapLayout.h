@@ -36,7 +36,7 @@ namespace WaterFlowmapLayout
 	{
 		constexpr std::string_view prefix = "Tamriel-Flowmap.";
 		constexpr std::string_view suffix = ".dds";
-		if (!name.starts_with(prefix) || !name.ends_with(suffix))
+		if (name.size() <= prefix.size() + suffix.size() || !name.starts_with(prefix) || !name.ends_with(suffix))
 			return std::nullopt;
 
 		const auto* cursor = name.data() + prefix.size();

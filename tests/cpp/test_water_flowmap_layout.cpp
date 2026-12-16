@@ -13,6 +13,8 @@ TEST_CASE("Only bounded generated atlas filenames are eligible for loading or cl
 	CHECK(layout->offsetX == 21);
 	CHECK(layout->offsetY == -4);
 	CHECK(ParseFilename("Tamriel-Flowmap.64.53.21.-4.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap..dds", 256));
 	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.-4.backup.dds", 256));
 	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.-4.0123456789ABCDEG.dds", 256));
 	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.dds", 256));
