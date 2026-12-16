@@ -45,6 +45,8 @@ void Wind::SanitizeGrassWindSettings(Settings& a_settings)
 	a_settings.grassWindFlutterGustInfluence = Util::ClampFinite(a_settings.grassWindFlutterGustInfluence, kGrassWindFlutterGustInfluenceMin, kGrassWindFlutterGustInfluenceMax, defaults.grassWindFlutterGustInfluence);
 	a_settings.grassWindFlutterWaveScale = Util::ClampFinite(a_settings.grassWindFlutterWaveScale, kGrassWindFlutterWaveScaleMin, kGrassWindFlutterWaveScaleMax, defaults.grassWindFlutterWaveScale);
 	a_settings.grassWindStormRipple = Util::ClampFinite(a_settings.grassWindStormRipple, kGrassWindStormRippleMin, kGrassWindStormRippleMax, defaults.grassWindStormRipple);
+	a_settings.grassWindStormWaveSpeed = Util::ClampFinite(a_settings.grassWindStormWaveSpeed, kGrassWindStormWaveSpeedMin, kGrassWindStormWaveSpeedMax, defaults.grassWindStormWaveSpeed);
+	a_settings.grassWindStormWaveVariation = Util::ClampFinite(a_settings.grassWindStormWaveVariation, kGrassWindStormWaveVariationMin, kGrassWindStormWaveVariationMax, defaults.grassWindStormWaveVariation);
 	for (uint32_t index = 0; index < a_settings.grassWindFlutterAmplitudeResponse.size(); ++index)
 		a_settings.grassWindFlutterAmplitudeResponse[index] = Util::ClampFinite(
 			a_settings.grassWindFlutterAmplitudeResponse[index], kGrassWindFlutterAmplitudeResponseMin, kGrassWindFlutterAmplitudeResponseMax,
@@ -75,5 +77,7 @@ void Wind::ResetGrassWindSettings()
 	settings.grassWindFlutterGustInfluence = defaults.grassWindFlutterGustInfluence;
 	settings.grassWindFlutterWaveScale = defaults.grassWindFlutterWaveScale;
 	settings.grassWindStormRipple = defaults.grassWindStormRipple;
+	settings.grassWindStormWaveSpeed = defaults.grassWindStormWaveSpeed;
+	settings.grassWindStormWaveVariation = defaults.grassWindStormWaveVariation;
 	settings.grassWindFlutterAmplitudeResponse = defaults.grassWindFlutterAmplitudeResponse;
 }

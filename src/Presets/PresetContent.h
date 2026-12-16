@@ -2,6 +2,7 @@
 
 #include "BaselineManager.h"
 #include "PresetActivation.h"
+#include "Utils/SceneBlend.h"
 #include "Utils/SettingsPatch.h"
 
 #include <cmath>
@@ -228,40 +229,67 @@ namespace PresetContent
 		return false;
 	}
 
-	/** @brief Flattens setting objects while keeping arrays and scalar values indivisible. */
-	inline void CollectValues(const nlohmann::json& values, const std::string& prefix, PresetActivation::Footprint& result, bool root = true)
+	inline constexpr size_t kMaxDocumentDepth = 32;
+
+	/** @brief Flattens setting objects while keeping arrays and scalar values indivisible, and state blends too when atomicBlends. */
+	inline void CollectValues(const nlohmann::json& values, const std::string& prefix, PresetActivation::Footprint& result,
+		bool root = true, bool atomicBlends = false, size_t depth = 0)
 	{
-		if (!values.is_object()) {
+		if (!values.is_object() || (atomicBlends && !root && SceneBlend::IsValid(values))) {
 			result[prefix] = values;
 			return;
 		}
+		if (depth >= kMaxDocumentDepth)
+			return;
 		for (const auto& [key, value] : values.items())
 			if (!root || !key.starts_with('_')) {
 				nlohmann::json::json_pointer pointer;
 				pointer /= key;
-				CollectValues(value, prefix + pointer.to_string(), result, false);
+				CollectValues(value, prefix + pointer.to_string(), result, false, atomicBlends, depth + 1);
 			}
 	}
 
+	/** @brief A form key spelled the way scene discovery keys its context, so equivalent spellings share addresses. */
+	std::string CanonicalFormKey(const std::string& formKey);
+
+	/** @brief Maps a form key folder to its canonical spelling. */
+	using FormKeyCanonicalizer = std::string (*)(const std::string&);
+
+	/** @brief The lowercase address of the first count folders of a scene file, with its Weather or Locations form folder re-spelled by canonicalize. */
+	inline std::string SceneContextKey(const std::filesystem::path& folders, size_t count, FormKeyCanonicalizer canonicalize)
+	{
+		std::vector<std::string> parts;
+		for (const auto& part : folders)
+			parts.push_back(Util::PathToUtf8(part));
+		if (canonicalize && parts.size() > 1 && (parts[0] == "Weather" || parts[0] == "Locations"))
+			parts[1] = canonicalize(parts[1]);
+		std::string key;
+		for (size_t index = 0; index < std::min(count, parts.size()); ++index)
+			key += (index ? "/" : "") + parts[index];
+		return Util::ToLowerAscii(key);
+	}
+
 	/** @brief Returns the exact setting and record addresses a native payload supplies. */
-	inline PresetActivation::Footprint Describe(const std::filesystem::path& relative, const nlohmann::json& document)
+	inline PresetActivation::Footprint Describe(const std::filesystem::path& relative, const nlohmann::json& document,
+		FormKeyCanonicalizer canonicalize = nullptr)
 	{
 		PresetActivation::Footprint result;
 		if (!document.is_object() || relative.empty() || relative.has_root_path())
 			return result;
 		const auto first = Util::PathToUtf8(*relative.begin());
 		if (first == "Baseline")
-			CollectValues(document, "base/" + Util::PathToUtf8(relative.stem()), result);
+			CollectValues(document, "base/" + Util::PathToUtf8(relative.stem()), result, true, true);
 		else if (first == "Forms")
 			result["record/" + PathKey(relative)] = document;
 		else if (IsSceneFile(relative)) {
 			const auto featureName = SceneFeatureName(relative, document);
 			if (featureName.empty())
 				return result;
-			const auto context = PathKey(relative.parent_path());
+			const auto folders = relative.parent_path();
+			const auto context = SceneContextKey(folders, std::string::npos, canonicalize);
 			const auto metadata = document.find("_metadata");
 			PresetActivation::Footprint values;
-			CollectValues(document, "", values);
+			CollectValues(document, "", values, true, true);
 			for (const auto& [path, value] : values) {
 				nlohmann::json state{ { "value", value }, { "deleted", false }, { "transition", nullptr } };
 				if (metadata != document.end() && metadata->is_object()) {
@@ -275,12 +303,11 @@ namespace PresetContent
 				result["scene/" + context + "/" + featureName + path] = std::move(state);
 			}
 			if (metadata != document.end() && metadata->is_object()) {
-				auto owner = relative.parent_path();
-				if ((first == "Weather" || first == "Locations") && std::distance(owner.begin(), owner.end()) > 2)
-					owner = owner.parent_path();
+				const auto depth = static_cast<size_t>(std::distance(folders.begin(), folders.end()));
+				const auto owner = SceneContextKey(folders, (first == "Weather" || first == "Locations") && depth > 2 ? depth - 1 : depth, canonicalize);
 				for (const auto key : { "timeOfDayEnabled", "targetType" })
 					if (metadata->contains(key))
-						result["context/" + PathKey(owner) + "/" + key] = metadata->at(key);
+						result["context/" + owner + "/" + key] = metadata->at(key);
 			}
 		}
 		return result;

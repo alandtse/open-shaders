@@ -46,6 +46,10 @@ namespace GrassWindSpring
 		float TransientResponseRadians;
 		float TransientFlutterHalfLife;
 		float AmbientRippleScale;
+		// Storm waves: weight 0-1 and irregularity 0-1, and the extra wave phase of the ambient wave.
+		float StormWave;
+		float StormVariation;
+		float StormPhase;
 	};
 
 	float EvaluateFlutterAmplitudeMultiplier(float windSpeed)

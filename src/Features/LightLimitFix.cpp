@@ -715,7 +715,7 @@ void LightLimitFix::Reset()
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
-	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
+	// cell. Dispatched on the render thread (State::DispatchSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
 		particleLighting.ClearEmitters();
@@ -1142,7 +1142,7 @@ void LightLimitFix::DataLoaded()
 
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
-	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || ShadowMeshExclusions::ShouldSkip(a_pass);
+	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || (globals::shaderCache->IsEnabled() && ShadowMeshExclusions::ShouldSkip(a_pass));
 }
 
 void LightLimitFix::RegisterUxActions()

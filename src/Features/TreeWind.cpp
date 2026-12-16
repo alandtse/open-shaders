@@ -343,6 +343,8 @@ void TreeWind::Reset()
 	// per-draw work; both buffers then read as off, whatever is still bound at VS b8.
 	swayActive = settings.Enabled && !globals::state->isMapMenuOpen;
 	prepareModdedCrowns.store(canStreamWeights && swayActive && settings.TreeModSupport, std::memory_order_relaxed);
+	boundWindCB = nullptr;
+	boundBendWeights = nullptr;
 
 	WindCB data{};
 	data.Wind = float4{ static_cast<float>(phase), static_cast<float>(prevPhase), windSpeed, windAngle };
@@ -373,19 +375,31 @@ void TreeWind::SetShaderResources(ID3D11DeviceContext* a_context)
 		return;
 
 	const auto type = shader->shaderType.get();
+	ID3D11Buffer* buffer = nullptr;
 	// Standard tree LOD draws only trees, and sways from its instance data without bend data
 	if (type == RE::BSShader::Type::DistantTree) {
-		ID3D11Buffer* buffer = windOnCB->CB();
-		a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
+		buffer = windOnCB->CB();
+	} else if (type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Utility) {
+		buffer = drawBendWeights ? windOnCB->CB() : windOffCB->CB();
+		// A draw without bend data reads the off buffer and never samples its data slot, so the last bend data can stay
+		if (drawBendWeights && drawBendWeights != boundBendWeights) {
+			a_context->VSSetShaderResources(kWindVertexDataSlot, 1, &drawBendWeights);
+			boundBendWeights = drawBendWeights;
+		}
+	} else {
+		// The engine's grass draws bind their own cb8 at the same vertex slot
+		if (type == RE::BSShader::Type::Grass) {
+			boundWindCB = nullptr;
+			boundBendWeights = nullptr;
+		}
 		return;
 	}
-	if (type != RE::BSShader::Type::Lighting && type != RE::BSShader::Type::Utility)
-		return;
 
-	ID3D11Buffer* buffer = drawBendWeights ? windOnCB->CB() : windOffCB->CB();
-	a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
-	if (drawBendWeights)
-		a_context->VSSetShaderResources(kWindVertexDataSlot, 1, &drawBendWeights);
+	// Most draws in a row are not tree LOD and want the same off buffer
+	if (buffer != boundWindCB) {
+		a_context->VSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
+		boundWindCB = buffer;
+	}
 }
 
 #undef I18N_KEY_PREFIX

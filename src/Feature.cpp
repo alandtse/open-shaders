@@ -17,6 +17,7 @@
 #	include "Features/Effects11.h"
 #endif
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FoliageLighting.h"
@@ -26,7 +27,6 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -328,7 +328,7 @@ namespace
 #endif
 			&globals::features::rainRefraction,
 			&globals::features::unifiedWater,
-			&globals::features::horizonFix,
+			&globals::features::extendedHorizon,
 			&globals::features::treeWind,
 			&globals::features::exponentialHeightFog,
 			&globals::features::hdrDisplay,
@@ -440,18 +440,13 @@ void Feature::ApplyOpaqueRasterReadyHooks()
 
 void Feature::ApplyPreShadowMapsHooks()
 {
-	for (auto* feature : GetPreShadowMapsHookFeatures()) {
-		if (feature->loaded)
-			feature->PreShadowMaps();
-	}
+	ForEachLoadedFeature(GetPreShadowMapsHookFeatures(), "PreShadowMaps", [](Feature* feature) { feature->PreShadowMaps(); }, true);
 }
 
 void Feature::ApplyPostShadowMapsHooks()
 {
 	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PostShadowMaps();
+	ForEachLoadedFeature(features, "PostShadowMaps", [](Feature* feature) { feature->PostShadowMaps(); }, true);
 }
 
 void Feature::ApplyPointLightColorOverrides(float3& a_color)
@@ -512,71 +507,20 @@ void Feature::ApplyPerformanceProfileToAll(PerfProfile profile)
 	}
 }
 
-namespace
+void Feature::NotifyLoadingMenuEvent(bool opening)
 {
-	// LoadingMenu fires on the main thread; latch the transition here and let the render thread run
-	// the resets, so feature caches the menu/Prepass iterates aren't cleared mid-iteration.
-	std::atomic<bool> g_loadingMenuOpenPending{ false };
-	std::atomic<bool> g_loadingMenuClosePending{ false };
-
-	class SceneTransitionSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
-	{
-	public:
-		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event,
-			RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
-		{
-			if (a_event && a_event->menuName == RE::LoadingMenu::MENU_NAME) {
-				if (a_event->opening)
-					g_loadingMenuOpenPending.store(true, std::memory_order_release);
-				else
-					g_loadingMenuClosePending.store(true, std::memory_order_release);
-				static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
-				for (auto* feature : subscribers) {
-					if (!feature->loaded)
-						continue;
-					try {
-						feature->OnLoadingMenuEvent(a_event->opening);
-					} catch (const std::exception& error) {
-						logger::error("{} loading notification failed: {}", feature->GetShortName(), error.what());
-					} catch (...) {
-						logger::error("{} loading notification failed", feature->GetShortName());
-					}
-				}
-			}
-			return RE::BSEventNotifyControl::kContinue;
-		}
-		static SceneTransitionSink* GetSingleton()
-		{
-			static SceneTransitionSink singleton;
-			return &singleton;
-		}
-	};
-}
-
-void Feature::RegisterSceneTransitionEvents()
-{
-	static std::atomic<bool> registered{ false };
-	static std::once_flag registration;
-	if (registered.load(std::memory_order_acquire))
-		return;
-	if (auto* ui = globals::game::ui) {
-		if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
-			std::call_once(registration, [source] {
-				source->AddEventSink(SceneTransitionSink::GetSingleton());
-				registered.store(true, std::memory_order_release);
-			});
+	static const auto subscribers = FilterFeatureList([](Feature* feature) { return feature->WantsLoadingMenuEvent(); });
+	for (auto* feature : subscribers) {
+		if (!feature->loaded)
+			continue;
+		try {
+			feature->OnLoadingMenuEvent(opening);
+		} catch (const std::exception& error) {
+			logger::error("{} loading notification failed: {}", feature->GetShortName(), error.what());
+		} catch (...) {
+			logger::error("{} loading notification failed", feature->GetShortName());
 		}
 	}
-}
-
-void Feature::DrainSceneTransitions()
-{
-	RegisterSceneTransitionEvents();
-
-	if (g_loadingMenuOpenPending.exchange(false, std::memory_order_acq_rel))
-		ForEachLoadedFeature("OnSceneTransitionReset(open)", [](Feature* f) { f->OnSceneTransitionReset(true); });
-	if (g_loadingMenuClosePending.exchange(false, std::memory_order_acq_rel))
-		ForEachLoadedFeature("OnSceneTransitionReset(close)", [](Feature* f) { f->OnSceneTransitionReset(false); });
 }
 
 Feature* Feature::FindFeatureByShortName(const std::string& shortName)
@@ -706,7 +650,7 @@ std::string Feature::GetDisplayCategory() const
 	if (category == FeatureCategories::kPostProcessing)
 		return T("feature.category.post_processing", "Post-Processing");
 	if (category == FeatureCategories::kSky)
-		return T("feature.category.sky", "Sky");
+		return T("feature.category.sky", "Sky & Atmospherics");
 	if (category == FeatureCategories::kUtility)
 		return T("feature.category.utility", "Utilities");
 	if (category == FeatureCategories::kWater)
