@@ -1,4 +1,5 @@
 #include "NativeParticles.h"
+#include "Features/ScreenSpacePhysicalParticles/ParticlePointLights.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SettingsUI.h"
 
@@ -174,7 +175,7 @@ namespace ScreenSpacePhysicalParticles
 		cullRadiusScale = std::max(cullRadiusScale, material.maximumScale * std::hypot(1.0F,
 																				material.billboardFlags ? 1.0F / minimumAspect : 1.0F));
 		render.cullRadiusScale = cullRadiusScale;
-		render.preparationThreads = 256;
+		render.preparationThreads = ParticlePointLights::kThreadGroupSize;
 		render.preparationProfilerName = "SSPP::NativeParticleBatch";
 		render.drawProfilerName = "SSPP::NativeParticleRender";
 		renderClass = runtime.RegisterRenderer("NativeParticles", render, renderer.get());
@@ -396,6 +397,8 @@ namespace ScreenSpacePhysicalParticles
 		UINT zero{};
 		dc->IASetVertexBuffers(0, 1, &vertexBuffer, &zero, &zero);
 		dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		ID3D11ShaderResourceView* pointLights = ParticlePointLights::GetSingleton().VisibleSRV();
+		dc->VSSetShaderResources(8, 1, &pointLights);
 		dc->VSSetShader(vertexShader.get(), nullptr, 0);
 		dc->PSSetShader(pixelShader.get(), nullptr, 0);
 		for (unsigned index = 0; index < slots.size(); ++index) {
@@ -413,6 +416,8 @@ namespace ScreenSpacePhysicalParticles
 			dc->PSSetSamplers(0, 1, &sampler);
 			dc->DrawInstancedIndirect(materialDrawArgs->resource.get(), index * sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS));
 		}
+		pointLights = nullptr;
+		dc->VSSetShaderResources(8, 1, &pointLights);
 	}
 
 	void NativeParticles::Prepare(const Core::ParticleRenderContext& context)
@@ -464,6 +469,7 @@ namespace ScreenSpacePhysicalParticles
 		context.DispatchPreparation();
 		ID3D11UnorderedAccessView* nulls[3]{};
 		dc->CSSetUnorderedAccessViews(0, 3, nulls, nullptr);
+		ParticlePointLights::GetSingleton().DispatchVisible(context, true);
 	}
 
 	void NativeParticles::DrawSettings()

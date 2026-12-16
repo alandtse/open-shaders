@@ -87,7 +87,9 @@ struct CullBucket
 	float3 CanopyHeights;
 	// Lowest alpha threshold among depth-writing draws.
 	float AlphaTestRef;
-	uint2 _entryPad0;
+	// Storm wave time now and last frame, wrapped on the CPU (kStormTimerWrap in WindStorm.h).
+	float StormTimer;
+	float StormPrevTimer;
 	// Buckets are sorted by DispatchStart for lookup.
 	uint DispatchStart;
 	uint _entryPad1;
@@ -427,8 +429,9 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	const float3 world = data1.xyz + group.Origin;
 	float4 currentResponse, previousResponse;
 	float2 flutter;
-	GrassWindResponse::Sample(data1.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
+	GrassWindResponse::SampleWithStormTimers(data1.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
 		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod,
+		float2(Bucket.StormTimer, Bucket.StormPrevTimer), true,
 		WaterHeight::IsBelowSurface(world - FrameBuffer::CameraPosAdjust[0].xyz),
 		currentResponse, previousResponse, flutter);
 	float4 currentCollision = 0.0;

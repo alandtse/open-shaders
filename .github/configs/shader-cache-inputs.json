@@ -14,7 +14,7 @@
             "kind": "standalone",
             "profile": "cs_5_0",
             "runtime": "SE",
-            "source": "Upscaling/NeuralRendering/CategoryAlphaCS.hlsl"
+            "source": "Upscaling/NeuralRendering/CategoryMaskCS.hlsl"
         },
         {
             "defines": [
@@ -71,7 +71,7 @@
             "kind": "standalone",
             "profile": "cs_5_0",
             "runtime": "VR",
-            "source": "Upscaling/NeuralRendering/CategoryAlphaCS.hlsl"
+            "source": "Upscaling/NeuralRendering/CategoryMaskCS.hlsl"
         },
         {
             "defines": [

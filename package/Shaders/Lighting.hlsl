@@ -1530,9 +1530,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			if !defined(TERRAIN_VARIATION)
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #			endif
-	float cachedDirectionalTerrainParallaxShadow = 1.0;
-	bool hasCachedDirectionalTerrainParallaxShadow = false;
-	bool hasCachedTerrainShadowBaseHeight = false;
 	bool hasTerrainParallaxShadow = false;
 #		endif
 #	else
@@ -1815,15 +1812,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			viewPosition.z < ExtendedMaterials::ParallaxCheapDistance &&
 			ExtendedMaterials::TerrainHasAnyDisplacement() &&
 			ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
-		// sh0 feeds point-light terrain shadows (hasTerrainParallaxShadow), not only POM.
-		if ((doTerrainPom || hasTerrainParallaxShadow) && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0) {
-			hasCachedTerrainShadowBaseHeight = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
-			if (doTerrainPom && hasCachedTerrainShadowBaseHeight) {
-				float3 dirLightDirectionTS = mul(DirLightDirection, tbn).xyz;
-				cachedDirectionalTerrainParallaxShadow = EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
-				hasCachedDirectionalTerrainParallaxShadow = true;
-			}
-		}
 	}
 #		endif  // EMAT
 #	endif      // LANDSCAPE
@@ -3238,6 +3226,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float4 shadowColor = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) ? TexShadowMaskSampler.Load(int3(input.Position.xy, 0)) : 1.0;
 #	endif
 
+#	if defined(LIGHT_LIMIT_FIX) && !defined(LOD)
+	// Derivative-based, so taken before the per-pixel window branch.
+	const float3 sunShadowNormal = LightLimitFix::GetSunShadowNormal(input.WorldPosition.xyz);
+#	endif
+
 	// Use HasDirectionalShadows() (= !IsInterior() || InteriorSun::IsActive) instead of
 	// the bare !InInterior gate, so Interior Sun cells reach the LLF cascade + engine-mask
 	// sampling path. Without this, interior scenes with active Interior Sun render with
@@ -3253,13 +3246,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(LIGHT_LIMIT_FIX) && (defined(DEFERRED) || !defined(VOLUMETRIC_SHADOWS))
 #			if defined(DEFERRED) && (defined(VOLUMETRIC_SHADOWS) || defined(TREE_ANIM))
 		float llfDirectionalCoverage = 0.0;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #				if defined(TREE_ANIM)
 		foliageDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, llfDirectionalCoverage);
 #				endif
 #			else
 		float llfDirectionalCoverage;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #			endif
 #		elif !defined(LIGHT_LIMIT_FIX)
 		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
@@ -3332,21 +3325,25 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #	endif
 
+#	if defined(EMAT) && defined(LANDSCAPE)
+	// The terrain parallax shadow base height (sh0) is read only by the directional shadow below and by
+	// point-light shadows (hasTerrainParallaxShadow), so it is sampled here, once the directional light's
+	// visibility is known: back-facing, already shadowed and reflection pixels skip the directional march.
+	bool hasTerrainShadowBase = false;
+	const bool needsTerrainDirectionalShadow = inWorld && LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0 && dirDetailedShadow > 0.0 && windowVisibility > 0;
+	[branch] if (LANDSCAPE_PARALLAX_ENABLED && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0 && (needsTerrainDirectionalShadow || hasTerrainParallaxShadow))
+	{
+		hasTerrainShadowBase = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
+	}
+#	endif
+
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
-		if (LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0) {
-			if (hasCachedDirectionalTerrainParallaxShadow) {
-				dirDetailedShadow *= cachedDirectionalTerrainParallaxShadow;
-			} else {
-				float sh0;
-				bool hasShadowBase = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
-				if (hasShadowBase)
-					dirDetailedShadow *= EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
-			}
-		}
+		[branch] if (needsTerrainDirectionalShadow && hasTerrainShadowBase)
+			dirDetailedShadow *= EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
 #		elif defined(PARALLAX)
 		[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
 			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);

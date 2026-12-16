@@ -93,8 +93,8 @@ namespace WindField
 			const WindTuning& a_tuning) noexcept
 		{
 			const Scalar2 worldPosition{ a_worldPosition.x, a_worldPosition.y };
-			const Scalar2 direction{ a_field.direction.x, a_field.direction.y };
 			const Scalar2 crosswind{ a_field.crosswind.x, a_field.crosswind.y };
+			const Scalar2 direction{ crosswind.y, -crosswind.x };
 			const float gustScale = std::max(std::abs(a_tuning.gustScale), kMinimumDivisor);
 			const float frontAspectRatio = std::max(std::abs(a_tuning.frontAspectRatio), kMinimumDivisor);
 			Scalar2 frontCoordinate{
@@ -149,6 +149,20 @@ namespace WindField
 			{ -direction.y, direction.x, 0.0f },
 			std::isfinite(a_speed) ? std::max(a_speed, 0.0f) : 0.0f
 		};
+	}
+
+	float3 GetPatternAxis(const Field& a_field) noexcept
+	{
+		return { a_field.crosswind.y, -a_field.crosswind.x, 0.0f };
+	}
+
+	void SetFieldFlowOffset(Field& a_field, float a_angleOffset) noexcept
+	{
+		const float3 axis = GetPatternAxis(a_field);
+		const float angle = std::isfinite(a_angleOffset) ? a_angleOffset : 0.0f;
+		const float cosine = std::cos(angle);
+		const float sine = std::sin(angle);
+		a_field.direction = float3{ axis.x * cosine - axis.y * sine, axis.x * sine + axis.y * cosine, 0.0f };
 	}
 
 	void SetFieldSpeed(Field& a_field, float a_speed) noexcept

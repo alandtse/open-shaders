@@ -1484,7 +1484,7 @@ namespace ShadowCasterManager
 
 		// The LoadingMenu reset is driven via LightLimitFix::OnSceneTransitionReset (render thread)
 		// rather than a local main-thread sink, so ResetSession can't race the settings-menu table
-		// iteration. See Feature::DrainSceneTransitions.
+		// iteration. See State::DispatchSceneTransitions.
 
 		// DXGI budget snapshot at install. Per-slice geometry follows once
 		// Update() sees a non-null kSHADOWMAPS SRV.

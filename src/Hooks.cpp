@@ -1005,6 +1005,8 @@ namespace Hooks
 	{
 		static void thunk(int64_t a1)
 		{
+			// Loading screens can render the UI without a world or shadow pass.
+			globals::state->DispatchSceneTransitions();
 			const bool temporal = Util::GetTemporal();
 			globals::state->UpdateSharedData(false, false);
 			Util::SetTemporal(temporal && globals::state->isLoadingMenuOpen);

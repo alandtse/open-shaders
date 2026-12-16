@@ -48,6 +48,27 @@ namespace PresetActivation
 		return false;
 	}
 
+	/** @brief Claims a pipeline only for packs that supply it. */
+	inline void MarkPipeline(Footprint& footprint, bool usesEffects11, bool hasPostProcessing)
+	{
+		if (usesEffects11 || hasPostProcessing)
+			footprint["pipeline"] = usesEffects11 ? "E11" : "CS";
+	}
+
+	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
+	inline nlohmann::json ResolveSceneControl(std::span<const std::string> enabled, const std::string& activePackId,
+		const nlohmann::json& sceneControlOverrides, auto readDefaults)
+	{
+		auto sceneControl = nlohmann::json::object();
+		for (const auto& id : enabled)
+			if (const auto defaults = readDefaults(id); defaults.is_object())
+				sceneControl.update(defaults);
+		// The pack's choices are its defaults; the user's own win.
+		if (const auto overrides = sceneControlOverrides.find(activePackId); overrides != sceneControlOverrides.end())
+			sceneControl.update(*overrides);
+		return sceneControl;
+	}
+
 	/** @brief Marks a shipped default pack as an alternative to the others, so only one of them is composed. */
 	inline void MarkDefaultAlternative(Footprint& footprint, const std::string& id)
 	{

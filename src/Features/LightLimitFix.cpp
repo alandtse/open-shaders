@@ -107,6 +107,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableParticleContactShadows,
 	SunLitHair,
 	SoftShadowScale,
+	SunShadows,
 	EnableParticleLights,
 	EnableParticleLightsCulling,
 	EnableParticleLightsDetection,
@@ -223,6 +224,15 @@ void LightLimitFix::DrawSettings()
 	if (Util::BeginPillTabItem(T("feature.light_limit_fix.shadow_limit_fix_header", "Shadow Limit Fix"), nullptr,
 			selectShadows ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		ShadowCasterManager::DrawSettings(settings.ShadowSettings, settings.SoftShadowScale);
+		ImGui::SeparatorText(T("feature.light_limit_fix.sun_shadows_header", "Sun Shadows"));
+		ImGui::Checkbox(T("feature.light_limit_fix.texel_sized_sun_shadows", "Texel-Sized Sun Shadows"), &settings.SunShadows.TexelSized);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.texel_sized_sun_shadows_tooltip", "Sharpens sun shadows by sizing the softening and bias to each shadow map's pixels and offsetting the lookup along the surface."));
+		}
+		ImGui::Checkbox(T("feature.light_limit_fix.smooth_sun_shadow_edges", "Smooth Sun Shadow Edges"), &settings.SunShadows.SmoothEdges);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.smooth_sun_shadow_edges_tooltip", "Blends neighbouring shadow map pixels so sun shadow edges are smooth instead of stepped."));
+		}
 		Util::EndPillTabItem();
 	}
 
@@ -542,6 +552,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ContactShadowMinIntensity = sanitizeFloat(settings.ContactShadowMinIntensity, 0.0f, 1.0f);
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
+	LightLimitFixSunShadows::Apply(settings.SunShadows, perFrame);
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
 	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
@@ -704,7 +715,7 @@ void LightLimitFix::Reset()
 void LightLimitFix::OnSceneTransitionReset(bool opening)
 {
 	// LoadingMenu open: drop the shadow-caster session caches before the engine tears down the old
-	// cell. Dispatched on the render thread (Feature::DrainSceneTransitions), so it serializes with
+	// cell. Dispatched on the render thread (State::DispatchSceneTransitions), so it serializes with
 	// the settings-menu table iteration that reads the same caches instead of racing it.
 	if (opening) {
 		particleLighting.ClearEmitters();
@@ -1131,7 +1142,7 @@ void LightLimitFix::DataLoaded()
 
 bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
-	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || ShadowMeshExclusions::ShouldSkip(a_pass);
+	return ShadowCasterManager::RejectCyclicPassChain(a_pass) || (globals::shaderCache->IsEnabled() && ShadowMeshExclusions::ShouldSkip(a_pass));
 }
 
 void LightLimitFix::RegisterUxActions()

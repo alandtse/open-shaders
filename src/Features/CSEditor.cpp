@@ -10,6 +10,7 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/Game.h"
+#include "Utils/StringUtils.h"
 #include "Utils/UI.h"
 
 #include "CSEditor/EditorWindow.h"
@@ -945,7 +946,7 @@ bool CSEditor::RenderMultiColorWeatherName(RE::TESWeather* weather, const std::s
 		ImGui::PushStyleColor(ImGuiCol_Text, flagColor);
 		// Translate canonical flag name for display
 		std::string flagKey = std::string(TKEY("flag_")) + flagNames[i];
-		std::transform(flagKey.begin(), flagKey.end(), flagKey.begin(), ::tolower);
+		flagKey = Util::ToLowerAscii(flagKey);
 		const char* displayFlag = T(flagKey.c_str(), flagNames[i].c_str());
 		ImGui::Text("[%s]", displayFlag);
 		ImGui::PopStyleColor();

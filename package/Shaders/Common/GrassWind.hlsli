@@ -26,6 +26,22 @@ namespace GrassWind
 		return CalculateFlutterWave((instanceCoordinates.x + instanceCoordinates.y) * -0.0078125 + windTimer);
 	}
 
+	// The flutter wave with a random length and height: slow sines with unrelated frequencies warp the phase and vary the height.
+	// Every sine here repeats every 200 pi of the phase, which the CPU wrap relies on (kStormTimerWrap in WindStorm.h).
+	float CalculateStormFlutterWave(float phase, float variation)
+	{
+		// The warp stretches and squeezes the wave locally (wavelength about 0.6x to 2.4x); its slope stays under 0.6, so the
+		// phase always rises and the wave never folds back on itself.
+		float warpedPhase = phase + variation * 1.1 * (sin(0.23 * phase + 1.3) + 0.5 * sin(0.61 * phase + 4.1));
+		float amplitude = 1.0 + variation * (0.4 * sin(0.37 * warpedPhase + 0.7) + 0.3 * sin(0.83 * warpedPhase + 2.9));
+		return CalculateFlutterWave(warpedPhase) * amplitude;
+	}
+
+	float CalculateStormFlutterWave(float2 instanceCoordinates, float stormTimer, float variation)
+	{
+		return CalculateStormFlutterWave((instanceCoordinates.x + instanceCoordinates.y) * -0.0078125 + stormTimer, variation);
+	}
+
 	float GetWindIntensityOverrideScale()
 	{
 		return Permutation::OverrideWindIntensity != 0 ? Permutation::WindIntensityOverride : 1.0;

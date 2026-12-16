@@ -1,4 +1,5 @@
 #include "InteriorSun.h"
+#include "InteriorSun/DepthExtension.h"
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
@@ -509,7 +510,7 @@ namespace
 	bool DrawCascade(UINT index, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
 	{
 		auto& targets = globals::game::renderer->GetDepthStencilData().depthStencils;
-		if (target >= RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL || slice >= std::size(targets[target].views) || !targets[target].texture)
+		if (target >= UINT(Util::GetDepthStencilCount()) || slice >= std::size(targets[target].views) || !targets[target].texture)
 			return false;
 		winrt::com_ptr<ID3D11DepthStencilView> dsv;
 		globals::d3d::context->OMGetRenderTargets(0, nullptr, dsv.put());
@@ -523,7 +524,7 @@ namespace
 		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
 		SizeCascade(cascade, desc.Width, desc.Height);
 		const auto& settings = globals::features::interiorSun.settings;
-		cascade.detectOpenings = !auxiliary && !globals::game::isVR && settings.DetectOpenings && !windows.detectionFailed &&
+		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
 		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
 		if (windows.preview && !cascade.detectOpenings && !auxiliary) {
 			cascade.openings.target = target;
@@ -549,14 +550,19 @@ namespace
 			return;
 		if (globals::game::isVR) {
 			auto& descriptors = sun->GetVRRuntimeData().shadowmapDescriptors;
-			auto& state = globals::game::shadowState->GetVRRuntimeData();
 			for (UINT i = 0; i < std::min({ sun->shadowMapCount, descriptors.size(), UINT(kCascadeCount) }); ++i) {
 				auto& descriptor = descriptors[i];
-				for (UINT eye = 0; eye < std::size(descriptor.camera); ++eye)
-					if (descriptor.camera[eye].get() == camera &&
-						(DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye)) ||
-							DrawCascade(i, descriptor.vrRenderTarget[eye], descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye))))
+				for (UINT pass = 0; pass < std::size(descriptor.camera); ++pass) {
+					if (descriptor.camera[pass].get() != camera)
+						continue;
+					// Shadow cameras are single-view: both caster passes fill view slot 0, not one slot per eye.
+					constexpr UINT view = 0;
+					const auto viewData = Util::GetCameraData(view);
+					const auto posAdjust = Util::GetEyePosition(view);
+					if (DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, viewData, posAdjust) ||
+						DrawCascade(i, descriptor.vrRenderTarget[pass], descriptor.shadowmapIndex, viewData, posAdjust))
 						return;
+				}
 			}
 		} else {
 			auto& descriptors = sun->GetRuntimeData().shadowmapDescriptors;
@@ -642,37 +648,39 @@ void InteriorSun::OnShaderSourceChanged(const std::filesystem::path& path)
 
 void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light)
 {
-	if (globals::game::isVR || windows.cell != cell || windows.failed || windows.detectionFailed || windows.shellMin.x > windows.shellMax.x)
+	if (windows.cell != cell || windows.failed || windows.detectionFailed || windows.shellMin.x > windows.shellMax.x || !globals::game::player)
 		return;
-	auto& maps = light.GetRuntimeData().shadowmapDescriptors;
-	const auto count = std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) });
-	if (!count || !maps[0].camera || !globals::game::player)
-		return;
-	const auto& nearSplit = maps[0].camera->GetRuntimeData2().viewFrustum;
-	const float receiverReach = (nearSplit.fFar - nearSplit.fNear) * 0.5f;
 	const auto player = globals::game::player->GetPosition();
-	for (UINT i = 0; i < count; ++i) {
-		auto& map = maps[i];
-		if (!map.camera)
-			continue;
-		auto& camera = *map.camera;
-		auto& frustum = camera.GetRuntimeData2().viewFrustum;
-		auto& depth = camera.GetRuntimeData().worldToCam[2];
-		const float range = frustum.fFar - frustum.fNear;
-		if (!frustum.bOrtho || !(range > 0))
-			continue;
-		// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
-		const float3 axis{ depth[0], depth[1], depth[2] };
-		const float receiver = axis.Dot(float3{ player.x, player.y, player.z }) + depth[3] + receiverReach / range;
-		const auto farCorner = float3::Max(axis * windows.shellMin, axis * windows.shellMax);
-		const float shell = farCorner.x + farCorner.y + farCorner.z + depth[3];
-		constexpr float maxRangeScale = 2.0f;  // Limit shadow depth precision loss to one bit.
-		const float extent = std::min({ receiver, shell, maxRangeScale });
-		if (!(extent > 1.0f))
-			continue;
-		frustum.fFar = frustum.fNear + range * extent;
-		for (auto& value : depth)
-			value /= extent;
+	auto extend = [&](auto& maps, auto&& cameras, UINT count) {
+		RE::NiCamera* first = count ? cameras(maps[0])[0].get() : nullptr;
+		if (!first)
+			return;
+		const auto& nearSplit = first->GetRuntimeData2().viewFrustum;
+		const float receiverReach = (nearSplit.fFar - nearSplit.fNear) * 0.5f;
+		for (UINT i = 0; i < count; ++i) {
+			for (auto& pointer : cameras(maps[i])) {
+				if (!pointer)
+					continue;
+				auto& camera = *pointer;
+				auto& frustum = camera.GetRuntimeData2().viewFrustum;
+				auto& depth = (globals::game::isVR ? camera.GetVRRuntimeData().worldToCam : camera.GetRuntimeData().worldToCam)[2];
+				const float range = frustum.fFar - frustum.fNear;
+				if (!frustum.bOrtho || !(range > 0))
+					continue;
+				// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
+				const float extent = InteriorSunDepth::Extent(depth, player, windows.shellMin, windows.shellMax, receiverReach / range);
+				if (extent <= 1.0f)
+					continue;
+				InteriorSunDepth::Extend(frustum, depth, extent);
+			}
+		}
+	};
+	if (globals::game::isVR) {
+		auto& maps = light.GetVRRuntimeData().shadowmapDescriptors;
+		extend(maps, [](auto& map) -> auto& { return map.camera; }, UINT(std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) })));
+	} else {
+		auto& maps = light.GetRuntimeData().shadowmapDescriptors;
+		extend(maps, [](auto& map) { return std::span(&map.camera, 1); }, UINT(std::min({ light.shadowMapCount, maps.size(), UINT(kCascadeCount) })));
 	}
 }
 

@@ -16,6 +16,7 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "IBL.h"
+#include "InteriorSun.h"
 #include "LODShadows.h"
 #include "Menu.h"
 #include "Menu/HomePageRenderer.h"
@@ -42,6 +43,13 @@ namespace
 	RE::BSVolumetricLightingRenderData& GetGameVolumetricLighting()
 	{
 		return RE::BSVolumetricLightingRenderData::GetCurrentRenderData();
+	}
+
+	/** @brief Sky updates can precede Interior Sun's early prepass on a cell change. */
+	bool UsePresetGameVolumetricRays()
+	{
+		const auto* tes = globals::game::tes;
+		return !globals::features::interiorSun.loaded || !tes || !InteriorSun::IsInteriorWithSun(tes->interiorCell);
 	}
 
 	/** @brief Largest radiance the main render target can hold; the procedural sun is encoded below it for alpha blending. */
@@ -678,7 +686,7 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 
 	data.EnableParticle = enableEffect && !settings.IgnorePresetParticles;
 
-	data.GameVolumetricRaysDisableDithering = settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
+	data.GameVolumetricRaysDisableDithering = UsePresetGameVolumetricRays() && settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
 	const auto& gameVolumetricLighting = GetGameVolumetricLighting();
 	// Interiors light VL from the lighting template, which the sunlight grade never touched
 	data.GameVolumetricRaysLightScale = Util::IsInterior() ? float3{ 1.0f, 1.0f, 1.0f } : directLightingUngradeScale;
@@ -1009,7 +1017,8 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 
 	float rawSunMean = 0.0f;
 	float sunGradingRatio = 1.0f;
-	{
+	const auto* tes = globals::game::tes;
+	if (!globals::features::interiorSun.loaded || !tes || !InteriorSun::IsInteriorWithSun(tes->interiorCell)) {
 		auto& dirLightColor = a_colors[(uint)RE::TESWeather::ColorTypes::kSunlight];
 
 		auto dirLightColorF3 = NiToF3(dirLightColor);
@@ -1280,7 +1289,7 @@ void Effects11::OverrideWeather(RE::Sky* a_sky)
 		}
 	}
 
-	{
+	if (UsePresetGameVolumetricRays()) {
 		auto& volumetricLighting = GetGameVolumetricLighting();
 		volumetricLighting.intensity *= settingManager.GetInterpolatedTimeOfDayValue("Intensity", "GAMEVOLUMETRICRAYS");
 		volumetricLighting.samplingRepartition.rangeFactor *= settingManager.GetInterpolatedTimeOfDayValue("RangeFactor", "GAMEVOLUMETRICRAYS");

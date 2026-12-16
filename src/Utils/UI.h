@@ -24,6 +24,7 @@
 #include "Utils/BootSnapshot.h"
 #include "Utils/ControlValue.h"
 #include "Utils/Input.h"
+#include "Utils/MenuItem.h"
 #include "Utils/PresetHelpers.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/ShaderCacheClearScope.h"
@@ -234,8 +235,6 @@ namespace Util
 	void TextUnformattedDisabled(const char* a_text, const char* a_textEnd = nullptr);
 	/** @brief Native selectable behavior with a rounded hover/selection background and unchanged item geometry. */
 	bool RoundedSelectable(const char* label, bool selected, ImGuiSelectableFlags flags = 0, const ImVec2& size = ImVec2(0, 0));
-	/** @brief Preserves native menu item shortcuts, checkmarks and navigation with a themed rounded highlight. */
-	bool RoundedMenuItem(const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true);
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 

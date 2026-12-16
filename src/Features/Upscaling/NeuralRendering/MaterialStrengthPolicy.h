@@ -12,7 +12,7 @@ namespace NR::MaterialStrength
 	inline constexpr uint32_t kCount = 8;
 	/** @brief Range the shader's cbuffer reads: 1 applies NR fully to a material, 0 bypasses NR there. */
 	inline constexpr float kMinStrength = 0.0f, kMaxStrength = 1.0f;
-	/** @brief Largest edge-softness radius in pixels CategoryAlphaCS.hlsl's box filter runs. */
+	/** @brief Largest edge-softness radius in pixels CategoryMaskCS.hlsl's box filter runs. */
 	inline constexpr uint32_t kMaxEdgeSoftness = 4;
 	/** @brief Strength a category gets by default and when the config supplies a non-finite value: NR on every material. */
 	inline constexpr std::array<float, kCount> kDefaults{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
@@ -20,14 +20,15 @@ namespace NR::MaterialStrength
 	inline constexpr std::array<float, kCount> kCharactersOnly{ 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
 	/**
-	 * @brief Per-category NR strength in NeuralRenderingCategory id order (None, Skin, Hair,
-	 *        Eyes, Foliage, Landscape, Cloth, Metal): one applies NR fully to the material, zero bypasses it.
-	 *        Edge softness is the box-filter radius, in pixels, that blends a material's strength
-	 *        into its neighbours.
+	 * @brief Per-category NR strength and structure strength in NeuralRenderingCategory id order
+	 *        (None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal): one applies the edit fully
+	 *        to the material, zero removes it. Edge softness is the box-filter radius, in pixels,
+	 *        that blends a material's values into its neighbours.
 	 */
 	struct Values
 	{
 		std::array<float, kCount> strength = kDefaults;
+		std::array<float, kCount> structure = kDefaults;
 		uint32_t edgeSoftness = 0;
 	};
 
@@ -43,8 +44,20 @@ namespace NR::MaterialStrength
 		return std::any_of(values.strength.begin(), values.strength.end(), [](float strength) { return strength < kMaxStrength; });
 	}
 
-	/** @brief Work needed to retain the provider's protection binding without repeating an identity mask. */
-	enum class AlphaUpdate
+	/** @brief Whether sanitized structure strengths reduce the detail edit on any material. */
+	[[nodiscard]] constexpr bool HasStructureEdits(const Values& values) noexcept
+	{
+		return std::any_of(values.structure.begin(), values.structure.end(), [](float structure) { return structure < kMaxStrength; });
+	}
+
+	/** @brief Whether any material strength or structure control mask differs from the identity mask. */
+	[[nodiscard]] constexpr bool HasMaskEdits(const Values& values) noexcept
+	{
+		return HasEdits(values) || HasStructureEdits(values);
+	}
+
+	/** @brief Work needed to retain the provider's control-mask binding without repeating an identity mask. */
+	enum class MaskUpdate
 	{
 		kReuse,
 		kClear,
@@ -52,9 +65,9 @@ namespace NR::MaterialStrength
 	};
 
 	/** @brief An identity mask is cleared once after allocation or the last category edit. */
-	[[nodiscard]] constexpr AlphaUpdate PlanAlphaUpdate(const Values& values, bool identityCached) noexcept
+	[[nodiscard]] constexpr MaskUpdate PlanMaskUpdate(const Values& values, bool identityCached) noexcept
 	{
-		return HasEdits(values) ? AlphaUpdate::kDraw : (identityCached ? AlphaUpdate::kReuse : AlphaUpdate::kClear);
+		return HasMaskEdits(values) ? MaskUpdate::kDraw : (identityCached ? MaskUpdate::kReuse : MaskUpdate::kClear);
 	}
 
 }

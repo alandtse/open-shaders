@@ -2,6 +2,7 @@
 
 #include "../Runtime/Textures.h"
 #include "Utils/FileSystem.h"
+#include "Utils/StringUtils.h"
 
 #include <cwctype>
 #include <fstream>
@@ -25,9 +26,7 @@ namespace SkinEditor
 		}
 		std::string OutputKey(const std::string& a_resource)
 		{
-			auto key = ResourcePath(a_resource);
-			std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return key;
+			return Util::ToLowerAscii(ResourcePath(a_resource));
 		}
 		std::mutex outputMutex;
 		std::unordered_map<std::string, std::filesystem::path> outputs;

@@ -5,6 +5,7 @@
 #include <dxgi1_6.h>
 #include <utility>
 
+#include "../../State.h"
 #include "../HDRDisplay.h"
 #include "../ScreenshotFeature.h"
 #include "../Upscaling.h"

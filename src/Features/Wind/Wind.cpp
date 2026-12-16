@@ -155,6 +155,20 @@ void Wind::SanitizeSettings(Settings& a_settings)
 	a_settings.grassTransientFlutterFrequency = Util::ClampFinite(a_settings.grassTransientFlutterFrequency,
 		kGrassTransientFlutterFrequencyMin, kGrassTransientFlutterFrequencyMax,
 		defaults.grassTransientFlutterFrequency);
+	a_settings.stormWindShiftTurbulence = Util::ClampFinite(a_settings.stormWindShiftTurbulence,
+		kStormWindShiftTurbulenceMin, kStormWindShiftTurbulenceMax, defaults.stormWindShiftTurbulence);
+	a_settings.stormWindShiftTurnChance = Util::ClampFinite(a_settings.stormWindShiftTurnChance,
+		kStormWindShiftTurnChanceMin, kStormWindShiftTurnChanceMax, defaults.stormWindShiftTurnChance);
+	a_settings.stormWindShiftMaxAngle = Util::ClampFinite(a_settings.stormWindShiftMaxAngle,
+		kStormWindShiftMaxAngleMin, kStormWindShiftMaxAngleMax, defaults.stormWindShiftMaxAngle);
+	a_settings.stormWindShiftSnapMix = Util::ClampFinite(a_settings.stormWindShiftSnapMix,
+		kStormWindShiftSnapMixMin, kStormWindShiftSnapMixMax, defaults.stormWindShiftSnapMix);
+	a_settings.stormWindShiftLulls = Util::ClampFinite(a_settings.stormWindShiftLulls,
+		kStormWindShiftLullsMin, kStormWindShiftLullsMax, defaults.stormWindShiftLulls);
+	a_settings.stormWindShiftFoliageLag = Util::ClampFinite(a_settings.stormWindShiftFoliageLag,
+		kStormWindShiftFoliageLagMin, kStormWindShiftFoliageLagMax, defaults.stormWindShiftFoliageLag);
+	a_settings.precipitationGust = Util::ClampFinite(a_settings.precipitationGust,
+		kPrecipitationGustMin, kPrecipitationGustMax, defaults.precipitationGust);
 	SanitizeGrassWindSettings(a_settings);
 }
 
@@ -217,7 +231,17 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	grassWindFlutterGustInfluence,
 	grassWindFlutterWaveScale,
 	grassWindFlutterAmplitudeResponse,
-	grassWindStormRipple)
+	grassWindStormRipple,
+	grassWindStormWaveSpeed,
+	grassWindStormWaveVariation,
+	enableStormWindShifts,
+	stormWindShiftTurbulence,
+	stormWindShiftTurnChance,
+	stormWindShiftMaxAngle,
+	stormWindShiftSnapMix,
+	stormWindShiftLulls,
+	stormWindShiftFoliageLag,
+	precipitationGust)
 
 void Wind::SetTreeWindTestEnabled(bool a_enabled)
 {
@@ -248,6 +272,15 @@ json Wind::GetDiagnostics()
 		{ "windStorminess", windStorminess },
 		{ "windFieldStormStrength", settings.windFieldStormStrength },
 		{ "grassWindStormRipple", settings.grassWindStormRipple },
+		{ "grassWindStormWaveSpeed", settings.grassWindStormWaveSpeed },
+		{ "grassWindStormWaveVariation", settings.grassWindStormWaveVariation },
+		{ "stormWindShift", {
+								{ "enabled", settings.enableStormWindShifts },
+								{ "angleDegrees", DirectX::XMConvertToDegrees(windShiftRaw.angle) },
+								{ "speedScale", windShiftRaw.speedScale },
+								{ "turn", windShiftRaw.turn },
+							} },
+		{ "precipitationGust", settings.precipitationGust },
 		{ "windGustCoverageContrastLow", windFieldTuning.contrastLow },
 		{ "windGustCoverageContrastHigh", windFieldTuning.contrastHigh },
 		{ "windGustAmplitude", windFieldTuning.gustAmplitude },
@@ -610,6 +643,14 @@ void Wind::RestoreCurrentPageDefaultSettings()
 		settings.windFieldGustDistortionScale = defaults.windFieldGustDistortionScale;
 		settings.windFieldGustDistortionSpeed = defaults.windFieldGustDistortionSpeed;
 		settings.windFieldDirectionTransitionDuration = defaults.windFieldDirectionTransitionDuration;
+		settings.enableStormWindShifts = defaults.enableStormWindShifts;
+		settings.stormWindShiftTurbulence = defaults.stormWindShiftTurbulence;
+		settings.stormWindShiftTurnChance = defaults.stormWindShiftTurnChance;
+		settings.stormWindShiftMaxAngle = defaults.stormWindShiftMaxAngle;
+		settings.stormWindShiftSnapMix = defaults.stormWindShiftSnapMix;
+		settings.stormWindShiftLulls = defaults.stormWindShiftLulls;
+		settings.stormWindShiftFoliageLag = defaults.stormWindShiftFoliageLag;
+		settings.precipitationGust = defaults.precipitationGust;
 		break;
 	case SettingsPage::WindEffects:
 		settings.processMidRangeTransients = defaults.processMidRangeTransients;
@@ -640,7 +681,7 @@ void Wind::RestoreCurrentPageDefaultSettings()
 
 std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 {
-	static constexpr std::array<std::string_view, 13> windFieldKeys{
+	static constexpr std::array<std::string_view, 21> windFieldKeys{
 		"windFieldGustScale",
 		"windFieldGustCrosswindScale",
 		"windFieldGustAmplitude",
@@ -653,7 +694,15 @@ std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 		"windFieldGustDistortionStrength",
 		"windFieldGustDistortionScale",
 		"windFieldGustDistortionSpeed",
-		"windFieldDirectionTransitionDuration"
+		"windFieldDirectionTransitionDuration",
+		"enableStormWindShifts",
+		"stormWindShiftTurbulence",
+		"stormWindShiftTurnChance",
+		"stormWindShiftMaxAngle",
+		"stormWindShiftSnapMix",
+		"stormWindShiftLulls",
+		"stormWindShiftFoliageLag",
+		"precipitationGust"
 	};
 	static constexpr std::array<std::string_view, 3> windEffectKeys{
 		"processMidRangeTransients",
@@ -671,7 +720,7 @@ std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 		"treeTransientSpringFrequency",
 		"treeTransientSpringDamping"
 	};
-	static constexpr std::array<std::string_view, 22> grassKeys{
+	static constexpr std::array<std::string_view, 24> grassKeys{
 		"grassTransientBendStrength",
 		"grassTransientFlutterHalfLife",
 		"grassTransientFlutterStrength",
@@ -693,7 +742,9 @@ std::vector<std::string> Wind::GetCurrentPageSettingKeys() const
 		"grassWindFlutterGustInfluence",
 		"grassWindFlutterWaveScale",
 		"grassWindFlutterAmplitudeResponse",
-		"grassWindStormRipple"
+		"grassWindStormRipple",
+		"grassWindStormWaveSpeed",
+		"grassWindStormWaveVariation"
 	};
 
 	switch (uiState.activeSettingsPage) {
@@ -747,6 +798,8 @@ bool Wind::IsTreeBendRenderPass(const RE::BSRenderPass* a_pass) const
 
 std::function<void()> Wind::OnRenderPassBegin(const RE::BSRenderPass* a_pass)
 {
+	if (auto restore = BeginPrecipitationPass(a_pass))
+		return restore;
 	auto* state = globals::state;
 	if (!state || !IsTreeBendRenderPass(a_pass))
 		return nullptr;

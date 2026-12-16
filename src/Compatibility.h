@@ -37,6 +37,7 @@ namespace Compatibility
 				"superseded by Light Limit Fix; both replace the same lighting hooks" },
 			{ L"Data/SKSE/Plugins/NativeWaterLightStabilizer.dll",
 				"superseded by Sky Reflection and Light Limit Fix" },
+			{ L"Data/SKSE/Plugins/HorizonFix.dll", "superseded by Extended Horizon; both draw the distant water skirt" },
 			{ L"Data/SKSE/Plugins/intellightent-ng.dll" },
 			{ L"Data/SKSE/Plugins/DynamicWetness.dll" },
 			{ L"Data/SKSE/Plugins/DripSim.dll" },

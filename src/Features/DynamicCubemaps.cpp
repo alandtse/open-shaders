@@ -186,7 +186,7 @@ void DynamicCubemaps::PostPostLoad()
 void DynamicCubemaps::OnSceneTransitionReset(bool opening)
 {
 	// On LoadingMenu close (new cell loaded) re-trigger the cubemap capture. Dispatched on the
-	// render thread by Feature::DrainSceneTransitions; resetCapture is consumed there too.
+	// render thread by State::DispatchSceneTransitions; resetCapture is consumed there too.
 	if (!opening) {
 		resetCapture[0] = true;
 		resetCapture[1] = true;

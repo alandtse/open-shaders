@@ -1,5 +1,7 @@
 #include "../Wind.h"
 
+#include <format>
+
 #include "Features/Wind/Trees/TreeWindPatcher.h"
 #include "Features/Wind/Trees/TreeWindSettings.h"
 #include "Features/Wind/WindMath.h"
@@ -75,7 +77,7 @@ void Wind::DrawWindFieldSettings()
 			&runtimeState.windFieldUseRealDirection) &&
 		!runtimeState.windFieldUseRealDirection) {
 		const float currentDirectionDegrees = DirectX::XMConvertToDegrees(
-			std::atan2(windFieldCurrent.direction.y, windFieldCurrent.direction.x));
+			std::atan2(-windFieldCurrent.crosswind.x, windFieldCurrent.crosswind.y));
 		runtimeState.windFieldPendingDirectionDegrees = currentDirectionDegrees;
 		runtimeState.windFieldAppliedDirectionDegrees = currentDirectionDegrees;
 	}
@@ -260,6 +262,53 @@ void Wind::DrawWindFieldSettings()
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T(TKEY("wind_field_storm_strength_tooltip"),
 				"How strongly rain, snow, clouds and windy weather add gusts. Storms bring more, longer and harder gusts; clear weather is unchanged. 0 turns it off."));
+		ImGui::SeparatorText(T(TKEY("wind_shifts"), "Storm Wind Shifts"));
+		ImGui::Checkbox(T(TKEY("wind_shifts_enable"), "Enable Storm Wind Shifts"), &settings.enableStormWindShifts);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_enable_tooltip"),
+				"In rain and windy snow the wind wanders, gusts sometimes turn it, and it briefly drops now and then. Grass, trees, snow and rain follow. Clear weather is unchanged."));
+		ImGui::BeginDisabled(!settings.enableStormWindShifts);
+		ImGui::SliderFloat(T(TKEY("wind_shifts_turbulence"), "Turbulence"), &settings.stormWindShiftTurbulence,
+			kStormWindShiftTurbulenceMin, kStormWindShiftTurbulenceMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_turbulence_tooltip"),
+				"How much the wind direction and speed wander all the time in a storm. 0 = steady."));
+		ImGui::SliderFloat(T(TKEY("wind_shifts_turn_chance"), "Turn Chance"), &settings.stormWindShiftTurnChance,
+			kStormWindShiftTurnChanceMin, kStormWindShiftTurnChanceMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_turn_chance_tooltip"),
+				"How often a gust turns the wind. 0 = never, 1 = typical, 2 = twice as often."));
+		ImGui::SliderFloat(T(TKEY("wind_shifts_max_angle"), "Max Turn Angle"), &settings.stormWindShiftMaxAngle,
+			kStormWindShiftMaxAngleMin, kStormWindShiftMaxAngleMax, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_max_angle_tooltip"),
+				"The largest angle a gust turns the wind by."));
+		ImGui::SliderFloat(T(TKEY("wind_shifts_snap_mix"), "Snap Mix"), &settings.stormWindShiftSnapMix,
+			kStormWindShiftSnapMixMin, kStormWindShiftSnapMixMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_snap_mix_tooltip"),
+				"How many turns are sudden snaps instead of slow ramps. 0 = all ramps, 1 = all snaps."));
+		ImGui::SliderFloat(T(TKEY("wind_shifts_lulls"), "Lulls"), &settings.stormWindShiftLulls,
+			kStormWindShiftLullsMin, kStormWindShiftLullsMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_lulls_tooltip"),
+				"How often the wind briefly drops. 0 = never."));
+		ImGui::SliderFloat(T(TKEY("wind_shifts_foliage_lag"), "Foliage Lag"), &settings.stormWindShiftFoliageLag,
+			kStormWindShiftFoliageLagMin, kStormWindShiftFoliageLagMax, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_shifts_foliage_lag_tooltip"),
+				"How slowly grass and trees follow the shifted wind, in seconds. Snow and rain follow it immediately."));
+		ImGui::EndDisabled();
+		const float shiftDegrees = DirectX::XMConvertToDegrees(windShiftRaw.angle);
+		ImGui::TextUnformatted(std::vformat(T(TKEY("wind_shifts_status"), "Storm shift: {:+.0f} deg   speed x{:.2f}   turn {:.2f}"),
+			std::make_format_args(shiftDegrees, windShiftRaw.speedScale, windShiftRaw.turn))
+				.c_str());
+		ImGui::SeparatorText(T(TKEY("wind_precipitation"), "Snow and Rain"));
+		ImGui::SliderFloat(T(TKEY("wind_precipitation_gust"), "Precipitation Gust"), &settings.precipitationGust,
+			kPrecipitationGustMin, kPrecipitationGustMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("wind_precipitation_gust_tooltip"),
+				"How strongly gusts push snow and rain along the wind. 0 = off."));
 		const auto& tuning = windFieldTuning;
 		ImGui::Text("Base advection %.2f units/s at wind speed 1.0, front aspect %.2f",
 			tuning.gustAdvectionBaseSpeed, tuning.frontAspectRatio);
@@ -933,6 +982,16 @@ void Wind::DrawGrassWindSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("grass_wind_storm_ripple_tooltip"),
 			"How much ambient flutter is left in a full storm. 1 leaves it unchanged; lower values make storm grass lean with the gusts and ripple less."));
+	ImGui::SliderFloat(T(TKEY("grass_wind_storm_wave_speed"), "Storm Wave Speed"), &settings.grassWindStormWaveSpeed,
+		kGrassWindStormWaveSpeedMin, kGrassWindStormWaveSpeedMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("grass_wind_storm_wave_speed_tooltip"),
+			"How much faster the grass waves move in a full storm. 0 = vanilla speed, 1 = twice as fast, 2 = three times as fast."));
+	ImGui::SliderFloat(T(TKEY("grass_wind_storm_wave_variation"), "Storm Wave Variation"), &settings.grassWindStormWaveVariation,
+		kGrassWindStormWaveVariationMin, kGrassWindStormWaveVariationMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("grass_wind_storm_wave_variation_tooltip"),
+			"How irregular storm waves are: random length and height instead of a steady wave. 0 = steady."));
 	const char* flutterAmplitudeResponseLabels[]{
 		T(TKEY("grass_wind_flutter_amplitude_low"), "Low Wind Flutter (0.1)"),
 		T(TKEY("grass_wind_flutter_amplitude_medium"), "Medium Wind Flutter (0.5)"),

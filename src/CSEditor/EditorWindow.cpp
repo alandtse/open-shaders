@@ -1661,6 +1661,8 @@ void EditorWindow::UpdateOpenState()
 		globals::menu->Close();
 
 	} else if (!open && wasOpen) {
+		if (IsInPreviewMode())
+			ExitPreviewMode();
 		globals::state->SaveCoreSettings(State::SELF_SAVING_SETTINGS);
 		toolPrompt = Util::ConfirmationPopup{};
 		promptedTool = nullptr;
