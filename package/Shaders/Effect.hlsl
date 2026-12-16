@@ -1301,7 +1301,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	{
 		// Authored white sunlight receives the Lambert factor and image-space scale that the physical override bypasses.
 		const float authoredSunlight = Math::PI * max(1.0, SharedData::linearLightingSettings.dirLightMult);
-		const float physicalSunlight = Color::RGBToLuminance(SharedData::DirLightColor.rgb);
+		const float physicalSunlight = Color::RGBToLuminance(SharedData::DirLightColor.rgb, Color::kRec709LuminanceWeights);
 		lightColor *= Color::LinearToSkyrimGamma(max(1.0, physicalSunlight / authoredSunlight));
 	}
 #		endif
