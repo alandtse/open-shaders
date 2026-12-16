@@ -12,11 +12,6 @@ namespace SkinEditor
 	{
 		constexpr const char* Root = "textures";
 
-		std::string Lower(std::string a_text)
-		{
-			std::transform(a_text.begin(), a_text.end(), a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return a_text;
-		}
 		// Relative to the working directory, so that a mod manager's virtual Data folder is what gets listed.
 		std::filesystem::path OnDisk(const std::string& a_directory)
 		{
@@ -48,13 +43,13 @@ namespace SkinEditor
 					auto name = UTF8(entry.path().filename());
 					if (entry.is_directory())
 						a_state.folders.push_back(std::move(name));
-					else if (Lower(name).ends_with(a_suffix))
+					else if (Util::ToLowerAscii(name).ends_with(a_suffix))
 						a_state.files.push_back(std::move(name));
 				}
 			} catch (const std::exception& e) {
 				a_state.error = e.what();
 			}
-			const auto order = [](const std::string& a, const std::string& b) { return Lower(a) < Lower(b); };
+			const auto order = [](const std::string& a, const std::string& b) { return Util::ToLowerAscii(a) < Util::ToLowerAscii(b); };
 			std::sort(a_state.folders.begin(), a_state.folders.end(), order);
 			std::sort(a_state.files.begin(), a_state.files.end(), order);
 		}
@@ -103,14 +98,14 @@ namespace SkinEditor
 			ImGui::TextWrapped("%s", a_state.error.c_str());
 		std::string enter;
 		if (ImGui::BeginChild("##entries", ImVec2(ImGui::GetFontSize() * 36, ImGui::GetFontSize() * 22), ImGuiChildFlags_Borders)) {
-			const auto filter = Lower(a_state.filter);
-			const auto visible = [&](const std::string& name) { return filter.empty() || Lower(name).find(filter) != std::string::npos; };
+			const auto filter = Util::ToLowerAscii(a_state.filter);
+			const auto visible = [&](const std::string& name) { return filter.empty() || Util::ToLowerAscii(name).find(filter) != std::string::npos; };
 			for (const auto& folder : a_state.folders)
 				if (visible(folder) && ImGui::Selectable((folder + "/").c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups))
 					enter = a_state.directory + "/" + folder;
 			for (const auto& file : a_state.files)
 				if (visible(file) && ImGui::Selectable(file.c_str()))
-					chosen = Lower(a_state.directory + "/" + file);
+					chosen = Util::ToLowerAscii(a_state.directory + "/" + file);
 			if (a_state.folders.empty() && a_state.files.empty() && a_state.error.empty())
 				ImGui::TextDisabled("%s", T("feature.skin.browser_empty", "No matching loose files here."));
 		}
