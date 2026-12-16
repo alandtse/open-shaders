@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <string_view>
 
 using namespace WindSettingsLimits;
@@ -42,7 +41,12 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		return geometryName && (std::strcmp(geometryName, "trunk") == 0 || std::strncmp(geometryName, "OS_TRUNK", 8) == 0);
+		if (!geometryName)
+			return false;
+
+		constexpr std::string_view kOverlayPrefix = "OS_TRUNK";
+		const std::string_view name(geometryName);
+		return Util::IEquals(name, "trunk") || (name.size() >= kOverlayPrefix.size() && Util::IEquals(name.substr(0, kOverlayPrefix.size()), kOverlayPrefix));
 	}
 
 	bool IsExplicitTreeLeavesGeometry(const RE::BSGeometry* a_geometry)
@@ -51,7 +55,7 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		return geometryName && std::strcmp(geometryName, "leaves") == 0 &&
+		return geometryName && Util::IEquals(geometryName, "leaves") &&
 		       netimmerse_cast<RE::BSLeafAnimNode*>(a_geometry->parent);
 	}
 
