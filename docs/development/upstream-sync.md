@@ -142,7 +142,7 @@ Caches live in `.git/rr-cache/` and aren't pushed, so each maintainer builds the
 
 Upstream writes new code against the flat game, and a clean merge brings it in unchanged. Before merging the sync PR, search the incoming diff for the two patterns that break the side-by-side VR target:
 
-- `graphicsState->screenWidth` / `screenHeight`: in VR these are the desktop preview window, not the headset target. Use `globals::state->screenSize` (full target) and `Util::EyeWidth()` for one eye.
+- `graphicsState->screenWidth` / `screenHeight`: in VR these are the desktop preview window, not the headset target. Size a pass from the dimensions of its own input or output target. `globals::state->screenSize` is the full target in most passes, but under PerfMode it is the render resolution, so upscaler output sizes come from the display size instead. `Util::EyeWidth()` gives one eye of the chosen target.
 - A hand-rolled `isVR ? 2 : 1` or `/ 2` for eye math: use `Util::EyeCount()` and `Util::EyeWidth()`. The lint only matches the ternary forms, so review a manual `/ 2` by hand.
 
 Also check any new screen-space rect, viewport or dispatch size: a rect projected with one view-projection matrix is only valid for that eye, so it needs one pass per eye with the eye index.
