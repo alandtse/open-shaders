@@ -289,6 +289,23 @@
             { "profile": "vs_5_0", "entry": "main", "defines": [] },
             { "profile": "gs_5_0", "entry": "main", "defines": ["GSHADER"] },
             { "profile": "cs_5_0", "entry": "main", "defines": ["CONVERTCS"] }
+        ],
+        "ScreenSpacePhysicalParticles/ParticlePointLightCS.hlsl": [
+            { "profile": "cs_5_0", "entry": "VisibleMain", "defines": [] },
+            { "profile": "cs_5_0", "entry": "VisibleMain", "defines": ["LIGHT_LIMIT_FIX"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "VisibleMain",
+                "defines": ["LIGHT_LIMIT_FIX", "EFFECTS11"]
+            },
+            { "profile": "cs_5_0", "entry": "SettledDispatchMain", "defines": [] },
+            { "profile": "cs_5_0", "entry": "SettledMain", "defines": [] },
+            { "profile": "cs_5_0", "entry": "SettledMain", "defines": ["LIGHT_LIMIT_FIX"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "SettledMain",
+                "defines": ["LIGHT_LIMIT_FIX", "EFFECTS11"]
+            }
         ]
     },
     "skip": {
