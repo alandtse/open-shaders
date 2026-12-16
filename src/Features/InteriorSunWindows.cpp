@@ -509,7 +509,7 @@ namespace
 	bool DrawCascade(UINT index, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
 	{
 		auto& targets = globals::game::renderer->GetDepthStencilData().depthStencils;
-		if (target >= RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL || slice >= std::size(targets[target].views) || !targets[target].texture)
+		if (target >= UINT(Util::GetDepthStencilCount()) || slice >= std::size(targets[target].views) || !targets[target].texture)
 			return false;
 		winrt::com_ptr<ID3D11DepthStencilView> dsv;
 		globals::d3d::context->OMGetRenderTargets(0, nullptr, dsv.put());
@@ -549,14 +549,19 @@ namespace
 			return;
 		if (globals::game::isVR) {
 			auto& descriptors = sun->GetVRRuntimeData().shadowmapDescriptors;
-			auto& state = globals::game::shadowState->GetVRRuntimeData();
 			for (UINT i = 0; i < std::min({ sun->shadowMapCount, descriptors.size(), UINT(kCascadeCount) }); ++i) {
 				auto& descriptor = descriptors[i];
-				for (UINT eye = 0; eye < std::size(descriptor.camera); ++eye)
-					if (descriptor.camera[eye].get() == camera &&
-						(DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye)) ||
-							DrawCascade(i, descriptor.vrRenderTarget[eye], descriptor.shadowmapIndex, state.cameraData.getEye(eye), state.posAdjust.getEye(eye))))
+				for (UINT pass = 0; pass < std::size(descriptor.camera); ++pass) {
+					if (descriptor.camera[pass].get() != camera)
+						continue;
+					// Shadow cameras are single-view: both caster passes fill view slot 0, not one slot per eye.
+					constexpr UINT view = 0;
+					const auto viewData = Util::GetCameraData(view);
+					const auto posAdjust = Util::GetEyePosition(view);
+					if (DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, viewData, posAdjust) ||
+						DrawCascade(i, descriptor.vrRenderTarget[pass], descriptor.shadowmapIndex, viewData, posAdjust))
 						return;
+				}
 			}
 		} else {
 			auto& descriptors = sun->GetRuntimeData().shadowmapDescriptors;
