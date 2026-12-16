@@ -111,9 +111,12 @@ bool IsSkippedSample(float depth, float2 sampleUV, uint eyeIndex, uint2 textureD
 	if (depth > maxValidDepth && depth <= skyDepth)
 		return true;
 #	if defined(UNIFIED_WATER) && defined(EXTENDED_HORIZON)
-	if (!ExtendedHorizon::Enabled() || depth <= nativeReflectionDepth || depth > ExtendedHorizon::SkyDepthThreshold)
-		return false;
-	return NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
+	bool skip = false;
+	[branch] if (ExtendedHorizon::Enabled() && depth > nativeReflectionDepth && depth <= ExtendedHorizon::SkyDepthThreshold)
+	{
+		skip = NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
+	}
+	return skip;
 #	else
 	return false;
 #	endif
