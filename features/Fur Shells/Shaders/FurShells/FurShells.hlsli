@@ -20,6 +20,7 @@ namespace FurShells
 		float RootTest;
 		float Density;
 		float TipWeight;
+		float MaskInRed;
 		float4 Wind;
 		float WetStrength;
 		float3 Inertia;
@@ -74,8 +75,9 @@ namespace FurShells
 	static const float CoverageSpread = 0.75;
 	static const float CoverageLod = 3.0;
 
-	float GetCoverage(float alpha, float threshold, float2 uv)
+	float GetCoverage(float4 shellSample, float threshold, float2 uv)
 	{
+		const float alpha = MaskInRed > 0.0 ? shellSample.r : shellSample.a;
 		uint width, height, levels;
 		TexShell.GetDimensions(0, width, height, levels);
 		float2 dx = ddx(uv) * float2(width, height);
