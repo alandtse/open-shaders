@@ -4912,12 +4912,9 @@ namespace ShadowCasterManager
 							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
-							if (!rendered && !compositeKeepPrior) {
-								if (compositeValid)
-									RefreshSlotBakeSnapshot(i, seedWarped);
-								else
-									InvalidateSlotTileContent(i);
-							}
+							// A reprojected seed already has this redraw's pose, the matrix it is sampled with does not.
+							if (!rendered && (!compositeValid || seedWarped) && !compositeKeepPrior)
+								InvalidateSlotTileContent(i);
 							// A movers-only frame (invalid seed) must not swap a staged promotion
 							// in: keep sampling the old complete tile until a seeded composite lands.
 							if (rendered && !compositeKeepPrior && composedContent) {

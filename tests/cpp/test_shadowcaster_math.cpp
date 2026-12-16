@@ -728,17 +728,6 @@ TEST_CASE("MoveLightProjection sees a point as the light did before both moved t
 	REQUIRE(project(moved, 100.0f, 50.0f, -20.0f, 1) == Approx(project(baked, 100.0f, 50.0f, -20.0f, 1) - 3.0f));
 }
 
-TEST_CASE("Only a reprojected seed in the sampled tile moves its snapshot after a draw that ended early", "[scm][split]")
-{
-	using ShadowCasterManager::TrippedDrawMovesSnapshot;
-	REQUIRE(TrippedDrawMovesSnapshot(true, true, false));
-	// A copied seed keeps the pose of its bake.
-	REQUIRE_FALSE(TrippedDrawMovesSnapshot(false, true, false));
-	// The staged tile is drawn, the old one is still sampled.
-	REQUIRE_FALSE(TrippedDrawMovesSnapshot(true, true, true));
-	REQUIRE_FALSE(TrippedDrawMovesSnapshot(true, false, false));
-}
-
 TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")
 {
 	using namespace ShadowCasterManager;
